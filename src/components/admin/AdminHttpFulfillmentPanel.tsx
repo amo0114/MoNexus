@@ -55,7 +55,8 @@ function InstanceEditor({ id, onSaved, onClose }: {
 
   useEffect(() => {
     mounted.current = true
-    return () => { mounted.current = false; intent.current.reset() }
+    const key = intent.current
+    return () => { mounted.current = false; key.reset() }
   }, [])
 
   function apply(result: HttpFulfillmentInstance) {
