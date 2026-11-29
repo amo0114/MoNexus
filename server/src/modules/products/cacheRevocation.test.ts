@@ -59,8 +59,8 @@ if (process.env.REQUIRE_REAL_REDIS_TESTS === 'true' && !redisUp) throw new Error
         [detailKey, oldItem],
       ] as const
       const previousVersion = config.xboardAccounts.paidResetEnabled
-        ? 'public-availability-video-v5-paid-reset'
-        : 'public-availability-video-v5'
+        ? 'public-availability-video-v6-http-paid-reset'
+        : 'public-availability-video-v6-http'
       for (const [key, data] of previousEntries) {
         const previousKey = key.replace(
           /(:product-(?:list|detail):)[^:]+:/u,
@@ -85,6 +85,37 @@ if (process.env.REQUIRE_REAL_REDIS_TESTS === 'true' && !redisUp) throw new Error
       for (const key of [listKey, detailKey]) {
         expect(await runRedisCommandWithTimeout('get', client => client.get(key))).not.toBeNull()
       }
+    })
+
+    it.each([false, true])('paginates after warming Redis with inStock=%s and switching the filter', async warmInStock => {
+      const olderAvailable = await createTestProduct('较早有货')
+      const olderSoldOut = await createTestProduct('较早售罄', 100, 0, [])
+      const newerAvailable = await createTestProduct('较新有货')
+      const newerSoldOut = await createTestProduct('较新售罄', 100, 0, [])
+      const pageSize = 2
+
+      const warmPage = await api.get('/api/products').query({ pageSize, inStock: warmInStock }).expect(200)
+      expect(warmPage.body.items.map((item: { id: number }) => item.id))
+        .toEqual(warmInStock ? [newerAvailable.id] : [newerSoldOut.id, newerAvailable.id])
+      const warmKey = await buildProductListCacheKey({ pageSize, inStock: warmInStock })
+      if (!warmKey) throw new Error('Product list cache key is required')
+      expect(await runRedisCommandWithTimeout('get', client => client.get(warmKey))).not.toBeNull()
+
+      const inStock = !warmInStock
+      const first = await api.get('/api/products').query({ pageSize, inStock }).expect(200)
+      expect(first.body.items.map((item: { id: number }) => item.id))
+        .toEqual(inStock ? [newerAvailable.id] : [newerSoldOut.id, newerAvailable.id])
+      expect(first.body.hasMore).toBe(true)
+      expect(first.body.nextCursor).toEqual(expect.any(String))
+
+      const query = { pageSize, inStock, cursor: first.body.nextCursor as string }
+      const second = await api.get('/api/products').query(query).expect(200)
+      expect(second.body.items.map((item: { id: number }) => item.id))
+        .toEqual(inStock ? [olderAvailable.id] : [olderSoldOut.id, olderAvailable.id])
+      expect(second.body).toMatchObject({ hasMore: false, nextCursor: null })
+      const secondKey = await buildProductListCacheKey(query)
+      if (!secondKey) throw new Error('Product list cursor cache key is required')
+      expect(await runRedisCommandWithTimeout('get', client => client.get(secondKey))).not.toBeNull()
     })
 
     it('预热详情缓存后收紧分类，游客请求仍被拒绝（不依赖缓存失效）', async () => {

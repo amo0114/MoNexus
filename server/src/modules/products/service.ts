@@ -829,6 +829,7 @@ export async function listProducts(params: ProductListParams = {}) {
     rankingRunId: run?.id ?? null,
     audience,
     sort: filters.sort,
+    inStock: filters.inStock,
     instant: filters.instant,
     maxPrice: filters.maxPrice,
   })
