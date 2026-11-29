@@ -1,6 +1,6 @@
 import { forwardRef, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeft, Check, ChevronRight, FileText, Headphones, Star, Store, Zap } from 'lucide-react'
+import { ArrowLeft, Check, ChevronRight, FileText, Headphones, Store, Zap } from 'lucide-react'
 import PointCoin from '../../ui/PointCoin'
 import type { ProductDetail as Product } from '../../../types/product'
 import type { ProductTemplateDefinition } from '../../../types/catalog'
@@ -10,9 +10,9 @@ import StarRating from '../../ui/StarRating'
 import RichTextHtml from '../RichTextHtml'
 import ProductSpecSections, { titlesFromTemplate } from '../ProductSpecSections'
 import ProductOfferSelector from '../ProductOfferSelector'
-import ProductExchangeSummary from '../ProductExchangeSummary'
 import FavoriteHeartButton from '../FavoriteHeartButton'
 import { ProductShareButton } from '../ProductSharePanel'
+import { POLICY_NOTE, productAssurances, shortfallText } from './productDetailContent'
 
 const SECTION_SCROLL_MARGIN = 'scroll-mt-[calc(var(--navbar-h)+var(--safe-top)+5.25rem)]'
 
@@ -23,7 +23,6 @@ interface TabletNavSection {
 
 interface ProductDetailTabletProps {
   product: Product
-  preview: boolean
   gallery: ReactNode
   reviews: ReactNode
   related?: ReactNode
@@ -77,7 +76,6 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
   function ProductDetailTablet(
     {
       product,
-      preview,
       gallery,
       reviews,
       related,
@@ -151,7 +149,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
             <span className="font-bold px-2.5 py-0.5 rounded-full bg-[var(--color-primary-tint)] text-[var(--color-primary)]">
               {product.type}
             </span>
-            {!preview && product.merchant ? (
+            {product.merchant ? (
               <Link
                 to={`/shops/${product.merchant.id}`}
                 data-testid="tablet-shop-link"
@@ -166,7 +164,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
             ) : (
               <span className="text-[var(--color-text-muted)] font-medium flex items-center gap-1">
                 <Store className="w-3.5 h-3.5" />
-                {product.merchant?.name || '平台自营'}
+                平台自营
               </span>
             )}
             <button
@@ -210,14 +208,6 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
           <div className="flex-1 min-w-0 w-full space-y-8">
             {/* Gallery with Balanced Aspect Ratio and Single Clean Border Card */}
             {gallery}
-            {!preview && (
-              <ProductExchangeSummary
-                offer={activeOffer}
-                stockTitle={stockTitle}
-                stockLabel={stockLabel}
-                shortfall={shortfall}
-              />
-            )}
 
             {/* Mobile / Mid-screen In-Flow Offer Selector & Disclosures (< 1024px) */}
             <div className="lg:hidden space-y-4">
@@ -338,7 +328,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
 
                 {isLoggedIn && isInsufficient && !isSoldOut && (
                   <div className="p-2.5 rounded-xl bg-[var(--color-danger-bg)] text-[var(--color-danger-text)] border border-[var(--color-danger-border)] text-xs flex items-center justify-between">
-                    <span>积分余额不足</span>
+                    <span role="status" data-testid="product-points-shortfall">积分余额不足，{shortfallText(shortfall)}</span>
                     <button
                       type="button"
                       onClick={onGoEarnPoints}
@@ -460,12 +450,17 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                     <span>联系客服</span>
                   </button>
                 </div>
-                <p className="leading-relaxed">
-                  发货方式：数字资产/虚拟商品，兑换后立即在页面显示卡密或凭据，也可随时在「个人中心」查看。
-                </p>
-                <div className="pt-2 border-t border-[var(--color-border)] text-[11px]">
-                  平台协助售后与争议处理，不另作先行垫付承诺。
-                </div>
+                <ul className="space-y-2" data-testid="product-assurances">
+                  {productAssurances(activeOffer, product.details?.afterSalesInstructions).map(({ icon: Icon, title, note }) => (
+                    <li key={title} className="flex items-start gap-2 leading-relaxed">
+                      <Icon className="w-4 h-4 mt-0.5 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+                      <span>
+                        <strong className="text-[var(--color-text)]">{title}</strong> · {note}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <div className="pt-2 border-t border-[var(--color-border)] text-[11px]">{POLICY_NOTE}</div>
               </div>
             </div>
           </div>

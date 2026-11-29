@@ -40,7 +40,6 @@ import ProductDetailMobile from '../components/catalog/ProductDetailMobile'
 import ProductDetailTablet from '../components/catalog/productDetail/ProductDetailTablet'
 import { ProductDetailSkeleton } from '../components/catalog/ProductDetailSkeleton'
 import RelatedProductsSection from '../components/catalog/productDetail/RelatedProductsSection'
-import { referenceProduct, referenceReviews } from '../components/catalog/productDetailMock'
 
 const SECTION_SCROLL_MARGIN = 'scroll-mt-[calc(var(--navbar-h)+var(--safe-top)+5.25rem)]'
 
@@ -60,7 +59,6 @@ function getNavbarHeight(): number {
 export default function ProductDetailPage() {
   const { id } = useParams<{ id: string }>()
   const [searchParams] = useSearchParams()
-  const isReferencePreview = import.meta.env.DEV && searchParams.get('preview') === 'aster-link'
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
@@ -87,14 +85,13 @@ export default function ProductDetailPage() {
   // Bumped on every detail load (route change, return to the same product, reload), so async
   // work started during one page visit (post-purchase refresh) never overwrites a later visit.
   const detailVisitRef = useRef(0)
-  const recommendations = useProductRecommendations(routeProductId, !isReferencePreview)
+  const recommendations = useProductRecommendations(routeProductId, true)
   const recommendationTracker = useRecommendationTracking(recommendations.status === 'ready' ? recommendations.tracking?.listToken : undefined)
 
   const checkout = useProductCheckout({
     routeId: id,
     product,
     selectedOfferId,
-    isReferencePreview,
     isMobileViewport,
     detailVisitRef,
     onProductRefreshed: setProduct,
@@ -108,7 +105,7 @@ export default function ProductDetailPage() {
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [supportOpen, setSupportOpen] = useState(false)
-  const { favorite, toggle: toggleFavorite } = useProductFavorite(product?.id ?? 0, !isReferencePreview)
+  const { favorite, toggle: toggleFavorite } = useProductFavorite(product?.id ?? 0, true)
   const desktopShareRef = useRef<HTMLButtonElement>(null)
   const mobileShareRef = useRef<HTMLButtonElement>(null)
 
@@ -166,14 +163,14 @@ export default function ProductDetailPage() {
   }, [isMobileViewport, isDesktopViewport, product])
 
   useEffect(() => {
-    setReviews(isReferencePreview ? referenceReviews : [])
-    setReviewTotal(isReferencePreview ? (referenceProduct.ratingCount ?? 0) : 0)
+    setReviews([])
+    setReviewTotal(0)
     setReviewPage(1)
     setReviewError(false)
-  }, [id, isReferencePreview])
+  }, [id])
 
   useEffect(() => {
-    if (!id || !product || loginRequired || isReferencePreview) return
+    if (!id || !product || loginRequired) return
     let cancelled = false
     setReviewError(false)
     setReviewLoading(true)
@@ -190,7 +187,7 @@ export default function ProductDetailPage() {
     return () => {
       cancelled = true
     }
-  }, [id, reviewPage, reviewAttempt, product, loginRequired, isReferencePreview])
+  }, [id, reviewPage, reviewAttempt, product, loginRequired])
 
   useEffect(() => {
     let cancelled = false
@@ -212,14 +209,6 @@ export default function ProductDetailPage() {
     detailVisitRef.current += 1
     async function load() {
       if (!id) return
-      if (isReferencePreview) {
-        setProduct(referenceProduct)
-        setSelectedOfferId(referenceProduct.offers![0].id)
-        setActiveImage(0)
-        setLoginRequired(false)
-        setLoading(false)
-        return
-      }
       setLoginRequired(false)
       setProduct(null)
       setLoading(true)
@@ -267,7 +256,7 @@ export default function ProductDetailPage() {
     return () => {
       cancelled = true
     }
-  }, [id, navigate, showToast, searchParams, isLoggedIn, isReferencePreview])
+  }, [id, navigate, showToast, searchParams, isLoggedIn])
 
   const galleryImages = useMemo(() => {
     if (!product) return []
@@ -363,7 +352,7 @@ export default function ProductDetailPage() {
     activeAvailability !== 'available' ? '可售状态' : fakaCapacity?.source === 'xboard' ? '剩余名额' : '库存'
 
   const isInsufficient = userPoints < displayPrice
-  const shortfall = !isReferencePreview && isLoggedIn ? Math.max(0, displayPrice - userPoints) : 0
+  const shortfall = isLoggedIn ? Math.max(0, displayPrice - userPoints) : 0
   const isSoldOut = hasNoOffers || (activeOffer ? isOfferSoldOut(activeOffer) : true)
   const deliveryTemplate = activeOffer?.deliveryFields ?? []
   const fileDeliverySize =
@@ -372,10 +361,6 @@ export default function ProductDetailPage() {
   const loginReturnTo = productCheckoutReturn(id!, selectedOfferId ?? undefined, paidAccountLinkId || undefined)
   const selectOffer = (offerId: number) => { setSelectedOfferId(offerId); setPaidAccountLinkId('') }
   const handleRedeemClick = () => {
-    if (isReferencePreview) {
-      showToast('参考商品仅供预览，不会生成订单或扣款', 'info')
-      return
-    }
     if (!isLoggedIn) {
       navigate(`/login?returnTo=${encodeURIComponent(loginReturnTo)}`)
       return
@@ -445,8 +430,6 @@ export default function ProductDetailPage() {
       activeImage={activeImage}
       videoActive={Boolean(product.promoVideo) && videoActive}
       onVideoActiveChange={setVideoActive}
-      preview={isReferencePreview}
-      isDesktopViewport={isDesktopViewport}
       onShowImage={showGalleryImage}
       onMove={moveGallery}
       onOpenLightbox={openLightbox}
@@ -454,7 +437,7 @@ export default function ProductDetailPage() {
   )
 
   const relatedContent =
-    !isReferencePreview && product.id === routeProductId ? <RelatedProductsSection state={recommendations} tracker={recommendationTracker} /> : null
+    product.id === routeProductId ? <RelatedProductsSection state={recommendations} tracker={recommendationTracker} /> : null
 
   const reviewsContent = (
     <div
@@ -468,7 +451,6 @@ export default function ProductDetailPage() {
       <ProductReviewList
         reviews={reviews}
         reviewTotal={reviewTotal}
-        preview={isReferencePreview}
         error={reviewError}
         loading={reviewLoading}
         onRetry={() => setReviewAttempt(attempt => attempt + 1)}
@@ -489,9 +471,8 @@ export default function ProductDetailPage() {
     >
       {isDesktopViewport ? (
         <ProductDetailDesktop
-          key={`${product.id}:${isReferencePreview}`}
+          key={product.id}
           product={product}
-          preview={isReferencePreview}
           gallery={gallery}
           share={
             <ProductShareButton ref={desktopShareRef} variant="page" onClick={() => setShareOpen(true)} />
@@ -504,26 +485,22 @@ export default function ProductDetailPage() {
           onSelectOffer={selectOffer}
           onRedeem={handleRedeemClick}
           redeemLabel={redeemLabel}
-          purchaseDisabled={!isReferencePreview && isLoggedIn && isSoldOut}
+          purchaseDisabled={isLoggedIn && isSoldOut}
           stockLabel={stockLabel}
           stockTitle={stockTitle}
           shortfall={shortfall}
         />
       ) : isMobileViewport ? (
         <ProductDetailMobile
-          key={`${product.id}:${isReferencePreview}`}
+          key={product.id}
           onViewRecentOrder={activeOrderSuccess == null ? undefined : checkout.viewRecentOrder}
           product={product}
-          preview={isReferencePreview}
           gallery={gallery}
           share={
             <ProductShareButton
               ref={mobileShareRef}
               variant="overlay"
-              onClick={() => {
-                if (isReferencePreview) showToast('参考商品仅供预览，暂不支持生成分享链接', 'info')
-                else setShareOpen(true)
-              }}
+              onClick={() => setShareOpen(true)}
             />
           }
           reviews={reviewsContent}
@@ -534,7 +511,7 @@ export default function ProductDetailPage() {
           onSelectOffer={selectOffer}
           onRedeem={handleRedeemClick}
           redeemLabel={redeemLabel}
-          purchaseDisabled={!isReferencePreview && isLoggedIn && isSoldOut}
+          purchaseDisabled={isLoggedIn && isSoldOut}
           stockLabel={stockLabel}
           stockTitle={stockTitle}
           shortfall={shortfall}
@@ -543,7 +520,6 @@ export default function ProductDetailPage() {
         <ProductDetailTablet
           ref={inflowCardRef}
           product={product}
-          preview={isReferencePreview}
           gallery={gallery}
           reviews={reviewsContent}
           related={relatedContent}

@@ -18,9 +18,6 @@
   .pm-section {
     padding-inline: 16px;
   }
-  .pm-detail-features > div {
-    flex-direction: column;
-  }
   .pm-tabs {
     padding-inline: 6px;
     gap: 0;

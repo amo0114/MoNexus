@@ -33,10 +33,6 @@
   .pd-actions .pd-buy {
     font-size: 13px;
   }
-  .pd-assurances {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 12px;
-  }
   .pd-detail-tabs {
     gap: 0;
     padding-inline: 8px;
@@ -55,20 +51,5 @@
   }
   .pd-gallery-slot [data-testid='product-gallery'] > div {
     gap: 12px;
-  }
-  .pd-related-grid {
-    grid-template-columns: 1fr;
-  }
-  .pd-related-item {
-    display: grid;
-    grid-template-columns: 77px minmax(0, 1fr) 32px;
-    align-items: center;
-    gap: 14px;
-  }
-  .pd-related-cover {
-    margin: 0;
-  }
-  .pd-related-cart {
-    position: static;
   }
 }
