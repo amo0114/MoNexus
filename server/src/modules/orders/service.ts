@@ -204,20 +204,24 @@ export async function createOrder(
     if (current) {
       // P4b：带结算版本守卫的解析（风控前预检）。版本先于"下架/不可购买"
       // 判定——预览后规格被下架/改配置统一 409 让前端重新报价，事务内保留终检。
-      const offer = await resolvePurchaseOfferChecked(prisma, productId, offerId, expectedCheckoutVersion, expectedPrice)
+      const offer = await resolvePurchaseOfferChecked(prisma, productId, offerId, expectedCheckoutVersion, { expectedPrice, idempotencyKey })
       if (expectedPrice != null && expectedPrice !== offer.price) {
         throw new HttpError(409, 'PRICE_CHANGED', '商品信息已变化，请重新确认')
       }
+      const purchaseForm = parseStoredPurchaseForm(current.purchaseForm)
       if (
         expectedPurchaseFormVersion != null &&
-        expectedPurchaseFormVersion !== computePurchaseFormVersion(parseStoredPurchaseForm(current.purchaseForm))
+        expectedPurchaseFormVersion !== computePurchaseFormVersion(purchaseForm)
       ) {
         throw new HttpError(409, 'CHECKOUT_CHANGED', '商品信息已变化，请重新确认')
       }
-      if (isHttpFulfillmentProvider(offer.externalIntegration)
-        && (expectedPrice == null || !expectedCheckoutVersion || !expectedPurchaseFormVersion
-          || !expectedHttpFulfillmentRevisionId || !idempotencyKey)) {
-        throw new HttpError(409, 'CHECKOUT_CHANGED', 'HTTP 履约条款已变化，请重新确认')
+      if (isHttpFulfillmentProvider(offer.externalIntegration)) {
+        const active = await loadHttpFulfillmentActive(prisma, offer.externalIntegration)
+        if (expectedPrice == null || !expectedCheckoutVersion || !expectedPurchaseFormVersion
+          || !expectedHttpFulfillmentRevisionId || active?.activeRevisionId !== expectedHttpFulfillmentRevisionId
+          || !httpOfferIsAvailable(active, offer, purchaseForm)) {
+          throw new HttpError(409, 'CHECKOUT_CHANGED', 'HTTP 履约条款已变化，请重新确认')
+        }
       }
       // 服务端按当前价重算触发条件，不信任 preview 的 requiresVerification 声明。
       // 失败抛错走下面的 release 路径，同 key 可换密码重试同一意图。
@@ -351,7 +355,7 @@ async function createOrderOnce(
         productId,
         offerId,
         expectedCheckoutVersion,
-        expectedPrice,
+        { expectedPrice, idempotencyKey },
       )
       const provider = checkoutProviderFor(offerPeek.externalIntegration)
       if (!provider && hasExtensionInput(extensionInput)) {
@@ -405,12 +409,12 @@ async function createOrderOnce(
     }
     // P4a：价格与履约配置以所选 Offer 为准（单 SKU 未传 offerId 时解析默认）。
     // P4b：结算版本终检在解析内完成（与预检同序：版本先于下架判定）。
-    const offer = await resolvePurchaseOfferChecked(tx, productId, offerId, expectedCheckoutVersion, expectedPrice)
+    const offer = await resolvePurchaseOfferChecked(tx, productId, offerId, expectedCheckoutVersion, { expectedPrice, idempotencyKey })
     const provider = checkoutProviderFor(offer.externalIntegration)
     if (offer.externalIntegration && !provider) throw badRequest('商品暂不可购买，请联系商家')
     if (isHttpFulfillmentProvider(offer.externalIntegration)
       && (product.merchantId !== null || product.templateKey !== 'subscription' || product.templateVersion !== 1
-        || expectedPrice == null || !expectedCheckoutVersion || !expectedPurchaseFormVersion || !idempotencyKey)) {
+        || expectedPrice == null || !expectedCheckoutVersion || !expectedPurchaseFormVersion)) {
       throw new HttpError(409, 'CHECKOUT_CHANGED', 'HTTP 履约条款已变化，请重新确认')
     }
     // The provider prepared outside the transaction must still own the Offer.

@@ -33,7 +33,8 @@ export function createHttpFulfillmentProvider(providerId: string): FulfillmentPr
       },
       async prepare({ extensionInput, expectedHttpFulfillmentRevisionId, idempotencyKey }): Promise<Prepared> {
         if (Object.keys(extensionInput).length) throw badRequest('HTTP 履约规格不接收扩展购买参数')
-        if (!idempotencyKey || !expectedHttpFulfillmentRevisionId) throw checkoutChanged()
+        if (!idempotencyKey) throw badRequest('HTTP 履约下单需要 Idempotency-Key')
+        if (!expectedHttpFulfillmentRevisionId) throw checkoutChanged()
         return { revisionId: expectedHttpFulfillmentRevisionId }
       },
       async validateInTx(tx, { offer, prepared, purchaseFormAnswers, purchaseForm }): Promise<Target> {
@@ -50,10 +51,9 @@ export function createHttpFulfillmentProvider(providerId: string): FulfillmentPr
         return {
           sku: offer.externalSku,
           revisionId,
-          input: Object.fromEntries(offer.externalInputKeys.flatMap(key => {
-            const value = purchaseFormAnswers?.[key]
-            return value ? [[key, value]] : []
-          })),
+          input: Object.fromEntries(Object.entries(purchaseFormAnswers ?? {}).filter(([key, value]) =>
+            offer.externalInputKeys.includes(key) && typeof value === 'string' && value.length > 0,
+          )),
         }
       },
       async createTaskInTx(tx, { orderId, offer, target }) {
