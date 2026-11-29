@@ -16,9 +16,10 @@ import { getHttpFulfillmentInstance, probeHttpFulfillmentDraft, runHttpFulfillme
 import { checkProductReadiness } from '../modules/catalog/publicationReadiness.js'
 import { getCheckoutPreview } from '../modules/checkout/service.js'
 import * as apply from '../modules/fulfillment/apply.js'
+import * as protocol from '../modules/fulfillment/http/protocol.js'
 import { parseStrictHttpJson, signHttpFulfillment, verifyHttpFulfillment } from '../modules/fulfillment/http/protocol.js'
-import { normalizeHttpFulfillmentBaseUrl, type HttpFulfillmentSettings } from '../modules/fulfillment/http/schema.js'
-import { processFulfillmentJob, runFulfillmentJobBatch } from '../modules/fulfillment/jobProvider.js'
+import { httpFulfillmentSettingsSchema, normalizeHttpFulfillmentBaseUrl, type HttpFulfillmentSettings } from '../modules/fulfillment/http/schema.js'
+import { HTTP_ACCEPTED_PROCESSING_LIMIT_MS, processFulfillmentJob, runFulfillmentJobBatch } from '../modules/fulfillment/jobProvider.js'
 import { cancelUnacceptedOrder } from '../modules/orders/cancellation.js'
 import { createOrder } from '../modules/orders/service.js'
 import { api, authHeader, createTestProduct, createTestUser, loginAs, makeManualService } from './helpers.js'
@@ -186,6 +187,11 @@ describe('HTTP fulfillment v1', () => {
     }
     expect(() => parseStrictHttpJson(Buffer.from([0xff]))).toThrow()
 
+    const fixtureSettings = settings('https://provider.example/a')
+    expect(httpFulfillmentSettingsSchema.safeParse({ ...fixtureSettings, label: '测'.repeat(60), keyId: 'a'.repeat(64) }).success).toBe(true)
+    for (const bad of [{ label: '测'.repeat(61) }, { keyId: 'a'.repeat(65) }, { keyId: 'key:old' }]) {
+      expect(httpFulfillmentSettingsSchema.safeParse({ ...fixtureSettings, ...bad }).success).toBe(false)
+    }
     config.autoProvisionAllowInsecureTargets = false
     expect(normalizeHttpFulfillmentBaseUrl('HTTPS://Ops.Example.com:443/plugins/Game/')).toBe('https://ops.example.com/plugins/Game')
     expect(normalizeHttpFulfillmentBaseUrl('https://xn--bcher-kva.example/')).toBe('https://xn--bcher-kva.example')
@@ -236,6 +242,15 @@ describe('HTTP fulfillment v1', () => {
     } })
     const catalogAuth = authHeader((await loginAs(operator.email, 'pass123')).accessToken)
     await api.get(integrationRoute).set(catalogAuth).expect(403)
+    const { user: reader } = await createTestUser('http-catalog-reader@test.local', 'pass123', 'admin')
+    await prisma.adminAuthorization.update({ where: { userId: reader.id }, data: { tier: 'operator' } })
+    await prisma.adminPermissionGrant.create({ data: {
+      userId: reader.id, grantedBy: admin.id, permissionCode: 'catalog.read', reason: 'catalog read fixture',
+    } })
+    const readAuth = authHeader((await loginAs(reader.email, 'pass123')).accessToken)
+    await api.get('/api/admin/products/fulfillment-providers').set(readAuth).expect(403)
+    await api.get('/api/admin/Products/fulfillment-providers').set(readAuth).expect(403)
+    await api.get('/api/admin/Products/fulfillment-providers').set(catalogAuth).expect(200)
     const chooser = await api.get('/api/admin/products/fulfillment-providers').set(catalogAuth).expect(200)
     expectOpenApiResponse(chooser, 'GET', '/api/admin/products/fulfillment-providers')
     expect(chooser.body.providers).toContainEqual({ id: providerId, label: '游戏开通', allowedInputKeys: ['playerId', 'region'] })
@@ -270,7 +285,11 @@ describe('HTTP fulfillment v1', () => {
       providerId, label: '游戏开通', revisionId: revision,
       forwardedFields: [{ key: 'region', label: '区域' }, { key: 'playerId', label: '玩家编号' }],
     })
-    await expect(createOrder(user.id, offer.productId, { offerId: offer.id, expectedPrice: 100 })).rejects.toMatchObject({ code: 'CHECKOUT_CHANGED' })
+    await api.post('/api/orders').set(buyerAuth).send({
+      productId: offer.productId, offerId: offer.id, expectedPrice: 100, expectedCheckoutVersion: 'stale',
+    }).expect(400)
+    await expect(createOrder(user.id, offer.productId, { offerId: offer.id, expectedPrice: 100, idempotencyKey: randomUUID() }))
+      .rejects.toMatchObject({ code: 'CHECKOUT_CHANGED' })
     const first = await offerOrder(user.id, offer)
     expect(first.job).toMatchObject({ configRevisionId: revision, protocolVersion: 1, inputSnapshot: { playerId: '玩家🐉', region: '华东' } })
     expect(first.job.operationKey).toMatch(/^[0-9a-f-]{14}4/)
@@ -331,6 +350,9 @@ describe('HTTP fulfillment v1', () => {
     await expect(command({
       action: 'draft', input: { expectedVersion: 5, settings: original, credentials: rotatedCredentials },
     })).rejects.toMatchObject({ status: 409 })
+    await expect(command({
+      action: 'rotate-secret', input: { expectedVersion: 5, keyId, credentials },
+    })).rejects.toMatchObject({ status: 409 })
     const rewrapped = await command({ action: 'rewrap', input: { expectedVersion: 5 } })
     expect(rewrapped).toMatchObject({ activeRevisionId: active.activeRevisionId, enabled: true, version: 6 })
     expect(await getHttpFulfillmentInstance(providerId)).toEqual(rewrapped)
@@ -341,6 +363,104 @@ describe('HTTP fulfillment v1', () => {
     expect(probes.map(response => response.status).sort()).toEqual([200, 200, 200, 429])
     expect(Number(probes.find(response => response.status === 429)?.headers['retry-after'])).toBeGreaterThan(0)
     expect(await prisma.adminLog.count({ where: { adminUserId: admin.id, action: 'http_fulfillment.probe.attempt' } })).toBe(5)
+  })
+
+  it.each(['draft', 'rotate-secret'] as const)('recovers an unreadable draft through %s with an unused key id', async action => {
+    const provider = await pythonFixture('recover-draft')
+    const { user: admin } = await createTestUser('http-recover-admin@test.local', 'pass123', 'admin')
+    const auth = authHeader((await loginAs(admin.email, 'pass123')).accessToken)
+    const path = `${integrationRoute}/${providerId}`
+    const original = settings(provider.baseUrl)
+    const command = (input: Parameters<typeof runHttpFulfillmentCommand>[3]) =>
+      runHttpFulfillmentCommand(admin.id, randomUUID(), providerId, input)
+    await command({ action: 'create', input: { settings: original, credentials } })
+    await probeHttpFulfillmentDraft(admin.id, providerId, 1)
+    const active = await command({ action: 'activate', input: { expectedVersion: 1 } })
+    await prisma.integrationConfig.update({ where: { key: configKey }, data: { draftCredentialsCiphertext: 'invalid-ciphertext' } })
+    const draft = (body: unknown) => api.put(path + '/draft').set(auth).set('Idempotency-Key', randomUUID()).send(body as object)
+    await draft({ expectedVersion: 2, settings: original, credentials: rotatedCredentials }).expect(409)
+    const replacement = { ...original, keyId: 'key-v2' }
+    await draft({
+      expectedVersion: 2, settings: { ...replacement, baseUrl: provider.baseUrl + '/other' }, credentials,
+    }).expect(400)
+    const saved = action === 'draft'
+      ? await draft({ expectedVersion: 2, settings: replacement, credentials: rotatedCredentials }).expect(200)
+      : await api.post(path + '/rotate-secret').set(auth).set('Idempotency-Key', randomUUID())
+        .send({ expectedVersion: 2, keyId: 'key-v2', credentials: rotatedCredentials }).expect(200)
+    expect(saved.body).toMatchObject({ version: 3, activeRevisionId: active.activeRevisionId, tested: false })
+    await api.post(path + '/probe').set(auth).send({ expectedVersion: 3 }).expect(200)
+  })
+
+  it('records only a sanitized diagnostic for a failed administrative probe', async () => {
+    const provider = await pythonFixture('failed-probe')
+    const { user: admin } = await createTestUser('http-probe-audit@test.local', 'pass123', 'admin')
+    const auth = authHeader((await loginAs(admin.email, 'pass123')).accessToken)
+    await runHttpFulfillmentCommand(admin.id, randomUUID(), providerId, {
+      action: 'create', input: { settings: settings(provider.baseUrl), credentials: rotatedCredentials },
+    })
+    await api.post(`${integrationRoute}/${providerId}/probe`).set(auth).send({ expectedVersion: 1 }).expect(502)
+    const audit = await prisma.adminLog.findFirstOrThrow({ where: { adminUserId: admin.id, action: 'http_fulfillment.probe.failed' } })
+    expect(JSON.parse(audit.detail!)).toEqual({ providerId, version: 1, code: 'REMOTE_AUTH' })
+  })
+
+  it('rejects stale HTTP terms before password verification for purchases and renewals', async () => {
+    const provider = await pythonFixture('verify-terms')
+    const revision = await storeActive(provider.baseUrl)
+    const { user } = await createTestUser('http-preverify@test.local', 'pass123', 'user', 1000)
+    const auth = authHeader((await loginAs(user.email, 'pass123')).accessToken)
+    const offer = await makeOffer()
+    const first = await offerOrder(user.id, offer)
+    expect(await processFulfillmentJob(first.job.id)).toBe('delivered')
+    const amountKey = 'checkoutVerifyAmountThreshold'
+    await prisma.systemConfig.upsert({ where: { key: amountKey }, create: { key: amountKey, value: 100 }, update: { value: 100 } })
+    try {
+      expect((await getCheckoutPreview(user.id, offer.productId, offer.id)).requiresVerification).toBe(true)
+      const { idempotencyKey: _key, ...quote } = first.input
+      const submit = (extra = {}) => api.post('/api/orders').set(auth).set('Idempotency-Key', randomUUID())
+        .send({ productId: offer.productId, ...quote, ...extra })
+      await submit().expect(401)
+      await prisma.integrationConfig.update({ where: { key: configKey }, data: { enabled: false } })
+      for (const renewal of [{}, { renewalOfOrderId: first.order.orderId }]) {
+        const paused = await submit(renewal).expect(409)
+        expect(paused.body.error.code).toBe('CHECKOUT_CHANGED')
+      }
+      const nextRevision = randomUUID()
+      const next = settings(provider.baseUrl, { label: '供应商新修订' })
+      await prisma.integrationConfigRevision.create({ data: {
+        id: nextRevision, key: configKey, settings: next,
+        credentialsCiphertext: encryptIntegrationCredentials(configKey, nextRevision, next, credentials),
+      } })
+      await prisma.integrationConfig.update({ where: { key: configKey }, data: { enabled: true, activeRevisionId: nextRevision } })
+      expect(quote.expectedHttpFulfillmentRevisionId).toBe(revision)
+      for (const renewal of [{}, { renewalOfOrderId: first.order.orderId }]) {
+        const changed = await submit(renewal).expect(409)
+        expect(changed.body.error.code).toBe('CHECKOUT_CHANGED')
+      }
+      expect(await pointState(user.id)).toEqual({ balance: 900, frozenBalance: 0 })
+    } finally {
+      await prisma.systemConfig.deleteMany({ where: { key: amountKey } })
+    }
+  })
+
+  it('projects only supplied answers when an optional field matches an object prototype name', async () => {
+    const provider = await pythonFixture('own-answer')
+    await storeActive(provider.baseUrl)
+    const { user } = await createTestUser('http-own-answer@test.local', 'pass123', 'user', 1000)
+    const offer = await makeOffer(providerId, false, ['playerId', 'toString'])
+    await prisma.product.update({ where: { id: offer.productId }, data: {
+      purchaseForm: [...purchaseForm, { key: 'toString', label: '可选标记', type: 'text', required: false }],
+    } })
+    const revision = await prisma.integrationConfig.findUniqueOrThrow({ where: { key: configKey }, select: { activeRevisionId: true } })
+    const id = randomUUID()
+    const snapshot = settings(provider.baseUrl, { allowedInputKeys: ['playerId', 'toString'] })
+    await prisma.integrationConfigRevision.create({ data: {
+      id, key: configKey, settings: snapshot, credentialsCiphertext: encryptIntegrationCredentials(configKey, id, snapshot, credentials),
+    } })
+    await prisma.integrationConfig.update({ where: { key: configKey }, data: { activeRevisionId: id } })
+    const placed = await offerOrder(user.id, offer)
+    expect(placed.job.configRevisionId).not.toBe(revision.activeRevisionId)
+    expect(placed.job.inputSnapshot).toEqual({ playerId: '玩家🐉' })
+    expect(await processFulfillmentJob(placed.job.id)).toBe('delivered')
   })
 
   it('keeps processing and retries on the old frozen prefix after rotation or pause, independently of another instance', async () => {
@@ -381,16 +501,23 @@ describe('HTTP fulfillment v1', () => {
     await storeActive(provider.baseUrl)
     const { user } = await createTestUser('http-faults@test.local', 'pass123', 'user', 4000)
     const offer = await makeOffer()
-    for (const fault of ['redirect', 'unauthorized', 'not_found', 'conflict', 'rate_limit', 'server_error', 'duplicate_signature', 'wrong_aud', 'bad_signature', 'truncated']) {
+    const faults = {
+      redirect: 'REDIRECT', unauthorized: 'REMOTE_AUTH', forbidden: 'REMOTE_AUTH',
+      not_found: 'REMOTE_404', conflict: 'REMOTE_CONFLICT', rate_limit: 'RATE_LIMITED',
+      server_error: 'REMOTE_5XX', bad_request: 'REMOTE_4XX', no_content: 'UNEXPECTED_STATUS',
+      duplicate_signature: 'INVALID_SIGNATURE', wrong_aud: 'RESPONSE_MISMATCH',
+      bad_signature: 'INVALID_SIGNATURE', expired_signature: 'INVALID_SIGNATURE', truncated: 'INVALID_RESPONSE',
+    }
+    for (const [fault, expected] of Object.entries(faults)) {
       await provider.setFault(fault)
       const placed = await offerOrder(user.id, offer)
       expect(await processFulfillmentJob(placed.job.id), fault).toBe('retry')
       const job = await prisma.fulfillmentJob.findUniqueOrThrow({ where: { id: placed.job.id } })
-      expect(job.lastError).toMatch(/^(INVALID_RESPONSE|UNEXPECTED_STATUS)$/)
+      expect(job.lastError, fault).toBe(expected)
       expect(job.remoteAcceptedAt).toBeNull()
       expect(await prisma.deliveryRecord.count({ where: { orderId: placed.order.orderId } })).toBe(0)
     }
-    expect(await pointState(user.id)).toEqual({ balance: 3000, frozenBalance: 1000 })
+    expect(await pointState(user.id)).toEqual({ balance: 2600, frozenBalance: 1400 })
 
     await provider.setFault('commit_then_disconnect')
     const placed = await offerOrder(user.id, offer)
@@ -417,6 +544,77 @@ describe('HTTP fulfillment v1', () => {
       .toMatchObject({ reference: expect.stringMatching(/^fixture:/) })
   }, 40_000)
 
+  it('keeps points held when a signed remote diagnostic uses the local configuration error name', async () => {
+    const provider = await pythonFixture('remote-config-code')
+    await storeActive(provider.baseUrl)
+    const { user } = await createTestUser('http-remote-config-code@test.local', 'pass123', 'user', 1000)
+    const offer = await makeOffer()
+    await provider.setFault('unknown_config')
+    for (const actor of [{ kind: 'buyer', userId: user.id }, { kind: 'timeout' }] as const) {
+      const placed = await offerOrder(user.id, offer)
+      expect(await processFulfillmentJob(placed.job.id)).toBe('retry')
+      const { orderId } = placed.order
+      await prisma.order.update({ where: { id: orderId }, data: { acceptBy: new Date(0) } })
+      expect(await cancelUnacceptedOrder(orderId, actor)).toBe('cancel_pending')
+      expect(await prisma.fulfillmentJob.findUniqueOrThrow({ where: { id: placed.job.id } })).toMatchObject({
+        status: 'needs_reconcile', attempts: 1, lastError: 'REMOTE_CONFIG_UNAVAILABLE',
+      })
+      expect(await prisma.order.findUniqueOrThrow({ where: { id: orderId } })).toMatchObject({ status: 'pending', fundsHeld: true })
+    }
+    expect(await pointState(user.id)).toEqual({ balance: 800, frozenBalance: 200 })
+  })
+
+  it('escalates an accepted job after a failed query and allows an operator to record delivery', async () => {
+    const provider = await pythonFixture('accepted-query')
+    await storeActive(provider.baseUrl)
+    const { user } = await createTestUser('http-accepted@test.local', 'pass123', 'user', 1000)
+    const { user: admin } = await createTestUser('http-accepted-admin@test.local', 'pass123', 'admin')
+    const auth = authHeader((await loginAs(admin.email, 'pass123')).accessToken)
+    const placed = await offerOrder(user.id, await makeOffer())
+    const { orderId } = placed.order
+    await provider.setFault('defer')
+    expect(await processFulfillmentJob(placed.job.id)).toBe('retry')
+    const accepted = await prisma.fulfillmentJob.findUniqueOrThrow({ where: { id: placed.job.id } })
+    expect(accepted).toMatchObject({ attempts: 1, status: 'pending', remoteAcceptedAt: expect.any(Date) })
+    await due(accepted.id)
+    expect(await processFulfillmentJob(accepted.id)).toBe('retry')
+    await provider.setFault('unauthorized')
+    await due(accepted.id)
+    expect(await processFulfillmentJob(accepted.id)).toBe('reconcile')
+    expect(await prisma.fulfillmentJob.findUniqueOrThrow({ where: { id: accepted.id } })).toMatchObject({
+      attempts: 1, remoteAcceptedAt: accepted.remoteAcceptedAt, status: 'needs_reconcile', lastError: 'REMOTE_AUTH',
+    })
+    expect(await pointState(user.id)).toEqual({ balance: 900, frozenBalance: 100 })
+    const queue = await api.get('/api/admin/orders').set(auth).query({ fulfillmentReview: 'true' }).expect(200)
+    expect(queue.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: orderId })]))
+    const confirmed = await api.post(`/api/admin/orders/${orderId}/fulfillment-review`).set(auth).set('Idempotency-Key', randomUUID()).send({
+      action: 'confirm_delivered', evidence: '供应商已完成履约并提供可追溯工单编号作为交付证明', deliveryContent: '已核实的交付',
+    }).expect(200)
+    expect(confirmed.body).toMatchObject({ orderId, outcome: 'delivered' })
+    expect(await pointState(user.id)).toEqual({ balance: 900, frozenBalance: 0 })
+  })
+
+  it.each([{ kind: 'processing', retryAfterMs: 5000 }, { kind: 'not_found' }] as const)(
+    'escalates an older accepted job on $kind without issuing execute again',
+    async observation => {
+      const provider = await pythonFixture('aged-accepted')
+      await storeActive(provider.baseUrl)
+      const { user } = await createTestUser('http-aged@test.local', 'pass123', 'user', 1000)
+      const placed = await offerOrder(user.id, await makeOffer())
+      const age = observation.kind === 'processing' ? HTTP_ACCEPTED_PROCESSING_LIMIT_MS : 0
+      const acceptedAt = new Date(Date.now() - age)
+      await prisma.fulfillmentJob.update({ where: { id: placed.job.id }, data: { attempts: 1, remoteAcceptedAt: acceptedAt } })
+      const reply = vi.spyOn(protocol, 'observeHttpFulfillment').mockResolvedValueOnce(observation)
+      const now = Date.now()
+      expect(await processFulfillmentJob(placed.job.id)).toBe('reconcile')
+      expect(reply).toHaveBeenCalledWith(expect.anything(), { op: 'query', operationKey: placed.job.operationKey }, [])
+      const job = await prisma.fulfillmentJob.findUniqueOrThrow({ where: { id: placed.job.id } })
+      expect(job).toMatchObject({ attempts: 1, status: 'needs_reconcile', remoteAcceptedAt: acceptedAt })
+      expect(job.nextAttemptAt.getTime()).toBeGreaterThanOrEqual(now + 5 * 60_000)
+      expect(await pointState(user.id)).toEqual({ balance: 900, frozenBalance: 100 })
+    },
+  )
+
   it('honors the execution attempt cap after a crashed claim and delays a damaged frozen revision', async () => {
     const provider = await pythonFixture('attempts')
     const revision = await storeActive(provider.baseUrl)
@@ -440,7 +638,8 @@ describe('HTTP fulfillment v1', () => {
     const operationKey = randomUUID()
     const intent = {
       protocol: 'monexus.fulfillment.v1', dir: 'request', op: 'execute', providerId, aud: provider.baseUrl, keyId,
-      requestId: randomUUID(), operationKey, sku: 'monthly', input: { playerId: '测试🐉' }, deliveryKeys: [],
+      requestId: randomUUID(), operationKey, sku: 'monthly', input: { playerId: '测试🐉', region: '华东' },
+      deliveryKeys: ['account', 'token'],
     }
     const send = async (message: Record<string, unknown>, secret = credentials.secret) => {
       const body = Buffer.from(JSON.stringify(message, null, 2))
@@ -460,8 +659,16 @@ describe('HTTP fulfillment v1', () => {
     await provider.start()
 
     expect((await send(intent)).status).toBe(409)
-    const duplicate = await send({ ...intent, requestId: randomUUID(), keyId: 'key-v2' }, rotatedCredentials.secret)
-    expect((await duplicate.json()).result.kind).toBe('succeeded')
+    const sameContract = { ...intent, keyId: 'key-v2', input: { region: '华东', playerId: '测试🐉' } }
+    const duplicate = await send({ ...sameContract, requestId: randomUUID() }, rotatedCredentials.secret)
+    const originalResult = (parseStrictHttpJson(bytes) as { result: unknown }).result
+    expect((await duplicate.json()).result).toEqual(originalResult)
+    for (const change of [{ sku: 'yearly' }, { input: { ...intent.input, playerId: '其他账号' } }, { deliveryKeys: ['token', 'account'] }]) {
+      const conflict = await send({ ...sameContract, ...change, requestId: randomUUID() }, rotatedCredentials.secret)
+      expect(conflict.status).toBe(409)
+    }
+    const retried = await send({ ...sameContract, requestId: randomUUID() }, rotatedCredentials.secret)
+    expect((await retried.json()).result).toEqual(originalResult)
     const tombstoneKey = randomUUID()
     const { sku: _sku, input: _input, deliveryKeys: _deliveryKeys, ...envelope } = intent
     const cancelled = await send({ ...envelope, op: 'cancel', operationKey: tombstoneKey, requestId: randomUUID() })

@@ -1166,7 +1166,12 @@
           },
           "type": {
             "type": "string",
-            "minLength": 1,
+            "enum": [
+              "网络节点",
+              "共享账号",
+              "充值卡密",
+              "邀请码"
+            ],
             "description": "既有商品类型，和 categoryId 互斥。"
           },
           "categoryId": {
@@ -1660,6 +1665,79 @@
             },
             "minItems": 1
           }
+        }
+      },
+      "CreateAdminProductLegacyResponse": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "type",
+          "icon",
+          "price",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "merchantId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string",
+            "nullable": true
+          },
+          "richDescription": {
+            "type": "string",
+            "nullable": true
+          },
+          "type": {
+            "type": "string"
+          },
+          "icon": {
+            "type": "string"
+          },
+          "imageUrl": {
+            "type": "string",
+            "nullable": true
+          },
+          "price": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "originalPrice": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true
+          },
+          "stock": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sales": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft"
+            ]
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "not": {
+          "required": [
+            "isHot"
+          ]
         }
       },
       "CreateAdminProductV2Response": {
@@ -12678,27 +12756,7 @@
                 "schema": {
                   "oneOf": [
                     {
-                      "allOf": [
-                        {
-                          "$ref": "#/components/schemas/AdminProduct"
-                        },
-                        {
-                          "type": "object",
-                          "properties": {
-                            "status": {
-                              "type": "string",
-                              "enum": [
-                                "draft"
-                              ]
-                            }
-                          },
-                          "not": {
-                            "required": [
-                              "isHot"
-                            ]
-                          }
-                        }
-                      ]
+                      "$ref": "#/components/schemas/CreateAdminProductLegacyResponse"
                     },
                     {
                       "$ref": "#/components/schemas/CreateAdminProductV2Response"
