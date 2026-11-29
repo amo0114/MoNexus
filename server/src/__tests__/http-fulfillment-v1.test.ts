@@ -418,6 +418,43 @@ describe('HTTP fulfillment v1', () => {
     })
   })
 
+  it('checks retired credentials before moving a draft to another address', async () => {
+    const provider = await pythonFixture('historical-address')
+    const { user: admin } = await createTestUser('http-historical-address@test.local', 'pass123', 'admin')
+    const auth = authHeader((await loginAs(admin.email, 'pass123')).accessToken)
+    const command = (input: Parameters<typeof runHttpFulfillmentCommand>[3]) =>
+      runHttpFulfillmentCommand(admin.id, randomUUID(), providerId, input)
+    const original = settings(provider.baseUrl)
+    await command({ action: 'create', input: { settings: original, credentials } })
+    await probeHttpFulfillmentDraft(admin.id, providerId, 1)
+    const first = await command({ action: 'activate', input: { expectedVersion: 1 } })
+    await command({
+      action: 'rotate-secret', input: { expectedVersion: 2, keyId: 'key-v2', credentials: rotatedCredentials },
+    })
+    await probeHttpFulfillmentDraft(admin.id, providerId, 3)
+    const current = await command({ action: 'activate', input: { expectedVersion: 3 } })
+    const retired = await prisma.integrationConfigRevision.findUniqueOrThrow({ where: { id: first.activeRevisionId! } })
+    const save = (expectedVersion: number, next: HttpFulfillmentSettings, proposed: typeof credentials) =>
+      api.put(`${integrationRoute}/${providerId}/draft`).set(auth).set('Idempotency-Key', randomUUID())
+        .send({ expectedVersion, settings: next, credentials: proposed })
+    const newAddress = { ...original, baseUrl: provider.baseUrl.replace(/\/a$/, '/b'), keyId: 'key-v4' }
+    const fresh = { secret: randomBytes(32).toString('hex') }
+    const reuse = await save(4, newAddress, credentials).expect(400)
+    expect(reuse.body.error.message).toBe('更换履约地址需要新的凭据')
+
+    await prisma.integrationConfigRevision.update({ where: { id: retired.id }, data: { credentialsCiphertext: 'invalid-ciphertext' } })
+    await save(4, newAddress, fresh).expect(409)
+    await prisma.integrationConfig.update({ where: { key: configKey }, data: { draftCredentialsCiphertext: 'invalid-ciphertext' } })
+    const recovery = await save(4, { ...original, baseUrl: original.baseUrl + '/', keyId: 'key-v3' }, rotatedCredentials).expect(200)
+    expect(recovery.body).toMatchObject({ version: 5, activeRevisionId: current.activeRevisionId, draft: { baseUrl: original.baseUrl } })
+
+    await prisma.integrationConfigRevision.update({
+      where: { id: retired.id }, data: { credentialsCiphertext: retired.credentialsCiphertext },
+    })
+    const moved = await save(5, newAddress, fresh).expect(200)
+    expect(moved.body).toMatchObject({ version: 6, activeRevisionId: current.activeRevisionId, tested: false, draft: newAddress })
+  })
+
   it('records only a sanitized diagnostic for a failed administrative probe', async () => {
     const provider = await pythonFixture('failed-probe')
     const { user: admin } = await createTestUser('http-probe-audit@test.local', 'pass123', 'admin')

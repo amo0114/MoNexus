@@ -154,32 +154,29 @@ async function draftData(tx: Tx, row: IntegrationConfig, settings: HttpFulfillme
   const credentials = provided ?? previousCredentials
   if (!credentials) throw conflict('履约凭据不可用，请重新填写')
   const secretChanged = previousCredentials === null || credentials.secret !== previousCredentials.secret
-  if ((scopeChanged || rotate) && !secretChanged) throw badRequest('请使用新的履约密钥')
+  if ((scopeChanged || rotate) && !secretChanged) {
+    throw badRequest(scopeChanged ? '更换履约地址需要新的凭据' : '请使用新的履约密钥')
+  }
   if (secretChanged && !keyChanged) throw badRequest('更换密钥需要新的 keyId')
 
-  const published = await tx.integrationConfigRevision.findMany({
-    where: { key: row.key, settings: { path: ['keyId'], equals: settings.keyId } },
-  })
-  if (published.length && (rotate || scopeChanged || secretChanged || keyChanged)) {
-    throw conflict('更换履约凭据必须使用从未发布的 keyId')
-  }
+  const published = await tx.integrationConfigRevision.findMany({ where: { key: row.key } })
   for (const revision of published) {
-    if (settingsOrNull(revision.settings)?.baseUrl !== settings.baseUrl
-      || decode(revision.key, revision.id, revision.settings, revision.credentialsCiphertext).secret !== credentials.secret) {
-      throw conflict('此 keyId 已绑定其他密钥或履约地址')
-    }
-  }
-
-  if (row.activeRevisionId) {
-    const active = await tx.integrationConfigRevision.findUniqueOrThrow({ where: { id: row.activeRevisionId } })
-    const activeAddressDiffers = settingsOrNull(active.settings)?.baseUrl !== settings.baseUrl
-    const recoveringRotation = rotate && previousCredentials === null
-    if (activeAddressDiffers || recoveringRotation) {
-      const activeCredentials = decodeHttpFulfillmentCredentialsOrNull(active)
-      if (activeAddressDiffers && !activeCredentials) throw conflict('活动履约凭据不可用，恢复后才能更换履约地址')
-      if (activeCredentials?.secret === credentials.secret) {
-        throw badRequest(activeAddressDiffers ? '更换履约地址需要新的凭据' : '请使用新的履约密钥')
+    const stored = revision.settings
+    const sameKey = stored !== null && typeof stored === 'object' && !Array.isArray(stored) && stored.keyId === settings.keyId
+    const sameAddress = settingsOrNull(stored)?.baseUrl === settings.baseUrl
+    if (sameKey) {
+      if (rotate || scopeChanged || secretChanged || keyChanged) throw conflict('更换履约凭据必须使用从未发布的 keyId')
+      if (!sameAddress || decode(revision.key, revision.id, stored, revision.credentialsCiphertext).secret !== credentials.secret) {
+        throw conflict('此 keyId 已绑定其他密钥或履约地址')
       }
+    }
+    if (!sameAddress) {
+      const publishedCredentials = decodeHttpFulfillmentCredentialsOrNull(revision)
+      if (!publishedCredentials) throw conflict('历史履约凭据不可用，恢复后才能更换履约地址')
+      if (publishedCredentials.secret === credentials.secret) throw badRequest('更换履约地址需要新的凭据')
+    } else if (rotate && previousCredentials === null && revision.id === row.activeRevisionId
+      && decodeHttpFulfillmentCredentialsOrNull(revision)?.secret === credentials.secret) {
+      throw badRequest('请使用新的履约密钥')
     }
   }
   const draftRevisionId = randomUUID()
