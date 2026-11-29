@@ -77,15 +77,6 @@
     border-radius: 4px;
     line-height: 17px;
   }
-  .pd-badges > .pd-badge-hot {
-    background: #ff646a;
-    color: white;
-    font-weight: 600;
-  }
-  .pd-badges > .pd-badge-blue {
-    background: var(--color-primary-tint);
-    color: var(--pd-blue);
-  }
   .pd-description {
     color: var(--pd-muted);
     font-size: 14px;
@@ -165,7 +156,7 @@
   }
   .pd-features {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     margin: 20px 0 4px;
     padding-top: 18px;
     border-top: 1px solid var(--pd-border);
@@ -275,17 +266,14 @@
     right: 0;
     top: -1px;
     border-radius: 3px 7px 3px 7px;
-    background: #2065ff;
-    color: white;
+    background: var(--color-primary);
+    color: var(--color-on-primary);
     padding: 2px 6px;
     font-size: 10px;
     line-height: 15px;
   }
-  .pd-ribbon-hot {
-    background: #ff626b;
-  }
   .pd-ribbon-green {
-    background: #36bb80;
+    background: var(--color-success);
   }
   .pd-offer-check {
     position: absolute;
@@ -316,31 +304,6 @@
   .pd-offers-toggle:hover {
     background: var(--color-primary-tint-strong, rgba(99, 102, 241, 0.16));
   }
-  .pd-assurances {
-    display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    gap: 8px;
-    padding-top: 23px;
-  }
-  .pd-assurances > div {
-    display: flex;
-    gap: 6px;
-    align-items: flex-start;
-  }
-  .pd-assurances svg {
-    flex-shrink: 0;
-  }
-  .pd-assurances strong {
-    font-size: 11px;
-    display: block;
-    line-height: 17px;
-  }
-  .pd-assurances small {
-    display: block;
-    font-size: 10px;
-    margin-top: 3px;
-    color: var(--pd-muted);
-  }
   .pd-disclosures {
     font-size: 11px;
     color: var(--pd-muted);
@@ -357,45 +320,16 @@
     background: var(--pd-surface);
     box-shadow: 0 -5px 16px #182e5010;
   }
-  .pd-quantity-heading {
-    display: inline-block;
-    vertical-align: middle;
-    margin-right: 16px;
-  }
-  .pd-quantity-heading h2 {
-    font-size: 13px;
-    font-weight: 500;
-    color: var(--pd-muted);
-  }
   .pd-quantity-row {
-    display: inline-flex;
-    vertical-align: middle;
-    align-items: center;
-    gap: 18px;
-  }
-  .pd-stepper {
     display: flex;
     align-items: center;
-    height: 32px;
-    border: 1px solid var(--pd-border);
-    border-radius: 6px;
-    overflow: hidden;
+    justify-content: space-between;
+    gap: 12px;
   }
-  .pd-stepper button {
-    width: 32px;
-    height: 100%;
-    display: grid;
-    place-items: center;
-    background: var(--pd-soft);
-  }
-  .pd-stepper button:hover {
-    background: var(--color-primary-tint);
-  }
-  .pd-stepper output {
-    min-width: 44px;
-    text-align: center;
-    font-size: 13px;
-    font-variant-numeric: tabular-nums;
+  .pd-shortfall {
+    color: var(--color-warning-text);
+    font-size: 12px;
+    font-weight: 600;
   }
   .pd-stock {
     display: inline-flex;
@@ -408,15 +342,15 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: #38c587;
+    background: var(--color-success);
   }
   .pd-stock-empty i,
   .pd-stock-pending i {
-    background: #9ca3af;
+    background: var(--color-text-muted);
   }
   .pd-actions {
     display: grid;
-    grid-template-columns: 1.15fr 1fr auto;
+    grid-template-columns: 1fr auto;
     gap: 10px;
     margin-top: 14px;
   }

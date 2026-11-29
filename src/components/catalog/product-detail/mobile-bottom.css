@@ -27,7 +27,7 @@
     height: 20px;
   }
   .pm-bottom-bar > button[aria-pressed='true'] {
-    color: #e34f78;
+    color: var(--color-danger);
   }
   .pm-bottom-bar > .pm-bottom-buy {
     background: var(--color-cta);
@@ -69,7 +69,7 @@
     border-radius: 6px;
   }
   .pm-bottom-icon-btn[aria-pressed='true'] {
-    color: #e34f78;
+    color: var(--color-danger);
   }
   .pm-bottom-summary {
     flex: 1;
@@ -126,7 +126,7 @@
   .pm-bottom-shortfall {
     font-size: 10px;
     font-weight: 600;
-    color: var(--color-warning-accent, #d97706);
+    color: var(--color-warning-text);
     white-space: nowrap;
   }
   .pm-sku-sheet-list {
