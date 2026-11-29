@@ -1434,7 +1434,18 @@
             "properties": {
               "externalFulfillment": {
                 "type": "boolean",
-                "description": "外部执行者标记；平台不得人工替代履约。"
+                "description": "存在外部执行者。人工补录是否可用见 fulfillmentReviewActions。"
+              },
+              "fulfillmentReviewActions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "recheck_cancel",
+                    "confirm_cancelled",
+                    "confirm_delivered"
+                  ]
+                }
               }
             }
           }
@@ -5374,6 +5385,9 @@
           },
           "xboardPaidReset": {
             "$ref": "#/components/schemas/PaidResetCheckoutPreview"
+          },
+          "httpFulfillment": {
+            "$ref": "#/components/schemas/HttpFulfillmentCheckoutDisclosure"
           }
         },
         "additionalProperties": true,
@@ -8617,7 +8631,10 @@
               },
               "chargeCurrency": {
                 "type": "string",
-                "enum": ["CNY", "USD"],
+                "enum": [
+                  "CNY",
+                  "USD"
+                ],
                 "description": "此 Stripe 商户向买家收取的币种。新配置激活前必填。"
               },
               "settlementCurrency": {
@@ -9588,6 +9605,487 @@
                 "format": "date-time"
               }
             }
+          }
+        }
+      },
+      "HttpFulfillmentCheckoutDisclosure": {
+        "type": "object",
+        "required": [
+          "providerId",
+          "label",
+          "revisionId",
+          "forwardedFields"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "revisionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "forwardedFields": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "key",
+                "label"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 32,
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                }
+              }
+            },
+            "maxItems": 6
+          }
+        }
+      },
+      "HttpFulfillmentSettings": {
+        "type": "object",
+        "required": [
+          "protocolVersion",
+          "label",
+          "baseUrl",
+          "keyId",
+          "supportsCancel",
+          "allowedInputKeys"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocolVersion": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "baseUrl": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+          },
+          "supportsCancel": {
+            "type": "boolean"
+          },
+          "allowedInputKeys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"
+            },
+            "maxItems": 16,
+            "uniqueItems": true
+          }
+        }
+      },
+      "HttpFulfillmentCredentials": {
+        "type": "object",
+        "required": [
+          "secret"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "secret": {
+            "type": "string",
+            "minLength": 64,
+            "maxLength": 64,
+            "pattern": "^[0-9a-f]{64}$",
+            "writeOnly": true
+          }
+        }
+      },
+      "HttpFulfillmentInstance": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "enabled",
+          "activeRevisionId",
+          "draft",
+          "tested",
+          "credentialsConfigured",
+          "encryptionReady",
+          "updatedAt"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "activeRevisionId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "draft": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HttpFulfillmentSettings"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
+          },
+          "tested": {
+            "type": "boolean"
+          },
+          "credentialsConfigured": {
+            "type": "boolean"
+          },
+          "encryptionReady": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "HttpFulfillmentRevision": {
+        "type": "object",
+        "required": [
+          "id",
+          "createdAt",
+          "settings"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "settings": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HttpFulfillmentSettings"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
+          }
+        }
+      },
+      "HttpFulfillmentActivation": {
+        "type": "object",
+        "required": [
+          "id",
+          "version",
+          "enabled",
+          "activeRevisionId",
+          "draft",
+          "tested",
+          "credentialsConfigured",
+          "encryptionReady",
+          "updatedAt",
+          "invalidOfferCount",
+          "invalidOfferIds"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "activeRevisionId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "draft": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/HttpFulfillmentSettings"
+              }
+            ],
+            "nullable": true,
+            "type": "object"
+          },
+          "tested": {
+            "type": "boolean"
+          },
+          "credentialsConfigured": {
+            "type": "boolean"
+          },
+          "encryptionReady": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "invalidOfferCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "invalidOfferIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "BindableHttpFulfillmentProvider": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "allowedInputKeys"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "allowedInputKeys": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"
+            },
+            "maxItems": 16,
+            "uniqueItems": true
+          }
+        }
+      },
+      "HttpFulfillmentInputKeys": {
+        "type": "array",
+        "items": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"
+        },
+        "maxItems": 6,
+        "uniqueItems": true
+      },
+      "PlatformOfferWrite": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "name",
+          "price",
+          "originalPrice",
+          "attributes",
+          "deliveryMode",
+          "stockMode",
+          "validityDays",
+          "fixedContentType",
+          "fixedContent",
+          "fixedFileId",
+          "fixedStructuredContent",
+          "deliveryFields",
+          "autoProvision"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 50
+          },
+          "price": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "originalPrice": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true
+          },
+          "attributes": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "deliveryMode": {
+            "type": "string",
+            "enum": [
+              "instant_inventory",
+              "instant_fixed",
+              "manual_service"
+            ]
+          },
+          "stockMode": {
+            "type": "string",
+            "enum": [
+              "limited",
+              "unlimited"
+            ]
+          },
+          "validityDays": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "nullable": true
+          },
+          "fixedContentType": {
+            "type": "string",
+            "enum": [
+              "text",
+              "url",
+              "file"
+            ]
+          },
+          "fixedContent": {
+            "type": "string",
+            "maxLength": 5000,
+            "nullable": true
+          },
+          "fixedFileId": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true
+          },
+          "fixedStructuredContent": {},
+          "deliveryFields": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "required": [
+                "key",
+                "label"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 30
+                },
+                "sensitive": {
+                  "type": "boolean"
+                },
+                "placeholder": {
+                  "type": "string",
+                  "maxLength": 100
+                }
+              }
+            },
+            "nullable": true
+          },
+          "autoProvision": {
+            "type": "boolean"
+          },
+          "externalIntegration": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 32,
+            "nullable": true
+          },
+          "externalSku": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "nullable": true
+          },
+          "externalInputKeys": {
+            "$ref": "#/components/schemas/HttpFulfillmentInputKeys",
+            "description": "HTTP 规格创建时必填。空数组表示无需外发表单答案。"
+          }
+        }
+      },
+      "PlatformOfferWriteResult": {
+        "type": "object",
+        "required": [
+          "id",
+          "productId",
+          "checkoutVersion"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "productId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "checkoutVersion": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "externalIntegration": {
+            "type": "string",
+            "nullable": true
+          },
+          "externalSku": {
+            "type": "string",
+            "nullable": true
+          },
+          "externalInputKeys": {
+            "$ref": "#/components/schemas/HttpFulfillmentInputKeys"
           }
         }
       }
@@ -10734,7 +11232,7 @@
           "Orders"
         ],
         "summary": "兑换商品；商家商品会同步生成结算记录",
-        "description": "事务内执行：锁定一条 `available` 库存 → 扣积分 + 写 `PointLog` → 创建 `Order` + `Delivery` → 商家商品则同步创建 `Settlement(pending)`。库存为零或积分不足时整事务回滚。 稳定账号付费重置须启用 XBOARD_PAID_RESET_TARGET_V2_ENABLED，并携带本人 xboardAccountLinkId 和预览 targetVersion。仅此分支免 Xboard 邮箱 OTP 与新增订阅人数容量门槛，价格、库存、权限和站内验证保持；建单冻结积分，v2 履约成功后扣款。原 v1 订单仍按原协议对账。",
+        "description": "事务内执行：锁定一条 `available` 库存 → 扣积分 + 写 `PointLog` → 创建 `Order` + `Delivery` → 商家商品则同步创建 `Settlement(pending)`。库存为零或积分不足时整事务回滚。 稳定账号付费重置须启用 XBOARD_PAID_RESET_TARGET_V2_ENABLED，并携带本人 xboardAccountLinkId 和预览 targetVersion。仅此分支免 Xboard 邮箱 OTP 与新增订阅人数容量门槛，价格、库存、权限和站内验证保持；建单冻结积分，v2 履约成功后扣款。原 v1 订单仍按原协议对账。 HTTP 履约购买与续费必须确认当前修订、价格、规格与购买表单版本。仅转发披露指定的已清洗答案，其他扩展输入拒绝。",
         "security": [
           {
             "bearerAuth": []
@@ -10769,6 +11267,29 @@
                   },
                   "extensionInput": {
                     "$ref": "#/components/schemas/FulfillmentExtensionInput"
+                  },
+                  "expectedPrice": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expectedCheckoutVersion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "expectedPurchaseFormVersion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  },
+                  "expectedHttpFulfillmentRevisionId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "HTTP 履约必填，取预览 httpFulfillment.revisionId，仅携带时纳入幂等指纹。"
+                  },
+                  "renewalOfOrderId": {
+                    "type": "integer",
+                    "minimum": 1
                   }
                 }
               }
@@ -10791,6 +11312,9 @@
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         },
         "parameters": [
@@ -10798,7 +11322,7 @@
             "name": "Idempotency-Key",
             "in": "header",
             "required": false,
-            "description": "稳定账号付费重置必须提供；同意图复用，同键异账号/目标版本拒绝。",
+            "description": "稳定账号付费重置必须提供；同意图复用，同键异账号/目标版本拒绝。 HTTP 履约购买与续费必须提供。",
             "schema": {
               "type": "string",
               "format": "uuid"
@@ -11549,7 +12073,50 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CreateAdminProductRequest"
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CreateAdminProductRequest"
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "editorVersion",
+                      "templateKey",
+                      "templateVersion",
+                      "name",
+                      "offers"
+                    ],
+                    "additionalProperties": true,
+                    "properties": {
+                      "editorVersion": {
+                        "type": "integer",
+                        "enum": [
+                          2
+                        ]
+                      },
+                      "templateKey": {
+                        "type": "string"
+                      },
+                      "templateVersion": {
+                        "type": "integer",
+                        "enum": [
+                          1
+                        ]
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "offers": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 20,
+                        "items": {
+                          "$ref": "#/components/schemas/PlatformOfferWrite"
+                        }
+                      }
+                    }
+                  }
+                ]
               }
             }
           }
@@ -11568,7 +12135,8 @@
           "400": {
             "$ref": "#/components/responses/ValidationError"
           }
-        }
+        },
+        "description": " 商品向导 v2 使用 editorVersion: 2 与 offers 数组。平台自营 subscription@1 可绑定 HTTP 履约实例，各 HTTP Offer 须明确声明 externalInputKeys。"
       }
     },
     "/api/admin/products/{id}": {
@@ -16680,8 +17248,8 @@
         "tags": [
           "Admin Orders"
         ],
-        "summary": "核对外部履约取消",
-        "description": "要求管理员及 MFA。仅未结束且无历史交付记录的订单可操作。retry 重新执行取消屏障，未知结果继续冻结；已生效返回 409。confirm_cancelled 是人工证据核对操作：必须已记录取消意图、无在途租约且无开通成功证据，并保存供应商撤销/未生效凭证（超时和404均不构成凭证）。Xboard 必须通过其撤销协议取得 tombstone，不允许用人工备注退款。证据写管理员审计，禁止包含密钥。",
+        "summary": "核对外部履约、确认取消或补录交付",
+        "description": "要求管理员及 MFA。仅未结束且无历史交付记录的订单可操作。retry 重新执行取消屏障，未知结果继续冻结；已生效返回 409。confirm_cancelled 是人工证据核对操作：必须已记录取消意图、无在途租约且无开通成功证据，并保存供应商撤销/未生效凭证（超时和404均不构成凭证）。Xboard 必须通过其撤销协议取得 tombstone，不允许用人工备注退款。证据写管理员审计，禁止包含密钥。 confirm_delivered 要求 orders.resolve 和幂等键。仅可在通用任务 needs_reconcile、无有效租约及其他执行方时补录，正文须匹配订单冻结交付模板。",
         "security": [
           {
             "bearerAuth": []
@@ -16696,6 +17264,18 @@
               "type": "integer",
               "minimum": 1
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9:._-]+$"
+            },
+            "description": "confirm_delivered 必填。"
           }
         ],
         "requestBody": {
@@ -16739,6 +17319,75 @@
                         "maxLength": 1000
                       }
                     }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "action",
+                      "evidence",
+                      "deliveryContent"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "confirm_delivered"
+                        ]
+                      },
+                      "evidence": {
+                        "type": "string",
+                        "minLength": 20,
+                        "maxLength": 1000
+                      },
+                      "deliveryContent": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 5000
+                      }
+                    }
+                  },
+                  {
+                    "type": "object",
+                    "required": [
+                      "action",
+                      "evidence",
+                      "structuredContent"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "action": {
+                        "type": "string",
+                        "enum": [
+                          "confirm_delivered"
+                        ]
+                      },
+                      "evidence": {
+                        "type": "string",
+                        "minLength": 20,
+                        "maxLength": 1000
+                      },
+                      "structuredContent": {
+                        "type": "object",
+                        "required": [
+                          "values"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                          "values": {
+                            "type": "object",
+                            "minProperties": 1,
+                            "maxProperties": 8,
+                            "additionalProperties": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 2000,
+                              "pattern": "^[^\\r\\n\\u0000]+$"
+                            }
+                          }
+                        }
+                      }
+                    }
                   }
                 ]
               }
@@ -16747,7 +17396,7 @@
         },
         "responses": {
           "200": {
-            "description": "核对结果；cancel_pending 保持积分冻结，refunded 已取消退款。",
+            "description": "核对结果；cancel_pending 保持积分冻结，refunded 已取消退款，delivered 已交付并扣除冻结积分。",
             "content": {
               "application/json": {
                 "schema": {
@@ -16764,7 +17413,8 @@
                       "type": "string",
                       "enum": [
                         "refunded",
-                        "cancel_pending"
+                        "cancel_pending",
+                        "delivered"
                       ]
                     }
                   }
@@ -22786,6 +23436,1120 @@
             }
           }
         ]
+      }
+    },
+    "/api/admin/integrations/http-fulfillment": {
+      "get": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "列出 HTTP 履约实例（MFA + settings.manage）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/HttpFulfillmentInstance"
+                      }
+                    },
+                    "nextCursor": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 32,
+                      "pattern": "^http_[a-z][a-z0-9_]{0,26}$",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "创建暂停接单的 HTTP 履约实例",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9:._-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "slug",
+                  "settings",
+                  "credentials"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "slug": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 27,
+                    "pattern": "^[a-z][a-z0-9_]{0,26}$"
+                  },
+                  "settings": {
+                    "$ref": "#/components/schemas/HttpFulfillmentSettings"
+                  },
+                  "credentials": {
+                    "$ref": "#/components/schemas/HttpFulfillmentCredentials"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpFulfillmentInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/http-fulfillment/{id}": {
+      "get": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "读取 HTTP 履约实例",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpFulfillmentInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/http-fulfillment/{id}/draft": {
+      "put": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "保存履约实例草稿",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9:._-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedVersion",
+                  "settings"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483646
+                  },
+                  "settings": {
+                    "$ref": "#/components/schemas/HttpFulfillmentSettings"
+                  },
+                  "credentials": {
+                    "$ref": "#/components/schemas/HttpFulfillmentCredentials"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpFulfillmentInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/http-fulfillment/{id}/rotate-secret": {
+      "post": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "轮换履约草稿密钥",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9:._-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedVersion",
+                  "keyId",
+                  "credentials"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483646
+                  },
+                  "keyId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 128,
+                    "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+                  },
+                  "credentials": {
+                    "$ref": "#/components/schemas/HttpFulfillmentCredentials"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpFulfillmentInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/http-fulfillment/{id}/activate": {
+      "post": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "发布已探测修订并返回失配规格",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9:._-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedVersion"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483646
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpFulfillmentActivation"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/http-fulfillment/{id}/intake": {
+      "put": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "开启或暂停新订单",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9:._-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedVersion",
+                  "enabled"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483646
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpFulfillmentInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/http-fulfillment/{id}/rewrap": {
+      "post": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "重新封装履约密钥",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128,
+              "pattern": "^[a-zA-Z0-9:._-]+$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedVersion"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483646
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpFulfillmentInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/http-fulfillment/{id}/probe": {
+      "post": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "探测当前草稿（无业务副作用）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "expectedVersion"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483646
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpFulfillmentInstance"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "description": "每管理员 10 分钟最多 5 次"
+          },
+          "502": {
+            "description": "远端探测不可用，响应已脱敏"
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/http-fulfillment/{id}/revisions": {
+      "get": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "列出实例修订",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 30
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "nextCursor"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/HttpFulfillmentRevision"
+                      }
+                    },
+                    "nextCursor": {
+                      "type": "string",
+                      "format": "uuid",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/http-fulfillment/{id}/revisions/{revisionId}": {
+      "get": {
+        "tags": [
+          "Admin Settings"
+        ],
+        "summary": "读取实例修订",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+            }
+          },
+          {
+            "name": "revisionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HttpFulfillmentRevision"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/products/fulfillment-providers": {
+      "get": {
+        "tags": [
+          "Admin Products"
+        ],
+        "summary": "列出可绑定的 HTTP 履约实例（MFA + catalog.write）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "providers"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "providers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/BindableHttpFulfillmentProvider"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/products/{id}/offers": {
+      "post": {
+        "tags": [
+          "Admin Products"
+        ],
+        "summary": "创建平台规格，可为订阅商品绑定 HTTP 履约实例",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/PlatformOfferWrite"
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "externalIntegration": {
+                        "type": "string",
+                        "pattern": "^http_[a-z][a-z0-9_]{0,26}$",
+                        "nullable": true
+                      },
+                      "autoProvision": {
+                        "type": "boolean",
+                        "enum": [
+                          false
+                        ]
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "更新后的规格",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformOfferWriteResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/products/{id}/offers/{offerId}": {
+      "patch": {
+        "tags": [
+          "Admin Products"
+        ],
+        "summary": "编辑规格，修改 HTTP 外发字段须携带 expectedCheckoutVersion",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "offerId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "externalInputKeys": {
+                    "$ref": "#/components/schemas/HttpFulfillmentInputKeys",
+                    "description": "HTTP 规格创建时必填。空数组表示无需外发表单答案。"
+                  },
+                  "expectedCheckoutVersion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 64
+                  },
+                  "price": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                },
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的规格",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlatformOfferWriteResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "缺少管理员权限或 MFA"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
       }
     }
   }
