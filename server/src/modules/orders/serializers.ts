@@ -1,3 +1,4 @@
+import { maskEmail } from '../../lib/email.js'
 import { normalizeOrderStatus } from './statusPolicy.js'
 
 type OrderWithDelivery = {
@@ -337,7 +338,18 @@ export function serializeUserOrderDetail<T extends OrderWithDelivery>(order: T) 
 export function serializeMerchantOrder<T extends OrderWithDelivery>(order: T) {
   // 列表与详情共用：默认剥离表单，详情在调用侧显式回填（履约依据）。
   // P7b：任务行安全投影（徽标 + 脱敏诊断码；leaseToken 等内部字段不透传）。
-  return withProvisionStatusForStaff(omitPurchaseForm(omitDeliveryContent(withProductDisplaySnapshot(normalizeFulfillmentFields(order)))))
+  return withMaskedBuyerEmail(withProvisionStatusForStaff(omitPurchaseForm(omitDeliveryContent(withProductDisplaySnapshot(normalizeFulfillmentFields(order))))))
+}
+
+/**
+ * Merchants identify buyers by order, not address (Owner 2026-11-29). Contact
+ * details a fulfilment needs come from the purchase form; server-side search by
+ * email still matches the full address.
+ */
+function withMaskedBuyerEmail<T extends object>(order: T): T {
+  const user = (order as { user?: { email?: unknown } | null }).user
+  if (!user || typeof user.email !== 'string') return order
+  return { ...order, user: { ...user, email: maskEmail(user.email) } }
 }
 
 export function serializeAdminOrderList<T extends OrderWithDelivery>(order: T) {

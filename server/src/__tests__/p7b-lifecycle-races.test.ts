@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 // 与 p7b-auto-provision.test.ts 同款:只 mock callWebhook,其余保持真实实现。
 vi.mock('../lib/outboundWebhook.js', async importOriginal => {
@@ -6,6 +6,7 @@ vi.mock('../lib/outboundWebhook.js', async importOriginal => {
   return { ...actual, callWebhook: vi.fn() }
 })
 
+import { config } from '../config/index.js'
 import { prisma } from '../lib/prisma.js'
 import {
   api,
@@ -392,6 +393,9 @@ async function seedDegradedTask() {
 
 describe('R2-P2 复审回归:降级邮件的多实例认领', () => {
   it('两个实例并发扫描同一批降级任务:租约 CAS 认领,只发一封', async () => {
+    const notificationEnabled = config.notification.enabled
+    config.notification.enabled = true
+    onTestFinished(() => { config.notification.enabled = notificationEnabled })
     const { orderId } = await seedDegradedTask()
     const sent: MailMessage[] = []
     // 慢投递放大窗口:两路并发都进入扫描,第二路的认领 CAS 必然 count=0。
@@ -408,6 +412,7 @@ describe('R2-P2 复审回归:降级邮件的多实例认领', () => {
     const task = await prisma.provisionTask.findUniqueOrThrow({ where: { orderId } })
     expect(task.merchantNotifiedAt).not.toBeNull()
     expect(task.leaseToken).toBeNull()
+    expect(await prisma.notification.count({ where: { relatedOrderId: orderId, eventType: 'order.provision_delayed_buyer' } })).toBe(1)
   })
 
   it('发送失败不落 merchantNotifiedAt 且定向释放租约,下轮重发成功(P5.5 教训)', async () => {

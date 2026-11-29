@@ -241,8 +241,16 @@ export interface MerchantOrder {
   offerNameSnapshot?: string | null
   /** P4b：下单时冻结的交付字段模板快照;发货按它渲染与校验(商家改模板不影响本单)。 */
   deliveryFieldsSnapshot?: DeliveryField[] | null
+  /** email 已由服务端脱敏（Owner 2026-11-29）。 */
   user?: { id: number; email: string }
-  product?: { id: number; name: string; icon: string; type: string; price?: number; deliveryMode?: string }
+  product?: { id: number; name: string; icon: string; type: string; price?: number; deliveryMode?: string; imageUrl?: string | null }
+  /** 订单行原样透出的履约/争议时限，供订单详情显示「谁在等谁、等到何时」。 */
+  acceptBy?: string | null
+  disputeRespondBy?: string | null
+  remedyNote?: string | null
+  remedyProposedAt?: string | null
+  remedyRespondBy?: string | null
+  disputeEscalatedAt?: string | null
   delivery?: {
     status: string
     publicNote?: string | null

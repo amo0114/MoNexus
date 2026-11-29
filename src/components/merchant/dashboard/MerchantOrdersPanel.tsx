@@ -35,6 +35,8 @@ export interface MerchantOrdersPanelProps {
   todo: MerchantStats['todo'] | undefined
   registry: ConfigRegistry | null
   onOrderAction: (action: MerchantOrderAction, order: MerchantOrder) => void
+  /** Opens the order's detail view (/merchant/orders/:id). */
+  onOpenOrder?: (order: MerchantOrder) => void
   pendingOrderIds?: ReadonlySet<number>
 }
 
@@ -51,6 +53,7 @@ export default function MerchantOrdersPanel({
   todo,
   registry,
   onOrderAction,
+  onOpenOrder,
   pendingOrderIds,
 }: MerchantOrdersPanelProps) {
   return (
@@ -146,7 +149,19 @@ export default function MerchantOrdersPanel({
                   </td>
                   <td className="py-3 px-2.5 text-sm font-medium text-[var(--color-text)] min-w-[150px]" data-label="商品">
                     <div className="flex flex-col max-md:items-end">
-                      <div className="max-w-[220px] line-clamp-2 max-md:text-right" title={o.product?.name}>{o.product?.name}</div>
+                      {onOpenOrder ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenOrder(o)}
+                          className="max-w-[220px] line-clamp-2 text-left max-md:text-right font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline cursor-pointer"
+                          title={`查看订单详情：${o.product?.name ?? ''}`}
+                          data-testid={`merchant-open-order-${o.id}`}
+                        >
+                          {o.product?.name}
+                        </button>
+                      ) : (
+                        <div className="max-w-[220px] line-clamp-2 max-md:text-right" title={o.product?.name}>{o.product?.name}</div>
+                      )}
                       {o.offerNameSnapshot && o.offerNameSnapshot !== '默认规格' && (
                         <div className="mt-0.5 text-xs font-semibold text-[var(--color-text-muted)]">规格：{o.offerNameSnapshot}</div>
                       )}

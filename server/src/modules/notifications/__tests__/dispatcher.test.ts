@@ -187,7 +187,8 @@ describe('NotificationDispatcher.emit', () => {
           deliveryMode: 'instant_inventory',
           productName: 'Secret SKU',
         },
-        context: { deliveryKind: 'instant', content: 'LEAKED-CARD-CODE' },
+        // Untyped callers must still be unable to leak extra keys into the payload.
+        context: { deliveryKind: 'instant', content: 'LEAKED-CARD-CODE' } as { deliveryKind: string },
       }, tx)
     })
     const row = await prisma.notification.findFirst({ where: { recipientUserId: user.id } })
