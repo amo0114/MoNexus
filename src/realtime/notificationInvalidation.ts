@@ -52,6 +52,13 @@ export const EVENT_INVALIDATION_MATRIX: Record<string, { topics: InvalidationTop
   'order.dispute_resolved_buyer': { topics: ['notifications', 'buyer.orders'], toast: { level: 'info' } },
   'order.dispute_resolved_merchant': { topics: ['notifications', 'merchant.orders', 'merchant.stats'], toast: { level: 'info' } },
   'order.closed_buyer': { topics: ['notifications', 'buyer.orders'], toast: { level: 'info' } },
+  'order.closed_merchant': { topics: ['notifications', 'merchant.orders', 'merchant.stats'], toast: { level: 'success' } },
+  'order.remedy_proposed_buyer': { topics: ['notifications', 'buyer.orders'], toast: { level: 'warning' } },
+  'order.remedy_lapsed_buyer': { topics: ['notifications', 'buyer.orders'], toast: { level: 'warning' } },
+  'order.remedy_rejected_merchant': { topics: ['notifications', 'merchant.orders', 'merchant.stats'], toast: { level: 'warning' } },
+  'order.dispute_escalated_buyer': { topics: ['notifications', 'buyer.orders'], toast: { level: 'warning' } },
+  'order.dispute_escalated_merchant': { topics: ['notifications', 'merchant.orders', 'merchant.stats'], toast: { level: 'warning' } },
+  'order.provision_delayed_buyer': { topics: ['notifications', 'buyer.orders'], toast: { level: 'warning' } },
 }
 
 /** Unknown events only invalidate notifications and never toast (NRT-022). */

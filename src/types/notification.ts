@@ -15,6 +15,8 @@ export interface Notification {
   readAt: string | null
   createdAt: string
   payload?: Record<string, unknown> | null
+  /** Product thumbnail of the related order, joined server-side (list responses only). */
+  productImageUrl?: string | null
 }
 
 export interface NotificationListResponse {

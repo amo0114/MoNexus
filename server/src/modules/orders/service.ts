@@ -754,6 +754,7 @@ async function createOrderOnce(
         productNameSnapshot: product.name,
         offerNameSnapshot: offer.name,
         userId,
+        price: order.price,
       })
 
       if (

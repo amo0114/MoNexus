@@ -61,6 +61,26 @@ function serializeNotification(row: {
   }
 }
 
+/**
+ * Thumbnails are joined at read time from the order (never stored in the
+ * notification row, NTF-12): the recipient already sees this image on the order.
+ * Same precedence as the order serializer — the purchase-time snapshot wins.
+ */
+async function productImagesByOrder(rows: Array<{ relatedOrderId: number | null }>): Promise<Map<number, string>> {
+  const orderIds = [...new Set(rows.flatMap(row => (row.relatedOrderId == null ? [] : [row.relatedOrderId])))]
+  if (orderIds.length === 0) return new Map()
+  const orders = await prisma.order.findMany({
+    where: { id: { in: orderIds } },
+    select: { id: true, productImageUrlSnapshot: true, product: { select: { imageUrl: true } } },
+  })
+  const images = new Map<number, string>()
+  for (const order of orders) {
+    const url = order.productImageUrlSnapshot ?? order.product.imageUrl
+    if (url) images.set(order.id, url)
+  }
+  return images
+}
+
 export async function listNotifications(userId: number, params: ListNotificationsParams = {}) {
   const limit = params.limit ?? 20
   const where: Prisma.NotificationWhereInput = {
@@ -106,9 +126,13 @@ export async function listNotifications(userId: number, params: ListNotification
   const hasMore = rows.length > limit
   const page = hasMore ? rows.slice(0, limit) : rows
   const nextCursor = hasMore ? page[page.length - 1]!.id : null
+  const images = await productImagesByOrder(page)
 
   return {
-    notifications: page.map(serializeNotification),
+    notifications: page.map(row => ({
+      ...serializeNotification(row),
+      productImageUrl: row.relatedOrderId == null ? null : images.get(row.relatedOrderId) ?? null,
+    })),
     nextCursor,
     hasMore,
   }

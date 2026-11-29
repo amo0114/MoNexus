@@ -17,10 +17,17 @@ const DISPUTED_ORDER_SELECT = {
   holdingPoints: true, fundsHeld: true, productId: true, offerId: true,
   fulfillmentDeadline: true, disputeRespondBy: true, remedyNote: true, remedyProposedAt: true,
   remedyRespondBy: true, disputeEscalatedAt: true,
+  // Notification copy names the product; without these the snapshot degrades to "商品".
+  orderNo: true, productNameSnapshot: true, offerNameSnapshot: true, price: true,
   delivery: { select: { id: true } },
   externalFulfillmentProvider: true,
   fulfillmentJob: { select: { id: true } },
 } satisfies Prisma.OrderSelect
+
+async function merchantOwnerUserId(tx: Tx, merchantId: number | null): Promise<number | null> {
+  if (merchantId == null) return null
+  return (await tx.merchant.findUnique({ where: { id: merchantId }, select: { userId: true } }))?.userId ?? null
+}
 
 async function lockOrder(tx: Tx, orderId: number) {
   await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`
@@ -70,12 +77,13 @@ export async function proposeRemedyInTx(
   // NULL identifies pre-timer disputes, which remain under administrator arbitration.
   if (!order.disputeRespondBy) throw conflict('该争议由平台裁决，请等待处理结果')
   if (order.disputeRespondBy <= now) throw conflict('争议回应期限已过，请等待系统处理或平台裁决')
+  const remedyRespondBy = new Date(now.getTime() + DISPUTE_RESPONSE_MS)
   await tx.order.update({
     where: { id: orderId },
     data: {
       remedyNote: note.trim(),
       remedyProposedAt: now,
-      remedyRespondBy: new Date(now.getTime() + DISPUTE_RESPONSE_MS),
+      remedyRespondBy,
       disputeRespondBy: null,
     },
   })
@@ -88,6 +96,7 @@ export async function proposeRemedyInTx(
   await NotificationDispatcher.emit({
     type: 'order.remedy_proposed_buyer', recipientUserId: order.userId, recipientRole: 'user',
     order: orderNotificationSnapshot(order), occurrenceKey: now.toISOString(),
+    context: { respondBy: remedyRespondBy, remedyNote: note.trim() },
   }, tx)
 }
 
@@ -137,6 +146,13 @@ export async function answerRemedy(orderId: number, userId: number, accept: bool
         action: 'user.dispute.reject_remedy', publicNote: '买家拒绝补救方案，已提交平台裁决',
       },
     })
+    const merchantUserId = await merchantOwnerUserId(tx, order.merchantId)
+    if (merchantUserId != null) {
+      await NotificationDispatcher.emit({
+        type: 'order.remedy_rejected_merchant', recipientUserId: merchantUserId, recipientRole: 'merchant',
+        order: orderNotificationSnapshot(order), occurrenceKey: order.remedyProposedAt.toISOString(),
+      }, tx)
+    }
   })
 }
 
@@ -179,6 +195,17 @@ export async function applyDueDisputeTimer(orderId: number, now = new Date()): P
         action: 'system.dispute.escalated', publicNote: '商家逾期未回应，已提交平台裁决',
       },
     })
+    const snapshot = orderNotificationSnapshot(order)
+    const occurrenceKey = now.toISOString()
+    await NotificationDispatcher.emit({
+      type: 'order.dispute_escalated_buyer', recipientUserId: order.userId, recipientRole: 'user', order: snapshot, occurrenceKey,
+    }, tx)
+    const merchantUserId = await merchantOwnerUserId(tx, order.merchantId)
+    if (merchantUserId != null) {
+      await NotificationDispatcher.emit({
+        type: 'order.dispute_escalated_merchant', recipientUserId: merchantUserId, recipientRole: 'merchant', order: snapshot, occurrenceKey,
+      }, tx)
+    }
     return 'escalated'
   })
   if (outcome === 'refunded') await afterOrderRefunded(orderId)

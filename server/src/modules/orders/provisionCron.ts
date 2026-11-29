@@ -13,6 +13,7 @@ import {
   signWebhookPayload,
   WEBHOOK_TIMEOUT_MS,
 } from '../../lib/outboundWebhook.js'
+import { NotificationDispatcher, orderNotificationSnapshot } from '../notifications/dispatcher.js'
 import { transitionOrderStatus } from './fulfillment.js'
 import { normalizeOrderStatus } from './statusPolicy.js'
 
@@ -403,6 +404,10 @@ export async function notifyDegradedTasks(): Promise<void> {
             select: {
               id: true,
               orderNo: true,
+              userId: true,
+              merchantId: true,
+              price: true,
+              deliveryModeSnapshot: true,
               productNameSnapshot: true,
               offerNameSnapshot: true,
               product: { select: { name: true } },
@@ -431,9 +436,22 @@ export async function notifyDegradedTasks(): Promise<void> {
       }
       // 成功(或无收件人——落时间戳避免死循环扫描):按 token CAS 标记。
       // 此写失败 → 租约到期重发 = 至少一次语义的重复窗口。
-      await prisma.provisionTask.updateMany({
-        where: { id: candidate.id, leaseToken: token, status: 'degraded', merchantNotifiedAt: null },
-        data: { merchantNotifiedAt: new Date(), leaseToken: null, leaseUntil: null },
+      // 买家站内提示与标记同事务：每个降级任务恰好一条（dedupeKey 兜重放）。
+      await prisma.$transaction(async tx => {
+        const marked = await tx.provisionTask.updateMany({
+          where: { id: candidate.id, leaseToken: token, status: 'degraded', merchantNotifiedAt: null },
+          data: { merchantNotifiedAt: new Date(), leaseToken: null, leaseUntil: null },
+        })
+        if (marked.count !== 1) return
+        const current = await tx.order.findUniqueOrThrow({ where: { id: task.order.id }, select: { status: true } })
+        const orderStatus = normalizeOrderStatus(current.status)
+        if (orderStatus !== 'pending' && orderStatus !== 'processing') return
+        await NotificationDispatcher.emit({
+          type: 'order.provision_delayed_buyer',
+          recipientUserId: task.order.userId,
+          recipientRole: 'user',
+          order: orderNotificationSnapshot(task.order),
+        }, tx)
       })
     } catch (err) {
       logger.warn({ err, taskId: candidate.id }, 'auto-provision degrade mail send failed')

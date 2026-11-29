@@ -70,7 +70,7 @@ it('keeps instant delivery, unknown events and hidden-tab events silent; dispute
   expect(useAppStore.getState().islandNotice).toBeNull()
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
   receive(event(4, 'order.disputed_buyer'))
-  expect(toast).toHaveBeenCalledWith('订单已更新', 'warning')
+  expect(toast).toHaveBeenCalledWith('订单已更新：订单状态有更新', 'warning')
   expect(useAppStore.getState().islandNotice).toBeNull()
 })
 
@@ -83,5 +83,5 @@ it('does not execute stale session actions and falls back on desktop', () => {
   expect(markAsRead).not.toHaveBeenCalled()
   vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: false, media }) as MediaQueryList)
   receive(event(2))
-  expect(toast).toHaveBeenCalledWith('订单已更新', 'success')
+  expect(toast).toHaveBeenCalledWith('订单已更新：订单状态有更新', 'success')
 })

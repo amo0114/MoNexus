@@ -3,6 +3,8 @@
  * Pure-text title/body + relative deeplink only (NTF-12). No HTML/Markdown/images/attachments.
  */
 
+import { BUSINESS_TIME_ZONE } from '../../lib/businessTime.js'
+
 export type NotificationLevel = 'info' | 'success' | 'warning' | 'critical'
 
 export type NotificationTemplate = {
@@ -23,6 +25,14 @@ export type NotificationRenderContext = {
   merchantId?: number | null
   /** instant | manual | faka | auto — selects delivered copy variant */
   deliveryKind?: 'instant' | 'manual' | 'faka' | 'auto' | string
+  /** Points the order cost (refund copy states what comes back). */
+  points?: number | null
+  /** Deadline the recipient must act by (dispute / remedy windows). */
+  respondBy?: Date | null
+  /** Seller's public remedy note; plain text, truncated. */
+  remedyNote?: string | null
+  /** Order status the dispute ended in (dispute_resolved copy). */
+  resolution?: string | null
 }
 
 const SENSITIVE_PAYLOAD_KEYS = new Set([
@@ -43,6 +53,18 @@ const SENSITIVE_PAYLOAD_KEYS = new Set([
   'markdown',
 ])
 
+// Offers created without an explicit name carry this placeholder; it adds noise to copy.
+const DEFAULT_OFFER_NAME = '默认规格'
+
+const deadlineFormat = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: BUSINESS_TIME_ZONE,
+  month: 'numeric',
+  day: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hour12: false,
+})
+
 function truncate(text: string, max: number): string {
   if (text.length <= max) return text
   return `${text.slice(0, max - 1)}…`
@@ -58,18 +80,31 @@ function plainText(value: unknown, max: number): string {
 function productLabel(ctx: NotificationRenderContext): string {
   const name = plainText(ctx.productName, 80) || '商品'
   const offer = plainText(ctx.offerName, 40)
-  return offer ? `${name}（${offer}）` : name
+  return offer && offer !== DEFAULT_OFFER_NAME ? `${name}（${offer}）` : name
+}
+
+function deadlineText(respondBy: Date | null | undefined): string | null {
+  if (!respondBy) return null
+  const part = Object.fromEntries(deadlineFormat.formatToParts(respondBy).map(p => [p.type, p.value]))
+  return `${part.month}月${part.day}日 ${part.hour}:${part.minute}`
+}
+
+function pointsText(points: number | null | undefined): string | null {
+  return Number.isSafeInteger(points) && points! > 0 ? `${points} 积分` : null
 }
 
 function safePayload(ctx: NotificationRenderContext): Record<string, unknown> {
   const payload: Record<string, unknown> = {
     orderId: ctx.orderId,
   }
+  if (ctx.orderNo != null) payload.orderNo = plainText(ctx.orderNo, 50)
   if (ctx.productName != null) payload.productName = plainText(ctx.productName, 100)
   if (ctx.offerName != null) payload.offerName = plainText(ctx.offerName, 80)
   if (ctx.deliveryMode != null) payload.deliveryMode = plainText(ctx.deliveryMode, 40)
   if (ctx.merchantId != null) payload.merchantId = ctx.merchantId
   if (ctx.deliveryKind != null) payload.deliveryKind = plainText(ctx.deliveryKind, 20)
+  if (pointsText(ctx.points)) payload.points = ctx.points
+  if (ctx.respondBy) payload.respondBy = ctx.respondBy.toISOString()
 
   for (const key of Object.keys(payload)) {
     if (SENSITIVE_PAYLOAD_KEYS.has(key)) {
@@ -97,9 +132,17 @@ function merchantOrderLink(orderId: number): string {
   return assertRelativeDeeplink(`/merchant/orders/${orderId}`)
 }
 
+const RESOLUTION_COPY: Record<string, string> = {
+  refunded: '结果：订单已退款',
+  processing: '结果：订单继续履约',
+  delivered: '结果：维持已交付',
+  closed: '结果：订单已结单',
+}
+
 /**
  * Render a Phase 1 notification template. Unknown eventType throws.
  * Title/body are always plain text; payload never includes delivery secrets.
+ * Bodies lead with the product so a list of notifications reads without opening orders.
  */
 export function renderNotification(
   eventType: string,
@@ -110,28 +153,31 @@ export function renderNotification(
     throw new Error('renderNotification requires a positive orderId')
   }
 
-  const orderLabel = plainText(context.orderNo, 50) || '#' + orderId
-  const label = productLabel(context)
+  const label = `「${productLabel(context)}」`
   const payload = safePayload(context)
   const category = 'order'
+  const deadline = deadlineText(context.respondBy)
+  const points = pointsText(context.points)
 
   switch (eventType) {
-    case 'order.remedy_proposed_buyer':
+    case 'order.remedy_proposed_buyer': {
+      const note = plainText(context.remedyNote, 60)
       return {
         title: '请确认订单补救方案',
-        body: `订单 ${orderLabel} 已提出补救方案，请在 48 小时内查看并回应；逾期将视为接受。`,
+        body: `${label}商家提出补救方案${note ? `：${note}` : ''}。请${deadline ? `在 ${deadline} 前` : '在 48 小时内'}回应，逾期视为接受。`,
         payload, deeplink: buyerOrderLink(orderId), level: 'warning', category,
       }
+    }
     case 'order.remedy_lapsed_buyer':
       return {
         title: '补救方案回应期限已过',
-        body: `订单 ${orderLabel} 的补救方案已按逾期规则接受，请查看订单；如有异议请联系平台。`,
+        body: `${label}的补救方案已按逾期规则接受，订单继续处理；如有异议请联系平台。`,
         payload, deeplink: buyerOrderLink(orderId), level: 'warning', category,
       }
     case 'order.created_merchant':
       return {
         title: '新的待处理订单',
-        body: `买家兑换了「${label}」，请尽快处理`,
+        body: `买家兑换了${label}${points ? `（${points}）` : ''}，请尽快处理`,
         payload,
         deeplink: merchantOrderLink(orderId),
         level: 'info',
@@ -141,7 +187,7 @@ export function renderNotification(
     case 'order.processing_buyer':
       return {
         title: '订单处理中',
-        body: `商家正在处理「${label}」订单`,
+        body: `商家已接单，正在处理${label}`,
         payload,
         deeplink: buyerOrderLink(orderId),
         level: 'info',
@@ -157,7 +203,7 @@ export function renderNotification(
       if (kind === 'instant') {
         return {
           title: '订单已交付',
-          body: `「${label}」已交付，可在订单中查看`,
+          body: `${label}已交付，可在订单中查看`,
           payload,
           deeplink: buyerOrderLink(orderId),
           level: 'success',
@@ -167,7 +213,7 @@ export function renderNotification(
       if (kind === 'faka' || kind === 'auto') {
         return {
           title: '订阅已开通',
-          body: `「${label}」已开通成功`,
+          body: `${label}已开通成功，可在订单中查看`,
           payload,
           deeplink: buyerOrderLink(orderId),
           level: 'success',
@@ -176,7 +222,7 @@ export function renderNotification(
       }
       return {
         title: '订单已发货',
-        body: `「${label}」已交付，点击查看内容`,
+        body: `${label}已交付，点击查看内容；确认无误后可确认完成`,
         payload,
         deeplink: buyerOrderLink(orderId),
         level: 'success',
@@ -185,46 +231,84 @@ export function renderNotification(
     }
 
     case 'order.disputed_buyer':
+      return {
+        title: '争议已提交',
+        body: `${label}的争议已提交，商家需${deadline ? `在 ${deadline} 前` : '在规定时间内'}回应，结果会通知你。`,
+        payload, deeplink: buyerOrderLink(orderId), level: 'warning', category,
+      }
     case 'order.disputed_merchant':
       return {
-        title: '订单进入争议',
-        body: `订单 ${orderLabel} 状态更新，请查看`,
+        title: '买家发起了争议',
+        body: `买家对${label}发起争议，请${deadline ? `在 ${deadline} 前` : '尽快'}回应或提出补救方案，逾期将由系统处理。`,
+        payload, deeplink: merchantOrderLink(orderId), level: 'warning', category,
+      }
+
+    case 'order.refunded_buyer':
+      return {
+        title: '订单已退款',
+        body: `${label}已退款${points ? `，${points}已退回你的账户` : '，积分已退回'}`,
+        payload, deeplink: buyerOrderLink(orderId), level: 'info', category,
+      }
+    case 'order.refunded_merchant':
+      return {
+        title: '订单已退款',
+        body: `${label}已退款${points ? `，${points}已退还买家` : '，积分已退还买家'}`,
+        payload, deeplink: merchantOrderLink(orderId), level: 'info', category,
+      }
+
+    case 'order.dispute_resolved_buyer':
+    case 'order.dispute_resolved_merchant': {
+      const outcome = context.resolution ? RESOLUTION_COPY[context.resolution] : undefined
+      return {
+        title: '争议已处理',
+        body: `${label}的争议已处理完毕${outcome ? `，${outcome}` : '，请查看结果'}`,
+        payload,
+        deeplink: eventType.endsWith('_merchant') ? merchantOrderLink(orderId) : buyerOrderLink(orderId),
+        level: 'info',
+        category,
+      }
+    }
+
+    case 'order.closed_buyer':
+      return {
+        title: '订单已完成',
+        body: `${label}订单已完成，感谢你的支持`,
+        payload,
+        deeplink: buyerOrderLink(orderId),
+        level: 'info',
+        category,
+      }
+
+    case 'order.closed_merchant':
+      return {
+        title: '订单已确认完成',
+        body: `${label}订单已完成${points ? `（${points}）` : ''}，将按结算规则入账`,
+        payload, deeplink: merchantOrderLink(orderId), level: 'success', category,
+      }
+
+    case 'order.remedy_rejected_merchant':
+      return {
+        title: '买家拒绝了补救方案',
+        body: `买家未接受${label}的补救方案，争议已提交平台裁决。`,
+        payload, deeplink: merchantOrderLink(orderId), level: 'warning', category,
+      }
+
+    case 'order.dispute_escalated_buyer':
+    case 'order.dispute_escalated_merchant':
+      return {
+        title: '争议已提交平台裁决',
+        body: `${label}的争议逾期未处理，已提交平台裁决，请等待结果。`,
         payload,
         deeplink: eventType.endsWith('_merchant') ? merchantOrderLink(orderId) : buyerOrderLink(orderId),
         level: 'warning',
         category,
       }
 
-    case 'order.refunded_buyer':
-    case 'order.refunded_merchant':
+    case 'order.provision_delayed_buyer':
       return {
-        title: '订单已退款',
-        body: `订单 ${orderLabel} 已退款，积分已返还`,
-        payload,
-        deeplink: eventType.endsWith('_merchant') ? merchantOrderLink(orderId) : buyerOrderLink(orderId),
-        level: 'info',
-        category,
-      }
-
-    case 'order.dispute_resolved_buyer':
-    case 'order.dispute_resolved_merchant':
-      return {
-        title: '争议已处理',
-        body: `订单 ${orderLabel} 的争议已有结果，请查看`,
-        payload,
-        deeplink: eventType.endsWith('_merchant') ? merchantOrderLink(orderId) : buyerOrderLink(orderId),
-        level: 'info',
-        category,
-      }
-
-    case 'order.closed_buyer':
-      return {
-        title: '订单已完成',
-        body: `订单 ${orderLabel}「${label}」已关闭`,
-        payload,
-        deeplink: buyerOrderLink(orderId),
-        level: 'info',
-        category,
+        title: '订单开通遇到问题',
+        body: `${label}自动开通未成功，已转由商家人工处理，请留意订单进展。`,
+        payload, deeplink: buyerOrderLink(orderId), level: 'warning', category,
       }
 
     default:
