@@ -247,11 +247,33 @@ src/modules/catalog/platformFulfillment.xboard.test.ts
 
 最终运行的容器为 `monexus-http-e2e-pg-284462` 和 `monexus-http-e2e-redis-284462`。验收脚本退出时删除容器、SQLite 和临时结果目录。复核时容器列表无该任务实例，worktree 内 API、worker、Vite 和 Python 夹具进程计数为 0。
 
+## 独立审查与最终收口（Milestone 2）
+
+- 2026-11-29 由主控 Agent（Antigravity）独立逐文件审查 `49957de..611ae05` 并完成 `bf8d005f36819d20cdfbbb268171d74736980fc0` 收口（9 个文件 `+114/-22`，后端零改动）：
+  - [P1] `src/components/PurchaseModal.tsx`：修复 `price_changed` 与 `agreement_stale` 重拉预览前过早清空 `lastPreview` 导致并存 HTTP 履约披露变化漏提示、未清二次密码及未重置确认态的问题，同时覆盖非 HTTP ↔ HTTP 切换检测。
+  - [P1] `src/components/catalog/AdminPlatformProductWizard.tsx`：模板属性联动通过 `coerceDeliverySelection` 离开 `manual_service` 时同步清空外部绑定与 `externalInputKeys`。
+  - [P2] `src/components/catalog/AdminOfferManagerModal.tsx`：补充 `providersLoading` 消除编辑已有 HTTP Offer 时「供应商当前不可绑定」误闪烁，并透出商品编辑器加载失败提示。
+  - [P2] `src/components/admin/AdminHttpFulfillmentPanel.tsx` 与 `src/components/admin/AdminFulfillmentReview.tsx`：`probe` 遇 `403` 透出权限/MFA 错误文案；`DeliveryReviewForm` 将 `orderId` 纳入幂等指纹并校验结构化交付合并正文 `≤ 5000` 字符。
+
+### 最终验证记录（`bf8d005f36819d20cdfbbb268171d74736980fc0`）
+
+Node `v22.23.1`、npm `10.9.8`，全部命令均退出 `0`：
+
+| 实际执行命令 | 退出码与证据 |
+|---|---|
+| `OPENSPEC_TELEMETRY=0 npx -y @fission-ai/openspec@2.1.0 validate add-http-fulfillment-v1 --strict` | 0 |
+| `npm run build` | 0（`tsc -b && vite build`） |
+| `npm --prefix server run build` | 0（`tsc` + `check:build`） |
+| `npm run check:architecture`、`npm run test:architecture`、`npm run check:migrations` | 各 0（架构测试 22 例、迁移安全测试 2 例） |
+| `git diff --check 76bc1af..HEAD` | 0 |
+| `npm test` | 0，245 个文件、1996 例通过 |
+| `bash ./scripts/verify-http-fulfillment-e2e.sh` | 0，隔离 PG16 + Redis 7 + API + worker + Vite + Python 供应商，3 条 Playwright 旅程全过（1.5m） |
+
 ## 风险与未验证项
 
-- GitHub `CI OK` 和 Milestone 2 独立审查待执行。
-- 一次进程诊断意外显示了另一测试进程的连接串。后续诊断限于 PID 和状态。
+- GitHub Actions `CI OK`（未 push、未建 PR；按 `AGENTS.md` §5，创建 PR 时需携带 `run-e2e` 标签以触发完整 E2E 流水线）。
+- 一次早先的进程诊断意外显示了另一测试进程的连接串（未落盘）；后续诊断仅限 PID 和状态。
 
 ## 下一步
 
-- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 与商城 OpenAPI 独立审查 `49957de` 后的 Milestone 2 增量。
+- 等待仓库 Owner 明确授权后再执行 push 与创建面向 `develop` 的 PR（带 `run-e2e` 标签）。
