@@ -383,12 +383,39 @@ describe('HTTP fulfillment v1', () => {
     await draft({
       expectedVersion: 2, settings: { ...replacement, baseUrl: provider.baseUrl + '/other' }, credentials,
     }).expect(400)
+    const rotate = (candidate: typeof credentials) => api.post(path + '/rotate-secret').set(auth)
+      .set('Idempotency-Key', randomUUID()).send({ expectedVersion: 2, keyId: 'key-v2', credentials: candidate })
+    if (action === 'rotate-secret') {
+      const rejected = await rotate(credentials).expect(400)
+      expect(rejected.body.error.message).toBe('请使用新的履约密钥')
+    }
     const saved = action === 'draft'
       ? await draft({ expectedVersion: 2, settings: replacement, credentials: rotatedCredentials }).expect(200)
-      : await api.post(path + '/rotate-secret').set(auth).set('Idempotency-Key', randomUUID())
-        .send({ expectedVersion: 2, keyId: 'key-v2', credentials: rotatedCredentials }).expect(200)
+      : await rotate(rotatedCredentials).expect(200)
     expect(saved.body).toMatchObject({ version: 3, activeRevisionId: active.activeRevisionId, tested: false })
     await api.post(path + '/probe').set(auth).send({ expectedVersion: 3 }).expect(200)
+  })
+
+  it('rejects a destination change when the active secret is unreadable', async () => {
+    const provider = await pythonFixture('unreadable-active')
+    const { user: admin } = await createTestUser('http-unreadable-active@test.local', 'pass123', 'admin')
+    const auth = authHeader((await loginAs(admin.email, 'pass123')).accessToken)
+    const original = settings(provider.baseUrl)
+    const command = (input: Parameters<typeof runHttpFulfillmentCommand>[3]) =>
+      runHttpFulfillmentCommand(admin.id, randomUUID(), providerId, input)
+    await command({ action: 'create', input: { settings: original, credentials } })
+    await probeHttpFulfillmentDraft(admin.id, providerId, 1)
+    const active = await command({ action: 'activate', input: { expectedVersion: 1 } })
+    await prisma.integrationConfigRevision.update({
+      where: { id: active.activeRevisionId! }, data: { credentialsCiphertext: 'invalid-ciphertext' },
+    })
+    await api.put(`${integrationRoute}/${providerId}/draft`).set(auth).set('Idempotency-Key', randomUUID()).send({
+      expectedVersion: 2, settings: { ...original, keyId: 'key-v2', baseUrl: provider.baseUrl + '/other' },
+      credentials: rotatedCredentials,
+    }).expect(409)
+    expect(await getHttpFulfillmentInstance(providerId)).toMatchObject({
+      version: active.version, activeRevisionId: active.activeRevisionId, draft: original,
+    })
   })
 
   it('records only a sanitized diagnostic for a failed administrative probe', async () => {
@@ -403,6 +430,42 @@ describe('HTTP fulfillment v1', () => {
     expect(JSON.parse(audit.detail!)).toEqual({ providerId, version: 1, code: 'REMOTE_AUTH' })
   })
 
+  it('commits the original failure audit when the draft changes during probe', async () => {
+    const provider = await pythonFixture('stale-probe')
+    const { user: admin } = await createTestUser('http-stale-probe@test.local', 'pass123', 'admin')
+    const auth = authHeader((await loginAs(admin.email, 'pass123')).accessToken)
+    const path = `${integrationRoute}/${providerId}`
+    const original = settings(provider.baseUrl)
+    await runHttpFulfillmentCommand(admin.id, randomUUID(), providerId, {
+      action: 'create', input: { settings: original, credentials },
+    })
+
+    let enterProbe!: () => void
+    let releaseProbe!: () => void
+    const entered = new Promise<void>(resolve => { enterProbe = resolve })
+    const release = new Promise<void>(resolve => { releaseProbe = resolve })
+    vi.spyOn(protocol, 'probeHttpFulfillment').mockImplementationOnce(async () => {
+      enterProbe()
+      await release
+      return 'REMOTE_AUTH'
+    })
+    const pending = api.post(path + '/probe').set(auth).send({ expectedVersion: 1 }).expect(409).then(response => response)
+    try {
+      await Promise.race([entered, pending.then(() => { throw new Error('Probe finished before the draft changed') })])
+      await api.put(path + '/draft').set(auth).set('Idempotency-Key', randomUUID()).send({
+        expectedVersion: 1, settings: { ...original, label: '并发更新的草稿' },
+      }).expect(200)
+      await api.post(path + '/probe').set(auth).send({ expectedVersion: 2 }).expect(200)
+    } finally {
+      releaseProbe()
+      await pending
+    }
+    expect(await prisma.integrationConfig.findUniqueOrThrow({ where: { key: configKey } }))
+      .toMatchObject({ version: 2, testedVersion: 2 })
+    const failures = await prisma.adminLog.findMany({ where: { adminUserId: admin.id, action: 'http_fulfillment.probe.failed' } })
+    expect(failures.map(row => JSON.parse(row.detail!))).toEqual([{ providerId, version: 1, code: 'REMOTE_AUTH' }])
+  })
+
   it('rejects stale HTTP terms before password verification for purchases and renewals', async () => {
     const provider = await pythonFixture('verify-terms')
     const revision = await storeActive(provider.baseUrl)
@@ -411,11 +474,14 @@ describe('HTTP fulfillment v1', () => {
     const offer = await makeOffer()
     const first = await offerOrder(user.id, offer)
     expect(await processFulfillmentJob(first.job.id)).toBe('delivered')
+    const { idempotencyKey: _key, ...quote } = first.input
+    const missingKey = await api.post('/api/orders').set(auth)
+      .send({ productId: offer.productId, ...quote, renewalOfOrderId: first.order.orderId }).expect(400)
+    expect(missingKey.body.error).toMatchObject({ code: 'BAD_REQUEST', message: expect.stringContaining('Idempotency-Key') })
     const amountKey = 'checkoutVerifyAmountThreshold'
     await prisma.systemConfig.upsert({ where: { key: amountKey }, create: { key: amountKey, value: 100 }, update: { value: 100 } })
     try {
       expect((await getCheckoutPreview(user.id, offer.productId, offer.id)).requiresVerification).toBe(true)
-      const { idempotencyKey: _key, ...quote } = first.input
       const submit = (extra = {}) => api.post('/api/orders').set(auth).set('Idempotency-Key', randomUUID())
         .send({ productId: offer.productId, ...quote, ...extra })
       await submit().expect(401)
@@ -557,7 +623,7 @@ describe('HTTP fulfillment v1', () => {
     expect(await pointState(user.id)).toEqual({ balance: 800, frozenBalance: 200 })
   })
 
-  it('escalates an accepted job after a failed query and allows an operator to record delivery', async () => {
+  it('keeps a job first accepted on its final execute pending until a query needs review', async () => {
     const provider = await pythonFixture('accepted-query')
     await storeActive(provider.baseUrl)
     const { user } = await createTestUser('http-accepted@test.local', 'pass123', 'user', 1000)
@@ -565,18 +631,35 @@ describe('HTTP fulfillment v1', () => {
     const auth = authHeader((await loginAs(admin.email, 'pass123')).accessToken)
     const placed = await offerOrder(user.id, await makeOffer())
     const { orderId } = placed.order
+    const observed = vi.spyOn(protocol, 'observeHttpFulfillment')
+    const { maxAttempts } = placed.job
+    await provider.setFault('unknown')
+    for (let attempts = 1; attempts < maxAttempts; attempts++) {
+      expect(await processFulfillmentJob(placed.job.id)).toBe('retry')
+      expect(await prisma.fulfillmentJob.findUniqueOrThrow({ where: { id: placed.job.id } }))
+        .toMatchObject({ attempts, status: 'pending', remoteAcceptedAt: null, lastError: 'TEMPORARILY_UNKNOWN' })
+      await due(placed.job.id)
+    }
     await provider.setFault('defer')
     expect(await processFulfillmentJob(placed.job.id)).toBe('retry')
     const accepted = await prisma.fulfillmentJob.findUniqueOrThrow({ where: { id: placed.job.id } })
-    expect(accepted).toMatchObject({ attempts: 1, status: 'pending', remoteAcceptedAt: expect.any(Date) })
+    expect(accepted).toMatchObject({ attempts: maxAttempts, status: 'pending', remoteAcceptedAt: expect.any(Date) })
+    expect(accepted.nextAttemptAt.getTime() - accepted.remoteAcceptedAt!.getTime()).toBe(5000)
+    const detail = await api.get(`/api/admin/orders/${orderId}`).set(auth).expect(200)
+    expect(detail.body.fulfillmentReviewActions).not.toContain('confirm_delivered')
     await due(accepted.id)
     expect(await processFulfillmentJob(accepted.id)).toBe('retry')
+    expect(await prisma.fulfillmentJob.findUniqueOrThrow({ where: { id: accepted.id } }))
+      .toMatchObject({ status: 'pending', attempts: maxAttempts, remoteAcceptedAt: accepted.remoteAcceptedAt })
     await provider.setFault('unauthorized')
     await due(accepted.id)
     expect(await processFulfillmentJob(accepted.id)).toBe('reconcile')
     expect(await prisma.fulfillmentJob.findUniqueOrThrow({ where: { id: accepted.id } })).toMatchObject({
-      attempts: 1, remoteAcceptedAt: accepted.remoteAcceptedAt, status: 'needs_reconcile', lastError: 'REMOTE_AUTH',
+      attempts: maxAttempts, remoteAcceptedAt: accepted.remoteAcceptedAt, status: 'needs_reconcile', lastError: 'REMOTE_AUTH',
     })
+    expect(observed.mock.calls.map(([, request]) => request.op)).toEqual([
+      ...Array(maxAttempts).fill('execute'), 'query', 'query',
+    ])
     expect(await pointState(user.id)).toEqual({ balance: 900, frozenBalance: 100 })
     const queue = await api.get('/api/admin/orders').set(auth).query({ fulfillmentReview: 'true' }).expect(200)
     expect(queue.body.items).toEqual(expect.arrayContaining([expect.objectContaining({ id: orderId })]))

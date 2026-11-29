@@ -8,11 +8,15 @@
 
 ### Requirement: 实例与不可变修订
 
-系统 SHALL 保留 `http_` 命名空间，实例以 `http_<slug>` 唯一标识，`slug` 匹配 `^[a-z][a-z0-9_]{0,26}$`，实例不可删除、改名或复用。配置复用 IntegrationConfig 和不可变业务修订。草稿与修订均须严格验证 `protocolVersion: 1`、`label`、`baseUrl`、`keyId`、`supportsCancel`、`allowedInputKeys`。label 最多 60 字符，keyId 匹配 `^[A-Za-z0-9._-]{1,64}$`。白名单按 ASCII 升序保存，最多 16 个不同的 `^[A-Za-z][A-Za-z0-9_]{0,31}$` 键。凭据为 64 位小写十六进制字符串，按草稿或正式修订 ID 加密；换地址（含路径）或密钥须用从未发布的 keyId 并重新探测。旧草稿密文不可读时，可提交从未发布的新 keyId 和密钥恢复。能够读取活动密钥时，仍须禁止将其带到新地址。重新封装不改变业务修订。
+系统 SHALL 保留 `http_` 命名空间，实例以 `http_<slug>` 唯一标识，`slug` 匹配 `^[a-z][a-z0-9_]{0,26}$`，实例不可删除、改名或复用。配置复用 IntegrationConfig 和不可变业务修订。草稿与修订均须严格验证 `protocolVersion: 1`、`label`、`baseUrl`、`keyId`、`supportsCancel`、`allowedInputKeys`。label 最多 60 字符，keyId 匹配 `^[A-Za-z0-9._-]{1,64}$`。白名单按 ASCII 升序保存，最多 16 个不同的 `^[A-Za-z][A-Za-z0-9_]{0,31}$` 键。凭据为 64 位小写十六进制字符串，按草稿或正式修订 ID 加密；换地址（含路径）或密钥须用从未发布的 keyId 并重新探测。旧草稿密文不可读时，可提交从未发布的新 keyId 和密钥恢复。新地址与活动地址不同，须先确认活动密钥可读且与新密钥不同。通过轮换恢复损坏草稿时，新密钥须与可读的活动密钥不同。重新封装不改变业务修订。
 
 #### Scenario: 独立发布与开关
 - **WHEN** 管理员创建实例、更新草稿、在事务外探测并发布
 - **THEN** 初始版本为 1 且暂停接单，探测只在草稿版本和 ID 未变时记为成功，发布保留开关，显式接单变更只影响该实例新结账。
+
+#### Scenario: 探测期间草稿并发变更
+- **WHEN** 探测失败且回锁时草稿版本或 ID 已变更
+- **THEN** 提交原草稿版本及脱敏失败诊断的审计记录，保持测试版本，返回 409。
 
 #### Scenario: 任务冻结和前缀冲突
 - **WHEN** HTTP 订单创建或应用新迁移
@@ -33,6 +37,10 @@ Host SHALL 请求规范化地址加 `/v1/probe|execute|query|cancel`；URL 先�
 ### Requirement: 通用工作进程和定向裁决
 
 Host SHALL 在 worker/all 角色运行单一轮询器，api 角色不进行业务外呼。任务在 Order → Job 锁序下认领和用租约令牌写回；execute 受最大次数约束，首次验证 processing 后写入 remoteAcceptedAt，从此仅 query/cancel。重试始终使用冻结修订，不读取当前接单开关，本地修订损坏记 CONFIG_UNAVAILABLE 并延迟，仅本地未开始外呼的情况可免计执行次数。远端诊断码不改变既有派发事实。已受理任务查询结果未知、找不到，或受理满 30 分钟仍在处理中，进入 needs_reconcile，继续按五分钟间隔核对。停机停止认领并等待在途任务写回。
+
+#### Scenario: 最后一次执行收到受理
+- **WHEN** 待处理任务的最后一次 execute 首次收到已验证的 processing，且买家尚未申请取消
+- **THEN** 保持 pending，按 retryAfterMs（如有）调度首次 query。之后的 processing 在受理窗口内仍保持 pending，人工交付守卫继续拒绝补录。
 
 #### Scenario: 独立收敛与迟到成功
 - **WHEN** 实例暂停、凭据轮换、订单取消或供应商迟到返回成功

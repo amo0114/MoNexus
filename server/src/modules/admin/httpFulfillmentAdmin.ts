@@ -170,12 +170,16 @@ async function draftData(tx: Tx, row: IntegrationConfig, settings: HttpFulfillme
     }
   }
 
-  // A series of draft edits cannot carry a readable active secret to another destination.
   if (row.activeRevisionId) {
     const active = await tx.integrationConfigRevision.findUniqueOrThrow({ where: { id: row.activeRevisionId } })
-    if (settingsOrNull(active.settings)?.baseUrl !== settings.baseUrl) {
+    const activeAddressDiffers = settingsOrNull(active.settings)?.baseUrl !== settings.baseUrl
+    const recoveringRotation = rotate && previousCredentials === null
+    if (activeAddressDiffers || recoveringRotation) {
       const activeCredentials = decodeHttpFulfillmentCredentialsOrNull(active)
-      if (activeCredentials?.secret === credentials.secret) throw badRequest('更换履约地址需要新的凭据')
+      if (activeAddressDiffers && !activeCredentials) throw conflict('活动履约凭据不可用，恢复后才能更换履约地址')
+      if (activeCredentials?.secret === credentials.secret) {
+        throw badRequest(activeAddressDiffers ? '更换履约地址需要新的凭据' : '请使用新的履约密钥')
+      }
     }
   }
   const draftRevisionId = randomUUID()
@@ -355,12 +359,13 @@ export async function probeHttpFulfillmentDraft(actor: number, providerId: strin
   const result = await prisma.$transaction(async tx => {
     await lockHttpFulfillmentConfig(tx, key, true)
     const latest = await requireRow(tx, key)
-    requireIntegrationVersion(latest, expectedVersion)
-    if (latest.draftRevisionId !== row.draftRevisionId) throw conflict('草稿已被更新，请重新探测')
-    await audit(tx, actor, providerId, diagnostic === null ? 'probe.succeeded' : 'probe.failed', row.version, undefined, diagnostic ?? undefined)
+    if (diagnostic !== null) await audit(tx, actor, providerId, 'probe.failed', row.version, undefined, diagnostic)
+    if (latest.version !== expectedVersion || latest.draftRevisionId !== row.draftRevisionId) return 'stale' as const
     if (diagnostic !== null) return null
+    await audit(tx, actor, providerId, 'probe.succeeded', row.version)
     return rowDto(await tx.integrationConfig.update({ where: { key }, data: { testedVersion: latest.version } }))
   })
+  if (result === 'stale') throw conflict('草稿已被更新，请重新探测')
   if (!result) throw new HttpError(502, 'INTERNAL_SERVER_ERROR', '远端探测失败，请检查地址、协议和凭据')
   return result
 }

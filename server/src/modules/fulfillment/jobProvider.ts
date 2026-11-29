@@ -209,11 +209,15 @@ async function applyObservation(claimed: Claimed, result: Awaited<ReturnType<typ
     // Keep the locally actionable queue code reserved for failed local resolution.
     if (code === 'CONFIG_UNAVAILABLE' && !configurationUnavailable) code = 'REMOTE_CONFIG_UNAVAILABLE'
     const attempts = configurationUnavailable && claimed.mode === 'execute' ? job.attempts - 1 : job.attempts
+    const http = isHttpFulfillmentProvider(job.providerId)
+    const firstProcessing = http && observation.kind === 'processing' && job.remoteAcceptedAt === null
+    const newlyAccepted = claimed.mode === 'execute' && firstProcessing
     const acceptedNeedsReview = claimed.mode === 'query' && job.remoteAcceptedAt !== null
       && (observation.kind !== 'processing'
         || now.getTime() - job.remoteAcceptedAt.getTime() >= HTTP_ACCEPTED_PROCESSING_LIMIT_MS)
-    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || attempts >= job.maxAttempts || acceptedNeedsReview
-    const cooldown = configurationUnavailable || (exhausted && isHttpFulfillmentProvider(job.providerId))
+    const attemptLimitReached = job.remoteAcceptedAt === null && !newlyAccepted && attempts >= job.maxAttempts
+    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || attemptLimitReached || acceptedNeedsReview
+    const cooldown = configurationUnavailable || (exhausted && http)
       ? RECONCILE_COOLDOWN_MS
       : observation.kind === 'processing' ? observation.retryAfterMs : undefined
     await tx.fulfillmentJob.update({
@@ -223,9 +227,7 @@ async function applyObservation(claimed: Claimed, result: Awaited<ReturnType<typ
         attempts,
         lastError: code.slice(0, 64),
         ...(exhausted ? { status: 'needs_reconcile' } : {}),
-        ...(isHttpFulfillmentProvider(job.providerId) && observation.kind === 'processing' && !job.remoteAcceptedAt
-          ? { remoteAcceptedAt: now }
-          : {}),
+        ...(firstProcessing ? { remoteAcceptedAt: now } : {}),
         ...(cooldown != null ? { nextAttemptAt: new Date(now.getTime() + cooldown) } : {}),
       },
     })
