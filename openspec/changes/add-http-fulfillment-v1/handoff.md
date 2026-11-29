@@ -3,9 +3,10 @@
 - Spec / 契约：[proposal](proposal.md)、[design](design.md)、[行为规格](specs/http-fulfillment-v1/spec.md)、[tasks](tasks.md)
 - `76bc1af..34b1cfc` 的双路独立审查结论为 `REQUEST_CHANGES`，包含 2 项 P0、5 项 P1、4 项 P2。修复增量为 `34b1cfc..a81e956`。
 - 第二轮独立复审覆盖 `76bc1af..3f2873d`，剩余 2 项 P1、3 项 P2。修复增量为 `3f2873d..9351ee1`。
+- 第三轮独立复审覆盖 `76bc1af..1a2157a`，结论为 `REQUEST_CHANGES`，剩余 1 项 P1、3 项 P2。修复增量为 `1a2157a..96356fc`。
 - 当前实施会话负责写入（2026-11-29）。分支为 `t3/add-http-fulfillment-v1`，worktree 为 `/root/.t3/worktrees/MoNexus-new/t3-b32b0d50-8d1845445d224dc6`。
-- 最新后端和验收快照为 `9351ee1d49053303347ef3119ff54d04a8bc3a9b`，交接提交仅更新本文。
-- 第二轮使用独立容器 `monexus-http-round2-t3b32b-pg`（PG16，loopback 32778）和 `monexus-http-round2-t3b32b-redis`（Redis 7，loopback 32779）。集成测试库为 `monexus_test_http_round2`，独立 core 发行验收库为 `monexus_test_http_round2_core`，同库测试串行。
+- 最新后端和集成验收快照为 `ec4b63eab69c75042f594ff68923ab1a6ec33349`，后续提交更新 OpenSpec 场景和交接记录。
+- 第三轮使用独立容器 `monexus-http-round3-t3b32b-pg`（PG16，loopback 32780）和 `monexus-http-round3-t3b32b-redis`（Redis 7，loopback 32781）。集成测试库为 `monexus_test_http_round3`，独立 core 发行验收库为 `monexus_test_http_round3_core`，同库测试串行。
 
 ## 已完成
 
@@ -159,6 +160,45 @@ REDIS_ENABLED=false npm --prefix server test -- \
 
 已确认两个临时容器均由 Docker 移除，临时连接配置和 Vitest 配置已删除。
 
+## 第三轮审查修复
+
+- `c48a470` 在实例锁内检查同实例全部已发布修订。拒绝将已发布密钥带到其他规范化地址，无法读取跨地址历史凭据时返回 409。覆盖退役密钥复用、历史密文损坏、普通同址恢复和使用新密钥换址。
+- `ec4b63e` 对齐旧版建品供应商 ID 和 Offer SKU 的 ASCII 校验及小写归一化。两个创建入口的 OpenAPI 拒绝非法保留 ID、孤立 SKU 和非法字符，接受 trim 后合法的 64 字符 SKU。PATCH 契约枚举可写字段并要求修改外发字段时提供结账版本，运行时缺版本返回 409。
+- `96356fc` 将历史凭据规则写为独立 OpenSpec 场景。
+
+### 第三轮验证记录
+
+后端和签名验证使用 `ec4b63eab69c75042f594ff68923ab1a6ec33349`、Node `v22.23.1`、npm `10.9.8`。Vitest 临时配置 `vitest.http-round3.local.config.ts` 继承仓库配置并设置 `envDir: false`。运行时设置 `DOTENV_CONFIG_PATH=/dev/null`。
+
+真实 Redis 回归沿用[第一轮验证](#第一轮审查修复验证记录)的 34 个测试文件，并追加以下文件。
+
+```text
+src/__tests__/offers.test.ts
+src/__tests__/admin-product-audit.test.ts
+src/__tests__/admin-product-delivery.test.ts
+src/modules/admin/offer-v2.test.ts
+src/modules/catalog/adminPublicationRoutes.test.ts
+src/modules/catalog/deliveryFileOwnership.test.ts
+src/modules/catalog/offerWriteInvalidation.test.ts
+src/modules/catalog/platformFulfillment.xboard.test.ts
+```
+
+| 命令 | 退出码与证据 |
+|---|---|
+| `OPENSPEC_TELEMETRY=0 npx -y @fission-ai/openspec@2.1.0 validate add-http-fulfillment-v1 --strict` | `96356fc` 上退出 0 |
+| `npm --prefix server run build` | 0 |
+| `npm run check:architecture`、`npm run test:architecture` | 各 0，架构测试 22 例 |
+| `npm run check:migrations`、`git diff --check 76bc1af..HEAD` | 各 0 |
+| `npm --prefix server run db:migrate:deploy` | 0，空 PG16 测试库应用 129 项迁移 |
+| `REDIS_ENABLED=true REQUIRE_REAL_REDIS_TESTS=true npm --prefix server test -- --config vitest.http-round3.local.config.ts --reporter=dot <上述文件清单>` | 0，42 个文件、455 例通过 |
+| `REDIS_ENABLED=false npm --prefix server test -- --config vitest.http-round3.local.config.ts --reporter=dot src/__tests__/paid-reset-checkout.test.ts` | 0，1 个文件、19 例通过 |
+| 参考目录中 `python3 -m unittest test_vectors.py`、`node --test signature.test.mjs`、`go test signature.go signature_test.go` | 各 0 |
+| `npm --prefix server run package:fulfillment -- <临时发行目录>`、`node scripts/package-fulfillment-web.mjs <临时发行目录>`、`node server/scripts/verify-fulfillment-release.mjs <临时发行目录>` | 各 0，119 项独立 core 迁移以及购买、交付、退款和 API/worker 热挂载与停用通过 |
+
+定向契约首跑的两条成功用例复用了数据库要求唯一的 SKU。改用不同 SKU 后，契约复跑退出 0。OpenSpec 首次严格校验因需求正文超过 500 字符退出 1，拆为独立场景后退出 0。
+
+验收完成后立即执行 `docker rm -f monexus-http-round3-t3b32b-pg monexus-http-round3-t3b32b-redis`，退出 0。已确认两个容器均移除，临时连接配置与 Vitest 配置已删除。
+
 ## 风险与未验证项
 
 - GitHub `CI OK`、独立复审和 Milestone 2 浏览器验收待执行。
@@ -166,4 +206,4 @@ REDIS_ENABLED=false npm --prefix server test -- \
 
 ## 下一步
 
-- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 独立复审 `3f2873d` 之后的修复。
+- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 独立复审 `1a2157a` 之后的修复。
