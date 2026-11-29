@@ -2,9 +2,10 @@
 
 - Spec / 契约：[proposal](proposal.md)、[design](design.md)、[行为规格](specs/http-fulfillment-v1/spec.md)、[tasks](tasks.md)
 - `76bc1af..34b1cfc` 的双路独立审查结论为 `REQUEST_CHANGES`，包含 2 项 P0、5 项 P1、4 项 P2。修复增量为 `34b1cfc..a81e956`。
+- 第二轮独立复审覆盖 `76bc1af..3f2873d`，剩余 2 项 P1、3 项 P2。修复增量为 `3f2873d..9351ee1`。
 - 当前实施会话负责写入（2026-11-29）。分支为 `t3/add-http-fulfillment-v1`，worktree 为 `/root/.t3/worktrees/MoNexus-new/t3-b32b0d50-8d1845445d224dc6`。
-- 审查修复的后端及验收快照为 `a81e9563facb03fbf7f65c28cfc574e49b798f22`。
-- 本轮使用独立容器 `monexus-http-review-t3b32b-pg`（PG16，loopback 32776）和 `monexus-http-review-t3b32b-redis`（Redis 7，loopback 32777）。集成测试库为 `monexus_test_http_review`，独立 core 发行验收库为 `monexus_test_http_review_final_core_clean`，同库测试串行。
+- 最新后端和验收快照为 `9351ee1d49053303347ef3119ff54d04a8bc3a9b`，交接提交仅更新本文。
+- 第二轮使用独立容器 `monexus-http-round2-t3b32b-pg`（PG16，loopback 32778）和 `monexus-http-round2-t3b32b-redis`（Redis 7，loopback 32779）。集成测试库为 `monexus_test_http_round2`，独立 core 发行验收库为 `monexus_test_http_round2_core`，同库测试串行。
 
 ## 已完成
 
@@ -87,7 +88,7 @@ REDIS_ENABLED=true npm --prefix server test -- --config vitest.http-fulfillment.
 3. 第三组退出 0，3 个文件 15 例通过（`42744d8`），覆盖真实 Python、API/worker 双进程、积分冻结与核对交付、真实 Redis 失效丢失和商城 OpenAPI。
 4. 第四组退出 0，1 个文件 22 例通过（`2f26aef`）。
 
-## 审查修复验证记录
+## 第一轮审查修复验证记录
 
 以下检查使用 `a81e9563facb03fbf7f65c28cfc574e49b798f22`、Node `v22.23.1`、npm `10.9.8`。临时 Vitest 配置继承仓库配置并设置 `envDir: false`。运行时设置 `DOTENV_CONFIG_PATH=/dev/null`。
 
@@ -135,6 +136,29 @@ REDIS_ENABLED=false npm --prefix server test -- \
 - 关闭 Redis 的标准兼容组退出 0，1 个文件、19 例通过。
 - 临时 PG16 和 Redis 7 容器均已移除，临时连接配置和 Vitest 配置已删除。
 
+## 第二轮审查修复
+
+- `441a133` 保留最后一次执行首次受理后的 pending 状态，直到取消、查询结果不确定或处理超时。活动凭据不可读时拒绝换地址，恢复性轮换核对可读的活动密钥，过期探测保留原版本失败审计。测试覆盖前两次返回 unknown、随后处理中的查询、人工补录守卫、并发探测以及续费缺幂等键返回 400。
+- `9351ee1` 对齐新旧建品请求和实际服务。V2 接收首尾空白和 ASCII 大小写，在服务端转换为小写。非 HTTP 规格拒绝外发字段。正反样本均通过真实后台路由及 OpenAPI 校验。
+
+### 第二轮验证记录
+
+使用 `9351ee1d49053303347ef3119ff54d04a8bc3a9b`、Node `v22.23.1`、npm `10.9.8`。临时 Vitest 配置为 `vitest.http-round2.local.config.ts`，继承仓库配置并设置 `envDir: false`，运行时设置 `DOTENV_CONFIG_PATH=/dev/null`。后端回归沿用[第一轮验证](#第一轮审查修复验证记录)的 34 个真实 Redis 文件和 1 个关闭 Redis 的文件。
+
+| 命令 | 退出码与证据 |
+|---|---|
+| `OPENSPEC_TELEMETRY=0 npx -y @fission-ai/openspec@2.1.0 validate add-http-fulfillment-v1 --strict` | 0 |
+| `npm --prefix server run build` | 0 |
+| `npm run check:architecture`、`npm run test:architecture` | 各 0，架构测试 22 例 |
+| `npm run check:migrations`、`git diff --check`、`git diff --check 3f2873d..HEAD` | 各 0 |
+| `npm --prefix server run db:migrate:deploy` | 0，空 PG16 测试库按完整历史应用 129 项迁移 |
+| `REDIS_ENABLED=true REQUIRE_REAL_REDIS_TESTS=true npm --prefix server test -- --config vitest.http-round2.local.config.ts --reporter=dot <第一轮真实 Redis 文件清单>` | 0，34 个文件、405 例通过 |
+| `REDIS_ENABLED=false npm --prefix server test -- --config vitest.http-round2.local.config.ts --reporter=dot src/__tests__/paid-reset-checkout.test.ts` | 0，1 个文件、19 例通过 |
+| 参考目录中 `python3 -m unittest test_vectors.py`、`node --test signature.test.mjs`、`go test signature.go signature_test.go` | 各 0 |
+| `npm --prefix server run package:fulfillment -- <临时发行目录>`、`node scripts/package-fulfillment-web.mjs <临时发行目录>`、`node server/scripts/verify-fulfillment-release.mjs <临时发行目录>` | 各 0，119 项独立 core 迁移通过，覆盖购买、交付、退款和 API/worker 热挂载及停用 |
+
+已确认两个临时容器均由 Docker 移除，临时连接配置和 Vitest 配置已删除。
+
 ## 风险与未验证项
 
 - GitHub `CI OK`、独立复审和 Milestone 2 浏览器验收待执行。
@@ -142,4 +166,4 @@ REDIS_ENABLED=false npm --prefix server test -- \
 
 ## 下一步
 
-- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 独立复审 `34b1cfc` 之后的修复。
+- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 独立复审 `3f2873d` 之后的修复。
