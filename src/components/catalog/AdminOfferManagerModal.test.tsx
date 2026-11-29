@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   patchPlatformOffer: vi.fn(),
   uploadDeliveryFile: vi.fn(),
   getAdminProductEditor: vi.fn(),
+  providers: vi.fn(),
 }))
 
 vi.mock('../../stores/appStore', () => ({
@@ -30,6 +31,8 @@ vi.mock('../../api/admin', () => ({
   makeDefaultAdminOffer: mocks.makeDefaultAdminOffer,
   restoreAdminOffer: mocks.restoreAdminOffer,
 }))
+
+vi.mock('../../api/adminCatalogV2', () => ({ listBindableHttpFulfillmentProviders: mocks.providers }))
 
 vi.mock('../../api/adminOffers', () => ({
   createPlatformOffer: mocks.createPlatformOffer,
@@ -170,4 +173,64 @@ describe('AdminOfferManagerModal', () => {
     expect(screen.queryByTestId('admin-offer-form-stock-mode')).toBeNull()
     expect(screen.queryByTestId('admin-offer-form-fixed-content')).toBeNull()
   })
+  it('creates a platform subscription with an explicit empty forwarding list', async () => {
+    mocks.getAdminProductEditor.mockResolvedValue({ product: {
+      merchantId: null, templateKey: 'subscription', templateVersion: 1,
+      purchaseForm: [{ key: 'account', label: '游戏账号' }, { key: 'other', label: '内部字段' }],
+    }, offers: [] })
+    mocks.providers.mockResolvedValue([{ id: 'http_game', label: '游戏供应商', allowedInputKeys: ['account'] }])
+    render(<AdminOfferManagerModal product={product} onClose={vi.fn()} onChanged={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('admin-offer-create'))
+    fireEvent.change(screen.getByTestId('admin-offer-form-name'), { target: { value: '订阅月卡' } })
+    fireEvent.change(screen.getByTestId('admin-offer-form-price'), { target: { value: '20' } })
+    fireEvent.change(screen.getByTestId('admin-offer-form-delivery-mode'), { target: { value: 'manual_service' } })
+    await screen.findByRole('option', { name: '游戏供应商' })
+    fireEvent.change(screen.getByLabelText('HTTP 履约供应商'), { target: { value: 'http_game' } })
+    expect(screen.getByLabelText('游戏账号')).not.toBeChecked()
+    expect(screen.queryByLabelText('内部字段')).not.toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText('供应商 SKU'), { target: { value: 'month' } })
+    fireEvent.click(screen.getByTestId('admin-offer-form-save'))
+    await waitFor(() => expect(mocks.createPlatformOffer).toHaveBeenCalledWith(7, expect.objectContaining({
+      externalIntegration: 'http_game', externalSku: 'month', externalInputKeys: [],
+    })))
+  })
+
+  it('uses the editor version to patch HTTP fields and requires refresh on a stale version', async () => {
+    const httpOffer = { id: 1, name: '月卡', price: 20, deliveryMode: 'manual_service', stockMode: 'unlimited',
+      externalIntegration: 'http_game', externalSku: 'month', externalInputKeys: ['obsolete'] }
+    const dto = (checkoutVersion: string) => ({ product: {
+      merchantId: null, templateKey: 'subscription', templateVersion: 1, purchaseForm: [{ key: 'account', label: '游戏账号' }],
+    }, offers: [{ ...httpOffer, checkoutVersion }] })
+    mocks.getAdminProductEditor.mockResolvedValueOnce(dto('old-version')).mockResolvedValueOnce(dto('new-version'))
+    mocks.providers.mockResolvedValue([{ id: 'http_game', label: '游戏供应商', allowedInputKeys: ['account'] }])
+    mocks.patchPlatformOffer.mockRejectedValueOnce({ response: { data: { error: { code: 'CHECKOUT_CHANGED' } } } })
+    render(<AdminOfferManagerModal product={{ ...product, offers: [httpOffer] }} onClose={vi.fn()} onChanged={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('admin-offer-edit-1'))
+    fireEvent.click(await screen.findByRole('button', { name: '移除不可用字段' }))
+    fireEvent.click(screen.getByLabelText('游戏账号'))
+    fireEvent.click(screen.getByTestId('admin-offer-form-save'))
+    fireEvent.click(await screen.findByRole('button', { name: '刷新最新规格' }))
+    fireEvent.click(await screen.findByRole('button', { name: '移除不可用字段' }))
+    fireEvent.click(screen.getByTestId('admin-offer-form-save'))
+    await waitFor(() => expect(mocks.patchPlatformOffer).toHaveBeenCalledTimes(2))
+    expect(mocks.patchPlatformOffer).toHaveBeenNthCalledWith(1, 7, 1,
+      expect.objectContaining({ expectedCheckoutVersion: 'old-version', externalInputKeys: ['account'] }))
+    expect(mocks.patchPlatformOffer.mock.calls[0][2]).not.toHaveProperty('deliveryMode')
+    expect(mocks.patchPlatformOffer).toHaveBeenNthCalledWith(2, 7, 1,
+      expect.objectContaining({ expectedCheckoutVersion: 'new-version', externalInputKeys: [] }))
+  })
+
+  it('does not show the unbindable warning while HTTP providers are loading or failed to load', async () => {
+    const httpOffer = { id: 1, name: '月卡', price: 20, deliveryMode: 'manual_service', stockMode: 'unlimited',
+      externalIntegration: 'http_game', externalSku: 'month', externalInputKeys: [] }
+    mocks.getAdminProductEditor.mockResolvedValue({ product: {
+      merchantId: null, templateKey: 'subscription', templateVersion: 1, purchaseForm: [],
+    }, offers: [{ ...httpOffer, checkoutVersion: 'v1' }] })
+    mocks.providers.mockRejectedValueOnce(new Error('network'))
+    render(<AdminOfferManagerModal product={{ ...product, offers: [httpOffer] }} onClose={vi.fn()} onChanged={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('admin-offer-edit-1'))
+    expect(await screen.findByText('HTTP 履约供应商加载失败，请重新打开规格编辑。')).toBeInTheDocument()
+    expect(screen.queryByText('供应商当前不可绑定，外发字段暂不可修改。')).not.toBeInTheDocument()
+  })
+
 })

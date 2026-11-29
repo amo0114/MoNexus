@@ -1,3 +1,5 @@
+import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
+import { assertHttpPurchaseFormKeys } from '../fulfillment/http/runtime.js'
 import { setCommercialActor } from '../catalog/offerRevisions.js'
 import { assertOriginalPrice } from '../catalog/offerPolicy.js'
 import { Prisma } from '@prisma/client'
@@ -85,6 +87,7 @@ export async function createProduct(adminUserId: number, data: CreateProductInpu
     fixedContentType,
   })
 
+  if (isHttpFulfillmentProvider(data.externalIntegration)) throw badRequest('请使用订阅商品向导创建 HTTP 履约规格')
   const faka = normalizeExternalOfferBinding({
     externalIntegration: data.externalIntegration,
     externalSku: data.externalSku,
@@ -255,6 +258,11 @@ export async function updateProduct(adminUserId: number, id: number, data: Updat
     // SPEC-CATALOG-VIS-001 §4.5（P1.5-A）：与商家编辑同一把商品行锁，
     // 保证「写商品 + 递增公开版本 + 重置准入」原子且串行。
     await lockProductRow(tx, id)
+    if (data.purchaseForm !== undefined) await assertHttpPurchaseFormKeys(tx, id, data.purchaseForm)
+    if (isHttpFulfillmentProvider(defaultOfferForFaka.externalIntegration)
+      && ('deliveryMode' in data || 'fixedContent' in data || 'fixedContentType' in data || 'stockMode' in data)) {
+      throw badRequest('HTTP 履约规格不能从商品级接口改写履约配置')
+    }
     // SPEC-CATALOG-VIS-001 §4.4（P1.5-A 复审）：**写前**判定（写入后比较
     // 读到的是新值）。分类变更走局部变量 categoryPatch，显式并入。
     const adminProductWriteData: Record<string, unknown> = {

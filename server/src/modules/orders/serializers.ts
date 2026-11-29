@@ -1,4 +1,5 @@
 import { maskEmail } from '../../lib/email.js'
+import { canConfirmExternalDelivery } from '../fulfillment/reviewEligibility.js'
 import { normalizeOrderStatus } from './statusPolicy.js'
 
 type OrderWithDelivery = {
@@ -267,13 +268,15 @@ function taskDiagnostics(kind: 'xboard' | 'plugin', task: TaskDiagnosticsShape |
  */
 export function fulfillmentReviewActions(order: {
   status?: unknown
-  delivery?: { id?: unknown } | null
+  delivery?: unknown
+  deliveryFieldsSnapshot?: unknown
+  optionalFakaTaskPresent?: boolean
   cancelRequestedAt?: unknown
   externalFulfillmentProvider?: string | null
   fakaBridgeTask?: TaskDiagnosticsShape | null
   fulfillmentJob?: TaskDiagnosticsShape | null
   provisionTask?: { status?: string; leaseUntil?: Date | null } | null
-}): Array<'recheck_cancel' | 'confirm_cancelled'> {
+}): Array<'recheck_cancel' | 'confirm_cancelled' | 'confirm_delivered'> {
   if (!['pending', 'processing'].includes(String(order.status)) || order.delivery) return []
   if (!order.cancelRequestedAt && !order.externalFulfillmentProvider && !order.fakaBridgeTask && !order.fulfillmentJob && !order.provisionTask) return []
   const tasks = [order.fakaBridgeTask, order.fulfillmentJob, order.provisionTask]
@@ -281,7 +284,12 @@ export function fulfillmentReviewActions(order: {
     && (!order.externalFulfillmentProvider || order.externalFulfillmentProvider === order.fulfillmentJob?.providerId)
     && order.fulfillmentJob?.status !== 'succeeded' && order.provisionTask?.status !== 'succeeded'
     && !tasks.some(task => task?.leaseUntil != null && task.leaseUntil > new Date())
-  return canConfirm ? ['recheck_cancel', 'confirm_cancelled'] : ['recheck_cancel']
+  return [
+    'recheck_cancel',
+    ...(canConfirm ? ['confirm_cancelled' as const] : []),
+    ...(canConfirmExternalDelivery({ ...order, fakaBridgeTask: order.fakaBridgeTask || order.optionalFakaTaskPresent })
+      ? ['confirm_delivered' as const] : []),
+  ]
 }
 type ProductWithCatalogLink = {
   externalCatalogLink?: unknown
@@ -293,8 +301,9 @@ function withExternalFulfillmentForStaff<T extends Record<string, unknown>>(orde
     fulfillmentJob?: ({ id: number } & TaskDiagnosticsShape) | null
     offer?: { externalIntegration: string | null } | null
     product?: ProductWithCatalogLink | null
+    optionalFakaTaskPresent?: boolean
   }
-  const { fakaBridgeTask, fulfillmentJob, offer, product, externalFulfillmentProvider, ...rest } = raw
+  const { fakaBridgeTask, fulfillmentJob, offer, product, externalFulfillmentProvider, optionalFakaTaskPresent, ...rest } = raw
 
   let nextProduct = product
   if (product) {
@@ -314,6 +323,7 @@ function withExternalFulfillmentForStaff<T extends Record<string, unknown>>(orde
       ?? taskDiagnostics('plugin', fulfillmentJob as TaskDiagnosticsShape | null),
     fulfillmentReviewActions: fulfillmentReviewActions({
       ...(raw as Record<string, unknown>),
+      optionalFakaTaskPresent,
       fakaBridgeTask: fakaBridgeTask as TaskDiagnosticsShape | null,
       fulfillmentJob: fulfillmentJob as TaskDiagnosticsShape | null,
     } as Parameters<typeof fulfillmentReviewActions>[0]),

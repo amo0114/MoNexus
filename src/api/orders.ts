@@ -4,6 +4,13 @@ import type { FulfillmentInput } from '../types/order'
 import type { PurchaseFormField } from '../types/merchant'
 import type { LegalRequirement } from './legal'
 
+export interface HttpFulfillmentDisclosure {
+  providerId: string
+  label: string
+  revisionId: string
+  forwardedFields: Array<{ key: string; label: string }>
+}
+
 export interface CheckoutPreview {
   productId: number
   productName: string
@@ -28,6 +35,7 @@ export interface CheckoutPreview {
   autoProvision: boolean
   /** Fulfillment provider id (selects the purchase extension); null = none. */
   fulfillmentProvider?: string | null
+  httpFulfillment?: HttpFulfillmentDisclosure
   /** SPEC-LEGAL-001：下单必须确认的协议版本（法律页面关闭 = null，隐藏勾选区）。 */
   legalRequirement?: LegalRequirement | null
   /** 商品内容版本；下单必须携带 expectedProductContentVersion。 */
@@ -90,6 +98,7 @@ export async function createOrder(
     expectedPurchaseFormVersion?: string
     /** P4b：预览返回的 Offer 结算版本;配置变化 → 409 CHECKOUT_CHANGED。 */
     expectedCheckoutVersion?: string
+    expectedHttpFulfillmentRevisionId?: string
     /** 预览返回的商品内容版本；须与 expectedAssuranceGrantId 同时携带。 */
     expectedProductContentVersion: number
     /** 预览返回的保障授予 id；无保障为 null。须与 expectedProductContentVersion 同时携带。 */
@@ -116,6 +125,9 @@ export async function createOrder(
         : {}),
       ...(options.expectedCheckoutVersion
         ? { expectedCheckoutVersion: options.expectedCheckoutVersion }
+        : {}),
+      ...(options.expectedHttpFulfillmentRevisionId !== undefined
+        ? { expectedHttpFulfillmentRevisionId: options.expectedHttpFulfillmentRevisionId }
         : {}),
       expectedProductContentVersion: options.expectedProductContentVersion,
       expectedAssuranceGrantId: options.expectedAssuranceGrantId,

@@ -15,7 +15,9 @@ export function videoSummary(asset: ProductVideoAsset | null) {
 }
 
 /** Ordinary product DTOs contain approved media only, with no internal decisions. */
-export function publicVideoSummary(asset: ProductVideoAsset | null) {
+export type PublicVideoSource = Pick<ProductVideoAsset, 'id' | 'status' | 'moderation' | 'durationMs' | 'width' | 'height' | 'hasAudio'>
+
+export function publicVideoSummary(asset: PublicVideoSource | null) {
   return asset?.status === 'ready' && asset.moderation === 'approved'
     ? { assetId: asset.id, durationMs: asset.durationMs, width: asset.width, height: asset.height, hasAudio: asset.hasAudio } : null
 }

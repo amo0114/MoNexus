@@ -1,3 +1,5 @@
+import { HTTP_INPUT_KEY_PATTERN } from '../../lib/httpFulfillment.js'
+import { httpExternalInputKeysSchema } from '../fulfillment/http/schema.js'
 import { z } from 'zod'
 import { markNotWritableFields } from '../../middlewares/validate.js'
 import { systemConfigKeys } from '../../lib/systemConfig.js'
@@ -132,7 +134,7 @@ const adminProductFieldsSchema = z.object({
   fixedContentType: productFixedContentTypeSchema.optional(),
   // External provider on the default Offer (platform self-operated products);
   // the id must be registered (checked in the service).
-  externalIntegration: z.string().trim().toLowerCase().regex(/^[a-z][a-z0-9_]{1,31}$/).nullable().optional(),
+  externalIntegration: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_]{1,31}$/).toLowerCase().nullable().optional(),
   externalSku: z
     .string()
     .trim()
@@ -196,18 +198,22 @@ export const archiveProductSchema = z.object({
   reason: z.string().trim().min(1).max(200).optional(),
 }).strict()
 
+const trimmedCodePointString = (max: number) =>
+  z.string().trim().min(1).refine(value => [...value].length <= max, { message: `长度不能超过 ${max} 个字符` })
+
 export const adminOfferPatchSchema = z.object({
-  name: z.string().trim().min(1).max(50).optional(),
+  name: trimmedCodePointString(50).optional(),
   price: productPriceSchema.optional(),
   originalPrice: productPriceSchema.nullable().optional(),
   validityDays: z.number().int().min(1).max(3650).nullable().optional(),
   sortOrder: z.number().int().min(0).max(10_000).optional(),
   attributes: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional(),
   expectedCheckoutVersion: z.string().min(1).max(64).optional(),
+  externalInputKeys: httpExternalInputKeysSchema.optional(),
   deliveryMode: z.enum(['instant_inventory', 'instant_fixed', 'manual_service']).optional(),
   stockMode: productStockModeSchema.optional(),
   fixedContentType: z.enum(['text', 'url', 'file']).optional(),
-  fixedContent: z.string().trim().min(1).max(5000).nullable().optional(),
+  fixedContent: trimmedCodePointString(5000).nullable().optional(),
   fixedFileId: z.number().int().positive().nullable().optional(),
   fixedStructuredContent: z.unknown().nullable().optional(),
 }).strict()
@@ -445,7 +451,20 @@ export type ListOrdersQuery = z.infer<typeof listOrdersQuerySchema>
 export const fulfillmentReviewSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('retry') }).strict(),
   z.object({ action: z.literal('confirm_cancelled'), evidence: z.string().trim().min(20).max(1000) }).strict(),
-])
+  z.object({
+    action: z.literal('confirm_delivered'),
+    evidence: z.string().trim().min(20).max(1000).regex(/^[^\u0000]+$/),
+    deliveryContent: z.string().trim().min(1).max(5000).regex(/^[^\u0000]+$/).optional(),
+    structuredContent: z.object({
+      values: z.record(z.string().regex(HTTP_INPUT_KEY_PATTERN), z.string().min(1).max(2000).regex(/^[^\r\n\u0000]+$/)),
+    }).strict().optional(),
+  }).strict(),
+]).superRefine((input, ctx) => {
+  if (input.action === 'confirm_delivered' && Boolean(input.deliveryContent) === Boolean(input.structuredContent)) {
+    ctx.addIssue({ code: 'custom', message: '须提供一种交付正文' })
+  }
+})
+export type FulfillmentReviewInput = z.infer<typeof fulfillmentReviewSchema>
 
 export const auditDateSchema = z.string().trim().superRefine((val, ctx) => {
   const result = parseAndValidateStrictDate(val)

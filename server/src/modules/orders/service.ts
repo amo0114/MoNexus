@@ -1,3 +1,5 @@
+import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
+import { httpOfferIsAvailable, loadHttpFulfillmentActive } from '../fulfillment/http/runtime.js'
 import { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import { prisma } from '../../lib/prisma.js'
@@ -106,6 +108,7 @@ export type CreateOrderOptions = {
   // 模板摘要）：商家在预览后改动任一项时拒单（409 CHECKOUT_CHANGED）——买家
   // 确认的是"将获得什么"，不只是价格。可选以兼容旧客户端。
   expectedCheckoutVersion?: string
+  expectedHttpFulfillmentRevisionId?: string
   // 高风险二次验证：触发阈值时必须携带的登录密码（checkout/verification.ts）。
   verificationPassword?: string
   // P6a：手动续费——指向被续费的原订单。事务内校验同买家/同规格/订阅交付，
@@ -135,6 +138,7 @@ export async function createOrder(
     formAnswers,
     expectedPurchaseFormVersion,
     expectedCheckoutVersion,
+    expectedHttpFulfillmentRevisionId,
     verificationPassword,
     renewalOfOrderId,
     agreementVersions,
@@ -153,6 +157,7 @@ export async function createOrder(
     expectedPrice,
     purchaseFormVersion: expectedPurchaseFormVersion,
     checkoutVersion: expectedCheckoutVersion,
+    expectedHttpFulfillmentRevisionId,
     formAnswers,
     renewalOfOrderId,
     agreementVersions,
@@ -199,15 +204,24 @@ export async function createOrder(
     if (current) {
       // P4b：带结算版本守卫的解析（风控前预检）。版本先于"下架/不可购买"
       // 判定——预览后规格被下架/改配置统一 409 让前端重新报价，事务内保留终检。
-      const offer = await resolvePurchaseOfferChecked(prisma, productId, offerId, expectedCheckoutVersion)
+      const offer = await resolvePurchaseOfferChecked(prisma, productId, offerId, expectedCheckoutVersion, { expectedPrice, idempotencyKey })
       if (expectedPrice != null && expectedPrice !== offer.price) {
         throw new HttpError(409, 'PRICE_CHANGED', '商品信息已变化，请重新确认')
       }
+      const purchaseForm = parseStoredPurchaseForm(current.purchaseForm)
       if (
         expectedPurchaseFormVersion != null &&
-        expectedPurchaseFormVersion !== computePurchaseFormVersion(parseStoredPurchaseForm(current.purchaseForm))
+        expectedPurchaseFormVersion !== computePurchaseFormVersion(purchaseForm)
       ) {
         throw new HttpError(409, 'CHECKOUT_CHANGED', '商品信息已变化，请重新确认')
+      }
+      if (isHttpFulfillmentProvider(offer.externalIntegration)) {
+        const active = await loadHttpFulfillmentActive(prisma, offer.externalIntegration)
+        if (expectedPrice == null || !expectedCheckoutVersion || !expectedPurchaseFormVersion
+          || !expectedHttpFulfillmentRevisionId || active?.activeRevisionId !== expectedHttpFulfillmentRevisionId
+          || !httpOfferIsAvailable(active, offer, purchaseForm)) {
+          throw new HttpError(409, 'CHECKOUT_CHANGED', 'HTTP 履约条款已变化，请重新确认')
+        }
       }
       // 服务端按当前价重算触发条件，不信任 preview 的 requiresVerification 声明。
       // 失败抛错走下面的 release 路径，同 key 可换密码重试同一意图。
@@ -223,6 +237,7 @@ export async function createOrder(
       formAnswers,
       expectedPurchaseFormVersion,
       expectedCheckoutVersion,
+      expectedHttpFulfillmentRevisionId,
       renewalOfOrderId,
       expectedValuePolicyId,
       expectedProductContentVersion,
@@ -305,6 +320,7 @@ async function createOrderOnce(
     formAnswers,
     expectedPurchaseFormVersion,
     expectedCheckoutVersion,
+    expectedHttpFulfillmentRevisionId,
     renewalOfOrderId,
     expectedValuePolicyId,
     expectedProductContentVersion,
@@ -338,7 +354,8 @@ async function createOrderOnce(
         prisma,
         productId,
         offerId,
-        expectedCheckoutVersion
+        expectedCheckoutVersion,
+        { expectedPrice, idempotencyKey },
       )
       const provider = checkoutProviderFor(offerPeek.externalIntegration)
       if (!provider && hasExtensionInput(extensionInput)) {
@@ -358,6 +375,7 @@ async function createOrderOnce(
             formAnswers,
             extensionInput,
             idempotencyKey,
+            expectedHttpFulfillmentRevisionId,
             renewalOfOrderId,
           }),
         }
@@ -391,9 +409,14 @@ async function createOrderOnce(
     }
     // P4a：价格与履约配置以所选 Offer 为准（单 SKU 未传 offerId 时解析默认）。
     // P4b：结算版本终检在解析内完成（与预检同序：版本先于下架判定）。
-    const offer = await resolvePurchaseOfferChecked(tx, productId, offerId, expectedCheckoutVersion)
+    const offer = await resolvePurchaseOfferChecked(tx, productId, offerId, expectedCheckoutVersion, { expectedPrice, idempotencyKey })
     const provider = checkoutProviderFor(offer.externalIntegration)
     if (offer.externalIntegration && !provider) throw badRequest('商品暂不可购买，请联系商家')
+    if (isHttpFulfillmentProvider(offer.externalIntegration)
+      && (product.merchantId !== null || product.templateKey !== 'subscription' || product.templateVersion !== 1
+        || expectedPrice == null || !expectedCheckoutVersion || !expectedPurchaseFormVersion)) {
+      throw new HttpError(409, 'CHECKOUT_CHANGED', 'HTTP 履约条款已变化，请重新确认')
+    }
     // The provider prepared outside the transaction must still own the Offer.
     if ((provider?.id ?? null) !== (prepared?.providerId ?? null)) {
       throw new HttpError(409, 'CHECKOUT_CHANGED', '商品信息已变化，请重新确认')
@@ -535,6 +558,7 @@ async function createOrderOnce(
           offer,
           prepared: prepared!.value,
           purchaseFormAnswers,
+          purchaseForm: purchaseFormFields,
           formAnswers,
         })
       : null
@@ -1085,9 +1109,13 @@ export async function renewOrderPrecheck(orderId: number, userId: number) {
   if (!offer || offer.status !== 'active') throw unavailable()
   const product = await prisma.product.findUnique({
     where: { id: order.productId },
-    select: { status: true, archivedAt: true },
+    select: { status: true, archivedAt: true, purchaseForm: true },
   })
   if (!product || product.status !== 'active' || product.archivedAt) throw unavailable()
+  if (isHttpFulfillmentProvider(offer.externalIntegration)
+    && !httpOfferIsAvailable(await loadHttpFulfillmentActive(prisma, offer.externalIntegration), offer, parseStoredPurchaseForm(product.purchaseForm))) {
+    throw unavailable()
+  }
 
   // 可购买性预检（与 createOrder 的挡单条件对齐，避免引导买家进入必败结算）：
   // instant_fixed 的固定内容/文件必须可用；限量规格必须仍有库存。

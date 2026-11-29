@@ -29,6 +29,8 @@ const RUNTIME_MIGRATIONS = [
   '20261113140000_faka_runtime_binding',
   '20261113150000_payment_runtime_binding',
   '20261113150100_payment_revision_account_index',
+  '20261129120000_http_fulfillment_v1',
+  '20261129120100_http_fulfillment_job_revision_idx',
 ] as const
 const NEW_MIGRATIONS = [
   FOUNDATION_MIGRATION,

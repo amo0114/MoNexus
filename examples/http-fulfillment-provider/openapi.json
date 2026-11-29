@@ -1,0 +1,1196 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "MoNexus HTTP Fulfillment Provider v1",
+    "version": "1.0.0",
+    "description": "对 UTF-8 原始字节签名（HMAC-SHA256，密钥为 64 位小写 hex 的 ASCII，消息为 ASCII(t + \".\") || body）。请求最多 32 KiB，应答最多 64 KiB。拒绝 BOM、NUL、重复键、非唯一签名头。时间容差 ±300 秒，按 providerId/keyId/requestId 消费持久 nonce 至 t+300。业务幂等按 providerId/operationKey 跨 keyId 轮换共享。同一操作键的 SKU、答案内容和交付字段顺序变化返回 409。鉴权后校验部署、实例、协议、路由和关联键。"
+  },
+  "servers": [
+    {
+      "url": "https://provider.example/plugins/game"
+    }
+  ],
+  "paths": {
+    "/v1/probe": {
+      "post": {
+        "operationId": "probe",
+        "parameters": [
+          {
+            "name": "X-MoNexus-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProbeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "经过签名的业务响应",
+            "headers": {
+              "X-MoNexus-Signature": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeOk"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "非业务状态。Host 保留冻结，未经验证的响应不得据此退款。"
+          }
+        }
+      }
+    },
+    "/v1/execute": {
+      "post": {
+        "operationId": "execute",
+        "parameters": [
+          {
+            "name": "X-MoNexus-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExecuteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "经过签名的业务响应",
+            "headers": {
+              "X-MoNexus-Signature": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecuteOk"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "非业务状态。Host 保留冻结，未经验证的响应不得据此退款。"
+          },
+          "202": {
+            "description": "经过签名的业务响应",
+            "headers": {
+              "X-MoNexus-Signature": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExecuteAccepted"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/query": {
+      "post": {
+        "operationId": "query",
+        "parameters": [
+          {
+            "name": "X-MoNexus-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "经过签名的业务响应",
+            "headers": {
+              "X-MoNexus-Signature": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryOk"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "非业务状态。Host 保留冻结，未经验证的响应不得据此退款。"
+          },
+          "202": {
+            "description": "经过签名的业务响应",
+            "headers": {
+              "X-MoNexus-Signature": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryAccepted"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/cancel": {
+      "post": {
+        "operationId": "cancel",
+        "parameters": [
+          {
+            "name": "X-MoNexus-Signature",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CancelRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "经过签名的业务响应",
+            "headers": {
+              "X-MoNexus-Signature": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelOk"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "非业务状态。Host 保留冻结，未经验证的响应不得据此退款。"
+          },
+          "202": {
+            "description": "经过签名的业务响应",
+            "headers": {
+              "X-MoNexus-Signature": {
+                "required": true,
+                "schema": {
+                  "type": "string",
+                  "pattern": "^t=(0|[1-9][0-9]{0,15}),v1=[0-9a-f]{64}$"
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CancelAccepted"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Succeeded": {
+        "type": "object",
+        "required": [
+          "kind",
+          "delivery",
+          "evidence"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "succeeded"
+          },
+          "delivery": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": [
+                  "content"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "content": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 5000
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": [
+                  "structuredContent"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "structuredContent": {
+                    "type": "object",
+                    "required": [
+                      "values"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                      "values": {
+                        "type": "object",
+                        "propertyNames": {
+                          "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"
+                        },
+                        "minProperties": 1,
+                        "maxProperties": 8,
+                        "additionalProperties": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 2000,
+                          "pattern": "^[^\\r\\n\\u0000]+$"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            ],
+            "description": "纯文本与结构化交付互斥。values 的键集严格匹配冻结的 deliveryKeys，规范文本总长最多 5000。"
+          },
+          "evidence": {
+            "type": "object",
+            "required": [
+              "reference"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "reference": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              }
+            }
+          }
+        }
+      },
+      "Processing": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "processing"
+          },
+          "retryAfterMs": {
+            "type": "integer",
+            "minimum": 5000,
+            "maximum": 300000
+          }
+        }
+      },
+      "Unknown": {
+        "type": "object",
+        "required": [
+          "kind",
+          "code"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "unknown"
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "pattern": "^[A-Z][A-Z0-9_]{0,39}$"
+          }
+        }
+      },
+      "NotFound": {
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "not_found"
+          }
+        }
+      },
+      "FailedWithoutEffect": {
+        "type": "object",
+        "required": [
+          "kind",
+          "code",
+          "evidence"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "failed_without_effect"
+          },
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "pattern": "^[A-Z][A-Z0-9_]{0,39}$"
+          },
+          "evidence": {
+            "type": "object",
+            "required": [
+              "reference"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "reference": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              }
+            }
+          }
+        }
+      },
+      "CancelledBeforeEffect": {
+        "type": "object",
+        "required": [
+          "kind",
+          "evidence"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "const": "cancelled_before_effect"
+          },
+          "evidence": {
+            "type": "object",
+            "required": [
+              "reference"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "reference": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128,
+                "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+              }
+            }
+          }
+        }
+      },
+      "ProbeRequest": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "request"
+          },
+          "op": {
+            "const": "probe"
+          }
+        }
+      },
+      "ProbeOk": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "httpStatus",
+          "supportsCancel"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "response"
+          },
+          "op": {
+            "const": "probe"
+          },
+          "httpStatus": {
+            "const": 200
+          },
+          "supportsCancel": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ExecuteRequest": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "operationKey",
+          "sku",
+          "input",
+          "deliveryKeys"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "request"
+          },
+          "op": {
+            "const": "execute"
+          },
+          "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "sku": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "input": {
+            "type": "object",
+            "maxProperties": 6,
+            "propertyNames": {
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"
+            },
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 500
+            }
+          },
+          "deliveryKeys": {
+            "type": "array",
+            "maxItems": 8,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32,
+              "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"
+            }
+          }
+        }
+      },
+      "ExecuteOk": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "httpStatus",
+          "operationKey",
+          "result"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "response"
+          },
+          "op": {
+            "const": "execute"
+          },
+          "httpStatus": {
+            "const": 200
+          },
+          "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Succeeded"
+              },
+              {
+                "$ref": "#/components/schemas/Processing"
+              },
+              {
+                "$ref": "#/components/schemas/Unknown"
+              },
+              {
+                "$ref": "#/components/schemas/FailedWithoutEffect"
+              },
+              {
+                "$ref": "#/components/schemas/CancelledBeforeEffect"
+              }
+            ]
+          }
+        }
+      },
+      "ExecuteAccepted": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "httpStatus",
+          "operationKey",
+          "result"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "response"
+          },
+          "op": {
+            "const": "execute"
+          },
+          "httpStatus": {
+            "const": 202
+          },
+          "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Processing"
+          }
+        }
+      },
+      "QueryRequest": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "operationKey"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "request"
+          },
+          "op": {
+            "const": "query"
+          },
+          "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "QueryOk": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "httpStatus",
+          "operationKey",
+          "result"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "response"
+          },
+          "op": {
+            "const": "query"
+          },
+          "httpStatus": {
+            "const": 200
+          },
+          "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Succeeded"
+              },
+              {
+                "$ref": "#/components/schemas/Processing"
+              },
+              {
+                "$ref": "#/components/schemas/Unknown"
+              },
+              {
+                "$ref": "#/components/schemas/NotFound"
+              },
+              {
+                "$ref": "#/components/schemas/FailedWithoutEffect"
+              },
+              {
+                "$ref": "#/components/schemas/CancelledBeforeEffect"
+              }
+            ]
+          }
+        }
+      },
+      "QueryAccepted": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "httpStatus",
+          "operationKey",
+          "result"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "response"
+          },
+          "op": {
+            "const": "query"
+          },
+          "httpStatus": {
+            "const": 202
+          },
+          "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Processing"
+          }
+        }
+      },
+      "CancelRequest": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "operationKey"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "request"
+          },
+          "op": {
+            "const": "cancel"
+          },
+          "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          }
+        }
+      },
+      "CancelOk": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "httpStatus",
+          "operationKey",
+          "result"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "response"
+          },
+          "op": {
+            "const": "cancel"
+          },
+          "httpStatus": {
+            "const": 200
+          },
+          "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Succeeded"
+              },
+              {
+                "$ref": "#/components/schemas/Processing"
+              },
+              {
+                "$ref": "#/components/schemas/Unknown"
+              },
+              {
+                "$ref": "#/components/schemas/FailedWithoutEffect"
+              },
+              {
+                "$ref": "#/components/schemas/CancelledBeforeEffect"
+              }
+            ]
+          }
+        }
+      },
+      "CancelAccepted": {
+        "type": "object",
+        "required": [
+          "protocol",
+          "providerId",
+          "aud",
+          "keyId",
+          "requestId",
+          "dir",
+          "op",
+          "httpStatus",
+          "operationKey",
+          "result"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "protocol": {
+            "const": "monexus.fulfillment.v1"
+          },
+          "providerId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32,
+            "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+          },
+          "aud": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2037,
+            "description": "已配置的完整规范化外部 baseUrl，与实例和路由对应。"
+          },
+          "keyId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "dir": {
+            "const": "response"
+          },
+          "op": {
+            "const": "cancel"
+          },
+          "httpStatus": {
+            "const": 202
+          },
+          "operationKey": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36,
+            "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+          },
+          "result": {
+            "$ref": "#/components/schemas/Processing"
+          }
+        }
+      }
+    }
+  }
+}

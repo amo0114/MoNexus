@@ -9,7 +9,7 @@ import type { Response } from 'supertest'
 const spec = JSON.parse(readFileSync(
   fileURLToPath(new URL('../../../docs/superpowers/specs/monexus-api-openapi.json', import.meta.url)),
   'utf8',
-)) as { paths: Record<string, Record<string, { responses: Record<string, unknown> }>> }
+)) as { paths: Record<string, Record<string, { responses: Record<string, unknown>; requestBody?: unknown }>> }
 
 // OpenAPI 3.0 allows `nullable` beside $ref/allOf, which Ajv only accepts next
 // to `type`; express those as JSON Schema `anyOf [schema, null]`.
@@ -45,4 +45,14 @@ export function expectOpenApiResponse(res: Response, method: string, pathTemplat
   expect(validate, 'schema compiles').toBeDefined()
   const valid = validate!(res.body)
   expect(valid, `${method} ${pathTemplate} ${status}: ${ajv.errorsText(validate!.errors, { separator: '\n' })}`).toBe(true)
+}
+
+export function expectOpenApiRequest(body: unknown, method: string, pathTemplate: string, matches = true) {
+  const operation = spec.paths[pathTemplate]?.[method.toLowerCase()]
+  expect(operation?.requestBody).toBeDefined()
+  const ref = pointer('paths', pathTemplate, method.toLowerCase(), 'requestBody', 'content', 'application/json', 'schema')
+  const validate = ajv.getSchema(`openapi#/${ref}`)
+  expect(validate, 'request schema compiles').toBeDefined()
+  const valid = validate!(body)
+  expect(valid, ajv.errorsText(validate!.errors)).toBe(matches)
 }

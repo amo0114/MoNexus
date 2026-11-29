@@ -12,7 +12,7 @@ import type { PurchaseExtensionState } from '../extensions/purchase'
 import AnimatedNumber from './ui/AnimatedNumber'
 import { CONFIRM_ARM_MS } from './purchaseConfirmArm'
 
-export type ConfirmOutcome = 'success' | 'price_changed' | 'verification_required' | 'verification_failed' | 'failed' | 'agreement_stale'
+export type ConfirmOutcome = 'success' | 'price_changed' | 'fulfillment_changed' | 'verification_required' | 'verification_failed' | 'failed' | 'agreement_stale'
 
 /**
  * P6c：今天 + N 天的日期，格式 YYYY-MM-DD（date 输入的 min/max 提示；服务端
@@ -31,6 +31,18 @@ function localDatePlusDays(days: number): string {
   const shifted = new Date(Date.UTC(get('year'), get('month') - 1, get('day') + days))
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())}`
+}
+
+function httpDisclosureChanged(prior: CheckoutPreview, next: CheckoutPreview): boolean {
+  const a = prior.httpFulfillment
+  const b = next.httpFulfillment
+  if (!a && !b) return false
+  if (!a || !b) return true
+  if (a.providerId !== b.providerId || a.revisionId !== b.revisionId || a.label !== b.label) return true
+  if (a.forwardedFields.length !== b.forwardedFields.length) return true
+  return a.forwardedFields.some((field, index) =>
+    field.key !== b.forwardedFields[index]?.key || field.label !== b.forwardedFields[index]?.label,
+  )
 }
 
 /**
@@ -83,8 +95,11 @@ export default function PurchaseModal({
   const [preview, setPreview] = useState<CheckoutPreview | null>(null)
   const [previewQuery, setPreviewQueryState] = useState<Record<string, string>>(initialPreviewQuery ?? {})
   const previewSequence = useRef(0)
+  const lastPreview = useRef<CheckoutPreview | null>(null)
+  const reloadReason = useRef<'price' | 'agreement' | 'fulfillment' | 'other'>('other')
   const [loadError, setLoadError] = useState('')
   const [priceChanged, setPriceChanged] = useState(false)
+  const [fulfillmentChanged, setFulfillmentChanged] = useState(false)
   const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey())
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [verifyPassword, setVerifyPassword] = useState('')
@@ -93,19 +108,43 @@ export default function PurchaseModal({
   const [agreementStale, setAgreementStale] = useState(false)
   const [agreementAttempted, setAgreementAttempted] = useState(false)
 
+  const resetFulfillmentConfirmation = useCallback(() => {
+    setFulfillmentChanged(true)
+    setAgreementsChecked(false)
+    setAgreementAttempted(false)
+    setVerifyPassword('')
+    setIdempotencyKey(newIdempotencyKey())
+  }, [])
+
   const loadPreview = useCallback(async () => {
     const sequence = ++previewSequence.current
+    const reason = reloadReason.current
+    reloadReason.current = 'other'
     setLoadError('')
     setPreview(null)
     try {
       const result = await getCheckoutPreview(productId, offerId, previewQuery)
-      if (sequence === previewSequence.current) setPreview(result)
+      if (sequence !== previewSequence.current) return
+      const prior = lastPreview.current
+      if (prior) {
+        const disclosureChanged = httpDisclosureChanged(prior, result)
+        const otherTermsChangedOnSilentReload = reason === 'other' && Boolean(prior.httpFulfillment) && (
+          prior.checkoutVersion !== result.checkoutVersion
+          || prior.purchaseFormVersion !== result.purchaseFormVersion
+          || prior.productContentVersion !== result.productContentVersion
+          || prior.assuranceGrantId !== result.assuranceGrantId
+          || prior.price !== result.price
+        )
+        if (disclosureChanged || otherTermsChangedOnSilentReload) resetFulfillmentConfirmation()
+      }
+      lastPreview.current = result
+      setPreview(result)
     } catch (err) {
       if (sequence !== previewSequence.current) return
       setPreview(null)
       setLoadError(getApiErrorMessage(err, '获取结算信息失败，请重试'))
     }
-  }, [productId, offerId, previewQuery])
+  }, [productId, offerId, previewQuery, resetFulfillmentConfirmation])
 
   useEffect(() => {
     loadPreview()
@@ -114,6 +153,7 @@ export default function PurchaseModal({
 
   // A different provider query is a different purchase intent: re-quote with a new key.
   const setPreviewQuery = useCallback((query: Record<string, string>) => {
+    lastPreview.current = null
     setPreview(null)
     setPreviewQueryState(query)
     onPreviewQueryChange?.(query)
@@ -165,15 +205,24 @@ export default function PurchaseModal({
         extension.orderInput,
       )
       if (outcome === 'price_changed') {
-        // 服务端价格已变：换新的结算意图（新幂等键）并重新报价，由用户再次确认。
+        // 服务端价格已变：换新的结算意图（新幂等键）并重新报价，由用户再次确认；
+        // 保留 lastPreview 以便新报价若同时变更了 HTTP 履约披露，一并触发履约重确认。
         setPriceChanged(true)
+        reloadReason.current = 'price'
         setIdempotencyKey(newIdempotencyKey())
         setPreview(null)
         loadPreview()
+      } else if (outcome === 'fulfillment_changed') {
+        lastPreview.current = null
+        reloadReason.current = 'fulfillment'
+        resetFulfillmentConfirmation()
+        void loadPreview()
       } else if (outcome === 'agreement_stale') {
         // SPEC-LEGAL-001：协议版本已更新——换新幂等键重新报价（新版本随预览
-        // 下发），并强制重新勾选：已确认的旧版本不能默示延伸到新文本。
+        // 下发），并强制重新勾选：已确认的旧版本不能默示延伸到新文本；
+        // 保留 lastPreview 以同时检测并存的 HTTP 履约披露变更。
         setAgreementStale(true)
+        reloadReason.current = 'agreement'
         setAgreementsChecked(false)
         setAgreementAttempted(false)
         setIdempotencyKey(newIdempotencyKey())
@@ -222,6 +271,12 @@ export default function PurchaseModal({
             <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-[var(--color-warning-text)]" />
             <span>商品信息已变化，请核对最新内容后重新确认。</span>
           </div>
+        )}
+        {fulfillmentChanged && (
+          <p role="alert" data-testid="fulfillment-changed-notice"
+            className="mb-4 rounded-lg border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-3 text-sm text-[var(--color-warning-text)]">
+            履约条款已变更，请核对最新条款后重新确认。
+          </p>
         )}
 
         {agreementStale && (
@@ -329,6 +384,21 @@ export default function PurchaseModal({
         )}
 
         {preview && extension.panel}
+
+        {preview?.httpFulfillment && (
+          <section data-testid="http-fulfillment-disclosure"
+            className="mb-6 space-y-1.5 rounded-lg border border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] p-3 text-sm">
+            <p>外部履约供应商 <strong>{preview.httpFulfillment.label}</strong></p>
+            {preview.httpFulfillment.forwardedFields.length > 0 ? (
+              <>
+                <p>将发送给该供应商的购买表单答案：</p>
+                <ul className="list-disc pl-5">
+                  {preview.httpFulfillment.forwardedFields.map(field => <li key={field.key}>{field.label}</li>)}
+                </ul>
+              </>
+            ) : <p>本次开通不会向外部履约商发送任何购买表单答案。</p>}
+          </section>
+        )}
 
         {preview?.autoProvision && !preview.fulfillmentProvider && (
           <div

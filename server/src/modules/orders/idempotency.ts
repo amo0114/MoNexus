@@ -36,6 +36,7 @@ export function idempotencyInFlight(): HttpError {
 }
 
 export type IdempotencyFingerprint = {
+  expectedHttpFulfillmentRevisionId?: string
   extensionInput?: Record<string, unknown>
   xboardAccountLinkId?: string
   expectedXboardTargetVersion?: string
@@ -94,6 +95,9 @@ export function computeRequestDigest(fingerprint: IdempotencyFingerprint): strin
     purchaseFormVersion: fingerprint.purchaseFormVersion ?? null,
     // 同兼容策略：旧客户端不传 → digest 不变；新客户端换版本重试 → 409。
     ...(fingerprint.checkoutVersion != null ? { checkoutVersion: fingerprint.checkoutVersion } : {}),
+    ...(fingerprint.expectedHttpFulfillmentRevisionId != null
+      ? { expectedHttpFulfillmentRevisionId: fingerprint.expectedHttpFulfillmentRevisionId }
+      : {}),
     // P6a：续费单与普通购买是不同意图，同 key 互换必须 409。
     ...(fingerprint.renewalOfOrderId != null ? { renewalOfOrderId: fingerprint.renewalOfOrderId } : {}),
     // SPEC-LEGAL-001：{} 与未传等价（归一化后为空即省略字段），旧客户端

@@ -1,3 +1,4 @@
+import AdminHttpFulfillmentPanel from './AdminHttpFulfillmentPanel'
 import AdminPaymentSettingsPanel from './AdminPaymentSettingsPanel'
 import OptionalFulfillmentPanel from './OptionalFulfillmentPanel'
 import { useEffect, useState } from 'react'
@@ -394,6 +395,7 @@ export default function AdminConfigPanel() {
             <div className="mt-6 pt-6 border-t border-[var(--color-border)]">
               <AdminMailPanel />
               <AdminShortlinkSettingsPanel />
+              <AdminHttpFulfillmentPanel />
               <OptionalFulfillmentPanel />
               <AdminPaymentSettingsPanel />
             </div>

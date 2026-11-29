@@ -1,3 +1,4 @@
+import { isHttpFulfillmentProvider } from './httpFulfillment.js'
 import { createHmac } from 'node:crypto'
 import { Prisma, Offer } from '@prisma/client'
 import { prisma } from './prisma.js'
@@ -194,6 +195,7 @@ export function computeOfferCheckoutVersion(offer: Offer): string {
           externalSku: (offer as { externalSku?: string | null }).externalSku ?? null,
         }
       : {}),
+    ...(isHttpFulfillmentProvider(offer.externalIntegration) ? { externalInputKeys: [...offer.externalInputKeys].sort() } : {}),
     // SPEC-PRODUCT-COMMERCE-002：空对象/空值不进 canonical，存量摘要字节不变。
     ...(isNonEmptyJson(commerce.attributes) ? { attributes: stableJson(commerce.attributes as Prisma.JsonValue) } : {}),
     ...(isNonEmptyJson(commerce.fixedStructuredContent)
@@ -217,16 +219,20 @@ export async function resolvePurchaseOfferChecked(
   tx: Client,
   productId: number,
   offerId: number | undefined,
-  expectedCheckoutVersion: string | undefined
+  expectedCheckoutVersion: string | undefined,
+  terms: { expectedPrice?: number; idempotencyKey?: string },
 ): Promise<Offer> {
   if (expectedCheckoutVersion == null) {
-    return resolvePurchaseOffer(tx, productId, offerId)
+    const offer = await resolvePurchaseOffer(tx, productId, offerId)
+    assertHttpCheckoutRequest(offer, terms)
+    return offer
   }
 
   if (offerId != null) {
     // 允许 inactive：先比版本（status 在 canonical 内，下架必然版本不一致）。
     const offer = await tx.offer.findFirst({ where: { id: offerId, productId } })
     if (!offer) throw notFound('规格不存在')
+    assertHttpCheckoutRequest(offer, terms)
     if (expectedCheckoutVersion !== computeOfferCheckoutVersion(offer)) throw checkoutChanged()
     // 版本匹配 ⇒ status 与预览时一致（预览只对 active 成功）；防御性保留。
     if (offer.status !== 'active') throw badRequest('该规格已下架，请重新选择')
@@ -241,8 +247,17 @@ export async function resolvePurchaseOfferChecked(
     take: 2,
   })
   if (actives.length !== 1) throw checkoutChanged()
+  assertHttpCheckoutRequest(actives[0], terms)
   if (expectedCheckoutVersion !== computeOfferCheckoutVersion(actives[0])) throw checkoutChanged()
   return actives[0]
+}
+
+function assertHttpCheckoutRequest(offer: Offer, terms: { expectedPrice?: number; idempotencyKey?: string }) {
+  if (!isHttpFulfillmentProvider(offer.externalIntegration)) return
+  if (!terms.idempotencyKey) throw badRequest('HTTP 履约下单需要 Idempotency-Key')
+  if (terms.expectedPrice != null && terms.expectedPrice !== offer.price) {
+    throw new HttpError(409, 'PRICE_CHANGED', '商品信息已变化，请重新确认')
+  }
 }
 
 export type PublicTemplateAttributes = Record<string, string | number | boolean | string[]>
