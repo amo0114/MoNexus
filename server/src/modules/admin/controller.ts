@@ -1,3 +1,4 @@
+import { assertPermission } from '../adminAuthorization/service.js'
 import { listBindableHttpFulfillmentProviders } from './httpFulfillmentAdmin.js'
 import { listGovernanceUsers } from './userQueries.js'
 import { listSellableProviders } from '../fulfillment/coordination.js'
@@ -364,8 +365,11 @@ export async function makeDefaultOffer(req: Request, res: Response, next: NextFu
   } catch (err) { next(err) }
 }
 
-export async function listBindableFulfillmentProviders(_req: Request, res: Response, next: NextFunction) {
-  try { res.json({ providers: await listBindableHttpFulfillmentProviders() }) } catch (err) { next(err) }
+export async function listBindableFulfillmentProviders(req: Request, res: Response, next: NextFunction) {
+  try {
+    await assertPermission(req.user!.userId, 'catalog.write')
+    res.json({ providers: await listBindableHttpFulfillmentProviders() })
+  } catch (err) { next(err) }
 }
 
 export function listFulfillmentProviders(_req: Request, res: Response) {

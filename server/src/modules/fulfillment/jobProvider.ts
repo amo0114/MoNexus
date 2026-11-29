@@ -32,6 +32,8 @@ type Tx = Prisma.TransactionClient
 const LEASE_MS = 60_000
 const RETRY_DELAYS_MS = [30_000, 120_000, 600_000]
 const RECONCILE_COOLDOWN_MS = 5 * 60_000
+export const HTTP_ACCEPTED_PROCESSING_LIMIT_MS = 30 * 60_000
+const LOCAL_CONFIG_UNAVAILABLE = Symbol('local fulfillment revision unavailable')
 const DEFAULT_MAX_ATTEMPTS = 3
 const BATCH_LIMIT = 20
 const INTERVAL_MS = 30_000
@@ -100,7 +102,7 @@ async function claimJob(jobId: number): Promise<Claimed | null> {
   })
 }
 
-async function observe(claimed: Claimed): Promise<RemoteObservation> {
+async function observe(claimed: Claimed): Promise<RemoteObservation | typeof LOCAL_CONFIG_UNAVAILABLE> {
   if (isHttpFulfillmentProvider(claimed.providerId)) {
     const [revision, order] = await Promise.all([
       prisma.integrationConfigRevision.findUnique({ where: { id: claimed.configRevisionId! } }),
@@ -110,7 +112,7 @@ async function observe(claimed: Claimed): Promise<RemoteObservation> {
     try {
       target = resolveHttpJobTarget(claimed.providerId, revision)
     } catch {
-      return { kind: 'unknown', code: 'CONFIG_UNAVAILABLE' }
+      return LOCAL_CONFIG_UNAVAILABLE
     }
     const fields = deliveryFieldsSchema.safeParse(order.deliveryFieldsSnapshot ?? [])
     if (!fields.success) return { kind: 'unknown', code: 'DELIVERY_SNAPSHOT_INVALID' }
@@ -122,7 +124,7 @@ async function observe(claimed: Claimed): Promise<RemoteObservation> {
     return observeHttpFulfillment(target, { op, operationKey }, fields.data)
   }
   const adapter = getFulfillmentProvider(claimed.providerId)?.jobAdapter
-  if (!adapter) return { kind: 'unknown', code: 'CONFIG_UNAVAILABLE' }
+  if (!adapter) return { kind: 'unknown', code: 'ADAPTER_UNAVAILABLE' }
   const command = commandOf(claimed)
   try {
     if (claimed.mode === 'execute') return await adapter.execute(command)
@@ -134,7 +136,11 @@ async function observe(claimed: Claimed): Promise<RemoteObservation> {
   }
 }
 
-async function applyObservation(claimed: Claimed, observation: RemoteObservation): Promise<string> {
+async function applyObservation(claimed: Claimed, result: Awaited<ReturnType<typeof observe>>): Promise<string> {
+  const configurationUnavailable = result === LOCAL_CONFIG_UNAVAILABLE
+  const observation: RemoteObservation = configurationUnavailable
+    ? { kind: 'unknown', code: 'CONFIG_UNAVAILABLE' }
+    : result
   return prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${claimed.orderId} FOR UPDATE`
     await tx.$queryRaw`SELECT "id" FROM "FulfillmentJob" WHERE "id" = ${claimed.id} FOR UPDATE`
@@ -198,9 +204,18 @@ async function applyObservation(claimed: Claimed, observation: RemoteObservation
     }
 
     // processing / unknown / not_found: points stay held.
-    const code = observation.kind === 'unknown' ? observation.code : observation.kind.toUpperCase()
-    const attempts = code === 'CONFIG_UNAVAILABLE' && claimed.mode === 'execute' ? job.attempts - 1 : job.attempts
-    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || attempts >= job.maxAttempts
+    const now = new Date()
+    let code = observation.kind === 'unknown' ? observation.code : observation.kind.toUpperCase()
+    // Keep the locally actionable queue code reserved for failed local resolution.
+    if (code === 'CONFIG_UNAVAILABLE' && !configurationUnavailable) code = 'REMOTE_CONFIG_UNAVAILABLE'
+    const attempts = configurationUnavailable && claimed.mode === 'execute' ? job.attempts - 1 : job.attempts
+    const acceptedNeedsReview = claimed.mode === 'query' && job.remoteAcceptedAt !== null
+      && (observation.kind !== 'processing'
+        || now.getTime() - job.remoteAcceptedAt.getTime() >= HTTP_ACCEPTED_PROCESSING_LIMIT_MS)
+    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || attempts >= job.maxAttempts || acceptedNeedsReview
+    const cooldown = configurationUnavailable || (exhausted && isHttpFulfillmentProvider(job.providerId))
+      ? RECONCILE_COOLDOWN_MS
+      : observation.kind === 'processing' ? observation.retryAfterMs : undefined
     await tx.fulfillmentJob.update({
       where: { id: job.id },
       data: {
@@ -209,12 +224,9 @@ async function applyObservation(claimed: Claimed, observation: RemoteObservation
         lastError: code.slice(0, 64),
         ...(exhausted ? { status: 'needs_reconcile' } : {}),
         ...(isHttpFulfillmentProvider(job.providerId) && observation.kind === 'processing' && !job.remoteAcceptedAt
-          ? { remoteAcceptedAt: new Date() }
+          ? { remoteAcceptedAt: now }
           : {}),
-        ...(code === 'CONFIG_UNAVAILABLE' ? { nextAttemptAt: new Date(Date.now() + RECONCILE_COOLDOWN_MS) } : {}),
-        ...(observation.kind === 'processing' && observation.retryAfterMs != null
-          ? { nextAttemptAt: new Date(Date.now() + observation.retryAfterMs) }
-          : {}),
+        ...(cooldown != null ? { nextAttemptAt: new Date(now.getTime() + cooldown) } : {}),
       },
     })
     return exhausted ? 'reconcile' : 'retry'
@@ -225,10 +237,9 @@ async function applyObservation(claimed: Claimed, observation: RemoteObservation
 export async function processFulfillmentJob(jobId: number): Promise<string> {
   const claimed = await claimJob(jobId)
   if (!claimed) return 'skipped'
-  const observation = await observe(claimed)
-  const outcome = await applyObservation(claimed, observation)
-  const configurationUnavailable = observation.kind === 'unknown' && observation.code === 'CONFIG_UNAVAILABLE'
-  recordLifecycle('fulfillment', configurationUnavailable ? 'config_unavailable' : outcome)
+  const result = await observe(claimed)
+  const outcome = await applyObservation(claimed, result)
+  recordLifecycle('fulfillment', result === LOCAL_CONFIG_UNAVAILABLE ? 'config_unavailable' : outcome)
   return outcome
 }
 
