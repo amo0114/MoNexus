@@ -55,3 +55,10 @@ describe('SPEC-CATALOG-VIS-001 §3.4 商品列表缓存键按 audience 隔离', 
     expect(normalizeProductListParams({ page: 1, query: 'ab' })).not.toBeNull()
   })
 })
+
+it('isolates inStock cursors while sharing cache inputs for false and omitted', () => {
+  const params = { page: 1, pageSize: 2 }
+  const omitted = normalizeProductListParams(params)
+  expect(normalizeProductListParams({ ...params, inStock: false })).toEqual(omitted)
+  expect(normalizeProductListParams({ ...params, inStock: true })).toEqual({ ...omitted, inStock: true })
+})

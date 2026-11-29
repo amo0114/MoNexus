@@ -4,7 +4,7 @@ import { prisma } from '../../lib/prisma.js'
 import { lockProductRow } from '../catalog/productLock.js'
 import { invalidateGuestEligibility } from '../catalog/guestEligibility.js'
 import { badRequest, notFound, HttpError, type ErrorCode } from '../../lib/httpError.js'
-import { createDefaultOffer } from '../../lib/offers.js'
+import { createDefaultOffer, syncProductProjection } from '../../lib/offers.js'
 import {
   callFakaPlanCatalog,
   callFakaSetPlanCapacity,
@@ -687,6 +687,7 @@ export async function addAdminFakaOffers(
         },
       })
     }
+    await syncProductProjection(tx, productId)
     // 全部以 status='active' 新建 → 「新增未审核套餐」。
     await invalidateGuestEligibility(tx, productId)
     await tx.adminLog.create({
