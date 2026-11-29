@@ -2,7 +2,7 @@
 
 使用 Python 3 标准库与本地 SQLite。每个部署配置自己的 `providerId` 和对外规范化 `baseUrl`。当反向代理剥掉路径前缀时，显式传 `--mount-prefix ''`（或剩余的路径前缀），`--aud` 始终为 Host 实际使用的对外 base URL。生产端在受信任的反向代理终止 HTTPS 443，SQLite 放持久卷，服务出站不需要网络。
 
-将 `MONEXUS_HTTP_KEYS_JSON` 由密钥管理器注入为 `keyId → 64 位小写 hex 密钥` 的 JSON 对象。轮换后可保留旧 keyId 和旧密钥以服务原修订上的在途任务；相同实例使用同一个 SQLite 业务去重空间。
+将 `MONEXUS_HTTP_KEYS_JSON` 由密钥管理器注入为 `keyId → 64 位小写 hex 密钥` 的 JSON 对象。轮换后可保留旧 keyId 和旧密钥以服务原修订上的在途任务；相同实例使用同一个 SQLite 业务去重空间。以同一操作键重试时，SKU、答案内容与交付字段顺序必须相同。SQLite 会升级旧表。缺少合同摘要的旧交付可通过 query 收敛，其 execute 重试返回 409。
 
 ```sh
 python3 provider.py --database ./provider.sqlite --provider-id http_demo \

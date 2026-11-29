@@ -2,6 +2,7 @@
 """MoNexus HTTP fulfillment v1 reference provider. Python 3 standard library only."""
 import argparse
 from contextlib import closing
+from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -21,13 +22,13 @@ ENVELOPE = {"protocol", "dir", "op", "providerId", "aud", "keyId", "requestId"}
 UUID4 = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}")
 FIELD = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,31}")
 PROVIDER = re.compile(r"http_[a-z][a-z0-9_]{0,26}")
-KEY_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}")
+KEY_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
 SECRET = re.compile(r"[0-9a-f]{64}")
 JSON_TYPE = re.compile(r'application/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?', re.I)
 FAULTS = {
-    "normal", "processing", "defer", "unknown", "failed_without_effect", "commit_then_disconnect",
+    "normal", "processing", "defer", "unknown", "unknown_config", "failed_without_effect", "commit_then_disconnect",
     "bad_signature", "wrong_aud", "duplicate_signature", "truncated", "redirect",
-    "unauthorized", "not_found", "conflict", "rate_limit", "server_error",
+    "unauthorized", "forbidden", "not_found", "conflict", "rate_limit", "server_error", "bad_request", "no_content", "expired_signature",
 }
 
 
@@ -103,10 +104,13 @@ class Storage:
               CREATE INDEX IF NOT EXISTS nonce_expiry ON nonce (expires);
               CREATE TABLE IF NOT EXISTS operation (
                 provider TEXT NOT NULL, operation_key TEXT NOT NULL, result TEXT NOT NULL,
-                effect_count INTEGER NOT NULL CHECK (effect_count IN (0, 1)),
+                effect_count INTEGER NOT NULL CHECK (effect_count IN (0, 1)), contract_hash TEXT,
                 PRIMARY KEY (provider, operation_key)
               );
             """)
+            db.execute("BEGIN IMMEDIATE")
+            if "contract_hash" not in {column[1] for column in db.execute("PRAGMA table_info(operation)")}:
+                db.execute("ALTER TABLE operation ADD COLUMN contract_hash TEXT")
 
     def connect(self):
         return sqlite3.connect(self.filename, timeout=5)
@@ -126,8 +130,8 @@ class Storage:
             )
             if accepted.rowcount != 1:
                 return 409, None
-            failures = {"redirect": 307, "unauthorized": 401, "not_found": 404, "conflict": 409,
-                        "rate_limit": 429, "server_error": 500}
+            failures = {"redirect": 307, "unauthorized": 401, "forbidden": 403, "not_found": 404, "conflict": 409,
+                        "rate_limit": 429, "server_error": 500, "bad_request": 400, "no_content": 204}
             if fault in failures:
                 return failures[fault], None
             if op == "probe":
@@ -136,9 +140,25 @@ class Storage:
                 return 405, None
             operation = request["operationKey"]
             key = (provider, operation)
-            existing = db.execute("SELECT result FROM operation WHERE provider = ? AND operation_key = ?", key).fetchone()
+            existing = db.execute("SELECT result, contract_hash FROM operation WHERE provider = ? AND operation_key = ?", key).fetchone()
             prior = json.loads(existing[0]) if existing else None
-            if prior and (op != "cancel" or prior["kind"] != "processing"):
+            contract_hash = existing[1] if existing else None
+            if op == "execute":
+                contract = {name: request[name] for name in ("sku", "input", "deliveryKeys")}
+                canonical_json = json.dumps(contract, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+                incoming_hash = sha256(canonical_json.encode("utf-8")).hexdigest()
+                if existing and contract_hash != incoming_hash:
+                    # A cancellation made before execute has no contract. A
+                    # legacy delivery with no hash cannot be safely replayed.
+                    if contract_hash is not None or prior["kind"] != "cancelled_before_effect":
+                        return 409, None
+                    db.execute("UPDATE operation SET contract_hash = ? WHERE provider = ? AND operation_key = ?", (incoming_hash, *key))
+                contract_hash = incoming_hash
+
+            if prior and (
+                op == "query" or prior["kind"] not in {"processing", "unknown"}
+                or (op == "execute" and prior["kind"] == "processing")
+            ):
                 return (202 if prior["kind"] == "processing" else 200), {"result": prior}
 
             evidence = {"reference": "fixture:" + operation}
@@ -146,8 +166,9 @@ class Storage:
                 return 200, {"result": {"kind": "not_found"}}
             if op == "cancel":
                 result, effects = {"kind": "cancelled_before_effect", "evidence": evidence}, 0
-            elif fault == "unknown":
-                return 200, {"result": {"kind": "unknown", "code": "TEMPORARILY_UNKNOWN"}}
+            elif fault in {"unknown", "unknown_config"}:
+                code = "CONFIG_UNAVAILABLE" if fault == "unknown_config" else "TEMPORARILY_UNKNOWN"
+                result, effects = {"kind": "unknown", "code": code}, 0
             elif fault == "failed_without_effect":
                 result = {"kind": "failed_without_effect", "code": "SKU_REJECTED", "evidence": evidence}
                 effects = 0
@@ -162,9 +183,10 @@ class Storage:
             # with the operation result. A real service must achieve the same
             # idempotency across its own irreversible external effects.
             db.execute("""
-              INSERT INTO operation VALUES (?, ?, ?, ?)
-              ON CONFLICT (provider, operation_key) DO UPDATE SET result = excluded.result, effect_count = excluded.effect_count
-            """, (*key, json.dumps(result), effects))
+              INSERT INTO operation (provider, operation_key, result, effect_count, contract_hash) VALUES (?, ?, ?, ?, ?)
+              ON CONFLICT (provider, operation_key) DO UPDATE
+              SET result = excluded.result, effect_count = excluded.effect_count, contract_hash = excluded.contract_hash
+            """, (*key, json.dumps(result), effects, contract_hash))
             if fault == "processing" and op == "execute":
                 return 202, {"result": {"kind": "processing", "retryAfterMs": 5000}}
             return (202 if result["kind"] == "processing" else 200), {"result": result}
@@ -240,6 +262,8 @@ class Handler(BaseHTTPRequestHandler):
         signature = sign(secret, raw, int(time.time()))
         if fault == "bad_signature":
             signature = sign(secret, raw + b" ", int(time.time()))
+        if fault == "expired_signature":
+            signature = sign(secret, raw, int(time.time()) - 301)
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(raw)))

@@ -3,7 +3,7 @@
   "info": {
     "title": "MoNexus HTTP Fulfillment Provider v1",
     "version": "1.0.0",
-    "description": "对 UTF-8 原始字节签名（HMAC-SHA256，密钥为 64 位小写 hex 的 ASCII，消息为 ASCII(t + \".\") || body）。请求最多 32 KiB，应答最多 64 KiB。拒绝 BOM、NUL、重复键、非唯一签名头。时间容差 ±300 秒，按 providerId/keyId/requestId 消费持久 nonce 至 t+300。业务幂等按 providerId/operationKey 跨 keyId 轮换共享。鉴权后校验部署、实例、协议、路由和关联键。"
+    "description": "对 UTF-8 原始字节签名（HMAC-SHA256，密钥为 64 位小写 hex 的 ASCII，消息为 ASCII(t + \".\") || body）。请求最多 32 KiB，应答最多 64 KiB。拒绝 BOM、NUL、重复键、非唯一签名头。时间容差 ±300 秒，按 providerId/keyId/requestId 消费持久 nonce 至 t+300。业务幂等按 providerId/operationKey 跨 keyId 轮换共享。同一操作键的 SKU、答案内容和交付字段顺序变化返回 409。鉴权后校验部署、实例、协议、路由和关联键。"
   },
   "servers": [
     {
@@ -493,8 +493,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -543,8 +543,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -601,8 +601,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -686,8 +686,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -765,8 +765,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -826,8 +826,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -883,8 +883,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -965,8 +965,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -1026,8 +1026,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -1083,8 +1083,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
@@ -1162,8 +1162,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "requestId": {
             "type": "string",
