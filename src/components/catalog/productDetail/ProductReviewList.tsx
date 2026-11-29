@@ -7,7 +7,6 @@ import { formatDate } from '../../../utils/datetime'
 interface ProductReviewListProps {
   reviews: ReviewItem[]
   reviewTotal: number
-  preview: boolean
   onLoadMore: () => void
   loading?: boolean
   error?: boolean
@@ -22,7 +21,6 @@ interface ProductReviewListProps {
 export default function ProductReviewList({
   reviews,
   reviewTotal,
-  preview,
   onLoadMore,
   loading = false,
   error = false,
@@ -63,7 +61,7 @@ export default function ProductReviewList({
           </button>
         </div>
       )}
-      {!error && !preview && reviews.length < reviewTotal && (
+      {!error && reviews.length < reviewTotal && (
         <button
           type="button"
           onClick={onLoadMore}

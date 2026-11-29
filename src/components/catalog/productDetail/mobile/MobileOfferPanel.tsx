@@ -1,4 +1,4 @@
-import { Check, ChevronRight, CircleCheck, Minus, Plus, ShoppingCart, Zap } from 'lucide-react'
+import { Check, CircleCheck } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../../types/product'
 import { offerPeriodSubtitle, offerPeriodDetailNote } from '../../../../utils/offerPeriodDisplay'
 import { formatFileSize } from '../../../../utils/formatFileSize'
@@ -9,65 +9,44 @@ type Offer = NonNullable<Product['offers']>[number]
 
 interface MobileOfferPanelProps {
   product: Product
-  preview: boolean
   offers: Offer[]
   activeOffer?: Offer
   selectedOfferId: number | null
   onSelectOffer: (id: number) => void
-
-  money: (value: number, isPreview?: boolean) => string
-  soldOut: boolean
-  stockLabel: string
-  stockTitle: string
-
-  quantity: number
-  onQuantityChange: (next: number) => void
-
-  cartCount: number
-  purchaseDisabled: boolean
-  onBuy: () => void
-  onAddToCart: () => void
-  onOpenCart: () => void
+  money: (value: number) => string
 }
 
 /**
- * Mobile offer selection + purchase block (`pm-purchase`).
- *
- * Offer selection and quantity stay in the parent; this component renders the
- * SKU list, stock row, highlights, disclosures and the purchase actions. It is
- * not a checkout surface: buy/cart both delegate upward.
+ * Mobile offer selection block (`pm-purchase`): SKU list, highlights and
+ * delivery disclosures. Purchase itself lives in the fixed MobilePurchaseBar.
+ * Renders nothing when there is nothing beyond the single default offer.
  */
 export default function MobileOfferPanel({
   product,
-  preview,
   offers,
   activeOffer,
   selectedOfferId,
   onSelectOffer,
   money,
-  soldOut,
-  stockLabel,
-  stockTitle,
-  quantity,
-  onQuantityChange,
-  cartCount,
-  purchaseDisabled,
-  onBuy,
-  onAddToCart,
-  onOpenCart,
 }: MobileOfferPanelProps) {
   const period = activeOffer ? offerPeriodDetailNote(activeOffer) : null
+  const hasDisclosures =
+    !!period ||
+    activeOffer?.fixedContentType === 'file' ||
+    !!activeOffer?.deliveryFields?.length ||
+    !!activeOffer?.autoProvision
+  if (offers.length === 1 && !product.details?.highlights?.length && !hasDisclosures) return null
 
   return (
     <section className="pm-card pm-purchase" aria-label="套餐与购买">
-      {(offers.length > 1 || preview) && (
+      {offers.length > 1 && (
         <>
           <div className="pm-heading">
             <h2>套餐类型</h2>
             <span>已选：{activeOffer?.name || '暂无'}</span>
           </div>
           <div className="pm-offers" data-testid="sku-selector">
-            {offers.map((offer, index) => {
+            {offers.map((offer) => {
               const selected = offer.id === (selectedOfferId ?? activeOffer?.id)
               const unavailable = isOfferSoldOut(offer)
               const discount =
@@ -81,16 +60,9 @@ export default function MobileOfferPanel({
                   data-testid={`sku-option-${offer.id}`}
                   aria-pressed={selected}
                   disabled={unavailable}
-                  onClick={() => {
-                    onSelectOffer(offer.id)
-                    onQuantityChange(1)
-                  }}
+                  onClick={() => onSelectOffer(offer.id)}
                 >
-                  {discount > 0 ? (
-                    <span className="pm-offer-ribbon">-{discount}%</span>
-                  ) : preview && index === 0 ? (
-                    <span className="pm-offer-ribbon pm-hot">热销</span>
-                  ) : null}
+                  {discount > 0 && <span className="pm-offer-ribbon">-{discount}%</span>}
                   <strong title={offer.name}>{offer.name}</strong>
                   {selected && <Check className="pm-offer-check" size={14} />}
                   <b>{money(offer.price)}</b>
@@ -108,37 +80,6 @@ export default function MobileOfferPanel({
         </>
       )}
       {!offers.length && <p className="pm-muted">暂无可售套餐</p>}
-      {preview && <h2 className="pm-quantity-title">购买数量</h2>}
-      <div className="pm-quantity">
-        {preview && (
-          <div className="pm-stepper">
-            <button
-              aria-label="减少购买数量"
-              disabled={quantity <= 1 || soldOut}
-              onClick={() => onQuantityChange(quantity - 1)}
-            >
-              <Minus size={17} />
-            </button>
-            <output data-testid="purchase-quantity" aria-label="购买数量">
-              {quantity}
-            </output>
-            <button
-              aria-label="增加购买数量"
-              disabled={quantity >= 99 || soldOut}
-              onClick={() => onQuantityChange(quantity + 1)}
-            >
-              <Plus size={17} />
-            </button>
-          </div>
-        )}
-        <span data-testid="product-stock">
-          <i
-            data-soldout={soldOut}
-            data-pending={!!activeOffer && readAvailabilityStatus(activeOffer) === 'unknown'}
-          />
-          {soldOut ? '暂不可售' : preview ? '库存充足' : `${stockTitle}：${stockLabel}`}
-        </span>
-      </div>
       {!!product.details?.highlights?.length && (
         <div className="pm-benefits">
           <h2>商品亮点</h2>
@@ -152,7 +93,7 @@ export default function MobileOfferPanel({
           </ul>
         </div>
       )}
-      {!preview && (
+      {hasDisclosures && (
         <div className="pm-disclosures">
           {period && (
             <p data-testid="validity-days-preview">
@@ -177,25 +118,6 @@ export default function MobileOfferPanel({
             </p>
           )}
         </div>
-      )}
-      {/* Live products buy from the fixed MobilePurchaseBar; a second in-page
-          CTA would only repeat it. The preview sandbox keeps add-to-cart here. */}
-      {preview && (
-        <div className="pm-buy-actions">
-          <button className="pm-buy" disabled={purchaseDisabled} onClick={onBuy}>
-            <Zap size={19} />
-            立即购买
-          </button>
-          <button disabled={soldOut} onClick={onAddToCart}>
-            <ShoppingCart size={19} />
-            加入购物车
-          </button>
-        </div>
-      )}
-      {preview && cartCount > 0 && (
-        <button className="pm-cart-link" onClick={onOpenCart}>
-          购物车（{cartCount}）<ChevronRight size={15} />
-        </button>
       )}
     </section>
   )

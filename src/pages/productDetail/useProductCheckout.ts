@@ -29,7 +29,6 @@ interface ProductCheckoutOptions {
   routeId: string | undefined
   product: Product | null
   selectedOfferId: number | null
-  isReferencePreview: boolean
   isMobileViewport: boolean
   /** Bumped by the page on every detail load; async work from an older visit must not write state. */
   detailVisitRef: MutableRefObject<number>
@@ -45,7 +44,6 @@ export function useProductCheckout({
   routeId,
   product,
   selectedOfferId,
-  isReferencePreview,
   isMobileViewport,
   detailVisitRef,
   onProductRefreshed,
@@ -110,7 +108,7 @@ export function useProductCheckout({
     agreementVersions?: Record<string, string>,
     orderInput?: FulfillmentInput
   ): Promise<ConfirmOutcome> {
-    if (!product || purchasing || isReferencePreview) return 'failed'
+    if (!product || purchasing) return 'failed'
     const initialAuthState = useAuthStore.getState()
     const purchaseSessionKey = getAuthSessionScopeKey(initialAuthState)
     if (!purchaseSessionKey) return 'failed'

@@ -304,11 +304,13 @@ async function emitLifecycleNotifications(
   }
 
   if (input.to === 'disputed') {
+    const context = { respondBy: input.order.disputeRespondBy }
     await NotificationDispatcher.emit({
       type: 'order.disputed_buyer',
       recipientUserId: input.order.userId,
       recipientRole: 'user',
       order: snapshot,
+      context,
     }, client)
     if (merchantOwnerUserId != null) {
       await NotificationDispatcher.emit({
@@ -316,6 +318,7 @@ async function emitLifecycleNotifications(
         recipientUserId: merchantOwnerUserId,
         recipientRole: 'merchant',
         order: snapshot,
+        context,
       }, client)
     }
   }
@@ -344,6 +347,14 @@ async function emitLifecycleNotifications(
       recipientRole: 'user',
       order: snapshot,
     }, client)
+    if (merchantOwnerUserId != null) {
+      await NotificationDispatcher.emit({
+        type: 'order.closed_merchant',
+        recipientUserId: merchantOwnerUserId,
+        recipientRole: 'merchant',
+        order: snapshot,
+      }, client)
+    }
   }
 
   // 离开争议：仲裁结果双方通知（与目标态事件并存；各有独立 dedupeKey）。
@@ -353,6 +364,7 @@ async function emitLifecycleNotifications(
       recipientUserId: input.order.userId,
       recipientRole: 'user',
       order: snapshot,
+      context: { resolution: input.to },
     }, client)
     if (merchantOwnerUserId != null) {
       await NotificationDispatcher.emit({
@@ -360,6 +372,7 @@ async function emitLifecycleNotifications(
         recipientUserId: merchantOwnerUserId,
         recipientRole: 'merchant',
         order: snapshot,
+        context: { resolution: input.to },
       }, client)
     }
   }

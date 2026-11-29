@@ -82,7 +82,7 @@ function Nav() {
   const navigate = useNavigate()
   return (
     <div>
-      {['/product/43', '/product/44', '/product/42?offerId=421', '/product/42?preview=aster-link'].map((to) => (
+      {['/product/43', '/product/44', '/product/42?offerId=421'].map((to) => (
         <button key={to} type="button" onClick={() => navigate(to)}>
           go {to}
         </button>
@@ -240,15 +240,6 @@ describe('ProductDetailPage related recommendations', () => {
     expect(screen.queryByText('会员A推荐')).toBeNull()
   })
 
-  it('never requests real recommendations in the DEV preview', async () => {
-    mockApi(() => undefined)
-    renderPage('/product/42?preview=aster-link')
-    expect(await screen.findByTestId('product-gallery')).toBeInTheDocument()
-    expect(recCalls()).toHaveLength(0)
-    expect(screen.queryByTestId('related-products')).toBeNull()
-    expect(screen.queryByTestId('related-products-loading')).toBeNull()
-  })
-
   it.each(['mobile', 'tablet', 'desktop'] as const)('renders the module once at the end of the %s details content', async (layout) => {
     viewport.current = layout
     mockApi((url) => (url === '/products/42/recommendations'
@@ -302,27 +293,21 @@ describe('ProductDetailPage merchant shop entry', () => {
     if (layout === 'mobile') {
       const section = screen.getByRole('region', { name: '商家信息' })
       expect(section.textContent).toContain('商家服务')
-      expect(section.textContent).toContain('商品评分')
-      expect(section.textContent).toContain('暂无评分')
+      // Product rating/sales are not merchant facts and are no longer shown here.
+      expect(section.textContent).not.toContain('商品评分')
       expect(section.textContent).not.toMatch(/4\.9|1,?280|平台认证|官方认证/)
       expect(section.querySelector('[title="在线"]')).toBeNull()
     }
     expect(new Set(shopLinks())).toEqual(new Set(['/shops/5']))
   })
 
-  it.each(['mobile', 'tablet', 'desktop'] as const)('offers no shop link for platform products or the preview on %s', async (layout) => {
+  it.each(['mobile', 'tablet', 'desktop'] as const)('offers no shop link for platform products on %s', async (layout) => {
     viewport.current = layout
     mockApi((url) => noRecommendations(url)
       ?? (url === '/products/42' ? Promise.resolve({ data: { ...product(42), merchant: null } }) : undefined))
-    const platform = renderPage()
+    renderPage()
     expect(await screen.findByTestId('product-gallery')).toBeInTheDocument()
     expect(shopLinks()).toEqual([])
     if (layout === 'mobile') expect(screen.getByRole('region', { name: '商家信息' }).textContent).toContain('平台自营')
-    platform.unmount()
-
-    mockApi(() => undefined)
-    renderPage('/product/42?preview=aster-link')
-    expect(await screen.findByTestId('product-gallery')).toBeInTheDocument()
-    expect(shopLinks()).toEqual([])
   })
 })

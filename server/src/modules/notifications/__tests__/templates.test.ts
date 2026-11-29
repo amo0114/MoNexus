@@ -50,18 +50,38 @@ describe('renderNotification templates', () => {
     expect(t.body).toContain('已开通成功')
   })
 
-  it('renders disputed buyer/merchant with role deeplinks', () => {
-    const buyer = renderNotification('order.disputed_buyer', base)
-    const merchant = renderNotification('order.disputed_merchant', base)
-    expect(buyer.title).toBe('订单进入争议')
+  it('renders disputed buyer/merchant with role deeplinks and the Shanghai-time deadline', () => {
+    const respondBy = new Date('2026-12-01T09:06:00Z')
+    const buyer = renderNotification('order.disputed_buyer', { ...base, respondBy })
+    const merchant = renderNotification('order.disputed_merchant', { ...base, respondBy })
+    expect(buyer.title).toBe('争议已提交')
     expect(buyer.deeplink).toBe('/orders?focus=42')
     expect(merchant.deeplink).toBe('/merchant/orders/42')
+    expect(merchant.body).toContain('ChatGPT Plus 月卡（美区）')
+    expect(merchant.body).toContain('12月1日 17:06')
+    expect(merchant.payload.respondBy).toBe('2026-12-01T09:06:00.000Z')
   })
 
-  it('renders refunded templates', () => {
-    const t = renderNotification('order.refunded_buyer', base)
+  it('renders refunded templates with the product and the points returned', () => {
+    const t = renderNotification('order.refunded_buyer', { ...base, orderNo: 'MN-1', points: 600 })
     expect(t.title).toBe('订单已退款')
-    expect(t.body).toContain('#42')
+    expect(t.body).toBe('「ChatGPT Plus 月卡（美区）」已退款，600 积分已退回你的账户')
+    expect(t.payload).toMatchObject({ orderNo: 'MN-1', points: 600 })
+  })
+
+  it('omits the placeholder offer name and quotes the remedy note', () => {
+    const t = renderNotification('order.remedy_proposed_buyer', { ...base, offerName: '默认规格', remedyNote: '明天上午补发' })
+    expect(t.body).toBe('「ChatGPT Plus 月卡」商家提出补救方案：明天上午补发。请在 48 小时内回应，逾期视为接受。')
+  })
+
+  it('renders completion, remedy rejection, escalation and provision delay with role deeplinks', () => {
+    expect(renderNotification('order.closed_merchant', base).deeplink).toBe('/merchant/orders/42')
+    expect(renderNotification('order.remedy_rejected_merchant', base).deeplink).toBe('/merchant/orders/42')
+    expect(renderNotification('order.dispute_escalated_buyer', base).deeplink).toBe('/orders?focus=42')
+    expect(renderNotification('order.dispute_escalated_merchant', base).deeplink).toBe('/merchant/orders/42')
+    const delayed = renderNotification('order.provision_delayed_buyer', base)
+    expect(delayed).toMatchObject({ level: 'warning', deeplink: '/orders?focus=42' })
+    expect(delayed.body).toContain('ChatGPT Plus 月卡')
   })
 
   it('renders dispute_resolved and closed', () => {

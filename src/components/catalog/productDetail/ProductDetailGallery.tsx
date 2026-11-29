@@ -6,7 +6,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { ChevronDown, ChevronLeft, ChevronRight, ZoomIn } from 'lucide-react'
+import { ChevronLeft, ChevronRight, ZoomIn } from 'lucide-react'
 import ProductMediaFrame from '../../ui/ProductMediaFrame'
 
 interface ProductDetailGalleryProps {
@@ -17,8 +17,6 @@ interface ProductDetailGalleryProps {
   activeImage: number
   videoActive: boolean
   onVideoActiveChange: (active: boolean) => void
-  preview: boolean
-  isDesktopViewport: boolean
   onShowImage: (index: number) => void
   onMove: (direction: -1 | 1) => void
   onOpenLightbox: () => void
@@ -36,8 +34,6 @@ export default function ProductDetailGallery({
   activeImage,
   videoActive,
   onVideoActiveChange,
-  preview,
-  isDesktopViewport,
   onShowImage,
   onMove,
   onOpenLightbox,
@@ -102,7 +98,6 @@ export default function ProductDetailGallery({
     <div
       data-testid="product-gallery"
       data-media-kind={videoActive && promoVideo ? 'video' : 'image'}
-      data-baked-controls={preview && activeImage === 0}
       className="rounded-2xl overflow-hidden border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xs p-2.5 sm:p-4"
     >
       <div className="flex flex-col sm:flex-row gap-3">
@@ -125,23 +120,13 @@ export default function ProductDetailGallery({
                 }`}
               >
                 <img
-                  src={preview && i === 0 ? '/assets/mock/product-detail/thumb-mountain.png' : img}
+                  src={img}
                   alt={`${productName} 图 ${i + 1}`}
                   className="w-full h-full object-cover rounded"
                   loading="lazy"
                 />
               </button>
             ))}
-            {preview && isDesktopViewport && (
-              <button
-                type="button"
-                className="pd-gallery-expand"
-                onClick={onOpenLightbox}
-                aria-label="查看全部商品图片"
-              >
-                <ChevronDown size={15} />
-              </button>
-            )}
           </div>
         )}
 
@@ -165,9 +150,18 @@ export default function ProductDetailGallery({
             imageProps={{
               'data-testid': 'product-gallery-main',
               draggable: false,
-              className: 'w-full h-full object-contain',
+              className: 'w-full h-full object-contain z-[1]',
             }}
           >
+            {/* Blurred fill instead of flat letterbox bands for non-matching aspect ratios. */}
+            {images.length > 0 && (
+              <img
+                src={images[activeImage] ?? images[0]}
+                alt=""
+                aria-hidden="true"
+                className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-50 pointer-events-none"
+              />
+            )}
             <div
               role="button"
               aria-label={
@@ -184,7 +178,7 @@ export default function ProductDetailGallery({
               }}
               onClick={handleClick}
               data-testid="product-gallery-stage"
-              className="absolute inset-0 cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-inset"
+              className="absolute inset-0 z-[2] cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-inset"
             >
               {hasMultipleMedia && (
                 <>
@@ -217,9 +211,11 @@ export default function ProductDetailGallery({
 
               {/* Component-rendered Page Indicator & Lightbox Button */}
               <div className="absolute bottom-3 right-3 z-20 px-2.5 py-1 rounded-lg bg-[var(--color-surface)] backdrop-blur border border-[var(--color-border)] text-xs text-[var(--color-text)] flex items-center gap-2 shadow-sm font-mono pointer-events-auto">
-                <span>
-                  {activeImage + 1} / {Math.max(1, images.length)}
-                </span>
+                {hasMultipleImages && (
+                  <span>
+                    {activeImage + 1} / {images.length}
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={(e) => {
