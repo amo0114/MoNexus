@@ -3,6 +3,7 @@ import sqlite3
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from contextlib import closing
 
 from provider import Storage, decode, valid_request
 from signature import sign, verify
@@ -30,7 +31,7 @@ class LegacyOperations(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "old.sqlite"
             result = {"kind": "succeeded", "delivery": {"content": "legacy fixture"}}
-            with sqlite3.connect(path) as db:
+            with closing(sqlite3.connect(path)) as db, db:
                 db.execute("""
                     CREATE TABLE operation (
                         provider TEXT, operation_key TEXT, result TEXT, effect_count INTEGER,

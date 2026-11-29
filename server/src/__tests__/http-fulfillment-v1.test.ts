@@ -124,7 +124,7 @@ function settings(baseUrl: string, extra: Partial<HttpFulfillmentSettings> = {})
   }
 }
 
-async function storeActive(baseUrl: string, id = providerId, options: { supportsCancel?: boolean } = {}) {
+async function storeActive(baseUrl: string, id = providerId, options: Partial<HttpFulfillmentSettings> = {}) {
   const key = 'fulfillment:http:' + id.slice(5)
   const revisionId = randomUUID()
   const snapshot = settings(baseUrl, options)
@@ -444,21 +444,14 @@ describe('HTTP fulfillment v1', () => {
 
   it('projects only supplied answers when an optional field matches an object prototype name', async () => {
     const provider = await pythonFixture('own-answer')
-    await storeActive(provider.baseUrl)
+    const revision = await storeActive(provider.baseUrl, providerId, { allowedInputKeys: ['playerId', 'toString'] })
     const { user } = await createTestUser('http-own-answer@test.local', 'pass123', 'user', 1000)
     const offer = await makeOffer(providerId, false, ['playerId', 'toString'])
     await prisma.product.update({ where: { id: offer.productId }, data: {
       purchaseForm: [...purchaseForm, { key: 'toString', label: '可选标记', type: 'text', required: false }],
     } })
-    const revision = await prisma.integrationConfig.findUniqueOrThrow({ where: { key: configKey }, select: { activeRevisionId: true } })
-    const id = randomUUID()
-    const snapshot = settings(provider.baseUrl, { allowedInputKeys: ['playerId', 'toString'] })
-    await prisma.integrationConfigRevision.create({ data: {
-      id, key: configKey, settings: snapshot, credentialsCiphertext: encryptIntegrationCredentials(configKey, id, snapshot, credentials),
-    } })
-    await prisma.integrationConfig.update({ where: { key: configKey }, data: { activeRevisionId: id } })
     const placed = await offerOrder(user.id, offer)
-    expect(placed.job.configRevisionId).not.toBe(revision.activeRevisionId)
+    expect(placed.job.configRevisionId).toBe(revision)
     expect(placed.job.inputSnapshot).toEqual({ playerId: '玩家🐉' })
     expect(await processFulfillmentJob(placed.job.id)).toBe('delivered')
   })
