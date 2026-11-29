@@ -1,0 +1,34 @@
+{
+  "secret": "0101010101010101010101010101010101010101010101010101010101010101",
+  "timestamp": 1780000000,
+  "vectors": [
+    {
+      "name": "request-compact",
+      "raw": "{\"protocol\":\"monexus.fulfillment.v1\",\"dir\":\"request\",\"op\":\"execute\",\"providerId\":\"http_demo\",\"aud\":\"https://provider.example/a\",\"keyId\":\"fixture-v1\",\"requestId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"operationKey\":\"bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb\",\"sku\":\"game-monthly\",\"input\":{\"playerId\":\"玩家🐉\",\"region\":\"华东\"},\"deliveryKeys\":[\"account\"]}",
+      "signature": "t=1780000000,v1=67798570993ec44bfcb5beae8ead9a5e664c24263a463d7e52b22740abb70556",
+      "expectedAud": "https://provider.example/a",
+      "audAccepted": true
+    },
+    {
+      "name": "request-whitespace",
+      "raw": "{\n  \"protocol\": \"monexus.fulfillment.v1\",\n  \"dir\": \"request\",\n  \"op\": \"execute\",\n  \"providerId\": \"http_demo\",\n  \"aud\": \"https://provider.example/a\",\n  \"keyId\": \"fixture-v1\",\n  \"requestId\": \"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\n  \"operationKey\": \"bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb\",\n  \"sku\": \"game-monthly\",\n  \"input\": {\n    \"playerId\": \"玩家🐉\",\n    \"region\": \"华东\"\n  },\n  \"deliveryKeys\": [\n    \"account\"\n  ]\n}\n",
+      "signature": "t=1780000000,v1=fdf10fbc792ff0eb3ec85740704d4c4c325aa47141d3f3e890f1c84fc28ee825",
+      "expectedAud": "https://provider.example/a",
+      "audAccepted": true
+    },
+    {
+      "name": "response-unicode",
+      "raw": "{\"protocol\":\"monexus.fulfillment.v1\",\"dir\":\"response\",\"op\":\"execute\",\"providerId\":\"http_demo\",\"aud\":\"https://provider.example/a\",\"keyId\":\"fixture-v1\",\"requestId\":\"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\"operationKey\":\"bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb\",\"httpStatus\":200,\"result\":{\"kind\":\"succeeded\",\"delivery\":{\"structuredContent\":{\"values\":{\"account\":\"账户🐉\"}}},\"evidence\":{\"reference\":\"fixture:1\"}}}",
+      "signature": "t=1780000000,v1=964b08dc7dc600ca3c7fc00a90b2f143d7fa0de9909a70b06471a477dc1e0f58",
+      "expectedAud": "https://provider.example/a",
+      "audAccepted": true
+    },
+    {
+      "name": "same-origin-wrong-prefix",
+      "raw": "{\n  \"protocol\": \"monexus.fulfillment.v1\",\n  \"dir\": \"response\",\n  \"op\": \"execute\",\n  \"providerId\": \"http_demo\",\n  \"aud\": \"https://provider.example/b\",\n  \"keyId\": \"fixture-v1\",\n  \"requestId\": \"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\",\n  \"operationKey\": \"bbbbbbbb-bbbb-4bbb-9bbb-bbbbbbbbbbbb\",\n  \"httpStatus\": 200,\n  \"result\": {\n    \"kind\": \"succeeded\",\n    \"delivery\": {\n      \"structuredContent\": {\n        \"values\": {\n          \"account\": \"账户🐉\"\n        }\n      }\n    },\n    \"evidence\": {\n      \"reference\": \"fixture:1\"\n    }\n  }\n}\n",
+      "signature": "t=1780000000,v1=23155dd55f6fc30f4df6e9698e39083f2523a79f8caf04cb5c24575887b30cea",
+      "expectedAud": "https://provider.example/a",
+      "audAccepted": false
+    }
+  ]
+}

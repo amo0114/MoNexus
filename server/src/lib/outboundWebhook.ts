@@ -272,10 +272,28 @@ export function callWebhook(
   signatureHeader: string,
   opts?: { timeoutMs?: number }
 ): Promise<WebhookCallResult> {
+  return callWebhookBytes(rawUrl, Buffer.from(rawBody), signatureHeader, opts)
+    .then(({ status, body }) => ({ status, body: body.toString('utf8') }))
+}
+
+export interface WebhookBytesResult {
+  status: number
+  body: Buffer
+  contentType: string | undefined
+  signature: string | undefined
+}
+
+/** Byte-preserving transport for protocols that authenticate the response body. */
+export function callWebhookBytes(
+  rawUrl: string,
+  rawBody: Buffer,
+  signatureHeader: string,
+  opts?: { timeoutMs?: number; strictResponseHeaders?: boolean },
+): Promise<WebhookBytesResult> {
   const timeoutMs = opts?.timeoutMs ?? WEBHOOK_TIMEOUT_MS
   const url = validateWebhookUrl(rawUrl)
   const doRequest = url.protocol === 'https:' ? httpsRequest : httpRequest
-  return new Promise<WebhookCallResult>((resolve, reject) => {
+  return new Promise<WebhookBytesResult>((resolve, reject) => {
     // settle-first：先落定 Promise 再 destroy——socket 销毁引发的次生
     // error/aborted 事件不得覆盖我们的诊断码。
     let done = false
@@ -294,7 +312,7 @@ export function callWebhook(
         lookup: pinnedLookup as never,
         headers: {
           'content-type': 'application/json',
-          'content-length': Buffer.byteLength(rawBody),
+          'content-length': rawBody.length,
           'x-monexus-signature': signatureHeader,
         },
         timeout: timeoutMs,
@@ -314,7 +332,20 @@ export function callWebhook(
           }
           chunks.push(chunk)
         })
-        res.on('end', () => settle(resolve, { status, body: Buffer.concat(chunks).toString('utf8') }))
+        const truncated = () => settle(reject, new WebhookTargetError('truncated_response', 'webhook response was incomplete'))
+        if (opts?.strictResponseHeaders) {
+          res.on('aborted', truncated)
+          res.on('close', () => { if (!res.complete) truncated() })
+        }
+        res.on('end', () => {
+          if (opts?.strictResponseHeaders && !res.complete) return truncated()
+          const contentTypes = res.headersDistinct['content-type'] ?? []
+          const signatures = res.headersDistinct['x-monexus-signature'] ?? []
+          if (opts?.strictResponseHeaders && (contentTypes.length > 1 || signatures.length > 1)) {
+            return settle(reject, new WebhookTargetError('duplicate_response_header', 'webhook response has repeated protocol headers'))
+          }
+          settle(resolve, { status, body: Buffer.concat(chunks), contentType: contentTypes[0], signature: signatures[0] })
+        })
         res.on('error', err => settle(reject, err))
       }
     )
