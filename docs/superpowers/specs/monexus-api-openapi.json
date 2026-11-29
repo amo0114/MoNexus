@@ -1147,42 +1147,579 @@
         "type": "object",
         "required": [
           "name",
-          "type",
           "price"
         ],
+        "additionalProperties": false,
         "properties": {
           "name": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "maxLength": 120
           },
           "description": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 2000
           },
           "richDescription": {
-            "type": "string"
+            "type": "string",
+            "maxLength": 20000
           },
           "type": {
             "type": "string",
-            "minLength": 1
+            "minLength": 1,
+            "description": "既有商品类型，和 categoryId 互斥。"
+          },
+          "categoryId": {
+            "type": "integer",
+            "minimum": 1
           },
           "icon": {
             "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$",
             "default": "package"
           },
           "imageUrl": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048,
+            "pattern": "^(https?://|/)\\S+$"
+          },
+          "images": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2048,
+              "pattern": "^(https?://|/)\\S+$"
+            }
           },
           "price": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 2000000000
           },
           "originalPrice": {
             "type": "integer",
+            "minimum": 1,
+            "maximum": 2000000000
+          },
+          "deliveryMode": {
+            "type": "string",
+            "enum": [
+              "instant_inventory",
+              "instant_fixed",
+              "manual_service"
+            ],
+            "default": "instant_inventory"
+          },
+          "stockMode": {
+            "type": "string",
+            "enum": [
+              "limited",
+              "unlimited"
+            ]
+          },
+          "fixedContent": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000
+          },
+          "fixedContentType": {
+            "type": "string",
+            "enum": [
+              "text",
+              "url"
+            ]
+          },
+          "externalIntegration": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 32,
+            "pattern": "^[a-z][a-z0-9_]{1,31}$",
+            "nullable": true
+          },
+          "externalSku": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "pattern": "^[a-zA-Z0-9]+(?:[-_][a-zA-Z0-9]+)*$",
+            "nullable": true
+          }
+        },
+        "oneOf": [
+          {
+            "required": [
+              "type"
+            ]
+          },
+          {
+            "required": [
+              "categoryId"
+            ]
+          }
+        ]
+      },
+      "CreateAdminProductV2Request": {
+        "type": "object",
+        "required": [
+          "editorVersion",
+          "templateKey",
+          "templateVersion",
+          "name",
+          "categoryId",
+          "description",
+          "richDescription",
+          "descriptionImages",
+          "images",
+          "visibility",
+          "attributes",
+          "details",
+          "purchaseForm",
+          "offers"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "editorVersion": {
+            "type": "integer",
+            "enum": [
+              2
+            ]
+          },
+          "templateKey": {
+            "type": "string",
+            "enum": [
+              "redemption_code",
+              "account",
+              "digital_file",
+              "fixed_content",
+              "subscription",
+              "manual_service",
+              "appointment"
+            ]
+          },
+          "templateVersion": {
+            "type": "integer",
+            "enum": [
+              1
+            ]
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "categoryId": {
+            "type": "integer",
             "minimum": 1
           },
-          "isHot": {
-            "type": "boolean",
-            "default": false
+          "description": {
+            "type": "string",
+            "maxLength": 2000
+          },
+          "richDescription": {
+            "type": "string",
+            "maxLength": 20000,
+            "nullable": true
+          },
+          "descriptionImages": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "type": "object",
+              "required": [
+                "src",
+                "ref"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "src": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 2000
+                },
+                "ref": {
+                  "oneOf": [
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "objectKey"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "upload"
+                          ]
+                        },
+                        "objectKey": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 512
+                        }
+                      }
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "kind",
+                        "path"
+                      ],
+                      "additionalProperties": false,
+                      "properties": {
+                        "kind": {
+                          "type": "string",
+                          "enum": [
+                            "static"
+                          ]
+                        },
+                        "path": {
+                          "type": "string",
+                          "pattern": "^/assets/"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "images": {
+            "type": "array",
+            "maxItems": 12,
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "objectKey"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "upload"
+                      ]
+                    },
+                    "objectKey": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 512
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "path"
+                  ],
+                  "additionalProperties": false,
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "static"
+                      ]
+                    },
+                    "path": {
+                      "type": "string",
+                      "pattern": "^/assets/"
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "promoVideoAssetId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "visibility": {
+            "type": "string",
+            "enum": [
+              "public",
+              "members_only"
+            ]
+          },
+          "attributes": {
+            "type": "object",
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            }
+          },
+          "details": {
+            "type": "object",
+            "required": [
+              "highlights",
+              "usageInstructions",
+              "purchaseNotes",
+              "afterSalesInstructions",
+              "faq"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "highlights": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 40
+                }
+              },
+              "usageInstructions": {
+                "type": "string",
+                "maxLength": 4000
+              },
+              "purchaseNotes": {
+                "type": "string",
+                "maxLength": 2000
+              },
+              "afterSalesInstructions": {
+                "type": "string",
+                "maxLength": 2000
+              },
+              "faq": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "question",
+                    "answer"
+                  ],
+                  "additionalProperties": true,
+                  "properties": {
+                    "question": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 100
+                    },
+                    "answer": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 1000
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "purchaseForm": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "object",
+              "required": [
+                "key",
+                "label",
+                "type"
+              ],
+              "additionalProperties": true,
+              "properties": {
+                "key": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z][A-Za-z0-9_]{0,31}$"
+                },
+                "label": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 30
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "select",
+                    "date"
+                  ]
+                },
+                "required": {
+                  "type": "boolean",
+                  "default": false
+                },
+                "placeholder": {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                "options": {
+                  "type": "array",
+                  "maxItems": 20,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 50
+                  },
+                  "minItems": 1
+                },
+                "minDaysAhead": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 365
+                },
+                "maxDaysAhead": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 365
+                }
+              },
+              "allOf": [
+                {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "text",
+                            "date"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "select"
+                          ]
+                        },
+                        "options": {
+                          "uniqueItems": true
+                        }
+                      },
+                      "required": [
+                        "options"
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "type": {
+                          "type": "string",
+                          "enum": [
+                            "date"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "not": {
+                        "anyOf": [
+                          {
+                            "required": [
+                              "minDaysAhead"
+                            ]
+                          },
+                          {
+                            "required": [
+                              "maxDaysAhead"
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "offers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/PlatformOfferWrite"
+            },
+            "minItems": 1
+          }
+        }
+      },
+      "CreateAdminProductV2Response": {
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "contentVersion",
+          "offers",
+          "nextStep"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "draft"
+            ]
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "offers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "isDefault"
+              ],
+              "additionalProperties": false,
+              "properties": {
+                "id": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "name": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 50
+                },
+                "isDefault": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "minItems": 1
+          },
+          "nextStep": {
+            "type": "string",
+            "enum": [
+              "availability"
+            ]
           }
         }
       },
@@ -9624,7 +10161,7 @@
           "label": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 100
+            "maxLength": 60
           },
           "revisionId": {
             "type": "string",
@@ -9678,7 +10215,7 @@
           "label": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 100
+            "maxLength": 60
           },
           "baseUrl": {
             "type": "string",
@@ -9688,8 +10225,8 @@
           "keyId": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 128,
-            "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+            "maxLength": 64,
+            "pattern": "^[A-Za-z0-9._-]{1,64}$"
           },
           "supportsCancel": {
             "type": "boolean"
@@ -9896,7 +10433,7 @@
           "label": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 100
+            "maxLength": 60
           },
           "allowedInputKeys": {
             "type": "array",
@@ -9936,7 +10473,6 @@
           "fixedContentType",
           "fixedContent",
           "fixedFileId",
-          "fixedStructuredContent",
           "deliveryFields",
           "autoProvision"
         ],
@@ -9948,16 +10484,36 @@
           },
           "price": {
             "type": "integer",
-            "minimum": 1
+            "minimum": 1,
+            "maximum": 2000000000
           },
           "originalPrice": {
             "type": "integer",
             "minimum": 1,
+            "maximum": 2000000000,
             "nullable": true
           },
           "attributes": {
             "type": "object",
-            "additionalProperties": true
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              ]
+            }
           },
           "deliveryMode": {
             "type": "string",
@@ -9991,7 +10547,8 @@
           "fixedContent": {
             "type": "string",
             "maxLength": 5000,
-            "nullable": true
+            "nullable": true,
+            "minLength": 1
           },
           "fixedFileId": {
             "type": "integer",
@@ -10008,7 +10565,6 @@
                 "key",
                 "label"
               ],
-              "additionalProperties": false,
               "properties": {
                 "key": {
                   "type": "string",
@@ -10037,7 +10593,8 @@
             "type": "string",
             "minLength": 2,
             "maxLength": 32,
-            "nullable": true
+            "nullable": true,
+            "pattern": "^[a-z][a-z0-9_]{1,31}$"
           },
           "externalSku": {
             "type": "string",
@@ -10049,7 +10606,38 @@
             "$ref": "#/components/schemas/HttpFulfillmentInputKeys",
             "description": "HTTP 规格创建时必填。空数组表示无需外发表单答案。"
           }
-        }
+        },
+        "allOf": [
+          {
+            "anyOf": [
+              {
+                "not": {
+                  "required": [
+                    "externalIntegration"
+                  ],
+                  "properties": {
+                    "externalIntegration": {
+                      "type": "string",
+                      "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+                    }
+                  }
+                }
+              },
+              {
+                "required": [
+                  "externalSku",
+                  "externalInputKeys"
+                ],
+                "properties": {
+                  "externalSku": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                }
+              }
+            ]
+          }
+        ]
       },
       "PlatformOfferWriteResult": {
         "type": "object",
@@ -12059,7 +12647,7 @@
         "tags": [
           "Admin Products"
         ],
-        "summary": "管理员上架商品（平台自营）",
+        "summary": "创建平台自营商品草稿",
         "security": [
           {
             "bearerAuth": []
@@ -12070,48 +12658,12 @@
           "content": {
             "application/json": {
               "schema": {
-                "anyOf": [
+                "oneOf": [
                   {
                     "$ref": "#/components/schemas/CreateAdminProductRequest"
                   },
                   {
-                    "type": "object",
-                    "required": [
-                      "editorVersion",
-                      "templateKey",
-                      "templateVersion",
-                      "name",
-                      "offers"
-                    ],
-                    "additionalProperties": true,
-                    "properties": {
-                      "editorVersion": {
-                        "type": "integer",
-                        "enum": [
-                          2
-                        ]
-                      },
-                      "templateKey": {
-                        "type": "string"
-                      },
-                      "templateVersion": {
-                        "type": "integer",
-                        "enum": [
-                          1
-                        ]
-                      },
-                      "name": {
-                        "type": "string"
-                      },
-                      "offers": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": 20,
-                        "items": {
-                          "$ref": "#/components/schemas/PlatformOfferWrite"
-                        }
-                      }
-                    }
+                    "$ref": "#/components/schemas/CreateAdminProductV2Request"
                   }
                 ]
               }
@@ -12120,11 +12672,38 @@
         },
         "responses": {
           "201": {
-            "description": "创建后的商品",
+            "description": "旧版商品对象或 V2 草稿流程回执",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AdminProduct"
+                  "oneOf": [
+                    {
+                      "allOf": [
+                        {
+                          "$ref": "#/components/schemas/AdminProduct"
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "draft"
+                              ]
+                            }
+                          },
+                          "not": {
+                            "required": [
+                              "isHot"
+                            ]
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "$ref": "#/components/schemas/CreateAdminProductV2Response"
+                    }
+                  ]
                 }
               }
             }
@@ -12133,7 +12712,7 @@
             "$ref": "#/components/responses/ValidationError"
           }
         },
-        "description": " 商品向导 v2 使用 editorVersion: 2 与 offers 数组。平台自营 subscription@1 可绑定 HTTP 履约实例，各 HTTP Offer 须明确声明 externalInputKeys。"
+        "description": "商品向导 v2 使用 editorVersion: 2 与 offers 数组。平台自营 subscription@1 可绑定 HTTP 履约实例，各 HTTP Offer 须明确声明 externalInputKeys。"
       }
     },
     "/api/admin/products/{id}": {
@@ -23799,8 +24378,8 @@
                   "keyId": {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 128,
-                    "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+                    "maxLength": 64,
+                    "pattern": "^[A-Za-z0-9._-]{1,64}$"
                   },
                   "credentials": {
                     "$ref": "#/components/schemas/HttpFulfillmentCredentials"
