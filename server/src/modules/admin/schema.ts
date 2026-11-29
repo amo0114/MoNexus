@@ -134,7 +134,7 @@ const adminProductFieldsSchema = z.object({
   fixedContentType: productFixedContentTypeSchema.optional(),
   // External provider on the default Offer (platform self-operated products);
   // the id must be registered (checked in the service).
-  externalIntegration: z.string().trim().toLowerCase().regex(/^[a-z][a-z0-9_]{1,31}$/).nullable().optional(),
+  externalIntegration: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_]{1,31}$/).toLowerCase().nullable().optional(),
   externalSku: z
     .string()
     .trim()

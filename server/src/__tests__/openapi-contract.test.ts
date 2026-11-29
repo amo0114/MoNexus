@@ -4,6 +4,7 @@ import { api, createTestUser, createTestProduct, loginAs, authHeader } from './h
 import { getActiveNetworkNodeCategoryId } from './catalogFixture.js'
 import { prisma } from '../lib/prisma.js'
 import { emptyProductDetails } from '../lib/productCatalog/templates/productDetails.js'
+import { createProductSchema } from '../modules/admin/schema.js'
 import { expectOpenApiResponse, expectOpenApiRequest } from './openapiContract.js'
 
 describe('OpenAPI response contract (core buyer journey)', () => {
@@ -46,6 +47,16 @@ describe('OpenAPI product creation contract', () => {
     const legacy = { name: '旧版草稿', categoryId, price: 100 }
     expectOpenApiRequest(legacy, 'POST', path)
     expectOpenApiResponse(await api.post(path).set(auth).send(legacy).expect(201), 'POST', path)
+    const legacyBound = { ...legacy, deliveryMode: 'manual_service', externalIntegration: ' Demo_License ', externalSku: 'monthly' }
+    expectOpenApiRequest(legacyBound, 'POST', path)
+    const legacyCreated = await api.post(path).set(auth).send(legacyBound).expect(201)
+    expect(await prisma.offer.findFirstOrThrow({ where: { productId: legacyCreated.body.id } }))
+      .toMatchObject({ externalIntegration: 'demo_license', externalSku: 'monthly' })
+    const unicodeLegacy = { ...legacyBound, externalIntegration: 'FAKA_BRIDGE' }
+    expectOpenApiRequest(unicodeLegacy, 'POST', path, false)
+    expect(createProductSchema.safeParse(unicodeLegacy).success).toBe(false)
+    await api.post(path).set(auth).send(unicodeLegacy).expect(400)
+
     const mixedCaseProviderId = ' HTTP_Contract_Key '
     for (const externalIntegration of [providerId, mixedCaseProviderId]) {
       const legacyHttp = { ...legacy, deliveryMode: 'manual_service', externalIntegration, externalSku: 'monthly' }
@@ -70,9 +81,13 @@ describe('OpenAPI product creation contract', () => {
     const withOffer = (offer: object) => ({ ...v2, offers: [offer] })
     const [httpOffer] = v2.offers
     const { externalIntegration: _provider, externalSku: _sku, externalInputKeys: _keys, ...manualOffer } = httpOffer
-    const manual = withOffer(manualOffer)
+    const unboundOffer = { ...manualOffer, externalIntegration: null, externalSku: null }
+    const manual = withOffer(unboundOffer)
     expectOpenApiRequest(manual, 'POST', path)
     expectOpenApiResponse(await api.post(path).set(auth).send(manual).expect(201), 'POST', path)
+    const otherProvider = withOffer({ ...manualOffer, externalIntegration: ' Demo_License ', externalSku: 'yearly' })
+    expectOpenApiRequest(otherProvider, 'POST', path)
+    await api.post(path).set(auth).send(otherProvider).expect(201)
     for (const invalidOffer of [
       { ...manualOffer, externalInputKeys: [] },
       { ...manualOffer, externalIntegration: null, externalInputKeys: ['account'] },
@@ -84,15 +99,55 @@ describe('OpenAPI product creation contract', () => {
       expectOpenApiRequest(invalid, 'POST', path, false)
       await api.post(path).set(auth).send(invalid).expect(400)
     }
-    const normalizedBinding = withOffer({ ...httpOffer, externalIntegration: mixedCaseProviderId })
-    expectOpenApiRequest(normalizedBinding, 'POST', path)
-    const created = await api.post(path).set(auth).send(normalizedBinding).expect(201)
+    const sku = 'a'.repeat(64)
+    const normalizedBinding = { ...httpOffer, externalIntegration: mixedCaseProviderId, externalSku: ` ${sku.toUpperCase()} ` }
+    expectOpenApiRequest(withOffer(normalizedBinding), 'POST', path)
+    const created = await api.post(path).set(auth).send(withOffer(normalizedBinding)).expect(201)
     expectOpenApiResponse(created, 'POST', path)
     expect(created.body).toEqual({
       id: expect.any(Number), status: 'draft', contentVersion: 1, nextStep: 'availability',
       offers: [{ id: expect.any(Number), name: '月卡', isDefault: true }],
     })
     expect(await prisma.offer.findUniqueOrThrow({ where: { id: created.body.offers[0].id } }))
-      .toMatchObject({ externalIntegration: providerId, externalInputKeys: ['account'] })
+      .toMatchObject({ externalIntegration: providerId, externalSku: sku, externalInputKeys: ['account'] })
+
+    const offerPath = `${path}/${created.body.id}/offers`
+    const offerTemplate = `${path}/{id}/offers`
+    for (const invalid of [
+      { ...manualOffer, externalIntegration: ' http_9 ', externalSku: 'monthly' },
+      { ...manualOffer, externalSku: 'monthly' },
+      { ...unboundOffer, externalSku: 'monthly' },
+      { ...httpOffer, externalSku: 'two words' },
+      { ...httpOffer, externalSku: 'Key' },
+      { ...httpOffer, externalSku: sku + 'a' },
+    ]) {
+      expectOpenApiRequest(withOffer(invalid), 'POST', path, false)
+      await api.post(path).set(auth).send(withOffer(invalid)).expect(400)
+      expectOpenApiRequest(invalid, 'POST', offerTemplate, false)
+      await api.post(offerPath).set(auth).send(invalid).expect(400)
+    }
+    expectOpenApiRequest(unboundOffer, 'POST', offerTemplate)
+    expectOpenApiResponse(await api.post(offerPath).set(auth).send(unboundOffer).expect(201), 'POST', offerTemplate)
+    const standaloneSku = 'b'.repeat(64)
+    const standaloneBinding = { ...normalizedBinding, externalSku: ` ${standaloneSku.toUpperCase()} ` }
+    expectOpenApiRequest(standaloneBinding, 'POST', offerTemplate)
+    const added = await api.post(offerPath).set(auth).send(standaloneBinding).expect(201)
+    expectOpenApiResponse(added, 'POST', offerTemplate)
+    expect(added.body).toMatchObject({ externalIntegration: providerId, externalSku: standaloneSku, externalInputKeys: ['account'] })
+
+    const patchPath = `${offerPath}/${added.body.id}`
+    const patchTemplate = `${offerTemplate}/{offerId}`
+    const readOnlyPatch = { externalIntegration: 'http_test' }
+    expectOpenApiRequest(readOnlyPatch, 'PATCH', patchTemplate, false)
+    await api.patch(patchPath).set(auth).send(readOnlyPatch).expect(400)
+    const keysOnly = { externalInputKeys: [] }
+    expectOpenApiRequest(keysOnly, 'PATCH', patchTemplate, false)
+    const missingVersion = await api.patch(patchPath).set(auth).send(keysOnly).expect(409)
+    expect(missingVersion.body.error.code).toBe('CHECKOUT_CHANGED')
+    const validPatch = { ...keysOnly, expectedCheckoutVersion: added.body.checkoutVersion }
+    expectOpenApiRequest(validPatch, 'PATCH', patchTemplate)
+    const updated = await api.patch(patchPath).set(auth).send(validPatch).expect(200)
+    expectOpenApiResponse(updated, 'PATCH', patchTemplate)
+    expect(updated.body.externalInputKeys).toEqual([])
   })
 })

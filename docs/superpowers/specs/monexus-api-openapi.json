@@ -10673,8 +10673,7 @@
           },
           "externalSku": {
             "type": "string",
-            "minLength": 1,
-            "maxLength": 64,
+            "pattern": "^\\s*(?=[A-Za-z0-9_-]{1,64}\\s*$)[A-Za-z0-9]+(?:[-_][A-Za-z0-9]+)*\\s*$",
             "nullable": true
           },
           "externalInputKeys": {
@@ -10682,47 +10681,64 @@
             "description": "HTTP 规格创建时必填。空数组表示无需外发表单答案。"
           }
         },
-        "allOf": [
+        "oneOf": [
           {
-            "oneOf": [
-              {
-                "not": {
-                  "anyOf": [
-                    {
-                      "required": [
-                        "externalIntegration"
-                      ],
-                      "properties": {
-                        "externalIntegration": {
-                          "$ref": "#/components/schemas/HttpFulfillmentBindingProviderId"
-                        }
-                      }
-                    },
-                    {
-                      "required": [
-                        "externalInputKeys"
-                      ]
-                    }
-                  ]
-                }
+            "properties": {
+              "externalIntegration": {
+                "type": "string",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
               },
-              {
-                "required": [
-                  "externalIntegration",
-                  "externalSku",
-                  "externalInputKeys"
-                ],
-                "properties": {
-                  "externalIntegration": {
-                    "$ref": "#/components/schemas/HttpFulfillmentBindingProviderId"
-                  },
-                  "externalSku": {
-                    "type": "string",
-                    "pattern": "\\S"
-                  }
-                }
+              "externalSku": {
+                "type": "string",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
               }
-            ]
+            },
+            "not": {
+              "required": [
+                "externalInputKeys"
+              ]
+            }
+          },
+          {
+            "required": [
+              "externalIntegration",
+              "externalSku"
+            ],
+            "properties": {
+              "externalIntegration": {
+                "type": "string",
+                "pattern": "^\\s*(?![Hh][Tt][Tt][Pp]_)(?![Ff][Aa][Kk][Aa]_[Bb][Rr][Ii][Dd][Gg][Ee]\\s*$)[A-Za-z][A-Za-z0-9_]{1,31}\\s*$"
+              },
+              "externalSku": {
+                "type": "string"
+              }
+            },
+            "not": {
+              "required": [
+                "externalInputKeys"
+              ]
+            }
+          },
+          {
+            "required": [
+              "externalIntegration",
+              "externalSku",
+              "externalInputKeys"
+            ],
+            "properties": {
+              "externalIntegration": {
+                "$ref": "#/components/schemas/HttpFulfillmentBindingProviderId"
+              },
+              "externalSku": {
+                "type": "string"
+              }
+            }
           }
         ]
       },
@@ -25159,22 +25175,114 @@
             "application/json": {
               "schema": {
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^\\s*\\S(?:[\\s\\S]{0,48}\\S)?\\s*$"
+                  },
+                  "price": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2000000000
+                  },
+                  "originalPrice": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2000000000,
+                    "nullable": true
+                  },
+                  "validityDays": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3650,
+                    "nullable": true
+                  },
+                  "sortOrder": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 10000
+                  },
+                  "attributes": {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        },
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      ]
+                    }
+                  },
                   "externalInputKeys": {
                     "$ref": "#/components/schemas/HttpFulfillmentInputKeys",
-                    "description": "HTTP 规格创建时必填。空数组表示无需外发表单答案。"
+                    "description": "修改 HTTP 规格外发字段时须同时提供当前结账版本。"
                   },
                   "expectedCheckoutVersion": {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": 64
                   },
-                  "price": {
+                  "deliveryMode": {
+                    "type": "string",
+                    "enum": [
+                      "instant_inventory",
+                      "instant_fixed",
+                      "manual_service"
+                    ]
+                  },
+                  "stockMode": {
+                    "type": "string",
+                    "enum": [
+                      "limited",
+                      "unlimited"
+                    ]
+                  },
+                  "fixedContentType": {
+                    "type": "string",
+                    "enum": [
+                      "text",
+                      "url",
+                      "file"
+                    ]
+                  },
+                  "fixedContent": {
+                    "type": "string",
+                    "pattern": "^\\s*\\S(?:[\\s\\S]{0,4998}\\S)?\\s*$",
+                    "nullable": true
+                  },
+                  "fixedFileId": {
                     "type": "integer",
-                    "minimum": 1
-                  }
+                    "minimum": 1,
+                    "nullable": true
+                  },
+                  "fixedStructuredContent": {}
                 },
-                "additionalProperties": true
+                "anyOf": [
+                  {
+                    "not": {
+                      "required": [
+                        "externalInputKeys"
+                      ]
+                    }
+                  },
+                  {
+                    "required": [
+                      "expectedCheckoutVersion"
+                    ]
+                  }
+                ]
               }
             }
           }
