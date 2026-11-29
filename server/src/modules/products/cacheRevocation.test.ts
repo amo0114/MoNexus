@@ -1,3 +1,4 @@
+import { readLivePublicState } from './livePublicState.js'
 import { computeOfferCheckoutVersion } from '../../lib/offers.js'
 import { resolveCursorForRequest } from '../merchandising/publicProjection.js'
 import { patchAdminOffer } from '../admin/offerAdmin.js'
@@ -204,6 +205,16 @@ if (process.env.REQUIRE_REAL_REDIS_TESTS === 'true' && !redisUp) throw new Error
         const detailKey = (await buildProductDetailCacheKey(pureHttp.id))!
         const cached = await runRedisCommandWithTimeout('get', client => client.get(detailKey))
         expect(cached).toContain(original)
+
+        const raw = vi.spyOn(prisma, '$queryRaw')
+        try {
+          const live = await readLivePublicState([pureHttp.id, product.id], [providerId, providerId], true)
+          expect(live.http).toEqual({ [providerId]: { activeRevisionId: original, enabled: true } })
+          expect(live.products.map(row => row.id)).toEqual(expect.arrayContaining([pureHttp.id, product.id]))
+          expect(raw).toHaveBeenCalledTimes(1)
+        } finally {
+          raw.mockRestore()
+        }
 
         const activate = await runHttpFulfillmentCommand(admin.id, randomUUID(), providerId, { action: 'activate', input: { expectedVersion: 1 } })
         expect(activate).toMatchObject({ invalidOfferCount: 2 })
