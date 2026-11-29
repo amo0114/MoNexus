@@ -73,11 +73,12 @@ export default function AdminFulfillmentReview({ order, onSuccess }: { order: Ad
         onClick={() => void submit('confirm_cancelled')}>记录证据并退款</button>
     </>}
     {actions.includes('confirm_delivered') &&
-      <DeliveryReviewForm fields={order.deliveryFieldsSnapshot ?? []} busy={busy} onDeliver={deliver} />}
+      <DeliveryReviewForm orderId={order.id} fields={order.deliveryFieldsSnapshot ?? []} busy={busy} onDeliver={deliver} />}
   </section>
 }
 
-function DeliveryReviewForm({ fields, busy, onDeliver }: {
+function DeliveryReviewForm({ orderId, fields, busy, onDeliver }: {
+  orderId: number
   fields: NonNullable<AdminOrderDetail['deliveryFieldsSnapshot']>
   busy: boolean
   onDeliver: (payload: AdminDeliveryReview, key: string) => Promise<boolean>
@@ -90,8 +91,16 @@ function DeliveryReviewForm({ fields, busy, onDeliver }: {
   const intent = useRef(new IntentKey())
   const valueOf = (key: string) => Object.prototype.hasOwnProperty.call(values, key) ? values[key] : ''
   const validEvidence = evidence.trim().length >= 20 && evidence.trim().length <= 1000 && !evidence.includes('\0')
+  const structuredLength = fields.reduce(
+    (sum, field, index) => sum + (index > 0 ? 1 : 0) + field.label.length + 2 + valueOf(field.key).trim().length,
+    0,
+  )
   const validContent = fields.length
-    ? fields.every(({ key }) => valueOf(key).trim().length > 0 && valueOf(key).length <= 2000 && !/[\r\n\0]/.test(valueOf(key)))
+    ? fields.every(({ key }) => {
+      const raw = valueOf(key)
+      const trimmed = raw.trim()
+      return trimmed.length > 0 && trimmed.length <= 2000 && !/[\r\n\0]/.test(raw)
+    }) && structuredLength <= 5000
     : content.trim().length > 0 && content.trim().length <= 5000 && !content.includes('\0')
 
   async function submit() {
@@ -100,7 +109,7 @@ function DeliveryReviewForm({ fields, busy, onDeliver }: {
     const payload: AdminDeliveryReview = fields.length
       ? { ...base, structuredContent: { values: Object.fromEntries(fields.map(({ key }) => [key, valueOf(key).trim()])) } }
       : { ...base, deliveryContent: content.trim() }
-    if (await onDeliver(payload, intent.current.for(payload))) {
+    if (await onDeliver(payload, intent.current.for([orderId, payload]))) {
       intent.current.reset()
       setEvidence('')
       setContent('')

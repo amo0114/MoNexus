@@ -193,7 +193,11 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
         && next.stockMode === prev.stockMode
         && next.fixedContentType === prev.fixedContentType
       ) return prev
-      return { ...prev, ...next }
+      return {
+        ...prev,
+        ...next,
+        ...(next.deliveryMode === 'manual_service' ? {} : { externalIntegration: '', externalSku: '', externalInputKeys: [] }),
+      }
     })
   }, [selectedTemplate, allowedConfigs])
 

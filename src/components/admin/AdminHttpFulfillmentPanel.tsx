@@ -21,6 +21,7 @@ function operationError(error: unknown, action: Operation) {
   const code = getApiErrorCode(error)
   if (response?.status === 409) return getApiErrorMessage(error, '草稿已发生变化，请刷新配置后重试。')
   if (action === 'probe') {
+    if (response?.status === 403) return getApiErrorMessage(error, '没有执行探测的权限或需要重新验证。')
     if (response?.status === 429) {
       const seconds = Number(response.headers?.['retry-after'])
       return Number.isFinite(seconds) && seconds > 0 ? `探测次数过多，请在 ${seconds} 秒后重试。` : '探测次数过多，请稍后重试。'

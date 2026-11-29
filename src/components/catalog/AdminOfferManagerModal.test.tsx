@@ -220,4 +220,17 @@ describe('AdminOfferManagerModal', () => {
       expect.objectContaining({ expectedCheckoutVersion: 'new-version', externalInputKeys: [] }))
   })
 
+  it('does not show the unbindable warning while HTTP providers are loading or failed to load', async () => {
+    const httpOffer = { id: 1, name: '月卡', price: 20, deliveryMode: 'manual_service', stockMode: 'unlimited',
+      externalIntegration: 'http_game', externalSku: 'month', externalInputKeys: [] }
+    mocks.getAdminProductEditor.mockResolvedValue({ product: {
+      merchantId: null, templateKey: 'subscription', templateVersion: 1, purchaseForm: [],
+    }, offers: [{ ...httpOffer, checkoutVersion: 'v1' }] })
+    mocks.providers.mockRejectedValueOnce(new Error('network'))
+    render(<AdminOfferManagerModal product={{ ...product, offers: [httpOffer] }} onClose={vi.fn()} onChanged={vi.fn()} />)
+    fireEvent.click(screen.getByTestId('admin-offer-edit-1'))
+    expect(await screen.findByText('HTTP 履约供应商加载失败，请重新打开规格编辑。')).toBeInTheDocument()
+    expect(screen.queryByText('供应商当前不可绑定，外发字段暂不可修改。')).not.toBeInTheDocument()
+  })
+
 })

@@ -657,3 +657,20 @@ it('discloses HTTP fields in quote order and requires a new renewal confirmation
   expect(confirm.mock.calls[1][0].httpFulfillment.revisionId).toBe('new')
   expect(confirm.mock.calls[1][1]).not.toBe(confirm.mock.calls[0][1])
 })
+
+it('resets confirmation and warns when a price_changed reload also alters HTTP fulfillment disclosure', async () => {
+  const initial = { providerId: 'http_game', label: '游戏供应商', revisionId: 'rev-1', forwardedFields: [] }
+  const updated = { providerId: 'http_game', label: '游戏供应商', revisionId: 'rev-2', forwardedFields: [{ key: 'email', label: '邮箱' }] }
+  getCheckoutPreview.mockReset()
+    .mockResolvedValueOnce(preview({ price: 20, httpFulfillment: initial, requiresVerification: true }))
+    .mockResolvedValueOnce(preview({ price: 30, httpFulfillment: updated, requiresVerification: true }))
+  const confirm = vi.fn().mockResolvedValueOnce('price_changed')
+  render(<PurchaseModal productId={42} onClose={vi.fn()} onConfirm={confirm} />)
+  await screen.findByText('本次开通不会向外部履约商发送任何购买表单答案。')
+  fireEvent.change(screen.getByTestId('purchase-verify-password'), { target: { value: 'secret-pass' } })
+  fireEvent.click(screen.getByRole('button', { name: '确认支付' }))
+  expect(await screen.findByTestId('price-changed-notice')).toBeInTheDocument()
+  expect(await screen.findByTestId('fulfillment-changed-notice')).toBeInTheDocument()
+  expect(screen.getByRole('listitem')).toHaveTextContent('邮箱')
+  expect(screen.getByTestId('purchase-verify-password')).toHaveValue('')
+})

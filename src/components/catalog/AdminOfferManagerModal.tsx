@@ -144,6 +144,7 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
   const [editorReady, setEditorReady] = useState(true)
   const [editorProduct, setEditorProduct] = useState<ProductEditorProduct | null>(null)
   const [httpProviders, setHttpProviders] = useState<BindableHttpFulfillmentProvider[]>([])
+  const [providersLoading, setProvidersLoading] = useState(false)
   const [keysEdited, setKeysEdited] = useState(false)
   const [stale, setStale] = useState(false)
   const [providerLoadFailed, setProviderLoadFailed] = useState(false)
@@ -178,11 +179,16 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
   useEffect(() => {
     setHttpProviders([])
     setProviderLoadFailed(false)
-    if (!canChooseHttp) return
+    if (!canChooseHttp) {
+      setProvidersLoading(false)
+      return
+    }
     let current = true
+    setProvidersLoading(true)
     listBindableHttpFulfillmentProviders()
       .then(items => { if (current) setHttpProviders(items) })
       .catch(() => { if (current) setProviderLoadFailed(true) })
+      .finally(() => { if (current) setProvidersLoading(false) })
     return () => { current = false }
   }, [canChooseHttp, product?.id])
 
@@ -206,7 +212,9 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
           setStale(false)
         }
       })
-      .catch(() => undefined)
+      .catch((err) => {
+        if (sequence === editorSequence.current) showToast(getApiErrorMessage(err, '加载商品配置失败'), 'error')
+      })
       .finally(() => { if (sequence === editorSequence.current) setEditorReady(true) })
   }
 
@@ -568,7 +576,7 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
               </div>
             )}
             {providerLoadFailed && <p role="status" className="text-sm">HTTP 履约供应商加载失败，请重新打开规格编辑。</p>}
-            {boundHttp && !selectedHttp && editorReady && <p className="text-sm">供应商当前不可绑定，外发字段暂不可修改。</p>}
+            {boundHttp && !selectedHttp && !providersLoading && !providerLoadFailed && editorReady && editorProduct && <p className="text-sm">供应商当前不可绑定，外发字段暂不可修改。</p>}
             {boundHttp && selectedHttp && <p className="text-sm">HTTP 履约供应商 {selectedHttp.label}</p>}
             {selectedHttp && <HttpForwardedFields provider={selectedHttp} purchaseForm={editorProduct?.purchaseForm}
               value={form.externalInputKeys} disabled={submitting || !editorReady || stale}

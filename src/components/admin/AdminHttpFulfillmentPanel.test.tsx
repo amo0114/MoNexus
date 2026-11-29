@@ -42,7 +42,8 @@ it('reuses a failed command key, changes it for a different body and clears the 
 })
 
 it('handles probe decisions and shows affected offers and a read-only revision', async () => {
-  api.probe.mockRejectedValueOnce({ response: { status: 429, headers: { 'retry-after': '45' } } })
+  api.probe.mockRejectedValueOnce({ response: { status: 403, data: { error: { message: '需要完成 MFA 验证' } } } })
+    .mockRejectedValueOnce({ response: { status: 429, headers: { 'retry-after': '45' } } })
     .mockRejectedValueOnce({ response: { status: 409 } })
     .mockRejectedValueOnce({ response: { status: 502, data: { error: { code: 'INTERNAL_SERVER_ERROR' } } } })
     .mockResolvedValue({ ...instance, tested: true })
@@ -53,7 +54,7 @@ it('handles probe decisions and shows affected offers and a read-only revision',
   render(<AdminHttpFulfillmentPanel />)
   fireEvent.click(await screen.findByRole('button', { name: '测试供应商 · http_sample' }))
   const probe = await screen.findByRole('button', { name: '探测已保存草稿' })
-  for (const message of [/45 秒/, /刷新配置/, /INTERNAL_SERVER_ERROR/]) {
+  for (const message of [/需要完成 MFA 验证/, /45 秒/, /刷新配置/, /INTERNAL_SERVER_ERROR/]) {
     fireEvent.click(probe)
     expect(await screen.findByText(message)).toBeInTheDocument()
   }

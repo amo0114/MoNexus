@@ -63,3 +63,21 @@ it('sends only plain content when the detail has no frozen template', async () =
   await waitFor(() => expect(review).toHaveBeenCalledWith(73,
     { action: 'confirm_delivered', deliveryContent: '已开通', evidence: '已核实供应商工单对应此订单且已完成交付，校验无误。' }, expect.any(String)))
 })
+
+it('blocks structured delivery submission when combined canonical length exceeds 5000 chars', () => {
+  const order = {
+    id: 74, status: 'pending', fulfillmentReviewActions: ['confirm_delivered'],
+    deliveryFieldsSnapshot: [
+      { key: 'a', label: '字段甲' },
+      { key: 'b', label: '字段乙' },
+      { key: 'c', label: '字段丙' },
+    ],
+  } as AdminOrderDetail
+  render(<AdminFulfillmentReview order={order} />)
+  fireEvent.change(screen.getByLabelText(/已完成履约的证据/), { target: { value: '已核实供应商工单对应此订单且已完成交付，校验无误。' } })
+  fireEvent.change(screen.getByLabelText('字段甲'), { target: { value: 'x'.repeat(1800) } })
+  fireEvent.change(screen.getByLabelText('字段乙'), { target: { value: 'y'.repeat(1800) } })
+  fireEvent.change(screen.getByLabelText('字段丙'), { target: { value: 'z'.repeat(1800) } })
+  fireEvent.click(screen.getByLabelText(/我已核实交付/))
+  expect(screen.getByRole('button', { name: '确认交付并扣除积分' })).toBeDisabled()
+})
