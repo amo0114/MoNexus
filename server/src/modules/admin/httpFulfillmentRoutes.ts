@@ -9,7 +9,7 @@ import {
   getHttpFulfillmentInstance, getHttpFulfillmentRevision, listHttpFulfillmentInstances, listHttpFulfillmentRevisions,
   probeHttpFulfillmentDraft, runHttpFulfillmentCommand,
 } from './httpFulfillmentAdmin.js'
-import { integrationProbeLimiter, integrationVersion } from './integrationControls.js'
+import { integrationVersion } from './integrationControls.js'
 
 const id = z.string().regex(HTTP_PROVIDER_PATTERN)
 const revisionId = z.string().uuid()
@@ -55,7 +55,7 @@ httpFulfillmentRoutes.post('/', validate(create), async (req, res, next) => {
     res.status(201).json(result)
   } catch (err) { next(err) }
 })
-httpFulfillmentRoutes.post('/:id/probe', integrationProbeLimiter, validate({ params, body: expected }), async (req, res, next) => {
+httpFulfillmentRoutes.post('/:id/probe', validate({ params, body: expected }), async (req, res, next) => {
   try { res.json(await probeHttpFulfillmentDraft(req.user!.userId, req.params.id as string, req.body.expectedVersion)) } catch (err) { next(err) }
 })
 for (const { method, action, body } of [

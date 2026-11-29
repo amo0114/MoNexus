@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { IntegrationConfig, IntegrationConfigRevision, Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
-import { badRequest, conflict, forbidden, HttpError, notFound } from '../../lib/httpError.js'
+import { badRequest, conflict, forbidden, HttpError, notFound, tooManyRequests } from '../../lib/httpError.js'
 import { HTTP_CONFIG_PREFIX, HTTP_PROVIDER_PREFIX, HTTP_SLUG_PATTERN, httpFulfillmentConfigKey } from '../../lib/httpFulfillment.js'
 import { assertResolvedWebhookTarget, validateWebhookUrl } from '../../lib/outboundWebhook.js'
 import { prisma } from '../../lib/prisma.js'
@@ -45,10 +45,10 @@ async function requireRow(db: Pick<Tx, 'integrationConfig'>, key: string) {
   return row
 }
 
-function audit(db: Pick<Tx, 'adminLog'>, actor: number, providerId: string, action: string, version: number) {
+function audit(db: Pick<Tx, 'adminLog'>, actor: number, providerId: string, action: string, version: number, createdAt?: Date) {
   return db.adminLog.create({ data: {
     adminUserId: actor, action: `http_fulfillment.${action}`, targetType: 'integrationConfig',
-    detail: JSON.stringify({ providerId, version }),
+    detail: JSON.stringify({ providerId, version }), createdAt,
   } })
 }
 
@@ -299,6 +299,30 @@ export async function runHttpFulfillmentCommand(actor: number, requestKey: strin
   return result
 }
 
+const PROBE_WINDOW_MS = 10 * 60_000
+const PROBE_LIMIT = 5
+
+async function reserveProbeAttempt(actor: number, providerId: string, version: number) {
+  await prisma.$transaction(async tx => {
+    // The audit and quota share one commit, across API replicas. Release this
+    // lock before the request to the provider.
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`http-fulfillment-probe:${actor}`}, 0))`
+    const [{ now }] = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS now`
+    const recent = await tx.adminLog.findMany({
+      where: {
+        adminUserId: actor, action: 'http_fulfillment.probe.attempt',
+        createdAt: { gt: new Date(now.getTime() - PROBE_WINDOW_MS) },
+      },
+      orderBy: { createdAt: 'desc' }, take: PROBE_LIMIT, select: { createdAt: true },
+    })
+    if (recent.length === PROBE_LIMIT) {
+      const waitMs = recent.at(-1)!.createdAt.getTime() + PROBE_WINDOW_MS - now.getTime()
+      throw tooManyRequests('探测次数过多，请稍后重试', Math.ceil(waitMs / 1000))
+    }
+    await audit(tx, actor, providerId, 'probe.attempt', version, now)
+  })
+}
+
 export async function probeHttpFulfillmentDraft(actor: number, providerId: string, expectedVersion: number) {
   const key = httpFulfillmentConfigKey(providerId)
   const row = await requireRow(prisma, key)
@@ -306,7 +330,7 @@ export async function probeHttpFulfillmentDraft(actor: number, providerId: strin
   const settings = settingsOrNull(row.draft)
   if (!settings || !row.draftRevisionId) throw conflict('请先保存配置草稿')
   const credentials = decode(key, row.draftRevisionId, row.draft, row.draftCredentialsCiphertext)
-  await audit(prisma, actor, providerId, 'probe.attempt', row.version)
+  await reserveProbeAttempt(actor, providerId, row.version)
   const verified = await probeHttpFulfillment({ providerId, settings, ...credentials }).then(() => true, () => false)
   const result = await prisma.$transaction(async tx => {
     await lockHttpFulfillmentConfig(tx, key, true)

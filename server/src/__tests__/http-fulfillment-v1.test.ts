@@ -335,6 +335,12 @@ describe('HTTP fulfillment v1', () => {
     expect(rewrapped).toMatchObject({ activeRevisionId: active.activeRevisionId, enabled: true, version: 6 })
     expect(await getHttpFulfillmentInstance(providerId)).toEqual(rewrapped)
     expect(await prisma.integrationConfigRevision.count({ where: { key: configKey } })).toBe(2)
+    const auth = authHeader((await loginAs(admin.email, 'pass123')).accessToken)
+    const probes = await Promise.all(Array.from({ length: 4 }, () =>
+      api.post(`${integrationRoute}/${providerId}/probe`).set(auth).send({ expectedVersion: 6 })))
+    expect(probes.map(response => response.status).sort()).toEqual([200, 200, 200, 429])
+    expect(Number(probes.find(response => response.status === 429)?.headers['retry-after'])).toBeGreaterThan(0)
+    expect(await prisma.adminLog.count({ where: { adminUserId: admin.id, action: 'http_fulfillment.probe.attempt' } })).toBe(5)
   })
 
   it('keeps processing and retries on the old frozen prefix after rotation or pause, independently of another instance', async () => {
