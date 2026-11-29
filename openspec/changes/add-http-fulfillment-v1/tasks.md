@@ -12,6 +12,6 @@
 
 ## 2. Milestone 2 · 独立审查通过后
 
-- [ ] 2.1 增加后台供应商管理和商品绑定 UI。
-- [ ] 2.2 购买和续费弹窗披露供应商及所选外发字段，人工核对页按冻结模板支持补录。
-- [ ] 2.3 执行 `npm run build`、`npm test`、`npm run check:architecture` 及关键浏览器旅程 `npm run e2e`。
+- [x] 2.1 增加后台供应商管理和商品绑定 UI。
+- [x] 2.2 购买和续费弹窗披露供应商及所选外发字段，人工核对页按冻结模板支持补录。
+- [x] 2.3 执行 `npm run build`、`npm test`、`npm run check:architecture` 及关键浏览器旅程 `npm run e2e`。

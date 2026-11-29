@@ -220,11 +220,38 @@ src/modules/catalog/platformFulfillment.xboard.test.ts
 
 验收脚本退出时经 `trap` 自动移除 `monexus-m1-c97224d-pg`、`monexus-m1-c97224d-redis` 与临时 Vitest 配置文件。
 
+## Milestone 2 · 管理与结账界面
+
+- Milestone 1 的最终独立审查范围为 `76bc1af..49957de`，结论为 `APPROVE`。Milestone 2 的实现由该快照继续。
+- `35e77d8` 接入系统配置页的供应商管理、探测和修订历史，按当前购买表单和供应商白名单建立或修改外发字段。购买与续费展示外发范围并透传报价修订，过期时刷新报价和确认。人工核对按服务端动作和冻结模板补录交付。
+- `2a2e3b1` 增加独立浏览器验收配置、隔离环境脚本和三条真实履约旅程。 `a5cc1b4` 为补录旅程复用已发布商品的有效模板属性。
+
+### Milestone 2 验证记录
+
+使用 `a5cc1b4570ca200f13f711a8c0678b39fe2842f2`、Node `v22.23.1`、npm `10.9.8`。浏览器验收脚本创建专用 `monexus_test` 数据库及 Redis，容器名前缀为 `monexus-http-e2e-pg-` 和 `monexus-http-e2e-redis-`。前端、API、worker 和 Python 服务各用独立 loopback 端口。脚本执行完整迁移、测试账号种子和后端构建，Python 服务用临时 SQLite；Vite 设置 `envDir: false`，运行时设置 `DOTENV_CONFIG_PATH=/dev/null`。
+
+定向联调先修正了浏览器定位与发布夹具。轮询器按后端契约在 `NODE_ENV=test` 停用，因此验收脚本单独用开发模式启动环境隔离的 worker，并等待轮询器就绪。
+
+| 实际执行命令 | 退出码与证据 |
+|---|---|
+| `npm run build` | 0，前端 TypeScript 与 Vite 构建通过 |
+| `npm --prefix server run build` | 0，由隔离浏览器验收脚本执行 |
+| `npm test` | 0，245 个文件、1993 例通过 |
+| `npm run check:architecture`、`npm run test:architecture`、`npm run check:migrations` | 各 0 |
+| `git diff --check 76bc1af..HEAD` | 0 |
+| `OPENSPEC_TELEMETRY=0 npx -y @fission-ai/openspec@2.1.0 validate add-http-fulfillment-v1 --strict` | 0 |
+| `./scripts/verify-http-fulfillment-e2e.sh` | 0，迁移、种子、后端构建及独立栈启动完成 |
+| 脚本内 `npm run e2e -- --config playwright.http-fulfillment.config.ts --output <临时结果目录>` | 0，3 条旅程均通过 |
+
+浏览器验证了配置、绑定、披露和 worker 交付，供应商收紧白名单后的旧预览 409 与不可售提示，以及查询不确定后按冻结模板人工补录。最后一条旅程确认订单无取消意图、买家可见交付且积分捕获记录只有一条。
+
+最终运行的容器为 `monexus-http-e2e-pg-284462` 和 `monexus-http-e2e-redis-284462`。验收脚本退出时删除容器、SQLite 和临时结果目录。复核时容器列表无该任务实例，worktree 内 API、worker、Vite 和 Python 夹具进程计数为 0。
+
 ## 风险与未验证项
 
-- GitHub `CI OK`、第五轮独立复审和 Milestone 2 浏览器验收待执行。
+- GitHub `CI OK` 和 Milestone 2 独立审查待执行。
 - 一次进程诊断意外显示了另一测试进程的连接串。后续诊断限于 PID 和状态。
 
 ## 下一步
 
-- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 与商城 OpenAPI 独立复审 `25c3cf4` 之后的修复。
+- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 与商城 OpenAPI 独立审查 `49957de` 后的 Milestone 2 增量。
