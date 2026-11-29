@@ -1,11 +1,10 @@
 # Handoff · add-http-fulfillment-v1
 
 - Spec / 契约：[proposal](proposal.md)、[design](design.md)、[行为规格](specs/http-fulfillment-v1/spec.md)、[tasks](tasks.md)
-- 审查记录：待独立审查
-- 写入负责人：当前实施会话（2026-11-29）
-- 分支 / worktree：`t3/add-http-fulfillment-v1` / `/root/.t3/worktrees/MoNexus-new/t3-b32b0d50-8d1845445d224dc6`
-- Base：`76bc1af`。后端及验收测试快照：`42744d8a722a0bac7071ed50abf3e28d853d5d97`。后续交接提交只涉及 OpenSpec 文档。
-- 隔离资源：PG16、Redis 7 独立容器，动态 loopback 端口。数据库名含 `monexus_test_http_`，同库串行。临时容器、连接配置和 Vitest 配置已清理。
+- `76bc1af..34b1cfc` 的双路独立审查结论为 `REQUEST_CHANGES`，包含 2 项 P0、5 项 P1、4 项 P2。修复增量为 `34b1cfc..a81e956`。
+- 当前实施会话负责写入（2026-11-29）。分支为 `t3/add-http-fulfillment-v1`，worktree 为 `/root/.t3/worktrees/MoNexus-new/t3-b32b0d50-8d1845445d224dc6`。
+- 审查修复的后端及验收快照为 `a81e9563facb03fbf7f65c28cfc574e49b798f22`。
+- 本轮使用独立容器 `monexus-http-review-t3b32b-pg`（PG16，loopback 32776）和 `monexus-http-review-t3b32b-redis`（Redis 7，loopback 32777）。集成测试库为 `monexus_test_http_review`，独立 core 发行验收库为 `monexus_test_http_review_final_core_clean`，同库测试串行。
 
 ## 已完成
 
@@ -17,9 +16,20 @@
 - `2f26aef` 按管理员在数据库中共享探测额度。并发测试验证 429 和 Retry-After。
 - `42744d8` 验证真实 Redis 失效丢失后的复核，断言一次 live SQL 得到实例与商品状态。
 
+## 独立审查修复
+
+| 提交 | 变更 |
+|---|---|
+| `5aa6f5e` | 区分本地配置解析与远端诊断。已派发的尝试次数保留。已受理任务在查询结果不确定或持续处理 30 分钟后进入人工核对。商品选择器在路由策略和控制器中均要求 `catalog.write`。 |
+| `2a601b1` | 轮换或换地址时拒绝已发布的 keyId。损坏草稿可用新 keyId 和密钥恢复。明确协议诊断并仅审计脱敏探测失败码。对齐 keyId 和标签长度。 |
+| `218b30b` | HTTP 结账缺少幂等键时返回 400。购买和续费在密码验证前拒绝过期条款，保留事务内终检。仅将实际填写且获准外发的字段存入快照。 |
+| `6e01654` | SQLite 在事务内绑定操作键和执行合同摘要，拒绝同键异合同。支持跨密钥重放和取消墓碑。旧库无合同摘要的交付仍可查询，重发执行返回 409。 |
+| `9aac26f`、`8bbc0e1` | 对齐旧版和 V2 建品 OpenAPI，以真实请求和 201 响应验证契约，并覆盖审查发现的业务与协议分支。 |
+| `d49c332`、`a81e956` | 同步 OpenSpec，调整 webhook 超时用例的本地回环配置，确保夹具恢复共享配置。 |
+
 ## 待完成
 
-- 对固定快照独立审查 Milestone 1，再实施 [Milestone 2](tasks.md) 的界面和关键浏览器 E2E。
+- 对审查修复后的固定提交独立复审 Milestone 1。通过后实施 [Milestone 2](tasks.md) 的界面和关键浏览器 E2E。
 
 ## 已批准的设计决策
 
@@ -27,7 +37,7 @@
 - 通用 Job 使用冻结修订。实例变更使用排他锁，结账和发布校验使用共享锁。未知结果保持冻结，运营按守卫介入。
 - 指标和人工处理出口见 [履约模块说明](../../../server/src/modules/fulfillment/README.md)。
 
-## 验证记录
+## 首次交付验证记录
 
 使用 Node `v22.23.1`、npm `10.9.8`。Vitest 临时配置复用了仓库配置并加 `envDir: false`，运行时设置 `DOTENV_CONFIG_PATH=/dev/null`。临时 PG 关闭 fsync、同步提交和 full-page writes 以减少测试周转时间。
 
@@ -77,11 +87,59 @@ REDIS_ENABLED=true npm --prefix server test -- --config vitest.http-fulfillment.
 3. 第三组退出 0，3 个文件 15 例通过（`42744d8`），覆盖真实 Python、API/worker 双进程、积分冻结与核对交付、真实 Redis 失效丢失和商城 OpenAPI。
 4. 第四组退出 0，1 个文件 22 例通过（`2f26aef`）。
 
+## 审查修复验证记录
+
+以下检查使用 `a81e9563facb03fbf7f65c28cfc574e49b798f22`、Node `v22.23.1`、npm `10.9.8`。临时 Vitest 配置继承仓库配置并设置 `envDir: false`。运行时设置 `DOTENV_CONFIG_PATH=/dev/null`。
+
+| 命令 | 退出码与证据 |
+|---|---|
+| `OPENSPEC_TELEMETRY=0 npx -y @fission-ai/openspec@2.1.0 validate add-http-fulfillment-v1 --strict` | 0 |
+| `npm --prefix server run build` | 0 |
+| `npm run check:architecture` | 0 |
+| `npm run test:architecture` | 0，22 例通过 |
+| `npm run check:migrations` | 0，历史与索引安全检查通过 |
+| `git diff --check`、`git diff --check 34b1cfc..HEAD` | 各 0 |
+| 参考目录中 `python3 -m unittest test_vectors.py`、`node --test signature.test.mjs`、`go test signature.go signature_test.go` | 各 0，覆盖黄金签名、Python 旧库与合同重放 |
+| `npm --prefix server run package:fulfillment -- <临时发行目录>`、`node scripts/package-fulfillment-web.mjs <临时发行目录>`、`node server/scripts/verify-fulfillment-release.mjs <临时发行目录>` | 各 0，119 个独立 core 迁移、购买、交付、退款及 API/worker 热挂载和停用通过 |
+
+本轮首次扩大回归发现 webhook 超时夹具的本地回环 mock 在模块预加载后未生效，已在 `a81e956` 修复。旧的 `paid-reset-checkout.test.ts` 直接写库后立即读详情，按标准后端测试配置关闭 Redis 单独复跑。独立发行验收首次完成迁移后因缺少应用启动测试环境设置退出 1，补齐临时设置后在全新测试库验收通过。
+
+后端回归命令如下。
+
+```sh
+REDIS_ENABLED=true REQUIRE_REAL_REDIS_TESTS=true npm --prefix server test -- \
+  --config vitest.http-fulfillment.review.config.ts --reporter=dot \
+  src/__tests__/http-fulfillment-v1.test.ts src/__tests__/openapi-contract.test.ts \
+  src/__tests__/fulfillment-job-engine.test.ts src/__tests__/fulfillment-review.test.ts \
+  src/__tests__/order-cancellation-bridge.test.ts src/__tests__/order-lifecycle-review-regressions.test.ts \
+  src/__tests__/faka-bridge-order.test.ts src/__tests__/faka-bridge-lifecycle.test.ts \
+  src/__tests__/faka-bridge-worker.test.ts src/__tests__/faka-bridge-merchant-offer.test.ts \
+  src/__tests__/faka-bridge-offer-integration.test.ts src/__tests__/cache.test.ts \
+  src/__tests__/p7b-auto-provision.test.ts src/__tests__/p7b-webhook-security.test.ts \
+  src/__tests__/p7b-webhook-timeout.test.ts src/__tests__/structured-delivery.test.ts \
+  src/__tests__/subscription-renewal.test.ts src/__tests__/orders.test.ts \
+  src/__tests__/checkout-idempotency.test.ts src/__tests__/checkout-verification.test.ts \
+  src/__tests__/traffic-reset.test.ts src/__tests__/governance-v1.test.ts \
+  src/__tests__/admin-faka-runtime.test.ts src/__tests__/runtime-settings-multi-process.test.ts \
+  src/__tests__/faka-bridge-p1-hardening.test.ts src/modules/admin/product-lifecycle.test.ts \
+  src/modules/catalog/productWrite.test.ts src/modules/catalog/publicationReadiness.test.ts \
+  src/modules/catalog/publicationReadiness.v2.test.ts src/modules/products/publicAvailability.test.ts \
+  src/modules/products/recommendations.test.ts src/modules/products/cacheRevocation.test.ts \
+  src/modules/productVideos/productVideos.test.ts src/modules/merchant/offerWrite.v2.test.ts
+
+REDIS_ENABLED=false npm --prefix server test -- \
+  --config vitest.http-fulfillment.review.config.ts --reporter=dot src/__tests__/paid-reset-checkout.test.ts
+```
+
+- 真实 Redis 组退出 0，34 个文件、403 例通过。覆盖 Redis 失效故障注入、Python 服务真实 HTTP 互通、API/worker 双进程、商城 OpenAPI 及 Faka、`demo_license`、商家 webhook 回归。
+- 关闭 Redis 的标准兼容组退出 0，1 个文件、19 例通过。
+- 临时 PG16 和 Redis 7 容器均已移除，临时连接配置和 Vitest 配置已删除。
+
 ## 风险与未验证项
 
-- GitHub `CI OK`、独立审查和 Milestone 2 浏览器验收待执行。
+- GitHub `CI OK`、独立复审和 Milestone 2 浏览器验收待执行。
 - 一次进程诊断意外显示了另一测试进程的连接串。后续诊断限于 PID 和状态。
 
 ## 下一步
 
-- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 独立审查固定提交。
+- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 独立复审 `34b1cfc` 之后的修复。
