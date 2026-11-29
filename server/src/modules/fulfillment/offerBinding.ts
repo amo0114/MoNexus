@@ -56,9 +56,11 @@ export async function countOpenExternalOfferTasks(tx: Prisma.TransactionClient, 
   const providers = listFulfillmentProviders()
   const values = await Promise.all([
     ...providers.flatMap(provider => provider.countOpenOfferTasks ? [provider.countOpenOfferTasks(tx, offerIds)] : []),
+    tx.fulfillmentJob.count({ where: { order: { offerId: { in: offerIds } }, status: { in: ['pending', 'needs_reconcile'] } } }),
     tx.order.count({ where: {
       offerId: { in: offerIds },
       status: { in: ['pending', 'processing'] },
+      fulfillmentJob: { is: null },
       externalFulfillmentProvider: { not: null, notIn: providers.map(provider => provider.id) },
     } }),
   ])

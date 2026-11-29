@@ -1,3 +1,6 @@
+import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
+import { parseStoredPurchaseForm } from '../../lib/purchaseForm.js'
+import { httpOfferFieldsAreAllowed, loadHttpFulfillmentActives } from '../fulfillment/http/runtime.js'
 // T-CAT-BE-003 (SPEC-CATALOG-OPS-001 §6.1; D-CAT-03/D-CAT-04/D-CAT-22;
 // REQ-CAT-F-002; CHK-PROD-003/004; AC-CAT-002/003).
 //
@@ -95,6 +98,7 @@ const readinessProductSelect = {
       autoProvision: true,
       externalIntegration: true,
       externalSku: true,
+      externalInputKeys: true,
       attributes: true,
       deliveryFields: true,
       fixedStructuredContent: true,
@@ -241,7 +245,23 @@ export async function inspectProductReadiness(
       hasActiveWebhook = count > 0
     }
 
+    const httpProviderIds = [...new Set(activeOffers.map(offer => offer.externalIntegration).filter(isHttpFulfillmentProvider))]
+    const httpActives = await loadHttpFulfillmentActives(db, httpProviderIds)
+    const httpPurchaseForm = httpProviderIds.length ? parseStoredPurchaseForm(product.purchaseForm) : []
     for (const offer of activeOffers) {
+      if (isHttpFulfillmentProvider(offer.externalIntegration)) {
+        const active = httpActives.get(offer.externalIntegration)
+        if (product.templateKey !== 'subscription' || product.templateVersion !== 1 || product.merchantId !== null
+          || !active?.activeRevisionId || !active.settings
+          || !httpOfferFieldsAreAllowed(offer.externalInputKeys, active.settings.allowedInputKeys, httpPurchaseForm)) {
+          details.push(detail(READINESS_DETAIL_CODES.FULFILLMENT_CONFIG_INVALID, 'offers', offer.id, 'HTTP 履约配置或外发字段不可用'))
+          continue
+        }
+        if (!active.enabled) {
+          validButEmpty.push(offer)
+          continue
+        }
+      }
       const evaluation = evaluateActiveOffer(
         offer,
         availableByOffer.get(offer.id) ?? 0,

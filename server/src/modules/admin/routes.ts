@@ -1,3 +1,4 @@
+import { httpFulfillmentRoutes } from './httpFulfillmentRoutes.js'
 import { paymentSettingsRoutes } from './paymentSettings.js'
 import { optionalFulfillmentHandler, optionalFulfillmentStatus, refreshOptionalFulfillment, setOptionalFulfillmentMounted } from '../../bootstrap/optionalFulfillment.js'
 import { governanceAdminRoutes } from './governanceRoutes.js'
@@ -112,6 +113,7 @@ router.post(
 // MFA 保护；限流器在 body 校验之前，保证畸形请求同样消耗额度（C5）。
 router.get('/mail/status', controller.mailStatus)
 router.use(mailSettingsRoutes)
+router.use('/integrations/http-fulfillment', httpFulfillmentRoutes)
 router.use(integrationSettingsRoutes)
 router.use(paymentSettingsRoutes)
 router.get('/integrations/faka-bridge/plugin', async (_req, res, next) => {
@@ -164,6 +166,7 @@ router.get('/users/:id/point-sources', validate({ params: idParamSchema }), cont
 router.post('/users/:id/adjust', validate({ params: idParamSchema, body: adjustPointsSchema }), controller.adjustPoints)
 router.put('/users/:id/ban', validate({ params: idParamSchema, body: banUserSchema }), controller.banUser)
 router.put('/users/:id/unban', validate({ params: idParamSchema }), controller.unbanUser)
+router.get('/products/fulfillment-providers', controller.listBindableFulfillmentProviders)
 router.get('/products', validate({ query: listAdminProductsQuerySchema }), controller.products)
 router.post('/products', (req, res, next) => {
   const schema = req.body?.editorVersion === 2 ? createProductV2Schema : createProductSchema

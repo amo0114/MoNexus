@@ -1,4 +1,11 @@
-import { afterAll, describe, expect, it } from 'vitest'
+import { computeOfferCheckoutVersion } from '../../lib/offers.js'
+import { resolveCursorForRequest } from '../merchandising/publicProjection.js'
+import { patchAdminOffer } from '../admin/offerAdmin.js'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { encryptIntegrationCredentials } from '../../lib/runtimeSettings/credentials.js'
+import { runHttpFulfillmentCommand } from '../admin/httpFulfillmentAdmin.js'
+import * as publicCache from '../../lib/productCatalog/publicCache.js'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { api, createTestProduct, createTestUser, loginAs, authHeader } from '../../__tests__/helpers.js'
 import { prisma } from '../../lib/prisma.js'
 import { config } from '../../config/index.js'
@@ -32,7 +39,10 @@ if (process.env.REQUIRE_REAL_REDIS_TESTS === 'true' && !redisUp) throw new Error
 
     it('does not serve the previous public projection from Redis after deployment', async () => {
       const product = await createTestProduct('缓存投影版本商品')
-      const listKey = await buildProductListCacheKey({})
+      const ranking = await resolveCursorForRequest(null)
+      const listKey = await buildProductListCacheKey({
+        pageSize: 20, rankingRunId: ranking.mode === 'run' ? ranking.run.id : null,
+      })
       const detailKey = await buildProductDetailCacheKey(product.id)
       if (!listKey || !detailKey) throw new Error('Public product cache keys are required')
 
@@ -48,8 +58,8 @@ if (process.env.REQUIRE_REAL_REDIS_TESTS === 'true' && !redisUp) throw new Error
         [detailKey, oldItem],
       ] as const
       const previousVersion = config.xboardAccounts.paidResetEnabled
-        ? 'public-availability-video-v2-paid-reset'
-        : 'public-availability-video-v2'
+        ? 'public-availability-video-v5-paid-reset'
+        : 'public-availability-video-v5'
       for (const [key, data] of previousEntries) {
         const previousKey = key.replace(
           /(:product-(?:list|detail):)[^:]+:/u,
@@ -62,7 +72,7 @@ if (process.env.REQUIRE_REAL_REDIS_TESTS === 'true' && !redisUp) throw new Error
       }
 
       const detail = await api.get(`/api/products/${product.id}`).expect(200)
-      const list = await api.get('/api/products').expect(200)
+      const list = await api.get('/api/products').query({ pageSize: 20 }).expect(200)
       const listed = list.body.items.find((item: { id: number }) => item.id === product.id)
 
       for (const body of [detail.body, listed]) {
@@ -141,6 +151,91 @@ if (process.env.REQUIRE_REAL_REDIS_TESTS === 'true' && !redisUp) throw new Error
         .set(authHeader(accessToken))
         .expect(200)
       expect(memberDetail.body.name).toBe('缓存预热商品')
+    })
+
+    it('revalidates the warmed HTTP dependencies when Redis invalidation is lost', async () => {
+      const root = config.integrationCredentialsEncKey
+      config.integrationCredentialsEncKey = randomBytes(32).toString('hex')
+      const invalidate = vi.spyOn(publicCache, 'invalidateProductPublicCache')
+        .mockResolvedValue(undefined)
+      try {
+        const { user: admin } = await createTestUser('cache-http-admin@test.local', 'pass123', 'admin')
+        const product = await createTestProduct('HTTP 缓存混合商品', 100, 1, ['still-available'])
+        const pureHttp = await createTestProduct('HTTP 缓存单独商品', 100, 0, [])
+        const providerId = 'http_cache'
+        const key = 'fulfillment:http:cache'
+        const snapshot = {
+          protocolVersion: 1, label: '缓存测试供应商', baseUrl: 'https://provider.example/a',
+          keyId: 'v1', supportsCancel: true, allowedInputKeys: ['account'],
+        }
+        const credentials = { secret: randomBytes(32).toString('hex') }
+        const original = randomUUID()
+        const draft = randomUUID()
+        const narrowed = { ...snapshot, allowedInputKeys: [] }
+        await prisma.integrationConfigRevision.create({ data: {
+          key, id: original, settings: snapshot,
+          credentialsCiphertext: encryptIntegrationCredentials(key, original, snapshot, credentials),
+        } })
+        await prisma.integrationConfig.create({ data: {
+          key, version: 1, enabled: true, activeRevisionId: original, draft: narrowed, draftRevisionId: draft, testedVersion: 1,
+          draftCredentialsCiphertext: encryptIntegrationCredentials(key, draft, narrowed, credentials),
+        } })
+        const configure = async (id: number) => prisma.product.update({ where: { id }, data: {
+          templateKey: 'subscription', templateVersion: 1,
+          purchaseForm: [{ key: 'account', label: '标识', type: 'text', required: false }],
+        } })
+        await configure(product.id)
+        await configure(pureHttp.id)
+        const httpOffer = {
+          name: '外部规格', price: 200, status: 'active', stockMode: 'unlimited', deliveryMode: 'manual_service',
+          externalIntegration: providerId, externalInputKeys: ['account'],
+        }
+        const mixed = await prisma.offer.create({ data: { ...httpOffer, productId: product.id, externalSku: 'mixed' } })
+        await prisma.offer.updateMany({ where: { productId: pureHttp.id }, data: { ...httpOffer, externalSku: 'pure' } })
+        const other = await createTestProduct('HTTP 缓存普通商品', 100, 1, ['ordinary'])
+        const getList = () => api.get('/api/products').query({ inStock: 'true', pageSize: '2' }).expect(200)
+        const pureDetailUrl = `/api/products/${pureHttp.id}`
+        const mixedDetailUrl = `/api/products/${product.id}`
+        const warmList = await getList()
+        expect(warmList.body.items.map((item: { id: number }) => item.id)).toContain(pureHttp.id)
+        const warm = await api.get(pureDetailUrl).expect(200)
+        expect(warm.body.availability.status).toBe('available')
+        expect((await api.get(mixedDetailUrl).expect(200)).body.availability.status).toBe('available')
+        const detailKey = (await buildProductDetailCacheKey(pureHttp.id))!
+        const cached = await runRedisCommandWithTimeout('get', client => client.get(detailKey))
+        expect(cached).toContain(original)
+
+        const activate = await runHttpFulfillmentCommand(admin.id, randomUUID(), providerId, { action: 'activate', input: { expectedVersion: 1 } })
+        expect(activate).toMatchObject({ invalidOfferCount: 2 })
+        expect(invalidate).toHaveBeenCalledWith(0, { list: true })
+        expect(await runRedisCommandWithTimeout('get', client => client.get(detailKey))).toBe(cached)
+        const refreshed = await api.get(pureDetailUrl).expect(200)
+        expect(refreshed.body.availability.status).toBe('unavailable')
+        expect(refreshed.body).not.toHaveProperty('dependencies')
+        const mixedDetail = await api.get(mixedDetailUrl).expect(200)
+        expect(mixedDetail.body.offers.find((offer: { id: number }) => offer.id === mixed.id).availability.status).toBe('unavailable')
+        expect(mixedDetail.body.availability.status).toBe('available')
+        const list = await getList()
+        expect(list.body.items.map((item: { id: number }) => item.id)).toContain(other.id)
+        expect(list.body.items.map((item: { id: number }) => item.id)).not.toContain(pureHttp.id)
+        expect(list.body.nextCursor).toBe(warmList.body.nextCursor)
+        expect(list.body.hasMore).toBe(warmList.body.hasMore)
+        expect(list.body).not.toHaveProperty('dependencies')
+
+        const oldOffer = await prisma.offer.findFirstOrThrow({ where: { productId: pureHttp.id } })
+        await patchAdminOffer(admin.id, pureHttp.id, oldOffer.id, { expectedCheckoutVersion: computeOfferCheckoutVersion(oldOffer), externalInputKeys: [] })
+        expect((await api.get(pureDetailUrl).expect(200)).body.availability.status).toBe('available')
+        invalidate.mockClear()
+        await runHttpFulfillmentCommand(admin.id, randomUUID(), providerId, { action: 'intake', input: { expectedVersion: 2, enabled: false } })
+        expect(invalidate).toHaveBeenCalledWith(0, { list: true })
+        expect((await api.get(pureDetailUrl).expect(200)).body.availability.status).toBe('unavailable')
+        invalidate.mockClear()
+        await runHttpFulfillmentCommand(admin.id, randomUUID(), providerId, { action: 'intake', input: { expectedVersion: 3, enabled: false } })
+        expect(invalidate).not.toHaveBeenCalled()
+      } finally {
+        invalidate.mockRestore()
+        config.integrationCredentialsEncKey = root
+      }
     })
 
     it('registry 缓存按 audience 隔离：游客预热后不污染 member 结果', async () => {

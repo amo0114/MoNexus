@@ -5,7 +5,7 @@ import type { Prisma } from '@prisma/client'
 import { listFulfillmentProviders } from '../fulfillment/registry.js'
 
 const OUTCOMES = ['processed', 'error', 'refunded', 'delivered', 'retry', 'reconcile', 'skipped',
-  'stale', 'failure_recorded', 'succeeded_after_refund', 'escalated', 'remedy_accepted'] as const
+  'stale', 'config_unavailable', 'failure_recorded', 'succeeded_after_refund', 'escalated', 'remedy_accepted'] as const
 type Operation = 'accept_timeout' | 'dispute_timer' | 'auto_close' | 'fulfillment'
 export const lifecycleEvents = new client.Counter({
   name: 'monexus_order_lifecycle_events_total', help: 'Order background outcomes using code-owned labels',

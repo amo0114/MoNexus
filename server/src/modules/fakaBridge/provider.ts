@@ -65,7 +65,7 @@ export const xboardFulfillmentProvider: FulfillmentProvider = {
   },
   assessCancellationInTx: assessFakaCancellationInTx,
   afterCancellationAssessed: kickPendingRevoke,
-  async onOrderStatusChangedInTx(tx, orderId, toStatus) {
+  async onAnyOrderStatusChangedInTx(tx, orderId, toStatus) {
     // The welcome reset grant stays tied to an undisputed delivered purchase.
     if (['refunded', 'disputed', 'processing'].includes(toStatus)) await invalidateGrantForOrderInTx(tx, orderId)
   },

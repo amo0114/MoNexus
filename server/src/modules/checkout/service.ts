@@ -1,3 +1,4 @@
+import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
 import { prisma } from '../../lib/prisma.js'
 import { notFound, badRequest } from '../../lib/httpError.js'
 import { getProductFulfillmentMode } from '../orders/statusPolicy.js'
@@ -96,6 +97,7 @@ export async function getCheckoutPreview(
       templateVersion: true,
       attributes: true,
       details: true,
+      merchantId: true,
       merchant: { select: { status: true, userId: true } },
     },
   })
@@ -145,9 +147,13 @@ export async function getCheckoutPreview(
   }
 
   const purchaseForm = parseStoredPurchaseForm(product.purchaseForm)
+  if (isHttpFulfillmentProvider(offer.externalIntegration)
+    && (product.merchantId !== null || product.templateKey !== 'subscription' || product.templateVersion !== 1)) {
+    unpurchasableReason ??= 'HTTP 履约规格暂不可用'
+  }
   if (offer.externalIntegration && !provider) unpurchasableReason ??= '商品暂不可购买，请联系商家'
   const extension = provider?.checkout.preview
-    ? await provider.checkout.preview({ userId, offer, extensionInput })
+    ? await provider.checkout.preview({ userId, offer, extensionInput, purchaseForm })
     : {}
   if (extension.unpurchasableReason) unpurchasableReason ??= extension.unpurchasableReason
 

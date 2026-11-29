@@ -1,3 +1,4 @@
+import { httpExternalInputKeysSchema } from '../fulfillment/http/schema.js'
 import { z } from 'zod'
 import { deliveryFieldsSchema } from '../../lib/deliveryFields.js'
 import { purchaseFormSchema } from '../../lib/purchaseForm.js'
@@ -38,6 +39,7 @@ const draftOfferV2Schema = z.object({
   // Platform-only binding to a registered fulfillment provider (validated in productWrite).
   externalIntegration: z.string().trim().toLowerCase().regex(/^[a-z][a-z0-9_]{1,31}$/).nullable().optional(),
   externalSku: z.string().trim().min(1).max(64).nullable().optional(),
+  externalInputKeys: httpExternalInputKeysSchema.optional(),
 }).strict()
 
 export const createProductV2Schema = z.object({

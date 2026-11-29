@@ -1,12 +1,70 @@
 import { prisma } from '../../lib/prisma.js'
-import { conflict, notFound } from '../../lib/httpError.js'
+import { badRequest, conflict, notFound } from '../../lib/httpError.js'
 import { assessAndBlockCancellationInTx, afterOrderCancellationAssessed } from '../orders/cancellation.js'
 import { afterOrderRefunded, onOrderRefundedInTx } from '../fulfillment/coordination.js'
-import { refundUndeliveredExternalOrderInTx } from '../fulfillment/apply.js'
+import { deliverExternalResultInTx, refundUndeliveredExternalOrderInTx } from '../fulfillment/apply.js'
+
+import { canonicalDeliveryText, parseStoredDeliveryFields, validateDeliveryValues } from '../../lib/deliveryFields.js'
+import { canConfirmExternalDelivery, hasSeparateFulfillmentTask } from '../fulfillment/reviewEligibility.js'
+import { commandInTx, requestKey } from '../governance/common.js'
+import type { FulfillmentReviewInput } from './schema.js'
+
+async function confirmDelivered(adminUserId: number, orderId: number, key: string, input: Extract<FulfillmentReviewInput, { action: 'confirm_delivered' }>) {
+  return prisma.$transaction(tx => commandInTx(
+    tx, adminUserId, 'fulfillment:confirm_delivered', key, { orderId, ...input },
+    async () => {
+      await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`
+      await tx.$queryRaw`SELECT "id" FROM "FulfillmentJob" WHERE "orderId" = ${orderId} FOR UPDATE`
+      const order = await tx.order.findUnique({ where: { id: orderId }, include: {
+        delivery: { select: { id: true } }, fulfillmentJob: true, provisionTask: { select: { id: true } },
+      } })
+      if (!order) throw notFound('订单不存在')
+      if (!canConfirmExternalDelivery(order) || await hasSeparateFulfillmentTask(tx, orderId)) {
+        throw conflict('当前订单或任务无法补录外部交付')
+      }
+      const fields = parseStoredDeliveryFields(order.deliveryFieldsSnapshot)
+      let content = input.deliveryContent
+      let structured
+      if (fields.length) {
+        const raw = input.structuredContent?.values
+        if (!raw || content != null || Object.keys(raw).length !== fields.length || fields.some(field => !Object.hasOwn(raw, field.key))) {
+          throw badRequest('交付字段必须与订单冻结模板一致')
+        }
+        const values = validateDeliveryValues(fields, raw)
+        content = canonicalDeliveryText(fields, values)
+        structured = { fields, values }
+      }
+      if (content == null || content.length > 5000 || (!fields.length && input.structuredContent)) {
+        throw badRequest('交付正文与订单模板不符或超过长度限制')
+      }
+      const now = new Date()
+      const changed = await tx.fulfillmentJob.updateMany({
+        where: { id: order.fulfillmentJob!.id, status: 'needs_reconcile', OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }] },
+        data: { status: 'succeeded', leaseToken: null, leaseUntil: null, lastError: null, completedAt: now, note: 'operator confirmed remote delivery' },
+      })
+      if (changed.count !== 1) throw conflict('履约任务状态已变化，请重新核对')
+      const delivered = await deliverExternalResultInTx(tx, {
+        orderId, action: { start: 'admin.fulfillment.confirm_delivered.start', deliver: 'admin.fulfillment.confirm_delivered' },
+        startNote: '正在补录交付', publicNote: '平台已核对并补录交付', deliveryContent: content,
+        deliveryStructuredContent: structured, captureReason: `平台核对外部交付扣款: #${orderId}`,
+      })
+      if (!delivered) throw conflict('订单状态已变化，请重新核对')
+      await tx.adminLog.create({ data: {
+        adminUserId, action: 'fulfillment.confirm_delivered', targetType: 'order', targetId: orderId, detail: input.evidence,
+      } })
+      return { orderId, outcome: 'delivered' as const }
+    }, { sensitive: true },
+  ), { timeout: 15_000, maxWait: 5_000 })
+}
 
 /** Human reconciliation requires recorded remote evidence, never age/404 alone. */
 export async function reviewOrderFulfillment(adminUserId: number, orderId: number,
-  input: { action: 'retry' | 'confirm_cancelled'; evidence?: string }) {
+  input: FulfillmentReviewInput, idempotencyKey?: string) {
+  if (input.action === 'confirm_delivered') {
+    const key = requestKey.safeParse(idempotencyKey)
+    if (!key.success) throw badRequest('需要有效的 Idempotency-Key')
+    return confirmDelivered(adminUserId, orderId, key.data, input)
+  }
   const result = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`
     const order = await tx.order.findUnique({ where: { id: orderId }, include: {
@@ -53,7 +111,7 @@ export async function reviewOrderFulfillment(adminUserId: number, orderId: numbe
     }
     if (refunded) await onOrderRefundedInTx(tx, orderId)
     await tx.adminLog.create({ data: { adminUserId, action: `fulfillment.${input.action}`, targetType: 'order', targetId: orderId,
-      detail: input.evidence ?? '重新核对取消；未知结果保持冻结积分' } })
+      detail: input.action === 'confirm_cancelled' ? input.evidence : '重新核对取消；未知结果保持冻结积分' } })
     return { orderId, outcome: refunded ? 'refunded' : 'cancel_pending' }
   }, { timeout: 15_000, maxWait: 5_000 })
   if (result.outcome === 'refunded') await afterOrderRefunded(orderId)
