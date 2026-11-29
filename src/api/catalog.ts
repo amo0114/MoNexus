@@ -310,6 +310,7 @@ export type CreateProductV2OfferRequest = {
   /** Admin-only: registered fulfillment provider binding (never sent by merchant builders). */
   externalIntegration?: string | null
   externalSku?: string | null
+  externalInputKeys?: string[]
 }
 
 export type DescriptionImageWriteRef = {
@@ -391,6 +392,9 @@ export type ProductEditorOffer = {
   autoProvision: boolean
   attributes: TemplateAttributes
   checkoutVersion?: string
+  externalIntegration?: string | null
+  externalSku?: string | null
+  externalInputKeys?: string[]
   fixedContent?: string | null
   fixedStructuredContent?: unknown
 }
@@ -811,7 +815,9 @@ export function getReadinessIssueMessage(
     case READINESS_DETAIL_CODES.AFTER_SALES_REQUIRED:
       return '发布前需要填写售后说明'
     case READINESS_DETAIL_CODES.FULFILLMENT_CONFIG_INVALID:
-      return '当前套餐履约配置与商品形态不匹配'
+      return offerName
+        ? `“${offerName}”的履约配置无效，请检查供应商状态和外发字段`
+        : '当前套餐履约配置无效，请检查交付方式、供应商状态和外发字段'
     default:
       return '发布条件尚未全部满足'
   }

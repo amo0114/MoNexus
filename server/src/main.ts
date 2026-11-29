@@ -16,6 +16,7 @@ import { startBookingRemindCron, stopBookingRemindCron } from './lib/bookingRemi
 import { startProvisionCron, stopProvisionCron } from './modules/orders/provisionCron.js'
 import { startAcceptTimeoutCron, stopAcceptTimeoutCron } from './modules/orders/acceptTimeoutCron.js'
 import { startDisputeTimerCron, stopDisputeTimerCron } from './modules/orders/disputeTimerCron.js'
+import { startFulfillmentJobEngine, stopFulfillmentJobEngine } from './modules/fulfillment/jobProvider.js'
 import { startFulfillmentBackgroundJobs, stopFulfillmentBackgroundJobs } from './modules/fulfillment/coordination.js'
 import { startGrowthRewardCron, stopGrowthRewardCron } from './modules/auth/growthRewardCron.js'
 import { startAuthSessionRetentionCron, stopAuthSessionRetentionCron } from './modules/auth/sessionRetentionCron.js'
@@ -59,6 +60,7 @@ const server = app.listen(config.port, () => {
     startProvisionCron()
     startAcceptTimeoutCron()
     startDisputeTimerCron()
+    startFulfillmentJobEngine()
     startFulfillmentBackgroundJobs()
     startOptionalFulfillmentWorkers()
     startGrowthRewardCron()
@@ -96,11 +98,11 @@ async function shutdown(signal: NodeJS.Signals) {
   const hub = getNotificationRealtimeHub()
   const graceMs = config.notificationRealtime.shutdownGraceMs
 
-  // 1. 10s force-exit timer + draining CAS. Repeated signals only log (idempotent).
+  // 1. Bound shutdown while allowing signed fulfillment responses to write back. Repeated signals only log (idempotent).
   forceExitTimer = setTimeout(() => {
     logger.error({ signal }, 'shutdown timeout, exiting')
     process.exit(1)
-  }, 10_000)
+  }, config.processRole === 'api' ? 10_000 : 20_000)
   forceExitTimer.unref()
   lifecycle.beginDraining()
 
@@ -136,7 +138,8 @@ async function shutdown(signal: NodeJS.Signals) {
   stopPaymentWorkers()
   stopPaymentPayloadRetentionCron()
   const videoStopPromise = stopVideoWorker()
-  const fulfillmentStopPromise = stopOptionalFulfillmentWatcher().then(stopFulfillmentBackgroundJobs)
+  const fulfillmentEngineStop = stopFulfillmentJobEngine()
+  const fulfillmentStopPromise = Promise.all([fulfillmentEngineStop, stopOptionalFulfillmentWatcher().then(stopFulfillmentBackgroundJobs)])
   stopTrafficCron()
   stopRecommendationEventsCron()
 

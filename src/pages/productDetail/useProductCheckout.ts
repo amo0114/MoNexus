@@ -29,7 +29,6 @@ interface ProductCheckoutOptions {
   routeId: string | undefined
   product: Product | null
   selectedOfferId: number | null
-  isReferencePreview: boolean
   isMobileViewport: boolean
   /** Bumped by the page on every detail load; async work from an older visit must not write state. */
   detailVisitRef: MutableRefObject<number>
@@ -45,7 +44,6 @@ export function useProductCheckout({
   routeId,
   product,
   selectedOfferId,
-  isReferencePreview,
   isMobileViewport,
   detailVisitRef,
   onProductRefreshed,
@@ -110,7 +108,7 @@ export function useProductCheckout({
     agreementVersions?: Record<string, string>,
     orderInput?: FulfillmentInput
   ): Promise<ConfirmOutcome> {
-    if (!product || purchasing || isReferencePreview) return 'failed'
+    if (!product || purchasing) return 'failed'
     const initialAuthState = useAuthStore.getState()
     const purchaseSessionKey = getAuthSessionScopeKey(initialAuthState)
     if (!purchaseSessionKey) return 'failed'
@@ -139,6 +137,7 @@ export function useProductCheckout({
         formAnswers,
         expectedPurchaseFormVersion: preview.purchaseFormVersion,
         expectedCheckoutVersion: preview.checkoutVersion,
+        ...(preview.httpFulfillment && { expectedHttpFulfillmentRevisionId: preview.httpFulfillment.revisionId }),
         expectedProductContentVersion: preview.productContentVersion,
         expectedAssuranceGrantId: preview.assuranceGrantId,
         verificationPassword: verificationPassword || undefined,
@@ -212,6 +211,7 @@ export function useProductCheckout({
         useAppStore.getState().clearIslandNotice()
       }
       const code = getApiErrorCode(err)
+      if (code === 'CHECKOUT_CHANGED' && preview.httpFulfillment) return 'fulfillment_changed'
       if (code === 'PRICE_CHANGED' || code === 'CHECKOUT_CHANGED') {
         showToast('商品信息已变化，请重新确认', 'error')
         return 'price_changed'

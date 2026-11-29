@@ -19,6 +19,7 @@ export const createOrderSchema = z.object({
   expectedPrice: z.number().int().positive().optional(),
   // P4b：结算预览返回的 Offer 结算版本；配置变化 → 409 CHECKOUT_CHANGED。
   expectedCheckoutVersion: z.string().min(1).max(64).optional(),
+  expectedHttpFulfillmentRevisionId: z.string().uuid().optional(),
   // 购买前表单答案：具体校验（必填/选项合法/长度）在事务内按商品当前定义执行。
   formAnswers: z.record(z.string(), z.string().max(500)).optional(),
   // 结算预览返回的表单版本摘要；不一致返回 409 CHECKOUT_CHANGED。

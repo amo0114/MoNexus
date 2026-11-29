@@ -4,6 +4,7 @@ import { offerPeriodSubtitle } from '../../../../utils/offerPeriodDisplay'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../../ui/Dialog'
 import { isOfferSoldOut } from '../../ProductOfferSelector'
 import { readAvailabilityStatus } from '../../../../utils/publicAvailability'
+import { deliveryLabel } from '../productDetailContent'
 
 type Offer = NonNullable<Product['offers']>[number]
 
@@ -21,9 +22,8 @@ interface MobileSkuSheetProps {
   onSelectOffer: (id: number) => void
 
   price: number
-  money: (value: number, isPreview?: boolean) => string
+  money: (value: number) => string
   shortfall: number
-  preview: boolean
 
   redeemLabel: string
   purchaseDisabled: boolean
@@ -51,7 +51,6 @@ export default function MobileSkuSheet({
   price,
   money,
   shortfall,
-  preview,
   redeemLabel,
   purchaseDisabled,
   onConfirm,
@@ -90,7 +89,7 @@ export default function MobileSkuSheet({
                   </div>
                   {offer.deliveryMode && (
                     <span className="pm-sku-sheet-item-mode">
-                      {offer.deliveryMode === 'manual_service' ? '人工服务交付' : '自动发货 / 凭据直出'}
+                      {deliveryLabel(offer)}
                     </span>
                   )}
                 </div>
@@ -115,7 +114,7 @@ export default function MobileSkuSheet({
           <div className="pm-sku-sheet-footer-price">
             <span>兑换需要</span>
             <strong>{money(price)}</strong>
-            {shortfall > 0 && !preview && (
+            {shortfall > 0 && (
               <small className="pm-sku-sheet-shortfall">还差 {shortfall} 积分</small>
             )}
           </div>
@@ -125,7 +124,7 @@ export default function MobileSkuSheet({
             disabled={purchaseDisabled}
             onClick={onConfirm}
           >
-            {preview ? '立即购买' : redeemLabel}
+            {redeemLabel}
           </button>
         </div>
       </DialogContent>

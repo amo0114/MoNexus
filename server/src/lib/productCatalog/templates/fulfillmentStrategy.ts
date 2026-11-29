@@ -1,3 +1,4 @@
+import { isHttpFulfillmentProvider } from '../../httpFulfillment.js'
 import type { ProductTemplateDefinition, TemplateAttributes } from './types.js'
 import {
   type FulfillmentConfiguration,
@@ -47,7 +48,7 @@ export function resolveFulfillmentStrategy(offer: FulfillmentOfferInput): Fulfil
   if (hasExternal) {
     if (offer.autoProvision) return conflict('外部开通与自动开通不能同时开启')
     if (offer.deliveryMode !== 'manual_service') return conflict('外部开通必须使用人工开通模式')
-    if (hasFile || hasFixedText || hasStructured || hasDeliveryFields) {
+    if (hasFile || hasFixedText || hasStructured || (hasDeliveryFields && !isHttpFulfillmentProvider(offer.externalIntegration))) {
       return conflict('外部开通不能混用固定内容或库存字段')
     }
     if (offer.fixedContentType !== 'text') return conflict('外部开通的固定内容类型必须为空协议值 text')

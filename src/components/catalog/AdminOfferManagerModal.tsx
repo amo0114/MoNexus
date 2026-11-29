@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowLeft, Loader2, Pencil, Plus } from 'lucide-react'
 import {
   archiveAdminOffer,
@@ -13,12 +13,14 @@ import {
   patchPlatformOffer,
   uploadDeliveryFile,
 } from '../../api/adminOffers'
-import type { ProductEditorOffer } from '../../api/catalog'
-import { getApiErrorMessage } from '../../api/error'
+import type { ProductEditorOffer, ProductEditorProduct } from '../../api/catalog'
+import { listBindableHttpFulfillmentProviders, type BindableHttpFulfillmentProvider } from '../../api/adminCatalogV2'
+import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
 import { useAppStore } from '../../stores/appStore'
 import type { DeliveryMode, StockMode } from '../../types/merchant'
 import { formatFileSize } from '../../utils/formatFileSize'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/Dialog'
+import HttpForwardedFields, { httpForwardableFields, isHttpFulfillmentProviderId, isValidFulfillmentSku } from './HttpForwardedFields'
 
 const NO_OFFERS: NonNullable<AdminProductListItem>['offers'] = []
 
@@ -43,6 +45,9 @@ type EditorForm = {
   sortOrder: string
   attributes: Record<string, string | number | boolean | string[]>
   checkoutVersion?: string
+  externalIntegration: string
+  externalSku: string
+  externalInputKeys: string[]
 }
 
 const EMPTY_FORM: EditorForm = {
@@ -59,6 +64,9 @@ const EMPTY_FORM: EditorForm = {
   validityDays: '',
   sortOrder: '0',
   attributes: {},
+  externalIntegration: '',
+  externalSku: '',
+  externalInputKeys: [],
 }
 
 function asDeliveryMode(value: string | undefined): DeliveryMode {
@@ -93,6 +101,9 @@ function listOfferToForm(offer: AdminProductOffer): EditorForm {
     sortOrder: String(offer.sortOrder ?? 0),
     attributes: {},
     checkoutVersion: offer.checkoutVersion,
+    externalIntegration: offer.externalIntegration ?? '',
+    externalSku: offer.externalSku ?? '',
+    externalInputKeys: offer.externalInputKeys ?? [],
   }
 }
 
@@ -114,6 +125,9 @@ function editorOfferToForm(offer: ProductEditorOffer): EditorForm {
     sortOrder: String(offer.sortOrder ?? 0),
     attributes: offer.attributes ?? {},
     checkoutVersion: offer.checkoutVersion,
+    externalIntegration: offer.externalIntegration ?? '',
+    externalSku: offer.externalSku ?? '',
+    externalInputKeys: offer.externalInputKeys ?? [],
   }
 }
 
@@ -128,6 +142,13 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
   const [submitting, setSubmitting] = useState(false)
   const [uploadingFile, setUploadingFile] = useState(false)
   const [editorReady, setEditorReady] = useState(true)
+  const [editorProduct, setEditorProduct] = useState<ProductEditorProduct | null>(null)
+  const [httpProviders, setHttpProviders] = useState<BindableHttpFulfillmentProvider[]>([])
+  const [providersLoading, setProvidersLoading] = useState(false)
+  const [keysEdited, setKeysEdited] = useState(false)
+  const [stale, setStale] = useState(false)
+  const [providerLoadFailed, setProviderLoadFailed] = useState(false)
+  const editorSequence = useRef(0)
 
   const offers = product?.offers ?? NO_OFFERS
   const isPlatformOwned = product?.merchantId == null
@@ -136,37 +157,71 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
     [offers, editing],
   )
   const lockDelivery = isFakaOffer(current)
-  const canEditFulfillment = isPlatformOwned && !lockDelivery
+  const boundHttp = editing !== 'new' && isHttpFulfillmentProviderId(form.externalIntegration)
+  const canEditFulfillment = isPlatformOwned && !lockDelivery && !boundHttp
   const isInstantInventory = form.deliveryMode === 'instant_inventory'
   const isFixed = form.deliveryMode === 'instant_fixed'
   const isFileForm = isFixed && form.fixedContentType === 'file'
+  const canChooseHttp = isPlatformOwned && editorProduct?.merchantId === null
+    && editorProduct.templateKey === 'subscription' && editorProduct.templateVersion === 1
+    && form.deliveryMode === 'manual_service' && (editing === 'new' || boundHttp)
+  const selectedHttp = canChooseHttp ? httpProviders.find(provider => provider.id === form.externalIntegration) : undefined
 
   useEffect(() => {
     if (product == null) {
+      editorSequence.current++
       setEditing(null)
       setForm(EMPTY_FORM)
+      setEditorProduct(null)
     }
   }, [product])
 
-  function startCreate() {
-    setForm(EMPTY_FORM)
-    setEditorReady(true)
-    setEditing('new')
-  }
+  useEffect(() => {
+    setHttpProviders([])
+    setProviderLoadFailed(false)
+    if (!canChooseHttp) {
+      setProvidersLoading(false)
+      return
+    }
+    let current = true
+    setProvidersLoading(true)
+    listBindableHttpFulfillmentProviders()
+      .then(items => { if (current) setHttpProviders(items) })
+      .catch(() => { if (current) setProviderLoadFailed(true) })
+      .finally(() => { if (current) setProvidersLoading(false) })
+    return () => { current = false }
+  }, [canChooseHttp, product?.id])
 
-  function startEdit(offer: AdminProductOffer) {
-    setForm(listOfferToForm(offer))
-    setEditing(offer.id)
+  function loadEditor(offer?: AdminProductOffer, refresh = false) {
     if (!product) return
+    const sequence = ++editorSequence.current
+    setForm(offer ? listOfferToForm(offer) : EMPTY_FORM)
+    setEditing(offer?.id ?? 'new')
+    setEditorProduct(null)
+    setKeysEdited(false)
+    if (!refresh) setStale(false)
     setEditorReady(false)
     void Promise.resolve()
       .then(() => getAdminProductEditor(product.id))
       .then((editor) => {
-        const full = editor.offers.find((item) => item.id === offer.id)
-        if (full) setForm(editorOfferToForm(full))
+        if (sequence !== editorSequence.current) return
+        setEditorProduct(editor.product)
+        const full = offer && editor.offers.find((item) => item.id === offer.id)
+        if (full) {
+          setForm(editorOfferToForm({ ...offer, ...full }))
+          setStale(false)
+        }
       })
-      .catch(() => undefined)
-      .finally(() => setEditorReady(true))
+      .catch((err) => {
+        if (sequence === editorSequence.current) showToast(getApiErrorMessage(err, '加载商品配置失败'), 'error')
+      })
+      .finally(() => { if (sequence === editorSequence.current) setEditorReady(true) })
+  }
+
+  function cancelEditor() {
+    editorSequence.current++
+    setEditing(null)
+    setEditorProduct(null)
   }
 
   function setDeliveryMode(deliveryMode: DeliveryMode) {
@@ -179,6 +234,7 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
       fixedContent: deliveryMode === 'instant_fixed' ? currentForm.fixedContent : '',
       fixedContentType: deliveryMode === 'instant_fixed' ? currentForm.fixedContentType : 'text',
       fixedFileId: deliveryMode === 'instant_fixed' ? currentForm.fixedFileId : null,
+      ...(deliveryMode === 'manual_service' ? {} : { externalIntegration: '', externalSku: '', externalInputKeys: [] }),
     }))
   }
 
@@ -193,6 +249,14 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
     if (form.validityDays.trim() !== '') {
       const days = Number(form.validityDays)
       if (!Number.isInteger(days) || days < 1 || days > 3650) return '有效期必须是 1-3650 的整数天数，留空为永久'
+    }
+    if (stale) return '请先刷新最新规格，再提交修改。'
+    if ((editing === 'new' && form.externalIntegration) || keysEdited) {
+      if (!selectedHttp) return '所选 HTTP 履约供应商当前不可用。'
+      if (editing === 'new' && !isValidFulfillmentSku(form.externalSku)) return '请填写有效的供应商 SKU。'
+      if (keysEdited && !form.checkoutVersion && editing !== 'new') return '请刷新最新规格后再修改外发字段。'
+      const allowed = httpForwardableFields(editorProduct?.purchaseForm, selectedHttp)
+      if (form.externalInputKeys.some(key => !allowed.some(field => field.key === key))) return '请先移除不可用的外发字段。'
     }
     if (!canEditFulfillment) return null
     if (isFileForm && !form.fixedFileId) return '文件交付必须先上传交付文件'
@@ -254,6 +318,10 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
           fixedStructuredContent: null,
           deliveryFields: null,
           ...deliverySnapshot,
+          ...(selectedHttp ? {
+            externalIntegration: selectedHttp.id, externalSku: form.externalSku.trim(),
+            externalInputKeys: form.externalInputKeys,
+          } : {}),
         })
         showToast('规格已创建')
       } else {
@@ -265,13 +333,17 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
           sortOrder: form.sortOrder.trim() === '' ? undefined : Number(form.sortOrder),
           ...(canEditFulfillment ? deliverySnapshot : {}),
           ...(form.checkoutVersion ? { expectedCheckoutVersion: form.checkoutVersion } : {}),
+          ...(boundHttp && keysEdited ? { externalInputKeys: form.externalInputKeys } : {}),
         })
         showToast('规格已更新')
       }
       await onChanged()
-      setEditing(null)
+      cancelEditor()
     } catch (error) {
-      showToast(getApiErrorMessage(error, '保存失败'), 'error')
+      if (getApiErrorCode(error) === 'CHECKOUT_CHANGED') {
+        setStale(true)
+        showToast('规格结账条款已变化，请刷新最新规格后重新提交。', 'error')
+      } else showToast(getApiErrorMessage(error, '保存失败'), 'error')
     } finally {
       setSubmitting(false)
     }
@@ -326,7 +398,7 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
       <DialogContent className="max-w-2xl" data-testid="admin-offer-manager-modal">
         <DialogTitle className="flex items-center gap-2">
           {inEditor && (
-            <button type="button" onClick={() => setEditing(null)} className="text-[var(--color-text-muted)]" aria-label="返回">
+            <button type="button" onClick={cancelEditor} disabled={submitting} className="text-[var(--color-text-muted)]" aria-label="返回">
               <ArrowLeft className="w-4 h-4" />
             </button>
           )}
@@ -367,14 +439,14 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
                       onClick={() => { void archive(offer) }}>归档</button>
                   )}
                   <button type="button" className="icon-btn p-1.5" aria-label="编辑" disabled={submitting}
-                    data-testid={`admin-offer-edit-${offer.id}`} onClick={() => startEdit(offer)}>
+                    data-testid={`admin-offer-edit-${offer.id}`} onClick={() => loadEditor(offer)}>
                     <Pencil className="w-4 h-4" />
                   </button>
                 </div>
               </div>
             ))}
             {isPlatformOwned && (
-              <button type="button" onClick={startCreate} className="btn-secondary w-full py-2 flex items-center justify-center gap-1.5"
+              <button type="button" onClick={() => loadEditor()} className="btn-secondary w-full py-2 flex items-center justify-center gap-1.5"
                 data-testid="admin-offer-create">
                 <Plus className="w-4 h-4" /> 新增规格
               </button>
@@ -488,14 +560,39 @@ export default function AdminOfferManagerModal({ product, onClose, onChanged }: 
                 )}
               </div>
             )}
+            {canChooseHttp && editing === 'new' && (
+              <div className="space-y-2">
+                <label className="block text-sm font-semibold">HTTP 履约供应商
+                  <select className="input mt-1" disabled={submitting} value={form.externalIntegration}
+                    onChange={event => setForm(prev => ({ ...prev, externalIntegration: event.target.value, externalInputKeys: [] }))}>
+                    <option value="">不使用（人工交付）</option>
+                    {httpProviders.map(provider => <option key={provider.id} value={provider.id}>{provider.label}</option>)}
+                  </select>
+                </label>
+                {selectedHttp && <label className="block text-sm font-semibold">供应商 SKU
+                  <input className="input mt-1" disabled={submitting} value={form.externalSku} maxLength={64}
+                    onChange={event => setForm(prev => ({ ...prev, externalSku: event.target.value }))} />
+                </label>}
+              </div>
+            )}
+            {providerLoadFailed && <p role="status" className="text-sm">HTTP 履约供应商加载失败，请重新打开规格编辑。</p>}
+            {boundHttp && !selectedHttp && !providersLoading && !providerLoadFailed && editorReady && editorProduct && <p className="text-sm">供应商当前不可绑定，外发字段暂不可修改。</p>}
+            {boundHttp && selectedHttp && <p className="text-sm">HTTP 履约供应商 {selectedHttp.label}</p>}
+            {selectedHttp && <HttpForwardedFields provider={selectedHttp} purchaseForm={editorProduct?.purchaseForm}
+              value={form.externalInputKeys} disabled={submitting || !editorReady || stale}
+              onChange={externalInputKeys => { setKeysEdited(true); setForm(prev => ({ ...prev, externalInputKeys })) }} />}
+            {stale && current && <div role="alert" className="flex flex-wrap gap-2 text-sm text-[var(--color-warning-text)]">
+              规格结账条款已变化，刷新后请重新核对外发字段。
+              <button type="button" className="btn-secondary" disabled={!editorReady} onClick={() => loadEditor(current, true)}>刷新最新规格</button>
+            </div>}
             {current?.externalSku && (
               <p className="text-xs text-[var(--color-text-muted)]">
                 上游商品编号（SKU）：{current.externalSku}，此项由自动开通配置决定，不在普通表单中修改。
               </p>
             )}
             <div className="flex justify-end gap-2">
-              <button type="button" className="btn-secondary px-4 py-2" onClick={() => setEditing(null)} disabled={submitting}>取消</button>
-              <button type="submit" className="btn-primary px-4 py-2" data-testid="admin-offer-form-save" disabled={submitting || uploadingFile || !editorReady}>保存</button>
+              <button type="button" className="btn-secondary px-4 py-2" onClick={cancelEditor} disabled={submitting}>取消</button>
+              <button type="submit" className="btn-primary px-4 py-2" data-testid="admin-offer-form-save" disabled={submitting || uploadingFile || !editorReady || stale}>保存</button>
             </div>
           </form>
         )}

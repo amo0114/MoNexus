@@ -60,9 +60,11 @@ describe('order cancellation barrier', () => {
   })
 
   it('D2: an unregistered owner can never be assumed to have done nothing', async () => {
-    const { orderId, job } = await demoOrder('demo-license')
-    await prisma.fulfillmentJob.update({ where: { id: job.id }, data: { providerId: 'unregistered_review_owner' } })
-    expect(await assess(orderId)).toBe('unsupported')
+    const { order } = await manualOrder()
+    await prisma.fulfillmentJob.create({ data: {
+      orderId: order.id, providerId: 'unregistered_review_owner', operationKey: randomUUID(), skuSnapshot: 'legacy',
+    } })
+    expect(await assess(order.id)).toBe('unsupported')
   })
 
   it('D2: the most conservative executor verdict wins, regardless of safe manual mode', async () => {

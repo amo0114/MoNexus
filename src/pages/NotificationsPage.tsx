@@ -15,19 +15,10 @@ import { useNotificationInvalidation } from '../hooks/useNotificationInvalidatio
 import { broadcastReadInvalidation } from '../realtime/readSyncBroadcast'
 import type { Notification, NotificationCategory } from '../types/notification'
 import { appendUniqueNotifications, mergeNotificationFirstPage } from '../utils/notificationMerge'
-import { formatDateTime } from '../utils/datetime'
+import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
+import NotificationCard from '../components/NotificationCard'
 
 type FilterTab = 'all' | 'order' | 'system'
-
-function formatDate(value: string) {
-  return formatDateTime(value, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit',
-  })
-}
 
 export default function NotificationsPage() {
   const navigate = useNavigate()
@@ -128,19 +119,17 @@ export default function NotificationsPage() {
     setFilter(next)
   }
 
-  async function handleMarkRead(item: Notification) {
-    if (item.status === 'read') {
+  async function handleMarkRead(group: NotificationGroup) {
+    const item = group.latest
+    if (group.unreadIds.length === 0) {
       navigate(item.deeplink)
       return
     }
     setWorkingId(item.id)
     try {
-      await markAsRead(item.id)
-      setItems((prev) => prev.map((n) => (
-        n.id === item.id
-          ? { ...n, status: 'read', readAt: new Date().toISOString() }
-          : n
-      )))
+      // Opening the order card reads every update of that order it summarises.
+      await Promise.all(group.unreadIds.map((id) => markAsRead(id)))
+      setItems((prev) => markGroupRead(prev, group.unreadIds))
       void refreshNotificationUnread()
       // PR-5：提示同浏览器其他 Tab 刷新未读数（实时关闭时的兜底通道）。
       broadcastReadInvalidation()
@@ -237,42 +226,16 @@ export default function NotificationsPage() {
         </div>
       ) : (
         <ul className="space-y-3" data-testid="notifications-list">
-          {items.map((item) => {
-            const unread = item.status === 'unread'
-            return (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  onClick={() => void handleMarkRead(item)}
-                  disabled={workingId === item.id}
-                  className={`w-full text-left rounded-xl border p-4 transition-colors ${
-                    unread
-                      ? 'border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-primary)_3.5%,transparent)]'
-                      : 'border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_50%,transparent)]'
-                  }`}
-                  data-testid={`notification-item-${item.id}`}
-                  data-notification-category={item.category}
-                  data-notification-event={item.eventType}
-                  data-related-order-id={item.relatedOrderId ?? undefined}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <h2 className="text-sm font-semibold text-[var(--color-text)] break-words">
-                      {item.title}
-                    </h2>
-                    <span className={`shrink-0 text-[11px] font-medium ${unread ? 'text-[var(--color-danger)]' : 'text-[var(--color-text-muted)]'}`}>
-                      {unread ? '未读' : '已读'}
-                    </span>
-                  </div>
-                  <p className="mt-1.5 text-sm text-[var(--color-text-muted)] whitespace-pre-wrap break-words">
-                    {item.body}
-                  </p>
-                  <div className="mt-2 text-[11px] text-[var(--color-text-muted)]">
-                    {formatDate(item.createdAt)}
-                  </div>
-                </button>
-              </li>
-            )
-          })}
+          {groupNotificationsByOrder(items).map((group) => (
+            <li key={group.key}>
+              <NotificationCard
+                group={group}
+                onOpen={(selected) => void handleMarkRead(selected)}
+                disabled={workingId === group.latest.id}
+                testId={`notification-item-${group.latest.id}`}
+              />
+            </li>
+          ))}
         </ul>
       )}
 

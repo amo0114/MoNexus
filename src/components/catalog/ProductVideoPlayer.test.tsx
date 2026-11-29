@@ -142,7 +142,7 @@ describe('private product video lifecycle', () => {
     function Gallery() {
       const [videoActive, setVideoActive] = useState(true)
       return <ProductDetailGallery videoActive={videoActive} onVideoActiveChange={setVideoActive} productName="示例" productId={1} promoVideo={{ assetId: 'asset', durationMs: 1000, width: 320, height: 240, hasAudio: false }}
-      images={['/image.png']} activeImage={0} preview={false} isDesktopViewport onShowImage={show} onMove={vi.fn()} onOpenLightbox={vi.fn()} />
+      images={['/image.png']} activeImage={0} onShowImage={show} onMove={vi.fn()} onOpenLightbox={vi.fn()} />
     }
     render(<Gallery />)
     await screen.findByLabelText('商品展示视频')

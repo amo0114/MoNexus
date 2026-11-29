@@ -19,6 +19,7 @@ export type PlatformOfferPatchRequest = {
   fixedFileId?: number | null
   fixedStructuredContent?: unknown | null
   expectedCheckoutVersion?: string
+  externalInputKeys?: string[]
 }
 
 /** Reuses the shared delivery-file upload protocol (admin MFA → merchantId null). */

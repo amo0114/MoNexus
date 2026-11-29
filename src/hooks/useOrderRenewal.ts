@@ -119,6 +119,7 @@ export function useOrderRenewal({ orderId, productName, isMobileViewport, onClos
         formAnswers,
         expectedPurchaseFormVersion: preview.purchaseFormVersion,
         expectedCheckoutVersion: preview.checkoutVersion,
+        ...(preview.httpFulfillment && { expectedHttpFulfillmentRevisionId: preview.httpFulfillment.revisionId }),
         expectedProductContentVersion: preview.productContentVersion,
         expectedAssuranceGrantId: preview.assuranceGrantId,
         verificationPassword: verificationPassword || undefined,
@@ -163,6 +164,7 @@ export function useOrderRenewal({ orderId, productName, isMobileViewport, onClos
       if (!isCurrent()) return 'failed'
       if (processingId !== undefined) useAppStore.getState().clearIslandNotice(processingId)
       const code = getApiErrorCode(err)
+      if (code === 'CHECKOUT_CHANGED' && preview.httpFulfillment) return 'fulfillment_changed'
       if (code === 'PRICE_CHANGED' || code === 'CHECKOUT_CHANGED') {
         showToast('商品信息已变化，请重新确认', 'error')
         return 'price_changed'

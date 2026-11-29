@@ -1,3 +1,5 @@
+import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
+import { assertHttpOfferBinding, assertHttpPurchaseFormKeys } from '../fulfillment/http/runtime.js'
 import { setCommercialActor } from './offerRevisions.js'
 import { prepareVideoChange, videoSummary } from '../productVideos/service.js'
 import type { Prisma } from '@prisma/client'
@@ -289,6 +291,14 @@ export async function createProductFromV2(
       } else if (offerInput.externalSku) {
         throw new HttpError(400, 'BAD_REQUEST', '设置 externalSku 时必须同时指定 externalIntegration')
       }
+      if (binding && isHttpFulfillmentProvider(binding.externalIntegration)) {
+        await assertHttpOfferBinding(tx, {
+          providerId: binding.externalIntegration, keys: offerInput.externalInputKeys, purchaseForm: input.purchaseForm,
+          templateKey: input.templateKey, templateVersion: input.templateVersion, merchantId, newBinding: true,
+        })
+      } else if (offerInput.externalInputKeys !== undefined) {
+        throw new HttpError(400, 'BAD_REQUEST', '只有 HTTP 履约规格可以声明外发字段')
+      }
       const fulfillment = evaluateTemplateFulfillment({
         template,
         productAttributes: productAttributes.value,
@@ -346,6 +356,7 @@ export async function createProductFromV2(
             : {}),
           autoProvision: offerInput.autoProvision,
           ...(binding ?? {}),
+          ...(offerInput.externalInputKeys ? { externalInputKeys: offerInput.externalInputKeys } : {}),
           attributes: offerAttributes.value as Prisma.InputJsonValue,
           ...(structured
             ? { fixedStructuredContent: structured as unknown as Prisma.InputJsonValue }
@@ -502,6 +513,7 @@ export async function patchProductContent(
     if (current.contentVersion !== input.expectedContentVersion) {
       throw new HttpError(409, CATALOG_ERROR_CODES.PRODUCT_CONTENT_CHANGED as ErrorCode, '商品内容已更新，请刷新后重试')
     }
+    if (input.purchaseForm !== undefined) await assertHttpPurchaseFormKeys(tx, productId, input.purchaseForm)
     if (assigningTemplate) {
       if (current.templateKey != null || current.templateVersion != null) {
         templateLocked('商品形态一经设定不可更换')
@@ -637,6 +649,9 @@ export async function getProductEditor(actor: ProductWriteActor, productId: numb
       autoProvision: offer.autoProvision,
       attributes: offer.attributes,
       checkoutVersion: computeOfferCheckoutVersion(offer),
+      ...(ownsOffers && isHttpFulfillmentProvider(offer.externalIntegration) ? {
+        externalIntegration: offer.externalIntegration, externalSku: offer.externalSku, externalInputKeys: offer.externalInputKeys,
+      } : {}),
       ...secrets,
     }
   })

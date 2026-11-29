@@ -49,7 +49,6 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
       <MemoryRouter>
         <ProductDetailMobile
           product={product}
-          preview={false}
           gallery={<div data-testid="mock-gallery">Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -74,8 +73,8 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     expect(buyBar.querySelector('.pm-bottom-offer-name')).toHaveTextContent('套餐 A - 30天')
     // Price displayed in bottom bar
     expect(buyBar.querySelector('.pm-bottom-price .odometer')).toHaveAttribute('aria-label', '50 积分')
-    // Shortfall badge displayed
-    expect(buyBar.querySelector('.pm-bottom-shortfall')).toHaveTextContent('(差30分)')
+    // Shortfall shown once, in the bar
+    expect(within(buyBar).getByTestId('product-points-shortfall')).toHaveTextContent('还差 30 积分')
     // Change button displayed since offers.length > 1
     const changeBtn = screen.getByRole('button', { name: '更换套餐' })
     expect(changeBtn).toBeInTheDocument()
@@ -87,7 +86,6 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
       <MemoryRouter>
         <ProductDetailMobile
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -117,7 +115,6 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
       <MemoryRouter>
         <ProductDetailMobile
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -163,7 +160,7 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     expect(onSelectOffer).toHaveBeenCalledWith(1002)
 
     // Shortfall shown in drawer footer
-    expect(screen.getByText('还差 50 积分')).toBeInTheDocument()
+    expect(document.querySelector('.pm-sku-sheet-shortfall')).toHaveTextContent('还差 50 积分')
 
     // Click confirm in drawer
     const confirmBtn = screen.getByRole('button', { name: '立即兑换' })
@@ -179,7 +176,6 @@ describe('ProductDetailPhase3 - Desktop Offers Collapse', () => {
       <MemoryRouter>
         <ProductDetailDesktop
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -210,7 +206,6 @@ describe('ProductDetailPhase3 - Desktop Offers Collapse', () => {
       <MemoryRouter>
         <ProductDetailDesktop
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -259,7 +254,6 @@ describe('ProductDetailPhase3 - Desktop Offers Collapse', () => {
       <MemoryRouter>
         <ProductDetailDesktop
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -293,7 +287,6 @@ describe('ProductDetailPhase3 - Desktop Offers Collapse', () => {
       <MemoryRouter>
         <ProductDetailDesktop
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -327,7 +320,6 @@ describe('ProductDetailPhase3 - Edge Cases & Modes', () => {
       <MemoryRouter>
         <ProductDetailMobile
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -350,35 +342,6 @@ describe('ProductDetailPhase3 - Edge Cases & Modes', () => {
     expect(buyBarCta).toHaveTextContent('暂时售罄')
   })
 
-  it('correctly handles preview mode with CNY currency and preview store actions', () => {
-    const product = createProductWithOffers(3)
-    render(
-      <MemoryRouter>
-        <ProductDetailMobile
-          product={product}
-          preview={true}
-          gallery={<div>Gallery</div>}
-          share={<button>Share</button>}
-          reviews={<div>Reviews</div>}
-          template={null}
-          activeOffer={product.offers![0]}
-          selectedOfferId={product.offers![0].id}
-          onSelectOffer={vi.fn()}
-          onRedeem={vi.fn()}
-          redeemLabel="立即购买"
-          purchaseDisabled={false}
-          stockLabel="充足"
-          stockTitle="库存"
-          shortfall={0}
-        />
-      </MemoryRouter>
-    )
-
-    const buyBar = screen.getByTestId('mobile-buy-bar')
-    // In preview mode, bottom bar has "店铺" button
-    expect(buyBar).toHaveTextContent('店铺')
-    expect(buyBar).toHaveTextContent('立即购买')
-  })
 })
 
 describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () => {
@@ -432,7 +395,6 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
       <MemoryRouter>
         <ProductDetailMobile
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div data-testid="test-reviews">用户评价内容组件</div>}
@@ -481,7 +443,6 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
       <MemoryRouter>
         <ProductDetailMobile
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div data-testid="test-reviews">用户评价内容组件</div>}
@@ -534,7 +495,6 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
       <MemoryRouter>
         <ProductDetailMobile
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div data-testid="test-reviews">用户评价内容组件</div>}
@@ -569,7 +529,6 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
       <MemoryRouter>
         <ProductDetailMobile
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div data-testid="test-reviews">用户评价内容组件</div>}
@@ -617,7 +576,6 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
       <MemoryRouter>
         <ProductDetailMobile
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div data-testid="test-reviews">用户评价内容组件</div>}
@@ -670,7 +628,6 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
       <MemoryRouter>
         <ProductDetailDesktop
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -711,7 +668,6 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
       <MemoryRouter>
         <ProductDetailDesktop
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -733,18 +689,63 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     const faqTab = screen.getByRole('tab', { name: '常见问题' })
     fireEvent.click(faqTab)
 
-    // Pipeline card is rendered
-    expect(screen.getByText('数字资产履约全流程')).toBeInTheDocument()
-    expect(screen.getByText('自动直发引擎运行中')).toBeInTheDocument()
+    // Order flow follows the delivery mode (offer 0 is instant), no fake status
+    expect(screen.getByText('交易流程')).toBeInTheDocument()
+    expect(screen.getByText('自动交付')).toBeInTheDocument()
+    expect(screen.queryByText('自动直发引擎运行中')).toBeNull()
 
-    // Fallback digital FAQs are rendered
-    expect(screen.getByText('兑换或购买后，如何获取卡密/服务凭据？')).toBeInTheDocument()
-    expect(screen.getByText('如果卡密无法使用、提示失效或激活异常怎么办？')).toBeInTheDocument()
-    expect(screen.getByText('虚拟商品兑换后是否支持退款或退换？')).toBeInTheDocument()
+    // Platform rules stand in for the missing merchant FAQ and say so
+    expect(screen.getByText('以下为平台交易规则')).toBeInTheDocument()
+    expect(screen.getByText('兑换后在哪里查看交付内容？')).toBeInTheDocument()
+    expect(screen.queryByText(/存管|担保|全额/)).toBeNull()
 
     // Contact card is displayed
     expect(screen.getByText('仍有关于本商品的其他疑问？')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '联系在线客服' })).toBeInTheDocument()
+  })
+
+  it('shows only the merchant FAQ and manual-service rules for a manual offer', () => {
+    const product = createProductWithOffers(2)
+    product.details = {
+      highlights: [],
+      usageInstructions: '',
+      purchaseNotes: '',
+      afterSalesInstructions: '',
+      faq: [{ question: '商家自己的问题', answer: '商家自己的回答' }],
+    }
+
+    render(
+      <MemoryRouter>
+        <ProductDetailDesktop
+          product={product}
+          gallery={<div>Gallery</div>}
+          share={<button>Share</button>}
+          reviews={<div>Reviews</div>}
+          template={null}
+          activeOffer={product.offers![1]}
+          selectedOfferId={product.offers![1].id}
+          onSelectOffer={vi.fn()}
+          onRedeem={vi.fn()}
+          redeemLabel="立即兑换"
+          purchaseDisabled={false}
+          stockLabel="20"
+          stockTitle="库存"
+          shortfall={0}
+        />
+      </MemoryRouter>
+    )
+
+    const assurances = screen.getByTestId('product-assurances')
+    expect(assurances).toHaveTextContent('人工服务')
+    expect(assurances).toHaveTextContent('确认收货后扣减')
+    expect(assurances).not.toHaveTextContent('凭据')
+
+    fireEvent.click(screen.getByRole('tab', { name: '常见问题' }))
+    expect(screen.getByText('商家接单')).toBeInTheDocument()
+    expect(screen.getByText('商家自己的问题')).toBeInTheDocument()
+    // A merchant FAQ is never padded with platform answers.
+    expect(screen.queryByText('以下为平台交易规则')).toBeNull()
+    expect(screen.queryByText('下单后积分什么时候扣？')).toBeNull()
   })
 
   it('renders custom avatar and opens a real MerchantHoverCard with a shop link but no demo honours or metrics', () => {
@@ -764,7 +765,6 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
       <MemoryRouter>
         <ProductDetailDesktop
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -793,7 +793,7 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     const dialog = screen.getByRole('dialog', { name: '星际网络旗舰店商家名片' })
     expect(dialog).toBeInTheDocument()
 
-    // Honours and metrics are preview-only; real cards link to the public shop.
+    // No fabricated honours or metrics; real cards link to the public shop.
     expect(dialog).not.toHaveTextContent('5年老店')
     expect(dialog).not.toHaveTextContent('8,848+')
     expect(dialog).not.toHaveTextContent('< 2分钟')
@@ -806,7 +806,6 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
       <MemoryRouter>
         <ProductDetailDesktop
           product={product}
-          preview={false}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
           reviews={<div>Reviews</div>}
@@ -841,7 +840,7 @@ describe('Product detail keyboard navigation', () => {
   const props = () => {
     const product = createProductWithOffers(2)
     return {
-      product, preview: false, gallery: <div>Gallery</div>, share: <button>Share</button>,
+      product, gallery: <div>Gallery</div>, share: <button>Share</button>,
       reviews: <div>Reviews</div>, template: null, activeOffer: product.offers![0],
       selectedOfferId: product.offers![0].id, onSelectOffer: vi.fn(), onRedeem: vi.fn(),
       redeemLabel: '立即兑换', purchaseDisabled: false, stockLabel: '20', stockTitle: '库存', shortfall: 0,

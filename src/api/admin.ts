@@ -73,7 +73,7 @@ export interface AdminOrderItem {
     providerId?: string
   } | null
   /** Actions the fulfillment-review endpoint would accept right now. */
-  fulfillmentReviewActions?: Array<'recheck_cancel' | 'confirm_cancelled'>
+  fulfillmentReviewActions?: Array<'recheck_cancel' | 'confirm_cancelled' | 'confirm_delivered'>
 }
 
 export type AfterSalesSourceComposition = Partial<Record<'recharge' | 'reward' | 'merchant_settlement' | 'admin_adjustment' | 'legacy_unknown', number>>
@@ -199,10 +199,20 @@ export async function resolveAdminOrder(
   return data
 }
 
+export type AdminDeliveryReview = { action: 'confirm_delivered'; evidence: string } & (
+  { deliveryContent: string; structuredContent?: never } |
+  { structuredContent: { values: Record<string, string> }; deliveryContent?: never }
+)
+type AdminCancellationReview = { action: 'retry' } | { action: 'confirm_cancelled'; evidence: string }
+type AdminFulfillmentReviewResult = { orderId: number; outcome: 'refunded' | 'cancel_pending' | 'delivered' }
+
+export function reviewAdminOrderFulfillment(id: number, payload: AdminCancellationReview): Promise<AdminFulfillmentReviewResult>
+export function reviewAdminOrderFulfillment(id: number, payload: AdminDeliveryReview, key: string): Promise<AdminFulfillmentReviewResult>
 export async function reviewAdminOrderFulfillment(id: number,
-  payload: { action: 'retry' } | { action: 'confirm_cancelled'; evidence: string }) {
-  const { data } = await api.post(`/admin/orders/${id}/fulfillment-review`, payload)
-  return data as { orderId: number; outcome: 'refunded' | 'cancel_pending' }
+  payload: AdminCancellationReview | AdminDeliveryReview, key?: string) {
+  const { data } = await api.post<AdminFulfillmentReviewResult>(`/admin/orders/${id}/fulfillment-review`, payload,
+    key ? { headers: { 'Idempotency-Key': key } } : undefined)
+  return data
 }
 
 export async function startAdminPlatformFulfillment(
@@ -509,6 +519,7 @@ export interface AdminProductOffer {
   deliveryFields?: unknown[] | null
   externalIntegration?: string | null
   externalSku?: string | null
+  externalInputKeys?: string[]
   stockMode?: string
   stock?: number | null
   price?: number

@@ -1,33 +1,20 @@
-import { useEffect, useRef, useState, type ComponentProps } from 'react'
-import { createPortal } from 'react-dom'
+import { useRef, useState, type ComponentProps } from 'react'
 import { useNavigate } from 'react-router-dom'
-import {
-  ArrowLeft,
-  Globe2,
-  Heart,
-  Laptop,
-  ShieldCheck,
-  ShoppingCart,
-  Trash2,
-  Zap,
-} from 'lucide-react'
+import { ArrowLeft } from 'lucide-react'
 import type ProductDetailDesktop from './ProductDetailDesktop'
 import { useAppStore } from '../../stores/appStore'
-import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/Dialog'
 import StarRating from '../ui/StarRating'
 import MerchantSupportModal from './MerchantSupportModal'
 import { isOfferSoldOut } from './ProductOfferSelector'
-import { PRODUCT_MOCK_ASSETS, referenceRelated } from './productDetailMock'
 import { useProductFavorite } from '../../hooks/useProductFavorite'
-import ProductExchangeSummary from './ProductExchangeSummary'
 import FavoriteHeartButton from './FavoriteHeartButton'
 import MobileOfferPanel from './productDetail/mobile/MobileOfferPanel'
 import MobileMerchantSection from './productDetail/mobile/MobileMerchantSection'
-import MobileDetailContent, {
-  MobileRelatedSection,
-} from './productDetail/mobile/MobileDetailContent'
+import MobileDetailContent from './productDetail/mobile/MobileDetailContent'
 import MobilePurchaseBar from './productDetail/mobile/MobilePurchaseBar'
 import MobileSkuSheet from './productDetail/mobile/MobileSkuSheet'
+import { stockText } from './productDetail/productDetailContent'
+import { readAvailabilityStatus } from '../../utils/publicAvailability'
 import './ProductDetailMobile.css'
 
 type Props = ComponentProps<typeof ProductDetailDesktop> & {
@@ -40,24 +27,9 @@ const sections = [
   ['reviews', '用户评价'],
 ] as const
 type Section = (typeof sections)[number][0]
-type CartItem = {
-  key: string
-  name: string
-  offer: string
-  quantity: number
-  price: number
-  preview: boolean
-}
-const previewFeatures = [
-  { icon: Globe2, title: '全球线路', detail: '全球优质线路', note: '多地区节点覆盖，智能路由优化' },
-  { icon: Laptop, title: '多端支持', detail: '多平台支持', note: 'Windows / macOS / iOS / Android' },
-  { icon: Zap, title: '高速稳定', detail: '高速稳定', note: '低延迟、高带宽，智能线路切换' },
-  { icon: ShieldCheck, title: '隐私安全', detail: '隐私安全', note: '加密传输，保护你的上网隐私' },
-]
 
 export default function ProductDetailMobile({
   product,
-  preview,
   gallery,
   share,
   reviews,
@@ -74,7 +46,6 @@ export default function ProductDetailMobile({
   shortfall = 0,
   onViewRecentOrder,
 }: Props) {
-  const showToast = useAppStore((s) => s.showToast)
   const navigate = useNavigate()
 
   const handleBack = () => {
@@ -92,12 +63,7 @@ export default function ProductDetailMobile({
     }
   }
 
-  const { favorite, toggle: toggleFavorite } = useProductFavorite(product.id, !preview)
-  const [quantity, setQuantity] = useState(1)
-  const [cart, setCart] = useState<CartItem[]>([])
-  const [dialog, setDialog] = useState<'cart' | 'shop' | 'purchase' | null>(null)
-  const [previewOrderReady, setPreviewOrderReady] = useState(false)
-  const viewPreviewOrder = () => showToast('卡密凭据：AST-PREMIUM-MOCK-KEY-9988', 'info')
+  const { favorite, toggle: toggleFavorite } = useProductFavorite(product.id, true)
   const [skuDrawerOpen, setSkuDrawerOpen] = useState(false)
   const changeOfferBtnRef = useRef<HTMLButtonElement>(null)
   const skuConfirmingRef = useRef(false)
@@ -115,15 +81,9 @@ export default function ProductDetailMobile({
   const merchantName = merchantObj?.name || 'MoNexus 自营'
   const avatarUrl = merchantObj?.logoUrl || merchantObj?.avatarUrl
   const initial = merchantName.trim().charAt(0) || '商'
-  const primaryTitle = merchantObj?.title || (preview ? '企业认证 · 金牌商家' : merchantObj ? '商家服务' : '平台自营')
-  const badgesList =
-    merchantObj?.badges && merchantObj.badges.length > 0
-      ? merchantObj.badges
-      : ['平台认证', '秒级履约', '全额存管', '优质商户']
+  const primaryTitle = merchantObj?.title || (merchantObj ? '商家服务' : '平台自营')
   const merchant = merchantName
-  const cartCount = cart.reduce((total, item) => total + item.quantity, 0)
-  const money = (value: number, isPreview = preview) =>
-    isPreview ? `¥ ${value.toFixed(2)}` : `${value.toLocaleString()} 积分`
+  const money = (value: number) => `${value.toLocaleString()} 积分`
 
   function goToSection(key: Section) {
     if (key === section) {
@@ -215,42 +175,6 @@ export default function ProductDetailMobile({
     }
   }
 
-  function addToCart(item?: (typeof referenceRelated)[number]) {
-    if (!preview || (!item && soldOut)) return
-    const entry: CartItem = {
-      key: item ? `sample:${item.id}` : `${product.id}:${activeOffer?.id}`,
-      name: item?.name ?? product.name,
-      offer: item ? '默认套餐' : (activeOffer?.name ?? ''),
-      price: item?.price ?? price,
-      quantity: item ? 1 : quantity,
-      preview: item ? true : preview,
-    }
-    setCart((current) =>
-      current.some((row) => row.key === entry.key)
-        ? current.map((row) =>
-            row.key === entry.key ? { ...row, quantity: Math.min(99, row.quantity + entry.quantity) } : row
-          )
-        : [...current, entry]
-    )
-    showToast('已加入购物车', 'success')
-  }
-
-  function buy() {
-    if (preview) {
-      setPreviewOrderReady(true)
-      useAppStore.getState().triggerIslandActivity({
-        kind: 'order_success',
-        title: '兑换成功',
-        subtitle: `${product.name} · ${activeOffer?.name || '默认套餐'}`,
-        actionLabel: '查看交付内容',
-        durationMs: 7000,
-        onAction: viewPreviewOrder,
-      })
-    } else {
-      onRedeem()
-    }
-  }
-
   return (
     <div className="pm-detail" data-testid="product-mobile" ref={rootRef}>
       <section className="pm-opening">
@@ -280,19 +204,7 @@ export default function ProductDetailMobile({
         <div className="pm-overview">
           <h1>{product.name}</h1>
           <div className="pm-badges">
-            {preview ? (
-              <>
-                <span className="pm-hot">热销</span>
-                <span>官方推荐</span>
-                <span>多地线路</span>
-                <span>高速稳定</span>
-              </>
-            ) : (
-              <>
-                <span>{product.type}</span>
-                <span>{activeOffer?.deliveryMode === 'manual_service' ? '人工服务' : '数字交付'}</span>
-              </>
-            )}
+            <span>{product.type}</span>
           </div>
           <button className="pm-rating" data-testid="rating-summary" onClick={() => goToSection('reviews')}>
             {(product.ratingCount ?? 0) > 0 && (
@@ -309,59 +221,36 @@ export default function ProductDetailMobile({
           <div className="pm-price" data-testid="mobile-price">
             <strong>{money(price)}</strong>
             {originalPrice != null && originalPrice > price && <del>{money(originalPrice)}</del>}
-            <span>{activeOffer?.name || '暂无可售套餐'}</span>
+            {offers.length > 1 && <span>{activeOffer?.name || '暂无可售套餐'}</span>}
           </div>
-          {!preview && (
-            <ProductExchangeSummary
-              offer={activeOffer}
-              stockTitle={stockTitle}
-              stockLabel={stockLabel}
-              shortfall={shortfall}
+          <p className="pm-stock" data-testid="product-stock">
+            <i
+              data-soldout={soldOut}
+              data-pending={!!activeOffer && readAvailabilityStatus(activeOffer) === 'unknown'}
             />
-          )}
+            {stockText(soldOut, stockTitle, stockLabel)}
+          </p>
         </div>
       </section>
 
       <MobileOfferPanel
         product={product}
-        preview={preview}
         offers={offers}
         activeOffer={activeOffer}
         selectedOfferId={selectedOfferId}
         onSelectOffer={onSelectOffer}
         money={money}
-        soldOut={soldOut}
-        stockLabel={stockLabel}
-        stockTitle={stockTitle}
-        quantity={quantity}
-        onQuantityChange={setQuantity}
-        cartCount={cartCount}
-        purchaseDisabled={purchaseDisabled}
-        onBuy={buy}
-        onAddToCart={() => addToCart()}
-        onOpenCart={() => setDialog('cart')}
       />
 
       <MobileMerchantSection
-        preview={preview}
         product={product}
         activeOffer={activeOffer}
         merchantName={merchantName}
         avatarUrl={avatarUrl}
         initial={initial}
         primaryTitle={primaryTitle}
-        badgesList={badgesList}
-        offersCount={offers.length}
-        onOpenShop={() => setDialog('shop')}
         onOpenSupport={() => setSupportOpen(true)}
       />
-      {preview && (
-        <MobileRelatedSection
-          money={money}
-          onOpenShop={() => setDialog('shop')}
-          onAddToCart={addToCart}
-        />
-      )}
 
       <div className="pm-content">
         <nav
@@ -409,13 +298,11 @@ export default function ProductDetailMobile({
           >
             <MobileDetailContent
               section={section}
-              preview={preview}
               product={product}
               reviews={reviews}
               related={related}
               template={template}
               activeOffer={activeOffer}
-              previewFeatures={previewFeatures}
               onOpenSupport={() => setSupportOpen(true)}
             />
           </div>
@@ -423,7 +310,6 @@ export default function ProductDetailMobile({
       </div>
 
       <MobilePurchaseBar
-        preview={preview}
         favorite={favorite}
         onToggleFavorite={toggleFavorite}
         offers={offers}
@@ -433,11 +319,8 @@ export default function ProductDetailMobile({
         money={money}
         redeemLabel={redeemLabel}
         purchaseDisabled={purchaseDisabled}
-        onBuy={buy}
-        previewOrderReady={previewOrderReady}
-        onViewPreviewOrder={viewPreviewOrder}
+        onBuy={onRedeem}
         onViewRecentOrder={onViewRecentOrder}
-        onOpenShop={() => setDialog('shop')}
         onOpenSupport={() => setSupportOpen(true)}
         onChangeOffer={() => setSkuDrawerOpen(true)}
         changeOfferRef={changeOfferBtnRef}
@@ -463,13 +346,12 @@ export default function ProductDetailMobile({
         price={price}
         money={money}
         shortfall={shortfall}
-        preview={preview}
         redeemLabel={redeemLabel}
         purchaseDisabled={purchaseDisabled}
         onConfirm={() => {
           skuConfirmingRef.current = true
           setSkuDrawerOpen(false)
-          buy()
+          onRedeem()
         }}
       />
       <MerchantSupportModal
@@ -479,110 +361,6 @@ export default function ProductDetailMobile({
         productId={product.id}
         onNavigateToFaq={() => goToSection('faq')}
       />
-      {preview && (
-        <Dialog
-          open={dialog !== null}
-          onOpenChange={(open) => {
-            if (!open) setDialog(null)
-          }}
-        >
-          <DialogContent className="pm-dialog">
-            <DialogTitle>
-              {dialog === 'cart' ? '我的购物车' : dialog === 'shop' ? merchant : '购买预览'}
-            </DialogTitle>
-            <DialogDescription>
-              {dialog === 'cart'
-                ? '购物车暂为本页预览，刷新后清空；不会生成订单。'
-                : dialog === 'shop'
-                  ? '店铺展示预览，完整店铺功能即将开放。'
-                  : preview
-                    ? '参考商品仅供预览，不会生成订单或扣款。'
-                    : '当前真实订单每次支持购买 1 件。请将数量改为 1 后继续。'}
-            </DialogDescription>
-            {dialog === 'cart' && (
-              <div className="pm-cart-items">
-                {cart.length ? (
-                  cart.map((item) => (
-                    <div key={item.key}>
-                      <div>
-                        <strong>{item.name}</strong>
-                        <p>
-                          {item.offer} · {item.quantity} 件
-                        </p>
-                        <span>{money(item.price * item.quantity, item.preview)}</span>
-                      </div>
-                      <button
-                        aria-label={`移除${item.name}`}
-                        onClick={() => setCart((current) => current.filter((row) => row.key !== item.key))}
-                      >
-                        <Trash2 size={19} />
-                      </button>
-                    </div>
-                  ))
-                ) : (
-                  <p>购物车还是空的</p>
-                )}
-              </div>
-            )}
-            {dialog === 'shop' && (
-              <div className="pm-shop-preview">
-                {referenceRelated.map((item) => (
-                  <div key={item.id}>
-                    <img src={`${PRODUCT_MOCK_ASSETS}/related-${item.id}.png`} alt="" />
-                    <div>
-                      <strong>{item.name}</strong>
-                      <p>{money(item.price, true)}</p>
-                    </div>
-                    <button aria-label={`将${item.name}加入购物车`} onClick={() => addToCart(item)}>
-                      <ShoppingCart size={18} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-            {dialog === 'purchase' && (
-              <div className="pm-order-preview">
-                <strong>{product.name}</strong>
-                <p>
-                  {activeOffer?.name || '默认套餐'} · {quantity} 件
-                </p>
-                <b>{money(price * quantity)}</b>
-                {preview ? (
-                  <button
-                    type="button"
-                    className="pm-sku-sheet-confirm-btn"
-                    style={{ marginTop: 16 }}
-                    onClick={() => {
-                      setDialog(null)
-                      setPreviewOrderReady(true)
-                      useAppStore.getState().triggerIslandActivity({
-                        kind: 'order_success',
-                        title: '兑换成功',
-                        subtitle: `${product.name} · ${activeOffer?.name || '默认套餐'}`,
-                        actionLabel: '查看交付内容',
-                        durationMs: 7000,
-                        onAction: viewPreviewOrder,
-                      })
-                    }}
-                  >
-                    确认兑换（预览）
-                  </button>
-                ) : (
-                  <button
-                    className="pm-buy"
-                    onClick={() => {
-                      setQuantity(1)
-                      setDialog(null)
-                    }}
-                  >
-                    改为 1 件
-                  </button>
-                )}
-              </div>
-            )}
-          </DialogContent>
-        </Dialog>
-      )}
     </div>
   )
 }

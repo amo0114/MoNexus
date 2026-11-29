@@ -1,12 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
-
-// 打开 e2e 逃生开关:允许 http + 127.0.0.1 目标,真实 HTTP 服务器验证
-// 总时限行为(mock 不了 socket 语义)。其余 config 保持真实值。
-vi.mock('../config/index.js', async importOriginal => {
-  const actual = await importOriginal<typeof import('../config/index.js')>()
-  return { ...actual, config: { ...actual.config, autoProvisionAllowInsecureTargets: true } }
-})
-
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { config } from '../config/index.js'
 import { createServer, type Server } from 'node:http'
 import { callWebhook, signWebhookPayload, WebhookTargetError } from '../lib/outboundWebhook.js'
 
@@ -19,8 +12,12 @@ import { callWebhook, signWebhookPayload, WebhookTargetError } from '../lib/outb
 let server: Server
 let port = 0
 const dripTimers: NodeJS.Timeout[] = []
+const originalInsecureTargets = config.autoProvisionAllowInsecureTargets
 
 beforeAll(async () => {
+  // The integration setup can load the transport before this file. Use the
+  // fixture setting on that shared config for the local HTTP listener.
+  config.autoProvisionAllowInsecureTargets = true
   server = createServer((req, res) => {
     if (req.url === '/drip') {
       // 复审场景:2xx 头 + 每 50ms 滴一个字节,永不结束——空闲超时永不触发。
@@ -38,6 +35,7 @@ beforeAll(async () => {
 })
 
 afterAll(async () => {
+  config.autoProvisionAllowInsecureTargets = originalInsecureTargets
   dripTimers.forEach(clearInterval)
   await new Promise<void>(resolve => server.close(() => resolve()))
 })

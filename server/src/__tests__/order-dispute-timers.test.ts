@@ -50,7 +50,8 @@ describe('overdue complaint and remedy', () => {
     expect(proposed.body).toMatchObject({ status: 'disputed', remedyNote: '明天上午补发', availableActions: [] })
     const notification = await prisma.notification.findFirst({ where: { relatedOrderId: orderId, eventType: 'order.remedy_proposed_buyer' } })
     expect(notification).toMatchObject({ recipientUserId: disputed.userId })
-    expect(notification?.body).toContain('48 小时')
+    expect(notification?.body).toContain('明天上午补发')
+    expect(notification?.body).toMatch(/请在 \d+月\d+日 \d{2}:\d{2} 前回应/)
 
     await api.post(`/api/orders/${orderId}/remedy/accept`).set(authHeader(buyer)).expect(200)
     const resumed = await order(orderId)
@@ -65,6 +66,7 @@ describe('overdue complaint and remedy', () => {
     await api.post(`/api/merchant/orders/${orderId}/fulfillment/respond-dispute`).set(authHeader(seller)).send({ resolution: 'resume', publicNote: '补发' }).expect(200)
     await api.post(`/api/orders/${orderId}/remedy/reject`).set(authHeader(buyer)).expect(200)
     expect((await order(orderId)).disputeEscalatedAt).not.toBeNull()
+    expect(await prisma.notification.count({ where: { relatedOrderId: orderId, eventType: 'order.remedy_rejected_merchant', recipientRole: 'merchant' } })).toBe(1)
     await api.post(`/api/merchant/orders/${orderId}/fulfillment/respond-dispute`).set(authHeader(seller)).send({ resolution: 'resume', publicNote: '再补发' }).expect(409)
     expect(await __runDisputeTimerBatchForTests(new Date(Date.now() + 100 * HOUR))).toEqual({})
   })
@@ -96,5 +98,9 @@ describe('dispute timers', () => {
     expect(await order(orderId)).toMatchObject({ status: 'disputed' })
     expect((await order(orderId)).disputeEscalatedAt).not.toBeNull()
     expect(await points(user.id)).toEqual({ balance: 700, frozenBalance: 300 })
+    const escalated = await prisma.notification.findMany({
+      where: { relatedOrderId: orderId, eventType: { startsWith: 'order.dispute_escalated_' } }, select: { recipientRole: true },
+    })
+    expect(escalated.map(n => n.recipientRole).sort()).toEqual(['merchant', 'user'])
   })
 })

@@ -1,3 +1,7 @@
+import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
+import { parseStoredPurchaseForm } from '../../lib/purchaseForm.js'
+import { httpOfferIsAvailable, loadHttpFulfillmentActives, type HttpFulfillmentActive } from '../fulfillment/http/runtime.js'
+import { publicDependenciesChanged, readLivePublicState, type PublicProductDependencies } from './livePublicState.js'
 import { publicVideoSummary } from '../productVideos/service.js'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
@@ -95,6 +99,8 @@ const productListSelect = {
   ratingCount: true,
   templateKey: true,
   templateVersion: true,
+  contentVersion: true,
+  purchaseForm: true,
   visibility: true,
   merchant: { select: { id: true, name: true, status: true } },
   category: { select: { id: true, code: true, label: true, guestVisibility: true } },
@@ -113,6 +119,7 @@ const productListSelect = {
       stock: true,
       externalIntegration: true,
       externalSku: true,
+      externalInputKeys: true,
       // Inputs of the public availability evaluation only; never serialized.
       fixedContentType: true,
       fixedContent: true,
@@ -216,9 +223,24 @@ type AvailabilityBatchFacts = {
   productAvailableCounts: Map<number, number>
   webhookMerchantIds: Set<number>
   providerConfigured: boolean
+  httpActives: Map<string, HttpFulfillmentActive>
 }
 
-type AvailabilityOfferInput = Parameters<typeof evaluatePublicOfferAvailability>[0] & { id: number }
+type AvailabilityOfferInput = Parameters<typeof evaluatePublicOfferAvailability>[0] & { id: number; externalInputKeys: string[] }
+
+function publicProductDependencies(
+  product: { contentVersion: number; offers: Array<{ externalIntegration: string | null }> },
+  facts: AvailabilityBatchFacts,
+): PublicProductDependencies {
+  const ids = [...new Set(product.offers.map(offer => offer.externalIntegration).filter(isHttpFulfillmentProvider))]
+  return {
+    contentVersion: product.contentVersion,
+    http: Object.fromEntries(ids.map(id => {
+      const active = facts.httpActives.get(id)
+      return [id, active ? { enabled: active.enabled, activeRevisionId: active.activeRevisionId } : null]
+    })),
+  }
+}
 
 /** One batch of local facts (inventory counts, webhook presence, provider config) per request. */
 async function loadAvailabilityBatchFacts(
@@ -226,7 +248,7 @@ async function loadAvailabilityBatchFacts(
     id: number
     deliveryMode: string
     merchant: { id: number } | null
-    offers: Array<AvailabilityOffer & { autoProvision: boolean }>
+    offers: Array<AvailabilityOffer & { autoProvision: boolean; externalIntegration: string | null }>
   }>,
 ): Promise<AvailabilityBatchFacts> {
   const autoProvisionMerchantIds = [
@@ -236,7 +258,8 @@ async function loadAvailabilityBatchFacts(
         .map(product => product.merchant!.id),
     ),
   ]
-  const [offerAvailableCounts, productAvailableCounts, webhooks] = await Promise.all([
+  const httpIds = [...new Set(products.flatMap(product => product.offers.map(offer => offer.externalIntegration)).filter(isHttpFulfillmentProvider))]
+  const [offerAvailableCounts, productAvailableCounts, webhooks, httpActives] = await Promise.all([
     countAvailableByOffer(products.flatMap(product => product.offers)),
     countAvailableByProductId(
       products
@@ -249,21 +272,32 @@ async function loadAvailabilityBatchFacts(
           where: { merchantId: { in: autoProvisionMerchantIds }, status: 'active' },
           select: { merchantId: true },
         }),
+    loadHttpFulfillmentActives(prisma, httpIds),
   ])
   return {
     offerAvailableCounts,
     productAvailableCounts,
     webhookMerchantIds: new Set(webhooks.map(webhook => webhook.merchantId)),
     providerConfigured: catalogForProvider('faka_bridge')?.isConfigured() ?? false,
+    httpActives,
   }
 }
 
 function publicOfferStatus(
   offer: AvailabilityOfferInput,
-  merchantId: number | null,
+  product: {
+    merchant: { id: number } | null; templateKey: string | null; templateVersion: number | null;
+    purchaseForm: unknown;
+  },
   facts: AvailabilityBatchFacts,
   fakaCapacity: ExternalCapacitySnapshot | null,
 ): AvailabilityStatus {
+  const merchantId = product.merchant?.id ?? null
+  if (isHttpFulfillmentProvider(offer.externalIntegration)
+    && (merchantId !== null || product.templateKey !== 'subscription' || product.templateVersion !== 1
+      || !httpOfferIsAvailable(facts.httpActives.get(offer.externalIntegration), offer, parseStoredPurchaseForm(product.purchaseForm)))) {
+    return 'unavailable'
+  }
   return evaluatePublicOfferAvailability(offer, {
     availableInventory: facts.offerAvailableCounts.get(offer.id) ?? 0,
     hasActiveWebhook: merchantId != null && facts.webhookMerchantIds.has(merchantId),
@@ -341,7 +375,7 @@ function serializePublicProductListItem(
 ) {
   // Visibility inputs (SPEC-CATALOG-VIS-001 §4.2) are read for the access check only, never serialized.
   const {
-    offers, merchant, category,
+    offers, merchant, category, contentVersion: _contentVersion, purchaseForm: _purchaseForm,
     archivedAt: _archivedAt, guestEligibility: _guestEligibility, publicContentRevision: _publicContentRevision,
     ...publicProduct
   } = product
@@ -801,7 +835,7 @@ export async function listProducts(params: ProductListParams = {}) {
   })
 
   const load = () => listProductsFromDb(params, context)
-  const { data: baseResult } = cacheKey
+  const { data: baseResult, dependencies, candidateIds } = cacheKey
     ? await wrapCache('product-list', cacheKey, params.query ? 10 : params.cursor ? 20 : 30, load, {
         // A cold public read returns unknown capacity while its Xboard probe runs in
         // the background. Judge by every evaluated offer, not the product summary or
@@ -812,35 +846,23 @@ export async function listProducts(params: ProductListParams = {}) {
 
   // Merch identity/entitlement is decorated after the Catalog cache, so expiry,
   // revocation and editorial changes never get frozen inside a product cache entry.
-  const live = await prisma.product.findMany({
-    where: { id: { in: baseResult.items.map(item => item.id) } },
-    select: {
-      id: true,
-      status: true,
-      archivedAt: true,
-      visibility: true,
-      merchantId: true,
-      merchant: { select: { status: true } },
-      // SPEC-CATALOG-VIS-001 §3.4：缓存命中后必须用实时分类可见性复核，
-      // 不能信任缓存里那份可能已过期的判定结果。
-      category: { select: { guestVisibility: true } },
-      // SPEC-CATALOG-VIS-001 §4.2（P1.5）：准入判定所需字段。
-      contentVersion: true,
-      publicContentRevision: true,
-      guestEligibility: { select: { decision: true, reviewedRevision: true } },
-    },
-  })
+  const live = await readLivePublicState(candidateIds, Object.values(dependencies).flatMap(item => Object.keys(item.http)))
   // A cached shop page must not keep showing a product that moved to another owner.
-  const visible = new Set(
-    live
-      .filter(row => isCurrentlyPubliclyVisible(row, audience)
-        && (params.merchantId == null || row.merchantId === params.merchantId))
-      .map(row => row.id),
-  )
-  // inStock filters after the cache on the same status the card renders, so a
-  // filtered page can come back short; the cursor still advances past it.
-  const visibleItems = baseResult.items.filter(item => visible.has(item.id)
-    && (!filters.inStock || item.availability.status !== 'unavailable'))
+  const visible = live.products.filter(row => isCurrentlyPubliclyVisible(row, audience)
+    && (params.merchantId == null || row.merchantId === params.merchantId))
+  const visibleIds = new Set(visible.map(row => row.id))
+  const changedIds = visible.filter(row => publicDependenciesChanged(dependencies[row.id], row, live.http)).map(row => row.id)
+  const cardsById = new Map(baseResult.items.map(item => [item.id, item]))
+  if (changedIds.length > 0) {
+    for (const id of changedIds) cardsById.delete(id)
+    const refreshed = await hydratePublicListItems(changedIds, audience)
+    for (const card of refreshed.items) cardsById.set(card.id, card)
+  }
+  // Filtering happens after rehydration, keeping the original traversal cursor.
+  const visibleItems = candidateIds.flatMap(id => {
+    const card = visibleIds.has(id) ? cardsById.get(id) : undefined
+    return card && (!filters.inStock || card.availability.status !== 'unavailable') ? [card] : []
+  })
   const decorated = await attachListMerchandising({
     ...baseResult,
     items: visibleItems,
@@ -861,7 +883,8 @@ export async function listProducts(params: ProductListParams = {}) {
  */
 async function hydratePublicListItems(orderedIds: number[], audience: ProductAudience) {
   const ids = [...new Set(orderedIds)]
-  if (ids.length === 0) return { items: [], hasUnknownFakaCapacity: false }
+  const dependencies: Record<number, PublicProductDependencies> = {}
+  if (ids.length === 0) return { items: [], hasUnknownFakaCapacity: false, dependencies }
   const products = await prisma.product.findMany({
     where: { id: { in: ids }, ...publicVisibilityWhere(audience) },
     select: productListSelect,
@@ -880,8 +903,9 @@ async function hydratePublicListItems(orderedIds: number[], audience: ProductAud
   const fakaBySku = loadFakaCapacityBySku(items.flatMap(item => item.offers))
   let hasUnknownFakaCapacity = false
   const cards = items.map(item => {
+    dependencies[item.id] = publicProductDependencies(item, facts)
     const statuses = item.offers.map(offer =>
-      publicOfferStatus(offer, item.merchant?.id ?? null, facts, fakaSnapshotForSku(offer, fakaBySku)),
+      publicOfferStatus(offer, item, facts, fakaSnapshotForSku(offer, fakaBySku)),
     )
     if (statuses.includes('unknown')) hasUnknownFakaCapacity = true
     return serializePublicProductListItem(
@@ -893,17 +917,15 @@ async function hydratePublicListItems(orderedIds: number[], audience: ProductAud
     )
   })
   // The flag is an internal cache hint only; callers must not expose it.
-  return { items: cards, hasUnknownFakaCapacity }
+  return { items: cards, hasUnknownFakaCapacity, dependencies }
 }
 
 async function listProductsFromDb(params: ProductListParams, context: ProductListContext) {
   const { pageSize = 20 } = params
   const ranked = await listRankedProductRows(params, context)
   const pageRows = ranked.slice(0, pageSize)
-  const { items, hasUnknownFakaCapacity } = await hydratePublicListItems(
-    pageRows.map(row => row.id),
-    params.audience === 'guest' ? 'guest' : 'member',
-  )
+  const candidateIds = pageRows.map(row => row.id)
+  const { items, hasUnknownFakaCapacity, dependencies } = await hydratePublicListItems(candidateIds, params.audience ?? 'guest')
   const lastRow = pageRows.at(-1)
   const hasMore = ranked.length > pageSize
   const filterHash = computeFilterHash(productFilterHashInput(context.filters, params.audience ?? 'guest'))
@@ -924,7 +946,7 @@ async function listProductsFromDb(params: ProductListParams, context: ProductLis
         : null,
       hasMore,
     },
-    hasUnknownFakaCapacity,
+    hasUnknownFakaCapacity, dependencies, candidateIds,
   }
 }
 
@@ -936,44 +958,31 @@ export async function getProductDetail(id: number, audience: ProductAudience = '
         negativeErrorPredicate: err => err instanceof HttpError && err.status === 404,
         // Same rule as the list: Redis may cache a known capacity/stale snapshot,
         // but never an offer whose capacity is still unknown (cold-cache SWR fallback).
-        cachePredicate: result => result.offers.every(offer => offer.availability.status !== 'unknown'),
+        cachePredicate: result => result.data.offers.every(offer => offer.availability.status !== 'unknown'),
       })
     : await getProductDetailFromDb(id, audience)
 
-  const live = await prisma.product.findUnique({
-    where: { id },
-    select: {
-      promoVideoAsset: true,
-      status: true,
-      contentVersion: true,
-      archivedAt: true,
-      visibility: true,
-      merchantId: true,
-      merchant: { select: { status: true } },
-      category: { select: { guestVisibility: true } },
-      // SPEC-CATALOG-VIS-001 §4.2（P1.5）：准入判定所需字段。
-      publicContentRevision: true,
-      guestEligibility: { select: { decision: true, reviewedRevision: true } },
-    },
-  })
+  const liveState = await readLivePublicState([id], Object.keys(baseProduct.dependencies.http), true)
+  const [live] = liveState.products
   if (!live) throw notFound('商品暂不可用')
   assertPublicProductAccess(live, audience)
-  if (live.contentVersion !== baseProduct.contentVersion) {
+  if (publicDependenciesChanged(baseProduct.dependencies, live, liveState.http)) {
     baseProduct = await getProductDetailFromDb(id, audience)
   }
+  const product = baseProduct.data
 
   const pinned = await resolveCursorForRequest(null)
   const run = pinned.mode === 'run' ? pinned.run : null
   const [decorated] = await decorateProducts(
-    [{ id: baseProduct.id, merchantId: baseProduct.merchant?.id ?? null }],
+    [{ id: product.id, merchantId: product.merchant?.id ?? null }],
     run,
   )
-  const assuranceById = await loadPublicAssuranceByProductIds([baseProduct.id])
+  const assuranceById = await loadPublicAssuranceByProductIds([product.id])
   return {
-    ...baseProduct,
-    promoVideo: publicVideoSummary(live.promoVideoAsset),
+    ...product,
+    promoVideo: publicVideoSummary(live.promoVideoAsset ?? null),
     merchandising: decorated.merchandising,
-    assurance: assuranceById.get(baseProduct.id) ?? null,
+    assurance: assuranceById.get(product.id) ?? null,
   }
 }
 
@@ -999,10 +1008,13 @@ async function getProductDetailFromDb(id: number, audience: ProductAudience = 'g
   const offerStatusById = new Map(
     product.offers.map(offer => [
       offer.id,
-      publicOfferStatus(offer, product.merchant?.id ?? null, facts, fakaByOfferId.get(offer.id) ?? null),
+      publicOfferStatus(offer, product, facts, fakaByOfferId.get(offer.id) ?? null),
     ]),
   )
-  return serializePublicProductDetail(product, facts.offerAvailableCounts, facts.productAvailableCounts, fakaByOfferId, offerStatusById)
+  return {
+    data: serializePublicProductDetail(product, facts.offerAvailableCounts, facts.productAvailableCounts, fakaByOfferId, offerStatusById),
+    dependencies: publicProductDependencies(product, facts),
+  }
 }
 
 const RECOMMENDATION_LIMIT = 6

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Bell, CheckCheck, CircleAlert, Megaphone, MessageSquare, ShieldCheck } from 'lucide-react'
+import { Bell, CheckCheck, CircleAlert, Megaphone, ShieldCheck } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog'
 import type { PublicAnnouncement } from '../types/admin'
 import type { Notification } from '../types/notification'
@@ -13,6 +13,11 @@ import { broadcastReadInvalidation } from '../realtime/readSyncBroadcast'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext } from '../auth/sessionContext'
 import { formatDateTime } from '../utils/datetime'
+import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
+import NotificationCard from './NotificationCard'
+
+// Updates of one order collapse into one card, so fetch enough rows to fill a few cards.
+const MESSAGE_PREVIEW_LIMIT = 10
 
 interface AnnouncementCenterProps {
   open: boolean
@@ -134,7 +139,7 @@ export default function AnnouncementCenter({
     let active = true
     const requestOwnerKey = messageOwnerKey
     setMessagesLoading(true)
-    getNotifications({ limit: 5 })
+    getNotifications({ limit: MESSAGE_PREVIEW_LIMIT })
       .then((data) => {
         if (active && currentMessageOwnerKeyRef.current === requestOwnerKey) {
           setMessageSnapshot({ ownerKey: requestOwnerKey, items: data.notifications })
@@ -157,12 +162,12 @@ export default function AnnouncementCenter({
     }
   }, [messageOwnerKey, open, tab, showToast])
 
-  // SPEC-NOTIFY-RT-001 (T-FE-003): reload the latest 5 messages when the messages
+  // SPEC-NOTIFY-RT-001 (T-FE-003): reload the latest messages when the messages
   // tab is open and a notifications invalidation arrives (no skeleton swap).
   useNotificationInvalidation('notifications', () => {
     if (!open || tab !== 'messages') return
     const requestOwnerKey = messageOwnerKey
-    void getNotifications({ limit: 5 })
+    void getNotifications({ limit: MESSAGE_PREVIEW_LIMIT })
       .then((data) => {
         if (currentMessageOwnerKeyRef.current === requestOwnerKey) {
           setMessageSnapshot({ ownerKey: requestOwnerKey, items: data.notifications })
@@ -205,25 +210,20 @@ export default function AnnouncementCenter({
     }
   }
 
-  async function openMessage(item: Notification) {
+  async function openMessage(group: NotificationGroup) {
+    const item = group.latest
     const requestOwnerKey = messageOwnerKey
     setWorkingId(item.id)
     try {
-      if (item.status === 'unread') {
-        await markAsRead(item.id)
+      if (group.unreadIds.length > 0) {
+        // Opening the order card reads every update of that order it summarises.
+        await Promise.all(group.unreadIds.map((id) => markAsRead(id)))
         if (currentMessageOwnerKeyRef.current !== requestOwnerKey) return
         void refreshNotificationUnread()
         // PR-5：提示同浏览器其他 Tab 刷新未读数（实时关闭时的兜底通道）。
         broadcastReadInvalidation()
         setMessageSnapshot((current) => current?.ownerKey === requestOwnerKey
-          ? {
-              ...current,
-              items: current.items.map((message) => (
-                message.id === item.id
-                  ? { ...message, status: 'read', readAt: new Date().toISOString() }
-                  : message
-              )),
-            }
+          ? { ...current, items: markGroupRead(current.items, group.unreadIds) }
           : current)
       }
       if (currentMessageOwnerKeyRef.current !== requestOwnerKey) return
@@ -360,39 +360,15 @@ export default function AnnouncementCenter({
                   暂无消息
                 </div>
               )}
-              {!messagesLoading && messages.map((item) => {
-                const unread = item.status === 'unread'
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => void openMessage(item)}
-                    disabled={workingId === item.id}
-                    className={`w-full text-left rounded-xl border p-4 transition-colors ${
-                      unread
-                        ? 'border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-primary)_3.5%,transparent)]'
-                        : 'border-[var(--color-border)] bg-[color-mix(in_srgb,var(--color-surface)_50%,transparent)]'
-                    }`}
-                    data-testid={`notification-center-message-${item.id}`}
-                  >
-                    <div className="flex items-start gap-3">
-                      <div className="mt-0.5 p-2 rounded-lg bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] text-[var(--color-primary)] shrink-0">
-                        <MessageSquare className="w-4 h-4" />
-                      </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <h3 className="font-semibold text-sm text-[var(--color-text)] break-words">{item.title}</h3>
-                          <span className={`text-[11px] font-medium ${unread ? 'text-[var(--color-danger)]' : 'text-[var(--color-text-muted)]'}`}>
-                            {unread ? '未读' : '已读'}
-                          </span>
-                        </div>
-                        <p className="mt-2 whitespace-pre-wrap break-words text-sm leading-6 text-[var(--color-text-muted)]">{item.body}</p>
-                        <div className="mt-2 text-[11px] text-[var(--color-text-muted)]">{formatDate(item.createdAt)}</div>
-                      </div>
-                    </div>
-                  </button>
-                )
-              })}
+              {!messagesLoading && groupNotificationsByOrder(messages).map((group) => (
+                <NotificationCard
+                  key={group.key}
+                  group={group}
+                  onOpen={(selected) => void openMessage(selected)}
+                  disabled={workingId === group.latest.id}
+                  testId={`notification-center-message-${group.latest.id}`}
+                />
+              ))}
               {!messagesLoading && (
                 <div className="pt-1 pb-2 flex justify-center">
                   <button

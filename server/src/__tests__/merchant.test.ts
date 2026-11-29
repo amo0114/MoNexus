@@ -331,7 +331,7 @@ describe('Merchant product and order flows', () => {
     expect(orders.body).toMatchObject({ total: 1, page: 1, pageSize: 20 })
     expect(orders.body.items).toHaveLength(1)
     expect(orders.body.items[0].merchantId).toBe(merchant.id)
-    expect(orders.body.items[0].user.email).toBe('merchant-buyer@test.local')
+    expect(orders.body.items[0].user.email).toBe('me***@test.local')
     expect(orders.body.items[0].delivery.status).toBe('delivered')
     expect(orders.body.items[0].delivery.content).toBeUndefined()
     expect(orders.body.items[0].settlementAmount).toBe(400)

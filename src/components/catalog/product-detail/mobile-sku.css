@@ -23,13 +23,9 @@
   [data-theme='dark'] .pm-offer[aria-pressed='true'] {
     background: var(--color-primary-tint);
   }
-  .dark .pm-store-icon,
   .dark .pm-service > span,
-  .dark .pm-steps li > span,
   .dark .pm-reviews [data-testid='review-list'] > h2,
-  [data-theme='dark'] .pm-store-icon,
   [data-theme='dark'] .pm-service > span,
-  [data-theme='dark'] .pm-steps li > span,
   [data-theme='dark'] .pm-reviews [data-testid='review-list'] > h2 {
     background: var(--color-primary-tint);
     color: var(--color-primary);

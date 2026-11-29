@@ -1,10 +1,12 @@
 // Shared Catalog/Merch component and accessibility test setup.
-import { afterEach, expect } from 'vitest'
+import { afterAll, afterEach, expect } from 'vitest'
 import { cleanup } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { toHaveNoViolations } from 'vitest-axe/dist/matchers.js'
 
 expect.extend({ toHaveNoViolations })
+
+const realSetTimeout = globalThis.setTimeout
 
 // Ensure React's act() environment is enabled and the DOM is cleaned between
 // component tests (independent of vitest `globals`).
@@ -26,4 +28,14 @@ if (typeof window !== 'undefined' && typeof window.matchMedia !== 'function') {
 }
 afterEach(() => {
   cleanup()
+})
+
+// @radix-ui/react-focus-scope schedules a 0ms setTimeout during unmount to
+// dispatch an autofocus CustomEvent. Flushing one macrotask before Vitest
+// tears down jsdom prevents that callback from firing against Node's native
+// CustomEvent after the jsdom realm has been destroyed.
+afterAll(async () => {
+  await new Promise<void>((resolve) => {
+    realSetTimeout(() => resolve(), 0)
+  })
 })

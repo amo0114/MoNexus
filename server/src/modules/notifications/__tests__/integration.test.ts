@@ -140,6 +140,18 @@ describe('Order notification integration (T04)', () => {
       },
     })
     expect(processing).toBeTruthy()
+
+    await transitionOrderStatus({
+      orderId: created.body.orderId,
+      toStatus: 'closed',
+      actorRole: 'user',
+      actorUserId: buyer.id,
+      action: 'user.order.confirm',
+    })
+    const completed = await prisma.notification.findFirst({
+      where: { eventType: 'order.closed_merchant', relatedOrderId: created.body.orderId },
+    })
+    expect(completed).toMatchObject({ recipientUserId: merchant.userId, deeplink: `/merchant/orders/${created.body.orderId}` })
   })
 
   it('A-14: platform-owned manual_service does not create merchant_new or admin fanout', async () => {

@@ -106,7 +106,7 @@ export function normalizeProductListParams(params: ProductListCacheParams) {
 }
 
 // Cache entries from older releases may carry review fields or legacy cursors.
-const PUBLIC_PROJECTION_VERSION = 'public-availability-video-v6'
+const PUBLIC_PROJECTION_VERSION = 'public-availability-video-v7'
 const projectionVersion = () => config.xboardAccounts.paidResetEnabled ? `${PUBLIC_PROJECTION_VERSION}-paid-reset` : PUBLIC_PROJECTION_VERSION
 
 export async function buildProductListCacheKey(params: ProductListCacheParams) {
