@@ -198,8 +198,11 @@ export const archiveProductSchema = z.object({
   reason: z.string().trim().min(1).max(200).optional(),
 }).strict()
 
+const trimmedCodePointString = (max: number) =>
+  z.string().trim().min(1).refine(value => [...value].length <= max, { message: `长度不能超过 ${max} 个字符` })
+
 export const adminOfferPatchSchema = z.object({
-  name: z.string().trim().min(1).max(50).optional(),
+  name: trimmedCodePointString(50).optional(),
   price: productPriceSchema.optional(),
   originalPrice: productPriceSchema.nullable().optional(),
   validityDays: z.number().int().min(1).max(3650).nullable().optional(),
@@ -210,7 +213,7 @@ export const adminOfferPatchSchema = z.object({
   deliveryMode: z.enum(['instant_inventory', 'instant_fixed', 'manual_service']).optional(),
   stockMode: productStockModeSchema.optional(),
   fixedContentType: z.enum(['text', 'url', 'file']).optional(),
-  fixedContent: z.string().trim().min(1).max(5000).nullable().optional(),
+  fixedContent: trimmedCodePointString(5000).nullable().optional(),
   fixedFileId: z.number().int().positive().nullable().optional(),
   fixedStructuredContent: z.unknown().nullable().optional(),
 }).strict()

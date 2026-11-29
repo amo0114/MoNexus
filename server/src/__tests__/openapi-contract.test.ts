@@ -92,6 +92,7 @@ describe('OpenAPI product creation contract', () => {
       { ...manualOffer, externalInputKeys: [] },
       { ...manualOffer, externalIntegration: null, externalInputKeys: ['account'] },
       { ...manualOffer, externalIntegration: 'DEMO_LICENSE', externalSku: 'monthly', externalInputKeys: ['account'] },
+      { ...manualOffer, externalIntegration: 'Demo_License', externalSku: 'yearly', deliveryMode: 'instant_inventory', stockMode: 'limited' },
       { ...httpOffer, externalIntegration: mixedCaseProviderId, externalInputKeys: undefined },
       { ...httpOffer, externalIntegration: 'HTTP_Contract_Key' },
     ]) {
@@ -117,6 +118,7 @@ describe('OpenAPI product creation contract', () => {
       { ...manualOffer, externalIntegration: ' http_9 ', externalSku: 'monthly' },
       { ...manualOffer, externalSku: 'monthly' },
       { ...unboundOffer, externalSku: 'monthly' },
+      { ...httpOffer, deliveryMode: 'instant_inventory', stockMode: 'limited' },
       { ...httpOffer, externalSku: 'two words' },
       { ...httpOffer, externalSku: 'Key' },
       { ...httpOffer, externalSku: sku + 'a' },
@@ -127,7 +129,8 @@ describe('OpenAPI product creation contract', () => {
       await api.post(offerPath).set(auth).send(invalid).expect(400)
     }
     expectOpenApiRequest(unboundOffer, 'POST', offerTemplate)
-    expectOpenApiResponse(await api.post(offerPath).set(auth).send(unboundOffer).expect(201), 'POST', offerTemplate)
+    const unboundAdded = await api.post(offerPath).set(auth).send(unboundOffer).expect(201)
+    expectOpenApiResponse(unboundAdded, 'POST', offerTemplate)
     const standaloneSku = 'b'.repeat(64)
     const standaloneBinding = { ...normalizedBinding, externalSku: ` ${standaloneSku.toUpperCase()} ` }
     expectOpenApiRequest(standaloneBinding, 'POST', offerTemplate)
@@ -149,5 +152,23 @@ describe('OpenAPI product creation contract', () => {
     const updated = await api.patch(patchPath).set(auth).send(validPatch).expect(200)
     expectOpenApiResponse(updated, 'PATCH', patchTemplate)
     expect(updated.body.externalInputKeys).toEqual([])
+
+    const unboundPatchPath = `${offerPath}/${unboundAdded.body.id}`
+    const longEmojiName = ` ${'📦'.repeat(50)} `
+    expectOpenApiRequest({ name: longEmojiName }, 'PATCH', patchTemplate)
+    const renamed = await api.patch(unboundPatchPath).set(auth).send({ name: longEmojiName }).expect(200)
+    expectOpenApiResponse(renamed, 'PATCH', patchTemplate)
+    expect(renamed.body.name).toBe('📦'.repeat(50))
+    const overEmojiName = { name: '📦'.repeat(51) }
+    expectOpenApiRequest(overEmojiName, 'PATCH', patchTemplate, false)
+    await api.patch(unboundPatchPath).set(auth).send(overEmojiName).expect(400)
+
+    const longEmojiFixed = { deliveryMode: 'instant_fixed', fixedContentType: 'text', fixedContent: '📦'.repeat(2501) }
+    expectOpenApiRequest(longEmojiFixed, 'PATCH', patchTemplate)
+    const fixedUpdated = await api.patch(unboundPatchPath).set(auth).send(longEmojiFixed).expect(200)
+    expectOpenApiResponse(fixedUpdated, 'PATCH', patchTemplate)
+    const overEmojiFixed = { deliveryMode: 'instant_fixed', fixedContentType: 'text', fixedContent: '📦'.repeat(5001) }
+    expectOpenApiRequest(overEmojiFixed, 'PATCH', patchTemplate, false)
+    await api.patch(unboundPatchPath).set(auth).send(overEmojiFixed).expect(400)
   })
 })
