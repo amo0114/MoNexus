@@ -93,3 +93,16 @@ describe('createOrder checkout term fields', () => {
     })
   })
 })
+
+it('passes the quoted HTTP revision for purchase and renewal with the caller intent key', async () => {
+  await createOrder(42, { expectedPrice: 20, offerId: 7, idempotencyKey: 'purchase',
+    expectedProductContentVersion: 2, expectedAssuranceGrantId: null, expectedHttpFulfillmentRevisionId: 'http-original' })
+  await createOrder(42, { expectedPrice: 20, offerId: 7, idempotencyKey: 'renewal', renewalOfOrderId: 14,
+    expectedProductContentVersion: 3, expectedAssuranceGrantId: null, expectedHttpFulfillmentRevisionId: 'http-renewed' })
+  expect(mockPost).toHaveBeenNthCalledWith(1, '/orders', expect.objectContaining({
+    expectedHttpFulfillmentRevisionId: 'http-original',
+  }), { headers: { 'Idempotency-Key': 'purchase' } })
+  expect(mockPost).toHaveBeenNthCalledWith(2, '/orders', expect.objectContaining({
+    expectedHttpFulfillmentRevisionId: 'http-renewed', renewalOfOrderId: 14,
+  }), { headers: { 'Idempotency-Key': 'renewal' } })
+})

@@ -243,7 +243,7 @@ describe('getReadinessIssueMessage (spec §6.1 stable-code → copy)', () => {
     expect(getReadinessIssueMessage(READINESS_DETAIL_CODES.PURCHASE_NOTES_REQUIRED)).toBe('发布前需要填写购买须知')
     expect(getReadinessIssueMessage(READINESS_DETAIL_CODES.AFTER_SALES_REQUIRED)).toBe('发布前需要填写售后说明')
     expect(getReadinessIssueMessage(READINESS_DETAIL_CODES.FULFILLMENT_CONFIG_INVALID)).toBe(
-      '当前套餐履约配置与商品形态不匹配',
+      '当前套餐履约配置无效，请检查交付方式、供应商状态和外发字段',
     )
   })
 

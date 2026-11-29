@@ -6,8 +6,11 @@ import {
   buildAdminCreateProductV2Request,
   createAdminPlatformProductV2,
   listAdminFulfillmentProviders,
+  listBindableHttpFulfillmentProviders,
   type AdminFulfillmentProvider,
+  type BindableHttpFulfillmentProvider,
 } from '../../api/adminCatalogV2'
+import HttpForwardedFields, { httpForwardableFields, isHttpFulfillmentProviderId, isValidFulfillmentSku } from './HttpForwardedFields'
 import {
   catalogApi,
   mapInsertedEditorImageToWriteRef,
@@ -81,6 +84,7 @@ const EMPTY_FORM = {
   /** Registered provider id for manual_service offers ('' = plain manual service). */
   externalIntegration: '',
   externalSku: '',
+  externalInputKeys: [] as string[],
 }
 
 interface Props {
@@ -110,6 +114,8 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
   const [purchaseForm, setPurchaseForm] = useState<PurchaseFormField[]>([])
   // Xboard offers come from the Xboard catalog import, not this wizard.
   const [providers, setProviders] = useState<AdminFulfillmentProvider[]>([])
+  const [httpProviders, setHttpProviders] = useState<BindableHttpFulfillmentProvider[]>([])
+  const [httpProvidersUnavailable, setHttpProvidersUnavailable] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const submitLock = useRef(false)
   const [assistantActive, setAssistantActive] = useState(false)
@@ -132,6 +138,7 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
     setOfferAttributes({})
     setProductDetails(EMPTY_PRODUCT_DETAILS)
     setPurchaseForm([])
+    setProviders([])
     catalogApi.listActiveCategories()
       .then((items) => { if (!cancelled) setCategories(items) })
       .catch(() => { if (!cancelled) showToast('分类加载失败，请稍后重试', 'error') })
@@ -146,7 +153,7 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
       })
       .catch(() => { if (!cancelled) showToast('商品模板加载失败，将使用默认形态', 'error') })
     listAdminFulfillmentProviders()
-      .then((items) => { if (!cancelled) setProviders(items.filter(item => item.id !== 'faka_bridge')) })
+      .then((items) => { if (!cancelled) setProviders(items.filter(item => item.id !== 'faka_bridge' && !item.id.startsWith('http_'))) })
       .catch(() => { if (!cancelled) setProviders([]) })
     return () => { cancelled = true }
   }, [open, showToast])
@@ -160,9 +167,22 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
     [selectedTemplate, productAttributes],
   )
   const allowedModes = useMemo(() => allowedDeliveryModes(allowedConfigs), [allowedConfigs])
-  const canBindProvider = form.deliveryMode === 'manual_service'
-    && allowedConfigs.includes('external_provider') && providers.length > 0
+  const canBindProvider = form.deliveryMode === 'manual_service' && allowedConfigs.includes('external_provider')
+  const canBindHttp = canBindProvider && templateKey === 'subscription' && selectedTemplate?.version === 1
+  const visibleProviders = canBindHttp ? [...providers, ...httpProviders] : providers
+  const selectedHttp = canBindHttp ? httpProviders.find(item => item.id === form.externalIntegration) : undefined
   const allowedFixedTypes = useMemo(() => allowedFixedContentTypes(allowedConfigs), [allowedConfigs])
+
+  useEffect(() => {
+    setHttpProviders([])
+    setHttpProvidersUnavailable(false)
+    if (!open || !canBindHttp) return
+    let current = true
+    listBindableHttpFulfillmentProviders()
+      .then(items => { if (current) setHttpProviders(items) })
+      .catch(() => { if (current) setHttpProvidersUnavailable(true) })
+    return () => { current = false }
+  }, [open, canBindHttp])
 
   useEffect(() => {
     if (!selectedTemplate || allowedConfigs.length === 0) return
@@ -184,7 +204,7 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
     setOfferAttributes({})
     if (!template) return
     const delivery = defaultDeliverySelection(allowedFulfillmentConfigurations(template, {}))
-    setForm(prev => ({ ...prev, ...delivery }))
+    setForm(prev => ({ ...prev, ...delivery, externalIntegration: '', externalSku: '', externalInputKeys: [] }))
   }
 
   function setDeliveryMode(deliveryMode: DeliveryMode) {
@@ -193,7 +213,7 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
       deliveryMode,
       stockMode: deliveryMode === 'instant_inventory' ? 'limited' : current.stockMode,
       fixedContent: deliveryMode === 'instant_fixed' ? current.fixedContent : '',
-      ...(deliveryMode === 'manual_service' ? {} : { externalIntegration: '', externalSku: '' }),
+      ...(deliveryMode === 'manual_service' ? {} : { externalIntegration: '', externalSku: '', externalInputKeys: [] }),
     }))
     setTemplateKey((current) => pickTemplateForDelivery(
       templates,
@@ -273,11 +293,20 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
         return
       }
     }
+    if (canBindProvider && isHttpFulfillmentProviderId(form.externalIntegration) && !selectedHttp) {
+      showToast('所选 HTTP 履约供应商不可用，请重新选择。', 'error')
+      return
+    }
+    if (selectedHttp && form.externalInputKeys.some(key => !httpForwardableFields(purchaseForm, selectedHttp).some(field => field.key === key))) {
+      showToast('请先移除不可用的外发字段。', 'error')
+      return
+    }
     const binding = canBindProvider && form.externalIntegration
-      ? { externalIntegration: form.externalIntegration, externalSku: form.externalSku.trim().toLowerCase() }
+      ? { externalIntegration: form.externalIntegration, externalSku: form.externalSku.trim(),
+        ...(selectedHttp ? { externalInputKeys: form.externalInputKeys } : {}) }
       : null
-    if (binding && !/^[a-z0-9]+(?:[-_][a-z0-9]+)*$/.test(binding.externalSku)) {
-      showToast('外部开通规格必须填写 SKU（小写字母、数字、连字符或下划线）', 'error')
+    if (binding && !isValidFulfillmentSku(binding.externalSku)) {
+      showToast('外部开通规格须填写有效 SKU（最多 64 个英文字母、数字、连字符或下划线）', 'error')
       return
     }
     const formError = validatePurchaseFormFields(purchaseForm)
@@ -315,7 +344,7 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
           fixedContent: form.fixedContent,
           autoProvision: false,
         }],
-        offerBindings: [binding],
+        offerBindings: [binding && { ...binding, externalSku: binding.externalSku.toLowerCase() }],
       }))
       showToast(`平台商品草稿 #${created.id} 已创建`)
       await onCreated(created.id)
@@ -512,15 +541,15 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
               </div>
             )}
           </div>
-          {canBindProvider && (
+          {canBindProvider && (visibleProviders.length > 0 || form.externalIntegration || canBindHttp) && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4" data-testid="admin-platform-provider">
               <div>
                 <label htmlFor="admin-platform-provider-select" className="block text-sm font-bold mb-1.5">外部开通</label>
                 <select id="admin-platform-provider-select" className="input" value={form.externalIntegration}
-                  onChange={(event) => setForm({ ...form, externalIntegration: event.target.value })}
+                  onChange={(event) => setForm({ ...form, externalIntegration: event.target.value, externalInputKeys: [] })}
                   disabled={submitting || videoBusy}>
                   <option value="">不使用（人工交付）</option>
-                  {providers.map(provider => (
+                  {visibleProviders.map(provider => (
                     <option key={provider.id} value={provider.id}>{provider.label}</option>
                   ))}
                 </select>
@@ -533,6 +562,11 @@ export default function AdminPlatformProductWizard({ open, onClose, onCreated, o
                     placeholder="如 demo-license" disabled={submitting || videoBusy} />
                 </div>
               )}
+              {httpProvidersUnavailable && <p role="status" className="text-sm">HTTP 履约供应商加载失败，请重新打开向导后重试。</p>}
+              {selectedHttp && <div className="sm:col-span-2">
+                <HttpForwardedFields provider={selectedHttp} purchaseForm={purchaseForm} value={form.externalInputKeys}
+                  onChange={externalInputKeys => setForm(prev => ({ ...prev, externalInputKeys }))} disabled={submitting} />
+              </div>}
             </div>
           )}
           {form.deliveryMode === 'instant_fixed' && (
