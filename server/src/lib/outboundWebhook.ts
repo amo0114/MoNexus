@@ -341,8 +341,11 @@ export function callWebhookBytes(
           if (opts?.strictResponseHeaders && !res.complete) return truncated()
           const contentTypes = res.headersDistinct['content-type'] ?? []
           const signatures = res.headersDistinct['x-monexus-signature'] ?? []
-          if (opts?.strictResponseHeaders && (contentTypes.length > 1 || signatures.length > 1)) {
-            return settle(reject, new WebhookTargetError('duplicate_response_header', 'webhook response has repeated protocol headers'))
+          if (opts?.strictResponseHeaders && signatures.length > 1) {
+            return settle(reject, new WebhookTargetError('duplicate_signature_header', 'webhook response has repeated signature headers'))
+          }
+          if (opts?.strictResponseHeaders && contentTypes.length > 1) {
+            return settle(reject, new WebhookTargetError('duplicate_response_header', 'webhook response has repeated content type headers'))
           }
           settle(resolve, { status, body: Buffer.concat(chunks), contentType: contentTypes[0], signature: signatures[0] })
         })

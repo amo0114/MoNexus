@@ -23,12 +23,12 @@ export function normalizeHttpFulfillmentBaseUrl(raw: string): string {
 }
 
 const key = z.string().regex(HTTP_INPUT_KEY_PATTERN)
-const keyId = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/)
+const keyId = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/)
 const uniqueKeys = (max: number) => z.array(key).max(max).refine(keys => new Set(keys).size === keys.length)
 export const httpExternalInputKeysSchema = uniqueKeys(6).transform(keys => [...keys].sort())
 export const httpFulfillmentSettingsSchema = z.object({
   protocolVersion: z.literal(1),
-  label: z.string().trim().min(1).max(100).regex(/^[^\u0000]+$/),
+  label: z.string().trim().min(1).max(60).regex(/^[^\u0000]+$/),
   baseUrl: z.string().transform((raw, ctx) => {
     try { return normalizeHttpFulfillmentBaseUrl(raw) } catch {
       ctx.addIssue({ code: 'custom', message: 'HTTP 履约地址格式无效' })

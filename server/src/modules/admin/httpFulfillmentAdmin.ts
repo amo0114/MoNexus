@@ -45,10 +45,10 @@ async function requireRow(db: Pick<Tx, 'integrationConfig'>, key: string) {
   return row
 }
 
-function audit(db: Pick<Tx, 'adminLog'>, actor: number, providerId: string, action: string, version: number, createdAt?: Date) {
+function audit(db: Pick<Tx, 'adminLog'>, actor: number, providerId: string, action: string, version: number, createdAt?: Date, code?: string) {
   return db.adminLog.create({ data: {
     adminUserId: actor, action: `http_fulfillment.${action}`, targetType: 'integrationConfig',
-    detail: JSON.stringify({ providerId, version }), createdAt,
+    detail: JSON.stringify({ providerId, version, ...(code ? { code } : {}) }), createdAt,
   } })
 }
 
@@ -128,6 +128,14 @@ type Command =
   | { action: 'activate' | 'rewrap'; input: Version }
   | { action: 'intake'; input: Version & { enabled: boolean } }
 
+function decodeHttpFulfillmentCredentialsOrNull(revision: IntegrationConfigRevision) {
+  try {
+    return decode(revision.key, revision.id, revision.settings, revision.credentialsCiphertext)
+  } catch {
+    return null
+  }
+}
+
 async function draftData(tx: Tx, row: IntegrationConfig, settings: HttpFulfillmentSettings, provided?: Credentials, rotate = false) {
   requireRoot()
   const previous = settingsOrNull(row.draft)
@@ -135,27 +143,39 @@ async function draftData(tx: Tx, row: IntegrationConfig, settings: HttpFulfillme
   const scopeChanged = previous.baseUrl !== settings.baseUrl
   if (scopeChanged && (!provided || previous.keyId === settings.keyId)) throw badRequest('更换履约地址需要新的凭据和 keyId')
 
-  const previousCredentials = decode(row.key, row.draftRevisionId, row.draft, row.draftCredentialsCiphertext)
+  const keyChanged = settings.keyId !== previous.keyId
+  let previousCredentials: Credentials | null
+  try {
+    previousCredentials = decode(row.key, row.draftRevisionId, row.draft, row.draftCredentialsCiphertext)
+  } catch (err) {
+    if (!provided || !keyChanged) throw err
+    previousCredentials = null
+  }
   const credentials = provided ?? previousCredentials
-  if ((scopeChanged || rotate) && credentials.secret === previousCredentials.secret) throw badRequest('请使用新的履约密钥')
-  if (credentials.secret !== previousCredentials.secret && settings.keyId === previous.keyId) throw badRequest('更换密钥需要新的 keyId')
+  if (!credentials) throw conflict('履约凭据不可用，请重新填写')
+  const secretChanged = previousCredentials === null || credentials.secret !== previousCredentials.secret
+  if ((scopeChanged || rotate) && !secretChanged) throw badRequest('请使用新的履约密钥')
+  if (secretChanged && !keyChanged) throw badRequest('更换密钥需要新的 keyId')
 
-  // A key id stays attached to its original secret and destination across published revisions.
   const published = await tx.integrationConfigRevision.findMany({
     where: { key: row.key, settings: { path: ['keyId'], equals: settings.keyId } },
   })
+  if (published.length && (rotate || scopeChanged || secretChanged || keyChanged)) {
+    throw conflict('更换履约凭据必须使用从未发布的 keyId')
+  }
   for (const revision of published) {
     if (settingsOrNull(revision.settings)?.baseUrl !== settings.baseUrl
       || decode(revision.key, revision.id, revision.settings, revision.credentialsCiphertext).secret !== credentials.secret) {
       throw conflict('此 keyId 已绑定其他密钥或履约地址')
     }
   }
-  // A series of draft edits cannot carry the active secret to another destination.
+
+  // A series of draft edits cannot carry a readable active secret to another destination.
   if (row.activeRevisionId) {
     const active = await tx.integrationConfigRevision.findUniqueOrThrow({ where: { id: row.activeRevisionId } })
-    if (settingsOrNull(active.settings)?.baseUrl !== settings.baseUrl
-      && decode(active.key, active.id, active.settings, active.credentialsCiphertext).secret === credentials.secret) {
-      throw badRequest('更换履约地址需要新的凭据')
+    if (settingsOrNull(active.settings)?.baseUrl !== settings.baseUrl) {
+      const activeCredentials = decodeHttpFulfillmentCredentialsOrNull(active)
+      if (activeCredentials?.secret === credentials.secret) throw badRequest('更换履约地址需要新的凭据')
     }
   }
   const draftRevisionId = randomUUID()
@@ -331,14 +351,14 @@ export async function probeHttpFulfillmentDraft(actor: number, providerId: strin
   if (!settings || !row.draftRevisionId) throw conflict('请先保存配置草稿')
   const credentials = decode(key, row.draftRevisionId, row.draft, row.draftCredentialsCiphertext)
   await reserveProbeAttempt(actor, providerId, row.version)
-  const verified = await probeHttpFulfillment({ providerId, settings, ...credentials }).then(() => true, () => false)
+  const diagnostic = await probeHttpFulfillment({ providerId, settings, ...credentials })
   const result = await prisma.$transaction(async tx => {
     await lockHttpFulfillmentConfig(tx, key, true)
     const latest = await requireRow(tx, key)
     requireIntegrationVersion(latest, expectedVersion)
     if (latest.draftRevisionId !== row.draftRevisionId) throw conflict('草稿已被更新，请重新探测')
-    await audit(tx, actor, providerId, verified ? 'probe.succeeded' : 'probe.failed', row.version)
-    if (!verified) return null
+    await audit(tx, actor, providerId, diagnostic === null ? 'probe.succeeded' : 'probe.failed', row.version, undefined, diagnostic ?? undefined)
+    if (diagnostic !== null) return null
     return rowDto(await tx.integrationConfig.update({ where: { key }, data: { testedVersion: latest.version } }))
   })
   if (!result) throw new HttpError(502, 'INTERNAL_SERVER_ERROR', '远端探测失败，请检查地址、协议和凭据')

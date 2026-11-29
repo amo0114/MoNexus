@@ -1,3 +1,4 @@
+import { z } from 'zod'
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { RemoteObservation } from '../../../extension-contracts/fulfillment.js'
 import { canonicalDeliveryText, validateDeliveryValues, type DeliveryField } from '../../../lib/deliveryFields.js'
@@ -72,36 +73,64 @@ async function exchange(target: Exchange, extra: Request) {
   return verifyReply(secret, message.data, reply, Math.floor(Date.now() / 1000))
 }
 
-function verifyReply(secret: string, request: HttpFulfillmentRequest, reply: WebhookBytesResult, now: number) {
-  if (reply.status !== 200 && (reply.status !== 202 || request.op === 'probe')) {
-    throw new ProtocolFailure('UNEXPECTED_STATUS')
-  }
-  if (!JSON_TYPE.test(reply.contentType ?? '')
-    || !verifyHttpFulfillment(secret, reply.body, reply.signature ?? '', now)) {
-    throw new ProtocolFailure('INVALID_RESPONSE')
-  }
-  const parsed = httpResponseSchema.safeParse(parseStrictHttpJson(reply.body))
-  if (!parsed.success) throw new ProtocolFailure('INVALID_RESPONSE')
-  const response = parsed.data
-  if (response.httpStatus !== reply.status || response.op !== request.op
-    || response.providerId !== request.providerId || response.aud !== request.aud
-    || response.keyId !== request.keyId || response.requestId !== request.requestId) {
-    throw new ProtocolFailure('INVALID_RESPONSE')
-  }
-  if (response.op !== 'probe') {
-    if (request.op === 'probe' || response.operationKey !== request.operationKey
-      || (reply.status === 202 && response.result.kind !== 'processing')
-      || (response.result.kind === 'not_found' && request.op !== 'query')) {
-      throw new ProtocolFailure('INVALID_RESPONSE')
-    }
-  }
-  return response
+const statusCodes = new Map([
+  [401, 'REMOTE_AUTH'], [403, 'REMOTE_AUTH'], [404, 'REMOTE_404'],
+  [409, 'REMOTE_CONFLICT'], [429, 'RATE_LIMITED'],
+])
+
+function unexpectedStatus(status: number) {
+  return statusCodes.get(status)
+    ?? (status >= 300 && status < 400 ? 'REDIRECT'
+      : status >= 400 && status < 500 ? 'REMOTE_4XX'
+      : status >= 500 && status < 600 ? 'REMOTE_5XX'
+      : 'UNEXPECTED_STATUS')
 }
 
-export async function probeHttpFulfillment(target: Exchange): Promise<void> {
-  const reply = await exchange(target, { op: 'probe' })
-  if (reply.op !== 'probe' || reply.supportsCancel !== target.settings.supportsCancel) {
+const replyAssociation = z.object({
+  httpStatus: z.number().int(),
+  op: z.string(),
+  providerId: z.string(),
+  aud: z.string(),
+  keyId: z.string(),
+  requestId: z.string(),
+  operationKey: z.string().optional(),
+})
+
+function verifyReply(secret: string, request: HttpFulfillmentRequest, reply: WebhookBytesResult, now: number) {
+  if (reply.status !== 200 && (reply.status !== 202 || request.op === 'probe')) {
+    throw new ProtocolFailure(unexpectedStatus(reply.status))
+  }
+  if (!JSON_TYPE.test(reply.contentType ?? '')) throw new ProtocolFailure('INVALID_RESPONSE')
+  if (!verifyHttpFulfillment(secret, reply.body, reply.signature ?? '', now)) {
+    throw new ProtocolFailure('INVALID_SIGNATURE')
+  }
+  const body = parseStrictHttpJson(reply.body)
+  const association = replyAssociation.safeParse(body)
+  if (!association.success) throw new ProtocolFailure('INVALID_RESPONSE')
+  const response = association.data
+  if (response.httpStatus !== reply.status || response.op !== request.op
+    || response.providerId !== request.providerId || response.aud !== request.aud
+    || response.keyId !== request.keyId || response.requestId !== request.requestId
+    || (request.op !== 'probe' && response.operationKey !== undefined && response.operationKey !== request.operationKey)) {
+    throw new ProtocolFailure('RESPONSE_MISMATCH')
+  }
+
+  const parsed = httpResponseSchema.safeParse(body)
+  if (!parsed.success) throw new ProtocolFailure('INVALID_RESPONSE')
+  if (parsed.data.op !== 'probe' && ((reply.status === 202 && parsed.data.result.kind !== 'processing')
+    || (parsed.data.result.kind === 'not_found' && request.op !== 'query'))) {
     throw new ProtocolFailure('INVALID_RESPONSE')
+  }
+  return parsed.data
+}
+
+/** Only local diagnostic codes are returned to the administrative probe. */
+export async function probeHttpFulfillment(target: Exchange): Promise<string | null> {
+  try {
+    const reply = await exchange(target, { op: 'probe' })
+    return reply.op === 'probe' && reply.supportsCancel === target.settings.supportsCancel ? null : 'INVALID_RESPONSE'
+  } catch (err) {
+    return failureCode(err)
   }
 }
 
@@ -109,6 +138,13 @@ const transportCodes: Record<string, string> = {
   timeout: 'REMOTE_TIMEOUT', dns_error: 'DNS_FAILED', dns_blocked: 'TARGET_BLOCKED', url_invalid: 'TARGET_BLOCKED',
   tls_error: 'TLS_FAILED', connect_error: 'CONNECTION_FAILED', body_too_large: 'INVALID_RESPONSE',
   truncated_response: 'INVALID_RESPONSE', duplicate_response_header: 'INVALID_RESPONSE',
+  duplicate_signature_header: 'INVALID_SIGNATURE',
+}
+
+function failureCode(err: unknown) {
+  if (err instanceof ProtocolFailure) return err.code
+  if (err instanceof SyntaxError || err instanceof TypeError) return 'INVALID_RESPONSE'
+  return transportCodes[classifyWebhookFailure(err)] ?? 'REMOTE_IO_FAILED'
 }
 
 export async function observeHttpFulfillment(target: Exchange, request: JobRequest, fields: DeliveryField[]): Promise<RemoteObservation> {
@@ -136,10 +172,6 @@ export async function observeHttpFulfillment(target: Exchange, request: JobReque
     if (content.length > 5000) throw new ProtocolFailure('INVALID_RESPONSE')
     return { ...result, delivery: { content, structuredContent: { fields, values } } }
   } catch (err) {
-    const code = err instanceof ProtocolFailure ? err.code
-      : err instanceof SyntaxError || err instanceof TypeError
-        ? 'INVALID_RESPONSE'
-        : transportCodes[classifyWebhookFailure(err)] ?? 'REMOTE_IO_FAILED'
-    return { kind: 'unknown', code }
+    return { kind: 'unknown', code: failureCode(err) }
   }
 }
