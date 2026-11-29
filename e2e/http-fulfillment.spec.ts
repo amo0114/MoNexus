@@ -167,17 +167,20 @@ test.describe.serial('HTTP fulfillment with separate API, worker and Python prov
   test('record a verified delivery for a query-uncertain job and capture once', async ({ page }) => {
     // Set up a structured template through the public admin contract. The
     // browser still owns checkout and the review command end to end.
-    const { rows } = await db.query('SELECT "categoryId" FROM "Product" WHERE id = $1', [productId])
+    const { rows: [published] } = await db.query(`
+      SELECT p."categoryId", p.attributes AS "productAttributes", f.attributes AS "offerAttributes"
+      FROM "Product" p JOIN "Offer" f ON f."productId" = p.id AND f."isDefault" WHERE p.id = $1
+    `, [productId])
     const response = await admin.request.post(`${API_BASE}/api/admin/products`, {
       headers: { Authorization: `Bearer ${adminToken}` },
       data: {
         editorVersion: 2, templateKey: 'subscription', templateVersion: 1, name: 'HTTP 核对交付端到端订阅',
-        categoryId: rows[0].categoryId, description: '用于验证按冻结模板补录交付。', richDescription: null,
+        categoryId: published.categoryId, description: '用于验证按冻结模板补录交付。', richDescription: null,
         descriptionImages: [], images: [{ kind: 'static', path: E2E_PRODUCT_COVER }], visibility: 'members_only',
-        attributes: { serviceName: '测试服务' }, details: { ...EMPTY_PRODUCT_DETAILS,
+        attributes: published.productAttributes, details: { ...EMPTY_PRODUCT_DETAILS,
           purchaseNotes: '购买须知：测试订阅。', afterSalesInstructions: '售后说明：联系平台。' },
         purchaseForm: [],
-        offers: [{ name: '核对月卡', price: 20, originalPrice: null, attributes: {}, deliveryMode: 'manual_service',
+        offers: [{ name: '核对月卡', price: 20, originalPrice: null, attributes: published.offerAttributes, deliveryMode: 'manual_service',
           stockMode: 'unlimited', validityDays: 30, fixedContentType: 'text', fixedContent: null, fixedFileId: null,
           deliveryFields: [{ key: 'account', label: '开通账号', sensitive: false }],
           autoProvision: false, externalIntegration: providerId, externalSku: 'browser-review', externalInputKeys: [] }],
