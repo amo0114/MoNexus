@@ -8631,10 +8631,7 @@
               },
               "chargeCurrency": {
                 "type": "string",
-                "enum": [
-                  "CNY",
-                  "USD"
-                ],
+                "enum": ["CNY", "USD"],
                 "description": "此 Stripe 商户向买家收取的币种。新配置激活前必填。"
               },
               "settlementCurrency": {
