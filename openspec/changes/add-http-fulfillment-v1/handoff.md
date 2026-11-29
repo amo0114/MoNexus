@@ -4,8 +4,9 @@
 - `76bc1af..34b1cfc` 的双路独立审查结论为 `REQUEST_CHANGES`，包含 2 项 P0、5 项 P1、4 项 P2。修复增量为 `34b1cfc..a81e956`。
 - 第二轮独立复审覆盖 `76bc1af..3f2873d`，剩余 2 项 P1、3 项 P2。修复增量为 `3f2873d..9351ee1`。
 - 第三轮独立复审覆盖 `76bc1af..1a2157a`，结论为 `REQUEST_CHANGES`，剩余 1 项 P1、3 项 P2。修复增量为 `1a2157a..96356fc`。
-- 当前实施会话负责写入（2026-11-29）。分支为 `t3/add-http-fulfillment-v1`，worktree 为 `/root/.t3/worktrees/MoNexus-new/t3-b32b0d50-8d1845445d224dc6`。
-- 最新后端和集成验收快照为 `ec4b63eab69c75042f594ff68923ab1a6ec33349`，后续提交更新 OpenSpec 场景和交接记录。
+- 第四轮独立复审覆盖 `76bc1af..25c3cf4`，结论为 `REQUEST_CHANGES`（0 P0、0 P1，剩余 2 项 OpenAPI/DTO P2 契约细节）。修复增量为 `25c3cf4..c97224d`。
+- 当前负责写入（2026-11-29）。分支为 `t3/add-http-fulfillment-v1`，worktree 为 `/root/.t3/worktrees/MoNexus-new/t3-b32b0d50-8d1845445d224dc6`。
+- 最新后端和集成验收快照为 `c97224d8f1a4efe815785ace4b73e1a265238db9`，后续提交仅更新交接记录。
 - 第三轮使用独立容器 `monexus-http-round3-t3b32b-pg`（PG16，loopback 32780）和 `monexus-http-round3-t3b32b-redis`（Redis 7，loopback 32781）。集成测试库为 `monexus_test_http_round3`，独立 core 发行验收库为 `monexus_test_http_round3_core`，同库测试串行。
 
 ## 已完成
@@ -199,11 +200,31 @@ src/modules/catalog/platformFulfillment.xboard.test.ts
 
 验收完成后立即执行 `docker rm -f monexus-http-round3-t3b32b-pg monexus-http-round3-t3b32b-redis`，退出 0。已确认两个容器均移除，临时连接配置与 Vitest 配置已删除。
 
+## 第四轮审查修复
+
+- `c97224d` 在 `PlatformOfferWrite` 两个外部供应商绑定分支显式约束 `deliveryMode: "manual_service"`，与 `normalizeProviderOfferBinding` 及 V2/独立创建入口一致；将 `adminOfferPatchSchema` 的 `name`（50）与 `fixedContent`（5000）长度计数统一为 Unicode 码点（`[...value].length`），与 OpenAPI 正则计量单位一致；在 `server/src/__tests__/openapi-contract.test.ts` 补齐两个 POST 入口的非 `manual_service` 绑定反例与 PATCH 非 BMP 字符（`📦`）边界正反用例。
+
+### 第四轮验证记录
+
+验证基于 `c97224d8f1a4efe815785ace4b73e1a265238db9`、Node `v22.23.1`、npm `10.9.8`，使用独立临时容器 `monexus-m1-c97224d-pg`（PG16，loopback 32892）与 `monexus-m1-c97224d-redis`（Redis 7，loopback 32893），临时 Vitest 配置置于 `/tmp` 并设 `envDir: false`、`DOTENV_CONFIG_PATH=/dev/null`。
+
+| 命令 | 退出码与证据 |
+|---|---|
+| `OPENSPEC_TELEMETRY=0 npx -y @fission-ai/openspec@2.1.0 validate add-http-fulfillment-v1 --strict` | 0 |
+| `npm --prefix server run build` | 0（含 `check:build`） |
+| `npm run check:architecture`、`npm run test:architecture` | 各 0，架构测试 22 例 |
+| `npm run check:migrations`、`git diff --check 76bc1af..HEAD` | 各 0 |
+| 参考目录中 `python3 -m unittest test_vectors.py -v`、`node --test signature.test.mjs`、`go test -v signature.go signature_test.go` | 各 0（Python 2 例、Node 4 例、Go 4 例） |
+| `npm --prefix server run db:migrate:deploy` | 0，空 PG16 测试库应用全部迁移及并发治理索引 |
+| `REDIS_ENABLED=true REQUIRE_REAL_REDIS_TESTS=true API_RATE_LIMIT_MAX=3000 npm --prefix server test -- --config <tmp-cfg> --reporter=dot src/__tests__/openapi-contract.test.ts src/__tests__/offers.test.ts src/modules/admin/offer-v2.test.ts src/__tests__/http-fulfillment-v1.test.ts src/modules/products/cacheRevocation.test.ts` | 0，5 个文件、54 例通过 |
+
+验收脚本退出时经 `trap` 自动移除 `monexus-m1-c97224d-pg`、`monexus-m1-c97224d-redis` 与临时 Vitest 配置文件。
+
 ## 风险与未验证项
 
-- GitHub `CI OK`、独立复审和 Milestone 2 浏览器验收待执行。
+- GitHub `CI OK`、第五轮独立复审和 Milestone 2 浏览器验收待执行。
 - 一次进程诊断意外显示了另一测试进程的连接串。后续诊断限于 PID 和状态。
 
 ## 下一步
 
-- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 独立复审 `1a2157a` 之后的修复。
+- 对照 [行为规格](specs/http-fulfillment-v1/spec.md) 与商城 OpenAPI 独立复审 `25c3cf4` 之后的修复。
