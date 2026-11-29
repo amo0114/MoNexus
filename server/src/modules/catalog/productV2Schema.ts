@@ -37,7 +37,7 @@ const draftOfferV2Schema = z.object({
   deliveryFields: deliveryFieldsSchema.nullable(),
   autoProvision: z.boolean(),
   // Platform-only binding to a registered fulfillment provider (validated in productWrite).
-  externalIntegration: z.string().trim().toLowerCase().regex(/^[a-z][a-z0-9_]{1,31}$/).nullable().optional(),
+  externalIntegration: z.string().trim().regex(/^[A-Za-z][A-Za-z0-9_]{1,31}$/).toLowerCase().nullable().optional(),
   externalSku: z.string().trim().min(1).max(64).nullable().optional(),
   externalInputKeys: httpExternalInputKeysSchema.optional(),
 }).strict()

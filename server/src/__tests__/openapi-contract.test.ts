@@ -31,8 +31,8 @@ describe('OpenAPI product creation contract', () => {
     const { user: admin } = await createTestUser('contract-products-admin@test.local', 'pass123', 'admin')
     const auth = authHeader((await loginAs(admin.email, 'pass123')).accessToken)
     const categoryId = await getActiveNetworkNodeCategoryId()
-    const key = 'fulfillment:http:contract'
-    const providerId = 'http_contract'
+    const key = 'fulfillment:http:contract_key'
+    const providerId = 'http_contract_key'
     const revision = await prisma.integrationConfigRevision.create({ data: {
       id: randomUUID(), key,
       settings: {
@@ -46,6 +46,12 @@ describe('OpenAPI product creation contract', () => {
     const legacy = { name: '旧版草稿', categoryId, price: 100 }
     expectOpenApiRequest(legacy, 'POST', path)
     expectOpenApiResponse(await api.post(path).set(auth).send(legacy).expect(201), 'POST', path)
+    const mixedCaseProviderId = ' HTTP_Contract_Key '
+    for (const externalIntegration of [providerId, mixedCaseProviderId]) {
+      const legacyHttp = { ...legacy, deliveryMode: 'manual_service', externalIntegration, externalSku: 'monthly' }
+      expectOpenApiRequest(legacyHttp, 'POST', path, false)
+      await api.post(path).set(auth).send(legacyHttp).expect(400)
+    }
 
     const v2 = {
       editorVersion: 2, name: 'HTTP 订阅草稿', categoryId, templateKey: 'subscription', templateVersion: 1,
@@ -61,7 +67,26 @@ describe('OpenAPI product creation contract', () => {
     expectOpenApiRequest(v2, 'POST', path)
     expectOpenApiRequest({ ...v2, categoryId: undefined }, 'POST', path, false)
     expectOpenApiRequest({ ...v2, purchaseForm: undefined }, 'POST', path, false)
-    const created = await api.post(path).set(auth).send(v2).expect(201)
+    const withOffer = (offer: object) => ({ ...v2, offers: [offer] })
+    const [httpOffer] = v2.offers
+    const { externalIntegration: _provider, externalSku: _sku, externalInputKeys: _keys, ...manualOffer } = httpOffer
+    const manual = withOffer(manualOffer)
+    expectOpenApiRequest(manual, 'POST', path)
+    expectOpenApiResponse(await api.post(path).set(auth).send(manual).expect(201), 'POST', path)
+    for (const invalidOffer of [
+      { ...manualOffer, externalInputKeys: [] },
+      { ...manualOffer, externalIntegration: null, externalInputKeys: ['account'] },
+      { ...manualOffer, externalIntegration: 'DEMO_LICENSE', externalSku: 'monthly', externalInputKeys: ['account'] },
+      { ...httpOffer, externalIntegration: mixedCaseProviderId, externalInputKeys: undefined },
+      { ...httpOffer, externalIntegration: 'HTTP_Contract_Key' },
+    ]) {
+      const invalid = withOffer(invalidOffer)
+      expectOpenApiRequest(invalid, 'POST', path, false)
+      await api.post(path).set(auth).send(invalid).expect(400)
+    }
+    const normalizedBinding = withOffer({ ...httpOffer, externalIntegration: mixedCaseProviderId })
+    expectOpenApiRequest(normalizedBinding, 'POST', path)
+    const created = await api.post(path).set(auth).send(normalizedBinding).expect(201)
     expectOpenApiResponse(created, 'POST', path)
     expect(created.body).toEqual({
       id: expect.any(Number), status: 'draft', contentVersion: 1, nextStep: 'availability',

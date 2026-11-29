@@ -1241,9 +1241,7 @@
           },
           "externalIntegration": {
             "type": "string",
-            "minLength": 2,
-            "maxLength": 32,
-            "pattern": "^[a-z][a-z0-9_]{1,31}$",
+            "pattern": "^\\s*(?![Hh][Tt][Tt][Pp]_)[A-Za-z][A-Za-z0-9_]{1,31}\\s*$",
             "nullable": true
           },
           "externalSku": {
@@ -10669,10 +10667,9 @@
           },
           "externalIntegration": {
             "type": "string",
-            "minLength": 2,
-            "maxLength": 32,
             "nullable": true,
-            "pattern": "^[a-z][a-z0-9_]{1,31}$"
+            "pattern": "^\\s*[A-Za-z][A-Za-z0-9_]{1,31}\\s*$",
+            "description": "移除首尾空白后转为小写。"
           },
           "externalSku": {
             "type": "string",
@@ -10687,35 +10684,51 @@
         },
         "allOf": [
           {
-            "anyOf": [
+            "oneOf": [
               {
                 "not": {
-                  "required": [
-                    "externalIntegration"
-                  ],
-                  "properties": {
-                    "externalIntegration": {
-                      "type": "string",
-                      "pattern": "^http_[a-z][a-z0-9_]{0,26}$"
+                  "anyOf": [
+                    {
+                      "required": [
+                        "externalIntegration"
+                      ],
+                      "properties": {
+                        "externalIntegration": {
+                          "$ref": "#/components/schemas/HttpFulfillmentBindingProviderId"
+                        }
+                      }
+                    },
+                    {
+                      "required": [
+                        "externalInputKeys"
+                      ]
                     }
-                  }
+                  ]
                 }
               },
               {
                 "required": [
+                  "externalIntegration",
                   "externalSku",
                   "externalInputKeys"
                 ],
                 "properties": {
+                  "externalIntegration": {
+                    "$ref": "#/components/schemas/HttpFulfillmentBindingProviderId"
+                  },
                   "externalSku": {
                     "type": "string",
-                    "minLength": 1
+                    "pattern": "\\S"
                   }
                 }
               }
             ]
           }
         ]
+      },
+      "HttpFulfillmentBindingProviderId": {
+        "type": "string",
+        "pattern": "^\\s*[Hh][Tt][Tt][Pp]_[A-Za-z][A-Za-z0-9_]{0,26}\\s*$"
       },
       "PlatformOfferWriteResult": {
         "type": "object",
@@ -25054,9 +25067,18 @@
                     "type": "object",
                     "properties": {
                       "externalIntegration": {
-                        "type": "string",
-                        "pattern": "^http_[a-z][a-z0-9_]{0,26}$",
-                        "nullable": true
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/HttpFulfillmentBindingProviderId"
+                          },
+                          {
+                            "type": "string",
+                            "nullable": true,
+                            "enum": [
+                              null
+                            ]
+                          }
+                        ]
                       },
                       "autoProvision": {
                         "type": "boolean",
