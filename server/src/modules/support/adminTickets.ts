@@ -1,0 +1,247 @@
+import type { Prisma } from '@prisma/client'
+import { conflict, notFound } from '../../lib/httpError.js'
+import { resolvePagination } from '../../lib/pagination.js'
+import { prisma } from '../../lib/prisma.js'
+import { authorization } from '../adminAuthorization/service.js'
+import { commandInTx, writeGovernanceAudit } from '../governance/common.js'
+import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import { appendEvent, assertStatus, contentHash, lockTicket, notifySupport, touchData, type Tx } from './core.js'
+import type { adminListQuerySchema } from './schema.js'
+import { MESSAGE_INCLUDE, serializeAdminListItem, serializeAdminTicket } from './serializers.js'
+import { discardUnrecorded } from './tickets.js'
+import type { z } from 'zod'
+
+const PERSON = { select: { id: true, email: true, nickname: true } } as const
+const ADMIN_INCLUDE = {
+  order: { select: { id: true, orderNo: true } },
+  requester: PERSON,
+  assignee: PERSON,
+  merchant: { select: { id: true, name: true, status: true } },
+} satisfies Prisma.SupportTicketInclude
+
+type AdminListQuery = z.infer<typeof adminListQuerySchema>
+
+function overdueWhere(now: Date): Prisma.SupportTicketWhereInput {
+  return { status: { not: 'closed' }, firstRespondedAt: null, firstResponseDueAt: { lt: now } }
+}
+
+export async function listTickets(adminId: number, query: AdminListQuery) {
+  const { page, pageSize } = await resolvePagination(query.page, query.pageSize)
+  const now = new Date()
+  const and: Prisma.SupportTicketWhereInput[] = []
+  if (query.status === 'active') and.push({ status: { not: 'closed' } })
+  else if (query.status !== 'all') and.push({ status: query.status })
+  if (query.assignee === 'me') and.push({ assigneeUserId: adminId })
+  if (query.assignee === 'unassigned') and.push({ assigneeUserId: null })
+  if (query.category) and.push({ category: query.category })
+  if (query.requesterRole) and.push({ requesterRole: query.requesterRole })
+  if (query.overdue === 'true') and.push(overdueWhere(now))
+  if (query.q) {
+    and.push({
+      OR: [{ ticketNo: query.q.toUpperCase() }, { requester: { email: { contains: query.q, mode: 'insensitive' } } }],
+    })
+  }
+  const where: Prisma.SupportTicketWhereInput = { AND: and }
+  const orderBy: Prisma.SupportTicketOrderByWithRelationInput[] =
+    query.status === 'closed' || query.status === 'all'
+      ? [{ lastActivityAt: 'desc' }, { id: 'desc' }]
+      : [{ firstResponseDueAt: 'asc' }, { id: 'asc' }]
+  const [items, total] = await Promise.all([
+    prisma.supportTicket.findMany({ where, include: ADMIN_INCLUDE, orderBy, skip: (page - 1) * pageSize, take: pageSize }),
+    prisma.supportTicket.count({ where }),
+  ])
+  return { items: items.map((t) => serializeAdminListItem(t, now)), total, page, pageSize }
+}
+
+export async function queueSummary() {
+  const now = new Date()
+  const [unassigned, overdue] = await Promise.all([
+    prisma.supportTicket.count({ where: { status: { not: 'closed' }, assigneeUserId: null } }),
+    prisma.supportTicket.count({ where: overdueWhere(now) }),
+  ])
+  return { unassigned, overdue }
+}
+
+async function ticketIdByNo(db: Tx | typeof prisma, ticketNo: string) {
+  const ticket = await db.supportTicket.findUnique({ where: { ticketNo }, select: { id: true } })
+  if (!ticket) throw notFound('工单不存在')
+  return ticket.id
+}
+
+export async function getTicket(ticketNo: string, db: Tx | typeof prisma = prisma) {
+  const ticket = await db.supportTicket.findUnique({ where: { ticketNo }, include: ADMIN_INCLUDE })
+  if (!ticket) throw notFound('工单不存在')
+  const [messages, order] = await Promise.all([
+    db.supportTicketMessage.findMany({
+      where: { ticketId: ticket.id },
+      include: MESSAGE_INCLUDE,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    }),
+    // Summary only: delivery content stays behind orders.delivery.read on the order detail route.
+    ticket.orderId
+      ? db.order.findUnique({
+          where: { id: ticket.orderId },
+          select: { id: true, orderNo: true, status: true, productNameSnapshot: true },
+        })
+      : null,
+  ])
+  return serializeAdminTicket(ticket, messages, order)
+}
+
+/** Runs one admin command under the governance receipt, audit log and ticket row lock. */
+async function adminCommand(
+  adminId: number,
+  ticketNo: string,
+  scope: string,
+  key: string,
+  input: Record<string, unknown>,
+  run: (tx: Tx, ticket: Awaited<ReturnType<typeof lockTicket>>) => Promise<Prisma.InputJsonObject>,
+) {
+  await prisma.$transaction(async (tx) => {
+    const ticketId = await ticketIdByNo(tx, ticketNo)
+    await commandInTx(tx, adminId, scope, key, { ticketNo, ...input }, async () => {
+      const ticket = await lockTicket(tx, ticketId)
+      const detail = await run(tx, ticket)
+      await writeGovernanceAudit(tx, adminId, scope, 'support_ticket', ticket.id, { ticketNo, ...detail })
+      return { ticketNo }
+    })
+  })
+  return getTicket(ticketNo)
+}
+
+export async function reply(
+  adminId: number,
+  ticketNo: string,
+  input: { body: string; internal: boolean },
+  images: ValidImage[],
+  key: string,
+) {
+  const uploads = await uploadImages(images)
+  try {
+    const result = await adminCommand(
+      adminId,
+      ticketNo,
+      input.internal ? 'support.ticket.noted' : 'support.ticket.replied',
+      key,
+      { body: input.body, internal: input.internal, images: images.map((i) => i.sha256) },
+      async (tx, ticket) => {
+        if (input.internal) assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能备注')
+        else assertStatus(ticket, ['open', 'waiting_requester'], '已解决的工单不能再公开回复')
+        const now = new Date()
+        const message = await tx.supportTicketMessage.create({
+          data: {
+            ticketId: ticket.id,
+            authorUserId: adminId,
+            authorRole: 'admin',
+            kind: 'message',
+            visibility: input.internal ? 'internal' : 'public',
+            body: input.body,
+          },
+        })
+        await recordAttachments(tx, ticket.id, message.id, uploads)
+        await tx.supportTicket.update({
+          where: { id: ticket.id },
+          data: input.internal
+            ? touchData(now)
+            : { ...touchData(now), status: 'waiting_requester', firstRespondedAt: ticket.firstRespondedAt ?? now },
+        })
+        if (!input.internal)
+          await notifySupport(tx, ticket, 'support.replied_requester', { userId: ticket.requesterUserId, role: ticket.requesterRole as 'user' | 'merchant' }, message.id)
+        return { messageId: message.id, internal: input.internal }
+      },
+    )
+    await discardUnrecorded(uploads)
+    return result
+  } catch (err) {
+    await discardUploads(uploads)
+    throw err
+  }
+}
+
+export async function assign(adminId: number, ticketNo: string, assigneeUserId: number | null, key: string) {
+  return adminCommand(adminId, ticketNo, 'support.ticket.assigned', key, { assigneeUserId }, async (tx, ticket) => {
+    assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能分派')
+    if (assigneeUserId !== null) {
+      const auth = await authorization(assigneeUserId, tx)
+      if (!auth?.permissions.includes('support.handle')) throw conflict('只能分派给有工单处理权限的管理员')
+    }
+    const event = await appendEvent(
+      tx,
+      ticket.id,
+      'assigned',
+      assigneeUserId === null ? '已取消分派' : `已分派给管理员 #${assigneeUserId}`,
+      'internal',
+    )
+    await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchData(), assigneeUserId } })
+    if (assigneeUserId !== null && assigneeUserId !== adminId)
+      await notifySupport(tx, ticket, 'support.assigned_admin', { userId: assigneeUserId, role: 'admin' }, event.id)
+    return { assigneeUserId }
+  })
+}
+
+export async function setPriority(adminId: number, ticketNo: string, priority: 'normal' | 'high', key: string) {
+  return adminCommand(adminId, ticketNo, 'support.ticket.priority', key, { priority }, async (tx, ticket) => {
+    assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能调整优先级')
+    await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchData(), priority } })
+    return { priority }
+  })
+}
+
+export async function resolve(adminId: number, ticketNo: string, note: string | undefined, key: string) {
+  return adminCommand(adminId, ticketNo, 'support.ticket.resolved', key, { note: note ?? null }, async (tx, ticket) => {
+    assertStatus(ticket, ['open', 'waiting_requester'], '当前状态不能标记为已解决')
+    const now = new Date()
+    if (note) {
+      await tx.supportTicketMessage.create({
+        data: { ticketId: ticket.id, authorUserId: adminId, authorRole: 'admin', kind: 'message', visibility: 'public', body: note },
+      })
+    }
+    const event = await appendEvent(tx, ticket.id, 'resolved', '平台已标记为已解决，3 天内无回复将自动关闭')
+    await tx.supportTicket.update({
+      where: { id: ticket.id },
+      data: { ...touchData(now), status: 'resolved', resolvedAt: now, firstRespondedAt: ticket.firstRespondedAt ?? now },
+    })
+    await notifySupport(tx, ticket, 'support.resolved_requester', { userId: ticket.requesterUserId, role: ticket.requesterRole as 'user' | 'merchant' }, event.id)
+    return {}
+  })
+}
+
+export async function close(adminId: number, ticketNo: string, reason: string, key: string) {
+  return adminCommand(adminId, ticketNo, 'support.ticket.closed', key, { reason }, async (tx, ticket) => {
+    assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能关闭')
+    const now = new Date()
+    // The reason is for staff; the requester only sees that the platform closed it.
+    await tx.supportTicketMessage.create({
+      data: { ticketId: ticket.id, authorUserId: adminId, authorRole: 'admin', kind: 'message', visibility: 'internal', body: `关闭原因：${reason}` },
+    })
+    await appendEvent(tx, ticket.id, 'closed_by_platform', '平台已关闭该工单')
+    await tx.supportTicket.update({
+      where: { id: ticket.id },
+      data: { ...touchData(now), status: 'closed', closedAt: now, closeReason: 'admin_closed' },
+    })
+    return { reason }
+  })
+}
+
+export async function findAdminAttachment(ticketNo: string, attachmentId: number) {
+  const attachment = await prisma.supportTicketAttachment.findFirst({
+    where: { id: attachmentId, ticket: { ticketNo } },
+    include: { storedObject: { select: { providerConfigId: true } } },
+  })
+  if (!attachment) throw notFound('附件不存在')
+  return attachment
+}
+
+export async function assignableAdmins() {
+  const admins = await prisma.user.findMany({
+    where: { role: 'admin', adminAuthorization: { isNot: null } },
+    select: { id: true, email: true, nickname: true },
+    orderBy: { id: 'asc' },
+  })
+  const result = []
+  for (const admin of admins) {
+    const auth = await authorization(admin.id)
+    if (auth?.permissions.includes('support.handle')) result.push(admin)
+  }
+  return result
+}

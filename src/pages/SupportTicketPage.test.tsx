@@ -1,0 +1,90 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import SupportTicketPage from './SupportTicketPage'
+import { pickImages } from '../components/support/ReplyComposer'
+import type { RequesterTicket } from '../types/support'
+
+const api = vi.hoisted(() => ({
+  getMyTicket: vi.fn(),
+  replyToTicket: vi.fn(),
+  confirmTicket: vi.fn(),
+  withdrawTicket: vi.fn(),
+  fetchAttachment: vi.fn(),
+}))
+vi.mock('../api/support', () => api)
+
+function ticket(overrides: Partial<RequesterTicket> = {}): RequesterTicket {
+  return {
+    ticketNo: 'MNTK20261130-ABCDEFGHJKMN',
+    channel: 'platform',
+    requesterRole: 'user',
+    category: 'account',
+    subject: '无法修改昵称',
+    status: 'waiting_requester',
+    order: null,
+    createdAt: '2026-11-30T01:00:00.000Z',
+    lastActivityAt: '2026-11-30T02:00:00.000Z',
+    resolvedAt: null,
+    autoCloseAt: null,
+    closedAt: null,
+    closeReason: null,
+    messages: [
+      { id: 1, kind: 'message', author: 'requester', body: '保存失败', eventCode: null, createdAt: '2026-11-30T01:00:00.000Z', attachments: [] },
+      { id: 2, kind: 'message', author: 'platform', body: '请提供截图', eventCode: null, createdAt: '2026-11-30T02:00:00.000Z', attachments: [] },
+    ],
+    ...overrides,
+  }
+}
+
+function renderPage() {
+  return render(
+    <MemoryRouter initialEntries={['/support/MNTK20261130-ABCDEFGHJKMN']}>
+      <Routes><Route path="/support/:ticketNo" element={<SupportTicketPage />} /></Routes>
+    </MemoryRouter>,
+  )
+}
+
+beforeEach(() => vi.clearAllMocks())
+
+describe('SupportTicketPage', () => {
+  it('labels staff as 平台客服 and reuses the idempotency key when a reply is retried', async () => {
+    api.getMyTicket.mockResolvedValue(ticket())
+    api.replyToTicket.mockRejectedValueOnce(new Error('network')).mockResolvedValueOnce(ticket({ status: 'open' }))
+    renderPage()
+    expect(await screen.findByText('请提供截图')).toBeInTheDocument()
+    expect(screen.getByText(/平台客服/)).toBeInTheDocument()
+
+    await userEvent.type(screen.getByLabelText('回复内容'), '截图如下')
+    await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+    await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(2))
+    const [first, second] = api.replyToTicket.mock.calls
+    expect(second[3]).toBe(first[3])
+    await waitFor(() => expect(screen.getByTestId('support-status')).toHaveTextContent('等待平台处理'))
+  })
+
+  it('offers confirmation for a resolved ticket and hides the composer once closed', async () => {
+    api.getMyTicket.mockResolvedValue(ticket({ status: 'resolved', resolvedAt: '2026-11-30T03:00:00.000Z', autoCloseAt: '2026-12-03T03:00:00.000Z' }))
+    api.confirmTicket.mockResolvedValue(ticket({ status: 'closed', closeReason: 'requester_confirmed' }))
+    renderPage()
+    await userEvent.click(await screen.findByRole('button', { name: '问题已解决' }))
+    expect(api.confirmTicket).toHaveBeenCalledWith('MNTK20261130-ABCDEFGHJKMN')
+    expect(await screen.findByText(/工单已关闭/)).toBeInTheDocument()
+    expect(screen.queryByLabelText('回复内容')).not.toBeInTheDocument()
+  })
+})
+
+describe('pickImages', () => {
+  const png = (name: string, size = 10) => new File([new Uint8Array(size)], name, { type: 'image/png' })
+  const list = (...files: File[]) => files as unknown as FileList
+
+  it('accepts up to three small images and rejects other types, oversize files and a fourth image', () => {
+    expect(pickImages([], list(png('a.png'), png('b.png'))).error).toBeNull()
+    expect(pickImages([], list(new File(['x'], 'a.gif', { type: 'image/gif' }))).error).toMatch(/仅支持/)
+    expect(pickImages([], list(png('big.png', 5 * 1024 * 1024 + 1))).error).toMatch(/5MB/)
+    expect(pickImages([png('1'), png('2'), png('3')], list(png('4'))).error).toMatch(/最多 3 张/)
+  })
+})

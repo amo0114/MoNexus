@@ -107,6 +107,12 @@ export async function writeGovernanceAudit(
     'merchant.reject': '拒绝商家入驻',
     'merchant.suspend': '停用商家',
     'merchant.restore': '恢复商家',
+    'support.ticket.replied': '回复工单',
+    'support.ticket.noted': '工单内部备注',
+    'support.ticket.assigned': '分派工单',
+    'support.ticket.priority': '调整工单优先级',
+    'support.ticket.resolved': '标记工单已解决',
+    'support.ticket.closed': '关闭工单',
   }
   await tx.adminLog.create({
     data: {

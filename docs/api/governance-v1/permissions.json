@@ -33,7 +33,9 @@
     "backups.manage",
     "ai.manage",
     "videos.read",
-    "videos.manage"
+    "videos.manage",
+    "support.read",
+    "support.handle"
   ],
   "merchantCapabilities": [
     "application.read",

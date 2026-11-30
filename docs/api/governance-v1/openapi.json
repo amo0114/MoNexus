@@ -4851,7 +4851,9 @@
                 "backups.manage",
                 "ai.manage",
                 "videos.read",
-                "videos.manage"
+                "videos.manage",
+                "support.read",
+                "support.handle"
               ]
             }
           },
@@ -7009,7 +7011,9 @@
                 "backups.manage",
                 "ai.manage",
                 "videos.read",
-                "videos.manage"
+                "videos.manage",
+                "support.read",
+                "support.handle"
               ]
             }
           },
@@ -7079,7 +7083,9 @@
                 "backups.manage",
                 "ai.manage",
                 "videos.read",
-                "videos.manage"
+                "videos.manage",
+                "support.read",
+                "support.handle"
               ]
             }
           },

@@ -24,7 +24,7 @@
 
 ### Requirement: 工单内容与数量限制
 
-`category` MUST 属于按身份区分的封闭词表：`user` 为 `account | recharge | points | order | other`，`merchant` 为 `settlement | catalog | fulfillment | merchant_account | order | other`。`subject` 1–80 字，每条正文 1–2000 字，均为纯文本。每个发起用户同时最多 5 个未关闭工单。创建与发言 MUST 携带客户端生成的 `requestKey` 以支持安全重放。
+`category` MUST 属于按身份区分的封闭词表：`user` 为 `account | recharge | points | order | other`，`merchant` 为 `settlement | catalog | fulfillment | merchant_account | order | other`。`subject` 1–80 字，每条正文 1–2000 字，均为纯文本。每个发起用户同时最多 5 个未关闭工单。创建与发言 MUST 在 `Idempotency-Key` 请求头携带客户端生成的 `requestKey` 以支持安全重放。
 
 #### Scenario: 类别与身份不匹配
 - **WHEN** 以 `requesterRole=user` 提交 `category=settlement`
@@ -40,7 +40,7 @@
 
 ### Requirement: 工单状态与锁
 
-工单状态 SHALL 只有 `open`（等待平台）、`waiting_requester`（等待发起方）、`resolved`、`closed`。每个写操作 MUST 在锁定该工单行后校验起始状态，并递增 `version`、更新 `lastActivityAt`。每次状态变化 SHALL 追加一条 `kind=event` 的系统消息。`closed` 为终态，任何写操作 MUST 返回 409。
+工单状态 SHALL 只有 `open`（等待平台）、`waiting_requester`（等待发起方）、`resolved`、`closed`。每个写操作 MUST 在锁定该工单行后校验起始状态，并递增 `version`、更新 `lastActivityAt`。解决、重新打开、关闭与分派 SHALL 追加一条 `kind=event` 的系统消息（分派为内部可见）；由回复引起的 `open` ↔ `waiting_requester` 切换以回复本身为记录。`closed` 为终态，任何写操作 MUST 返回 409。
 
 #### Scenario: 对已关闭工单发言
 - **WHEN** 任一方对 `closed` 工单回复或改状态
@@ -100,7 +100,7 @@
 
 ### Requirement: 私有附件
 
-每条消息 SHALL 最多携带 3 张图片（PNG/JPEG/WebP，单张 ≤ 5 MB），MUST 通过与 `/api/uploads/image` 相同的魔数与结构校验，存入私有存储桶，键前缀为 `support-attachments/`，并以 `StoredObject(source='support_attachment')` 登记。附件 MUST NOT 写入公开桶或复用 `/api/uploads/image`。读取附件 SHALL 先校验调用者可见该消息（发起方仅限 `public` 消息，管理员需 `support.read`），再签发不超过 5 分钟的下载链接。消息事务失败时 SHALL 尽力删除已上传对象；遗漏的对象由既有未引用对象扫描按前缀识别并删除。
+每条消息 SHALL 最多携带 3 张图片（PNG/JPEG/WebP，单张 ≤ 5 MB），MUST 通过与 `/api/uploads/image` 相同的魔数与结构校验，存入私有存储桶，键前缀为 `support-attachments/`，并以 `StoredObject(source='support_attachment')` 登记。附件 MUST NOT 写入公开桶或复用 `/api/uploads/image`。读取附件 SHALL 先校验调用者可见该消息（发起方仅限 `public` 消息，管理员需 `support.read`），再由服务端以原始图片类型流式返回（`nosniff`、`private, no-store`），不签发可转发的公开链接。消息事务失败时 SHALL 尽力删除已上传对象；遗漏的对象由既有未引用对象扫描按前缀识别并删除。
 
 #### Scenario: 伪装成图片的文件
 - **WHEN** 上传文件的魔数或结构与声明类型不符，或尾部附加了其他数据

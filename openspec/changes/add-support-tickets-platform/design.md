@@ -96,7 +96,7 @@ model SupportTicketAttachment {
 
 自动关闭任务逐条执行 `UPDATE "SupportTicket" SET status='closed', … WHERE id=$1 AND status='resolved' AND "resolvedAt" <= $cutoff RETURNING id`，命中后在同一事务追加系统消息。该更新与发起方回复争用同一行锁，结果只能是二者之一先生效。
 
-幂等：发起方的创建与发言携带客户端生成的 `requestKey`，`(requesterUserId, requestKey)` 与 `(authorUserId, requestKey)` 唯一；冲突时比较内容哈希，相同则返回已有结果，不同返回 409。管理员写操作走 `commandInTx`（advisory lock + 收据）。未关闭工单上限在创建事务内以 `pg_advisory_xact_lock(hashtextextended('support-requester:' || userId, 0))` 串行后计数，避免并发突破 5 个。
+幂等：发起方的创建与发言在 `Idempotency-Key` 请求头携带客户端生成的 `requestKey`，`(requesterUserId, requestKey)` 与 `(authorUserId, requestKey)` 唯一；冲突时比较内容哈希，相同则返回已有结果，不同返回 409。管理员写操作走 `commandInTx`（advisory lock + 收据）。未关闭工单上限在创建事务内以 `pg_advisory_xact_lock(hashtextextended('support-requester:' || userId, 0))` 串行后计数，避免并发突破 5 个。
 
 ### 4. 权限映射
 
@@ -110,7 +110,7 @@ if (/^support-tickets(\/|$)/.test(p)) return read ? 'support.read' : 'support.ha
 
 ### 5. 附件
 
-请求为 multipart（正文 + 至多 3 个文件，挂在 `/api/support/...`，不经过 `/api/uploads`，因此不受贪婪的 `uploads/:key` 挂载顺序影响）。流程：内存中校验 → `putObjectAt('support-attachments/<uuid>.<ext>')` → 事务内登记 `StoredObject` 与附件行。事务失败时在 `catch` 中逐个 `delete`（失败只记日志）。`fileCleanup.ts` 的未引用扫描增加 `^support-attachments\/[0-9a-f-]{36}\.(png|jpe?g|webp)$` 分支：超过既有宽限期且无附件行的对象删除并把 `StoredObject` 标为 `deleted`。
+请求为 multipart（正文 + 至多 3 个文件，挂在 `/api/support/...`，不经过 `/api/uploads`，因此不受贪婪的 `uploads/:key` 挂载顺序影响）。流程：内存中校验 → `putObjectAt('support-attachments/<uuid>.<ext>')` → 事务内登记 `StoredObject` 与附件行。读取时鉴权后由服务端 `getObjectStream` 按图片类型内联返回：既有 `presignDownload` 强制 `attachment` + `octet-stream`，不适合在对话里预览截图，而图片已通过结构校验，内联是安全的。事务失败时在 `catch` 中逐个 `delete`（失败只记日志）。`fileCleanup.ts` 的未引用扫描增加 `^support-attachments\/[0-9a-f-]{36}\.(png|jpe?g|webp)$` 分支：超过既有宽限期且无附件行的对象删除并把 `StoredObject` 标为 `deleted`。
 
 ### 6. 通知
 
