@@ -12,7 +12,7 @@ const PERMISSION_GROUPS: Array<{ title: string; items: Array<[AdminPermission, s
   { title: '订单与结算', items: [['orders.read', '查看订单'], ['orders.delivery.read', '查看交付内容'], ['orders.resolve', '裁决订单'], ['orders.after_sales.execute', '执行售后'], ['settlements.read', '查看结算'], ['settlements.execute', '执行结算']] },
   { title: '支付', items: [['payments.read', '查看支付'], ['payments.refunds.review', '审核退款'], ['payments.disputes.resolve', '处理争议'], ['wallet.integrity.read', '资金巡检']] },
   { title: '审计与导出', items: [['audit.read', '查看审计'], ['audit.details.read', '审计详情与安全事件'], ['exports.create', '创建导出']] },
-  { title: '运营内容', items: [['marketing.read', '查看营销'], ['marketing.write', '编辑营销'], ['announcements.read', '查看公告'], ['announcements.write', '编辑公告'], ['videos.read', '查看视频'], ['videos.manage', '审核视频']] },
+  { title: '运营内容', items: [['marketing.read', '查看营销'], ['marketing.write', '编辑营销'], ['announcements.read', '查看公告'], ['announcements.write', '编辑公告'], ['videos.read', '查看视频'], ['videos.manage', '审核视频'], ['support.read', '查看工单'], ['support.handle', '处理工单']] },
   { title: '系统', items: [['settings.manage', '系统配置'], ['files.manage', '文件治理'], ['backups.manage', '备份恢复'], ['ai.manage', 'AI 设置'], ['admin.permissions.manage', '管理后台权限']] },
 ]
 

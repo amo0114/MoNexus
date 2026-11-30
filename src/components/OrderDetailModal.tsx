@@ -617,6 +617,18 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
                 ))}
               </ol>
             </CollapsibleSection>
+
+            <p className="text-center text-xs text-[var(--color-text-muted)] pt-1">
+              订单遇到问题？
+              <button
+                type="button"
+                className="text-[var(--color-primary)] font-semibold hover:underline cursor-pointer"
+                data-testid="order-contact-platform"
+                onClick={() => navigate(`/support/new?category=order&orderId=${order.id}`)}
+              >
+                联系平台
+              </button>
+            </p>
           </div>
         </div>
       </DialogContent>
