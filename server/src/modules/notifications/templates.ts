@@ -319,3 +319,42 @@ export function renderNotification(
 export function isSensitivePayloadKey(key: string): boolean {
   return SENSITIVE_PAYLOAD_KEYS.has(key)
 }
+
+const SUPPORT_CATEGORY_COPY: Record<string, string> = {
+  account: '账号与登录',
+  recharge: '充值与支付',
+  points: '积分',
+  order: '订单问题',
+  settlement: '结算',
+  catalog: '商品与类目',
+  fulfillment: '开通与对接',
+  merchant_account: '入驻与店铺状态',
+  other: '其他',
+}
+
+/**
+ * Ticket notifications carry only the ticket number and category: subjects and
+ * message bodies are user-written and may contain account details.
+ */
+export function renderSupportNotification(
+  eventType: string,
+  ticket: { ticketNo: string; category: string },
+): NotificationTemplate {
+  const label = `工单 ${plainText(ticket.ticketNo, 40)}（${SUPPORT_CATEGORY_COPY[ticket.category] ?? '其他'}）`
+  const payload = { ticketNo: plainText(ticket.ticketNo, 40), category: plainText(ticket.category, 40) }
+  const requesterLink = assertRelativeDeeplink(`/support/${encodeURIComponent(ticket.ticketNo)}`)
+  const adminLink = assertRelativeDeeplink(`/admin?tab=support&ticket=${encodeURIComponent(ticket.ticketNo)}`)
+  const category = 'support'
+  switch (eventType) {
+    case 'support.replied_requester':
+      return { title: '平台客服回复了你的工单', body: `${label}有新的回复，请查看。`, payload, deeplink: requesterLink, level: 'info', category }
+    case 'support.resolved_requester':
+      return { title: '你的工单已处理', body: `${label}已标记为已解决；如仍有问题可继续回复，3 天内无回复将自动关闭。`, payload, deeplink: requesterLink, level: 'success', category }
+    case 'support.requester_replied_admin':
+      return { title: '工单有新的用户回复', body: `${label}的发起人追加了回复。`, payload, deeplink: adminLink, level: 'info', category }
+    case 'support.assigned_admin':
+      return { title: '有工单分派给你', body: `${label}已分派给你处理。`, payload, deeplink: adminLink, level: 'info', category }
+    default:
+      throw new Error(`Unknown support notification event: ${eventType}`)
+  }
+}

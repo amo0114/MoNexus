@@ -179,6 +179,9 @@ model User {
   commercialRevisions  OfferCommercialRevision[]
   exportJobs           AdminExportJob[]
   integrityIssues      WalletIntegrityIssue[]
+  supportTicketsRequested SupportTicket[]        @relation("SupportTicketRequester")
+  supportTicketsAssigned  SupportTicket[]        @relation("SupportTicketAssignee")
+  supportTicketMessages   SupportTicketMessage[]
 
   @@index([createdAt, id])
   @@index([lastLoginAt, id])
@@ -374,6 +377,7 @@ model Merchant {
   applications              MerchantApplicationRevision[]
   lifecycleEvents           MerchantLifecycleEvent[]
   inventoryBatches          InventoryBatch[]
+  supportTickets            SupportTicket[]
 }
 
 // P7b：商家自动开通 webhook 配置（版本化）。轮换/撤销 = 旧行置 revoked +
@@ -1040,6 +1044,7 @@ model Order {
   review         Review?
   settlement     Settlement?
   afterSalesCases OrderAfterSalesCase[]
+  supportTickets SupportTicket[]
   pointLogs      PointLog[]
   statusEvents   OrderStatusEvent[]
   inventoryLogs  InventoryLog[]
@@ -1971,6 +1976,7 @@ model StoredObject {
 
   provider StorageProviderConfig? @relation(fields: [providerConfigId], references: [id], onDelete: SetNull)
 
+  supportAttachment SupportTicketAttachment?
   videoAssets ProductVideoAsset[] @relation("VideoObject")
   posterAssets ProductVideoAsset[] @relation("VideoPoster")
 
@@ -3426,4 +3432,85 @@ model PaymentRuntimeAccount {
   identity Json
   createdAt DateTime @default(now())
   @@unique([provider, providerAccountKey])
+}
+
+// add-support-tickets-platform：工单只承载对话、分派与计时，不改订单、资金、封禁或商家状态。
+// requesterRole / merchantId 在创建时固化；工单与消息不提供删除。
+model SupportTicket {
+  id                 Int       @id @default(autoincrement())
+  ticketNo           String    @unique
+  channel            String    @default("platform") // platform
+  requesterUserId    Int
+  requesterRole      String // user | merchant
+  merchantId         Int?
+  orderId            Int?
+  category           String
+  subject            String
+  status             String    @default("open") // open | waiting_requester | resolved | closed
+  priority           String    @default("normal") // normal | high
+  assigneeUserId     Int?
+  firstResponseDueAt DateTime
+  firstRespondedAt   DateTime?
+  lastActivityAt     DateTime  @default(now())
+  resolvedAt         DateTime?
+  closedAt           DateTime?
+  closeReason        String? // requester_confirmed | requester_withdrawn | admin_closed | auto_after_resolved
+  requestKey         String
+  requestHash        String    @db.Char(64)
+  version            Int       @default(0)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  requester   User                      @relation("SupportTicketRequester", fields: [requesterUserId], references: [id], onDelete: Restrict)
+  assignee    User?                     @relation("SupportTicketAssignee", fields: [assigneeUserId], references: [id], onDelete: Restrict)
+  merchant    Merchant?                 @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  order       Order?                    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  messages    SupportTicketMessage[]
+  attachments SupportTicketAttachment[]
+
+  @@unique([requesterUserId, requestKey])
+  @@index([status, firstResponseDueAt])
+  @@index([assigneeUserId, status])
+  @@index([requesterUserId, status, createdAt])
+  @@index([status, resolvedAt])
+}
+
+model SupportTicketMessage {
+  id           Int      @id @default(autoincrement())
+  ticketId     Int
+  authorUserId Int? // system 事件为空
+  authorRole   String // user | merchant | admin | system
+  kind         String // message | event
+  visibility   String // public | internal（内部备注仅管理员可见）
+  body         String
+  eventCode    String?
+  requestKey   String?
+  requestHash  String?  @db.Char(64)
+  createdAt    DateTime @default(now())
+
+  ticket      SupportTicket             @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+  author      User?                     @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+  attachments SupportTicketAttachment[]
+
+  @@unique([authorUserId, requestKey])
+  @@index([ticketId, createdAt, id])
+}
+
+// 私有桶对象，键 support-attachments/<uuid>.<ext>；未引用扫描按前缀识别遗留对象。
+model SupportTicketAttachment {
+  id             Int      @id @default(autoincrement())
+  ticketId       Int
+  messageId      Int
+  storedObjectId Int      @unique
+  objectKey      String   @unique
+  mimeType       String
+  size           Int
+  createdAt      DateTime @default(now())
+
+  ticket       SupportTicket        @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+  message      SupportTicketMessage @relation(fields: [messageId], references: [id], onDelete: Restrict)
+  storedObject StoredObject         @relation(fields: [storedObjectId], references: [id], onDelete: Restrict)
+
+  @@index([messageId])
+  @@index([ticketId])
 }
