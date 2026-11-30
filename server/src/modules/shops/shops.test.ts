@@ -59,6 +59,7 @@ async function product(name: string, merchantId: number | null, data: {
 }
 
 type Body = { shop: { id: number; name: string; description: string | null }; items: Array<{ id: number; name: string; availability: { status: string } }>; nextCursor: string | null; hasMore: boolean }
+const emptyReputation = { ratingCount: 0, ratingAvg: 0, positiveRate: null }
 const ids = (body: Body) => body.items.map(item => item.id)
 const shop = (merchantId: number, query: Record<string, string> = {}, token?: string) => {
   const request = api.get(`/api/shops/${merchantId}/products`).query(query)
@@ -78,7 +79,7 @@ describe('public merchant shops', () => {
     const guest = await shop(a.id).expect(200)
     expect(guest.headers['cache-control']).toBe('private, no-store')
     expect(Object.keys(guest.body).sort()).toEqual(['hasMore', 'items', 'nextCursor', 'shop'])
-    expect(guest.body.shop).toEqual({ id: a.id, name: '店铺A', description: '第一行\n第二行' })
+    expect(guest.body.shop).toEqual({ id: a.id, name: '店铺A', description: '第一行\n第二行', reputation: emptyReputation })
     expect(ids(guest.body)).toEqual([a1.id])
     expect(guest.body).toMatchObject({ nextCursor: null, hasMore: false })
 
@@ -98,7 +99,7 @@ describe('public merchant shops', () => {
     const { merchant: empty } = await createTestMerchant('shop-empty@test.local', 'pass123', { name: '空店' })
     await prisma.merchant.update({ where: { id: empty.id }, data: { description: '   ' } })
     expect((await shop(empty.id).expect(200)).body).toEqual({
-      shop: { id: empty.id, name: '空店', description: null }, items: [], nextCursor: null, hasMore: false,
+      shop: { id: empty.id, name: '空店', description: null, reputation: emptyReputation }, items: [], nextCursor: null, hasMore: false,
     })
     await prisma.merchant.update({ where: { id: empty.id }, data: { description: '😀'.repeat(501) } })
     expect((await shop(empty.id).expect(200)).body.shop.description).toBe(`${'😀'.repeat(500)}…`)

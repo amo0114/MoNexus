@@ -1,3 +1,4 @@
+import { getPublicReputation } from '../../lib/reviews/reputation.js'
 import { prisma } from '../../lib/prisma.js'
 import { notFound } from '../../lib/httpError.js'
 import { listProducts } from '../products/service.js'
@@ -33,8 +34,9 @@ export async function listShopProducts(
     pageSize: SHOP_PAGE_SIZE,
     audience: params.audience,
   })
+  const reputation = await getPublicReputation(merchantId, params.audience)
   return {
-    shop: { id: merchant.id, name: merchant.name, description: publicShopDescription(merchant.description) },
+    shop: { id: merchant.id, name: merchant.name, description: publicShopDescription(merchant.description), reputation },
     items,
     nextCursor,
     hasMore,

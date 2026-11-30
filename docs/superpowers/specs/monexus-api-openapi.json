@@ -91,6 +91,12 @@
     {
       "name": "Governance v1",
       "description": "设计契约；服务实现中。"
+    },
+    {
+      "name": "Reviews"
+    },
+    {
+      "name": "Admin Reviews"
     }
   ],
   "components": {
@@ -2908,7 +2914,10 @@
           "productId",
           "price",
           "status",
-          "createdAt"
+          "createdAt",
+          "review",
+          "canReview",
+          "reviewStatus"
         ],
         "description": "用户视角的订单详情。仅订单所有者可读，他人订单返回 404 不暴露存在性。`delivery.content` 在详情可见（订单所有者才有权看到自己的交付内容）；附带 `timeline`（状态事件列表，无事件时合成兜底）。",
         "properties": {
@@ -2982,6 +2991,16 @@
             "items": {
               "$ref": "#/components/schemas/OrderStatusEvent"
             }
+          },
+          "review": {
+            "$ref": "#/components/schemas/BuyerReview",
+            "nullable": true
+          },
+          "canReview": {
+            "type": "boolean"
+          },
+          "reviewStatus": {
+            "$ref": "#/components/schemas/OrderReviewStatus"
           }
         }
       },
@@ -4743,7 +4762,7 @@
           "items": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/UserOrderListItem"
+              "$ref": "#/components/schemas/UserOrderPageItem"
             }
           },
           "total": {
@@ -4765,7 +4784,8 @@
               "all",
               "active",
               "delivered",
-              "done"
+              "done",
+              "pendingReview"
             ],
             "properties": {
               "all": {
@@ -4781,6 +4801,10 @@
                 "minimum": 0
               },
               "done": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "pendingReview": {
                 "type": "integer",
                 "minimum": 0
               }
@@ -9848,7 +9872,8 @@
           "price",
           "availability",
           "offers",
-          "contentVersion"
+          "contentVersion",
+          "merchant"
         ],
         "properties": {
           "description": {
@@ -9909,16 +9934,25 @@
           },
           "merchant": {
             "type": "object",
-            "nullable": true,
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "reputation"
+            ],
             "properties": {
               "id": {
                 "type": "integer",
-                "minimum": 0
+                "minimum": 1
               },
               "name": {
                 "type": "string"
+              },
+              "reputation": {
+                "$ref": "#/components/schemas/Reputation"
               }
-            }
+            },
+            "nullable": true
           },
           "category": {
             "type": "object",
@@ -10792,6 +10826,1283 @@
             "$ref": "#/components/schemas/HttpFulfillmentInputKeys"
           }
         }
+      },
+      "ReviewTagCode": {
+        "type": "string",
+        "enum": [
+          "fast_delivery",
+          "stable_use",
+          "as_described",
+          "responsive_support",
+          "good_value",
+          "unstable_experience",
+          "not_as_described",
+          "slow_response"
+        ]
+      },
+      "ReviewReportReason": {
+        "type": "string",
+        "enum": [
+          "secret_or_privacy",
+          "spam",
+          "abuse",
+          "false_or_irrelevant",
+          "other"
+        ]
+      },
+      "ReviewModerationReason": {
+        "type": "string",
+        "enum": [
+          "secret_or_privacy",
+          "spam_or_ad",
+          "abusive_or_harassment",
+          "false_or_irrelevant",
+          "policy_violation",
+          "mistake_or_appeal",
+          "legacy_unspecified"
+        ]
+      },
+      "ReviewTarget": {
+        "type": "string",
+        "enum": [
+          "review",
+          "follow_up",
+          "merchant_reply"
+        ]
+      },
+      "ReviewContentStatus": {
+        "type": "string",
+        "enum": [
+          "visible",
+          "removed"
+        ]
+      },
+      "OrderReviewStatus": {
+        "type": "string",
+        "enum": [
+          "none",
+          "visible",
+          "removed"
+        ]
+      },
+      "ReviewReportStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "dismissed",
+          "actioned"
+        ]
+      },
+      "ReviewModerationActionKind": {
+        "type": "string",
+        "enum": [
+          "hide",
+          "restore"
+        ]
+      },
+      "ReviewSentiment": {
+        "type": "string",
+        "enum": [
+          "positive",
+          "neutral",
+          "negative"
+        ]
+      },
+      "ReviewReplyStatus": {
+        "type": "string",
+        "enum": [
+          "unreplied",
+          "replied",
+          "removed"
+        ]
+      },
+      "Reputation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ratingCount",
+          "ratingAvg",
+          "positiveRate"
+        ],
+        "properties": {
+          "ratingCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ratingAvg": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 5
+          },
+          "positiveRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "nullable": true
+          }
+        }
+      },
+      "PublicFollowUp": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "createdAt",
+          "contentVersion",
+          "daysAfterDelivery"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "daysAfterDelivery": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          }
+        }
+      },
+      "PublicReply": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "createdAt",
+          "editedAt",
+          "contentVersion"
+        ],
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "editedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "OrderReviewSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rating",
+          "hasFollowUp",
+          "hasMerchantReply",
+          "canEdit",
+          "canFollowUp"
+        ],
+        "properties": {
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "hasFollowUp": {
+            "type": "boolean"
+          },
+          "hasMerchantReply": {
+            "type": "boolean"
+          },
+          "canEdit": {
+            "type": "boolean"
+          },
+          "canFollowUp": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PublicReview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "rating",
+          "comment",
+          "displayName",
+          "createdAt",
+          "editedAt",
+          "contentVersion",
+          "isAnonymous",
+          "tagCodes",
+          "offerLabel",
+          "daysAfterDelivery",
+          "refunded",
+          "helpfulCount",
+          "helpfulByMe",
+          "followUp",
+          "merchantReply"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "comment": {
+            "type": "string",
+            "nullable": true
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "editedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "isAnonymous": {
+            "type": "boolean"
+          },
+          "tagCodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewTagCode"
+            },
+            "maxItems": 3,
+            "uniqueItems": true
+          },
+          "offerLabel": {
+            "type": "string",
+            "nullable": true
+          },
+          "daysAfterDelivery": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "refunded": {
+            "type": "boolean"
+          },
+          "helpfulCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "helpfulByMe": {
+            "type": "boolean"
+          },
+          "followUp": {
+            "$ref": "#/components/schemas/PublicFollowUp",
+            "nullable": true
+          },
+          "merchantReply": {
+            "$ref": "#/components/schemas/PublicReply",
+            "nullable": true
+          }
+        }
+      },
+      "ProductReviewSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ratingCount",
+          "ratingAvg",
+          "positiveRate",
+          "starCounts",
+          "withCommentCount",
+          "withFollowUpCount",
+          "withReplyCount"
+        ],
+        "properties": {
+          "ratingCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ratingAvg": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 5
+          },
+          "positiveRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "nullable": true
+          },
+          "starCounts": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "1",
+              "2",
+              "3",
+              "4",
+              "5"
+            ],
+            "properties": {
+              "1": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "2": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "3": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "4": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "5": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "withCommentCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "withFollowUpCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "withReplyCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ManagedContent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "status",
+          "createdAt",
+          "contentVersion",
+          "version",
+          "moderationReasonCode"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewContentStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "moderationReasonCode": {
+            "$ref": "#/components/schemas/ReviewModerationReason",
+            "nullable": true
+          }
+        }
+      },
+      "ManagedReply": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text",
+          "status",
+          "createdAt",
+          "contentVersion",
+          "version",
+          "moderationReasonCode",
+          "editedAt",
+          "editableUntil",
+          "canEdit"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewContentStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "moderationReasonCode": {
+            "$ref": "#/components/schemas/ReviewModerationReason",
+            "nullable": true
+          },
+          "editedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "editableUntil": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "canEdit": {
+            "type": "boolean"
+          }
+        }
+      },
+      "BuyerReview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "orderId",
+          "userId",
+          "productId",
+          "rating",
+          "comment",
+          "status",
+          "createdAt",
+          "updatedAt",
+          "editableUntil",
+          "editedAt",
+          "followUpUntil",
+          "isAnonymous",
+          "tagCodes",
+          "contentVersion",
+          "canEdit",
+          "canFollowUp",
+          "refunded",
+          "followUp",
+          "merchantReply",
+          "moderationReasonCode"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "orderId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "userId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "productId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "comment": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewContentStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "editableUntil": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "editedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "followUpUntil": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "isAnonymous": {
+            "type": "boolean"
+          },
+          "tagCodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewTagCode"
+            },
+            "maxItems": 3,
+            "uniqueItems": true
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "canEdit": {
+            "type": "boolean"
+          },
+          "canFollowUp": {
+            "type": "boolean"
+          },
+          "refunded": {
+            "type": "boolean"
+          },
+          "followUp": {
+            "$ref": "#/components/schemas/ManagedContent",
+            "nullable": true
+          },
+          "merchantReply": {
+            "$ref": "#/components/schemas/PublicReply",
+            "nullable": true
+          },
+          "moderationReasonCode": {
+            "$ref": "#/components/schemas/ReviewModerationReason",
+            "nullable": true
+          }
+        }
+      },
+      "MerchantReview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "rating",
+          "comment",
+          "displayName",
+          "createdAt",
+          "editedAt",
+          "contentVersion",
+          "isAnonymous",
+          "tagCodes",
+          "offerLabel",
+          "daysAfterDelivery",
+          "refunded",
+          "helpfulCount",
+          "helpfulByMe",
+          "followUp",
+          "merchantReply",
+          "productId",
+          "productName",
+          "canReply"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "comment": {
+            "type": "string",
+            "nullable": true
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "editedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "isAnonymous": {
+            "type": "boolean"
+          },
+          "tagCodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewTagCode"
+            },
+            "maxItems": 3,
+            "uniqueItems": true
+          },
+          "offerLabel": {
+            "type": "string",
+            "nullable": true
+          },
+          "daysAfterDelivery": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "refunded": {
+            "type": "boolean"
+          },
+          "helpfulCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "helpfulByMe": {
+            "type": "boolean"
+          },
+          "followUp": {
+            "$ref": "#/components/schemas/PublicFollowUp",
+            "nullable": true
+          },
+          "merchantReply": {
+            "$ref": "#/components/schemas/ManagedReply",
+            "nullable": true
+          },
+          "productId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "productName": {
+            "type": "string"
+          },
+          "canReply": {
+            "type": "boolean"
+          }
+        }
+      },
+      "MerchantReviewSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ratingCount",
+          "ratingAvg",
+          "positiveRate",
+          "pendingReplyCount",
+          "lowRatingCount30d"
+        ],
+        "properties": {
+          "ratingCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "ratingAvg": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 5
+          },
+          "positiveRate": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "nullable": true
+          },
+          "pendingReplyCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "lowRatingCount30d": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AdminReview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "orderId",
+          "productId",
+          "productName",
+          "merchantId",
+          "user",
+          "rating",
+          "comment",
+          "status",
+          "createdAt",
+          "editedAt",
+          "isAnonymous",
+          "tagCodes",
+          "contentVersion",
+          "version",
+          "moderationReasonCode",
+          "moderatedAt",
+          "refunded",
+          "helpfulCount",
+          "followUp",
+          "merchantReply",
+          "pendingReportCount"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "orderId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "productId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "productName": {
+            "type": "string"
+          },
+          "merchantId": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true
+          },
+          "user": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "email"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "email": {
+                "type": "string"
+              }
+            }
+          },
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "comment": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewContentStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "editedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "isAnonymous": {
+            "type": "boolean"
+          },
+          "tagCodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewTagCode"
+            },
+            "maxItems": 3,
+            "uniqueItems": true
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "moderationReasonCode": {
+            "$ref": "#/components/schemas/ReviewModerationReason",
+            "nullable": true
+          },
+          "moderatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "refunded": {
+            "type": "boolean"
+          },
+          "helpfulCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "followUp": {
+            "$ref": "#/components/schemas/ManagedContent",
+            "nullable": true
+          },
+          "merchantReply": {
+            "$ref": "#/components/schemas/ManagedReply",
+            "nullable": true
+          },
+          "pendingReportCount": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AdminReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "reviewId",
+          "target",
+          "targetContentVersion",
+          "currentContentVersion",
+          "contentChanged",
+          "reasonCode",
+          "note",
+          "status",
+          "createdAt",
+          "resolvedByUserId",
+          "resolvedAt",
+          "resolutionReasonCode",
+          "moderationActionId"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reviewId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          },
+          "targetContentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "currentContentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "contentChanged": {
+            "type": "boolean"
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReviewReportReason"
+          },
+          "note": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReviewReportStatus"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "resolvedByUserId": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true
+          },
+          "resolvedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "resolutionReasonCode": {
+            "$ref": "#/components/schemas/ReviewModerationReason",
+            "nullable": true
+          },
+          "moderationActionId": {
+            "type": "integer",
+            "minimum": 1,
+            "nullable": true
+          }
+        }
+      },
+      "ReviewWriteInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rating"
+        ],
+        "properties": {
+          "rating": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 5
+          },
+          "comment": {
+            "type": "string",
+            "maxLength": 500
+          },
+          "isAnonymous": {
+            "type": "boolean"
+          },
+          "tagCodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReviewTagCode"
+            },
+            "description": "按首次出现去重，去重后最多 3 个。"
+          }
+        }
+      },
+      "ReviewTextInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        }
+      },
+      "ReviewReportInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "target",
+          "contentVersion",
+          "reasonCode"
+        ],
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          },
+          "contentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReviewReportReason"
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          }
+        }
+      },
+      "ReviewModerationInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "target",
+          "action",
+          "reasonCode",
+          "expectedVersion"
+        ],
+        "properties": {
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          },
+          "action": {
+            "$ref": "#/components/schemas/ReviewModerationActionKind"
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReviewModerationReason"
+          },
+          "note": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "expectedVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reportIds": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        }
+      },
+      "ReviewReportResolutionInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ids",
+          "target",
+          "targetContentVersion",
+          "decision",
+          "reasonCode"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 1
+            },
+            "minItems": 1
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          },
+          "targetContentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "dismissed",
+              "actioned"
+            ]
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReviewModerationReason"
+          },
+          "moderationActionId": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "PublicReviewPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "total",
+          "page",
+          "pageSize",
+          "summary"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicReview"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50
+          },
+          "summary": {
+            "$ref": "#/components/schemas/ProductReviewSummary"
+          }
+        }
+      },
+      "MerchantReviewPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "total",
+          "page",
+          "pageSize"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MerchantReview"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "AdminReviewPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "total",
+          "page",
+          "pageSize"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminReview"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "AdminReviewReportPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "items",
+          "total",
+          "page",
+          "pageSize"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminReport"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "pageSize": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        }
+      },
+      "ShopProductPage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "shop",
+          "items",
+          "nextCursor",
+          "hasMore"
+        ],
+        "properties": {
+          "shop": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "name",
+              "description",
+              "reputation"
+            ],
+            "properties": {
+              "id": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "name": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string",
+                "nullable": true
+              },
+              "reputation": {
+                "$ref": "#/components/schemas/Reputation"
+              }
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PublicProductListItem"
+            }
+          },
+          "nextCursor": {
+            "type": "string",
+            "nullable": true,
+            "description": "不透明分页游标。列表快照、筛选条件或游标版本变化时，接口返回 PRODUCT_CURSOR_EXPIRED，客户端应从第一页重新读取。",
+            "maxLength": 512
+          },
+          "hasMore": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UserOrderPageItem": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/UserOrderListItem"
+          },
+          {
+            "type": "object",
+            "required": [
+              "canReview",
+              "reviewStatus",
+              "reviewSummary"
+            ],
+            "properties": {
+              "canReview": {
+                "type": "boolean"
+              },
+              "reviewStatus": {
+                "$ref": "#/components/schemas/OrderReviewStatus"
+              },
+              "reviewSummary": {
+                "$ref": "#/components/schemas/OrderReviewSummary",
+                "nullable": true
+              }
+            }
+          }
+        ]
       }
     },
     "responses": {
@@ -11871,6 +13182,94 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "categoryCode",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "default",
+                "sales",
+                "price_asc",
+                "price_desc",
+                "rating_desc"
+              ],
+              "default": "default",
+              "description": "rating_desc 使用评价整数贝叶斯评分和商品编号降序。"
+            }
+          },
+          {
+            "name": "inStock",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false",
+                "1",
+                "0"
+              ]
+            }
+          },
+          {
+            "name": "instant",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false",
+                "1",
+                "0"
+              ]
+            }
+          },
+          {
+            "name": "affordable",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false",
+                "1",
+                "0"
+              ]
+            }
           }
         ],
         "responses": {
@@ -11886,6 +13285,16 @@
           },
           "409": {
             "description": "PRODUCT_CURSOR_EXPIRED：从第一页重新加载。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / PRODUCT_CURSOR_INVALID",
             "content": {
               "application/json": {
                 "schema": {
@@ -16894,7 +18303,8 @@
                 "all",
                 "active",
                 "delivered",
-                "done"
+                "done",
+                "pendingReview"
               ],
               "default": "all"
             }
@@ -25324,6 +26734,2160 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/orders/{id}/review": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "提交订单评价",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewWriteInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyerReview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN / EMAIL_VERIFICATION_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "重试前等待的秒数",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ABUSE_PROTECTION_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / BAD_REQUEST",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "CONFLICT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "编辑订单评价",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewWriteInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyerReview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN / EMAIL_VERIFICATION_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "重试前等待的秒数",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ABUSE_PROTECTION_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / BAD_REQUEST / REVIEW_ANONYMITY_LOCKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/orders/{id}/review/follow-up": {
+      "post": {
+        "tags": [
+          "Orders"
+        ],
+        "summary": "提交订单追评",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewTextInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BuyerReview"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN / EMAIL_VERIFICATION_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "重试前等待的秒数",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ABUSE_PROTECTION_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / BAD_REQUEST / REVIEW_FOLLOW_UP_EXPIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "REVIEW_FOLLOW_UP_EXISTS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/{id}/own-order": {
+      "get": {
+        "tags": [
+          "Reviews"
+        ],
+        "summary": "定位本人评价对应订单",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "orderId"
+                  ],
+                  "properties": {
+                    "orderId": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/{id}/helpful": {
+      "put": {
+        "tags": [
+          "Reviews"
+        ],
+        "summary": "标记评价有用",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "helpfulByMe",
+                    "helpfulCount"
+                  ],
+                  "properties": {
+                    "helpfulByMe": {
+                      "type": "boolean"
+                    },
+                    "helpfulCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN / EMAIL_VERIFICATION_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "重试前等待的秒数",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ABUSE_PROTECTION_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Reviews"
+        ],
+        "summary": "撤回评价有用票",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "helpfulByMe",
+                    "helpfulCount"
+                  ],
+                  "properties": {
+                    "helpfulByMe": {
+                      "type": "boolean"
+                    },
+                    "helpfulCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN / EMAIL_VERIFICATION_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "重试前等待的秒数",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ABUSE_PROTECTION_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reviews/{id}/reports": {
+      "post": {
+        "tags": [
+          "Reviews"
+        ],
+        "summary": "举报指定版本的评价内容",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewReportInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/ReviewReportStatus"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "同一账号重复提交已存在的举报",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/ReviewReportStatus"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN / EMAIL_VERIFICATION_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "重试前等待的秒数",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ABUSE_PROTECTION_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "STATE_CONFLICT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/products/{id}/reviews": {
+      "get": {
+        "tags": [
+          "Products"
+        ],
+        "summary": "公开评价及未筛选汇总",
+        "description": "rating 与 sentiment 互斥。汇总始终反映当前商品全部可见主评。",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 50,
+              "default": 10
+            }
+          },
+          {
+            "name": "rating",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            }
+          },
+          {
+            "name": "sentiment",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/ReviewSentiment"
+            }
+          },
+          {
+            "name": "hasComment",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "hasFollowUp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "hasReply",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "offerId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "newest",
+                "rating_desc",
+                "rating_asc",
+                "helpful"
+              ],
+              "default": "newest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicReviewPage"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "type": "string",
+                  "example": "private, no-store"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/merchant/reviews": {
+      "get": {
+        "tags": [
+          "Merchant"
+        ],
+        "summary": "查询本店评价",
+        "description": "活跃和暂停商家可读。仅包含本店的可见主评。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "reviewId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "productId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "rating",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            }
+          },
+          {
+            "name": "replyStatus",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/ReviewReplyStatus"
+            }
+          },
+          {
+            "name": "hasFollowUp",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantReviewPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/merchant/reviews/summary": {
+      "get": {
+        "tags": [
+          "Merchant"
+        ],
+        "summary": "本店评价经营指标",
+        "description": "活跃和暂停商家可读。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MerchantReviewSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/merchant/reviews/{id}/reply": {
+      "post": {
+        "tags": [
+          "Merchant"
+        ],
+        "summary": "回复本店评价",
+        "description": "仅活跃商家可写。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewTextInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedReply"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN / EMAIL_VERIFICATION_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "重试前等待的秒数",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ABUSE_PROTECTION_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "REVIEW_REPLY_EXISTS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Merchant"
+        ],
+        "summary": "编辑本店评价回复",
+        "description": "仅活跃商家可写，七天内可编辑一次。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewTextInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ManagedReply"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN / EMAIL_VERIFICATION_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "RATE_LIMITED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            },
+            "headers": {
+              "Retry-After": {
+                "description": "重试前等待的秒数",
+                "schema": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ABUSE_PROTECTION_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / REVIEW_REPLY_EDIT_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/reviews": {
+      "get": {
+        "tags": [
+          "Admin Reviews"
+        ],
+        "summary": "查询评价治理列表",
+        "description": "需要当前管理员 MFA 和 catalog.read。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/ReviewContentStatus"
+            }
+          },
+          {
+            "name": "rating",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 5
+            }
+          },
+          {
+            "name": "productId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "merchantId",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "reportedOnly",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "replyStatus",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/ReviewReplyStatus"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminReviewPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/reviews/{id}": {
+      "delete": {
+        "tags": [
+          "Admin Reviews"
+        ],
+        "summary": "移除主评（兼容入口）",
+        "description": "需要当前管理员 MFA 和 catalog.write。记录 legacy_unspecified 并保留原审计动作。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "removed"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / BAD_REQUEST",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/reviews/{id}/reports": {
+      "get": {
+        "tags": [
+          "Admin Reviews"
+        ],
+        "summary": "查询评价举报队列",
+        "description": "需要当前管理员 MFA 和 catalog.read。待处理优先，其次隐私凭据举报，再按时间与编号降序。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/ReviewReportStatus"
+            }
+          },
+          {
+            "name": "target",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/ReviewTarget"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminReviewReportPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/reviews/{id}/moderation": {
+      "post": {
+        "tags": [
+          "Admin Reviews"
+        ],
+        "summary": "隐藏或恢复评价内容",
+        "description": "需要当前管理员 MFA 和 catalog.write。expectedVersion 必须匹配指定内容目标。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewModerationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "actionId",
+                    "target",
+                    "status",
+                    "contentVersion",
+                    "version",
+                    "resolvedIds"
+                  ],
+                  "properties": {
+                    "actionId": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "target": {
+                      "$ref": "#/components/schemas/ReviewTarget"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/ReviewContentStatus"
+                    },
+                    "contentVersion": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "version": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "resolvedIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "STATE_CONFLICT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/reviews/{id}/reports/resolve": {
+      "post": {
+        "tags": [
+          "Admin Reviews"
+        ],
+        "summary": "处置同一内容版本的举报",
+        "description": "需要当前管理员 MFA 和 catalog.write。actioned 需要引用同一目标和内容版本的治理动作。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewReportResolutionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "resolvedIds"
+                  ],
+                  "properties": {
+                    "resolvedIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "minimum": 1
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "STATE_CONFLICT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shops/{merchantId}/products": {
+      "get": {
+        "tags": [
+          "Products"
+        ],
+        "summary": "店铺商品与当前受众可见的口碑",
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "merchantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "maxLength": 50
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShopProductPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "VALIDATION_ERROR / PRODUCT_CURSOR_INVALID",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UNAUTHENTICATED / SESSION_REVOKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "FORBIDDEN",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "NOT_FOUND",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "PRODUCT_CURSOR_EXPIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
           }
         }
       }

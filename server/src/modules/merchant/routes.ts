@@ -25,6 +25,8 @@ import {
   merchantWebhookConfigSchema,
 } from './schema.js'
 import * as controller from './controller.js'
+import * as reviewController from '../reviews/controller.js'
+import { merchantReviewsQuerySchema, reviewIdParamsSchema, reviewTextBodySchema } from '../reviews/schema.js'
 import { categoryApplicationRoutes } from '../catalog/applicationRoutes.js'
 import { merchantAssuranceRouter } from '../catalog/assurance/routes.js'
 import { z } from 'zod'
@@ -60,6 +62,15 @@ router.use('/agent', agentRoutes)
 
 router.get('/me', controller.me)
 router.put('/me', validate(updateMerchantSchema), controller.updateMe)
+
+router.get('/reviews/summary', reviewController.merchantSummary)
+router.get('/reviews', validate({ query: merchantReviewsQuerySchema }), reviewController.listForMerchant)
+const reply = [
+  validate({ params: reviewIdParamsSchema, body: reviewTextBodySchema }), requireVerifiedEmail,
+  reviewController.limitReviewWrites('text'), reviewController.merchantReply,
+]
+router.post('/reviews/:id/reply', reply)
+router.put('/reviews/:id/reply', reply)
 
 router.get('/products', validate({ query: merchantProductListQuerySchema }), controller.listProducts)
 router.post('/products', (req, res, next) => {

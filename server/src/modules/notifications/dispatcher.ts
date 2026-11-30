@@ -9,7 +9,7 @@ import { notificationCreatedCounter } from '../../lib/metrics.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValues } from '../../lib/systemConfig.js'
-import { renderNotification, type NotificationRenderContext } from './templates.js'
+import { renderNotification, renderReviewNotification, type NotificationRenderContext, type ReviewNotificationType } from './templates.js'
 import { NOTIFICATION_REALTIME_CHANNEL } from './realtime/constants.js'
 import { serializePgPayload, serializeReadPgPayload } from './realtime/protocol.js'
 
@@ -52,6 +52,15 @@ export type NotificationEvent = {
   /** Server-owned occurrence, e.g. a remedy's creation time, for repeated cycles. */
   occurrenceKey?: string
 }
+
+type FirstReviewNotification = 'review.created_merchant' | 'review.followup_merchant' | 'review.replied_buyer'
+type ReviewNotificationEvent = {
+  reviewId: number
+  recipientUserId: number
+} & (
+  { type: FirstReviewNotification; actionId?: never }
+  | { type: Exclude<ReviewNotificationType, FirstReviewNotification>; actionId: number }
+)
 
 type NotificationWriter = Pick<Prisma.TransactionClient, 'notification' | '$queryRaw'> & Partial<Pick<Prisma.TransactionClient, 'order' | 'systemConfig'>>
 
@@ -147,13 +156,35 @@ function toRenderContext(event: NotificationEvent): NotificationRenderContext {
   }
 }
 
+async function prepareNotification(event: NotificationEvent | ReviewNotificationEvent, tx: NotificationWriter) {
+  if ('reviewId' in event) {
+    const { recipientRole, ...template } = renderReviewNotification(event.type, event.reviewId)
+    const dedupeKey = `review:${event.reviewId}:${event.type}`
+      + (event.actionId === undefined ? '' : `:${event.actionId}`)
+    return { template, recipientRole, dedupeKey, relatedOrderId: null, relatedMerchantId: null }
+  }
+  const context = toRenderContext(event)
+  if (!context.orderNo && tx.order) {
+    context.orderNo = (await tx.order.findUnique({
+      where: { id: event.order.id }, select: { orderNo: true },
+    }))?.orderNo
+  }
+  return {
+    template: renderNotification(event.type, context),
+    recipientRole: event.recipientRole,
+    dedupeKey: buildDedupeKey(event.type, event.order.id) + (event.occurrenceKey ? `:${event.occurrenceKey}` : ''),
+    relatedOrderId: event.order.id,
+    relatedMerchantId: event.order.merchantId ?? null,
+  }
+}
+
 export class NotificationDispatcher {
   /**
    * Phase 1: sync write inside the caller's transaction.
    * Disabled when NOTIFICATION_ENABLED=false (zero side effects).
    * Duplicate (recipient, eventType, dedupeKey) is ignored (NTF-02).
    */
-  static async emit(event: NotificationEvent, tx: NotificationWriter): Promise<void> {
+  static async emit(event: NotificationEvent | ReviewNotificationEvent, tx: NotificationWriter): Promise<void> {
     const settings = await getSystemConfigValues(
       ['notificationEnabled', 'notificationExpiryDays'],
       tx.systemConfig ? { systemConfig: tx.systemConfig } : undefined,
@@ -164,16 +195,13 @@ export class NotificationDispatcher {
       return
     }
 
-    const context=toRenderContext(event)
-    if(!context.orderNo && tx.order)context.orderNo=(await tx.order.findUnique({where:{id:event.order.id},select:{orderNo:true}}))?.orderNo
-    const template = renderNotification(event.type, context)
-    const dedupeKey = buildDedupeKey(event.type, event.order.id)
-      + (event.occurrenceKey ? `:${event.occurrenceKey}` : '')
+    const { template, recipientRole, dedupeKey, relatedOrderId, relatedMerchantId } =
+      await prepareNotification(event, tx)
 
     const result = await tx.notification.createMany({
       data: [{
         recipientUserId: event.recipientUserId,
-        recipientRole: event.recipientRole,
+        recipientRole,
         eventType: event.type,
         category: template.category,
         title: template.title,
@@ -183,8 +211,8 @@ export class NotificationDispatcher {
         level: template.level,
         status: 'unread',
         dedupeKey,
-        relatedOrderId: event.order.id,
-        relatedMerchantId: event.order.merchantId ?? null,
+        relatedOrderId,
+        relatedMerchantId,
         expiresAt: expiresAtFromConfig(settings.notificationExpiryDays),
       }],
       skipDuplicates: true,
@@ -226,7 +254,7 @@ export class NotificationDispatcher {
 
     notificationCreatedCounter.inc({
       event_type: event.type,
-      recipient_role: event.recipientRole,
+      recipient_role: recipientRole,
     })
 
     logger.info({
@@ -234,8 +262,7 @@ export class NotificationDispatcher {
       eventType: event.type,
       recipientUserId: event.recipientUserId,
       notificationId: created.id,
-      orderId: event.order.id,
-    orderNo: event.order.orderNo,
+      ...('order' in event ? { orderId: event.order.id, orderNo: event.order.orderNo } : {}),
       dedupeKey,
     }, 'Notification created')
   }

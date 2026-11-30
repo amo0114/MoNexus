@@ -629,3 +629,43 @@ it('export filter contract enforces kind fields and compares instants across tim
     false,
   )
 })
+
+it('requires MFA and enforces catalog permissions for the whole review governance subtree', async () => {
+  const { reviewAccount, reviewFixture, seedReview } = await import('../modules/reviews/testFixtures.js')
+  const reviewer = await reviewAccount('catalog-review-operator', 'admin')
+  const f = await reviewFixture()
+  const review = await seedReview(f)
+  const list = '/api/admin/reviews'
+  const reports = review.adminPath + '/reports'
+  const moderation = review.adminPath + '/moderation'
+  const resolution = reports + '/resolve'
+  const input = { target: 'review', action: 'hide', reasonCode: 'policy_violation', expectedVersion: 1 }
+  const reportInput = { ids: [1], target: 'review', targetContentVersion: 1, reasonCode: 'policy_violation', decision: 'dismissed' }
+
+  const { config } = await import('../config/index.js')
+  const session = await prisma.refreshToken.findFirstOrThrow({ where: { userId: reviewer.user.id, revoked: false } })
+  const noMfa = authHeader(jwt.sign({
+    userId: reviewer.user.id, role: 'admin', sid: session.sessionId,
+  }, config.jwtSecret, { expiresIn: '5m' }))
+  expect((await api.get(list).set(noMfa).expect(403)).body.error.code).toBe('MFA_REQUIRED')
+  expect((await api.post(moderation).set(noMfa).send(input).expect(403)).body.error.code).toBe('MFA_REQUIRED')
+
+  await prisma.adminAuthorization.update({ where: { userId: reviewer.user.id }, data: { tier: 'operator' } })
+  const userId = reviewer.user.id
+  const grant = (permissionCode: string) => prisma.adminPermissionGrant.create({
+    data: { userId, grantedBy: userId, permissionCode, reason: '测试授权边界' },
+  })
+  expect((await api.get(list).set(reviewer.auth).expect(403)).body.error.code).toBe('PERMISSION_DENIED')
+  expect((await api.get(reports).set(reviewer.auth).expect(403)).body.error.code).toBe('PERMISSION_DENIED')
+  const read = await grant('catalog.read')
+  await api.get(list).set(reviewer.auth).expect(200)
+  await api.get(reports).set(reviewer.auth).expect(200)
+  expect((await api.post(moderation).set(reviewer.auth).send(input).expect(403)).body.error.code).toBe('PERMISSION_DENIED')
+  expect((await api.post(resolution).set(reviewer.auth).send(reportInput).expect(403)).body.error.code).toBe('PERMISSION_DENIED')
+  expect((await api.delete(review.adminPath).set(reviewer.auth).expect(403)).body.error.code).toBe('PERMISSION_DENIED')
+  await prisma.adminPermissionGrant.update({ where: { id: read.id }, data: { revokedAt: new Date() } })
+  await grant('catalog.write')
+  await api.get(list).set(reviewer.auth).expect(403)
+  await api.post(moderation).set(reviewer.auth).send(input).expect(200)
+  expect((await api.post(resolution).set(reviewer.auth).send(reportInput).expect(409)).body.error.code).toBe('STATE_CONFLICT')
+})

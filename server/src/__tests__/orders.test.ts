@@ -339,7 +339,7 @@ describe('GET /api/orders', () => {
     const last = await api.get('/api/orders/page').set(headers).query({ page: 3, pageSize: 100 }).expect(200)
     expect(last.body.total).toBe(250)
     expect(last.body.items).toHaveLength(50)
-    expect(last.body.counts).toEqual({ all: 250, active: 1, delivered: 0, done: 249 })
+    expect(last.body.counts).toEqual({ all: 250, active: 1, delivered: 0, done: 249, pendingReview: 249 })
     const found = await api.get('/api/orders/page').set(headers).query({ q: '旧订单', tab: 'active' }).expect(200)
     expect(found.body.total).toBe(1)
     expect(found.body.items[0].id).toBe(last.body.items.at(-1).id)
