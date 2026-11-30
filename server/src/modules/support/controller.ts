@@ -5,6 +5,7 @@ import { sendAttachment, validateImages } from './attachments.js'
 import type { CreateTicketInput } from './schema.js'
 import * as tickets from './tickets.js'
 import * as banAppeal from './banAppeal.js'
+import * as conversations from './conversations.js'
 
 type Handler = (req: Request, res: Response) => Promise<unknown>
 const handle = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
@@ -38,6 +39,19 @@ export const detail = handle(async (req, res) => {
 export const reply = handle(async (req, res) => {
   const key = requestKey(req)
   res.json(await tickets.replyAsRequester(req.user!.userId, ticketNo(req), req.body.body, files(req), key))
+})
+
+export const openConversation = handle(async (req, res) => {
+  res.json(await conversations.findOpenConversation(req.user!.userId, req.params.orderId as unknown as number))
+})
+
+export const createConversation = handle(async (req, res) => {
+  const key = requestKey(req)
+  res.status(201).json(await conversations.createConversation(req.user!.userId, req.body, files(req), key))
+})
+
+export const escalate = handle(async (req, res) => {
+  res.json(await conversations.escalateAsRequester(req.user!.userId, ticketNo(req)))
 })
 
 export const confirm = handle(async (req, res) => {

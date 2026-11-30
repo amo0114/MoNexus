@@ -112,6 +112,15 @@ export async function appendOrderEventToConversations(
 - 客服：`/merchant-support` 独立工作台，与店主「工单」页签共用组件；邀请接受页 `/merchant-support/join?token=…`。
 - 管理员：队列增加通道与"已升级"筛选；会话详情展示三方消息，商家内部备注与平台内部备注分色显示。
 
+### 7. 实施偏差（2026-12-01）
+
+- 订单事件同步放在叶子模块 `server/src/modules/orderConversations/events.ts`，不在 `support` 内：`support` 依赖 auth/governance 等模块，`orders → support` 会让 `support` 进入既有模块环（AG-05 实测拒绝）。该模块只依赖 Prisma 类型，系统消息直接写表。
+- 店主与客服共用 `/merchant-support` 工作台（含店主的「客服管理」）；商家后台导航新增「订单会话」入口跳转过去，不在 `MerchantDashboardPage` 内嵌页签。
+- `/api/auth/me` 的 `merchantStaff` 直接查询 `MerchantStaff`，不经 `support` 模块（`support` 已依赖 `auth`）。
+- `SupportTicket` 上的两个索引（`[channel, escalatedAt]` 与部分唯一索引）各自是单独的 `CREATE INDEX CONCURRENTLY` 迁移（`check:migrations` 要求）。
+- 管理员队列参数 `channel`：`queue`（默认，平台工单 + 已升级会话）、`platform`、`escalated`、`merchant`（全部会话，只读）。未升级会话上管理员只能写平台内部备注；订单会话的分派人只能是商家成员，管理员接口拒绝分派。
+- 会话侧失败使订单事务回滚由"同一事务"结构保证，未单独编写故障注入测试。E2E 由店主回复（客服路径由集成测试覆盖）。
+
 ## Risks / Trade-offs
 
 - **客服离职带走信息**：客服只看到脱敏买家邮箱和订单摘要，看不到交付内容；移除即时生效。

@@ -1,0 +1,138 @@
+import type { SupportTicket } from '@prisma/client'
+import { businessNumber } from '../../lib/businessNumber.js'
+import { conflict, HttpError, notFound } from '../../lib/httpError.js'
+import { prisma } from '../../lib/prisma.js'
+import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import { appendEvent, assertStatus, contentHash, idempotencyReused, lockTicket, notifySupport, touchData, type Tx } from './core.js'
+import { merchantMemberIds, notifyMerchantSide } from './merchantMembers.js'
+import { CONVERSATION_WINDOW_MS, FIRST_RESPONSE_MS, MAX_OPEN_CONVERSATIONS } from './schema.js'
+import { discardUnrecorded, getMyTicket } from './tickets.js'
+
+type CreateConversationInput = { orderId: number; category: string; body: string }
+
+export async function findOpenConversation(userId: number, orderId: number) {
+  const ticket = await prisma.supportTicket.findFirst({
+    where: { requesterUserId: userId, orderId, channel: 'merchant', status: { not: 'closed' } },
+    select: { ticketNo: true },
+  })
+  return { ticketNo: ticket?.ticketNo ?? null }
+}
+
+function existingConversation(ticketNo: string) {
+  return new HttpError(409, 'CONFLICT', '该订单已有进行中的会话', [{ field: 'ticketNo', message: ticketNo }])
+}
+
+/** Only the buyer's own merchant orders, and not long after they ended. */
+async function conversationOrder(userId: number, orderId: number) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { id: true, userId: true, merchantId: true, status: true, orderNo: true },
+  })
+  if (!order || order.userId !== userId) throw notFound('订单不存在')
+  if (order.merchantId === null) throw conflict('平台自营订单请使用“联系平台”')
+  if (order.status === 'closed' || order.status === 'refunded') {
+    const ended = await prisma.orderStatusEvent.findFirst({
+      where: { orderId, toStatus: order.status },
+      orderBy: { createdAt: 'desc' },
+      select: { createdAt: true },
+    })
+    if (ended && ended.createdAt.getTime() + CONVERSATION_WINDOW_MS < Date.now())
+      throw conflict('订单结束已超过 30 天，如有问题请联系平台')
+  }
+  return { ...order, merchantId: order.merchantId }
+}
+
+export async function createConversation(userId: number, input: CreateConversationInput, images: ValidImage[], requestKey: string) {
+  const order = await conversationOrder(userId, input.orderId)
+  const hash = contentHash({ channel: 'merchant', ...input, images: images.map((i) => i.sha256) })
+  const replayed = await prisma.supportTicket.findUnique({
+    where: { requesterUserId_requestKey: { requesterUserId: userId, requestKey } },
+  })
+  if (replayed) {
+    if (replayed.requestHash !== hash) throw idempotencyReused()
+    return getMyTicket(userId, replayed.ticketNo)
+  }
+
+  const uploads = await uploadImages(images)
+  try {
+    const ticketNo = await prisma.$transaction(async (tx) => {
+      // Same per-requester lock as other tickets; the partial unique index is the backstop.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`support-requester:${userId}`}, 0))`
+      const raced = await tx.supportTicket.findUnique({
+        where: { requesterUserId_requestKey: { requesterUserId: userId, requestKey } },
+      })
+      if (raced) {
+        if (raced.requestHash !== hash) throw idempotencyReused()
+        return raced.ticketNo
+      }
+      const open = await tx.supportTicket.findFirst({
+        where: { requesterUserId: userId, orderId: order.id, channel: 'merchant', status: { not: 'closed' } },
+        select: { ticketNo: true },
+      })
+      if (open) throw existingConversation(open.ticketNo)
+      const count = await tx.supportTicket.count({ where: { requesterUserId: userId, channel: 'merchant', status: { not: 'closed' } } })
+      if (count >= MAX_OPEN_CONVERSATIONS) throw conflict(`最多同时保留 ${MAX_OPEN_CONVERSATIONS} 个进行中的订单会话`)
+      const now = new Date()
+      const ticket = await tx.supportTicket.create({
+        data: {
+          ticketNo: businessNumber('MNTK', now),
+          channel: 'merchant',
+          requesterUserId: userId,
+          requesterRole: 'user',
+          merchantId: order.merchantId,
+          orderId: order.id,
+          category: input.category,
+          subject: `订单 ${order.orderNo ?? `#${order.id}`}`,
+          firstResponseDueAt: new Date(now.getTime() + FIRST_RESPONSE_MS),
+          lastActivityAt: now,
+          requestKey,
+          requestHash: hash,
+        },
+      })
+      const message = await tx.supportTicketMessage.create({
+        data: { ticketId: ticket.id, authorUserId: userId, authorRole: 'user', kind: 'message', visibility: 'public', body: input.body },
+      })
+      await recordAttachments(tx, ticket.id, message.id, uploads)
+      await notifyMerchantSide(tx, ticket, 'support.conversation_created_merchant', message.id, { everyone: true })
+      return ticket.ticketNo
+    })
+    await discardUnrecorded(uploads)
+    return getMyTicket(userId, ticketNo)
+  } catch (err) {
+    await discardUploads(uploads)
+    throw err
+  }
+}
+
+/**
+ * Platform involvement is one-way and changes nothing on the order. Buyers wait
+ * for the merchant's first reply or the 24-hour response window; members may ask at any time.
+ */
+export async function escalateInTx(tx: Tx, ticket: SupportTicket, by: { role: 'user' | 'merchant'; userId: number }) {
+  if (ticket.channel !== 'merchant') throw conflict('只有订单会话可以申请平台介入')
+  assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能申请平台介入')
+  if (ticket.escalatedAt) throw conflict('已申请平台介入')
+  const now = new Date()
+  if (by.role === 'user' && !ticket.firstRespondedAt && ticket.firstResponseDueAt > now) {
+    throw conflict('商家尚未回复，会话创建 24 小时后才能申请平台介入')
+  }
+  const event = await appendEvent(tx, ticket.id, 'escalated', by.role === 'user' ? '买家已申请平台介入' : '商家已申请平台介入')
+  const updated = await tx.supportTicket.update({
+    where: { id: ticket.id },
+    data: { ...touchData(now), escalatedAt: now, escalatedByRole: by.role },
+  })
+  if (by.role !== 'user')
+    await notifySupport(tx, ticket, 'support.escalated_requester', { userId: ticket.requesterUserId, role: 'user' }, event.id)
+  const owner = (await merchantMemberIds(tx, ticket.merchantId!))[0]
+  for (const userId of new Set([owner, ticket.assigneeUserId])) {
+    if (userId && userId !== by.userId) await notifySupport(tx, ticket, 'support.escalated_merchant', { userId, role: 'merchant' }, event.id)
+  }
+  return updated
+}
+
+export async function escalateAsRequester(userId: number, ticketNo: string) {
+  const ticket = await prisma.supportTicket.findFirst({ where: { ticketNo, requesterUserId: userId }, select: { id: true } })
+  if (!ticket) throw notFound('工单不存在')
+  await prisma.$transaction(async (tx) => escalateInTx(tx, await lockTicket(tx, ticket.id), { role: 'user', userId }))
+  return getMyTicket(userId, ticketNo)
+}

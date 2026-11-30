@@ -34,6 +34,22 @@ export async function replyToTicket(ticketNo: string, body: string, files: File[
   return data
 }
 
+/** The buyer's open conversation for this order, if any: the entry point opens it instead of a new one. */
+export async function getOpenConversation(orderId: number) {
+  const { data } = await api.get<{ ticketNo: string | null }>(`/support/orders/${orderId}/conversation`)
+  return data.ticketNo
+}
+
+export async function createConversation(input: { orderId: number; category: string; body: string }, files: File[], key: string) {
+  const { data } = await api.post<RequesterTicket>('/support/conversations', form(input, files), idem(key))
+  return data
+}
+
+export async function escalateTicket(ticketNo: string) {
+  const { data } = await api.post<RequesterTicket>(`/support/tickets/${encodeURIComponent(ticketNo)}/escalate`)
+  return data
+}
+
 export async function confirmTicket(ticketNo: string) {
   const { data } = await api.post<RequesterTicket>(`/support/tickets/${encodeURIComponent(ticketNo)}/confirm`)
   return data
@@ -56,6 +72,7 @@ export interface AdminTicketQuery {
   assignee?: 'me' | 'unassigned' | 'all'
   category?: string
   requesterRole?: RequesterRole
+  channel?: 'queue' | 'platform' | 'merchant' | 'escalated'
   overdue?: 'true'
   q?: string
   page?: number

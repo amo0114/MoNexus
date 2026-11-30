@@ -69,6 +69,12 @@ export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
       </div>
 
       <div className="flex flex-wrap gap-2 items-center text-sm">
+        <select aria-label="通道" className="input appearance-none cursor-pointer w-auto" value={query.channel ?? 'queue'} onChange={(e) => update({ channel: e.target.value as AdminTicketQuery['channel'] })}>
+          <option value="queue">平台队列</option>
+          <option value="platform">平台工单</option>
+          <option value="escalated">已升级的订单会话</option>
+          <option value="merchant">全部订单会话（只读）</option>
+        </select>
         <select aria-label="状态" className="input appearance-none cursor-pointer w-auto" value={query.status} onChange={(e) => update({ status: e.target.value })}>
           <option value="active">未关闭</option>
           <option value="open">待处理</option>
@@ -206,9 +212,10 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
 
   async function reply(body: string, files: File[]) {
     if (!ticket) return false
+    const asNote = internal || notesOnly
     try {
-      const key = intents.current.reply.for({ ticketNo: ticket.ticketNo, body, internal, files: files.map((f) => [f.name, f.size]) })
-      setTicket(await adminReply(ticket.ticketNo, { body, internal }, files, key))
+      const key = intents.current.reply.for({ ticketNo: ticket.ticketNo, body, internal: asNote, files: files.map((f) => [f.name, f.size]) })
+      setTicket(await adminReply(ticket.ticketNo, { body, internal: asNote }, files, key))
       intents.current.reply.reset()
       onChanged()
       return true
@@ -219,6 +226,8 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
   }
 
   const closed = ticket?.status === 'closed'
+  // Before escalation a conversation belongs to the shop: the platform may only add notes.
+  const notesOnly = ticket?.channel === 'merchant' && !ticket.escalatedAt
   return (
     <SideSheet
       open={Boolean(ticketNo)}
@@ -271,7 +280,7 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
 
           {canHandle && !closed && (
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              <select
+              {ticket.channel !== 'merchant' && <select
                 aria-label="处理人"
                 className="input appearance-none cursor-pointer w-auto"
                 value={ticket.assignee?.id ?? ''}
@@ -283,8 +292,8 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
               >
                 <option value="">未分派</option>
                 {assignees.map((a) => <option key={a.id} value={a.id}>{personLabel(a)}</option>)}
-              </select>
-              {me && ticket.assignee?.id !== me.id && (
+              </select>}
+              {me && ticket.channel !== 'merchant' && ticket.assignee?.id !== me.id && (
                 <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void command({ assign: me.id, ticketNo: ticket.ticketNo }, (key) => adminAssign(ticket.ticketNo, me.id, key), '分派失败')}>
                   分派给我
                 </button>
@@ -305,19 +314,25 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
 
           <TicketThread items={adminThread(ticket.messages)} scope="admin" ticketNo={ticket.ticketNo} />
 
+          {ticket.channel === 'merchant' && !ticket.escalatedAt && (
+            <p className="rounded-xl bg-[var(--color-image-placeholder)] px-3 py-2 text-sm text-[var(--color-text-muted)]" role="note">
+              这是买家与店铺的订单会话，尚未申请平台介入：平台只能查看和写内部备注。
+            </p>
+          )}
+
           {canHandle && !closed && (
             <div className="flex flex-col gap-4 border-t border-[var(--color-border)] pt-4">
               <ReplyComposer
                 onSubmit={reply}
-                submitLabel={internal ? '保存内部备注' : '回复用户'}
-                placeholder={internal ? '仅管理员可见' : '用户会收到通知'}
-                extra={(
+                submitLabel={internal || notesOnly ? '保存内部备注' : '回复用户'}
+                placeholder={internal || notesOnly ? '仅管理员可见' : '用户会收到通知'}
+                extra={notesOnly ? undefined : (
                   <label className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
                     <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} />内部备注
                   </label>
                 )}
               />
-              {ticket.status !== 'resolved' && (
+              {ticket.status !== 'resolved' && !notesOnly && (
                 <div className="flex flex-wrap items-center gap-2">
                   <input className="input flex-1 min-w-[200px]" placeholder="解决说明（可选，用户可见）" value={resolveNote} maxLength={2000} onChange={(e) => setResolveNote(e.target.value)} />
                   {(ticket.ban ? (['upheld', 'released'] as const) : [undefined]).map((appealOutcome) => (
@@ -339,7 +354,7 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
                   )}
                 </div>
               )}
-              <div className="flex flex-wrap items-center gap-2">
+              {!notesOnly && <div className="flex flex-wrap items-center gap-2">
                 <input className="input flex-1 min-w-[200px]" placeholder="关闭原因（仅管理员可见）" value={closeReason} maxLength={500} onChange={(e) => setCloseReason(e.target.value)} />
                 <button
                   type="button"
@@ -349,7 +364,7 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
                 >
                   关闭工单
                 </button>
-              </div>
+              </div>}
             </div>
           )}
         </div>

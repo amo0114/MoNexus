@@ -329,6 +329,10 @@ const SUPPORT_CATEGORY_COPY: Record<string, string> = {
   catalog: '商品与类目',
   fulfillment: '开通与对接',
   merchant_account: '入驻与店铺状态',
+  ban_appeal: '封禁申诉',
+  delivery: '交付问题',
+  usage: '使用问题',
+  after_sales: '售后协商',
   other: '其他',
 }
 
@@ -344,6 +348,7 @@ export function renderSupportNotification(
   const payload = { ticketNo: plainText(ticket.ticketNo, 40), category: plainText(ticket.category, 40) }
   const requesterLink = assertRelativeDeeplink(`/support/${encodeURIComponent(ticket.ticketNo)}`)
   const adminLink = assertRelativeDeeplink(`/admin?tab=support&ticket=${encodeURIComponent(ticket.ticketNo)}`)
+  const merchantLink = assertRelativeDeeplink(`/merchant-support?ticket=${encodeURIComponent(ticket.ticketNo)}`)
   const category = 'support'
   switch (eventType) {
     case 'support.replied_requester':
@@ -354,6 +359,20 @@ export function renderSupportNotification(
       return { title: '工单有新的用户回复', body: `${label}的发起人追加了回复。`, payload, deeplink: adminLink, level: 'info', category }
     case 'support.assigned_admin':
       return { title: '有工单分派给你', body: `${label}已分派给你处理。`, payload, deeplink: adminLink, level: 'info', category }
+    case 'support.conversation_created_merchant':
+      return { title: '买家发起了订单会话', body: `${label}等待店铺回复。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'support.requester_replied_merchant':
+      return { title: '订单会话有新的买家回复', body: `${label}的买家追加了回复。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'support.merchant_replied_requester':
+      return { title: '商家回复了你的订单会话', body: `${label}有新的回复，请查看。`, payload, deeplink: requesterLink, level: 'info', category }
+    case 'support.platform_replied_merchant':
+      return { title: '平台在订单会话中回复', body: `${label}有平台客服的新回复。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'support.assigned_merchant':
+      return { title: '有订单会话分派给你', body: `${label}已分派给你处理。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'support.escalated_requester':
+      return { title: '订单会话已申请平台介入', body: `${label}已申请平台介入，平台客服会加入会话。`, payload, deeplink: requesterLink, level: 'info', category }
+    case 'support.escalated_merchant':
+      return { title: '订单会话已申请平台介入', body: `${label}已申请平台介入，结案改由平台处理。`, payload, deeplink: merchantLink, level: 'warning', category }
     default:
       throw new Error(`Unknown support notification event: ${eventType}`)
   }

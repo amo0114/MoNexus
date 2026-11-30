@@ -37,7 +37,7 @@ import { deliveryFileRoutes } from './modules/uploads/deliveryFileRoutes.js'
 import { configRoutes } from './modules/config/routes.js'
 import { announcementRoutes } from './modules/announcements/routes.js'
 import { notificationRoutes } from './modules/notifications/routes.js'
-import { banAppealRoutes, supportRoutes } from './modules/support/routes.js'
+import { banAppealRoutes, merchantSupportRoutes, supportRoutes } from './modules/support/routes.js'
 import { pushRoutes } from './modules/push/routes.js'
 import { portableRestoreBootstrapRoutes } from './modules/portable-backups/bootstrap-routes.js'
 import { legalRoutes } from './modules/legal/routes.js'
@@ -228,6 +228,7 @@ app.use('/api/announcements', announcementRoutes)
 app.use('/api/notifications', notificationRoutes)
 app.use('/api/support', supportRoutes)
 app.use('/api/ban-appeal', banAppealRoutes)
+app.use('/api/merchant-support', merchantSupportRoutes)
 app.use('/api/push', pushRoutes)
 app.use('/api/portable-restore/bootstrap', portableRestoreBootstrapRoutes)
 

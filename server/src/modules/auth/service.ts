@@ -418,6 +418,10 @@ export async function getUserProfile(userId: number) {
           commissionRate: user.merchant.commissionRate.toString(),
         }
       : null,
+    // Read directly rather than through the support module, which already depends on auth.
+    merchantStaff: await prisma.merchantStaff
+      .findFirst({ where: { userId, status: 'active' }, select: { merchant: { select: { id: true, name: true } } } })
+      .then((row) => (row ? { merchantId: row.merchant.id, merchantName: row.merchant.name } : null)),
   }
 }
 

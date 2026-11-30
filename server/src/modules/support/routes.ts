@@ -5,6 +5,8 @@ import { parseAttachments } from './attachments.js'
 import { requireBanAppealToken } from './banAppeal.js'
 import * as controller from './controller.js'
 import * as adminController from './adminController.js'
+import * as merchantController from './merchantController.js'
+import { requireMerchantMember } from './merchantMembers.js'
 import {
   adminAssignSchema,
   adminCloseSchema,
@@ -14,7 +16,16 @@ import {
   adminResolveSchema,
   appealAttachmentParamSchema,
   attachmentParamSchema,
+  createConversationSchema,
   createTicketSchema,
+  joinStaffSchema,
+  merchantAssignSchema,
+  merchantListQuerySchema,
+  merchantReplySchema,
+  merchantResolveSchema,
+  orderIdParamSchema,
+  staffInviteParamSchema,
+  staffParamSchema,
   listMineQuerySchema,
   messageSchema,
   ticketNoParamSchema,
@@ -30,6 +41,9 @@ router.post('/tickets', requireVerifiedEmail, parseAttachments, validate({ body:
 router.get('/tickets/:ticketNo', validate(params), controller.detail)
 router.post('/tickets/:ticketNo/messages', requireVerifiedEmail, validate(params), parseAttachments, validate({ body: messageSchema }), controller.reply)
 router.post('/tickets/:ticketNo/confirm', validate(params), controller.confirm)
+router.post('/tickets/:ticketNo/escalate', validate(params), controller.escalate)
+router.get('/orders/:orderId/conversation', validate({ params: orderIdParamSchema }), controller.openConversation)
+router.post('/conversations', requireVerifiedEmail, parseAttachments, validate({ body: createConversationSchema }), controller.createConversation)
 router.post('/tickets/:ticketNo/withdraw', validate(params), controller.withdraw)
 router.get('/tickets/:ticketNo/attachments/:attachmentId', validate({ params: attachmentParamSchema }), controller.attachment)
 
@@ -45,6 +59,32 @@ appealRouter.post('/withdraw', controller.appealWithdraw)
 appealRouter.get('/attachments/:attachmentId', validate({ params: appealAttachmentParamSchema }), controller.appealAttachment)
 
 export { appealRouter as banAppealRoutes }
+
+// Owner and staff of one shop. Staff keep role=user, so this is deliberately not
+// under /api/merchant (requireMerchant); membership is re-read on every request.
+const memberRouter = Router()
+const read = requireMerchantMember('read')
+const write = requireMerchantMember('write')
+const owner = requireMerchantMember('owner')
+memberRouter.use(authenticate, requireActiveUser, requireVerifiedEmail)
+memberRouter.post('/join', validate({ body: joinStaffSchema }), merchantController.join)
+memberRouter.post('/leave', requireMerchantMember('any'), merchantController.leave)
+memberRouter.get('/self', read, merchantController.self)
+memberRouter.get('/tickets', read, validate({ query: merchantListQuerySchema }), merchantController.list)
+memberRouter.get('/members', read, merchantController.assignable)
+memberRouter.get('/tickets/:ticketNo', read, validate(params), merchantController.detail)
+memberRouter.get('/tickets/:ticketNo/attachments/:attachmentId', read, validate({ params: attachmentParamSchema }), merchantController.attachment)
+memberRouter.post('/tickets/:ticketNo/messages', write, validate(params), parseAttachments, validate({ body: merchantReplySchema }), merchantController.reply)
+memberRouter.post('/tickets/:ticketNo/assign', write, validate({ ...params, body: merchantAssignSchema }), merchantController.assign)
+memberRouter.post('/tickets/:ticketNo/resolve', write, validate({ ...params, body: merchantResolveSchema }), merchantController.resolve)
+memberRouter.post('/tickets/:ticketNo/close', write, validate({ ...params, body: adminCloseSchema }), merchantController.close)
+memberRouter.post('/tickets/:ticketNo/escalate', write, validate(params), merchantController.escalate)
+memberRouter.get('/staff', owner, merchantController.staff)
+memberRouter.post('/staff/invites', owner, merchantController.createInvite)
+memberRouter.post('/staff/invites/:inviteId/revoke', owner, validate({ params: staffInviteParamSchema }), merchantController.revokeInvite)
+memberRouter.post('/staff/:staffId/remove', owner, validate({ params: staffParamSchema }), merchantController.removeStaff)
+
+export { memberRouter as merchantSupportRoutes }
 
 // Mounted inside the admin router, after authenticate → requireActiveUser → requireAdmin → requireAdminMfa,
 // where routesPolicy maps support-tickets reads to support.read and writes to support.handle.

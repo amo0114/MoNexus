@@ -42,6 +42,8 @@ const SupportPage = lazy(() => import('./pages/SupportPage'))
 const SupportNewPage = lazy(() => import('./pages/SupportNewPage'))
 const SupportTicketPage = lazy(() => import('./pages/SupportTicketPage'))
 const BanAppealPage = lazy(() => import('./pages/BanAppealPage'))
+const MerchantSupportPage = lazy(() => import('./pages/MerchantSupportPage'))
+const MerchantSupportJoinPage = lazy(() => import('./pages/MerchantSupportJoinPage'))
 const OrdersPage = lazy(() => import('./pages/OrdersPage'))
 const RechargePage = lazy(() => import('./pages/RechargePage'))
 
@@ -159,6 +161,9 @@ export default function App() {
                     <Route path="/support" element={<SupportPage />} />
                     <Route path="/support/new" element={<SupportNewPage />} />
                     <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
+                    {/* Owner and staff share one workbench; staff keep role=user, the server checks membership. */}
+                    <Route path="/merchant-support" element={<MerchantSupportPage />} />
+                    <Route path="/merchant-support/join" element={<MerchantSupportJoinPage />} />
                     <Route path="/leaderboard" element={<LeaderboardPage />} />
                     <Route
                       path="/admin"

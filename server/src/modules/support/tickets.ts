@@ -21,10 +21,11 @@ import {
   MAX_OPEN_TICKETS,
   type CreateTicketInput,
 } from './schema.js'
+import { notifyMerchantSide } from './merchantMembers.js'
 import { MESSAGE_INCLUDE, serializeRequesterListItem, serializeRequesterTicket } from './serializers.js'
 import { resolvePagination } from '../../lib/pagination.js'
 
-const ORDER_SUMMARY = { order: { select: { id: true, orderNo: true } } } as const
+const ORDER_SUMMARY = { order: { select: { id: true, orderNo: true } }, merchant: { select: { name: true } } } as const
 
 async function ownedTicket(db: Tx | typeof prisma, userId: number, ticketNo: string) {
   const ticket = await db.supportTicket.findFirst({ where: { ticketNo, requesterUserId: userId } })
@@ -111,7 +112,8 @@ export async function createTicket(userId: number, input: CreateTicketInput, ima
         if (raced.requestHash !== hash) throw idempotencyReused()
         return raced.ticketNo
       }
-      const open = await tx.supportTicket.count({ where: { requesterUserId: userId, status: { not: 'closed' } } })
+      // Order conversations have their own cap (conversations.ts).
+      const open = await tx.supportTicket.count({ where: { requesterUserId: userId, channel: 'platform', status: { not: 'closed' } } })
       if (open >= MAX_OPEN_TICKETS) throw conflict(`最多同时保留 ${MAX_OPEN_TICKETS} 个未关闭工单，请先确认或撤回已有工单`)
       const now = new Date()
       const ticket = await tx.supportTicket.create({
@@ -209,7 +211,9 @@ export async function replyAsRequester(
         where: { id: locked.id },
         data: { ...touchData(), status: 'open', resolvedAt: null },
       })
-      if (locked.assigneeUserId)
+      if (locked.channel === 'merchant')
+        await notifyMerchantSide(tx, locked, 'support.requester_replied_merchant', message.id, { actorUserId: userId })
+      else if (locked.assigneeUserId)
         await notifySupport(tx, locked, 'support.requester_replied_admin', { userId: locked.assigneeUserId, role: 'admin' }, message.id)
     })
     await discardUnrecorded(uploads)

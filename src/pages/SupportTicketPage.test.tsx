@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   replyToTicket: vi.fn(),
   confirmTicket: vi.fn(),
   withdrawTicket: vi.fn(),
+  escalateTicket: vi.fn(),
   fetchAttachment: vi.fn(),
 }))
 vi.mock('../api/support', () => api)
@@ -30,6 +31,11 @@ function ticket(overrides: Partial<RequesterTicket> = {}): RequesterTicket {
     autoCloseAt: null,
     closedAt: null,
     closeReason: null,
+    appealOutcome: null,
+    escalatedAt: null,
+    firstResponseDueAt: '2026-12-01T01:00:00.000Z',
+    firstRespondedAt: null,
+    merchantName: null,
     messages: [
       { id: 1, kind: 'message', author: 'requester', body: '保存失败', eventCode: null, createdAt: '2026-11-30T01:00:00.000Z', attachments: [] },
       { id: 2, kind: 'message', author: 'platform', body: '请提供截图', eventCode: null, createdAt: '2026-11-30T02:00:00.000Z', attachments: [] },
@@ -74,6 +80,33 @@ describe('SupportTicketPage', () => {
     expect(api.confirmTicket).toHaveBeenCalledWith('MNTK20261130-ABCDEFGHJKMN')
     expect(await screen.findByText(/工单已关闭/)).toBeInTheDocument()
     expect(screen.queryByLabelText('回复内容')).not.toBeInTheDocument()
+  })
+})
+
+describe('SupportTicketPage: order conversations', () => {
+  const future = new Date(Date.now() + 3600_000).toISOString()
+
+  it('keeps platform involvement locked until the shop replies or its 24 hours pass', async () => {
+    api.getMyTicket.mockResolvedValue(ticket({ channel: 'merchant', merchantName: '星河小店', status: 'open', firstResponseDueAt: future, messages: [] }))
+    renderPage()
+    expect(await screen.findByTestId('support-escalate')).toBeDisabled()
+    expect(screen.getByText(/店铺尚未回复/)).toBeInTheDocument()
+  })
+
+  it('names the shop on its replies and lets the buyer escalate after a reply', async () => {
+    api.getMyTicket.mockResolvedValue(ticket({
+      channel: 'merchant',
+      merchantName: '星河小店',
+      firstResponseDueAt: future,
+      firstRespondedAt: '2026-11-30T02:00:00.000Z',
+      messages: [{ id: 3, kind: 'message', author: 'merchant', body: '已补发', eventCode: null, createdAt: '2026-11-30T02:00:00.000Z', attachments: [] }],
+    }))
+    api.escalateTicket.mockResolvedValue(ticket({ channel: 'merchant', merchantName: '星河小店', escalatedAt: '2026-11-30T03:00:00.000Z', messages: [] }))
+    renderPage()
+    expect(await screen.findByText(/星河小店 · 客服/)).toBeInTheDocument()
+    await userEvent.click(screen.getByTestId('support-escalate'))
+    expect(api.escalateTicket).toHaveBeenCalledWith('MNTK20261130-ABCDEFGHJKMN')
+    expect(await screen.findByTestId('support-escalated')).toBeInTheDocument()
   })
 })
 

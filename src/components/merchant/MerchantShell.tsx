@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BarChart3, DollarSign, FilePlus2, Headset, Megaphone, Package, Settings, ShoppingBag, Store } from 'lucide-react'
+import { BarChart3, DollarSign, FilePlus2, Headset, Megaphone, MessagesSquare, Package, Settings, ShoppingBag, Store } from 'lucide-react'
 import MerchantReadOnlyBanner from './MerchantReadOnlyBanner'
 
 export type MerchantTabKey =
-  | 'dashboard' | 'products' | 'orders' | 'settlements' | 'profile' | 'operations' | 'promotions' | 'categoryApplications' | 'support'
+  | 'dashboard' | 'products' | 'orders' | 'settlements' | 'profile' | 'operations' | 'promotions' | 'categoryApplications' | 'support' | 'conversations'
 
 export interface MerchantTab {
   key: MerchantTabKey
@@ -23,6 +23,7 @@ export const MERCHANT_TABS: MerchantTab[] = [
   { key: 'operations', label: '经营数据', Icon: BarChart3, path: '/merchant/dashboard' },
   { key: 'promotions', label: '推广中心', Icon: Megaphone, path: '/merchant/promotions' },
   { key: 'categoryApplications', label: '分类申请', Icon: FilePlus2 },
+  { key: 'conversations', label: '订单会话', Icon: MessagesSquare, path: '/merchant-support' },
   { key: 'support', label: '联系平台', Icon: Headset, path: '/support/new?as=merchant' },
 ]
 

@@ -1,0 +1,82 @@
+import type { NextFunction, Request, Response } from 'express'
+import { sendAttachment, validateImages } from './attachments.js'
+import { requestKey, ticketNo } from './controller.js'
+import * as members from './merchantMembers.js'
+import * as tickets from './merchantTickets.js'
+
+type Handler = (req: Request, res: Response) => Promise<unknown>
+const handle = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
+  fn(req, res).catch(next)
+}
+const member = members.memberOf
+const files = (req: Request) => validateImages(req.files as Express.Multer.File[] | undefined)
+
+export const join = handle(async (req, res) => {
+  res.json(await members.acceptInvite(req.user!.userId, req.body.token))
+})
+
+export const self = handle(async (_req, res) => {
+  const m = member(res)
+  res.json({ merchantId: m.merchantId, merchantName: m.merchantName, memberRole: m.memberRole, canWrite: m.canWrite })
+})
+
+export const list = handle(async (req, res) => {
+  res.json(await tickets.listForMember(member(res), req.query as never))
+})
+
+export const assignable = handle(async (_req, res) => {
+  res.json({ items: await members.assignableMembers(member(res)) })
+})
+
+export const detail = handle(async (req, res) => {
+  res.json(await tickets.getForMember(member(res), ticketNo(req)))
+})
+
+export const attachment = handle(async (req, res) => {
+  const found = await tickets.findMemberAttachment(member(res), ticketNo(req), req.params.attachmentId as unknown as number)
+  await sendAttachment(res, found)
+})
+
+export const reply = handle(async (req, res) => {
+  const key = requestKey(req)
+  res.json(await tickets.replyAsMember(member(res), ticketNo(req), req.body, files(req), key))
+})
+
+export const assign = handle(async (req, res) => {
+  res.json(await tickets.assignAsMember(member(res), ticketNo(req), req.body.assigneeUserId))
+})
+
+export const resolve = handle(async (req, res) => {
+  res.json(await tickets.resolveAsMember(member(res), ticketNo(req), req.body.note))
+})
+
+export const close = handle(async (req, res) => {
+  res.json(await tickets.closeAsMember(member(res), ticketNo(req), req.body.reason))
+})
+
+export const escalate = handle(async (req, res) => {
+  res.json(await tickets.escalateAsMember(member(res), ticketNo(req)))
+})
+
+export const staff = handle(async (_req, res) => {
+  res.json(await members.listStaff(member(res)))
+})
+
+export const createInvite = handle(async (_req, res) => {
+  res.status(201).json(await members.createInvite(member(res)))
+})
+
+export const revokeInvite = handle(async (req, res) => {
+  await members.revokeInvite(member(res), req.params.inviteId as unknown as number)
+  res.status(204).end()
+})
+
+export const removeStaff = handle(async (req, res) => {
+  await members.removeStaff(member(res), req.params.staffId as unknown as number)
+  res.status(204).end()
+})
+
+export const leave = handle(async (_req, res) => {
+  await members.leaveShop(member(res))
+  res.status(204).end()
+})

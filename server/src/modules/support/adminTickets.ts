@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import type { Prisma, SupportTicket } from '@prisma/client'
 import { badRequest, conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
@@ -6,10 +6,11 @@ import { authorization } from '../adminAuthorization/service.js'
 import { commandInTx, writeGovernanceAudit } from '../governance/common.js'
 import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
 import { appendEvent, assertStatus, contentHash, lockTicket, notifySupport, touchData, type Tx } from './core.js'
-import { BAN_APPEAL_CATEGORY, type adminListQuerySchema } from './schema.js'
+import { BAN_APPEAL_CATEGORY, ESCALATION_RESPONSE_MS, type adminListQuerySchema } from './schema.js'
 import { MESSAGE_INCLUDE, serializeAdminListItem, serializeAdminTicket } from './serializers.js'
 import { discardUnrecorded } from './tickets.js'
 import { sendAppealUpdateMail } from './banAppeal.js'
+import { notifyMerchantSide } from './merchantMembers.js'
 import type { z } from 'zod'
 
 const PERSON = { select: { id: true, email: true, nickname: true } } as const
@@ -22,14 +23,31 @@ const ADMIN_INCLUDE = {
 
 type AdminListQuery = z.infer<typeof adminListQuerySchema>
 
+/**
+ * Platform tickets are late without a first reply in 24h; escalated conversations
+ * are late without a platform reply 24h after escalation.
+ */
 function overdueWhere(now: Date): Prisma.SupportTicketWhereInput {
-  return { status: { not: 'closed' }, firstRespondedAt: null, firstResponseDueAt: { lt: now } }
+  return {
+    status: { not: 'closed' },
+    OR: [
+      { channel: 'platform', firstRespondedAt: null, firstResponseDueAt: { lt: now } },
+      { channel: 'merchant', platformRespondedAt: null, escalatedAt: { lt: new Date(now.getTime() - ESCALATION_RESPONSE_MS) } },
+    ],
+  }
+}
+
+const CHANNEL_WHERE: Record<AdminListQuery['channel'], Prisma.SupportTicketWhereInput> = {
+  queue: { OR: [{ channel: 'platform' }, { channel: 'merchant', escalatedAt: { not: null } }] },
+  platform: { channel: 'platform' },
+  merchant: { channel: 'merchant' },
+  escalated: { channel: 'merchant', escalatedAt: { not: null } },
 }
 
 export async function listTickets(adminId: number, query: AdminListQuery) {
   const { page, pageSize } = await resolvePagination(query.page, query.pageSize)
   const now = new Date()
-  const and: Prisma.SupportTicketWhereInput[] = []
+  const and: Prisma.SupportTicketWhereInput[] = [CHANNEL_WHERE[query.channel]]
   if (query.status === 'active') and.push({ status: { not: 'closed' } })
   else if (query.status !== 'all') and.push({ status: query.status })
   if (query.assignee === 'me') and.push({ assigneeUserId: adminId })
@@ -57,10 +75,22 @@ export async function listTickets(adminId: number, query: AdminListQuery) {
 export async function queueSummary() {
   const now = new Date()
   const [unassigned, overdue] = await Promise.all([
-    prisma.supportTicket.count({ where: { status: { not: 'closed' }, assigneeUserId: null } }),
+    prisma.supportTicket.count({ where: { channel: 'platform', status: { not: 'closed' }, assigneeUserId: null } }),
     prisma.supportTicket.count({ where: overdueWhere(now) }),
   ])
   return { unassigned, overdue }
+}
+
+/** Before escalation a conversation belongs to the merchant; the platform may only read and note. */
+function assertPlatformMayAct(ticket: SupportTicket) {
+  if (ticket.channel === 'merchant' && !ticket.escalatedAt) throw conflict('该订单会话尚未申请平台介入')
+}
+
+/** On a conversation the merchant's first reply stays theirs; the platform's is tracked separately. */
+function platformResponded(ticket: SupportTicket, now: Date) {
+  return ticket.channel === 'merchant'
+    ? { platformRespondedAt: ticket.platformRespondedAt ?? now }
+    : { firstRespondedAt: ticket.firstRespondedAt ?? now }
 }
 
 async function ticketIdByNo(db: Tx | typeof prisma, ticketNo: string) {
@@ -144,7 +174,10 @@ export async function reply(
       { body: input.body, internal: input.internal, images: images.map((i) => i.sha256) },
       async (tx, ticket) => {
         if (input.internal) assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能备注')
-        else assertStatus(ticket, ['open', 'waiting_requester'], '已解决的工单不能再公开回复')
+        else {
+          assertPlatformMayAct(ticket)
+          assertStatus(ticket, ['open', 'waiting_requester'], '已解决的工单不能再公开回复')
+        }
         const now = new Date()
         const message = await tx.supportTicketMessage.create({
           data: {
@@ -161,8 +194,10 @@ export async function reply(
           where: { id: ticket.id },
           data: input.internal
             ? touchData(now)
-            : { ...touchData(now), status: 'waiting_requester', firstRespondedAt: ticket.firstRespondedAt ?? now },
+            : { ...touchData(now), status: 'waiting_requester', ...platformResponded(ticket, now) },
         })
+        if (!input.internal && ticket.channel === 'merchant')
+          await notifyMerchantSide(tx, ticket, 'support.platform_replied_merchant', message.id, { owner: true })
         mailAppeal = !input.internal && ticket.category === BAN_APPEAL_CATEGORY
         if (!input.internal)
           await notifySupport(tx, ticket, 'support.replied_requester', { userId: ticket.requesterUserId, role: ticket.requesterRole as 'user' | 'merchant' }, message.id)
@@ -180,6 +215,7 @@ export async function reply(
 
 export async function assign(adminId: number, ticketNo: string, assigneeUserId: number | null, key: string) {
   return adminCommand(adminId, ticketNo, 'support.ticket.assigned', key, { assigneeUserId }, async (tx, ticket) => {
+    if (ticket.channel === 'merchant') throw conflict('订单会话由商家分派处理人')
     assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能分派')
     if (assigneeUserId !== null) {
       const auth = await authorization(assigneeUserId, tx)
@@ -236,6 +272,7 @@ export async function resolve(
   const { note, appealOutcome } = input
   let mailAppeal = false
   const result = await adminCommand(adminId, ticketNo, 'support.ticket.resolved', key, { note: note ?? null, appealOutcome: appealOutcome ?? null }, async (tx, ticket) => {
+    assertPlatformMayAct(ticket)
     assertStatus(ticket, ['open', 'waiting_requester'], '当前状态不能标记为已解决')
     const isAppeal = ticket.category === BAN_APPEAL_CATEGORY
     if (isAppeal && !appealOutcome) throw badRequest('请选择申诉结论')
@@ -260,7 +297,7 @@ export async function resolve(
         ...touchData(now),
         status: 'resolved',
         resolvedAt: now,
-        firstRespondedAt: ticket.firstRespondedAt ?? now,
+        ...platformResponded(ticket, now),
         appealOutcome: appealOutcome ?? null,
       },
     })
@@ -273,6 +310,7 @@ export async function resolve(
 
 export async function close(adminId: number, ticketNo: string, reason: string, key: string) {
   return adminCommand(adminId, ticketNo, 'support.ticket.closed', key, { reason }, async (tx, ticket) => {
+    assertPlatformMayAct(ticket)
     assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能关闭')
     const now = new Date()
     // The reason is for staff; the requester only sees that the platform closed it.

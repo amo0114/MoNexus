@@ -13,6 +13,14 @@ export const BAN_APPEAL_CATEGORY = 'ban_appeal'
 export const MAX_APPEAL_SUPPLEMENTS = 5
 export const APPEAL_OUTCOMES = ['upheld', 'released'] as const
 
+// Channel C: buyer ↔ merchant conversations about one order.
+export const CONVERSATION_CATEGORIES = ['delivery', 'usage', 'after_sales', 'other'] as const
+export const MAX_OPEN_CONVERSATIONS = 10
+export const CONVERSATION_WINDOW_MS = 30 * 24 * 60 * 60 * 1000
+export const ESCALATION_RESPONSE_MS = 24 * 60 * 60 * 1000
+export const MAX_MERCHANT_STAFF = 10
+export const STAFF_INVITE_TTL_MS = 24 * 60 * 60 * 1000
+
 export const TICKET_STATUSES = ['open', 'waiting_requester', 'resolved', 'closed'] as const
 export type TicketStatus = (typeof TICKET_STATUSES)[number]
 export const PRIORITIES = ['normal', 'high'] as const
@@ -40,6 +48,26 @@ export type CreateTicketInput = z.infer<typeof createTicketSchema>
 
 export const messageSchema = z.object({ body }).strict()
 
+export const createConversationSchema = z
+  .object({
+    orderId: z.coerce.number().int().positive(),
+    category: z.enum(CONVERSATION_CATEGORIES),
+    body,
+  })
+  .strict()
+export const orderIdParamSchema = z.object({ orderId: z.coerce.number().int().positive() })
+
+export const merchantListQuerySchema = z.object({
+  view: z.enum(['active', 'mine', 'unassigned', 'escalated', 'closed', 'all']).default('active'),
+  page: z.coerce.number().int().positive().optional(),
+  pageSize: z.coerce.number().int().positive().optional(),
+})
+export const merchantReplySchema = adminReplySchemaShape()
+export const merchantAssignSchema = z.object({ assigneeUserId: z.number().int().positive().nullable() }).strict()
+export const staffInviteParamSchema = z.object({ inviteId: z.coerce.number().int().positive() })
+export const staffParamSchema = z.object({ staffId: z.coerce.number().int().positive() })
+export const joinStaffSchema = z.object({ token: z.string().regex(/^[0-9a-f]{64}$/, '邀请链接无效') }).strict()
+
 export const ticketNoParamSchema = z.object({
   ticketNo: z.string().regex(/^MNTK\d{8}-[0-9A-Z]{12}$/, '工单号无效'),
 })
@@ -57,6 +85,8 @@ export const adminListQuerySchema = z.object({
   assignee: z.enum(['me', 'unassigned', 'all']).default('all'),
   category: z.string().trim().max(40).optional(),
   requesterRole: z.enum(REQUESTER_ROLES).optional(),
+  // Default queue = platform tickets + escalated conversations; `merchant` shows every conversation read-only.
+  channel: z.enum(['queue', 'platform', 'merchant', 'escalated']).default('queue'),
   overdue: z.enum(['true', 'false']).optional(),
   q: z.string().trim().max(200).optional(),
   page: z.coerce.number().int().positive().optional(),
@@ -64,15 +94,19 @@ export const adminListQuerySchema = z.object({
 })
 
 // Multipart sends the flag as a string.
-export const adminReplySchema = z
-  .object({
-    body,
-    internal: z.preprocess((v) => (v === 'true' ? true : v === 'false' ? false : v), z.boolean()).default(false),
-  })
-  .strict()
+function adminReplySchemaShape() {
+  return z
+    .object({
+      body,
+      internal: z.preprocess((v) => (v === 'true' ? true : v === 'false' ? false : v), z.boolean()).default(false),
+    })
+    .strict()
+}
+export const adminReplySchema = adminReplySchemaShape()
 export const adminAssignSchema = z.object({ assigneeUserId: z.number().int().positive().nullable() }).strict()
 export const adminPrioritySchema = z.object({ priority: z.enum(PRIORITIES) }).strict()
 export const adminResolveSchema = z
   .object({ note: z.string().trim().max(BODY_MAX).optional(), appealOutcome: z.enum(APPEAL_OUTCOMES).optional() })
   .strict()
+export const merchantResolveSchema = z.object({ note: z.string().trim().max(BODY_MAX).optional() }).strict()
 export const adminCloseSchema = z.object({ reason: z.string().trim().min(1, '请填写关闭原因').max(500) }).strict()
