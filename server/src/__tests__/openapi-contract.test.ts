@@ -195,7 +195,9 @@ describe('OpenAPI review v2 contract', () => {
         const refName = obj.$ref.replace('#/components/schemas/', '')
         if (!seen.has(refName)) {
           seen.add(refName)
-          walk(spec.components.schemas[refName], refName)
+          const target = spec.components.schemas[refName]
+          expect(target, `OpenAPI schema ${refName} referenced at ${path}`).toBeDefined()
+          walk(target, refName)
         }
         return
       }
@@ -205,10 +207,12 @@ describe('OpenAPI review v2 contract', () => {
       'UserOrderDetail', 'UserOrderPage', 'PublicProductDetail', 'ShopProductPage',
       'PublicReviewPage', 'MerchantReviewPage', 'MerchantReviewSummary',
       'AdminReviewPage', 'AdminReviewReportPage', 'BuyerReview', 'ManagedReply',
-      'PublicProductListResponse',
+      'PublicProductPage',
     ]) {
+      const schema = spec.components.schemas[root]
+      expect(schema, `OpenAPI root schema ${root} exists`).toBeDefined()
       seen.add(root)
-      walk(spec.components.schemas[root], root)
+      walk(schema, root)
     }
     expect(violations).toEqual([])
   })

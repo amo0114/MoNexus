@@ -3,8 +3,9 @@
 - Spec / 契约：[`docs/handoffs/feat-review-system-v2.contract.md`](feat-review-system-v2.contract.md)
 - 审查记录：
   - Round 1 独立审查（`gpt-6.2-astra high, priority`，`d66d902..0755c1a`）：`REQUEST_CHANGES`（4 P1 + 4 P2），已于 `916487d` 修复。
-  - Round 2 独立复审（`gpt-6.2-astra high, priority`，`0755c1a..916487d`）：`REQUEST_CHANGES`（3 P1 + 3 P2；关闭商家历史权限、举报重放文案、Unicode 码点三项）；本提交修复全部 3 P1 + 3 P2 并补充回归测试，待 Round 3 独立终审。
-- 写入负责人：已完成 Round 2 全部 6 项审查整改与验证（2026-12-01）
+  - Round 2 独立复审（`gpt-6.2-astra high, priority`，`0755c1a..916487d`）：`REQUEST_CHANGES`（3 P1 + 3 P2），已于 `fab6352` 修复。
+  - Round 3 独立复审（`gpt-6.2-astra high, priority`，`916487d..fab6352`）：**`APPROVE`**（0 P0 / 0 P1；仅 1 项 P2 测试根名 `PublicProductListResponse` → `PublicProductPage` 遗漏，本提交已补齐并加存在性断言）。
+- 写入负责人：已完成 Round 3 唯一 P2 测试补强，待快速复核与 CI `CI OK` 后合并至 `develop`（2026-12-01）
 - 分支 / worktree：`feat/review-system-v2` / `/root/projects/MoNexus-new`
 - Base：`origin/develop@d66d902`（PR #400 已合入最新 `develop`）
 - 已验证提交：
@@ -12,8 +13,9 @@
   - 后端实现（`gpt-6.2-sol high`）：`5a8b3eaa65638841bfbd1dbe759e26fce0d026ef`（交接提交 `b74cda95b42cf626ad82e77d8e0b387bb59d5dac`）
   - 前端实现与治理导航同步（Antigravity / Gemini）：`e638ed028b7d1acacfe450f749bedee294b7f059`（交接提交 `1d4e7ba`）
   - ESLint 清理 + 合入 `origin/develop@d66d902`（PR #399）：`6fbf081`、`0755c1a`（GitHub Actions `CI OK` 17/17 绿灯）
-  - Round 1 审查整改（4 P1 + 4 P2）：`916487ddb9ac4ba035c9561302b0add711a9a1e8`
-  - Round 2 审查整改（3 P1 + 3 P2）：本提交
+  - Round 1 审查整改（4 P1 + 4 P2）：`916487ddb9ac4ba035c9561302b0add711a9a1e8`（GitHub Actions `CI OK` 17/17 绿灯）
+  - Round 2 审查整改（3 P1 + 3 P2）：`fab6352c755c45fb5cad705dd3f729f4f3557f3d`（Round 3 独立审查 **`APPROVE`**）
+  - Round 3 唯一 P2 测试修补：本提交
 - 隔离资源：测试库 `monexus_test_reviews_v2`（本地 PostgreSQL 14.24，Node 22.23.1，npm 10.9.8；后端测试串行，Redis 关闭）
 
 ## 已完成（附证据）
