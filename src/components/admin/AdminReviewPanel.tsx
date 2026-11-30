@@ -182,10 +182,12 @@ export default function AdminReviewPanel() {
     }
   }, [showToast])
 
+  const reportsReviewId = reportsReview?.id ?? null
+
   useEffect(() => {
-    if (!reportsReview) return
-    void loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
-  }, [reportsReview?.id, reportsPage, reportStatusFilter, reportTargetFilter, loadReports])
+    if (reportsReviewId == null) return
+    void loadReports(reportsReviewId, reportsPage, reportStatusFilter, reportTargetFilter)
+  }, [reportsReviewId, reportsPage, reportStatusFilter, reportTargetFilter, loadReports])
 
   function openModeration(state: ModerationModalState) {
     setModerationModal(state)
