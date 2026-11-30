@@ -8,6 +8,10 @@ export const CATEGORIES_BY_ROLE: Record<RequesterRole, readonly string[]> = {
   merchant: ['settlement', 'catalog', 'fulfillment', 'merchant_account', 'order', 'other'],
 }
 export const ALL_CATEGORIES = [...new Set(Object.values(CATEGORIES_BY_ROLE).flat())]
+// Only reachable through /api/ban-appeal; never part of CATEGORIES_BY_ROLE.
+export const BAN_APPEAL_CATEGORY = 'ban_appeal'
+export const MAX_APPEAL_SUPPLEMENTS = 5
+export const APPEAL_OUTCOMES = ['upheld', 'released'] as const
 
 export const TICKET_STATUSES = ['open', 'waiting_requester', 'resolved', 'closed'] as const
 export type TicketStatus = (typeof TICKET_STATUSES)[number]
@@ -39,9 +43,8 @@ export const messageSchema = z.object({ body }).strict()
 export const ticketNoParamSchema = z.object({
   ticketNo: z.string().regex(/^MNTK\d{8}-[0-9A-Z]{12}$/, '工单号无效'),
 })
-export const attachmentParamSchema = ticketNoParamSchema.extend({
-  attachmentId: z.coerce.number().int().positive(),
-})
+export const appealAttachmentParamSchema = z.object({ attachmentId: z.coerce.number().int().positive() })
+export const attachmentParamSchema = ticketNoParamSchema.extend(appealAttachmentParamSchema.shape)
 
 export const listMineQuerySchema = z.object({
   status: z.enum(['active', 'closed', 'all']).default('all'),
@@ -69,5 +72,7 @@ export const adminReplySchema = z
   .strict()
 export const adminAssignSchema = z.object({ assigneeUserId: z.number().int().positive().nullable() }).strict()
 export const adminPrioritySchema = z.object({ priority: z.enum(PRIORITIES) }).strict()
-export const adminResolveSchema = z.object({ note: z.string().trim().max(BODY_MAX).optional() }).strict()
+export const adminResolveSchema = z
+  .object({ note: z.string().trim().max(BODY_MAX).optional(), appealOutcome: z.enum(APPEAL_OUTCOMES).optional() })
+  .strict()
 export const adminCloseSchema = z.object({ reason: z.string().trim().min(1, '请填写关闭原因').max(500) }).strict()

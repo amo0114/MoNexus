@@ -182,6 +182,7 @@ model User {
   supportTicketsRequested SupportTicket[]        @relation("SupportTicketRequester")
   supportTicketsAssigned  SupportTicket[]        @relation("SupportTicketAssignee")
   supportTicketMessages   SupportTicketMessage[]
+  banAppealTokens         BanAppealToken[]
 
   @@index([createdAt, id])
   @@index([lastLoginAt, id])
@@ -3227,6 +3228,7 @@ model AccountBan {
   user             User      @relation("BanSubject", fields: [userId], references: [id], onDelete: Restrict)
   creator          User?     @relation("BanCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
   releaser         User?     @relation("BanReleaser", fields: [releasedByUserId], references: [id], onDelete: Restrict)
+  appealTicket     SupportTicket?
 
   @@index([userId, createdAt, id])
   @@index([releasedAt, expiresAt])
@@ -3455,6 +3457,8 @@ model SupportTicket {
   resolvedAt         DateTime?
   closedAt           DateTime?
   closeReason        String? // requester_confirmed | requester_withdrawn | admin_closed | auto_after_resolved
+  accountBanId       String?   @unique @db.Uuid // ban_appeal only: one appeal per ban
+  appealOutcome      String? // upheld | released
   requestKey         String
   requestHash        String    @db.Char(64)
   version            Int       @default(0)
@@ -3465,6 +3469,7 @@ model SupportTicket {
   assignee    User?                     @relation("SupportTicketAssignee", fields: [assigneeUserId], references: [id], onDelete: Restrict)
   merchant    Merchant?                 @relation(fields: [merchantId], references: [id], onDelete: Restrict)
   order       Order?                    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  accountBan  AccountBan?               @relation(fields: [accountBanId], references: [id], onDelete: Restrict)
   messages    SupportTicketMessage[]
   attachments SupportTicketAttachment[]
 
@@ -3513,4 +3518,18 @@ model SupportTicketAttachment {
 
   @@index([messageId])
   @@index([ticketId])
+}
+
+/// Scoped credential for a banned account: reaches /api/ban-appeal only. Raw token is never stored.
+model BanAppealToken {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  tokenHash String    @unique
+  expiresAt DateTime
+  revokedAt DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([userId, expiresAt])
 }

@@ -18,6 +18,7 @@ import {
   type RegistrationChallenge,
 } from '../api/auth'
 import { getApiErrorCode, getApiErrorMessage, getApiFieldErrorMessage } from '../api/error'
+import { appealTokenFromError } from '../api/banAppeal'
 import { agreementVersionsOf, LEGAL_PAGE_PATHS, type LegalRequirement } from '../api/legal'
 import MfaEnrollment from '../components/auth/MfaEnrollment'
 import MfaVerification from '../components/auth/MfaVerification'
@@ -299,6 +300,13 @@ export default function LoginPage() {
     }
     if (code === 'HUMAN_VERIFICATION_FAILED') {
       showToast('请完成安全验证后重试', 'error')
+      return
+    }
+    const appeal = code === 'ACCOUNT_BANNED' ? appealTokenFromError(error) : null
+    if (appeal) {
+      // Router state only: the token must not outlive this tab's history entry.
+      setPassword('')
+      navigate('/ban-appeal', { state: appeal })
       return
     }
     showToast(getApiErrorMessage(error, '操作失败'), 'error')

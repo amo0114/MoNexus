@@ -42,10 +42,11 @@ export function adminThread(messages: AdminMessage[]): ThreadItem[] {
   }))
 }
 
-export default function TicketThread({ items, scope, ticketNo }: {
+export default function TicketThread({ items, scope, ticketNo, loadAttachment }: {
   items: ThreadItem[]
   scope: 'requester' | 'admin'
   ticketNo: string
+  loadAttachment?: (attachmentId: number) => Promise<Blob>
 }) {
   return (
     <ol className="flex flex-col gap-3" aria-label="工单对话">
@@ -74,7 +75,7 @@ export default function TicketThread({ items, scope, ticketNo }: {
             </div>
             {item.attachments.length > 0 && (
               <div className="flex flex-wrap gap-2">
-                {item.attachments.map((a) => <AttachmentThumb key={a.id} scope={scope} ticketNo={ticketNo} attachmentId={a.id} />)}
+                {item.attachments.map((a) => <AttachmentThumb key={a.id} scope={scope} ticketNo={ticketNo} attachmentId={a.id} load={loadAttachment} />)}
               </div>
             )}
           </li>

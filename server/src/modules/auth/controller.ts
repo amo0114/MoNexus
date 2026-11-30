@@ -96,6 +96,21 @@ export async function login(req: Request, res: Response, next: NextFunction) {
       })
       return
     }
+    if (result.kind === 'banned') {
+      // Same status and message as before; the token only reaches /api/ban-appeal.
+      res.status(400).json({
+        ...(req.requestId ? { requestId: req.requestId } : {}),
+        error: {
+          code: 'ACCOUNT_BANNED',
+          message: '账号已被封禁',
+          details: {
+            appealToken: result.appealToken,
+            appealTokenExpiresAt: result.appealTokenExpiresAt?.toISOString() ?? null,
+          },
+        },
+      })
+      return
+    }
     setRefreshTokenCookie(res, result.refreshToken, result.refreshTokenExpiresAt)
     res.json({ user: result.user, accessToken: result.accessToken })
   } catch (err) {

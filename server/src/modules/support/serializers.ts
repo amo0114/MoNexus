@@ -26,6 +26,7 @@ function baseTicket(ticket: TicketRow) {
     autoCloseAt: ticket.status === 'resolved' ? autoCloseAt(ticket.resolvedAt) : null,
     closedAt: ticket.closedAt,
     closeReason: ticket.closeReason,
+    appealOutcome: ticket.appealOutcome,
   }
 }
 

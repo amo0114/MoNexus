@@ -32,6 +32,7 @@ beforeEach(async ({ task }) => {
     "SupportTicketAttachment",
     "SupportTicketMessage",
     "SupportTicket",
+    "BanAppealToken",
     "SettlementBatchItem",
     "SettlementBatch",
     "WalletAllocation",

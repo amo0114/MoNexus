@@ -41,6 +41,7 @@ const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
 const SupportPage = lazy(() => import('./pages/SupportPage'))
 const SupportNewPage = lazy(() => import('./pages/SupportNewPage'))
 const SupportTicketPage = lazy(() => import('./pages/SupportTicketPage'))
+const BanAppealPage = lazy(() => import('./pages/BanAppealPage'))
 const OrdersPage = lazy(() => import('./pages/OrdersPage'))
 const RechargePage = lazy(() => import('./pages/RechargePage'))
 
@@ -109,6 +110,8 @@ export default function App() {
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          {/* A banned account has no session; the page runs on the scoped appeal token. */}
+          <Route path="/ban-appeal" element={<BanAppealPage />} />
           <Route path="/reset-password/:token" element={<ResetPasswordPage />} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/restore-setup" element={<PortableRestoreSetupPage />} />

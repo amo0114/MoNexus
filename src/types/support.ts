@@ -1,5 +1,6 @@
 export type TicketStatus = 'open' | 'waiting_requester' | 'resolved' | 'closed'
 export type RequesterRole = 'user' | 'merchant'
+export type AppealOutcome = 'upheld' | 'released'
 
 export interface TicketAttachment {
   id: number
@@ -21,6 +22,7 @@ export interface TicketSummary {
   autoCloseAt: string | null
   closedAt: string | null
   closeReason: string | null
+  appealOutcome: AppealOutcome | null
 }
 
 export interface RequesterMessage {
@@ -77,4 +79,22 @@ export interface AdminMessage {
 export interface AdminTicket extends Omit<AdminTicketSummary, 'order'> {
   order: { id: number; orderNo: string | null; status: string; productNameSnapshot: string | null } | null
   messages: AdminMessage[]
+  /** Only on ban appeals: the full ban record, including the internal reason. */
+  ban: {
+    id: string
+    reasonCode: string
+    reason: string | null
+    startsAt: string | null
+    expiresAt: string | null
+    createdAt: string
+    releasedAt: string | null
+    releaseReason: string | null
+    creator: Person | null
+  } | null
+}
+
+/** What a banned user may see: category code and dates, never the internal reason. */
+export interface BanAppealOverview {
+  ban: { id: string; reasonCode: string; startsAt: string; expiresAt: string | null }
+  appeal: RequesterTicket | null
 }

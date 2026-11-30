@@ -27,6 +27,7 @@ import { computeSessionExpiry } from './sessionPolicy.js'
 import { recordSecurityEvent } from './securityEvents.js'
 import { createAuthChallenge } from './mfa.js'
 import { clearLoginFailures, enforceLoginVerification, recordLoginFailure } from './loginFailures.js'
+import { issueBanAppealToken } from './banAppealToken.js'
 import type { HumanVerificationRequest } from './humanVerification.js'
 import { resolveUserNickname } from '../../lib/defaultNickname.js'
 
@@ -45,7 +46,13 @@ type MfaChallengeLoginResult = {
   expiresAt: Date
 }
 
-export type LoginResult = AuthenticatedLoginResult | MfaChallengeLoginResult
+type BannedLoginResult = {
+  kind: 'banned'
+  appealToken: string | null
+  appealTokenExpiresAt: Date | null
+}
+
+export type LoginResult = AuthenticatedLoginResult | MfaChallengeLoginResult | BannedLoginResult
 
 // A cost-12 hash of a throwaway string: unknown emails pay the same bcrypt
 // cost as real ones, so response time does not reveal account existence.
@@ -87,7 +94,8 @@ export async function loginUser(
     if (!valid) throw await credentialFailure()
     await clearLoginFailures(email)
     // Only someone who proved the password learns that the account is banned.
-    if (await isAccountBanned(user.id, tx)) throw badRequest('账号已被封禁')
+    // Returning (not throwing) ends the transaction without any session write.
+    if (await isAccountBanned(user.id, tx)) return { kind: 'banned' as const }
 
     // An administrator's password is only pre-authentication. Do not retain
     // it, rehash it, or create a refresh family until a factor succeeds.
@@ -137,6 +145,10 @@ export async function loginUser(
   })
 
   if (issued.kind === 'mfa_challenge') return issued
+  if (issued.kind === 'banned') {
+    const appeal = await issueBanAppealToken(candidate.id)
+    return { kind: 'banned', appealToken: appeal?.token ?? null, appealTokenExpiresAt: appeal?.expiresAt ?? null }
+  }
 
   const accessToken = generateAccessToken(
     issued.user.id,

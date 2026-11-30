@@ -24,9 +24,12 @@ import ReplyComposer from '../support/ReplyComposer'
 import TicketThread, { adminThread } from '../support/TicketThread'
 import { ADMIN_STATUS_LABELS, CATEGORY_LABELS, STATUS_TONE, categoryLabel, formatTime } from '../support/supportLabels'
 import type { AdminTicket, AdminTicketSummary, Page, Person } from '../../types/support'
+import { banReasonLabel } from '../../utils/banReasons'
 
 const PAGE_SIZE = 20
 const personLabel = (p: Person | null) => (p ? p.nickname || p.email : '未分派')
+// Mirrors the server's outcome check: an automatic expiry is not a release decision.
+const banReleasedByAdmin = (ban: AdminTicket['ban']) => Boolean(ban?.releasedAt && ban.releaseReason !== 'expired')
 
 export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
   /** Opened once on mount (notification deeplink). */
@@ -242,11 +245,29 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
                 <dd>{ticket.order.orderNo ?? `#${ticket.order.id}`} · {ticket.order.productNameSnapshot ?? '商品'} · {ticket.order.status}</dd>
               </>
             )}
+            {ticket.ban && (
+              <>
+                <dt className="text-[var(--color-text-muted)]">申诉的封禁</dt>
+                <dd data-testid="support-ban-summary">
+                  {banReasonLabel(ticket.ban.reasonCode)} · {ticket.ban.reason ?? '未记录理由'}
+                  <br />
+                  {formatTime(ticket.ban.startsAt ?? ticket.ban.createdAt)} 起 · {ticket.ban.expiresAt ? `${formatTime(ticket.ban.expiresAt)} 到期` : '永久'}
+                  {' · '}执行人 {ticket.ban.creator ? personLabel(ticket.ban.creator) : '系统'}
+                  {' · '}{banReleasedByAdmin(ticket.ban) ? `已于 ${formatTime(ticket.ban.releasedAt)} 解封` : '仍在生效'}
+                </dd>
+              </>
+            )}
             <dt className="text-[var(--color-text-muted)]">首次响应</dt>
             <dd className={ticket.overdue ? 'text-[var(--color-danger)] font-semibold' : undefined}>
               {ticket.firstRespondedAt ? `已于 ${formatTime(ticket.firstRespondedAt)} 响应` : `截止 ${formatTime(ticket.firstResponseDueAt)}${ticket.overdue ? '（已超时）' : ''}`}
             </dd>
           </dl>
+
+          {ticket.ban?.creator && ticket.assignee?.id === ticket.ban.creator.id && (
+            <p className="rounded-xl bg-[var(--color-warning-bg)] px-3 py-2 text-sm text-[var(--color-warning-text)]" role="note">
+              当前处理人就是执行这次封禁的管理员，建议换一位管理员复核。
+            </p>
+          )}
 
           {canHandle && !closed && (
             <div className="flex flex-wrap items-center gap-2 text-sm">
@@ -299,17 +320,23 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
               {ticket.status !== 'resolved' && (
                 <div className="flex flex-wrap items-center gap-2">
                   <input className="input flex-1 min-w-[200px]" placeholder="解决说明（可选，用户可见）" value={resolveNote} maxLength={2000} onChange={(e) => setResolveNote(e.target.value)} />
-                  <button
-                    type="button"
-                    className="btn-tonal btn-sm"
-                    disabled={busy}
-                    onClick={async () => {
-                      const note = resolveNote.trim() || undefined
-                      if (await command({ resolve: note, ticketNo: ticket.ticketNo }, (key) => adminResolve(ticket.ticketNo, note, key), '操作失败')) setResolveNote('')
-                    }}
-                  >
-                    标记已解决
-                  </button>
+                  {(ticket.ban ? (['upheld', 'released'] as const) : [undefined]).map((appealOutcome) => (
+                    <button
+                      key={appealOutcome ?? 'resolve'}
+                      type="button"
+                      className="btn-tonal btn-sm"
+                      disabled={busy || (appealOutcome === 'released' && !banReleasedByAdmin(ticket.ban))}
+                      onClick={async () => {
+                        const note = resolveNote.trim() || undefined
+                        if (await command({ resolve: note, appealOutcome, ticketNo: ticket.ticketNo }, (key) => adminResolve(ticket.ticketNo, { note, appealOutcome }, key), '操作失败')) setResolveNote('')
+                      }}
+                    >
+                      {appealOutcome === 'upheld' ? '维持封禁并结案' : appealOutcome === 'released' ? '已解封并结案' : '标记已解决'}
+                    </button>
+                  ))}
+                  {ticket.ban && !banReleasedByAdmin(ticket.ban) && (
+                    <p className="w-full text-xs text-[var(--color-text-muted)]">要解封，请由有封禁权限的管理员先在用户管理中解封，再以“已解封”结案；此结论为终审。</p>
+                  )}
                 </div>
               )}
               <div className="flex flex-wrap items-center gap-2">

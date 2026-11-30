@@ -2,6 +2,7 @@ import { Router } from 'express'
 import { authenticate, requireActiveUser, requireVerifiedEmail } from '../../middlewares/auth.js'
 import { validate } from '../../middlewares/validate.js'
 import { parseAttachments } from './attachments.js'
+import { requireBanAppealToken } from './banAppeal.js'
 import * as controller from './controller.js'
 import * as adminController from './adminController.js'
 import {
@@ -11,6 +12,7 @@ import {
   adminPrioritySchema,
   adminReplySchema,
   adminResolveSchema,
+  appealAttachmentParamSchema,
   attachmentParamSchema,
   createTicketSchema,
   listMineQuerySchema,
@@ -32,6 +34,17 @@ router.post('/tickets/:ticketNo/withdraw', validate(params), controller.withdraw
 router.get('/tickets/:ticketNo/attachments/:attachmentId', validate({ params: attachmentParamSchema }), controller.attachment)
 
 export { router as supportRoutes }
+
+// Banned accounts only: no JWT, the scoped appeal token is checked before multer buffers anything.
+const appealRouter = Router()
+appealRouter.use(requireBanAppealToken)
+appealRouter.get('/', controller.appealOverview)
+appealRouter.post('/', parseAttachments, validate({ body: messageSchema }), controller.appealCreate)
+appealRouter.post('/messages', parseAttachments, validate({ body: messageSchema }), controller.appealReply)
+appealRouter.post('/withdraw', controller.appealWithdraw)
+appealRouter.get('/attachments/:attachmentId', validate({ params: appealAttachmentParamSchema }), controller.appealAttachment)
+
+export { appealRouter as banAppealRoutes }
 
 // Mounted inside the admin router, after authenticate → requireActiveUser → requireAdmin → requireAdminMfa,
 // where routesPolicy maps support-tickets reads to support.read and writes to support.handle.

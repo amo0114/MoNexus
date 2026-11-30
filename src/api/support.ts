@@ -1,5 +1,5 @@
 import api from './client'
-import type { AdminTicket, AdminTicketSummary, Page, Person, RequesterRole, RequesterTicket, TicketSummary } from '../types/support'
+import type { AdminTicket, AppealOutcome, AdminTicketSummary, Page, Person, RequesterRole, RequesterTicket, TicketSummary } from '../types/support'
 
 function form(fields: Record<string, string | number | boolean | undefined>, files: File[]) {
   const data = new FormData()
@@ -99,8 +99,12 @@ export async function adminSetPriority(ticketNo: string, priority: 'normal' | 'h
   return data
 }
 
-export async function adminResolve(ticketNo: string, note: string | undefined, key: string) {
-  const { data } = await api.post<AdminTicket>(adminUrl(ticketNo, 'resolve'), note ? { note } : {}, idem(key))
+export async function adminResolve(
+  ticketNo: string,
+  input: { note?: string; appealOutcome?: AppealOutcome },
+  key: string,
+) {
+  const { data } = await api.post<AdminTicket>(adminUrl(ticketNo, 'resolve'), input, idem(key))
   return data
 }
 

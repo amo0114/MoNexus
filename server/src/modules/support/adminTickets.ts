@@ -1,14 +1,15 @@
 import type { Prisma } from '@prisma/client'
-import { conflict, notFound } from '../../lib/httpError.js'
+import { badRequest, conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
 import { authorization } from '../adminAuthorization/service.js'
 import { commandInTx, writeGovernanceAudit } from '../governance/common.js'
 import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
 import { appendEvent, assertStatus, contentHash, lockTicket, notifySupport, touchData, type Tx } from './core.js'
-import type { adminListQuerySchema } from './schema.js'
+import { BAN_APPEAL_CATEGORY, type adminListQuerySchema } from './schema.js'
 import { MESSAGE_INCLUDE, serializeAdminListItem, serializeAdminTicket } from './serializers.js'
 import { discardUnrecorded } from './tickets.js'
+import { sendAppealUpdateMail } from './banAppeal.js'
 import type { z } from 'zod'
 
 const PERSON = { select: { id: true, email: true, nickname: true } } as const
@@ -71,7 +72,7 @@ async function ticketIdByNo(db: Tx | typeof prisma, ticketNo: string) {
 export async function getTicket(ticketNo: string, db: Tx | typeof prisma = prisma) {
   const ticket = await db.supportTicket.findUnique({ where: { ticketNo }, include: ADMIN_INCLUDE })
   if (!ticket) throw notFound('工单不存在')
-  const [messages, order] = await Promise.all([
+  const [messages, order, ban] = await Promise.all([
     db.supportTicketMessage.findMany({
       where: { ticketId: ticket.id },
       include: MESSAGE_INCLUDE,
@@ -84,8 +85,24 @@ export async function getTicket(ticketNo: string, db: Tx | typeof prisma = prism
           select: { id: true, orderNo: true, status: true, productNameSnapshot: true },
         })
       : null,
+    ticket.accountBanId
+      ? db.accountBan.findUnique({
+          where: { id: ticket.accountBanId },
+          select: {
+            id: true,
+            reasonCode: true,
+            reason: true,
+            startsAt: true,
+            expiresAt: true,
+            createdAt: true,
+            releasedAt: true,
+            releaseReason: true,
+            creator: PERSON,
+          },
+        })
+      : null,
   ])
-  return serializeAdminTicket(ticket, messages, order)
+  return { ...serializeAdminTicket(ticket, messages, order), ban }
 }
 
 /** Runs one admin command under the governance receipt, audit log and ticket row lock. */
@@ -117,6 +134,7 @@ export async function reply(
   key: string,
 ) {
   const uploads = await uploadImages(images)
+  let mailAppeal = false
   try {
     const result = await adminCommand(
       adminId,
@@ -145,12 +163,14 @@ export async function reply(
             ? touchData(now)
             : { ...touchData(now), status: 'waiting_requester', firstRespondedAt: ticket.firstRespondedAt ?? now },
         })
+        mailAppeal = !input.internal && ticket.category === BAN_APPEAL_CATEGORY
         if (!input.internal)
           await notifySupport(tx, ticket, 'support.replied_requester', { userId: ticket.requesterUserId, role: ticket.requesterRole as 'user' | 'merchant' }, message.id)
         return { messageId: message.id, internal: input.internal }
       },
     )
     await discardUnrecorded(uploads)
+    if (mailAppeal) await sendAppealUpdateMail(ticketNo)
     return result
   } catch (err) {
     await discardUploads(uploads)
@@ -187,23 +207,68 @@ export async function setPriority(adminId: number, ticketNo: string, priority: '
   })
 }
 
-export async function resolve(adminId: number, ticketNo: string, note: string | undefined, key: string) {
-  return adminCommand(adminId, ticketNo, 'support.ticket.resolved', key, { note: note ?? null }, async (tx, ticket) => {
+/**
+ * The ticket never changes the ban; it only records an outcome that must match
+ * the ban as it stands. FOR SHARE waits out an in-flight release (ticket → ban;
+ * releaseBan never locks tickets, so no cycle).
+ */
+async function assertAppealOutcome(tx: Tx, accountBanId: string, outcome: AppealOutcome) {
+  await tx.$queryRaw`SELECT "id" FROM "AccountBan" WHERE "id" = ${accountBanId}::uuid FOR SHARE`
+  const ban = await tx.accountBan.findUniqueOrThrow({ where: { id: accountBanId } })
+  const releasedByAdmin = ban.releasedAt !== null && ban.releaseReason !== 'expired'
+  if (outcome === 'released' && !releasedByAdmin)
+    throw new HttpError(409, 'STATE_CONFLICT', '该封禁尚未解除，请先由有封禁权限的管理员解封')
+  if (outcome === 'upheld' && releasedByAdmin) throw new HttpError(409, 'STATE_CONFLICT', '该封禁已被解除，结论应为已解封')
+}
+
+type AppealOutcome = 'upheld' | 'released'
+const APPEAL_RESOLVED_TEXT: Record<AppealOutcome, string> = {
+  upheld: '申诉复核完成：维持原处罚，此结果为终审',
+  released: '申诉复核完成：已解除封禁',
+}
+
+export async function resolve(
+  adminId: number,
+  ticketNo: string,
+  input: { note?: string; appealOutcome?: AppealOutcome },
+  key: string,
+) {
+  const { note, appealOutcome } = input
+  let mailAppeal = false
+  const result = await adminCommand(adminId, ticketNo, 'support.ticket.resolved', key, { note: note ?? null, appealOutcome: appealOutcome ?? null }, async (tx, ticket) => {
     assertStatus(ticket, ['open', 'waiting_requester'], '当前状态不能标记为已解决')
+    const isAppeal = ticket.category === BAN_APPEAL_CATEGORY
+    if (isAppeal && !appealOutcome) throw badRequest('请选择申诉结论')
+    if (!isAppeal && appealOutcome) throw badRequest('只有封禁申诉需要填写结论')
+    if (isAppeal) await assertAppealOutcome(tx, ticket.accountBanId!, appealOutcome!)
+    mailAppeal = isAppeal
     const now = new Date()
     if (note) {
       await tx.supportTicketMessage.create({
         data: { ticketId: ticket.id, authorUserId: adminId, authorRole: 'admin', kind: 'message', visibility: 'public', body: note },
       })
     }
-    const event = await appendEvent(tx, ticket.id, 'resolved', '平台已标记为已解决，3 天内无回复将自动关闭')
+    const event = await appendEvent(
+      tx,
+      ticket.id,
+      'resolved',
+      isAppeal ? APPEAL_RESOLVED_TEXT[appealOutcome!] : '平台已标记为已解决，3 天内无回复将自动关闭',
+    )
     await tx.supportTicket.update({
       where: { id: ticket.id },
-      data: { ...touchData(now), status: 'resolved', resolvedAt: now, firstRespondedAt: ticket.firstRespondedAt ?? now },
+      data: {
+        ...touchData(now),
+        status: 'resolved',
+        resolvedAt: now,
+        firstRespondedAt: ticket.firstRespondedAt ?? now,
+        appealOutcome: appealOutcome ?? null,
+      },
     })
     await notifySupport(tx, ticket, 'support.resolved_requester', { userId: ticket.requesterUserId, role: ticket.requesterRole as 'user' | 'merchant' }, event.id)
-    return {}
+    return appealOutcome ? { appealOutcome } : {}
   })
+  if (mailAppeal) await sendAppealUpdateMail(ticketNo)
+  return result
 }
 
 export async function close(adminId: number, ticketNo: string, reason: string, key: string) {

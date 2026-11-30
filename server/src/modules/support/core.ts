@@ -76,5 +76,6 @@ export const CATEGORY_LABELS: Record<string, string> = {
   catalog: '商品与类目',
   fulfillment: '开通与对接',
   merchant_account: '入驻与店铺状态',
+  ban_appeal: '封禁申诉',
   other: '其他',
 }
