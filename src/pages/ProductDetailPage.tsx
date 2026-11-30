@@ -20,11 +20,26 @@ import MerchantSupportModal from '../components/catalog/MerchantSupportModal'
 import PurchaseModal from '../components/PurchaseModal'
 import SuccessModal from '../components/SuccessModal'
 import ProductImageLightbox from '../components/ProductImageLightbox'
-import { getProductReviews, type ReviewItem } from '../api/reviews'
+import {
+  getProductReviews,
+  markReviewHelpful,
+  unmarkReviewHelpful,
+  type ReviewItem,
+} from '../api/reviews'
+import {
+  getReviewErrorMessage,
+  type ProductReviewSummary,
+} from '../domain/reviews'
 import { useIsMobileViewport, useIsDesktopViewport } from '../hooks/useMediaQuery'
 import RichTextHtml, { sanitizeRichTextHtml } from '../components/catalog/RichTextHtml'
 import ProductDetailGallery from '../components/catalog/productDetail/ProductDetailGallery'
-import ProductReviewList from '../components/catalog/productDetail/ProductReviewList'
+import ProductReviewList, { type ReviewReportRequest } from '../components/catalog/productDetail/ProductReviewList'
+import ProductReviewSummaryCard, {
+  DEFAULT_REVIEW_FILTERS,
+  hasActiveReviewFilters,
+  type ProductReviewFilterState,
+} from '../components/catalog/productDetail/ProductReviewSummaryCard'
+import ReportReviewDialog from '../components/reviews/ReportReviewDialog'
 import ProductSharePanel, { ProductShareButton } from '../components/catalog/ProductSharePanel'
 import ProductSpecSections, {
   listVisibleSpecSections,
@@ -62,6 +77,7 @@ export default function ProductDetailPage() {
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
+  const authEpoch = useAuthStore((s) => s.authEpoch)
   const currentOrderSessionKey = useAuthStore(getAuthSessionScopeKey)
   const userPoints = useAuthStore((s) => s.user?.points ?? 0)
   const isMobileViewport = useIsMobileViewport()
@@ -111,10 +127,14 @@ export default function ProductDetailPage() {
 
   const [reviews, setReviews] = useState<ReviewItem[]>([])
   const [reviewTotal, setReviewTotal] = useState(0)
+  const [reviewSummary, setReviewSummary] = useState<ProductReviewSummary | null>(null)
+  const [reviewFilters, setReviewFilters] = useState<ProductReviewFilterState>(DEFAULT_REVIEW_FILTERS)
   const [reviewPage, setReviewPage] = useState(1)
   const [reviewError, setReviewError] = useState(false)
   const [reviewLoading, setReviewLoading] = useState(false)
   const [reviewAttempt, setReviewAttempt] = useState(0)
+  const [votingReviewIds, setVotingReviewIds] = useState<Set<number>>(() => new Set())
+  const [reportTarget, setReportTarget] = useState<ReviewReportRequest | null>(null)
   const [templates, setTemplates] = useState<ProductTemplateDefinition[]>([])
   const inflowCardRef = useRef<HTMLDivElement>(null)
   const [midScreenScrolledPast, setMidScreenScrolledPast] = useState(false)
@@ -165,19 +185,33 @@ export default function ProductDetailPage() {
   useEffect(() => {
     setReviews([])
     setReviewTotal(0)
+    setReviewSummary(null)
+    setReviewFilters(DEFAULT_REVIEW_FILTERS)
     setReviewPage(1)
     setReviewError(false)
+    setReportTarget(null)
   }, [id])
+
+  useEffect(() => {
+    setReviews([])
+    setReviewPage(1)
+    setReviewError(false)
+  }, [authEpoch])
 
   useEffect(() => {
     if (!id || !product || loginRequired) return
     let cancelled = false
     setReviewError(false)
     setReviewLoading(true)
-    getProductReviews(Number(id), reviewPage)
+    const requestParams = {
+      page: reviewPage,
+      ...reviewFilters,
+    }
+    getProductReviews(Number(id), requestParams)
       .then((data) => {
         if (cancelled) return
         setReviewTotal(data.total)
+        if (data.summary) setReviewSummary(data.summary)
         setReviews((prev) => (reviewPage === 1 ? data.items : [...prev, ...data.items]))
       })
       .catch(() => {
@@ -187,7 +221,55 @@ export default function ProductDetailPage() {
     return () => {
       cancelled = true
     }
-  }, [id, reviewPage, reviewAttempt, product, loginRequired])
+  }, [id, reviewPage, reviewAttempt, reviewFilters, authEpoch, product, loginRequired])
+
+  const handleReviewFilterChange = useCallback((next: ProductReviewFilterState) => {
+    setReviewFilters(next)
+    setReviews([])
+    setReviewPage(1)
+    setReviewError(false)
+  }, [])
+
+  const handleToggleHelpful = useCallback(async (review: ReviewItem) => {
+    if (!isLoggedIn) {
+      showToast('请先登录后再标记评价是否有用', 'info')
+      return
+    }
+    if (votingReviewIds.has(review.id)) return
+    const sessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    setVotingReviewIds((prev) => new Set(prev).add(review.id))
+    try {
+      const next = review.helpfulByMe
+        ? await unmarkReviewHelpful(review.id)
+        : await markReviewHelpful(review.id)
+      if (getAuthSessionScopeKey(useAuthStore.getState()) !== sessionKey) return
+      setReviews((prev) =>
+        prev.map((item) =>
+          item.id === review.id
+            ? { ...item, helpfulByMe: next.helpfulByMe, helpfulCount: next.helpfulCount }
+            : item,
+        ),
+      )
+    } catch (err) {
+      if (getAuthSessionScopeKey(useAuthStore.getState()) === sessionKey) {
+        showToast(getReviewErrorMessage(err, '操作失败'), 'error')
+      }
+    } finally {
+      setVotingReviewIds((prev) => {
+        const next = new Set(prev)
+        next.delete(review.id)
+        return next
+      })
+    }
+  }, [isLoggedIn, votingReviewIds, showToast])
+
+  const handleOpenReport = useCallback((request: ReviewReportRequest) => {
+    if (!isLoggedIn) {
+      showToast('请先登录后再提交举报', 'info')
+      return
+    }
+    setReportTarget(request)
+  }, [isLoggedIn, showToast])
 
   useEffect(() => {
     let cancelled = false
@@ -439,23 +521,55 @@ export default function ProductDetailPage() {
   const relatedContent =
     product.id === routeProductId ? <RelatedProductsSection state={recommendations} tracker={recommendationTracker} /> : null
 
+  const reviewFiltered = hasActiveReviewFilters(reviewFilters)
+  const displayReviewTotal = reviewSummary ? reviewSummary.ratingCount : reviewTotal
+
   const reviewsContent = (
     <div
       id="product-section-reviews"
       className={`${SECTION_SCROLL_MARGIN} space-y-4`}
       data-testid="review-list"
     >
-      <h2 className="font-heading text-base sm:text-lg font-bold text-[var(--color-text)]">
-        用户评价（{reviewTotal}）
-      </h2>
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="font-heading text-base sm:text-lg font-bold text-[var(--color-text)]">
+          用户评价（{displayReviewTotal}）
+        </h2>
+        {reviewFiltered && (
+          <span className="text-xs text-[var(--color-text-muted)] tabular-nums" data-testid="review-filtered-count">
+            已筛选 {reviewTotal} 条
+          </span>
+        )}
+      </div>
+      {reviewSummary && (
+        <ProductReviewSummaryCard
+          summary={reviewSummary}
+          filters={reviewFilters}
+          offers={offers.map((o) => ({ id: o.id, name: o.name }))}
+          onChange={handleReviewFilterChange}
+        />
+      )}
       <ProductReviewList
         reviews={reviews}
         reviewTotal={reviewTotal}
         error={reviewError}
         loading={reviewLoading}
+        hasActiveFilters={reviewFiltered}
+        onResetFilters={() => handleReviewFilterChange({ sort: reviewFilters.sort })}
+        onToggleHelpful={handleToggleHelpful}
+        votingIds={votingReviewIds}
+        onReport={handleOpenReport}
         onRetry={() => setReviewAttempt(attempt => attempt + 1)}
         onLoadMore={() => { if (!reviewLoading) setReviewPage((p) => p + 1) }}
       />
+      {reportTarget && (
+        <ReportReviewDialog
+          open={Boolean(reportTarget)}
+          reviewId={reportTarget.reviewId}
+          target={reportTarget.target}
+          contentVersion={reportTarget.contentVersion}
+          onClose={() => setReportTarget(null)}
+        />
+      )}
     </div>
   )
 

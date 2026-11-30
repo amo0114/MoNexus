@@ -1,3 +1,5 @@
+import { canReview, orderReviewStatus, pendingReviewWhere, reviewOrderEligibilityInclude } from '../../lib/reviews/eligibility.js'
+import { buyerReview, orderReviewSummary, orderReviewSummarySelect, reviewContentInclude } from '../../lib/reviews/projections.js'
 import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
 import { httpOfferIsAvailable, loadHttpFulfillmentActive } from '../fulfillment/http/runtime.js'
 import { Prisma } from '@prisma/client'
@@ -873,7 +875,8 @@ export async function getOrderDetail(orderId: number, userId: number) {
   const order = await prisma.order.findFirst({
     where: { id: orderId, userId },
     include: {
-      merchant: { select: { id: true, name: true } },
+      ...reviewOrderEligibilityInclude,
+      merchant: { select: { id: true, name: true, userId: true } },
       product: { select: { id: true, name: true, icon: true, type: true, imageUrl: true, deliveryMode: true } },
       delivery: {
         select: {
@@ -885,9 +888,7 @@ export async function getOrderDetail(orderId: number, userId: number) {
           file: { select: { fileName: true, size: true, status: true } },
         },
       },
-      review: {
-        select: { rating: true, comment: true, status: true, editableUntil: true, editedAt: true, createdAt: true },
-      },
+      review: { include: reviewContentInclude },
       // 是否存在未退款的续费单（仅详情；只取存在性，不透出续费单行）——
       // 买家端据此隐藏「续费」入口，指引到链尾（最新订单）操作。
       renewals: { where: { status: { not: 'refunded' } }, select: { id: true }, take: 1 },
@@ -912,17 +913,18 @@ export async function getOrderDetail(orderId: number, userId: number) {
   })
   if (!order) throw notFound('订单不存在')
   // 续费单行不进响应，只折叠为存在性布尔。
-  const { renewals, pricingSnapshot, ...orderRest } = order
-  const normalized = normalizeOrderStatus(order.status)
+  const { renewals, pricingSnapshot, review, merchant, afterSalesCases, ...orderRest } = order
+  const now = new Date()
   return {
-    ...serializeUserOrderDetail(orderRest),
+    ...serializeUserOrderDetail({ ...orderRest, merchant: buyerOrderMerchant(merchant) }),
     ...(pricingSnapshot ? { pricing: serializeSnapshotPricing(pricingSnapshot) } : {}),
     holdingPoints: order.holdingPoints ?? null,
     fulfillmentDeadline: order.fulfillmentDeadline ?? null,
     // P6c：预约日期（null = 非预约单）。
     bookingDate: order.bookingDate ?? null,
-    review: order.review ?? null,
-    canReview: !order.review && (normalized === 'delivered' || normalized === 'closed'),
+    review: review ? buyerReview(order, review, userId, now) : null,
+    canReview: canReview(order, userId),
+    reviewStatus: orderReviewStatus(review),
     // 已有未退款续费单——前端隐藏「续费」按钮（仅详情，列表行不带）。
     hasActiveRenewal: renewals.length > 0,
     // Which point sources paid for this order (null = pre-wallet order).
@@ -957,12 +959,24 @@ export async function getUserOrders(userId: number, page = 1, pageSize = 20, sta
   return queryUserOrders(buildUserOrderWhere(userId, status), page, pageSize)
 }
 
-async function queryUserOrders(where: Prisma.OrderWhereInput, page: number, pageSize: number, db: Prisma.TransactionClient = prisma) {
+function buyerOrderMerchant(merchant: { id: number; name: string } | null) {
+  return merchant ? { id: merchant.id, name: merchant.name } : null
+}
+
+async function queryUserOrders(
+  where: Prisma.OrderWhereInput,
+  page: number,
+  pageSize: number,
+  db: Prisma.TransactionClient = prisma,
+  reviewViewer?: { userId: number; now: Date },
+) {
   const orders = await db.order.findMany({
     where,
     include: {
-      merchant: { select: { id: true, name: true } },
+      ...reviewOrderEligibilityInclude,
+      merchant: { select: { id: true, name: true, userId: true } },
       product: { select: { id: true, name: true, icon: true, type: true, imageUrl: true, deliveryMode: true } },
+      review: { select: orderReviewSummarySelect },
       // P6a：列表带 expiresAt 供「已过期」徽标（内容字段照旧不进列表查询）。
       delivery: { select: { status: true, expiresAt: true } },
     },
@@ -970,12 +984,19 @@ async function queryUserOrders(where: Prisma.OrderWhereInput, page: number, page
     skip: (page - 1) * pageSize,
     take: pageSize,
   })
-  return orders.map(order => ({
-    ...serializeUserOrderList(order),
-    holdingPoints: order.holdingPoints ?? null,
-    // P6c：列表行透出预约日期供「预约单」标识（null = 非预约单）。
-    bookingDate: order.bookingDate ?? null,
-  }))
+  return orders.map(order => {
+    const { review, merchant, afterSalesCases, ...rest } = order
+    return {
+      ...serializeUserOrderList({ ...rest, merchant: buyerOrderMerchant(merchant) }),
+      holdingPoints: order.holdingPoints ?? null,
+      bookingDate: order.bookingDate ?? null,
+      ...(reviewViewer ? {
+        canReview: canReview(order, reviewViewer.userId),
+        reviewStatus: orderReviewStatus(review),
+        reviewSummary: review ? orderReviewSummary(order, review, reviewViewer.userId, reviewViewer.now) : null,
+      } : {}),
+    }
+  })
 }
 
 export async function getUserOrdersPage(userId: number, query: import('./schema.js').PagedOrdersQuery) {
@@ -992,10 +1013,18 @@ export async function getUserOrdersPage(userId: number, query: import('./schema.
   }
   const statuses = { active: ['pending', 'processing', 'disputed'], delivered: ['delivered', 'completed'], done: ['closed', 'refunded'] }
   return prisma.$transaction(async tx => {
+    const now = new Date()
     const groups = await tx.order.groupBy({ by: ['status'], where, _count: true })
     const count = (values?: string[]) => groups.reduce((sum, row) => sum + (!values || values.includes(row.status) ? row._count : 0), 0)
-    const counts = { all: count(), active: count(statuses.active), delivered: count(statuses.delivered), done: count(statuses.done) }
-    const items = await queryUserOrders({ ...where, ...(tab === 'all' ? {} : { status: { in: statuses[tab] } }) }, page, pageSize, tx)
+    const pending = { AND: [where, pendingReviewWhere(userId)] }
+    const counts = {
+      all: count(), active: count(statuses.active), delivered: count(statuses.delivered), done: count(statuses.done),
+      pendingReview: await tx.order.count({ where: pending }),
+    }
+    const tabWhere = tab === 'pendingReview' ? pending : {
+      ...where, ...(tab === 'all' ? {} : { status: { in: statuses[tab] } }),
+    }
+    const items = await queryUserOrders(tabWhere, page, pageSize, tx, { userId, now })
     return { items, total: counts[tab], counts, page, pageSize }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }

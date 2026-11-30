@@ -33,6 +33,7 @@ const Dashboard = lazy(() => import('./pages/merchant/Dashboard'))
 const ProductCreateWizard = lazy(() => import('./pages/merchant/ProductCreateWizard'))
 const ProductEditPage = lazy(() => import('./pages/merchant/ProductEditPage'))
 const WorkbenchPage = lazy(() => import('./pages/merchant/WorkbenchPage'))
+const MerchantReviewsPage = lazy(() => import('./pages/merchant/MerchantReviewsPage'))
 const ProductCreatePage = lazy(() => import('./pages/admin/ProductCreatePage'))
 const PortableRestoreSetupPage = lazy(() => import('./pages/PortableRestoreSetupPage'))
 const LegalDocumentPage = lazy(() => import('./pages/legal/LegalDocumentPage'))
@@ -218,6 +219,21 @@ export default function App() {
                         <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
                           <MerchantShell active="dashboard">
                             <WorkbenchPage />
+                          </MerchantShell>
+                        </RoleGuard>
+                      }
+                    />
+                    <Route
+                      path="/merchant/reviews"
+                      element={
+                        <RoleGuard
+                          allowedRoles={['merchant']}
+                          requireActiveMerchant
+                          merchantCapability="history.read"
+                          allowedMerchantStatuses={['active', 'suspended']}
+                        >
+                          <MerchantShell active="reviews">
+                            <MerchantReviewsPage />
                           </MerchantShell>
                         </RoleGuard>
                       }

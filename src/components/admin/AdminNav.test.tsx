@@ -21,7 +21,7 @@ describe('Phase 2B: AdminNav Component & Grouped Navigation', () => {
       },
       product_delivery: {
         title: '商品与交付',
-        items: ['products', 'faka', 'merchandising', 'catalogGovernance'],
+        items: ['products', 'faka', 'merchandising', 'catalogGovernance', 'reviews'],
       },
       user_risk: {
         title: '用户与风控',
@@ -49,7 +49,7 @@ describe('Phase 2B: AdminNav Component & Grouped Navigation', () => {
       }
     }
 
-    expect(totalRenderedItems).toBe(18)
+    expect(totalRenderedItems).toBe(19)
   })
 
   it('supports multi-expand disclosure on desktop with aria-expanded and aria-controls', () => {

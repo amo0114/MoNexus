@@ -1,11 +1,12 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { ArrowUpDown, Check, ChevronDown } from 'lucide-react'
 
-export type StoreSortKey = 'default' | 'sales' | 'price_asc' | 'price_desc'
+export type StoreSortKey = 'default' | 'sales' | 'rating_desc' | 'price_asc' | 'price_desc'
 
 const SORT_OPTIONS: ReadonlyArray<{ value: StoreSortKey; label: string; shortLabel: string }> = [
   { value: 'default', label: '综合推荐', shortLabel: '综合推荐' },
   { value: 'sales', label: '销量优先', shortLabel: '销量优先' },
+  { value: 'rating_desc', label: '好评优先', shortLabel: '好评优先' },
   { value: 'price_asc', label: '积分从低到高', shortLabel: '积分 ↑' },
   { value: 'price_desc', label: '积分从高到低', shortLabel: '积分 ↓' },
 ]

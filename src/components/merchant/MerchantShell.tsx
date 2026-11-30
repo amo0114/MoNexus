@@ -1,10 +1,12 @@
 import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BarChart3, DollarSign, FilePlus2, Headset, Megaphone, Package, Settings, ShoppingBag, Store } from 'lucide-react'
+import { BarChart3, DollarSign, FilePlus2, Headset, Megaphone, MessageSquareText, Package, Settings, ShoppingBag, Store } from 'lucide-react'
+import { useAuthStore } from '../../stores/authStore'
+import { canReadMerchantReviews } from '../../auth/merchantAccess'
 import MerchantReadOnlyBanner from './MerchantReadOnlyBanner'
 
 export type MerchantTabKey =
-  | 'dashboard' | 'products' | 'orders' | 'settlements' | 'profile' | 'operations' | 'promotions' | 'categoryApplications' | 'support'
+  | 'dashboard' | 'products' | 'orders' | 'reviews' | 'settlements' | 'profile' | 'operations' | 'promotions' | 'categoryApplications' | 'support'
 
 export interface MerchantTab {
   key: MerchantTabKey
@@ -18,6 +20,7 @@ export const MERCHANT_TABS: MerchantTab[] = [
   { key: 'dashboard', label: '概览', Icon: Store },
   { key: 'products', label: '商品管理', Icon: Package },
   { key: 'orders', label: '订单管理', Icon: ShoppingBag },
+  { key: 'reviews', label: '评价管理', Icon: MessageSquareText, path: '/merchant/reviews' },
   { key: 'settlements', label: '结算管理', Icon: DollarSign },
   { key: 'profile', label: '商家资料', Icon: Settings },
   { key: 'operations', label: '经营数据', Icon: BarChart3, path: '/merchant/dashboard' },
@@ -30,10 +33,14 @@ export const MERCHANT_TABS: MerchantTab[] = [
 export const MERCHANT_TAB_STATE = 'merchantTab'
 
 export function MerchantNav({ activeKey, onSelect }: { activeKey: MerchantTabKey | null; onSelect: (tab: MerchantTab) => void }) {
+  const user = useAuthStore((s) => s.user)
+  const visibleTabs = MERCHANT_TABS.filter((tab) => (
+    tab.key !== 'reviews' || canReadMerchantReviews(user)
+  ))
   return (
     <aside className="w-full lg:w-56 xl:w-60 flex-shrink-0 max-lg:sticky max-lg:top-[calc(var(--navbar-h)+var(--safe-top))] max-lg:z-20 max-lg:-mx-4 max-lg:px-4 max-lg:py-2 max-lg:bg-[color-mix(in_srgb,var(--color-background)_95%,transparent)] max-lg:backdrop-blur-md lg:sticky lg:top-[calc(var(--navbar-current-h)+1rem)] lg:self-start">
       <nav aria-label="商家中心" className="lg:card p-0 lg:p-2 flex lg:flex-col gap-1 overflow-x-auto hide-scrollbar scroll-fade-x">
-        {MERCHANT_TABS.map((tab) => {
+        {visibleTabs.map((tab) => {
           const active = tab.key === activeKey
           return (
             <button

@@ -5,7 +5,7 @@
  * - done（已结束）：已关闭 / 已退款
  */
 
-export type OrderListTab = 'all' | 'active' | 'delivered' | 'done'
+export type OrderListTab = 'all' | 'active' | 'delivered' | 'done' | 'pendingReview'
 
 const ACTIVE = new Set(['pending', 'processing', 'disputed'])
 const DELIVERED = new Set(['delivered', 'completed'])
@@ -20,18 +20,19 @@ export function isAttentionOrderStatus(status: string | null | undefined): boole
   return ACTIVE.has(normalizeBuyerOrderStatus(status))
 }
 
-export function orderListTabOf(status: string | null | undefined): Exclude<OrderListTab, 'all'> {
+export function orderListTabOf(status: string | null | undefined): Exclude<OrderListTab, 'all' | 'pendingReview'> {
   const s = normalizeBuyerOrderStatus(status)
   if (DELIVERED.has(s)) return 'delivered'
   if (DONE.has(s)) return 'done'
   return 'active'
 }
 
-export function filterOrdersByTab<T extends { status: string }>(
+export function filterOrdersByTab<T extends { status: string; canReview?: boolean }>(
   orders: T[],
   tab: OrderListTab
 ): T[] {
   if (tab === 'all') return orders
+  if (tab === 'pendingReview') return orders.filter(o => o.canReview === true)
   return orders.filter(o => orderListTabOf(o.status) === tab)
 }
 
@@ -50,5 +51,6 @@ export const ORDER_LIST_TABS: Array<{ id: OrderListTab; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'active', label: '进行中' },
   { id: 'delivered', label: '已交付' },
+  { id: 'pendingReview', label: '待评价' },
   { id: 'done', label: '已结束' },
 ]

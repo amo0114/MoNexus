@@ -1,10 +1,12 @@
 import api from './client'
 import type { ProductSummary as Product } from '../types/product'
+import type { Reputation } from '../domain/reviews'
 
 export interface ShopProfile {
   id: number
   name: string
   description: string | null
+  reputation?: Reputation | null
 }
 
 export interface ShopProductsPage {

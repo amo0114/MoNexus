@@ -17,6 +17,7 @@ import {
   FolderLock,
   HardDrive,
   Megaphone,
+  MessageSquareWarning,
   Settings,
   DatabaseBackup,
   FileSpreadsheet,
@@ -47,6 +48,7 @@ export type AdminTab =
   | 'storage'
   | 'merchandising'
   | 'catalogGovernance'
+  | 'reviews'
   | 'recharge'
   | 'walletIntegrity'
   | 'exports'
@@ -95,6 +97,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
       { id: 'faka', label: '自动开通任务', icon: Cable },
       { id: 'merchandising', label: '营销与陈列', icon: ShoppingBag },
       { id: 'catalogGovernance', label: '目录治理', icon: Tags },
+      { id: 'reviews', label: '评价治理', icon: MessageSquareWarning },
     ],
   },
   {

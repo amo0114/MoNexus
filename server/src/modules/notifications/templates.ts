@@ -320,6 +320,38 @@ export function isSensitivePayloadKey(key: string): boolean {
   return SENSITIVE_PAYLOAD_KEYS.has(key)
 }
 
+const reviewNotificationCopy = {
+  'review.created_merchant': ['merchant', 'info', '收到新评价', '买家发布了一条评价，可前往评价管理查看。'],
+  'review.followup_merchant': ['merchant', 'info', '收到新追评', '买家追加了使用体验，可前往评价管理查看。'],
+  'review.replied_buyer': ['user', 'info', '商家回复了你的评价', '你可以在订单评价中查看商家回复。'],
+  'review.hidden_buyer': ['user', 'warning', '你的评价已被隐藏', '平台已处理这条评价，可在订单中查看原因。'],
+  'review.restored_buyer': ['user', 'info', '你的评价已恢复', '这条评价已恢复展示。'],
+  'review.followup_hidden_buyer': ['user', 'warning', '你的追评已被隐藏', '平台已处理这条追评，可在订单中查看原因。'],
+  'review.followup_restored_buyer': ['user', 'info', '你的追评已恢复', '平台已恢复这条追评，可在订单中查看原因。'],
+  'review.reply_hidden_merchant': ['merchant', 'warning', '你的回复已被隐藏', '平台已处理这条回复，可前往评价管理查看。'],
+  'review.reply_restored_merchant': ['merchant', 'info', '你的回复已恢复', '平台已恢复这条回复，可前往评价管理查看。'],
+} as const
+
+export type ReviewNotificationType = keyof typeof reviewNotificationCopy
+
+export function renderReviewNotification(eventType: ReviewNotificationType, reviewId: number) {
+  if (!Number.isSafeInteger(reviewId) || reviewId <= 0) {
+    throw new Error('renderReviewNotification requires a positive reviewId')
+  }
+  const [recipientRole, level, title, body] = reviewNotificationCopy[eventType]
+  return {
+    recipientRole,
+    category: 'order',
+    title,
+    body,
+    level,
+    payload: { reviewId },
+    deeplink: recipientRole === 'merchant'
+      ? `/merchant/reviews?focus=${reviewId}`
+      : `/orders?focusReview=${reviewId}`,
+  }
+}
+
 const SUPPORT_CATEGORY_COPY: Record<string, string> = {
   account: '账号与登录',
   recharge: '充值与支付',
