@@ -25,6 +25,7 @@ vi.mock('../components/admin/AbuseProtectionPanel', () => ({ default: () => <div
 vi.mock('../components/admin/AdminStoragePanel', () => ({ default: () => <div data-testid="panel-AdminStoragePanel" /> }))
 vi.mock('../components/merchandising/AdminMerchandisingPage', () => ({ default: () => <div data-testid="panel-AdminMerchandisingPage" /> }))
 vi.mock('../components/catalog/AdminCategoryManager', () => ({ default: () => <div data-testid="panel-AdminCategoryManager" /> }))
+vi.mock('../components/admin/AdminReviewPanel', () => ({ default: () => <div data-testid="panel-AdminReviewPanel" /> }))
 vi.mock('../components/admin/recharge/AdminRechargePage', () => ({ default: () => <div data-testid="panel-AdminRechargePage" /> }))
 vi.mock('../components/admin/AdminConfigPanel', () => ({ default: () => <div data-testid="panel-AdminConfigPanel" /> }))
 vi.mock('../components/admin/governance/WalletIntegrityPanel', () => ({ default: () => <div data-testid="panel-WalletIntegrityPanel" /> }))

@@ -217,7 +217,13 @@ export async function cancelOrder(id: number): Promise<'cancelled' | 'pending'> 
 export interface OrderPage {
   items: UserOrderListItem[]
   total: number
-  counts: Record<import('../utils/orderAttention').OrderListTab, number>
+  counts: {
+    all: number
+    active: number
+    delivered: number
+    done: number
+    pendingReview?: number
+  }
   page: number
   pageSize: number
 }

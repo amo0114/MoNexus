@@ -6,6 +6,8 @@ import PointCoin from './ui/PointCoin'
 import {
   Copy,
   Check,
+  EyeOff,
+  MessageSquarePlus,
   Package,
   Store,
   Loader2,
@@ -24,6 +26,8 @@ import DeliveryContent from './DeliveryContent'
 import SafeImage from './ui/SafeImage'
 import StarRating from './ui/StarRating'
 import ReviewDialog from './ReviewDialog'
+import FollowUpDialog from './reviews/FollowUpDialog'
+import { moderationReasonLabel, REVIEW_TAG_MAP } from '../domain/reviews'
 import PurchaseModal from './PurchaseModal'
 import SuccessModal from './SuccessModal'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/Dialog'
@@ -39,8 +43,9 @@ interface OrderDetailModalProps {
   order: UserOrderDetail
   /** Owning auth session scope key. Defaults to the logged-in session at mount. */
   ownerSessionKey?: string | null
+  initialReviewModal?: 'review' | 'followUp' | null
   onClose: () => void
-  /** Called after a successful dispute/close so the parent can reload lists. */
+  /** Called after a successful dispute/close/review mutation so the parent can reload lists. */
   onUpdated?: () => void
 }
 
@@ -146,7 +151,7 @@ function paymentSourceText(composition: UserOrderDetail['paymentComposition']): 
   return parts.length > 1 || (parts.length === 1 && !other) ? parts.join('，') : null
 }
 
-export default function OrderDetailModal({ order: initialOrder, ownerSessionKey, onClose, onUpdated }: OrderDetailModalProps) {
+export default function OrderDetailModal({ order: initialOrder, ownerSessionKey, initialReviewModal = null, onClose, onUpdated }: OrderDetailModalProps) {
   const navigate = useNavigate()
   const isMobileViewport = useIsMobileViewport()
   const showToast = useAppStore((s) => s.showToast)
@@ -172,8 +177,17 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
   const [loadingAction, setLoadingAction] = useState<OrderAction | null>(null)
   const actionPending = useRef(false)
   const [confirmAction, setConfirmAction] = useState<OrderAction | null>(null)
-  const [reviewOpen, setReviewOpen] = useState(false)
   const [review, setReview] = useState<OwnReview | null>(initialOrder.review ?? null)
+  const [reviewOpen, setReviewOpen] = useState(
+    () => initialReviewModal === 'review' && Boolean(initialOrder.canReview) && !initialOrder.review,
+  )
+  const [followUpOpen, setFollowUpOpen] = useState(
+    () => initialReviewModal === 'followUp' && initialOrder.review?.canFollowUp === true,
+  )
+
+  useEffect(() => {
+    setReview(initialOrder.review ?? null)
+  }, [initialOrder.review])
   const {
     renewInfo, renewLoading, renewSubmitting, renewSuccess,
     startRenew, handleRenewConfirm, closeRenewCheckout, closeRenewSuccess,
@@ -278,6 +292,14 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
   const progressEvents = (order.timeline ?? []).filter((e) => e.action === 'merchant.progress')
   const statusTimeline = (order.timeline ?? []).filter((e) => e.action !== 'merchant.progress')
   const canReview = !!order.canReview && !review
+  const canEditReview = Boolean(
+    review
+    && review.status === 'visible'
+    && (review.canEdit !== undefined
+      ? review.canEdit
+      : !review.editedAt && new Date(review.editableUntil) > new Date()),
+  )
+  const canFollowUpReview = Boolean(review && review.status === 'visible' && review.canFollowUp === true)
   const isRefunded = order.status === 'refunded'
   // P6a：订阅到期投影。expired 以服务端裁决为准，前端不自行推算。
   const subscriptionExpiresAt = order.delivery?.expiresAt ?? null
@@ -492,25 +514,140 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
           )}
 
           {review && (
-            <div className="px-1" data-testid="own-review">
-              <h3 className="font-heading text-sm font-bold text-[var(--color-text)] mb-2">我的评价</h3>
+            <div className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-background)] p-3.5 space-y-2.5" data-testid="own-review">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <h3 className="font-heading text-sm font-bold text-[var(--color-text)]">我的评价</h3>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  {review.isAnonymous && (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-0.5 text-[11px] text-[var(--color-text-muted)]">
+                      <EyeOff className="w-3 h-3" aria-hidden="true" />
+                      匿名
+                    </span>
+                  )}
+                  {review.refunded && (
+                    <span className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-0.5 text-[11px] text-[var(--color-text-muted)]">
+                      该订单已退款
+                    </span>
+                  )}
+                </div>
+              </div>
+
               {review.status === 'removed' ? (
-                <p className="text-xs text-[var(--color-text-muted)]">评价已被移除</p>
+                <div className="space-y-1">
+                  <div className="flex items-center gap-2">
+                    <StarRating value={review.rating} />
+                    <span className="text-xs font-medium text-[var(--color-danger-text)]">评价已被移除</span>
+                  </div>
+                  <p className="text-xs text-[var(--color-text-muted)]" data-testid="own-review-moderation-reason">
+                    原因：{moderationReasonLabel(review.moderationReasonCode)}
+                  </p>
+                </div>
               ) : (
                 <>
-                  <StarRating value={review.rating} />
-                  {review.comment && (
-                    <p className="mt-2 text-sm text-[var(--color-text)] whitespace-pre-wrap leading-relaxed">{review.comment}</p>
+                  <div className="flex items-center justify-between gap-2">
+                    <StarRating value={review.rating} />
+                    <span className="text-[11px] text-[var(--color-text-muted)]">
+                      {formatDate(review.createdAt)}
+                      {review.editedAt ? '（已修改）' : ''}
+                    </span>
+                  </div>
+
+                  {review.tagCodes && review.tagCodes.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {review.tagCodes.map((code) => {
+                        const meta = REVIEW_TAG_MAP[code]
+                        const negative = meta?.polarity === 'negative'
+                        return (
+                          <span
+                            key={code}
+                            className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                              negative
+                                ? 'border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger-text)]'
+                                : 'border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] text-[var(--color-primary)]'
+                            }`}
+                          >
+                            {meta?.label ?? code}
+                          </span>
+                        )
+                      })}
+                    </div>
                   )}
-                  {!review.editedAt && new Date(review.editableUntil) > new Date() && (
-                    <button
-                      type="button"
-                      onClick={() => setReviewOpen(true)}
-                      className="mt-2 min-h-[36px] text-xs text-[var(--color-primary)] hover:underline cursor-pointer"
-                      data-testid="review-edit-button"
+
+                  {review.comment && (
+                    <p className="text-sm text-[var(--color-text)] whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">
+                      {review.comment}
+                    </p>
+                  )}
+
+                  {review.followUp && (
+                    <div
+                      className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 space-y-1"
+                      data-testid="own-review-followup"
                     >
-                      修改评价（可修改至 {formatDate(review.editableUntil)}）
-                    </button>
+                      <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)]">
+                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-primary)]">
+                          <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                          我的追评
+                        </span>
+                        <span>{formatDate(review.followUp.createdAt)}</span>
+                      </div>
+                      {review.followUp.status === 'removed' ? (
+                        <p className="text-xs text-[var(--color-danger-text)]">
+                          追评已被隐藏（原因：{moderationReasonLabel(review.followUp.moderationReasonCode)}）
+                        </p>
+                      ) : (
+                        <p className="text-xs sm:text-sm text-[var(--color-text)] whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">
+                          {review.followUp.text}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
+                  {review.merchantReply && (
+                    <div
+                      className="rounded-xl border border-[var(--color-primary-border-subtle)] bg-[color-mix(in_srgb,var(--color-primary)_6%,var(--color-surface))] p-3 space-y-1"
+                      data-testid="own-review-merchant-reply"
+                    >
+                      <div className="flex items-center justify-between text-[11px] text-[var(--color-text-muted)]">
+                        <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-text)]">
+                          <Store className="w-3.5 h-3.5 text-[var(--color-primary)]" aria-hidden="true" />
+                          商家回复
+                        </span>
+                        <span>
+                          {formatDate(review.merchantReply.createdAt)}
+                          {review.merchantReply.editedAt ? '（已编辑）' : ''}
+                        </span>
+                      </div>
+                      <p className="text-xs sm:text-sm text-[var(--color-text)] whitespace-pre-wrap leading-relaxed [overflow-wrap:anywhere]">
+                        {review.merchantReply.text}
+                      </p>
+                    </div>
+                  )}
+
+                  {(canEditReview || canFollowUpReview) && (
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
+                      {canEditReview && (
+                        <button
+                          type="button"
+                          onClick={() => setReviewOpen(true)}
+                          className="min-h-[36px] text-xs font-medium text-[var(--color-primary)] hover:underline cursor-pointer"
+                          data-testid="review-edit-button"
+                        >
+                          修改评价（可修改至 {formatDate(review.editableUntil)}）
+                        </button>
+                      )}
+                      {canFollowUpReview && (
+                        <button
+                          type="button"
+                          onClick={() => setFollowUpOpen(true)}
+                          className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] px-3 text-xs font-semibold text-[var(--color-primary)] hover:bg-[var(--color-primary-tint-strong)] cursor-pointer"
+                          data-testid="review-followup-button"
+                        >
+                          <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                          写追评{review.followUpUntil ? `（截止 ${formatDate(review.followUpUntil)}）` : ''}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </>
               )}
@@ -655,9 +792,31 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
           open={reviewOpen}
           orderId={order.id}
           mode={review ? 'edit' : 'create'}
-          initial={review ? { rating: review.rating, comment: review.comment } : undefined}
+          initial={review ? {
+            rating: review.rating,
+            comment: review.comment,
+            isAnonymous: review.isAnonymous,
+            tagCodes: review.tagCodes,
+          } : undefined}
           onClose={() => setReviewOpen(false)}
-          onSaved={(saved) => { setReview(saved); setReviewOpen(false) }}
+          onSaved={(saved) => {
+            setReview(saved)
+            setReviewOpen(false)
+            onUpdated?.()
+          }}
+        />
+      )}
+
+      {followUpOpen && (
+        <FollowUpDialog
+          open={followUpOpen}
+          orderId={order.id}
+          onClose={() => setFollowUpOpen(false)}
+          onSaved={(saved) => {
+            setReview(saved)
+            setFollowUpOpen(false)
+            onUpdated?.()
+          }}
         />
       )}
     </Dialog>

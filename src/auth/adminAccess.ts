@@ -122,6 +122,12 @@ export const ADMIN_TAB_ACCESS = {
       write: ['catalog.write'],
     },
   },
+  reviews: {
+    entryAllOf: ['catalog.read'],
+    actions: {
+      moderate: ['catalog.write'],
+    },
+  },
   recharge: {
     entryAllOf: ['payments.read'],
     actions: {

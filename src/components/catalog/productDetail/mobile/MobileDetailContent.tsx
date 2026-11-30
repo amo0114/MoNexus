@@ -2,7 +2,6 @@ import type { ReactNode } from 'react'
 import { Headphones } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../../types/product'
 import { EMPTY_PRODUCT_DETAILS, type ProductTemplateDefinition } from '../../../../types/catalog'
-import StarRating from '../../../ui/StarRating'
 import RichTextHtml from '../../RichTextHtml'
 import ProductSpecSections, { titlesFromTemplate } from '../../ProductSpecSections'
 import ProductFaqAccordion from '../../ProductFaqAccordion'
@@ -117,18 +116,6 @@ export default function MobileDetailContent({
 
   return (
     <section className="pm-section pm-reviews" aria-label="用户评价">
-      <div className="pm-review-summary">
-        <div>
-          <strong>{product.ratingCount ? (product.ratingAvg ?? 0).toFixed(1) : '—'}</strong>
-          <span> / 5</span>
-          <StarRating value={product.ratingAvg ?? 0} />
-        </div>
-        <p>
-          {(product.ratingCount ?? 0).toLocaleString()} 条用户评价
-          <br />
-          <span>来自用户的使用反馈</span>
-        </p>
-      </div>
       {reviews}
     </section>
   )

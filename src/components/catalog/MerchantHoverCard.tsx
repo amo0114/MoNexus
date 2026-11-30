@@ -1,7 +1,8 @@
 import { useState, useRef, useEffect, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { Headphones, ShieldCheck, ShoppingBag, ChevronRight } from 'lucide-react'
+import { Headphones, ShieldCheck, ShoppingBag, ChevronRight, Star } from 'lucide-react'
 import type { ProductMerchant } from '../../types/product'
+import { formatPositiveRate } from '../../domain/reviews'
 import './MerchantHoverCard.css'
 
 interface MerchantHoverCardProps {
@@ -112,6 +113,19 @@ export default function MerchantHoverCard({
               <div className="pd-hovercard-name-row">
                 <h3>{merchant.name}</h3>
               </div>
+              {merchant.reputation && merchant.reputation.ratingCount > 0 && (
+                <div
+                  className="mt-1 flex items-center gap-1.5 text-xs text-[var(--color-text-muted)] tabular-nums"
+                  data-testid="merchant-hovercard-reputation"
+                >
+                  <Star className="w-3.5 h-3.5 star-filled shrink-0" aria-hidden="true" />
+                  <strong className="text-[var(--color-text)]">{merchant.reputation.ratingAvg.toFixed(1)}</strong>
+                  {merchant.reputation.positiveRate != null && (
+                    <span>好评率 {formatPositiveRate(merchant.reputation.positiveRate)}</span>
+                  )}
+                  <span>({merchant.reputation.ratingCount})</span>
+                </div>
+              )}
             </div>
           </div>
 

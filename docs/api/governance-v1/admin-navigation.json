@@ -257,6 +257,19 @@
       "notes": ""
     },
     {
+      "tab": "reviews",
+      "label": "评价治理",
+      "entryAllOf": [
+        "catalog.read"
+      ],
+      "actions": {
+        "moderate": [
+          "catalog.write"
+        ]
+      },
+      "notes": "评价列表与举报查询需要 catalog.read；隐藏/恢复主评、追评、商家回复及批量处置举报需要 catalog.write。"
+    },
+    {
       "tab": "recharge",
       "label": "充值支付",
       "entryAllOf": [
