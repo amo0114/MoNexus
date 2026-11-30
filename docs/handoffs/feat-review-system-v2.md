@@ -1,46 +1,45 @@
 # Handoff: feat-review-system-v2
 
-- 契约：[评价系统 v2 冻结契约](feat-review-system-v2.contract.md)
-- 写入负责人：Antigravity / Gemini（前端实施）
+- Spec / 契约：[`docs/handoffs/feat-review-system-v2.contract.md`](feat-review-system-v2.contract.md)
+- 审查记录：待独立审查（方案经 `gpt-6.2-astra (high, priority)` 两轮评审定稿）
+- 写入负责人：已完成前后端本地实施，待独立审查与 Owner 授权后续操作（2026-11-30）
 - 分支 / worktree：`feat/review-system-v2` / `/root/projects/MoNexus-new`
-- 分支基线：`develop@113e4fd06f7d5276438afa346f33b6e0c2231ea2`
-- 已验证后端提交：`5a8b3eaa65638841bfbd1dbe759e26fce0d026ef`
-- 隔离资源：`monexus_test_reviews_v2`，本地 PostgreSQL 14.24，Node 22.23.1，npm 10.9.8。后端测试串行，Redis 关闭。
+- Base：`origin/develop@113e4fd06f7d5276438afa346f33b6e0c2231ea2`
+- 已验证提交：
+  - 冻结契约与初始交接：`a5c791e`
+  - 后端实现（`gpt-6.2-sol high`）：`5a8b3eaa65638841bfbd1dbe759e26fce0d026ef`（交接提交 `b74cda95b42cf626ad82e77d8e0b387bb59d5dac`）
+  - 前端实现与治理导航同步（Antigravity / Gemini）：`e638ed028b7d1acacfe450f749bedee294b7f059`
+- 隔离资源：测试库 `monexus_test_reviews_v2`（本地 PostgreSQL 14.24，Node 22.23.1，npm 10.9.8；后端测试串行，Redis 关闭）
 
-## 后端交付
+## 已完成（附证据）
 
-- 新增评价、追评、回复、投票、举报、治理动作和账号限流的数据库约束。迁移从既有可见评价重算商品聚合，并保留旧移除评价及 `legacy_unspecified` 原因。
-- 买家订单、商品公开评价、社区互动、商家工作台和平台治理均已接入。已有履约的 `orders.existing.write` 权限继续由商家生命周期规则处理。评价回复在事务内锁定商家行复核 `active`。
-- 新增受众隔离的店铺口碑、商品端口碑和 `rating_desc` 游标排序。公开投影省略 `ratingSum`，JSON 响应边界也过滤既有整行投影携带的该字段。
-- 九种评价通知按契约写入固定文案、专用去重键和 deeplink。[OpenAPI](../superpowers/specs/monexus-api-openapi.json) 满足真实 HTTP 响应校验。
+### 后端交付（`gpt-6.2-sol high`，commit `5a8b3ea`）
+- Prisma schema 与增量迁移 `20261130120000_review_system_v2`：新增 `Review` 匿名/标签/有用数/双版本/治理字段、`Product.ratingSum`、`ReviewFollowUp`、`ReviewMerchantReply`、`ReviewHelpfulVote`、`ReviewReport`、`ReviewModerationAction`、`ReviewRateLimitBucket` 及 CHECK/UNIQUE/部分索引；精确回填存量商品聚合与历史 `removed` 的 `legacy_unspecified` 原因。
+- 共享领域层 `server/src/lib/reviews/{content,eligibility,projections,reputation}.ts` 与模块化服务 `server/src/modules/reviews/*`，实现统一资格谓词（含退款与历史自购排除）、敏感内容高置信拦截、PostgreSQL 原子账号级固定窗口限流桶、锁序约束与实时读撤回。
+- 订单页 `pendingReview` Tab / 计数 / `reviewSummary`、商品公开摘要与筛选排序、商城 `sort=rating_desc` 贝叶斯整数排序与游标绑定、受众隔离的店铺与商品商家 `reputation`、商家评价工作台与回复（含 `lifecycleGuard.ts` 精确状态校验）、管理员独立隐藏/恢复与举报批量决议、九类站内 `review.*` 通知、主 OpenAPI 补齐与真实 HTTP 契约校验。
+
+### 前端交付（Antigravity / Gemini，commit `e638ed0`）
+- 共享领域与 API 层：`src/domain/reviews.ts`、`src/api/reviews.ts`、`src/types/order.ts`、`src/types/product.ts`、`src/api/shops.ts`、`src/api/storeFeed.ts`、`src/utils/orderAttention.ts`。
+- 买家评价全链路：`src/components/ReviewDialog.tsx`（1–5 星 + 8 项体验标签限选 3 项 + 敏感内容提示 + 单向匿名开关与锁定态）、`src/components/reviews/FollowUpDialog.tsx`（90 天一次追评）、`src/components/reviews/ReportReviewDialog.tsx`（举报弹窗，隐私/卡密泄露优先高亮）、`src/components/OrderDetailModal.tsx`（完整展示标签/匿名/退款标记/追评/商家回复/平台隐藏原因与快捷弹窗）、`src/components/orders/BuyerOrderCard.tsx` 与 `src/pages/OrdersPage.tsx`（`待评价` Tab 与计数、卡片快捷「去评价」/「写追评」、通知直达 `?focusReview=<reviewId>` 优先解析 `GET /api/reviews/:id/own-order`）。
+- 公开评价、商城与口碑：`src/components/catalog/productDetail/ProductReviewSummaryCard.tsx`（总分、好评率、5–1 星可点击分布柱状图、多维筛选/SKU 规格筛选与 4 项排序）、`src/components/catalog/productDetail/ProductReviewList.tsx`（标签/规格/交付天数/退款标记/追评/商家回复/有用票切换/分目标举报）、`src/pages/ProductDetailPage.tsx`（登录切换 `authEpoch` 重拉 `helpfulByMe`）、`src/components/store/StoreSortMenu.tsx`（「好评优先」`rating_desc`）、`src/pages/ShopPage.tsx`、`src/components/catalog/MerchantHoverCard.tsx` 与 `src/components/catalog/productDetail/mobile/MobileMerchantSection.tsx`（店铺与商家实时口碑展示）。
+- 商家评价管理工作台：`src/pages/merchant/MerchantReviewsPage.tsx`、路由 `/merchant/reviews`（`src/App.tsx` + `src/components/merchant/MerchantShell.tsx`），提供 5 项 KPI、`?focus=<reviewId>` 通知直达与 404 安全提示、筛选搜索、公开回复与 7 天单次编辑、隐藏回复提示、买家评价举报。
+- 管理端评价治理与治理导航同步：`src/components/admin/AdminReviewPanel.tsx`（按 `catalog.read` / `catalog.write` 细粒度控制、多维筛选、主评/追评/商家回复独立隐藏与恢复、乐观并发 `expectedVersion`、举报队列优先排序与同目标同版本批量驳回/原子隐藏结案），同步更新 `docs/api/governance-v1/admin-navigation.json`、`docs/api/governance-v1/admin-permissions.md`、`src/auth/adminAccess.ts`、`src/components/admin/AdminNav.tsx`、`src/pages/AdminPage.tsx` 及访问控制测试。
 
 ## 验证记录
 
-测试使用 `DATABASE_URL="$TEST_DATABASE_URL"`、`TEST_DATABASE_URL`、`REDIS_ENABLED=false`、`API_RATE_LIMIT_MAX=3000`。迁移同时将 `DIRECT_URL` 指向同一测试库。原始连接串缺少 authority 主机并触发 Prisma `P1013`，验证在填入 `localhost` 占位后仍通过本地 Unix socket。首次 Prisma 生成触发了 dotenv 自动加载，随后使用临时预加载器排除仓库 dotenv 文件。
+| 命令 | 结果（exit code） | revision |
+|---|---|---|
+| `DATABASE_URL="$TEST_DATABASE_URL" DIRECT_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy`（含旧数据回填与重复部署验证） | `0` | `5a8b3ea` |
+| `npm --prefix server run db:generate` | `0` | `5a8b3ea` |
+| 后端三组定向回归（31 个测试文件、287 用例，含 `reviews` / `shops` / `openapi-contract` / `governance-v1` / `orders` / `products` / `merchant` / `notifications`） | `0`（287/287 passed） | `5a8b3ea` |
+| `npm run build`（前端类型检查 + Vite 构建） | `0` | `e638ed0` |
+| `npm --prefix server run build`（后端类型检查 + 构建校验） | `0` | `e638ed0` |
+| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | `0 / 0 / 0` | `e638ed0` |
+| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server test -- src/__tests__/governance-v1.test.ts src/modules/reviews/reviews.test.ts src/modules/reviews/review-v2.test.ts`（同步 `admin-navigation.json` 后联调复验） | `0`（3 files, 43/43 passed） | `e638ed0` |
+| `npm test`（全量前端 Vitest 单元/组件套件，含新增 4 组 v2 测试与 `tailwindVarOpacity` / `AdminPage.access` / `AdminNav` / `OrdersPage.session` / `ShopPage`） | `0`（248 files, 2000/2000 passed） | `e638ed0` |
 
-| 命令 | 退出码与证据 |
-|---|---|
-| `prisma migrate deploy --schema server/prisma/schema.prisma`（基线归档） | 0。基线 129 个迁移完成，用于装载旧评价数据夹具。 |
-| `DATABASE_URL="$TEST_DATABASE_URL" DIRECT_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy`（升级及重复部署） | 0 / 0。旧数据实测得到 `ratingSum=9, ratingCount=2, ratingAvg=4.5`，零评价与仅移除评价商品置零，旧移除原因正确。重复部署无待运行迁移。 |
-| `psql -X -h /var/run/postgresql -d monexus_test_reviews_v2 -v ON_ERROR_STOP=1`（旧数据断言） | 0。旧行默认值、历史移除原因和聚合全部符合契约。 |
-| `npm --prefix server run db:generate` | 0。Prisma Client 生成成功。 |
-| `npm --prefix server run build` | 0。TypeScript 与构建产物导入检查通过。 |
-| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | 0 / 0 / 0。22 个架构用例、架构及 OpenAPI 引用检查、2 个迁移安全用例通过。 |
-| `npm --prefix server test -- src/modules/reviews src/modules/shops/shops.test.ts src/__tests__/openapi-contract.test.ts src/__tests__/governance-v1.test.ts src/__tests__/orders.test.ts` | 0。8 文件、76 用例，含旧评价回归、回填 SQL 重复执行零变更、商家暂停行锁竞争、权限与 MFA、公开投影及实测 OpenAPI。 |
-| `npm --prefix server test -- src/modules/products/listOptions.test.ts src/modules/products/visibility.test.ts src/modules/products/public-fields.test.ts src/modules/products/publicAvailability.test.ts src/modules/orders/statusPolicy.test.ts src/__tests__/orders-attention-count.test.ts src/__tests__/merchant.test.ts src/__tests__/app-mount-order.test.ts` | 0。8 文件、72 用例。 |
-| `npm --prefix server test -- src/modules/notifications/__tests__ src/__tests__/runtime-notification-settings.test.ts src/__tests__/notification-remediation-concurrency.test.ts` | 0。15 文件、139 用例。 |
-
-31 个后端测试文件共 287 个用例通过。验证基于上述后端提交对应的工作树内容。仓库全量套件、真实 Redis 专项、浏览器 E2E 与 CI 留待后续验证。
-
-## 前端对接
-
-- `/orders/page?tab=pendingReview` 的计数受搜索条件影响。列表读取 `reviewSummary`，详情读取 `BuyerReview`。以 `canReview`、`canEdit`、`canFollowUp` 和 `reviewStatus` 控制操作入口。
-- 产品评价分页的 `summary` 始终是商品的未筛选汇总。切换登录身份后重新请求 `helpfulByMe`。商城 `rating_desc` 使用不透明游标，按既有 `PRODUCT_CURSOR_EXPIRED` 流程回到第一页。
-- 举报提交目标的 `contentVersion`。管理员治理提交目标的 `expectedVersion`，批量处置使用所选举报的 `targetContentVersion`。收到 `STATE_CONFLICT` 时刷新目标后重做选择。
-- 买家收到 `/orders?focusReview=<reviewId>` 后，以 `GET /api/reviews/:id/own-order` 取得订单 ID。商家使用 `/merchant/reviews?focus=<reviewId>`。通知 REST 业务 payload 只有 `reviewId`，SSE 携带安全通知信封和 deeplink。
-- 管理端导航的 `reviews` Tab 由前端同步 `admin-navigation.json`、`adminAccess.ts` 和访问回归测试。接口读取使用 `catalog.read`，治理写入使用 `catalog.write`。
+## 未运行 / 无法验证
+- 真实 Redis 开启态专项回归、Playwright 浏览器 E2E（如需要可按需在本地或 CI 带 `run-e2e` 标签执行）、后端全量 6 shard 套件与 GitHub Actions `CI OK` 门禁。
 
 ## 下一步
-
-- Antigravity / Gemini 接任写入负责人，执行冻结契约内的前端工作。
-- 独立审查与 GitHub Actions `CI OK` 是后续合并门禁。
+- 经 Owner 授权后，可执行独立审查（基于固定提交 SHA），随后推送 `feat/review-system-v2` 并发起指向 `develop` 的 PR。
