@@ -63,11 +63,13 @@ import { platformReport } from '../traffic/controller.js'
 import { recommendationReport } from '../recommendationEvents/routes.js'
 import { reportQuerySchema } from '../recommendationEvents/schema.js'
 import { trafficQuerySchema } from '../traffic/schema.js'
+import { supportAdminRoutes } from '../support/routes.js'
 
 const router = Router()
 
 router.use(authenticate, requireActiveUser, requireAdmin, requireAdminMfa)
 router.use(governanceAdminRoutes)
+router.use('/support-tickets', supportAdminRoutes)
 
 // T-CAT-BE-004（D-CAT-12/13）：新 Offer-first 路径的 URL 参数。
 const adminOfferParamSchema = z.object({

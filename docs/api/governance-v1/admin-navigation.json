@@ -1,6 +1,6 @@
 {
   "contractVersion": "governance-v1",
-  "revision": "1.0.3",
+  "revision": "1.0.4",
   "semantics": "entryAllOf 和 actions 各数组均为全部满足；actions 只描述该动作的附加检查，不授予隐含权限。旧版后台首次加载与新功能的 capability/feature 降级分开处理；capabilities 暂未返回时不得按 super 推断。服务端始终重新授权。",
   "tabs": [
     {
@@ -322,6 +322,19 @@
         ]
       },
       "notes": "另检查 features.exports；任务列表/下载仍按归属和当前种类读取权限验证。"
+    },
+    {
+      "tab": "support",
+      "label": "客服工单",
+      "entryAllOf": [
+        "support.read"
+      ],
+      "actions": {
+        "handle": [
+          "support.handle"
+        ]
+      },
+      "notes": "工单只承载对话、分派与计时；退款、解封等动作仍需对应模块权限。"
     }
   ]
 }

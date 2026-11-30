@@ -1,0 +1,332 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Headset, Loader2, RefreshCw } from 'lucide-react'
+import {
+  adminAssign,
+  adminClose,
+  adminReply,
+  adminResolve,
+  adminSetPriority,
+  getAdminTicket,
+  listAdminTickets,
+  listSupportAssignees,
+  type AdminTicketQuery,
+} from '../../api/support'
+import { getApiErrorMessage } from '../../api/error'
+import { useTabActions } from '../../auth/adminAccess'
+import { useAuthStore } from '../../stores/authStore'
+import { useAppStore } from '../../stores/appStore'
+import { IntentKey } from '../../utils/governance'
+import EmptyState from '../ui/EmptyState'
+import ErrorState from '../ui/ErrorState'
+import SideSheet from '../ui/SideSheet'
+import { TableSkeleton } from '../ui/Skeleton'
+import ReplyComposer from '../support/ReplyComposer'
+import TicketThread, { adminThread } from '../support/TicketThread'
+import { ADMIN_STATUS_LABELS, CATEGORY_LABELS, STATUS_TONE, categoryLabel, formatTime } from '../support/supportLabels'
+import type { AdminTicket, AdminTicketSummary, Page, Person } from '../../types/support'
+
+const PAGE_SIZE = 20
+const personLabel = (p: Person | null) => (p ? p.nickname || p.email : '未分派')
+
+export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
+  /** Opened once on mount (notification deeplink). */
+  initialTicketNo?: string | null
+  /** Lets the host refresh the nav badge after a change. */
+  onQueueChange?: () => void
+}) {
+  const [query, setQuery] = useState<AdminTicketQuery>({ status: 'active', assignee: 'all', page: 1, pageSize: PAGE_SIZE })
+  const [search, setSearch] = useState('')
+  const [data, setData] = useState<Page<AdminTicketSummary> | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [openNo, setOpenNo] = useState<string | null>(initialTicketNo ?? null)
+
+  const load = useCallback(async () => {
+    setError(null)
+    try {
+      setData(await listAdminTickets(query))
+    } catch (err) {
+      setError(getApiErrorMessage(err, '工单加载失败'))
+    }
+  }, [query])
+
+  useEffect(() => { void load() }, [load])
+
+  const update = (patch: Partial<AdminTicketQuery>) => setQuery((q) => ({ ...q, ...patch, page: patch.page ?? 1 }))
+  const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
+
+  return (
+    <div className="flex flex-col gap-4" data-testid="admin-support-panel">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="font-heading text-lg font-bold text-[var(--color-text)] flex items-center gap-2">
+          <Headset className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />客服工单
+        </h2>
+        <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => void load()}>
+          <RefreshCw className="w-4 h-4" aria-hidden="true" />刷新
+        </button>
+      </div>
+
+      <div className="flex flex-wrap gap-2 items-center text-sm">
+        <select aria-label="状态" className="input appearance-none cursor-pointer w-auto" value={query.status} onChange={(e) => update({ status: e.target.value })}>
+          <option value="active">未关闭</option>
+          <option value="open">待处理</option>
+          <option value="waiting_requester">等待用户</option>
+          <option value="resolved">已解决</option>
+          <option value="closed">已关闭</option>
+          <option value="all">全部</option>
+        </select>
+        <select aria-label="分派" className="input appearance-none cursor-pointer w-auto" value={query.assignee} onChange={(e) => update({ assignee: e.target.value as AdminTicketQuery['assignee'] })}>
+          <option value="all">全部处理人</option>
+          <option value="me">分派给我</option>
+          <option value="unassigned">未分派</option>
+        </select>
+        <select aria-label="类别" className="input appearance-none cursor-pointer w-auto" value={query.category ?? ''} onChange={(e) => update({ category: e.target.value || undefined })}>
+          <option value="">全部类别</option>
+          {Object.entries(CATEGORY_LABELS).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+        </select>
+        <select aria-label="发起身份" className="input appearance-none cursor-pointer w-auto" value={query.requesterRole ?? ''} onChange={(e) => update({ requesterRole: (e.target.value || undefined) as AdminTicketQuery['requesterRole'] })}>
+          <option value="">全部身份</option>
+          <option value="user">用户</option>
+          <option value="merchant">商家</option>
+        </select>
+        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          <input type="checkbox" checked={query.overdue === 'true'} onChange={(e) => update({ overdue: e.target.checked ? 'true' : undefined })} />
+          仅超时
+        </label>
+        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); update({ q: search.trim() || undefined }) }}>
+          <input className="input w-56" placeholder="工单号 / 发起人邮箱" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="搜索工单" />
+          <button type="submit" className="btn-secondary btn-sm">搜索</button>
+        </form>
+      </div>
+
+      {error ? (
+        <ErrorState title="工单加载失败" description={error} onRetry={load} />
+      ) : !data ? (
+        <TableSkeleton />
+      ) : data.items.length === 0 ? (
+        <EmptyState icon={Headset} title="没有符合条件的工单" compact />
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
+                <th className="py-2 pr-3 font-medium">工单</th>
+                <th className="py-2 pr-3 font-medium">发起人</th>
+                <th className="py-2 pr-3 font-medium">状态</th>
+                <th className="py-2 pr-3 font-medium">处理人</th>
+                <th className="py-2 font-medium">首次响应截止</th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.items.map((t) => (
+                <tr
+                  key={t.ticketNo}
+                  className="border-b border-[var(--color-border)] cursor-pointer hover:bg-[color-mix(in_srgb,var(--color-primary)_5%,transparent)]"
+                  onClick={() => setOpenNo(t.ticketNo)}
+                  data-testid="admin-support-row"
+                >
+                  <td className="py-2.5 pr-3 max-w-[280px]">
+                    <div className="font-semibold text-[var(--color-text)] truncate">
+                      {t.priority === 'high' && <span className="text-[var(--color-danger)]">[急] </span>}{t.subject}
+                    </div>
+                    <div className="text-xs text-[var(--color-text-muted)]">{categoryLabel(t.category)} · {t.ticketNo}</div>
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    <div className="truncate max-w-[200px]">{t.requester.email}</div>
+                    <div className="text-xs text-[var(--color-text-muted)]">{t.requesterRole === 'merchant' ? `商家 · ${t.merchant?.name ?? ''}` : '用户'}</div>
+                  </td>
+                  <td className="py-2.5 pr-3">
+                    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold whitespace-nowrap ${STATUS_TONE[t.status]}`}>{ADMIN_STATUS_LABELS[t.status]}</span>
+                  </td>
+                  <td className="py-2.5 pr-3 whitespace-nowrap">{personLabel(t.assignee)}</td>
+                  <td className={`py-2.5 whitespace-nowrap ${t.overdue ? 'text-[var(--color-danger)] font-semibold' : 'text-[var(--color-text-muted)]'}`}>
+                    {t.firstRespondedAt ? '已响应' : formatTime(t.firstResponseDueAt)}{t.overdue ? '（已超时）' : ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {data && pages > 1 && (
+        <div className="flex items-center justify-center gap-3 text-sm">
+          <button type="button" className="btn-secondary btn-sm" disabled={(query.page ?? 1) <= 1} onClick={() => update({ page: (query.page ?? 1) - 1 })}>上一页</button>
+          <span className="text-[var(--color-text-muted)]">{query.page ?? 1} / {pages}</span>
+          <button type="button" className="btn-secondary btn-sm" disabled={(query.page ?? 1) >= pages} onClick={() => update({ page: (query.page ?? 1) + 1 })}>下一页</button>
+        </div>
+      )}
+
+      <TicketSheet
+        ticketNo={openNo}
+        onClose={() => setOpenNo(null)}
+        onChanged={() => { void load(); onQueueChange?.() }}
+      />
+    </div>
+  )
+}
+
+function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null; onClose: () => void; onChanged: () => void }) {
+  const can = useTabActions('support')
+  const canHandle = can('handle')
+  const me = useAuthStore((s) => s.user)
+  const showToast = useAppStore((s) => s.showToast)
+  const [ticket, setTicket] = useState<AdminTicket | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [assignees, setAssignees] = useState<Person[]>([])
+  const [internal, setInternal] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [closeReason, setCloseReason] = useState('')
+  const [resolveNote, setResolveNote] = useState('')
+  const intents = useRef({ reply: new IntentKey(), command: new IntentKey() })
+
+  useEffect(() => {
+    setTicket(null)
+    setError(null)
+    if (!ticketNo) return
+    getAdminTicket(ticketNo).then(setTicket).catch((err) => setError(getApiErrorMessage(err, '工单加载失败')))
+    if (canHandle) listSupportAssignees().then(setAssignees).catch(() => setAssignees([]))
+  }, [ticketNo, canHandle])
+
+  async function command(intent: unknown, run: (key: string) => Promise<AdminTicket>, failure: string) {
+    setBusy(true)
+    try {
+      setTicket(await run(intents.current.command.for(intent)))
+      intents.current.command.reset()
+      onChanged()
+      return true
+    } catch (err) {
+      showToast(getApiErrorMessage(err, failure), 'error')
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function reply(body: string, files: File[]) {
+    if (!ticket) return false
+    try {
+      const key = intents.current.reply.for({ ticketNo: ticket.ticketNo, body, internal, files: files.map((f) => [f.name, f.size]) })
+      setTicket(await adminReply(ticket.ticketNo, { body, internal }, files, key))
+      intents.current.reply.reset()
+      onChanged()
+      return true
+    } catch (err) {
+      showToast(getApiErrorMessage(err, '发送失败'), 'error')
+      return false
+    }
+  }
+
+  const closed = ticket?.status === 'closed'
+  return (
+    <SideSheet
+      open={Boolean(ticketNo)}
+      onOpenChange={(open) => { if (!open) onClose() }}
+      title={ticket?.subject ?? '工单详情'}
+      description={ticket ? `${ticket.ticketNo} · ${categoryLabel(ticket.category)}` : undefined}
+      meta={ticket && <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`}>{ADMIN_STATUS_LABELS[ticket.status]}</span>}
+      locked={busy}
+      testId="admin-support-sheet"
+    >
+      {error ? (
+        <ErrorState title="工单加载失败" description={error} />
+      ) : !ticket ? (
+        <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin" aria-label="加载中" /></div>
+      ) : (
+        <div className="flex flex-col gap-5">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+            <dt className="text-[var(--color-text-muted)]">发起人</dt>
+            <dd className="break-all">{ticket.requester.email}{ticket.requester.nickname ? `（${ticket.requester.nickname}）` : ''} · #{ticket.requester.id}</dd>
+            {ticket.merchant && (<><dt className="text-[var(--color-text-muted)]">商家</dt><dd>{ticket.merchant.name}（{ticket.merchant.status}）</dd></>)}
+            {ticket.order && (
+              <>
+                <dt className="text-[var(--color-text-muted)]">关联订单</dt>
+                <dd>{ticket.order.orderNo ?? `#${ticket.order.id}`} · {ticket.order.productNameSnapshot ?? '商品'} · {ticket.order.status}</dd>
+              </>
+            )}
+            <dt className="text-[var(--color-text-muted)]">首次响应</dt>
+            <dd className={ticket.overdue ? 'text-[var(--color-danger)] font-semibold' : undefined}>
+              {ticket.firstRespondedAt ? `已于 ${formatTime(ticket.firstRespondedAt)} 响应` : `截止 ${formatTime(ticket.firstResponseDueAt)}${ticket.overdue ? '（已超时）' : ''}`}
+            </dd>
+          </dl>
+
+          {canHandle && !closed && (
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <select
+                aria-label="处理人"
+                className="input appearance-none cursor-pointer w-auto"
+                value={ticket.assignee?.id ?? ''}
+                disabled={busy}
+                onChange={(e) => {
+                  const id = e.target.value ? Number(e.target.value) : null
+                  void command({ assign: id, ticketNo: ticket.ticketNo }, (key) => adminAssign(ticket.ticketNo, id, key), '分派失败')
+                }}
+              >
+                <option value="">未分派</option>
+                {assignees.map((a) => <option key={a.id} value={a.id}>{personLabel(a)}</option>)}
+              </select>
+              {me && ticket.assignee?.id !== me.id && (
+                <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void command({ assign: me.id, ticketNo: ticket.ticketNo }, (key) => adminAssign(ticket.ticketNo, me.id, key), '分派失败')}>
+                  分派给我
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={busy}
+                onClick={() => {
+                  const priority = ticket.priority === 'high' ? 'normal' : 'high'
+                  void command({ priority, ticketNo: ticket.ticketNo }, (key) => adminSetPriority(ticket.ticketNo, priority, key), '修改失败')
+                }}
+              >
+                {ticket.priority === 'high' ? '取消加急' : '标记加急'}
+              </button>
+            </div>
+          )}
+
+          <TicketThread items={adminThread(ticket.messages)} scope="admin" ticketNo={ticket.ticketNo} />
+
+          {canHandle && !closed && (
+            <div className="flex flex-col gap-4 border-t border-[var(--color-border)] pt-4">
+              <ReplyComposer
+                onSubmit={reply}
+                submitLabel={internal ? '保存内部备注' : '回复用户'}
+                placeholder={internal ? '仅管理员可见' : '用户会收到通知'}
+                extra={(
+                  <label className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
+                    <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} />内部备注
+                  </label>
+                )}
+              />
+              {ticket.status !== 'resolved' && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <input className="input flex-1 min-w-[200px]" placeholder="解决说明（可选，用户可见）" value={resolveNote} maxLength={2000} onChange={(e) => setResolveNote(e.target.value)} />
+                  <button
+                    type="button"
+                    className="btn-tonal btn-sm"
+                    disabled={busy}
+                    onClick={async () => {
+                      const note = resolveNote.trim() || undefined
+                      if (await command({ resolve: note, ticketNo: ticket.ticketNo }, (key) => adminResolve(ticket.ticketNo, note, key), '操作失败')) setResolveNote('')
+                    }}
+                  >
+                    标记已解决
+                  </button>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-2">
+                <input className="input flex-1 min-w-[200px]" placeholder="关闭原因（仅管理员可见）" value={closeReason} maxLength={500} onChange={(e) => setCloseReason(e.target.value)} />
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  disabled={busy || !closeReason.trim()}
+                  onClick={() => void command({ close: closeReason.trim(), ticketNo: ticket.ticketNo }, (key) => adminClose(ticket.ticketNo, closeReason.trim(), key), '关闭失败')}
+                >
+                  关闭工单
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+    </SideSheet>
+  )
+}

@@ -39,6 +39,9 @@ const PortableRestoreSetupPage = lazy(() => import('./pages/PortableRestoreSetup
 const LegalDocumentPage = lazy(() => import('./pages/legal/LegalDocumentPage'))
 const CreditsPage = lazy(() => import('./pages/CreditsPage'))
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
+const SupportPage = lazy(() => import('./pages/SupportPage'))
+const SupportNewPage = lazy(() => import('./pages/SupportNewPage'))
+const SupportTicketPage = lazy(() => import('./pages/SupportTicketPage'))
 const OrdersPage = lazy(() => import('./pages/OrdersPage'))
 const RechargePage = lazy(() => import('./pages/RechargePage'))
 
@@ -151,6 +154,9 @@ export default function App() {
                     <Route path="/recharge" element={<RechargePage />} />
                     <Route path="/orders" element={<OrdersPage />} />
                     <Route path="/notifications" element={<NotificationsPage />} />
+                    <Route path="/support" element={<SupportPage />} />
+                    <Route path="/support/new" element={<SupportNewPage />} />
+                    <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
                     <Route path="/leaderboard" element={<LeaderboardPage />} />
                     <Route
                       path="/admin"

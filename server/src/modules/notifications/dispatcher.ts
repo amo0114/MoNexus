@@ -9,7 +9,14 @@ import { notificationCreatedCounter } from '../../lib/metrics.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValues } from '../../lib/systemConfig.js'
-import { renderNotification, renderReviewNotification, type NotificationRenderContext, type ReviewNotificationType } from './templates.js'
+import {
+  renderNotification,
+  renderReviewNotification,
+  renderSupportNotification,
+  type NotificationRenderContext,
+  type NotificationTemplate,
+  type ReviewNotificationType,
+} from './templates.js'
 import { NOTIFICATION_REALTIME_CHANNEL } from './realtime/constants.js'
 import { serializePgPayload, serializeReadPgPayload } from './realtime/protocol.js'
 
@@ -178,6 +185,110 @@ async function prepareNotification(event: NotificationEvent | ReviewNotification
   }
 }
 
+export type SupportNotificationType =
+  | 'support.replied_requester'
+  | 'support.resolved_requester'
+  | 'support.requester_replied_admin'
+  | 'support.assigned_admin'
+
+export type SupportNotificationEvent = {
+  type: SupportNotificationType
+  recipientUserId: number
+  recipientRole: NotificationRecipientRole
+  ticket: { id: number; ticketNo: string; category: string; orderId: number | null; merchantId: number | null }
+  /** The message that caused the notification; repeated replies notify again. */
+  messageId: number
+}
+
+type NotificationRow = {
+  recipientUserId: number
+  recipientRole: NotificationRecipientRole
+  eventType: string
+  template: NotificationTemplate
+  dedupeKey: string
+  relatedOrderId: number | null
+  relatedMerchantId: number | null
+}
+
+async function notificationsEnabled(tx: NotificationWriter) {
+  const settings = await getSystemConfigValues(
+    ['notificationEnabled', 'notificationExpiryDays'],
+    tx.systemConfig ? { systemConfig: tx.systemConfig } : undefined,
+  )
+  return settings.notificationEnabled === 1 ? settings.notificationExpiryDays : null
+}
+
+async function persistNotification(row: NotificationRow, expiryDays: number, tx: NotificationWriter, logContext: Record<string, unknown>) {
+  const { template, dedupeKey } = row
+  const result = await tx.notification.createMany({
+    data: [{
+      recipientUserId: row.recipientUserId,
+      recipientRole: row.recipientRole,
+      eventType: row.eventType,
+      category: template.category,
+      title: template.title,
+      body: template.body,
+      payload: template.payload as Prisma.InputJsonValue,
+      deeplink: template.deeplink,
+      level: template.level,
+      status: 'unread',
+      dedupeKey,
+      relatedOrderId: row.relatedOrderId,
+      relatedMerchantId: row.relatedMerchantId,
+      expiresAt: expiresAtFromConfig(expiryDays),
+    }],
+    skipDuplicates: true,
+  })
+
+  if (result.count === 0) {
+    logger.warn({
+      event: 'notification.duplicate',
+      eventType: row.eventType,
+      dedupeKey,
+      recipientUserId: row.recipientUserId,
+    }, 'Duplicate notification skipped')
+    return
+  }
+  // SPEC-NOTIFY-RT-001: resolve the new row's id by composite unique key (D-RT-03).
+  const created = await tx.notification.findFirst({
+    where: { recipientUserId: row.recipientUserId, eventType: row.eventType, dedupeKey },
+    select: { id: true },
+  })
+  if (!created) {
+    logger.warn({
+      event: 'notification.missing_id',
+      eventType: row.eventType,
+      dedupeKey,
+      recipientUserId: row.recipientUserId,
+    }, 'Could not resolve notification id after insert; skipping realtime hint')
+    return
+  }
+
+  // D-RT-03 / NRT-003: same transaction, parameterized pg_notify on the static
+  // channel. Any SQL failure propagates so business write + Notification + hint
+  // roll back together. Never catch/defer/run-after-commit.
+  if (config.notificationRealtime.enabled) {
+    const payload = serializePgPayload(created.id, row.recipientUserId)
+    // Called as a method on tx so Prisma keeps its internal `this` binding.
+    // ::text cast avoids Prisma's inability to deserialize a void column.
+    await tx.$queryRaw`SELECT pg_notify(${NOTIFICATION_REALTIME_CHANNEL}, ${payload})::text AS result`
+  }
+
+  notificationCreatedCounter.inc({
+    event_type: row.eventType,
+    recipient_role: row.recipientRole,
+  })
+
+  logger.info({
+    event: 'notification.created',
+    eventType: row.eventType,
+    recipientUserId: row.recipientUserId,
+    notificationId: created.id,
+    ...logContext,
+    dedupeKey,
+  }, 'Notification created')
+}
+
 export class NotificationDispatcher {
   /**
    * Phase 1: sync write inside the caller's transaction.
@@ -185,11 +296,8 @@ export class NotificationDispatcher {
    * Duplicate (recipient, eventType, dedupeKey) is ignored (NTF-02).
    */
   static async emit(event: NotificationEvent | ReviewNotificationEvent, tx: NotificationWriter): Promise<void> {
-    const settings = await getSystemConfigValues(
-      ['notificationEnabled', 'notificationExpiryDays'],
-      tx.systemConfig ? { systemConfig: tx.systemConfig } : undefined,
-    )
-    if (settings.notificationEnabled !== 1) return
+    const expiryDays = await notificationsEnabled(tx)
+    if (expiryDays === null) return
 
     if (!Number.isInteger(event.recipientUserId) || event.recipientUserId <= 0) {
       return
@@ -198,72 +306,31 @@ export class NotificationDispatcher {
     const { template, recipientRole, dedupeKey, relatedOrderId, relatedMerchantId } =
       await prepareNotification(event, tx)
 
-    const result = await tx.notification.createMany({
-      data: [{
-        recipientUserId: event.recipientUserId,
-        recipientRole,
-        eventType: event.type,
-        category: template.category,
-        title: template.title,
-        body: template.body,
-        payload: template.payload as Prisma.InputJsonValue,
-        deeplink: template.deeplink,
-        level: template.level,
-        status: 'unread',
-        dedupeKey,
-        relatedOrderId,
-        relatedMerchantId,
-        expiresAt: expiresAtFromConfig(settings.notificationExpiryDays),
-      }],
-      skipDuplicates: true,
-    })
-
-    if (result.count === 0) {
-      logger.warn({
-        event: 'notification.duplicate',
-        eventType: event.type,
-        dedupeKey,
-        recipientUserId: event.recipientUserId,
-      }, 'Duplicate notification skipped')
-      return
-    }
-    // SPEC-NOTIFY-RT-001: resolve the new row's id by composite unique key (D-RT-03).
-    const created = await tx.notification.findFirst({
-      where: { recipientUserId: event.recipientUserId, eventType: event.type, dedupeKey },
-      select: { id: true },
-    })
-    if (!created) {
-      logger.warn({
-        event: 'notification.missing_id',
-        eventType: event.type,
-        dedupeKey,
-        recipientUserId: event.recipientUserId,
-      }, 'Could not resolve notification id after insert; skipping realtime hint')
-      return
-    }
-
-    // D-RT-03 / NRT-003: same transaction, parameterized pg_notify on the static
-    // channel. Any SQL failure propagates so business write + Notification + hint
-    // roll back together. Never catch/defer/run-after-commit.
-    if (config.notificationRealtime.enabled) {
-      const payload = serializePgPayload(created.id, event.recipientUserId)
-      // Called as a method on tx so Prisma keeps its internal `this` binding.
-      // ::text cast avoids Prisma's inability to deserialize a void column.
-      await tx.$queryRaw`SELECT pg_notify(${NOTIFICATION_REALTIME_CHANNEL}, ${payload})::text AS result`
-    }
-
-    notificationCreatedCounter.inc({
-      event_type: event.type,
-      recipient_role: recipientRole,
-    })
-
-    logger.info({
-      event: 'notification.created',
-      eventType: event.type,
+    await persistNotification({
       recipientUserId: event.recipientUserId,
-      notificationId: created.id,
-      ...('order' in event ? { orderId: event.order.id, orderNo: event.order.orderNo } : {}),
+      recipientRole,
+      eventType: event.type,
+      template,
       dedupeKey,
-    }, 'Notification created')
+      relatedOrderId,
+      relatedMerchantId,
+    }, expiryDays, tx, 'order' in event ? { orderId: event.order.id, orderNo: event.order.orderNo } : { reviewId: event.reviewId })
+  }
+
+  /** Support-ticket events share the order path's switch, dedupe, expiry and realtime hint. */
+  static async emitSupport(event: SupportNotificationEvent, tx: NotificationWriter): Promise<void> {
+    const expiryDays = await notificationsEnabled(tx)
+    if (expiryDays === null) return
+    if (!Number.isInteger(event.recipientUserId) || event.recipientUserId <= 0) return
+
+    await persistNotification({
+      recipientUserId: event.recipientUserId,
+      recipientRole: event.recipientRole,
+      eventType: event.type,
+      template: renderSupportNotification(event.type, event.ticket),
+      dedupeKey: `ticket:${event.ticket.id}:${event.type}:${event.messageId}`,
+      relatedOrderId: event.ticket.orderId,
+      relatedMerchantId: event.ticket.merchantId,
+    }, expiryDays, tx, { ticketId: event.ticket.id })
   }
 }

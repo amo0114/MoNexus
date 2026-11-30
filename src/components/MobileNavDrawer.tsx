@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Menu, X, Coins, User, ShieldCheck, Store, Clock, XCircle,
-  AlertTriangle, Plus, Home, Trophy, Package, Wallet, CalendarCheck,
+  AlertTriangle, Plus, Home, Trophy, Package, Wallet, CalendarCheck, Headset,
 } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
@@ -174,6 +174,16 @@ export default function MobileNavDrawer() {
                   {orderAttentionCount > 99 ? '99+' : orderAttentionCount}
                 </span>
               )}
+            </button>
+            )}
+            {user && (
+            <button
+              className={`${ROW} text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] active:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)]`}
+              onClick={() => go('/support')}
+              data-testid="drawer-support"
+            >
+              <Headset className="w-4 h-4 text-[var(--color-text-muted)]" />
+              我的工单
             </button>
             )}
             {user ? (
