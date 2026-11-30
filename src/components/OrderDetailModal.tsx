@@ -27,7 +27,7 @@ import SafeImage from './ui/SafeImage'
 import StarRating from './ui/StarRating'
 import ReviewDialog from './ReviewDialog'
 import FollowUpDialog from './reviews/FollowUpDialog'
-import { moderationReasonLabel, REVIEW_TAG_MAP } from '../domain/reviews'
+import { moderationReasonLabel, REVIEW_TAG_MAP, type ReviewTagCode } from '../domain/reviews'
 import PurchaseModal from './PurchaseModal'
 import SuccessModal from './SuccessModal'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/Dialog'
@@ -151,6 +151,18 @@ function paymentSourceText(composition: UserOrderDetail['paymentComposition']): 
   return parts.length > 1 || (parts.length === 1 && !other) ? parts.join('，') : null
 }
 
+type ReviewDialogState =
+  | { mode: 'create'; initial?: undefined }
+  | {
+      mode: 'edit'
+      initial: {
+        rating: number
+        comment: string | null
+        isAnonymous?: boolean
+        tagCodes?: ReviewTagCode[]
+      }
+    }
+
 export default function OrderDetailModal({ order: initialOrder, ownerSessionKey, initialReviewModal = null, onClose, onUpdated }: OrderDetailModalProps) {
   const navigate = useNavigate()
   const isMobileViewport = useIsMobileViewport()
@@ -178,8 +190,12 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
   const actionPending = useRef(false)
   const [confirmAction, setConfirmAction] = useState<OrderAction | null>(null)
   const [review, setReview] = useState<OwnReview | null>(initialOrder.review ?? null)
-  const [reviewOpen, setReviewOpen] = useState(
-    () => initialReviewModal === 'review' && Boolean(initialOrder.canReview) && !initialOrder.review,
+  // Lock create/edit intent & initial values at the moment the dialog opens so a background
+  // order refresh never silently turns an in-progress new review into an edit (PUT).
+  const [reviewDialogState, setReviewDialogState] = useState<ReviewDialogState | null>(
+    () => (initialReviewModal === 'review' && Boolean(initialOrder.canReview) && !initialOrder.review
+      ? { mode: 'create' }
+      : null),
   )
   const [followUpOpen, setFollowUpOpen] = useState(
     () => initialReviewModal === 'followUp' && initialOrder.review?.canFollowUp === true,
@@ -353,7 +369,7 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
     stageActions.push({ key: 'reject_remedy', label: '拒绝，交给平台裁决', testId: 'order-reject-remedy', onClick: () => setConfirmAction('reject_remedy'), pending: loadingAction === 'reject_remedy' })
     stageActions.push({ key: 'accept_remedy', label: '接受方案', primary: true, testId: 'order-accept-remedy', onClick: () => setConfirmAction('accept_remedy'), pending: loadingAction === 'accept_remedy' })
   }
-  if (canReview) stageActions.push({ key: 'review', label: '评价商品', testId: 'review-create-button', onClick: () => setReviewOpen(true) })
+  if (canReview) stageActions.push({ key: 'review', label: '评价商品', testId: 'review-create-button', onClick: () => setReviewDialogState({ mode: 'create' }) })
 
   const actionButtonClass = (a: StageAction) => `min-h-[44px] px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed ${
     a.primary
@@ -629,7 +645,17 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
                       {canEditReview && (
                         <button
                           type="button"
-                          onClick={() => setReviewOpen(true)}
+                          onClick={() =>
+                            setReviewDialogState({
+                              mode: 'edit',
+                              initial: {
+                                rating: review.rating,
+                                comment: review.comment,
+                                isAnonymous: review.isAnonymous,
+                                tagCodes: review.tagCodes,
+                              },
+                            })
+                          }
                           className="min-h-[36px] text-xs font-medium text-[var(--color-primary)] hover:underline cursor-pointer"
                           data-testid="review-edit-button"
                         >
@@ -799,21 +825,17 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
         />
       )}
 
-      {reviewOpen && (
+      {reviewDialogState && (
         <ReviewDialog
-          open={reviewOpen}
+          open
           orderId={order.id}
-          mode={review ? 'edit' : 'create'}
-          initial={review ? {
-            rating: review.rating,
-            comment: review.comment,
-            isAnonymous: review.isAnonymous,
-            tagCodes: review.tagCodes,
-          } : undefined}
-          onClose={() => setReviewOpen(false)}
+          mode={reviewDialogState.mode}
+          initial={reviewDialogState.initial}
+          externalReviewPublished={reviewDialogState.mode === 'create' && review !== null}
+          onClose={() => setReviewDialogState(null)}
           onSaved={(saved) => {
             setReview(saved)
-            setReviewOpen(false)
+            setReviewDialogState(null)
             onUpdated?.()
           }}
         />

@@ -465,7 +465,15 @@ describe('review moderation and report versions', () => {
       }),
     ])
 
-    // Restoring produces a restore action which must NOT appear as a linkable hide action or be accepted for actioned resolution
+    // Restore with non-empty reportIds MUST fail 409 without mutating content or reports
+    const restoreWithReports = await api.post(review.adminPath + '/moderation').set(admin.auth).send({
+      target: 'review', expectedVersion: 3, action: 'restore', reasonCode: 'mistake_or_appeal', reportIds: [r3.body.id],
+    }).expect(409)
+    expect(restoreWithReports.body.error.code).toBe('STATE_CONFLICT')
+    expect(await prisma.review.findUniqueOrThrow({ where: { id: review.id } })).toMatchObject({ status: 'removed', version: 3 })
+    expect(await prisma.reviewReport.findUniqueOrThrow({ where: { id: r3.body.id } })).toMatchObject({ status: 'pending', moderationActionId: null })
+
+    // Restoring without reportIds succeeds and must NOT appear as a linkable hide action or be accepted for actioned resolution
     const restored = await api.post(review.adminPath + '/moderation').set(admin.auth).send({
       target: 'review', expectedVersion: 3, action: 'restore', reasonCode: 'mistake_or_appeal',
     }).expect(200)
@@ -487,5 +495,50 @@ describe('review moderation and report versions', () => {
     const logs = await prisma.adminLog.findMany({ where: { targetType: 'review', targetId: review.id } })
     expect(JSON.stringify(logs)).not.toContain('仅供审核备注')
     expect(JSON.stringify(logs)).not.toContain('reporterUserId')
+  })
+
+  it('guarantees linkable hide actions per (target, targetContentVersion) even when newer versions exceed 100 hides', async () => {
+    const f = await reviewFixture()
+    const review = await seedReview(f)
+    const reporter = await reviewAccount('v1-reporter')
+    const admin = await reviewAccount('v1-report-admin', 'admin')
+    const v1Report = await api.post(review.path + '/reports').set(reporter.auth).send({
+      target: 'review', contentVersion: 1, reasonCode: 'spam',
+    }).expect(201)
+    const v1Hide = await api.post(review.adminPath + '/moderation').set(admin.auth).send({
+      target: 'review', expectedVersion: 1, action: 'hide', reasonCode: policyReason,
+    }).expect(200)
+    await api.post(review.adminPath + '/moderation').set(admin.auth).send({
+      target: 'review', expectedVersion: 2, action: 'restore', reasonCode: 'mistake_or_appeal',
+    }).expect(200)
+    await api.put(f.orderPath + '/review').set(f.buyer.auth).send({ rating: 5, comment: '修改为 v2' }).expect(200)
+
+    // Seed 105 newer v2 hide moderation actions directly to simulate heavy v2 moderation history
+    const baseTime = Date.now()
+    await prisma.reviewModerationAction.createMany({
+      data: Array.from({ length: 105 }, (_, i) => ({
+        reviewId: review.id,
+        target: 'review' as const,
+        targetContentVersion: 2,
+        fromVersion: 10 + i,
+        toVersion: 11 + i,
+        action: 'hide' as const,
+        reasonCode: 'policy_violation' as const,
+        actorUserId: admin.user.id,
+        createdAt: new Date(baseTime + (i + 1) * 1000),
+      })),
+    })
+
+    // Querying reports with the v1 pending report MUST still include v1Hide
+    const res = await api.get(review.adminPath + '/reports').set(admin.auth).query({ status: 'pending' }).expect(200)
+    expect(res.body.items.map((row: { id: number }) => row.id)).toEqual([v1Report.body.id])
+    expect(res.body.moderationActions).toEqual([
+      expect.objectContaining({ id: v1Hide.body.actionId, target: 'review', targetContentVersion: 1, action: 'hide' }),
+    ])
+    // And resolving the v1 report using that returned hide action succeeds
+    await api.post(review.adminPath + '/reports/resolve').set(admin.auth).send({
+      ids: [v1Report.body.id], target: 'review', targetContentVersion: 1, decision: 'actioned',
+      reasonCode: policyReason, moderationActionId: v1Hide.body.actionId,
+    }).expect(200)
   })
 })

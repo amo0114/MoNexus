@@ -174,7 +174,7 @@ describe('OpenAPI product creation contract', () => {
 })
 
 describe('OpenAPI review v2 contract', () => {
-  it('uses OpenAPI 3.0.3 valid nullable schemas with no $ref siblings across review and order-review DTOs', () => {
+  it('uses OpenAPI 3.0.3 valid nullable schemas with no $ref siblings or typeless nullable across review and order-review DTOs', () => {
     const spec = getOpenApiSpec()
     const seen = new Set<string>()
     const violations: string[] = []
@@ -185,9 +185,12 @@ describe('OpenAPI review v2 contract', () => {
       }
       if (!node || typeof node !== 'object') return
       const obj = node as Record<string, unknown>
+      if (obj.nullable === true && !('type' in obj)) {
+        violations.push(`typeless-nullable:${path}`)
+      }
       if (typeof obj.$ref === 'string') {
         if (Object.keys(obj).length > 1) {
-          violations.push(`${path}: ${Object.keys(obj).join(',')}`)
+          violations.push(`ref-sibling:${path}:${Object.keys(obj).join(',')}`)
         }
         const refName = obj.$ref.replace('#/components/schemas/', '')
         if (!seen.has(refName)) {
@@ -202,6 +205,7 @@ describe('OpenAPI review v2 contract', () => {
       'UserOrderDetail', 'UserOrderPage', 'PublicProductDetail', 'ShopProductPage',
       'PublicReviewPage', 'MerchantReviewPage', 'MerchantReviewSummary',
       'AdminReviewPage', 'AdminReviewReportPage', 'BuyerReview', 'ManagedReply',
+      'PublicProductListResponse',
     ]) {
       seen.add(root)
       walk(spec.components.schemas[root], root)

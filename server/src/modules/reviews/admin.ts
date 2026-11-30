@@ -1,4 +1,4 @@
-import { Prisma, type ReviewModerationReason, type ReviewTarget } from '@prisma/client'
+import { Prisma, type ReviewModerationActionKind, type ReviewModerationReason, type ReviewTarget } from '@prisma/client'
 import type { z } from 'zod'
 import { prisma } from '../../lib/prisma.js'
 import { badRequest, notFound } from '../../lib/httpError.js'
@@ -121,24 +121,41 @@ export async function listReviewReports(reviewId: number, query: ReportFilter) {
         moderationActionId: row.moderationActionId,
       }
     })
-    const actionRows = await tx.reviewModerationAction.findMany({
-      where: {
-        reviewId,
-        action: 'hide',
-        ...(query.target ? { target: query.target } : {}),
-      },
-      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: 100,
-      select: {
-        id: true,
-        target: true,
-        targetContentVersion: true,
-        action: true,
-        reasonCode: true,
-        actorUserId: true,
-        createdAt: true,
-      },
-    })
+    const pairMap = new Map<string, { target: ReviewTarget; version: number }>()
+    for (const item of items) {
+      pairMap.set(`${item.target}:${item.targetContentVersion}`, {
+        target: item.target,
+        version: item.targetContentVersion,
+      })
+    }
+    const pairs = [...pairMap.values()]
+    const actionRows = pairs.length === 0
+      ? []
+      : await tx.$queryRaw<Array<{
+          id: number
+          target: ReviewTarget
+          targetContentVersion: number
+          action: ReviewModerationActionKind
+          reasonCode: ReviewModerationReason
+          actorUserId: number
+          createdAt: Date
+        }>>`
+          SELECT id, target, "targetContentVersion", action, "reasonCode", "actorUserId", "createdAt"
+          FROM (
+            SELECT
+              id, target, "targetContentVersion", action, "reasonCode", "actorUserId", "createdAt",
+              ROW_NUMBER() OVER (PARTITION BY target, "targetContentVersion" ORDER BY "createdAt" DESC, id DESC) AS rn
+            FROM "ReviewModerationAction"
+            WHERE "reviewId" = ${reviewId}
+              AND action = 'hide'::"ReviewModerationActionKind"
+              AND (${Prisma.join(
+                pairs.map(pair => Prisma.sql`(target = ${pair.target}::"ReviewTarget" AND "targetContentVersion" = ${pair.version})`),
+                ' OR ',
+              )})
+          ) ranked
+          WHERE rn <= 20
+          ORDER BY "createdAt" DESC, id DESC
+        `
     const moderationActions = actionRows.map(row => ({
       id: row.id,
       target: row.target,
@@ -244,6 +261,9 @@ async function applyModeration(actorUserId: number, reviewId: number, input: Omi
     const status = action === 'hide' ? 'removed' : 'visible'
     if (legacy && content.status === 'removed') throw badRequest('评价已被移除')
     if (content.status === status || (input.expectedVersion !== undefined && content.version !== input.expectedVersion)) {
+      throw stateConflict()
+    }
+    if (action !== 'hide' && (input.reportIds?.length ?? 0) > 0) {
       throw stateConflict()
     }
 

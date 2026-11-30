@@ -28,20 +28,31 @@ interface Props {
     isAnonymous?: boolean
     tagCodes?: ReviewTagCode[]
   }
+  /** True when another tab/device published a review for this order while composing a new review. */
+  externalReviewPublished?: boolean
   onClose: () => void
   onSaved: (review: OwnReview) => void
 }
 
-export default function ReviewDialog({ open, orderId, mode, initial, onClose, onSaved }: Props) {
+export default function ReviewDialog({
+  open,
+  orderId,
+  mode,
+  initial,
+  externalReviewPublished = false,
+  onClose,
+  onSaved,
+}: Props) {
   const showToast = useAppStore((s) => s.showToast)
   const [rating, setRating] = useState(initial?.rating ?? 5)
   const [comment, setComment] = useState(initial?.comment ?? '')
   const [tagCodes, setTagCodes] = useState<ReviewTagCode[]>(() => initial?.tagCodes ? [...initial.tagCodes] : [])
-  const initiallyAnonymous = initial?.isAnonymous === true
+  const [initiallyAnonymous] = useState(() => initial?.isAnonymous === true)
   const [isAnonymous, setIsAnonymous] = useState(initiallyAnonymous)
   const [saving, setSaving] = useState(false)
 
   const charCount = countReviewCodePoints(comment)
+  const createBlockedByExisting = mode === 'create' && externalReviewPublished
 
   function toggleTag(code: ReviewTagCode) {
     setTagCodes((prev) => {
@@ -55,6 +66,10 @@ export default function ReviewDialog({ open, orderId, mode, initial, onClose, on
   }
 
   async function handleSubmit() {
+    if (createBlockedByExisting) {
+      showToast('该订单已在其他页面发布评价，请复制草稿后关闭并按需进入修改评价', 'info')
+      return
+    }
     const trimmed = comment.trim()
     if (countReviewCodePoints(trimmed) > MAX_REVIEW_TEXT_LENGTH) {
       showToast(`评价内容不能超过 ${MAX_REVIEW_TEXT_LENGTH} 字`, 'error')
@@ -100,6 +115,16 @@ export default function ReviewDialog({ open, orderId, mode, initial, onClose, on
         </DialogDescription>
 
         <div className="mt-4 space-y-4">
+          {createBlockedByExisting && (
+            <div
+              role="alert"
+              data-testid="review-conflict-banner"
+              className="rounded-xl border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-3.5 py-2.5 text-xs leading-relaxed text-[var(--color-danger-text)]"
+            >
+              该订单已在其他页面发布评价。为避免覆盖已有评价并消耗唯一一次修改机会，当前首评草稿已保留但不可直接提交；请复制草稿后关闭弹窗，再按需显式点击「修改评价」。
+            </div>
+          )}
+
           <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] px-3.5 py-2.5">
             <StarRating value={rating} onChange={setRating} size="md" />
             <span className="text-xs font-semibold text-[var(--color-primary)]" data-testid="review-rating-label">
@@ -192,8 +217,8 @@ export default function ReviewDialog({ open, orderId, mode, initial, onClose, on
           <button
             type="button"
             onClick={handleSubmit}
-            disabled={saving}
-            className="btn-primary btn-sm px-5 py-2 text-sm"
+            disabled={saving || createBlockedByExisting}
+            className="btn-primary btn-sm px-5 py-2 text-sm disabled:opacity-50"
             data-testid="review-submit"
           >
             {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : '提交'}

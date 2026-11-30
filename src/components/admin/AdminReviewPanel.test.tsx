@@ -320,4 +320,61 @@ describe('AdminReviewPanel', () => {
     expect([...noteInput.value].length).toBe(200)
     expect(screen.getByText('200/200')).toBeInTheDocument()
   })
+
+  it('reloads the live filter instead of stalling in loading when filter switches during report resolution', async () => {
+    signInGovernedAdmin({ ...fx.capabilitiesOperator(), permissions: ['catalog.read', 'catalog.write'] })
+    const DISMISSED_REPORT: AdminReviewReportItem = {
+      ...REPORT_1,
+      id: 988,
+      status: 'dismissed',
+      note: '此前已驳回举报',
+      resolvedByUserId: 1,
+      resolvedAt: '2026-11-30T10:00:00.000Z',
+      resolutionReasonCode: 'false_or_irrelevant',
+    }
+    const requestedStatuses: Array<string | undefined> = []
+    apiGet.mockImplementation((url: string, config?: { params?: { status?: string } }) => {
+      if (url === '/admin/reviews') {
+        return Promise.resolve({ data: { items: [ADMIN_REVIEW], total: 1, page: 1, pageSize: 20 } })
+      }
+      if (url === '/admin/reviews/601/reports') {
+        const st = config?.params?.status
+        requestedStatuses.push(st)
+        if (st === 'dismissed') {
+          return Promise.resolve({ data: { items: [DISMISSED_REPORT], total: 1, page: 1, pageSize: 20, moderationActions: [] } })
+        }
+        return Promise.resolve({ data: { items: [REPORT_1], total: 1, page: 1, pageSize: 20, moderationActions: [] } })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    let finishResolve!: () => void
+    apiPost.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        finishResolve = () => resolve({ data: { resolvedIds: [901] } })
+      }),
+    )
+
+    render(<AdminReviewPanel />)
+    await screen.findByTestId('admin-review-card-601')
+    fireEvent.click(screen.getByTestId('admin-open-reports-601'))
+    await screen.findByTestId('admin-report-row-901')
+
+    // Start dismissing pending report 901
+    fireEvent.click(screen.getByTestId('admin-report-select-901'))
+    fireEvent.click(screen.getByTestId('admin-reports-dismiss-btn'))
+
+    // Immediately switch status filter to 'dismissed' while dismiss POST is in-flight
+    fireEvent.change(screen.getByLabelText('举报状态筛选'), { target: { value: 'dismissed' } })
+    expect(await screen.findByTestId('admin-report-row-988')).toBeInTheDocument()
+
+    // Now finish the in-flight dismiss mutation
+    finishResolve()
+    await waitFor(() => {
+      expect(requestedStatuses.filter((s) => s === 'dismissed').length).toBeGreaterThanOrEqual(2)
+    })
+    // Queue stays on 'dismissed' without stalling in loading or re-fetching stale 'pending'
+    expect(screen.getByTestId('admin-report-row-988')).toBeInTheDocument()
+    expect(screen.queryByText('加载中…')).not.toBeInTheDocument()
+    expect(requestedStatuses[requestedStatuses.length - 1]).toBe('dismissed')
+  })
 })

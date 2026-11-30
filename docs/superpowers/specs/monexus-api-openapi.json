@@ -2740,12 +2740,14 @@
             "$ref": "#/components/schemas/OrderStatusActorRole"
           },
           "fromStatus": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/FulfillmentOrderStatus"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           },
           "toStatus": {
             "$ref": "#/components/schemas/FulfillmentOrderStatus"
@@ -2997,12 +2999,14 @@
             }
           },
           "review": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/BuyerReview"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           },
           "canReview": {
             "type": "boolean"
@@ -10870,6 +10874,13 @@
           "legacy_unspecified"
         ]
       },
+      "NullValue": {
+        "type": "object",
+        "nullable": true,
+        "enum": [
+          null
+        ]
+      },
       "NullableReviewModerationReason": {
         "type": "string",
         "nullable": true,
@@ -11132,20 +11143,24 @@
             "type": "boolean"
           },
           "followUp": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/PublicFollowUp"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           },
           "merchantReply": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/PublicReply"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           }
         }
       },
@@ -11412,20 +11427,24 @@
             "type": "boolean"
           },
           "followUp": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/ManagedContent"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           },
           "merchantReply": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/PublicReply"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           },
           "moderationReasonCode": {
             "$ref": "#/components/schemas/NullableReviewModerationReason"
@@ -11517,20 +11536,24 @@
             "type": "boolean"
           },
           "followUp": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/PublicFollowUp"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           },
           "merchantReply": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/ManagedReply"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           },
           "productId": {
             "type": "integer",
@@ -11701,20 +11724,24 @@
             "minimum": 0
           },
           "followUp": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/ManagedContent"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           },
           "merchantReply": {
-            "allOf": [
+            "oneOf": [
               {
                 "$ref": "#/components/schemas/ManagedReply"
+              },
+              {
+                "$ref": "#/components/schemas/NullValue"
               }
-            ],
-            "nullable": true
+            ]
           },
           "pendingReportCount": {
             "type": "integer",
@@ -12193,12 +12220,14 @@
                 "$ref": "#/components/schemas/OrderReviewStatus"
               },
               "reviewSummary": {
-                "allOf": [
+                "oneOf": [
                   {
                     "$ref": "#/components/schemas/OrderReviewSummary"
+                  },
+                  {
+                    "$ref": "#/components/schemas/NullValue"
                   }
-                ],
-                "nullable": true
+                ]
               }
             }
           }

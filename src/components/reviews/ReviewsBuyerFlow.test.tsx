@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { useAuthStore } from '../../stores/authStore'
@@ -461,6 +461,112 @@ describe('Buyer Review v2 Dialogs & OrdersPage Entry', () => {
     await waitFor(() => expect(followUpFetches).toBe(2))
     expect((secondView.getByTestId('followup-text-input') as HTMLTextAreaElement).value).toBe('追评未提交草稿')
     secondView.unmount()
+  })
+
+  it('never turns an open create-review draft into a PUT edit when another tab publishes first', async () => {
+    const orderItem: UserOrderListItem = {
+      id: 701,
+      orderNo: 'ORD-701',
+      price: 120,
+      status: 'delivered',
+      deliveryMode: 'instant_inventory',
+      createdAt: '2026-11-28T00:00:00.000Z',
+      merchant: { id: 5, name: '星尘商店' },
+      product: {
+        id: 21,
+        name: '云节点月卡',
+        type: '网络节点',
+        icon: 'box',
+        imageUrl: null,
+        deliveryMode: 'instant_inventory',
+      },
+      delivery: { status: 'delivered' },
+      canReview: true,
+      reviewStatus: 'none',
+      reviewSummary: null,
+    }
+    const baseDetail: UserOrderDetail = {
+      ...orderItem,
+      delivery: { status: 'delivered', content: 'NODE-KEY-001', contentType: 'text' },
+      timeline: [],
+      canReview: true,
+      reviewStatus: 'none',
+      review: null,
+    }
+    const publishedFromOtherTab = {
+      id: 900,
+      rating: 3,
+      comment: '另一标签页已提交的评价',
+      status: 'visible' as const,
+      createdAt: '2026-11-30T08:00:00.000Z',
+      editableUntil: '2026-12-07T08:00:00.000Z',
+      editedAt: null,
+      isAnonymous: false,
+      tagCodes: ['as_described' as const],
+      canEdit: true,
+      canFollowUp: true,
+      followUp: null,
+      merchantReply: null,
+    }
+    let detailCall = 0
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/orders/attention-count') return Promise.resolve({ data: { count: 0 } })
+      if (url === '/orders/page') {
+        return Promise.resolve({
+          data: {
+            items: [orderItem],
+            total: 1,
+            page: 1,
+            pageSize: 10,
+            counts: { all: 1, active: 0, delivered: 1, done: 0, pendingReview: 1 },
+          },
+        })
+      }
+      if (url === '/orders/701') {
+        detailCall += 1
+        return Promise.resolve({
+          data: detailCall === 1
+            ? baseDetail
+            : { ...baseDetail, canReview: false, reviewStatus: 'visible', review: publishedFromOtherTab },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    apiPut.mockResolvedValueOnce({ data: { ...publishedFromOtherTab, comment: '显式修改后的评价', editedAt: '2026-11-30T09:00:00.000Z', canEdit: false } })
+
+    render(
+      <MemoryRouter initialEntries={['/orders']}>
+        <Routes>
+          <Route path="/orders" element={<OrdersPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    // Tab A opens quick create review and types a draft
+    fireEvent.click(await screen.findByTestId('quick-review-order-701'))
+    const draftInput = await screen.findByTestId('review-comment-input') as HTMLTextAreaElement
+    fireEvent.change(draftInput, { target: { value: 'A 标签页草稿' } })
+
+    // Tab B publishes review -> background buyer.orders refresh delivers published review
+    invalidationHandlers.get('buyer.orders')!()
+    expect(await screen.findByTestId('review-conflict-banner')).toBeInTheDocument()
+    expect((screen.getByTestId('review-comment-input') as HTMLTextAreaElement).value).toBe('A 标签页草稿')
+    expect(screen.getByTestId('review-submit')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('review-submit'))
+    expect(apiPut).not.toHaveBeenCalled()
+    expect(apiPost).not.toHaveBeenCalled()
+
+    // User closes create dialog, sees Tab B's review, and can explicitly enter edit flow
+    fireEvent.click(within(screen.getByTestId('review-dialog')).getByText('取消'))
+    await waitFor(() => expect(screen.queryByTestId('review-dialog')).not.toBeInTheDocument())
+    expect(screen.getByText('另一标签页已提交的评价')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('review-edit-button'))
+    const editInput = await screen.findByTestId('review-comment-input') as HTMLTextAreaElement
+    expect(editInput.value).toBe('另一标签页已提交的评价')
+    fireEvent.change(editInput, { target: { value: '显式修改后的评价' } })
+    fireEvent.click(screen.getByTestId('review-submit'))
+    await waitFor(() => expect(apiPut).toHaveBeenCalledWith('/orders/701/review', expect.objectContaining({ comment: '显式修改后的评价' })))
   })
 
   it('shows accurate duplicate report feedback for pending, dismissed, and actioned statuses', async () => {

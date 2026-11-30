@@ -135,6 +135,20 @@ export default function AdminReviewPanel() {
 
   const listReqRef = useRef(0)
   const reportsReqRef = useRef(0)
+  const activeReportsQueryRef = useRef<{
+    reviewId: number
+    page: number
+    status: ReviewReportStatus | ''
+    target: ReviewTarget | ''
+  } | null>(null)
+  activeReportsQueryRef.current = reportsReview
+    ? {
+        reviewId: reportsReview.id,
+        page: reportsPage,
+        status: reportStatusFilter,
+        target: reportTargetFilter,
+      }
+    : null
 
   useEffect(() => {
     if (q === searchDraft.trim()) return
@@ -177,6 +191,9 @@ export default function AdminReviewPanel() {
     }
   }, [page, statusFilter, ratingFilter, replyStatusFilter, reportedOnly, parsedProductId, parsedMerchantId, q])
 
+  const loadReviewsRef = useRef(loadReviews)
+  loadReviewsRef.current = loadReviews
+
   useEffect(() => {
     void loadReviews()
   }, [loadReviews])
@@ -184,6 +201,10 @@ export default function AdminReviewPanel() {
   const loadReports = useCallback(async (reviewId: number, p: number, st: ReviewReportStatus | '', tgt: ReviewTarget | '') => {
     const reqId = ++reportsReqRef.current
     const key = reportsQueryKey(reviewId, p, st, tgt)
+    const matchesLiveQuery = () => {
+      const live = activeReportsQueryRef.current
+      return Boolean(live && reportsQueryKey(live.reviewId, live.page, live.status, live.target) === key)
+    }
     setReportsLoading(true)
     setReportsError(null)
     setSelectedReports({ key, ids: [] })
@@ -194,7 +215,7 @@ export default function AdminReviewPanel() {
         ...(st ? { status: st } : {}),
         ...(tgt ? { target: tgt } : {}),
       })
-      if (reqId !== reportsReqRef.current) return
+      if (reqId !== reportsReqRef.current || !matchesLiveQuery()) return
       if (data.items.length === 0 && p > 1) {
         const lastPage = Math.max(1, Math.ceil(data.total / 20))
         if (lastPage < p) {
@@ -211,7 +232,7 @@ export default function AdminReviewPanel() {
       setReportsError(null)
       setSelectedReports({ key, ids: [] })
     } catch (err) {
-      if (reqId !== reportsReqRef.current) return
+      if (reqId !== reportsReqRef.current || !matchesLiveQuery()) return
       const message = getReviewErrorMessage(err, '加载举报列表失败')
       setReportsSnapshot(null)
       setSelectedReports({ key: '', ids: [] })
@@ -221,6 +242,12 @@ export default function AdminReviewPanel() {
       if (reqId === reportsReqRef.current) setReportsLoading(false)
     }
   }, [showToast])
+
+  const reloadOpenReports = useCallback(async (reviewId: number) => {
+    const live = activeReportsQueryRef.current
+    if (!live || live.reviewId !== reviewId) return
+    await loadReports(live.reviewId, live.page, live.status, live.target)
+  }, [loadReports])
 
   const reportsReviewId = reportsReview?.id ?? null
 
@@ -263,9 +290,10 @@ export default function AdminReviewPanel() {
       showToast(`内部备注不能超过 ${MAX_REVIEW_NOTE_LENGTH} 字`, 'error')
       return
     }
+    const targetReviewId = moderationModal.review.id
     setSubmittingMod(true)
     try {
-      await moderateAdminReview(moderationModal.review.id, {
+      await moderateAdminReview(targetReviewId, {
         target: moderationModal.target,
         action: moderationModal.action,
         reasonCode: modReason,
@@ -280,21 +308,16 @@ export default function AdminReviewPanel() {
           ? `已隐藏${REVIEW_TARGET_LABELS[moderationModal.target]}`
           : `已恢复${REVIEW_TARGET_LABELS[moderationModal.target]}`,
       )
-      const activeReportsReviewId = reportsReview?.id
       setModerationModal(null)
-      await loadReviews()
-      if (activeReportsReviewId === moderationModal.review.id) {
-        await loadReports(activeReportsReviewId, reportsPage, reportStatusFilter, reportTargetFilter)
-      }
+      await loadReviewsRef.current()
+      await reloadOpenReports(targetReviewId)
     } catch (err) {
       const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code
       showToast(getReviewErrorMessage(err, '治理操作失败'), 'error')
       if (code === 'STATE_CONFLICT') {
         setModerationModal(null)
-        await loadReviews()
-        if (reportsReview) {
-          await loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
-        }
+        await loadReviewsRef.current()
+        await reloadOpenReports(targetReviewId)
       }
     } finally {
       setSubmittingMod(false)
@@ -373,9 +396,10 @@ export default function AdminReviewPanel() {
 
   async function handleDismissSelectedReports() {
     if (!reportsReview || !hasLoadedCurrentReports || !firstSelectedReport || selectedReportIds.length === 0) return
+    const targetReviewId = reportsReview.id
     setResolvingReports(true)
     try {
-      await resolveAdminReviewReports(reportsReview.id, {
+      await resolveAdminReviewReports(targetReviewId, {
         ids: selectedReportIds,
         target: firstSelectedReport.target,
         targetContentVersion: firstSelectedReport.targetContentVersion,
@@ -383,11 +407,11 @@ export default function AdminReviewPanel() {
         reasonCode: dismissReason,
       })
       showCompletionToast(`已驳回 ${selectedReportIds.length} 条举报`)
-      await loadReviews()
-      await loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
+      await loadReviewsRef.current()
+      await reloadOpenReports(targetReviewId)
     } catch (err) {
       showToast(getReviewErrorMessage(err, '批量驳回举报失败'), 'error')
-      await loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
+      await reloadOpenReports(targetReviewId)
     } finally {
       setResolvingReports(false)
     }
@@ -403,9 +427,10 @@ export default function AdminReviewPanel() {
     ) {
       return
     }
+    const targetReviewId = reportsReview.id
     setResolvingReports(true)
     try {
-      await resolveAdminReviewReports(reportsReview.id, {
+      await resolveAdminReviewReports(targetReviewId, {
         ids: selectedReportIds,
         target: firstSelectedReport.target,
         targetContentVersion: firstSelectedReport.targetContentVersion,
@@ -414,11 +439,11 @@ export default function AdminReviewPanel() {
         moderationActionId: selectedModerationAction.id,
       })
       showCompletionToast(`已关联处置 #${selectedModerationAction.id} 并结案 ${selectedReportIds.length} 条举报`)
-      await loadReviews()
-      await loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
+      await loadReviewsRef.current()
+      await reloadOpenReports(targetReviewId)
     } catch (err) {
       showToast(getReviewErrorMessage(err, '关联处置结案失败'), 'error')
-      await loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
+      await reloadOpenReports(targetReviewId)
     } finally {
       setResolvingReports(false)
     }

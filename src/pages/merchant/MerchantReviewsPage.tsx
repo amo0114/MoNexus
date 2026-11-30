@@ -145,6 +145,12 @@ export default function MerchantReviewsPage() {
     }
   }, [])
 
+  const currentQueryKey = focusReviewId != null
+    ? `focus:${focusReviewId}`
+    : `list:${page}:${ratingFilter}:${replyStatus}:${hasFollowUpOnly}:${q}`
+  const currentQueryKeyRef = useRef(currentQueryKey)
+  currentQueryKeyRef.current = currentQueryKey
+
   const loadReviews = useCallback(async () => {
     const sessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     if (!sessionKey) {
@@ -154,6 +160,7 @@ export default function MerchantReviewsPage() {
       return
     }
     const reqId = ++requestCounterRef.current
+    const expectedQueryKey = currentQueryKey
     setLoading(true)
     setError(null)
     setFocusUnavailable(false)
@@ -168,7 +175,13 @@ export default function MerchantReviewsPage() {
             ...(hasFollowUpOnly ? { hasFollowUp: true } : {}),
             ...(q ? { q } : {}),
           })
-      if (reqId !== requestCounterRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== sessionKey) return
+      if (
+        reqId !== requestCounterRef.current
+        || currentQueryKeyRef.current !== expectedQueryKey
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== sessionKey
+      ) {
+        return
+      }
       if (focusReviewId == null && data.items.length === 0 && page > 1) {
         const lastPage = Math.max(1, Math.ceil(data.total / 20))
         if (lastPage < page) {
@@ -180,7 +193,13 @@ export default function MerchantReviewsPage() {
       setItems(data.items)
       setTotal(data.total)
     } catch (err: unknown) {
-      if (reqId !== requestCounterRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== sessionKey) return
+      if (
+        reqId !== requestCounterRef.current
+        || currentQueryKeyRef.current !== expectedQueryKey
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== sessionKey
+      ) {
+        return
+      }
       const status = (err as { response?: { status?: number } })?.response?.status
       if (focusReviewId != null && status === 404) {
         // Contract §6: do not show cached text when a focused review is hidden or inaccessible.
@@ -195,7 +214,10 @@ export default function MerchantReviewsPage() {
         setLoading(false)
       }
     }
-  }, [focusReviewId, page, ratingFilter, replyStatus, hasFollowUpOnly, q])
+  }, [focusReviewId, page, ratingFilter, replyStatus, hasFollowUpOnly, q, currentQueryKey])
+
+  const loadReviewsRef = useRef(loadReviews)
+  loadReviewsRef.current = loadReviews
 
   useEffect(() => {
     setItems([])
@@ -247,7 +269,7 @@ export default function MerchantReviewsPage() {
       setActiveReplyId(null)
       setReplyText('')
       showCompletionToast(activeReplyMode === 'create' ? '回复已发布' : '回复已更新')
-      await Promise.all([loadSummary(), loadReviews()])
+      await Promise.all([loadSummary(), loadReviewsRef.current()])
     } catch (err) {
       if (getAuthSessionScopeKey(useAuthStore.getState()) === sessionKey) {
         showToast(getReviewErrorMessage(err, '回复提交失败'), 'error')

@@ -285,4 +285,65 @@ describe('MerchantReviewsPage', () => {
     fireEvent.click(screen.getByTestId('merchant-reply-submit-801'))
     expect(await screen.findByText('暂无匹配的评价')).toBeInTheDocument()
   })
+
+  it('reloads the live filter instead of stale filter when merchant changes replyStatus during submit', async () => {
+    const requestedReplyStatuses: Array<string | undefined> = []
+    apiGet.mockImplementation((url: string, config?: { params?: { replyStatus?: string } }) => {
+      if (url === '/merchant/reviews/summary') return Promise.resolve({ data: SUMMARY })
+      if (url === '/merchant/reviews') {
+        const st = config?.params?.replyStatus
+        requestedReplyStatuses.push(st)
+        if (st === 'removed') {
+          return Promise.resolve({ data: { items: [REVIEW_HIDDEN_REPLY], total: 1, page: 1, pageSize: 20 } })
+        }
+        return Promise.resolve({ data: { items: [REVIEW_UNREPLIED], total: 1, page: 1, pageSize: 20 } })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    let finishReply!: () => void
+    apiPost.mockImplementationOnce(
+      () => new Promise((resolve) => {
+        finishReply = () => resolve({
+          data: {
+            text: '感谢反馈',
+            status: 'visible',
+            createdAt: '2026-11-30T10:00:00.000Z',
+            editedAt: null,
+            editableUntil: '2026-12-07T10:00:00.000Z',
+            contentVersion: 1,
+            version: 1,
+            moderationReasonCode: null,
+            canEdit: true,
+          },
+        })
+      }),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/merchant/reviews']}>
+        <Routes>
+          <Route path="/merchant/reviews" element={<MerchantReviewsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('merchant-review-card-801')
+    fireEvent.click(screen.getByTestId('merchant-open-reply-801'))
+    fireEvent.change(screen.getByTestId('merchant-reply-input-801'), { target: { value: '感谢反馈' } })
+    fireEvent.click(screen.getByTestId('merchant-reply-submit-801'))
+
+    // Switch filter to 'removed' while reply POST is still in-flight
+    fireEvent.change(screen.getByTestId('merchant-reviews-reply-filter'), { target: { value: 'removed' } })
+    expect(await screen.findByTestId('merchant-review-card-802')).toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-review-card-801')).not.toBeInTheDocument()
+
+    // Now finish reply POST -> reload must query 'removed', NOT stale ''
+    finishReply()
+    await waitFor(() => {
+      expect(requestedReplyStatuses.filter((s) => s === 'removed').length).toBeGreaterThanOrEqual(2)
+    })
+    expect(screen.getByTestId('merchant-review-card-802')).toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-review-card-801')).not.toBeInTheDocument()
+    expect(requestedReplyStatuses[requestedReplyStatuses.length - 1]).toBe('removed')
+  })
 })
