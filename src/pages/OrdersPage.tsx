@@ -88,7 +88,11 @@ export default function OrdersPage() {
   const detailRequestRef = useRef(0)
   const backgroundDetailRequestRef = useRef(0)
   const listCoordinatorRef = useRef(createLatestRequestCoordinator(true))
-  const selectedOrderRef = useRef<{ sessionKey: string; order: UserOrderDetail } | null>(null)
+  const selectedOrderRef = useRef<{
+    sessionKey: string
+    order: UserOrderDetail
+    initialReviewModal?: 'review' | 'followUp' | null
+  } | null>(null)
 
   // Render-time ownership gates: drop prior session's order list & detail on the first DOM commit.
   const activeOrdersState =
@@ -216,7 +220,11 @@ export default function OrdersPage() {
       && selectedOrderRef.current?.sessionKey === requestSessionKey
       && selectedOrderRef.current?.order.id === currentId
     ) {
-      const nextSelected = { sessionKey: requestSessionKey, order: detailResult.value }
+      const nextSelected = {
+        sessionKey: requestSessionKey,
+        order: detailResult.value,
+        initialReviewModal: selectedOrderRef.current?.initialReviewModal ?? null,
+      }
       selectedOrderRef.current = nextSelected
       setSelectedOrderState(nextSelected)
     }
@@ -470,7 +478,7 @@ export default function OrdersPage() {
 
       {activeSelectedOrder && (
         <OrderDetailModal
-          key={`${activeSelectedOrder.sessionKey}:${activeSelectedOrder.order.id}:${activeSelectedOrder.initialReviewModal ?? 'none'}`}
+          key={`${activeSelectedOrder.sessionKey}:${activeSelectedOrder.order.id}`}
           ownerSessionKey={activeSelectedOrder.sessionKey}
           order={activeSelectedOrder.order}
           initialReviewModal={activeSelectedOrder.initialReviewModal ?? null}

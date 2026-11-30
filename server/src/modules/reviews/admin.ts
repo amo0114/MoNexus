@@ -121,7 +121,34 @@ export async function listReviewReports(reviewId: number, query: ReportFilter) {
         moderationActionId: row.moderationActionId,
       }
     })
-    return { items, total, page: query.page, pageSize: query.pageSize }
+    const actionRows = await tx.reviewModerationAction.findMany({
+      where: {
+        reviewId,
+        action: 'hide',
+        ...(query.target ? { target: query.target } : {}),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 100,
+      select: {
+        id: true,
+        target: true,
+        targetContentVersion: true,
+        action: true,
+        reasonCode: true,
+        actorUserId: true,
+        createdAt: true,
+      },
+    })
+    const moderationActions = actionRows.map(row => ({
+      id: row.id,
+      target: row.target,
+      targetContentVersion: row.targetContentVersion,
+      action: row.action,
+      reasonCode: row.reasonCode,
+      actorUserId: row.actorUserId,
+      createdAt: row.createdAt.toISOString(),
+    }))
+    return { items, total, page: query.page, pageSize: query.pageSize, moderationActions }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead })
 }
 
@@ -162,7 +189,13 @@ export async function resolveReviewReports(actorUserId: number, reviewId: number
     if ((input.decision === 'actioned') !== (input.moderationActionId !== undefined)) throw stateConflict()
     if (input.moderationActionId !== undefined) {
       const action = await tx.reviewModerationAction.findFirst({
-        where: { id: input.moderationActionId, reviewId, target: input.target, targetContentVersion: input.targetContentVersion },
+        where: {
+          id: input.moderationActionId,
+          reviewId,
+          target: input.target,
+          targetContentVersion: input.targetContentVersion,
+          action: 'hide',
+        },
         select: { id: true },
       })
       if (!action) throw stateConflict()

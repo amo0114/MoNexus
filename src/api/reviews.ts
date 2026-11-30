@@ -184,11 +184,22 @@ export interface AdminReviewReportItem {
   moderationActionId: number | null
 }
 
+export interface AdminReviewModerationActionItem {
+  id: number
+  target: ReviewTarget
+  targetContentVersion: number
+  action: ReviewModerationActionKind
+  reasonCode: ReviewModerationReason
+  actorUserId: number
+  createdAt: string
+}
+
 export interface AdminReviewReportsPage {
   items: AdminReviewReportItem[]
   total: number
   page: number
   pageSize: number
+  moderationActions?: AdminReviewModerationActionItem[]
 }
 
 export interface ModerationResult {

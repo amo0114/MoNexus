@@ -2,7 +2,10 @@ import { useState } from 'react'
 import { AlertTriangle, Flag, Loader2 } from 'lucide-react'
 import { reportReview } from '../../api/reviews'
 import {
+  clampReviewCodePoints,
+  countReviewCodePoints,
   getReviewErrorMessage,
+  MAX_REVIEW_NOTE_LENGTH,
   REVIEW_REPORT_REASONS,
   REVIEW_TARGET_LABELS,
   type ReviewReportReason,
@@ -36,14 +39,18 @@ export default function ReportReviewDialog({
   const [note, setNote] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
-  const charCount = [...note].length
+  const charCount = countReviewCodePoints(note)
 
   async function handleSubmit() {
+    const trimmedNote = note.trim()
+    if (countReviewCodePoints(trimmedNote) > MAX_REVIEW_NOTE_LENGTH) {
+      showToast(`补充说明不能超过 ${MAX_REVIEW_NOTE_LENGTH} 字`, 'error')
+      return
+    }
     const owner = getAuthSessionContext(useAuthStore.getState())
     if (!owner) return
     setSubmitting(true)
     try {
-      const trimmedNote = note.trim()
       const result = await reportReview(reviewId, {
         target,
         contentVersion,
@@ -52,7 +59,13 @@ export default function ReportReviewDialog({
       })
       if (!matchesAuthSessionContext(owner, getAuthSessionContext(useAuthStore.getState()))) return
       if (result.duplicate) {
-        showToast('你已举报过该版本内容，平台正在处理', 'info')
+        const duplicateMessage =
+          result.status === 'actioned'
+            ? '你已举报过该版本内容，平台已完成处置'
+            : result.status === 'dismissed'
+              ? '你已举报过该版本内容，该举报此前已办结'
+              : '你已举报过该版本内容，平台正在处理'
+        showToast(duplicateMessage, 'info')
       } else {
         showCompletionToast('举报已提交，感谢你的反馈')
       }
@@ -117,13 +130,12 @@ export default function ReportReviewDialog({
           <textarea
             className="input min-h-[76px] resize-y w-full text-xs"
             placeholder="补充说明（可选，最多 200 字，请勿复制粘贴卡密或隐私原文）..."
-            maxLength={200}
             value={note}
-            onChange={(e) => setNote(e.target.value)}
+            onChange={(e) => setNote(clampReviewCodePoints(e.target.value, MAX_REVIEW_NOTE_LENGTH))}
             data-testid="report-note-input"
           />
           <div className="mt-1 text-right text-[11px] tabular-nums text-[var(--color-text-muted)]">
-            {charCount}/200
+            {charCount}/{MAX_REVIEW_NOTE_LENGTH}
           </div>
         </div>
 

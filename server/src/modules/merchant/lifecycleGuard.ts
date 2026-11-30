@@ -10,18 +10,22 @@ export async function requireMerchantRoute(req: Request, res: Response, next: Ne
       select: { status: true },
     })
     if (merchant?.status === 'active') return requireMerchant(req, res, next)
-    if (merchant?.status !== 'suspended') throw forbidden('当前商家能力不允许此操作')
     const read =
       req.method === 'GET' &&
-      /^\/(me|reviews(?:\/summary)?|orders(?:\/\d+)?|settlements|stats|finance\/(summary|entries)|products\/\d+\/(?:inventory\/batches(?:\/[^/]+)?|offers\/\d+\/revisions))$/.test(
+      /^\/(me|orders(?:\/\d+)?|settlements|stats|finance\/(summary|entries)|products\/\d+\/(?:inventory\/batches(?:\/[^/]+)?|offers\/\d+\/revisions))$/.test(
         req.path,
       )
+    const reviewRead =
+      merchant?.status === 'suspended' &&
+      req.method === 'GET' &&
+      /^\/reviews(?:\/summary)?$/.test(req.path)
     const existing =
+      merchant?.status === 'suspended' &&
       req.method === 'POST' &&
       /^\/orders\/\d+\/(?:progress|fulfillment\/(?:deliver|respond-dispute|reject|unfulfillable))$/.test(
         req.path,
       )
-    if (read || existing) return next()
+    if (merchant && (read || reviewRead || existing)) return next()
     throw forbidden('当前商家能力不允许此操作')
   } catch (e) {
     next(e)

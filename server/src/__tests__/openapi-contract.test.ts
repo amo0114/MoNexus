@@ -5,7 +5,7 @@ import { getActiveNetworkNodeCategoryId } from './catalogFixture.js'
 import { prisma } from '../lib/prisma.js'
 import { emptyProductDetails } from '../lib/productCatalog/templates/productDetails.js'
 import { createProductSchema } from '../modules/admin/schema.js'
-import { expectOpenApiResponse, expectOpenApiRequest } from './openapiContract.js'
+import { expectOpenApiResponse, expectOpenApiRequest, expectStrictOpenApiResponse, getOpenApiSpec } from './openapiContract.js'
 
 describe('OpenAPI response contract (core buyer journey)', () => {
   it('matches the documented responses for products, checkout, orders and the current user', async () => {
@@ -174,18 +174,64 @@ describe('OpenAPI product creation contract', () => {
 })
 
 describe('OpenAPI review v2 contract', () => {
-  it('validates every review route and audience against real HTTP DTOs', async () => {
+  it('uses OpenAPI 3.0.3 valid nullable schemas with no $ref siblings across review and order-review DTOs', () => {
+    const spec = getOpenApiSpec()
+    const seen = new Set<string>()
+    const violations: string[] = []
+    const walk = (node: unknown, path: string) => {
+      if (Array.isArray(node)) {
+        node.forEach((item, i) => walk(item, `${path}[${i}]`))
+        return
+      }
+      if (!node || typeof node !== 'object') return
+      const obj = node as Record<string, unknown>
+      if (typeof obj.$ref === 'string') {
+        if (Object.keys(obj).length > 1) {
+          violations.push(`${path}: ${Object.keys(obj).join(',')}`)
+        }
+        const refName = obj.$ref.replace('#/components/schemas/', '')
+        if (!seen.has(refName)) {
+          seen.add(refName)
+          walk(spec.components.schemas[refName], refName)
+        }
+        return
+      }
+      for (const [k, v] of Object.entries(obj)) walk(v, `${path}.${k}`)
+    }
+    for (const root of [
+      'UserOrderDetail', 'UserOrderPage', 'PublicProductDetail', 'ShopProductPage',
+      'PublicReviewPage', 'MerchantReviewPage', 'MerchantReviewSummary',
+      'AdminReviewPage', 'AdminReviewReportPage', 'BuyerReview', 'ManagedReply',
+    ]) {
+      seen.add(root)
+      walk(spec.components.schemas[root], root)
+    }
+    expect(violations).toEqual([])
+  })
+
+  it('validates every review route and audience against real HTTP DTOs under strict OAS 3.0.3 rules', async () => {
     const { reviewAccount, reviewFixture, reviewMerchant } = await import('../modules/reviews/testFixtures.js')
     const seller = await reviewMerchant('contract-review-seller')
     const f = await reviewFixture(seller.merchant.id)
     const admin = await reviewAccount('contract-review-admin', 'admin')
     const voter = await reviewAccount('contract-review-voter')
     const buyerApi = '/api/orders/{id}'
+
+    // Unreviewed order: review === null and reviewSummary === null must pass strict OAS 3.0.3 validation
+    const unreviewedDetail = await api.get(f.orderPath).set(f.buyer.auth).expect(200)
+    expect(unreviewedDetail.body.review).toBeNull()
+    expectStrictOpenApiResponse(unreviewedDetail, 'GET', buyerApi)
+    const unreviewedPage = await api.get('/api/orders/page').set(f.buyer.auth).expect(200)
+    expect(unreviewedPage.body.items[0].reviewSummary).toBeNull()
+    expectStrictOpenApiResponse(unreviewedPage, 'GET', '/api/orders/page')
+
+    // Plain initial review: followUp/merchantReply/moderationReasonCode are all null
     const write = { rating: 4, comment: '公开内容', tagCodes: ['as_described'] }
-    const { body: initial } = await api.post(f.orderPath + '/review').set(f.buyer.auth).send(write).expect(201)
-      .expect(result => expectOpenApiResponse(result, 'POST', buyerApi + '/review'))
+    const initialRes = await api.post(f.orderPath + '/review').set(f.buyer.auth).send(write).expect(201)
+    expect(initialRes.body).toMatchObject({ followUp: null, merchantReply: null, moderationReasonCode: null })
+    expectStrictOpenApiResponse(initialRes, 'POST', buyerApi + '/review')
     expectOpenApiRequest(write, 'POST', buyerApi + '/review')
-    const id: number = initial.id
+    const id: number = initialRes.body.id
     const adminPath = `/api/admin/reviews/${id}`
     const adminTemplate = '/api/admin/reviews/{id}'
     const community = `/api/reviews/${id}`
@@ -193,57 +239,80 @@ describe('OpenAPI review v2 contract', () => {
     const replyPath = `/api/merchant/reviews/${id}/reply`
     const replyTemplate = '/api/merchant/reviews/{id}/reply'
 
-    await api.put(f.orderPath + '/review').set(f.buyer.auth).send({ rating: 5, isAnonymous: true }).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'PUT', buyerApi + '/review'))
-    await api.post(f.orderPath + '/review/follow-up').set(f.buyer.auth).send({ text: '追评内容' }).expect(201)
-      .expect(result => expectOpenApiResponse(result, 'POST', buyerApi + '/review/follow-up'))
+    // Validate plain initial review across buyer, public, merchant, and admin projections while nullable fields are null
     await api.get(f.orderPath).set(f.buyer.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', buyerApi))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', buyerApi))
+    await api.get(f.publicPath).set(voter.auth).expect(200)
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/products/{id}/reviews'))
+    await api.get('/api/merchant/reviews').set(seller.auth).expect(200)
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/merchant/reviews'))
+    await api.get('/api/admin/reviews').set(admin.auth).expect(200)
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/admin/reviews'))
+    await api.get(adminPath + '/reports').set(admin.auth).expect(200)
+      .expect(result => {
+        expect(result.body.moderationActions).toEqual([])
+        expectStrictOpenApiResponse(result, 'GET', adminTemplate + '/reports')
+      })
+
+    await api.put(f.orderPath + '/review').set(f.buyer.auth).send({ rating: 5, isAnonymous: true }).expect(200)
+      .expect(result => expectStrictOpenApiResponse(result, 'PUT', buyerApi + '/review'))
+    await api.post(f.orderPath + '/review/follow-up').set(f.buyer.auth).send({ text: '追评内容' }).expect(201)
+      .expect(result => expectStrictOpenApiResponse(result, 'POST', buyerApi + '/review/follow-up'))
+    await api.get(f.orderPath).set(f.buyer.auth).expect(200)
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', buyerApi))
     await api.get('/api/orders/page').set(f.buyer.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', '/api/orders/page'))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/orders/page'))
     await api.get(community + '/own-order').set(f.buyer.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', communityTemplate + '/own-order'))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', communityTemplate + '/own-order'))
 
     await api.post(replyPath).set(seller.auth).send({ text: '首次回复' }).expect(201)
-      .expect(result => expectOpenApiResponse(result, 'POST', replyTemplate))
+      .expect(result => expectStrictOpenApiResponse(result, 'POST', replyTemplate))
     await api.put(replyPath).set(seller.auth).send({ text: '更新回复' }).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'PUT', replyTemplate))
+      .expect(result => expectStrictOpenApiResponse(result, 'PUT', replyTemplate))
     await api.get('/api/merchant/reviews').set(seller.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', '/api/merchant/reviews'))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/merchant/reviews'))
     await api.get('/api/merchant/reviews/summary').set(seller.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', '/api/merchant/reviews/summary'))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/merchant/reviews/summary'))
 
     await api.put(community + '/helpful').set(voter.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'PUT', communityTemplate + '/helpful'))
+      .expect(result => expectStrictOpenApiResponse(result, 'PUT', communityTemplate + '/helpful'))
     await api.get(f.publicPath).set(voter.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', '/api/products/{id}/reviews'))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/products/{id}/reviews'))
     await api.delete(community + '/helpful').set(voter.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'DELETE', communityTemplate + '/helpful'))
+      .expect(result => expectStrictOpenApiResponse(result, 'DELETE', communityTemplate + '/helpful'))
     const report = { target: 'merchant_reply', contentVersion: 2, reasonCode: 'spam' }
     const submitted = await api.post(community + '/reports').set(voter.auth).send(report).expect(201)
-      .expect(result => expectOpenApiResponse(result, 'POST', communityTemplate + '/reports'))
+      .expect(result => expectStrictOpenApiResponse(result, 'POST', communityTemplate + '/reports'))
     await api.post(community + '/reports').set(voter.auth).send(report).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'POST', communityTemplate + '/reports'))
+      .expect(result => expectStrictOpenApiResponse(result, 'POST', communityTemplate + '/reports'))
 
     await api.get('/api/admin/reviews').set(admin.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', '/api/admin/reviews'))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/admin/reviews'))
     await api.get(adminPath + '/reports').set(admin.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', adminTemplate + '/reports'))
-    await api.post(adminPath + '/moderation').set(admin.auth).send({
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', adminTemplate + '/reports'))
+    const moderated = await api.post(adminPath + '/moderation').set(admin.auth).send({
       target: 'merchant_reply', action: 'hide', expectedVersion: 2, reasonCode: 'policy_violation',
-    }).expect(200).expect(result => expectOpenApiResponse(result, 'POST', adminTemplate + '/moderation'))
+    }).expect(200).expect(result => expectStrictOpenApiResponse(result, 'POST', adminTemplate + '/moderation'))
+    await api.get(adminPath + '/reports').set(admin.auth).expect(200)
+      .expect(result => {
+        expect(result.body.moderationActions).toEqual([
+          expect.objectContaining({ id: moderated.body.actionId, target: 'merchant_reply', targetContentVersion: 2, action: 'hide' }),
+        ])
+        expectStrictOpenApiResponse(result, 'GET', adminTemplate + '/reports')
+      })
     const resolve = {
-      ids: [submitted.body.id], target: 'merchant_reply', targetContentVersion: 2, decision: 'dismissed', reasonCode: 'mistake_or_appeal',
+      ids: [submitted.body.id], target: 'merchant_reply', targetContentVersion: 2, decision: 'actioned',
+      reasonCode: 'policy_violation', moderationActionId: moderated.body.actionId,
     }
     await api.post(adminPath + '/reports/resolve').set(admin.auth).send(resolve).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'POST', adminTemplate + '/reports/resolve'))
+      .expect(result => expectStrictOpenApiResponse(result, 'POST', adminTemplate + '/reports/resolve'))
     await api.get(`/api/shops/${seller.merchant.id}/products`).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', '/api/shops/{merchantId}/products'))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/shops/{merchantId}/products'))
     await api.get(`/api/products/${f.product.id}`).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', '/api/products/{id}'))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/products/{id}'))
     await api.get('/api/products').query({ sort: 'rating_desc' }).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'GET', '/api/products'))
+      .expect(result => expectStrictOpenApiResponse(result, 'GET', '/api/products'))
     await api.delete(adminPath).set(admin.auth).expect(200)
-      .expect(result => expectOpenApiResponse(result, 'DELETE', adminTemplate))
+      .expect(result => expectStrictOpenApiResponse(result, 'DELETE', adminTemplate))
   })
 })

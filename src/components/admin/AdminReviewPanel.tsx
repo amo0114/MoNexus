@@ -20,12 +20,16 @@ import {
   moderateAdminReview,
   resolveAdminReviewReports,
   type AdminReviewItem,
+  type AdminReviewModerationActionItem,
   type AdminReviewReportItem,
 } from '../../api/reviews'
 import {
+  clampReviewCodePoints,
+  countReviewCodePoints,
   DISMISS_REPORT_REASONS,
   getReviewErrorMessage,
   HIDE_MODERATION_REASONS,
+  MAX_REVIEW_NOTE_LENGTH,
   moderationReasonLabel,
   RESTORE_MODERATION_REASONS,
   REVIEW_MODERATION_REASON_LABELS,
@@ -57,7 +61,23 @@ interface ModerationModalState {
   reportIds?: number[]
 }
 
+interface ReportsSnapshot {
+  key: string
+  items: AdminReviewReportItem[]
+  total: number
+  moderationActions: AdminReviewModerationActionItem[]
+}
+
 const MAX_BATCH_REPORTS = 50
+
+function reportsQueryKey(
+  reviewId: number,
+  page: number,
+  status: ReviewReportStatus | '',
+  target: ReviewTarget | '',
+): string {
+  return `${reviewId}:${page}:${status}:${target}`
+}
 
 function StatusBadge({ status }: { status: ReviewContentStatus }) {
   return status === 'visible' ? (
@@ -100,16 +120,17 @@ export default function AdminReviewPanel() {
   const [modNote, setModNote] = useState('')
   const [submittingMod, setSubmittingMod] = useState(false)
 
-  // Reports modal state
+  // Reports modal state (strictly scoped by reviewId + page + filters)
   const [reportsReview, setReportsReview] = useState<AdminReviewItem | null>(null)
-  const [reports, setReports] = useState<AdminReviewReportItem[]>([])
-  const [reportsTotal, setReportsTotal] = useState(0)
+  const [reportsSnapshot, setReportsSnapshot] = useState<ReportsSnapshot | null>(null)
+  const [reportsError, setReportsError] = useState<{ key: string; message: string } | null>(null)
   const [reportsPage, setReportsPage] = useState(1)
   const [reportsLoading, setReportsLoading] = useState(false)
   const [reportStatusFilter, setReportStatusFilter] = useState<ReviewReportStatus | ''>('pending')
   const [reportTargetFilter, setReportTargetFilter] = useState<ReviewTarget | ''>('')
-  const [selectedReportIds, setSelectedReportIds] = useState<number[]>([])
+  const [selectedReports, setSelectedReports] = useState<{ key: string; ids: number[] }>({ key: '', ids: [] })
   const [dismissReason, setDismissReason] = useState<ReviewModerationReason>('false_or_irrelevant')
+  const [selectedActionChoice, setSelectedActionChoice] = useState<{ selectionKey: string; actionId: number } | null>(null)
   const [resolvingReports, setResolvingReports] = useState(false)
 
   const listReqRef = useRef(0)
@@ -162,7 +183,10 @@ export default function AdminReviewPanel() {
 
   const loadReports = useCallback(async (reviewId: number, p: number, st: ReviewReportStatus | '', tgt: ReviewTarget | '') => {
     const reqId = ++reportsReqRef.current
+    const key = reportsQueryKey(reviewId, p, st, tgt)
     setReportsLoading(true)
+    setReportsError(null)
+    setSelectedReports({ key, ids: [] })
     try {
       const data = await getAdminReviewReports(reviewId, {
         page: p,
@@ -171,12 +195,28 @@ export default function AdminReviewPanel() {
         ...(tgt ? { target: tgt } : {}),
       })
       if (reqId !== reportsReqRef.current) return
-      setReports(data.items)
-      setReportsTotal(data.total)
-      setSelectedReportIds([])
+      if (data.items.length === 0 && p > 1) {
+        const lastPage = Math.max(1, Math.ceil(data.total / 20))
+        if (lastPage < p) {
+          setReportsPage(lastPage)
+          return
+        }
+      }
+      setReportsSnapshot({
+        key,
+        items: data.items,
+        total: data.total,
+        moderationActions: data.moderationActions ?? [],
+      })
+      setReportsError(null)
+      setSelectedReports({ key, ids: [] })
     } catch (err) {
       if (reqId !== reportsReqRef.current) return
-      showToast(getReviewErrorMessage(err, '加载举报列表失败'), 'error')
+      const message = getReviewErrorMessage(err, '加载举报列表失败')
+      setReportsSnapshot(null)
+      setSelectedReports({ key: '', ids: [] })
+      setReportsError({ key, message })
+      showToast(message, 'error')
     } finally {
       if (reqId === reportsReqRef.current) setReportsLoading(false)
     }
@@ -189,6 +229,27 @@ export default function AdminReviewPanel() {
     void loadReports(reportsReviewId, reportsPage, reportStatusFilter, reportTargetFilter)
   }, [reportsReviewId, reportsPage, reportStatusFilter, reportTargetFilter, loadReports])
 
+  function openReportsModal(review: AdminReviewItem) {
+    reportsReqRef.current += 1
+    setReportsSnapshot(null)
+    setReportsError(null)
+    setSelectedReports({ key: '', ids: [] })
+    setSelectedActionChoice(null)
+    setReportsReview(review)
+    setReportsPage(1)
+    setReportStatusFilter('pending')
+    setReportTargetFilter('')
+  }
+
+  function closeReportsModal() {
+    reportsReqRef.current += 1
+    setReportsReview(null)
+    setReportsSnapshot(null)
+    setReportsError(null)
+    setSelectedReports({ key: '', ids: [] })
+    setSelectedActionChoice(null)
+  }
+
   function openModeration(state: ModerationModalState) {
     setModerationModal(state)
     setModReason(state.action === 'hide' ? 'secret_or_privacy' : 'mistake_or_appeal')
@@ -197,9 +258,13 @@ export default function AdminReviewPanel() {
 
   async function handleConfirmModeration() {
     if (!moderationModal) return
+    const trimmedNote = modNote.trim()
+    if (countReviewCodePoints(trimmedNote) > MAX_REVIEW_NOTE_LENGTH) {
+      showToast(`内部备注不能超过 ${MAX_REVIEW_NOTE_LENGTH} 字`, 'error')
+      return
+    }
     setSubmittingMod(true)
     try {
-      const trimmedNote = modNote.trim()
       await moderateAdminReview(moderationModal.review.id, {
         target: moderationModal.target,
         action: moderationModal.action,
@@ -236,11 +301,51 @@ export default function AdminReviewPanel() {
     }
   }
 
+  const currentReportsKey = reportsReview
+    ? reportsQueryKey(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
+    : null
+  const activeReportsError = currentReportsKey && reportsError?.key === currentReportsKey
+    ? reportsError.message
+    : null
+  const hasLoadedCurrentReports = Boolean(
+    currentReportsKey
+    && reportsSnapshot?.key === currentReportsKey
+    && !reportsLoading
+    && !activeReportsError,
+  )
+  const activeReports = hasLoadedCurrentReports && reportsSnapshot ? reportsSnapshot.items : []
+  const activeReportsTotal = hasLoadedCurrentReports && reportsSnapshot ? reportsSnapshot.total : 0
+  const activeModerationActions = hasLoadedCurrentReports && reportsSnapshot
+    ? reportsSnapshot.moderationActions
+    : []
+
+  const selectedReportIds = currentReportsKey && hasLoadedCurrentReports && selectedReports.key === currentReportsKey
+    ? selectedReports.ids.filter((id) => activeReports.some((r) => r.id === id && r.status === 'pending'))
+    : []
+
   // Batch report selection: enforce same (target, targetContentVersion) per contract §5.
-  const firstSelectedReport = reports.find((r) => selectedReportIds.includes(r.id)) ?? null
+  const firstSelectedReport = activeReports.find((r) => selectedReportIds.includes(r.id)) ?? null
+
+  const matchingHideActions = firstSelectedReport
+    ? activeModerationActions.filter(
+        (action) =>
+          action.action === 'hide'
+          && action.target === firstSelectedReport.target
+          && action.targetContentVersion === firstSelectedReport.targetContentVersion,
+      )
+    : []
+
+  const actionSelectionKey = firstSelectedReport && currentReportsKey
+    ? `${currentReportsKey}:${firstSelectedReport.target}:${firstSelectedReport.targetContentVersion}`
+    : ''
+  const selectedModerationAction = matchingHideActions.find(
+    (action) =>
+      selectedActionChoice?.selectionKey === actionSelectionKey
+      && action.id === selectedActionChoice.actionId,
+  ) ?? matchingHideActions[0] ?? null
 
   function isReportSelectable(report: AdminReviewReportItem): boolean {
-    if (report.status !== 'pending') return false
+    if (!hasLoadedCurrentReports || report.status !== 'pending') return false
     if (!firstSelectedReport) return true
     if (selectedReportIds.includes(report.id)) return true
     return (
@@ -251,16 +356,23 @@ export default function AdminReviewPanel() {
   }
 
   function toggleReportSelection(report: AdminReviewReportItem) {
+    if (!currentReportsKey || !hasLoadedCurrentReports) return
     if (selectedReportIds.includes(report.id)) {
-      setSelectedReportIds((prev) => prev.filter((id) => id !== report.id))
+      setSelectedReports({
+        key: currentReportsKey,
+        ids: selectedReportIds.filter((id) => id !== report.id),
+      })
       return
     }
     if (!isReportSelectable(report)) return
-    setSelectedReportIds((prev) => [...prev, report.id])
+    setSelectedReports({
+      key: currentReportsKey,
+      ids: [...selectedReportIds, report.id],
+    })
   }
 
   async function handleDismissSelectedReports() {
-    if (!reportsReview || !firstSelectedReport || selectedReportIds.length === 0) return
+    if (!reportsReview || !hasLoadedCurrentReports || !firstSelectedReport || selectedReportIds.length === 0) return
     setResolvingReports(true)
     try {
       await resolveAdminReviewReports(reportsReview.id, {
@@ -275,6 +387,37 @@ export default function AdminReviewPanel() {
       await loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
     } catch (err) {
       showToast(getReviewErrorMessage(err, '批量驳回举报失败'), 'error')
+      await loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
+    } finally {
+      setResolvingReports(false)
+    }
+  }
+
+  async function handleActionSelectedReports() {
+    if (
+      !reportsReview
+      || !hasLoadedCurrentReports
+      || !firstSelectedReport
+      || selectedReportIds.length === 0
+      || !selectedModerationAction
+    ) {
+      return
+    }
+    setResolvingReports(true)
+    try {
+      await resolveAdminReviewReports(reportsReview.id, {
+        ids: selectedReportIds,
+        target: firstSelectedReport.target,
+        targetContentVersion: firstSelectedReport.targetContentVersion,
+        decision: 'actioned',
+        reasonCode: selectedModerationAction.reasonCode,
+        moderationActionId: selectedModerationAction.id,
+      })
+      showCompletionToast(`已关联处置 #${selectedModerationAction.id} 并结案 ${selectedReportIds.length} 条举报`)
+      await loadReviews()
+      await loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
+    } catch (err) {
+      showToast(getReviewErrorMessage(err, '关联处置结案失败'), 'error')
       await loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)
     } finally {
       setResolvingReports(false)
@@ -495,12 +638,7 @@ export default function AdminReviewPanel() {
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
-                      onClick={() => {
-                        setReportsReview(review)
-                        setReportsPage(1)
-                        setReportStatusFilter('pending')
-                        setReportTargetFilter('')
-                      }}
+                      onClick={() => openReportsModal(review)}
                       className="btn-secondary btn-sm inline-flex items-center gap-1 text-xs"
                       data-testid={`admin-open-reports-${review.id}`}
                     >
@@ -726,12 +864,14 @@ export default function AdminReviewPanel() {
                 </label>
                 <textarea
                   value={modNote}
-                  onChange={(e) => setModNote(e.target.value)}
-                  maxLength={200}
+                  onChange={(e) => setModNote(clampReviewCodePoints(e.target.value, MAX_REVIEW_NOTE_LENGTH))}
                   className="input min-h-[72px] w-full text-xs resize-y"
                   placeholder="补充处理说明..."
                   data-testid="admin-moderation-note"
                 />
+                <div className="mt-1 text-right text-[11px] tabular-nums text-[var(--color-text-muted)]">
+                  {countReviewCodePoints(modNote)}/{MAX_REVIEW_NOTE_LENGTH}
+                </div>
               </div>
             </div>
 
@@ -760,7 +900,7 @@ export default function AdminReviewPanel() {
 
       {/* Reports Inspection & Resolution Dialog */}
       {reportsReview && (
-        <Dialog open={Boolean(reportsReview)} onOpenChange={(o) => { if (!o) setReportsReview(null) }}>
+        <Dialog open={Boolean(reportsReview)} onOpenChange={(o) => { if (!o) closeReportsModal() }}>
           <DialogContent className="!z-[120] max-w-2xl max-h-[86dvh] flex flex-col overflow-hidden" data-testid="admin-reports-dialog">
             <DialogTitle className="flex items-center gap-2">
               <Flag className="w-4 h-4 text-[var(--color-danger)]" aria-hidden="true" />
@@ -808,10 +948,22 @@ export default function AdminReviewPanel() {
                   <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
                   加载中…
                 </div>
-              ) : reports.length === 0 ? (
+              ) : activeReportsError ? (
+                <ErrorState
+                  title="加载举报记录失败"
+                  description={activeReportsError}
+                  onRetry={() => void loadReports(reportsReview.id, reportsPage, reportStatusFilter, reportTargetFilter)}
+                  testId="admin-reports-error"
+                />
+              ) : !hasLoadedCurrentReports ? (
+                <div className="flex items-center justify-center py-8 gap-2 text-xs text-[var(--color-text-muted)]">
+                  <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+                  加载中…
+                </div>
+              ) : activeReports.length === 0 ? (
                 <EmptyState compact icon={CheckCircle2} title="暂无举报记录" description="当前筛选条件下没有举报条目。" />
               ) : (
-                reports.map((report) => {
+                activeReports.map((report) => {
                   const checked = selectedReportIds.includes(report.id)
                   const selectable = isReportSelectable(report)
                   const isUrgent = report.reasonCode === 'secret_or_privacy'
@@ -877,7 +1029,8 @@ export default function AdminReviewPanel() {
                         <span>举报于 {formatDateTime(report.createdAt)}</span>
                         {report.resolvedAt && (
                           <span>
-                            · 结案于 {formatDateTime(report.resolvedAt)}（{moderationReasonLabel(report.resolutionReasonCode)}）
+                            · 结案于 {formatDateTime(report.resolvedAt)}（{moderationReasonLabel(report.resolutionReasonCode)}
+                            {report.moderationActionId != null ? ` · 处置 #${report.moderationActionId}` : ''}）
                           </span>
                         )}
                       </div>
@@ -887,73 +1040,122 @@ export default function AdminReviewPanel() {
               )}
             </div>
 
-            {canModerate && selectedReportIds.length > 0 && firstSelectedReport && (
+            {canModerate && hasLoadedCurrentReports && selectedReportIds.length > 0 && firstSelectedReport && (
               <div
-                className="mt-3 pt-3 border-t border-[var(--color-border)] flex flex-wrap items-center justify-between gap-2.5"
+                className="mt-3 pt-3 border-t border-[var(--color-border)] space-y-2.5"
                 data-testid="admin-reports-batch-bar"
               >
-                <div className="flex items-center gap-2 flex-wrap text-xs">
-                  <span className="font-semibold text-[var(--color-text)]">
-                    已选 {selectedReportIds.length} 条（{REVIEW_TARGET_LABELS[firstSelectedReport.target]} v{firstSelectedReport.targetContentVersion}）
-                  </span>
-                  <select
-                    aria-label="驳回原因"
-                    value={dismissReason}
-                    onChange={(e) => setDismissReason(e.target.value as ReviewModerationReason)}
-                    className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
-                  >
-                    {DISMISS_REPORT_REASONS.map((code) => (
-                      <option key={code} value={code}>
-                        驳回原因：{REVIEW_MODERATION_REASON_LABELS[code]}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2 flex-wrap text-xs">
+                    <span className="font-semibold text-[var(--color-text)]">
+                      已选 {selectedReportIds.length} 条（{REVIEW_TARGET_LABELS[firstSelectedReport.target]} v{firstSelectedReport.targetContentVersion}）
+                    </span>
+                    <select
+                      aria-label="驳回原因"
+                      value={dismissReason}
+                      onChange={(e) => setDismissReason(e.target.value as ReviewModerationReason)}
+                      className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs"
+                    >
+                      {DISMISS_REPORT_REASONS.map((code) => (
+                        <option key={code} value={code}>
+                          驳回原因：{REVIEW_MODERATION_REASON_LABELS[code]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
-                <div className="flex items-center gap-2 flex-wrap">
-                  <button
-                    type="button"
-                    disabled={resolvingReports}
-                    onClick={() => void handleDismissSelectedReports()}
-                    className="btn-secondary btn-sm text-xs"
-                    data-testid="admin-reports-dismiss-btn"
-                  >
-                    {resolvingReports ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : '驳回所选举报'}
-                  </button>
-                  {hideAndResolveCheck.allowed && hideAndResolveCheck.expectedVersion != null && (
+                  <div className="flex items-center gap-2 flex-wrap">
                     <button
                       type="button"
-                      onClick={() =>
-                        openModeration({
-                          review: reportsReview,
-                          target: firstSelectedReport.target,
-                          action: 'hide',
-                          expectedVersion: hideAndResolveCheck.expectedVersion!,
-                          reportIds: selectedReportIds,
-                        })
-                      }
-                      className="btn-primary btn-sm text-xs"
-                      data-testid="admin-reports-hide-and-action-btn"
+                      disabled={resolvingReports}
+                      onClick={() => void handleDismissSelectedReports()}
+                      className="btn-secondary btn-sm text-xs"
+                      data-testid="admin-reports-dismiss-btn"
                     >
-                      隐藏对应内容并结案
+                      {resolvingReports ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : '驳回所选举报'}
                     </button>
-                  )}
+                    {hideAndResolveCheck.allowed && hideAndResolveCheck.expectedVersion != null && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openModeration({
+                            review: reportsReview,
+                            target: firstSelectedReport.target,
+                            action: 'hide',
+                            expectedVersion: hideAndResolveCheck.expectedVersion!,
+                            reportIds: selectedReportIds,
+                          })
+                        }
+                        className="btn-primary btn-sm text-xs"
+                        data-testid="admin-reports-hide-and-action-btn"
+                      >
+                        隐藏对应内容并结案
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {selectedModerationAction && (
+                  <div
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] px-3 py-2 text-xs"
+                    data-testid="admin-reports-link-action-bar"
+                  >
+                    <div className="flex items-center gap-2 flex-wrap min-w-0 flex-1">
+                      <span className="font-semibold text-[var(--color-primary)] shrink-0">
+                        关联同版本隐藏处置：
+                      </span>
+                      <select
+                        aria-label="选择可关联的既有隐藏处置"
+                        value={String(selectedModerationAction.id)}
+                        onChange={(e) =>
+                          setSelectedActionChoice({
+                            selectionKey: actionSelectionKey,
+                            actionId: Number(e.target.value),
+                          })
+                        }
+                        className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-2 py-1 text-xs text-[var(--color-text)] max-w-full"
+                        data-testid="admin-reports-action-select"
+                      >
+                        {matchingHideActions.map((action) => (
+                          <option key={action.id} value={String(action.id)}>
+                            处置 #{action.id} · {moderationReasonLabel(action.reasonCode)} · {formatDateTime(action.createdAt)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={resolvingReports}
+                      onClick={() => void handleActionSelectedReports()}
+                      className="btn-primary btn-sm text-xs shrink-0"
+                      data-testid="admin-reports-link-action-btn"
+                    >
+                      {resolvingReports ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : '关联已有处置并结案'}
+                    </button>
+                  </div>
+                )}
+
                 {!hideAndResolveCheck.allowed && hideAndResolveCheck.reason && (
-                  <p className="w-full text-[11px] text-[var(--color-text-muted)]">
+                  <p className="text-[11px] text-[var(--color-text-muted)]">
                     提示：{hideAndResolveCheck.reason}
+                    {selectedModerationAction
+                      ? '；可直接使用上方「关联已有处置并结案」将有效举报标记为已处置。'
+                      : '（该内容版本暂无可关联的隐藏处置记录，可按需驳回所选举报）。'}
                   </p>
                 )}
               </div>
             )}
 
-            <AdminPagination
-              page={reportsPage}
-              total={reportsTotal}
-              pageSize={20}
-              onPageChange={setReportsPage}
-              hideOnSinglePage
-            />
+            {hasLoadedCurrentReports && (
+              <AdminPagination
+                page={reportsPage}
+                total={activeReportsTotal}
+                pageSize={20}
+                onPageChange={setReportsPage}
+                hideOnSinglePage
+                testId="admin-reports-pagination"
+              />
+            )}
           </DialogContent>
         </Dialog>
       )}

@@ -3,8 +3,11 @@ import { EyeOff, Loader2, ShieldAlert } from 'lucide-react'
 import { useAppStore } from '../stores/appStore'
 import { createOrderReview, updateOrderReview, type OwnReview } from '../api/reviews'
 import {
+  clampReviewCodePoints,
+  countReviewCodePoints,
   getReviewErrorMessage,
   MAX_REVIEW_TAGS,
+  MAX_REVIEW_TEXT_LENGTH,
   REVIEW_RATING_LABELS,
   REVIEW_TAGS,
   type ReviewTagCode,
@@ -38,7 +41,7 @@ export default function ReviewDialog({ open, orderId, mode, initial, onClose, on
   const [isAnonymous, setIsAnonymous] = useState(initiallyAnonymous)
   const [saving, setSaving] = useState(false)
 
-  const charCount = [...comment].length
+  const charCount = countReviewCodePoints(comment)
 
   function toggleTag(code: ReviewTagCode) {
     setTagCodes((prev) => {
@@ -52,11 +55,15 @@ export default function ReviewDialog({ open, orderId, mode, initial, onClose, on
   }
 
   async function handleSubmit() {
+    const trimmed = comment.trim()
+    if (countReviewCodePoints(trimmed) > MAX_REVIEW_TEXT_LENGTH) {
+      showToast(`评价内容不能超过 ${MAX_REVIEW_TEXT_LENGTH} 字`, 'error')
+      return
+    }
     const owner = getAuthSessionContext(useAuthStore.getState())
     if (!owner) return
     setSaving(true)
     try {
-      const trimmed = comment.trim()
       const body = {
         rating,
         comment: trimmed || undefined,
@@ -137,9 +144,8 @@ export default function ReviewDialog({ open, orderId, mode, initial, onClose, on
             <textarea
               className="input min-h-[96px] resize-y w-full"
               placeholder="说说你的使用体验、交付速度或稳定性（可选）..."
-              maxLength={500}
               value={comment}
-              onChange={(e) => setComment(e.target.value)}
+              onChange={(e) => setComment(clampReviewCodePoints(e.target.value, MAX_REVIEW_TEXT_LENGTH))}
               data-testid="review-comment-input"
             />
             <div className="mt-1.5 flex items-center justify-between gap-2 text-[11px] text-[var(--color-text-muted)]">
@@ -147,7 +153,7 @@ export default function ReviewDialog({ open, orderId, mode, initial, onClose, on
                 <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-[var(--color-warning)]" aria-hidden="true" />
                 请勿填写卡密、密码、密钥或订阅链接等敏感交付内容
               </span>
-              <span className="tabular-nums shrink-0">{charCount}/500</span>
+              <span className="tabular-nums shrink-0">{charCount}/{MAX_REVIEW_TEXT_LENGTH}</span>
             </div>
           </div>
 

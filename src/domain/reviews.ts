@@ -55,6 +55,24 @@ export const REVIEW_TAG_MAP: Readonly<Record<ReviewTagCode, ReviewTagMeta>> = Ob
 ) as Record<ReviewTagCode, ReviewTagMeta>
 
 export const MAX_REVIEW_TAGS = 3
+export const MAX_REVIEW_TEXT_LENGTH = 500
+export const MAX_REVIEW_NOTE_LENGTH = 200
+
+export function normalizeReviewDraftText(value: string): string {
+  return value.includes('\r') ? value.replace(/\r\n?/g, '\n') : value
+}
+
+export function countReviewCodePoints(value: string): number {
+  return [...normalizeReviewDraftText(value)].length
+}
+
+/** Clamps input to at most `maxCodePoints` Unicode code points without splitting surrogate pairs. */
+export function clampReviewCodePoints(value: string, maxCodePoints: number): string {
+  const normalized = normalizeReviewDraftText(value)
+  const chars = [...normalized]
+  if (chars.length <= maxCodePoints) return normalized
+  return chars.slice(0, maxCodePoints).join('')
+}
 
 export const REVIEW_RATING_LABELS: Readonly<Record<number, string>> = {
   1: '很不满意',

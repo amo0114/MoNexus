@@ -1,14 +1,16 @@
 # Handoff: feat-review-system-v2
 
 - Spec / 契约：[`docs/handoffs/feat-review-system-v2.contract.md`](feat-review-system-v2.contract.md)
-- 审查记录：待独立审查（方案经 `gpt-6.2-astra (high, priority)` 两轮评审定稿）
-- 写入负责人：已完成前后端本地实施，待独立审查与 Owner 授权后续操作（2026-11-30）
+- 审查记录：Round 1 独立审查（`gpt-6.2-astra high, priority`，基于 `d66d902..0755c1a`）结论 `REQUEST_CHANGES`（4 项 P1、4 项 P2）；全部 8 项已修复并补充回归测试，待 Round 2 独立复审。
+- 写入负责人：已完成 PR #400 全部审查整改与本地全量验证（2026-12-01）
 - 分支 / worktree：`feat/review-system-v2` / `/root/projects/MoNexus-new`
-- Base：`origin/develop@113e4fd06f7d5276438afa346f33b6e0c2231ea2`
+- Base：`origin/develop@d66d902`（PR #400 已合入最新 `develop`）
 - 已验证提交：
   - 冻结契约与初始交接：`a5c791e`
   - 后端实现（`gpt-6.2-sol high`）：`5a8b3eaa65638841bfbd1dbe759e26fce0d026ef`（交接提交 `b74cda95b42cf626ad82e77d8e0b387bb59d5dac`）
-  - 前端实现与治理导航同步（Antigravity / Gemini）：`e638ed028b7d1acacfe450f749bedee294b7f059`
+  - 前端实现与治理导航同步（Antigravity / Gemini）：`e638ed028b7d1acacfe450f749bedee294b7f059`（交接提交 `1d4e7ba`）
+  - ESLint 清理 + 合入 `origin/develop@d66d902`（PR #399）：`6fbf081`、`0755c1a`（GitHub Actions `CI OK` 17/17 绿灯）
+  - Round 1 审查整改（4 P1 + 4 P2 修复与回归测试）：本提交
 - 隔离资源：测试库 `monexus_test_reviews_v2`（本地 PostgreSQL 14.24，Node 22.23.1，npm 10.9.8；后端测试串行，Redis 关闭）
 
 ## 已完成（附证据）
@@ -25,21 +27,30 @@
 - 商家评价管理工作台：`src/pages/merchant/MerchantReviewsPage.tsx`、路由 `/merchant/reviews`（`src/App.tsx` + `src/components/merchant/MerchantShell.tsx`），提供 5 项 KPI、`?focus=<reviewId>` 通知直达与 404 安全提示、筛选搜索、公开回复与 7 天单次编辑、隐藏回复提示、买家评价举报。
 - 管理端评价治理与治理导航同步：`src/components/admin/AdminReviewPanel.tsx`（按 `catalog.read` / `catalog.write` 细粒度控制、多维筛选、主评/追评/商家回复独立隐藏与恢复、乐观并发 `expectedVersion`、举报队列优先排序与同目标同版本批量驳回/原子隐藏结案），同步更新 `docs/api/governance-v1/admin-navigation.json`、`docs/api/governance-v1/admin-permissions.md`、`src/auth/adminAccess.ts`、`src/components/admin/AdminNav.tsx`、`src/pages/AdminPage.tsx` 及访问控制测试。
 
+### Round 1 独立审查整改（4 P1 + 4 P2）
+- **[P1] 商家历史读取回归**：`server/src/modules/merchant/lifecycleGuard.ts` 恢复 `pending`/`rejected` 商家的既有历史读取路由，仅将 `GET /reviews(/summary)` 限制为 `active | suspended`；前端 `src/auth/merchantAccess.ts`、`src/components/RoleGuard.tsx`、`src/App.tsx` 与 `src/components/merchant/MerchantShell.tsx` 同步按 `active | suspended` 收口评价工作台入口，并补充前后端状态矩阵测试。
+- **[P1] 后台举报失败串评显示**：`src/components/admin/AdminReviewPanel.tsx` 将举报快照、选中项与错误态严格绑定 `(reviewId, page, status, target)` 查询键，加载失败清空旧快照并渲染可重试错误态（`admin-reports-error`）。
+- **[P1] 已隐藏内容办结剩余有效举报**：`server/src/modules/reviews/admin.ts` 在 `GET /api/admin/reviews/:id/reports` 同事务返回同评可关联的 `hide` 处置列表 `moderationActions`（且 `resolveReviewReports` 校验 `action: 'hide'`）；前端 `AdminReviewPanel` 提供「关联已有处置并结案」，覆盖跨页举报与重开工作台场景，并在末页变空时自动回退页码。
+- **[P1] OpenAPI 3.0.3 可空引用**：`docs/superpowers/specs/monexus-api-openapi.json` 清除全部评价及订单评价 DTO 的 `$ref` 相邻 `nullable`（对象改用 `allOf + nullable: true`，枚举改用 `NullableReviewModerationReason`），并在 `server/src/__tests__/openapiContract.ts` 与 `openapi-contract.test.ts` 新增严格 OAS 3.0.3 Reference Object 校验（覆盖无评价订单与普通首评 `null` 字段）。
+- **[P2×4]**：`OrdersPage.tsx` 的 `OrderDetailModal` key 去除了 `initialReviewModal`（后台刷新保留快捷评价/追评草稿）；`MerchantReviewsPage.tsx` 回复后按当前筛选重拉列表与摘要并在末页变空时自动回退；`ReportReviewDialog.tsx` 按重放状态 `pending/dismissed/actioned` 展示准确反馈；5 处评价/追评/回复/举报/治理备注输入统一按 Unicode 码点计数、截断与提交校验。
+
 ## 验证记录
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
 | `DATABASE_URL="$TEST_DATABASE_URL" DIRECT_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy`（含旧数据回填与重复部署验证） | `0` | `5a8b3ea` |
 | `npm --prefix server run db:generate` | `0` | `5a8b3ea` |
-| 后端三组定向回归（31 个测试文件、287 用例，含 `reviews` / `shops` / `openapi-contract` / `governance-v1` / `orders` / `products` / `merchant` / `notifications`） | `0`（287/287 passed） | `5a8b3ea` |
-| `npm run build`（前端类型检查 + Vite 构建） | `0` | `e638ed0` |
-| `npm --prefix server run build`（后端类型检查 + 构建校验） | `0` | `e638ed0` |
-| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | `0 / 0 / 0` | `e638ed0` |
-| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server test -- src/__tests__/governance-v1.test.ts src/modules/reviews/reviews.test.ts src/modules/reviews/review-v2.test.ts`（同步 `admin-navigation.json` 后联调复验） | `0`（3 files, 43/43 passed） | `e638ed0` |
-| `npm test`（全量前端 Vitest 单元/组件套件，含新增 4 组 v2 测试与 `tailwindVarOpacity` / `AdminPage.access` / `AdminNav` / `OrdersPage.session` / `ShopPage`） | `0`（248 files, 2000/2000 passed） | `e638ed0` |
+| 后端三组定向回归（31 个测试文件、287 用例） | `0`（287/287 passed） | `5a8b3ea` |
+| GitHub Actions PR #400 全量门禁（6 backend shards + 4 Playwright E2E + Real Redis + arch + `CI OK`） | `0`（17/17 passed） | `0755c1a` |
+| `npm run lint`（`eslint src --max-warnings 65`） | `0`（0 errors, 65 warnings） | Round 1 修复提交 |
+| `npm run build`（前端类型检查 + Vite 构建） | `0` | Round 1 修复提交 |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build`（后端 `tsc` + `check:build`） | `0` | Round 1 修复提交 |
+| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | `0 / 0 / 0` | Round 1 修复提交 |
+| `npm test`（全量前端 Vitest 单元/组件套件，含全部 8 项审查发现的回归测试） | `0`（249 files, 2011/2011 passed） | Round 1 修复提交 |
+| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 TEST_DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server test -- src/__tests__/governance-v1.test.ts src/modules/reviews/reviews.test.ts src/modules/reviews/review-v2.test.ts src/modules/reviews/review-v2-notifications.test.ts src/__tests__/openapi-contract.test.ts` | `0`（5 files, 49/49 passed） | Round 1 修复提交 |
 
 ## 未运行 / 无法验证
-- 真实 Redis 开启态专项回归、Playwright 浏览器 E2E（如需要可按需在本地或 CI 带 `run-e2e` 标签执行）、后端全量 6 shard 套件与 GitHub Actions `CI OK` 门禁。
+- 本次整改提交的 GitHub Actions `CI OK`（含 6 backend shards、4 Playwright E2E、Real Redis）将在 push 后由 CI 完整执行并校验。
 
 ## 下一步
-- 经 Owner 授权后，可执行独立审查（基于固定提交 SHA），随后推送 `feat/review-system-v2` 并发起指向 `develop` 的 PR。
+- 推送整改提交到 PR #400（`feat/review-system-v2`），等待 CI（含 E2E）与 Round 2 独立复审（`gpt-6.2-astra high, priority`）全部通过后按 Owner 授权合并到 `develop`。

@@ -342,13 +342,26 @@ describe('merchant review workbench', () => {
     const suspended = await api.get(list).set(seller.auth).expect(200)
     expect(suspended.body.items[0]).toMatchObject({ canReply: false, merchantReply: { canEdit: false } })
     await api.get(summary).set(seller.auth).expect(200)
+    await api.get('/api/merchant/me').set(seller.auth).expect(200)
+    await api.get('/api/merchant/orders').set(seller.auth).expect(200)
+    await api.get('/api/merchant/settlements').set(seller.auth).expect(200)
     await api.put(review.replyPath).set(seller.auth).send({ text: '暂停时尝试写入' }).expect(403)
     for (const status of ['pending', 'rejected']) {
       await prisma.merchant.update({ where: { id: seller.merchant.id }, data: { status } })
+      // Review endpoints strictly reject pending/rejected merchants
       await api.get(list).set(seller.auth).expect(403)
       await api.get(summary).set(seller.auth).expect(403)
       await api.post(review.replyPath).set(seller.auth).send({ text: '未批准时尝试写入' }).expect(403)
+      // Historical merchant read endpoints remain available per governance-v1 contract
+      await api.get('/api/merchant/me').set(seller.auth).expect(200)
+      await api.get('/api/merchant/orders').set(seller.auth).expect(200)
+      await api.get('/api/merchant/settlements').set(seller.auth).expect(200)
     }
+    const nonMerchant = await reviewAccount('non-merchant-matrix')
+    await api.get(list).set(nonMerchant.auth).expect(403)
+    await api.get(summary).set(nonMerchant.auth).expect(403)
+    await api.get('/api/merchant/me').set(nonMerchant.auth).expect(403)
+    await api.get('/api/merchant/orders').set(nonMerchant.auth).expect(403)
   })
 })
 
@@ -440,10 +453,29 @@ describe('review moderation and report versions', () => {
     expect(action.body).toMatchObject({ status: 'removed', contentVersion: 2, version: 3, resolvedIds: [r4.body.id] })
     await report(first.auth, 2, 'other').expect(404)
 
+    // Reports queue exposes linkable hide actions for cross-page / reopened workbench resolution
+    const queueAfterHide = await queue()
+    expect(queueAfterHide.body.moderationActions).toEqual([
+      expect.objectContaining({
+        id: action.body.actionId,
+        target: 'review',
+        targetContentVersion: 2,
+        action: 'hide',
+        reasonCode: policyReason,
+      }),
+    ])
+
+    // Restoring produces a restore action which must NOT appear as a linkable hide action or be accepted for actioned resolution
+    const restored = await api.post(review.adminPath + '/moderation').set(admin.auth).send({
+      target: 'review', expectedVersion: 3, action: 'restore', reasonCode: 'mistake_or_appeal',
+    }).expect(200)
+    expect((await queue()).body.moderationActions.map((a: { id: number }) => a.id)).toEqual([action.body.actionId])
+
     const resolve = (props: Record<string, unknown>) => api.post(review.adminPath + '/reports/resolve').set(admin.auth)
       .send({ target: 'review', targetContentVersion: 1, decision: 'dismissed', reasonCode: policyReason, ...props })
     await resolve({ ids: [r1.body.id, r3.body.id] }).expect(409)
     await resolve({ ids: [r1.body.id], decision: 'actioned', moderationActionId: action.body.actionId }).expect(409)
+    await resolve({ ids: [r3.body.id], targetContentVersion: 2, decision: 'actioned', moderationActionId: restored.body.actionId }).expect(409)
     expect((await resolve({ ids: [r2.body.id, r1.body.id] }).expect(200)).body.resolvedIds).toEqual([r1.body.id, r2.body.id])
     await resolve({ ids: [r1.body.id] }).expect(409)
     await resolve({

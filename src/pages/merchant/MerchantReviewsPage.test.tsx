@@ -85,40 +85,42 @@ describe('MerchantReviewsPage', () => {
   })
 
   it('renders KPIs, allows creating & editing reply, and shows hidden reply notice without re-reply button', async () => {
+    let review801: MerchantReviewItem = REVIEW_UNREPLIED
     apiGet.mockImplementation((url: string) => {
       if (url === '/merchant/reviews/summary') return Promise.resolve({ data: SUMMARY })
       if (url === '/merchant/reviews') {
         return Promise.resolve({
-          data: { items: [REVIEW_UNREPLIED, REVIEW_HIDDEN_REPLY], total: 2, page: 1, pageSize: 20 },
+          data: { items: [review801, REVIEW_HIDDEN_REPLY], total: 2, page: 1, pageSize: 20 },
         })
       }
       return Promise.reject(new Error(`Unexpected GET ${url}`))
     })
-    apiPost.mockResolvedValueOnce({
-      data: {
-        text: '感谢反馈，我们已优化响应时间！',
-        status: 'visible',
-        createdAt: '2026-11-30T10:00:00.000Z',
-        editedAt: null,
-        editableUntil: '2026-12-07T10:00:00.000Z',
-        contentVersion: 1,
-        version: 1,
-        moderationReasonCode: null,
-        canEdit: true,
-      },
+    const createdReply = {
+      text: '感谢反馈，我们已优化响应时间！',
+      status: 'visible' as const,
+      createdAt: '2026-11-30T10:00:00.000Z',
+      editedAt: null,
+      editableUntil: '2026-12-07T10:00:00.000Z',
+      contentVersion: 1,
+      version: 1,
+      moderationReasonCode: null,
+      canEdit: true,
+    }
+    const updatedReply = {
+      ...createdReply,
+      text: '感谢反馈，现已提供 7×12 客服支持！',
+      editedAt: '2026-11-30T11:00:00.000Z',
+      contentVersion: 2,
+      version: 2,
+      canEdit: false,
+    }
+    apiPost.mockImplementationOnce(() => {
+      review801 = { ...review801, canReply: false, merchantReply: createdReply }
+      return Promise.resolve({ data: createdReply })
     })
-    apiPut.mockResolvedValueOnce({
-      data: {
-        text: '感谢反馈，现已提供 7×12 客服支持！',
-        status: 'visible',
-        createdAt: '2026-11-30T10:00:00.000Z',
-        editedAt: '2026-11-30T11:00:00.000Z',
-        editableUntil: '2026-12-07T10:00:00.000Z',
-        contentVersion: 2,
-        version: 2,
-        moderationReasonCode: null,
-        canEdit: false,
-      },
+    apiPut.mockImplementationOnce(() => {
+      review801 = { ...review801, canReply: false, merchantReply: updatedReply }
+      return Promise.resolve({ data: updatedReply })
     })
 
     render(
@@ -186,5 +188,101 @@ describe('MerchantReviewsPage', () => {
     expect(apiGet).toHaveBeenCalledWith('/merchant/reviews', {
       params: { page: 1, pageSize: 20, reviewId: 999 },
     })
+  })
+
+  it('reloads filtered unreplied list after replying, steps back empty last page, and enforces code-point limit', async () => {
+    const PAGE2_REVIEW: MerchantReviewItem = { ...REVIEW_UNREPLIED, id: 821, productName: '第二页待回复商品' }
+    let replied821 = false
+    let replied801 = false
+    apiGet.mockImplementation((url: string, config?: { params?: { page?: number; replyStatus?: string } }) => {
+      if (url === '/merchant/reviews/summary') {
+        const pending = (replied801 ? 0 : 1) + (replied821 ? 0 : 1)
+        return Promise.resolve({ data: { ...SUMMARY, pendingReplyCount: pending } })
+      }
+      if (url === '/merchant/reviews') {
+        const reqPage = config?.params?.page ?? 1
+        const status = config?.params?.replyStatus
+        if (status === 'unreplied') {
+          if (replied801 && replied821) {
+            return Promise.resolve({ data: { items: [], total: 0, page: reqPage, pageSize: 20 } })
+          }
+          if (!replied821) {
+            return Promise.resolve({
+              data: {
+                items: reqPage === 2 ? [PAGE2_REVIEW] : [REVIEW_UNREPLIED],
+                total: 21,
+                page: reqPage,
+                pageSize: 20,
+              },
+            })
+          }
+          // After 821 is replied, page 2 is empty and total is 1 -> should step back to page 1
+          return Promise.resolve({
+            data: {
+              items: reqPage === 1 ? [REVIEW_UNREPLIED] : [],
+              total: 1,
+              page: reqPage,
+              pageSize: 20,
+            },
+          })
+        }
+        return Promise.resolve({ data: { items: [REVIEW_UNREPLIED], total: 1, page: 1, pageSize: 20 } })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    apiPost.mockImplementation((url: string) => {
+      if (url === '/merchant/reviews/821/reply') replied821 = true
+      if (url === '/merchant/reviews/801/reply') replied801 = true
+      return Promise.resolve({
+        data: {
+          text: '已收到',
+          status: 'visible',
+          createdAt: '2026-11-30T10:00:00.000Z',
+          editedAt: null,
+          editableUntil: '2026-12-07T10:00:00.000Z',
+          contentVersion: 1,
+          version: 1,
+          moderationReasonCode: null,
+          canEdit: true,
+        },
+      })
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/merchant/reviews']}>
+        <Routes>
+          <Route path="/merchant/reviews" element={<MerchantReviewsPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('merchant-review-card-801')
+    fireEvent.change(screen.getByTestId('merchant-reviews-reply-filter'), { target: { value: 'unreplied' } })
+    await screen.findByTestId('merchant-reviews-pagination')
+
+    // Go to page 2 and reply to 821 (with emoji code-point check first)
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await screen.findByTestId('merchant-review-card-821')
+    fireEvent.click(screen.getByTestId('merchant-open-reply-821'))
+    const replyInput = screen.getByTestId('merchant-reply-input-821') as HTMLTextAreaElement
+    expect(replyInput).not.toHaveAttribute('maxlength')
+    const emoji300 = '✨'.repeat(300)
+    fireEvent.change(replyInput, { target: { value: emoji300 } })
+    expect(replyInput.value).toBe(emoji300)
+    expect(screen.getByText('300/500')).toBeInTheDocument()
+    fireEvent.change(replyInput, { target: { value: '🚀'.repeat(505) } })
+    expect([...replyInput.value].length).toBe(500)
+    expect(screen.getByText('500/500')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('merchant-reply-submit-821'))
+    // Page 2 became empty -> steps back to page 1 showing 801, 821 removed
+    expect(await screen.findByTestId('merchant-review-card-801')).toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-review-card-821')).not.toBeInTheDocument()
+
+    // Reply to the final unreplied review 801 -> transitions to empty state
+    fireEvent.click(screen.getByTestId('merchant-open-reply-801'))
+    fireEvent.change(screen.getByTestId('merchant-reply-input-801'), { target: { value: '感谢支持' } })
+    fireEvent.click(screen.getByTestId('merchant-reply-submit-801'))
+    expect(await screen.findByText('暂无匹配的评价')).toBeInTheDocument()
   })
 })

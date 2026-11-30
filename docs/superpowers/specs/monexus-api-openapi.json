@@ -2740,7 +2740,11 @@
             "$ref": "#/components/schemas/OrderStatusActorRole"
           },
           "fromStatus": {
-            "$ref": "#/components/schemas/FulfillmentOrderStatus",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/FulfillmentOrderStatus"
+              }
+            ],
             "nullable": true
           },
           "toStatus": {
@@ -2993,7 +2997,11 @@
             }
           },
           "review": {
-            "$ref": "#/components/schemas/BuyerReview",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/BuyerReview"
+              }
+            ],
             "nullable": true
           },
           "canReview": {
@@ -10862,6 +10870,20 @@
           "legacy_unspecified"
         ]
       },
+      "NullableReviewModerationReason": {
+        "type": "string",
+        "nullable": true,
+        "enum": [
+          "secret_or_privacy",
+          "spam_or_ad",
+          "abusive_or_harassment",
+          "false_or_irrelevant",
+          "policy_violation",
+          "mistake_or_appeal",
+          "legacy_unspecified",
+          null
+        ]
+      },
       "ReviewTarget": {
         "type": "string",
         "enum": [
@@ -11110,11 +11132,19 @@
             "type": "boolean"
           },
           "followUp": {
-            "$ref": "#/components/schemas/PublicFollowUp",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PublicFollowUp"
+              }
+            ],
             "nullable": true
           },
           "merchantReply": {
-            "$ref": "#/components/schemas/PublicReply",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PublicReply"
+              }
+            ],
             "nullable": true
           }
         }
@@ -11226,8 +11256,7 @@
             "minimum": 1
           },
           "moderationReasonCode": {
-            "$ref": "#/components/schemas/ReviewModerationReason",
-            "nullable": true
+            "$ref": "#/components/schemas/NullableReviewModerationReason"
           }
         }
       },
@@ -11266,8 +11295,7 @@
             "minimum": 1
           },
           "moderationReasonCode": {
-            "$ref": "#/components/schemas/ReviewModerationReason",
-            "nullable": true
+            "$ref": "#/components/schemas/NullableReviewModerationReason"
           },
           "editedAt": {
             "type": "string",
@@ -11384,16 +11412,23 @@
             "type": "boolean"
           },
           "followUp": {
-            "$ref": "#/components/schemas/ManagedContent",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ManagedContent"
+              }
+            ],
             "nullable": true
           },
           "merchantReply": {
-            "$ref": "#/components/schemas/PublicReply",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PublicReply"
+              }
+            ],
             "nullable": true
           },
           "moderationReasonCode": {
-            "$ref": "#/components/schemas/ReviewModerationReason",
-            "nullable": true
+            "$ref": "#/components/schemas/NullableReviewModerationReason"
           }
         }
       },
@@ -11482,11 +11517,19 @@
             "type": "boolean"
           },
           "followUp": {
-            "$ref": "#/components/schemas/PublicFollowUp",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/PublicFollowUp"
+              }
+            ],
             "nullable": true
           },
           "merchantReply": {
-            "$ref": "#/components/schemas/ManagedReply",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ManagedReply"
+              }
+            ],
             "nullable": true
           },
           "productId": {
@@ -11643,8 +11686,7 @@
             "minimum": 1
           },
           "moderationReasonCode": {
-            "$ref": "#/components/schemas/ReviewModerationReason",
-            "nullable": true
+            "$ref": "#/components/schemas/NullableReviewModerationReason"
           },
           "moderatedAt": {
             "type": "string",
@@ -11659,11 +11701,19 @@
             "minimum": 0
           },
           "followUp": {
-            "$ref": "#/components/schemas/ManagedContent",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ManagedContent"
+              }
+            ],
             "nullable": true
           },
           "merchantReply": {
-            "$ref": "#/components/schemas/ManagedReply",
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/ManagedReply"
+              }
+            ],
             "nullable": true
           },
           "pendingReportCount": {
@@ -11739,8 +11789,7 @@
             "nullable": true
           },
           "resolutionReasonCode": {
-            "$ref": "#/components/schemas/ReviewModerationReason",
-            "nullable": true
+            "$ref": "#/components/schemas/NullableReviewModerationReason"
           },
           "moderationActionId": {
             "type": "integer",
@@ -11993,6 +12042,46 @@
           }
         }
       },
+      "AdminReviewModerationAction": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "target",
+          "targetContentVersion",
+          "action",
+          "reasonCode",
+          "actorUserId",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "target": {
+            "$ref": "#/components/schemas/ReviewTarget"
+          },
+          "targetContentVersion": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "action": {
+            "$ref": "#/components/schemas/ReviewModerationActionKind"
+          },
+          "reasonCode": {
+            "$ref": "#/components/schemas/ReviewModerationReason"
+          },
+          "actorUserId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "AdminReviewReportPage": {
         "type": "object",
         "additionalProperties": false,
@@ -12000,7 +12089,8 @@
           "items",
           "total",
           "page",
-          "pageSize"
+          "pageSize",
+          "moderationActions"
         ],
         "properties": {
           "items": {
@@ -12021,6 +12111,12 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 100
+          },
+          "moderationActions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminReviewModerationAction"
+            }
           }
         }
       },
@@ -12097,7 +12193,11 @@
                 "$ref": "#/components/schemas/OrderReviewStatus"
               },
               "reviewSummary": {
-                "$ref": "#/components/schemas/OrderReviewSummary",
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/OrderReviewSummary"
+                  }
+                ],
                 "nullable": true
               }
             }

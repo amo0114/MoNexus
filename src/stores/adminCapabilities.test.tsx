@@ -6,7 +6,8 @@ import { useAuthStore } from './authStore'
 import { getAdminCapabilities } from '../api/governance'
 import { fx, httpError } from '../test/governanceFixtures'
 import RoleGuard from '../components/RoleGuard'
-import type { AuthUser } from '../types/merchant'
+import { MerchantNav } from '../components/merchant/MerchantShell'
+import type { AuthUser, MerchantStatus } from '../types/merchant'
 
 vi.mock('../api/governance', () => ({ getAdminCapabilities: vi.fn() }))
 
@@ -52,9 +53,14 @@ describe('RoleGuard merchant capability', () => {
     id: 5, email: 'm@example.invalid', role: 'merchant', status: '正常', points: 0,
     merchant: { id: 8, name: '示例商家', status: 'suspended', commissionRate: '0.1' }, ...patch,
   })
-  const guarded = (cap: 'history.read' | 'catalog.write') => (
+  const guarded = (cap: 'history.read' | 'catalog.write', allowedMerchantStatuses?: MerchantStatus[]) => (
     <MemoryRouter>
-      <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability={cap}>
+      <RoleGuard
+        allowedRoles={['merchant']}
+        requireActiveMerchant
+        merchantCapability={cap}
+        allowedMerchantStatuses={allowedMerchantStatuses}
+      >
         <div>merchant-area</div>
       </RoleGuard>
     </MemoryRouter>
@@ -68,6 +74,48 @@ describe('RoleGuard merchant capability', () => {
     render(guarded('catalog.write'))
     expect(screen.queryByText('merchant-area')).not.toBeInTheDocument()
     expect(screen.getByText(/商家经营已停用/)).toBeInTheDocument()
+  })
+
+  it('limits merchant reviews route and nav entry to active or suspended merchants only', () => {
+    for (const status of ['active', 'suspended'] as const) {
+      useAuthStore.setState({
+        user: merchant({
+          merchantStatus: status,
+          merchant: { id: 8, name: '示例商家', status, commissionRate: '0.1' },
+          merchantCapabilities: status === 'active'
+            ? ['application.read', 'history.read', 'catalog.write']
+            : ['application.read', 'history.read'],
+        }),
+      })
+      const { unmount } = render(guarded('history.read', ['active', 'suspended']))
+      expect(screen.getByText('merchant-area')).toBeInTheDocument()
+      unmount()
+      const nav = render(<MerchantNav activeKey="dashboard" onSelect={() => {}} />)
+      expect(screen.getByRole('button', { name: '评价管理' })).toBeInTheDocument()
+      nav.unmount()
+    }
+
+    for (const status of ['pending', 'rejected'] as const) {
+      useAuthStore.setState({
+        user: merchant({
+          merchantStatus: status,
+          merchant: { id: 8, name: '示例商家', status, commissionRate: '0.1' },
+          merchantCapabilities: ['application.read', 'history.read'],
+        }),
+      })
+      // Historical routes still work for pending/rejected
+      const hist = render(guarded('history.read'))
+      expect(screen.getByText('merchant-area')).toBeInTheDocument()
+      hist.unmount()
+      // Reviews route and nav entry are blocked/hidden for pending/rejected
+      const reviews = render(guarded('history.read', ['active', 'suspended']))
+      expect(screen.queryByText('merchant-area')).not.toBeInTheDocument()
+      expect(screen.getByText(/当前商家状态不支持此功能/)).toBeInTheDocument()
+      reviews.unmount()
+      const nav = render(<MerchantNav activeKey="dashboard" onSelect={() => {}} />)
+      expect(screen.queryByRole('button', { name: '评价管理' })).not.toBeInTheDocument()
+      nav.unmount()
+    }
   })
 
   it('an account ban (empty capabilities) blocks even read-only history', () => {

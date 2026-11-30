@@ -1,7 +1,12 @@
 import { useState } from 'react'
 import { Loader2, ShieldAlert } from 'lucide-react'
 import { createOrderReviewFollowUp, type OwnReview } from '../../api/reviews'
-import { getReviewErrorMessage } from '../../domain/reviews'
+import {
+  clampReviewCodePoints,
+  countReviewCodePoints,
+  getReviewErrorMessage,
+  MAX_REVIEW_TEXT_LENGTH,
+} from '../../domain/reviews'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { getAuthSessionContext, matchesAuthSessionContext } from '../../auth/sessionContext'
@@ -21,11 +26,15 @@ export default function FollowUpDialog({ open, orderId, onClose, onSaved }: Prop
   const [saving, setSaving] = useState(false)
 
   const trimmed = text.trim()
-  const charCount = [...text].length
+  const charCount = countReviewCodePoints(text)
 
   async function handleSubmit() {
     if (!trimmed) {
       showToast('请输入追评内容', 'error')
+      return
+    }
+    if (countReviewCodePoints(trimmed) > MAX_REVIEW_TEXT_LENGTH) {
+      showToast(`追评内容不能超过 ${MAX_REVIEW_TEXT_LENGTH} 字`, 'error')
       return
     }
     const owner = getAuthSessionContext(useAuthStore.getState())
@@ -56,9 +65,8 @@ export default function FollowUpDialog({ open, orderId, onClose, onSaved }: Prop
           <textarea
             className="input min-h-[112px] resize-y w-full"
             placeholder="补充使用一段时间后的真实体验与稳定性反馈..."
-            maxLength={500}
             value={text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => setText(clampReviewCodePoints(e.target.value, MAX_REVIEW_TEXT_LENGTH))}
             data-testid="followup-text-input"
           />
           <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--color-text-muted)]">
@@ -66,7 +74,7 @@ export default function FollowUpDialog({ open, orderId, onClose, onSaved }: Prop
               <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-[var(--color-warning)]" aria-hidden="true" />
               请勿粘贴卡密、密码或订阅链接等敏感内容
             </span>
-            <span className="tabular-nums shrink-0">{charCount}/500</span>
+            <span className="tabular-nums shrink-0">{charCount}/{MAX_REVIEW_TEXT_LENGTH}</span>
           </div>
         </div>
         <div className="mt-5 flex justify-end gap-3">

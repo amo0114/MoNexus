@@ -254,6 +254,15 @@ export interface AdminReport {
   resolutionReasonCode: ReviewModerationReason | null
   moderationActionId: number | null
 }
+export interface AdminReviewModerationAction {
+  id: number
+  target: ReviewTarget
+  targetContentVersion: number
+  action: 'hide' | 'restore'
+  reasonCode: ReviewModerationReason
+  actorUserId: number
+  createdAt: string
+}
 ```
 
 关键脱敏与投影规则：
@@ -299,7 +308,7 @@ END
 | `POST /merchant/reviews/:id/reply` | 商写（`active` + 事务内复核 + 验邮 + `text` 限流）；`{text}` | `201 ManagedReply` | 外店/主评隐藏 404；已有回复含 removed `409 REVIEW_REPLY_EXISTS`；敏感词 `400 REVIEW_SENSITIVE_CONTENT` |
 | `PUT /merchant/reviews/:id/reply` | 商写；`{text}` | `200 ManagedReply` | 外店/无回复/主评隐藏 404；回复隐藏/二改/过期 `400 REVIEW_REPLY_EDIT_UNAVAILABLE`；敏感词 `400 REVIEW_SENSITIVE_CONTENT` |
 | `GET /admin/reviews` | 管理员 MFA + `catalog.read`；分页 + `status, rating, productId, merchantId, reportedOnly, replyStatus, q` | `200 Page<AdminReview>` | 通用校验/鉴权 |
-| `GET /admin/reviews/:id/reports` | 管理员 MFA + `catalog.read`；分页 + `status, target` | `200 Page<AdminReport>`（pending 优先，内 `secret_or_privacy` 优先，再 `createdAt DESC, id DESC`） | 缺主评 404 |
+| `GET /admin/reviews/:id/reports` | 管理员 MFA + `catalog.read`；分页 + `status, target` | `200 Page<AdminReport> & { moderationActions: AdminReviewModerationAction[] }`（pending 优先，内 `secret_or_privacy` 优先，再 `createdAt DESC, id DESC`；附同评可关联 `hide` 处置列表） | 缺主评 404 |
 | `POST /admin/reviews/:id/moderation` | 管理员 MFA + `catalog.write`；`{target, action:'hide'\|'restore', reasonCode, note?, expectedVersion, reportIds?: number[]}` | `200 { actionId, target, status, contentVersion, version, resolvedIds }` | 缺目标 404；版本过时/重复状态/举报不匹配 `409 STATE_CONFLICT`；敏感词 `400 REVIEW_SENSITIVE_CONTENT` |
 | `POST /admin/reviews/:id/reports/resolve` | 管理员 MFA + `catalog.write`；`{ids, target, targetContentVersion, decision:'dismissed'\|'actioned', reasonCode, moderationActionId?}` | `200 { resolvedIds }` | 缺主评 404；不全属同目标同版本/已决议/引用无效 `409 STATE_CONFLICT` |
 | `DELETE /admin/reviews/:id` | 管理员 MFA + `catalog.write`（兼容旧无 body） | `200 { id, status: 'removed' }`（`reasonCode='legacy_unspecified'`，`AdminLog.action='移除评价'`） | 缺目标 404；重复删除 `400 BAD_REQUEST` |

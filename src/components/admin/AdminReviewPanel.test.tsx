@@ -5,7 +5,7 @@ import { useCapabilitiesStore } from '../../stores/adminCapabilities'
 import { signInGovernedAdmin } from '../../test/adminAccess'
 import { fx } from '../../test/governanceFixtures'
 import AdminReviewPanel from './AdminReviewPanel'
-import type { AdminReviewItem, AdminReviewReportItem } from '../../api/reviews'
+import type { AdminReviewItem, AdminReviewModerationActionItem, AdminReviewReportItem } from '../../api/reviews'
 
 const { apiGet, apiPost } = vi.hoisted(() => ({
   apiGet: vi.fn(),
@@ -102,7 +102,9 @@ describe('AdminReviewPanel', () => {
         return Promise.resolve({ data: { items: [ADMIN_REVIEW], total: 1, page: 1, pageSize: 20 } })
       }
       if (url === '/admin/reviews/601/reports') {
-        return Promise.resolve({ data: { items: [REPORT_1, REPORT_2_CHANGED], total: 2, page: 1, pageSize: 20 } })
+        return Promise.resolve({
+          data: { items: [REPORT_1, REPORT_2_CHANGED], total: 2, page: 1, pageSize: 20, moderationActions: [] },
+        })
       }
       return Promise.reject(new Error(`Unexpected GET ${url}`))
     })
@@ -164,5 +166,158 @@ describe('AdminReviewPanel', () => {
         reportIds: [901],
       })
     })
+  })
+
+  it('never leaks previous review reports when opening another review fails, and allows retry', async () => {
+    signInGovernedAdmin({ ...fx.capabilitiesOperator(), permissions: ['catalog.read', 'catalog.write'] })
+    const REVIEW_602: AdminReviewItem = { ...ADMIN_REVIEW, id: 602, productName: '另一款商品', pendingReportCount: 1 }
+    const REPORT_602: AdminReviewReportItem = {
+      ...REPORT_1,
+      id: 955,
+      reviewId: 602,
+      note: '属于 602 的举报',
+    }
+    let fail602 = true
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/admin/reviews') {
+        return Promise.resolve({ data: { items: [ADMIN_REVIEW, REVIEW_602], total: 2, page: 1, pageSize: 20 } })
+      }
+      if (url === '/admin/reviews/601/reports') {
+        return Promise.resolve({ data: { items: [REPORT_1], total: 1, page: 1, pageSize: 20, moderationActions: [] } })
+      }
+      if (url === '/admin/reviews/602/reports') {
+        if (fail602) {
+          return Promise.reject({ response: { status: 500, data: { error: { message: '服务暂不可用' } } } })
+        }
+        return Promise.resolve({ data: { items: [REPORT_602], total: 1, page: 1, pageSize: 20, moderationActions: [] } })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+
+    render(<AdminReviewPanel />)
+    await screen.findByTestId('admin-review-card-601')
+    await screen.findByTestId('admin-review-card-602')
+
+    // Open review 601 reports first
+    fireEvent.click(screen.getByTestId('admin-open-reports-601'))
+    expect(await screen.findByTestId('admin-report-row-901')).toBeInTheDocument()
+
+    // Close dialog via Escape and open review 602 whose request fails
+    fireEvent.keyDown(document, { key: 'Escape' })
+    await waitFor(() => expect(screen.queryByTestId('admin-reports-dialog')).not.toBeInTheDocument())
+
+    fireEvent.click(screen.getByTestId('admin-open-reports-602'))
+    expect(await screen.findByTestId('admin-reports-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('admin-report-row-901')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('admin-reports-batch-bar')).not.toBeInTheDocument()
+
+    // Retry succeeds and shows only 602's report
+    fail602 = false
+    fireEvent.click(screen.getByRole('button', { name: /重试/ }))
+    expect(await screen.findByTestId('admin-report-row-955')).toBeInTheDocument()
+    expect(screen.queryByTestId('admin-report-row-901')).not.toBeInTheDocument()
+  })
+
+  it('links remaining pending reports on already-hidden content to existing hide action across pages and reopen', async () => {
+    signInGovernedAdmin({ ...fx.capabilitiesOperator(), permissions: ['catalog.read', 'catalog.write'] })
+    const HIDDEN_REVIEW: AdminReviewItem = {
+      ...ADMIN_REVIEW,
+      status: 'removed',
+      version: 4,
+      moderationReasonCode: 'secret_or_privacy',
+      moderatedAt: '2026-11-30T10:00:00.000Z',
+      pendingReportCount: 21,
+    }
+    const HIDE_ACTION: AdminReviewModerationActionItem = {
+      id: 77,
+      target: 'review',
+      targetContentVersion: 1,
+      action: 'hide',
+      reasonCode: 'secret_or_privacy',
+      actorUserId: 1,
+      createdAt: '2026-11-30T10:00:00.000Z',
+    }
+    const PAGE2_REPORT: AdminReviewReportItem = { ...REPORT_1, id: 921, note: '第二页剩余举报' }
+    let page2Resolved = false
+    apiGet.mockImplementation((url: string, config?: { params?: { page?: number } }) => {
+      if (url === '/admin/reviews') {
+        return Promise.resolve({ data: { items: [HIDDEN_REVIEW], total: 1, page: 1, pageSize: 20 } })
+      }
+      if (url === '/admin/reviews/601/reports') {
+        const reqPage = config?.params?.page ?? 1
+        if (reqPage === 2) {
+          return Promise.resolve({
+            data: {
+              items: page2Resolved ? [] : [PAGE2_REPORT],
+              total: page2Resolved ? 20 : 21,
+              page: 2,
+              pageSize: 20,
+              moderationActions: [HIDE_ACTION],
+            },
+          })
+        }
+        return Promise.resolve({
+          data: {
+            items: [REPORT_1],
+            total: page2Resolved ? 20 : 21,
+            page: 1,
+            pageSize: 20,
+            moderationActions: [HIDE_ACTION],
+          },
+        })
+      }
+      return Promise.reject(new Error(`Unexpected GET ${url}`))
+    })
+    apiPost.mockImplementation(() => {
+      page2Resolved = true
+      return Promise.resolve({ data: { resolvedIds: [921] } })
+    })
+
+    render(<AdminReviewPanel />)
+    await screen.findByTestId('admin-review-card-601')
+
+    // Reopened workbench: review is already hidden, open reports and jump to page 2
+    fireEvent.click(screen.getByTestId('admin-open-reports-601'))
+    expect(await screen.findByTestId('admin-report-row-901')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '下一页' }))
+    expect(await screen.findByTestId('admin-report-row-921')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('admin-report-select-921'))
+    expect(screen.queryByTestId('admin-reports-hide-and-action-btn')).not.toBeInTheDocument()
+    expect(screen.getByTestId('admin-reports-action-select')).toHaveValue('77')
+
+    fireEvent.click(screen.getByTestId('admin-reports-link-action-btn'))
+    await waitFor(() => {
+      expect(apiPost).toHaveBeenCalledWith('/admin/reviews/601/reports/resolve', {
+        ids: [921],
+        target: 'review',
+        targetContentVersion: 1,
+        decision: 'actioned',
+        reasonCode: 'secret_or_privacy',
+        moderationActionId: 77,
+      })
+    })
+    // Page 2 became empty -> automatically steps back to page 1
+    expect(await screen.findByTestId('admin-report-row-901')).toBeInTheDocument()
+  })
+
+  it('enforces Unicode code-point limits on moderation note input', async () => {
+    signInGovernedAdmin({ ...fx.capabilitiesOperator(), permissions: ['catalog.read', 'catalog.write'] })
+    render(<AdminReviewPanel />)
+    await screen.findByTestId('admin-review-card-601')
+
+    fireEvent.click(screen.getByTestId('admin-moderate-review-601'))
+    const noteInput = await screen.findByTestId('admin-moderation-note') as HTMLTextAreaElement
+    expect(noteInput).not.toHaveAttribute('maxlength')
+
+    const emoji150 = '🚀'.repeat(150)
+    fireEvent.change(noteInput, { target: { value: emoji150 } })
+    expect(noteInput.value).toBe(emoji150)
+    expect(screen.getByText('150/200')).toBeInTheDocument()
+
+    fireEvent.change(noteInput, { target: { value: '🚀'.repeat(210) } })
+    expect([...noteInput.value].length).toBe(200)
+    expect(screen.getByText('200/200')).toBeInTheDocument()
   })
 })

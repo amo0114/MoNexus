@@ -26,9 +26,12 @@ import {
   type MerchantReviewSummary,
 } from '../../api/reviews'
 import {
+  clampReviewCodePoints,
+  countReviewCodePoints,
   formatDaysAfterDelivery,
   formatPositiveRate,
   getReviewErrorMessage,
+  MAX_REVIEW_TEXT_LENGTH,
   moderationReasonLabel,
   REVIEW_TAG_MAP,
   type ReviewReplyStatus,
@@ -166,6 +169,14 @@ export default function MerchantReviewsPage() {
             ...(q ? { q } : {}),
           })
       if (reqId !== requestCounterRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== sessionKey) return
+      if (focusReviewId == null && data.items.length === 0 && page > 1) {
+        const lastPage = Math.max(1, Math.ceil(data.total / 20))
+        if (lastPage < page) {
+          setTotal(data.total)
+          setPage(lastPage)
+          return
+        }
+      }
       setItems(data.items)
       setTotal(data.total)
     } catch (err: unknown) {
@@ -219,25 +230,24 @@ export default function MerchantReviewsPage() {
       showToast('请输入回复内容', 'error')
       return
     }
+    if (countReviewCodePoints(trimmed) > MAX_REVIEW_TEXT_LENGTH) {
+      showToast(`回复内容不能超过 ${MAX_REVIEW_TEXT_LENGTH} 字`, 'error')
+      return
+    }
     const sessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     if (!sessionKey) return
     setSubmittingReply(true)
     try {
-      const saved = activeReplyMode === 'create'
-        ? await createMerchantReviewReply(review.id, trimmed)
-        : await updateMerchantReviewReply(review.id, trimmed)
+      if (activeReplyMode === 'create') {
+        await createMerchantReviewReply(review.id, trimmed)
+      } else {
+        await updateMerchantReviewReply(review.id, trimmed)
+      }
       if (getAuthSessionScopeKey(useAuthStore.getState()) !== sessionKey) return
-      setItems((prev) =>
-        prev.map((item) =>
-          item.id === review.id
-            ? { ...item, canReply: false, merchantReply: saved }
-            : item,
-        ),
-      )
       setActiveReplyId(null)
       setReplyText('')
       showCompletionToast(activeReplyMode === 'create' ? '回复已发布' : '回复已更新')
-      void loadSummary()
+      await Promise.all([loadSummary(), loadReviews()])
     } catch (err) {
       if (getAuthSessionScopeKey(useAuthStore.getState()) === sessionKey) {
         showToast(getReviewErrorMessage(err, '回复提交失败'), 'error')
@@ -601,9 +611,8 @@ export default function MerchantReviewsPage() {
                         <textarea
                           className="input min-h-[88px] resize-y w-full text-xs sm:text-sm"
                           placeholder="输入真诚、专业的公开回复（1-500 字）..."
-                          maxLength={500}
                           value={replyText}
-                          onChange={(e) => setReplyText(e.target.value)}
+                          onChange={(e) => setReplyText(clampReviewCodePoints(e.target.value, MAX_REVIEW_TEXT_LENGTH))}
                           data-testid={`merchant-reply-input-${review.id}`}
                         />
                         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--color-text-muted)]">
@@ -611,7 +620,7 @@ export default function MerchantReviewsPage() {
                             <ShieldAlert className="w-3.5 h-3.5 text-[var(--color-warning)] shrink-0" aria-hidden="true" />
                             公开回复对所有用户可见，请勿填写订单隐私、卡密或凭据
                           </span>
-                          <span className="tabular-nums">{[...replyText].length}/500</span>
+                          <span className="tabular-nums">{countReviewCodePoints(replyText)}/{MAX_REVIEW_TEXT_LENGTH}</span>
                         </div>
                         <div className="flex justify-end gap-2">
                           <button

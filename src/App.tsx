@@ -226,7 +226,12 @@ export default function App() {
                     <Route
                       path="/merchant/reviews"
                       element={
-                        <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
+                        <RoleGuard
+                          allowedRoles={['merchant']}
+                          requireActiveMerchant
+                          merchantCapability="history.read"
+                          allowedMerchantStatuses={['active', 'suspended']}
+                        >
                           <MerchantShell active="reviews">
                             <MerchantReviewsPage />
                           </MerchantShell>
