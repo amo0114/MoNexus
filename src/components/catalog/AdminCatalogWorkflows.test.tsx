@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   adminCategories: vi.fn(),
   createPlatform: vi.fn(),
   providers: vi.fn(),
+  httpProviders: vi.fn(),
   getCatalog: vi.fn(),
   importFaka: vi.fn(),
   importInventory: vi.fn(),
@@ -45,6 +46,7 @@ vi.mock('../../api/adminCatalogV2', async () => {
     ...actual,
     createAdminPlatformProductV2: mocks.createPlatform,
     listAdminFulfillmentProviders: mocks.providers,
+    listBindableHttpFulfillmentProviders: mocks.httpProviders,
   }
 })
 vi.mock('../../api/admin', async () => {
@@ -148,6 +150,7 @@ describe('Catalog admin workflows (T-CAT-FE-004)', () => {
     })
     mocks.getCatalog.mockResolvedValue(catalog)
     mocks.providers.mockResolvedValue([])
+    mocks.httpProviders.mockResolvedValue([])
     mocks.createPlatform.mockResolvedValue({
       id: 9,
       status: 'draft',
@@ -231,6 +234,33 @@ describe('Catalog admin workflows (T-CAT-FE-004)', () => {
     expect(payload.offers[0]).toMatchObject({
       deliveryMode: 'manual_service', externalIntegration: 'demo_license', externalSku: 'demo-license',
     })
+  })
+
+
+  it('sends HTTP forwarding keys only from the allowed purchase form intersection', async () => {
+    mocks.httpProviders.mockResolvedValue([{ id: 'http_game', label: '游戏供应商', allowedInputKeys: ['field_1', 'absent'] }])
+    render(<AdminPlatformProductWizard open onClose={vi.fn()} onCreated={vi.fn()} />)
+    await screen.findByRole('option', { name: '工具' })
+    expect(mocks.httpProviders).not.toHaveBeenCalled()
+    fireEvent.change(screen.getByTestId('admin-platform-template'), { target: { value: 'subscription' } })
+    fireEvent.change(screen.getByTestId('admin-platform-delivery'), { target: { value: 'manual_service' } })
+    await screen.findByRole('option', { name: '游戏供应商' })
+    fireEvent.change(screen.getByLabelText('外部开通'), { target: { value: 'http_game' } })
+    fireEvent.change(screen.getByLabelText('供应商 SKU *'), { target: { value: 'Game-30' } })
+    fireEvent.click(screen.getByTestId('add-form-field'))
+    fireEvent.change(screen.getByTestId('form-field-label-0'), { target: { value: '游戏账号' } })
+    fireEvent.click(screen.getByTestId('add-form-field'))
+    fireEvent.change(screen.getByTestId('form-field-label-1'), { target: { value: '内部备注' } })
+    const choices = screen.getByRole('group', { name: '外发购买表单字段' })
+    expect(within(choices).queryByLabelText('内部备注')).not.toBeInTheDocument()
+    fireEvent.click(within(choices).getByLabelText('游戏账号'))
+    fireEvent.change(screen.getByTestId('admin-platform-name'), { target: { value: '游戏月卡' } })
+    fireEvent.change(screen.getByTestId('product-category-select'), { target: { value: '7' } })
+    fireEvent.change(screen.getByTestId('admin-platform-price'), { target: { value: '20' } })
+    fireEvent.click(screen.getByTestId('admin-platform-submit'))
+    await waitFor(() => expect(mocks.createPlatform.mock.calls[0]?.[0].offers[0]).toMatchObject({
+      externalIntegration: 'http_game', externalSku: 'game-30', externalInputKeys: ['field_1'],
+    }))
   })
 
   it('requires explicit Offer preview before admin inventory confirm', async () => {

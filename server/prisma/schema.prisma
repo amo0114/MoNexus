@@ -797,6 +797,7 @@ model Offer {
   // 与 autoProvision 互斥（迁移 CHECK + 服务端拒绝冲突组合）。
   externalIntegration String? // null | faka_bridge
   externalSku         String? // e.g. aster-basic-monthly — Xboard plugin SKU_MAPPING
+  externalInputKeys   String[] @default([])
   // SPEC-PRODUCT-COMMERCE-002 §3.2 / §4.4
   attributes              Json  @default("{}")
   fixedStructuredContent  Json?
@@ -1284,6 +1285,10 @@ model FulfillmentJob {
   skuSnapshot     String
   // Provider-validated input frozen at order time; never re-derived on retry.
   inputSnapshot   Json?
+  configRevisionId String? @db.Uuid
+  configRevision   IntegrationConfigRevision? @relation(fields: [configRevisionId], references: [id], onDelete: Restrict)
+  protocolVersion  Int? @db.SmallInt
+  remoteAcceptedAt DateTime?
   // pending | needs_reconcile | succeeded | failed | cancelled
   status          String    @default("pending")
   // Refund requested; the job must not deliver and should cancel if it can.
@@ -1303,6 +1308,7 @@ model FulfillmentJob {
   completedAt     DateTime?
 
   @@index([status, nextAttemptAt])
+  @@index([configRevisionId])
 }
 
 model FakaBridgeTask {
@@ -2135,6 +2141,7 @@ model IntegrationConfigRevision {
   activeFor IntegrationConfig[] @relation("IntegrationActive")
   previousFor IntegrationConfig[] @relation("IntegrationPrevious")
   fakaTasks FakaBridgeTask[]
+  fulfillmentJobs FulfillmentJob[]
   resetOperations XboardTrafficResetOperation[]
   paymentQuotes RechargeQuote[]
   paymentOrders RechargeOrder[]

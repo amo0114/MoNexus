@@ -1,3 +1,4 @@
+import { HTTP_PROVIDER_PATTERN } from '../../lib/httpFulfillment.js'
 import { setCommercialActor } from '../catalog/offerRevisions.js'
 import { lockProductRow } from '../catalog/productLock.js'
 import { Prisma } from '@prisma/client'
@@ -55,6 +56,10 @@ export async function archiveAdminProduct(
       where: { productId },
       data: { status: 'inactive' },
     })
+    await tx.$executeRaw`
+      UPDATE "Product" SET "contentVersion" = "contentVersion" + 1 WHERE "id" = ${productId}
+        AND EXISTS (SELECT 1 FROM "Offer" WHERE "productId" = ${productId}
+          AND "externalIntegration" COLLATE "C" ~ ${HTTP_PROVIDER_PATTERN.source})`
     await syncProductProjection(tx, productId)
     await tx.adminLog.create({
       data: {

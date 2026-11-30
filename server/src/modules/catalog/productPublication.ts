@@ -1,3 +1,4 @@
+import { lockHttpProductOfferConfigs } from '../fulfillment/http/runtime.js'
 // T-CAT-BE-003 (SPEC-CATALOG-OPS-001 §6; D-CAT-03/D-CAT-04/D-CAT-08/D-CAT-21;
 // REQ-CAT-F-002; CHK-PROD-005/006; AC-CAT-002/003/004).
 //
@@ -66,6 +67,7 @@ export async function publishProduct(productId: number, merchantId?: number): Pr
       )
     }
 
+    if (product.templateKey === 'subscription') await lockHttpProductOfferConfigs(tx, productId)
     const readiness = await checkProductReadiness(productId, tx)
     if (!readiness.ready) {
       throw notReadyError(readiness)

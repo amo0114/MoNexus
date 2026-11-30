@@ -18,6 +18,7 @@ type ProductListCacheParams = {
   audience?: 'guest' | 'member'
   merchantId?: number
   sort?: 'default' | 'sales' | 'price_asc' | 'price_desc'
+  inStock?: boolean
   instant?: boolean
   maxPrice?: number | null
 }
@@ -82,6 +83,8 @@ export function normalizeProductListParams(params: ProductListCacheParams) {
   if (query) normalized.q = query
   if (params.merchantId != null) normalized.merchantId = params.merchantId
   if (params.sort && params.sort !== 'default') normalized.orderBy = [`${params.sort}`, 'id']
+  // The cached cursor is bound to inStock even though items are filtered after the cache.
+  if (params.inStock) normalized.inStock = true
   if (params.instant) normalized.instant = true
   if (params.maxPrice != null) normalized.maxPrice = params.maxPrice
 
@@ -103,7 +106,7 @@ export function normalizeProductListParams(params: ProductListCacheParams) {
 }
 
 // Cache entries from older releases may carry review fields or legacy cursors.
-const PUBLIC_PROJECTION_VERSION = 'public-availability-video-v5'
+const PUBLIC_PROJECTION_VERSION = 'public-availability-video-v7'
 const projectionVersion = () => config.xboardAccounts.paidResetEnabled ? `${PUBLIC_PROJECTION_VERSION}-paid-reset` : PUBLIC_PROJECTION_VERSION
 
 export async function buildProductListCacheKey(params: ProductListCacheParams) {

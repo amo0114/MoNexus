@@ -1,5 +1,9 @@
+import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
+import { parseStoredPurchaseForm } from '../../lib/purchaseForm.js'
+import { resolveFulfillmentStrategy } from '../../lib/productCatalog/templates/fulfillmentStrategy.js'
+import { assertHttpOfferBinding, bumpHttpOfferProductVersion } from '../fulfillment/http/runtime.js'
 import { setCommercialActor } from '../catalog/offerRevisions.js'
-import { countOpenExternalOfferTasks } from '../fulfillment/offerBinding.js'
+import { countOpenExternalOfferTasks, normalizeProviderOfferBinding } from '../fulfillment/offerBinding.js'
 import { assertOriginalPrice } from '../catalog/offerPolicy.js'
 import { Prisma, type Offer } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
@@ -35,6 +39,7 @@ export type AdminOfferPatchInput = {
   sortOrder?: number
   attributes?: OfferAttributes
   expectedCheckoutVersion?: string
+  externalInputKeys?: string[]
   deliveryMode?: DeliveryMode
   stockMode?: StockMode
   fixedContentType?: FixedContentType
@@ -99,6 +104,14 @@ export async function patchAdminOffer(
     ) {
       throw new HttpError(409, 'CHECKOUT_CHANGED', '商品信息已变化，请重新确认')
     }
+    if (input.externalInputKeys !== undefined) {
+      if (!isHttpFulfillmentProvider(offer.externalIntegration)) throw badRequest('只有 HTTP 履约规格可以声明外发字段')
+      if (!input.expectedCheckoutVersion) throw new HttpError(409, 'CHECKOUT_CHANGED', '请使用当前规格版本修改外发字段')
+      await assertHttpOfferBinding(tx, {
+        providerId: offer.externalIntegration, keys: input.externalInputKeys, purchaseForm: parseStoredPurchaseForm(product.purchaseForm),
+        templateKey: product.templateKey, templateVersion: product.templateVersion, merchantId: product.merchantId, newBinding: false,
+      })
+    }
     const nextPrice = input.price ?? offer.price
     const nextOriginal = 'originalPrice' in input ? (input.originalPrice ?? null) : offer.originalPrice
     assertOriginalPrice(nextPrice, nextOriginal)
@@ -155,6 +168,7 @@ export async function patchAdminOffer(
 
     const offerWriteData: Record<string, unknown> = {
       ...(input.name != null ? { name: input.name } : {}),
+      ...(input.externalInputKeys !== undefined ? { externalInputKeys: input.externalInputKeys } : {}),
       ...(input.price != null ? { price: input.price } : {}),
       ...('originalPrice' in input ? { originalPrice: input.originalPrice ?? null } : {}),
       ...('validityDays' in input ? { validityDays: input.validityDays ?? null } : {}),
@@ -188,6 +202,7 @@ export async function patchAdminOffer(
       data: offerWriteData as Prisma.OfferUpdateInput,
     })
     await syncProductProjection(tx, productId)
+    await bumpHttpOfferProductVersion(tx, productId, next.externalIntegration)
     await tx.adminLog.create({
       data: {
         adminUserId,
@@ -225,6 +240,9 @@ export async function createPlatformOffer(
     fixedStructuredContent: unknown
     deliveryFields: unknown
     autoProvision: boolean
+    externalIntegration?: string | null
+    externalSku?: string | null
+    externalInputKeys?: string[]
   },
 ) {
   const created = await prisma.$transaction(async tx => {
@@ -250,6 +268,19 @@ export async function createPlatformOffer(
     if (input.fixedFileId != null) {
       await assertOwnedActiveDeliveryFile(tx, { kind: 'admin' }, input.fixedFileId)
     }
+    let binding: ReturnType<typeof normalizeProviderOfferBinding> | undefined
+    if (input.externalIntegration) {
+      if (!isHttpFulfillmentProvider(input.externalIntegration)) throw badRequest('此接口仅支持绑定 HTTP 履约实例')
+      binding = normalizeProviderOfferBinding({ ...input, externalIntegration: input.externalIntegration })
+      await assertHttpOfferBinding(tx, {
+        providerId: binding.externalIntegration, keys: input.externalInputKeys, purchaseForm: parseStoredPurchaseForm(product.purchaseForm),
+        templateKey: product.templateKey, templateVersion: product.templateVersion, merchantId: product.merchantId, newBinding: true,
+      })
+      const fulfillment = resolveFulfillmentStrategy({ ...input, ...binding, fixedContent: structuredWrite.fixedContent })
+      if (!fulfillment.ok) throw badRequest(fulfillment.message)
+    } else if (input.externalSku != null || input.externalInputKeys !== undefined) {
+      throw badRequest('请先选择 HTTP 履约实例')
+    }
     // SPEC-CATALOG-VIS-001 §4.4（P1.5-A）：新建的套餐若直接启用，
     // 属于「新增或启用未审核套餐」，必须让商品旧批准失效。
     const maxSort = await tx.offer.aggregate({ where: { productId }, _max: { sortOrder: true } })
@@ -270,6 +301,7 @@ export async function createPlatformOffer(
         fixedFileId: input.fixedFileId,
         validityDays: input.validityDays,
         autoProvision: false,
+        ...(binding ? { ...binding, externalInputKeys: input.externalInputKeys } : {}),
         attributes: input.attributes as Prisma.InputJsonValue,
         ...(input.deliveryFields != null
           ? { deliveryFields: input.deliveryFields as Prisma.InputJsonValue }
@@ -283,6 +315,7 @@ export async function createPlatformOffer(
     // inactive 创建不算（启用时会在 restoreAdminOffer 再判一次）。
     await invalidateGuestEligibilityForNewOffer(tx, productId, offer)
     await syncProductProjection(tx, productId)
+    await bumpHttpOfferProductVersion(tx, productId, offer.externalIntegration)
     await tx.adminLog.create({
       data: {
         adminUserId,
@@ -327,6 +360,7 @@ export async function archiveAdminOffer(
       data: { status: 'inactive' },
     })
     await syncProductProjection(tx, productId)
+    await bumpHttpOfferProductVersion(tx, productId, next.externalIntegration)
     await tx.adminLog.create({
       data: {
         adminUserId,
@@ -363,6 +397,12 @@ export async function restoreAdminOffer(
     }
     const offer = await loadOffer(tx, productId, offerId)
     if (offer.status === 'active') return offer
+    if (isHttpFulfillmentProvider(offer.externalIntegration)) {
+      await assertHttpOfferBinding(tx, {
+        providerId: offer.externalIntegration, keys: offer.externalInputKeys, purchaseForm: parseStoredPurchaseForm(product.purchaseForm),
+        templateKey: product.templateKey, templateVersion: product.templateVersion, merchantId: product.merchantId, newBinding: false,
+      })
+    }
     const next = await tx.offer.update({
       where: { id: offer.id },
       data: { status: 'active' },
@@ -373,6 +413,7 @@ export async function restoreAdminOffer(
     // 已批准的公开商品上，游客可见。
     await invalidateGuestEligibility(tx, productId)
     await syncProductProjection(tx, productId)
+    await bumpHttpOfferProductVersion(tx, productId, next.externalIntegration)
     await tx.adminLog.create({
       data: {
         adminUserId,
@@ -446,6 +487,7 @@ export function serializeAdminOffer(offer: Offer) {
     fixedFileId: offer.fixedFileId,
     externalIntegration: offer.externalIntegration,
     externalSku: offer.externalSku,
+    ...(isHttpFulfillmentProvider(offer.externalIntegration) ? { externalInputKeys: offer.externalInputKeys } : {}),
     checkoutVersion: computeOfferCheckoutVersion(offer),
   }
 }

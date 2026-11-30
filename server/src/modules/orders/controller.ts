@@ -23,6 +23,7 @@ export async function create(req: Request, res: Response, next: NextFunction) {
       extensionInput: req.body.extensionInput,
       expectedPrice: req.body.expectedPrice,
       expectedCheckoutVersion: req.body.expectedCheckoutVersion,
+      expectedHttpFulfillmentRevisionId: req.body.expectedHttpFulfillmentRevisionId,
       formAnswers: req.body.formAnswers,
       expectedPurchaseFormVersion: req.body.expectedPurchaseFormVersion,
       verificationPassword: req.body.verificationPassword,

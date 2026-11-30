@@ -10,6 +10,11 @@ import { config } from '../../config/index.js'
 import { badRequest, HttpError } from '../../lib/httpError.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
+import { HTTP_PROVIDER_PATTERN, isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
+import { deliveryFieldsSchema } from '../../lib/deliveryFields.js'
+import { observeHttpFulfillment } from './http/protocol.js'
+import { resolveHttpJobTarget } from './http/runtime.js'
+import { getFulfillmentProvider, listFulfillmentProviders } from './registry.js'
 import { deliverExternalResultInTx, refundUndeliveredExternalOrderInTx } from './apply.js'
 import { recordLifecycle } from '../orders/metrics.js'
 
@@ -27,11 +32,11 @@ type Tx = Prisma.TransactionClient
 const LEASE_MS = 60_000
 const RETRY_DELAYS_MS = [30_000, 120_000, 600_000]
 const RECONCILE_COOLDOWN_MS = 5 * 60_000
+export const HTTP_ACCEPTED_PROCESSING_LIMIT_MS = 30 * 60_000
+const LOCAL_CONFIG_UNAVAILABLE = Symbol('local fulfillment revision unavailable')
 const DEFAULT_MAX_ATTEMPTS = 3
 const BATCH_LIMIT = 20
 const INTERVAL_MS = 30_000
-
-const adapters = new Map<string, ExternalFulfillmentAdapter>()
 
 function retryDelayMs(attempts: number): number {
   return RETRY_DELAYS_MS[Math.min(Math.max(attempts, 1), RETRY_DELAYS_MS.length) - 1]
@@ -54,12 +59,14 @@ async function claimJob(jobId: number): Promise<Claimed | null> {
     const peek = await tx.fulfillmentJob.findUnique({ where: { id: jobId }, select: { orderId: true } })
     if (!peek) return null
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${peek.orderId} FOR UPDATE`
+    await tx.$queryRaw`SELECT "id" FROM "FulfillmentJob" WHERE "id" = ${jobId} FOR UPDATE`
     const job = await tx.fulfillmentJob.findUnique({ where: { id: jobId } })
     const now = new Date()
     if (!job || (job.status !== 'pending' && job.status !== 'needs_reconcile')) return null
     if (job.nextAttemptAt > now || (job.leaseUntil && job.leaseUntil > now)) return null
-    const adapter = adapters.get(job.providerId)
-    if (!adapter) return null
+    const http = isHttpFulfillmentProvider(job.providerId)
+    const adapter = http ? undefined : getFulfillmentProvider(job.providerId)?.jobAdapter
+    if (!http && !adapter) return null
 
     const order = await tx.order.findUniqueOrThrow({ where: { id: job.orderId }, select: { status: true } })
     const orderTerminal = order.status === 'refunded' || order.status === 'closed'
@@ -76,13 +83,15 @@ async function claimJob(jobId: number): Promise<Claimed | null> {
       job.cancelRequested = true
     }
 
-    const mode = job.status === 'pending' ? 'execute' : job.cancelRequested && adapter.cancel ? 'cancel' : 'query'
+    const mayExecute = job.status === 'pending' && job.attempts < job.maxAttempts && !job.remoteAcceptedAt
+    const mode = mayExecute ? 'execute' : job.cancelRequested && (http || adapter?.cancel) ? 'cancel' : 'query'
     const attempts = mode === 'execute' ? job.attempts + 1 : job.attempts
     const leaseToken = randomUUID()
     await tx.fulfillmentJob.update({
       where: { id: job.id },
       data: {
         attempts,
+        ...(!mayExecute && job.status === 'pending' && !job.remoteAcceptedAt ? { status: 'needs_reconcile' } : {}),
         leaseToken,
         leaseUntil: new Date(now.getTime() + LEASE_MS),
         // Pre-write the backoff so a crash mid-call cannot tight-loop.
@@ -93,7 +102,29 @@ async function claimJob(jobId: number): Promise<Claimed | null> {
   })
 }
 
-async function observe(adapter: ExternalFulfillmentAdapter, claimed: Claimed): Promise<RemoteObservation> {
+async function observe(claimed: Claimed): Promise<RemoteObservation | typeof LOCAL_CONFIG_UNAVAILABLE> {
+  if (isHttpFulfillmentProvider(claimed.providerId)) {
+    const [revision, order] = await Promise.all([
+      prisma.integrationConfigRevision.findUnique({ where: { id: claimed.configRevisionId! } }),
+      prisma.order.findUniqueOrThrow({ where: { id: claimed.orderId }, select: { deliveryFieldsSnapshot: true } }),
+    ])
+    let target
+    try {
+      target = resolveHttpJobTarget(claimed.providerId, revision)
+    } catch {
+      return LOCAL_CONFIG_UNAVAILABLE
+    }
+    const fields = deliveryFieldsSchema.safeParse(order.deliveryFieldsSnapshot ?? [])
+    if (!fields.success) return { kind: 'unknown', code: 'DELIVERY_SNAPSHOT_INVALID' }
+    const { operationKey, sku, input } = commandOf(claimed)
+    if (claimed.mode === 'execute') {
+      return observeHttpFulfillment(target, { op: 'execute', operationKey, sku, input, deliveryKeys: fields.data.map(field => field.key) }, fields.data)
+    }
+    const op = claimed.mode === 'cancel' && target.settings.supportsCancel ? 'cancel' : 'query'
+    return observeHttpFulfillment(target, { op, operationKey }, fields.data)
+  }
+  const adapter = getFulfillmentProvider(claimed.providerId)?.jobAdapter
+  if (!adapter) return { kind: 'unknown', code: 'ADAPTER_UNAVAILABLE' }
   const command = commandOf(claimed)
   try {
     if (claimed.mode === 'execute') return await adapter.execute(command)
@@ -105,9 +136,14 @@ async function observe(adapter: ExternalFulfillmentAdapter, claimed: Claimed): P
   }
 }
 
-async function applyObservation(claimed: Claimed, observation: RemoteObservation): Promise<string> {
+async function applyObservation(claimed: Claimed, result: Awaited<ReturnType<typeof observe>>): Promise<string> {
+  const configurationUnavailable = result === LOCAL_CONFIG_UNAVAILABLE
+  const observation: RemoteObservation = configurationUnavailable
+    ? { kind: 'unknown', code: 'CONFIG_UNAVAILABLE' }
+    : result
   return prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${claimed.orderId} FOR UPDATE`
+    await tx.$queryRaw`SELECT "id" FROM "FulfillmentJob" WHERE "id" = ${claimed.id} FOR UPDATE`
     const job = await tx.fulfillmentJob.findUnique({ where: { id: claimed.id } })
     // Stale worker (lease lost / re-claimed): its observation must not write.
     if (!job || job.leaseToken !== claimed.leaseToken) return 'stale'
@@ -151,6 +187,7 @@ async function applyObservation(claimed: Claimed, observation: RemoteObservation
         data: {
           ...release, status: observation.kind === 'failed_without_effect' ? 'failed' : 'cancelled',
           lastError: code.slice(0, 64), completedAt: new Date(),
+          ...(observation.evidence ? { evidence: observation.evidence as Prisma.InputJsonObject } : {}),
         },
       })
       if ((order.status === 'pending' || order.status === 'processing')
@@ -167,17 +204,31 @@ async function applyObservation(claimed: Claimed, observation: RemoteObservation
     }
 
     // processing / unknown / not_found: points stay held.
-    const code = observation.kind === 'unknown' ? observation.code : observation.kind.toUpperCase()
-    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || job.attempts >= job.maxAttempts
+    const now = new Date()
+    let code = observation.kind === 'unknown' ? observation.code : observation.kind.toUpperCase()
+    // Keep the locally actionable queue code reserved for failed local resolution.
+    if (code === 'CONFIG_UNAVAILABLE' && !configurationUnavailable) code = 'REMOTE_CONFIG_UNAVAILABLE'
+    const attempts = configurationUnavailable && claimed.mode === 'execute' ? job.attempts - 1 : job.attempts
+    const http = isHttpFulfillmentProvider(job.providerId)
+    const firstProcessing = http && observation.kind === 'processing' && job.remoteAcceptedAt === null
+    const newlyAccepted = claimed.mode === 'execute' && firstProcessing
+    const acceptedNeedsReview = claimed.mode === 'query' && job.remoteAcceptedAt !== null
+      && (observation.kind !== 'processing'
+        || now.getTime() - job.remoteAcceptedAt.getTime() >= HTTP_ACCEPTED_PROCESSING_LIMIT_MS)
+    const attemptLimitReached = job.remoteAcceptedAt === null && !newlyAccepted && attempts >= job.maxAttempts
+    const exhausted = job.status === 'needs_reconcile' || job.cancelRequested || attemptLimitReached || acceptedNeedsReview
+    const cooldown = configurationUnavailable || (exhausted && http)
+      ? RECONCILE_COOLDOWN_MS
+      : observation.kind === 'processing' ? observation.retryAfterMs : undefined
     await tx.fulfillmentJob.update({
       where: { id: job.id },
       data: {
         ...release,
+        attempts,
         lastError: code.slice(0, 64),
         ...(exhausted ? { status: 'needs_reconcile' } : {}),
-        ...(observation.kind === 'processing' && observation.retryAfterMs != null
-          ? { nextAttemptAt: new Date(Date.now() + observation.retryAfterMs) }
-          : {}),
+        ...(firstProcessing ? { remoteAcceptedAt: now } : {}),
+        ...(cooldown != null ? { nextAttemptAt: new Date(now.getTime() + cooldown) } : {}),
       },
     })
     return exhausted ? 'reconcile' : 'retry'
@@ -188,69 +239,80 @@ async function applyObservation(claimed: Claimed, observation: RemoteObservation
 export async function processFulfillmentJob(jobId: number): Promise<string> {
   const claimed = await claimJob(jobId)
   if (!claimed) return 'skipped'
-  const observation = await observe(adapters.get(claimed.providerId)!, claimed)
-  const outcome = await applyObservation(claimed, observation)
-  recordLifecycle('fulfillment', outcome)
+  const result = await observe(claimed)
+  const outcome = await applyObservation(claimed, result)
+  recordLifecycle('fulfillment', result === LOCAL_CONFIG_UNAVAILABLE ? 'config_unavailable' : outcome)
   return outcome
 }
 
-export async function runFulfillmentJobBatch(now: Date = new Date()): Promise<number> {
-  const due = await prisma.fulfillmentJob.findMany({
-    where: {
-      status: { in: ['pending', 'needs_reconcile'] },
-      providerId: { in: [...adapters.keys()] },
-      nextAttemptAt: { lte: now },
-      OR: [{ leaseUntil: null }, { leaseUntil: { lte: now } }],
-    },
-    orderBy: { nextAttemptAt: 'asc' },
-    take: BATCH_LIMIT,
-    select: { id: true },
-  })
-  let processed = 0
-  for (const { id } of due) {
+export async function runFulfillmentJobBatch(now: Date = new Date(), mayClaim: () => boolean = () => true): Promise<number> {
+  const staticIds = listFulfillmentProviders().filter(provider => provider.jobAdapter).map(provider => provider.id)
+  const due = await prisma.$queryRaw<Array<{ id: number }>>`
+    SELECT "id" FROM "FulfillmentJob"
+    WHERE "status" IN ('pending', 'needs_reconcile')
+      AND "nextAttemptAt" <= ${now}
+      AND ("leaseUntil" IS NULL OR "leaseUntil" <= ${now})
+      AND ("providerId" = ANY(${staticIds}::text[]) OR "providerId" COLLATE "C" ~ ${HTTP_PROVIDER_PATTERN.source})
+    ORDER BY "nextAttemptAt", "id" LIMIT ${BATCH_LIMIT}`
+  const outcomes = await Promise.all(due.map(async ({ id }) => {
+    if (!mayClaim()) return false
     try {
-      if ((await processFulfillmentJob(id)) !== 'skipped') processed += 1
-    } catch (err) {
+      return (await processFulfillmentJob(id)) !== 'skipped'
+    } catch {
       recordLifecycle('fulfillment', 'error')
-      logger.error({ err, jobId: id }, 'fulfillment job failed; continuing batch')
+      logger.error({ jobId: id }, 'fulfillment job writeback failed; continuing batch')
+      return false
     }
-  }
-  return processed
-}
-
-function kick(jobId: number): void {
-  if (config.nodeEnv === 'test') return
-  setImmediate(() => {
-    void processFulfillmentJob(jobId).catch(err => logger.error({ err, jobId }, 'fulfillment job attempt failed'))
-  })
+  }))
+  return outcomes.filter(Boolean).length
 }
 
 let timer: NodeJS.Timeout | null = null
-let running: Promise<unknown> = Promise.resolve()
+let running: Promise<void> | null = null
+let queued = false
 
-function startEngine(): void {
-  if (timer || config.nodeEnv === 'test') return
-  timer = setInterval(() => {
-    running = runFulfillmentJobBatch().catch(err => logger.error({ err }, 'fulfillment job batch failed'))
-  }, INTERVAL_MS)
+export function kickFulfillmentJobs(): void {
+  if (!timer) return
+  if (running) {
+    queued = true
+    return
+  }
+  running = runFulfillmentJobBatch(new Date(), () => timer !== null)
+    .then(() => undefined)
+    .catch(() => { logger.error('fulfillment job batch failed') })
+    .finally(() => {
+      running = null
+      if (queued) {
+        queued = false
+        kickFulfillmentJobs()
+      }
+    })
+}
+
+export function startFulfillmentJobEngine(): void {
+  if (timer || config.nodeEnv === 'test' || config.processRole === 'api') return
+  timer = setInterval(kickFulfillmentJobs, INTERVAL_MS)
   timer.unref?.()
+  kickFulfillmentJobs()
   logger.info({ intervalMs: INTERVAL_MS }, 'fulfillment job engine started')
 }
 
-async function stopEngine(): Promise<void> {
+export async function stopFulfillmentJobEngine(): Promise<void> {
   if (timer) clearInterval(timer)
   timer = null
+  queued = false
   await running
 }
 
 /** Wrap an adapter into a registrable provider backed by the core job engine. */
 export function createJobFulfillmentProvider(adapter: ExternalFulfillmentAdapter): FulfillmentProvider {
-  adapters.set(adapter.id, adapter)
   type Prepared = Record<string, unknown>
   type Target = { sku: string; input: Record<string, unknown> }
   return {
     id: adapter.id,
     label: adapter.label,
+    jobAdapter: adapter,
+    ...createFulfillmentJobHooks(adapter.id),
     checkout: {
       async preview() {
         return adapter.isConfigured() ? {} : { unpurchasableReason: `${adapter.label} 暂不可用` }
@@ -273,7 +335,7 @@ export function createJobFulfillmentProvider(adapter: ExternalFulfillmentAdapter
           || recheck[0].externalSku !== sku || recheck[0].autoProvision) {
           throw new HttpError(409, 'CHECKOUT_CHANGED', '商品信息已变化，请重新确认')
         }
-        const job = await tx.fulfillmentJob.create({
+        await tx.fulfillmentJob.create({
           data: {
             orderId,
             providerId: adapter.id,
@@ -283,12 +345,18 @@ export function createJobFulfillmentProvider(adapter: ExternalFulfillmentAdapter
             maxAttempts: DEFAULT_MAX_ATTEMPTS,
           },
         })
-        return () => kick(job.id)
+        return kickFulfillmentJobs
       },
     },
+  }
+}
+
+export function createFulfillmentJobHooks(providerId: string): Pick<FulfillmentProvider,
+  'onOrderRefundedInTx' | 'assessCancellationInTx' | 'afterCancellationAssessed' | 'afterOrderRefunded' | 'isProvisionPending'> {
+  return {
     async onOrderRefundedInTx(tx: Tx, orderId) {
       const job = await tx.fulfillmentJob.findUnique({ where: { orderId } })
-      if (!job || job.providerId !== adapter.id) return
+      if (!job || job.providerId !== providerId) return
       if (job.status !== 'pending' && job.status !== 'needs_reconcile') return
       const leaseActive = job.leaseUntil != null && job.leaseUntil > new Date()
       if (job.status === 'pending' && job.attempts === 0 && !leaseActive) {
@@ -306,7 +374,7 @@ export function createJobFulfillmentProvider(adapter: ExternalFulfillmentAdapter
     },
     async assessCancellationInTx(tx: Tx, orderId) {
       const job = await tx.fulfillmentJob.findUnique({ where: { orderId } })
-      if (!job || job.providerId !== adapter.id) return null
+      if (!job || job.providerId !== providerId) return null
       if (job.status === 'succeeded') return 'already_executed'
       // failed = adapter proved no effect; cancelled = blocked before any effect.
       if (job.status === 'failed' || job.status === 'cancelled') return 'safe_to_finalize'
@@ -328,17 +396,15 @@ export function createJobFulfillmentProvider(adapter: ExternalFulfillmentAdapter
     },
     async afterCancellationAssessed(orderId) {
       const job = await prisma.fulfillmentJob.findUnique({ where: { orderId }, select: { id: true, providerId: true, status: true } })
-      if (job?.providerId === adapter.id && job.status === 'needs_reconcile') kick(job.id)
+      if (job?.providerId === providerId && job.status === 'needs_reconcile') kickFulfillmentJobs()
     },
     async afterOrderRefunded(orderId) {
       const job = await prisma.fulfillmentJob.findUnique({ where: { orderId }, select: { id: true, providerId: true, status: true } })
-      if (job?.providerId === adapter.id && job.status === 'needs_reconcile') kick(job.id)
+      if (job?.providerId === providerId && job.status === 'needs_reconcile') kickFulfillmentJobs()
     },
     async isProvisionPending(orderId) {
       const job = await prisma.fulfillmentJob.findUnique({ where: { orderId }, select: { providerId: true, status: true } })
-      return job?.providerId === adapter.id && job.status === 'pending'
+      return job?.providerId === providerId && job.status === 'pending'
     },
-    startBackgroundJobs: startEngine,
-    stopBackgroundJobs: stopEngine,
   }
 }

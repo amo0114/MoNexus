@@ -1,3 +1,5 @@
+import { assertPermission } from '../adminAuthorization/service.js'
+import { listBindableHttpFulfillmentProviders } from './httpFulfillmentAdmin.js'
 import { listGovernanceUsers } from './userQueries.js'
 import { listSellableProviders } from '../fulfillment/coordination.js'
 import * as guestEligibilityService from './guestEligibilityService.js'
@@ -236,7 +238,7 @@ export async function orderDetail(req: Request, res: Response, next: NextFunctio
 
 export async function reviewOrderFulfillment(req: Request, res: Response, next: NextFunction) {
   try {
-    res.json(await fulfillmentReview.reviewOrderFulfillment(req.user!.userId, req.params.id as unknown as number, req.body))
+    res.json(await fulfillmentReview.reviewOrderFulfillment(req.user!.userId, req.params.id as unknown as number, req.body, req.get('Idempotency-Key')))
   } catch (err) { next(err) }
 }
 
@@ -360,6 +362,13 @@ export async function makeDefaultOffer(req: Request, res: Response, next: NextFu
   try {
     const { id, offerId } = req.params as unknown as { id: number; offerId: number }
     res.json(await offerAdmin.makeDefaultAdminOffer(req.user!.userId, id, offerId))
+  } catch (err) { next(err) }
+}
+
+export async function listBindableFulfillmentProviders(req: Request, res: Response, next: NextFunction) {
+  try {
+    await assertPermission(req.user!.userId, 'catalog.write')
+    res.json({ providers: await listBindableHttpFulfillmentProviders() })
   } catch (err) { next(err) }
 }
 

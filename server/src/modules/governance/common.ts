@@ -1,6 +1,7 @@
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import { z } from 'zod'
+import { config } from '../../config/index.js'
 import { HttpError, badRequest } from '../../lib/httpError.js'
 
 export function governanceConflict(
@@ -45,6 +46,25 @@ export function requestHash(value: unknown) {
     .update(JSON.stringify(canonical(value)))
     .digest('hex')
 }
+function commandHash(scope: string, input: unknown, sensitive?: boolean) {
+  return sensitive
+    ? createHmac('sha256', config.jwtSecret).update(JSON.stringify(canonical(['admin-command-v1', scope, input]))).digest('hex')
+    : requestHash({ scope, input })
+}
+
+async function findCommandResult<T>(db: Pick<Prisma.TransactionClient, 'adminCommandReceipt'>, id: string, scope: string, hash: string) {
+  const prior = await db.adminCommandReceipt.findUnique({ where: { id } })
+  if (!prior) return null
+  if (prior.scope !== scope || prior.requestHash !== hash)
+    throw governanceConflict('IDEMPOTENCY_KEY_REUSED', '幂等键已经用于另一项操作')
+  const result = prior.resultSafe as T
+  return { result: result && typeof result === 'object' && 'replayed' in result ? { ...result, replayed: true } : result }
+}
+
+export function peekSensitiveCommand<T>(db: Pick<Prisma.TransactionClient, 'adminCommandReceipt'>, actor: number, scope: string, key: string, input: unknown) {
+  return findCommandResult<T>(db, `${actor}:${key}`, scope, commandHash(scope, input, true))
+}
+
 export async function commandInTx<T>(
   tx: Prisma.TransactionClient,
   actorUserId: number,
@@ -52,20 +72,14 @@ export async function commandInTx<T>(
   key: string,
   input: unknown,
   execute: () => Promise<T>,
+  options?: { sensitive: boolean },
 ): Promise<T> {
   const id = `${actorUserId}:${key}`
-  const hash = requestHash({ scope, input })
+  const hash = commandHash(scope, input, options?.sensitive)
   // The receipt and side effects are committed together; failed commands leave no success receipt.
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`governance-command:${id}`}, 0))`
-  const prior = await tx.adminCommandReceipt.findUnique({ where: { id } })
-  if (prior) {
-    if (prior.scope !== scope || prior.requestHash !== hash)
-      throw governanceConflict('IDEMPOTENCY_KEY_REUSED', '幂等键已经用于另一项操作')
-    const replay = prior.resultSafe as T
-    return replay && typeof replay === 'object' && 'replayed' in replay
-      ? { ...replay, replayed: true }
-      : replay
-  }
+  const prior = await findCommandResult<T>(tx, id, scope, hash)
+  if (prior) return prior.result
   const result = await execute()
   await tx.adminCommandReceipt.create({
     data: {

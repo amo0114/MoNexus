@@ -1,3 +1,4 @@
+import { hasSeparateFulfillmentTask } from '../fulfillment/reviewEligibility.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { Prisma } from '@prisma/client'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
@@ -18,9 +19,9 @@ import type { ListOrdersQuery, ResolveOrderInput } from './schema.js'
 import { fulfillmentReviewWhere } from '../orders/operationalState.js'
 import { getFulfillmentProvider } from '../fulfillment/registry.js'
 
-function buildAdminOrderWhere(query: ListOrdersQuery): Prisma.OrderWhereInput {
+async function buildAdminOrderWhere(query: ListOrdersQuery): Promise<Prisma.OrderWhereInput> {
   const where: Prisma.OrderWhereInput = {}
-  if (query.fulfillmentReview) where.AND = [fulfillmentReviewWhere()]
+  if (query.fulfillmentReview) where.AND = [await fulfillmentReviewWhere()]
 
   if (query.status) {
     // 历史数据存在 legacy 'completed'，与 delivered 等价
@@ -52,7 +53,7 @@ function buildAdminOrderWhere(query: ListOrdersQuery): Prisma.OrderWhereInput {
 
 export async function listAllOrders(query: ListOrdersQuery = {}) {
   const { page, pageSize } = await resolvePagination(query.page, query.pageSize)
-  const where = buildAdminOrderWhere(query)
+  const where = await buildAdminOrderWhere(query)
 
   const [total, orders] = await prisma.$transaction([
     prisma.order.count({ where }),
@@ -107,7 +108,9 @@ export async function getOrderDetail(orderId: number) {
   const provider = order.externalFulfillmentProvider ? getFulfillmentProvider(order.externalFulfillmentProvider) : undefined
   const diagnostics = await provider?.orderDiagnostics?.(prisma, order.id)
   // Preserve the legacy staff response shape for the separately stored task.
-  return serializeAdminOrderDetail({ ...order, fakaBridgeTask: diagnostics ?? null })
+  const optionalFakaTaskPresent = !diagnostics && order.fulfillmentJob?.status === 'needs_reconcile'
+    && await hasSeparateFulfillmentTask(prisma, order.id)
+  return serializeAdminOrderDetail({ ...order, fakaBridgeTask: diagnostics ?? null, optionalFakaTaskPresent })
 }
 
 // ---- Order Arbitration ----

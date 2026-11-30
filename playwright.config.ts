@@ -16,6 +16,7 @@ export default defineConfig({
     '**/mobile-island-quality.spec.ts',
     '**/m3-identity-security-hardening.real.spec.ts',
     '**/legal-pages.spec.ts',
+    '**/http-fulfillment.spec.ts',
     '**/notification-realtime-client.spec.ts',
     '**/notification-realtime.spec.ts',
     // Catalog-ops integration lane (PAR-CMI-001): the four specs below own a

@@ -35,6 +35,7 @@ export function permissionForAdminRoute(
   if (/^payments\/(disputes|recovery-cases)\//.test(p) && !read) return 'payments.disputes.resolve'
   if (/^(recharge|recharge-refunds|payments)(\/|$)/.test(p))
     return read ? 'payments.read' : 'settings.manage'
+  if (/^products\/fulfillment-providers$/i.test(p)) return 'catalog.write'
   if (/^products\/\d+\/(offers\/\d+\/)?(inventory|capacity|faka-capacity)(\/|$)/.test(p))
     return 'inventory.manage'
   if (/^products\/(draft-assistant|draft-suggestions)$/.test(p)) return 'ai.manage'

@@ -1,33 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import {
-  ArrowLeft,
-  ChevronRight,
-  CircleCheck,
-  Crown,
-  Globe2,
-  Headphones,
-  Heart,
-  Home,
-  Laptop,
-  PackageCheck,
-  ShieldCheck,
-  ShoppingCart,
-  Trash2,
-  Zap,
-} from 'lucide-react'
+import { ArrowLeft, ChevronRight, Home } from 'lucide-react'
 import type { ProductDetail as Product } from '../../types/product'
-import { EMPTY_PRODUCT_DETAILS, type ProductTemplateDefinition } from '../../types/catalog'
+import type { ProductTemplateDefinition } from '../../types/catalog'
 import { useAppStore } from '../../stores/appStore'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/Dialog'
-import StarRating from '../ui/StarRating'
-import RichTextHtml from './RichTextHtml'
-import ProductSpecSections, { titlesFromTemplate } from './ProductSpecSections'
 import MerchantSupportModal from './MerchantSupportModal'
 import { isOfferSoldOut } from './ProductOfferSelector'
 import { readAvailabilityStatus } from '../../utils/publicAvailability'
 import { offerPeriodSubtitle } from '../../utils/offerPeriodDisplay'
-import { PRODUCT_MOCK_ASSETS, referenceRelated } from './productDetailMock'
 import { useProductFavorite } from '../../hooks/useProductFavorite'
 import DesktopDetailContent, {
   type DesktopDetailTab,
@@ -39,7 +20,6 @@ const NO_OFFERS: NonNullable<Product['offers']> = []
 
 interface Props {
   product: Product
-  preview: boolean
   gallery: ReactNode
   share: ReactNode
   reviews: ReactNode
@@ -57,84 +37,9 @@ interface Props {
   shortfall?: number
 }
 
-type CartItem = {
-  key: string
-  name: string
-  offer: string
-  price: number
-  quantity: number
-  preview: boolean
-}
 type DetailTab = DesktopDetailTab
-const networkFeatures = [
-  {
-    icon: Globe2,
-    title: '全球线路',
-    detailTitle: '全球优质线路',
-    note: '覆盖多地区',
-    description: (
-      <>
-        覆盖多个国家和地区
-        <br />
-        智能路由优化
-      </>
-    ),
-  },
-  {
-    icon: Zap,
-    title: '高速稳定',
-    detailTitle: '高速稳定',
-    note: '低延迟 · 高带宽',
-    description: (
-      <>
-        低延迟 · 高带宽
-        <br />
-        智能线路切换
-      </>
-    ),
-  },
-  {
-    icon: Laptop,
-    title: '多端支持',
-    detailTitle: '多平台支持',
-    note: (
-      <>
-        Windows / macOS
-        <br />/ iOS / Android
-      </>
-    ),
-    description: (
-      <>
-        Windows / macOS
-        <br />
-        iOS / Android
-      </>
-    ),
-  },
-  {
-    icon: ShieldCheck,
-    title: '隐私安全',
-    detailTitle: '隐私安全',
-    note: (
-      <>
-        加密传输
-        <br />
-        保护隐私
-      </>
-    ),
-    description: (
-      <>
-        加密传输
-        <br />
-        保护你的上网隐私
-      </>
-    ),
-  },
-]
-
 export default function ProductDetailDesktop({
   product,
-  preview,
   gallery,
   share,
   reviews,
@@ -150,7 +55,6 @@ export default function ProductDetailDesktop({
   stockTitle,
   shortfall = 0,
 }: Props) {
-  const showToast = useAppStore((s) => s.showToast)
   const navigate = useNavigate()
 
   const handleBack = () => {
@@ -169,14 +73,9 @@ export default function ProductDetailDesktop({
       }
     }
   }
-  const [quantity, setQuantity] = useState(1)
-  const { favorite, toggle: toggleFavorite } = useProductFavorite(product.id, !preview)
-  const [cart, setCart] = useState<CartItem[]>([])
-  const [cartOpen, setCartOpen] = useState(false)
+  const { favorite, toggle: toggleFavorite } = useProductFavorite(product.id, true)
   const [compareOpen, setCompareOpen] = useState(false)
   const [supportOpen, setSupportOpen] = useState(false)
-  const [shopOpen, setShopOpen] = useState(false)
-  const [previewPurchaseOpen, setPreviewPurchaseOpen] = useState(false)
   const [tab, setTab] = useState<DetailTab>('details')
   const [offersExpanded, setOffersExpanded] = useState(false)
   const contentRef = useRef<HTMLElement>(null)
@@ -237,19 +136,6 @@ export default function ProductDetailDesktop({
   const price = activeOffer?.price ?? product.price
   const soldOut = !activeOffer || isOfferSoldOut(activeOffer)
   const merchant = product.merchant?.name || 'MoNexus 自营'
-  const cartCount = cart.reduce((total, item) => total + item.quantity, 0)
-  const features = preview
-    ? networkFeatures
-    : [
-        { icon: PackageCheck, title: '数字交付', note: '订单内查看凭据' },
-        {
-          icon: activeOffer?.deliveryMode === 'manual_service' ? Headphones : Zap,
-          title: activeOffer?.deliveryMode === 'manual_service' ? '人工服务' : '自动发货',
-          note: '依套餐方式交付',
-        },
-        { icon: ShieldCheck, title: '安全可靠', note: '订单记录可追溯' },
-        { icon: Headphones, title: '售后支持', note: '平台协助处理' },
-      ]
 
   function scrollToSection(section: DetailTab) {
     setTab(section)
@@ -288,40 +174,10 @@ export default function ProductDetailDesktop({
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('resize', onScroll)
     }
-  }, [product.id, preview])
-
-  function addToCart(item?: (typeof referenceRelated)[number]) {
-    if (!preview || (!item && soldOut)) return
-    const key = item ? `sample:${item.id}` : `${product.id}:${activeOffer?.id}`
-    const entry: CartItem = {
-      key,
-      name: item?.name ?? product.name,
-      offer: item ? '默认套餐' : (activeOffer?.name ?? ''),
-      price: item?.price ?? price,
-      quantity: item ? 1 : quantity,
-      preview: item ? true : preview,
-    }
-    setCart((current) => {
-      const existing = current.find((row) => row.key === key)
-      return existing
-        ? current.map((row) =>
-            row.key === key ? { ...row, quantity: Math.min(99, row.quantity + entry.quantity) } : row
-          )
-        : [...current, entry]
-    })
-    showToast('已加入购物车', 'success')
-  }
-
-  function buy() {
-    if (preview) {
-      setPreviewPurchaseOpen(true)
-      return
-    }
-    onRedeem()
-  }
+  }, [product.id])
 
   return (
-    <div className="pd-desktop" data-testid="product-desktop" data-preview={preview}>
+    <div className="pd-desktop" data-testid="product-desktop">
       <nav className="pd-breadcrumb" aria-label="面包屑导航">
         <button
           type="button"
@@ -352,22 +208,10 @@ export default function ProductDetailDesktop({
           {product.category?.label || product.type}
         </Link>
         <ChevronRight size={12} className="pd-breadcrumb-chevron" />
-        {preview && (
-          <>
-            <span className="pd-breadcrumb-text">代理加速</span>
-            <ChevronRight size={12} className="pd-breadcrumb-chevron" />
-          </>
-        )}
         <span className="pd-breadcrumb-current" aria-current="page">
           {product.name}
         </span>
-        {preview && cartCount > 0 && (
-          <button className="pd-cart-shortcut" onClick={() => setCartOpen(true)}>
-            <ShoppingCart size={15} />
-            购物车（{cartCount}）
-          </button>
-        )}
-        {!preview && <div className="pd-share">{share}</div>}
+        <div className="pd-share">{share}</div>
       </nav>
 
       <div className="pd-layout">
@@ -383,11 +227,8 @@ export default function ProductDetailDesktop({
                   ['usage', '使用说明'],
                   ['faq', '常见问题'],
                   ['reviews', `用户评价 (${(product.ratingCount ?? 0).toLocaleString()})`],
-                  ['related', '相关推荐'],
                 ] as const
-              )
-                .filter(([key]) => preview || key !== 'related')
-                .map(([key, label]) => (
+              ).map(([key, label]) => (
                   <button
                     key={key}
                     type="button"
@@ -420,24 +261,19 @@ export default function ProductDetailDesktop({
                 ))}
             </nav>
             <DesktopDetailContent
-              preview={preview}
               product={product}
               reviews={reviews}
               related={related}
               template={template}
               activeOffer={activeOffer}
-              networkFeatures={networkFeatures}
               tab={tab}
               onOpenSupport={() => setSupportOpen(true)}
-              onOpenShop={() => setShopOpen(true)}
-              onAddRelatedToCart={addToCart}
             />
           </section>
         </div>
 
         <DesktopPurchasePanel
           product={product}
-          preview={preview}
           merchant={merchant}
           offers={offers}
           visibleOffers={visibleOffers}
@@ -448,20 +284,15 @@ export default function ProductDetailDesktop({
           onSelectOffer={onSelectOffer}
           onToggleOffersExpanded={() => setOffersExpanded((v) => !v)}
           onOpenCompare={() => setCompareOpen(true)}
-          onOpenShop={() => setShopOpen(true)}
           onOpenSupport={() => setSupportOpen(true)}
           onScrollToReviews={() => scrollToSection('reviews')}
           price={price}
           soldOut={soldOut}
-          quantity={quantity}
-          onQuantityChange={setQuantity}
-          features={features}
           favorite={favorite}
           onToggleFavorite={toggleFavorite}
           redeemLabel={redeemLabel}
           purchaseDisabled={purchaseDisabled}
-          onBuy={buy}
-          onAddToCart={() => addToCart()}
+          onBuy={onRedeem}
           shortfall={shortfall}
           stockLabel={stockLabel}
           stockTitle={stockTitle}
@@ -496,11 +327,7 @@ export default function ProductDetailDesktop({
                 {offers.map((offer) => (
                   <tr key={offer.id}>
                     <td>{offer.name}</td>
-                    <td>
-                      {preview ? '¥ ' : ''}
-                      {offer.price}
-                      {!preview && ' 积分'}
-                    </td>
+                    <td>{offer.price} 积分</td>
                     <td>{offerPeriodSubtitle(offer) || '以套餐说明为准'}</td>
                     <td>
                       {isOfferSoldOut(offer)
@@ -516,90 +343,6 @@ export default function ProductDetailDesktop({
           </div>
         </DialogContent>
       </Dialog>
-      {preview && (
-        <>
-          {' '}
-          <Dialog open={cartOpen} onOpenChange={setCartOpen}>
-            <DialogContent className="pd-dialog">
-              <DialogTitle>购物车（{cartCount}）</DialogTitle>
-              <DialogDescription>购物车暂存于当前页面，尚未提交订单或扣款。</DialogDescription>
-              <div className="pd-cart-items">
-                {cart.length ? (
-                  cart.map((item) => (
-                    <div key={item.key}>
-                      <span>
-                        <strong>{item.name}</strong>
-                        <small>
-                          {item.offer} · {item.quantity} 件 · {item.preview ? '¥ ' : ''}
-                          {item.price * item.quantity}
-                          {!item.preview && ' 积分'}
-                        </small>
-                      </span>
-                      <button
-                        aria-label={`移除${item.name}`}
-                        onClick={() => setCart((rows) => rows.filter((row) => row.key !== item.key))}
-                      >
-                        <Trash2 size={17} />
-                      </button>
-                    </div>
-                  ))
-                ) : (
-                  <p>购物车还是空的，选择一个喜欢的套餐吧。</p>
-                )}
-              </div>
-            </DialogContent>
-          </Dialog>
-          <Dialog open={shopOpen} onOpenChange={setShopOpen}>
-            <DialogContent className="pd-dialog">
-              <DialogTitle>{merchant}</DialogTitle>
-              <DialogDescription>店铺与推荐商品预览，完整店铺功能即将开放。</DialogDescription>
-              <div className="pd-shop-preview">
-                {referenceRelated.map((item) => (
-                  <button key={item.id} onClick={() => addToCart(item)}>
-                    <img src={`${PRODUCT_MOCK_ASSETS}/related-${item.id}.png`} alt="" />
-                    <strong>{item.name}</strong>
-                    <span>¥ {item.price.toFixed(2)} 起</span>
-                    <small>加入购物车</small>
-                  </button>
-                ))}
-              </div>
-            </DialogContent>
-          </Dialog>
-          <Dialog open={previewPurchaseOpen} onOpenChange={setPreviewPurchaseOpen}>
-            <DialogContent className="pd-dialog">
-              <DialogTitle>{preview ? '购买预览' : '批量购买暂未开放'}</DialogTitle>
-              <DialogDescription>
-                {preview
-                  ? '这是参考商品的交互预览，不会生成订单或扣款。'
-                  : '当前真实订单每次支持购买 1 件。数量选择与购物车可先体验，批量结算将在后续开放。'}
-              </DialogDescription>
-              <div className="pd-order-preview">
-                <strong>{product.name}</strong>
-                <p>
-                  {activeOffer?.name} × {quantity}
-                </p>
-                <b>
-                  {preview ? '¥ ' : ''}
-                  {(price * quantity).toLocaleString(undefined, { minimumFractionDigits: preview ? 2 : 0 })}
-                  {!preview && ' 积分'}
-                </b>
-              </div>
-              {!preview && (
-                <button
-                  className="pd-dialog-buy"
-                  onClick={() => {
-                    setQuantity(1)
-                    setPreviewPurchaseOpen(false)
-                    onRedeem()
-                  }}
-                >
-                  购买 1 件
-                </button>
-              )}
-            </DialogContent>
-          </Dialog>
-        </>
-      )}
     </div>
   )
 }

@@ -155,7 +155,8 @@ export function handleRealtimeNotification(n: RealtimeNotificationData, showToas
 
   // Toast only for live + visible + first exact ID (REQ-F-013 / CHK-FE-011).
   if (isFirst && toast.level && typeof document !== 'undefined' && document.visibilityState === 'visible') {
-    if (!showIsland?.(n, toast.level)) showToast(n.title, toast.level)
+    // The body names the product; the title alone ("订单处理中") does not say which order.
+    if (!showIsland?.(n, toast.level)) showToast(n.body ? `${n.title}：${n.body}` : n.title, toast.level)
   }
 }
 

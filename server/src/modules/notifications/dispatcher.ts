@@ -40,6 +40,7 @@ export type OrderNotificationSnapshot = {
   productName: string
   offerName?: string | null
   userId?: number
+  points?: number | null
 }
 
 export type NotificationEvent = {
@@ -47,7 +48,7 @@ export type NotificationEvent = {
   recipientUserId: number
   recipientRole: NotificationRecipientRole
   order: OrderNotificationSnapshot
-  context?: Record<string, unknown>
+  context?: Pick<NotificationRenderContext, 'deliveryKind' | 'respondBy' | 'remedyNote' | 'resolution'>
   /** Server-owned occurrence, e.g. a remedy's creation time, for repeated cycles. */
   occurrenceKey?: string
 }
@@ -115,6 +116,7 @@ export function orderNotificationSnapshot(order: {
   offerNameSnapshot?: string | null
   offerName?: string | null
   userId?: number
+  price?: number | null
 }): OrderNotificationSnapshot {
   return {
     id: order.id,
@@ -124,6 +126,7 @@ export function orderNotificationSnapshot(order: {
     productName: order.productNameSnapshot ?? order.productName ?? '商品',
     offerName: order.offerNameSnapshot ?? order.offerName ?? null,
     userId: order.userId,
+    points: order.price ?? null,
   }
 }
 
@@ -139,9 +142,8 @@ function toRenderContext(event: NotificationEvent): NotificationRenderContext {
     offerName: event.order.offerName,
     deliveryMode: event.order.deliveryMode,
     merchantId: event.order.merchantId,
-    deliveryKind: typeof event.context?.deliveryKind === 'string'
-      ? event.context.deliveryKind
-      : undefined,
+    points: event.order.points,
+    ...event.context,
   }
 }
 

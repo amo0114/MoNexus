@@ -1,3 +1,5 @@
+import { maskEmail } from '../../lib/email.js'
+import { canConfirmExternalDelivery } from '../fulfillment/reviewEligibility.js'
 import { normalizeOrderStatus } from './statusPolicy.js'
 
 type OrderWithDelivery = {
@@ -266,13 +268,15 @@ function taskDiagnostics(kind: 'xboard' | 'plugin', task: TaskDiagnosticsShape |
  */
 export function fulfillmentReviewActions(order: {
   status?: unknown
-  delivery?: { id?: unknown } | null
+  delivery?: unknown
+  deliveryFieldsSnapshot?: unknown
+  optionalFakaTaskPresent?: boolean
   cancelRequestedAt?: unknown
   externalFulfillmentProvider?: string | null
   fakaBridgeTask?: TaskDiagnosticsShape | null
   fulfillmentJob?: TaskDiagnosticsShape | null
   provisionTask?: { status?: string; leaseUntil?: Date | null } | null
-}): Array<'recheck_cancel' | 'confirm_cancelled'> {
+}): Array<'recheck_cancel' | 'confirm_cancelled' | 'confirm_delivered'> {
   if (!['pending', 'processing'].includes(String(order.status)) || order.delivery) return []
   if (!order.cancelRequestedAt && !order.externalFulfillmentProvider && !order.fakaBridgeTask && !order.fulfillmentJob && !order.provisionTask) return []
   const tasks = [order.fakaBridgeTask, order.fulfillmentJob, order.provisionTask]
@@ -280,7 +284,12 @@ export function fulfillmentReviewActions(order: {
     && (!order.externalFulfillmentProvider || order.externalFulfillmentProvider === order.fulfillmentJob?.providerId)
     && order.fulfillmentJob?.status !== 'succeeded' && order.provisionTask?.status !== 'succeeded'
     && !tasks.some(task => task?.leaseUntil != null && task.leaseUntil > new Date())
-  return canConfirm ? ['recheck_cancel', 'confirm_cancelled'] : ['recheck_cancel']
+  return [
+    'recheck_cancel',
+    ...(canConfirm ? ['confirm_cancelled' as const] : []),
+    ...(canConfirmExternalDelivery({ ...order, fakaBridgeTask: order.fakaBridgeTask || order.optionalFakaTaskPresent })
+      ? ['confirm_delivered' as const] : []),
+  ]
 }
 type ProductWithCatalogLink = {
   externalCatalogLink?: unknown
@@ -292,8 +301,9 @@ function withExternalFulfillmentForStaff<T extends Record<string, unknown>>(orde
     fulfillmentJob?: ({ id: number } & TaskDiagnosticsShape) | null
     offer?: { externalIntegration: string | null } | null
     product?: ProductWithCatalogLink | null
+    optionalFakaTaskPresent?: boolean
   }
-  const { fakaBridgeTask, fulfillmentJob, offer, product, externalFulfillmentProvider, ...rest } = raw
+  const { fakaBridgeTask, fulfillmentJob, offer, product, externalFulfillmentProvider, optionalFakaTaskPresent, ...rest } = raw
 
   let nextProduct = product
   if (product) {
@@ -313,6 +323,7 @@ function withExternalFulfillmentForStaff<T extends Record<string, unknown>>(orde
       ?? taskDiagnostics('plugin', fulfillmentJob as TaskDiagnosticsShape | null),
     fulfillmentReviewActions: fulfillmentReviewActions({
       ...(raw as Record<string, unknown>),
+      optionalFakaTaskPresent,
       fakaBridgeTask: fakaBridgeTask as TaskDiagnosticsShape | null,
       fulfillmentJob: fulfillmentJob as TaskDiagnosticsShape | null,
     } as Parameters<typeof fulfillmentReviewActions>[0]),
@@ -337,7 +348,18 @@ export function serializeUserOrderDetail<T extends OrderWithDelivery>(order: T) 
 export function serializeMerchantOrder<T extends OrderWithDelivery>(order: T) {
   // 列表与详情共用：默认剥离表单，详情在调用侧显式回填（履约依据）。
   // P7b：任务行安全投影（徽标 + 脱敏诊断码；leaseToken 等内部字段不透传）。
-  return withProvisionStatusForStaff(omitPurchaseForm(omitDeliveryContent(withProductDisplaySnapshot(normalizeFulfillmentFields(order)))))
+  return withMaskedBuyerEmail(withProvisionStatusForStaff(omitPurchaseForm(omitDeliveryContent(withProductDisplaySnapshot(normalizeFulfillmentFields(order))))))
+}
+
+/**
+ * Merchants identify buyers by order, not address (Owner 2026-11-29). Contact
+ * details a fulfilment needs come from the purchase form; server-side search by
+ * email still matches the full address.
+ */
+function withMaskedBuyerEmail<T extends object>(order: T): T {
+  const user = (order as { user?: { email?: unknown } | null }).user
+  if (!user || typeof user.email !== 'string') return order
+  return { ...order, user: { ...user, email: maskEmail(user.email) } }
 }
 
 export function serializeAdminOrderList<T extends OrderWithDelivery>(order: T) {

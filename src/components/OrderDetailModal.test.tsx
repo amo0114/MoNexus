@@ -226,11 +226,10 @@ describe('OrderDetailModal', () => {
     }
 
     it.each([
-      ['instant_inventory', 'delivered', 'close', '订单已结束'],
+      ['instant_inventory', 'delivered', 'close', '已确认收货'],
       ['instant_inventory', 'delivered', 'dispute', '争议已提交'],
       ['manual_service', 'delivered', 'close', '验收已通过'],
       ['manual_service', 'delivered', 'dispute', '验收异议已提交'],
-      ['manual_service', 'disputed', 'close', '订单已结束'],
     ] as const)('shows %s/%s/%s completion and reopens the exact order', async (deliveryMode, status, action, title) => {
       const updated = vi.fn()
       function Host() {
@@ -251,6 +250,12 @@ describe('OrderDetailModal', () => {
       expect(screen.getByTestId('destination')).toHaveTextContent('/orders?focus=50')
     })
 
+    it('offers no close action while disputed: closing would silently settle to the merchant', () => {
+      render(<OrderDetailModal order={{ ...ORDER, deliveryMode: 'manual_service', status: 'disputed', disputeRespondBy: '2026-11-10T08:00:00.000Z' } as UserOrderDetail} onClose={vi.fn()} />)
+      expect(screen.queryByTestId('order-close-button')).toBeNull()
+      expect(screen.getByTestId('order-stage-card')).toHaveTextContent('争议处理中，等待商家回应')
+    })
+
     it('requires confirmation, waits for success and prevents conflicting actions while pending', async () => {
       let resolve!: () => void
       closeOrder.mockImplementation(() => new Promise<void>((r) => { resolve = r }))
@@ -259,7 +264,7 @@ describe('OrderDetailModal', () => {
       fireEvent.click(screen.getByTestId('order-close-button'))
       expect(screen.getByTestId('close-order-dialog')).toHaveTextContent('之后不可再发起争议')
       expect(closeOrder).not.toHaveBeenCalled()
-      fireEvent.click(screen.getByRole('button', { name: '取消', exact: true }))
+      fireEvent.click(screen.getByRole('button', { name: '再想想', exact: true }))
       expect(closeOrder).not.toHaveBeenCalled()
       confirm('close')
       expect(screen.getByTestId('order-close-button')).toBeDisabled()
@@ -271,7 +276,7 @@ describe('OrderDetailModal', () => {
       await act(async () => resolve())
       expect(closeOrder).toHaveBeenCalledOnce()
       expect(close).toHaveBeenCalledOnce()
-      expect(useAppStore.getState().islandNotice?.title).toBe('订单已结束')
+      expect(useAppStore.getState().islandNotice?.title).toBe('已确认收货')
     })
 
     it.each([

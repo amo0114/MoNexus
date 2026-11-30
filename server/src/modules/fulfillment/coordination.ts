@@ -1,61 +1,62 @@
 import type { Prisma } from '@prisma/client'
 import type { CancellationAssessment, CheckoutExtension, FulfillmentProvider } from '../../extension-contracts/fulfillment.js'
 import { getFulfillmentProvider, listFulfillmentProviders } from './registry.js'
+import { prisma } from '../../lib/prisma.js'
 import { conflict } from '../../lib/httpError.js'
 
 type Tx = Prisma.TransactionClient
 
-/**
- * Every refund path calls this in its transaction so callers never need to know
- * which provider (if any) owns remote work for the order.
- */
-export async function onOrderRefundedInTx(tx: Tx, orderId: number): Promise<void> {
-  const order = await tx.order.findUniqueOrThrow({
-    where: { id: orderId }, select: { externalFulfillmentProvider: true },
+async function orderProviderIds(db: Pick<Tx, 'order'>, orderId: number) {
+  const order = await db.order.findUnique({
+    where: { id: orderId }, select: { externalFulfillmentProvider: true, fulfillmentJob: { select: { providerId: true } } },
   })
-  if (order.externalFulfillmentProvider && !getFulfillmentProvider(order.externalFulfillmentProvider)) {
-    throw conflict('外部履约方不可用，请重新装载插件后处理退款')
-  }
-  for (const provider of listFulfillmentProviders()) {
+  return [...new Set([order?.externalFulfillmentProvider, order?.fulfillmentJob?.providerId]
+    .filter((id): id is string => !!id))]
+}
+
+/** Order is already locked by the caller. */
+export async function onOrderRefundedInTx(tx: Tx, orderId: number): Promise<void> {
+  for (const id of await orderProviderIds(tx, orderId)) {
+    const provider = getFulfillmentProvider(id)
+    if (!provider) throw conflict('外部履约方不可用，请重新装载插件后处理退款')
     await provider.onOrderRefundedInTx(tx, orderId)
   }
 }
 
 export async function afterOrderRefunded(orderId: number): Promise<void> {
-  for (const provider of listFulfillmentProviders()) {
-    await provider.afterOrderRefunded?.(orderId)
+  for (const id of await orderProviderIds(prisma, orderId)) {
+    await getFulfillmentProvider(id)?.afterOrderRefunded?.(orderId)
   }
 }
 
-/**
- * Verdicts of every provider that owns work for the order (Order locked by the
- * caller). Providers that own work but cannot assess are reported by id so the
- * caller can answer `unsupported` instead of assuming nothing was dispatched.
- */
+/** Owners without a verdict are handled conservatively by the caller. */
 export async function assessProviderCancellationsInTx(
   tx: Tx,
   orderId: number,
 ): Promise<{ verdicts: CancellationAssessment[]; assessedProviderIds: string[] }> {
   const verdicts: CancellationAssessment[] = []
   const assessedProviderIds: string[] = []
-  for (const provider of listFulfillmentProviders()) {
-    const verdict = await provider.assessCancellationInTx?.(tx, orderId)
+  for (const id of await orderProviderIds(tx, orderId)) {
+    const verdict = await getFulfillmentProvider(id)?.assessCancellationInTx?.(tx, orderId)
     if (verdict == null) continue
     verdicts.push(verdict)
-    assessedProviderIds.push(provider.id)
+    assessedProviderIds.push(id)
   }
   return { verdicts, assessedProviderIds }
 }
 
 export async function afterCancellationAssessed(orderId: number): Promise<void> {
-  for (const provider of listFulfillmentProviders()) {
-    await provider.afterCancellationAssessed?.(orderId)
+  for (const id of await orderProviderIds(prisma, orderId)) {
+    await getFulfillmentProvider(id)?.afterCancellationAssessed?.(orderId)
   }
 }
 
 export async function onOrderStatusChangedInTx(tx: Tx, orderId: number, toStatus: string): Promise<void> {
+  for (const id of await orderProviderIds(tx, orderId)) {
+    await getFulfillmentProvider(id)?.onOrderStatusChangedInTx?.(tx, orderId, toStatus)
+  }
   for (const provider of listFulfillmentProviders()) {
-    await provider.onOrderStatusChangedInTx?.(tx, orderId, toStatus)
+    await provider.onAnyOrderStatusChangedInTx?.(tx, orderId, toStatus)
   }
 }
 
@@ -81,8 +82,8 @@ export function listSellableProviders(): Array<{ id: string; label: string }> {
 }
 
 export async function isProvisionPending(orderId: number): Promise<boolean> {
-  for (const provider of listFulfillmentProviders()) {
-    if (await provider.isProvisionPending?.(orderId)) return true
+  for (const id of await orderProviderIds(prisma, orderId)) {
+    if (await getFulfillmentProvider(id)?.isProvisionPending?.(orderId)) return true
   }
   return false
 }

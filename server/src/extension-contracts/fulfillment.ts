@@ -24,7 +24,7 @@ export type CheckoutPreviewExtension = {
  */
 export interface CheckoutExtension<Prepared = unknown, Target = unknown> {
   /** Read-only preview additions; no locks, no writes. */
-  preview?(input: { userId: number; offer: Offer; extensionInput: ExtensionInput }): Promise<CheckoutPreviewExtension>
+  preview?(input: { userId: number; offer: Offer; extensionInput: ExtensionInput; purchaseForm: PurchaseFormField[] }): Promise<CheckoutPreviewExtension>
   /** Purchase-form fields the buyer actually answers for this offer. */
   formFields?(offer: Offer, fields: PurchaseFormField[]): PurchaseFormField[]
   /** Outside any transaction: remote eligibility, ownership proofs, capacity. Throw HttpError to reject. */
@@ -35,6 +35,7 @@ export interface CheckoutExtension<Prepared = unknown, Target = unknown> {
     formAnswers?: Record<string, string>
     extensionInput: ExtensionInput
     idempotencyKey?: string
+    expectedHttpFulfillmentRevisionId?: string
     renewalOfOrderId?: number
   }): Promise<Prepared>
   /**
@@ -46,6 +47,7 @@ export interface CheckoutExtension<Prepared = unknown, Target = unknown> {
     offer: Offer
     prepared: Prepared
     purchaseFormAnswers: Record<string, string> | null
+    purchaseForm: PurchaseFormField[]
     formAnswers?: Record<string, string>
   }): Promise<Target>
   /**
@@ -83,8 +85,7 @@ export type FulfillmentDiagnostics = {
  * protocol and evidence, and never writes points or settlement itself (it uses
  * `modules/fulfillment/apply.ts`).
  *
- * Hooks run for every registered provider, so each must ignore orders it has
- * no task for. Trusted in-process providers are registered by the composition
+ * Order hooks are routed to persisted owners. Trusted in-process providers are registered by the composition
  * root or by the optional fulfillment loader.
  */
 export interface FulfillmentProvider {
@@ -92,6 +93,7 @@ export interface FulfillmentProvider {
   readonly id: string
   /** Operator-facing name shown in admin product forms. */
   readonly label: string
+  readonly jobAdapter?: ExternalFulfillmentAdapter
   /**
    * Inside the transaction that refunds the order; Order is already locked
    * (lock order: Order → provider task). Cancel undispatched work or queue a
@@ -117,8 +119,10 @@ export interface FulfillmentProvider {
   assessCancellationInTx?(tx: Tx, orderId: number): Promise<CancellationAssessment | null>
   /** After the assessing transaction commits: kick any query/cancel it queued. */
   afterCancellationAssessed?(orderId: number): Promise<void>
-  /** Inside every order status transition, for provider-owned synchronous side effects. */
+  /** Transactional hook for transitions of orders owned by this provider. */
   onOrderStatusChangedInTx?(tx: Tx, orderId: number, toStatus: string): Promise<void>
+  /** Transactional subscription for transitions of any order. */
+  onAnyOrderStatusChangedInTx?(tx: Tx, orderId: number, toStatus: string): Promise<void>
   /** Present when Offers may name this provider in `externalIntegration`. */
   checkout?: CheckoutExtension
   /** Whether the buyer-visible order still waits for this provider (idempotent replay). */
@@ -149,9 +153,9 @@ export type RemoteObservation =
   | { kind: 'unknown'; code: string }
   | { kind: 'not_found' }
   /** The provider guarantees the effect neither happened nor can happen later. */
-  | { kind: 'failed_without_effect'; code: string }
+  | { kind: 'failed_without_effect'; code: string; evidence?: Record<string, unknown> }
   /** A durable remote cancellation blocks any later execution. */
-  | { kind: 'cancelled_before_effect' }
+  | { kind: 'cancelled_before_effect'; evidence?: Record<string, unknown> }
 
 /** Frozen at order time; retries never change any field. */
 export type FulfillmentCommand = {

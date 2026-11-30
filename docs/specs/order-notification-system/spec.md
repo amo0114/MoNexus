@@ -138,7 +138,7 @@ MoNexus 已具备以下通知能力：
 | NTF-09 | 权限：用户只能访问 `recipientUserId = req.user.id` 的通知；商家看的是商家主账号 `userId` 的收件箱 |
 | NTF-10 | Phase 1 默认矩阵固定在服务端：人工待处理新单、争议、退款和买家交付事件写 `in_app`；即时单 delivered 为弱记录；自动开通成功商家静默。邮件和用户覆盖设置均不在 Phase 1 |
 | NTF-11 | 顶栏只保留一个铃铛入口。它显示公告未读与事务消息未读总数，并在同一中心弹窗中以「公告 / 消息」Tab 分区；待确认公告优先打开公告 Tab，其他情况有未读消息时默认消息 Tab |
-| NTF-12 | Phase 1 通知 `title`、`body` 一律按纯文本渲染；不得存/渲染 HTML、Markdown、图片 URL、附件或交付内容 |
+| NTF-12 | Phase 1 通知 `title`、`body` 一律按纯文本渲染；不得存/渲染 HTML、Markdown、图片 URL、附件或交付内容。**例外（Owner 2026-11-29 批准）**：列表接口在读取时按 `relatedOrderId` 关联订单商品图，返回 `productImageUrl` 作为缩略图；图片 URL 不写入通知行或 payload |
 | NTF-13 | Phase 1 不创建 `NotificationPreference`、不提供偏好 API/UI；全部用户使用 NTF-10 默认矩阵 |
 | NTF-14 | Phase 2 如启用商家邮件，收件人解析固定为 `Merchant.contactEmail ?? Merchant.user.email`，不新增独立通知邮箱列 |
 | NTF-15 | 平台自营 `manual_service` 新单在 Phase 1 不发主动通知；订单仍可由既有管理员全量订单列表查看。平台定义人工履约 owner/轮值或分配模型后再重审 |
@@ -217,6 +217,11 @@ on checkout.success, after task/delivery branches have completed:
 | `order.dispute_resolved_buyer` | 仲裁结果 | 买家 | in_app（Phase 1）；email（Phase 2） | 开 | `order:{orderId}:resolved` |
 | `order.dispute_resolved_merchant` | 仲裁结果 | 商家 | in_app（Phase 1）；email（Phase 2） | 开 | `order:{orderId}:resolved_m` |
 | `order.closed_buyer` | 自动关单/确认完成 | 买家 | in_app | 开 | `order:{orderId}:closed` |
+| `order.closed_merchant` | 自动关单/确认完成（2026-11-29 补充） | 商家 | in_app | 开 | `order:{orderId}:order.closed_merchant` |
+| `order.remedy_proposed_buyer` / `order.remedy_lapsed_buyer` | 商家提出补救 / 买家逾期视为接受（已实现，补登记） | 买家 | in_app | 开 | `order:{orderId}:{eventType}:{remedyProposedAt}` |
+| `order.remedy_rejected_merchant` | 买家拒绝补救方案、提交平台裁决（2026-11-29 补充） | 商家 | in_app | 开 | `order:{orderId}:{eventType}:{remedyProposedAt}` |
+| `order.dispute_escalated_buyer` / `_merchant` | 商家逾期未回应、系统提交平台裁决（2026-11-29 补充） | 买家、商家 | in_app | 开 | `order:{orderId}:{eventType}:{escalatedAt}` |
+| `order.provision_delayed_buyer` | 商家 webhook 自动开通降级为人工（2026-11-29 补充，对应 §4.2"开通失败"） | 买家 | in_app | 开 | `order:{orderId}:{eventType}` |
 
 ### 5.2 开通/降级（Phase 2，对齐现有）
 

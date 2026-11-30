@@ -1,4 +1,5 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom'
+import { SearchX } from 'lucide-react'
 import { lazy, Suspense, useEffect } from 'react'
 import { useAuthStore } from './stores/authStore'
 import { useAppStore } from './stores/appStore'
@@ -14,6 +15,7 @@ import RoleGuard from './components/RoleGuard'
 import AdminAccessGate from './components/admin/AdminAccessGate'
 import RouteFallback, { StandaloneRouteFallback } from './components/ui/RouteFallback'
 import MerchantShell from './components/merchant/MerchantShell'
+import EmptyState from './components/ui/EmptyState'
 
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'))
 const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'))
@@ -230,6 +232,17 @@ export default function App() {
                         <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
                           <MerchantDashboardPage />
                         </RoleGuard>
+                      }
+                    />
+                    <Route
+                      path="*"
+                      element={
+                        <EmptyState
+                          icon={SearchX}
+                          title="页面不存在"
+                          description="链接可能有误，或页面已被移除。"
+                          action={<Link to="/" className="btn-primary inline-flex min-h-[44px] items-center px-6">返回首页</Link>}
+                        />
                       }
                     />
                   </Routes>

@@ -129,14 +129,6 @@
   .pd-breadcrumb-link:hover {
     color: var(--pd-blue);
   }
-  .pd-cart-shortcut {
-    margin-left: auto;
-    display: inline-flex;
-    gap: 5px;
-    align-items: center;
-    white-space: nowrap;
-    color: var(--pd-blue);
-  }
   .pd-share {
     margin-left: auto;
   }
@@ -203,10 +195,6 @@
     background: var(--color-primary-tint);
     padding: 1px 6px;
     border-radius: 4px;
-  }
-  .pd-byline-tag.pd-tag-gold {
-    color: var(--color-warning-text, #a06b20);
-    background: var(--color-warning-bg, #fff4df);
   }
   .pd-byline-actions {
     display: flex;
@@ -289,15 +277,15 @@
     border-radius: 5px;
   }
   .pd-gallery-slot [data-testid='product-gallery'] > div > div:last-child {
-    aspect-ratio: 515 / 444;
+    aspect-ratio: 4 / 3;
     flex: 1;
     max-height: none;
-    max-width: calc((100dvh - 260px) * 515 / 444);
+    max-width: calc((100dvh - 260px) * 4 / 3);
     border-radius: 12px;
     margin-inline: auto;
   }
   .pd-gallery-slot [data-testid='product-gallery'] > div > div:last-child > div {
-    aspect-ratio: 515 / 444;
+    aspect-ratio: 4 / 3;
   }
   .pd-gallery-slot [data-testid='product-gallery-prev'],
   .pd-gallery-slot [data-testid='product-gallery-next'] {
@@ -312,35 +300,6 @@
     border-radius: 20px;
     background: #111827bd;
     color: white;
-  }
-  .pd-gallery-slot [data-baked-controls='true'] [data-testid='product-gallery-prev'],
-  .pd-gallery-slot [data-baked-controls='true'] [data-testid='product-gallery-next'] {
-    top: 44.3%;
-    width: 7%;
-    height: 8%;
-    opacity: 0;
-  }
-  .pd-gallery-slot [data-baked-controls='true'] [data-testid='product-gallery-prev'] {
-    left: 2.5%;
-  }
-  .pd-gallery-slot [data-baked-controls='true'] [data-testid='product-gallery-next'] {
-    right: 2.5%;
-  }
-  .pd-gallery-slot [data-baked-controls='true'] [data-testid='product-gallery-prev']:focus-visible,
-  .pd-gallery-slot [data-baked-controls='true'] [data-testid='product-gallery-next']:focus-visible {
-    opacity: 1;
-  }
-  .pd-gallery-slot [data-baked-controls='true'] [data-testid='product-gallery-stage'] > div {
-    opacity: 0;
-  }
-  .pd-gallery-slot [data-baked-controls='true'] [data-testid='product-gallery-stage'] > div:focus-within {
-    opacity: 1;
-  }
-  .pd-gallery-expand {
-    height: 25px;
-    display: grid;
-    place-items: center;
-    color: var(--pd-muted);
   }
 
 }

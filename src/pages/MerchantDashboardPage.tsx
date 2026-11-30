@@ -34,7 +34,7 @@ import {
   Settlement,
   Merchant
 } from '../types/merchant'
-import { DollarSign, Loader2, Store } from 'lucide-react'
+import { DollarSign, Loader2, ShoppingBag, Store } from 'lucide-react'
 import { MerchantNav, MERCHANT_TAB_STATE, type MerchantTabKey } from '../components/merchant/MerchantShell'
 import MerchantReadOnlyBanner from '../components/merchant/MerchantReadOnlyBanner'
 import ProductTraceSheet, { type TraceProduct } from '../components/admin/governance/ProductTraceSheet'
@@ -54,6 +54,7 @@ import MerchantProgressDialog from '../components/merchant/MerchantProgressDialo
 import CategoryApplicationPanel from '../components/catalog/CategoryApplicationPanel'
 import MerchantProductsPanel from '../components/merchant/dashboard/MerchantProductsPanel'
 import MerchantOrdersPanel, { type MerchantOrderAction } from '../components/merchant/dashboard/MerchantOrdersPanel'
+import MerchantOrderDetail from '../components/merchant/dashboard/MerchantOrderDetail'
 import { Th } from '../components/merchant/dashboard/MerchantPanelPrimitives'
 import RegistryPill from '../components/ui/RegistryPill'
 import { Dialog, DialogContent, DialogTitle } from '../components/ui/Dialog'
@@ -681,25 +682,42 @@ export default function MerchantDashboardPage() {
 
           {activeTab === 'orders' && (
             <>
-            {focusedOrderId && <div className="flex items-center justify-between gap-3 mb-4 text-sm" data-testid="merchant-focused-order">
-              <span>正在查看订单 #{focusedOrderId}</span>
-              <button type="button" className="btn-secondary btn-sm" onClick={() => navigate('/merchant/orders')}>全部订单</button>
-            </div>}
+            {focusedOrderId ? (
+              // 从列表跳入时，上一页列表要到加载生效后才清空；按 id 匹配，避免闪现别的订单。
+              orders[0]?.id === focusedOrderId ? (
+                <MerchantOrderDetail
+                  order={orders[0]}
+                  onOrderAction={handleOrderAction}
+                  pending={startingOrderIds.has(orders[0].id)}
+                  onBack={() => navigate('/merchant/orders')}
+                />
+              ) : loading ? (
+                <TableSkeleton />
+              ) : (
+                <EmptyState
+                  icon={ShoppingBag}
+                  title="订单不存在或已无权查看"
+                  action={<button type="button" className="btn-secondary btn-sm" onClick={() => navigate('/merchant/orders')}>全部订单</button>}
+                />
+              )
+            ) : (
             <MerchantOrdersPanel
               orders={orders}
               loading={loading}
-              orderPage={focusedOrderId ? 1 : orderPage}
+              orderPage={orderPage}
               orderTotal={orderTotal}
               setOrderPage={setOrderPage}
               orderStatusFilter={orderStatusFilter}
-              setOrderStatusFilter={(value) => { setOrderStatusFilter(value); if (focusedOrderId) navigate('/merchant/orders') }}
+              setOrderStatusFilter={setOrderStatusFilter}
               orderSortBooking={orderSortBooking}
-              setOrderSortBooking={(value) => { setOrderSortBooking(value); if (focusedOrderId) navigate('/merchant/orders') }}
+              setOrderSortBooking={setOrderSortBooking}
               todo={stats?.todo}
               registry={registry}
               onOrderAction={handleOrderAction}
+              onOpenOrder={(order) => navigate(`/merchant/orders/${order.id}`)}
               pendingOrderIds={startingOrderIds}
             />
+            )}
             </>
           )}
 

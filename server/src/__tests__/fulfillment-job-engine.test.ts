@@ -12,7 +12,7 @@ import { getActiveNetworkNodeCategoryId } from './catalogFixture.js'
 
 // Second provider (demo_license) on the core job engine: no provider-specific
 // code in the order core, accounting or this test's setup beyond the Offer binding.
-async function demoOrder(sku: string) {
+async function demoOrder(sku: string, providerId = 'demo_license') {
   const { user } = await createTestUser(`job-${randomUUID()}@example.com`, 'pass123', 'user', 500)
   const product = await prisma.product.create({
     data: {
@@ -23,7 +23,7 @@ async function demoOrder(sku: string) {
   const offer = await prisma.offer.create({
     data: {
       productId: product.id, name: '标准', isDefault: true, price: 100, deliveryMode: 'manual_service',
-      stockMode: 'unlimited', stock: 0, externalIntegration: 'demo_license', externalSku: sku,
+      stockMode: 'unlimited', stock: 0, externalIntegration: providerId, externalSku: sku,
     },
   })
   const created = await createOrder(user.id, product.id, { offerId: offer.id, expectedPrice: 100, idempotencyKey: randomUUID() })
@@ -60,16 +60,16 @@ describe('core fulfillment job engine (demo_license)', () => {
 
   it('R2-08: a poison result cannot stop later jobs in the batch', async () => {
     const first = await demoOrder('demo-license')
-    const poison = await demoOrder('demo-license')
-    const last = await demoOrder('demo-license')
     const providerId = `poison_${randomUUID().replaceAll('-', '').slice(0, 8)}`
     registerFulfillmentProvider(createJobFulfillmentProvider({
       id: providerId, label: 'poison test', isConfigured: () => true,
       execute: async () => ({ kind: 'succeeded', delivery: { content: 'invalid expiry', expiresAt: new Date('invalid') } }),
       query: async () => ({ kind: 'unknown', code: 'UNKNOWN' }),
     }))
+    const poison = await demoOrder('demo-license', providerId)
+    const last = await demoOrder('demo-license')
     await prisma.fulfillmentJob.update({ where: { id: first.job.id }, data: { nextAttemptAt: new Date(1) } })
-    await prisma.fulfillmentJob.update({ where: { id: poison.job.id }, data: { providerId, nextAttemptAt: new Date(2) } })
+    await prisma.fulfillmentJob.update({ where: { id: poison.job.id }, data: { nextAttemptAt: new Date(2) } })
     await prisma.fulfillmentJob.update({ where: { id: last.job.id }, data: { nextAttemptAt: new Date(3) } })
     expect(await runFulfillmentJobBatch()).toBe(2)
     expect((await prisma.order.findUniqueOrThrow({ where: { id: first.created.orderId } })).status).toBe('delivered')

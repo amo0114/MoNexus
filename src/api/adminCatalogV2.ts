@@ -16,7 +16,7 @@ import {
 export type AdminCreateProductV2Input = CreateProductV2Input & {
   purchaseForm?: unknown[]
   /** Per-offer provider binding, by index; platform products only. */
-  offerBindings?: Array<{ externalIntegration: string; externalSku: string } | null>
+  offerBindings?: Array<{ externalIntegration: string; externalSku: string; externalInputKeys?: string[] } | null>
 }
 
 /**
@@ -33,12 +33,23 @@ export function buildAdminCreateProductV2Request(
     purchaseForm: Array.isArray(input.purchaseForm) ? input.purchaseForm : [],
     offers: payload.offers.map((offer, index) => {
       const binding = input.offerBindings?.[index]
-      return binding ? { ...offer, ...binding } : offer
+      if (!binding) return offer
+      const { externalInputKeys, ...provider } = binding
+      return {
+        ...offer, ...provider,
+        ...(provider.externalIntegration.startsWith('http_') ? { externalInputKeys: externalInputKeys ?? [] } : {}),
+      }
     }),
   }
 }
 
 export type AdminFulfillmentProvider = { id: string; label: string }
+export type BindableHttpFulfillmentProvider = AdminFulfillmentProvider & { allowedInputKeys: string[] }
+
+export async function listBindableHttpFulfillmentProviders(): Promise<BindableHttpFulfillmentProvider[]> {
+  const { data } = await api.get<{ providers: BindableHttpFulfillmentProvider[] }>('/admin/products/fulfillment-providers')
+  return data.providers
+}
 
 /** Providers an Offer may be bound to (registered on the server). */
 export async function listAdminFulfillmentProviders(): Promise<AdminFulfillmentProvider[]> {
