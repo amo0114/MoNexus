@@ -7,6 +7,11 @@ runs:
       shell: bash
       run: |
         set -euo pipefail
+        probe_https_2xx() {
+          local status=""
+          status="$(curl -fsIL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 10 -o /dev/null -w '%{http_code}' "$1" 2>/dev/null)" || return 1
+          [[ "$status" =~ ^2[0-9][0-9]$ ]]
+        }
         probe_official_archives() {
           command -v curl >/dev/null 2>&1 || return 1
           local codename=""
@@ -19,8 +24,7 @@ runs:
             archive_url="https://archive.ubuntu.com/ubuntu/dists/${codename}/InRelease"
             security_url="https://security.ubuntu.com/ubuntu/dists/${codename}-security/InRelease"
           fi
-          curl -fsIL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 10 "$archive_url" >/dev/null 2>&1 \
-            && curl -fsIL --proto '=https' --proto-redir '=https' --connect-timeout 5 --max-time 10 "$security_url" >/dev/null 2>&1
+          probe_https_2xx "$archive_url" && probe_https_2xx "$security_url"
         }
         # The official archives only work around slow Azure mirror downloads;
         # when the runner cannot reach them over HTTPS (DNS, TCP/TLS timeout, or
