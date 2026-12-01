@@ -62,7 +62,7 @@
     "ioredis": "^5.11.1",
     "jsonwebtoken": "^9.0.2",
     "multer": "^2.5.0",
-    "nodemailer": "^8.0.7",
+    "nodemailer": "10.6.2",
     "openai": "7.28.0",
     "otpauth": "~9.4.1",
     "pg": "^8.23.0",
@@ -84,7 +84,6 @@
     "@types/jsonwebtoken": "^9.0.7",
     "@types/multer": "^2.1.0",
     "@types/node": "^22.0.0",
-    "@types/nodemailer": "^8.0.0",
     "@types/pg": "^8.21.0",
     "@types/sanitize-html": "^2.16.1",
     "@types/supertest": "^7.2.0",
@@ -94,6 +93,7 @@
     "supertest": "^7.2.2",
     "tsx": "^4.19.0",
     "typescript": "~5.6.2",
+    "vite": "8.4.0",
     "vitest": "^4.1.5"
   }
 }
