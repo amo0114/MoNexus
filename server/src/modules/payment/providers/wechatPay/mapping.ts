@@ -5,6 +5,12 @@ import type { NormalizedPayment, NormalizedRefund } from '../types.js'
 /** Official Native out_trade_no: 6-32 of digits, letters, _ - | * */
 export const OUT_TRADE_NO_PATTERN = /^[0-9A-Za-z_\-|*]{6,32}$/
 
+/** Official notify retry cadence; production code reads the attempt count, so it lives here, not in test fixtures. */
+export const WECHAT_PAY_NOTIFY_RETRY_SCHEDULE = [
+  '15s', '15s', '30s', '3m', '10m', '20m', '30m', '30m', '30m', '60m', '3h', '3h', '3h', '6h', '6h',
+] as const
+export const WECHAT_PAY_NOTIFY_MAX_ATTEMPTS = 15
+
 export const WECHAT_PAY_CNY = 'CNY' as const
 export const WECHAT_PAY_NATIVE_METHOD = 'native'
 

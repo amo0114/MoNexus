@@ -37,7 +37,6 @@ import {
   isTimestampFresh,
   rsaSha256Verify,
 } from './crypto.js'
-import { WECHAT_PAY_NOTIFY_MAX_ATTEMPTS } from './fixtures.js'
 import {
   assertNativeCnyAmount,
   fenToAmountMinor,
@@ -50,6 +49,7 @@ import {
   WECHAT_PAY_NATIVE_METHOD,
   type WechatRefund,
   type WechatTransaction,
+  WECHAT_PAY_NOTIFY_MAX_ATTEMPTS,
 } from './mapping.js'
 import {
   defaultWechatPayHttp,
