@@ -39,6 +39,18 @@ function open(h: Record<string, string>, orderId: number, body = '收到的账�
 
 const m = (path: string) => `/api/merchant-support${path}`
 
+/** Polls until some session waits on a row lock; same barrier as p6-review-fixes. */
+async function waitForOrderLockWaiter(): Promise<string[]> {
+  for (let i = 0; i < 250; i++) {
+    const rows = await prisma.$queryRaw<{ query: string }[]>`
+      SELECT query FROM pg_stat_activity
+      WHERE datname = current_database() AND state = 'active' AND wait_event_type = 'Lock'`
+    if (rows.length > 0) return rows.map((r) => r.query)
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  throw new Error('barrier: no session queued on a row lock')
+}
+
 async function addStaff(owner: { h: Record<string, string> }, email: string) {
   const staff = await session(email)
   const invite = await api.post(m('/staff/invites')).set(owner.h).expect(201)
@@ -204,7 +216,8 @@ describe('order conversations: platform involvement and order events', () => {
     await holding
     // supertest is lazy: .then() sends the request now, while the Order row is still held.
     const opening = open(buyer.h, order.id).then((res) => res)
-    await new Promise((r) => setTimeout(r, 500))
+    // Barrier, not a sleep: the create must already be queued on the Order row lock.
+    expect((await waitForOrderLockWaiter()).some((q) => q.includes('FOR SHARE'))).toBe(true)
     release()
     await orderTx
     const res = await opening
