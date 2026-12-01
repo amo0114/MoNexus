@@ -278,7 +278,7 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
             </p>
           )}
 
-          {canHandle && !closed && (
+          {canHandle && !closed && !notesOnly && (
             <div className="flex flex-wrap items-center gap-2 text-sm">
               {ticket.channel !== 'merchant' && <select
                 aria-label="处理人"

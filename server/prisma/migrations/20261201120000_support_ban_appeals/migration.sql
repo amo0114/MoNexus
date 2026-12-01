@@ -6,6 +6,7 @@ ADD COLUMN     "appealOutcome" TEXT;
 CREATE TABLE "BanAppealToken" (
     "id" SERIAL NOT NULL,
     "userId" INTEGER NOT NULL,
+    "accountBanId" UUID NOT NULL,
     "tokenHash" TEXT NOT NULL,
     "expiresAt" TIMESTAMP(3) NOT NULL,
     "revokedAt" TIMESTAMP(3),
@@ -26,3 +27,5 @@ ALTER TABLE "SupportTicket" ADD CONSTRAINT "SupportTicket_accountBanId_fkey" FOR
 -- AddForeignKey
 ALTER TABLE "BanAppealToken" ADD CONSTRAINT "BanAppealToken_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id") ON DELETE RESTRICT ON UPDATE CASCADE;
 
+-- AddForeignKey
+ALTER TABLE "BanAppealToken" ADD CONSTRAINT "BanAppealToken_accountBanId_fkey" FOREIGN KEY ("accountBanId") REFERENCES "AccountBan"("id") ON DELETE RESTRICT ON UPDATE CASCADE;

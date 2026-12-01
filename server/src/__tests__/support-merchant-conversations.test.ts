@@ -4,6 +4,7 @@ import { __setDeliveryStorageForTesting } from '../lib/storage/delivery.js'
 import { DeliveryMemoryStorage } from '../lib/storage/deliveryMemory.js'
 import { answerRemedy } from '../modules/orders/disputes.js'
 import { transitionOrderStatus } from '../modules/orders/fulfillment.js'
+import { appendOrderEventToConversations } from '../modules/orderConversations/events.js'
 import { api, authHeader, createTestMerchant, createTestProduct, createTestUser, loginAs } from './helpers.js'
 
 let seq = 0
@@ -146,6 +147,7 @@ describe('order conversations: platform involvement and order events', () => {
 
     await api.post(`/api/support/tickets/${ticketNo}/escalate`).set(buyer.h).expect(409)
     await api.post(`${adminUrl}/messages`).set(admin.h).set('Idempotency-Key', key()).field('body', '尚未介入').expect(409)
+    await api.post(`${adminUrl}/priority`).set(admin.h).set('Idempotency-Key', key()).send({ priority: 'high' }).expect(409)
     expect((await api.get('/api/admin/support-tickets').set(admin.h).expect(200)).body.total).toBe(0)
 
     await api.post(m(`/tickets/${ticketNo}/messages`)).set(owner.h).set('Idempotency-Key', key()).field('body', '已重置').expect(200)
@@ -183,5 +185,32 @@ describe('order conversations: platform involvement and order events', () => {
     expect(results.every((r) => r.status === 'fulfilled')).toBe(true)
     ticket = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo } })
     expect(await prisma.supportTicketMessage.count({ where: { ticketId: ticket.id, eventCode: 'order_closed' } })).toBe(1)
+  })
+
+  it('does not miss an escalation committed while a conversation is being opened', async () => {
+    const { buyer, order } = await world()
+    await prisma.order.update({ where: { id: order.id }, data: { status: 'disputed' } })
+    let release!: () => void
+    let held!: () => void
+    const holding = new Promise<void>((r) => { held = r })
+    // The order side has already looked for conversations (none yet) and holds the Order row.
+    const orderTx = prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${order.id} FOR UPDATE`
+      await tx.order.update({ where: { id: order.id }, data: { disputeEscalatedAt: new Date() } })
+      await appendOrderEventToConversations(tx, order.id, 'dispute_escalated')
+      held()
+      await new Promise<void>((r) => { release = r })
+    }, { timeout: 20_000 })
+    await holding
+    // supertest is lazy: .then() sends the request now, while the Order row is still held.
+    const opening = open(buyer.h, order.id).then((res) => res)
+    await new Promise((r) => setTimeout(r, 500))
+    release()
+    await orderTx
+    const res = await opening
+    expect(res.status).toBe(201)
+    const created = res.body
+    expect(created.escalatedAt).not.toBeNull()
+    expect((await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: created.ticketNo } })).escalatedByRole).toBe('system')
   })
 })

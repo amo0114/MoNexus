@@ -3399,6 +3399,7 @@ model AccountBan {
   creator          User?     @relation("BanCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
   releaser         User?     @relation("BanReleaser", fields: [releasedByUserId], references: [id], onDelete: Restrict)
   appealTicket     SupportTicket?
+  appealTokens     BanAppealToken[]
 
   @@index([userId, createdAt, id])
   @@index([releasedAt, expiresAt])
@@ -3699,14 +3700,17 @@ model SupportTicketAttachment {
 
 /// Scoped credential for a banned account: reaches /api/ban-appeal only. Raw token is never stored.
 model BanAppealToken {
-  id        Int       @id @default(autoincrement())
-  userId    Int
-  tokenHash String    @unique
-  expiresAt DateTime
-  revokedAt DateTime?
-  createdAt DateTime  @default(now())
+  id           Int       @id @default(autoincrement())
+  userId       Int
+  // Bound to the ban it was issued for: a later ban of the same account needs a new login.
+  accountBanId String    @db.Uuid
+  tokenHash    String    @unique
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
 
-  user User @relation(fields: [userId], references: [id], onDelete: Restrict)
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  accountBan AccountBan @relation(fields: [accountBanId], references: [id], onDelete: Restrict)
 
   @@index([userId, expiresAt])
 }

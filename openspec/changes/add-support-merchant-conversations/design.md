@@ -119,6 +119,7 @@ export async function appendOrderEventToConversations(
 - `/api/auth/me` 的 `merchantStaff` 直接查询 `MerchantStaff`，不经 `support` 模块（`support` 已依赖 `auth`）。
 - `SupportTicket` 上的两个索引（`[channel, escalatedAt]` 与部分唯一索引）各自是单独的 `CREATE INDEX CONCURRENTLY` 迁移（`check:migrations` 要求）。
 - 管理员队列参数 `channel`：`queue`（默认，平台工单 + 已升级会话）、`platform`、`escalated`、`merchant`（全部会话，只读）。未升级会话上管理员只能写平台内部备注；订单会话的分派人只能是商家成员，管理员接口拒绝分派。
+- 新建会话在事务内先以 `FOR SHARE` 锁订单行（仍是 Order → SupportTicket），再检查订单是否已提交平台裁决，已提交则会话直接以 `system` 升级（安全审查 2026-12-01）：外键插入只取 KEY SHARE，不与订单行更新互斥，否则订单事件可能看不到尚未提交的新会话。其余会话操作仍不锁 Order。管理员的优先级操作同样只在升级后可用。
 - 会话侧失败使订单事务回滚由"同一事务"结构保证，未单独编写故障注入测试。E2E 由店主回复（客服路径由集成测试覆盖）。
 
 ## Risks / Trade-offs

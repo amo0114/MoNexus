@@ -6,7 +6,7 @@ import { logger } from '../../lib/logger.js'
 import { getMailer } from '../../lib/mailer/index.js'
 import { renderMail } from '../../lib/mailer/templates/index.js'
 import { prisma } from '../../lib/prisma.js'
-import { currentEffectiveBan, findLiveBanAppealToken } from '../auth/banAppealToken.js'
+import { effectiveBanById, findLiveBanAppealToken } from '../auth/banAppealToken.js'
 import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
 import { contentHash, idempotencyReused } from './core.js'
 import { BAN_APPEAL_CATEGORY, FIRST_RESPONSE_MS } from './schema.js'
@@ -23,7 +23,8 @@ export async function requireBanAppealToken(req: Request, res: Response, next: N
     const raw = req.header('X-Ban-Appeal-Token')
     const token = raw ? await findLiveBanAppealToken(raw) : null
     if (!token) throw unauthenticated('申诉凭证无效或已过期，请重新登录')
-    const ban = await currentEffectiveBan(token.userId)
+    // Pinned to the issuing ban: a release followed by a new ban needs a fresh login.
+    const ban = await effectiveBanById(token.userId, token.accountBanId)
     if (!ban) throw new HttpError(409, 'BAN_NOT_EFFECTIVE', '账号已解封，请重新登录')
     res.locals.banAppeal = { userId: token.userId, banId: ban.id } satisfies BanAppealContext
     next()

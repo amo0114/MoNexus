@@ -65,6 +65,10 @@ export async function createConversation(userId: number, input: CreateConversati
         if (raced.requestHash !== hash) throw idempotencyReused()
         return raced.ticketNo
       }
+      // Same lock order as the order flows (Order → SupportTicket). FOR SHARE conflicts with
+      // their row update, so an order event either commits first (seen below) or sees this ticket.
+      const [orderState] = await tx.$queryRaw<Array<{ disputeEscalatedAt: Date | null }>>`
+        SELECT "disputeEscalatedAt" FROM "Order" WHERE "id" = ${order.id} FOR SHARE`
       const open = await tx.supportTicket.findFirst({
         where: { requesterUserId: userId, orderId: order.id, channel: 'merchant', status: { not: 'closed' } },
         select: { ticketNo: true },
@@ -87,12 +91,16 @@ export async function createConversation(userId: number, input: CreateConversati
           lastActivityAt: now,
           requestKey,
           requestHash: hash,
+          // A dispute already before the platform brings the platform in from the start.
+          ...(orderState?.disputeEscalatedAt ? { escalatedAt: now, escalatedByRole: 'system' } : {}),
         },
       })
       const message = await tx.supportTicketMessage.create({
         data: { ticketId: ticket.id, authorUserId: userId, authorRole: 'user', kind: 'message', visibility: 'public', body: input.body },
       })
       await recordAttachments(tx, ticket.id, message.id, uploads)
+      if (orderState?.disputeEscalatedAt)
+        await appendEvent(tx, ticket.id, 'order_dispute_escalated', '订单争议已在平台裁决中，平台已介入本会话')
       await notifyMerchantSide(tx, ticket, 'support.conversation_created_merchant', message.id, { everyone: true })
       return ticket.ticketNo
     })

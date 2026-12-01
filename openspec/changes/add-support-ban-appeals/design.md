@@ -39,7 +39,7 @@ model BanAppealToken {
 }
 ```
 
-令牌复用 `credentialPrimitives.generateAuthToken()`（32 字节随机数的 hex），库内存 SHA-256；签发在用户级 advisory lock 内，并发登录不会留下两枚有效令牌。只有存在结构化 `AccountBan` 记录时才签发；仅有旧 `status` 字段的历史封禁返回 `ACCOUNT_BANNED` 且 `appealToken` 为 null。中间件 `requireBanAppealToken` 只挂在独立路由 `/api/ban-appeal`（不放在 `/api/support` 下，避免与该路由器的 `authenticate` 链交织）：读取 `X-Ban-Appeal-Token` → 查哈希 → 校验未过期未作废 → 用 `effectiveBanWhere()` 查该用户当前生效封禁（多条时取最新 `startsAt`）→ 写入 `res.locals.banAppeal = { userId, banId }`。接口不接受工单号，只操作该封禁对应的申诉。`authenticate()` 只解析 `Authorization` 头的 JWT，天然不认识该令牌。前端调用经 `src/api/client.ts` 并设 `skipAuthRefresh`，不注入 access token。
+令牌复用 `credentialPrimitives.generateAuthToken()`（32 字节随机数的 hex），库内存 SHA-256；签发在用户级 advisory lock 内，并发登录不会留下两枚有效令牌。只有存在结构化 `AccountBan` 记录时才签发；仅有旧 `status` 字段的历史封禁返回 `ACCOUNT_BANNED` 且 `appealToken` 为 null。中间件 `requireBanAppealToken` 只挂在独立路由 `/api/ban-appeal`（不放在 `/api/support` 下，避免与该路由器的 `authenticate` 链交织）：读取 `X-Ban-Appeal-Token` → 查哈希 → 校验未过期未作废 → 用 `effectiveBanWhere()` 查该用户当前生效封禁（多条时取最新 `startsAt`）→ 写入 `res.locals.banAppeal = { userId, banId }`。令牌行记录签发时的 `accountBanId`，校验只认这一次封禁仍生效（安全审查 2026-12-01）：解封后即使同一账号很快被再次封禁，旧令牌也一直返回 `BAN_NOT_EFFECTIVE`，需重新登录。接口不接受工单号，只操作该封禁对应的申诉。`authenticate()` 只解析 `Authorization` 头的 JWT，天然不认识该令牌。前端调用经 `src/api/client.ts` 并设 `skipAuthRefresh`，不注入 access token。
 
 ### 3. 申诉即工单
 

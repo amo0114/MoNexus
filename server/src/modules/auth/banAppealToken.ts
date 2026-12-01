@@ -20,7 +20,8 @@ export async function issueBanAppealToken(userId: number) {
   return prisma.$transaction(async (tx) => {
     // Concurrent logins must not both leave a live token behind.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`ban-appeal-token:${userId}`}, 0))`
-    if (!(await currentEffectiveBan(userId, tx))) return null
+    const ban = await currentEffectiveBan(userId, tx)
+    if (!ban) return null
     const now = new Date()
     await tx.banAppealToken.updateMany({
       where: { userId, revokedAt: null, expiresAt: { gt: now } },
@@ -28,7 +29,7 @@ export async function issueBanAppealToken(userId: number) {
     })
     const token = generateAuthToken()
     const expiresAt = new Date(now.getTime() + BAN_APPEAL_TOKEN_TTL_MS)
-    await tx.banAppealToken.create({ data: { userId, tokenHash: hashAuthToken(token), expiresAt } })
+    await tx.banAppealToken.create({ data: { userId, accountBanId: ban.id, tokenHash: hashAuthToken(token), expiresAt } })
     return { token, expiresAt }
   })
 }
@@ -36,6 +37,11 @@ export async function issueBanAppealToken(userId: number) {
 export async function findLiveBanAppealToken(token: string) {
   return prisma.banAppealToken.findFirst({
     where: { tokenHash: hashAuthToken(token), revokedAt: null, expiresAt: { gt: new Date() } },
-    select: { userId: true },
+    select: { userId: true, accountBanId: true },
   })
+}
+
+/** The ban the token was issued for, only while it is still in force. */
+export function effectiveBanById(userId: number, banId: string) {
+  return prisma.accountBan.findFirst({ where: { id: banId, userId, ...effectiveBanWhere() }, select: { id: true } })
 }

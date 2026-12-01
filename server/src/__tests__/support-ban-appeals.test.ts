@@ -121,6 +121,8 @@ describe('ban appeals: one appeal per ban', () => {
     expect(stale.body.error.code).toBe('BAN_NOT_EFFECTIVE')
 
     await createBan(admin.user.id, user.id, key(), { reasonCode: 'abuse', reason: '再次违规', expiresAt: null })
+    // The old token was issued for the released ban and must not carry over to the new one.
+    expect((await appeal(token).get().expect(409)).body.error.code).toBe('BAN_NOT_EFFECTIVE')
     const fresh = await appealToken(user.email)
     expect((await appeal(fresh).get().expect(200)).body.appeal).toBeNull()
     await appeal(fresh).post({ body: '新的申诉' }).expect(201)

@@ -237,6 +237,7 @@ export async function assign(adminId: number, ticketNo: string, assigneeUserId: 
 
 export async function setPriority(adminId: number, ticketNo: string, priority: 'normal' | 'high', key: string) {
   return adminCommand(adminId, ticketNo, 'support.ticket.priority', key, { priority }, async (tx, ticket) => {
+    assertPlatformMayAct(ticket)
     assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能调整优先级')
     await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchData(), priority } })
     return { priority }
