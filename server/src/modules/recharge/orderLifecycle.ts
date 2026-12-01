@@ -1,5 +1,4 @@
-import type { Prisma } from '@prisma/client'
-import { matchesStripePaymentIdentity } from '../payment/providers/stripe/checkoutIdentity.js'
+import { applyTerminalPaymentState } from './paymentCompletion.js'
 import { VmqfoxCreateRejected } from '../payment/providers/vmqfox/availability.js'
 import { lockRechargeOrder } from '../../lib/rechargeOrderLocks.js'
 import { validateSwitchSource } from './paymentSwitch.js'
@@ -33,7 +32,7 @@ function buyerReturnUrl(orderId: string): string {
 const OPEN_ORDER = ['created', 'pending_payment'] as const
 const CLOSING_ORDER = ['cancelled', 'expired', 'failed', 'closure_pending'] as const
 const OPEN_INTENT = ['requires_method', 'processing'] as const
-const VMQ_CREATE_STARTED = 'VMQ_CREATE_STARTED'
+const PAYMENT_CREATE_STARTED = 'PAYMENT_CREATE_STARTED'
 
 type OrderWithAttempts = {
   providerCredentialRevisionId?: string | null
@@ -57,7 +56,6 @@ type OrderWithAttempts = {
       providerPaymentId: string | null
       providerOrderId: string | null
       requestIdempotencyKey: string
-      expectedProviderAmountMinor: bigint
     }>
   } | null
 }
@@ -101,14 +99,16 @@ async function failUncreatedPayment(order: OrderWithAttempts, intentId: string, 
     const failed = await tx.paymentAttempt.updateMany({
       where: {
         id: attemptId, status: 'created', providerPaymentId: null,
-        ...(order.provider === 'vmqfox' ? { lastErrorCode: VMQ_CREATE_STARTED } : {}),
+        lastErrorCode: PAYMENT_CREATE_STARTED,
       },
       data: {
         status: 'failed',
         completedAt: new Date(),
         lastErrorCode: error instanceof HttpError ? error.code : 'PAYMENT_FAILED',
-        ...(error instanceof VmqfoxCreateRejected
-          ? { terminalEvidence: { kind: 'create_rejected', reason: error.reason } } : {}),
+        terminalEvidence: {
+          kind: 'create_rejected',
+          reason: error instanceof VmqfoxCreateRejected ? error.reason : 'provider_rejected',
+        },
       },
     })
     if (failed.count !== 1) return false
@@ -184,20 +184,17 @@ async function persistProviderCreate(
   const provider = await resolveHistoricalProvider(asProviderName(order.provider), order.providerCredentialRevisionId)
   // A refusal proves this invocation did not create a payment. A repeat
   // after a timeout or crash cannot establish that about the prior invocation.
-  let firstVmqCreate = false
-  if (order.provider === 'vmqfox') {
-    const pending = { id: attempt.id, status: 'created', providerPaymentId: null }
-    const started = await prisma.paymentAttempt.updateMany({
-      where: { ...pending, lastErrorCode: null },
-      data: { lastErrorCode: VMQ_CREATE_STARTED },
+  const pending = { id: attempt.id, status: 'created', providerPaymentId: null }
+  const started = await prisma.paymentAttempt.updateMany({
+    where: { ...pending, lastErrorCode: null },
+    data: { lastErrorCode: PAYMENT_CREATE_STARTED },
+  })
+  const firstCreate = started.count === 1
+  if (!firstCreate) {
+    const recovering = await prisma.paymentAttempt.updateMany({
+      where: pending, data: { lastErrorCode: 'PAYMENT_STATE_UNKNOWN' },
     })
-    firstVmqCreate = started.count === 1
-    if (!firstVmqCreate) {
-      const recovering = await prisma.paymentAttempt.updateMany({
-        where: pending, data: { lastErrorCode: 'PAYMENT_STATE_UNKNOWN' },
-      })
-      if (!recovering.count) return
-    }
+    if (!recovering.count) return
   }
   let created
   try {
@@ -214,9 +211,8 @@ async function persistProviderCreate(
       returnUrl: buyerReturnUrl(order.id),
     })
   } catch (error) {
-    const provenRefusal = isDeterministicCreateFailure(order.provider, error)
-      && (order.provider !== 'vmqfox' || firstVmqCreate)
-    if (provenRefusal && await failUncreatedPayment(order, intent.id, attempt.id, error)) {
+    const deterministic = isDeterministicCreateFailure(order.provider, error)
+    if (deterministic && firstCreate && await failUncreatedPayment(order, intent.id, attempt.id, error)) {
       if (error instanceof VmqfoxCreateRejected) {
         throw new HttpError(error.status, error.code, error.message,
           [...(error.details ?? []), { field: 'orderId', message: order.id }])
@@ -227,7 +223,7 @@ async function persistProviderCreate(
       where: { id: attempt.id, status: 'created', providerPaymentId: null },
       data: { lastErrorCode: 'PAYMENT_STATE_UNKNOWN' },
     })
-    if (order.provider === 'vmqfox') {
+    if (order.provider === 'vmqfox' || deterministic) {
       throw new HttpError(409, 'PAYMENT_STATE_UNKNOWN', '支付结果暂未知，请查看原订单', [
         { field: 'orderId', message: order.id },
       ])
@@ -609,8 +605,8 @@ async function confirmProviderClosure(
   }
 
   if (attempts.length === 0) {
-    await finalizeClosedOrder(order, terminalStatus)
-    return { status: terminalStatus, released: true }
+    const released = await finalizeClosedOrder(order, terminalStatus)
+    return { status: released ? terminalStatus : 'closure_pending' as const, released }
   }
 
   const payable = attempts.find(item => item.providerPaymentId && NON_TERMINAL_ATTEMPT.has(item.status))
@@ -652,59 +648,34 @@ async function confirmProviderClosure(
     return { status: 'closure_pending' as const, released: false }
   }
 
-  const samePayment = order.provider === 'stripe'
-    ? matchesStripePaymentIdentity(payable, queried)
-    : payable.providerPaymentId === queried.providerPaymentId
-  const terminal = queried.status === 'failed' || queried.status === 'cancelled'
-  const verified = terminal && samePayment && queried.providerAccountKey === order.providerAccountKey
-    && queried.currency === order.currency
-    && (order.provider !== 'vmqfox' || (queried.amountMinor === payable.expectedProviderAmountMinor
-      && queried.quotedAmountMinor === order.amountMinor && queried.quotedPaymentMethod === order.paymentMethod))
-  if (order.provider === 'vmqfox' && !verified) return { status: 'closure_pending' as const, released: false }
-  await finalizeClosedOrder(order, terminalStatus, {
-    attemptId: payable.id,
-    attemptStatus: queried.status,
-    terminalEvidence: verified ? {
-      kind: 'provider_terminal', providerPaymentId: payable.providerPaymentId, state: queried.immutableStateVersion,
-    } : undefined,
+  const released = await applyTerminalPaymentState({
+    orderId: order.id, attemptId: payable.id, payment: queried, orderStatus: terminalStatus,
   })
-  return { status: terminalStatus, released: true }
+  return { status: released ? terminalStatus : 'closure_pending' as const, released }
 }
 
 async function finalizeClosedOrder(
   order: OrderWithAttempts,
   terminalStatus: Extract<RechargeOrderStatus, 'cancelled' | 'expired'>,
-  attempt?: { attemptId: string; attemptStatus: string; terminalEvidence?: Prisma.InputJsonObject },
 ) {
-  await prisma.$transaction(async tx => {
-    const rows = await tx.$queryRaw<Array<{ id: string; status: string }>>`
-      SELECT "id", "status" FROM "RechargeOrder" WHERE "id" = ${order.id}::uuid FOR UPDATE`
-    const locked = rows[0]
-    if (!locked) return
-    if (['paid', 'credited', 'refund_pending', 'refunded', 'reconcile_required'].includes(locked.status)) return
-    if (order.paymentIntent) {
-      const intentId = order.paymentIntent.id
-      await tx.$queryRaw`SELECT "id" FROM "PaymentIntent" WHERE "id" = ${intentId}::uuid FOR UPDATE`
-    }
-    if (attempt) {
-      await tx.paymentAttempt.updateMany({
-        where: { id: attempt.attemptId },
-        data: { status: attempt.attemptStatus, completedAt: new Date(), terminalEvidence: attempt.terminalEvidence },
-      })
-    }
-    if (locked.status !== 'cancelled' && locked.status !== 'expired' && locked.status !== 'failed') {
-      await tx.rechargeOrder.updateMany({
-        where: { id: order.id, status: { in: ['closure_pending', 'pending_payment', 'created'] } },
-        data: { status: terminalStatus, cancelledAt: new Date() },
-      })
-    }
-    if (order.paymentIntent) {
+  return prisma.$transaction(async tx => {
+    await lockRechargeOrder(tx, order.id)
+    const current = await tx.rechargeOrder.findUnique({
+      where: { id: order.id }, include: { paymentIntent: { include: { attempts: true } } },
+    })
+    if (!current || !['closure_pending', ...OPEN_ORDER].includes(current.status)) return false
+    if (current.paymentIntent?.attempts.length) return false
+    if (current.paymentIntent) {
       await tx.paymentIntent.updateMany({
-        where: { id: order.paymentIntent.id, status: { in: [...OPEN_INTENT] } },
+        where: { id: current.paymentIntent.id, status: { in: [...OPEN_INTENT] } },
         data: { status: 'cancelled', activeAttemptId: null },
       })
     }
+    await tx.rechargeOrder.update({
+      where: { id: order.id }, data: { status: terminalStatus, cancelledAt: new Date() },
+    })
     await releaseLimitReservations(tx, order.id)
+    return true
   }, TX)
 }
 

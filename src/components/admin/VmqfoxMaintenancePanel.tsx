@@ -13,7 +13,8 @@ const shanghaiMinute = new Intl.DateTimeFormat('sv-SE', {
 export default function VmqfoxMaintenancePanel({ providerVersion }: { providerVersion?: number }) {
   const [settings, setSettings] = useState<VmqfoxMaintenanceSettings | null>(null)
   const [endInput, setEndInput] = useState('')
-  const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
+  const [operationError, setOperationError] = useState('')
   const [busy, setBusy] = useState(false)
   const [refresh, setRefresh] = useState(0)
 
@@ -26,9 +27,15 @@ export default function VmqfoxMaintenancePanel({ providerVersion }: { providerVe
     let current = true
     setBusy(true)
     getVmqfoxMaintenance().then(state => {
-      if (current) accept(state)
+      if (current) {
+        accept(state)
+        setLoadError('')
+      }
     }).catch(err => {
-      if (current) setError(getApiErrorMessage(err, '无法加载小额通道维护状态'))
+      if (current) {
+        setSettings(null)
+        setLoadError(getApiErrorMessage(err, '无法加载小额通道维护状态'))
+      }
     }).finally(() => {
       if (current) setBusy(false)
     })
@@ -38,16 +45,17 @@ export default function VmqfoxMaintenancePanel({ providerVersion }: { providerVe
   async function toggle() {
     if (!settings || busy) return
     setBusy(true)
-    setError('')
+    setOperationError('')
     const enabled = !settings.active
+    const endTime = endInput.replace(/(T\d{2}:\d{2})$/, '$1:00').replace(/\.000$/, '')
     try {
       accept(await setVmqfoxMaintenance({
         enabled,
-        endsAt: enabled && endInput ? `${endInput}:00+08:00` : null,
+        endsAt: enabled && endInput ? `${endTime}+08:00` : null,
         expectedVersion: settings.version,
       }))
     } catch (err) {
-      setError(getApiErrorMessage(err, '无法更新小额通道维护'))
+      setOperationError(getApiErrorMessage(err, '无法更新小额通道维护'))
       if (getApiErrorCode(err) === 'CONFLICT') setRefresh(value => value + 1)
     } finally {
       setBusy(false)
@@ -57,7 +65,8 @@ export default function VmqfoxMaintenancePanel({ providerVersion }: { providerVe
   return (
     <section aria-label="小额通道维护" className="space-y-3 rounded-lg border border-[var(--color-border)] p-4">
       <h4 className="font-semibold">小额通道维护</h4>
-      {error && <p role="alert" className="text-sm text-[var(--color-danger)]">{error}</p>}
+      {loadError && <p role="alert" className="text-sm text-[var(--color-danger)]">{loadError}</p>}
+      {operationError && <p role="alert" className="text-sm text-[var(--color-danger)]">{operationError}</p>}
       {settings ? <>
         {settings.providerDisabled && <p role="status" className="text-sm">当前已停收，买家端不展示维护提示</p>}
         <p className="text-sm text-[var(--color-text-muted)]">
@@ -68,7 +77,7 @@ export default function VmqfoxMaintenancePanel({ providerVersion }: { providerVe
         {!settings.active && (
           <label className="block text-sm">
             结束时间（上海时间，可选）
-            <input type="datetime-local" className="input mt-1 block" disabled={busy} value={endInput}
+            <input type="datetime-local" step={1} className="input mt-1 block" disabled={busy} value={endInput}
               onChange={event => setEndInput(event.target.value)} />
           </label>
         )}
@@ -76,7 +85,10 @@ export default function VmqfoxMaintenancePanel({ providerVersion }: { providerVe
           {settings.active ? '结束小额通道维护' : '开启小额通道维护'}
         </button>
       </> : (
-        <button type="button" className="btn-secondary" disabled={busy} onClick={() => setRefresh(value => value + 1)}>
+        <button type="button" className="btn-secondary" disabled={busy} onClick={() => {
+          setOperationError('')
+          setRefresh(value => value + 1)
+        }}>
           {busy ? '读取维护状态…' : '重新读取维护状态'}
         </button>
       )}

@@ -44,6 +44,7 @@ export function serializeOrder(order: {
     attempts: Array<{
       id: string
       status: string
+      provider: string
       actionType: string
       actionPayload: string | null
       providerPaymentId: string | null
@@ -109,7 +110,7 @@ export async function listOrders(userId: number, query: { page: number; pageSize
       orderBy: { createdAt: 'desc' },
       skip: (query.page - 1) * query.pageSize,
       take: query.pageSize,
-      include: { paymentIntent: { include: { attempts: { orderBy: { createdAt: 'asc' } } } } },
+      include: includeAttempts(),
     }),
   ])
   return {

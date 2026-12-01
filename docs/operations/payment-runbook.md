@@ -255,5 +255,5 @@ production database from this PR.
 
 遇到 `monitor_offline` 时，按本人订单定位确定拒绝；遇到
 `PAYMENT_STATE_UNKNOWN` 时，沿原请求键恢复，等待渠道事实或现有人工对账。
-对账涉及 VMQFox 与后继 Stripe 订单时，先查看两笔付款及积分结果。
+对账涉及 VMQFox 与后继 Stripe 订单时，可在订单详情或对账项查看来源、后继及两笔付款和积分结果。
 仍可支付或已入账的关联订单会阻止恢复本单积分，双付按人工对账流程处置。

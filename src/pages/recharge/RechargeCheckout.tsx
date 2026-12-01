@@ -350,7 +350,8 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
   const noProvider = methods.length === 0
   const canSubmit = !!recoveringQuote || (quoteMatchesSelection && quoteState === 'ready' && !vmqFailure)
   const stripeFallback = vmqFailure ? eligible.find(item => item.provider === 'stripe' && item.brand === vmqFailure.brand) : null
-  const topUp = (maintenance || vmqFailure) && amountMinor !== null && !stripeFallback
+  const offerTopUp = vmqFailure ? !stripeFallback : maintenance && eligible.length === 0
+  const topUp = offerTopUp && amountMinor !== null
     ? stripeTopUp(config, methods, amountMinor, requestedBrand) : null
   const extraPaths = methods.filter(path => path.brand === 'other'
     || (path.provider === 'stripe' && (path.brand === 'wechat' || path.brand === 'alipay'))

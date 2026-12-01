@@ -1,3 +1,4 @@
+import RechargeOrderLinks from './RechargeOrderLinks'
 import { useEffect, useState } from 'react'
 import { ShoppingCart } from 'lucide-react'
 import {
@@ -207,6 +208,8 @@ export default function AdminRechargeOrders() {
                   <span className="font-semibold text-[var(--color-text)]">{paymentChannelLabel(detail.provider, detail.paymentMethod, 'admin')}</span>
                 </div>
               </div>
+
+              <RechargeOrderLinks order={detail} onOpenOrder={orderId => void openDetail(orderId)} />
 
               {detail.adminSandbox && (
                 <div className="p-2.5 bg-amber-500/10 border border-amber-500/30 rounded-lg text-amber-600 dark:text-amber-400 font-bold text-xs">

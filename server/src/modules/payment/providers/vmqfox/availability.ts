@@ -8,9 +8,9 @@ export class VmqfoxCreateRejected extends HttpError {
   }
 }
 
-export async function readVmqfoxMaintenance(db: Pick<Prisma.TransactionClient, '$queryRaw'>) {
+export async function readVmqfoxMaintenance(db: Pick<Prisma.TransactionClient, '$queryRaw'>, at?: Date) {
   const [row] = await db.$queryRaw<Array<RechargeProviderMaintenance & { active: boolean }>>`
-    SELECT *, ("enabled" AND ("endsAt" IS NULL OR "endsAt" > clock_timestamp() AT TIME ZONE 'UTC')) AS "active"
+    SELECT *, ("enabled" AND ("endsAt" IS NULL OR "endsAt" > COALESCE(${at ?? null}::timestamptz, clock_timestamp()) AT TIME ZONE 'UTC')) AS "active"
     FROM "RechargeProviderMaintenance" WHERE "provider" = 'vmqfox'`
   return row
 }

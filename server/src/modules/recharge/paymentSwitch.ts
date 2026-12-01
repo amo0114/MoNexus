@@ -15,7 +15,7 @@ export function canSwitchVmqfoxOrder(order: {
   status: string
   adminSandbox: boolean
   paidAt?: Date | null
-  paymentIntent?: { attempts: { status: string; providerPaymentId: string | null; terminalEvidence?: Prisma.JsonValue | null }[] } | null
+  paymentIntent?: { attempts: { provider: string; status: string; providerPaymentId: string | null; terminalEvidence?: Prisma.JsonValue | null }[] } | null
 }) {
   const attempts = order.paymentIntent?.attempts ?? []
   return order.provider === 'vmqfox' && !order.adminSandbox && !order.paidAt && UNPAID_TERMINAL_ORDER_STATES.has(order.status)

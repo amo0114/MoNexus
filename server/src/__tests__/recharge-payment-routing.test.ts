@@ -2,14 +2,17 @@ import { randomUUID } from 'node:crypto'
 import jwt from 'jsonwebtoken'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { config } from '../config/index.js'
-import { paymentStateUnknown } from '../lib/httpError.js'
+import { badRequest, paymentStateUnknown } from '../lib/httpError.js'
 import { prisma } from '../lib/prisma.js'
 import { paymentSettingsDefinition } from '../modules/admin/paymentSettings.js'
 import { applyConfirmedPayment } from '../modules/payment/events/applyConfirmedPayment.js'
 import { MANUAL_PAYMENT_RESOLUTION } from '../modules/payment/events/manualResolution.js'
-import { buildNormalizedPaymentPayload, hashNormalizedPayload, recordPaymentObservation } from '../modules/payment/observations/record.js'
+import { buildNormalizedPaymentPayload, hashNormalizedPayload, recordNormalizedPaymentFact, recordPaymentObservation } from '../modules/payment/observations/record.js'
 import { stripeProvider } from '../modules/payment/providers/stripe/index.js'
-import { VmqfoxCreateRejected } from '../modules/payment/providers/vmqfox/availability.js'
+import { readVmqfoxMaintenance, VmqfoxCreateRejected } from '../modules/payment/providers/vmqfox/availability.js'
+import { recoverUnknownPayments } from '../modules/payment/workers/index.js'
+import * as providerRegistry from '../modules/payment/providers/registry.js'
+import type { NormalizedPayment, CreateProviderPaymentInput } from '../modules/payment/providers/types.js'
 import { vmqfoxProvider } from '../modules/payment/providers/vmqfox/index.js'
 import { resolveReconcileRequiredOrder } from '../modules/payment/reconciliation/service.js'
 import { api, authHeader, createTestUser, loginAs } from './helpers.js'
@@ -37,6 +40,74 @@ function create(headers: Record<string, string>, quoteId: string, key = randomUU
 
 function configuration(headers: Record<string, string>) {
   return api.get('/api/recharge/config?currency=CNY').set(headers)
+}
+
+function vmqPayment(input: CreateProviderPaymentInput) {
+  return {
+    amountMinor: input.amountMinor, requestIdempotencyKey: input.requestIdempotencyKey,
+    status: 'requires_action' as const, providerPaymentId: input.paymentAttemptId,
+    action: { type: 'qr_code' as const, content: 'wxp:fixture', display: 'text' as const, expiresAt: new Date(Date.now() + 60_000).toISOString() },
+  }
+}
+
+function stripePayment(input: CreateProviderPaymentInput) {
+  const id = `cs_${input.paymentAttemptId}`
+  return {
+    amountMinor: input.amountMinor, requestIdempotencyKey: input.requestIdempotencyKey,
+    status: 'requires_action' as const, providerPaymentId: id, providerOrderId: id,
+    action: { type: 'redirect' as const, url: 'https://checkout.stripe.com/c/pay/fixture', expiresAt: new Date(Date.now() + 60_000).toISOString() },
+  }
+}
+
+function errorDetail(body: { error: { details: Array<{ field: string; message: string }> } }, field: string) {
+  const detail = body.error.details.find(value => value.field === field)
+  if (!detail) throw new Error(`Missing error detail ${field}`)
+  return detail.message
+}
+
+function closeFact(provider: 'vmqfox' | 'stripe', paymentId: string): NormalizedPayment {
+  return {
+    status: 'cancelled', amountMinor: 5000n, quotedAmountMinor: 5000n, currency: 'CNY',
+    quotedPaymentMethod: provider === 'stripe' ? 'wechat_pay' : 'wechat',
+    providerPaymentId: paymentId, providerCaptureId: null, providerAccountKey: provider,
+    providerOrderId: provider === 'stripe' ? paymentId : undefined, immutableStateVersion: 'closed',
+  }
+}
+
+async function acceptVmqOrder(headers: Record<string, string>) {
+  vi.spyOn(vmqfoxProvider, 'createPayment').mockImplementation(async input => vmqPayment(input))
+  const accepted = await quote(headers).expect(201)
+  const { body } = await create(headers, accepted.body.quoteId).expect(201)
+  return { orderId: body.orderId as string, attemptId: body.activeAttempt.id as string }
+}
+
+async function rejectVmqOrder(headers: Record<string, string>) {
+  vi.spyOn(vmqfoxProvider, 'createPayment').mockRejectedValue(new VmqfoxCreateRejected('monitor_offline', 'fixture refusal'))
+  const advertised = await quote(headers).expect(201)
+  const key = randomUUID()
+  const refusal = await create(headers, advertised.body.quoteId, key).expect(409)
+  return { orderId: errorDetail(refusal.body, 'orderId'), key }
+}
+
+async function lateSuccessForSource(orderId: string) {
+  const attempt = await prisma.paymentAttempt.findFirstOrThrow({ where: { paymentIntent: { rechargeOrderId: orderId } } })
+  const payment: NormalizedPayment = { ...closeFact('vmqfox', attempt.id), status: 'succeeded', immutableStateVersion: 'late' }
+  const event = await recordNormalizedPaymentFact({
+    source: 'provider_query', provider: 'vmqfox', providerAccountKey: 'vmqfox', paymentAttemptId: attempt.id, payment,
+  })
+  expect(await applyConfirmedPayment(event.id)).toMatchObject({ outcome: 'reconcile_required' })
+  vi.spyOn(vmqfoxProvider, 'queryPayment').mockResolvedValue(payment)
+}
+
+async function activateDatabaseVmq(adminId: number) {
+  const managed = paymentSettingsDefinition('vmqfox').api
+  const draft = await managed.save(adminId, {
+    expectedVersion: 0,
+    settings: { provider: 'vmqfox', mode: 'live', merchantId: 'routing-fixture', baseUrl: 'https://pay.snowvictor.com', maxAmountMinor: '10000', requestTimeoutMs: 5000 },
+    credentials: { provider: 'vmqfox', merchantKey: 'routing-fixture-only' },
+  })
+  await managed.test(adminId, draft.version)
+  return managed.activate(adminId, draft.version)
 }
 
 beforeEach(async () => {
@@ -94,6 +165,8 @@ describe('recharge payment routing', () => {
 
     await api.put(maintenancePath).set(admin.headers)
       .send({ enabled: true, endsAt: '2027-01-01T00:00:00+25:00', expectedVersion: 0 }).expect(400)
+    await api.put(maintenancePath).set(admin.headers)
+      .send({ enabled: true, endsAt: '2000-01-01T00:00:00+08:00', expectedVersion: 0 }).expect(400)
     const input = { enabled: true, endsAt: null, expectedVersion: 0 }
     expectOpenApiRequest(input, 'PUT', maintenancePath)
     const updates = await Promise.all([1, 2].map(() => api.put(maintenancePath).set(admin.headers).send(input)))
@@ -120,6 +193,7 @@ describe('recharge payment routing', () => {
     expect((await configuration(buyer.headers)).body.vmqfoxMaintenance.active).toBe(false)
     expect((await api.get(maintenancePath).set(admin.headers)).body.providerDisabled).toBe(true)
     await prisma.adminAuthorization.update({ where: { userId: admin.id }, data: { tier: 'operator' } })
+    await api.get(maintenancePath).set(admin.headers).expect(403)
     await api.put(maintenancePath).set(admin.headers).send({ enabled: false, expectedVersion: 1 }).expect(403)
   })
 
@@ -143,19 +217,14 @@ describe('recharge payment routing', () => {
   it('blocks database VMQ after env removal, then reopens at the absolute end time', async () => {
     const admin = await actor('admin')
     const buyer = await actor('user')
-    const managed = paymentSettingsDefinition('vmqfox').api
-    const draft = await managed.save(admin.id, {
-      expectedVersion: 0,
-      settings: { provider: 'vmqfox', mode: 'live', merchantId: 'routing-fixture', baseUrl: 'https://pay.snowvictor.com', maxAmountMinor: '10000', requestTimeoutMs: 5000 },
-      credentials: { provider: 'vmqfox', merchantKey: 'routing-fixture-only' },
-    })
-    await managed.test(admin.id, draft.version)
-    await managed.activate(admin.id, draft.version)
+    await activateDatabaseVmq(admin.id)
     config.recharge.enabledProviders = ['stripe']
     await quote(buyer.headers).expect(201)
     const endsAt = new Date(Date.now() + 60_000).toISOString()
     await api.put(maintenancePath).set(admin.headers).send({ enabled: true, endsAt, expectedVersion: 0 }).expect(200)
     await quote(buyer.headers).expect(503)
+    expect((await readVmqfoxMaintenance(prisma, new Date(Date.parse(endsAt) - 1)))?.active).toBe(true)
+    expect((await readVmqfoxMaintenance(prisma, new Date(endsAt)))?.active).toBe(false)
     expect(await prisma.integrationConfigRevision.count()).toBe(1)
     await prisma.rechargeProviderMaintenance.update({ where: { provider: 'vmqfox' }, data: { endsAt: new Date(0) } })
     expect((await api.get(maintenancePath).set(admin.headers)).body).toMatchObject({ active: false, version: 1 })
@@ -199,6 +268,13 @@ describe('recharge payment routing', () => {
     expect(await prisma.rechargeOrder.count()).toBe(2)
     expect(await prisma.rechargeLimitReservation.count({ where: { status: 'reserved' } })).toBe(2)
 
+    const detail = await api.get(`/api/recharge/orders/${orderId}`).set(buyer.headers).expect(200)
+    expectStrictOpenApiResponse(detail, 'GET', '/api/recharge/orders/{id}')
+    const list = await api.get('/api/recharge/orders').set(buyer.headers).expect(200)
+    expect(list.body.items.find((item: { orderId: string }) => item.orderId === orderId).stripeSwitch)
+      .toEqual(detail.body.stripeSwitch)
+    expect(detail.body.stripeSwitch).toMatchObject({ eligible: false, successorOrderId: pair[0].body.orderId })
+
     // A verified late payment may enter reconciliation, but a live successor blocks both manual steps.
     const original = await prisma.rechargeOrder.update({
       where: { id: orderId }, data: { status: 'reconcile_required' }, include: { paymentIntent: { include: { attempts: true } } },
@@ -211,7 +287,7 @@ describe('recharge payment routing', () => {
     }
     vi.spyOn(vmqfoxProvider, 'queryPayment').mockResolvedValue(payment)
     await expect(resolveReconcileRequiredOrder({ orderId, action: 'credit', actorUserId: buyer.id }))
-      .rejects.toThrow('关联充值仍可付款或已入账')
+      .rejects.toThrow('关联充值仍可付款')
 
     const normalizedPayload = { ...buildNormalizedPaymentPayload(payment), orderId, action: 'credit', actorUserId: buyer.id }
     const queued = await recordPaymentObservation({
@@ -220,7 +296,10 @@ describe('recharge payment routing', () => {
       providerPaymentId: payment.providerPaymentId, dedupeKey: 'queued-routing-fixture',
       eventType: MANUAL_PAYMENT_RESOLUTION, payloadSha256: hashNormalizedPayload(normalizedPayload), normalizedPayload,
     })
-    await expect(applyConfirmedPayment(queued.id)).resolves.toMatchObject({ outcome: 'ignored' })
+    await expect(applyConfirmedPayment(queued.id)).resolves.toMatchObject({
+      outcome: 'ignored',
+      blockingRelatedOrder: { id: pair[0].body.orderId, status: 'pending_payment' },
+    })
     expect(await prisma.rechargeCredit.count()).toBe(0)
   })
 
@@ -250,9 +329,196 @@ describe('recharge payment routing', () => {
     await quote(buyer.headers, usingStripe(accepted.orderId)).expect(409)
     expect(await prisma.rechargeLimitReservation.count({ where: { status: 'reserved' } })).toBe(2)
     query.mockResolvedValue({ ...remote, status: 'cancelled', immutableStateVersion: 'closed' })
-    expect((await cancel()).body).toMatchObject({ status: 'cancelled', stripeSwitch: { eligible: true } })
+    const closed = await cancel()
+    expectStrictOpenApiResponse(closed, 'POST', '/api/recharge/orders/{id}/cancel')
+    expect(closed.body).toMatchObject({ status: 'cancelled', stripeSwitch: { eligible: true } })
     expect(await prisma.rechargeLimitReservation.count({ where: { status: 'reserved' } })).toBe(0)
     await quote(buyer.headers, usingStripe(accepted.orderId)).expect(201)
+  })
+
+  it('recovers an order committed before maintenance with its original account revision and request key', async () => {
+    const admin = await actor('admin')
+    const buyer = await actor('user')
+    const { activeRevisionId } = await activateDatabaseVmq(admin.id)
+    expect(activeRevisionId).toBeTruthy()
+    const resolveProvider = vi.spyOn(providerRegistry, 'resolveHistoricalProvider').mockResolvedValue(vmqfoxProvider)
+    let enter!: () => void
+    let release!: () => void
+    const providerEntered = new Promise<void>(resolve => { enter = resolve })
+    const mayReturn = new Promise<void>(resolve => { release = resolve })
+    const providerCreate = vi.spyOn(vmqfoxProvider, 'createPayment').mockImplementationOnce(async () => {
+      enter()
+      await mayReturn
+      throw paymentStateUnknown()
+    }).mockImplementation(async input => vmqPayment(input))
+    const advertised = await quote(buyer.headers).expect(201)
+    const key = randomUUID()
+    const first = create(buyer.headers, advertised.body.quoteId, key).then(response => response)
+    try {
+      await Promise.race([providerEntered, first.then(() => { throw new Error('VMQ create was never reached') })])
+      const committed = await prisma.rechargeOrder.findUniqueOrThrow({ where: { quoteId: advertised.body.quoteId } })
+      expect(committed.providerCredentialRevisionId).toBe(activeRevisionId)
+      await api.put(maintenancePath).set(admin.headers).send({ enabled: true, expectedVersion: 0 }).expect(200)
+      await quote(buyer.headers).expect(503)
+    } finally {
+      release()
+      await first
+    }
+    expect((await first).body.error.code).toBe('PAYMENT_STATE_UNKNOWN')
+    const replay = await create(buyer.headers, advertised.body.quoteId, key).expect(201)
+    expect(replay.body).toMatchObject({ orderId: errorDetail((await first).body, 'orderId'), status: 'pending_payment' })
+    expect(resolveProvider.mock.calls).toEqual([['vmqfox', activeRevisionId], ['vmqfox', activeRevisionId]])
+    expect(providerCreate.mock.calls[0][0].requestIdempotencyKey).toBe(providerCreate.mock.calls[1][0].requestIdempotencyKey)
+    expect(await prisma.rechargeOrder.count()).toBe(1)
+  })
+
+  it('blocks both switch quote and order when a verified success event has already landed', async () => {
+    const buyer = await actor('user')
+    const { orderId } = await rejectVmqOrder(buyer.headers)
+    const quoted = await quote(buyer.headers, usingStripe(orderId)).expect(201)
+    const attempt = await prisma.paymentAttempt.findFirstOrThrow({ where: { paymentIntent: { rechargeOrderId: orderId } } })
+    await recordNormalizedPaymentFact({
+      source: 'provider_query', provider: 'vmqfox', providerAccountKey: 'vmqfox', paymentAttemptId: attempt.id,
+      payment: { ...closeFact('vmqfox', attempt.id), status: 'succeeded' },
+    })
+    await quote(buyer.headers, usingStripe(orderId)).expect(409)
+    await create(buyer.headers, quoted.body.quoteId).expect(409)
+    expect(await prisma.rechargePaymentSwitch.count()).toBe(0)
+    expect(await prisma.rechargeQuote.findUnique({ where: { id: quoted.body.quoteId } })).toMatchObject({ consumedAt: null })
+  })
+
+  it('uses new keys for retries and rejects expired, consumed or over-quota switch quotes', async () => {
+    const buyer = await actor('user')
+    const { orderId, key } = await rejectVmqOrder(buyer.headers)
+    const retryQuote = await quote(buyer.headers, { ...vmqBody, amountMinor: '60000' }).expect(201)
+    const conflict = await create(buyer.headers, retryQuote.body.quoteId, key).expect(409)
+    expect(conflict.body.error.code).toBe('CONFLICT')
+    vi.mocked(vmqfoxProvider.createPayment).mockImplementation(async input => vmqPayment(input))
+    const retry = await create(buyer.headers, retryQuote.body.quoteId, randomUUID()).expect(201)
+    expect(retry.body.status).toBe('pending_payment')
+    expect(retry.body.orderId).not.toBe(orderId)
+
+    for (const [label, data] of [['expired', { expiresAt: new Date(0) }], ['consumed', { consumedAt: new Date() }]] as const) {
+      const advertised = await quote(buyer.headers, usingStripe(orderId)).expect(201)
+      await prisma.rechargeQuote.update({ where: { id: advertised.body.quoteId }, data })
+      const response = await create(buyer.headers, advertised.body.quoteId).expect(409)
+      expect(response.body.error.code, label).toBe('RECHARGE_QUOTE_EXPIRED')
+    }
+    const limited = await quote(buyer.headers, usingStripe(orderId)).expect(201)
+    const denied = await create(buyer.headers, limited.body.quoteId).expect(409)
+    expect(denied.body.error.code).toBe('RECHARGE_LIMIT_EXCEEDED')
+    expect(await prisma.rechargePaymentSwitch.count()).toBe(0)
+    expect(await prisma.rechargeQuote.findUnique({ where: { id: limited.body.quoteId } })).toMatchObject({ consumedAt: null })
+  })
+
+  it('opens a switch from worker-verified expiry and rejects mismatched terminal facts', async () => {
+    const buyer = await actor('user')
+    const { orderId, attemptId } = await acceptVmqOrder(buyer.headers)
+    await prisma.paymentAttempt.update({ where: { id: attemptId }, data: { updatedAt: new Date(0) } })
+    const fact = closeFact('vmqfox', attemptId)
+    const query = vi.spyOn(vmqfoxProvider, 'queryPayment')
+    const mismatches: Partial<NormalizedPayment>[] = [
+      { providerPaymentId: randomUUID() }, { providerAccountKey: 'wrong-account' }, { currency: 'USD' },
+      { amountMinor: 4999n }, { quotedAmountMinor: 4999n }, { quotedPaymentMethod: 'alipay' },
+    ]
+    for (const mismatch of mismatches) {
+      query.mockResolvedValue({ ...fact, ...mismatch })
+      await recoverUnknownPayments()
+      expect(await prisma.rechargeOrder.findUnique({ where: { id: orderId } })).toMatchObject({ status: 'pending_payment' })
+      expect(await prisma.paymentAttempt.findUnique({ where: { id: attemptId } })).toMatchObject({ terminalEvidence: null })
+      expect(await prisma.rechargeLimitReservation.count({ where: { rechargeOrderId: orderId, status: 'reserved' } })).toBe(2)
+    }
+    query.mockResolvedValue(fact)
+    await recoverUnknownPayments()
+    const closed = await api.get(`/api/recharge/orders/${orderId}`).set(buyer.headers).expect(200)
+    expectStrictOpenApiResponse(closed, 'GET', '/api/recharge/orders/{id}')
+    expect(closed.body).toMatchObject({ status: 'cancelled', stripeSwitch: { eligible: true } })
+    expect(await prisma.paymentAttempt.findUnique({ where: { id: attemptId } })).toMatchObject({
+      terminalEvidence: { kind: 'provider_terminal', providerPaymentId: attemptId, state: 'closed' },
+    })
+    await quote(buyer.headers, usingStripe(orderId)).expect(201)
+  })
+
+  it('keeps the reservation when a worker polls a reconcile_required order', async () => {
+    const buyer = await actor('user')
+    const { orderId, attemptId } = await acceptVmqOrder(buyer.headers)
+    await prisma.rechargeOrder.update({ where: { id: orderId }, data: { status: 'reconcile_required' } })
+    await prisma.paymentAttempt.update({ where: { id: attemptId }, data: { updatedAt: new Date(0) } })
+    vi.spyOn(vmqfoxProvider, 'queryPayment').mockResolvedValue(closeFact('vmqfox', attemptId))
+    await recoverUnknownPayments()
+    expect(await prisma.rechargeOrder.findUnique({ where: { id: orderId } })).toMatchObject({ status: 'reconcile_required' })
+    expect(await prisma.paymentAttempt.findUnique({ where: { id: attemptId } })).toMatchObject({ status: 'requires_action', terminalEvidence: null })
+    expect(await prisma.rechargeLimitReservation.count({ where: { rechargeOrderId: orderId, status: 'reserved' } })).toBe(2)
+  })
+
+  it.each(['provider_terminal', 'create_rejected'] as const)('allows source recovery after Stripe evidence %s', async evidence => {
+    const buyer = await actor('user')
+    const admin = await actor('admin')
+    const { orderId } = await rejectVmqOrder(buyer.headers)
+    const advertised = await quote(buyer.headers, usingStripe(orderId)).expect(201)
+    const createStripe = vi.spyOn(stripeProvider, 'createPayment')
+    if (evidence === 'provider_terminal') {
+      createStripe.mockImplementation(async input => stripePayment(input))
+      const accepted = await create(buyer.headers, advertised.body.quoteId).expect(201)
+      const attemptId = accepted.body.activeAttempt.id
+      await prisma.paymentAttempt.update({ where: { id: attemptId }, data: { updatedAt: new Date(0) } })
+      vi.spyOn(stripeProvider, 'queryPayment').mockResolvedValue(closeFact('stripe', accepted.body.activeAttempt.providerPaymentId))
+      await recoverUnknownPayments()
+    } else {
+      createStripe.mockRejectedValue(badRequest('Stripe fixture rejected creation'))
+      await create(buyer.headers, advertised.body.quoteId).expect(400)
+    }
+    const link = await prisma.rechargePaymentSwitch.findUniqueOrThrow({ where: { sourceOrderId: orderId } })
+    expect(await prisma.paymentAttempt.findFirst({ where: { paymentIntent: { rechargeOrderId: link.successorOrderId } } }))
+      .toMatchObject({ terminalEvidence: { kind: evidence } })
+    await lateSuccessForSource(orderId)
+    const resolved = await api.post(`/api/admin/recharge/orders/${orderId}/reconcile/resolve`)
+      .set(admin.headers).send({ action: 'credit' }).expect(200)
+    expect(resolved.body.status).toBe('credited')
+    expect(await prisma.rechargeCredit.count()).toBe(1)
+  })
+
+  it('exposes both links and Stripe credit status in admin order and reconciliation responses', async () => {
+    const buyer = await actor('user')
+    const admin = await actor('admin')
+    const { orderId } = await rejectVmqOrder(buyer.headers)
+    vi.spyOn(stripeProvider, 'createPayment').mockImplementation(async input => stripePayment(input))
+    const advertised = await quote(buyer.headers, usingStripe(orderId)).expect(201)
+    const stripe = (await create(buyer.headers, advertised.body.quoteId).expect(201)).body
+    const paid = await recordNormalizedPaymentFact({
+      source: 'provider_query', provider: 'stripe', providerAccountKey: 'stripe', paymentAttemptId: stripe.activeAttempt.id,
+      payment: { ...closeFact('stripe', stripe.activeAttempt.providerPaymentId), status: 'succeeded' },
+    })
+    expect(await applyConfirmedPayment(paid.id)).toMatchObject({ outcome: 'credited' })
+    await lateSuccessForSource(orderId)
+    const source = await api.get(`/api/admin/recharge/orders/${orderId}`).set(admin.headers).expect(200)
+    const successor = await api.get(`/api/admin/recharge/orders/${stripe.orderId}`).set(admin.headers).expect(200)
+    expectStrictOpenApiResponse(source, 'GET', '/api/admin/recharge/orders/{id}')
+    expectStrictOpenApiResponse(successor, 'GET', '/api/admin/recharge/orders/{id}')
+    expect(source.body.switchTo).toMatchObject({
+      id: stripe.orderId, provider: 'stripe', paymentMethod: 'wechat_pay', status: 'credited',
+      creditId: expect.any(String), paidAt: expect.any(String), creditedAt: expect.any(String),
+    })
+    expect(successor.body.switchFrom).toMatchObject({
+      id: orderId, provider: 'vmqfox', paymentMethod: 'wechat', status: 'reconcile_required',
+      creditId: null, paidAt: null, creditedAt: null,
+    })
+    const list = await api.get('/api/admin/recharge/orders').set(admin.headers).expect(200)
+    expectStrictOpenApiResponse(list, 'GET', '/api/admin/recharge/orders')
+    expect(list.body.items.find((item: { orderId: string }) => item.orderId === orderId).switchTo).toEqual(source.body.switchTo)
+    const recon = await api.get('/api/admin/payments/reconciliation-items').set(admin.headers).expect(200)
+    expectStrictOpenApiResponse(recon, 'GET', '/api/admin/payments/reconciliation-items')
+    expect(recon.body.items.find((item: { rechargeOrderId: string }) => item.rechargeOrderId === orderId).switchTo).toEqual(source.body.switchTo)
+    const runs = await api.get('/api/admin/payments/reconciliation-runs').set(admin.headers).expect(200)
+    expectStrictOpenApiResponse(runs, 'GET', '/api/admin/payments/reconciliation-runs')
+    expect(runs.body.items.flatMap((run: { items: unknown[] }) => run.items))
+      .toContainEqual(expect.objectContaining({ rechargeOrderId: orderId, switchTo: source.body.switchTo }))
+    const response = await api.post(`/api/admin/recharge/orders/${orderId}/reconcile/resolve`)
+      .set(admin.headers).send({ action: 'credit' }).expect(409)
+    expectStrictOpenApiResponse(response, 'POST', '/api/admin/recharge/orders/{id}/reconcile/resolve')
+    expect(errorDetail(response.body, 'relatedOrderId')).toBe(stripe.orderId)
+    expect(errorDetail(response.body, 'relatedOrderStatus')).toBe('credited')
+    expect(await prisma.rechargeCredit.count()).toBe(1)
   })
 
   it('keeps unknown attempts and rejects historical terminal orders without structured evidence', async () => {

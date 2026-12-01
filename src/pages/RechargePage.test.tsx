@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import type { RechargeConfig, RechargeOrder, RechargeQuote } from '../api/recharge'
@@ -513,6 +513,12 @@ describe('RechargePage', () => {
     await waitFor(() => expect(createRechargeQuote).toHaveBeenLastCalledWith(
       expect.objectContaining({ provider: 'stripe', paymentMethod: 'wechat_pay', amountMinor: '1000' }),
     ))
+    const amount = screen.getByTestId('recharge-amount-custom')
+    await user.clear(amount)
+    await user.type(amount, '20')
+    await waitFor(() => expect(createRechargeQuote).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'stripe', paymentMethod: 'wechat_pay', amountMinor: '2000' }),
+    ))
   })
 
   it('routes a full amount to Stripe WeChat during maintenance and requests explicit confirmation after a top-up', async () => {
@@ -531,6 +537,71 @@ describe('RechargePage', () => {
     expect(input).toHaveValue('50.00')
     expect(createRechargeOrder).not.toHaveBeenCalled()
     await waitFor(() => expect(screen.getByTestId('recharge-pay')).toBeEnabled())
+  })
+
+  it('does not suggest a higher card top-up once Stripe WeChat can use the current amount', async () => {
+    const user = userEvent.setup()
+    getRechargeConfig.mockImplementation(async (currency: 'CNY' | 'USD') => configFor(currency, {
+      vmqfoxMaintenance: { active: true, endsAt: null },
+      providers: [{ provider: 'stripe', paymentMethods: [
+        method('wechat_pay', { minimumAmountMinor: '5000' }), method('card', { minimumAmountMinor: '10000' }),
+      ] }],
+    }))
+    renderAt('/recharge')
+    await readyCheckout()
+    await user.type(screen.getByTestId('recharge-amount-custom'), '50')
+    await waitFor(() => expect(screen.getByTestId('recharge-pay')).toBeEnabled())
+    expect(createRechargeQuote).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'stripe', paymentMethod: 'wechat_pay', amountMinor: '5000' }))
+    expect(screen.queryByRole('button', { name: /调整至/ })).not.toBeInTheDocument()
+  })
+
+  it('does not request a quote in a gap between eligible payment ranges', async () => {
+    const user = userEvent.setup()
+    getRechargeConfig.mockImplementation(async (currency: 'CNY' | 'USD') => configFor(currency, {
+      providers: [
+        { provider: 'vmqfox', paymentMethods: [method('wechat', { maximumAmountMinor: '2000' })] },
+        { provider: 'stripe', paymentMethods: [method('wechat_pay', { minimumAmountMinor: '5000' })] },
+      ],
+    }))
+    renderAt('/recharge')
+    await readyCheckout()
+    await user.type(screen.getByTestId('recharge-amount-custom'), '30')
+    expect(screen.getByText(/当前金额没有可用的付款路径/)).toBeVisible()
+    expect(screen.getByTestId('recharge-pay')).toBeDisabled()
+    expect(createRechargeQuote).not.toHaveBeenCalled()
+  })
+
+  it.each(['dailyRemainingMinor', 'monthlyRemainingMinor'] as const)('hides maintenance top-up limited by %s', async limit => {
+    const user = userEvent.setup()
+    getRechargeConfig.mockImplementation(async (currency: 'CNY' | 'USD') => configFor(currency, {
+      [limit]: '4900', vmqfoxMaintenance: { active: true, endsAt: null },
+      providers: [{ provider: 'stripe', paymentMethods: [method('wechat_pay', { minimumAmountMinor: '5000' })] }],
+    }))
+    renderAt('/recharge')
+    await readyCheckout()
+    await user.type(screen.getByTestId('recharge-amount-custom'), '5')
+    expect(screen.getByTestId('recharge-maintenance')).toBeVisible()
+    expect(screen.queryByRole('button', { name: /调整至/ })).not.toBeInTheDocument()
+    expect(screen.getByTestId('recharge-pay')).toBeDisabled()
+  })
+
+  it('ignores the previous quote when responses arrive out of order', async () => {
+    const user = userEvent.setup()
+    let finishOld!: (value: RechargeQuote) => void
+    createRechargeQuote.mockImplementationOnce(() => new Promise<RechargeQuote>(resolve => { finishOld = resolve }))
+    renderAt('/recharge')
+    await readyCheckout()
+    await user.click(screen.getByTestId('recharge-suggested-1000'))
+    await waitFor(() => expect(createRechargeQuote).toHaveBeenCalledTimes(1))
+    const amount = screen.getByTestId('recharge-amount-custom')
+    await user.clear(amount)
+    await user.type(amount, '20')
+    const quoteStatus = within(screen.getByTestId('recharge-quote-status'))
+    expect(await quoteStatus.findByText('¥20.00')).toBeVisible()
+    await act(async () => { finishOld(quote('1000', 'CNY')) })
+    expect(quoteStatus.getByText('¥20.00')).toBeVisible()
+    expect(quoteStatus.queryByText('¥10.00')).not.toBeInTheDocument()
+    expect(screen.getByTestId('recharge-pay')).toBeEnabled()
   })
 
   it('shows maintenance instead of the general empty state when VMQ was the only path', async () => {

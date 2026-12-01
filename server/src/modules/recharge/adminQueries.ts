@@ -1,3 +1,4 @@
+import { rechargeOrderLinks, serializeRechargeOrderLinks, type RechargeOrderLinks } from '../../lib/rechargeOrderLinks.js'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
 import { notFound } from '../../lib/httpError.js'
@@ -16,7 +17,7 @@ import type {
 } from './types.js'
 import { parseAndValidateStrictRefundDate } from './adminSchema.js'
 
-function serializeAdminOrder(order: {
+function serializeAdminOrder(order: Partial<RechargeOrderLinks> & {
   id: string
   userId: number
   status: string
@@ -45,6 +46,7 @@ function serializeAdminOrder(order: {
   const payableAmountMinor = active?.expectedProviderAmountMinor ?? order.amountMinor
   return {
     orderId: order.id,
+    ...serializeRechargeOrderLinks(order),
     userId: order.userId,
     status: order.status,
     currency: order.currency,
@@ -112,6 +114,7 @@ export async function adminListOrders(query: {
       skip: (query.page - 1) * query.pageSize,
       take: query.pageSize,
       include: {
+        ...rechargeOrderLinks,
         credit: true,
         refund: true,
         paymentIntent: { include: { attempts: { orderBy: { createdAt: 'asc' } } } },
@@ -273,6 +276,7 @@ export async function adminGetOrder(orderId: string) {
   const order = await prisma.rechargeOrder.findUnique({
     where: { id: orderId },
     include: {
+      ...rechargeOrderLinks,
       credit: true,
       refund: true,
       paymentIntent: { include: { attempts: true } },
@@ -359,7 +363,7 @@ export async function adminListReconRuns(query: { provider?: string; page?: numb
       skip: (page - 1) * pageSize,
       take: pageSize,
       // Items are paged separately (runId filter); runs carry a short preview.
-      include: { items: { take: 20, orderBy: { createdAt: 'asc' } } },
+      include: { items: { take: 20, orderBy: { createdAt: 'asc' }, include: { rechargeOrder: { select: rechargeOrderLinks } } } },
     }),
   ])
   return { page, pageSize, total, items: items.map(serializeRun) }
@@ -381,6 +385,7 @@ export async function adminListReconItems(query: {
     prisma.reconciliationItem.count({ where }),
     prisma.reconciliationItem.findMany({
       where,
+      include: { rechargeOrder: { select: rechargeOrderLinks } },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
       skip: (query.page - 1) * query.pageSize,
       take: query.pageSize,

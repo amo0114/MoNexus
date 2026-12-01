@@ -4547,6 +4547,119 @@
           }
         }
       },
+      "AdminRechargeLinkedOrder": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "paymentMethod": {
+            "type": "string"
+          },
+          "paidAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "creditedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "creditId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "provider",
+          "paymentMethod",
+          "paidAt",
+          "creditedAt",
+          "creditId"
+        ],
+        "nullable": true
+      },
+      "AdminRechargeOrder": {
+        "type": "object",
+        "properties": {
+          "orderId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "status": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "paymentMethod": {
+            "type": "string"
+          },
+          "paidAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "creditedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "creditId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "switchFrom": {
+            "$ref": "#/components/schemas/AdminRechargeLinkedOrder"
+          },
+          "switchTo": {
+            "$ref": "#/components/schemas/AdminRechargeLinkedOrder"
+          }
+        },
+        "required": [
+          "orderId",
+          "switchFrom",
+          "switchTo"
+        ]
+      },
+      "AdminReconciliationLinkedItem": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "rechargeOrderId": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true
+          },
+          "switchFrom": {
+            "$ref": "#/components/schemas/AdminRechargeLinkedOrder"
+          },
+          "switchTo": {
+            "$ref": "#/components/schemas/AdminRechargeLinkedOrder"
+          }
+        },
+        "required": [
+          "id",
+          "rechargeOrderId",
+          "switchFrom",
+          "switchTo"
+        ]
+      },
       "RechargeOrder": {
         "type": "object",
         "properties": {
@@ -17298,7 +17411,14 @@
         ],
         "responses": {
           "200": {
-            "description": "订单详情"
+            "description": "充值订单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RechargeOrder"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
@@ -17392,7 +17512,14 @@
         ],
         "responses": {
           "200": {
-            "description": "已取消或不可取消的当前状态"
+            "description": "充值订单",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RechargeOrder"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
@@ -17623,7 +17750,37 @@
         ],
         "responses": {
           "200": {
-            "description": "分页订单"
+            "description": "分页订单与关联充值",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminRechargeOrder"
+                      }
+                    }
+                  },
+                  "required": [
+                    "page",
+                    "pageSize",
+                    "total",
+                    "items"
+                  ]
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
@@ -17658,7 +17815,14 @@
         ],
         "responses": {
           "200": {
-            "description": "订单，不含 raw payload"
+            "description": "订单详情与关联充值，不含原始报文",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminRechargeOrder"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
@@ -17765,7 +17929,14 @@
             "$ref": "#/components/responses/NotFound"
           },
           "409": {
-            "$ref": "#/components/responses/Conflict"
+            "description": "处置冲突。关联订单阻断时，details 含 relatedOrderId 和 relatedOrderStatus",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RechargeRoutingError"
+                }
+              }
+            }
           }
         }
       }
@@ -17818,7 +17989,53 @@
         ],
         "responses": {
           "200": {
-            "description": "最近批次"
+            "description": "分页批次及对账项预览",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string",
+                            "format": "uuid"
+                          },
+                          "items": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "#/components/schemas/AdminReconciliationLinkedItem"
+                            }
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "items"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "page",
+                    "pageSize",
+                    "total",
+                    "items"
+                  ]
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
@@ -17902,7 +18119,37 @@
         ],
         "responses": {
           "200": {
-            "description": "{ page, pageSize, total, items }"
+            "description": "分页对账项与关联充值",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AdminReconciliationLinkedItem"
+                      }
+                    }
+                  },
+                  "required": [
+                    "page",
+                    "pageSize",
+                    "total",
+                    "items"
+                  ]
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/ValidationError"
@@ -17968,7 +18215,14 @@
         },
         "responses": {
           "200": {
-            "description": "已关闭的对账项；写入 AdminLog"
+            "description": "处置后的对账项与关联充值",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminReconciliationLinkedItem"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/ValidationError"

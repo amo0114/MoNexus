@@ -1,4 +1,4 @@
-import { lockAndCheckRelatedOrder } from '../../../lib/rechargeOrderLocks.js'
+import { lockAndFindBlockingRelatedOrder } from '../../../lib/rechargeOrderLocks.js'
 import { Prisma } from '@prisma/client'
 import { logger } from '../../../lib/logger.js'
 import { prisma } from '../../../lib/prisma.js'
@@ -23,6 +23,7 @@ const TERMINAL_ORDER = ['cancelled', 'expired', 'failed'] as const
 const PAID_ORDER = ['paid', 'credited', 'refund_pending', 'refunded'] as const
 
 export type ApplyConfirmedPaymentResult = {
+  blockingRelatedOrder?: { id: string; status: string }
   observationId: string
   outcome:
     | 'ignored'
@@ -297,8 +298,11 @@ async function applyConfirmedPaymentOnce(observationId: string): Promise<ApplyCo
       const intentHint = await tx.paymentIntent.findUnique({ where: { id: attemptHint.paymentIntentId } })
       if (!intentHint) return requireReconciliation('intent_missing', { attemptId: attemptHint.id })
 
-      if (resolution?.action === 'credit' && !await lockAndCheckRelatedOrder(tx, intentHint.rechargeOrderId)) {
-        return { outcome: 'ignored' as const, reason: 'manual_resolution_linked_order' }
+      if (resolution?.action === 'credit') {
+        const blockingRelatedOrder = await lockAndFindBlockingRelatedOrder(tx, intentHint.rechargeOrderId)
+        if (blockingRelatedOrder) {
+          return { outcome: 'ignored' as const, reason: 'manual_resolution_linked_order', blockingRelatedOrder }
+        }
       }
 
       // Lock Order first so Transaction A cannot invert Transaction B / refund.
@@ -669,6 +673,7 @@ async function applyConfirmedPaymentOnce(observationId: string): Promise<ApplyCo
 
   return {
     observationId,
+    ...('blockingRelatedOrder' in applied && { blockingRelatedOrder: applied.blockingRelatedOrder }),
     outcome: applied.outcome,
     rechargeOrderId: applied.rechargeOrderId,
   }
