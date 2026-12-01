@@ -15,6 +15,8 @@ export interface RechargePaymentMethodOption {
   supportsBuyerApprovalCapture: boolean
   minimumAmountMinor: string
   maximumAmountMinor: string | null
+  effectiveMinAmountMinor?: string
+  effectiveMaxAmountMinor?: string
 }
 
 export interface RechargeProviderOption {
@@ -36,6 +38,8 @@ export interface RechargeConfig {
   monthlyRemainingMinor: string
   suggestedAmounts: RechargeSuggestedAmount[]
   providers: RechargeProviderOption[]
+  effectiveMinAmountMinor?: string | null
+  vmqfoxMaintenance?: { active: boolean; endsAt: string | null }
   sandboxBalance?: number
 }
 
@@ -75,6 +79,7 @@ export interface RechargeOrder {
   action: PublicPaymentAction
   paymentIntent: { id: string; status: string } | null
   activeAttempt: { id: string; status: string; providerPaymentId: string | null } | null
+  stripeSwitch?: { eligible: boolean; paymentMethod: string | null; successorOrderId: string | null }
   observationId?: string | null
   payment?: { status: string }
 }
@@ -111,6 +116,7 @@ export async function createRechargeQuote(body: {
   currency: string
   amountMinor: string
   amountSource: RechargeAmountSource
+  switchFromOrderId?: string
   provider: string
   paymentMethod: string
 }): Promise<RechargeQuote> {

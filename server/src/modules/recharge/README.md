@@ -36,3 +36,13 @@ the lifecycle/completion modules directly.
 
 The frozen behavior and transaction contract are documented in
 [`recharge-payment-platform-v1.md`](../../../../docs/specs/recharge-payment-platform-v1.md).
+
+### 按金额路由与同品牌切换
+
+配置返回每条付款路径的有效范围，以及 VMQFox 在当前币种是否因维护暂停。
+报价与建单共用选择规则，建单在渠道事务锁内重验维护状态和报价。
+确定创建拒绝会同事务记录未创建证据、释放额度并完结建单幂等。对结果未知的请求，
+继续按原请求键恢复原订单。切换报价通过 `switchFromOrderId` 绑定已确定不可再付款的
+本人 VMQFox 订单，后继订单关联由数据库约束保证唯一。后台轮询、关单和支付完成
+共用终态核验与证据写入事务。人工恢复在入队和执行时都按先来源再后继的顺序锁定并校验关联订单。
+管理端订单与对账读取展示两端的支付与入账状态。

@@ -2754,7 +2754,17 @@ model RechargeSuggestedAmount {
   @@index([policyId, sortOrder])
 }
 
+model RechargeProviderMaintenance {
+  provider  String   @id
+  enabled   Boolean  @default(false)
+  endsAt    DateTime?
+  version   Int      @default(0)
+  updatedBy Int
+  updatedAt DateTime @updatedAt
+}
+
 model RechargeQuote {
+  switchFromOrderId String? @db.Uuid
   providerCredentialRevisionId String? @db.Uuid
   providerCredentialRevision IntegrationConfigRevision? @relation(fields: [providerCredentialRevisionId], references: [id], onDelete: Restrict)
   id                      String    @id @default(uuid()) @db.Uuid
@@ -2830,6 +2840,8 @@ model RechargeOrder {
   credit            RechargeCredit?
   refund            RechargeRefund?
   creditTask        RechargeCreditTask?
+  switchTo          RechargePaymentSwitch? @relation("RechargeSwitchSource")
+  switchFrom        RechargePaymentSwitch? @relation("RechargeSwitchSuccessor")
   disputes          PaymentDispute[]
   limitReservations RechargeLimitReservation[]
   reconciliationItems ReconciliationItem[]
@@ -2837,6 +2849,13 @@ model RechargeOrder {
   @@index([userId, createdAt])
   @@index([status, creditedAt, updatedAt])
   @@index([provider, providerAccountKey, status])
+}
+
+model RechargePaymentSwitch {
+  sourceOrderId    String @id @db.Uuid
+  successorOrderId String @unique @db.Uuid
+  source           RechargeOrder @relation("RechargeSwitchSource", fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  successor        RechargeOrder @relation("RechargeSwitchSuccessor", fields: [successorOrderId], references: [id], onDelete: Restrict)
 }
 
 model PaymentIntent {
@@ -2874,6 +2893,7 @@ model PaymentAttempt {
   actionPayload               String?
   lastErrorCode               String?
   lastErrorSafeMessage        String?
+  terminalEvidence            Json?
   expectedProviderAmountMinor BigInt
   createdAt                   DateTime  @default(now())
   updatedAt                   DateTime  @updatedAt

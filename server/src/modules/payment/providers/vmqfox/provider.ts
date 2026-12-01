@@ -1,3 +1,4 @@
+import { VmqfoxCreateRejected } from './availability.js'
 import { createHash } from 'node:crypto'
 import { HttpError, paymentMethodUnavailable, paymentProviderUnavailable, paymentRefundNotSupported, paymentStateUnknown } from '../../../../lib/httpError.js'
 import { logger } from '../../../../lib/logger.js'
@@ -78,14 +79,14 @@ function digestCapabilities(input: {
   })).digest('hex')
 }
 
-function deterministicFail(message: string): HttpError {
-  return new HttpError(409, 'PAYMENT_PROVIDER_UNAVAILABLE', message)
-}
-
 function mapCreateError(err: unknown): never {
-  if (err instanceof VmqfoxClientError && isDeterministicFailKind(err.kind)) {
-    if (err.kind === 'monitor_offline') recordMonitorOffline(VMQFOX_PROVIDER_NAME)
-    throw deterministicFail(err.kind === 'monitor_offline' ? '监控端离线，支付渠道暂不可用' : '支付渠道配置不可用')
+  if (!(err instanceof VmqfoxClientError)) throw paymentStateUnknown()
+  if (err.kind === 'monitor_offline') {
+    recordMonitorOffline(VMQFOX_PROVIDER_NAME)
+    throw new VmqfoxCreateRejected('monitor_offline', '监控端离线，支付渠道暂不可用')
+  }
+  if (isDeterministicFailKind(err.kind)) {
+    throw new VmqfoxCreateRejected('configuration_error', '支付渠道配置不可用')
   }
   throw paymentStateUnknown()
 }
@@ -330,7 +331,7 @@ export function createVmqfoxProvider(
       assertAccount(input.providerAccountKey)
       if (input.currency !== 'CNY') throw paymentMethodUnavailable()
       if (!isVmqfoxPaymentMethod(input.paymentMethod)) throw paymentMethodUnavailable()
-      if (!input.returnUrl) throw deterministicFail('支付渠道配置不可用')
+      if (!input.returnUrl) throw new VmqfoxCreateRejected('configuration_error', '支付渠道配置不可用')
       const method = input.paymentMethod
       const price = amountMinorToYuanString(input.amountMinor)
       try {

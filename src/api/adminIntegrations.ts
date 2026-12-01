@@ -55,3 +55,21 @@ export async function getFakaPluginStatus() {
 export async function setFakaPluginMounted(mounted: boolean) {
   return (await api.put<FakaPluginStatus>(pluginBase, { mounted })).data
 }
+
+export interface VmqfoxMaintenanceSettings {
+  enabled: boolean
+  active: boolean
+  endsAt: string | null
+  updatedAt: string | null
+  version: number
+  providerDisabled: boolean
+}
+
+const maintenancePath = '/admin/integrations/payments/vmqfox/maintenance'
+export async function getVmqfoxMaintenance() {
+  return (await api.get<VmqfoxMaintenanceSettings>(maintenancePath)).data
+}
+
+export async function setVmqfoxMaintenance(input: { enabled: boolean; endsAt: string | null; expectedVersion: number }) {
+  return (await api.put<VmqfoxMaintenanceSettings>(maintenancePath, input)).data
+}

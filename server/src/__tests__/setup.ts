@@ -53,6 +53,8 @@ beforeEach(async ({ task }) => {
     "TrafficDailyVisitor",
     "TrafficAggregationState",
     "RechargeIdempotencyRecord",
+    "RechargeProviderMaintenance",
+    "RechargePaymentSwitch",
     "RechargeCreditTask",
     "RechargeLimitReservation",
     "RechargeLimitBucket",

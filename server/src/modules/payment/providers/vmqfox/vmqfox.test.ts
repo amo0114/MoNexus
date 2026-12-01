@@ -831,6 +831,15 @@ describe('VMQFox adapter contract', () => {
     expect(creates).toBe(1)
   })
 
+  it('treats an unrecognized non-500 create envelope as unknown', async () => {
+    const http = vi.fn<VmqfoxHttp>(async req => req.url.includes('query-by-pay-id')
+      ? envelope(null, 400, '订单不存在')
+      : envelope(null, 400, '无法识别的渠道响应'))
+    const provider = createVmqfoxProvider(liveConfig, { http, now: () => FROZEN_NOW })
+    await expect(provider.createPayment(createInput())).rejects.toMatchObject({ code: 'PAYMENT_STATE_UNKNOWN' })
+    expect(http.mock.calls.some(([request]) => request.url.includes('query-by-pay-id'))).toBe(true)
+  })
+
   it('maps closePayment pending to processing and cancelled to cancelled', async () => {
     const http: VmqfoxHttp = async req => {
       if (!req.url.includes('query-by-pay-id')) throw new Error(req.url)

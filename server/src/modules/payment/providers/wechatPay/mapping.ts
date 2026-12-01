@@ -137,24 +137,28 @@ export function toNormalizedPayment(input: {
   expectedMchid: string
   expectedAppid: string
 }): NormalizedPayment {
-  const amountMinor = fenToAmountMinor(input.transaction.amount?.total) ?? 0n
-  const matched = identityMatches({
-    mchid: input.expectedMchid,
-    appid: input.expectedAppid,
-    transaction: input.transaction,
-  })
-  const mapped = mapTradeState(input.transaction.trade_state)
-  const status: PaymentAttemptStatus = matched && mapped === 'succeeded' ? 'succeeded' : mapped === 'succeeded' ? 'unknown' : mapped
-  const tradeState = input.transaction.trade_state ?? 'UNKNOWN'
+  const { transaction, expectedMchid, expectedAppid } = input
+  const total = transaction.amount?.total
+  const amountMinor = fenToAmountMinor(total)
+  let status = mapTradeState(transaction.trade_state)
+  if (status === 'succeeded' && !identityMatches({ mchid: expectedMchid, appid: expectedAppid, transaction })) {
+    status = 'unknown'
+  }
+  if ((status === 'cancelled' || status === 'failed')
+    && (transaction.mchid !== expectedMchid || transaction.appid !== expectedAppid
+      || (total !== undefined && amountMinor === null))) {
+    status = 'unknown'
+  }
+  const tradeState = transaction.trade_state ?? 'UNKNOWN'
   return {
     status,
-    providerPaymentId: input.transaction.out_trade_no ?? '',
-    providerOrderId: input.transaction.transaction_id ?? null,
-    providerCaptureId: status === 'succeeded' ? input.transaction.transaction_id ?? null : null,
-    amountMinor,
+    providerPaymentId: transaction.out_trade_no ?? '',
+    providerOrderId: transaction.transaction_id ?? null,
+    providerCaptureId: status === 'succeeded' ? transaction.transaction_id ?? null : null,
+    amountMinor: amountMinor ?? 0n,
     currency: WECHAT_PAY_CNY,
     providerAccountKey: input.providerAccountKey,
-    immutableStateVersion: `${tradeState}:${input.transaction.transaction_id ?? input.transaction.out_trade_no ?? ''}`,
+    immutableStateVersion: `${tradeState}:${transaction.transaction_id ?? transaction.out_trade_no ?? ''}`,
     rawStatus: tradeState,
   }
 }

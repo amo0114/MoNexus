@@ -9,9 +9,9 @@ const PROCESSING_TTL_MS = 15 * 60 * 1000
 export const RECHARGE_IDEMPOTENCY_COMPLETED_RETENTION_MS = 24 * 60 * 60 * 1000
 
 export type RechargeIdempotencyClaim =
-  | { kind: 'claimed'; claimToken: string; takeover: boolean }
+  | { kind: 'claimed'; claimToken: string; takeover: boolean; resultId?: string | null }
   | { kind: 'replay'; resultType: string; resultId: string }
-  | { kind: 'in_flight' }
+  | { kind: 'in_flight'; resultId?: string | null }
 
 function isUniqueViolation(err: unknown): boolean {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002'
@@ -85,10 +85,10 @@ export async function claimRechargeIdempotency(input: {
         expiresAt: new Date(now.getTime() + PROCESSING_TTL_MS),
       },
     })
-    if (takeover.count === 1) return { kind: 'claimed', claimToken, takeover: true }
+    if (takeover.count === 1) return { kind: 'claimed', claimToken, takeover: true, resultId: existing.resultId }
   }
 
-  return { kind: 'in_flight' }
+  return { kind: 'in_flight', resultId: existing.resultId }
 }
 
 export async function completeRechargeIdempotencyClaim(

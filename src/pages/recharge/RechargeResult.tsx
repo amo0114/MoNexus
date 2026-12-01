@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Loader2, Wallet } from 'lucide-react'
-import { completeRechargeOrder, getRechargeOrder, type RechargeOrder } from '../../api/recharge'
+import { completeRechargeOrder, getRechargeConfig, getRechargeOrder, type RechargeOrder } from '../../api/recharge'
 import { confirmAdminSandboxOrder } from '../../api/adminRecharge'
 import { fetchMeWithRoleHealing } from '../../api/auth'
 import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
@@ -10,6 +10,7 @@ import { getAuthSessionContext } from '../../auth/sessionContext'
 import { useAppStore } from '../../stores/appStore'
 import EmptyState from '../../components/ui/EmptyState'
 import { formatCurrencyAmount, formatPoints } from '../../domain/recharge/money'
+import { canPayAmount, paymentPaths } from '../../domain/recharge/paymentRouting'
 import { buildPayableRecognitionNotice } from './payableCopy'
 import {
   isConfirmingOrderStatus,
@@ -86,6 +87,7 @@ export default function RechargeResult({
   const [pollingPaused, setPollingPaused] = useState(false)
   const [confirmingSandbox, setConfirmingSandbox] = useState(false)
   const [sandboxConfirmError, setSandboxConfirmError] = useState('')
+  const [stripeAvailable, setStripeAvailable] = useState(false)
   const completeSucceeded = useRef(false)
   const completeInFlight = useRef(false)
   const creditedRefreshed = useRef(false)
@@ -177,6 +179,20 @@ export default function RechargeResult({
       if (timer !== undefined) window.clearTimeout(timer)
     }
   }, [orderId, resumePayment, navigate])
+
+  const switchMethod = order?.stripeSwitch?.eligible ? order.stripeSwitch.paymentMethod : null
+  const switchCurrency = order?.currency
+  const switchAmount = order?.amountMinor
+  useEffect(() => {
+    setStripeAvailable(false)
+    if (!switchMethod || !switchCurrency || !switchAmount) return
+    let current = true
+    getRechargeConfig(switchCurrency).then(config => {
+      if (current) setStripeAvailable(paymentPaths(config).some(path => path.provider === 'stripe'
+        && path.paymentMethod === switchMethod && canPayAmount(config, path, switchAmount)))
+    }).catch(() => { /* A new quote must still pass server-side validation. */ })
+    return () => { current = false }
+  }, [switchCurrency, switchAmount, switchMethod])
 
   async function confirmSandboxPayment() {
     if (!order?.adminSandbox || isTerminalOrderStatus(order.status) || confirmingSandbox) return
@@ -333,6 +349,17 @@ export default function RechargeResult({
         </p>
       )}
 
+      {order.stripeSwitch && ((order.stripeSwitch.eligible && stripeAvailable) || order.stripeSwitch.successorOrderId) && (
+        <button type="button" className="btn-secondary" onClick={() => {
+          const params = new URLSearchParams(order.stripeSwitch?.successorOrderId
+            ? { order: order.stripeSwitch.successorOrderId }
+            : { switchFrom: order.orderId })
+          if (productReturnTo) params.set('returnTo', productReturnTo)
+          navigate(`/recharge?${params}`)
+        }}>
+          {order.stripeSwitch.successorOrderId ? '查看 Stripe 付款' : '改用 Stripe'}
+        </button>
+      )}
       {order.status === 'failed' && (
         <p className="text-sm text-[var(--color-danger)]" data-testid="recharge-failed">支付未成功，积分未入账。</p>
       )}

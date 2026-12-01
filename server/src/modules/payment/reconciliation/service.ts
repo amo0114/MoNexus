@@ -1,6 +1,8 @@
+import { rechargeOrderLinks, serializeRechargeOrderLinks, type RechargeOrderLinks } from '../../../lib/rechargeOrderLinks.js'
+import { lockAndFindBlockingRelatedOrder } from '../../../lib/rechargeOrderLocks.js'
 import { reconciliationPaymentSelection } from '../providers/runtime.js'
 import { randomUUID } from 'node:crypto'
-import { conflict, notFound, paymentRefundNotSupported } from '../../../lib/httpError.js'
+import { conflict, HttpError, notFound, paymentRefundNotSupported } from '../../../lib/httpError.js'
 import { prisma } from '../../../lib/prisma.js'
 import { resolveHistoricalProvider } from '../providers/registry.js'
 import {
@@ -168,7 +170,10 @@ export async function executeReconciliationRun(
     data: { status: 'running', startedAt: new Date(), lastErrorCode: null },
   })
   if (claimed.count !== 1 && run.status !== 'running') {
-    return serializeRun(await prisma.reconciliationRun.findUniqueOrThrow({ where: { id: runId }, include: { items: { take: RUN_ITEM_PREVIEW } } }))
+    return serializeRun(await prisma.reconciliationRun.findUniqueOrThrow({
+      where: { id: runId },
+      include: { items: { take: RUN_ITEM_PREVIEW, include: { rechargeOrder: { select: rechargeOrderLinks } } } },
+    }))
   }
 
   try {
@@ -224,7 +229,7 @@ export async function executeReconciliationRun(
           periodEnd: run.periodEnd?.toISOString() ?? null,
         },
       },
-      include: { items: { take: RUN_ITEM_PREVIEW } },
+      include: { items: { take: RUN_ITEM_PREVIEW, include: { rechargeOrder: { select: rechargeOrderLinks } } } },
     })
     return serializeRun(updated)
   } catch (error) {
@@ -577,6 +582,10 @@ export async function resolveReconcileRequiredOrder(input: {
     actorUserId: input.actorUserId,
   }
   const recorded = await prisma.$transaction(async tx => {
+    if (input.action === 'credit') {
+      const related = await lockAndFindBlockingRelatedOrder(tx, order.id)
+      if (related) throw linkedOrderConflict(related)
+    }
     const [locked] = await tx.$queryRaw<Array<{ status: string; updatedAt: Date }>>`
       SELECT "status", "updatedAt" FROM "RechargeOrder" WHERE "id" = ${order.id}::uuid FOR UPDATE`
     if (locked?.status !== 'reconcile_required' || locked.updatedAt.getTime() !== order.updatedAt.getTime()) {
@@ -607,11 +616,27 @@ export async function resolveReconcileRequiredOrder(input: {
   }, TX)
 
   const applied = await applyConfirmedPayment(recorded.id)
+  if (applied.blockingRelatedOrder) throw linkedOrderConflict(applied.blockingRelatedOrder)
   if (!['processed', 'credited', 'already_processed'].includes(applied.outcome)) {
     throw conflict('人工对账处置尚未完成，请刷新后查看结果')
   }
   const fresh = await prisma.rechargeOrder.findUniqueOrThrow({ where: { id: order.id } })
+  if (applied.outcome === 'already_processed' && fresh.status === 'reconcile_required') {
+    // A worker can process and ignore the queued decision before this request applies it.
+    if (input.action === 'credit') {
+      const related = await prisma.$transaction(tx => lockAndFindBlockingRelatedOrder(tx, order.id), TX)
+      if (related) throw linkedOrderConflict(related)
+    }
+    throw conflict('人工对账处置尚未完成，请刷新后查看结果')
+  }
   return { orderId: fresh.id, status: fresh.status }
+}
+
+function linkedOrderConflict(related: { id: string; status: string }) {
+  return new HttpError(409, 'CONFLICT', `关联充值仍可付款、已入账或缺少未付证据，无法恢复本单积分。关联订单 ${related.id}`, [
+    { field: 'relatedOrderId', message: related.id },
+    { field: 'relatedOrderStatus', message: related.status },
+  ])
 }
 
 /**
@@ -639,6 +664,7 @@ export async function reviewReconciliationItem(input: {
     }
     return tx.reconciliationItem.update({
       where: { id: input.itemId },
+      include: { rechargeOrder: { select: rechargeOrderLinks } },
       data: {
         status: input.status,
         resolutionReason: input.reason,
@@ -651,6 +677,7 @@ export async function reviewReconciliationItem(input: {
 }
 
 export function serializeReconItem(item: {
+  rechargeOrder?: RechargeOrderLinks | null
   id: string
   reconciliationRunId: string
   providerEntryKey: string
@@ -675,6 +702,7 @@ export function serializeReconItem(item: {
     runId: item.reconciliationRunId,
     providerEntryKey: item.providerEntryKey,
     rechargeOrderId: item.rechargeOrderId,
+    ...serializeRechargeOrderLinks(item.rechargeOrder),
     paymentAttemptId: item.paymentAttemptId,
     paymentEventId: item.paymentEventId,
     mismatchType: item.mismatchType,
@@ -723,6 +751,7 @@ export function serializeRun(run: {
   lastErrorCode: string | null
   createdAt: Date
   items?: Array<{
+    rechargeOrder?: RechargeOrderLinks | null
     id: string
     providerEntryKey: string
     rechargeOrderId: string | null
@@ -758,6 +787,7 @@ export function serializeRun(run: {
       id: item.id,
       providerEntryKey: item.providerEntryKey,
       rechargeOrderId: item.rechargeOrderId,
+      ...serializeRechargeOrderLinks(item.rechargeOrder),
       mismatchType: item.mismatchType,
       providerStatus: item.providerStatus,
       localStatus: item.localStatus,

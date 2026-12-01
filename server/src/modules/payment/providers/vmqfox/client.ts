@@ -232,7 +232,7 @@ function throwEnvelopeError(envelope: VmqfoxEnvelope, status: number): never {
   if (status === 429 || envelope.code === 429) throw new VmqfoxClientError('rate_limited', envelope.msg)
   if (envelope.code === 409) throw new VmqfoxClientError('conflict', envelope.msg)
   if (envelope.code >= 500) throw new VmqfoxClientError('server', envelope.msg)
-  throw new VmqfoxClientError('invalid_argument', envelope.msg || 'vmqfox request failed')
+  throw new VmqfoxClientError('malformed', 'unrecognized vmqfox error response')
 }
 
 function requireAllowlistedUrl(config: VmqfoxAdapterConfig, url: string): void {

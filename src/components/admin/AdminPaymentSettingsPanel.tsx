@@ -1,3 +1,4 @@
+import VmqfoxMaintenancePanel from './VmqfoxMaintenancePanel'
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { integrationApi, type ManagedSettings } from '../../api/adminIntegrations'
 import { getApiErrorMessage } from '../../api/error'
@@ -56,6 +57,7 @@ function AccountPanel({ name }: { name: Name }) {
     } catch (err) { setError(getApiErrorMessage(err, '支付配置操作失败')) } finally { setBusy(false) }
   }
   return <div className="space-y-4" data-testid={`payment-settings-${name}`}>
+    {name === 'vmqfox' && <VmqfoxMaintenancePanel providerVersion={state?.version} />}
     {error && <p role="alert" className="text-sm text-[var(--color-danger)] break-words">{error}</p>}
     {!state ? <button disabled={busy} className="btn-secondary min-h-10 px-4" onClick={() => void reload()}>重新加载支付设置</button> : <>
       <p className="text-sm">{def.label} · 当前来源：{state.source === 'database' ? '管理员后台' : '部署环境兼容路径'} · 新收款：{state.enabled ? '允许（仍受部署总开关限制）' : '已停止'}</p>

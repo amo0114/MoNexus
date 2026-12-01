@@ -254,7 +254,7 @@ export async function recoverUnknownPayments(): Promise<number> {
         await applyTerminalPaymentState({
           orderId: order.id,
           attemptId: attempt.id,
-          status: queried.status,
+          payment: queried,
         })
       }
     } catch (error) {

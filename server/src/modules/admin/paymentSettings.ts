@@ -4,6 +4,7 @@ import { managedIntegration } from './managedIntegration.js'
 import { paymentIntegrationKey } from '../payment/providers/runtime.js'
 import { paymentAccountIdentity, paymentDestination, runtimeWebhookUrl, paymentSettingsSchema, paymentCredentialsSchema, RUNTIME_PAYMENT_NAMES, validateRuntimePayment, type RuntimePaymentName } from '../payment/providers/runtimeConfig.js'
 import { Router } from 'express'
+import { paymentMaintenanceRoutes } from './paymentMaintenance.js'
 export const paymentSettingsRoutes = Router()
 export function paymentSettingsDefinition(name: RuntimePaymentName) {
   return managedIntegration({ key: paymentIntegrationKey(name),
@@ -31,3 +32,5 @@ export function paymentSettingsDefinition(name: RuntimePaymentName) {
   })
 }
 for (const name of RUNTIME_PAYMENT_NAMES) paymentSettingsRoutes.use(`/integrations/payments/${name}/config`, paymentSettingsDefinition(name).router)
+
+paymentSettingsRoutes.use('/integrations/payments/vmqfox/maintenance', paymentMaintenanceRoutes)

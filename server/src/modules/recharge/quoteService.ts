@@ -1,3 +1,6 @@
+import { HttpError } from '../../lib/httpError.js'
+import { readVmqfoxMaintenance } from '../payment/providers/vmqfox/availability.js'
+import { switchAlreadyCreated, validateSwitchSource } from './paymentSwitch.js'
 import { prisma } from '../../lib/prisma.js'
 import { config } from '../../config/index.js'
 import { listAvailableProviderNames } from '../payment/providers/registry.js'
@@ -37,6 +40,9 @@ export async function getRechargeConfig(userId: number, currencyRaw: string, rol
     periods.month,
     prisma,
   )
+  const maintenance = await readVmqfoxMaintenance(prisma)
+  let vmqfoxMaintenance = false
+  let effectiveMinAmountMinor: bigint | null = null
   const providers = []
   for (const providerName of await listAvailableProviderNames()) {
     const methods = []
@@ -47,17 +53,31 @@ export async function getRechargeConfig(userId: number, currencyRaw: string, rol
           providerName,
           currency,
           paymentMethod,
+          listDuringMaintenance: true,
         })
+        const bounds = effectiveAmountBounds(currency, policy, resolved.capabilities.minimumAmountMinor,
+          resolved.capabilities.maximumAmountMinor)
+        const step = policy.amountStepMinor
+        const min = step > 0n ? ((bounds.minAmountMinor + step - 1n) / step) * step : bounds.minAmountMinor
+        if (min > bounds.maxAmountMinor) continue
+        if (providerName === 'vmqfox' && maintenance?.active) {
+          vmqfoxMaintenance = true
+          continue
+        }
+        if (effectiveMinAmountMinor === null || min < effectiveMinAmountMinor) effectiveMinAmountMinor = min
         methods.push({
           paymentMethod,
           actionTypes: [...resolved.capabilities.actionTypes],
           supportsBuyerApprovalCapture: resolved.capabilities.supportsBuyerApprovalCapture,
+          effectiveMinAmountMinor: serializeAmountMinor(bounds.minAmountMinor),
+          effectiveMaxAmountMinor: serializeAmountMinor(bounds.maxAmountMinor),
           minimumAmountMinor: serializeAmountMinor(resolved.capabilities.minimumAmountMinor),
           maximumAmountMinor: resolved.capabilities.maximumAmountMinor == null
             ? null
             : serializeAmountMinor(resolved.capabilities.maximumAmountMinor),
         })
-      } catch {
+      } catch (error) {
+        if (!(error instanceof HttpError)) throw error
         // Combination is not offered for this currency.
       }
     }
@@ -85,6 +105,8 @@ export async function getRechargeConfig(userId: number, currencyRaw: string, rol
       sortOrder: item.sortOrder,
     })),
     providers,
+    effectiveMinAmountMinor: effectiveMinAmountMinor == null ? null : serializeAmountMinor(effectiveMinAmountMinor),
+    vmqfoxMaintenance: { active: vmqfoxMaintenance, endsAt: vmqfoxMaintenance ? maintenance?.endsAt?.toISOString() ?? null : null },
     ...(sandboxBalance !== undefined ? { sandboxBalance } : {}),
   }
 }
@@ -95,6 +117,7 @@ export async function createQuote(userId: number, input: {
   amountSource: AmountSource
   provider: string
   paymentMethod: string
+  switchFromOrderId?: string
 }, role: string) {
   assertRechargeAcceptsNewOrders()
   assertAdminSandboxActor(role)
@@ -103,6 +126,10 @@ export async function createQuote(userId: number, input: {
   await assertRechargeNotRestricted(userId)
   const currency = input.currency
   const providerName = asProviderName(input.provider)
+  if (input.switchFromOrderId) {
+    const existing = await validateSwitchSource(prisma, input.switchFromOrderId, userId, { ...input, provider: providerName })
+    if (existing) throw switchAlreadyCreated(existing)
+  }
   const policy = await getActivePricePolicy(currency, isAdminSandboxMode())
   const resolved = await resolveCapabilities({
     providerName,
@@ -127,6 +154,7 @@ export async function createQuote(userId: number, input: {
   const quote = await prisma.rechargeQuote.create({
     data: {
       userId,
+      switchFromOrderId: input.switchFromOrderId,
       pricePolicyId: policy.id,
       provider: providerName,
       paymentMethod: input.paymentMethod,
