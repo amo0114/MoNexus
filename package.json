@@ -62,7 +62,7 @@
     "altcha": "2.3.0",
     "axios": "^1.7.0",
     "canvas-confetti": "^1.9.4",
-    "dompurify": "^3.4.1",
+    "dompurify": "^3.4.17",
     "lucide-react": "^0.460.0",
     "qrcode.react": "^4.2.0",
     "react": "^18.3.1",
