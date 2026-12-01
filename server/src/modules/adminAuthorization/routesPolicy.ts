@@ -66,6 +66,7 @@ export function permissionForAdminRoute(
   )
     return read ? 'marketing.read' : 'marketing.write'
   if (/^reviews(\/|$)/.test(p)) return read ? 'catalog.read' : 'catalog.write'
+  if (/^support-tickets(\/|$)/.test(p)) return read ? 'support.read' : 'support.handle'
   if (/^exports(\/|$)/.test(p)) return 'exports.create'
   if (/^wallet-integrity(\/|$)/.test(p)) return 'wallet.integrity.read'
   if (/^portable-backups(\/|$)/.test(p)) return 'backups.manage'

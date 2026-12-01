@@ -38,6 +38,8 @@ export type AdminPermission =
   | 'ai.manage'
   | 'videos.read'
   | 'videos.manage'
+  | 'support.read'
+  | 'support.handle'
 
 export type MerchantCapability =
   | 'application.read'

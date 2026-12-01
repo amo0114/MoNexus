@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Package, Search, ShoppingBag } from 'lucide-react'
 import { getOrderDetail, getOrdersPage } from '../api/orders'
+import { getOwnReviewOrder } from '../api/reviews'
 import { getApiErrorMessage } from '../api/error'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
@@ -26,7 +27,7 @@ import {
 import { createLatestRequestCoordinator } from '../realtime/latestRequestCoordinator'
 
 function parseTab(raw: string | null): OrderListTab {
-  if (raw === 'active' || raw === 'delivered' || raw === 'done' || raw === 'all') return raw
+  if (raw === 'active' || raw === 'delivered' || raw === 'done' || raw === 'pendingReview' || raw === 'all') return raw
   return 'all'
 }
 
@@ -36,7 +37,7 @@ function parseFocusId(raw: string | null): number | null {
   return Number.isInteger(n) && n > 0 ? n : null
 }
 
-const EMPTY_ORDER_COUNTS = { all: 0, active: 0, delivered: 0, done: 0 }
+const EMPTY_ORDER_COUNTS = { all: 0, active: 0, delivered: 0, done: 0, pendingReview: 0 }
 
 export default function OrdersPage() {
   const navigate = useNavigate()
@@ -47,11 +48,12 @@ export default function OrdersPage() {
 
   const tab = parseTab(searchParams.get('tab'))
   const focusId = parseFocusId(searchParams.get('focus'))
+  const focusReviewId = parseFocusId(searchParams.get('focusReview'))
   const [ordersState, setOrdersState] = useState<{
     sessionKey: string
     items: UserOrderListItem[]
     total: number
-    counts: { all: number; active: number; delivered: number; done: number }
+    counts: { all: number; active: number; delivered: number; done: number; pendingReview: number }
   } | null>(null)
   const [loadingState, setLoadingState] = useState<{
     sessionKey: string | null
@@ -67,6 +69,7 @@ export default function OrdersPage() {
   const [selectedOrderState, setSelectedOrderState] = useState<{
     sessionKey: string
     order: UserOrderDetail
+    initialReviewModal?: 'review' | 'followUp' | null
   } | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [query, setQuery] = useState('')
@@ -85,7 +88,11 @@ export default function OrdersPage() {
   const detailRequestRef = useRef(0)
   const backgroundDetailRequestRef = useRef(0)
   const listCoordinatorRef = useRef(createLatestRequestCoordinator(true))
-  const selectedOrderRef = useRef<{ sessionKey: string; order: UserOrderDetail } | null>(null)
+  const selectedOrderRef = useRef<{
+    sessionKey: string
+    order: UserOrderDetail
+    initialReviewModal?: 'review' | 'followUp' | null
+  } | null>(null)
 
   // Render-time ownership gates: drop prior session's order list & detail on the first DOM commit.
   const activeOrdersState =
@@ -154,7 +161,7 @@ export default function OrdersPage() {
         sessionKey: requestSessionKey,
         items: list.items,
         total: list.total,
-        counts: list.counts,
+        counts: { ...EMPTY_ORDER_COUNTS, ...list.counts },
       })
       setLoadErrorState(null)
       if (page > Math.max(1, Math.ceil(list.total / pageSize))) setPage(Math.max(1, Math.ceil(list.total / pageSize)))
@@ -213,7 +220,11 @@ export default function OrdersPage() {
       && selectedOrderRef.current?.sessionKey === requestSessionKey
       && selectedOrderRef.current?.order.id === currentId
     ) {
-      const nextSelected = { sessionKey: requestSessionKey, order: detailResult.value }
+      const nextSelected = {
+        sessionKey: requestSessionKey,
+        order: detailResult.value,
+        initialReviewModal: selectedOrderRef.current?.initialReviewModal ?? null,
+      }
       selectedOrderRef.current = nextSelected
       setSelectedOrderState(nextSelected)
     }
@@ -242,7 +253,7 @@ export default function OrdersPage() {
   }, [])
 
   const openOrder = useCallback(
-    async (orderId: number) => {
+    async (orderId: number, initialReviewModal: 'review' | 'followUp' | null = null) => {
       const requestSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
       if (!requestSessionKey) return
       const request = ++detailRequestRef.current
@@ -254,7 +265,7 @@ export default function OrdersPage() {
           request === detailRequestRef.current
           && getAuthSessionScopeKey(useAuthStore.getState()) === requestSessionKey
         ) {
-          const nextSelected = { sessionKey: requestSessionKey, order: detail }
+          const nextSelected = { sessionKey: requestSessionKey, order: detail, initialReviewModal }
           selectedOrderRef.current = nextSelected
           setSelectedOrderState(nextSelected)
         }
@@ -274,16 +285,35 @@ export default function OrdersPage() {
     [showToast],
   )
 
-  // Deep link from notification: open order detail once when focus is present.
+  // Deep link from notification: focusReview takes precedence over focus (contract §6).
   useEffect(() => {
-    if (focusId == null || currentSessionKey === null) return
-    void openOrder(focusId)
-  }, [focusId, openOrder, currentSessionKey])
+    if (currentSessionKey === null) return
+    if (focusReviewId != null) {
+      let cancelled = false
+      const requestSessionKey = currentSessionKey
+      getOwnReviewOrder(focusReviewId)
+        .then(({ orderId }) => {
+          if (cancelled || getAuthSessionScopeKey(useAuthStore.getState()) !== requestSessionKey) return
+          void openOrder(orderId)
+        })
+        .catch((err) => {
+          if (cancelled || getAuthSessionScopeKey(useAuthStore.getState()) !== requestSessionKey) return
+          showToast(getApiErrorMessage(err, '该评价对应的订单当前不可查看'), 'error')
+        })
+      return () => {
+        cancelled = true
+      }
+    }
+    if (focusId != null) {
+      void openOrder(focusId)
+    }
+  }, [focusId, focusReviewId, openOrder, currentSessionKey, showToast])
 
   function clearFocus() {
-    if (!searchParams.has('focus')) return
+    if (!searchParams.has('focus') && !searchParams.has('focusReview')) return
     const next = new URLSearchParams(searchParams)
     next.delete('focus')
+    next.delete('focusReview')
     setSearchParams(next, { replace: true })
   }
 
@@ -298,6 +328,7 @@ export default function OrdersPage() {
           <p className="text-xs text-[var(--color-text-muted)] mt-1" data-testid="orders-attention-summary">
             查看发货内容、续费与履约进度
             {counts.active > 0 ? ` · 进行中 ${counts.active} 单` : ''}
+            {counts.pendingReview > 0 ? ` · 待评价 ${counts.pendingReview} 单` : ''}
           </p>
         </div>
         <button
@@ -397,9 +428,11 @@ export default function OrdersPage() {
                   ? '没有进行中的订单'
                   : tab === 'delivered'
                     ? '没有已交付的订单'
-                    : tab === 'done'
-                      ? '没有已结束的订单'
-                      : '去商城兑换商品后会出现在这里'
+                    : tab === 'pendingReview'
+                      ? '没有待评价的订单'
+                      : tab === 'done'
+                        ? '没有已结束的订单'
+                        : '去商城兑换商品后会出现在这里'
             }
             action={
               searchQuery ? (
@@ -426,7 +459,9 @@ export default function OrdersPage() {
                 key={order.id}
                 order={order}
                 loading={loadingOrderId === order.id}
-                onOpen={openOrder}
+                onOpen={(id) => void openOrder(id)}
+                onQuickReview={(id) => void openOrder(id, 'review')}
+                onQuickFollowUp={(id) => void openOrder(id, 'followUp')}
               />
             ))}
           </div>
@@ -446,6 +481,7 @@ export default function OrdersPage() {
           key={`${activeSelectedOrder.sessionKey}:${activeSelectedOrder.order.id}`}
           ownerSessionKey={activeSelectedOrder.sessionKey}
           order={activeSelectedOrder.order}
+          initialReviewModal={activeSelectedOrder.initialReviewModal ?? null}
           onClose={() => {
             detailRequestRef.current += 1
             backgroundDetailRequestRef.current += 1

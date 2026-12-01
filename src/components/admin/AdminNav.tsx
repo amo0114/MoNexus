@@ -17,15 +17,18 @@ import {
   FolderLock,
   HardDrive,
   Megaphone,
+  MessageSquareWarning,
   Settings,
   DatabaseBackup,
   FileSpreadsheet,
   ScanSearch,
+  Headset,
   ChevronDown,
   Menu,
   X,
 } from 'lucide-react'
 import { DialogOverlay } from '../ui/Dialog'
+import CountBadge from '../ui/CountBadge'
 
 export type AdminTab =
   | 'dashboard'
@@ -45,9 +48,11 @@ export type AdminTab =
   | 'storage'
   | 'merchandising'
   | 'catalogGovernance'
+  | 'reviews'
   | 'recharge'
   | 'walletIntegrity'
   | 'exports'
+  | 'support'
 
 export interface AdminNavItem {
   id: AdminTab
@@ -70,6 +75,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
     items: [
       { id: 'dashboard', label: '数据仪表盘', icon: LayoutDashboard },
       { id: 'orders', label: '订单记录', icon: ShoppingCart },
+      { id: 'support', label: '客服工单', icon: Headset },
       { id: 'recharge', label: '充值支付', icon: Wallet },
       { id: 'logs', label: '积分流水', icon: Activity },
       { id: 'walletIntegrity', label: '资金巡检', icon: ScanSearch, gated: true },
@@ -91,6 +97,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
       { id: 'faka', label: '自动开通任务', icon: Cable },
       { id: 'merchandising', label: '营销与陈列', icon: ShoppingBag },
       { id: 'catalogGovernance', label: '目录治理', icon: Tags },
+      { id: 'reviews', label: '评价治理', icon: MessageSquareWarning },
     ],
   },
   {
@@ -133,9 +140,11 @@ interface AdminNavProps {
   onTabChange: (tab: AdminTab) => void
   /** Decides every entry; without it only non-gated (legacy) entries show. */
   isTabAvailable?: (tab: AdminTab) => boolean
+  /** Pending-work counts shown beside an entry. */
+  badges?: Partial<Record<AdminTab, number>>
 }
 
-export default function AdminNav({ activeTab, onTabChange, isTabAvailable }: AdminNavProps) {
+export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badges }: AdminNavProps) {
   const groups = ADMIN_NAV_GROUPS
     .map((g) => ({ ...g, items: g.items.filter((item) => (isTabAvailable ? isTabAvailable(item.id) : !item.gated)) }))
     .filter((g) => g.items.length > 0)
@@ -262,6 +271,7 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable }: Adm
                         >
                           <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
                           <span className="truncate">{item.label}</span>
+                          {badges?.[item.id] ? <CountBadge count={badges[item.id]!} className="ml-auto shrink-0" testId={`admin-nav-badge-${item.id}`} /> : null}
                         </button>
                       )
                     })}
@@ -325,6 +335,7 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable }: Adm
                     >
                       <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span className="truncate">{item.label}</span>
+                      {badges?.[item.id] ? <CountBadge count={badges[item.id]!} className="ml-auto shrink-0" testId={`admin-nav-badge-${item.id}`} /> : null}
                     </button>
                   )
                 })}

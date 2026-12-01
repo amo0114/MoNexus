@@ -319,3 +319,93 @@ export function renderNotification(
 export function isSensitivePayloadKey(key: string): boolean {
   return SENSITIVE_PAYLOAD_KEYS.has(key)
 }
+
+const reviewNotificationCopy = {
+  'review.created_merchant': ['merchant', 'info', '收到新评价', '买家发布了一条评价，可前往评价管理查看。'],
+  'review.followup_merchant': ['merchant', 'info', '收到新追评', '买家追加了使用体验，可前往评价管理查看。'],
+  'review.replied_buyer': ['user', 'info', '商家回复了你的评价', '你可以在订单评价中查看商家回复。'],
+  'review.hidden_buyer': ['user', 'warning', '你的评价已被隐藏', '平台已处理这条评价，可在订单中查看原因。'],
+  'review.restored_buyer': ['user', 'info', '你的评价已恢复', '这条评价已恢复展示。'],
+  'review.followup_hidden_buyer': ['user', 'warning', '你的追评已被隐藏', '平台已处理这条追评，可在订单中查看原因。'],
+  'review.followup_restored_buyer': ['user', 'info', '你的追评已恢复', '平台已恢复这条追评，可在订单中查看原因。'],
+  'review.reply_hidden_merchant': ['merchant', 'warning', '你的回复已被隐藏', '平台已处理这条回复，可前往评价管理查看。'],
+  'review.reply_restored_merchant': ['merchant', 'info', '你的回复已恢复', '平台已恢复这条回复，可前往评价管理查看。'],
+} as const
+
+export type ReviewNotificationType = keyof typeof reviewNotificationCopy
+
+export function renderReviewNotification(eventType: ReviewNotificationType, reviewId: number) {
+  if (!Number.isSafeInteger(reviewId) || reviewId <= 0) {
+    throw new Error('renderReviewNotification requires a positive reviewId')
+  }
+  const [recipientRole, level, title, body] = reviewNotificationCopy[eventType]
+  return {
+    recipientRole,
+    category: 'order',
+    title,
+    body,
+    level,
+    payload: { reviewId },
+    deeplink: recipientRole === 'merchant'
+      ? `/merchant/reviews?focus=${reviewId}`
+      : `/orders?focusReview=${reviewId}`,
+  }
+}
+
+const SUPPORT_CATEGORY_COPY: Record<string, string> = {
+  account: '账号与登录',
+  recharge: '充值与支付',
+  points: '积分',
+  order: '订单问题',
+  settlement: '结算',
+  catalog: '商品与类目',
+  fulfillment: '开通与对接',
+  merchant_account: '入驻与店铺状态',
+  ban_appeal: '封禁申诉',
+  delivery: '交付问题',
+  usage: '使用问题',
+  after_sales: '售后协商',
+  other: '其他',
+}
+
+/**
+ * Ticket notifications carry only the ticket number and category: subjects and
+ * message bodies are user-written and may contain account details.
+ */
+export function renderSupportNotification(
+  eventType: string,
+  ticket: { ticketNo: string; category: string },
+): NotificationTemplate {
+  const label = `工单 ${plainText(ticket.ticketNo, 40)}（${SUPPORT_CATEGORY_COPY[ticket.category] ?? '其他'}）`
+  const payload = { ticketNo: plainText(ticket.ticketNo, 40), category: plainText(ticket.category, 40) }
+  const requesterLink = assertRelativeDeeplink(`/support/${encodeURIComponent(ticket.ticketNo)}`)
+  const adminLink = assertRelativeDeeplink(`/admin?tab=support&ticket=${encodeURIComponent(ticket.ticketNo)}`)
+  const merchantLink = assertRelativeDeeplink(`/merchant-support?ticket=${encodeURIComponent(ticket.ticketNo)}`)
+  const category = 'support'
+  switch (eventType) {
+    case 'support.replied_requester':
+      return { title: '平台客服回复了你的工单', body: `${label}有新的回复，请查看。`, payload, deeplink: requesterLink, level: 'info', category }
+    case 'support.resolved_requester':
+      return { title: '你的工单已处理', body: `${label}已标记为已解决；如仍有问题可继续回复，3 天内无回复将自动关闭。`, payload, deeplink: requesterLink, level: 'success', category }
+    case 'support.requester_replied_admin':
+      return { title: '工单有新的用户回复', body: `${label}的发起人追加了回复。`, payload, deeplink: adminLink, level: 'info', category }
+    case 'support.assigned_admin':
+      return { title: '有工单分派给你', body: `${label}已分派给你处理。`, payload, deeplink: adminLink, level: 'info', category }
+    case 'support.conversation_created_merchant':
+      return { title: '买家发起了订单会话', body: `${label}等待店铺回复。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'support.requester_replied_merchant':
+      return { title: '订单会话有新的买家回复', body: `${label}的买家追加了回复。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'support.merchant_replied_requester':
+      return { title: '商家回复了你的订单会话', body: `${label}有新的回复，请查看。`, payload, deeplink: requesterLink, level: 'info', category }
+    case 'support.platform_replied_merchant':
+      return { title: '平台在订单会话中回复', body: `${label}有平台客服的新回复。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'support.assigned_merchant':
+      return { title: '有订单会话分派给你', body: `${label}已分派给你处理。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'support.escalated_requester':
+      return { title: '订单会话已申请平台介入', body: `${label}已申请平台介入，平台客服会加入会话。`, payload, deeplink: requesterLink, level: 'info', category }
+    case 'support.escalated_merchant':
+      return { title: '订单会话已申请平台介入', body: `${label}已申请平台介入，结案改由平台处理。`, payload, deeplink: merchantLink, level: 'warning', category }
+    default:
+      throw new Error(`Unknown support notification event: ${eventType}`)
+  }
+}

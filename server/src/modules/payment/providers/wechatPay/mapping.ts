@@ -5,6 +5,12 @@ import type { NormalizedPayment, NormalizedRefund } from '../types.js'
 /** Official Native out_trade_no: 6-32 of digits, letters, _ - | * */
 export const OUT_TRADE_NO_PATTERN = /^[0-9A-Za-z_\-|*]{6,32}$/
 
+/** Official notify retry cadence; production code reads the attempt count, so it lives here, not in test fixtures. */
+export const WECHAT_PAY_NOTIFY_RETRY_SCHEDULE = [
+  '15s', '15s', '30s', '3m', '10m', '20m', '30m', '30m', '30m', '60m', '3h', '3h', '3h', '6h', '6h',
+] as const
+export const WECHAT_PAY_NOTIFY_MAX_ATTEMPTS = 15
+
 export const WECHAT_PAY_CNY = 'CNY' as const
 export const WECHAT_PAY_NATIVE_METHOD = 'native'
 
@@ -131,24 +137,28 @@ export function toNormalizedPayment(input: {
   expectedMchid: string
   expectedAppid: string
 }): NormalizedPayment {
-  const amountMinor = fenToAmountMinor(input.transaction.amount?.total) ?? 0n
-  const matched = identityMatches({
-    mchid: input.expectedMchid,
-    appid: input.expectedAppid,
-    transaction: input.transaction,
-  })
-  const mapped = mapTradeState(input.transaction.trade_state)
-  const status: PaymentAttemptStatus = matched && mapped === 'succeeded' ? 'succeeded' : mapped === 'succeeded' ? 'unknown' : mapped
-  const tradeState = input.transaction.trade_state ?? 'UNKNOWN'
+  const { transaction, expectedMchid, expectedAppid } = input
+  const total = transaction.amount?.total
+  const amountMinor = fenToAmountMinor(total)
+  let status = mapTradeState(transaction.trade_state)
+  if (status === 'succeeded' && !identityMatches({ mchid: expectedMchid, appid: expectedAppid, transaction })) {
+    status = 'unknown'
+  }
+  if ((status === 'cancelled' || status === 'failed')
+    && (transaction.mchid !== expectedMchid || transaction.appid !== expectedAppid
+      || (total !== undefined && amountMinor === null))) {
+    status = 'unknown'
+  }
+  const tradeState = transaction.trade_state ?? 'UNKNOWN'
   return {
     status,
-    providerPaymentId: input.transaction.out_trade_no ?? '',
-    providerOrderId: input.transaction.transaction_id ?? null,
-    providerCaptureId: status === 'succeeded' ? input.transaction.transaction_id ?? null : null,
-    amountMinor,
+    providerPaymentId: transaction.out_trade_no ?? '',
+    providerOrderId: transaction.transaction_id ?? null,
+    providerCaptureId: status === 'succeeded' ? transaction.transaction_id ?? null : null,
+    amountMinor: amountMinor ?? 0n,
     currency: WECHAT_PAY_CNY,
     providerAccountKey: input.providerAccountKey,
-    immutableStateVersion: `${tradeState}:${input.transaction.transaction_id ?? input.transaction.out_trade_no ?? ''}`,
+    immutableStateVersion: `${tradeState}:${transaction.transaction_id ?? transaction.out_trade_no ?? ''}`,
     rawStatus: tradeState,
   }
 }

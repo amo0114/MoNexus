@@ -21,6 +21,7 @@
 | storage / 对象存储 | settings.manage | — |
 | merchandising / 营销与陈列 | marketing.read | write：marketing.write |
 | catalogGovernance / 目录治理 | catalog.read | write：catalog.write |
+| reviews / 评价治理 | catalog.read | moderate：catalog.write |
 | recharge / 充值支付 | payments.read | reviewRefund：payments.refunds.review；resolveDisputeRecovery：payments.disputes.resolve；otherPaymentCommands：settings.manage |
 | walletIntegrity / 资金巡检 | wallet.integrity.read | recheck：wallet.integrity.read |
 | exports / 导出任务 | exports.create | users：exports.create, users.read；orders：exports.create, orders.read；point_logs：exports.create, points.read |

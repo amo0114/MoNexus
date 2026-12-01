@@ -35,6 +35,7 @@ import { initPaymentMetrics } from './modules/payment/metrics.js'
 import { startPaymentPayloadRetentionCron, stopPaymentPayloadRetentionCron } from './modules/payment/payloadRetention.js'
 import { startRecommendationEventsCron, stopRecommendationEventsCron } from './modules/recommendationEvents/cron.js'
 import { startTrafficCron, stopTrafficCron } from './modules/traffic/cron.js'
+import { startSupportAutoCloseCron, stopSupportAutoCloseCron } from './modules/support/autoCloseCron.js'
 
 // Before listening: webhooks and payment workers must find every bounded
 // alert series already at 0 so their first event is visible to increase().
@@ -78,6 +79,7 @@ const server = app.listen(config.port, () => {
     startPaymentPayloadRetentionCron()
     startVideoWorker()
     startTrafficCron()
+    startSupportAutoCloseCron()
     startRecommendationEventsCron()
   }
   if (config.notificationRealtime.enabled && config.processRole !== 'worker') {
@@ -141,6 +143,7 @@ async function shutdown(signal: NodeJS.Signals) {
   const fulfillmentEngineStop = stopFulfillmentJobEngine()
   const fulfillmentStopPromise = Promise.all([fulfillmentEngineStop, stopOptionalFulfillmentWatcher().then(stopFulfillmentBackgroundJobs)])
   stopTrafficCron()
+  stopSupportAutoCloseCron()
   stopRecommendationEventsCron()
 
   // 4. Drain SSE within the configured grace, then force-destroy leftovers.

@@ -4,21 +4,8 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../ui/
 import { createUserBan, releaseUserBan } from '../../../api/governance'
 import type { GVBan } from '../../../types/governance'
 import { IntentKey, classifyGovernanceError, formatDateTime, type GovernanceFailure } from '../../../utils/governance'
-import { ConflictNotice, Notice, ReasonFields, type ReasonOption } from './GovernanceKit'
-
-const BAN_REASONS: ReasonOption[] = [
-  { value: 'abuse', label: '滥用或骚扰' },
-  { value: 'fraud', label: '欺诈或盗刷' },
-  { value: 'incentive_abuse', label: '刷取激励' },
-  { value: 'security', label: '账号安全风险' },
-  { value: 'policy_violation', label: '违反平台规则' },
-  { value: 'other', label: '其他' },
-]
-
-export function banReasonLabel(code: string): string {
-  if (code === 'legacy_unknown') return '历史封禁'
-  return BAN_REASONS.find((r) => r.value === code)?.label ?? code
-}
+import { ConflictNotice, Notice, ReasonFields } from './GovernanceKit'
+import { BAN_REASONS } from '../../../utils/banReasons'
 
 const DURATIONS = [
   { value: '1', label: '1 天' },

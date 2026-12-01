@@ -31,6 +31,12 @@ const RUNTIME_MIGRATIONS = [
   '20261113150100_payment_revision_account_index',
   '20261129120000_http_fulfillment_v1',
   '20261129120100_http_fulfillment_job_revision_idx',
+  '20261201120000_recharge_payment_routing',
+] as const
+// Ban appeals reference AccountBan, which only the governance migration creates.
+const BAN_APPEAL_MIGRATIONS = [
+  '20261201120000_support_ban_appeals',
+  '20261201120100_support_ticket_account_ban_unique',
 ] as const
 const NEW_MIGRATIONS = [
   FOUNDATION_MIGRATION,
@@ -43,6 +49,7 @@ const NEW_MIGRATIONS = [
   WALLET_FINANCE_MIGRATION,
   GOVERNANCE_MIGRATION,
   ...RUNTIME_MIGRATIONS,
+  ...BAN_APPEAL_MIGRATIONS,
 ] as const
 const SERVER_ROOT = path.resolve(__dirname, '../..')
 const created: string[] = []
@@ -219,7 +226,8 @@ describe('recharge foundation migration replay', () => {
     const snapshot = async () => {
       const result: Record<string, unknown> = {}
       for (const table of tables) result[table] = (await client.query(
-        `SELECT to_jsonb(t) - 'configRevisionId' - 'providerCredentialRevisionId' AS row FROM "${table}" t ORDER BY to_jsonb(t)::text`,
+        `SELECT to_jsonb(t) - 'configRevisionId' - 'providerCredentialRevisionId' - 'switchFromOrderId' - 'terminalEvidence' AS row
+         FROM "${table}" t ORDER BY to_jsonb(t)::text`,
       )).rows
       return result
     }
@@ -264,6 +272,10 @@ describe('recharge foundation migration replay', () => {
       expect(upgraded.status, upgraded.stdout + upgraded.stderr).toBe(0)
       for (const migration of RUNTIME_MIGRATIONS) expect(upgraded.stdout).toContain(migration)
       expect(await snapshot()).toEqual(before)
+      expect(await db.rechargeQuote.findUniqueOrThrow({ where: { id: quote.id }, select: { switchFromOrderId: true } }))
+        .toEqual({ switchFromOrderId: null })
+      expect(await db.paymentAttempt.findUniqueOrThrow({ where: { id: attempt.id }, select: { terminalEvidence: true } }))
+        .toEqual({ terminalEvidence: null })
       for (const table of ['FakaBridgeTask', 'ProductShareLink', 'RechargeQuote', 'RechargeOrder', 'PaymentAttempt', 'PaymentEvent', 'ReconciliationRun']) {
         const field = table === 'FakaBridgeTask' || table === 'ProductShareLink' ? 'configRevisionId' : 'providerCredentialRevisionId'
         expect((await client.query(`SELECT "${field}" FROM "${table}"`)).rows).toEqual([{ [field]: null }])

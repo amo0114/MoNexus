@@ -179,3 +179,10 @@ stay inside each use case.
 - `server/src/modules/auth/README.md` — token revocation contract used by ban.
 - `server/src/lib/systemConfig.ts` — config key list, defaults, formatter.
 - `docs/superpowers/specs/monexus-api-openapi.json` — full request / response schemas.
+
+### 小额通道维护
+
+`GET /api/admin/integrations/payments/vmqfox/maintenance` 读取有效状态。
+同路径的 `PUT` 要求 `expectedVersion`，可指定带时区的 `endsAt`。两者要求
+当前管理员 MFA 会话与 `settings.manage`。维护变更与 `AdminLog` 同事务写入，
+覆盖遗留环境和运行时商户的新收款，无需激活草稿或新增凭据版本。

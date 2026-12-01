@@ -11,8 +11,10 @@ const spec = JSON.parse(readFileSync(
   'utf8',
 )) as { paths: Record<string, Record<string, { responses: Record<string, unknown>; requestBody?: unknown }>> }
 
-// OpenAPI 3.0 allows `nullable` beside $ref/allOf, which Ajv only accepts next
-// to `type`; express those as JSON Schema `anyOf [schema, null]`.
+// Legacy endpoints still carry OpenAPI 3.0 typeless `nullable` beside `$ref`/`allOf`,
+// which Ajv only accepts next to `type`; express those as JSON Schema `anyOf [schema, null]`
+// for `expectOpenApiResponse`. `expectStrictOpenApiResponse` below compiles the published
+// OpenAPI document directly with ZERO rewriting.
 function normalizeNullable(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(normalizeNullable)
   if (!node || typeof node !== 'object') return node
@@ -26,10 +28,12 @@ function normalizeNullable(node: unknown): unknown {
 // and formats Ajv does not ship; neither changes the shape being checked.
 const ajv = new Ajv({ strict: false, allErrors: true, validateFormats: false })
 ajv.addSchema(normalizeNullable(spec) as object, 'openapi')
+const strictAjv = new Ajv({ strict: false, allErrors: true, validateFormats: false })
+strictAjv.addSchema(spec as object, 'openapi')
 
 const pointer = (...segments: string[]) => segments.map(s => s.replaceAll('~', '~0').replaceAll('/', '~1')).join('/')
 
-export function expectOpenApiResponse(res: Response, method: string, pathTemplate: string) {
+function validateOpenApiResponse(validator: Ajv, res: Response, method: string, pathTemplate: string) {
   const operation = spec.paths[pathTemplate]?.[method.toLowerCase()]
   expect(operation, `OpenAPI documents ${method} ${pathTemplate}`).toBeDefined()
   const status = String(res.status)
@@ -41,10 +45,26 @@ export function expectOpenApiResponse(res: Response, method: string, pathTemplat
     response = ref.slice(2).split('/').reduce<any>((node, key) => node?.[key.replaceAll('~1', '/').replaceAll('~0', '~')], spec)
   }
   expect(response?.content?.['application/json'], `${method} ${pathTemplate} ${status} has a JSON schema`).toBeDefined()
-  const validate = ajv.getSchema(`openapi${ref}/content/application~1json/schema`)
+  const validate = validator.getSchema(`openapi${ref}/content/application~1json/schema`)
   expect(validate, 'schema compiles').toBeDefined()
   const valid = validate!(res.body)
-  expect(valid, `${method} ${pathTemplate} ${status}: ${ajv.errorsText(validate!.errors, { separator: '\n' })}`).toBe(true)
+  expect(valid, `${method} ${pathTemplate} ${status}: ${validator.errorsText(validate!.errors, { separator: '\n' })}`).toBe(true)
+}
+
+export function expectOpenApiResponse(res: Response, method: string, pathTemplate: string) {
+  validateOpenApiResponse(ajv, res, method, pathTemplate)
+}
+
+/** Validates response directly against the unmodified published OpenAPI 3.0.3 document (no nullable/ref rewriting). */
+export function expectStrictOpenApiResponse(res: Response, method: string, pathTemplate: string) {
+  validateOpenApiResponse(strictAjv, res, method, pathTemplate)
+}
+
+export function getOpenApiSpec() {
+  return spec as {
+    paths: Record<string, Record<string, { responses: Record<string, unknown>; requestBody?: unknown }>>
+    components: { schemas: Record<string, unknown> }
+  }
 }
 
 export function expectOpenApiRequest(body: unknown, method: string, pathTemplate: string, matches = true) {

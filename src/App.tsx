@@ -33,11 +33,18 @@ const Dashboard = lazy(() => import('./pages/merchant/Dashboard'))
 const ProductCreateWizard = lazy(() => import('./pages/merchant/ProductCreateWizard'))
 const ProductEditPage = lazy(() => import('./pages/merchant/ProductEditPage'))
 const WorkbenchPage = lazy(() => import('./pages/merchant/WorkbenchPage'))
+const MerchantReviewsPage = lazy(() => import('./pages/merchant/MerchantReviewsPage'))
 const ProductCreatePage = lazy(() => import('./pages/admin/ProductCreatePage'))
 const PortableRestoreSetupPage = lazy(() => import('./pages/PortableRestoreSetupPage'))
 const LegalDocumentPage = lazy(() => import('./pages/legal/LegalDocumentPage'))
 const CreditsPage = lazy(() => import('./pages/CreditsPage'))
 const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
+const SupportPage = lazy(() => import('./pages/SupportPage'))
+const SupportNewPage = lazy(() => import('./pages/SupportNewPage'))
+const SupportTicketPage = lazy(() => import('./pages/SupportTicketPage'))
+const BanAppealPage = lazy(() => import('./pages/BanAppealPage'))
+const MerchantSupportPage = lazy(() => import('./pages/MerchantSupportPage'))
+const MerchantSupportJoinPage = lazy(() => import('./pages/MerchantSupportJoinPage'))
 const OrdersPage = lazy(() => import('./pages/OrdersPage'))
 const RechargePage = lazy(() => import('./pages/RechargePage'))
 
@@ -106,6 +113,8 @@ export default function App() {
         <Routes>
           <Route path="/login" element={<LoginPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          {/* A banned account has no session; the page runs on the scoped appeal token. */}
+          <Route path="/ban-appeal" element={<BanAppealPage />} />
           <Route path="/reset-password/:token" element={<ResetPasswordPage />} />
           <Route path="/verify-email" element={<VerifyEmailPage />} />
           <Route path="/restore-setup" element={<PortableRestoreSetupPage />} />
@@ -150,6 +159,12 @@ export default function App() {
                     <Route path="/recharge" element={<RechargePage />} />
                     <Route path="/orders" element={<OrdersPage />} />
                     <Route path="/notifications" element={<NotificationsPage />} />
+                    <Route path="/support" element={<SupportPage />} />
+                    <Route path="/support/new" element={<SupportNewPage />} />
+                    <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
+                    {/* Owner and staff share one workbench; staff keep role=user, the server checks membership. */}
+                    <Route path="/merchant-support" element={<MerchantSupportPage />} />
+                    <Route path="/merchant-support/join" element={<MerchantSupportJoinPage />} />
                     <Route path="/leaderboard" element={<LeaderboardPage />} />
                     <Route
                       path="/admin"
@@ -212,6 +227,21 @@ export default function App() {
                         <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
                           <MerchantShell active="dashboard">
                             <WorkbenchPage />
+                          </MerchantShell>
+                        </RoleGuard>
+                      }
+                    />
+                    <Route
+                      path="/merchant/reviews"
+                      element={
+                        <RoleGuard
+                          allowedRoles={['merchant']}
+                          requireActiveMerchant
+                          merchantCapability="history.read"
+                          allowedMerchantStatuses={['active', 'suspended']}
+                        >
+                          <MerchantShell active="reviews">
+                            <MerchantReviewsPage />
                           </MerchantShell>
                         </RoleGuard>
                       }

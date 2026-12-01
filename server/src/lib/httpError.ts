@@ -118,6 +118,12 @@ export type ErrorCode =
   | 'HUMAN_VERIFICATION_REQUIRED'
   | 'HUMAN_VERIFICATION_FAILED'
   | 'HUMAN_VERIFICATION_UNAVAILABLE'
+  | 'REVIEW_SENSITIVE_CONTENT'
+  | 'REVIEW_ANONYMITY_LOCKED'
+  | 'REVIEW_FOLLOW_UP_EXISTS'
+  | 'REVIEW_FOLLOW_UP_EXPIRED'
+  | 'REVIEW_REPLY_EXISTS'
+  | 'REVIEW_REPLY_EDIT_UNAVAILABLE'
   | 'ABUSE_PROTECTION_UNAVAILABLE'
   // SPEC-LEGAL-001：注册/下单的协议确认。REQUIRED = 强制模式下未携带必备
   // 协议版本（400）；STALE = 携带的版本落后于注册表当前版本（409，语义同
@@ -180,6 +186,10 @@ export type ErrorCode =
   | 'AI_OUTPUT_INVALID'
   | 'AI_PRODUCT_TEMPLATE_REQUIRED'
   | 'AI_CONTEXT_TOO_LARGE'
+  // add-support-ban-appeals: a banned login carries an appeal token; the token
+  // stops working once the ban is no longer effective.
+  | 'ACCOUNT_BANNED'
+  | 'BAN_NOT_EFFECTIVE'
 
 export interface ErrorDetail {
   field: string
@@ -399,8 +409,10 @@ export function rechargeQuoteChanged(message = '充值报价已变化，请重�
   return new HttpError(409, 'RECHARGE_QUOTE_CHANGED', message)
 }
 
-export function paymentProviderUnavailable(message = '支付渠道暂不可用') {
-  return new HttpError(503, 'PAYMENT_PROVIDER_UNAVAILABLE', message)
+export type ProviderUnavailableReason = 'monitor_offline' | 'maintenance' | 'provider_disabled' | 'configuration_error'
+
+export function paymentProviderUnavailable(message = '支付渠道暂不可用', reason?: ProviderUnavailableReason) {
+  return new HttpError(503, 'PAYMENT_PROVIDER_UNAVAILABLE', message, reason ? [{ field: 'reason', message: reason }] : undefined)
 }
 
 export function paymentMethodUnavailable(message = '当前支付方式不可用') {

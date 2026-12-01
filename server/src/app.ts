@@ -22,7 +22,7 @@ import { productRoutes } from './modules/products/routes.js'
 import { shareLinkRoutes } from './modules/products/shareLinkRoutes.js'
 import { pointRoutes } from './modules/points/routes.js'
 import { chatBindRoutes } from './modules/chatbot/bindRoutes.js'
-import { orderReviewRoutes, productReviewRoutes } from './modules/reviews/routes.js'
+import { orderReviewRoutes, productReviewRoutes, reviewRoutes } from './modules/reviews/routes.js'
 import { orderRoutes } from './modules/orders/routes.js'
 import { checkoutRoutes } from './modules/checkout/routes.js'
 import { valuePolicyRoutes } from './modules/valuePolicy/routes.js'
@@ -37,6 +37,7 @@ import { deliveryFileRoutes } from './modules/uploads/deliveryFileRoutes.js'
 import { configRoutes } from './modules/config/routes.js'
 import { announcementRoutes } from './modules/announcements/routes.js'
 import { notificationRoutes } from './modules/notifications/routes.js'
+import { banAppealRoutes, merchantSupportRoutes, supportRoutes } from './modules/support/routes.js'
 import { pushRoutes } from './modules/push/routes.js'
 import { portableRestoreBootstrapRoutes } from './modules/portable-backups/bootstrap-routes.js'
 import { legalRoutes } from './modules/legal/routes.js'
@@ -54,6 +55,10 @@ import { storefrontRoutes } from './modules/storefront/routes.js'
 import { trafficRoutes } from './modules/traffic/routes.js'
 
 const app = express()
+
+// Product.ratingSum is an internal bigint. Explicit public projections omit it,
+// and this boundary covers established admin/merchant responses built from whole rows.
+app.set('json replacer', (key: string, value: unknown) => key === 'ratingSum' && typeof value === 'bigint' ? undefined : value)
 
 // Behind nginx in production, express-rate-limit needs the real client IP
 // from X-Forwarded-For. Setting trust proxy here makes req.ip reflect the
@@ -197,6 +202,7 @@ app.use('/api/leaderboard', leaderboardRoutes)
 app.use('/api/invites', inviteRoutes)
 app.use('/api/orders', orderReviewRoutes)
 app.use('/api/orders', orderRoutes)
+app.use('/api/reviews', reviewRoutes)
 app.use('/api/checkout', checkoutRoutes)
 app.use('/api/value-policy', valuePolicyRoutes)
 app.use('/api/recharge', rechargeRoutes)
@@ -225,6 +231,9 @@ app.use('/api/config', configRoutes)
 app.use('/api/legal', legalRoutes)
 app.use('/api/announcements', announcementRoutes)
 app.use('/api/notifications', notificationRoutes)
+app.use('/api/support', supportRoutes)
+app.use('/api/ban-appeal', banAppealRoutes)
+app.use('/api/merchant-support', merchantSupportRoutes)
 app.use('/api/push', pushRoutes)
 app.use('/api/portable-restore/bootstrap', portableRestoreBootstrapRoutes)
 

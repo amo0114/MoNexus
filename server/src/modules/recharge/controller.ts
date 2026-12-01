@@ -37,6 +37,7 @@ export async function createQuote(req: Request, res: Response, next: NextFunctio
       amountMinor: string
       amountSource: AmountSource
       provider: PaymentProviderName
+      switchFromOrderId?: string
       paymentMethod: string
     }
     const quote = await rechargeService.createQuote(req.user!.userId, {
@@ -44,6 +45,7 @@ export async function createQuote(req: Request, res: Response, next: NextFunctio
       amountMinor: parseAmountMinorString(body.amountMinor),
       amountSource: body.amountSource,
       provider: body.provider,
+      switchFromOrderId: body.switchFromOrderId,
       paymentMethod: body.paymentMethod,
     }, req.user!.role)
     recordRechargeQuote(body.currency, 'created')

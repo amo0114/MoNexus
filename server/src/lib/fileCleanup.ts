@@ -1,5 +1,5 @@
 import { cleanupProductVideos } from './productVideoCleanup.js'
-import { DELIVERY_FINAL_KEY } from './storage/videoKeys.js'
+import { DELIVERY_FINAL_KEY, SUPPORT_ATTACHMENT_KEY } from './storage/videoKeys.js'
 import { config } from '../config/index.js'
 import { logger } from './logger.js'
 import { prisma } from './prisma.js'
@@ -282,6 +282,7 @@ export async function cleanupUnreferencedObjects(now = new Date()): Promise<numb
       staleKeys = (await storage.listFinalKeysOlderThan(cutoff)).filter(
         (key) =>
           DELIVERY_FINAL_KEY.test(key) ||
+          SUPPORT_ATTACHMENT_KEY.test(key) ||
           /^admin-exports\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.csv$/.test(key),
       )
     } catch (err) {
@@ -312,7 +313,19 @@ export async function cleanupUnreferencedObjects(now = new Date()): Promise<numb
           cleaned++
         }
       }
-      const deliveryChunk = chunk.filter((k) => !k.startsWith('admin-exports/'))
+      for (const key of chunk.filter((k) => SUPPORT_ATTACHMENT_KEY.test(k))) {
+        // Uploaded before the message transaction; no attachment row means that transaction failed.
+        const row = await prisma.supportTicketAttachment.findUnique({ where: { objectKey: key }, select: { id: true } })
+        if (!row) {
+          await storage.delete(key)
+          await prisma.storedObject.updateMany({
+            where: { objectKey: key, bucketRole: 'private', providerConfigId: providerId },
+            data: { status: 'deleted' },
+          })
+          cleaned++
+        }
+      }
+      const deliveryChunk = chunk.filter((k) => DELIVERY_FINAL_KEY.test(k))
       let referenced: Set<string>
       try {
         // Content-addressed keys may be shared: any non-deleted row blocks delete.

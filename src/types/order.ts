@@ -43,6 +43,10 @@ export interface UserOrderListItem {
   expiresAt?: string | null
   /** P6c：预约日期（YYYY-MM-DD，来自 date 表单答案的投影）;null/缺省 = 非预约单。 */
   bookingDate?: string | null
+  /** 评价系统 v2：订单列表直接透出的评价资格与状态摘要。 */
+  canReview?: boolean
+  reviewStatus?: import('../domain/reviews').OrderReviewStatus
+  reviewSummary?: import('../domain/reviews').OrderReviewSummary | null
 }
 
 export interface UserOrderDetail extends Omit<UserOrderListItem, 'delivery'> {
@@ -82,15 +86,9 @@ export interface UserOrderDetail extends Omit<UserOrderListItem, 'delivery'> {
   disputeEscalatedAt?: string | null
   /** 验收期限：到期未确认收货将自动完成订单并结算给商家。 */
   acceptanceBy?: string | null
-  review?: null | {
-    rating: number
-    comment: string | null
-    status: string
-    editableUntil: string
-    editedAt: string | null
-    createdAt: string
-  }
+  review?: import('../domain/reviews').BuyerReview | null
   canReview?: boolean
+  reviewStatus?: import('../domain/reviews').OrderReviewStatus
   /** 已有未退款的续费单——续费入口应隐藏，指引买家到最新订单操作。 */
   hasActiveRenewal?: boolean
   /** Points by source that paid this order; refunds return to the same sources. */

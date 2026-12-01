@@ -1,6 +1,7 @@
 import { Link } from 'react-router-dom'
-import { Headphones } from 'lucide-react'
+import { Headphones, Star } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../../types/product'
+import { formatPositiveRate } from '../../../../domain/reviews'
 import { POLICY_NOTE, productAssurances } from '../productDetailContent'
 
 type Offer = NonNullable<Product['offers']>[number]
@@ -50,6 +51,19 @@ export default function MobileMerchantSection({
               <h2>{merchantName}</h2>
             </div>
             <p className="pm-merchant-sub">{primaryTitle}</p>
+            {product.merchant?.reputation && product.merchant.reputation.ratingCount > 0 && (
+              <p
+                className="mt-0.5 inline-flex items-center gap-1 text-[11px] text-[var(--color-text-muted)] tabular-nums"
+                data-testid="mobile-merchant-reputation"
+              >
+                <Star className="w-3 h-3 star-filled shrink-0" aria-hidden="true" />
+                <strong className="text-[var(--color-text)]">{product.merchant.reputation.ratingAvg.toFixed(1)}</strong>
+                {product.merchant.reputation.positiveRate != null && (
+                  <span>· 好评率 {formatPositiveRate(product.merchant.reputation.positiveRate)}</span>
+                )}
+                <span>({product.merchant.reputation.ratingCount} 条评价)</span>
+              </p>
+            )}
           </div>
           {shopHref && (
             <Link to={shopHref} className="pm-merchant-shop-link" data-testid="mobile-shop-link">

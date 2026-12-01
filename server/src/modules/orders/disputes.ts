@@ -9,6 +9,7 @@ import { DISPUTE_RESPONSE_MS, transitionOrderStatus } from './fulfillment.js'
 import { applyRefundInventoryPolicy } from './refundInventory.js'
 import { isInstantMode, normalizeOrderStatus } from './statusPolicy.js'
 import { NotificationDispatcher, orderNotificationSnapshot } from '../notifications/dispatcher.js'
+import { appendOrderEventToConversations } from '../orderConversations/events.js'
 
 type Tx = Prisma.TransactionClient
 
@@ -56,7 +57,10 @@ export async function fileOverdueComplaint(orderId: number, userId: number): Pro
       publicNote: order.delivery ? '买家对补救履约提出异议，提交平台裁决' : '买家投诉：超过履约期限仍未交付',
       overdueComplaint: true,
     }, tx)
-    if (order.delivery) await tx.order.update({ where: { id: orderId }, data: { disputeRespondBy: null, disputeEscalatedAt: new Date() } })
+    if (order.delivery) {
+      await tx.order.update({ where: { id: orderId }, data: { disputeRespondBy: null, disputeEscalatedAt: new Date() } })
+      await appendOrderEventToConversations(tx, orderId, 'dispute_escalated')
+    }
   })
 }
 
@@ -140,6 +144,7 @@ export async function answerRemedy(orderId: number, userId: number, accept: bool
       where: { id: orderId },
       data: { disputeEscalatedAt: new Date(), remedyRespondBy: null },
     })
+    await appendOrderEventToConversations(tx, orderId, 'dispute_escalated')
     await tx.orderStatusEvent.create({
       data: {
         orderId, actorUserId: userId, actorRole: 'user', fromStatus: 'disputed', toStatus: 'disputed',
@@ -189,6 +194,7 @@ export async function applyDueDisputeTimer(orderId: number, now = new Date()): P
       return 'refunded'
     }
     await tx.order.update({ where: { id: order.id }, data: { disputeEscalatedAt: now, disputeRespondBy: null } })
+    await appendOrderEventToConversations(tx, order.id, 'dispute_escalated')
     await tx.orderStatusEvent.create({
       data: {
         orderId: order.id, actorRole: 'system', fromStatus: 'disputed', toStatus: 'disputed',

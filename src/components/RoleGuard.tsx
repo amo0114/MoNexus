@@ -1,6 +1,6 @@
 import { Navigate } from 'react-router-dom'
 import { useAuthStore } from '../stores/authStore'
-import { UserRole } from '../types/merchant'
+import { MerchantStatus, UserRole } from '../types/merchant'
 import type { MerchantCapability } from '../types/governance'
 import { hasMerchantCapability } from '../auth/merchantAccess'
 
@@ -14,9 +14,17 @@ interface RoleGuardProps {
    * read-only history. Ignored on older backends (no merchantCapabilities).
    */
   merchantCapability?: MerchantCapability
+  /** Optional lifecycle statuses required alongside `merchantCapability` (e.g. `['active', 'suspended']`). */
+  allowedMerchantStatuses?: MerchantStatus[]
 }
 
-export default function RoleGuard({ children, allowedRoles, requireActiveMerchant, merchantCapability }: RoleGuardProps) {
+export default function RoleGuard({
+  children,
+  allowedRoles,
+  requireActiveMerchant,
+  merchantCapability,
+  allowedMerchantStatuses,
+}: RoleGuardProps) {
   const user = useAuthStore((s) => s.user)
 
   if (!user) {
@@ -24,7 +32,9 @@ export default function RoleGuard({ children, allowedRoles, requireActiveMerchan
   }
 
   if (merchantCapability && Array.isArray(user.merchantCapabilities)) {
-    if (hasMerchantCapability(user, merchantCapability)) return <>{children}</>
+    const status = user.merchantStatus ?? user.merchant?.status ?? null
+    const statusAllowed = !allowedMerchantStatuses || (status !== null && allowedMerchantStatuses.includes(status))
+    if (hasMerchantCapability(user, merchantCapability) && statusAllowed) return <>{children}</>
     return (
       <div className="flex flex-col items-center justify-center p-8 text-center">
         <h2 className="text-xl font-bold mb-2">暂不可用</h2>

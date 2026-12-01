@@ -18,3 +18,13 @@ export function isMerchantReadOnly(user: AuthUser | null | undefined): boolean {
   if (!user || !Array.isArray(user.merchantCapabilities)) return false
   return hasMerchantCapability(user, 'history.read') && !hasMerchantCapability(user, 'catalog.write')
 }
+
+/**
+ * Merchant reviews workbench requires `history.read` AND an active or suspended
+ * merchant status (`pending`/`rejected` applicants only keep historical profile/order access).
+ */
+export function canReadMerchantReviews(user: AuthUser | null | undefined): boolean {
+  if (!user || !hasMerchantCapability(user, 'history.read')) return false
+  const status = user.merchantStatus ?? user.merchant?.status ?? null
+  return status === 'active' || status === 'suspended'
+}

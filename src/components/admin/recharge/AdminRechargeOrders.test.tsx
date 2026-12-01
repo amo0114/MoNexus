@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
-import type { AdminRechargeOrder } from '../../../api/adminRecharge'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { getAdminRechargeOrder, type AdminRechargeOrder } from '../../../api/adminRecharge'
 
 const { listAdminRechargeOrders } = vi.hoisted(() => ({
   listAdminRechargeOrders: vi.fn(),
@@ -83,9 +83,32 @@ describe('AdminRechargeOrders refund gate', () => {
     expect(screen.queryByRole('button', { name: '退款' })).not.toBeInTheDocument()
   })
 
+  it('shows a credited successor and can open its detail', async () => {
+    const source = order({ provider: 'vmqfox', paymentMethod: 'wechat', status: 'reconcile_required' })
+    const successorId = '33333333-3333-4333-8333-333333333333'
+    listAdminRechargeOrders.mockResolvedValue({ page: 1, pageSize: 20, total: 1, items: [source] })
+    vi.mocked(getAdminRechargeOrder).mockResolvedValueOnce({
+      ...source,
+      paymentIntent: null,
+      creditTask: null,
+      disputes: [],
+      switchTo: { id: successorId, status: 'credited', provider: 'stripe', paymentMethod: 'wechat_pay',
+        paidAt: '2026-12-01T04:10:00Z', creditedAt: '2026-12-01T04:10:01Z', creditId: 'credit-1' },
+    }).mockResolvedValueOnce({
+      ...order({ orderId: successorId, provider: 'stripe', paymentMethod: 'wechat_pay' }),
+      paymentIntent: null, creditTask: null, disputes: [],
+    })
+    render(<AdminRechargeOrders />)
+    fireEvent.click(await screen.findByRole('button', { name: '11111111…' }))
+    expect(await screen.findByText('后继订单')).toBeVisible()
+    expect(screen.getByText(/入账 .*12:10:01/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: successorId }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: successorId })).not.toBeInTheDocument())
+    expect(screen.getByText(successorId)).toBeVisible()
+    expect(getAdminRechargeOrder).toHaveBeenLastCalledWith(successorId)
+  })
+
   it('displays correct points label for credited vs refunded status in detail view', async () => {
-    const { getAdminRechargeOrder } = await import('../../../api/adminRecharge')
-    const { fireEvent, waitFor } = await import('@testing-library/react')
     const refundedOrder = order({
       orderId: '22222222-2222-4222-8222-222222222222',
       status: 'refunded',

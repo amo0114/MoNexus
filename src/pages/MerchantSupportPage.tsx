@@ -1,0 +1,428 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { useSearchParams } from 'react-router-dom'
+import { Headset, Loader2, RefreshCw, Users } from 'lucide-react'
+import {
+  createStaffInvite,
+  fetchMemberAttachment,
+  getMemberSelf,
+  getMemberTicket,
+  getStaffOverview,
+  leaveShop,
+  listAssignableMembers,
+  listMemberTickets,
+  memberAssign,
+  memberClose,
+  memberEscalate,
+  memberReply,
+  memberResolve,
+  removeStaff,
+  revokeStaffInvite,
+  type MemberView,
+} from '../api/merchantSupport'
+import { getApiErrorMessage } from '../api/error'
+import { useAppStore } from '../stores/appStore'
+import { copyToClipboard } from '../utils/clipboard'
+import { IntentKey } from '../utils/governance'
+import ConfirmDialog from '../components/ui/ConfirmDialog'
+import EmptyState from '../components/ui/EmptyState'
+import ErrorState from '../components/ui/ErrorState'
+import SideSheet from '../components/ui/SideSheet'
+import { TableSkeleton } from '../components/ui/Skeleton'
+import ReplyComposer from '../components/support/ReplyComposer'
+import TicketThread, { memberThread } from '../components/support/TicketThread'
+import { STATUS_TONE, categoryLabel, formatTime } from '../components/support/supportLabels'
+import type { AssignableMember, MemberTicket, MemberTicketSummary, MerchantMemberSelf, Page, StaffOverview, TicketStatus } from '../types/support'
+
+const PAGE_SIZE = 20
+const VIEWS: Array<[MemberView, string]> = [
+  ['active', '未关闭'],
+  ['mine', '分派给我'],
+  ['unassigned', '未分派'],
+  ['escalated', '平台已介入'],
+  ['closed', '已关闭'],
+]
+const MEMBER_STATUS: Record<TicketStatus, string> = { open: '待回复', waiting_requester: '等待买家', resolved: '已解决', closed: '已关闭' }
+
+/**
+ * Order-conversation workbench shared by the shop owner and its staff. Staff
+ * keep a normal user account; everything here is scoped by the server to the
+ * one shop this account belongs to.
+ */
+export default function MerchantSupportPage() {
+  const [params, setParams] = useSearchParams()
+  const showToast = useAppStore((s) => s.showToast)
+  const [self, setSelf] = useState<MerchantMemberSelf | null>(null)
+  const [fatal, setFatal] = useState<string | null>(null)
+  const [view, setView] = useState<MemberView>('active')
+  const [page, setPage] = useState(1)
+  const [data, setData] = useState<Page<MemberTicketSummary> | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [staffOpen, setStaffOpen] = useState(false)
+  const [leaveOpen, setLeaveOpen] = useState(false)
+  const openNo = params.get('ticket')
+
+  useEffect(() => {
+    getMemberSelf().then(setSelf).catch((err) => setFatal(getApiErrorMessage(err, '无法进入店铺工作台')))
+  }, [])
+
+  const load = useCallback(async () => {
+    setError(null)
+    try {
+      setData(await listMemberTickets({ view, page, pageSize: PAGE_SIZE }))
+    } catch (err) {
+      setError(getApiErrorMessage(err, '会话加载失败'))
+    }
+  }, [view, page])
+
+  useEffect(() => { if (self) void load() }, [self, load])
+
+  const setOpenNo = (ticketNo: string | null) => {
+    const next = new URLSearchParams(params)
+    if (ticketNo) next.set('ticket', ticketNo)
+    else next.delete('ticket')
+    setParams(next, { replace: true })
+  }
+
+  if (fatal) return <div className="card max-w-3xl mx-auto"><ErrorState title="无法进入店铺工作台" description={fatal} /></div>
+  if (!self) return <div className="max-w-5xl mx-auto"><TableSkeleton /></div>
+
+  const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
+  return (
+    <div className="fade-in max-w-5xl mx-auto flex flex-col gap-4" data-testid="merchant-support-page">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="font-heading text-xl font-bold text-[var(--color-text)] flex items-center gap-2">
+          <Headset className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />订单会话 · {self.merchantName}
+        </h1>
+        <div className="flex gap-2">
+          {self.memberRole === 'owner' ? (
+            <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => setStaffOpen(true)} data-testid="merchant-support-staff">
+              <Users className="w-4 h-4" aria-hidden="true" />客服管理
+            </button>
+          ) : (
+            <button type="button" className="btn-secondary btn-sm" onClick={() => setLeaveOpen(true)}>退出店铺</button>
+          )}
+          <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => void load()}>
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />刷新
+          </button>
+        </div>
+      </div>
+      {!self.canWrite && <p className="rounded-xl bg-[var(--color-warning-bg)] px-3 py-2 text-sm text-[var(--color-warning-text)]">店铺当前状态只允许查看会话。</p>}
+
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="会话筛选">
+        {VIEWS.map(([key, label]) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={view === key}
+            className={view === key ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+            onClick={() => { setView(key); setPage(1) }}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {error ? (
+        <ErrorState title="会话加载失败" description={error} onRetry={load} />
+      ) : !data ? (
+        <TableSkeleton />
+      ) : data.items.length === 0 ? (
+        <EmptyState icon={Headset} title="没有符合条件的会话" compact />
+      ) : (
+        <ul className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden">
+          {data.items.map((t) => (
+            <li key={t.ticketNo}>
+              <button
+                type="button"
+                className="w-full text-left px-4 py-3 flex flex-col gap-1 hover:bg-[color-mix(in_srgb,var(--color-primary)_5%,transparent)] cursor-pointer"
+                onClick={() => setOpenNo(t.ticketNo)}
+                data-testid="merchant-support-row"
+              >
+                <span className="flex items-center justify-between gap-3">
+                  <span className="font-semibold text-[var(--color-text)] truncate">{t.order?.productNameSnapshot ?? t.subject}</span>
+                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[t.status]}`}>{MEMBER_STATUS[t.status]}</span>
+                </span>
+                <span className="text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3">
+                  <span>{categoryLabel(t.category)}</span>
+                  <span>{t.order?.orderNo ?? t.ticketNo}</span>
+                  <span>{t.buyer.nickname ?? t.buyer.email}</span>
+                  <span>处理人 {t.assignee?.nickname ?? '未分派'}</span>
+                  {t.escalatedAt && <span className="text-[var(--color-warning-text)]">平台已介入</span>}
+                  {t.overdue && <span className="text-[var(--color-danger)] font-semibold">超过 24 小时未回复</span>}
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {data && pages > 1 && (
+        <div className="flex justify-center items-center gap-3 text-sm">
+          <button type="button" className="btn-secondary btn-sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
+          <span>{page} / {pages}</span>
+          <button type="button" className="btn-secondary btn-sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>下一页</button>
+        </div>
+      )}
+
+      <ConversationSheet self={self} ticketNo={openNo} onClose={() => setOpenNo(null)} onChanged={load} />
+      {self.memberRole === 'owner' && <StaffSheet open={staffOpen} onOpenChange={setStaffOpen} />}
+      <ConfirmDialog
+        open={leaveOpen}
+        onOpenChange={setLeaveOpen}
+        title="退出店铺？"
+        description="退出后你将无法再查看和处理这家店铺的会话，分派给你的会话会变为未分派。"
+        confirmLabel="退出"
+        tone="danger"
+        onConfirm={async () => {
+          setLeaveOpen(false)
+          try {
+            await leaveShop()
+            showToast('已退出店铺', 'success')
+            window.location.assign('/')
+          } catch (err) {
+            showToast(getApiErrorMessage(err, '退出失败'), 'error')
+          }
+        }}
+      />
+    </div>
+  )
+}
+
+function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
+  self: MerchantMemberSelf
+  ticketNo: string | null
+  onClose: () => void
+  onChanged: () => void
+}) {
+  const showToast = useAppStore((s) => s.showToast)
+  const [ticket, setTicket] = useState<MemberTicket | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [members, setMembers] = useState<AssignableMember[]>([])
+  const [internal, setInternal] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [closeReason, setCloseReason] = useState('')
+  const replyIntent = useRef(new IntentKey())
+
+  useEffect(() => {
+    setTicket(null)
+    setError(null)
+    if (!ticketNo) return
+    getMemberTicket(ticketNo).then(setTicket).catch((err) => setError(getApiErrorMessage(err, '会话加载失败')))
+    listAssignableMembers().then(setMembers).catch(() => setMembers([]))
+  }, [ticketNo])
+
+  const loadAttachment = useCallback((id: number) => fetchMemberAttachment(ticketNo ?? '', id), [ticketNo])
+
+  async function act(run: () => Promise<MemberTicket>, failure: string) {
+    setBusy(true)
+    try {
+      setTicket(await run())
+      onChanged()
+      return true
+    } catch (err) {
+      showToast(getApiErrorMessage(err, failure), 'error')
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function reply(body: string, files: File[]) {
+    if (!ticket) return false
+    try {
+      const key = replyIntent.current.for({ ticketNo: ticket.ticketNo, body, internal, files: files.map((f) => [f.name, f.size]) })
+      setTicket(await memberReply(ticket.ticketNo, { body, internal }, files, key))
+      replyIntent.current.reset()
+      onChanged()
+      return true
+    } catch (err) {
+      showToast(getApiErrorMessage(err, '发送失败'), 'error')
+      return false
+    }
+  }
+
+  const writable = self.canWrite && ticket && ticket.status !== 'closed'
+  return (
+    <SideSheet
+      open={Boolean(ticketNo)}
+      onOpenChange={(open) => { if (!open) onClose() }}
+      title={ticket?.order?.productNameSnapshot ?? '订单会话'}
+      description={ticket ? `${ticket.ticketNo} · ${categoryLabel(ticket.category)}` : undefined}
+      meta={ticket && <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`}>{MEMBER_STATUS[ticket.status]}</span>}
+      locked={busy}
+      testId="merchant-support-sheet"
+    >
+      {error ? (
+        <ErrorState title="会话加载失败" description={error} />
+      ) : !ticket ? (
+        <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin" aria-label="加载中" /></div>
+      ) : (
+        <div className="flex flex-col gap-5">
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+            <dt className="text-[var(--color-text-muted)]">买家</dt>
+            <dd className="break-all">{ticket.buyer.nickname ? `${ticket.buyer.nickname} · ` : ''}{ticket.buyer.email}</dd>
+            {ticket.order && (
+              <>
+                <dt className="text-[var(--color-text-muted)]">订单</dt>
+                <dd>
+                  {ticket.order.orderNo ?? `#${ticket.order.id}`} · {ticket.order.offerNameSnapshot ?? '默认规格'} · {ticket.order.price} 积分 · {ticket.order.status}
+                  <br />下单于 {formatTime(ticket.order.createdAt)}
+                </dd>
+              </>
+            )}
+            {ticket.escalatedAt && (
+              <>
+                <dt className="text-[var(--color-text-muted)]">平台介入</dt>
+                <dd>{formatTime(ticket.escalatedAt)} 起，结案由平台处理</dd>
+              </>
+            )}
+          </dl>
+
+          {writable && (
+            <div className="flex flex-wrap items-center gap-2 text-sm">
+              <select
+                aria-label="处理人"
+                className="input appearance-none cursor-pointer w-auto"
+                value={ticket.assignee?.id ?? ''}
+                disabled={busy}
+                onChange={(e) => {
+                  const id = e.target.value ? Number(e.target.value) : null
+                  void act(() => memberAssign(ticket.ticketNo, id), '分派失败')
+                }}
+              >
+                <option value="">未分派</option>
+                {members.map((m) => <option key={m.id} value={m.id}>{m.nickname ?? m.email ?? `成员 #${m.id}`}{m.role === 'owner' ? '（店主）' : ''}</option>)}
+              </select>
+              {!ticket.escalatedAt && (
+                <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void act(() => memberEscalate(ticket.ticketNo), '申请失败')}>
+                  申请平台介入
+                </button>
+              )}
+            </div>
+          )}
+
+          <TicketThread items={memberThread(ticket.messages)} scope="requester" ticketNo={ticket.ticketNo} loadAttachment={loadAttachment} />
+
+          {writable && (
+            <div className="flex flex-col gap-4 border-t border-[var(--color-border)] pt-4">
+              <ReplyComposer
+                onSubmit={reply}
+                submitLabel={internal ? '保存店内备注' : '回复买家'}
+                placeholder={internal ? '仅本店成员和平台可见' : '买家会收到通知'}
+                extra={(
+                  <label className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
+                    <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} />店内备注
+                  </label>
+                )}
+              />
+              {!ticket.escalatedAt && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {ticket.status !== 'resolved' && (
+                    <button type="button" className="btn-tonal btn-sm" disabled={busy} onClick={() => void act(() => memberResolve(ticket.ticketNo), '操作失败')}>
+                      标记已解决
+                    </button>
+                  )}
+                  <input className="input flex-1 min-w-[200px]" placeholder="关闭原因（买家不可见）" value={closeReason} maxLength={500} onChange={(e) => setCloseReason(e.target.value)} />
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm"
+                    disabled={busy || !closeReason.trim()}
+                    onClick={async () => { if (await act(() => memberClose(ticket.ticketNo, closeReason.trim()), '关闭失败')) setCloseReason('') }}
+                  >
+                    关闭会话
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </SideSheet>
+  )
+}
+
+function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const showToast = useAppStore((s) => s.showToast)
+  const [data, setData] = useState<StaffOverview | null>(null)
+  const [link, setLink] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
+
+  const load = useCallback(() => {
+    getStaffOverview().then(setData).catch((err) => showToast(getApiErrorMessage(err, '客服列表加载失败'), 'error'))
+  }, [showToast])
+
+  useEffect(() => { if (open) { setLink(null); load() } }, [open, load])
+
+  async function run(action: () => Promise<unknown>, failure: string) {
+    setBusy(true)
+    try {
+      await action()
+      load()
+    } catch (err) {
+      showToast(getApiErrorMessage(err, failure), 'error')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <SideSheet open={open} onOpenChange={onOpenChange} title="客服管理" description="客服只能处理本店的订单会话，看不到商品、结算和交付内容。" testId="merchant-staff-sheet">
+      {!data ? (
+        <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin" aria-label="加载中" /></div>
+      ) : (
+        <div className="flex flex-col gap-5 text-sm">
+          <section className="flex flex-col gap-2">
+            <div className="flex items-center justify-between">
+              <h3 className="font-semibold text-[var(--color-text)]">在职客服（{data.staff.length}/{data.limit}）</h3>
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                disabled={busy || data.staff.length >= data.limit}
+                onClick={() => void run(async () => {
+                  const invite = await createStaffInvite()
+                  setLink(`${window.location.origin}/merchant-support/join?token=${invite.token}`)
+                }, '生成邀请失败')}
+              >
+                生成邀请链接
+              </button>
+            </div>
+            {link && (
+              <div className="rounded-xl border border-[var(--color-border)] p-3 flex flex-col gap-2" data-testid="merchant-staff-invite-link">
+                <p className="text-xs text-[var(--color-text-muted)]">链接 24 小时内有效、只能使用一次，只会显示这一次。</p>
+                <code className="break-all text-xs">{link}</code>
+                <button type="button" className="btn-secondary btn-sm self-start" onClick={async () => showToast((await copyToClipboard(link)) ? '已复制' : '复制失败，请手动复制', 'info')}>
+                  复制链接
+                </button>
+              </div>
+            )}
+            {data.staff.length === 0 ? (
+              <p className="text-[var(--color-text-muted)]">还没有客服。</p>
+            ) : (
+              <ul className="divide-y divide-[var(--color-border)]">
+                {data.staff.map((s) => (
+                  <li key={s.id} className="flex items-center justify-between gap-3 py-2">
+                    <span className="break-all">{s.user.nickname ?? s.user.email}<span className="text-xs text-[var(--color-text-muted)]"> · {s.user.email} · {formatTime(s.createdAt)} 加入</span></span>
+                    <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void run(() => removeStaff(s.id), '移除失败')}>移除</button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+          {data.invites.length > 0 && (
+            <section className="flex flex-col gap-2">
+              <h3 className="font-semibold text-[var(--color-text)]">未使用的邀请</h3>
+              <ul className="divide-y divide-[var(--color-border)]">
+                {data.invites.map((i) => (
+                  <li key={i.id} className="flex items-center justify-between gap-3 py-2">
+                    <span>{formatTime(i.createdAt)} 生成 · {formatTime(i.expiresAt)} 失效</span>
+                    <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void run(() => revokeStaffInvite(i.id), '撤销失败')}>撤销</button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
+        </div>
+      )}
+    </SideSheet>
+  )
+}

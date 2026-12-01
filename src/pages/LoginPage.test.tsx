@@ -1,10 +1,11 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { PASSWORD_MIN_LENGTH, PASSWORD_RULE_HINT } from '../lib/passwordPolicy'
 
-const { getRegistrationStatus } = vi.hoisted(() => ({
+const { getRegistrationStatus, loginWithPassword } = vi.hoisted(() => ({
   getRegistrationStatus: vi.fn(),
+  loginWithPassword: vi.fn(),
 }))
 
 vi.mock('../api/auth', async (importOriginal) => {
@@ -12,6 +13,7 @@ vi.mock('../api/auth', async (importOriginal) => {
   return {
     ...actual,
     getRegistrationStatus,
+    loginWithPassword,
   }
 })
 
@@ -65,5 +67,30 @@ describe('LoginPage password input', () => {
     expect(input).toHaveAttribute('minlength', String(PASSWORD_MIN_LENGTH))
     expect(input).toHaveAttribute('aria-describedby', 'register-password-hint')
     expect(screen.getByText(PASSWORD_RULE_HINT)).toHaveAttribute('id', 'register-password-hint')
+  })
+
+  it('sends a banned login to the appeal page with the token in router state only', async () => {
+    loginWithPassword.mockRejectedValue({
+      response: { data: { error: { code: 'ACCOUNT_BANNED', message: '账号已被封禁', details: { appealToken: 'tok', appealTokenExpiresAt: '2026-12-01T00:30:00.000Z' } } } },
+    })
+    function AppealProbe() {
+      const state = useLocation().state as { token: string }
+      return <p>appeal:{state.token}</p>
+    }
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/ban-appeal" element={<AppealProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(getRegistrationStatus).toHaveBeenCalledTimes(1))
+    fireEvent.change(screen.getByLabelText('邮箱地址'), { target: { value: 'banned@test.local' } })
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'pass123' } })
+    fireEvent.submit(screen.getByLabelText('密码').closest('form')!)
+    expect(await screen.findByText('appeal:tok')).toBeInTheDocument()
+    expect(window.localStorage.getItem('tok')).toBeNull()
+    expect(JSON.stringify({ ...window.sessionStorage })).not.toContain('tok')
   })
 })

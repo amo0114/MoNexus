@@ -25,10 +25,10 @@ export function decodePaymentRevision(row: IntegrationConfigRevision) {
 type Db = Pick<Prisma.TransactionClient, 'integrationConfig' | 'integrationConfigRevision'>
 export async function runtimePaymentSelection(name: PaymentProviderName, db: Db = prisma) {
   const state = await db.integrationConfig.findUnique({ where: { key: paymentIntegrationKey(name) }, include: { activeRevision: true } })
-  if (state && !state.enabled) throw paymentProviderUnavailable('该渠道已停止接受新订单')
+  if (state && !state.enabled) throw paymentProviderUnavailable('该渠道已停止接受新订单', 'provider_disabled')
   if (!state?.activeRevisionId) return null
   const selected = decodePaymentRevision(state.activeRevision!)
-  if (selected.settings.provider !== name || selected.environment !== (config.recharge.mode === 'live' ? 'live' : 'sandbox')) throw paymentProviderUnavailable('支付账号与部署环境不匹配')
+  if (selected.settings.provider !== name || selected.environment !== (config.recharge.mode === 'live' ? 'live' : 'sandbox')) throw paymentProviderUnavailable('支付账号与部署环境不匹配', 'configuration_error')
   return selected
 }
 export async function paymentRevision(name: PaymentProviderName, revisionId: string) {

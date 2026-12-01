@@ -1,0 +1,209 @@
+import { createHash, randomBytes } from 'node:crypto'
+import type { NextFunction, Request, Response } from 'express'
+import { Prisma, type SupportTicket } from '@prisma/client'
+import { conflict, forbidden, notFound } from '../../lib/httpError.js'
+import { prisma } from '../../lib/prisma.js'
+import { isAccountBanned } from '../accountGovernance/status.js'
+import { merchantCapabilities } from '../merchantGovernance/lifecycle.js'
+import type { SupportNotificationType } from '../notifications/dispatcher.js'
+import { notifySupport, type Tx } from './core.js'
+import { MAX_MERCHANT_STAFF, STAFF_INVITE_TTL_MS } from './schema.js'
+
+export type MerchantMember = {
+  userId: number
+  merchantId: number
+  merchantName: string
+  ownerUserId: number
+  memberRole: 'owner' | 'staff'
+  canRead: boolean
+  canWrite: boolean
+}
+
+/**
+ * Owner or active staff, re-read on every request: removal and shop status
+ * changes take effect immediately, nothing is cached in the JWT.
+ */
+export async function resolveMerchantMember(userId: number): Promise<MerchantMember | null> {
+  const owned = await prisma.merchant.findUnique({ where: { userId }, select: { id: true, name: true, status: true, userId: true } })
+  const merchant = owned ?? (
+    await prisma.merchantStaff.findFirst({
+      where: { userId, status: 'active' },
+      select: { merchant: { select: { id: true, name: true, status: true, userId: true } } },
+    })
+  )?.merchant
+  if (!merchant) return null
+  // The owner's ban suspends every member, as it does the owner's own shop.
+  const capabilities = merchantCapabilities(merchant.status, await isAccountBanned(merchant.userId))
+  return {
+    userId,
+    merchantId: merchant.id,
+    merchantName: merchant.name,
+    ownerUserId: merchant.userId,
+    memberRole: owned ? 'owner' : 'staff',
+    canRead: capabilities.includes('history.read'),
+    canWrite: capabilities.includes('orders.existing.write'),
+  }
+}
+
+/** `any`: membership alone, so staff can always leave a shop whatever its state. */
+export function requireMerchantMember(access: 'any' | 'read' | 'write' | 'owner') {
+  return async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const member = await resolveMerchantMember(req.user!.userId)
+      if (!member) throw forbidden('你不是任何店铺的成员')
+      if (access !== 'any' && !member.canRead) throw forbidden('店铺当前不可处理订单会话')
+      if (access === 'write' && !member.canWrite) throw forbidden('店铺当前不可处理订单会话')
+      if (access === 'owner' && member.memberRole !== 'owner') throw forbidden('只有店主可以管理客服')
+      res.locals.merchantMember = member
+      next()
+    } catch (err) {
+      next(err)
+    }
+  }
+}
+
+export const memberOf = (res: Response) => res.locals.merchantMember as MerchantMember
+
+/** Owner plus active staff: the merchant side of every conversation of this shop. */
+export async function merchantMemberIds(db: Tx | typeof prisma, merchantId: number) {
+  const merchant = await db.merchant.findUniqueOrThrow({ where: { id: merchantId }, select: { userId: true } })
+  const staff = await db.merchantStaff.findMany({ where: { merchantId, status: 'active' }, select: { userId: true } })
+  return [merchant.userId, ...staff.map((s) => s.userId)]
+}
+
+/**
+ * Merchant-side recipients: the assignee when there is one, otherwise the owner
+ * and every active staff member. The actor never notifies themself.
+ */
+export async function notifyMerchantSide(
+  tx: Tx,
+  ticket: SupportTicket,
+  type: SupportNotificationType,
+  messageId: number,
+  options: { actorUserId?: number | null; everyone?: boolean; owner?: boolean } = {},
+) {
+  const members = await merchantMemberIds(tx, ticket.merchantId!)
+  // `owner`: the assignee plus the owner, who stays informed of platform involvement.
+  const recipients = options.everyone
+    ? members
+    : options.owner
+      ? [members[0], ticket.assigneeUserId]
+      : ticket.assigneeUserId ? [ticket.assigneeUserId] : members
+  for (const userId of new Set(recipients)) {
+    if (!userId || userId === options.actorUserId || userId === ticket.requesterUserId) continue
+    await notifySupport(tx, ticket, type, { userId, role: 'merchant' }, messageId)
+  }
+}
+
+// Every staff mutation of one shop runs under this lock; the Merchant row is
+// deliberately not locked so order flows (Order → Merchant FOR SHARE) never wait on it.
+async function lockMerchantStaff(tx: Tx, merchantId: number) {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`merchant-staff:${merchantId}`}, 0))`
+}
+
+const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
+
+export async function createInvite(member: MerchantMember) {
+  const token = randomBytes(32).toString('hex')
+  const expiresAt = new Date(Date.now() + STAFF_INVITE_TTL_MS)
+  const invite = await prisma.merchantStaffInvite.create({
+    data: { merchantId: member.merchantId, tokenHash: hashToken(token), createdByUserId: member.userId, expiresAt },
+  })
+  return { id: invite.id, token, expiresAt }
+}
+
+export async function revokeInvite(member: MerchantMember, inviteId: number) {
+  const revoked = await prisma.merchantStaffInvite.updateMany({
+    where: { id: inviteId, merchantId: member.merchantId, usedAt: null, revokedAt: null },
+    data: { revokedAt: new Date() },
+  })
+  if (revoked.count === 0) throw notFound('邀请不存在或已失效')
+}
+
+export async function listStaff(member: MerchantMember) {
+  const now = new Date()
+  const [staff, invites] = await Promise.all([
+    prisma.merchantStaff.findMany({
+      where: { merchantId: member.merchantId, status: 'active' },
+      select: { id: true, createdAt: true, user: { select: { id: true, email: true, nickname: true } } },
+      orderBy: { id: 'asc' },
+    }),
+    prisma.merchantStaffInvite.findMany({
+      where: { merchantId: member.merchantId, usedAt: null, revokedAt: null, expiresAt: { gt: now } },
+      select: { id: true, createdAt: true, expiresAt: true },
+      orderBy: { id: 'desc' },
+    }),
+  ])
+  return { staff, invites, limit: MAX_MERCHANT_STAFF }
+}
+
+/** Members the conversation can be assigned to; staff only see nicknames of their colleagues. */
+export async function assignableMembers(member: MerchantMember) {
+  const ids = await merchantMemberIds(prisma, member.merchantId)
+  const users = await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, nickname: true, email: true } })
+  return users.map((u) => ({
+    id: u.id,
+    nickname: u.nickname,
+    email: member.memberRole === 'owner' ? u.email : null,
+    role: u.id === member.ownerUserId ? 'owner' : 'staff',
+  }))
+}
+
+export async function acceptInvite(userId: number, token: string) {
+  const user = await prisma.user.findUniqueOrThrow({
+    where: { id: userId },
+    select: { role: true, emailVerified: true, merchant: { select: { id: true } } },
+  })
+  if (user.role === 'admin') throw conflict('管理员不能成为商家客服')
+  if (user.merchant) throw conflict('已开店的账号不能成为其他店铺的客服')
+  try {
+    return await prisma.$transaction(async (tx) => {
+      const invite = await tx.merchantStaffInvite.findUnique({ where: { tokenHash: hashToken(token) }, select: { merchantId: true } })
+      if (!invite) throw conflict('邀请链接无效或已失效')
+      await lockMerchantStaff(tx, invite.merchantId)
+      // Atomic claim: an expired, revoked or already-used invite never matches.
+      const claimed = await tx.$queryRaw<Array<{ id: number }>>`
+        UPDATE "MerchantStaffInvite" SET "usedAt" = now(), "usedByUserId" = ${userId}
+        WHERE "tokenHash" = ${hashToken(token)} AND "usedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > now()
+        RETURNING "id"`
+      if (claimed.length === 0) throw conflict('邀请链接无效或已失效')
+      if (await tx.merchantStaff.findFirst({ where: { userId, status: 'active' }, select: { id: true } }))
+        throw conflict('你已经是某家店铺的客服，请先退出')
+      const count = await tx.merchantStaff.count({ where: { merchantId: invite.merchantId, status: 'active' } })
+      if (count >= MAX_MERCHANT_STAFF) throw conflict(`每家店铺最多 ${MAX_MERCHANT_STAFF} 名客服`)
+      const invitedBy = await tx.merchantStaffInvite.findUniqueOrThrow({ where: { id: claimed[0].id }, select: { createdByUserId: true } })
+      await tx.merchantStaff.create({ data: { merchantId: invite.merchantId, userId, invitedByUserId: invitedBy.createdByUserId } })
+      const merchant = await tx.merchant.findUniqueOrThrow({ where: { id: invite.merchantId }, select: { id: true, name: true } })
+      return { merchantId: merchant.id, merchantName: merchant.name }
+    })
+  } catch (err) {
+    // Two shops racing for the same user: the partial unique index decides.
+    if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw conflict('你已经是某家店铺的客服，请先退出')
+    throw err
+  }
+}
+
+/** Removal and leaving take effect on the next request and drop the member's open assignments. */
+async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereInput, actorUserId: number) {
+  await prisma.$transaction(async (tx) => {
+    await lockMerchantStaff(tx, merchantId)
+    const row = await tx.merchantStaff.findFirst({ where: { ...where, merchantId, status: 'active' } })
+    if (!row) throw notFound('客服不存在')
+    await tx.merchantStaff.update({
+      where: { id: row.id },
+      data: { status: 'revoked', revokedAt: new Date(), revokedByUserId: actorUserId },
+    })
+    await tx.supportTicket.updateMany({
+      where: { merchantId, channel: 'merchant', assigneeUserId: row.userId, status: { not: 'closed' } },
+      data: { assigneeUserId: null },
+    })
+  })
+}
+
+export const removeStaff = (member: MerchantMember, staffId: number) =>
+  revokeStaff(member.merchantId, { id: staffId }, member.userId)
+
+export async function leaveShop(member: MerchantMember) {
+  if (member.memberRole !== 'staff') throw conflict('店主不能退出自己的店铺')
+  await revokeStaff(member.merchantId, { userId: member.userId }, member.userId)
+}

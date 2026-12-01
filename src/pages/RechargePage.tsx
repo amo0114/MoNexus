@@ -20,6 +20,8 @@ export default function RechargePage() {
   const rawOrder = params.get('order')
   const orderParam = isRechargeOrderId(rawOrder) ? rawOrder : null
   const history = params.get('history') === '1'
+  const rawSwitch = params.get('switchFrom')
+  const switchSourceId = isRechargeOrderId(rawSwitch) ? rawSwitch : null
   const [sessionOrderId] = useState(() => {
     const pending = peekPendingOrder()
     if (!isRechargeOrderId(pending)) return null
@@ -27,8 +29,9 @@ export default function RechargePage() {
     if (!orderParam && history) return null
     return pending
   })
-  const orderId = orderParam ?? sessionOrderId
-  const returnTo = parseSafeProductReturnTo(params.get('returnTo')) ?? (orderId ? readRechargeReturnTo(orderId) : null)
+  const orderId = orderParam ?? (switchSourceId ? null : sessionOrderId)
+  const previousOrderId = orderId ?? switchSourceId
+  const returnTo = parseSafeProductReturnTo(params.get('returnTo')) ?? (previousOrderId ? readRechargeReturnTo(previousOrderId) : null)
   const resumePayment = Boolean(sessionOrderId && orderId === sessionOrderId) || hasApprovalReturnParams(params)
 
   return (
@@ -36,7 +39,10 @@ export default function RechargePage() {
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h1 className="font-heading text-2xl font-bold text-[var(--color-text)]">积分充值</h1>
-          <p className="text-sm text-[var(--color-text-muted)] mt-1">到账以本页订单状态为准，不会根据跳转参数显示成功。</p>
+          <p className="text-sm text-[var(--color-text-muted)] mt-1">
+            到账以本页订单状态为准，不会根据跳转参数显示成功。
+            <Link to="/support/new?category=recharge" className="text-[var(--color-primary)] font-semibold hover:underline" data-testid="recharge-contact-platform">充值遇到问题</Link>
+          </p>
         </div>
         {!orderId && (
           <Link
@@ -55,7 +61,7 @@ export default function RechargePage() {
       ) : history ? (
         <RechargeHistory />
       ) : (
-        <RechargeCheckout returnTo={returnTo} />
+        <RechargeCheckout key={switchSourceId ?? 'checkout'} returnTo={returnTo} switchSourceId={switchSourceId} />
       )}
     </div>
   )

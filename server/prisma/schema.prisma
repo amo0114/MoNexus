@@ -87,6 +87,11 @@ model User {
   passwordResetTokens          PasswordResetToken[]
   emailVerificationTokens      EmailVerificationToken[]
   reviews                      Review[]
+  reviewHelpfulVotes           ReviewHelpfulVote[]
+  submittedReviewReports       ReviewReport[] @relation("ReviewReporter")
+  resolvedReviewReports        ReviewReport[] @relation("ReviewResolver")
+  reviewModerationActions      ReviewModerationAction[]
+  reviewRateLimitBuckets       ReviewRateLimitBucket[]
   announcementsCreated         Announcement[]                @relation("AnnouncementCreatedBy")
   announcementReceipts         AnnouncementReceipt[]
   idempotencyRecords           IdempotencyRecord[]
@@ -179,6 +184,15 @@ model User {
   commercialRevisions  OfferCommercialRevision[]
   exportJobs           AdminExportJob[]
   integrityIssues      WalletIntegrityIssue[]
+  supportTicketsRequested SupportTicket[]        @relation("SupportTicketRequester")
+  supportTicketsAssigned  SupportTicket[]        @relation("SupportTicketAssignee")
+  supportTicketMessages   SupportTicketMessage[]
+  banAppealTokens         BanAppealToken[]
+  merchantStaffRoles      MerchantStaff[]        @relation("MerchantStaffMember")
+  merchantStaffInvited    MerchantStaff[]        @relation("MerchantStaffInviter")
+  merchantStaffRevoked    MerchantStaff[]        @relation("MerchantStaffRevoker")
+  merchantInvitesCreated  MerchantStaffInvite[]  @relation("MerchantInviteCreator")
+  merchantInvitesUsed     MerchantStaffInvite[]  @relation("MerchantInviteUser")
 
   @@index([createdAt, id])
   @@index([lastLoginAt, id])
@@ -363,6 +377,7 @@ model Merchant {
   settlements    Settlement[]
   deliveryFiles  DeliveryFile[]
   webhookConfigs MerchantWebhookConfig[]
+  reviewReplies ReviewMerchantReply[]
 
   // ── FND-CMI-001 back-relations ──
   categoryApplications CategoryApplication[]
@@ -374,6 +389,9 @@ model Merchant {
   applications              MerchantApplicationRevision[]
   lifecycleEvents           MerchantLifecycleEvent[]
   inventoryBatches          InventoryBatch[]
+  supportTickets            SupportTicket[]
+  staff                     MerchantStaff[]
+  staffInvites              MerchantStaffInvite[]
 }
 
 // P7b：商家自动开通 webhook 配置（版本化）。轮换/撤销 = 旧行置 revoked +
@@ -677,6 +695,7 @@ model Product {
   sales            Int      @default(0) // >= 0; 历史成功下单/交付计数，退款不回退，不能用作净成交额
   ratingAvg        Decimal  @default(0) @db.Decimal(2, 1) // ratingCount=0 时无意义，前端显示「暂无评分」
   ratingCount      Int      @default(0)
+  ratingSum        BigInt   @default(0)
   // DEPRECATED (SPEC-MERCH-001 D-MERCH-01): legacy column retained only as a
   // no-op. No write path may set it and no public ranking/display may read it.
   isHot            Boolean  @default(false)
@@ -937,7 +956,163 @@ model Review {
   order   Order   @relation(fields: [orderId], references: [id])
   updatedAt DateTime @default(now()) @updatedAt
 
+  isAnonymous          Boolean                 @default(false)
+  tagCodes             ReviewTagCode[]         @default([])
+  helpfulCount         Int                     @default(0)
+  contentVersion       Int                     @default(1)
+  version              Int                     @default(1)
+  moderationReasonCode ReviewModerationReason?
+  moderatedAt          DateTime?
+
+  followUp      ReviewFollowUp?
+  merchantReply ReviewMerchantReply?
+  helpfulVotes  ReviewHelpfulVote[]
+  reports       ReviewReport[]
+  actions       ReviewModerationAction[]
+
   @@index([productId, status, createdAt])
+}
+
+enum ReviewTagCode {
+  fast_delivery
+  stable_use
+  as_described
+  responsive_support
+  good_value
+  unstable_experience
+  not_as_described
+  slow_response
+}
+
+enum ReviewReportReason {
+  secret_or_privacy
+  spam
+  abuse
+  false_or_irrelevant
+  other
+}
+
+enum ReviewModerationReason {
+  secret_or_privacy
+  spam_or_ad
+  abusive_or_harassment
+  false_or_irrelevant
+  policy_violation
+  mistake_or_appeal
+  legacy_unspecified
+}
+
+enum ReviewTarget {
+  review
+  follow_up
+  merchant_reply
+}
+
+enum ReviewReportStatus {
+  pending
+  dismissed
+  actioned
+}
+
+enum ReviewModerationActionKind {
+  hide
+  restore
+}
+
+enum ReviewRateLimitScope {
+  text
+  report
+  vote
+}
+
+model ReviewFollowUp {
+  reviewId             Int                     @id
+  text                 String
+  status               String                  @default("visible")
+  contentVersion       Int                     @default(1)
+  version              Int                     @default(1)
+  createdAt            DateTime                @default(now())
+  moderationReasonCode ReviewModerationReason?
+  moderatedAt          DateTime?
+  review               Review                  @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+}
+
+model ReviewMerchantReply {
+  reviewId             Int                     @id
+  merchantId           Int
+  text                 String
+  status               String                  @default("visible")
+  editableUntil        DateTime
+  editedAt             DateTime?
+  contentVersion       Int                     @default(1)
+  version              Int                     @default(1)
+  createdAt            DateTime                @default(now())
+  moderationReasonCode ReviewModerationReason?
+  moderatedAt          DateTime?
+  review               Review                  @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  merchant             Merchant                @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+}
+
+model ReviewHelpfulVote {
+  reviewId  Int
+  userId    Int
+  createdAt DateTime @default(now())
+  review    Review   @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@id([reviewId, userId])
+}
+
+model ReviewReport {
+  id                   Int                     @id @default(autoincrement())
+  reviewId             Int
+  reporterUserId       Int
+  target               ReviewTarget
+  targetContentVersion Int
+  reasonCode           ReviewReportReason
+  note                 String?
+  status               ReviewReportStatus      @default(pending)
+  createdAt            DateTime                @default(now())
+  resolvedByUserId     Int?
+  resolvedAt           DateTime?
+  resolutionReasonCode ReviewModerationReason?
+  moderationActionId   Int?
+  review               Review                  @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  reporter             User                    @relation("ReviewReporter", fields: [reporterUserId], references: [id], onDelete: Restrict)
+  resolver             User?                   @relation("ReviewResolver", fields: [resolvedByUserId], references: [id], onDelete: Restrict)
+  moderationAction     ReviewModerationAction? @relation(fields: [moderationActionId], references: [id], onDelete: Restrict)
+
+  @@unique([reviewId, target, targetContentVersion, reporterUserId])
+  @@index([reviewId, status, createdAt, id])
+}
+
+model ReviewModerationAction {
+  id                   Int                        @id @default(autoincrement())
+  reviewId             Int
+  target               ReviewTarget
+  targetContentVersion Int
+  fromVersion          Int
+  toVersion            Int
+  action               ReviewModerationActionKind
+  reasonCode           ReviewModerationReason
+  note                 String?
+  actorUserId          Int
+  createdAt            DateTime                   @default(now())
+  review               Review                     @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  actor                User                       @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  reports              ReviewReport[]
+
+  @@unique([reviewId, target, toVersion])
+}
+
+model ReviewRateLimitBucket {
+  userId      Int
+  scope       ReviewRateLimitScope
+  windowStart DateTime
+  used        Int
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, scope])
 }
 
 model InventoryItem {
@@ -1040,6 +1215,7 @@ model Order {
   review         Review?
   settlement     Settlement?
   afterSalesCases OrderAfterSalesCase[]
+  supportTickets SupportTicket[]
   pointLogs      PointLog[]
   statusEvents   OrderStatusEvent[]
   inventoryLogs  InventoryLog[]
@@ -1971,6 +2147,7 @@ model StoredObject {
 
   provider StorageProviderConfig? @relation(fields: [providerConfigId], references: [id], onDelete: SetNull)
 
+  supportAttachment SupportTicketAttachment?
   videoAssets ProductVideoAsset[] @relation("VideoObject")
   posterAssets ProductVideoAsset[] @relation("VideoPoster")
 
@@ -2577,7 +2754,17 @@ model RechargeSuggestedAmount {
   @@index([policyId, sortOrder])
 }
 
+model RechargeProviderMaintenance {
+  provider  String   @id
+  enabled   Boolean  @default(false)
+  endsAt    DateTime?
+  version   Int      @default(0)
+  updatedBy Int
+  updatedAt DateTime @updatedAt
+}
+
 model RechargeQuote {
+  switchFromOrderId String? @db.Uuid
   providerCredentialRevisionId String? @db.Uuid
   providerCredentialRevision IntegrationConfigRevision? @relation(fields: [providerCredentialRevisionId], references: [id], onDelete: Restrict)
   id                      String    @id @default(uuid()) @db.Uuid
@@ -2653,6 +2840,8 @@ model RechargeOrder {
   credit            RechargeCredit?
   refund            RechargeRefund?
   creditTask        RechargeCreditTask?
+  switchTo          RechargePaymentSwitch? @relation("RechargeSwitchSource")
+  switchFrom        RechargePaymentSwitch? @relation("RechargeSwitchSuccessor")
   disputes          PaymentDispute[]
   limitReservations RechargeLimitReservation[]
   reconciliationItems ReconciliationItem[]
@@ -2660,6 +2849,13 @@ model RechargeOrder {
   @@index([userId, createdAt])
   @@index([status, creditedAt, updatedAt])
   @@index([provider, providerAccountKey, status])
+}
+
+model RechargePaymentSwitch {
+  sourceOrderId    String @id @db.Uuid
+  successorOrderId String @unique @db.Uuid
+  source           RechargeOrder @relation("RechargeSwitchSource", fields: [sourceOrderId], references: [id], onDelete: Restrict)
+  successor        RechargeOrder @relation("RechargeSwitchSuccessor", fields: [successorOrderId], references: [id], onDelete: Restrict)
 }
 
 model PaymentIntent {
@@ -2697,6 +2893,7 @@ model PaymentAttempt {
   actionPayload               String?
   lastErrorCode               String?
   lastErrorSafeMessage        String?
+  terminalEvidence            Json?
   expectedProviderAmountMinor BigInt
   createdAt                   DateTime  @default(now())
   updatedAt                   DateTime  @updatedAt
@@ -3221,6 +3418,8 @@ model AccountBan {
   user             User      @relation("BanSubject", fields: [userId], references: [id], onDelete: Restrict)
   creator          User?     @relation("BanCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
   releaser         User?     @relation("BanReleaser", fields: [releasedByUserId], references: [id], onDelete: Restrict)
+  appealTicket     SupportTicket?
+  appealTokens     BanAppealToken[]
 
   @@index([userId, createdAt, id])
   @@index([releasedAt, expiresAt])
@@ -3426,4 +3625,152 @@ model PaymentRuntimeAccount {
   identity Json
   createdAt DateTime @default(now())
   @@unique([provider, providerAccountKey])
+}
+
+// add-support-tickets-platform：工单只承载对话、分派与计时，不改订单、资金、封禁或商家状态。
+// requesterRole / merchantId 在创建时固化；工单与消息不提供删除。
+model SupportTicket {
+  id                 Int       @id @default(autoincrement())
+  ticketNo           String    @unique
+  channel            String    @default("platform") // platform
+  requesterUserId    Int
+  requesterRole      String // user | merchant
+  merchantId         Int?
+  orderId            Int?
+  category           String
+  subject            String
+  status             String    @default("open") // open | waiting_requester | resolved | closed
+  priority           String    @default("normal") // normal | high
+  assigneeUserId     Int?
+  firstResponseDueAt DateTime
+  firstRespondedAt   DateTime?
+  lastActivityAt     DateTime  @default(now())
+  resolvedAt         DateTime?
+  closedAt           DateTime?
+  closeReason        String? // requester_confirmed | requester_withdrawn | admin_closed | auto_after_resolved
+  accountBanId       String?   @unique @db.Uuid // ban_appeal only: one appeal per ban
+  appealOutcome      String? // upheld | released
+  // channel=merchant only. One open conversation per (order, buyer) is enforced by the
+  // partial unique index SupportTicket_one_open_conversation_per_order, which lives only
+  // in the migration (Prisma cannot express WHERE indexes; drift exemption as Offer.isDefault).
+  escalatedAt         DateTime?
+  escalatedByRole     String? // user | merchant | system
+  platformRespondedAt DateTime?
+  requestKey         String
+  requestHash        String    @db.Char(64)
+  version            Int       @default(0)
+  createdAt          DateTime  @default(now())
+  updatedAt          DateTime  @updatedAt
+
+  requester   User                      @relation("SupportTicketRequester", fields: [requesterUserId], references: [id], onDelete: Restrict)
+  assignee    User?                     @relation("SupportTicketAssignee", fields: [assigneeUserId], references: [id], onDelete: Restrict)
+  merchant    Merchant?                 @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  order       Order?                    @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  accountBan  AccountBan?               @relation(fields: [accountBanId], references: [id], onDelete: Restrict)
+  messages    SupportTicketMessage[]
+  attachments SupportTicketAttachment[]
+
+  @@unique([requesterUserId, requestKey])
+  @@index([status, firstResponseDueAt])
+  @@index([assigneeUserId, status])
+  @@index([requesterUserId, status, createdAt])
+  @@index([status, resolvedAt])
+  @@index([channel, escalatedAt])
+}
+
+model SupportTicketMessage {
+  id           Int      @id @default(autoincrement())
+  ticketId     Int
+  authorUserId Int? // system 事件为空
+  authorRole   String // user | merchant | admin | system
+  kind         String // message | event
+  visibility   String // public | internal（内部备注仅管理员可见）
+  body         String
+  eventCode    String?
+  requestKey   String?
+  requestHash  String?  @db.Char(64)
+  createdAt    DateTime @default(now())
+
+  ticket      SupportTicket             @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+  author      User?                     @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+  attachments SupportTicketAttachment[]
+
+  @@unique([authorUserId, requestKey])
+  @@index([ticketId, createdAt, id])
+}
+
+// 私有桶对象，键 support-attachments/<uuid>.<ext>；未引用扫描按前缀识别遗留对象。
+model SupportTicketAttachment {
+  id             Int      @id @default(autoincrement())
+  ticketId       Int
+  messageId      Int
+  storedObjectId Int      @unique
+  objectKey      String   @unique
+  mimeType       String
+  size           Int
+  createdAt      DateTime @default(now())
+
+  ticket       SupportTicket        @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+  message      SupportTicketMessage @relation(fields: [messageId], references: [id], onDelete: Restrict)
+  storedObject StoredObject         @relation(fields: [storedObjectId], references: [id], onDelete: Restrict)
+
+  @@index([messageId])
+  @@index([ticketId])
+}
+
+/// Scoped credential for a banned account: reaches /api/ban-appeal only. Raw token is never stored.
+model BanAppealToken {
+  id           Int       @id @default(autoincrement())
+  userId       Int
+  // Bound to the ban it was issued for: a later ban of the same account needs a new login.
+  accountBanId String    @db.Uuid
+  tokenHash    String    @unique
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  createdAt    DateTime  @default(now())
+
+  user       User       @relation(fields: [userId], references: [id], onDelete: Restrict)
+  accountBan AccountBan @relation(fields: [accountBanId], references: [id], onDelete: Restrict)
+
+  @@index([userId, expiresAt])
+}
+
+/// Order-conversation staff of a merchant. Staff keep role=user; at most one active
+/// row per user (partial unique MerchantStaff_one_active_per_user, migration only).
+model MerchantStaff {
+  id              Int       @id @default(autoincrement())
+  merchantId      Int
+  userId          Int
+  status          String    @default("active") // active | revoked
+  invitedByUserId Int
+  createdAt       DateTime  @default(now())
+  revokedAt       DateTime?
+  revokedByUserId Int?
+
+  merchant  Merchant @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  user      User     @relation("MerchantStaffMember", fields: [userId], references: [id], onDelete: Restrict)
+  invitedBy User     @relation("MerchantStaffInviter", fields: [invitedByUserId], references: [id], onDelete: Restrict)
+  revokedBy User?    @relation("MerchantStaffRevoker", fields: [revokedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([merchantId, status])
+  @@index([userId, status])
+}
+
+/// One-time staff invite; only the token hash is stored.
+model MerchantStaffInvite {
+  id              Int       @id @default(autoincrement())
+  merchantId      Int
+  tokenHash       String    @unique
+  createdByUserId Int
+  expiresAt       DateTime
+  usedAt          DateTime?
+  usedByUserId    Int?
+  revokedAt       DateTime?
+  createdAt       DateTime  @default(now())
+
+  merchant  Merchant @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  createdBy User     @relation("MerchantInviteCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  usedBy    User?    @relation("MerchantInviteUser", fields: [usedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([merchantId, createdAt])
 }

@@ -1,3 +1,4 @@
+import RechargeOrderLinks from './RechargeOrderLinks'
 import { useEffect, useState } from 'react'
 import { Copy, Scale } from 'lucide-react'
 import {
@@ -395,6 +396,7 @@ export default function AdminReconciliation() {
                                     </button>
                                   </div>
                                 )}
+                                <RechargeOrderLinks order={ri} />
                               </div>
                             </td>
                             <td data-label="平台状态 vs 渠道状态">

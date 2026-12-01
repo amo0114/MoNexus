@@ -27,6 +27,7 @@ export const createQuoteSchema = z.object({
   currency: z.enum(RECHARGE_CURRENCIES),
   amountMinor: amountMinorSchema,
   amountSource: z.enum(AMOUNT_SOURCES),
+  switchFromOrderId: z.string().uuid().optional(),
   provider: z.enum(PAYMENT_PROVIDER_NAMES),
   paymentMethod: z.string().trim().min(1).max(64),
 })

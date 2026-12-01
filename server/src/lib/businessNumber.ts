@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 const alphabet = '0123456789ABCDEFGHJKMNPQRSTVWXYZ'
 /** Internal keys and provider order references are deliberately unaffected. */
-export function businessNumber(prefix: 'MN' | 'MNSB' | 'MNAS', createdAt = new Date()) {
+export function businessNumber(prefix: 'MN' | 'MNSB' | 'MNAS' | 'MNTK', createdAt = new Date()) {
   const day = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',

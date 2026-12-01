@@ -1,7 +1,22 @@
 import api from './client'
 import type { RechargeRefund } from './recharge'
 
-export interface AdminRechargeOrder {
+export interface AdminLinkedRechargeOrder {
+  id: string
+  status: string
+  provider: string
+  paymentMethod: string
+  paidAt: string | null
+  creditedAt: string | null
+  creditId: string | null
+}
+
+export interface AdminRechargeOrderLinks {
+  switchFrom?: AdminLinkedRechargeOrder | null
+  switchTo?: AdminLinkedRechargeOrder | null
+}
+
+export interface AdminRechargeOrder extends AdminRechargeOrderLinks {
   orderId: string
   userId: number
   status: string
@@ -72,7 +87,7 @@ export interface AdminPaymentDispute {
   } | null
 }
 
-export interface AdminReconItem {
+export interface AdminReconItem extends AdminRechargeOrderLinks {
   id: string
   providerEntryKey: string
   rechargeOrderId: string | null

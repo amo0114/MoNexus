@@ -29,7 +29,9 @@ import {
   setReferralSuspensionSchema,
   voidAbuseRewardSchema,
 } from './schema.js'
-import { adminReviewsQuerySchema } from '../reviews/schema.js'
+import {
+  adminReviewsQuerySchema, adminReviewReportsQuerySchema, moderateReviewBodySchema, resolveReviewReportsBodySchema, reviewIdParamsSchema,
+} from '../reviews/schema.js'
 import { createProductV2Schema, patchProductContentSchema, draftOfferV2WriteSchema } from '../catalog/productV2Schema.js'
 import { guestEligibilityActionSchema } from './guestEligibilitySchema.js'
 import {
@@ -61,11 +63,13 @@ import { platformReport } from '../traffic/controller.js'
 import { recommendationReport } from '../recommendationEvents/routes.js'
 import { reportQuerySchema } from '../recommendationEvents/schema.js'
 import { trafficQuerySchema } from '../traffic/schema.js'
+import { supportAdminRoutes } from '../support/routes.js'
 
 const router = Router()
 
 router.use(authenticate, requireActiveUser, requireAdmin, requireAdminMfa)
 router.use(governanceAdminRoutes)
+router.use('/support-tickets', supportAdminRoutes)
 
 // T-CAT-BE-004（D-CAT-12/13）：新 Offer-first 路径的 URL 参数。
 const adminOfferParamSchema = z.object({
@@ -256,7 +260,10 @@ router.get('/logs', controller.logs)
 
 // Review moderation
 router.get('/reviews', validate({ query: adminReviewsQuerySchema }), controller.listReviews)
-router.delete('/reviews/:id', validate({ params: idParamSchema }), controller.removeReview)
+router.get('/reviews/:id/reports', validate({ params: reviewIdParamsSchema, query: adminReviewReportsQuerySchema }), controller.listReviewReports)
+router.post('/reviews/:id/moderation', validate({ params: reviewIdParamsSchema, body: moderateReviewBodySchema }), controller.moderateReview)
+router.post('/reviews/:id/reports/resolve', validate({ params: reviewIdParamsSchema, body: resolveReviewReportsBodySchema }), controller.resolveReviewReports)
+router.delete('/reviews/:id', validate({ params: reviewIdParamsSchema }), controller.removeReview)
 
 // Merchant management
 router.get('/merchants', validate({ query: listMerchantsQuerySchema }), controller.listMerchants)
