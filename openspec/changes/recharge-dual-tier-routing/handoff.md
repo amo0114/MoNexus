@@ -1,50 +1,63 @@
 # Handoff: recharge-dual-tier-routing
 
 - Spec / 契约：[proposal.md](proposal.md)、[design.md](design.md)、[路由规格](specs/recharge-payment-routing/spec.md)、[tasks.md](tasks.md)、[Stripe 微信规格](../stripe-wechat-pay/specs/stripe-wechat-pay/spec.md)。
-- 审查记录：Antigravity（Gemini）评审阶段 0，Owner 批准四处补强及阶段 1–4 实施。
+- 审查记录：Antigravity（Gemini）完成阶段 0 评审。Owner 批准四项补强及阶段 1–4。阶段 5 独立审查待启动。
 - 写入负责人：GPT（Codex，`gpt-6.2-sol`）。更新日期 2026-12-01。
 - 分支 / worktree：`feat/recharge-dual-tier-routing` / `/root/projects/worktrees/monexus-recharge-dual-tier`。
-- Base：`origin/develop@e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5`。阶段 0 审查快照为本文件的首次提交，使用 `git log -1 --format=%H --diff-filter=A -- openspec/changes/recharge-dual-tier-routing/handoff.md` 定位。校验针对该提交的规划产物。
-- 隔离资源：仅使用上述 worktree。阶段 0 未分配测试库、端口或容器。实施前按 [工作流 §3](../../../docs/agent-workflow.md#3-worktree-与环境隔离) 另行登记。
+- Base：`origin/develop@e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5`。完整已验证代码范围为 `e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5..249213ddeb3d10ea2347d974cfc2f8b30d85b0b0`。阶段 5 审查范围的 HEAD 为随后的 Handoff 资料提交。可用 `git rev-parse HEAD` 对照交付时给出的完整 SHA。
+- 隔离资源：PostgreSQL 16.15 容器 `monexus-recharge-dual-tier-tests`，专属可丢弃库 `monexus_test_recharge_dual_tier`，仅监听 `127.0.0.1:43173`。浏览器前端 `43171`，受控 Express API `43172`。后端定向测试、`verify:quick`（含后端测试）与 E2E 按此顺序串行使用同一库。
 
 ## 已完成
 
-- 依据 Owner 2026-12-01 的决定起草 V1 路由、开关 C、切换与测试契约。本提交包括四份新规划产物、OpenSpec scaffold 和本交接。
-- 在仍开放的 `stripe-wechat-pay` change 中同步微信入口场景，保留渠道方式、最低额与商户版本绑定，以及历史付款确认和退款场景。两份 change 严格校验退出码均为 0。
-- 对照 [充值规格](../../../docs/specs/recharge-payment-platform-v1.md) §5.2、§7.1、§8、§10、§12、[运行时配置 §2C](../../../docs/specs/runtime-settings-phase2.md#2c支付账号与配置版本)、[充值模块契约](../../../server/src/modules/recharge/README.md) 和 [管理模块契约](../../../server/src/modules/admin/README.md)，以基线代码及 [VMQFox 运维说明](../../../docs/operations/vmqfox-runbook.md) 复核。差异见下。
+- `2002abd86141c2c22963daf1e5ef431cf5f799f7` 起草阶段 0 并同步 Stripe 微信入口。`933826d8716159c4a135de5e0ac7ee48ba12b0eb` 写入四项获批补强，提交前两份严格校验退出码均为 0。
+- `a4e9ab768416377ee16bdbb80975bcbdc387a689` 实现维护、金额路由、确定失败证据、幂等完结和关联切换。人工恢复在写事件及执行两个事务内复检关联订单。同步 OpenAPI、模块说明和运维说明。
+- 同一提交完成买家三品牌入口、主动选择、维护回落及提额、未知结果恢复和后台维护。浏览器用例真实执行后台维护和买家报价／建单，VMQFox 与 Stripe 渠道接口使用受控 fixture，Stripe 收银台跳转由浏览器拦截至测试页面。
+- `249213ddeb3d10ea2347d974cfc2f8b30d85b0b0` 补齐不可解析时间偏移的拒绝和已确认 VMQFox 配置拒绝后的重新报价。代码提交对应下表最终验证。
 
 ## 待完成
 
-- 实施获批的补强，包括确定拒绝的证据和幂等完结、来源及后继顺序锁定、两处人工恢复复检及补充交互。
-- 由当前 GPT 线程继续 [tasks.md](tasks.md) 的阶段 1–4，再交 Gemini 全新独立会话对固定 SHA 终审。
+- Antigravity（Gemini）使用全新独立会话进行阶段 5 固定 SHA 终审。
+- 根据独立审查结论处理发现。PR、CI 与发布由 Owner 的后续授权推进。
 
 ## 已批准的设计决策
 
-- Owner 2026-12-01 确定同品牌满额重叠默认 VMQFox，可主动选择或安全切换至 Stripe。三主入口加更多选项，更新 Stripe 微信入口说明，V1 和开关 C 同批交付。见 [proposal.md](proposal.md#what-changes)。
-- Owner 2026-12-01 确定方案 1A。GPT 全栈单写，Antigravity 负责阶段 0 规格与交互评审及后续独立终审。本轮授权限阶段 0 的本地提交，实施待 Owner 批准。
+- Owner 2026-12-01 确定同品牌满额优先 VMQFox、三主入口加更多选项、同步 Stripe 微信入口说明、V1 与开关 C 同批交付。见 [proposal.md](proposal.md#what-changes)。
+- Owner 2026-12-01 确定 GPT 全栈单写、Antigravity 阶段 0 评审与阶段 5 独立终审，并批准确定失败证据及幂等完结、固定锁顺序、人工恢复两次复查和补充交互。见 [design.md](design.md)。
 
 ## 风险与阻断
 
-- [报价请求 OpenAPI](../../../docs/superpowers/specs/monexus-api-openapi.json) 的 `POST /api/recharge/quotes` provider 枚举漏 `vmqfox`，而 [请求 schema](../../../server/src/modules/recharge/schema.ts) 已采用包含该值的渠道枚举。阶段 1 对齐契约。本轮保留存量文件。
-- [运行时配置 §2C](../../../docs/specs/runtime-settings-phase2.md#2c支付账号与配置版本) 开头的「没有凭据版本」描述的是实施前状态。基线 [Prisma schema](../../../server/prisma/schema.prisma) 已有报价、订单、attempt、event 的版本引用。方案遵循同节的不可变版本、停收与历史处理约束。
-- [充值规格 §8.5](../../../docs/specs/recharge-payment-platform-v1.md#85-取消过期与迟到支付) 对已有终态 attempt 要求查询确认，[现有建单](../../../server/src/modules/recharge/orderLifecycle.ts) 的确定创建失败分支会在远端支付引用为空时直接释放额度，并使用较宽的 HTTP 4xx 分类。阶段 0 草案要求有明确未创建远端付款的证据才走早期失败路径，已存在远端付款仍须确认不可支付终态。Owner 已批准使用显式「监控端状态异常」作为创建前拒绝证据，并要求未知报文按未知恢复。缺少证据时按未知恢复。
-- 重点评审维护提交与建单的事务顺序、Stripe 不支持已选品牌时的提示，以及来源／后继曾发生异常迟到支付时人工恢复的防重复校验。
+- VMQFox 首次调用的明确监控离线拒绝可证明这次请求未创建付款。同一远端键先收到超时或已有并发恢复，再收到离线拒绝时，原结果仍按未知处理并保留额度。见 [orderLifecycle.ts](../../../server/src/modules/recharge/orderLifecycle.ts) 及定向测试。
+- [OpenAPI](../../../docs/superpowers/specs/monexus-api-openapi.json) 已补齐 `vmqfox` 并对修改的充值及维护契约验证 OAS 3.0.3。全文件扫描发现基线已有 27 处缺少 `type` 的 `nullable: true` 和 9 处 `$ref` sibling，当前与基线的位置及类型集合完全相同。
+- 重点复核来源／后继的关联锁顺序、迟到成功、人工防双补发及首次确定拒绝与重放的竞态。
 
 ## 验证记录
 
-以下 `openspec` 使用 `OPENSPEC_TELEMETRY=0` 和固定版本 `2.1.0`，可执行文件为 `$HOME/.local/openspec-2.1.0/node_modules/.bin/openspec`。
+除另有标注，均在干净的代码提交 `249213ddeb3d10ea2347d974cfc2f8b30d85b0b0` 通过。使用现有 Node 22.23.1 和 npm 10，后端构建用 `NODE_OPTIONS=--max-old-space-size=4096`，避免默认 Node 堆耗尽。
 
-| 命令 | 结果（退出码） | revision |
-| --- | --- | --- |
-| `openspec --version` | 0，输出 2.1.0 | 阶段 0 工具版本 |
-| `openspec validate recharge-dual-tier-routing --strict` | 0 | 阶段 0 规格产物 |
-| `openspec validate stripe-wechat-pay --strict` | 0 | 阶段 0 规格产物 |
+| 命令 | 退出码与结果 |
+| --- | --- |
+| `npm --prefix server run db:migrate:deploy` | 0，专属 PostgreSQL 16 空库成功应用全部 132 条迁移。该命令在 `a4e9ab768416377ee16bdbb80975bcbdc387a689` 运行，最终代码提交通过 `verify:quick` 再次执行确认无待应用迁移 |
+| `npm --prefix server run db:generate` | 0，包含在最终 `verify:quick` |
+| `npm --prefix server test -- --reporter=verbose src/__tests__/recharge-user-api.test.ts src/__tests__/recharge-concurrency.test.ts src/__tests__/payment-runtime-settings.test.ts src/__tests__/recharge-events-credit.test.ts src/__tests__/openapi-contract.test.ts src/__tests__/recharge-payment-routing.test.ts src/__tests__/recharge-reconcile-resolution.test.ts src/modules/payment/providers/vmqfox/vmqfox.test.ts` | 0，8 文件 137 项通过 |
+| `npm test -- src/pages/RechargePage.test.tsx src/styles/tailwindVarOpacity.test.ts src/components/admin/VmqfoxMaintenancePanel.test.tsx` | 0，3 文件 36 项通过 |
+| `NODE_OPTIONS=--max-old-space-size=4096 npm --prefix server run build` | 0 |
+| `npm run build` | 0，输出既有分包体积提示 |
+| `npm run test:architecture` | 0，22 项通过 |
+| `npm run check:architecture` | 0 |
+| `npm run check:migrations` | 0，2 项通过及历史迁移检查通过 |
+| `npm run verify:quick` | 0，后端直接变更 2 文件 65 项，前端受影响 13 文件 101 项 |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:43171 RECHARGE_E2E_API_PORT=43172 npm run e2e -- e2e/recharge-payment-routing.spec.ts --workers=1 --retries=0 --trace=off` | 0，Chromium 1 项通过 |
+| `openspec validate recharge-dual-tier-routing --strict` | 0，阶段 4 规划产物 |
+| `openspec validate stripe-wechat-pay --strict` | 0，阶段 4 规划产物 |
+| `git diff --check origin/develop..HEAD` | 0 |
+
+专属测试库通过 `TEST_DATABASE_URL` 与 `DATABASE_URL` 显式指定。运行 `verify:quick` 时，在 PATH 前放置仅拦截该脚本三条 Docker 引导命令的临时包装，避免创建默认库。包装检查专属库连通，脚本继续执行实际迁移及测试。默认阈值识别到 275 个受影响的后端文件，按脚本规则执行直接变更的 2 个文件。前端浏览器使用 `npm run dev -- --host 127.0.0.1 --port 43171 --strictPort`。
 
 ## 未运行 / 无法验证
 
-- 业务测试、构建、迁移、E2E、真实渠道和 CI 均未运行。当前授权范围只覆盖规划产物和严格格式校验。
-- 规格审批与独立代码终审待对应阶段完成。
+- 后端全量、完整 E2E 套件、GitHub CI 和真实三方收付款未运行。定向 E2E 验证实际应用到受控 Stripe 跳转，不涉及真实渠道资金。
+- OpenAPI 全文件遗留格式问题及独立审查结论见上。
 
 ## 下一步
 
-在本次规格补强提交上开始阶段 1，实现维护持久化与接口契约。
+Antigravity 在全新会话读取本交接、已批准规格和 `base..head` 固定差异，执行阶段 5 独立审查。
