@@ -6,12 +6,12 @@ async function main() {
     || !decodeURIComponent(db.pathname).includes('monexus_test')) throw new Error('Expected a local disposable test database')
 
   const { randomUUID } = await import('node:crypto')
-  const { app } = await import('../../server/src/app.js')
-  const { config } = await import('../../server/src/config/index.js')
-  const { prisma } = await import('../../server/src/lib/prisma.js')
-  const { api, authHeader, createTestUser, loginAs } = await import('../../server/src/__tests__/helpers.js')
-  const { stripeProvider } = await import('../../server/src/modules/payment/providers/stripe/index.js')
-  const { vmqfoxProvider } = await import('../../server/src/modules/payment/providers/vmqfox/index.js')
+  const { app } = await import('../app.js')
+  const { config } = await import('../config/index.js')
+  const { prisma } = await import('../lib/prisma.js')
+  const { api, authHeader, createTestUser, loginAs } = await import('./helpers.js')
+  const { stripeProvider } = await import('../modules/payment/providers/stripe/index.js')
+  const { vmqfoxProvider } = await import('../modules/payment/providers/vmqfox/index.js')
 
   Object.assign(config.recharge, {
     mode: 'live', acceptNewOrders: true, enabledCurrencies: ['CNY'],

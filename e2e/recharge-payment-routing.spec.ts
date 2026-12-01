@@ -23,7 +23,7 @@ test('VMQFox maintenance routes a full WeChat recharge to Stripe Checkout', asyn
   test.setTimeout(60_000)
   page.setDefaultTimeout(12_000)
   if (!baseURL) throw new Error('Recharge routing requires the Playwright frontend URL')
-  const child = fork(fileURLToPath(new URL('./fixtures/recharge-routing-server.ts', import.meta.url)), {
+  const child = fork(fileURLToPath(new URL('../server/src/__tests__/rechargeRoutingE2eFixture.ts', import.meta.url)), {
     cwd: fileURLToPath(new URL('../server', import.meta.url)),
     execArgv: ['--import', new URL('../server/node_modules/tsx/dist/loader.mjs', import.meta.url).href],
     stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
