@@ -245,8 +245,8 @@ describe('RechargePage', () => {
       authEpoch: 1,
     })
     getRechargeConfig.mockImplementation(async (currency: string) => configFor(currency as 'CNY' | 'USD'))
-    createRechargeQuote.mockImplementation(async (body: { amountMinor: string; currency: string }) =>
-      quote(body.amountMinor, body.currency),
+    createRechargeQuote.mockImplementation(async (body: { amountMinor: string; currency: string; provider: string; paymentMethod: string }) =>
+      ({ ...quote(body.amountMinor, body.currency), provider: body.provider, paymentMethod: body.paymentMethod }),
     )
     createRechargeOrder.mockReset()
     getRechargeOrder.mockReset()
@@ -502,13 +502,116 @@ describe('RechargePage', () => {
     )
     renderAt('/recharge')
     await readyCheckout()
-    expect(screen.getByRole('button', { name: 'Stripe · 银行卡' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '微信支付' })).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Stripe · 微信支付' }))
+    expect(screen.getByRole('button', { name: '银行卡' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '微信支付', exact: true })).toBeInTheDocument()
     await user.click(screen.getByTestId('recharge-suggested-1000'))
+    await waitFor(() => expect(createRechargeQuote).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'vmqfox', paymentMethod: 'wechat', amountMinor: '1000' }),
+    ))
+    await user.click(screen.getByText('更多支付选项'))
+    await user.click(screen.getByRole('button', { name: /Stripe · 微信支付/ }))
     await waitFor(() => expect(createRechargeQuote).toHaveBeenLastCalledWith(
       expect.objectContaining({ provider: 'stripe', paymentMethod: 'wechat_pay', amountMinor: '1000' }),
     ))
+  })
+
+  it('routes a full amount to Stripe WeChat during maintenance and requests explicit confirmation after a top-up', async () => {
+    const user = userEvent.setup()
+    getRechargeConfig.mockImplementation(async (currency: 'CNY' | 'USD') => configFor(currency, {
+      effectiveMinAmountMinor: '5000',
+      vmqfoxMaintenance: { active: true, endsAt: null },
+      providers: [{ provider: 'stripe', paymentMethods: [method('card', { minimumAmountMinor: '5000' }), method('wechat_pay', { minimumAmountMinor: '5000' })] }],
+    }))
+    renderAt('/recharge')
+    await readyCheckout()
+    const input = screen.getByTestId('recharge-amount-custom')
+    await user.type(input, '5')
+    expect(screen.getByTestId('recharge-maintenance')).toBeVisible()
+    await user.click(screen.getByRole('button', { name: /调整至 ¥50.00，改用 Stripe/ }))
+    expect(input).toHaveValue('50.00')
+    expect(createRechargeOrder).not.toHaveBeenCalled()
+    await waitFor(() => expect(screen.getByTestId('recharge-pay')).toBeEnabled())
+  })
+
+  it('shows maintenance instead of the general empty state when VMQ was the only path', async () => {
+    getRechargeConfig.mockImplementation(async (currency: 'CNY' | 'USD') => configFor(currency, {
+      providers: [], effectiveMinAmountMinor: null, vmqfoxMaintenance: { active: true, endsAt: null },
+    }))
+    renderAt('/recharge')
+    await readyCheckout()
+    expect(screen.getByTestId('recharge-maintenance')).toBeVisible()
+    expect(screen.queryByTestId('recharge-no-provider')).not.toBeInTheDocument()
+    expect(screen.getByTestId('recharge-pay')).toBeDisabled()
+  })
+
+  it('offers a fresh small-amount retry after an offline rejection', async () => {
+    const user = userEvent.setup()
+    getRechargeConfig.mockImplementation(async (currency: 'CNY' | 'USD') => configFor(currency, {
+      providers: [
+        { provider: 'vmqfox', paymentMethods: [method('wechat')] },
+        { provider: 'stripe', paymentMethods: [method('wechat_pay', { minimumAmountMinor: '5000' })] },
+      ],
+    }))
+    createRechargeQuote.mockImplementation(async body => ({
+      ...quote(body.amountMinor, body.currency), provider: body.provider, paymentMethod: body.paymentMethod,
+      quoteId: `quote-${createRechargeQuote.mock.calls.length}`,
+    }))
+    const failure = apiError('PAYMENT_PROVIDER_UNAVAILABLE')
+    Object.assign(failure.response.data.error, { details: [
+      { field: 'reason', message: 'monitor_offline' }, { field: 'orderId', message: ORDER_ID },
+    ] })
+    createRechargeOrder.mockRejectedValue(failure)
+    renderAt('/recharge')
+    await readyCheckout()
+    const input = screen.getByTestId('recharge-amount-custom')
+    await user.type(input, '5')
+    const pay = screen.getByTestId('recharge-pay')
+    await waitFor(() => expect(pay).toBeEnabled())
+    await user.click(pay)
+    expect(input).toHaveValue('5')
+    expect(screen.getByRole('button', { name: /调整至 ¥50.00/ })).toBeVisible()
+    await user.click(await screen.findByRole('button', { name: '重新发起' }))
+    await waitFor(() => expect(pay).toBeEnabled())
+    await user.click(pay)
+    expect(createRechargeOrder.mock.calls[1][0]).not.toBe(createRechargeOrder.mock.calls[0][0])
+    expect(createRechargeOrder.mock.calls[1][1]).not.toBe(createRechargeOrder.mock.calls[0][1])
+  })
+
+  it('refreshes a disabled path once and keeps the selected brand when no same-brand option remains', async () => {
+    const user = userEvent.setup()
+    const stripe = { provider: 'stripe', paymentMethods: [method('card')] }
+    const vmq = { provider: 'vmqfox', paymentMethods: [method('wechat')] }
+    getRechargeConfig.mockImplementation(async (currency: 'CNY' | 'USD') => configFor(currency, { providers: [vmq, stripe] }))
+    const failed = apiError('PAYMENT_PROVIDER_UNAVAILABLE')
+    Object.assign(failed.response.data.error, { details: [{ field: 'reason', message: 'provider_disabled' }] })
+    createRechargeQuote.mockRejectedValueOnce(failed)
+    renderAt('/recharge')
+    await readyCheckout()
+    await user.click(screen.getByRole('button', { name: '微信支付', exact: true }))
+    await user.type(screen.getByTestId('recharge-amount-custom'), '50')
+    await waitFor(() => expect(getRechargeConfig.mock.calls.filter(([currency]) => currency === 'CNY')).toHaveLength(2))
+    expect(createRechargeQuote).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('recharge-pay')).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: '银行卡', exact: true }))
+    await waitFor(() => expect(createRechargeQuote).toHaveBeenLastCalledWith(expect.objectContaining({ provider: 'stripe', paymentMethod: 'card' })))
+  })
+
+  it('opens a bound Stripe quote from an eligible payment result and preserves its return target', async () => {
+    const user = userEvent.setup()
+    getRechargeConfig.mockImplementation(async (currency: 'CNY' | 'USD') => configFor(currency, {
+      providers: [{ provider: 'stripe', paymentMethods: [method('wechat_pay')] }],
+    }))
+    getRechargeOrder.mockResolvedValue(order('failed', {
+      provider: 'vmqfox', paymentMethod: 'wechat', totalPoints: '501',
+      stripeSwitch: { eligible: true, paymentMethod: 'wechat_pay', successorOrderId: null },
+    }))
+    renderAt(`/recharge?order=${ORDER_ID}&returnTo=%2Fproduct%2F42`)
+    await user.click(await screen.findByRole('button', { name: '改用 Stripe' }))
+    await waitFor(() => expect(createRechargeQuote).toHaveBeenCalledWith(expect.objectContaining({
+      switchFromOrderId: ORDER_ID, provider: 'stripe', paymentMethod: 'wechat_pay',
+    })))
+    expect(await screen.findByText('获得积分已变化，请核对新报价后确认。')).toBeVisible()
+    expect(createRechargeOrder).not.toHaveBeenCalled()
   })
 
   it('lets a buyer return to an unpaid Stripe Checkout Session', async () => {
@@ -542,7 +645,7 @@ describe('RechargePage', () => {
     }))
     renderAt('/recharge')
     await readyCheckout()
-    await user.click(screen.getByRole('button', { name: '支付宝 · 表单支付' }))
+    await user.click(screen.getByRole('button', { name: '支付宝' }))
     await user.type(screen.getByTestId('recharge-amount-custom'), '10.00')
     await waitFor(() => expect(screen.getByTestId('recharge-pay')).not.toBeDisabled())
     await user.click(screen.getByTestId('recharge-pay'))
@@ -647,8 +750,8 @@ describe('RechargePage', () => {
     )
     renderAt('/recharge')
     await readyCheckout()
-    expect(screen.getByRole('button', { name: '微信支付' })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '支付宝支付' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '微信支付', exact: true })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '支付宝' })).toBeInTheDocument()
     expect(screen.queryByText(/VMQFox/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/\bwechat\b/i)).not.toBeInTheDocument()
   })

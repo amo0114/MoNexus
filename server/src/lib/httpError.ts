@@ -405,8 +405,10 @@ export function rechargeQuoteChanged(message = '充值报价已变化，请重�
   return new HttpError(409, 'RECHARGE_QUOTE_CHANGED', message)
 }
 
-export function paymentProviderUnavailable(message = '支付渠道暂不可用') {
-  return new HttpError(503, 'PAYMENT_PROVIDER_UNAVAILABLE', message)
+export type ProviderUnavailableReason = 'monitor_offline' | 'maintenance' | 'provider_disabled' | 'configuration_error'
+
+export function paymentProviderUnavailable(message = '支付渠道暂不可用', reason?: ProviderUnavailableReason) {
+  return new HttpError(503, 'PAYMENT_PROVIDER_UNAVAILABLE', message, reason ? [{ field: 'reason', message: reason }] : undefined)
 }
 
 export function paymentMethodUnavailable(message = '当前支付方式不可用') {

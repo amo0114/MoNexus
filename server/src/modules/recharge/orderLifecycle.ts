@@ -1,3 +1,8 @@
+import type { Prisma } from '@prisma/client'
+import { matchesStripePaymentIdentity } from '../payment/providers/stripe/checkoutIdentity.js'
+import { VmqfoxCreateRejected } from '../payment/providers/vmqfox/availability.js'
+import { lockRechargeOrder } from '../../lib/rechargeOrderLocks.js'
+import { validateSwitchSource } from './paymentSwitch.js'
 import { prisma } from '../../lib/prisma.js'
 import { config } from '../../config/index.js'
 import { conflict, HttpError, notFound, paymentStateUnknown, rechargeQuoteChanged, rechargeQuoteExpired } from '../../lib/httpError.js'
@@ -28,6 +33,7 @@ function buyerReturnUrl(orderId: string): string {
 const OPEN_ORDER = ['created', 'pending_payment'] as const
 const CLOSING_ORDER = ['cancelled', 'expired', 'failed', 'closure_pending'] as const
 const OPEN_INTENT = ['requires_method', 'processing'] as const
+const VMQ_CREATE_STARTED = 'VMQ_CREATE_STARTED'
 
 type OrderWithAttempts = {
   providerCredentialRevisionId?: string | null
@@ -51,6 +57,7 @@ type OrderWithAttempts = {
       providerPaymentId: string | null
       providerOrderId: string | null
       requestIdempotencyKey: string
+      expectedProviderAmountMinor: bigint
     }>
   } | null
 }
@@ -77,35 +84,57 @@ async function provisionExistingOrder(order: OrderWithAttempts) {
   await persistProviderCreate(order, intent, attempt)
 }
 
-function isDeterministicCreateFailure(error: unknown): boolean {
+function isDeterministicCreateFailure(provider: string, error: unknown): boolean {
+  if (provider === 'vmqfox') return error instanceof VmqfoxCreateRejected
   return error instanceof HttpError
     && error.status >= 400
     && error.status < 500
     && error.code !== 'PAYMENT_STATE_UNKNOWN'
 }
 
-async function failUncreatedPayment(orderId: string, intentId: string, attemptId: string, error: unknown) {
-  await prisma.$transaction(async tx => {
-    const rows = await tx.$queryRaw<Array<{ status: string }>>`
-      SELECT "status" FROM "RechargeOrder" WHERE "id" = ${orderId}::uuid FOR UPDATE`
-    if (!rows[0] || ['paid', 'credited', 'refund_pending', 'refunded'].includes(rows[0].status)) return
-    await tx.paymentAttempt.updateMany({
-      where: { id: attemptId, status: 'created', providerPaymentId: null },
+async function failUncreatedPayment(order: OrderWithAttempts, intentId: string, attemptId: string, error: unknown) {
+  return prisma.$transaction(async tx => {
+    await lockRechargeOrder(tx, order.id)
+    const current = await tx.rechargeOrder.findUnique({ where: { id: order.id }, select: { status: true } })
+    if (!current || !['created', 'pending_payment', 'closure_pending'].includes(current.status)) return false
+    await tx.$queryRaw`SELECT "id" FROM "PaymentIntent" WHERE "id" = ${intentId}::uuid FOR UPDATE`
+    const failed = await tx.paymentAttempt.updateMany({
+      where: {
+        id: attemptId, status: 'created', providerPaymentId: null,
+        ...(order.provider === 'vmqfox' ? { lastErrorCode: VMQ_CREATE_STARTED } : {}),
+      },
       data: {
         status: 'failed',
         completedAt: new Date(),
         lastErrorCode: error instanceof HttpError ? error.code : 'PAYMENT_FAILED',
+        ...(error instanceof VmqfoxCreateRejected
+          ? { terminalEvidence: { kind: 'create_rejected', reason: error.reason } } : {}),
       },
     })
+    if (failed.count !== 1) return false
     await tx.paymentIntent.updateMany({
       where: { id: intentId, status: { in: [...OPEN_INTENT] } },
       data: { status: 'failed', activeAttemptId: null },
     })
-    await tx.rechargeOrder.updateMany({
-      where: { id: orderId, status: { in: ['created', 'pending_payment', 'closure_pending'] } },
+    await tx.rechargeOrder.update({
+      where: { id: order.id },
       data: { status: 'failed', cancelledAt: new Date() },
     })
-    await releaseLimitReservations(tx, orderId)
+    await releaseLimitReservations(tx, order.id)
+
+    // The build transaction associates its claim before provisioning can run.
+    // Lock that claim so an expired claimant cannot invalidate completion.
+    const claims = await tx.$queryRaw<Array<{ key: string; claimToken: string }>>`
+      SELECT "key", "claimToken" FROM "RechargeIdempotencyRecord"
+      WHERE "userId" = ${order.userId} AND "scope" = 'create_order'
+        AND "resultId" = ${order.id} AND "status" = 'processing'
+      FOR UPDATE`
+    for (const { key, claimToken } of claims) {
+      await completeRechargeIdempotencyClaim(tx, {
+        userId: order.userId, scope: 'create_order', key, claimToken, resultId: order.id,
+      })
+    }
+    return true
   }, TX)
 }
 
@@ -153,6 +182,23 @@ async function persistProviderCreate(
   if (attempt.status !== 'created') return
 
   const provider = await resolveHistoricalProvider(asProviderName(order.provider), order.providerCredentialRevisionId)
+  // A refusal proves this invocation did not create a payment. A repeat
+  // after a timeout or crash cannot establish that about the prior invocation.
+  let firstVmqCreate = false
+  if (order.provider === 'vmqfox') {
+    const pending = { id: attempt.id, status: 'created', providerPaymentId: null }
+    const started = await prisma.paymentAttempt.updateMany({
+      where: { ...pending, lastErrorCode: null },
+      data: { lastErrorCode: VMQ_CREATE_STARTED },
+    })
+    firstVmqCreate = started.count === 1
+    if (!firstVmqCreate) {
+      const recovering = await prisma.paymentAttempt.updateMany({
+        where: pending, data: { lastErrorCode: 'PAYMENT_STATE_UNKNOWN' },
+      })
+      if (!recovering.count) return
+    }
+  }
   let created
   try {
     created = await provider.createPayment({
@@ -168,13 +214,23 @@ async function persistProviderCreate(
       returnUrl: buyerReturnUrl(order.id),
     })
   } catch (error) {
-    if (isDeterministicCreateFailure(error)) {
-      await failUncreatedPayment(order.id, intent.id, attempt.id, error)
-    } else {
-      await prisma.paymentAttempt.updateMany({
-        where: { id: attempt.id, status: 'created', providerPaymentId: null },
-        data: { lastErrorCode: 'PAYMENT_STATE_UNKNOWN' },
-      })
+    const provenRefusal = isDeterministicCreateFailure(order.provider, error)
+      && (order.provider !== 'vmqfox' || firstVmqCreate)
+    if (provenRefusal && await failUncreatedPayment(order, intent.id, attempt.id, error)) {
+      if (error instanceof VmqfoxCreateRejected) {
+        throw new HttpError(error.status, error.code, error.message,
+          [...(error.details ?? []), { field: 'orderId', message: order.id }])
+      }
+      throw error
+    }
+    await prisma.paymentAttempt.updateMany({
+      where: { id: attempt.id, status: 'created', providerPaymentId: null },
+      data: { lastErrorCode: 'PAYMENT_STATE_UNKNOWN' },
+    })
+    if (order.provider === 'vmqfox') {
+      throw new HttpError(409, 'PAYMENT_STATE_UNKNOWN', '支付结果暂未知，请查看原订单', [
+        { field: 'orderId', message: order.id },
+      ])
     }
     throw error
   }
@@ -291,7 +347,9 @@ export async function createOrder(userId: number, quoteId: string, idempotencyKe
     assertOrderMatchesCurrentMode(existing)
     return finishCreateOrder(userId, existing)
   }
-  const existingByQuote = await loadOrderByQuote(userId, quoteId)
+  const existingByQuote = claim.resultId
+    ? await loadOwnedOrder(userId, claim.resultId)
+    : await loadOrderByQuote(userId, quoteId)
   const sameKeyRecovery = claim.kind === 'in_flight' || (claim.kind === 'claimed' && claim.takeover)
   if (existingByQuote && sameKeyRecovery) {
     assertOrderMatchesCurrentMode(existingByQuote)
@@ -330,6 +388,7 @@ export async function createOrder(userId: number, quoteId: string, idempotencyKe
         adminSandbox: boolean
         expiresAt: Date
         consumedAt: Date | null
+        switchFromOrderId: string | null
       }>>`
         SELECT * FROM "RechargeQuote" WHERE "id" = ${quoteId}::uuid FOR UPDATE`
 
@@ -345,6 +404,16 @@ export async function createOrder(userId: number, quoteId: string, idempotencyKe
       if (policy.status !== 'active') throw rechargeQuoteChanged()
 
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`monexus:integration:payment:${providerName}`}))`
+      if (quote.switchFromOrderId) {
+        await lockRechargeOrder(tx, quote.switchFromOrderId)
+        const existingId = await validateSwitchSource(tx, quote.switchFromOrderId, userId, quote)
+        if (existingId) {
+          await completeRechargeIdempotencyClaim(tx, {
+            userId, scope: 'create_order', key: idempotencyKey, claimToken: claim.claimToken, resultId: existingId,
+          })
+          return { kind: 'existing' as const, existingId }
+        }
+      }
       const resolved = await resolveCapabilities({
         providerName,
         currency: quote.currency as RechargeCurrency,
@@ -409,6 +478,11 @@ export async function createOrder(userId: number, quoteId: string, idempotencyKe
           expiresAt,
         },
       })
+      if (quote.switchFromOrderId) {
+        await tx.rechargePaymentSwitch.create({
+          data: { sourceOrderId: quote.switchFromOrderId, successorOrderId: order.id },
+        })
+      }
       const intent = await tx.paymentIntent.create({
         data: {
           rechargeOrderId: order.id,
@@ -453,10 +527,19 @@ export async function createOrder(userId: number, quoteId: string, idempotencyKe
         })
       }
 
-      return { order, intent, attempt }
+      const associated = await tx.rechargeIdempotencyRecord.updateMany({
+        where: { userId, scope: 'create_order', key: idempotencyKey, claimToken: claim.claimToken, status: 'processing' },
+        data: { resultId: order.id },
+      })
+      if (associated.count !== 1) throw rechargeIdempotencyInFlight()
+      return { kind: 'created' as const, order, intent, attempt }
     }, TX)
     orderCommitted = true
 
+    if (created.kind === 'existing') {
+      const existing = await loadOwnedOrder(userId, created.existingId)
+      return finishCreateOrder(userId, existing)
+    }
     return finishCreateOrder(userId, {
       ...created.order,
       paymentIntent: {
@@ -569,9 +652,21 @@ async function confirmProviderClosure(
     return { status: 'closure_pending' as const, released: false }
   }
 
+  const samePayment = order.provider === 'stripe'
+    ? matchesStripePaymentIdentity(payable, queried)
+    : payable.providerPaymentId === queried.providerPaymentId
+  const terminal = queried.status === 'failed' || queried.status === 'cancelled'
+  const verified = terminal && samePayment && queried.providerAccountKey === order.providerAccountKey
+    && queried.currency === order.currency
+    && (order.provider !== 'vmqfox' || (queried.amountMinor === payable.expectedProviderAmountMinor
+      && queried.quotedAmountMinor === order.amountMinor && queried.quotedPaymentMethod === order.paymentMethod))
+  if (order.provider === 'vmqfox' && !verified) return { status: 'closure_pending' as const, released: false }
   await finalizeClosedOrder(order, terminalStatus, {
     attemptId: payable.id,
     attemptStatus: queried.status,
+    terminalEvidence: verified ? {
+      kind: 'provider_terminal', providerPaymentId: payable.providerPaymentId, state: queried.immutableStateVersion,
+    } : undefined,
   })
   return { status: terminalStatus, released: true }
 }
@@ -579,18 +674,22 @@ async function confirmProviderClosure(
 async function finalizeClosedOrder(
   order: OrderWithAttempts,
   terminalStatus: Extract<RechargeOrderStatus, 'cancelled' | 'expired'>,
-  attempt?: { attemptId: string; attemptStatus: string },
+  attempt?: { attemptId: string; attemptStatus: string; terminalEvidence?: Prisma.InputJsonObject },
 ) {
   await prisma.$transaction(async tx => {
     const rows = await tx.$queryRaw<Array<{ id: string; status: string }>>`
       SELECT "id", "status" FROM "RechargeOrder" WHERE "id" = ${order.id}::uuid FOR UPDATE`
     const locked = rows[0]
     if (!locked) return
-    if (locked.status === 'paid' || locked.status === 'credited') return
+    if (['paid', 'credited', 'refund_pending', 'refunded', 'reconcile_required'].includes(locked.status)) return
+    if (order.paymentIntent) {
+      const intentId = order.paymentIntent.id
+      await tx.$queryRaw`SELECT "id" FROM "PaymentIntent" WHERE "id" = ${intentId}::uuid FOR UPDATE`
+    }
     if (attempt) {
       await tx.paymentAttempt.updateMany({
         where: { id: attempt.attemptId },
-        data: { status: attempt.attemptStatus, completedAt: new Date() },
+        data: { status: attempt.attemptStatus, completedAt: new Date(), terminalEvidence: attempt.terminalEvidence },
       })
     }
     if (locked.status !== 'cancelled' && locked.status !== 'expired' && locked.status !== 'failed') {

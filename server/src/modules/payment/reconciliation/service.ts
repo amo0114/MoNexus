@@ -1,3 +1,4 @@
+import { lockAndCheckRelatedOrder } from '../../../lib/rechargeOrderLocks.js'
 import { reconciliationPaymentSelection } from '../providers/runtime.js'
 import { randomUUID } from 'node:crypto'
 import { conflict, notFound, paymentRefundNotSupported } from '../../../lib/httpError.js'
@@ -577,6 +578,9 @@ export async function resolveReconcileRequiredOrder(input: {
     actorUserId: input.actorUserId,
   }
   const recorded = await prisma.$transaction(async tx => {
+    if (input.action === 'credit' && !await lockAndCheckRelatedOrder(tx, order.id)) {
+      throw conflict('关联充值仍可付款或已入账，无法恢复本单积分')
+    }
     const [locked] = await tx.$queryRaw<Array<{ status: string; updatedAt: Date }>>`
       SELECT "status", "updatedAt" FROM "RechargeOrder" WHERE "id" = ${order.id}::uuid FOR UPDATE`
     if (locked?.status !== 'reconcile_required' || locked.updatedAt.getTime() !== order.updatedAt.getTime()) {

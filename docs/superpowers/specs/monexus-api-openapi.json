@@ -4320,6 +4320,233 @@
           }
         }
       },
+      "RechargeRoutingError": {
+        "type": "object",
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": [
+              "code",
+              "message"
+            ],
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "details": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "field",
+                    "message"
+                  ],
+                  "properties": {
+                    "field": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                },
+                "description": "reason 值包括 monitor_offline、maintenance、provider_disabled、configuration_error。orderId 定位调用者自己的订单。"
+              }
+            }
+          }
+        }
+      },
+      "RechargePaymentConfig": {
+        "type": "object",
+        "required": [
+          "currency",
+          "effectiveMinAmountMinor",
+          "providers",
+          "vmqfoxMaintenance"
+        ],
+        "properties": {
+          "currency": {
+            "type": "string",
+            "enum": [
+              "CNY",
+              "USD"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "pricePolicyId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "pricePolicyCode": {
+            "type": "string"
+          },
+          "minAmountMinor": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "maxAmountMinor": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "amountStepMinor": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "dailyLimitMinor": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "monthlyLimitMinor": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "dailyRemainingMinor": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "monthlyRemainingMinor": {
+            "type": "string",
+            "pattern": "^[0-9]+$"
+          },
+          "effectiveMinAmountMinor": {
+            "type": "string",
+            "nullable": true,
+            "pattern": "^[0-9]+$"
+          },
+          "suggestedAmounts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "amountMinor": {
+                  "type": "string",
+                  "pattern": "^[0-9]+$"
+                },
+                "sortOrder": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "providers": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "provider": {
+                  "type": "string"
+                },
+                "paymentMethods": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "paymentMethod",
+                      "effectiveMinAmountMinor",
+                      "effectiveMaxAmountMinor"
+                    ],
+                    "properties": {
+                      "paymentMethod": {
+                        "type": "string"
+                      },
+                      "actionTypes": {
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
+                      },
+                      "supportsBuyerApprovalCapture": {
+                        "type": "boolean"
+                      },
+                      "minimumAmountMinor": {
+                        "type": "string",
+                        "pattern": "^[0-9]+$"
+                      },
+                      "maximumAmountMinor": {
+                        "type": "string",
+                        "nullable": true,
+                        "pattern": "^[0-9]+$"
+                      },
+                      "effectiveMinAmountMinor": {
+                        "type": "string",
+                        "pattern": "^[0-9]+$"
+                      },
+                      "effectiveMaxAmountMinor": {
+                        "type": "string",
+                        "pattern": "^[0-9]+$"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "vmqfoxMaintenance": {
+            "type": "object",
+            "required": [
+              "active",
+              "endsAt"
+            ],
+            "properties": {
+              "active": {
+                "type": "boolean"
+              },
+              "endsAt": {
+                "type": "string",
+                "format": "date-time",
+                "nullable": true
+              }
+            }
+          },
+          "sandboxBalance": {
+            "type": "integer"
+          }
+        }
+      },
+      "VmqfoxMaintenance": {
+        "type": "object",
+        "required": [
+          "enabled",
+          "active",
+          "endsAt",
+          "providerDisabled",
+          "updatedAt",
+          "version"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "providerDisabled": {
+            "type": "boolean"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "RechargeOrder": {
         "type": "object",
         "properties": {
@@ -4351,11 +4578,39 @@
               "stripe",
               "paypal",
               "wechat_pay",
-              "alipay"
+              "alipay",
+              "vmqfox"
             ]
           },
           "paymentMethod": {
             "type": "string"
+          },
+          "stripeSwitch": {
+            "type": "object",
+            "required": [
+              "eligible",
+              "paymentMethod",
+              "successorOrderId"
+            ],
+            "properties": {
+              "eligible": {
+                "type": "boolean"
+              },
+              "paymentMethod": {
+                "type": "string",
+                "nullable": true,
+                "enum": [
+                  "wechat_pay",
+                  "alipay",
+                  null
+                ]
+              },
+              "successorOrderId": {
+                "type": "string",
+                "format": "uuid",
+                "nullable": true
+              }
+            }
           }
         }
       },
@@ -16786,7 +17041,14 @@
         ],
         "responses": {
           "200": {
-            "description": "配置，不含内部 account key"
+            "description": "当前可付款范围及维护状态，不含内部账号身份",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RechargePaymentConfig"
+                }
+              }
+            }
           },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
@@ -16849,11 +17111,17 @@
                       "stripe",
                       "paypal",
                       "wechat_pay",
-                      "alipay"
+                      "alipay",
+                      "vmqfox"
                     ]
                   },
                   "paymentMethod": {
                     "type": "string"
+                  },
+                  "switchFromOrderId": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "同金额、币种及品牌切换所绑定的本人 VMQFox 来源订单"
                   }
                 }
               }
@@ -16876,6 +17144,29 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "description": "充值未开启或来源订单不归调用者"
+          },
+          "409": {
+            "description": "来源订单不符合切换条件，或已有关联订单；已有订单时 details 的 orderId 提供恢复定位",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RechargeRoutingError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "渠道不可用；details 的 reason 为 maintenance、provider_disabled 或 configuration_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RechargeRoutingError"
+                }
+              }
+            }
           }
         }
       }
@@ -16959,6 +17250,26 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "报价、额度、结果未知或渠道确定拒绝。VMQFox 409 的 details 可带 reason（monitor_offline 或 configuration_error）和本人 orderId；可用原请求键重放",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RechargeRoutingError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "渠道不可用；details 的 reason 为 maintenance、provider_disabled 或 configuration_error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RechargeRoutingError"
+                }
+              }
+            }
           }
         }
       }
@@ -24928,6 +25239,104 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/admin/integrations/payments/vmqfox/maintenance": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "要求管理员当前 MFA 会话及 settings.manage。",
+        "summary": "读取 VMQFox 小额通道维护状态",
+        "responses": {
+          "200": {
+            "description": "当前维护设置和生效状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmqfoxMaintenance"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "description": "要求管理员当前 MFA 会话及 settings.manage。",
+        "summary": "设置 VMQFox 小额通道维护",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "enabled",
+                  "expectedVersion"
+                ],
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "endsAt": {
+                    "type": "string",
+                    "format": "date-time",
+                    "nullable": true
+                  },
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 2147483646
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "当前维护设置和生效状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VmqfoxMaintenance"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }

@@ -20,6 +20,8 @@ export default function RechargePage() {
   const rawOrder = params.get('order')
   const orderParam = isRechargeOrderId(rawOrder) ? rawOrder : null
   const history = params.get('history') === '1'
+  const rawSwitch = params.get('switchFrom')
+  const switchSourceId = isRechargeOrderId(rawSwitch) ? rawSwitch : null
   const [sessionOrderId] = useState(() => {
     const pending = peekPendingOrder()
     if (!isRechargeOrderId(pending)) return null
@@ -27,8 +29,9 @@ export default function RechargePage() {
     if (!orderParam && history) return null
     return pending
   })
-  const orderId = orderParam ?? sessionOrderId
-  const returnTo = parseSafeProductReturnTo(params.get('returnTo')) ?? (orderId ? readRechargeReturnTo(orderId) : null)
+  const orderId = orderParam ?? (switchSourceId ? null : sessionOrderId)
+  const previousOrderId = orderId ?? switchSourceId
+  const returnTo = parseSafeProductReturnTo(params.get('returnTo')) ?? (previousOrderId ? readRechargeReturnTo(previousOrderId) : null)
   const resumePayment = Boolean(sessionOrderId && orderId === sessionOrderId) || hasApprovalReturnParams(params)
 
   return (
@@ -58,7 +61,7 @@ export default function RechargePage() {
       ) : history ? (
         <RechargeHistory />
       ) : (
-        <RechargeCheckout returnTo={returnTo} />
+        <RechargeCheckout key={switchSourceId ?? 'checkout'} returnTo={returnTo} switchSourceId={switchSourceId} />
       )}
     </div>
   )

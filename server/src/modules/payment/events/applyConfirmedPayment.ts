@@ -1,3 +1,4 @@
+import { lockAndCheckRelatedOrder } from '../../../lib/rechargeOrderLocks.js'
 import { Prisma } from '@prisma/client'
 import { logger } from '../../../lib/logger.js'
 import { prisma } from '../../../lib/prisma.js'
@@ -295,6 +296,10 @@ async function applyConfirmedPaymentOnce(observationId: string): Promise<ApplyCo
       }
       const intentHint = await tx.paymentIntent.findUnique({ where: { id: attemptHint.paymentIntentId } })
       if (!intentHint) return requireReconciliation('intent_missing', { attemptId: attemptHint.id })
+
+      if (resolution?.action === 'credit' && !await lockAndCheckRelatedOrder(tx, intentHint.rechargeOrderId)) {
+        return { outcome: 'ignored' as const, reason: 'manual_resolution_linked_order' }
+      }
 
       // Lock Order first so Transaction A cannot invert Transaction B / refund.
       const orderRows = await tx.$queryRaw<Array<{

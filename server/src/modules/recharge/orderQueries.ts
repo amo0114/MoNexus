@@ -1,3 +1,5 @@
+import type { Prisma } from '@prisma/client'
+import { canSwitchVmqfoxOrder, stripeMethodForVmqfox } from './paymentSwitch.js'
 import { prisma } from '../../lib/prisma.js'
 import { notFound } from '../../lib/httpError.js'
 import { PAYMENT_ATTEMPT_NON_TERMINAL_STATUSES, type RechargeOrderStatus } from './types.js'
@@ -7,7 +9,7 @@ import { parseStoredAction, publicPaymentAction } from './serialize.js'
 const NON_TERMINAL_ATTEMPT = new Set<string>(PAYMENT_ATTEMPT_NON_TERMINAL_STATUSES)
 
 export function includeAttempts() {
-  return { paymentIntent: { include: { attempts: { orderBy: { createdAt: 'asc' as const } } } } }
+  return { switchTo: true, paymentIntent: { include: { attempts: { orderBy: { createdAt: 'asc' as const } } } } } as const
 }
 
 export async function loadOwnedOrder(userId: number, orderId: string) {
@@ -31,6 +33,7 @@ export function serializeOrder(order: {
   paymentMethod: string
   adminSandbox: boolean
   expiresAt: Date
+  switchTo?: { successorOrderId: string } | null
   paidAt: Date | null
   creditedAt: Date | null
   cancelledAt: Date | null
@@ -45,6 +48,7 @@ export function serializeOrder(order: {
       actionPayload: string | null
       providerPaymentId: string | null
       lastErrorCode: string | null
+      terminalEvidence?: Prisma.JsonValue | null
       expectedProviderAmountMinor: bigint
     }>
   } | null
@@ -71,6 +75,13 @@ export function serializeOrder(order: {
     cancelledAt: order.cancelledAt?.toISOString() ?? null,
     createdAt: order.createdAt.toISOString(),
     action,
+    ...(order.provider === 'vmqfox' ? {
+      stripeSwitch: {
+        eligible: !order.switchTo && canSwitchVmqfoxOrder(order),
+        paymentMethod: stripeMethodForVmqfox(order.paymentMethod),
+        successorOrderId: order.switchTo?.successorOrderId ?? null,
+      },
+    } : {}),
     paymentIntent: order.paymentIntent
       ? { id: order.paymentIntent.id, status: order.paymentIntent.status }
       : null,
