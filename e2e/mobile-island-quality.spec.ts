@@ -38,14 +38,14 @@ async function prepare(page: Page) {
 }
 
 // Imports are served only by the isolated Vite test server; no production hook is added.
-async function notify(page: Page, title: string, subtitle = '') {
-  await page.evaluate(async ({ title, subtitle, modulePath }) => {
+async function notify(page: Page, title: string, subtitle = '', durationMs?: number) {
+  await page.evaluate(async ({ title, subtitle, durationMs, modulePath }) => {
     const { useAppStore } = await import(modulePath)
     useAppStore.getState().triggerIslandActivity({
-      kind: 'notification', priority: 'completion', groupKey: 'quality', title, subtitle,
+      kind: 'notification', priority: 'completion', groupKey: 'quality', title, subtitle, durationMs,
       actionLabel: '查看操作记录', onAction: () => useAppStore.getState().setPointsHistoryOpen(true),
     })
-  }, { title, subtitle, modulePath: '/src/stores/appStore.ts' })
+  }, { title, subtitle, durationMs, modulePath: '/src/stores/appStore.ts' })
 }
 
 for (const width of [320, 390]) {
@@ -60,7 +60,8 @@ for (const width of [320, 390]) {
           document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light')
           document.documentElement.classList.toggle('dark', dark)
         }, dark)
-        await notify(page, '资源调整完成，实际剩余 128 个', `长规格名称${'VeryLongProductNameWithoutSpaces'.repeat(8)}`)
+        // Keep the layout fixture visible through the axe scan and screenshot.
+        await notify(page, '资源调整完成，实际剩余 128 个', `长规格名称${'VeryLongProductNameWithoutSpaces'.repeat(8)}`, testInfo.timeout)
         const panel = page.getByTestId('action-island-notice')
         await expect(panel).toBeVisible()
         await expect(panel).toHaveCSS('opacity', '1')
