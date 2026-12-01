@@ -1,7 +1,7 @@
 # Handoff: recharge-dual-tier-routing
 
 - Spec / 契约：[proposal.md](proposal.md)、[design.md](design.md)、[路由规格](specs/recharge-payment-routing/spec.md)、[tasks.md](tasks.md)、[Stripe 微信规格](../stripe-wechat-pay/specs/stripe-wechat-pay/spec.md)。
-- 审查记录：待 Antigravity（Gemini）评审阶段 0。
+- 审查记录：Antigravity（Gemini）评审阶段 0，Owner 批准四处补强及阶段 1–4 实施。
 - 写入负责人：GPT（Codex，`gpt-6.2-sol`）。更新日期 2026-12-01。
 - 分支 / worktree：`feat/recharge-dual-tier-routing` / `/root/projects/worktrees/monexus-recharge-dual-tier`。
 - Base：`origin/develop@e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5`。阶段 0 审查快照为本文件的首次提交，使用 `git log -1 --format=%H --diff-filter=A -- openspec/changes/recharge-dual-tier-routing/handoff.md` 定位。校验针对该提交的规划产物。
@@ -15,8 +15,8 @@
 
 ## 待完成
 
-- Antigravity（Gemini）评审规格与交互，Owner 批准 OpenSpec。
-- 批准后由当前 GPT 线程继续 [tasks.md](tasks.md) 的阶段 1–4，再交 Gemini 全新独立会话对固定 SHA 终审。
+- 实施获批的补强，包括确定拒绝的证据和幂等完结、来源及后继顺序锁定、两处人工恢复复检及补充交互。
+- 由当前 GPT 线程继续 [tasks.md](tasks.md) 的阶段 1–4，再交 Gemini 全新独立会话对固定 SHA 终审。
 
 ## 已批准的设计决策
 
@@ -27,7 +27,7 @@
 
 - [报价请求 OpenAPI](../../../docs/superpowers/specs/monexus-api-openapi.json) 的 `POST /api/recharge/quotes` provider 枚举漏 `vmqfox`，而 [请求 schema](../../../server/src/modules/recharge/schema.ts) 已采用包含该值的渠道枚举。阶段 1 对齐契约。本轮保留存量文件。
 - [运行时配置 §2C](../../../docs/specs/runtime-settings-phase2.md#2c支付账号与配置版本) 开头的「没有凭据版本」描述的是实施前状态。基线 [Prisma schema](../../../server/prisma/schema.prisma) 已有报价、订单、attempt、event 的版本引用。方案遵循同节的不可变版本、停收与历史处理约束。
-- [充值规格 §8.5](../../../docs/specs/recharge-payment-platform-v1.md#85-取消过期与迟到支付) 对已有终态 attempt 要求查询确认，[现有建单](../../../server/src/modules/recharge/orderLifecycle.ts) 的确定创建失败分支会在远端支付引用为空时直接释放额度，并使用较宽的 HTTP 4xx 分类。阶段 0 草案要求有明确未创建远端付款的证据才走早期失败路径，已存在远端付款仍须确认不可支付终态。请 Antigravity 与 Owner 重点确认这个边界及 VMQFox 离线响应可提供的证据。缺少证据时按未知恢复。
+- [充值规格 §8.5](../../../docs/specs/recharge-payment-platform-v1.md#85-取消过期与迟到支付) 对已有终态 attempt 要求查询确认，[现有建单](../../../server/src/modules/recharge/orderLifecycle.ts) 的确定创建失败分支会在远端支付引用为空时直接释放额度，并使用较宽的 HTTP 4xx 分类。阶段 0 草案要求有明确未创建远端付款的证据才走早期失败路径，已存在远端付款仍须确认不可支付终态。Owner 已批准使用显式「监控端状态异常」作为创建前拒绝证据，并要求未知报文按未知恢复。缺少证据时按未知恢复。
 - 重点评审维护提交与建单的事务顺序、Stripe 不支持已选品牌时的提示，以及来源／后继曾发生异常迟到支付时人工恢复的防重复校验。
 
 ## 验证记录
@@ -47,4 +47,4 @@
 
 ## 下一步
 
-将本文件首次提交的 `base..head` 交 Antigravity 做只读阶段 0 规格与交互评审，评审后提交 Owner 批准。
+在本次规格补强提交上开始阶段 1，实现维护持久化与接口契约。
