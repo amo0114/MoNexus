@@ -124,3 +124,28 @@ Antigravity Round 1 对 `e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5..160f8f038b9fc
 | `git diff --check` 和 `git diff --check 3880953645c48cb2fde52a4d742493db2c10114d..HEAD` | 0 |
 
 本轮按指定范围复验。E2E、`verify:quick`、全量测试和 GitHub CI 未重跑。微信响应由测试夹具提供，未验证真实渠道交易。
+
+## PR #420 CI 修复
+
+按 Owner 授权，将 `origin/develop@c6a313e631d7d0ee547ef68ebcbe3f79a163a8cc` 普通合并到功能分支，合并提交为 `2741d74eece6ca099f8eed464dfaeb522d439c9e`。修复提交为 `046a092ab3e3a9249b8439eaec58a35e8b57048b`。
+
+- 充值路由迁移纳入历史重放排除清单，保留已合入的支持工单迁移。升级测试校验旧行值及新增可空字段。共享的后端测试清理显式清空维护状态和切换关联表。
+- 将 Playwright 受控服务移入 `server/src/__tests__/rechargeRoutingE2eFixture.ts`，更新 fork 路径。夹具文件名不匹配 Vitest 执行规则 `src/**/*.test.ts`。GitHub CodeQL 告警状态以推送后的检查为准。
+
+### 本轮验证
+
+以下代码检查对应修复提交的文件内容。后端 shard、定向迁移重放、Chromium E2E 使用专属容器 `monexus-recharge-dual-tier-tests` 与专属库 `monexus_test_recharge_dual_tier` 串行执行。数据库为 `127.0.0.1:43173`，浏览器前端为 `43171`，夹具 API 为 `43172`。E2E 前重启专属容器并重新应用迁移，结束后容器及临时服务均已停止。
+
+| 命令 | 退出码与结果 |
+| --- | --- |
+| `git fetch origin`、`git merge --no-edit origin/develop` | 均为 0，无合并冲突 |
+| `npm ci --no-audit --no-fund`、`npm --prefix server ci --no-audit --no-fund` | 均为 0，使用合入后的锁文件 |
+| `npm --prefix server run db:generate` | 0 |
+| `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy` | 两次均为 0，各应用 137 条迁移 |
+| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- --shard=3/6` | 0，完整 shard 58 文件、540 项通过，耗时 290.23 秒，零失败 |
+| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/__tests__/recharge-migration-replay.test.ts` | 0，1 文件、3 项通过 |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:43171 RECHARGE_E2E_API_PORT=43172 npm run e2e -- e2e/recharge-payment-routing.spec.ts --workers=1 --retries=0 --trace=off` | 0，Chromium 1/1 |
+| `NODE_OPTIONS=--max-old-space-size=4096 npm --prefix server run build`、`npm run build` | 均为 0 |
+| `npm run test:architecture`、`npm run check:architecture`、`npm run check:migrations` | 均为 0 |
+| `openspec validate recharge-dual-tier-routing --strict`、`openspec validate stripe-wechat-pay --strict` | 均为 0，CLI 2.1.0 |
+| `git diff --check`、`git diff --cached --check`、`git diff --check HEAD` | 均为 0 |
