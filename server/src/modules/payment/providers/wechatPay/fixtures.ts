@@ -21,11 +21,6 @@ export const OFFICIAL_REQUEST_TIMESTAMP = '1554208460'
 export const OFFICIAL_REQUEST_NONCE = '593BEC0C930BF1AFEB40B4A08C8FB242'
 export const OFFICIAL_NATIVE_REQUEST_BODY = '{"appid":"wxd678efh567hg6787","mchid":"1234567891","description":"Image形象店-深圳腾大-QQ公仔","out_trade_no":"1217752501201407033233368018","notify_url":"https://www.weixin.qq.com/wxpay/pay.php","amount":{"total":100,"currency":"CNY"}}'
 
-export const WECHAT_PAY_NOTIFY_RETRY_SCHEDULE = [
-  '15s', '15s', '30s', '3m', '10m', '20m', '30m', '30m', '30m', '60m', '3h', '3h', '3h', '6h', '6h',
-] as const
-export const WECHAT_PAY_NOTIFY_MAX_ATTEMPTS = 15
-
 export const OFFICIAL_JAVA_MERCHANT_PRIVATE_KEY = `-----BEGIN PRIVATE KEY-----
 MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCaZzehUwzcxdLg
 Gn/UNryHLdX0yBvCqD0p92/BdlCIBi0dmzZzrfc+FF0xK70AP9b2+Ry5q+zXUU+d
