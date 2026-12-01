@@ -84,7 +84,7 @@ function SessionLayout({
       })
   }, [isLoggedIn, authEpoch, userId, setUser, logout])
 
-  if (requireAuth && !isLoggedIn) return <Navigate to="/login" />
+  if (requireAuth && !isLoggedIn) return <Navigate to="/login" replace />
   return (
     <Layout>
       <Suspense fallback={<RouteFallback />}>{children}</Suspense>
@@ -107,7 +107,7 @@ export default function App() {
   useEffect(() => subscribeToAuthSessionChanges(), [])
 
   return (
-    <BrowserRouter>
+    <BrowserRouter useTransitions={false}>
       <ScrollToTop />
       <Suspense fallback={<StandaloneRouteFallback />}>
         <Routes>

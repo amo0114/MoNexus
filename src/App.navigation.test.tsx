@@ -1,0 +1,143 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import type { ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import App from './App'
+import api from './api/client'
+import type { OrderPage } from './api/orders'
+import { useAppStore } from './stores/appStore'
+import { useAuthStore } from './stores/authStore'
+import type { AuthUser } from './types/merchant'
+
+// Keep the production router, auth guard, avatar logout and orders page mounted.
+// Replace unrelated app chrome and hold the product module until the test releases it.
+vi.mock('./components/Layout', async () => {
+  const { default: UserAvatarHoverCard } = await import('./components/UserAvatarHoverCard')
+  return {
+    default: function NavigationLayout({ children }: { children: ReactNode }) {
+      const user = useAuthStore((state) => state.user)
+      return (
+        <>
+          <nav aria-label="应用导航">{user && <UserAvatarHoverCard user={user} />}</nav>
+          <main>{children}</main>
+        </>
+      )
+    },
+  }
+})
+
+vi.mock('./pages/StorePage', () => ({
+  default: () => <Link to="/product/42">查看商品</Link>,
+}))
+
+vi.mock('./pages/LoginPage', () => ({
+  default: () => <h1>登录页面</h1>,
+}))
+
+let releaseProductChunk!: () => void
+const productChunk = new Promise<void>((resolve) => { releaseProductChunk = resolve })
+
+vi.mock('./pages/ProductDetailPage', async () => {
+  await productChunk
+  return { default: () => <h1>已加载商品</h1> }
+})
+
+const user: AuthUser = {
+  id: 101, email: 'buyer@synthetic.test', role: 'user', status: 'active',
+  points: 500, merchant: null,
+}
+const orders: OrderPage = {
+  items: [{
+    id: 901, orderNo: 'ORD-901', price: 100, status: 'delivered',
+    deliveryMode: 'instant_inventory', createdAt: '2026-09-01T00:00:00.000Z', merchant: null,
+    product: { id: 42, name: '测试订单商品', type: '充值卡密', icon: 'box', imageUrl: null, deliveryMode: 'instant_inventory' },
+  }],
+  total: 12, counts: { all: 12, active: 0, delivered: 12, done: 0 }, page: 1, pageSize: 10,
+}
+
+function signIn() {
+  const sid = 'navigation-test-session'
+  const payload = btoa(JSON.stringify({ userId: user.id, sid, role: user.role, exp: 4102444800 })).replace(/=+$/, '')
+  useAuthStore.setState({ user, accessToken: `header.${payload}.sig`, sessionId: sid, isLoggedIn: true })
+}
+
+describe('App browser navigation', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    window.history.replaceState(null, '', '/')
+    useAuthStore.setState(useAuthStore.getInitialState())
+    useAppStore.setState({ loadRegistry: vi.fn().mockResolvedValue(undefined) })
+    vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    vi.spyOn(api, 'get').mockImplementation(async (url) => {
+      if (url === '/auth/me') return { data: user }
+      if (url === '/orders/page') return { data: orders }
+      if (url === '/orders/attention-count') return { data: { count: 0 } }
+      if (url === '/points/tier') return { data: null }
+      throw new Error(`Unexpected GET ${url}`)
+    })
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    useAuthStore.setState(useAuthStore.getInitialState())
+    useAppStore.setState(useAppStore.getInitialState())
+    localStorage.clear()
+    window.history.replaceState(null, '', '/')
+  })
+
+  it('shows the in-shell loading status immediately on a cold product navigation', async () => {
+    render(<App />)
+    const navigation = screen.getByRole('navigation', { name: '应用导航' })
+    fireEvent.click(screen.getByRole('link', { name: '查看商品' }))
+
+    expect(window.location.pathname).toBe('/product/42')
+    expect(screen.getByRole('status', { name: '正在加载页面' })).toHaveAttribute('data-fallback-kind', 'product')
+    expect(screen.queryByRole('link', { name: '查看商品' })).not.toBeInTheDocument()
+    expect(screen.getByRole('navigation', { name: '应用导航' })).toBe(navigation)
+
+    await act(async () => { releaseProductChunk() })
+    expect(await screen.findByRole('heading', { name: '已加载商品' })).toBeInTheDocument()
+    expect(screen.queryByRole('status', { name: '正在加载页面' })).not.toBeInTheDocument()
+  })
+
+  it('writes /login to browser history once when logging out from a protected route', async () => {
+    signIn()
+    window.history.replaceState(null, '', '/orders')
+    const pushState = vi.spyOn(window.history, 'pushState')
+    const replaceState = vi.spyOn(window.history, 'replaceState')
+    const post = vi.spyOn(api, 'post').mockResolvedValue({ data: { ok: true } })
+
+    render(<App />)
+    await screen.findByText('测试订单商品')
+    fireEvent.focus(screen.getByRole('button', { name: '个人中心' }))
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '退出登录' })) })
+
+    expect(await screen.findByRole('heading', { name: '登录页面' })).toBeInTheDocument()
+    expect(useAuthStore.getState().isLoggedIn).toBe(false)
+    expect(post).toHaveBeenCalledExactlyOnceWith('/auth/logout', { expectedSessionId: 'navigation-test-session' }, expect.anything())
+    expect(window.location.pathname).toBe('/login')
+    const writes = [...pushState.mock.calls, ...replaceState.mock.calls]
+    expect(writes.filter(([, , url]) => url === '/login')).toHaveLength(1)
+  })
+
+  it('requests only the first page of the selected tab when switching from page two', async () => {
+    signIn()
+    window.history.replaceState(null, '', '/orders?tab=delivered')
+    const orderRequests = () => vi.mocked(api.get).mock.calls
+      .filter(([url]) => url === '/orders/page').map(([, config]) => config?.params)
+
+    render(<App />)
+    await screen.findByText('测试订单商品')
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '下一页' })) })
+    expect(screen.getByTestId('orders-page-number-2')).toHaveAttribute('aria-current', 'page')
+    const previousRequests = orderRequests()
+    expect(previousRequests.at(-1)).toMatchObject({ tab: 'delivered', page: 2 })
+
+    await act(async () => { fireEvent.click(screen.getByTestId('orders-tab-all')) })
+
+    expect(window.location.search).toBe('')
+    expect(screen.getByTestId('orders-page-number-1')).toHaveAttribute('aria-current', 'page')
+    expect(orderRequests().slice(previousRequests.length)).toEqual([{ tab: 'all', page: 1, pageSize: 10, q: '' }])
+  })
+})

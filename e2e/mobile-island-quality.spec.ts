@@ -61,7 +61,7 @@ for (const width of [320, 390]) {
           document.documentElement.classList.toggle('dark', dark)
         }, dark)
         // Keep the layout fixture visible through the axe scan and screenshot.
-        await notify(page, '资源调整完成，实际剩余 128 个', `长规格名称${'VeryLongProductNameWithoutSpaces'.repeat(8)}`, testInfo.timeout)
+        await notify(page, '资源调整完成，实际剩余 128 个', `长规格名称${'VeryLongProductNameWithoutSpaces'.repeat(8)}`, testInfo.timeout || 60_000)
         const panel = page.getByTestId('action-island-notice')
         await expect(panel).toBeVisible()
         await expect(panel).toHaveCSS('opacity', '1')
