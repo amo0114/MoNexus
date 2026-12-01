@@ -14,6 +14,8 @@ import { recoverUnknownPayments } from '../modules/payment/workers/index.js'
 import * as providerRegistry from '../modules/payment/providers/registry.js'
 import type { NormalizedPayment, CreateProviderPaymentInput } from '../modules/payment/providers/types.js'
 import { vmqfoxProvider } from '../modules/payment/providers/vmqfox/index.js'
+import { wechatPayProvider } from '../modules/payment/providers/wechatPay/index.js'
+import { toNormalizedPayment, type WechatTransaction } from '../modules/payment/providers/wechatPay/mapping.js'
 import { resolveReconcileRequiredOrder } from '../modules/payment/reconciliation/service.js'
 import { api, authHeader, createTestUser, loginAs } from './helpers.js'
 import { expectOpenApiRequest, expectStrictOpenApiResponse } from './openapiContract.js'
@@ -81,6 +83,28 @@ async function acceptVmqOrder(headers: Record<string, string>) {
   return { orderId: body.orderId as string, attemptId: body.activeAttempt.id as string }
 }
 
+async function acceptWechatOrder(headers: Record<string, string>, transaction: WechatTransaction) {
+  const mchid = 'wechat-routing-merchant'
+  const appid = 'wechat-routing-app'
+  const providerAccountKey = `wechat_pay:${mchid}`
+  config.recharge.enabledProviders = ['wechat_pay']
+  config.recharge.registeredProviders = ['wechat_pay']
+  vi.spyOn(wechatPayProvider, 'selectAccount').mockResolvedValue({ providerAccountKey })
+  vi.spyOn(wechatPayProvider, 'createPayment').mockImplementation(async input => vmqPayment(input))
+  const advertised = await quote(headers, { ...vmqBody, provider: 'wechat_pay', paymentMethod: 'native' }).expect(201)
+  const { body } = await create(headers, advertised.body.quoteId).expect(201)
+  const attemptId: string = body.activeAttempt.id
+  const payment = toNormalizedPayment({
+    providerAccountKey, expectedMchid: mchid, expectedAppid: appid,
+    transaction: { mchid, appid, out_trade_no: attemptId, trade_state: 'CLOSED', ...transaction },
+  })
+  vi.spyOn(wechatPayProvider, 'closePayment').mockResolvedValue({
+    status: 'cancelled', providerPaymentId: attemptId, immutableStateVersion: `CLOSED:${attemptId}`,
+  })
+  vi.spyOn(wechatPayProvider, 'queryPayment').mockResolvedValue(payment)
+  return { orderId: body.orderId as string, attemptId, payment }
+}
+
 async function rejectVmqOrder(headers: Record<string, string>) {
   vi.spyOn(vmqfoxProvider, 'createPayment').mockRejectedValue(new VmqfoxCreateRejected('monitor_offline', 'fixture refusal'))
   const advertised = await quote(headers).expect(201)
@@ -126,13 +150,14 @@ beforeEach(async () => {
   for (const [name, provider, minimum, methods] of [
     ['vmqfox', vmqfoxProvider, 100n, ['wechat', 'alipay']],
     ['stripe', stripeProvider, 5000n, ['wechat_pay', 'card']],
+    ['wechat_pay', wechatPayProvider, 100n, ['native']],
   ] as const) {
     vi.spyOn(provider, 'selectAccount').mockResolvedValue({ providerAccountKey: name })
     vi.spyOn(provider, 'getCapabilities').mockResolvedValue({
       capabilityVersion: 'routing-test', capabilityDigest: name,
       paymentMethods: [...methods], supportedCurrencies: ['CNY'],
       minimumAmountMinor: minimum, maximumAmountMinor: 100_000n,
-      actionTypes: [name === 'vmqfox' ? 'qr_code' : 'redirect'],
+      actionTypes: [name === 'stripe' ? 'redirect' : 'qr_code'],
       supportsBuyerApprovalCapture: false, supportsRefunds: false, supportsPartialRefund: false,
       supportsDisputes: false, supportsReconciliation: false,
     })
@@ -419,7 +444,8 @@ describe('recharge payment routing', () => {
     const query = vi.spyOn(vmqfoxProvider, 'queryPayment')
     const mismatches: Partial<NormalizedPayment>[] = [
       { providerPaymentId: randomUUID() }, { providerAccountKey: 'wrong-account' }, { currency: 'USD' },
-      { amountMinor: 4999n }, { quotedAmountMinor: 4999n }, { quotedPaymentMethod: 'alipay' },
+      { amountMinor: 4999n }, { amountMinor: 0n, rawStatus: 'CLOSED' },
+      { quotedAmountMinor: 4999n }, { quotedPaymentMethod: 'alipay' },
     ]
     for (const mismatch of mismatches) {
       query.mockResolvedValue({ ...fact, ...mismatch })
@@ -449,6 +475,50 @@ describe('recharge payment routing', () => {
     expect(await prisma.rechargeOrder.findUnique({ where: { id: orderId } })).toMatchObject({ status: 'reconcile_required' })
     expect(await prisma.paymentAttempt.findUnique({ where: { id: attemptId } })).toMatchObject({ status: 'requires_action', terminalEvidence: null })
     expect(await prisma.rechargeLimitReservation.count({ where: { rechargeOrderId: orderId, status: 'reserved' } })).toBe(2)
+  })
+
+  it.each([
+    { action: 'cancel', tradeState: 'CLOSED', status: 'cancelled' },
+    { action: 'recover', tradeState: 'CLOSED', status: 'cancelled' },
+    { action: 'recover', tradeState: 'REVOKED', status: 'cancelled' },
+    { action: 'recover', tradeState: 'PAYERROR', status: 'failed' },
+  ])('releases WeChat reservations on $action after $tradeState without amount', async ({ action, tradeState, status }) => {
+    const buyer = await actor('user')
+    const { orderId, attemptId, payment } = await acceptWechatOrder(buyer.headers, { trade_state: tradeState })
+    expect(payment).toMatchObject({ amountMinor: 0n, status, rawStatus: tradeState })
+
+    if (action === 'cancel') {
+      const response = await api.post(`/api/recharge/orders/${orderId}/cancel`)
+        .set(buyer.headers).set('Idempotency-Key', randomUUID()).expect(200)
+      expect(response.body.status).toBe(status)
+    } else {
+      await prisma.paymentAttempt.update({ where: { id: attemptId }, data: { updatedAt: new Date(0) } })
+      expect(await recoverUnknownPayments()).toBe(1)
+    }
+
+    expect(await prisma.rechargeOrder.findUnique({ where: { id: orderId } })).toMatchObject({ status })
+    expect(await prisma.paymentAttempt.findUnique({ where: { id: attemptId } })).toMatchObject({
+      status, terminalEvidence: { kind: 'provider_terminal', providerPaymentId: attemptId, state: `${tradeState}:${attemptId}` },
+    })
+    expect(await prisma.rechargeLimitReservation.count({ where: { rechargeOrderId: orderId, status: 'released' } })).toBe(2)
+    expect(await prisma.rechargeLimitBucket.count({ where: { userId: buyer.id, reservedMinor: 0n } })).toBe(2)
+  })
+
+  it.each([
+    { mismatch: 'amount', transaction: { amount: { total: 4900, currency: 'CNY' } }, status: 'cancelled' },
+    { mismatch: 'invalid total', transaction: { amount: { total: -1, currency: 'CNY' } }, status: 'unknown' },
+    { mismatch: 'mchid', transaction: { mchid: 'wrong-merchant' }, status: 'unknown' },
+    { mismatch: 'appid', transaction: { appid: 'wrong-app' }, status: 'unknown' },
+  ])('keeps WeChat reservations on CLOSED with mismatched $mismatch', async ({ transaction, status }) => {
+    const buyer = await actor('user')
+    const { orderId, attemptId, payment } = await acceptWechatOrder(buyer.headers, transaction)
+    expect(payment.status).toBe(status)
+    const response = await api.post(`/api/recharge/orders/${orderId}/cancel`)
+      .set(buyer.headers).set('Idempotency-Key', randomUUID()).expect(200)
+    expect(response.body.status).toBe('closure_pending')
+    expect(await prisma.paymentAttempt.findUnique({ where: { id: attemptId } })).toMatchObject({ terminalEvidence: null })
+    expect(await prisma.rechargeLimitReservation.count({ where: { rechargeOrderId: orderId, status: 'reserved' } })).toBe(2)
+    expect(await prisma.rechargeLimitBucket.count({ where: { userId: buyer.id, reservedMinor: 5000n } })).toBe(2)
   })
 
   it.each(['provider_terminal', 'create_rejected'] as const)('allows source recovery after Stripe evidence %s', async evidence => {
@@ -513,6 +583,16 @@ describe('recharge payment routing', () => {
     expectStrictOpenApiResponse(runs, 'GET', '/api/admin/payments/reconciliation-runs')
     expect(runs.body.items.flatMap((run: { items: unknown[] }) => run.items))
       .toContainEqual(expect.objectContaining({ rechargeOrderId: orderId, switchTo: source.body.switchTo }))
+    const { reconciliationRunId } = await prisma.reconciliationItem.findFirstOrThrow({ where: { rechargeOrderId: orderId } })
+    await prisma.reconciliationRun.update({ where: { id: reconciliationRunId }, data: { status: 'pending' } })
+    for (const attempt of ['execute', 'replay']) {
+      const rerun = await api.post(`/api/admin/payments/reconciliation-runs/${reconciliationRunId}/rerun`)
+        .set(admin.headers).expect(200)
+      expect(rerun.body, attempt).toMatchObject({
+        status: 'completed',
+        items: expect.arrayContaining([expect.objectContaining({ rechargeOrderId: orderId, switchTo: source.body.switchTo })]),
+      })
+    }
     const response = await api.post(`/api/admin/recharge/orders/${orderId}/reconcile/resolve`)
       .set(admin.headers).send({ action: 'credit' }).expect(409)
     expectStrictOpenApiResponse(response, 'POST', '/api/admin/recharge/orders/{id}/reconcile/resolve')

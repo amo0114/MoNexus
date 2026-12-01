@@ -51,11 +51,14 @@ export async function applyTerminalPaymentState(input: {
     const samePayment = order.provider === 'stripe'
       ? matchesStripePaymentIdentity(attempt, payment)
       : attempt.providerPaymentId === payment.providerPaymentId
+    // WeChat v3 can omit amount.total for an unpaid terminal order.
+    const wechatOmittedAmount = order.provider === 'wechat_pay' && payment.amountMinor === 0n
+      && (payment.rawStatus === 'CLOSED' || payment.rawStatus === 'REVOKED' || payment.rawStatus === 'PAYERROR')
     if (!attempt.providerPaymentId || !samePayment || attempt.provider !== order.provider
       || attempt.providerAccountKey !== order.providerAccountKey || attempt.method !== order.paymentMethod
       || attempt.providerCredentialRevisionId !== order.providerCredentialRevisionId
       || payment.providerAccountKey !== order.providerAccountKey || payment.currency !== order.currency
-      || payment.amountMinor !== attempt.expectedProviderAmountMinor
+      || (!wechatOmittedAmount && payment.amountMinor !== attempt.expectedProviderAmountMinor)
       || (payment.quotedOrderId !== undefined && payment.quotedOrderId !== order.id)
       || ((order.provider === 'vmqfox' || payment.quotedAmountMinor !== undefined) && payment.quotedAmountMinor !== order.amountMinor)
       || ((requiresQuotedMethod || payment.quotedPaymentMethod !== undefined) && payment.quotedPaymentMethod !== order.paymentMethod)

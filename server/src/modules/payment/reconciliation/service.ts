@@ -170,7 +170,10 @@ export async function executeReconciliationRun(
     data: { status: 'running', startedAt: new Date(), lastErrorCode: null },
   })
   if (claimed.count !== 1 && run.status !== 'running') {
-    return serializeRun(await prisma.reconciliationRun.findUniqueOrThrow({ where: { id: runId }, include: { items: { take: RUN_ITEM_PREVIEW } } }))
+    return serializeRun(await prisma.reconciliationRun.findUniqueOrThrow({
+      where: { id: runId },
+      include: { items: { take: RUN_ITEM_PREVIEW, include: { rechargeOrder: { select: rechargeOrderLinks } } } },
+    }))
   }
 
   try {
@@ -226,7 +229,7 @@ export async function executeReconciliationRun(
           periodEnd: run.periodEnd?.toISOString() ?? null,
         },
       },
-      include: { items: { take: RUN_ITEM_PREVIEW } },
+      include: { items: { take: RUN_ITEM_PREVIEW, include: { rechargeOrder: { select: rechargeOrderLinks } } } },
     })
     return serializeRun(updated)
   } catch (error) {
