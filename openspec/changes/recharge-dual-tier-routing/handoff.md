@@ -1,10 +1,10 @@
 # Handoff: recharge-dual-tier-routing
 
 - Spec / 契约：[proposal.md](proposal.md)、[design.md](design.md)、[路由规格](specs/recharge-payment-routing/spec.md)、[tasks.md](tasks.md)、[Stripe 微信规格](../stripe-wechat-pay/specs/stripe-wechat-pay/spec.md)。
-- 审查记录：Antigravity（Gemini）完成阶段 0 评审。Owner 批准四项补强及阶段 1–4。阶段 5 Round 1 为 REQUEST_CHANGES，已修复并待 Round 2。
+- 审查记录：Antigravity（Gemini）完成阶段 0 评审。Owner 批准四项补强及阶段 1–4。阶段 5 Round 2 已核验关闭 Round 1 七项发现，并就本轮新增 P1 和 P3 出具 `REQUEST_CHANGES`。两项已修复并通过本地验证，待 Round 3 复审。
 - 写入负责人：GPT（Codex，`gpt-6.2-sol`）。更新日期 2026-12-01。
 - 分支 / worktree：`feat/recharge-dual-tier-routing` / `/root/projects/worktrees/monexus-recharge-dual-tier`。
-- Base：`origin/develop@e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5`。完整已验证代码范围为 `e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5..249213ddeb3d10ea2347d974cfc2f8b30d85b0b0`。Round 2 新验证范围见文末。
+- Base：`origin/develop@e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5`。完整已验证代码范围为 `e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5..80b8c6ce0e84c98da35011c3d9a00f645727f47f`。Round 3 增量和验证见文末。
 - 隔离资源：PostgreSQL 16.15 容器 `monexus-recharge-dual-tier-tests`，专属可丢弃库 `monexus_test_recharge_dual_tier`，仅监听 `127.0.0.1:43173`。浏览器前端 `43171`，受控 Express API `43172`。后端定向测试、`verify:quick`（含后端测试）与 E2E 按此顺序串行使用同一库。
 
 ## 已完成
@@ -16,7 +16,7 @@
 
 ## 待完成
 
-- Antigravity（Gemini）使用全新独立会话对 Round 1 修复做固定 SHA 复审。
+- Antigravity（Gemini）使用全新独立会话对 Round 2 修复做 Round 3 固定 SHA 复审。
 - 根据独立审查结论处理发现。PR、CI 与发布由 Owner 的后续授权推进。
 
 ## 已批准的设计决策
@@ -60,7 +60,7 @@
 
 ## 下一步
 
-Antigravity 在全新会话读取本交接、已批准规格和 Round 2 固定差异，复核 Round 1 findings。
+Antigravity 在全新会话读取本交接、已批准规格和 Round 3 固定差异，独立核验 Round 2 两项发现。
 
 ## Round 1 修复与 Round 2 交接
 
@@ -100,3 +100,27 @@ Antigravity Round 1 对 `e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5..160f8f038b9fc
 | `git diff --check` | 0 |
 
 真实渠道付款、全量端到端和 GitHub CI 留待后续。Round 2 审查以固定快照和本交接为输入。
+
+## Round 2 修复与 Round 3 交接
+
+- **P1** 微信直连仅接受 `mchid`、`appid` 均匹配的未付终态。只有 `CLOSED`、`REVOKED`、`PAYERROR` 可在省略金额时写入终态证据并释放额度。显式无效金额降为未知。微信返回正金额和其他渠道继续严格校验实付金额。回归覆盖买家取消、后台轮询、错误金额与身份、日月额度释放和 VMQFox 的零金额反例。
+- **P3** 对账批次执行结果和已完成批次重放的预览项均加载充值订单的切换关联。后台路由回归覆盖两种响应携带同一后继关联及入账状态。
+- 已验证增量 `3880953645c48cb2fde52a4d742493db2c10114d..80b8c6ce0e84c98da35011c3d9a00f645727f47f`。最终 HEAD 为添加本节的纯文档提交，用 `git log -1 --format=%H -- openspec/changes/recharge-dual-tier-routing/handoff.md` 定位。
+
+### Round 2 修复验证
+
+除准备环境和修复前复现外，下表在干净代码提交 `80b8c6ce0e84c98da35011c3d9a00f645727f47f` 运行。Node 22.23.1，后端构建和测试使用 `NODE_OPTIONS=--max-old-space-size=4096`。后端定向测试串行使用专属 PostgreSQL 容器 `monexus-recharge-dual-tier-tests`、专属库 `monexus_test_recharge_dual_tier`、端口 `127.0.0.1:43173` 和 `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000`。测试结束后容器已停止。
+
+| 命令 | 退出码与结果 |
+| --- | --- |
+| `npm --prefix server run db:migrate:deploy` | 0，专属空库应用 132 条迁移 |
+| `npm --prefix server test -- src/__tests__/recharge-payment-routing.test.ts -t 'WeChat reservations\|exposes both links'` | 1，修复前预期失败，复现未付关单仍占额、非法金额或身份未降级及预览关联缺失 |
+| `npm --prefix server test -- src/__tests__/recharge-user-api.test.ts src/__tests__/recharge-concurrency.test.ts src/__tests__/payment-runtime-settings.test.ts src/__tests__/recharge-events-credit.test.ts src/__tests__/openapi-contract.test.ts src/__tests__/recharge-payment-routing.test.ts src/__tests__/recharge-reconcile-resolution.test.ts src/modules/payment/providers/vmqfox/vmqfox.test.ts src/modules/payment/providers/wechatPay/wechatPay.test.ts` | 0，9 文件 171 项通过 |
+| `npm --prefix server run build` | 0 |
+| `npm run build` | 0，输出构建提示 |
+| `npm run test:architecture` | 0，22 项通过 |
+| `npm run check:architecture` | 0 |
+| `npm run check:migrations` | 0，2 项通过及历史迁移检查通过 |
+| `git diff --check` 和 `git diff --check 3880953645c48cb2fde52a4d742493db2c10114d..HEAD` | 0 |
+
+本轮按指定范围复验。E2E、`verify:quick`、全量测试和 GitHub CI 未重跑。微信响应由测试夹具提供，未验证真实渠道交易。
