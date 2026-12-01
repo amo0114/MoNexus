@@ -1,10 +1,10 @@
 # Handoff: recharge-dual-tier-routing
 
 - Spec / 契约：[proposal.md](proposal.md)、[design.md](design.md)、[路由规格](specs/recharge-payment-routing/spec.md)、[tasks.md](tasks.md)、[Stripe 微信规格](../stripe-wechat-pay/specs/stripe-wechat-pay/spec.md)。
-- 审查记录：Antigravity（Gemini）完成阶段 0 评审。Owner 批准四项补强及阶段 1–4。阶段 5 独立审查待启动。
+- 审查记录：Antigravity（Gemini）完成阶段 0 评审。Owner 批准四项补强及阶段 1–4。阶段 5 Round 1 为 REQUEST_CHANGES，已修复并待 Round 2。
 - 写入负责人：GPT（Codex，`gpt-6.2-sol`）。更新日期 2026-12-01。
 - 分支 / worktree：`feat/recharge-dual-tier-routing` / `/root/projects/worktrees/monexus-recharge-dual-tier`。
-- Base：`origin/develop@e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5`。完整已验证代码范围为 `e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5..249213ddeb3d10ea2347d974cfc2f8b30d85b0b0`。阶段 5 审查范围的 HEAD 为随后的 Handoff 资料提交。可用 `git rev-parse HEAD` 对照交付时给出的完整 SHA。
+- Base：`origin/develop@e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5`。完整已验证代码范围为 `e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5..249213ddeb3d10ea2347d974cfc2f8b30d85b0b0`。Round 2 新验证范围见文末。
 - 隔离资源：PostgreSQL 16.15 容器 `monexus-recharge-dual-tier-tests`，专属可丢弃库 `monexus_test_recharge_dual_tier`，仅监听 `127.0.0.1:43173`。浏览器前端 `43171`，受控 Express API `43172`。后端定向测试、`verify:quick`（含后端测试）与 E2E 按此顺序串行使用同一库。
 
 ## 已完成
@@ -16,7 +16,7 @@
 
 ## 待完成
 
-- Antigravity（Gemini）使用全新独立会话进行阶段 5 固定 SHA 终审。
+- Antigravity（Gemini）使用全新独立会话对 Round 1 修复做固定 SHA 复审。
 - 根据独立审查结论处理发现。PR、CI 与发布由 Owner 的后续授权推进。
 
 ## 已批准的设计决策
@@ -60,4 +60,43 @@
 
 ## 下一步
 
-Antigravity 在全新会话读取本交接、已批准规格和 `base..head` 固定差异，执行阶段 5 独立审查。
+Antigravity 在全新会话读取本交接、已批准规格和 Round 2 固定差异，复核 Round 1 findings。
+
+## Round 1 修复与 Round 2 交接
+
+Antigravity Round 1 对 `e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5..160f8f038b9fcc8238fcaa1a3fcb7e6464d37463` 出具 `REQUEST_CHANGES`。以下修复由写入负责人落实，发现关闭由 Round 2 独立复审确认。
+
+- **P1 #1** 轮询、关单和支付完成共用终态事实核验及证据写入，按订单、意图、尝试锁定。在有效终态前保留额度，`reconcile_required` 继续由对账处置。首次确定创建失败保存证据，重复请求的拒绝仍保留原未知结果。
+- **P1 #2** 管理端订单详情、列表和对账返回两端关联状态，包含付款、入账时间及入账标识。两处人工恢复复检可将阻断订单及其状态定位到 409 错误详情。
+- **P1 #3** 新增已验证成功先落库、维护提交顺序及历史版本恢复、时间相等和权限、报价失效、额度、幂等冲突、轮询终态与后继未付后放行的回归。组件覆盖手选 Stripe、金额区间空档、日／月额度、乱序报价和权限拒绝。
+- **P2 #4** 买家订单列表与详情使用同一关联查询和切换投影。
+- **P2 #5** 维护期间当前金额已有可付款方式时不展示提额建议。
+- **P2 #6** 维护面板重载后清理读取错误，冲突提示保留到下次操作。上海时间输入兼容分钟、秒及浏览器自动补零。
+- **P3 #7** 订单详情和取消 200 响应引用 `RechargeOrder`，由真实路由集成测试做严格 OAS 3.0.3 校验。OpenAPI 扫描未增加 `$ref` sibling 或无类型的 `nullable: true`。
+
+### 固定快照
+
+- Round 1 → 已验证修复提交 `160f8f038b9fcc8238fcaa1a3fcb7e6464d37463..8e63f4ed8f04995a37ba45a46da334f1e2c77d49`。
+- 完整累计代码范围 `e0f07d816a29a79b8f21fd0c29834a9ec67bf5c5..8e63f4ed8f04995a37ba45a46da334f1e2c77d49`。Round 2 最终 HEAD 为添加本节的 Handoff 提交，由 `git log -1 --format=%H -- openspec/changes/recharge-dual-tier-routing/handoff.md` 定位。
+
+### Round 1 修复验证
+
+代码检查在干净提交 `8e63f4ed8f04995a37ba45a46da334f1e2c77d49` 执行。专属容器 PostgreSQL 16.15 在 `43173`，专属库为 `monexus_test_recharge_dual_tier`，浏览器前端 `43171`，受控 API `43172`。定向后端、`verify:quick` 与 E2E 串行使用该库。沿用前文所述 Docker 引导隔离方式。Node 22.23.1，构建用 `NODE_OPTIONS=--max-old-space-size=4096`。
+
+| 命令 | 退出码与结果 |
+| --- | --- |
+| `npm --prefix server run db:migrate:deploy` | 0，验证启动时从空库应用 132 条迁移，`verify:quick` 在修复 SHA 重核 |
+| `npm --prefix server test -- --reporter=verbose src/__tests__/recharge-user-api.test.ts src/__tests__/recharge-concurrency.test.ts src/__tests__/payment-runtime-settings.test.ts src/__tests__/recharge-events-credit.test.ts src/__tests__/openapi-contract.test.ts src/__tests__/recharge-payment-routing.test.ts src/__tests__/recharge-reconcile-resolution.test.ts src/modules/payment/providers/vmqfox/vmqfox.test.ts` | 0，8 文件 145 项 |
+| `npm test -- src/pages/RechargePage.test.tsx src/components/admin/VmqfoxMaintenancePanel.test.tsx src/styles/tailwindVarOpacity.test.ts src/components/admin/recharge/AdminRechargeOrders.test.tsx src/components/admin/recharge/AdminRechargePage.test.tsx` | 0，5 文件 55 项 |
+| `npm --prefix server run build` | 0 |
+| `npm run build` | 0，既有构建分包提示 |
+| `npm run test:architecture` | 0 |
+| `npm run check:architecture` | 0 |
+| `npm run check:migrations` | 0 |
+| `npm run verify:quick` | 0，后端 73 项、前端 125 项 |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:43171 RECHARGE_E2E_API_PORT=43172 npm run e2e -- e2e/recharge-payment-routing.spec.ts --workers=1 --retries=0 --trace=off` | 0，Chromium 1 项 |
+| `openspec validate recharge-dual-tier-routing --strict` | 0 |
+| `openspec validate stripe-wechat-pay --strict` | 0 |
+| `git diff --check` | 0 |
+
+真实渠道付款、全量端到端和 GitHub CI 留待后续。Round 2 审查以固定快照和本交接为输入。
