@@ -1,4 +1,4 @@
-import { Prisma } from '@prisma/client'
+import { Prisma, type SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
 import { badRequest, conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
@@ -14,15 +14,18 @@ import {
   type Tx,
 } from './core.js'
 import {
+  BAN_APPEAL_CATEGORY,
   CATEGORIES_BY_ROLE,
   FIRST_RESPONSE_MS,
+  MAX_APPEAL_SUPPLEMENTS,
   MAX_OPEN_TICKETS,
   type CreateTicketInput,
 } from './schema.js'
+import { notifyMerchantSide } from './merchantMembers.js'
 import { MESSAGE_INCLUDE, serializeRequesterListItem, serializeRequesterTicket } from './serializers.js'
 import { resolvePagination } from '../../lib/pagination.js'
 
-const ORDER_SUMMARY = { order: { select: { id: true, orderNo: true } } } as const
+const ORDER_SUMMARY = { order: { select: { id: true, orderNo: true } }, merchant: { select: { name: true } } } as const
 
 async function ownedTicket(db: Tx | typeof prisma, userId: number, ticketNo: string) {
   const ticket = await db.supportTicket.findFirst({ where: { ticketNo, requesterUserId: userId } })
@@ -109,7 +112,8 @@ export async function createTicket(userId: number, input: CreateTicketInput, ima
         if (raced.requestHash !== hash) throw idempotencyReused()
         return raced.ticketNo
       }
-      const open = await tx.supportTicket.count({ where: { requesterUserId: userId, status: { not: 'closed' } } })
+      // Order conversations have their own cap (conversations.ts).
+      const open = await tx.supportTicket.count({ where: { requesterUserId: userId, channel: 'platform', status: { not: 'closed' } } })
       if (open >= MAX_OPEN_TICKETS) throw conflict(`最多同时保留 ${MAX_OPEN_TICKETS} 个未关闭工单，请先确认或撤回已有工单`)
       const now = new Date()
       const ticket = await tx.supportTicket.create({
@@ -187,7 +191,8 @@ export async function replyAsRequester(
         if (raced.ticketId !== ticket.id || raced.requestHash !== hash) throw idempotencyReused()
         return
       }
-      assertStatus(locked, ['open', 'waiting_requester', 'resolved'], '当前状态不能回复')
+      if (locked.category === BAN_APPEAL_CATEGORY) await assertAppealSupplement(tx, locked, userId)
+      else assertStatus(locked, ['open', 'waiting_requester', 'resolved'], '当前状态不能回复')
       const message = await tx.supportTicketMessage.create({
         data: {
           ticketId: locked.id,
@@ -206,7 +211,9 @@ export async function replyAsRequester(
         where: { id: locked.id },
         data: { ...touchData(), status: 'open', resolvedAt: null },
       })
-      if (locked.assigneeUserId)
+      if (locked.channel === 'merchant')
+        await notifyMerchantSide(tx, locked, 'support.requester_replied_merchant', message.id, { actorUserId: userId })
+      else if (locked.assigneeUserId)
         await notifySupport(tx, locked, 'support.requester_replied_admin', { userId: locked.assigneeUserId, role: 'admin' }, message.id)
     })
     await discardUnrecorded(uploads)
@@ -218,11 +225,22 @@ export async function replyAsRequester(
   return getMyTicket(userId, ticketNo)
 }
 
+const APPEAL_FINAL = '申诉结果为终审，不能再追加或撤回'
+
+/** A ban appeal is final once resolved: no reopening, and a bounded number of supplements. */
+async function assertAppealSupplement(tx: Tx, ticket: SupportTicket, userId: number) {
+  assertStatus(ticket, ['open', 'waiting_requester'], APPEAL_FINAL)
+  const sent = await tx.supportTicketMessage.count({ where: { ticketId: ticket.id, authorUserId: userId, kind: 'message' } })
+  // The first message is the appeal itself.
+  if (sent - 1 >= MAX_APPEAL_SUPPLEMENTS) throw conflict(`每个申诉最多补充 ${MAX_APPEAL_SUPPLEMENTS} 条`)
+}
+
 async function closeByRequester(userId: number, ticketNo: string, mode: 'confirm' | 'withdraw') {
   const ticket = await ownedTicket(prisma, userId, ticketNo)
   await prisma.$transaction(async (tx) => {
     const locked = await lockTicket(tx, ticket.id)
     if (mode === 'confirm') assertStatus(locked, ['resolved'], '只有已解决的工单可以确认')
+    else if (locked.category === BAN_APPEAL_CATEGORY) assertStatus(locked, ['open', 'waiting_requester'], APPEAL_FINAL)
     else assertStatus(locked, ['open', 'waiting_requester', 'resolved'], '当前状态不能撤回')
     const now = new Date()
     await appendEvent(

@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Menu, X, Coins, User, ShieldCheck, Store, Clock, XCircle,
-  AlertTriangle, Plus, Home, Trophy, Package, Wallet, CalendarCheck, Headset,
+  AlertTriangle, Plus, Home, Trophy, Package, Wallet, CalendarCheck, Headset, MessagesSquare,
 } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
@@ -184,6 +184,16 @@ export default function MobileNavDrawer() {
             >
               <Headset className="w-4 h-4 text-[var(--color-text-muted)]" />
               我的工单
+            </button>
+            )}
+            {user?.merchantStaff && (
+            <button
+              className={`${ROW} text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] active:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)]`}
+              onClick={() => go('/merchant-support')}
+              data-testid="drawer-merchant-support"
+            >
+              <MessagesSquare className="w-4 h-4 text-[var(--color-text-muted)]" />
+              店铺客服 · {user.merchantStaff.merchantName}
             </button>
             )}
             {user ? (

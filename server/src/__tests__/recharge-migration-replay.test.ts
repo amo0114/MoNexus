@@ -32,6 +32,11 @@ const RUNTIME_MIGRATIONS = [
   '20261129120000_http_fulfillment_v1',
   '20261129120100_http_fulfillment_job_revision_idx',
 ] as const
+// Ban appeals reference AccountBan, which only the governance migration creates.
+const BAN_APPEAL_MIGRATIONS = [
+  '20261201120000_support_ban_appeals',
+  '20261201120100_support_ticket_account_ban_unique',
+] as const
 const NEW_MIGRATIONS = [
   FOUNDATION_MIGRATION,
   ADMIN_SANDBOX_MIGRATION,
@@ -43,6 +48,7 @@ const NEW_MIGRATIONS = [
   WALLET_FINANCE_MIGRATION,
   GOVERNANCE_MIGRATION,
   ...RUNTIME_MIGRATIONS,
+  ...BAN_APPEAL_MIGRATIONS,
 ] as const
 const SERVER_ROOT = path.resolve(__dirname, '../..')
 const created: string[] = []

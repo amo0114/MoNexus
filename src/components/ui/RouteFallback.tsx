@@ -13,6 +13,7 @@ const ROUTE_FALLBACK_KINDS: Array<[string, RouteFallbackKind]> = [
   ['/notifications', 'list'],
   ['/support', 'list'],
   ['/support/new', 'form'],
+  ['/merchant-support', 'list'],
   ['/leaderboard', 'list'],
   ['/recharge', 'form'],
   ['/merchant/apply', 'form'],

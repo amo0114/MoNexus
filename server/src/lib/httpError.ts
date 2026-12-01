@@ -186,6 +186,10 @@ export type ErrorCode =
   | 'AI_OUTPUT_INVALID'
   | 'AI_PRODUCT_TEMPLATE_REQUIRED'
   | 'AI_CONTEXT_TOO_LARGE'
+  // add-support-ban-appeals: a banned login carries an appeal token; the token
+  // stops working once the ban is no longer effective.
+  | 'ACCOUNT_BANNED'
+  | 'BAN_NOT_EFFECTIVE'
 
 export interface ErrorDetail {
   field: string

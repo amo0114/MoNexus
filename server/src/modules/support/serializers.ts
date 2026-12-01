@@ -1,5 +1,14 @@
 import type { Prisma } from '@prisma/client'
 import { autoCloseAt } from './core.js'
+import { ESCALATION_RESPONSE_MS } from './schema.js'
+
+/** Mirrors adminTickets.overdueWhere for one row. */
+function isOverdue(ticket: Prisma.SupportTicketGetPayload<object>, now: Date) {
+  if (ticket.status === 'closed') return false
+  if (ticket.channel === 'merchant')
+    return Boolean(ticket.escalatedAt && !ticket.platformRespondedAt && ticket.escalatedAt.getTime() + ESCALATION_RESPONSE_MS < now.getTime())
+  return !ticket.firstRespondedAt && ticket.firstResponseDueAt < now
+}
 
 export const MESSAGE_INCLUDE = {
   attachments: { select: { id: true, mimeType: true, size: true }, orderBy: { id: 'asc' } },
@@ -9,7 +18,7 @@ export const MESSAGE_INCLUDE = {
 type MessageRow = Prisma.SupportTicketMessageGetPayload<{ include: typeof MESSAGE_INCLUDE }>
 type TicketRow = Prisma.SupportTicketGetPayload<{
   include: { order: { select: { id: true; orderNo: true } } }
-}>
+}> & { merchant?: { name: string } | null }
 
 function baseTicket(ticket: TicketRow) {
   return {
@@ -26,17 +35,26 @@ function baseTicket(ticket: TicketRow) {
     autoCloseAt: ticket.status === 'resolved' ? autoCloseAt(ticket.resolvedAt) : null,
     closedAt: ticket.closedAt,
     closeReason: ticket.closeReason,
+    appealOutcome: ticket.appealOutcome,
+    escalatedAt: ticket.escalatedAt,
+    firstResponseDueAt: ticket.firstResponseDueAt,
+    firstRespondedAt: ticket.firstRespondedAt,
   }
 }
 
-/** Requester view: staff identity is never exposed, only "平台客服". */
+/** Requester view: staff identity is never exposed, only "平台客服" or "店铺名 · 客服". */
 export function serializeRequesterTicket(ticket: TicketRow, messages: MessageRow[]) {
   return {
     ...baseTicket(ticket),
+    merchantName: ticket.channel === 'merchant' ? ticket.merchant?.name ?? null : null,
     messages: messages.map((m) => ({
       id: m.id,
       kind: m.kind,
-      author: m.authorRole === 'admin' ? 'platform' : m.authorRole === 'system' ? 'system' : 'requester',
+      author: m.authorRole === 'admin'
+        ? 'platform'
+        : m.authorRole === 'system'
+          ? 'system'
+          : m.authorUserId === ticket.requesterUserId ? 'requester' : 'merchant',
       body: m.body,
       eventCode: m.eventCode,
       createdAt: m.createdAt,
@@ -65,7 +83,8 @@ export function serializeAdminListItem(ticket: AdminTicketRow, now = new Date())
     assignee: ticket.assignee,
     firstResponseDueAt: ticket.firstResponseDueAt,
     firstRespondedAt: ticket.firstRespondedAt,
-    overdue: ticket.status !== 'closed' && !ticket.firstRespondedAt && ticket.firstResponseDueAt < now,
+    platformRespondedAt: ticket.platformRespondedAt,
+    overdue: isOverdue(ticket, now),
     version: ticket.version,
   }
 }

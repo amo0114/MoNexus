@@ -9,6 +9,10 @@ export const CATEGORY_LABELS: Record<string, string> = {
   catalog: '商品与类目',
   fulfillment: '开通与对接',
   merchant_account: '入驻与店铺状态',
+  ban_appeal: '封禁申诉',
+  delivery: '交付问题',
+  usage: '使用问题',
+  after_sales: '售后协商',
   other: '其他',
 }
 
@@ -17,6 +21,9 @@ export const CATEGORIES_BY_ROLE: Record<RequesterRole, string[]> = {
   user: ['account', 'recharge', 'points', 'order', 'other'],
   merchant: ['settlement', 'catalog', 'fulfillment', 'merchant_account', 'order', 'other'],
 }
+
+/** Order conversations with the merchant (channel C). */
+export const CONVERSATION_CATEGORIES = ['delivery', 'usage', 'after_sales', 'other']
 
 export const STATUS_LABELS: Record<TicketStatus, string> = {
   open: '等待平台处理',

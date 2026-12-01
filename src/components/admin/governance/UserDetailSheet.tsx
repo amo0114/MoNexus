@@ -37,7 +37,8 @@ import {
   roleLabel,
   shopOrderStatusLabel,
 } from '../../../utils/governance'
-import { BanUserDialog, ReleaseBanDialog, banReasonLabel } from './BanDialogs'
+import { BanUserDialog, ReleaseBanDialog } from './BanDialogs'
+import { banReasonLabel } from '../../../utils/banReasons'
 import { ExportButton } from './Exports'
 import AdminAuthorizationEditor from './AdminAuthorizationEditor'
 import { AuditDetailInline } from './AuditDetail'
