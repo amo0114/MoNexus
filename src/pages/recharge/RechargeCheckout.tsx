@@ -36,7 +36,7 @@ const QUOTE_DEBOUNCE_MS = 400
 
 type PathPreference = { brand: PaymentBrand; key?: string }
 type SwitchSource = { id: string; totalPoints: string }
-type OfflineFailure = { id: string; brand: PaymentBrand; totalPoints: string }
+type VmqfoxFailure = { id: string; brand: PaymentBrand; totalPoints: string; reason: 'monitor_offline' | 'configuration_error' }
 
 function boundMessage(code: 'below_min' | 'above_max' | 'step', config: RechargeConfig) {
   if (code === 'below_min') return `低于最低金额 ${formatCurrencyAmount(config.minAmountMinor, config.currency)}`
@@ -56,7 +56,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
   const [amountSource, setAmountSource] = useState<RechargeAmountSource>('custom')
   const [preference, setPreference] = useState<PathPreference | null>(null)
   const [switchSource, setSwitchSource] = useState<SwitchSource | null>(null)
-  const [offline, setOffline] = useState<OfflineFailure | null>(null)
+  const [vmqFailure, setVmqFailure] = useState<VmqfoxFailure | null>(null)
   const [quote, setQuote] = useState<RechargeQuote | null>(null)
   const [quoteState, setQuoteState] = useState<'idle' | 'loading' | 'ready' | 'expired' | 'changed'>('idle')
   const [quoteError, setQuoteError] = useState('')
@@ -171,7 +171,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
 
   function selectPath(path: RechargePath) {
     resetQuote()
-    setOffline(null)
+    setVmqFailure(null)
     setPreference({ brand: path.brand, key: paymentPathKey(path) })
     setQuoteRefresh(count => count + 1)
   }
@@ -179,7 +179,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
   function changeAmount(value: string, source: RechargeAmountSource) {
     if (!preference && method && quoteState === 'ready') setPreference({ brand: method.brand })
     resetQuote()
-    setOffline(null)
+    setVmqFailure(null)
     setDisabledPath(null)
     lastRouteRefresh.current = null
     setQuoteRefresh(count => count + 1)
@@ -213,7 +213,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
 
   const activeMethodKey = method ? paymentPathKey(method) : null
   useEffect(() => {
-    if (!config || !method || amountMinor === null || offline || recoveringQuote || refreshingConfig) return
+    if (!config || !method || amountMinor === null || vmqFailure || recoveringQuote || refreshingConfig) return
     const gen = ++quoteGen.current
     setQuote(null)
     setQuoteState('loading')
@@ -246,7 +246,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
       quoteGen.current += 1
       window.clearTimeout(timer)
     }
-  }, [config, activeMethodKey, amountSource, amountMinor, quoteRefresh, switchSource, offline, recoveringQuote, refreshingConfig])
+  }, [config, activeMethodKey, amountSource, amountMinor, quoteRefresh, switchSource, vmqFailure, recoveringQuote, refreshingConfig])
 
   useEffect(() => {
     if (!quote || quoteState !== 'ready') return
@@ -257,7 +257,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
   const quoteMatchesSelection = quote && config && method && quote.currency === config.currency
     && quote.amountMinor === amountMinor && quote.provider === method.provider && quote.paymentMethod === method.paymentMethod
   async function handlePay() {
-    const purchaseQuote = recoveringQuote ?? (quoteState === 'ready' && quoteMatchesSelection && !offline ? quote : null)
+    const purchaseQuote = recoveringQuote ?? (quoteState === 'ready' && quoteMatchesSelection && !vmqFailure ? quote : null)
     if (!purchaseQuote || submittingRef.current) return
     submittingRef.current = true
     setSubmitting(true)
@@ -282,11 +282,12 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
       const code = getApiErrorCode(err)
       const reason = getApiFieldErrorMessage(err, 'reason')
       const orderId = getApiFieldErrorMessage(err, 'orderId')
-      if (code === 'PAYMENT_PROVIDER_UNAVAILABLE' && reason === 'monitor_offline' && isRechargeOrderId(orderId) && method) {
+      if (code === 'PAYMENT_PROVIDER_UNAVAILABLE' && (reason === 'monitor_offline' || reason === 'configuration_error')
+        && isRechargeOrderId(orderId) && method?.provider === 'vmqfox') {
         resetQuote()
         setRecoveringQuote(null)
         setPreference({ brand: method.brand, key: paymentPathKey(method) })
-        setOffline({ id: orderId, brand: method.brand, totalPoints: purchaseQuote.totalPoints })
+        setVmqFailure({ id: orderId, brand: method.brand, totalPoints: purchaseQuote.totalPoints, reason })
       } else if ((code === 'PAYMENT_STATE_UNKNOWN' || switchSource) && isRechargeOrderId(orderId)) {
         openOrder(orderId)
       } else if (reason === 'maintenance' || reason === 'provider_disabled') {
@@ -347,9 +348,9 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
   }
 
   const noProvider = methods.length === 0
-  const canSubmit = !!recoveringQuote || (quoteMatchesSelection && quoteState === 'ready' && !offline)
-  const stripeFallback = offline ? eligible.find(item => item.provider === 'stripe' && item.brand === offline.brand) : null
-  const topUp = (maintenance || offline) && amountMinor !== null && !stripeFallback
+  const canSubmit = !!recoveringQuote || (quoteMatchesSelection && quoteState === 'ready' && !vmqFailure)
+  const stripeFallback = vmqFailure ? eligible.find(item => item.provider === 'stripe' && item.brand === vmqFailure.brand) : null
+  const topUp = (maintenance || vmqFailure) && amountMinor !== null && !stripeFallback
     ? stripeTopUp(config, methods, amountMinor, requestedBrand) : null
   const extraPaths = methods.filter(path => path.brand === 'other'
     || (path.provider === 'stripe' && (path.brand === 'wechat' || path.brand === 'alipay'))
@@ -466,7 +467,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
                     disabled={!path || locked || !!switchSource}
                     onClick={() => {
                       resetQuote()
-                      setOffline(null)
+                      setVmqFailure(null)
                       setPreference({ brand })
                       setQuoteRefresh(count => count + 1)
                     }}>
@@ -476,7 +477,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
             </div>
             {method?.provider === 'vmqfox' && <p className="mt-2 text-sm">在本页扫码</p>}
             {method?.provider === 'stripe' && <p className="mt-2 text-sm">前往 Stripe 收银台</p>}
-            {!method && amountMinor !== null && !inlineError && !offline && (
+            {!method && amountMinor !== null && !inlineError && !vmqFailure && (
               <p className="mt-2 text-sm text-[var(--color-text-muted)]">当前金额没有可用的付款路径，请调整金额或选择可用支付方式。</p>
             )}
             {extraPaths.length > 0 && <details className="mt-3">
@@ -493,14 +494,16 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
               </div>
             </details>}
           </>}
-          {offline && <div className="mt-3 space-y-2" role="alert">
-            <p>扫码支付暂不可用，原订单未创建付款。</p>
+          {vmqFailure && <div className="mt-3 space-y-2" role="alert">
+            <p>{vmqFailure.reason === 'monitor_offline'
+              ? '扫码支付暂不可用，原订单未创建付款。'
+              : '扫码支付配置暂不可用，原订单未创建付款。'}</p>
             {stripeFallback ? <button type="button" className="btn-secondary" onClick={() => {
-              setSwitchSource({ id: offline.id, totalPoints: offline.totalPoints })
+              setSwitchSource({ id: vmqFailure.id, totalPoints: vmqFailure.totalPoints })
               selectPath(stripeFallback)
             }}>改用 Stripe</button> : <button type="button" className="btn-primary" onClick={() => {
               resetQuote()
-              setOffline(null)
+              setVmqFailure(null)
               setQuoteRefresh(count => count + 1)
             }}>重新发起</button>}
           </div>}

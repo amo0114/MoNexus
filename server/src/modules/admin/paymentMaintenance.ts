@@ -11,7 +11,8 @@ const provider = 'vmqfox'
 const key = 'payment:vmqfox'
 const inputSchema = z.object({
   enabled: z.boolean(),
-  endsAt: z.string().datetime({ offset: true }).nullable().optional(),
+  endsAt: z.string().datetime({ offset: true })
+    .refine(value => Number.isFinite(Date.parse(value)), '维护结束时间无效').nullable().optional(),
   expectedVersion: integrationVersion,
 }).strict()
 

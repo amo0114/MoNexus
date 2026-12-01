@@ -92,6 +92,8 @@ describe('recharge payment routing', () => {
       effectiveMinAmountMinor: '5000', effectiveMaxAmountMinor: '60000',
     })
 
+    await api.put(maintenancePath).set(admin.headers)
+      .send({ enabled: true, endsAt: '2027-01-01T00:00:00+25:00', expectedVersion: 0 }).expect(400)
     const input = { enabled: true, endsAt: null, expectedVersion: 0 }
     expectOpenApiRequest(input, 'PUT', maintenancePath)
     const updates = await Promise.all([1, 2].map(() => api.put(maintenancePath).set(admin.headers).send(input)))
