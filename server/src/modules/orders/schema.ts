@@ -79,7 +79,7 @@ export const listOrdersQuerySchema = z.object({
 })
 
 export const pagedOrdersQuerySchema = listOrdersQuerySchema.omit({ status: true }).extend({
-  tab: z.enum(['all', 'active', 'delivered', 'done']).default('all'),
+  tab: z.enum(['all', 'active', 'delivered', 'done', 'pendingReview']).default('all'),
   q: z.string().trim().max(200).default(''),
 })
 export type PagedOrdersQuery = z.infer<typeof pagedOrdersQuerySchema>

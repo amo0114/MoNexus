@@ -16,6 +16,7 @@ import AbuseProtectionPanel from '../components/admin/AbuseProtectionPanel'
 import AdminStoragePanel from '../components/admin/AdminStoragePanel'
 import AdminMerchandisingPage from '../components/merchandising/AdminMerchandisingPage'
 import AdminCategoryManager from '../components/catalog/AdminCategoryManager'
+import AdminReviewPanel from '../components/admin/AdminReviewPanel'
 import AdminRechargePage from '../components/admin/recharge/AdminRechargePage'
 import AdminConfigPanel from '../components/admin/AdminConfigPanel'
 import WalletIntegrityPanel from '../components/admin/governance/WalletIntegrityPanel'
@@ -124,6 +125,7 @@ export default function AdminPage() {
           {activeTab === 'announcements' && <AnnouncementsAdmin />}
           {activeTab === 'merchandising' && <AdminMerchandisingPage />}
           {activeTab === 'catalogGovernance' && <AdminCategoryManager />}
+          {activeTab === 'reviews' && <AdminReviewPanel />}
           {activeTab === 'config' && <AdminConfigPanel />}
           {activeTab === 'backup' && <PortableBackupPanel />}
           {activeTab === 'walletIntegrity' && <WalletIntegrityPanel />}

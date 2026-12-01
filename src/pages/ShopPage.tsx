@@ -1,12 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigationType, useParams, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, PackageOpen, Search, SearchX, Store, X } from 'lucide-react'
+import { ArrowLeft, PackageOpen, Search, SearchX, Star, Store, X } from 'lucide-react'
 import StoreProductCard from '../components/store/StoreProductCard'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import { useShopProducts } from '../hooks/useShopProducts'
 import type { ShopProfile } from '../api/shops'
+import { formatPositiveRate } from '../domain/reviews'
 
 const MAX_QUERY_LENGTH = 50
 const GRID = 'grid grid-cols-1 min-[360px]:grid-cols-2 md:grid-cols-3 xl:grid-cols-4 gap-2.5 md:gap-4'
@@ -63,9 +64,38 @@ function ShopHeader({ shop }: { shop: ShopProfile }) {
         {Array.from(shop.name.trim())[0] ?? <Store className="w-6 h-6" />}
       </div>
       <div className="min-w-0 flex-1">
-        <h1 className="font-heading text-lg md:text-2xl font-bold leading-snug text-[var(--color-text)] [overflow-wrap:anywhere]">
-          {shop.name}
-        </h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="font-heading text-lg md:text-2xl font-bold leading-snug text-[var(--color-text)] [overflow-wrap:anywhere]">
+            {shop.name}
+          </h1>
+          {shop.reputation && shop.reputation.ratingCount > 0 ? (
+            <span
+              data-testid="shop-reputation"
+              className="inline-flex items-center gap-1.5 rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-0.5 text-xs font-medium text-[var(--color-text)] tabular-nums"
+            >
+              <Star className="w-3.5 h-3.5 star-filled shrink-0" aria-hidden="true" />
+              <span className="font-bold">{shop.reputation.ratingAvg.toFixed(1)}</span>
+              {shop.reputation.positiveRate != null && (
+                <>
+                  <span className="text-[var(--color-text-muted)]">·</span>
+                  <span className="text-[var(--color-primary)] font-semibold">
+                    好评率 {formatPositiveRate(shop.reputation.positiveRate)}
+                  </span>
+                </>
+              )}
+              <span className="text-[var(--color-text-muted)]">
+                ({shop.reputation.ratingCount.toLocaleString('zh-CN')} 条评价)
+              </span>
+            </span>
+          ) : shop.reputation ? (
+            <span
+              data-testid="shop-reputation-empty"
+              className="inline-flex items-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-0.5 text-[11px] text-[var(--color-text-muted)]"
+            >
+              暂无店铺评分
+            </span>
+          ) : null}
+        </div>
         {shop.description && <ShopDescription text={shop.description} />}
       </div>
     </div>

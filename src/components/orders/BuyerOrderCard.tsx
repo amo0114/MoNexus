@@ -1,4 +1,4 @@
-import { Eye, Loader2, Package, Store } from 'lucide-react'
+import { Eye, Loader2, MessageSquarePlus, MessageSquareReply, Package, Star, Store } from 'lucide-react'
 import PointCoin from '../ui/PointCoin'
 import type { UserOrderListItem } from '../../types/order'
 import RegistryPill from '../ui/RegistryPill'
@@ -22,13 +22,20 @@ export default function BuyerOrderCard({
   order,
   loading,
   onOpen,
+  onQuickReview,
+  onQuickFollowUp,
 }: {
   order: UserOrderListItem
   loading?: boolean
   onOpen: (orderId: number) => void
+  onQuickReview?: (orderId: number) => void
+  onQuickFollowUp?: (orderId: number) => void
 }) {
   const expiresAt = order.expiresAt ?? order.delivery?.expiresAt
   const expired = expiresAt != null && new Date(expiresAt).getTime() <= Date.now()
+  const reviewSummary = order.reviewSummary ?? null
+  const showQuickReview = order.canReview === true && Boolean(onQuickReview)
+  const showQuickFollowUp = !showQuickReview && reviewSummary?.canFollowUp === true && Boolean(onQuickFollowUp)
 
   return (
     <div
@@ -111,25 +118,86 @@ export default function BuyerOrderCard({
                 <Store className="w-3 h-3 shrink-0" />
                 <span className="max-w-[150px] truncate">{order.merchant?.name || '平台自营'}</span>
               </span>
+              {order.reviewStatus === 'removed' ? (
+                <span
+                  className="text-[11px] leading-tight font-medium text-[var(--color-text-muted)] bg-[var(--color-surface)] px-1.5 py-0.5 rounded border border-[var(--color-border)]"
+                  data-testid={`order-review-removed-badge-${order.id}`}
+                >
+                  评价已隐藏
+                </span>
+              ) : reviewSummary && (
+                <>
+                  <span
+                    className="inline-flex items-center gap-0.5 text-[11px] leading-tight font-semibold text-[var(--color-text)] bg-[var(--color-surface)] px-1.5 py-0.5 rounded border border-[var(--color-border)] tabular-nums"
+                    data-testid={`order-reviewed-badge-${order.id}`}
+                  >
+                    <Star className="w-3 h-3 star-filled" aria-hidden="true" />
+                    {reviewSummary.rating}
+                  </span>
+                  {reviewSummary.hasFollowUp && (
+                    <span className="text-[11px] leading-tight font-medium text-[var(--color-primary)] bg-[var(--color-primary-tint)] px-1.5 py-0.5 rounded">
+                      已追评
+                    </span>
+                  )}
+                  {reviewSummary.hasMerchantReply && (
+                    <span className="inline-flex items-center gap-0.5 text-[11px] leading-tight font-medium text-[var(--color-primary)] bg-[var(--color-primary-tint)] px-1.5 py-0.5 rounded">
+                      <MessageSquareReply className="w-3 h-3" aria-hidden="true" />
+                      商家已回
+                    </span>
+                  )}
+                </>
+              )}
             </div>
 
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                onOpen(order.id)
-              }}
-              disabled={loading}
-              className="btn-tonal shrink-0 ml-auto"
-              data-testid={`open-order-detail-${order.id}`}
-            >
-              {loading ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Eye className="w-3.5 h-3.5" />
+            <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+              {showQuickReview && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onQuickReview?.(order.id)
+                  }}
+                  disabled={loading}
+                  className="btn-primary !px-2.5 !py-1.5 text-xs inline-flex items-center gap-1 shrink-0"
+                  data-testid={`quick-review-order-${order.id}`}
+                >
+                  <Star className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>去评价</span>
+                </button>
               )}
-              <span>查看订单详情</span>
-            </button>
+              {showQuickFollowUp && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    onQuickFollowUp?.(order.id)
+                  }}
+                  disabled={loading}
+                  className="btn-secondary !px-2.5 !py-1.5 text-xs inline-flex items-center gap-1 shrink-0"
+                  data-testid={`quick-followup-order-${order.id}`}
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>写追评</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation()
+                  onOpen(order.id)
+                }}
+                disabled={loading}
+                className="btn-tonal shrink-0"
+                data-testid={`open-order-detail-${order.id}`}
+              >
+                {loading ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5" />
+                )}
+                <span>查看订单详情</span>
+              </button>
+            </div>
           </div>
         </div>
       </div>

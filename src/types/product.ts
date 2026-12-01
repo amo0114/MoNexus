@@ -43,6 +43,7 @@ export interface ProductMerchant {
   badges?: string[] | null
   ratingAvg?: number
   ratingCount?: number
+  reputation?: import('../domain/reviews').Reputation | null
   sales?: number
   orderCount?: number
   productCount?: number

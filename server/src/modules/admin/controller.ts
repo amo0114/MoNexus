@@ -19,7 +19,9 @@ import * as deliveryFileAdmin from './deliveryFileAdmin.js'
 import * as adminService from './service.js'
 import * as offerAdmin from './offerAdmin.js'
 import * as mailOperations from './mailOperations.js'
-import * as reviewService from '../reviews/service.js'
+import * as reviewService from '../reviews/admin.js'
+import type { adminReviewReportsQuerySchema, adminReviewsQuerySchema } from '../reviews/schema.js'
+import type { z } from 'zod'
 import { badRequest } from '../../lib/httpError.js'
 import { adjustPointsIdempotencyKeySchema } from './schema.js'
 import type {
@@ -431,8 +433,27 @@ export async function updateCommission(req: Request, res: Response, next: NextFu
 
 export async function listReviews(req: Request, res: Response, next: NextFunction) {
   try {
-    const { productId, page, pageSize } = req.query as unknown as { productId?: number; page: number; pageSize: number }
-    res.json(await reviewService.listReviewsForAdmin({ productId, page, pageSize }))
+    const query = req.query as unknown as z.infer<typeof adminReviewsQuerySchema>
+    res.json(await reviewService.listReviewsForAdmin(query))
+  } catch (err) { next(err) }
+}
+
+export async function listReviewReports(req: Request, res: Response, next: NextFunction) {
+  try {
+    const query = req.query as unknown as z.infer<typeof adminReviewReportsQuerySchema>
+    res.json(await reviewService.listReviewReports(req.params.id as unknown as number, query))
+  } catch (err) { next(err) }
+}
+
+export async function moderateReview(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await reviewService.moderateReview(req.user!.userId, req.params.id as unknown as number, req.body))
+  } catch (err) { next(err) }
+}
+
+export async function resolveReviewReports(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await reviewService.resolveReviewReports(req.user!.userId, req.params.id as unknown as number, req.body))
   } catch (err) { next(err) }
 }
 

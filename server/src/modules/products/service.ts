@@ -1,3 +1,4 @@
+import { getPublicReputation } from '../../lib/reviews/reputation.js'
 import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
 import { parseStoredPurchaseForm } from '../../lib/purchaseForm.js'
 import { httpOfferIsAvailable, loadHttpFulfillmentActives, type HttpFulfillmentActive } from '../fulfillment/http/runtime.js'
@@ -631,6 +632,11 @@ const EXPLICIT_SORT_SQL: Record<Exclude<ProductListSort, 'default'>, { column: P
   sales: { column: Prisma.sql`p."sales"`, descending: true },
   price_asc: { column: Prisma.sql`p."price"`, descending: false },
   price_desc: { column: Prisma.sql`p."price"`, descending: true },
+  rating_desc: {
+    column: Prisma.sql`CASE WHEN p."ratingCount" = 0 THEN 0
+      ELSE FLOOR(10000.0 * (p."ratingSum" + 40) / (p."ratingCount"::bigint + 10))::int END`,
+    descending: true,
+  },
 }
 
 const instantModesSql = Prisma.join([...INSTANT_DELIVERY_MODES])
@@ -703,6 +709,7 @@ function productFilterHashInput(
     // Same for list options: only non-default values enter the hash. The balance
     // ceiling itself is left out so a points change mid-scroll does not 409.
     ...(filters.sort !== 'default' ? { sort: filters.sort } : {}),
+    ...(filters.sort === 'rating_desc' ? { ratingSortVersion: 1 } : {}),
     ...(filters.inStock ? { inStock: true } : {}),
     ...(filters.instant ? { instant: true } : {}),
     ...(filters.maxPrice != null ? { affordable: true } : {}),
@@ -977,9 +984,14 @@ export async function getProductDetail(id: number, audience: ProductAudience = '
     [{ id: product.id, merchantId: product.merchant?.id ?? null }],
     run,
   )
-  const assuranceById = await loadPublicAssuranceByProductIds([product.id])
+  const [assuranceById, merchant] = await Promise.all([
+    loadPublicAssuranceByProductIds([product.id]),
+    product.merchant && getPublicReputation(product.merchant.id, audience)
+      .then(reputation => ({ ...product.merchant!, reputation })),
+  ])
   return {
     ...product,
+    merchant,
     promoVideo: publicVideoSummary(live.promoVideoAsset ?? null),
     merchandising: decorated.merchandising,
     assurance: assuranceById.get(product.id) ?? null,

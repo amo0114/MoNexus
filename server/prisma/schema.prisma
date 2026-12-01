@@ -87,6 +87,11 @@ model User {
   passwordResetTokens          PasswordResetToken[]
   emailVerificationTokens      EmailVerificationToken[]
   reviews                      Review[]
+  reviewHelpfulVotes           ReviewHelpfulVote[]
+  submittedReviewReports       ReviewReport[] @relation("ReviewReporter")
+  resolvedReviewReports        ReviewReport[] @relation("ReviewResolver")
+  reviewModerationActions      ReviewModerationAction[]
+  reviewRateLimitBuckets       ReviewRateLimitBucket[]
   announcementsCreated         Announcement[]                @relation("AnnouncementCreatedBy")
   announcementReceipts         AnnouncementReceipt[]
   idempotencyRecords           IdempotencyRecord[]
@@ -372,6 +377,7 @@ model Merchant {
   settlements    Settlement[]
   deliveryFiles  DeliveryFile[]
   webhookConfigs MerchantWebhookConfig[]
+  reviewReplies ReviewMerchantReply[]
 
   // ── FND-CMI-001 back-relations ──
   categoryApplications CategoryApplication[]
@@ -689,6 +695,7 @@ model Product {
   sales            Int      @default(0) // >= 0; 历史成功下单/交付计数，退款不回退，不能用作净成交额
   ratingAvg        Decimal  @default(0) @db.Decimal(2, 1) // ratingCount=0 时无意义，前端显示「暂无评分」
   ratingCount      Int      @default(0)
+  ratingSum        BigInt   @default(0)
   // DEPRECATED (SPEC-MERCH-001 D-MERCH-01): legacy column retained only as a
   // no-op. No write path may set it and no public ranking/display may read it.
   isHot            Boolean  @default(false)
@@ -949,7 +956,163 @@ model Review {
   order   Order   @relation(fields: [orderId], references: [id])
   updatedAt DateTime @default(now()) @updatedAt
 
+  isAnonymous          Boolean                 @default(false)
+  tagCodes             ReviewTagCode[]         @default([])
+  helpfulCount         Int                     @default(0)
+  contentVersion       Int                     @default(1)
+  version              Int                     @default(1)
+  moderationReasonCode ReviewModerationReason?
+  moderatedAt          DateTime?
+
+  followUp      ReviewFollowUp?
+  merchantReply ReviewMerchantReply?
+  helpfulVotes  ReviewHelpfulVote[]
+  reports       ReviewReport[]
+  actions       ReviewModerationAction[]
+
   @@index([productId, status, createdAt])
+}
+
+enum ReviewTagCode {
+  fast_delivery
+  stable_use
+  as_described
+  responsive_support
+  good_value
+  unstable_experience
+  not_as_described
+  slow_response
+}
+
+enum ReviewReportReason {
+  secret_or_privacy
+  spam
+  abuse
+  false_or_irrelevant
+  other
+}
+
+enum ReviewModerationReason {
+  secret_or_privacy
+  spam_or_ad
+  abusive_or_harassment
+  false_or_irrelevant
+  policy_violation
+  mistake_or_appeal
+  legacy_unspecified
+}
+
+enum ReviewTarget {
+  review
+  follow_up
+  merchant_reply
+}
+
+enum ReviewReportStatus {
+  pending
+  dismissed
+  actioned
+}
+
+enum ReviewModerationActionKind {
+  hide
+  restore
+}
+
+enum ReviewRateLimitScope {
+  text
+  report
+  vote
+}
+
+model ReviewFollowUp {
+  reviewId             Int                     @id
+  text                 String
+  status               String                  @default("visible")
+  contentVersion       Int                     @default(1)
+  version              Int                     @default(1)
+  createdAt            DateTime                @default(now())
+  moderationReasonCode ReviewModerationReason?
+  moderatedAt          DateTime?
+  review               Review                  @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+}
+
+model ReviewMerchantReply {
+  reviewId             Int                     @id
+  merchantId           Int
+  text                 String
+  status               String                  @default("visible")
+  editableUntil        DateTime
+  editedAt             DateTime?
+  contentVersion       Int                     @default(1)
+  version              Int                     @default(1)
+  createdAt            DateTime                @default(now())
+  moderationReasonCode ReviewModerationReason?
+  moderatedAt          DateTime?
+  review               Review                  @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  merchant             Merchant                @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+}
+
+model ReviewHelpfulVote {
+  reviewId  Int
+  userId    Int
+  createdAt DateTime @default(now())
+  review    Review   @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@id([reviewId, userId])
+}
+
+model ReviewReport {
+  id                   Int                     @id @default(autoincrement())
+  reviewId             Int
+  reporterUserId       Int
+  target               ReviewTarget
+  targetContentVersion Int
+  reasonCode           ReviewReportReason
+  note                 String?
+  status               ReviewReportStatus      @default(pending)
+  createdAt            DateTime                @default(now())
+  resolvedByUserId     Int?
+  resolvedAt           DateTime?
+  resolutionReasonCode ReviewModerationReason?
+  moderationActionId   Int?
+  review               Review                  @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  reporter             User                    @relation("ReviewReporter", fields: [reporterUserId], references: [id], onDelete: Restrict)
+  resolver             User?                   @relation("ReviewResolver", fields: [resolvedByUserId], references: [id], onDelete: Restrict)
+  moderationAction     ReviewModerationAction? @relation(fields: [moderationActionId], references: [id], onDelete: Restrict)
+
+  @@unique([reviewId, target, targetContentVersion, reporterUserId])
+  @@index([reviewId, status, createdAt, id])
+}
+
+model ReviewModerationAction {
+  id                   Int                        @id @default(autoincrement())
+  reviewId             Int
+  target               ReviewTarget
+  targetContentVersion Int
+  fromVersion          Int
+  toVersion            Int
+  action               ReviewModerationActionKind
+  reasonCode           ReviewModerationReason
+  note                 String?
+  actorUserId          Int
+  createdAt            DateTime                   @default(now())
+  review               Review                     @relation(fields: [reviewId], references: [id], onDelete: Restrict)
+  actor                User                       @relation(fields: [actorUserId], references: [id], onDelete: Restrict)
+  reports              ReviewReport[]
+
+  @@unique([reviewId, target, toVersion])
+}
+
+model ReviewRateLimitBucket {
+  userId      Int
+  scope       ReviewRateLimitScope
+  windowStart DateTime
+  used        Int
+  user        User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, scope])
 }
 
 model InventoryItem {

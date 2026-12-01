@@ -4,7 +4,7 @@ const queryFlagSchema = z.enum(['true', 'false', '1', '0'])
   .transform(value => value === 'true' || value === '1')
   .default('false')
 
-export const PRODUCT_LIST_SORTS = ['default', 'sales', 'price_asc', 'price_desc'] as const
+export const PRODUCT_LIST_SORTS = ['default', 'sales', 'price_asc', 'price_desc', 'rating_desc'] as const
 export type ProductListSort = (typeof PRODUCT_LIST_SORTS)[number]
 
 export const listProductsQuerySchema = z.object({

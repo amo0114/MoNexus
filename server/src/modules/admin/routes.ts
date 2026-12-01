@@ -29,7 +29,9 @@ import {
   setReferralSuspensionSchema,
   voidAbuseRewardSchema,
 } from './schema.js'
-import { adminReviewsQuerySchema } from '../reviews/schema.js'
+import {
+  adminReviewsQuerySchema, adminReviewReportsQuerySchema, moderateReviewBodySchema, resolveReviewReportsBodySchema, reviewIdParamsSchema,
+} from '../reviews/schema.js'
 import { createProductV2Schema, patchProductContentSchema, draftOfferV2WriteSchema } from '../catalog/productV2Schema.js'
 import { guestEligibilityActionSchema } from './guestEligibilitySchema.js'
 import {
@@ -258,7 +260,10 @@ router.get('/logs', controller.logs)
 
 // Review moderation
 router.get('/reviews', validate({ query: adminReviewsQuerySchema }), controller.listReviews)
-router.delete('/reviews/:id', validate({ params: idParamSchema }), controller.removeReview)
+router.get('/reviews/:id/reports', validate({ params: reviewIdParamsSchema, query: adminReviewReportsQuerySchema }), controller.listReviewReports)
+router.post('/reviews/:id/moderation', validate({ params: reviewIdParamsSchema, body: moderateReviewBodySchema }), controller.moderateReview)
+router.post('/reviews/:id/reports/resolve', validate({ params: reviewIdParamsSchema, body: resolveReviewReportsBodySchema }), controller.resolveReviewReports)
+router.delete('/reviews/:id', validate({ params: reviewIdParamsSchema }), controller.removeReview)
 
 // Merchant management
 router.get('/merchants', validate({ query: listMerchantsQuerySchema }), controller.listMerchants)
