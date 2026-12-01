@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import jwt from 'jsonwebtoken'
-import { createServer, type AddressInfo } from 'node:net'
+import { createServer, type AddressInfo, type Socket } from 'node:net'
 import { api, authHeader, createTestUser, loginAs } from './helpers.js'
 import { config } from '../config/index.js'
 import { prisma } from '../lib/prisma.js'
@@ -98,6 +98,63 @@ describe('versioned business SMTP configuration', () => {
     const status = await api.get('/api/admin/mail/status').set(authHeader(token)).expect(200)
     expect(status.body).toEqual({ mode: 'smtp', deliveryReady: true, from: transport.from, authConfigured: true, configuredVia: 'database' })
     expect(JSON.stringify(await prisma.adminLog.findMany())).not.toContain('operator@example.com')
+  })
+
+  it('ends the SMTP session on 421 and requires a fresh successful draft test', async () => {
+    const connections: string[][] = []
+    const sockets = new Set<Socket>()
+    const server = createServer(socket => {
+      const commands: string[] = []
+      connections.push(commands)
+      sockets.add(socket)
+      socket.once('close', () => sockets.delete(socket))
+      socket.setEncoding('utf8')
+      socket.write('220 localhost ESMTP\r\n')
+      let buffer = ''
+      let receivingData = false
+      socket.on('data', chunk => {
+        buffer += chunk
+        let end = buffer.indexOf('\r\n')
+        while (end !== -1) {
+          const line = buffer.slice(0, end)
+          buffer = buffer.slice(end + 2)
+          end = buffer.indexOf('\r\n')
+          if (receivingData) {
+            if (line === '.') {
+              receivingData = false
+              socket.write('250 accepted\r\n')
+            }
+            continue
+          }
+          const command = line.split(' ', 1)[0]
+          commands.push(command)
+          if (command === 'MAIL' && connections.length === 1) socket.write('421 closing transmission channel\r\n')
+          else if (command === 'DATA') {
+            receivingData = true
+            socket.write('354 send message\r\n')
+          } else if (command === 'QUIT') socket.end('221 bye\r\n')
+          else socket.write('250 OK\r\n')
+        }
+      })
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    try {
+      await save({ host: '127.0.0.1', port: (server.address() as AddressInfo).port, credentials: null }).expect(200)
+      await operate('test', 1).expect(502)
+      expect(connections).toHaveLength(1)
+      expect(connections[0]).toContain('MAIL')
+      expect(connections[0]).not.toContain('RCPT')
+      expect(connections[0]).not.toContain('DATA')
+      await expect.poll(() => sockets.size).toBe(0)
+      await operate('activate', 1).expect(400)
+      await operate('test', 1).expect(200)
+      expect(connections).toHaveLength(2)
+      expect(connections[1]).toContain('DATA')
+      await operate('activate', 1).expect(200)
+    } finally {
+      for (const socket of sockets) socket.destroy()
+      await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()))
+    }
   })
 
   it('keeps the active service unchanged after a failed draft test and sanitizes provider errors', async () => {
