@@ -36,6 +36,10 @@ import {
   type SlaOverdueVars,
 } from './kinds/slaOverdue.js'
 import {
+  renderSupportBanAppealUpdate,
+  type SupportBanAppealUpdateVars,
+} from './kinds/supportBanAppealUpdate.js'
+import {
   renderSubscriptionExpired,
   renderSubscriptionExpiring,
   type SubscriptionMailVars,
@@ -53,6 +57,7 @@ export type MailTemplateKind =
   | 'subscription_expired'
   | 'provision_degraded'
   | 'chat_bind_otp'
+  | 'support_ban_appeal_update'
 
 export type MailTemplateVarsMap = {
   email_verification: EmailVerificationVars
@@ -66,6 +71,7 @@ export type MailTemplateVarsMap = {
   subscription_expired: SubscriptionMailVars
   provision_degraded: ProvisionDegradedVars
   chat_bind_otp: ChatBindOtpVars
+  support_ban_appeal_update: SupportBanAppealUpdateVars
 }
 
 /**
@@ -99,6 +105,8 @@ export function renderMail<K extends MailTemplateKind>(
       return renderProvisionDegraded(vars as ProvisionDegradedVars)
     case 'chat_bind_otp':
       return renderChatBindOtp(vars as ChatBindOtpVars)
+    case 'support_ban_appeal_update':
+      return renderSupportBanAppealUpdate(vars as SupportBanAppealUpdateVars)
     default: {
       const _exhaustive: never = kind
       throw new Error(`Unknown mail template kind: ${String(_exhaustive)}`)

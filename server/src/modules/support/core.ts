@@ -32,7 +32,7 @@ export async function appendEvent(
   ticketId: number,
   eventCode: string,
   body: string,
-  visibility: 'public' | 'internal' = 'public',
+  visibility: 'public' | 'internal' | 'merchant_internal' = 'public',
 ) {
   return tx.supportTicketMessage.create({
     data: { ticketId, authorRole: 'system', kind: 'event', visibility, body, eventCode },
@@ -76,5 +76,9 @@ export const CATEGORY_LABELS: Record<string, string> = {
   catalog: '商品与类目',
   fulfillment: '开通与对接',
   merchant_account: '入驻与店铺状态',
+  ban_appeal: '封禁申诉',
+  delivery: '交付问题',
+  usage: '使用问题',
+  after_sales: '售后协商',
   other: '其他',
 }

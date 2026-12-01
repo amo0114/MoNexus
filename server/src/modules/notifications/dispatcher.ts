@@ -190,6 +190,13 @@ export type SupportNotificationType =
   | 'support.resolved_requester'
   | 'support.requester_replied_admin'
   | 'support.assigned_admin'
+  | 'support.conversation_created_merchant'
+  | 'support.requester_replied_merchant'
+  | 'support.merchant_replied_requester'
+  | 'support.platform_replied_merchant'
+  | 'support.assigned_merchant'
+  | 'support.escalated_requester'
+  | 'support.escalated_merchant'
 
 export type SupportNotificationEvent = {
   type: SupportNotificationType

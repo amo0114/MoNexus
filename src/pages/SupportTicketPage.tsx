@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
-import { confirmTicket, getMyTicket, replyToTicket, withdrawTicket } from '../api/support'
+import { confirmTicket, escalateTicket, getMyTicket, replyToTicket, withdrawTicket } from '../api/support'
 import { getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { IntentKey } from '../utils/governance'
@@ -76,20 +76,24 @@ export default function SupportTicketPage() {
         <div className="text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3 gap-y-1">
           <span>{ticket.ticketNo}</span>
           <span>{categoryLabel(ticket.category)}{ticket.requesterRole === 'merchant' ? ' · 以商家身份' : ''}</span>
+          {ticket.merchantName && <span>店铺 {ticket.merchantName}</span>}
           {ticket.order && <span>关联订单 {ticket.order.orderNo ?? `#${ticket.order.id}`}</span>}
           <span>提交于 {formatTime(ticket.createdAt)}</span>
         </div>
         {ticket.status === 'resolved' && (
           <div className="mt-2 rounded-xl bg-[var(--color-success-bg)] px-3 py-2.5 text-sm text-[var(--color-success-text)] flex flex-wrap items-center justify-between gap-2">
-            <span>平台已标记为已解决{ticket.autoCloseAt ? `，${formatTime(ticket.autoCloseAt)} 后无回复将自动关闭` : ''}。仍有问题可继续回复。</span>
+            <span>{ticket.channel === 'merchant' && !ticket.escalatedAt ? '店铺' : '平台'}已标记为已解决{ticket.autoCloseAt ? `，${formatTime(ticket.autoCloseAt)} 后无回复将自动关闭` : ''}。仍有问题可继续回复。</span>
             <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => act(() => confirmTicket(ticketNo), '操作失败')}>
               问题已解决
             </button>
           </div>
         )}
+        {ticket.channel === 'merchant' && !closed && (
+          <EscalationBar ticket={ticket} busy={busy} onEscalate={() => act(() => escalateTicket(ticketNo), '申请失败')} />
+        )}
       </section>
       <section className="card p-4 sm:p-5">
-        <TicketThread items={requesterThread(ticket.messages)} scope="requester" ticketNo={ticket.ticketNo} />
+        <TicketThread items={requesterThread(ticket.messages, ticket.merchantName)} scope="requester" ticketNo={ticket.ticketNo} />
       </section>
       {closed ? (
         <p className="text-center text-sm text-[var(--color-text-muted)]">
@@ -114,6 +118,26 @@ export default function SupportTicketPage() {
         tone="danger"
         onConfirm={() => { setWithdrawOpen(false); void act(() => withdrawTicket(ticketNo), '撤回失败') }}
       />
+    </div>
+  )
+}
+
+/**
+ * Platform involvement in a merchant conversation: available after the shop's first
+ * reply, or once its 24-hour response window has passed. One-way, order untouched.
+ */
+function EscalationBar({ ticket, busy, onEscalate }: { ticket: RequesterTicket; busy: boolean; onEscalate: () => void }) {
+  if (ticket.escalatedAt) {
+    return <p className="mt-2 text-sm text-[var(--color-text-muted)]" data-testid="support-escalated">平台已介入本会话，平台客服会在这里回复。</p>
+  }
+  const availableAt = ticket.firstRespondedAt ? null : new Date(ticket.firstResponseDueAt)
+  const waiting = availableAt !== null && availableAt.getTime() > Date.now()
+  return (
+    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm text-[var(--color-text-muted)]">
+      <span>{waiting ? `店铺尚未回复，${formatTime(ticket.firstResponseDueAt)} 后可申请平台介入。` : '与店铺沟通无果时，可以申请平台介入（不影响订单状态）。'}</span>
+      <button type="button" className="btn-secondary btn-sm" disabled={busy || waiting} onClick={onEscalate} data-testid="support-escalate">
+        申请平台介入
+      </button>
     </div>
   )
 }

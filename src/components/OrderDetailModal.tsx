@@ -34,6 +34,7 @@ import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/Dial
 import { copyToClipboard } from '../utils/clipboard'
 import { formatOrderRef } from '../utils/governance'
 import { formatDate } from '../utils/datetime'
+import { getOpenConversation } from '../api/support'
 import CollapsibleSection from './orders/CollapsibleSection'
 import OrderProgressSteps from './orders/OrderProgressSteps'
 import OrderStageCard from './orders/OrderStageCard'
@@ -165,6 +166,11 @@ type ReviewDialogState =
 
 export default function OrderDetailModal({ order: initialOrder, ownerSessionKey, initialReviewModal = null, onClose, onUpdated }: OrderDetailModalProps) {
   const navigate = useNavigate()
+  // An order has at most one open conversation per buyer: reopen it rather than start another.
+  async function contactMerchant(orderId: number) {
+    const existing = await getOpenConversation(orderId).catch(() => null)
+    navigate(existing ? `/support/${existing}` : `/support/new?to=merchant&orderId=${orderId}`)
+  }
   const isMobileViewport = useIsMobileViewport()
   const showToast = useAppStore((s) => s.showToast)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
@@ -783,6 +789,19 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
 
             <p className="text-center text-xs text-[var(--color-text-muted)] pt-1">
               订单遇到问题？
+              {order.merchant && (
+                <>
+                  <button
+                    type="button"
+                    className="text-[var(--color-primary)] font-semibold hover:underline cursor-pointer"
+                    data-testid="order-contact-merchant"
+                    onClick={() => void contactMerchant(order.id)}
+                  >
+                    联系商家
+                  </button>
+                  {' 或 '}
+                </>
+              )}
               <button
                 type="button"
                 className="text-[var(--color-primary)] font-semibold hover:underline cursor-pointer"

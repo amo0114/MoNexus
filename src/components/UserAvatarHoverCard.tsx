@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Coins,
   Headset,
+  MessagesSquare,
   Loader2,
   LogOut,
   User,
@@ -566,6 +567,20 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                   <span>我的工单</span>
                   <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-45" />
                 </button>
+
+                {user.merchantStaff && (
+                  <button
+                    type="button"
+                    onMouseEnter={() => switchSubmenu(null)}
+                    onClick={() => go('/merchant-support')}
+                    data-testid="hover-card-row-merchant-support"
+                    className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer"
+                  >
+                    <MessagesSquare className="w-4 h-4 shrink-0 opacity-70" />
+                    <span>店铺客服 · {user.merchantStaff.merchantName}</span>
+                    <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-45" />
+                  </button>
+                )}
 
                 <button
                   type="button"

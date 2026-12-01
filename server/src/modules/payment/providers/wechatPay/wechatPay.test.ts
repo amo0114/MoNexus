@@ -34,9 +34,8 @@ import {
   OFFICIAL_REQUEST_TIMESTAMP,
   OFFICIAL_SUCCESS_REFUND,
   OFFICIAL_SUCCESS_TRANSACTION,
-  WECHAT_PAY_NOTIFY_MAX_ATTEMPTS,
-  WECHAT_PAY_NOTIFY_RETRY_SCHEDULE,
 } from './fixtures.js'
+import { WECHAT_PAY_NOTIFY_MAX_ATTEMPTS, WECHAT_PAY_NOTIFY_RETRY_SCHEDULE } from './mapping.js'
 import { createWechatPayProvider, toOutTradeNo, wechatPayWebhookSuccessAck } from './index.js'
 import { OUT_TRADE_NO_PATTERN } from './mapping.js'
 import { wechatPayAccountKey, type WechatPayCredentials } from './credentials.js'

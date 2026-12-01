@@ -1,0 +1,24 @@
+# Security updates only, grouped so each package root yields one PR instead of one per dependency.
+# open-pull-requests-limit: 0 keeps routine version-update PRs off; security updates still open.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      frontend-security:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /server
+    target-branch: develop
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    groups:
+      server-security:
+        applies-to: security-updates
+        patterns: ["*"]

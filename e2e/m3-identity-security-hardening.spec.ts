@@ -415,8 +415,8 @@ test('confirms revoking all other devices while retaining the current session', 
   await page.getByTestId('session-revoke-others').click()
   await expect(page.getByRole('heading', { name: '退出其他设备？' })).toBeVisible()
   await page.getByRole('button', { name: '确认退出' }).click()
-  expect(revokeOtherCalls).toBe(1)
   await expect(page.getByText('已退出其他 1 台设备')).toBeVisible()
+  expect(revokeOtherCalls).toBe(1)
 })
 
 test('keeps MFA enrollment usable without horizontal overflow at 320px', async ({ page }) => {

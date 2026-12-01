@@ -39,7 +39,7 @@ export const priority = handle(async (req, res) => {
 })
 
 export const resolve = handle(async (req, res) => {
-  res.json(await admin.resolve(req.user!.userId, ticketNo(req), req.body.note, requestKey(req)))
+  res.json(await admin.resolve(req.user!.userId, ticketNo(req), req.body, requestKey(req)))
 })
 
 export const close = handle(async (req, res) => {

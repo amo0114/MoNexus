@@ -3,10 +3,12 @@ import { ImageOff } from 'lucide-react'
 import { fetchAttachment } from '../../api/support'
 
 /** Private attachments are fetched with the session token and shown via an object URL. */
-export default function AttachmentThumb({ scope, ticketNo, attachmentId }: {
+export default function AttachmentThumb({ scope, ticketNo, attachmentId, load }: {
   scope: 'requester' | 'admin'
   ticketNo: string
   attachmentId: number
+  /** Overrides the session-token fetch, e.g. for the ban appeal page's scoped token. */
+  load?: (attachmentId: number) => Promise<Blob>
 }) {
   const [url, setUrl] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
@@ -14,7 +16,7 @@ export default function AttachmentThumb({ scope, ticketNo, attachmentId }: {
   useEffect(() => {
     let objectUrl: string | null = null
     let cancelled = false
-    fetchAttachment(scope, ticketNo, attachmentId)
+    ;(load ? load(attachmentId) : fetchAttachment(scope, ticketNo, attachmentId))
       .then((blob) => {
         if (cancelled) return
         objectUrl = URL.createObjectURL(blob)
@@ -25,7 +27,7 @@ export default function AttachmentThumb({ scope, ticketNo, attachmentId }: {
       cancelled = true
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [scope, ticketNo, attachmentId])
+  }, [scope, ticketNo, attachmentId, load])
 
   if (failed) {
     return (

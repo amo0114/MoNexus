@@ -1,5 +1,5 @@
 import api from './client'
-import type { AdminTicket, AdminTicketSummary, Page, Person, RequesterRole, RequesterTicket, TicketSummary } from '../types/support'
+import type { AdminTicket, AppealOutcome, AdminTicketSummary, Page, Person, RequesterRole, RequesterTicket, TicketSummary } from '../types/support'
 
 function form(fields: Record<string, string | number | boolean | undefined>, files: File[]) {
   const data = new FormData()
@@ -34,6 +34,22 @@ export async function replyToTicket(ticketNo: string, body: string, files: File[
   return data
 }
 
+/** The buyer's open conversation for this order, if any: the entry point opens it instead of a new one. */
+export async function getOpenConversation(orderId: number) {
+  const { data } = await api.get<{ ticketNo: string | null }>(`/support/orders/${orderId}/conversation`)
+  return data.ticketNo
+}
+
+export async function createConversation(input: { orderId: number; category: string; body: string }, files: File[], key: string) {
+  const { data } = await api.post<RequesterTicket>('/support/conversations', form(input, files), idem(key))
+  return data
+}
+
+export async function escalateTicket(ticketNo: string) {
+  const { data } = await api.post<RequesterTicket>(`/support/tickets/${encodeURIComponent(ticketNo)}/escalate`)
+  return data
+}
+
 export async function confirmTicket(ticketNo: string) {
   const { data } = await api.post<RequesterTicket>(`/support/tickets/${encodeURIComponent(ticketNo)}/confirm`)
   return data
@@ -56,6 +72,7 @@ export interface AdminTicketQuery {
   assignee?: 'me' | 'unassigned' | 'all'
   category?: string
   requesterRole?: RequesterRole
+  channel?: 'queue' | 'platform' | 'merchant' | 'escalated'
   overdue?: 'true'
   q?: string
   page?: number
@@ -99,8 +116,12 @@ export async function adminSetPriority(ticketNo: string, priority: 'normal' | 'h
   return data
 }
 
-export async function adminResolve(ticketNo: string, note: string | undefined, key: string) {
-  const { data } = await api.post<AdminTicket>(adminUrl(ticketNo, 'resolve'), note ? { note } : {}, idem(key))
+export async function adminResolve(
+  ticketNo: string,
+  input: { note?: string; appealOutcome?: AppealOutcome },
+  key: string,
+) {
+  const { data } = await api.post<AdminTicket>(adminUrl(ticketNo, 'resolve'), input, idem(key))
   return data
 }
 

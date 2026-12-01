@@ -3,6 +3,7 @@ import { badRequest, conflict, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { onOrderStatusChangedInTx } from '../fulfillment/coordination.js'
+import { appendOrderEventToConversations } from '../orderConversations/events.js'
 import { structuredContentToJson, type StructuredDeliveryContent } from '../../lib/deliveryFields.js'
 import {
   NotificationDispatcher,
@@ -245,6 +246,8 @@ export async function transitionOrderStatus(
   })
 
   await onOrderStatusChangedInTx(client, order.id, to)
+  // Same transaction, Order row already locked by the compare-and-set above.
+  if (to === 'disputed' || to === 'refunded' || to === 'closed') await appendOrderEventToConversations(client, order.id, to)
   return {
     ...updated,
     status: normalizeOrderStatus(updated.status),
