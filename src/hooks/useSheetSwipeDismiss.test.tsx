@@ -1,11 +1,31 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
+import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useSheetSwipeDismiss, type UseSheetSwipeDismissOptions } from './useSheetSwipeDismiss'
 
-function SwipeHarness(props: UseSheetSwipeDismissOptions) {
-  const { dragY, dragging, handleProps, surfaceStyle } = useSheetSwipeDismiss(props)
+function SwipeHarness(props: UseSheetSwipeDismissOptions & { entranceRunning?: boolean }) {
+  const { entranceRunning, ...hookProps } = props
+  const surfaceRef = useRef<HTMLDivElement | null>(null)
+  const { dragY, dragging, handleProps, surfaceStyle } = useSheetSwipeDismiss({
+    ...hookProps,
+    surfaceRef,
+  })
   return (
-    <div data-testid="surface" data-dragy={String(dragY)} data-dragging={String(dragging)} style={surfaceStyle}>
+    <div
+      ref={(node) => {
+        surfaceRef.current = node
+        if (node && entranceRunning !== undefined) {
+          node.getAnimations = () =>
+            entranceRunning
+              ? ([{ playState: 'running', animationName: 'slideUp' }] as unknown as Animation[])
+              : ([{ playState: 'finished', animationName: 'slideUp' }] as unknown as Animation[])
+        }
+      }}
+      data-testid="surface"
+      data-dragy={String(dragY)}
+      data-dragging={String(dragging)}
+      style={surfaceStyle}
+    >
       <div data-testid="handle" {...handleProps} />
     </div>
   )
@@ -13,7 +33,7 @@ function SwipeHarness(props: UseSheetSwipeDismissOptions) {
 
 function dispatchPointer(
   target: Element,
-  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel',
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel' | 'lostpointercapture',
   clientY: number,
   options: { pointerId?: number; isPrimary?: boolean; pointerType?: string; timeStamp?: number } = {},
 ) {
@@ -161,5 +181,61 @@ describe('useSheetSwipeDismiss', () => {
     rerender(<SwipeHarness onDismiss={onDismiss} open disabled={false} />)
     expect(surface.dataset.dragy).toBe('0')
     expect(surface.style.cssText).toBe('')
+  })
+
+  it('does not dismiss when a fast drag pauses motionless before pointerup', () => {
+    const onDismiss = vi.fn()
+    render(<SwipeHarness onDismiss={onDismiss} />)
+    const handle = screen.getByTestId('handle')
+    const surface = screen.getByTestId('surface')
+
+    dispatchPointer(handle, 'pointerdown', 100, { timeStamp: 1000 })
+    dispatchPointer(handle, 'pointermove', 141, { timeStamp: 1020 }) // fast move: 2.05 px/ms
+    // Hold motionless for 310ms before releasing
+    dispatchPointer(handle, 'pointerup', 141, { timeStamp: 1330 })
+    expect(onDismiss).not.toHaveBeenCalled()
+    expect(surface.dataset.dragy).toBe('0')
+    expect(surface.style.transition).toContain('transform 220ms')
+  })
+
+  it('ignores lostpointercapture from a secondary finger and preserves primary drag', () => {
+    const onDismiss = vi.fn()
+    render(<SwipeHarness onDismiss={onDismiss} />)
+    const handle = screen.getByTestId('handle')
+    const surface = screen.getByTestId('surface')
+
+    dispatchPointer(handle, 'pointerdown', 100, { pointerId: 1, isPrimary: true, timeStamp: 1000 })
+    dispatchPointer(handle, 'pointermove', 140, { pointerId: 1, isPrimary: true, timeStamp: 1050 })
+    // Second finger touches & lifts, emitting lostpointercapture for pointerId 2
+    dispatchPointer(handle, 'pointerdown', 110, { pointerId: 2, isPrimary: false, timeStamp: 1060 })
+    dispatchPointer(handle, 'lostpointercapture', 110, { pointerId: 2, isPrimary: false, timeStamp: 1080 })
+    expect(surface.dataset.dragging).toBe('true')
+    expect(surface.dataset.dragy).toBe('40')
+
+    // Primary finger continues dragging past threshold and dismisses
+    dispatchPointer(handle, 'pointermove', 210, { pointerId: 1, isPrimary: true, timeStamp: 1120 })
+    dispatchPointer(handle, 'pointerup', 210, { pointerId: 1, isPrimary: true, timeStamp: 1130 })
+    expect(onDismiss).toHaveBeenCalledTimes(1)
+  })
+
+  it('ignores grab-handle pointerdown while slideUp entrance animation is still running', () => {
+    const onDismiss = vi.fn()
+    const { rerender } = render(<SwipeHarness onDismiss={onDismiss} entranceRunning />)
+    const handle = screen.getByTestId('handle')
+    const surface = screen.getByTestId('surface')
+
+    dispatchPointer(handle, 'pointerdown', 100, { timeStamp: 1000 })
+    dispatchPointer(handle, 'pointermove', 220, { timeStamp: 1040 })
+    dispatchPointer(handle, 'pointerup', 220, { timeStamp: 1050 })
+    expect(onDismiss).not.toHaveBeenCalled()
+    expect(surface.dataset.dragging).toBe('false')
+    expect(surface.dataset.dragy).toBe('0')
+    expect(surface.style.getPropertyValue('--sheet-drag-y')).toBe('')
+
+    rerender(<SwipeHarness onDismiss={onDismiss} entranceRunning={false} />)
+    dispatchPointer(handle, 'pointerdown', 100, { timeStamp: 2000 })
+    dispatchPointer(handle, 'pointermove', 220, { timeStamp: 2040 })
+    dispatchPointer(handle, 'pointerup', 220, { timeStamp: 2050 })
+    expect(onDismiss).toHaveBeenCalledTimes(1)
   })
 })

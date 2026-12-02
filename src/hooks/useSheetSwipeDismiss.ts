@@ -5,10 +5,13 @@ export interface UseSheetSwipeDismissOptions {
   /** Called when the user crosses the swipe-down distance or velocity threshold. */
   onDismiss: () => void
   /**
-   * Whether the hosting sheet is currently open (default true for mounted-only
-   * DialogContent; pass `open` for persistent wrappers like SideSheet / AdminNav).
-   * Closing preserves `--sheet-drag-y` during the CSS `slideDown` exit animation,
-   * and reopening guarantees a clean zeroed state.
+   * Optional ref to the sheet surface element so dragging is ignored while the
+   * entrance animation (`slideUp`) still controls transform or while closing (`data-state="closed"`).
+   */
+  surfaceRef?: React.RefObject<HTMLElement | null>
+  /**
+   * Whether the hosting sheet is currently open (default true for portal-mounted
+   * surfaces; pass `open` when available to prevent starting a drag during exit).
    */
   open?: boolean
   /** Disable swipe dismissal (e.g. desktop viewport, SideSheet.locked, or in-flight submission). */
@@ -30,7 +33,7 @@ export interface SheetSwipeDismissBinding {
     onPointerMove: (e: React.PointerEvent<HTMLElement>) => void
     onPointerUp: (e: React.PointerEvent<HTMLElement>) => void
     onPointerCancel: (e: React.PointerEvent<HTMLElement>) => void
-    onLostPointerCapture: () => void
+    onLostPointerCapture: (e: React.PointerEvent<HTMLElement>) => void
   }
   /** Apply to the sheet surface element. Undefined when idle so CSS rules stay untouched. */
   surfaceStyle: React.CSSProperties | undefined
@@ -40,6 +43,18 @@ type SwipePhase = 'idle' | 'dragging' | 'settling' | 'dismissing'
 
 const SETTLE_DURATION_MS = 230
 const DISMISS_FALLBACK_RESET_MS = 260
+/** Maximum idle pause before pointerup that still counts as an active flick. */
+const FLICK_RECENCY_MS = 80
+
+function isEntranceAnimationRunning(el: HTMLElement | null | undefined): boolean {
+  if (!el || typeof el.getAnimations !== 'function') return false
+  return el.getAnimations().some(
+    (anim) =>
+      anim.playState === 'running' &&
+      'animationName' in anim &&
+      (anim as CSSAnimation).animationName === 'slideUp',
+  )
+}
 
 /**
  * Mobile bottom-sheet swipe-down-to-dismiss gesture bound strictly to a dedicated
@@ -48,6 +63,7 @@ const DISMISS_FALLBACK_RESET_MS = 260
  */
 export function useSheetSwipeDismiss({
   onDismiss,
+  surfaceRef,
   open = true,
   disabled = false,
   distanceThreshold = 80,
@@ -126,6 +142,9 @@ export function useSheetSwipeDismiss({
       if (disabled || !open) return
       if (e.isPrimary === false) return
       if (e.pointerType === 'mouse' && e.button !== 0) return
+      const surfaceEl = surfaceRef?.current
+      if (surfaceEl?.getAttribute('data-state') === 'closed') return
+      if (isEntranceAnimationRunning(surfaceEl)) return
 
       clearTimer()
       const pointerId = e.pointerId ?? 0
@@ -146,7 +165,7 @@ export function useSheetSwipeDismiss({
         // Synthetic events in tests or browsers without pointer capture support.
       }
     },
-    [disabled, open, clearTimer],
+    [disabled, open, surfaceRef, clearTimer],
   )
 
   const onPointerMove = useCallback((e: React.PointerEvent<HTMLElement>) => {
@@ -181,10 +200,14 @@ export function useSheetSwipeDismiss({
         // Ignore if capture was already released.
       }
 
+      const now = e.timeStamp || performance.now()
+      const pauseMs = Math.max(0, now - s.lastTime)
+      const recentVelocity = pauseMs <= FLICK_RECENCY_MS ? s.velocity : 0
+
       const shouldDismiss =
         !disabled &&
         open &&
-        (s.dy >= distanceThreshold || (s.dy >= 28 && s.velocity >= velocityThreshold))
+        (s.dy >= distanceThreshold || (s.dy >= 28 && recentVelocity >= velocityThreshold))
 
       if (shouldDismiss) {
         // Keep the current drag offset so the CSS exit keyframe (`slideDown`)
@@ -225,10 +248,15 @@ export function useSheetSwipeDismiss({
     [settleBack],
   )
 
-  const onLostPointerCapture = useCallback(() => {
-    const s = sessionRef.current
-    if (s) settleBack(s.dy !== 0)
-  }, [settleBack])
+  const onLostPointerCapture = useCallback(
+    (e: React.PointerEvent<HTMLElement>) => {
+      const s = sessionRef.current
+      const pointerId = e.pointerId ?? 0
+      if (!s || s.pointerId !== pointerId) return
+      settleBack(s.dy !== 0)
+    },
+    [settleBack],
+  )
 
   const dragging = phase === 'dragging'
 

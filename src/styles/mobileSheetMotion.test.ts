@@ -10,7 +10,9 @@ describe('mobile sheet motion & structure guard', () => {
     expect(css).toMatch(/@keyframes\s+slideUp\s*\{/)
     expect(css).toMatch(/@keyframes\s+slideDown\s*\{[\s\S]*var\(--sheet-drag-y,\s*0px\)/)
     expect(css).toMatch(/\.sheet-enter\s*\{[\s\S]*animation:\s*slideUp\b[\s\S]*backwards/)
-    expect(css).toMatch(/\[data-sheet-surface='true'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*slideDown\s+190ms/)
+    expect(css).toMatch(/\[data-exit-mode='sheet'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*slideDown\s+190ms/)
+    expect(css).toMatch(/\[data-exit-mode='drawer'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*slideOutRight\s+190ms/)
+    expect(css).toMatch(/\[data-exit-mode='modal'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*overlayOut\s+150ms/)
     expect(css).toMatch(/\[data-instant-close='true'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*none\s*!important/)
   })
 
@@ -27,8 +29,8 @@ describe('mobile sheet motion & structure guard', () => {
 
   it('uses vertical sheet-enter on mobile while preserving md+ slideInRight for AdminNav', () => {
     const source = readFileSync(resolve(ROOT, 'src/components/admin/AdminNav.tsx'), 'utf8')
-    expect(source).toContain('max-md:sheet-enter md:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards]')
-    expect(source).toContain('data-sheet-surface="true"')
+    expect(source).toContain('max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards]')
+    expect(source).toContain('data-exit-mode={exitMode}')
   })
 
   it('applies dvh height and safe-area padding on MobileNavDrawer', () => {

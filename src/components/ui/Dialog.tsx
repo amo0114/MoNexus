@@ -11,42 +11,106 @@ export const DialogTrigger = DialogPrimitive.Trigger
 export const DialogPortal = DialogPrimitive.Portal
 export const DialogClose = DialogPrimitive.Close
 
-const activeDialogLayers = new Set<number>()
+const BASE_CONTENT_Z = 50
+const LAYER_STEP_Z = 10
+const OVERLAY_OFFSET_Z = 5
 
-function claimDialogLayer(): number {
-  const next = activeDialogLayers.size === 0 ? 0 : Math.max(...activeDialogLayers) + 1
-  activeDialogLayers.add(next)
-  return next
+/** Active portal-mounted dialog layers mapped from instance symbol -> assigned content z-index. */
+const activeDialogLayers = new Map<symbol, number>()
+
+function claimDialogZ(token: symbol, minContentZ: number): number {
+  let maxActive = 0
+  for (const z of activeDialogLayers.values()) {
+    if (z > maxActive) maxActive = z
+  }
+  const nextZ = maxActive === 0 ? Math.max(BASE_CONTENT_Z, minContentZ) : Math.max(minContentZ, maxActive + LAYER_STEP_Z)
+  activeDialogLayers.set(token, nextZ)
+  return nextZ
 }
 
-function releaseDialogLayer(layer: number): void {
-  activeDialogLayers.delete(layer)
+function releaseDialogZ(token: symbol): void {
+  activeDialogLayers.delete(token)
+}
+
+export function parseExplicitZIndex(className: string): number | null {
+  const bracketMatch = className.match(/(?:^|\s)!?z-\[(\d+)\](?:\s|$)/)
+  if (bracketMatch) return Number(bracketMatch[1])
+  const scaleMatch = className.match(/(?:^|\s)!?z-(\d+)(?:\s|$)/)
+  if (scaleMatch) return Number(scaleMatch[1])
+  return null
+}
+
+function stripZIndexClasses(className: string): string {
+  return className.replace(/(?:^|\s)!?z-(?:\[\d+\]|\d+)(?=\s|$)/g, ' ').trim()
+}
+
+export function assignRef<T>(ref: React.ForwardedRef<T> | undefined, value: T | null): void {
+  if (!ref) return
+  if (typeof ref === 'function') {
+    ref(value)
+  } else {
+    ref.current = value
+  }
 }
 
 /**
- * Allocates a monotonically higher stacking slot for nested dialogs/sheets so
- * child overlays (`z: 45 + layer * 10`) properly dim parent panels (`z: 50 + (layer - 1) * 10`).
+ * Portal-scoped stacking coordinator for Radix Dialogs/Drawers/SideSheets.
+ *
+ * Unlike outer `open`-prop hooks, `register()` is invoked inside `DialogPortal`
+ * children (`DialogOverlay` and the surface `DialogPrimitive.Content`), so:
+ * - Closed `<Dialog open={false}><DialogContent>` instances claim ZERO slots.
+ * - Exiting surfaces KEEP their slot for the entire Radix Presence exit animation
+ *   (overlay 200ms >= content 190ms), so a newly opened dialog always stacks ABOVE
+ *   an exiting drawer/sheet (e.g. MobileNavDrawer -> CheckinModal).
+ * - Explicit `z-*` callers (e.g. `!z-[120]`) get paired overlays (`z - 5`) and reserve
+ *   their ceiling so subsequent child dialogs stack above them.
  */
-export function useDialogStackLayer(enabled = true) {
-  const [layer, setLayer] = useState(0)
-  useLayoutEffect(() => {
-    if (!enabled) return
-    const assigned = claimDialogLayer()
-    setLayer(assigned)
-    return () => releaseDialogLayer(assigned)
-  }, [enabled])
+export function useDialogPortalPresence(minContentZ = BASE_CONTENT_Z) {
+  const [claimedZ, setClaimedZ] = useState<number | null>(null)
+  const tokenRef = useRef<symbol | null>(null)
+  const mountCountRef = useRef(0)
+  const minZRef = useRef(minContentZ)
+  minZRef.current = minContentZ
+
+  const register = useCallback(() => {
+    mountCountRef.current += 1
+    if (mountCountRef.current === 1) {
+      const token = Symbol('dialog-layer')
+      tokenRef.current = token
+      const assigned = claimDialogZ(token, minZRef.current)
+      setClaimedZ(assigned)
+    }
+    return () => {
+      mountCountRef.current = Math.max(0, mountCountRef.current - 1)
+      if (mountCountRef.current === 0 && tokenRef.current) {
+        releaseDialogZ(tokenRef.current)
+        tokenRef.current = null
+        setClaimedZ(null)
+      }
+    }
+  }, [])
+
+  const contentZIndex = claimedZ ?? Math.max(BASE_CONTENT_Z, minContentZ)
+  const overlayZIndex = contentZIndex - OVERLAY_OFFSET_Z
   return {
-    layer,
-    overlayZIndex: 45 + layer * 10,
-    contentZIndex: 50 + layer * 10,
+    overlayZIndex,
+    contentZIndex,
+    register,
   }
 }
 
 type OverlayProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay> & {
   instantClose?: boolean
+  /** Internal portal presence lifecycle callback from useDialogPortalPresence. */
+  onPresenceMount?: () => () => void
 }
 export const DialogOverlay = forwardRef<HTMLDivElement, OverlayProps>(
-  ({ className = '', instantClose = false, ...props }, ref) => {
+  ({ className = '', instantClose = false, onPresenceMount, ...props }, ref) => {
+    useLayoutEffect(() => {
+      if (!onPresenceMount) return
+      return onPresenceMount()
+    }, [onPresenceMount])
+
     // 全局模态计数：overlay 挂载即 +1、卸载 -1（嵌套弹窗自然正确）。
     // Overlay 退场动画（200ms）>= Content 退场（190ms），确保退场完成后才释放 modalDepth。
     const modalOpened = useAppStore((s) => s.modalOpened)
@@ -75,17 +139,33 @@ type ContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Conten
   /** Skip exit animation for seamless sheet-to-sheet handoff (e.g. SKU confirm -> PurchaseModal). */
   instantClose?: boolean
 }
-/**
- * Dual-form dialog content (spec M3 / Wave 2B):
- * - ≥md: centered card (original behavior, visually unchanged).
- * - <md: bottom sheet — full-bleed, top-rounded, slides up/down symmetrically,
- *   visualViewport keyboard-safe max-height, dedicated swipe-down grab handle,
- *   and depth-paired overlay z-index for nested dialogs.
- */
-export const DialogContent = forwardRef<HTMLDivElement, ContentProps>(
-  ({ className = '', children, hideClose = false, disableSwipeDismiss = false, instantClose = false, style, ...props }, ref) => {
+
+type ContentSurfaceProps = ContentProps & {
+  explicitZ: number | null
+  contentZIndex: number
+  onPresenceMount: () => () => void
+}
+
+const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
+  (
+    {
+      className = '',
+      children,
+      hideClose = false,
+      disableSwipeDismiss = false,
+      instantClose = false,
+      explicitZ,
+      contentZIndex,
+      onPresenceMount,
+      style,
+      ...props
+    },
+    forwardedRef,
+  ) => {
+    useLayoutEffect(() => onPresenceMount(), [onPresenceMount])
+
     const isMobile = useIsMobileViewport()
-    const { overlayZIndex, contentZIndex } = useDialogStackLayer(true)
+    const contentRef = useRef<HTMLDivElement | null>(null)
     const visualViewport = useMobileVisualViewport(true)
     const swipeCloseRef = useRef<HTMLButtonElement>(null)
     const triggerSwipeClose = useCallback(() => {
@@ -93,10 +173,26 @@ export const DialogContent = forwardRef<HTMLDivElement, ContentProps>(
     }, [])
     const swipe = useSheetSwipeDismiss({
       onDismiss: triggerSwipeClose,
+      surfaceRef: contentRef,
       disabled: !isMobile || disableSwipeDismiss,
     })
 
-    const hasExplicitZClass = /\bz-/.test(className)
+    // Freeze exit animation axis once closing begins so resizing across `md` mid-exit
+    // never restarts Content's animation past Overlay's 200ms fade-out.
+    const [exitMode, setExitMode] = useState<'sheet' | 'modal'>(() => (isMobile ? 'sheet' : 'modal'))
+    useLayoutEffect(() => {
+      if (contentRef.current?.getAttribute('data-state') === 'closed') return
+      setExitMode(isMobile ? 'sheet' : 'modal')
+    }, [isMobile])
+
+    const setRefs = useCallback(
+      (node: HTMLDivElement | null) => {
+        contentRef.current = node
+        assignRef(forwardedRef, node)
+      },
+      [forwardedRef],
+    )
+
     const mobileKeyboardStyle: React.CSSProperties | undefined =
       isMobile && visualViewport.keyboardOpen && visualViewport.maxHeightPx != null
         ? {
@@ -105,55 +201,93 @@ export const DialogContent = forwardRef<HTMLDivElement, ContentProps>(
           }
         : undefined
 
+    const needsInlineZ = explicitZ === null ? contentZIndex > BASE_CONTENT_Z : contentZIndex > explicitZ
+    const resolvedClassName =
+      explicitZ !== null && contentZIndex > explicitZ ? stripZIndexClasses(className) : className
+
     const mergedStyle: React.CSSProperties = {
-      ...(!hasExplicitZClass && contentZIndex > 50 ? { zIndex: contentZIndex } : undefined),
+      ...(needsInlineZ ? { zIndex: contentZIndex } : undefined),
       ...mobileKeyboardStyle,
       ...swipe.surfaceStyle,
       ...style,
     }
 
     return (
+      <DialogPrimitive.Content
+        ref={setRefs}
+        data-sheet-surface="true"
+        data-exit-mode={exitMode}
+        data-instant-close={instantClose ? 'true' : undefined}
+        style={Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined}
+        className={`modal fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 focus-visible:outline-none
+          max-md:sheet-enter max-md:inset-x-0 max-md:bottom-0 max-md:top-auto
+          max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0
+          max-md:rounded-b-none max-md:rounded-t-2xl max-md:max-h-[92dvh]
+          max-md:p-5 max-md:pb-[calc(1.25rem+var(--safe-bottom))] ${resolvedClassName}`}
+        {...props}
+      >
+        <div
+          aria-hidden="true"
+          data-testid="sheet-grab-handle"
+          {...swipe.handleProps}
+          className="md:hidden -mt-3 mb-1 flex items-center justify-center py-2.5 touch-none select-none shrink-0 cursor-grab active:cursor-grabbing"
+        >
+          <span className="h-1 w-10 rounded-full bg-[var(--color-border)]" />
+        </div>
+        <DialogPrimitive.Close
+          ref={swipeCloseRef}
+          tabIndex={-1}
+          aria-hidden="true"
+          className="sr-only pointer-events-none"
+        />
+        {children}
+        {!hideClose && (
+          <DialogPrimitive.Close
+            className="icon-btn absolute right-4 top-4 rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text)] transition-colors focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
+            aria-label="关闭"
+          >
+            <X className="w-4 h-4" />
+          </DialogPrimitive.Close>
+        )}
+      </DialogPrimitive.Content>
+    )
+  },
+)
+DialogContentSurface.displayName = 'DialogContentSurface'
+
+/**
+ * Dual-form dialog content (spec M3 / Wave 2B):
+ * - ≥md: centered card (original behavior, visually unchanged).
+ * - <md: bottom sheet — full-bleed, top-rounded, slides up/down symmetrically,
+ *   visualViewport keyboard-safe max-height, dedicated swipe-down grab handle,
+ *   and portal-scoped depth-paired overlay z-index for nested dialogs.
+ */
+export const DialogContent = forwardRef<HTMLDivElement, ContentProps>(
+  ({ className = '', children, hideClose = false, disableSwipeDismiss = false, instantClose = false, style, ...props }, ref) => {
+    const explicitZ = parseExplicitZIndex(className)
+    const { overlayZIndex, contentZIndex, register } = useDialogPortalPresence(explicitZ ?? BASE_CONTENT_Z)
+
+    return (
       <DialogPortal>
         <DialogOverlay
           instantClose={instantClose}
-          style={!hasExplicitZClass && overlayZIndex > 45 ? { zIndex: overlayZIndex } : undefined}
+          onPresenceMount={register}
+          style={overlayZIndex > BASE_CONTENT_Z - OVERLAY_OFFSET_Z ? { zIndex: overlayZIndex } : undefined}
         />
-        <DialogPrimitive.Content
+        <DialogContentSurface
           ref={ref}
-          data-sheet-surface="true"
-          data-instant-close={instantClose ? 'true' : undefined}
-          style={Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined}
-          className={`modal fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 focus-visible:outline-none
-            max-md:sheet-enter max-md:inset-x-0 max-md:bottom-0 max-md:top-auto
-            max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0
-            max-md:rounded-b-none max-md:rounded-t-2xl max-md:max-h-[92dvh]
-            max-md:p-5 max-md:pb-[calc(1.25rem+var(--safe-bottom))] ${className}`}
+          className={className}
+          hideClose={hideClose}
+          disableSwipeDismiss={disableSwipeDismiss}
+          instantClose={instantClose}
+          explicitZ={explicitZ}
+          contentZIndex={contentZIndex}
+          onPresenceMount={register}
+          style={style}
           {...props}
         >
-          <div
-            aria-hidden="true"
-            data-testid="sheet-grab-handle"
-            {...swipe.handleProps}
-            className="md:hidden -mt-3 mb-1 flex items-center justify-center py-2.5 touch-none select-none shrink-0 cursor-grab active:cursor-grabbing"
-          >
-            <span className="h-1 w-10 rounded-full bg-[var(--color-border)]" />
-          </div>
-          <DialogPrimitive.Close
-            ref={swipeCloseRef}
-            tabIndex={-1}
-            aria-hidden="true"
-            className="sr-only pointer-events-none"
-          />
           {children}
-          {!hideClose && (
-            <DialogPrimitive.Close
-              className="icon-btn absolute right-4 top-4 rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text)] transition-colors focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
-              aria-label="关闭"
-            >
-              <X className="w-4 h-4" />
-            </DialogPrimitive.Close>
-          )}
-        </DialogPrimitive.Content>
+        </DialogContentSurface>
       </DialogPortal>
     )
   },

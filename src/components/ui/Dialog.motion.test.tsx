@@ -117,4 +117,88 @@ describe('Dialog & SideSheet mobile motion and stacking contracts', () => {
     const overlay = document.querySelector<HTMLElement>('.modal-overlay')
     expect(overlay).toHaveAttribute('data-instant-close', 'true')
   })
+
+  it('does not reserve stacking slots for persistent closed DialogContent before SideSheet opens', () => {
+    const { rerender } = render(
+      <>
+        <Dialog open={false} onOpenChange={vi.fn()}>
+          <DialogContent data-testid="ban-confirm-dialog">
+            <DialogTitle>封禁账号</DialogTitle>
+            <DialogDescription>确认封禁</DialogDescription>
+          </DialogContent>
+        </Dialog>
+        <SideSheet open={false} onOpenChange={vi.fn()} title="用户详情" testId="user-detail-sheet">
+          <div>详情内容</div>
+        </SideSheet>
+      </>,
+    )
+
+    // Open SideSheet first
+    rerender(
+      <>
+        <Dialog open={false} onOpenChange={vi.fn()}>
+          <DialogContent data-testid="ban-confirm-dialog">
+            <DialogTitle>封禁账号</DialogTitle>
+            <DialogDescription>确认封禁</DialogDescription>
+          </DialogContent>
+        </Dialog>
+        <SideSheet open onOpenChange={vi.fn()} title="用户详情" testId="user-detail-sheet">
+          <div>详情内容</div>
+        </SideSheet>
+      </>,
+    )
+
+    // Then open the persistent BanUserDialog
+    rerender(
+      <>
+        <Dialog open onOpenChange={vi.fn()}>
+          <DialogContent data-testid="ban-confirm-dialog">
+            <DialogTitle>封禁账号</DialogTitle>
+            <DialogDescription>确认封禁</DialogDescription>
+          </DialogContent>
+        </Dialog>
+        <SideSheet open onOpenChange={vi.fn()} title="用户详情" testId="user-detail-sheet">
+          <div>详情内容</div>
+        </SideSheet>
+      </>,
+    )
+
+    const sheet = screen.getByTestId('user-detail-sheet')
+    const banDialog = screen.getByTestId('ban-confirm-dialog')
+    const overlays = Array.from(document.querySelectorAll<HTMLElement>('.modal-overlay'))
+    expect(overlays).toHaveLength(2)
+
+    const sheetZ = Number(sheet.style.zIndex || 50)
+    const banZ = Number(banDialog.style.zIndex || 50)
+    const overlayZs = overlays.map((o) => Number(o.style.zIndex || 45))
+
+    expect(banZ).toBeGreaterThan(sheetZ)
+    expect(Math.max(...overlayZs)).toBeGreaterThan(sheetZ)
+    expect(banZ).toBeGreaterThan(Math.max(...overlayZs))
+  })
+
+  it('pairs overlays for explicit !z-[120] callers and stacks nested dialogs above them', () => {
+    render(
+      <>
+        <Dialog open onOpenChange={vi.fn()}>
+          <DialogContent className="!z-[120]" data-testid="high-z-dialog">
+            <DialogTitle>高优先级弹窗</DialogTitle>
+            <DialogDescription>说明</DialogDescription>
+          </DialogContent>
+        </Dialog>
+        <Dialog open onOpenChange={vi.fn()}>
+          <DialogContent data-testid="nested-over-high-z">
+            <DialogTitle>二次确认</DialogTitle>
+            <DialogDescription>说明</DialogDescription>
+          </DialogContent>
+        </Dialog>
+      </>,
+    )
+
+    const overlays = Array.from(document.querySelectorAll<HTMLElement>('.modal-overlay'))
+    expect(overlays).toHaveLength(2)
+    expect(Number(overlays[0].style.zIndex)).toBe(115)
+    expect(Number(overlays[1].style.zIndex)).toBe(125)
+    expect(Number(screen.getByTestId('nested-over-high-z').style.zIndex)).toBe(130)
+  })
 })

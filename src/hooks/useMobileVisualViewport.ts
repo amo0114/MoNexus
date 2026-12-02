@@ -18,7 +18,7 @@ const DEFAULT_METRICS: MobileVisualViewportMetrics = {
 
 const KEYBOARD_SHRINK_THRESHOLD_PX = 80
 const SHEET_TOP_GUTTER_PX = 24
-const MIN_SHEET_HEIGHT_PX = 220
+const SHORT_VIEWPORT_GUTTER_RATIO = 0.08
 
 /**
  * Tracks `window.visualViewport` on mobile (<768px) while a sheet/modal is open so
@@ -53,7 +53,12 @@ export function useMobileVisualViewport(enabled: boolean): MobileVisualViewportM
         return
       }
 
-      const maxHeightPx = Math.max(MIN_SHEET_HEIGHT_PX, Math.floor(visibleHeight - SHEET_TOP_GUTTER_PX))
+      const availableHeight = Math.max(0, Math.floor(visibleHeight))
+      const topGutter =
+        availableHeight > SHEET_TOP_GUTTER_PX * 4
+          ? SHEET_TOP_GUTTER_PX
+          : Math.floor(availableHeight * SHORT_VIEWPORT_GUTTER_RATIO)
+      const maxHeightPx = Math.max(0, availableHeight - topGutter)
       setMetrics((prev) =>
         prev.keyboardOpen && prev.maxHeightPx === maxHeightPx && prev.bottomOffsetPx === bottomGap
           ? prev

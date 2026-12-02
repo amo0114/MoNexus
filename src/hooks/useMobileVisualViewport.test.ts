@@ -116,4 +116,26 @@ describe('useMobileVisualViewport', () => {
     expect(vv.removeEventListener).toHaveBeenCalledWith('resize', expect.any(Function))
     expect(vv.removeEventListener).toHaveBeenCalledWith('scroll', expect.any(Function))
   })
+
+  it('never exceeds visibleHeight on short keyboard viewports so sheet headers are never clipped', () => {
+    mockMobileMatchMedia(true)
+    Object.defineProperty(window, 'innerHeight', { value: 520, configurable: true, writable: true })
+    const vv = createMockVisualViewport(190, 35)
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true, writable: true })
+
+    const { result } = renderHook(() => useMobileVisualViewport(true))
+    expect(result.current.keyboardOpen).toBe(true)
+    expect(result.current.bottomOffsetPx).toBe(295) // 520 - (190 + 35)
+    expect(result.current.maxHeightPx).toBe(166) // 190 - 24 gutter, strictly <= 190
+    // Sheet top = layoutHeight - bottomOffsetPx - maxHeightPx = 59 >= offsetTop (35)
+    expect(520 - result.current.bottomOffsetPx - result.current.maxHeightPx!).toBeGreaterThanOrEqual(35)
+
+    act(() => {
+      vv.height = 80
+      vv.offsetTop = 20
+      vv.dispatch('resize')
+    })
+    expect(result.current.maxHeightPx).toBeLessThanOrEqual(80)
+    expect(520 - result.current.bottomOffsetPx - result.current.maxHeightPx!).toBeGreaterThanOrEqual(20)
+  })
 })

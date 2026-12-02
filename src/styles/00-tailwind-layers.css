@@ -232,25 +232,27 @@ select.input.appearance-none {
   animation: slideUp 0.34s var(--ease-standard, cubic-bezier(0.32, 0.72, 0, 1)) backwards;
 }
 
-.sheet-enter[data-state='closed'] {
+.sheet-enter:not([data-exit-mode])[data-state='closed'] {
   animation: slideDown 190ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
 }
 
-@media (max-width: 767px) {
-  [data-sheet-surface='true'][data-state='closed'] {
-    animation: slideDown 190ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
-  }
+/* Exit mode is frozen on open→closed so crossing `md` mid-exit never restarts Content's
+   animation past Overlay's 200ms fade-out (preserves modalDepth & scroll-lock invariant). */
+[data-exit-mode='sheet'][data-state='closed'] {
+  animation: slideDown 190ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+
+[data-exit-mode='drawer'][data-state='closed'] {
+  animation: slideOutRight 190ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+
+[data-exit-mode='modal'][data-state='closed'] {
+  animation: overlayOut 150ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
 }
 
 .sheet-enter[data-instant-close='true'][data-state='closed'],
 [data-instant-close='true'][data-state='closed'] {
   animation: none !important;
-}
-
-@media (min-width: 768px) {
-  .modal[data-state='closed'] {
-    animation: overlayOut 150ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
-  }
 }
 
 } /* @layer components */
