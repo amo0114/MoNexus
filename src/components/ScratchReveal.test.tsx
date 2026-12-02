@@ -60,7 +60,7 @@ describe('ScratchReveal', () => {
     expect(screen.queryByRole('button', { name: '直接揭示' })).not.toBeInTheDocument()
   })
 
-  it('reveals once enough of the coat is scratched away', () => {
+  it.each(['pointerup', 'pointercancel'])('handles %s after enough of the coat is scratched away', (endEvent) => {
     vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
     const ctx = {
       setTransform: vi.fn(),
@@ -77,26 +77,46 @@ describe('ScratchReveal', () => {
       translate: vi.fn(),
       rotate: vi.fn(),
       // Every sampled pixel transparent = fully scratched.
-      getImageData: (_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) }),
+      getImageData: vi.fn((_x: number, _y: number, w: number, h: number) => ({ data: new Uint8ClampedArray(w * h * 4) })),
     }
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D)
-    Object.assign(HTMLElement.prototype, {
-      setPointerCapture: vi.fn(),
-      hasPointerCapture: () => true,
-    })
     const onReveal = vi.fn()
     const { container } = render(<Controlled onReveal={onReveal} />)
     const canvas = container.querySelector('canvas')!
+    let captured = false
+    const releasePointerCapture = vi.fn(() => { captured = false })
+    Object.assign(canvas, {
+      setPointerCapture: () => { captured = true },
+      hasPointerCapture: () => captured,
+      releasePointerCapture,
+    })
+    const dispatchPointer = (type: string, clientX: number) => {
+      const event = new MouseEvent(type, { bubbles: true, clientX, clientY: 10 })
+      fireEvent(canvas, Object.assign(event, { pointerId: 7, pointerType: 'touch' }))
+    }
 
-    fireEvent.pointerDown(canvas, { clientX: 10, clientY: 10 })
-    fireEvent.pointerMove(canvas, { clientX: 80, clientY: 20 })
+    dispatchPointer('pointerdown', 10)
+    dispatchPointer('pointermove', 80)
     expect(onReveal).not.toHaveBeenCalled()
-    fireEvent.pointerUp(canvas)
+    expect(screen.getByTestId('scratch-reveal')).toHaveAttribute('data-scratching', 'true')
+    dispatchPointer(endEvent, 80)
 
-    expect(ctx.stroke).toHaveBeenCalled()
-    expect(onReveal).toHaveBeenCalledTimes(1)
-    // Debris is cleared with the reveal rather than left animating.
-    expect(ctx.clearRect).toHaveBeenCalled()
-    expect(screen.getByTestId('secret').parentElement).toHaveAttribute('aria-hidden', 'false')
+    expect(ctx.stroke).toHaveBeenCalledTimes(2)
+    expect(screen.getByTestId('scratch-reveal')).not.toHaveAttribute('data-scratching')
+    const content = screen.getByTestId('secret').parentElement
+    if (endEvent === 'pointercancel') {
+      expect(releasePointerCapture).toHaveBeenCalledWith(7)
+      expect(ctx.getImageData).not.toHaveBeenCalled()
+      expect(onReveal).not.toHaveBeenCalled()
+      expect(content).toHaveAttribute('aria-hidden', 'true')
+      expect(content).toHaveAttribute('inert')
+      dispatchPointer('pointermove', 95)
+      expect(ctx.stroke).toHaveBeenCalledTimes(2)
+    } else {
+      expect(onReveal).toHaveBeenCalledTimes(1)
+      // Debris is cleared with the reveal rather than left animating.
+      expect(ctx.clearRect).toHaveBeenCalled()
+      expect(content).toHaveAttribute('aria-hidden', 'false')
+    }
   })
 })

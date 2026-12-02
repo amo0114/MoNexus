@@ -36,15 +36,40 @@ export default function MobileSearchIsland({ open, anchorRef, backdropRootRef, t
   }, [present, onPresenceChange])
 
   // Runs in the commit that unmounts the surface. onPresenceChange(false) above makes
-  // the parent remove inert from the navbar synchronously in this same commit, so the
-  // frame scheduled here can always focus the trigger.
+  // the parent remove inert from the navbar synchronously in this same commit.
   useLayoutEffect(() => {
     if (present || !restoreFocusPending.current) return
     restoreFocusPending.current = false
     focusFrame.current = requestAnimationFrame(() => {
+      const focused = document.activeElement
+      if (focused && focused !== document.body) return
       if (useAppStore.getState().modalDepth === 0) triggerRef.current?.focus({ preventScroll: true })
     })
   }, [present, triggerRef])
+
+  useLayoutEffect(() => {
+    const panel = panelRef.current
+    if (!open || !panel) return
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      if (event.key === 'Escape' && useAppStore.getState().modalDepth === 0) {
+        event.preventDefault()
+        onClose()
+      }
+    }
+
+    const onFocusIn = (event: FocusEvent) => {
+      if (event.target instanceof Node && !panel.contains(event.target)) onClose()
+    }
+
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('focusin', onFocusIn)
+    return () => {
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('focusin', onFocusIn)
+    }
+  }, [open, present, onClose])
 
   useLayoutEffect(() => {
     const panel = panelRef.current
@@ -115,7 +140,24 @@ export default function MobileSearchIsland({ open, anchorRef, backdropRootRef, t
         <div className="mobile-search-backdrop" data-open={expanded} aria-hidden="true" onClick={onClose} />,
         backdropRootRef.current,
       )}
-      <div ref={panelRef} className="mobile-search-island" data-open={expanded} data-closing={!open} data-testid="mobile-search-island">
+      <div
+        ref={panelRef}
+        className="mobile-search-island"
+        data-open={expanded}
+        data-closing={!open}
+        data-testid="mobile-search-island"
+        onKeyDown={(event) => {
+          if (!open || event.key !== 'Tab' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return
+          const controls = event.currentTarget.querySelectorAll<HTMLElement>('input:enabled, button:enabled')
+          const first = controls[0]
+          const last = controls[controls.length - 1]
+          if (event.target === (event.shiftKey ? first : last)) {
+            event.preventDefault()
+            const destination = event.shiftKey ? last : first
+            destination.focus({ preventScroll: true })
+          }
+        }}
+      >
         <div className="mobile-search-surface" aria-hidden="true" />
         <div className="mobile-search-content" aria-hidden={!open} ref={(element) => {
           if (!element) return

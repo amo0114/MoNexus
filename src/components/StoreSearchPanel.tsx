@@ -50,8 +50,12 @@ export default function StoreSearchPanel({ onClose, active = true }: { onClose: 
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Escape') onClose()
-            if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+            if (!active || e.nativeEvent.isComposing || e.keyCode === 229) return
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              onClose()
+            }
+            if (e.key === 'Enter') {
               submitSearch()
               onClose()
             }
