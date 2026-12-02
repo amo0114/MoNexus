@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Coins, Loader2, Wallet } from 'lucide-react'
 import {
@@ -12,6 +12,7 @@ import {
 } from '../../api/recharge'
 import { getApiErrorCode, getApiErrorMessage, getApiFieldErrorMessage } from '../../api/error'
 import { useAuthStore } from '../../stores/authStore'
+import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import { useAppStore } from '../../stores/appStore'
 import EmptyState from '../../components/ui/EmptyState'
 import {
@@ -44,7 +45,17 @@ function boundMessage(code: 'below_min' | 'above_max' | 'step', config: Recharge
   return `金额必须按 ${formatCurrencyAmount(config.amountStepMinor, config.currency)} 递增`
 }
 
-export default function RechargeCheckout({ returnTo, switchSourceId }: { returnTo?: string | null; switchSourceId?: string | null }) {
+interface RechargeCheckoutProps {
+  returnTo?: string | null
+  switchSourceId?: string | null
+}
+
+export default function RechargeCheckout(props: RechargeCheckoutProps) {
+  const sessionKey = useAuthStore(getAuthSessionScopeKey)
+  return <RechargeCheckoutSession key={sessionKey} {...props} sessionKey={sessionKey} />
+}
+
+function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: RechargeCheckoutProps & { sessionKey: string | null }) {
   const navigate = useNavigate()
   const user = useAuthStore(s => s.user)
   const showToast = useAppStore(s => s.showToast)
@@ -69,6 +80,13 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
   const quoteGen = useRef(0)
   const payRequest = useRef<{ quoteId: string; key: string } | null>(null)
   const submittingRef = useRef(false)
+  const mountedRef = useRef(false)
+  useLayoutEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const ownsCheckout = () => mountedRef.current && getAuthSessionScopeKey(useAuthStore.getState()) === sessionKey
 
   const config = configs.find(item => item.currency === currency) ?? null
   const methods = useMemo(() => config
@@ -95,6 +113,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
   const locked = submitting || !!recoveringQuote || refreshingConfig
 
   function openOrder(id: string) {
+    if (!ownsCheckout()) return
     const params = new URLSearchParams({ order: id })
     const target = parseSafeProductReturnTo(returnTo)
     if (target) params.set('returnTo', target)
@@ -196,18 +215,18 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
 
   async function refreshRouting(reason: string, path: RechargePath) {
     const refreshKey = `${currency}:${paymentPathKey(path)}:${reason}`
-    if (lastRouteRefresh.current === refreshKey) return
+    if (!ownsCheckout() || lastRouteRefresh.current === refreshKey) return
     lastRouteRefresh.current = refreshKey
     setRefreshingConfig(true)
     setPreference(previous => previous ?? { brand: path.brand })
     if (reason === 'provider_disabled') setDisabledPath(paymentPathKey(path))
     try {
       const latest = await getRechargeConfig(currency)
-      setConfigs(previous => previous.map(item => item.currency === latest.currency ? latest : item))
+      if (ownsCheckout()) setConfigs(previous => previous.map(item => item.currency === latest.currency ? latest : item))
     } catch (err) {
-      setQuoteError(getApiErrorMessage(err, '无法刷新支付选项，请重新加载'))
+      if (ownsCheckout()) setQuoteError(getApiErrorMessage(err, '无法刷新支付选项，请重新加载'))
     } finally {
-      setRefreshingConfig(false)
+      if (ownsCheckout()) setRefreshingConfig(false)
     }
   }
 
@@ -258,7 +277,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
     && quote.amountMinor === amountMinor && quote.provider === method.provider && quote.paymentMethod === method.paymentMethod
   async function handlePay() {
     const purchaseQuote = recoveringQuote ?? (quoteState === 'ready' && quoteMatchesSelection && !vmqFailure ? quote : null)
-    if (!purchaseQuote || submittingRef.current) return
+    if (!purchaseQuote || submittingRef.current || !ownsCheckout()) return
     submittingRef.current = true
     setSubmitting(true)
     if (payRequest.current?.quoteId !== purchaseQuote.quoteId) {
@@ -266,6 +285,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
     }
     try {
       const order = await createRechargeOrder(purchaseQuote.quoteId, payRequest.current.key)
+      if (!ownsCheckout()) return
       const target = parseSafeProductReturnTo(returnTo)
       rememberRechargeReturnTo(order.orderId, target)
       const action = order.action
@@ -279,6 +299,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
         openOrder(order.orderId)
       }
     } catch (err) {
+      if (!ownsCheckout()) return
       const code = getApiErrorCode(err)
       const reason = getApiFieldErrorMessage(err, 'reason')
       const orderId = getApiFieldErrorMessage(err, 'orderId')
@@ -315,7 +336,7 @@ export default function RechargeCheckout({ returnTo, switchSourceId }: { returnT
       }
     } finally {
       submittingRef.current = false
-      setSubmitting(false)
+      if (ownsCheckout()) setSubmitting(false)
     }
   }
 

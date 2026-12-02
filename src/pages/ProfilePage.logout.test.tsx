@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import ProfilePage from './ProfilePage'
 import { logoutCurrentSession } from '../api/auth'
+import api from '../api/client'
+import type { PointsHistoryItem } from '../components/PointsHistorySheet'
 import { disablePush, isPushSupported } from '../lib/webPush'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
@@ -32,7 +34,8 @@ vi.mock('../api/orders', () => ({
   getOrderDetail: vi.fn(),
 }))
 
-vi.mock('../api/points', () => ({
+vi.mock('../api/points', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../api/points')>(),
   getMemberTier: vi.fn().mockResolvedValue({
     tier: 'bronze',
     label: '青铜',
@@ -102,14 +105,15 @@ function renderProfileSettings() {
   )
 }
 
+beforeEach(() => {
+  vi.clearAllMocks()
+  localStorage.clear()
+  useAppStore.setState({ toasts: [], orderAttentionCount: 0, pointsHistoryOpen: false })
+  setLoggedIn(101, 'profile-session-1', 1)
+  vi.mocked(isPushSupported).mockReturnValue(false)
+})
+
 describe('ProfilePage logout error handling', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-    localStorage.clear()
-    useAppStore.setState({ toasts: [], orderAttentionCount: 0, pointsHistoryOpen: false })
-    setLoggedIn(101, 'profile-session-1', 1)
-    vi.mocked(isPushSupported).mockReturnValue(false)
-  })
 
   it('stays logged in on /profile and shows an error toast when logoutCurrentSession fails', async () => {
     vi.mocked(logoutCurrentSession).mockRejectedValueOnce(new Error('network failure'))
@@ -160,5 +164,90 @@ describe('ProfilePage logout error handling', () => {
     expect(useAuthStore.getState().isLoggedIn).toBe(true)
     expect(useAuthStore.getState().sessionId).toBe('profile-session-new')
     expect(mockNavigate).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProfilePage points history request ownership', () => {
+  function row(id: number, reason: string): PointsHistoryItem {
+    return { id, reason, type: 'in', amount: 10, createdAt: '2026-12-01T00:00:00Z' }
+  }
+
+  function pendingHistory() {
+    let resolve!: (data: PointsHistoryItem[]) => void
+    const promise = new Promise<{ data: PointsHistoryItem[] }>(done => {
+      resolve = data => done({ data })
+    })
+    return { promise, resolve }
+  }
+
+  const openSheet = () => act(() => useAppStore.getState().setPointsHistoryOpen(true))
+
+  it.each(['old first', 'new first'])('discards stale history across close and reopen when %s completes', async (order) => {
+    const oldRequest = pendingHistory()
+    const newRequest = pendingHistory()
+    const historyGet = vi.spyOn(api, 'get')
+      .mockReturnValueOnce(oldRequest.promise)
+      .mockReturnValueOnce(newRequest.promise)
+    try {
+      renderProfileSettings()
+      openSheet()
+      const sheet = await screen.findByTestId('points-history-sheet')
+      fireEvent.click(within(sheet).getByRole('button', { name: '关闭' }))
+      expect(screen.queryByTestId('points-history-sheet')).toBeNull()
+      openSheet()
+      expect(historyGet.mock.calls).toEqual([['/points/history'], ['/points/history']])
+
+      if (order === 'old first') {
+        await act(async () => oldRequest.resolve([row(1, '旧流水')]))
+        expect(screen.getByRole('status', { name: '加载中' })).toBeInTheDocument()
+        expect(screen.queryByText('旧流水')).toBeNull()
+        await act(async () => newRequest.resolve([row(2, '新流水')]))
+      } else {
+        await act(async () => newRequest.resolve([row(2, '新流水')]))
+        await act(async () => oldRequest.resolve([row(1, '旧流水')]))
+      }
+      expect(screen.getByText('新流水')).toBeInTheDocument()
+      expect(screen.queryByText('旧流水')).toBeNull()
+    } finally {
+      historyGet.mockRestore()
+    }
+  })
+
+  it('shows a request error and loads the history when retried', async () => {
+    const historyGet = vi.spyOn(api, 'get')
+      .mockRejectedValueOnce(new Error('network failure'))
+      .mockResolvedValueOnce({ data: [row(3, '重试后的流水')] })
+    try {
+      renderProfileSettings()
+      openSheet()
+      const sheet = await screen.findByTestId('points-history-sheet')
+      expect(await within(sheet).findByRole('alert')).toHaveTextContent('无法加载积分流水，请重试')
+      expect(within(sheet).queryByText('暂无积分变动')).toBeNull()
+      fireEvent.click(within(sheet).getByRole('button', { name: '重试' }))
+      expect(await within(sheet).findByText('重试后的流水')).toBeInTheDocument()
+      expect(within(sheet).queryByRole('alert')).toBeNull()
+      expect(historyGet.mock.calls).toEqual([['/points/history'], ['/points/history']])
+    } finally {
+      historyGet.mockRestore()
+    }
+  })
+
+  it('ignores history responses from the previous auth session', async () => {
+    const oldRequest = pendingHistory()
+    const historyGet = vi.spyOn(api, 'get')
+      .mockReturnValueOnce(oldRequest.promise)
+      .mockResolvedValueOnce({ data: [row(2, '新会话流水')] })
+    try {
+      renderProfileSettings()
+      openSheet()
+      expect(await screen.findByRole('status', { name: '加载中' })).toBeInTheDocument()
+      act(() => setLoggedIn(202, 'profile-session-new', 2))
+      expect(await screen.findByText('新会话流水')).toBeInTheDocument()
+      await act(async () => oldRequest.resolve([row(1, '旧会话流水')]))
+      expect(screen.queryByText('旧会话流水')).toBeNull()
+      expect(screen.getByText('新会话流水')).toBeInTheDocument()
+    } finally {
+      historyGet.mockRestore()
+    }
   })
 })

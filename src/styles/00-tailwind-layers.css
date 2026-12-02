@@ -206,11 +206,20 @@ select.input.appearance-none {
 }
 
 /* Bottom-sheet entrance for the mobile dialog form (spec T4)。
-   唯一生效定义——.sheet-enter 仅经 max-md:sheet-enter 使用（DialogContent），
-   曲线与 iOS 标准 ease 一致（--ease-standard，0.34s）。
+   唯一生效定义——.sheet-enter 仅经 max-md:sheet-enter（DialogContent / SideSheet）
+   或移动端底部抽屉（AdminNav / ProductSharePanel）使用。
    注意：不要在前文 media query 重复定义——同特异性下后写者胜，会静默覆盖。 */
+@keyframes slideUp {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
 .sheet-enter {
-  animation: slideUp 0.34s var(--ease-standard, cubic-bezier(0.32, 0.72, 0, 1)) forwards;
+  animation: slideUp 0.34s var(--ease-standard, cubic-bezier(0.32, 0.72, 0, 1)) both;
 }
 
 } /* @layer components */

@@ -58,7 +58,6 @@ export default function MobileSkuSheet({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="pm-dialog pm-sku-drawer" onCloseAutoFocus={onCloseAutoFocus}>
-        <div className="pm-sku-drawer-handle" aria-hidden="true" />
         <DialogTitle>选择套餐</DialogTitle>
         <DialogDescription>
           {productName}

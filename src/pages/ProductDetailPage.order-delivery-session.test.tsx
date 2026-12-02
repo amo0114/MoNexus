@@ -1,7 +1,7 @@
 import { useLayoutEffect, type ReactNode } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from 'react-router-dom'
 import type { CheckoutPreview } from '../api/orders'
 import { getAuthSessionContext } from '../auth/sessionContext'
 import { useAuthStore } from '../stores/authStore'
@@ -264,6 +264,35 @@ describe('ProductDetailPage order delivery session isolation (P0)', () => {
     vi.unstubAllGlobals()
   })
 
+  it('closes the reopened desktop recovery dialog when the original visit succeeds', async () => {
+    signIn(101, 'sess-desktop-recovery', 1)
+    const orderRequest = deferred<{ orderId: number; balanceAfter: number }>()
+    createOrder.mockReturnValueOnce(orderRequest.promise)
+    const router = createMemoryRouter([
+      { path: '/product/:id', element: <ProductDetailPage /> },
+      { path: '/orders', element: <OrdersRouteSpy /> },
+    ], { initialEntries: ['/product/42'] })
+    render(<RouterProvider router={router} />)
+
+    await screen.findByTestId('product-desktop')
+    await openPurchaseAndConfirm()
+    expect(createOrder).toHaveBeenCalledOnce()
+    await act(async () => { await router.navigate('/orders') })
+    await screen.findByTestId('orders-route')
+    await act(async () => { await router.navigate('/product/42') })
+    fireEvent.click(await screen.findByRole('button', { name: '确认上次兑换结果' }))
+    expect(await screen.findByRole('dialog', { name: '正在确认兑换' })).toBeInTheDocument()
+
+    await act(async () => orderRequest.resolve({ orderId: 5001, balanceAfter: 400 }))
+
+    expect(screen.queryByTestId('purchase-modal')).toBeNull()
+    expect(getCheckoutPreview).toHaveBeenCalledOnce()
+    expect(createOrder).toHaveBeenCalledOnce()
+    expect(useAppStore.getState().toasts).toContainEqual(expect.objectContaining({
+      type: 'success', message: expect.stringContaining('兑换成功'),
+    }))
+  })
+
   it('A -> guest: removes delivery content on the very first DOM commit and never remounts SuccessModal after guest reloads the public product', async () => {
     const guestReload = deferred<{ data: typeof PUBLIC_PRODUCT }>()
     let productCalls = 0
@@ -457,10 +486,10 @@ describe('ProductDetailPage order delivery session isolation (P0)', () => {
     const firstBCommit = snapshots.slice(beforeSwitchIdx).find((s) => s.userId === 202)
     expect(firstBCommit).toBeDefined()
     expect(firstBCommit!.hasOrderIslandAction).toBe(false)
-    expect(firstBCommit!.mobileCtaText).not.toContain('查看本次订单')
+    expect(firstBCommit!.mobileCtaText).toBeNull() // The new session's detail is still loading.
     expect(useAppStore.getState().islandNotice).toBeNull()
     expect(screen.queryByTestId('order-success-island')).toBeNull()
-    expect(screen.getByTestId('mobile-buy-bar-cta')).toHaveTextContent('立即兑换')
+    expect(await screen.findByTestId('mobile-buy-bar-cta')).toHaveTextContent('立即兑换')
 
     // Now test late mobile order response: B starts purchase, switches to guest before response arrives
     const lateMobileOrder = deferred<Record<string, unknown>>()

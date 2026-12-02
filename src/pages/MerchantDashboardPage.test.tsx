@@ -567,6 +567,17 @@ async function openFulfillmentOrders() {
   await screen.findByTestId('merchant-post-progress-77')
 }
 
+it('renders orders while stats are pending and keeps them visible when stats fail', async () => {
+  const statsRequest = createDeferred<MerchantStats>()
+  merchantApi.getMerchantStats.mockReturnValueOnce(statsRequest.promise)
+  await openFulfillmentOrders()
+  expect(merchantApi.getMerchantStats).toHaveBeenCalledOnce()
+  expect(merchantApi.getMerchantOrders).toHaveBeenCalledOnce()
+  expect(screen.getByText('履约测试商品')).toBeInTheDocument()
+  await act(async () => statsRequest.reject(new Error('stats temporarily unavailable')))
+  expect(screen.getByText('履约测试商品')).toBeInTheDocument()
+})
+
 it.each(['deliver', 'progress'] as const)('mobile %s completion links the exact order without publishing submitted content', async (kind) => {
   enableMobileIsland()
   merchantApi.deliverOrder.mockResolvedValue(undefined)

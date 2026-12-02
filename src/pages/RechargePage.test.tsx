@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from 'react-router-dom'
 import type { RechargeConfig, RechargeOrder, RechargeQuote } from '../api/recharge'
 import { useAuthStore } from '../stores/authStore'
 
@@ -54,7 +54,7 @@ vi.mock('../domain/recharge/paymentActions', async (importOriginal) => {
 })
 
 import RechargePage from './RechargePage'
-import { readRechargeReturnTo, rememberRechargeReturnTo } from './recharge/session'
+import { peekPendingOrder, readRechargeReturnTo, rememberRechargeReturnTo } from './recharge/session'
 
 const ORDER_ID = '11111111-1111-4111-8111-111111111111'
 
@@ -207,6 +207,75 @@ describe('RechargePage', () => {
     await userEvent.click(await screen.findByRole('button', {name: '返回商品继续兑换'}))
     expect(await screen.findByTestId('returned-product')).toHaveTextContent(target)
     expect(useAuthStore.getState().user?.points).toBe(1500)
+  })
+
+  it.each(['redirect', 'form_post', 'none', 'unknown'] as const)(
+    'ignores a late %s payment result after leaving checkout',
+    async (type) => {
+      let resolvePayment!: (value: RechargeOrder) => void
+      let rejectPayment!: (reason: unknown) => void
+      createRechargeOrder.mockReturnValueOnce(new Promise((resolve, reject) => {
+        resolvePayment = resolve
+        rejectPayment = reject
+      }))
+      const router = createMemoryRouter([
+        { path: '/recharge', element: <RechargePage /> },
+        { path: '/product/:id', element: <ReturnDestination /> },
+      ], { initialEntries: ['/recharge?returnTo=%2Fproduct%2F42'] })
+      const navigate = vi.spyOn(router, 'navigate')
+      render(<RouterProvider router={router} />)
+      await readyCheckout()
+      await userEvent.click(screen.getByTestId('recharge-suggested-1000'))
+      await waitFor(() => expect(screen.getByTestId('recharge-pay')).toBeEnabled())
+      await userEvent.click(screen.getByTestId('recharge-pay'))
+      expect(createRechargeOrder).toHaveBeenCalledOnce()
+
+      await act(async () => { await router.navigate('/product/42') })
+      expect(screen.getByTestId('returned-product')).toBeInTheDocument()
+      navigate.mockClear()
+      await act(async () => {
+        if (type === 'unknown') {
+          rejectPayment({
+            response: { status: 409, data: { error: {
+              code: 'PAYMENT_STATE_UNKNOWN',
+              details: [{ field: 'orderId', message: ORDER_ID }],
+            } } },
+          })
+        } else {
+          const action = type === 'redirect' ? { type, url: 'https://payment.example/approve' }
+            : type === 'form_post' ? { type, url: 'https://payment.example/pay', fields: { order: 'fixture' } }
+            : { type }
+          resolvePayment(order('pending_payment', { action }))
+        }
+      })
+      expect(navigate).not.toHaveBeenCalled()
+      expect(goToRedirect).not.toHaveBeenCalled()
+      expect(submitFormPost).not.toHaveBeenCalled()
+      expect(peekPendingOrder()).toBeNull()
+      expect(readRechargeReturnTo(ORDER_ID)).toBeNull()
+      expect(screen.getByTestId('returned-product')).toHaveTextContent('/product/42')
+      navigate.mockRestore()
+    },
+  )
+
+  it('suppresses a previous session payment redirect while recharge stays open', async () => {
+    let resolvePayment!: (order: RechargeOrder) => void
+    createRechargeOrder.mockReturnValueOnce(new Promise(resolve => { resolvePayment = resolve }))
+    renderAt('/recharge')
+    await readyCheckout()
+    await userEvent.click(screen.getByTestId('recharge-suggested-1000'))
+    await waitFor(() => expect(screen.getByTestId('recharge-pay')).toBeEnabled())
+    await userEvent.click(screen.getByTestId('recharge-pay'))
+    expect(createRechargeOrder).toHaveBeenCalledOnce()
+
+    await act(async () => {
+      useAuthStore.setState({ authEpoch: 2, accessToken: createAccessToken(1, 'replacement-session'), sessionId: 'replacement-session' })
+      resolvePayment(order('pending_payment', { action: { type: 'redirect', url: 'https://payment.example/approve' } }))
+    })
+    expect(await screen.findByTestId('recharge-checkout')).toBeInTheDocument()
+    expect(goToRedirect).not.toHaveBeenCalled()
+    expect(submitFormPost).not.toHaveBeenCalled()
+    expect(peekPendingOrder()).toBeNull()
   })
 
   it('does not offer a product return for uncredited or sandbox orders, or unsafe targets', async () => {
