@@ -5,7 +5,13 @@
   1. `cc7a7ec22eab292ffdf41ada4ae10f187c224aa2` — `feat(mobile): single-layer dock glass, single-row store filters, gallery drag-follow & 44px purchase bar`
   2. `3592ad48933aced5904820c3494e8cd6c324c9f1` — `docs(handoff): add Wave 3B task contract and verification handoff`
   3. `b45bfd1a716bd60ac4240f51b1b03dcff85533c5` — `fix(mobile): address Wave 3B R1 findings for purchase bar shortfall wrap, desktop toolbar gap, and mobile-only 1:1 gallery drag`
-- **Status**: All 5 Round 1 review findings fixed with regression tests and verified in headless Chromium at `320 / 375 / 768 / 800 / 1280px`; ready for Round 2 independent re-review. Nothing pushed; no PR created.
+  4. `1429cc4088a3e9ec256d029aa044f51fd348ef8d` — `docs(handoff): update Wave 3B handoff after Round 1 fixes`
+  5. `64264f1f4b856268c4da1611ebf6a5e84919f780` — `fix(mobile): keep desktop gallery release-displacement swipe without vertical axis lock`
+- **Status**: Round 2 [P1] finding fixed with unit + headless Chromium verification (`768 / 800 / 1280px` and `375px`), official gallery E2E (4/4), full Vitest (2,118/2,118), build, lint, and architecture checks; ready for Round 3 independent re-review. Nothing pushed; no PR created.
+
+## Round 2 Review Fix (`64264f1f`)
+
+1. **[P1] Desktop change-of-direction drag opens lightbox instead of advancing gallery (`ProductDetailGallery.tsx`)**: Scoped vertical axis locking (`s.axis = 'y'`) and pointer capture strictly to mobile (`isMobile`), so desktop (`>=768px`) preserves baseline release-displacement swipe semantics (`|deltaX| >= 48 && |deltaX| > |deltaY|`) even if the drag begins slightly vertical (`(-3, +12)` → `(-60, +12)`), while still recording horizontal drag intent (`|dx| >= 8 && |dx| >= |dy|`) to suppress trailing lightbox clicks after drag-out-and-return. Added regression coverage in `ProductDetailGallery.test.tsx`.
 
 ## Round 1 Review Fixes (`b45bfd1a`)
 
@@ -33,16 +39,16 @@
 
 | Command | Commit | Exit | Result |
 | --- | --- | --- | --- |
-| `npx vitest run src/styles/dockGlass.test.ts src/styles/mobileCardVisibility.test.ts src/styles/tailwindVarOpacity.test.ts src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/pages/StorePage.test.tsx` | `b45bfd1a` | 0 | 5/5 files, 14/14 tests passed |
-| `npm run lint` | `b45bfd1a` | 0 | 0 errors, 63 pre-existing warnings |
-| `npm run build` | `b45bfd1a` | 0 | Built cleanly |
-| `npm run test:architecture && npm run check:architecture` | `b45bfd1a` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `git diff --check` | `b45bfd1a` | 0 | Clean |
-| Headless Chromium geometry probe (`320 / 375 / 768 / 800 / 1280px`, built CSS) | `b45bfd1a` | 0 | `320/375px`: `shortfallOverlapPx: 0`, `summaryOverlapPx: 0`, `barOverflow: false`; `768/800/1280px`: `sortResetGap: 8px` |
-| `npm test` | `cc7a7ec2` | 0 | 264/264 files, 2,117/2,117 tests passed |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5198 npx playwright test e2e/product-gallery-interactions.spec.ts --retries=0 --workers=1 --reporter=list` | `cc7a7ec2` | 0 | 4/4 Chromium tests passed |
+| `npm run build` | `64264f1f` | 0 | `tsc -b && vite build` passed |
+| `npm run lint` | `64264f1f` | 0 | 0 errors, 63 pre-existing warnings |
+| `npm run test:architecture && npm run check:architecture` | `64264f1f` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `npm test -- src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/styles/dockGlass.test.ts src/pages/StorePage.test.tsx src/styles/tailwindVarOpacity.test.ts` | `64264f1f` | 0 | 4/4 files, 11/11 focused tests passed |
+| `npm test -- --maxWorkers=6` | `64264f1f` | 0 | 264/264 files, 2,118/2,118 tests passed |
+| `git diff --check a4d94d04` | `64264f1f` | 0 | Clean |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5198 npx playwright test e2e/product-gallery-interactions.spec.ts --reporter=list` | `64264f1f` | 0 | 4/4 Chromium tests passed |
+| Headless Chromium gallery drag probe (`768 / 800 / 1280 / 375px`) | `64264f1f` | 0 | `768/800/1280px`: `(-3,+12)->(-60,+12)` advances to `2 / 3` with `lightbox=0` & `transform=""`; `(-30,0)->(-2,0)` keeps `lightbox=0`; click opens lightbox (`1`); `375px`: `translate3d(-155px, 0px, 0px)` advances to `2 / 3` & vertical-first `(-3,+20)->(-60,+20)` yields to Y (`transform=""`, stays `2 / 3`) |
+| Headless Chromium purchase bar & toolbar geometry probe (`320 / 375 / 768 / 800 / 1280px`) | `b45bfd1a` | 0 | `320/375px`: `shortfallOverlapPx: 0`, `summaryOverlapPx: 0`, `barOverflow: false`; `768/800/1280px`: `sortResetGap: 8px` |
 
 ## Not Yet Run
-- Full `npm test` and gallery E2E re-run on `b45bfd1a` (all 5 touched test files 14/14 + Chromium probe + `lint` + `build` + architecture checks ran on `b45bfd1a`).
 - Seeded full-app E2E suites and GitHub Actions `CI OK` (deferred to integrated Wave 3 PR with `run-e2e`).
-- Round 2 independent re-review (next step).
+- Round 3 independent re-review (next step).
