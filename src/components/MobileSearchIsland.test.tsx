@@ -14,6 +14,7 @@ function Host() {
   const [present, setPresent] = useState(false)
   return <div ref={anchor}>
     <button ref={trigger} onClick={() => setOpen(true)}>打开搜索</button>
+    <button type="button">页面按钮</button>
     <span data-testid="present">{String(present)}</span>
     <MobileSearchIsland open={open} anchorRef={anchor} backdropRootRef={anchor} triggerRef={trigger} onClose={() => setOpen(false)} onPresenceChange={setPresent} />
   </div>
@@ -48,6 +49,37 @@ it('retains the closing surface, disables its controls, then restores focus with
   expect(trigger).toHaveFocus()
   fireEvent.click(trigger)
   expect(screen.getByRole('textbox')).toHaveValue('三国')
+})
+
+it('closes on Escape from a focused category chip and restores the trigger', () => {
+  render(<Host />)
+  const trigger = screen.getByRole('button', { name: '打开搜索' })
+  fireEvent.click(trigger)
+  act(() => vi.advanceTimersByTime(40))
+
+  const chip = screen.getByRole('button', { name: '全部' })
+  chip.focus()
+  expect(chip).toHaveFocus()
+  fireEvent.keyDown(chip, { key: 'Escape' })
+  expect(chip.closest('.mobile-search-content')).toHaveAttribute('inert')
+  act(() => vi.advanceTimersByTime(350))
+  act(() => vi.advanceTimersByTime(20))
+  expect(trigger).toHaveFocus()
+})
+
+it('wraps Tab within the island and closes when focus moves outside', () => {
+  render(<Host />)
+  fireEvent.click(screen.getByRole('button', { name: '打开搜索' }))
+  const input = screen.getByRole('textbox', { name: '搜索商品' })
+  const chip = screen.getByRole('button', { name: '全部' })
+  expect(input).toHaveFocus()
+  fireEvent.keyDown(input, { key: 'Tab', shiftKey: true })
+  expect(chip).toHaveFocus()
+  fireEvent.keyDown(chip, { key: 'Tab' })
+  expect(input).toHaveFocus()
+
+  act(() => screen.getByRole('button', { name: '页面按钮' }).focus())
+  expect(screen.getByTestId('mobile-search-island')).toHaveAttribute('data-closing', 'true')
 })
 
 it('reverses a close when reopened and cancels the obsolete exit timer', () => {

@@ -180,6 +180,7 @@ export default function BottomTabBar() {
     <div
       data-testid="bottom-tab-bar"
       data-hidden={hidden || undefined}
+      onFocusCapture={() => { if (hidden) setHidden(false) }}
       className="md:hidden fixed z-30 inset-x-0 bottom-0 flex justify-center pointer-events-none transition-transform duration-300 will-change-transform"
       style={{
         bottom: 'calc(16px + var(--safe-bottom))',

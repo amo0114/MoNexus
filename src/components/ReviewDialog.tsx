@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { EyeOff, Loader2, ShieldAlert } from 'lucide-react'
 import { useAppStore } from '../stores/appStore'
 import { createOrderReview, updateOrderReview, type OwnReview } from '../api/reviews'
@@ -50,6 +50,7 @@ export default function ReviewDialog({
   const [initiallyAnonymous] = useState(() => initial?.isAnonymous === true)
   const [isAnonymous, setIsAnonymous] = useState(initiallyAnonymous)
   const [saving, setSaving] = useState(false)
+  const submittingRef = useRef(false)
 
   const charCount = countReviewCodePoints(comment)
   const createBlockedByExisting = mode === 'create' && externalReviewPublished
@@ -66,6 +67,7 @@ export default function ReviewDialog({
   }
 
   async function handleSubmit() {
+    if (submittingRef.current) return
     if (createBlockedByExisting) {
       showToast('该订单已在其他页面发布评价，请复制草稿后关闭并按需进入修改评价', 'info')
       return
@@ -77,6 +79,7 @@ export default function ReviewDialog({
     }
     const owner = getAuthSessionContext(useAuthStore.getState())
     if (!owner) return
+    submittingRef.current = true
     setSaving(true)
     try {
       const body = {
@@ -102,6 +105,7 @@ export default function ReviewDialog({
         showToast(getReviewErrorMessage(e, '操作失败'), 'error')
       }
     } finally {
+      submittingRef.current = false
       setSaving(false)
     }
   }
