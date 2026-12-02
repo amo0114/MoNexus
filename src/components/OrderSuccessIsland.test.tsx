@@ -7,15 +7,17 @@ const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useMediaQuery', () => ({ useMediaQuery: () => motion.reduced }))
 const success: IslandNotice = { id: 1, kind: 'order_success', type: 'success', title: '兑换成功', message: '兑换成功' }
 const callbacks = { onOpenChange: vi.fn(), onHeightChange: vi.fn(), onPhaseChange: vi.fn() }
+let confirmationClock: string
 
 beforeEach(() => {
   vi.useFakeTimers()
+  confirmationClock = '800ms'
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   const original = window.getComputedStyle
   vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
     const style = original(element)
     const get = style.getPropertyValue.bind(style)
-    const clocks: Record<string, string> = { '--order-island-spin': '800ms', '--order-island-confirm': '800ms', '--order-island-close': '350ms' }
+    const clocks: Record<string, string> = { '--order-island-spin': '800ms', '--order-island-confirm': confirmationClock, '--order-island-close': '350ms' }
     style.getPropertyValue = (name) => clocks[name] ?? get(name)
     return style
   })
@@ -70,6 +72,17 @@ describe('order confirmation presentation', () => {
     act(() => vi.advanceTimersByTime(1600))
     expect(container.firstChild).toHaveAttribute('data-phase', 'confirmed')
     act(() => vi.advanceTimersByTime(800))
+    expect(container.firstChild).toHaveAttribute('data-phase', 'details')
+  })
+
+  it('uses the default confirmation duration when the CSS value is unavailable', () => {
+    confirmationClock = ''
+    const { container } = render(<OrderSuccessIsland {...callbacks} notice={success} obscured={false} />)
+    act(() => vi.advanceTimersByTime(40))
+    fireEvent.animationIteration(container.querySelector('.order-island-spinner')!)
+    act(() => vi.advanceTimersByTime(799))
+    expect(container.firstChild).toHaveAttribute('data-phase', 'confirmed')
+    act(() => vi.advanceTimersByTime(1))
     expect(container.firstChild).toHaveAttribute('data-phase', 'details')
   })
 

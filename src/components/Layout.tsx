@@ -76,7 +76,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     orderNotice, favoriteNotice, actionNotice, quietNotice,
     actionIslandVisible, favoriteIslandVisible, orderIslandVisible, quietIslandVisible,
   } = islands
-  const noticeChrome = Boolean(!modalOpen && (quietNotice || quietIslandVisible || orderIslandVisible || favoriteIslandVisible || actionIslandVisible))
+  const quietNoticeActive = isMobileViewport && !searchBusy && Boolean(quietNotice)
+  const noticeChrome = !modalOpen && (quietNoticeActive || quietIslandVisible || orderIslandVisible || favoriteIslandVisible || actionIslandVisible)
   const hideNavbarContent = islandSearch || noticeChrome
   type ChromeMode = 'expanded' | 'compact' | 'notice' | 'search'
   const chromeMode: ChromeMode = searchBusy
@@ -231,7 +232,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           />
         </div>
 
-        {isMobileViewport && (
+        {searchEligible && (
           <MobileSearchIsland open={islandSearch} anchorRef={navbarShellRef} backdropRootRef={navRef} triggerRef={searchTriggerRef}
             onClose={() => setSearchOpen(false)} onPresenceChange={setSearchPresent} />
         )}
@@ -243,7 +244,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         />
         <FavoriteIsland
           notice={favoriteNotice}
-          suppressed={!isMobileViewport || searchBusy || modalOpen || Boolean(orderNotice || quietNotice || actionNotice)}
+          suppressed={searchBusy || modalOpen || Boolean(orderNotice || quietNotice || actionNotice)}
           onOpenChange={islands.setFavoriteIslandOpen}
         />
         <ActionIslandNotice

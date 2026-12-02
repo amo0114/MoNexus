@@ -89,9 +89,10 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
     const spinMs = parseFloat(getComputedStyle(layerRef.current!).getPropertyValue('--order-island-spin'))
     return (Number.isFinite(spinMs) && spinMs > 0 ? spinMs : 800) * 2
   }, [])
-  const confirmDuration = useCallback(() => (
-    parseFloat(getComputedStyle(layerRef.current!).getPropertyValue('--order-island-confirm'))
-  ), [])
+  const confirmDuration = useCallback(() => {
+    const confirmMs = parseFloat(getComputedStyle(layerRef.current!).getPropertyValue('--order-island-confirm'))
+    return Number.isFinite(confirmMs) && confirmMs > 0 ? confirmMs : 800
+  }, [])
   const presentationPaused = !open || obscured
   const acceptedId = activeNotice?.kind === 'order_success' ? activeNotice.id : undefined
   // The animation iteration normally advances the spinner. The fallback

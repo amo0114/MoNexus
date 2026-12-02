@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { createMockAccessToken } from './auth-fixtures'
 
 test.use({
@@ -25,7 +25,7 @@ const TEST_ADMIN = {
   role: 'admin' as const,
 }
 
-test('search morph preserves the navbar lane and completes both directions', async ({ page }) => {
+async function mockStoreSearchApis(page: Page) {
   await page.route('**/api/**', (route) => {
     const { pathname } = new URL(route.request().url())
     if (!pathname.startsWith('/api/')) return route.fallback()
@@ -37,6 +37,10 @@ test('search morph preserves the navbar lane and completes both directions', asy
     if (pathname === '/api/products') return route.fulfill({ json: { items: [], nextCursor: null, hasMore: false } })
     return route.fulfill({ status: 404, json: {} })
   })
+}
+
+test('search morph preserves the navbar lane and completes both directions', async ({ page }) => {
+  await mockStoreSearchApis(page)
   await page.goto('/')
   await page.evaluate(() => {
     const spacer = document.createElement('div')
@@ -93,6 +97,36 @@ test('search morph preserves the navbar lane and completes both directions', asy
   await expect(trigger).toBeHidden()
   await expect(inlineSearch).toBeFocused()
   await expect(inlineSearch).toHaveValue('三国')
+})
+
+test('browser Back removes the open search island and backdrop on the destination route', async ({ page }) => {
+  await mockStoreSearchApis(page)
+  await page.goto('/product/1')
+  const brand = page.getByRole('button', { name: 'MoNexus 首页' })
+  await brand.click()
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
+  await page.evaluate(() => {
+    const spacer = document.createElement('div')
+    spacer.style.height = '1000px'
+    document.body.append(spacer)
+    window.scrollTo(0, 100)
+  })
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  const panel = page.getByTestId('mobile-search-island')
+  const backdrop = page.locator('.mobile-search-backdrop')
+  await expect(panel).toHaveAttribute('data-open', 'true')
+  await expect(backdrop).toHaveCount(1)
+
+  // Keep the closing timer frozen so animated dismissal cannot satisfy these assertions.
+  await page.clock.install()
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
+  await page.goBack()
+  await expect(page).toHaveURL(/\/product\/1$/)
+  await expect(panel).toHaveCount(0)
+  await expect(backdrop).toHaveCount(0)
+  await page.clock.runFor(400)
+  await expect(brand).not.toBeFocused()
 })
 
 test('mobile chrome morphs into an island and keeps banners attached', async ({ page }) => {

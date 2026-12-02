@@ -61,6 +61,36 @@ it.each(['general', 'favorite'] as const)('keeps the remaining time for a %s not
   expect(vi.getTimerCount()).toBe(0)
 })
 
+it('expires a desktop favorite after its remaining foreground time without changing desktop chrome', () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const desktop = { ...initial, isMobileViewport: false }
+  const view = renderHook(useLayoutIslands, { initialProps: desktop })
+  const notice: IslandNotice = { id: 1, kind: 'favorite', type: 'success', message: '已收藏' }
+  act(() => useAppStore.setState({ islandNotice: notice }))
+  expect(vi.getTimerCount()).toBe(0)
+
+  act(() => view.result.current.setFavoriteIslandOpen(true))
+  expect(view.result.current.favoriteIslandVisible).toBe(false)
+  advance(600)
+
+  visibility.mockReturnValue('hidden')
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  expect(vi.getTimerCount()).toBe(0)
+  advance(60_000)
+  view.rerender({ ...desktop, modalOpen: true })
+  visibility.mockReturnValue('visible')
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  advance(60_000)
+  expect(useAppStore.getState().islandNotice).toBe(notice)
+
+  view.rerender(desktop)
+  advance(1799)
+  expect(useAppStore.getState().islandNotice).toBe(notice)
+  advance(1)
+  expect(useAppStore.getState().islandNotice).toBeNull()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
 it('cancels brief expiry on dismissal, route or session change, and unmount', () => {
   const view = renderHook(useLayoutIslands, { initialProps: initial })
   const show = (id: number) => act(() => {

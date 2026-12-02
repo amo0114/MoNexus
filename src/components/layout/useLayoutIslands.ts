@@ -49,7 +49,10 @@ export function useLayoutIslands({ isMobileViewport, searchBusy, modalOpen, path
   }, [isMobileViewport, setIslandNoticeAvailable])
   useIslandQueuePause(obscured, isMobileViewport)
   const briefNotice = quietNotice ?? favoriteNotice
-  useIslandExpiry(briefNotice?.id, briefNotice?.durationMs ?? 2400, !(quietIslandVisible || favoriteIslandVisible))
+  const briefVisible = quietNotice
+    ? quietIslandVisible
+    : Boolean(favoriteNotice && favoriteIslandOpen && !obscured)
+  useIslandExpiry(briefNotice?.id, briefNotice?.durationMs ?? 2400, !briefVisible)
 
   useLayoutEffect(() => {
     if (orderIslandVisible) {
