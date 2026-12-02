@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { loginAs, SEED_ACCOUNTS } from './helpers'
+import { dismissMobileEmailReminder, loginAs, SEED_ACCOUNTS } from './helpers'
 
 // 移动端布局契约（feat/mobile-ui-polish，docs/specs/mobile-ui-polish.md）：
 //  1) 商城 <768px 双列 240px 紧凑卡片 + 无横向溢出
@@ -18,6 +18,11 @@ test.describe('mobile layout verification @375px', () => {
 
   test('store: 2-column compact grid + tab bar + no overflow', async ({ page }) => {
     await loginAs(page, SEED_ACCOUNTS.user)
+    await dismissMobileEmailReminder(page)
+    const cards = page.locator('[data-testid^="store-stock-"]')
+    await expect(cards.first()).toBeVisible({ timeout: 10_000 })
+    const cardEls = page.locator('[data-testid^="store-product-card-"]')
+    await expect(cardEls.nth(1)).toBeVisible({ timeout: 10_000 })
     const trigger = page.getByRole('button', { name: '搜索', exact: true })
     await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
     await expect(trigger).toBeHidden()
@@ -42,10 +47,6 @@ test.describe('mobile layout verification @375px', () => {
 
     // Grid: first two product cards sit side by side (2 columns), 256px tall.
     // Keep this independent of utility-class implementation details.
-    const cards = page.locator('[data-testid^="store-stock-"]')
-    await expect(cards.first()).toBeVisible({ timeout: 10_000 })
-    const cardEls = page.locator('[data-testid^="store-product-card-"]')
-    await expect(cardEls.nth(1)).toBeVisible({ timeout: 10_000 })
     const cardImage = page.locator('[data-testid^="store-product-image-"]').first()
     // Store grid uses cover for dense cards; full art is on product detail / lightbox.
     await expect(cardImage).toHaveCSS('object-fit', 'cover')
