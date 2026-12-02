@@ -9,7 +9,14 @@
   5. `64264f1f4b856268c4da1611ebf6a5e84919f780` — `fix(mobile): keep desktop gallery release-displacement swipe without vertical axis lock`
   6. `b9a831afff3808cd2d1a23a8a467605e4b3f8c48` — `docs(handoff): update Wave 3B handoff after Round 2 fix`
   7. `9e83080ce003f9bbf1da98d3e3ece3db5a34a2f7` — `fix(mobile): track active gallery drag across stage edge via window listeners`
-- **Status**: Round 3 [P1] finding fixed with unit + headless Chromium verification (`768 / 800 / 1280px` and `375px`), official gallery E2E (4/4), focused Vitest (14/14), build, lint, and architecture checks; ready for Round 4 independent re-review. Nothing pushed; no PR created.
+  8. `67fd68818c62b1f57b66a61978573d55344d7b2f` — `docs(handoff): update Wave 3B handoff after Round 3 fix`
+  9. `faa09d3ef90115b7f71f6b13b3aff917f9088e9f` — `fix(mobile): observe toolbar border-box and prevent 320px purchase bar price clipping`
+- **Status**: Both Round 4 [P1] findings fixed with unit + headless Chromium verification (`320 / 360 / 375px`), build, lint, architecture checks, and focused Vitest (14/14); ready for Round 5 independent re-review. Nothing pushed; no PR created.
+
+## Round 4 Review Fixes (`faa09d3e`)
+
+1. **[P1] Purchase bar clips price at 320px (`mobile-bottom.css`, `mobile-bp-narrow.css`)**: Allowed long CTA copy (`余额不足，去充值`, `确认上次兑换结果`) to wrap cleanly within `max-width: 112px` (`84px` at `<= 359px`) while keeping single-line fit for `立即兑换`/`查看本次订单`, tightened bar horizontal spacing (`gap: 6px; padding-inline: max(10px, env(safe-area-inset-*))` on mobile; `gap: 4px; padding-inline: max(6px, env(safe-area-inset-*))` and `13px` price font on `<= 359px`), and preserved `>= 44×44px` icon buttons and `>= 44px` CTA height. Verified in Chromium at `320 / 360 / 375px` for both `10,999 积分` and `10,000,000 积分` with `余额不足，去充值`: `priceClippedPx: 0`, `summaryOverlapPx: 0`, `shortfallOverlapPx: 0`, `barOverflowPx: 0`.
+2. **[P1] Toolbar height change via padding leaves `gridTop` stale (`StorePage.tsx`, `StorePage.test.tsx`)**: Observed `toolbarRef` with `observer.observe(toolbar, { box: 'border-box' })` (with safe fallback) so border/padding height changes immediately recompute `gridTop`. Verified in `StorePage.test.tsx` and Chromium (`+28px` padding-bottom -> `delta: 28`, `0px` discrepancy).
 
 ## Round 3 Review Fix (`9e83080c`)
 
@@ -45,17 +52,17 @@
 
 | Command | Commit | Exit | Result |
 | --- | --- | --- | --- |
-| `npm run build` | `9e83080c` | 0 | `tsc -b && vite build` passed |
-| `npm run lint` | `9e83080c` | 0 | 0 errors, 63 pre-existing warnings |
-| `npm run test:architecture && npm run check:architecture` | `9e83080c` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `npm test -- src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/styles/dockGlass.test.ts src/pages/StorePage.test.tsx src/styles/tailwindVarOpacity.test.ts src/styles/mobileCardVisibility.test.ts` | `9e83080c` | 0 | 5/5 files, 14/14 focused tests passed |
-| `git diff --check a4d94d04` | `9e83080c` | 0 | Clean |
+| `npm run build` | `faa09d3e` | 0 | `tsc -b && vite build` passed |
+| `npm run lint` | `faa09d3e` | 0 | 0 errors, 63 pre-existing warnings |
+| `npm run test:architecture && npm run check:architecture` | `faa09d3e` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `npm test -- src/pages/StorePage.test.tsx src/styles/dockGlass.test.ts src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/styles/tailwindVarOpacity.test.ts src/styles/mobileCardVisibility.test.ts` | `faa09d3e` | 0 | 5/5 files, 14/14 focused tests passed |
+| `git diff --check a4d94d04` | `faa09d3e` | 0 | Clean |
+| Headless Chromium R4 purchase bar (`320 / 360 / 375px`) & StorePage border-box probe (`375px`) | `faa09d3e` | 0 | `10,999 积分` & `10,000,000 积分` + `余额不足，去充值`/`立即兑换`: `priceClippedPx: 0`, `summaryOverlapPx: 0`, `shortfallOverlapPx: 0`, `barOverflowPx: 0`, all targets `>=44px`; `StorePage` toolbar `{ box: 'border-box' }` observed, `+28px` padding-bottom -> `delta: 28` |
 | `CI=1 E2E_BASE_URL=http://127.0.0.1:5198 npx playwright test e2e/product-gallery-interactions.spec.ts --reporter=list` | `9e83080c` | 0 | 4/4 Chromium tests passed |
-| Headless Chromium R3 edge-crossing + R2 change-of-direction + mobile probe (`768 / 800 / 1280 / 375px`) | `9e83080c` | 0 | `768/800/1280px`: 12px-edge `-30px -> -2px` stays `1 / 3` with `lightbox=0`; `(-3,+12)->(-60,+12)` advances to `2 / 3` with `lightbox=0` & `transform=""`; click opens lightbox (`1`); `375px`: edge `-30px -> -2px` keeps `lightbox=0`, `translate3d(-155px, 0px, 0px)` advances to `2 / 3`, vertical-first yields to Y (`transform=""`, stays `2 / 3`) |
+| Headless Chromium R3 edge-crossing + R2 change-of-direction + mobile probe (`768 / 800 / 1280 / 375px`) | `9e83080c` | 0 | All desktop & mobile gallery drag checks passed |
 | `npm test -- --maxWorkers=6` | `64264f1f` | 0 | 264/264 files, 2,118/2,118 tests passed |
-| Headless Chromium purchase bar & toolbar geometry probe (`320 / 375 / 768 / 800 / 1280px`) | `b45bfd1a` | 0 | `320/375px`: `shortfallOverlapPx: 0`, `summaryOverlapPx: 0`, `barOverflow: false`; `768/800/1280px`: `sortResetGap: 8px` |
 
 ## Not Yet Run
-- Full `npm test` re-run on `9e83080c` (all 5 touched test files 14/14 + gallery E2E 4/4 + Chromium probe + `build` + `lint` + architecture checks ran on `9e83080c`; full `npm test` ran on `64264f1f` and will re-run on integrated Wave 3 branch).
+- Full `npm test` re-run on `faa09d3e` (all 5 touched test files 14/14 + Chromium probe + `build` + `lint` + architecture checks ran on `faa09d3e`; full `npm test` will re-run on integrated Wave 3 branch).
 - Seeded full-app E2E suites and GitHub Actions `CI OK` (deferred to integrated Wave 3 PR with `run-e2e`).
-- Round 4 independent re-review (next step).
+- Round 5 independent re-review (next step).
