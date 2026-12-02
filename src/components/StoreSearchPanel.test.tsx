@@ -14,6 +14,7 @@ it('focuses without scrolling, preserves IME confirmation, and closes on committ
   expect(useAppStore.getState().storeQuery).toBe('三国')
   fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
   fireEvent.keyDown(input, { key: 'Enter', keyCode: 229 })
+  fireEvent.keyDown(input, { key: 'Escape', isComposing: true })
   expect(close).not.toHaveBeenCalled()
   expect(useAppStore.getState().storeSearchSubmission).toBe(submission)
   fireEvent.keyDown(input, { key: 'Enter' })

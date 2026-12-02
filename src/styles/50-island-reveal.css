@@ -10,10 +10,10 @@
 
 .apple-island-shell {
   transition:
-    max-width 420ms cubic-bezier(0.16, 1, 0.3, 1),
-    min-height 420ms cubic-bezier(0.16, 1, 0.3, 1),
-    border-radius 420ms cubic-bezier(0.16, 1, 0.3, 1),
-    box-shadow 420ms cubic-bezier(0.16, 1, 0.3, 1),
+    max-width 420ms var(--ease-enter),
+    min-height 420ms var(--ease-enter),
+    border-radius 420ms var(--ease-enter),
+    box-shadow 420ms var(--ease-enter),
     border-color 320ms ease,
     background-color 320ms ease;
   will-change: max-width, min-height, border-radius;
@@ -43,7 +43,7 @@
 }
 
 .apple-order-island-morph {
-  animation: appleIslandMorphIn 0.42s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: appleIslandMorphIn 0.42s var(--ease-enter) both;
 }
 
 @keyframes appleRipple {
@@ -58,7 +58,7 @@
 }
 
 .animate-apple-ripple {
-  animation: appleRipple 1.4s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+  animation: appleRipple 1.4s var(--ease-enter) infinite;
 }
 
 @keyframes appleCheckDraw {
@@ -73,7 +73,7 @@
 .apple-check-draw {
   stroke-dasharray: 24;
   stroke-dashoffset: 24;
-  animation: appleCheckDraw 0.45s 0.12s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: appleCheckDraw 0.45s 0.12s var(--ease-enter) forwards;
 }
 
 @keyframes appleIslandContentIn {
@@ -88,7 +88,7 @@
 }
 
 .apple-island-content-in {
-  animation: appleIslandContentIn 0.35s 0.08s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: appleIslandContentIn 0.35s 0.08s var(--ease-enter) both;
 }
 
 @keyframes heartPop {
@@ -98,15 +98,23 @@
 }
 
 .island-notice-enter {
-  animation: appleIslandContentIn 0.32s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: appleIslandContentIn 0.32s var(--ease-enter) forwards;
 }
 
 .island-activity-enter {
-  animation: appleIslandContentIn 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: appleIslandContentIn 0.35s var(--ease-enter) forwards;
 }
 
 .drawer-enter {
-  animation: slideInRight 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: slideInRight 0.28s var(--ease-enter) backwards;
+}
+
+.drawer-enter[data-state='closed'] {
+  animation: slideOutRight 190ms var(--ease-exit) forwards;
+}
+
+.drawer-enter[data-instant-close='true'][data-state='closed'] {
+  animation: none !important;
 }
 
 /* =========================================================

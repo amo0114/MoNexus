@@ -260,6 +260,14 @@ export default function ScratchReveal({ children, revealed, onReveal, hint = 'åˆ
     }
   }
 
+  function handlePointerCancel(event: PointerEvent<HTMLCanvasElement>) {
+    rootRef.current?.removeAttribute('data-scratching')
+    lastPoint.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+  }
+
   function handleTilt(event: PointerEvent<HTMLDivElement>) {
     const root = rootRef.current
     if (!root || !finePointer || reducedMotion || root.hasAttribute('data-scratching')) return
@@ -315,7 +323,7 @@ export default function ScratchReveal({ children, revealed, onReveal, hint = 'åˆ
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
+            onPointerCancel={handlePointerCancel}
           />
           {!revealed && (
             <button

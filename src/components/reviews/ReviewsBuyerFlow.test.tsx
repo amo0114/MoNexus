@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { useAuthStore } from '../../stores/authStore'
@@ -121,6 +121,29 @@ describe('Buyer Review v2 Dialogs & OrdersPage Entry', () => {
       tagCodes: ['fast_delivery', 'stable_use', 'good_value'],
       isAnonymous: true,
     })
+  })
+
+  it.each([
+    ['create', apiPost],
+    ['edit', apiPut],
+  ] as const)('submits %s only once and blocks Escape in the same React batch', async (mode, request) => {
+    const onClose = vi.fn()
+    const onSaved = vi.fn()
+    request.mockResolvedValueOnce({ data: { id: 501, rating: 5 } })
+    render(<ReviewDialog open orderId={90} mode={mode} onClose={onClose} onSaved={onSaved} />)
+    const submit = screen.getByTestId('review-submit')
+
+    act(() => {
+      fireEvent.click(submit)
+      expect(submit).toBeEnabled()
+      fireEvent.click(submit)
+      fireEvent.keyDown(submit, { key: 'Escape' })
+    })
+
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
+    expect(submit).toBeDisabled()
+    await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
   })
 
   it('locks anonymity on edit when already anonymous and omits isAnonymous in PUT payload', async () => {

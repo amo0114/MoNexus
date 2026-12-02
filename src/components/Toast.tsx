@@ -132,8 +132,21 @@ function ToastCard({ toast }: { toast: ToastItem }) {
       setLeaving(true)
       return
     }
-    cardRef.current.style.transition = 'transform 0.22s cubic-bezier(0.16, 1, 0.3, 1)'
-    cardRef.current.style.transform = ''
+    resetDragTransform()
+  }
+  const onPointerCancel = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!drag.current) return
+    drag.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
+    resetDragTransform()
+  }
+  function resetDragTransform() {
+    const card = cardRef.current
+    if (!card) return
+    card.style.transition = 'transform 0.22s cubic-bezier(0.16, 1, 0.3, 1)'
+    card.style.transform = ''
   }
 
   const { token, label } = FEEDBACK_TONES[toast.type]
@@ -146,7 +159,7 @@ function ToastCard({ toast }: { toast: ToastItem }) {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
-      onPointerCancel={onPointerUp}
+      onPointerCancel={onPointerCancel}
       onAnimationEnd={(e) => {
         if (e.target === cardRef.current && e.animationName.startsWith('toastIn')) setEntered(true)
       }}

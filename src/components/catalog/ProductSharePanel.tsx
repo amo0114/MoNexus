@@ -1,20 +1,20 @@
 import {
   forwardRef,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
   type CSSProperties,
   type MouseEvent,
 } from 'react'
-import { createPortal } from 'react-dom'
+import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Loader2, Share2, X } from 'lucide-react'
 import { createProductShareLink } from '../../api/shareLink'
 import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
 import { CATALOG_ERROR_CODES } from '../../types/catalog'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useAppStore } from '../../stores/appStore'
+import { Dialog, DialogClose, DialogOverlay, DialogPortal, DialogTitle } from '../ui/Dialog'
 
 export type ProductShareCopyMode = 'public' | 'members_only'
 
@@ -123,8 +123,8 @@ export default function ProductSharePanel({
 }: ProductSharePanelProps) {
   const isMobile = useIsMobileViewport()
   const showToast = useAppStore((s) => s.showToast)
-  const titleId = useId()
   const panelRef = useRef<HTMLDivElement>(null)
+  const previousFocusRef = useRef<HTMLElement | null>(null)
   const [status, setStatus] = useState<SharePanelStatus>('loading')
   const [shareUrl, setShareUrl] = useState<string | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
@@ -181,28 +181,6 @@ export default function ProductSharePanel({
     }
   }, [open, productId, retryKey, showToast])
 
-  useEffect(() => {
-    if (!open) return
-    const modalOpened = useAppStore.getState().modalOpened
-    const modalClosed = useAppStore.getState().modalClosed
-    modalOpened()
-    const previousOverflow = document.body.style.overflow
-    document.body.style.overflow = 'hidden'
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => {
-      document.body.style.overflow = previousOverflow
-      modalClosed()
-      window.removeEventListener('keydown', onKey)
-    }
-  }, [open, onClose])
-
-  useEffect(() => {
-    if (open) panelRef.current?.focus()
-  }, [open])
-
   useLayoutEffect(() => {
     if (!open || isMobile) return
     const anchor = anchorRef?.current
@@ -221,8 +199,6 @@ export default function ProductSharePanel({
         : below
     setPopoverStyle({ top, left, width })
   }, [open, isMobile, anchorRef, status])
-
-  if (!open) return null
 
   const effectiveCopyMode: ProductShareCopyMode =
     shareForbidden || copyMode === 'members_only' || !productName?.trim()
@@ -255,9 +231,7 @@ export default function ProductSharePanel({
   const body = (
     <>
       <div className="flex items-start justify-between gap-3 pr-8">
-        <h2 id={titleId} className="font-heading text-lg font-semibold text-[var(--color-text)]">
-          分享商品
-        </h2>
+        <DialogTitle>分享商品</DialogTitle>
       </div>
       {status === 'loading' && (
         <p
@@ -328,59 +302,48 @@ export default function ProductSharePanel({
   )
 
   const closeButton = (
-    <button
+    <DialogClose
       type="button"
       className="icon-btn absolute right-4 top-4 rounded-md p-1.5 min-h-[44px] min-w-[44px] text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text)] transition-colors focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
       aria-label="关闭"
-      onClick={onClose}
     >
       <X className="w-4 h-4" />
-    </button>
+    </DialogClose>
   )
 
-  if (typeof document === 'undefined') return null
-
-  if (isMobile) {
-    return createPortal(
-      <>
-        <div className="modal-overlay" onClick={onClose} />
-        <div
+  return (
+    <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
+      <DialogPortal>
+        <DialogOverlay className={isMobile ? '' : '!z-40 !bg-transparent !backdrop-blur-none'} />
+        <DialogPrimitive.Content
           ref={panelRef}
-          role="dialog"
           aria-modal="true"
-          aria-labelledby={titleId}
-          tabIndex={-1}
+          aria-describedby={undefined}
           data-testid="product-share-panel"
           data-share-mode={effectiveCopyMode}
-          className="modal sheet-enter fixed inset-x-0 bottom-0 top-auto z-50 w-full max-w-none translate-x-0 translate-y-0 rounded-b-none rounded-t-2xl max-h-[92dvh] p-5 pb-[calc(1.25rem+var(--safe-bottom))] focus-visible:outline-none"
+          style={isMobile ? undefined : popoverStyle}
+          className={`modal fixed z-50 p-5 focus-visible:outline-none ${isMobile
+            ? 'sheet-enter inset-x-0 bottom-0 top-auto w-full max-w-none translate-x-0 translate-y-0 rounded-b-none rounded-t-2xl max-h-[92dvh] pb-[calc(1.25rem+var(--safe-bottom))]'
+            : 'w-[min(20rem,calc(100vw-2rem))] max-w-sm'}`}
+          onOpenAutoFocus={(event) => {
+            const focused = document.activeElement
+            previousFocusRef.current = focused instanceof HTMLElement ? focused : null
+            if (!isMobile) {
+              event.preventDefault()
+              panelRef.current?.focus({ preventScroll: true })
+            }
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            const target = anchorRef?.current ?? previousFocusRef.current
+            target?.focus({ preventScroll: true })
+          }}
         >
-          <div aria-hidden="true" className="mx-auto -mt-1 mb-3 h-1 w-10 rounded-full bg-[var(--color-border)] shrink-0" />
+          {isMobile && <div aria-hidden="true" className="mx-auto -mt-1 mb-3 h-1 w-10 rounded-full bg-[var(--color-border)] shrink-0" />}
           {closeButton}
           {body}
-        </div>
-      </>,
-      document.body,
-    )
-  }
-
-  return createPortal(
-    <>
-      <div className="fixed inset-0 z-40" onClick={onClose} />
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        tabIndex={-1}
-        data-testid="product-share-panel"
-        data-share-mode={effectiveCopyMode}
-        style={popoverStyle}
-        className="modal fixed z-50 w-[min(20rem,calc(100vw-2rem))] max-w-sm p-5 focus-visible:outline-none"
-      >
-        {closeButton}
-        {body}
-      </div>
-    </>,
-    document.body,
+        </DialogPrimitive.Content>
+      </DialogPortal>
+    </Dialog>
   )
 }

@@ -65,6 +65,7 @@ export default function ProductDetailMobile({
 
   const { favorite, toggle: toggleFavorite } = useProductFavorite(product.id, true)
   const [skuDrawerOpen, setSkuDrawerOpen] = useState(false)
+  const [skuInstantClose, setSkuInstantClose] = useState(false)
   const changeOfferBtnRef = useRef<HTMLButtonElement>(null)
   const skuConfirmingRef = useRef(false)
   const [supportOpen, setSupportOpen] = useState(false)
@@ -322,14 +323,21 @@ export default function ProductDetailMobile({
         onBuy={onRedeem}
         onViewRecentOrder={onViewRecentOrder}
         onOpenSupport={() => setSupportOpen(true)}
-        onChangeOffer={() => setSkuDrawerOpen(true)}
+        onChangeOffer={() => {
+          setSkuInstantClose(false)
+          setSkuDrawerOpen(true)
+        }}
         changeOfferRef={changeOfferBtnRef}
       />
 
       {/* Mobile SKU Drawer / Bottom Sheet */}
       <MobileSkuSheet
         open={skuDrawerOpen}
-        onOpenChange={setSkuDrawerOpen}
+        instantClose={skuInstantClose}
+        onOpenChange={(next) => {
+          if (next) setSkuInstantClose(false)
+          setSkuDrawerOpen(next)
+        }}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
           // A confirmation may open checkout; do not steal its focus.
@@ -350,6 +358,7 @@ export default function ProductDetailMobile({
         purchaseDisabled={purchaseDisabled}
         onConfirm={() => {
           skuConfirmingRef.current = true
+          setSkuInstantClose(true)
           setSkuDrawerOpen(false)
           onRedeem()
         }}
