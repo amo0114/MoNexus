@@ -64,7 +64,11 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
 
     const isMobile = useIsMobileViewport()
     const contentRef = useRef<HTMLDivElement | null>(null)
-    const mountedAtRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : 0)
+    const slideUpStartedAtRef = useRef<number | null>(
+      isMobile && typeof performance !== 'undefined' ? performance.now() : null,
+    )
+    const prevOpenRef = useRef(open)
+    const prevIsMobileRef = useRef(isMobile)
     // Mounted strictly inside Radix Portal, so keyboard viewport metrics stay frozen
     // through the entire 190ms exit animation (no jump on close) and clean up on unmount.
     const visualViewport = useMobileVisualViewport(true)
@@ -80,20 +84,24 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
     exitModeRef.current = exitMode
 
     useLayoutEffect(() => {
+      const wasOpen = prevOpenRef.current
+      const wasMobile = prevIsMobileRef.current
+      prevOpenRef.current = open
+      prevIsMobileRef.current = isMobile
+
       if (open) {
-        mountedAtRef.current = typeof performance !== 'undefined' ? performance.now() : 0
+        if ((!wasOpen && isMobile) || (!wasMobile && isMobile)) {
+          slideUpStartedAtRef.current = typeof performance !== 'undefined' ? performance.now() : null
+        } else if (!isMobile) {
+          slideUpStartedAtRef.current = null
+        }
         contentRef.current?.style.removeProperty('--sheet-drag-y')
         setExitMode(isMobile ? 'sheet' : 'drawer')
-      } else if (exitModeRef.current === 'sheet') {
-        captureSheetEntranceInterruptOffset(contentRef.current, mountedAtRef.current)
+      } else if (wasOpen && exitModeRef.current === 'sheet') {
+        captureSheetEntranceInterruptOffset(contentRef.current, slideUpStartedAtRef.current)
+        slideUpStartedAtRef.current = null
       }
     }, [isMobile, open])
-
-    const captureIfClosingSheet = useCallback(() => {
-      if (exitModeRef.current === 'sheet') {
-        captureSheetEntranceInterruptOffset(contentRef.current, mountedAtRef.current)
-      }
-    }, [])
 
     const setRefs = useCallback(
       (node: HTMLDivElement | null) => {
@@ -127,19 +135,17 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
         data-sheet-surface="true"
         data-exit-mode={exitMode}
         style={contentStyle}
-        onEscapeKeyDown={(e) => {
-          if (locked) {
-            e.preventDefault()
-            return
+        onEscapeKeyDown={(e) => { if (locked) e.preventDefault() }}
+        onPointerDownOutside={(e) => { if (locked) e.preventDefault() }}
+        onAnimationStart={(e) => {
+          if (e.target === e.currentTarget && e.animationName === 'slideUp' && typeof performance !== 'undefined') {
+            slideUpStartedAtRef.current = performance.now()
           }
-          captureIfClosingSheet()
         }}
-        onPointerDownOutside={(e) => {
-          if (locked) {
-            e.preventDefault()
-            return
+        onAnimationEnd={(e) => {
+          if (e.target === e.currentTarget && e.animationName === 'slideUp') {
+            slideUpStartedAtRef.current = null
           }
-          captureIfClosingSheet()
         }}
         className={`fixed z-50 flex flex-col bg-[var(--color-surface)] shadow-2xl focus-visible:outline-none
           inset-x-0 bottom-0 max-h-[92dvh] rounded-t-2xl border-t border-[var(--color-border)] max-md:sheet-enter
@@ -174,7 +180,6 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
           {meta && <div className="flex items-center gap-2 shrink-0">{meta}</div>}
           <DialogPrimitive.Close
             disabled={locked}
-            onClick={() => { if (!locked) captureIfClosingSheet() }}
             aria-label="关闭"
             className="icon-btn -mr-1.5 rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text)] transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
           >

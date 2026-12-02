@@ -170,7 +170,11 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
 
     const isMobile = useIsMobileViewport()
     const contentRef = useRef<HTMLDivElement | null>(null)
-    const mountedAtRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : 0)
+    const slideUpStartedAtRef = useRef<number | null>(
+      isMobile && typeof performance !== 'undefined' ? performance.now() : null,
+    )
+    const prevOpenRef = useRef(open)
+    const prevIsMobileRef = useRef(isMobile)
     const visualViewport = useMobileVisualViewport(true)
     const swipe = useSheetSwipeDismiss({
       onDismiss: onClose,
@@ -184,20 +188,24 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
     exitModeRef.current = exitMode
 
     useLayoutEffect(() => {
+      const wasOpen = prevOpenRef.current
+      const wasMobile = prevIsMobileRef.current
+      prevOpenRef.current = open
+      prevIsMobileRef.current = isMobile
+
       if (open) {
-        mountedAtRef.current = typeof performance !== 'undefined' ? performance.now() : 0
+        if ((!wasOpen && isMobile) || (!wasMobile && isMobile)) {
+          slideUpStartedAtRef.current = typeof performance !== 'undefined' ? performance.now() : null
+        } else if (!isMobile) {
+          slideUpStartedAtRef.current = null
+        }
         contentRef.current?.style.removeProperty('--sheet-drag-y')
         setExitMode(isMobile ? 'sheet' : 'drawer')
-      } else if (exitModeRef.current === 'sheet') {
-        captureSheetEntranceInterruptOffset(contentRef.current, mountedAtRef.current)
+      } else if (wasOpen && exitModeRef.current === 'sheet') {
+        captureSheetEntranceInterruptOffset(contentRef.current, slideUpStartedAtRef.current)
+        slideUpStartedAtRef.current = null
       }
     }, [isMobile, open])
-
-    const captureIfClosingSheet = useCallback(() => {
-      if (exitModeRef.current === 'sheet') {
-        captureSheetEntranceInterruptOffset(contentRef.current, mountedAtRef.current)
-      }
-    }, [])
 
     const setRefs = useCallback(
       (node: HTMLDivElement | null) => {
@@ -232,8 +240,16 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
         data-sheet-surface="true"
         data-exit-mode={exitMode}
         style={drawerStyle}
-        onEscapeKeyDown={captureIfClosingSheet}
-        onPointerDownOutside={captureIfClosingSheet}
+        onAnimationStart={(e) => {
+          if (e.target === e.currentTarget && e.animationName === 'slideUp' && typeof performance !== 'undefined') {
+            slideUpStartedAtRef.current = performance.now()
+          }
+        }}
+        onAnimationEnd={(e) => {
+          if (e.target === e.currentTarget && e.animationName === 'slideUp') {
+            slideUpStartedAtRef.current = null
+          }
+        }}
         className="max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards] fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
         {...rest}
       >
@@ -260,7 +276,6 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
               type="button"
               aria-label="关闭导航"
               data-testid="admin-mobile-nav-close"
-              onClick={captureIfClosingSheet}
               className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" aria-hidden="true" />

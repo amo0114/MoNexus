@@ -96,12 +96,17 @@ function evaluateStandardEase(t: number): number {
  * If a mobile bottom sheet is dismissed mid-`slideUp` entrance, records its current
  * vertical offset in `--sheet-drag-y` so `slideDown` starts from the live visual
  * position instead of jumping upward to `translateY(0)` on the first exit frame.
+ *
+ * Call ONLY once dismissal is actually committed (`data-state="closed"`), passing
+ * `slideUpStartedAtMs` tracked from `slideUp` activation/animationstart (or `null`
+ * once `slideUp` finishes), so cancelled interactions like backdrop right-clicks
+ * can never leave a stale offset.
  */
 export function captureSheetEntranceInterruptOffset(
   el: HTMLElement | null | undefined,
-  mountedAtMs: number,
+  slideUpStartedAtMs: number | null,
 ): void {
-  if (!el || typeof window === 'undefined') return
+  if (!el || slideUpStartedAtMs === null || typeof window === 'undefined') return
   if (el.style.getPropertyValue('--sheet-drag-y')) return
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
 
@@ -110,8 +115,8 @@ export function captureSheetEntranceInterruptOffset(
     y = Math.round(readLiveTranslateY(el))
   }
   if (y <= 0) {
-    const elapsed = performance.now() - mountedAtMs
-    if (elapsed > 0 && elapsed < SHEET_ENTER_DURATION_MS && el.offsetHeight > 0) {
+    const elapsed = performance.now() - slideUpStartedAtMs
+    if (elapsed >= 0 && elapsed < SHEET_ENTER_DURATION_MS && el.offsetHeight > 0) {
       const progress = evaluateStandardEase(elapsed / SHEET_ENTER_DURATION_MS)
       y = Math.round(el.offsetHeight * (1 - progress))
     }

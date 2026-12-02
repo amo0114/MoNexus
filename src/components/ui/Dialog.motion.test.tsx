@@ -266,5 +266,85 @@ describe('Dialog & SideSheet mobile motion and stacking contracts', () => {
     el.style.setProperty('--sheet-drag-y', '120px')
     captureSheetEntranceInterruptOffset(el, performance.now() - 80)
     expect(el.style.getPropertyValue('--sheet-drag-y')).toBe('120px')
+
+    // Does nothing when slideUpStartedAtMs is null (e.g. entrance already finished)
+    el.style.removeProperty('--sheet-drag-y')
+    captureSheetEntranceInterruptOffset(el, null)
+    expect(el.style.getPropertyValue('--sheet-drag-y')).toBe('')
+  })
+
+  it('does not leave a stale --sheet-drag-y on rejected outside right-click during slideUp', () => {
+    render(
+      <SideSheet open onOpenChange={vi.fn()} title="右击测试" testId="rclick-sheet">
+        <div>内容</div>
+      </SideSheet>,
+    )
+
+    const sheet = screen.getByTestId('rclick-sheet')
+    const overlay = document.querySelector<HTMLElement>('.modal-overlay')!
+
+    // Right-click backdrop while slideUp is running -> Radix does not dismiss
+    fireEvent.pointerDown(overlay, { button: 2, ctrlKey: false })
+    expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('')
+
+    // Entrance completes -> subsequent close from rest still has empty --sheet-drag-y
+    const animEnd = new Event('animationend', { bubbles: true })
+    Object.defineProperty(animEnd, 'animationName', { value: 'slideUp' })
+    fireEvent(sheet, animEnd)
+    expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('')
+  })
+
+  it('captures --sheet-drag-y on controlled close after desktop-to-mobile resize starts slideUp', async () => {
+    const listeners = new Set<(e: MediaQueryListEvent) => void>()
+    let mobileMatches = false
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        get matches() {
+          return query.includes('767px') ? mobileMatches : false
+        },
+        media: query,
+        onchange: null,
+        addEventListener: (_: string, cb: (e: MediaQueryListEvent) => void) => listeners.add(cb),
+        removeEventListener: (_: string, cb: (e: MediaQueryListEvent) => void) => listeners.delete(cb),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    let now = 1000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+
+    render(
+      <Dialog open onOpenChange={vi.fn()}>
+        <DialogContent data-testid="desktop-to-mobile-dialog">
+          <DialogTitle>切换视口弹窗</DialogTitle>
+          <DialogDescription>描述</DialogDescription>
+        </DialogContent>
+      </Dialog>,
+    )
+
+    const dialog = screen.getByTestId('desktop-to-mobile-dialog')
+    Object.defineProperty(dialog, 'offsetHeight', { value: 400, configurable: true })
+
+    // Wait > 340ms on desktop, then resize to mobile so slideUp starts fresh
+    now = 1600
+    act(() => {
+      mobileMatches = true
+      listeners.forEach((cb) => cb({ matches: true } as MediaQueryListEvent))
+    })
+    expect(dialog).toHaveAttribute('data-exit-mode', 'sheet')
+
+    // Controlled close 80ms into the newly started mobile slideUp
+    now = 1680
+    await act(async () => {
+      dialog.setAttribute('data-state', 'closed')
+      await Promise.resolve()
+    })
+    const captured = parseInt(dialog.style.getPropertyValue('--sheet-drag-y'), 10)
+    expect(captured).toBeGreaterThan(0)
+    expect(captured).toBeLessThan(400)
   })
 })

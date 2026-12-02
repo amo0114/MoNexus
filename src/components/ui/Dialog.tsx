@@ -171,7 +171,10 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
     const isMobileRef = useRef(isMobile)
     isMobileRef.current = isMobile
     const contentRef = useRef<HTMLDivElement | null>(null)
-    const mountedAtRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : 0)
+    const slideUpStartedAtRef = useRef<number | null>(
+      isMobile && typeof performance !== 'undefined' ? performance.now() : null,
+    )
+    const prevIsMobileRef = useRef(isMobile)
     const visualViewport = useMobileVisualViewport(true)
     const swipeCloseRef = useRef<HTMLButtonElement>(null)
     const triggerSwipeClose = useCallback(() => {
@@ -191,7 +194,14 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
     exitModeRef.current = exitMode
 
     useLayoutEffect(() => {
+      const wasMobile = prevIsMobileRef.current
+      prevIsMobileRef.current = isMobile
       if (contentRef.current?.getAttribute('data-state') === 'closed') return
+      if (!wasMobile && isMobile && typeof performance !== 'undefined') {
+        slideUpStartedAtRef.current = performance.now()
+      } else if (!isMobile) {
+        slideUpStartedAtRef.current = null
+      }
       setExitMode(isMobile ? 'sheet' : 'modal')
     }, [isMobile])
 
@@ -201,21 +211,17 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
       const observer = new MutationObserver(() => {
         const state = el.getAttribute('data-state')
         if (state === 'open') {
-          mountedAtRef.current = typeof performance !== 'undefined' ? performance.now() : 0
+          slideUpStartedAtRef.current =
+            isMobileRef.current && typeof performance !== 'undefined' ? performance.now() : null
           el.style.removeProperty('--sheet-drag-y')
           setExitMode(isMobileRef.current ? 'sheet' : 'modal')
         } else if (state === 'closed' && exitModeRef.current === 'sheet' && !instantClose) {
-          captureSheetEntranceInterruptOffset(el, mountedAtRef.current)
+          captureSheetEntranceInterruptOffset(el, slideUpStartedAtRef.current)
+          slideUpStartedAtRef.current = null
         }
       })
       observer.observe(el, { attributes: true, attributeFilter: ['data-state'] })
       return () => observer.disconnect()
-    }, [instantClose])
-
-    const captureIfClosingSheet = useCallback(() => {
-      if (exitModeRef.current === 'sheet' && !instantClose) {
-        captureSheetEntranceInterruptOffset(contentRef.current, mountedAtRef.current)
-      }
     }, [instantClose])
 
     const setRefs = useCallback(
@@ -245,7 +251,7 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
       ...style,
     }
 
-    const { onEscapeKeyDown, onPointerDownOutside, ...restContentProps } = props
+    const { onAnimationStart, onAnimationEnd, ...restContentProps } = props
 
     return (
       <DialogPrimitive.Content
@@ -254,13 +260,17 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
         data-exit-mode={exitMode}
         data-instant-close={instantClose ? 'true' : undefined}
         style={Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined}
-        onEscapeKeyDown={(e) => {
-          onEscapeKeyDown?.(e)
-          if (!e.defaultPrevented) captureIfClosingSheet()
+        onAnimationStart={(e) => {
+          onAnimationStart?.(e)
+          if (e.target === e.currentTarget && e.animationName === 'slideUp' && typeof performance !== 'undefined') {
+            slideUpStartedAtRef.current = performance.now()
+          }
         }}
-        onPointerDownOutside={(e) => {
-          onPointerDownOutside?.(e)
-          if (!e.defaultPrevented) captureIfClosingSheet()
+        onAnimationEnd={(e) => {
+          onAnimationEnd?.(e)
+          if (e.target === e.currentTarget && e.animationName === 'slideUp') {
+            slideUpStartedAtRef.current = null
+          }
         }}
         className={`modal fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 focus-visible:outline-none
           max-md:sheet-enter max-md:inset-x-0 max-md:bottom-0 max-md:top-auto
@@ -286,7 +296,6 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
         {children}
         {!hideClose && (
           <DialogPrimitive.Close
-            onClick={captureIfClosingSheet}
             className="icon-btn absolute right-4 top-4 rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text)] transition-colors focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
             aria-label="关闭"
           >
