@@ -1,8 +1,18 @@
 # Handoff — Wave 3B (`feat/mobile-store-gallery-polish-wave3b`)
 
 - **Base**: `origin/develop` (`a4d94d04`)
-- **Commit**: `cc7a7ec22eab292ffdf41ada4ae10f187c224aa2` — `feat(mobile): single-layer dock glass, single-row store filters, gallery drag-follow & 44px purchase bar`
-- **Status**: Implementation complete, verified across Vitest, Playwright Chromium gallery E2E, and headless Chromium 320/375/800px geometry probes; ready for independent review (Round 1). Nothing pushed; no PR created.
+- **Commits**:
+  1. `cc7a7ec22eab292ffdf41ada4ae10f187c224aa2` — `feat(mobile): single-layer dock glass, single-row store filters, gallery drag-follow & 44px purchase bar`
+  2. `3592ad48933aced5904820c3494e8cd6c324c9f1` — `docs(handoff): add Wave 3B task contract and verification handoff`
+  3. `b45bfd1a716bd60ac4240f51b1b03dcff85533c5` — `fix(mobile): address Wave 3B R1 findings for purchase bar shortfall wrap, desktop toolbar gap, and mobile-only 1:1 gallery drag`
+- **Status**: All 5 Round 1 review findings fixed with regression tests and verified in headless Chromium at `320 / 375 / 768 / 800 / 1280px`; ready for Round 2 independent re-review. Nothing pushed; no PR created.
+
+## Round 1 Review Fixes (`b45bfd1a`)
+
+1. **[P1 #1] Purchase bar shortfall overlap (`mobile-bottom.css`)**: Added `overflow: hidden` on `.pm-bottom-summary`, `flex-wrap: wrap; min-width: 0` on `.pm-bottom-price-row`, and `max-width: 100%; overflow: hidden; text-overflow: ellipsis` on `.pm-bottom-price` & `.pm-bottom-shortfall`. Verified in Chromium with long offer name + `更换` + `10,000 积分` + `还差 1,000 积分` + `查看本次订单`: `0px` overlap at both `320px` (`shortfallRight 175 <= ctaLeft 210`) and `375px` (`shortfallRight 185 <= ctaLeft 253`), `barOverflow: false`.
+2. **[P1 #2] Gallery drag-out-and-return opens lightbox (`ProductDetailGallery.tsx`)**: Once a gesture locks into horizontal drag (`s.axis === 'x'`), trailing `click` is always suppressed regardless of final release distance.
+3. **[P1 #3] Desktop StorePage filter toolbar gap (`StorePage.tsx`)**: Added `md:contents` to the `StoreSortMenu` + `重置` wrapper so desktop (`768 / 800 / 1280px`) restores the exact `8px` baseline gap between sort and reset.
+4. **[P1 #4 & #5] Mobile-only true 1:1 gallery drag (`ProductDetailGallery.tsx`)**: Gated visual `translate3d` drag-follow and `220ms` settle transition strictly on `isMobile` (desktop preserves baseline non-translating drag-to-advance), and removed the `140px` visual drag cap so mobile follows finger 1:1 across any drag distance.
 
 ## Summary of Changes
 
@@ -23,16 +33,16 @@
 
 | Command | Commit | Exit | Result |
 | --- | --- | --- | --- |
-| `npm ci --no-audit --no-fund` | working tree | 0 | 443 packages installed |
-| `npx vitest run src/styles/dockGlass.test.ts src/styles/mobileCardVisibility.test.ts src/styles/tailwindVarOpacity.test.ts src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/pages/StorePage.test.tsx` | `cc7a7ec2` | 0 | 5/5 files, 13/13 tests passed |
-| `npm run lint` | `cc7a7ec2` | 0 | 0 errors, 63 pre-existing warnings |
-| `npm run build` | `cc7a7ec2` | 0 | Built cleanly |
+| `npx vitest run src/styles/dockGlass.test.ts src/styles/mobileCardVisibility.test.ts src/styles/tailwindVarOpacity.test.ts src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/pages/StorePage.test.tsx` | `b45bfd1a` | 0 | 5/5 files, 14/14 tests passed |
+| `npm run lint` | `b45bfd1a` | 0 | 0 errors, 63 pre-existing warnings |
+| `npm run build` | `b45bfd1a` | 0 | Built cleanly |
+| `npm run test:architecture && npm run check:architecture` | `b45bfd1a` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `git diff --check` | `b45bfd1a` | 0 | Clean |
+| Headless Chromium geometry probe (`320 / 375 / 768 / 800 / 1280px`, built CSS) | `b45bfd1a` | 0 | `320/375px`: `shortfallOverlapPx: 0`, `summaryOverlapPx: 0`, `barOverflow: false`; `768/800/1280px`: `sortResetGap: 8px` |
 | `npm test` | `cc7a7ec2` | 0 | 264/264 files, 2,117/2,117 tests passed |
-| `npm run test:architecture && npm run check:architecture` | `cc7a7ec2` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `git diff --check` | `cc7a7ec2` | 0 | Clean |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5198 npx playwright test e2e/product-gallery-interactions.spec.ts --retries=0 --workers=1 --reporter=list` | `cc7a7ec2` | 0 | 4/4 Chromium tests passed (desktop drag, lightbox, 375px CDP touch swipe, video playback across 1280/820/390px) |
-| Headless Chromium geometry probe against built `dist/assets/` CSS at `320 / 375 / 800px` | `cc7a7ec2` | 0 | Verified `droplet backdropFilter: none`, `toolbarHeight: 44px` on 320/375px (`chipsDisplay: contents` at 800px), `sortWrapOverflowX: visible`, `barOverflow: false` at 320/375px, `icon: 44×44px`, `ctaH: 44px`, `ctaRadius: 12px` |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5198 npx playwright test e2e/product-gallery-interactions.spec.ts --retries=0 --workers=1 --reporter=list` | `cc7a7ec2` | 0 | 4/4 Chromium tests passed |
 
 ## Not Yet Run
-- Seeded full-app E2E suites (`mobile-ui-polish.spec.ts`, `mobile-regression.spec.ts`) and GitHub Actions `CI OK` (deferred to integrated Wave 3 PR with `run-e2e`).
-- Independent heterogeneous review (next step).
+- Full `npm test` and gallery E2E re-run on `b45bfd1a` (all 5 touched test files 14/14 + Chromium probe + `lint` + `build` + architecture checks ran on `b45bfd1a`).
+- Seeded full-app E2E suites and GitHub Actions `CI OK` (deferred to integrated Wave 3 PR with `run-e2e`).
+- Round 2 independent re-review (next step).
