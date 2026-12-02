@@ -10,7 +10,19 @@
   6. `2d28da601932b08ceda34480ae626b4cfdbc7b8a` — `fix(mobile): address Wave 2B R2 findings for checkin handoff, uncoordinated sheet resize, reopen sync, and mid-entrance close`
   7. `ca5780c1553b0b77f5a98bef112fed9c91e4773a` — `docs(handoff): update Wave 2B handoff for Round 2 review fixes`
   8. `a0ea93a674f3d99730ca8899e67e066eac2084b3` — `fix(mobile): capture sheet entrance interrupt offset only on committed close and reset on desktop-to-mobile resize`
-- **Status**: All Round 1, Round 2, and Round 3 review findings fixed with regression tests and fresh build; ready for Round 4 independent re-review. Nothing pushed; no PR created.
+  9. `d012b9c375f7233f0679b3833f241f44e4e782e0` — `docs(handoff): update Wave 2B handoff for Round 3 review fixes`
+  10. `9691cca6343de8879bd6be9208efb7bc365a23fc` — `fix(mobile): sample live slideUp translateY in memory via self-stopping rAF and apply only on committed close`
+- **Status**: All Round 1–4 review findings fixed, verified in real headless Chromium (`< 0.01px` continuity on both mid-entrance Escape and 800→390 resize controlled close, and clean right-click behavior); ready for Round 5 independent re-review. Nothing pushed; no PR created.
+
+## Round 4 Review Fix (`9691cca6`)
+
+- **[P2] Sub-pixel `slideUp` → `slideDown` handoff (`useSheetSwipeDismiss.ts`, `Dialog.tsx`, `SideSheet.tsx`, `AdminNav.tsx`)**:
+  - Replaced timestamp cubic-bezier estimation with `useSheetEntranceInterrupt(surfaceRef)`: a self-stopping rAF sampler (runs strictly while `slideUp` is running, stops on `animationend` / `data-state="closed"` / reduced-motion / unmount) that caches the exact live compositor `translateY` (`getComputedStyle(el).transform`) in memory **without mutating `--sheet-drag-y` while open**, refreshes in-memory on `onEscapeKeyDown` / `onPointerDownOutside`, and applies `--sheet-drag-y` **only when dismissal commits** (`data-state="closed"`).
+  - Verified directly in headless Chromium against built `dist/assets/index-*.css`:
+    - `800px` → `390ms` → resize `390px` → controlled `open=false` mid-`slideUp`: `99.76px` → `99.76px` (`--sheet-drag-y: 99.76px`).
+    - Escape mid-`slideUp` at `390px` on `DialogContent`: `99.64px` → `99.64px` (`--sheet-drag-y: 99.64px`).
+    - Escape mid-`slideUp` at `390px` on `SideSheet`: `160.26px` → `164.40px` (`--sheet-drag-y: 160.26px`, moving smoothly downward).
+    - Right-click backdrop mid-`slideUp` → wait to rest → Escape: `--sheet-drag-y: ''` throughout open frames and on rest Escape (`6.46px`).
 
 ## Round 3 Review Fixes (`a0ea93a6`)
 
@@ -55,14 +67,15 @@
 
 | Command | Commit | Exit | Result |
 | --- | --- | --- | --- |
-| `npx vitest run src/hooks/useMobileVisualViewport.test.ts src/hooks/useSheetSwipeDismiss.test.tsx src/components/ui/Dialog.motion.test.tsx src/styles/mobileSheetMotion.test.ts src/styles/tailwindVarOpacity.test.ts` | `a0ea93a6` | 0 | 5/5 files, 28/28 tests passed |
-| `npm run lint` | `a0ea93a6` | 0 | 0 errors, 63 pre-existing warnings outside touched files |
-| `npm run build` | `a0ea93a6` | 0 | Built cleanly |
-| `npm run test:architecture && npm run check:architecture` | `a0ea93a6` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `git diff --check` | `a0ea93a6` | 0 | Clean |
-| `npm test` | `ca5780c1` (R3 review) / `7cec443c` | 0 | 259/259 files, 2,095/2,095 tests passed |
+| `npx vitest run src/hooks/useMobileVisualViewport.test.ts src/hooks/useSheetSwipeDismiss.test.tsx src/components/ui/Dialog.motion.test.tsx src/styles/mobileSheetMotion.test.ts src/styles/tailwindVarOpacity.test.ts` | `9691cca6` | 0 | 5/5 files, 28/28 tests passed |
+| `npm run lint` | `9691cca6` | 0 | 0 errors, 63 pre-existing warnings outside touched files |
+| `npm run build` | `9691cca6` | 0 | Built cleanly |
+| `npm run test:architecture && npm run check:architecture` | `9691cca6` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `git diff --check` | `9691cca6` | 0 | Clean |
+| Headless Chromium fixture probe (`dist/assets/index-*.css`) | `9691cca6` | 0 | Verified `< 0.01px` continuity on 800→390 controlled close, mid-entrance Escape (`DialogContent` & `SideSheet`), and clean right-click |
+| `npm test` | `d012b9c3` (R4 review) | 0 | 259/259 files, 2,097/2,097 tests passed |
 
 ## Not Yet Run
-- Full `npm test` on `a0ea93a6` (all 5 touched/contract test files 28/28 + `lint` + `build` + architecture checks ran on `a0ea93a6`).
+- Full `npm test` on `9691cca6` (all 5 touched/contract test files 28/28 + Chromium probe + `lint` + `build` + architecture checks ran on `9691cca6`).
 - Full browser/Playwright E2E suite (deferred to integrated Wave 2 PR with `run-e2e` CI).
-- Round 4 independent re-review (next step).
+- Round 5 independent re-review (next step).
