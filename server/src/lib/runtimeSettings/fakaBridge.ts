@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import type { IntegrationConfigRevision, Prisma } from '@prisma/client'
 import type { RequestHandler } from 'express'
 import { z } from 'zod'
+import { urlSchema } from '../schemaFormats.js'
 import { config } from '../../config/index.js'
 import { prisma } from '../prisma.js'
 import { logger } from '../logger.js'
@@ -12,7 +13,7 @@ import { httpsOriginSchema } from './shortlink.js'
 
 export const FAKA_KEY = 'faka_bridge'
 export const FAKA_LEGACY_KEY = 'faka_bridge:legacy'
-const endpoint = (action: string) => z.string().trim().max(2048).url().refine(value => {
+const endpoint = (action: string) => z.string().trim().max(2048).pipe(urlSchema).refine(value => {
   const u = new URL(value)
   return u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash
     && u.pathname.replace(/\/$/, '') === `/plugin/faka-bridge/${action}`
@@ -20,7 +21,7 @@ const endpoint = (action: string) => z.string().trim().max(2048).url().refine(va
 export const fakaSettingsSchema = z.object({
   url: endpoint('order-paid'), statusUrl: endpoint('order-status'), revokeUrl: endpoint('order-revoke'),
   timeoutMs: z.number().int().min(1000).max(60000), maxAttempts: z.number().int().min(1).max(10),
-  panelUrl: httpsOriginSchema, instanceId: z.string().uuid().nullable(),
+  panelUrl: httpsOriginSchema, instanceId: z.guid().nullable(),
   clientId: z.string().min(1).max(64).regex(/^[A-Za-z0-9_-]+$/),
 }).strict().refine(s => [s.statusUrl, s.revokeUrl].every(url => new URL(url).origin === new URL(s.url).origin), '履约接口必须属于同一个站点')
 export const fakaCredentialsSchema = z.object({ secret: z.string().min(16).max(4096).refine(v => !/[\r\n\0]/.test(v)) }).strict()

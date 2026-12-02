@@ -1,8 +1,8 @@
 import { z } from 'zod'
 
 export const trafficEventSchema = z.object({
-  eventId: z.string().uuid(),
-  visitorId: z.string().uuid(),
+  eventId: z.guid(),
+  visitorId: z.guid(),
   page: z.string().max(100).regex(/^(\/|\/product\/[1-9]\d{0,9})$/)
     .refine(page => page === '/' || Number(page.slice('/product/'.length)) <= 2_147_483_647),
 }).strict()

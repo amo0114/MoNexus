@@ -17,14 +17,9 @@ export const applySourceDescriptionSchema = z.object({
   sourceHash: z.string().regex(/^[0-9a-f]{64}$/, 'sourceHash 格式无效'),
   descriptionHash: z.string().regex(/^[0-9a-f]{64}$/, 'descriptionHash 格式无效'),
   expectedContentVersion: z.number().int().positive(),
-  fields: z.array(sourceDescriptionFieldSchema).min(1).superRefine((fields, ctx) => {
-    if (new Set(fields).size !== fields.length) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: 'fields 必须去重',
-      })
-    }
-  }),
+  fields: z.array(sourceDescriptionFieldSchema).min(1)
+    .max(sourceDescriptionFieldSchema.options.length, 'fields 必须去重')
+    .refine(fields => new Set(fields).size === fields.length, 'fields 必须去重'),
 }).strict()
 
 export const adminSourceDescriptionRouter = Router()

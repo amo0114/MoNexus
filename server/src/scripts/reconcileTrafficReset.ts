@@ -7,7 +7,7 @@ try {
   const { values } = parseArgs({ strict: true, allowPositionals: false, options: {
     'admin-user-id': { type: 'string' }, operation: { type: 'string' }, cancel: { type: 'boolean', default: false }, reason: { type: 'string' }, apply: { type: 'boolean', default: false },
   } })
-  const id = z.string().uuid().parse(values.operation)
+  const id = z.guid().parse(values.operation)
   const row = await prisma.xboardTrafficResetOperation.findUniqueOrThrow({ where: { id } })
   if (values.cancel && (!values.reason || values.reason.length < 8 || values.reason.length > 200)) throw new Error('cancellation requires an audit reason (8..200 characters)')
   const adminId = values.cancel ? z.coerce.number().int().positive().parse(values['admin-user-id']) : null

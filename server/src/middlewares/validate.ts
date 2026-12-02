@@ -1,11 +1,11 @@
 import { Request, Response, NextFunction } from 'express'
-import { z, ZodError, ZodSchema } from 'zod'
+import { z, type ZodError, type ZodType } from 'zod'
 import { HttpError } from '../lib/httpError.js'
 
 type RequestSchemas = {
-  body?: ZodSchema
-  params?: ZodSchema
-  query?: ZodSchema
+  body?: ZodType
+  params?: ZodType
+  query?: ZodType
 }
 
 /**
@@ -21,12 +21,12 @@ interface SchemaMeta {
 }
 
 /** 在 schema 上挂一个"不可写字段"清单；返回原 schema，不改变其解析行为。 */
-export function markNotWritableFields<T extends ZodSchema>(schema: T, fields: readonly string[]): T {
+export function markNotWritableFields<T extends ZodType>(schema: T, fields: readonly string[]): T {
   ;(schema as unknown as SchemaMeta)[NOT_WRITABLE_FIELDS] = fields
   return schema
 }
 
-function getNotWritableFields(schema: ZodSchema): readonly string[] | undefined {
+function getNotWritableFields(schema: ZodType): readonly string[] | undefined {
   return (schema as unknown as SchemaMeta)[NOT_WRITABLE_FIELDS]
 }
 
@@ -35,15 +35,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function formatZodError(scope: string, err: ZodError) {
-  return err.errors.map(issue => ({
+  return err.issues.map(issue => ({
     field: [scope, ...issue.path.map(String)].join('.'),
     message: issue.message,
   }))
 }
 
-export function validate(schema: ZodSchema): ReturnType<typeof validateRequest>
+export function validate(schema: ZodType): ReturnType<typeof validateRequest>
 export function validate(schemas: RequestSchemas): ReturnType<typeof validateRequest>
-export function validate(schemaOrSchemas: ZodSchema | RequestSchemas) {
+export function validate(schemaOrSchemas: ZodType | RequestSchemas) {
   if ('safeParse' in schemaOrSchemas) {
     return validateRequest({ body: schemaOrSchemas })
   }
@@ -74,13 +74,13 @@ function validateRequest(schemas: RequestSchemas) {
 
     if (schemas.params) {
       const result = schemas.params.safeParse(req.params)
-      if (result.success) req.params = result.data
+      if (result.success) req.params = result.data as Request['params']
       else details.push(...formatZodError('params', result.error))
     }
 
     if (schemas.query) {
       const result = schemas.query.safeParse(req.query)
-      if (result.success) req.query = result.data
+      if (result.success) req.query = result.data as Request['query']
       else details.push(...formatZodError('query', result.error))
     }
 

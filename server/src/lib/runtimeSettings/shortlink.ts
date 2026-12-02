@@ -1,11 +1,12 @@
 import { z } from 'zod'
+import { urlSchema } from '../schemaFormats.js'
 import type { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import { prisma } from '../prisma.js'
 import { createShortlinkClient, isShortlinkConfigured, ShortlinkError, type ShortlinkClient, type ShortlinkConfig } from '../shortlinkClient.js'
 import { decryptIntegrationCredentials } from './credentials.js'
 
-export const httpsOriginSchema = z.string().trim().max(2048).url().refine(value => {
+export const httpsOriginSchema = z.string().trim().max(2048).pipe(urlSchema).refine(value => {
   const u = new URL(value)
   return u.protocol === 'https:' && !u.username && !u.password && !u.search && !u.hash && u.pathname === '/'
 }, '请输入不含路径、账号或参数的 HTTPS 域名').transform(value => new URL(value).origin)

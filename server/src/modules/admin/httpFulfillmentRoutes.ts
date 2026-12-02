@@ -12,7 +12,7 @@ import {
 import { integrationVersion } from './integrationControls.js'
 
 const id = z.string().regex(HTTP_PROVIDER_PATTERN)
-const revisionId = z.string().uuid()
+const revisionId = z.guid()
 const params = z.object({ id }).strict()
 const page = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30) }).strict()
 const expected = z.object({ expectedVersion: integrationVersion }).strict()

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { Readable } from 'node:stream'
 import { Prisma, type AdminExportJob } from '@prisma/client'
 import { z } from 'zod'
+import { offsetDateTimeSchema } from '../../lib/schemaFormats.js'
 import { prisma } from '../../lib/prisma.js'
 import { config } from '../../config/index.js'
 import { HttpError, forbidden, notFound } from '../../lib/httpError.js'
@@ -26,8 +27,8 @@ import {
 
 export const EXPORT_LIMITS = { rows: 100_000, bytes: 128 * 1024 * 1024, retentionSeconds: 86400 }
 const dates = {
-  from: z.string().datetime({ offset: true }).optional(),
-  to: z.string().datetime({ offset: true }).optional(),
+  from: offsetDateTimeSchema.optional(),
+  to: offsetDateTimeSchema.optional(),
 }
 export const exportInput = z
   .discriminatedUnion('kind', [

@@ -200,7 +200,7 @@ router.post('/orders/:id/start-fulfillment', validate({ params: idParamSchema })
 router.post('/orders/:id/progress', validate({ params: idParamSchema, body: z.object({ publicNote: z.string().trim().min(1).max(500) }).strict() }), controller.postPlatformProgress)
 router.post('/orders/:id/deliver', validate({ params: idParamSchema, body: z.object({
   content: z.string().trim().max(5000).optional(),
-  structuredValues: z.record(z.string().max(2000)).optional(),
+  structuredValues: z.record(z.string(), z.string().max(2000)).optional(),
   attachmentFileId: z.number().int().positive().optional(),
   publicNote: z.string().trim().max(1000).optional(),
 }).strict() }), controller.deliverPlatformOrder)

@@ -1,6 +1,7 @@
 import { fakaBridgeConfig } from '../runtimeSettings/fakaBridge.js'
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { utcDateTimeSchema } from '../schemaFormats.js'
 import { config } from '../../config/index.js'
 import { prepareSignedJsonV2 } from '../signedProtocolV2.js'
 import { defaultFakaTransport, type FakaBridgeClientOptions } from './client.js'
@@ -11,7 +12,7 @@ const id = z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v => v.length < 19 || v
 const orderNo = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/)
 const account = z.object({ user_id: id, email: z.string().email().max(255) }).strict()
 const envelope = z.object({
-  success: z.literal(true), protocol_version: z.literal(2), request_id: uuid, queried_at: z.string().datetime(),
+  success: z.literal(true), protocol_version: z.literal(2), request_id: uuid, queried_at: utcDateTimeSchema,
 })
 export const fakaV2CapabilitiesSchema = envelope.extend({
   plugin_version: z.string().regex(/^\d+\.\d+\.\d+$/), build_id: z.string().regex(/^[a-f0-9]{64}$/),
