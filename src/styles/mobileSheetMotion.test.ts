@@ -40,6 +40,24 @@ describe('mobile sheet motion & structure guard', () => {
     expect(source).toContain('overscroll-contain')
   })
 
+  it('defines canonical motion easing tokens once in 10-tokens.css and preserves compatibility aliases', () => {
+    const tokensCss = readFileSync(resolve(ROOT, 'src/styles/10-tokens.css'), 'utf8')
+    const motionCss = readFileSync(resolve(ROOT, 'src/styles/60-motion-system.css'), 'utf8')
+
+    expect(tokensCss).toMatch(/--ease-enter:\s*cubic-bezier\(0\.22,\s*1,\s*0\.36,\s*1\)/)
+    expect(tokensCss).toMatch(/--ease-exit:\s*cubic-bezier\(0\.4,\s*0,\s*1,\s*1\)/)
+    expect(tokensCss).toMatch(/--ease-spring:\s*cubic-bezier\(0\.34,\s*1\.3,\s*0\.64,\s*1\)/)
+    expect(tokensCss).toMatch(/--ease-standard:\s*cubic-bezier\(0\.32,\s*0\.72,\s*0,\s*1\)/)
+    expect(tokensCss).toMatch(/--ease-smooth-out:\s*var\(--ease-enter\)/)
+    expect(tokensCss).toMatch(/--ease-bounce:\s*var\(--ease-spring\)/)
+
+    expect(motionCss).not.toMatch(/--ease-standard\s*:/)
+    expect(motionCss).not.toMatch(/--ease-spring\s*:/)
+    expect(motionCss).toMatch(/--dur-fast:\s*150ms/)
+    expect(motionCss).toMatch(/--dur-med:\s*250ms/)
+    expect(motionCss).toMatch(/--dur-slow:\s*380ms/)
+  })
+
   it('does not render a duplicate grab handle inside MobileSkuSheet', () => {
     const source = readFileSync(
       resolve(ROOT, 'src/components/catalog/productDetail/mobile/MobileSkuSheet.tsx'),
