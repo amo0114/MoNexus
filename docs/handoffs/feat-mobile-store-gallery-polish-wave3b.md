@@ -64,7 +64,7 @@
 | `npm run test:architecture && npm run check:architecture` | `5067e873` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
 | `npm test -- src/pages/StorePage.test.tsx src/styles/dockGlass.test.ts src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/styles/tailwindVarOpacity.test.ts src/styles/mobileCardVisibility.test.ts` | `5067e873` | 0 | 5/5 files, 14/14 focused tests passed |
 | `git diff --check a4d94d04` | `5067e873` | 0 | Clean |
-| Headless Chromium R5 15-case purchase bar matrix (`320 / 360 / 375px`, `10,999` / `10,000,000` / `2,000,000,000 积分` × `余额不足，去充值` / `立即兑换` / `查看本次订单`) | `5067e873` | 0 | All 15/15 cases: `priceClippedPx: 0`, `summaryOverlapPx: 0`, `shortfallOverlapPx: 0`, `barOverflowPx: 0`, icons `44×44px`, CTA `>=44px`, `立即兑换` & `查看本次订单` strictly `ctaLineCount: 1` |
+| Headless Chromium R5 purchase bar probe (15 local cases at `320 / 360 / 375px`: `10,999` / `10,000,000` / `2,000,000,000` × insufficient + `2,000,000,000` × sufficient/recent-order; plus all 27 combinations of 3 widths × 3 prices × 3 CTAs independently verified in Round 6 review) | `5067e873` | 0 | All 27/27 cases: `priceClippedPx: 0`, `summaryOverlapPx: 0`, `shortfallOverlapPx: 0`, `barOverflowPx: 0`, icons `44×44px`, CTA `>=44px`, `立即兑换` & `查看本次订单` strictly `ctaLineCount: 1` |
 | Headless Chromium R4 StorePage border-box probe (`375px`) | `faa09d3e` | 0 | `StorePage` toolbar `{ box: 'border-box' }` observed, `+28px` padding-bottom -> `delta: 28` |
 | `CI=1 E2E_BASE_URL=http://127.0.0.1:5198 npx playwright test e2e/product-gallery-interactions.spec.ts --reporter=list` | `9e83080c` | 0 | 4/4 Chromium tests passed |
 | `npm test -- --maxWorkers=6` | `64264f1f` | 0 | 264/264 files, 2,118/2,118 tests passed |
