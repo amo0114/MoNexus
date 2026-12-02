@@ -161,7 +161,7 @@ export default function MerchantDashboardPage() {
     if (!opts?.background || coordinator.ownsLoading(generation)) setLoading(true)
     if (!opts?.background && snapshot.focusedOrderId) { setOrders([]); setOrderTotal(0) }
     try {
-      if (snapshot.tab === 'dashboard' || snapshot.tab === 'orders') {
+      if (snapshot.tab === 'dashboard') {
         const data = await getMerchantStats()
         if (!isCurrent()) return
         setStats(data)
@@ -180,6 +180,10 @@ export default function MerchantDashboardPage() {
         setProducts(data.items)
         setProductTotal(data.total)
       } else if (snapshot.tab === 'orders') {
+        // The stats supplement the orders view. The list owns its loading and error state.
+        void getMerchantStats()
+          .then(data => { if (isCurrent()) setStats(data) })
+          .catch(() => { if (isCurrent()) setStats(null) })
         const data = snapshot.focusedOrderId ? { items: [await getMerchantOrderDetail(snapshot.focusedOrderId)], total: 1 } : await getMerchantOrders({
           page: snapshot.orderPage,
           pageSize: 20,

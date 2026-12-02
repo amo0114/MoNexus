@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Coins,
@@ -22,8 +22,8 @@ import { getOrders, getOrderDetail } from '../api/orders'
 import { logoutCurrentSession } from '../api/auth'
 import { UserOrderListItem, UserOrderDetail } from '../types/order'
 import OrderDetailModal from '../components/OrderDetailModal'
-import PointsHistorySheet from '../components/PointsHistorySheet'
-import { getMemberTier, type TierResponse } from '../api/points'
+import PointsHistorySheet, { type PointsHistoryItem } from '../components/PointsHistorySheet'
+import { getMemberTier, getPointsHistory, type TierResponse } from '../api/points'
 import { getConfigRegistry } from '../api/registry'
 import { MemberTierBadge } from '../components/MemberTierBadge'
 import SessionManager from '../components/auth/SessionManager'
@@ -44,6 +44,12 @@ import PointCoin from '../components/ui/PointCoin'
 import { TIER_SEALS } from '../lib/tierSeal'
 import '../styles/tierCraft.css'
 
+type PointsHistoryState = { sessionKey: string } & (
+  | { status: 'loading' }
+  | { status: 'ready'; items: PointsHistoryItem[] }
+  | { status: 'error'; error: string }
+)
+
 export default function ProfilePage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -55,12 +61,13 @@ export default function ProfilePage() {
 
   const historyOpen = useAppStore((s) => s.pointsHistoryOpen)
   const setHistoryOpen = useAppStore((s) => s.setPointsHistoryOpen)
-  const [historyLoading, setHistoryLoading] = useState(false)
+  const [historyState, setHistoryState] = useState<PointsHistoryState | null>(null)
+  const historyRequestRef = useRef(0)
+  const activeHistory = historyState?.sessionKey === currentSessionKey ? historyState : null
   const [ordersState, setOrdersState] = useState<{
     sessionKey: string
     items: UserOrderListItem[]
   } | null>(null)
-  const [history, setHistory] = useState<any[]>([])
   const checkinState = useCheckin()
   const hasCheckedIn = checkinState.status ? checkinState.status.hasCheckedIn : null
   const checkingIn = checkinState.busy === 'checkin'
@@ -146,16 +153,40 @@ export default function ProfilePage() {
     }
   }, [currentSessionKey])
 
-  // 流水明细 Sheet 每次打开时拉取
-  useEffect(() => {
-    if (!historyOpen) return
-    setHistoryLoading(true)
-    api
-      .get('/points/history')
-      .then(({ data }) => setHistory(data))
-      .catch(() => {})
-      .finally(() => setHistoryLoading(false))
-  }, [historyOpen])
+  const loadHistory = useCallback(async () => {
+    if (!currentSessionKey
+      || getAuthSessionScopeKey(useAuthStore.getState()) !== currentSessionKey
+      || !useAppStore.getState().pointsHistoryOpen) return
+    const requestId = ++historyRequestRef.current
+    const ownsRequest = () => requestId === historyRequestRef.current
+      && getAuthSessionScopeKey(useAuthStore.getState()) === currentSessionKey
+      && useAppStore.getState().pointsHistoryOpen
+    setHistoryState({ sessionKey: currentSessionKey, status: 'loading' })
+    try {
+      const items = await getPointsHistory()
+      if (ownsRequest()) setHistoryState({ sessionKey: currentSessionKey, status: 'ready', items })
+    } catch (error) {
+      if (ownsRequest()) {
+        setHistoryState({
+          sessionKey: currentSessionKey,
+          status: 'error',
+          error: getApiErrorMessage(error, '无法加载积分流水，请重试'),
+        })
+      }
+    }
+  }, [currentSessionKey])
+
+  useLayoutEffect(() => {
+    if (!historyOpen || !currentSessionKey) return
+    void loadHistory()
+    return () => { historyRequestRef.current += 1 }
+  }, [historyOpen, currentSessionKey, loadHistory])
+
+  function closeHistory() {
+    historyRequestRef.current += 1
+    setHistoryState(null)
+    setHistoryOpen(false)
+  }
 
   // 机器人与推送消息里的「去领取」链接指向 /profile#checkin；卡片异步加载，手动滚动到位。
   const checkinLoaded = checkinState.status !== null
@@ -639,12 +670,17 @@ export default function ProfilePage() {
       )}
 
       {/* 积分流水明细 Sheet */}
-      <PointsHistorySheet
-        open={historyOpen}
-        onOpenChange={setHistoryOpen}
-        items={history}
-        loading={historyLoading}
-      />
+      {historyOpen && currentSessionKey && (
+        <PointsHistorySheet
+          key={currentSessionKey}
+          open
+          onOpenChange={open => { if (!open) closeHistory() }}
+          items={activeHistory?.status === 'ready' ? activeHistory.items : []}
+          loading={!activeHistory || activeHistory.status === 'loading'}
+          error={activeHistory?.status === 'error' ? activeHistory.error : undefined}
+          onRetry={loadHistory}
+        />
+      )}
 
       {/* 订单发货内容详情弹窗 */}
       {activeSelectedOrder && (

@@ -1,7 +1,8 @@
 import type { ProductDetail as Product } from '../types/product'
 import { useRecommendationTracking } from '../hooks/useRecommendationTracking'
 import { useProductCheckout } from './productDetail/useProductCheckout'
-import { useCallback, useState, useEffect, useMemo, useRef } from 'react'
+import { checkoutIntentExpired } from './productDetail/checkoutIntent'
+import { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
 import { Heart, ShieldCheck, Info, Zap } from 'lucide-react'
@@ -73,17 +74,34 @@ function getNavbarHeight(): number {
 
 export default function ProductDetailPage() {
   const { id } = useParams<{ id: string }>()
-  const [searchParams] = useSearchParams()
-  const navigate = useNavigate()
-  const showToast = useAppStore((s) => s.showToast)
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
   const authEpoch = useAuthStore((s) => s.authEpoch)
   const currentOrderSessionKey = useAuthStore(getAuthSessionScopeKey)
+
+  return <ProductDetailVisit
+    key={JSON.stringify([id, isLoggedIn, authEpoch, currentOrderSessionKey])}
+    id={id}
+    isLoggedIn={isLoggedIn}
+    currentOrderSessionKey={currentOrderSessionKey}
+  />
+}
+
+function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
+  id: string | undefined
+  isLoggedIn: boolean
+  currentOrderSessionKey: string | null
+}) {
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const showToast = useAppStore((s) => s.showToast)
   const userPoints = useAuthStore((s) => s.user?.points ?? 0)
   const isMobileViewport = useIsMobileViewport()
   const isDesktopViewport = useIsDesktopViewport()
 
-  const [product, setProduct] = useState<Product | null>(null)
+  const routeProductId = id && /^[1-9]\d*$/.test(id) ? Number(id) : null
+  const [loadedProduct, setProduct] = useState<Product | null>(null)
+  const product = loadedProduct?.id === routeProductId ? loadedProduct : null
+  const productId = product?.id
   const [loading, setLoading] = useState(true)
   const [loginRequired, setLoginRequired] = useState(false)
   const [selectedOfferId, setSelectedOfferId] = useState<number | null>(null)
@@ -97,10 +115,10 @@ export default function ProductDetailPage() {
 
   usePageView(`/product/${id}`, !loading && !loginRequired && product?.id === Number(id))
 
-  const routeProductId = id && /^[1-9]\d*$/.test(id) ? Number(id) : null
   // Bumped on every detail load (route change, return to the same product, reload), so async
   // work started during one page visit (post-purchase refresh) never overwrites a later visit.
   const detailVisitRef = useRef(0)
+  useLayoutEffect(() => () => { detailVisitRef.current += 1 }, [])
   const recommendations = useProductRecommendations(routeProductId, true)
   const recommendationTracker = useRecommendationTracking(recommendations.status === 'ready' ? recommendations.tracking?.listToken : undefined)
 
@@ -112,7 +130,7 @@ export default function ProductDetailPage() {
     detailVisitRef,
     onProductRefreshed: setProduct,
   })
-  const { activeOrderSuccess } = checkout
+  const { activeOrderSuccess, pendingIntent } = checkout
   const [activeImage, setActiveImage] = useState(0)
   // Layout branches remount the gallery on rotation / breakpoint changes.
   // Keep media selection here so choosing an image cannot restart the video.
@@ -183,23 +201,7 @@ export default function ProductDetailPage() {
   }, [isMobileViewport, isDesktopViewport, product])
 
   useEffect(() => {
-    setReviews([])
-    setReviewTotal(0)
-    setReviewSummary(null)
-    setReviewFilters(DEFAULT_REVIEW_FILTERS)
-    setReviewPage(1)
-    setReviewError(false)
-    setReportTarget(null)
-  }, [id])
-
-  useEffect(() => {
-    setReviews([])
-    setReviewPage(1)
-    setReviewError(false)
-  }, [authEpoch])
-
-  useEffect(() => {
-    if (!id || !product || loginRequired) return
+    if (productId === undefined) return
     let cancelled = false
     setReviewError(false)
     setReviewLoading(true)
@@ -207,7 +209,7 @@ export default function ProductDetailPage() {
       page: reviewPage,
       ...reviewFilters,
     }
-    getProductReviews(Number(id), requestParams)
+    getProductReviews(productId, requestParams)
       .then((data) => {
         if (cancelled) return
         setReviewTotal(data.total)
@@ -221,7 +223,7 @@ export default function ProductDetailPage() {
     return () => {
       cancelled = true
     }
-  }, [id, reviewPage, reviewAttempt, reviewFilters, authEpoch, product, loginRequired])
+  }, [productId, reviewPage, reviewAttempt, reviewFilters])
 
   const handleReviewFilterChange = useCallback((next: ProductReviewFilterState) => {
     setReviewFilters(next)
@@ -288,7 +290,8 @@ export default function ProductDetailPage() {
     // Detail-to-detail navigation (related products) can overlap requests; only
     // the latest effect run may update state, toast or redirect.
     let cancelled = false
-    detailVisitRef.current += 1
+    const visit = ++detailVisitRef.current
+    const ownsVisit = () => !cancelled && detailVisitRef.current === visit
     async function load() {
       if (!id) return
       setLoginRequired(false)
@@ -296,7 +299,7 @@ export default function ProductDetailPage() {
       setLoading(true)
       try {
         const data = await getPublicProductDetail(id)
-        if (cancelled) return
+        if (!ownsVisit()) return
         setProduct(data)
         setActiveImage(0)
         const offers: Offer[] = data.offers ?? []
@@ -321,7 +324,7 @@ export default function ProductDetailPage() {
           setSelectedOfferId(null)
         }
       } catch (err) {
-        if (cancelled) return
+        if (!ownsVisit()) return
         // SEC-05: for guests the API answers "members only" and "missing" with
         // the same 404, so every guest 404 offers the login path.
         if (!isLoggedIn && getApiErrorCode(err) === 'NOT_FOUND') {
@@ -331,7 +334,7 @@ export default function ProductDetailPage() {
         showToast('获取商品详情失败', 'error')
         navigate('/')
       } finally {
-        if (!cancelled) setLoading(false)
+        if (ownsVisit()) setLoading(false)
       }
     }
     load()
@@ -367,7 +370,7 @@ export default function ProductDetailPage() {
     setLightboxOpen(true)
   }
 
-  if (loading) {
+  if (loading || (loadedProduct && !product)) {
     // Same structure as the route fallback for every visitor: the skeleton
     // carries no product data, so guests learn nothing before access is known.
     return (
@@ -447,6 +450,10 @@ export default function ProductDetailPage() {
       navigate(`/login?returnTo=${encodeURIComponent(loginReturnTo)}`)
       return
     }
+    if (pendingIntent) {
+      checkout.openPurchase(pendingIntent.sessionKey)
+      return
+    }
     if (isSoldOut || hasNoOffers) {
       return
     }
@@ -463,7 +470,8 @@ export default function ProductDetailPage() {
     checkout.openPurchase(sessionKey)
   }
 
-  const redeemLabel = !isLoggedIn
+  const purchaseDisabled = isLoggedIn && isSoldOut && !pendingIntent
+  const redeemLabel = pendingIntent ? '确认上次兑换结果' : !isLoggedIn
     ? '登录后兑换'
     : hasNoOffers
       ? '暂无可售套餐'
@@ -599,7 +607,7 @@ export default function ProductDetailPage() {
           onSelectOffer={selectOffer}
           onRedeem={handleRedeemClick}
           redeemLabel={redeemLabel}
-          purchaseDisabled={isLoggedIn && isSoldOut}
+          purchaseDisabled={purchaseDisabled}
           stockLabel={stockLabel}
           stockTitle={stockTitle}
           shortfall={shortfall}
@@ -607,7 +615,7 @@ export default function ProductDetailPage() {
       ) : isMobileViewport ? (
         <ProductDetailMobile
           key={product.id}
-          onViewRecentOrder={activeOrderSuccess == null ? undefined : checkout.viewRecentOrder}
+          onViewRecentOrder={activeOrderSuccess && !pendingIntent ? checkout.viewRecentOrder : undefined}
           product={product}
           gallery={gallery}
           share={
@@ -625,7 +633,7 @@ export default function ProductDetailPage() {
           onSelectOffer={selectOffer}
           onRedeem={handleRedeemClick}
           redeemLabel={redeemLabel}
-          purchaseDisabled={isLoggedIn && isSoldOut}
+          purchaseDisabled={purchaseDisabled}
           stockLabel={stockLabel}
           stockTitle={stockTitle}
           shortfall={shortfall}
@@ -646,7 +654,7 @@ export default function ProductDetailPage() {
           onSelectOffer={selectOffer}
           onRedeem={handleRedeemClick}
           redeemLabel={redeemLabel}
-          purchaseDisabled={isLoggedIn && isSoldOut}
+          purchaseDisabled={purchaseDisabled}
           isSoldOut={isSoldOut}
           isInsufficient={isInsufficient}
           displayPrice={displayPrice}
@@ -706,10 +714,10 @@ export default function ProductDetailPage() {
               <button
                 type="button"
                 onClick={handleRedeemClick}
-                disabled={isLoggedIn && isSoldOut}
+                disabled={purchaseDisabled}
                 data-testid="mobile-buy-bar-cta"
                 className={
-                  isLoggedIn && isSoldOut
+                  purchaseDisabled
                     ? 'flex-1 py-2.5 px-4 rounded-xl text-sm font-bold opacity-60 cursor-not-allowed bg-[var(--color-border)] text-[var(--color-text-muted)]'
                     : isLoggedIn && isInsufficient
                       ? 'flex-1 btn-secondary py-2.5 px-4 rounded-xl text-sm font-bold'
@@ -746,6 +754,16 @@ export default function ProductDetailPage() {
           validityDays={activeOffer?.validityDays ?? null}
           submitting={checkout.purchasing}
           hideWhileSubmitting={isMobileViewport}
+          recovery={pendingIntent && {
+            status: pendingIntent.status === 'unknown' && checkoutIntentExpired(pendingIntent)
+              ? 'expired' : pendingIntent.status,
+            offerName: pendingIntent.offerName,
+            expectedPrice: pendingIntent.request.expectedPrice,
+            requiresVerification: pendingIntent.requiresVerification,
+            onRetry: checkout.retryPurchase,
+            onViewOrders: checkout.viewOrdersFromRecovery,
+            onAbandon: checkout.abandonPurchase,
+          }}
           onClose={checkout.closePurchase}
           onConfirm={checkout.submitPurchase}
         />

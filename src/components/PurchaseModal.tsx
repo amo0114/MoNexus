@@ -12,7 +12,7 @@ import type { PurchaseExtensionState } from '../extensions/purchase'
 import AnimatedNumber from './ui/AnimatedNumber'
 import { CONFIRM_ARM_MS } from './purchaseConfirmArm'
 
-export type ConfirmOutcome = 'success' | 'price_changed' | 'fulfillment_changed' | 'verification_required' | 'verification_failed' | 'failed' | 'agreement_stale'
+export type ConfirmOutcome = 'success' | 'price_changed' | 'fulfillment_changed' | 'verification_required' | 'verification_failed' | 'failed' | 'agreement_stale' | 'rejected' | 'unknown'
 
 /**
  * P6c：今天 + N 天的日期，格式 YYYY-MM-DD（date 输入的 min/max 提示；服务端
@@ -45,11 +45,17 @@ function httpDisclosureChanged(prior: CheckoutPreview, next: CheckoutPreview): b
   )
 }
 
-/**
- * 结算确认弹窗。打开时向服务端拉取结算预览（余额前后值、扣除/冻结类型），
- * 并为本次结算意图生成一个幂等键：双击、超时重试都复用同一个键，
- * 重新打开弹窗或价格变化后才更换新键。
- */
+interface CheckoutRecovery {
+  status: 'submitting' | 'unknown' | 'expired'
+  offerName: string
+  expectedPrice: number
+  requiresVerification: boolean
+  onRetry: (verificationPassword: string) => Promise<ConfirmOutcome | undefined>
+  onViewOrders: () => void
+  onAbandon: () => void
+}
+
+/** 结算确认弹窗，展示结算预览或待确认订单的恢复操作。 */
 export default function PurchaseModal({
   productId,
   offerId,
@@ -60,6 +66,7 @@ export default function PurchaseModal({
   renewMode = false,
   submitting = false,
   hideWhileSubmitting = false,
+  recovery,
   onClose,
   onConfirm,
 }: {
@@ -78,6 +85,7 @@ export default function PurchaseModal({
   submitting?: boolean
   /** Mobile checkout hands pending feedback to the island without losing form state. */
   hideWhileSubmitting?: boolean
+  recovery?: CheckoutRecovery
   onClose: () => void
   onConfirm: (
     preview: CheckoutPreview,
@@ -100,20 +108,23 @@ export default function PurchaseModal({
   const [loadError, setLoadError] = useState('')
   const [priceChanged, setPriceChanged] = useState(false)
   const [fulfillmentChanged, setFulfillmentChanged] = useState(false)
-  const [idempotencyKey, setIdempotencyKey] = useState(() => newIdempotencyKey())
+  const idempotencyKeyRef = useRef<string | null>(null)
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [verifyPassword, setVerifyPassword] = useState('')
   // SPEC-LEGAL-001：协议勾选默认不勾（明示同意）；STALE 重试时强制重勾。
   const [agreementsChecked, setAgreementsChecked] = useState(false)
   const [agreementStale, setAgreementStale] = useState(false)
   const [agreementAttempted, setAgreementAttempted] = useState(false)
+  const inFlightRef = useRef(false)
+  const [inFlight, setInFlight] = useState(false)
+  const isRecovering = Boolean(recovery && (!inFlight || recovery.status !== 'submitting'))
 
   const resetFulfillmentConfirmation = useCallback(() => {
     setFulfillmentChanged(true)
     setAgreementsChecked(false)
     setAgreementAttempted(false)
     setVerifyPassword('')
-    setIdempotencyKey(newIdempotencyKey())
+    idempotencyKeyRef.current = null
   }, [])
 
   const loadPreview = useCallback(async () => {
@@ -147,9 +158,10 @@ export default function PurchaseModal({
   }, [productId, offerId, previewQuery, resetFulfillmentConfirmation])
 
   useEffect(() => {
-    loadPreview()
+    if (isRecovering) return
+    void loadPreview()
     return () => { previewSequence.current++ }
-  }, [loadPreview])
+  }, [isRecovering, loadPreview])
 
   // A different provider query is a different purchase intent: re-quote with a new key.
   const setPreviewQuery = useCallback((query: Record<string, string>) => {
@@ -157,7 +169,7 @@ export default function PurchaseModal({
     setPreview(null)
     setPreviewQueryState(query)
     onPreviewQueryChange?.(query)
-    setIdempotencyKey(newIdempotencyKey())
+    idempotencyKeyRef.current = null
     setAgreementsChecked(false)
   }, [onPreviewQueryChange])
 
@@ -177,9 +189,6 @@ export default function PurchaseModal({
   }, [preview])
   const armed = preview != null && armedPreview === preview
 
-  const inFlightRef = useRef(false)
-  const [inFlight, setInFlight] = useState(false)
-
   async function handleConfirm(extension: PurchaseExtensionState) {
     if (!preview || !armed || submitting || inFlightRef.current) return
     if (!extension.ready) return
@@ -196,52 +205,114 @@ export default function PurchaseModal({
     inFlightRef.current = true
     setInFlight(true)
     try {
+      idempotencyKeyRef.current ??= newIdempotencyKey()
       const outcome = await onConfirm(
         preview,
-        idempotencyKey,
+        idempotencyKeyRef.current,
         answers,
         verifyPassword,
         agreementsChecked ? agreementVersionsOf(preview.legalRequirement) : undefined,
         extension.orderInput,
       )
-      if (outcome === 'price_changed') {
-        // 服务端价格已变：换新的结算意图（新幂等键）并重新报价，由用户再次确认；
-        // 保留 lastPreview 以便新报价若同时变更了 HTTP 履约披露，一并触发履约重确认。
-        setPriceChanged(true)
-        reloadReason.current = 'price'
-        setIdempotencyKey(newIdempotencyKey())
-        setPreview(null)
-        loadPreview()
-      } else if (outcome === 'fulfillment_changed') {
-        lastPreview.current = null
-        reloadReason.current = 'fulfillment'
-        resetFulfillmentConfirmation()
-        void loadPreview()
-      } else if (outcome === 'agreement_stale') {
-        // SPEC-LEGAL-001：协议版本已更新——换新幂等键重新报价（新版本随预览
-        // 下发），并强制重新勾选：已确认的旧版本不能默示延伸到新文本；
-        // 保留 lastPreview 以同时检测并存的 HTTP 履约披露变更。
-        setAgreementStale(true)
-        reloadReason.current = 'agreement'
-        setAgreementsChecked(false)
-        setAgreementAttempted(false)
-        setIdempotencyKey(newIdempotencyKey())
-        setPreview(null)
-        loadPreview()
-      } else if (outcome === 'verification_required') {
-        // 预览后风控条件变化（阈值调整/多标签页累计跨过阈值）：重新报价，
-        // 新 preview 会带 requiresVerification 使密码框出现。同一结算意图
-        // 且请求无副作用，幂等键不轮换，已填答案保留。
-        setPreview(null)
-        loadPreview()
-      } else if (outcome === 'verification_failed') {
-        // 密码错误：同一结算意图（幂等键不轮换），清空密码让用户重输。
-        setVerifyPassword('')
-      }
+      applyOutcome(outcome)
     } finally {
       inFlightRef.current = false
       setInFlight(false)
     }
+  }
+
+  function applyOutcome(outcome: ConfirmOutcome, fromRecovery = false) {
+    if (outcome === 'price_changed') {
+      // 服务端价格已变：换新的结算意图（新幂等键）并重新报价，由用户再次确认；
+      // 保留 lastPreview 以便新报价若同时变更了 HTTP 履约披露，一并触发履约重确认。
+      setPriceChanged(true)
+      reloadReason.current = 'price'
+      idempotencyKeyRef.current = null
+      setPreview(null)
+      if (!fromRecovery) void loadPreview()
+    } else if (outcome === 'fulfillment_changed') {
+      lastPreview.current = null
+      reloadReason.current = 'fulfillment'
+      resetFulfillmentConfirmation()
+      if (!fromRecovery) void loadPreview()
+    } else if (outcome === 'agreement_stale') {
+      // SPEC-LEGAL-001：协议版本已更新——换新幂等键重新报价（新版本随预览
+      // 下发），并强制重新勾选：已确认的旧版本不能默示延伸到新文本；
+      // 保留 lastPreview 以同时检测并存的 HTTP 履约披露变更。
+      setAgreementStale(true)
+      reloadReason.current = 'agreement'
+      setAgreementsChecked(false)
+      setAgreementAttempted(false)
+      idempotencyKeyRef.current = null
+      setPreview(null)
+      if (!fromRecovery) void loadPreview()
+    } else if (outcome === 'verification_required') {
+      // 预览后风控条件变化（阈值调整/多标签页累计跨过阈值）：重新报价，
+      // 新 preview 会带 requiresVerification 使密码框出现。同一结算意图
+      // 且请求无副作用，幂等键不轮换，已填答案保留。
+      setPreview(null)
+      if (!fromRecovery) void loadPreview()
+    } else if (outcome === 'verification_failed') {
+      // 密码错误：同一结算意图（幂等键不轮换），清空密码让用户重输。
+      setVerifyPassword('')
+    } else if (outcome === 'rejected') {
+      idempotencyKeyRef.current = null
+    } else if (outcome === 'unknown') {
+      setPreview(null)
+      setVerifyPassword('')
+    }
+  }
+
+  if (isRecovering && recovery) {
+    const pending = recovery.status === 'submitting'
+    const expired = recovery.status === 'expired'
+    return (
+      <Dialog open={!(hideWhileSubmitting && submitting)} onOpenChange={open => { if (!open && !submitting) onClose() }}>
+        <DialogContent className="max-w-sm" data-testid="purchase-modal">
+          <DialogTitle className="text-xl mb-2">{pending ? '正在确认兑换' : '兑换结果待确认'}</DialogTitle>
+          <DialogDescription className="mb-4 text-sm">
+            {pending ? '原请求正在处理，请稍候。' : expired
+              ? '原请求凭证已过期，请前往订单列表核对兑换结果。'
+              : '网络超时或连接中断，系统已保留原请求凭证防止重复扣款。'}
+          </DialogDescription>
+          <p className="mb-4 text-sm">{recovery.offerName} · {recovery.expectedPrice.toLocaleString('zh-CN')} 积分</p>
+          <form
+            className="flex flex-col gap-2"
+            onSubmit={async event => {
+              event.preventDefault()
+              if (pending || expired || (recovery.requiresVerification && !verifyPassword)) return
+              const password = verifyPassword
+              setVerifyPassword('')
+              const outcome = await recovery.onRetry(password)
+              if (outcome) applyOutcome(outcome, true)
+            }}
+          >
+            {!pending && !expired && recovery.requiresVerification && (
+              <label className="text-sm">
+                登录密码
+                <input className="input mt-1 w-full" type="password" autoComplete="current-password"
+                  value={verifyPassword} onChange={event => setVerifyPassword(event.target.value)} />
+              </label>
+            )}
+            {!expired && (
+              <button type="submit" className="btn-cta" disabled={pending || (recovery.requiresVerification && !verifyPassword)}>
+                用原单安全重试
+              </button>
+            )}
+            <button type="button" className="btn-secondary" onClick={recovery.onViewOrders}>查看我的订单</button>
+            {!pending && (
+              <button type="button" className="min-h-11 text-sm underline" onClick={() => {
+                setVerifyPassword('')
+                idempotencyKeyRef.current = null
+                recovery.onAbandon()
+              }}>
+                已核对订单，放弃原请求
+              </button>
+            )}
+          </form>
+        </DialogContent>
+      </Dialog>
+    )
   }
 
   const isHold = preview?.chargeType === 'hold'
@@ -253,7 +324,7 @@ export default function PurchaseModal({
   const missingAgreement = legalRequirement?.enforcement === 'enforce' && !agreementsChecked
 
   const render = (extension: PurchaseExtensionState) => (
-    <Dialog open={!(hideWhileSubmitting && submitting)} onOpenChange={(o) => { if (!o && !submitting) onClose() }}>
+    <Dialog open={!(hideWhileSubmitting && submitting)} onOpenChange={(o) => { if (!o && !submitting && !inFlight) onClose() }}>
       <DialogContent className="max-w-sm" data-testid="purchase-modal">
         <DialogTitle className="text-xl mb-2">{renewMode ? '确认续费' : '确认兑换'}</DialogTitle>
         <DialogDescription className="text-[var(--color-text-muted)] mb-6 text-sm">

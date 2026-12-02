@@ -457,10 +457,10 @@ describe('ProductDetailPage order delivery session isolation (P0)', () => {
     const firstBCommit = snapshots.slice(beforeSwitchIdx).find((s) => s.userId === 202)
     expect(firstBCommit).toBeDefined()
     expect(firstBCommit!.hasOrderIslandAction).toBe(false)
-    expect(firstBCommit!.mobileCtaText).not.toContain('查看本次订单')
+    expect(firstBCommit!.mobileCtaText).toBeNull() // The new session's detail is still loading.
     expect(useAppStore.getState().islandNotice).toBeNull()
     expect(screen.queryByTestId('order-success-island')).toBeNull()
-    expect(screen.getByTestId('mobile-buy-bar-cta')).toHaveTextContent('立即兑换')
+    expect(await screen.findByTestId('mobile-buy-bar-cta')).toHaveTextContent('立即兑换')
 
     // Now test late mobile order response: B starts purchase, switches to guest before response arrives
     const lateMobileOrder = deferred<Record<string, unknown>>()
