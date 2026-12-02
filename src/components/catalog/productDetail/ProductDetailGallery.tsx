@@ -55,6 +55,7 @@ export default function ProductDetailGallery({
     else onMove(direction)
   }
 
+  const stageRef = useRef<HTMLDivElement | null>(null)
   const pointerStateRef = useRef<{
     pointerId: number
     startX: number
@@ -64,6 +65,7 @@ export default function ProductDetailGallery({
   } | null>(null)
   const didSwipeRef = useRef(false)
   const settleTimerRef = useRef<number | null>(null)
+  const windowGestureCleanupRef = useRef<(() => void) | null>(null)
   const [dragX, setDragX] = useState(0)
   const [dragPhase, setDragPhase] = useState<'idle' | 'dragging' | 'settling'>('idle')
 
@@ -74,18 +76,31 @@ export default function ProductDetailGallery({
     }
   }, [])
 
-  useEffect(() => () => clearSettleTimer(), [clearSettleTimer])
+  const clearWindowGestureListeners = useCallback(() => {
+    windowGestureCleanupRef.current?.()
+    windowGestureCleanupRef.current = null
+  }, [])
+
+  useEffect(
+    () => () => {
+      clearSettleTimer()
+      clearWindowGestureListeners()
+    },
+    [clearSettleTimer, clearWindowGestureListeners],
+  )
 
   useEffect(() => {
     clearSettleTimer()
+    clearWindowGestureListeners()
     pointerStateRef.current = null
     setDragPhase('idle')
     setDragX(0)
-  }, [activeImage, videoActive, isMobile, clearSettleTimer])
+  }, [activeImage, videoActive, isMobile, clearSettleTimer, clearWindowGestureListeners])
 
   const settleBack = useCallback(
     (hadOffset: boolean) => {
       clearSettleTimer()
+      clearWindowGestureListeners()
       pointerStateRef.current = null
       if (!hadOffset) {
         setDragPhase('idle')
@@ -99,11 +114,55 @@ export default function ProductDetailGallery({
         setDragPhase('idle')
       }, SETTLE_DURATION_MS)
     },
-    [clearSettleTimer],
+    [clearSettleTimer, clearWindowGestureListeners],
   )
 
   const hasMultipleImages = images.length > 1
   const hasMultipleMedia = hasMultipleImages || Boolean(promoVideo)
+
+  const processPointerMove = useCallback(
+    (clientX: number, clientY: number, pointerId: number) => {
+      const s = pointerStateRef.current
+      if (!s || s.pointerId !== pointerId || !hasMultipleMedia) return
+
+      const dx = clientX - s.startX
+      const dy = clientY - s.startY
+
+      if (!isMobile) {
+        // Preserve desktop's release-displacement swipe semantics (no vertical
+        // axis lock), while still recording horizontal drag intent so dragging
+        // out (including across the stage boundary) and returning near the start
+        // suppresses the trailing lightbox click.
+        if (Math.abs(dx) >= AXIS_LOCK_PX && Math.abs(dx) >= Math.abs(dy)) {
+          s.axis = 'x'
+        }
+        return
+      }
+
+      if (s.axis === 'pending') {
+        if (Math.abs(dx) < AXIS_LOCK_PX && Math.abs(dy) < AXIS_LOCK_PX) return
+        if (Math.abs(dy) > Math.abs(dx)) {
+          // Yield vertical gestures cleanly to native touch-pan-y page scroll.
+          s.axis = 'y'
+          return
+        }
+        s.axis = 'x'
+        setDragPhase('dragging')
+        try {
+          stageRef.current?.setPointerCapture(pointerId)
+        } catch {
+          // Synthetic events in tests or browsers without pointer capture.
+        }
+      }
+
+      if (s.axis !== 'x') return
+      if (s.dx !== dx) {
+        s.dx = dx
+        setDragX(dx)
+      }
+    },
+    [hasMultipleMedia, isMobile],
+  )
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Enter' || event.key === ' ') {
@@ -126,59 +185,48 @@ export default function ProductDetailGallery({
     if (event.pointerType === 'mouse' && event.button !== 0) return
     if ((event.target as HTMLElement).closest('button')) return
     clearSettleTimer()
+    clearWindowGestureListeners()
     didSwipeRef.current = false
+    const pointerId = event.pointerId ?? 0
     pointerStateRef.current = {
-      pointerId: event.pointerId ?? 0,
+      pointerId,
       startX: event.clientX,
       startY: event.clientY,
       axis: 'pending',
       dx: 0,
     }
+
+    if (hasMultipleMedia) {
+      const onWindowPointerMove = (ev: PointerEvent) => {
+        processPointerMove(ev.clientX, ev.clientY, ev.pointerId ?? 0)
+      }
+      const onWindowPointerEnd = (ev: PointerEvent) => {
+        const s = pointerStateRef.current
+        const pid = ev.pointerId ?? 0
+        if (!s || s.pointerId !== pid) return
+        settleBack(isMobile && s.dx !== 0)
+      }
+      window.addEventListener('pointermove', onWindowPointerMove, { passive: true })
+      window.addEventListener('pointerup', onWindowPointerEnd)
+      window.addEventListener('pointercancel', onWindowPointerEnd)
+      windowGestureCleanupRef.current = () => {
+        window.removeEventListener('pointermove', onWindowPointerMove)
+        window.removeEventListener('pointerup', onWindowPointerEnd)
+        window.removeEventListener('pointercancel', onWindowPointerEnd)
+      }
+    }
   }
 
   function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
-    const s = pointerStateRef.current
-    const pointerId = event.pointerId ?? 0
-    if (!s || s.pointerId !== pointerId || !hasMultipleMedia) return
-
-    const dx = event.clientX - s.startX
-    const dy = event.clientY - s.startY
-
-    if (!isMobile) {
-      // Preserve desktop's release-displacement swipe semantics (no vertical
-      // axis lock), while still recording horizontal drag intent so dragging
-      // out and returning near the start suppresses the trailing lightbox click.
-      if (Math.abs(dx) >= AXIS_LOCK_PX && Math.abs(dx) >= Math.abs(dy)) {
-        s.axis = 'x'
-      }
-      return
-    }
-
-    if (s.axis === 'pending') {
-      if (Math.abs(dx) < AXIS_LOCK_PX && Math.abs(dy) < AXIS_LOCK_PX) return
-      if (Math.abs(dy) > Math.abs(dx)) {
-        // Yield vertical gestures cleanly to native touch-pan-y page scroll.
-        s.axis = 'y'
-        return
-      }
-      s.axis = 'x'
-      setDragPhase('dragging')
-      try {
-        event.currentTarget.setPointerCapture(pointerId)
-      } catch {
-        // Synthetic events in tests or browsers without pointer capture.
-      }
-    }
-
-    if (s.axis !== 'x') return
-    s.dx = dx
-    setDragX(dx)
+    processPointerMove(event.clientX, event.clientY, event.pointerId ?? 0)
   }
 
   function handlePointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
     const s = pointerStateRef.current
     const pointerId = event.pointerId ?? 0
     if (!s || s.pointerId !== pointerId) return
+
+    clearWindowGestureListeners()
 
     try {
       if (event.currentTarget.hasPointerCapture?.(pointerId)) {
@@ -328,6 +376,7 @@ export default function ProductDetailGallery({
               />
             )}
             <div
+              ref={stageRef}
               role="button"
               aria-label={
                 hasMultipleImages

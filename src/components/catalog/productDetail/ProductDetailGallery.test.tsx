@@ -201,6 +201,27 @@ describe('ProductDetailGallery mobile drag-follow and blur-bg optimization', () 
     fireEvent.click(stage2)
     expect(onMove).toHaveBeenCalledTimes(2)
     expect(onOpenLightbox).not.toHaveBeenCalled()
+
+    // Desktop drag crossing outside the stage edge (moves arrive on window, not stage)
+    // and returning within 2px before releasing inside stage also suppresses lightbox click
+    dispatchPointer(stage2, 'pointerdown', 112, 120, { pointerType: 'mouse' })
+    const outMove1 = new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 97, clientY: 120, button: 0 })
+    Object.defineProperties(outMove1, { pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
+    window.dispatchEvent(outMove1)
+    const outMove2 = new MouseEvent('pointermove', { bubbles: true, cancelable: true, clientX: 82, clientY: 120, button: 0 })
+    Object.defineProperties(outMove2, { pointerId: { value: 1 }, isPrimary: { value: true }, pointerType: { value: 'mouse' } })
+    window.dispatchEvent(outMove2)
+    dispatchPointer(stage2, 'pointermove', 110, 120, { pointerType: 'mouse' })
+    dispatchPointer(stage2, 'pointerup', 110, 120, { pointerType: 'mouse' })
+    fireEvent.click(stage2)
+    expect(onMove).toHaveBeenCalledTimes(2)
+    expect(onOpenLightbox).not.toHaveBeenCalled()
+
+    // Subsequent ordinary click still opens lightbox
+    dispatchPointer(stage2, 'pointerdown', 112, 120, { pointerType: 'mouse' })
+    dispatchPointer(stage2, 'pointerup', 112, 120, { pointerType: 'mouse' })
+    fireEvent.click(stage2)
+    expect(onOpenLightbox).toHaveBeenCalledTimes(1)
   })
 
   it('settles smoothly without swiping on short drag, pointercancel, or vertical scroll, and ignores secondary lostpointercapture', () => {
