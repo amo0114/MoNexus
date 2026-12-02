@@ -46,27 +46,53 @@ describe('BackToTop', () => {
     })
   })
 
-  it('adjusts mobile bottom position according to tabbarHidden', () => {
+  it('respects prefers-reduced-motion when scrolling to top', () => {
+    Object.defineProperty(window, 'scrollY', { value: 600, writable: true })
+    vi.spyOn(window, 'matchMedia').mockReturnValue({
+      matches: true,
+      media: '(prefers-reduced-motion: reduce)',
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    } as MediaQueryList)
+    render(<BackToTop threshold={400} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '回到顶部' }))
+    expect(window.scrollTo).toHaveBeenCalledWith({
+      top: 0,
+      behavior: 'auto',
+    })
+  })
+
+  it('adjusts mobile dock avoidance via composited wrapper transform according to tabbarHidden', () => {
     Object.defineProperty(window, 'scrollY', { value: 600, writable: true })
     const { rerender } = render(<BackToTop threshold={400} />)
 
-    let btn = screen.getByRole('button', { name: '回到顶部' })
-    expect(btn.style.bottom).toBe('calc(var(--tabbar-h, 56px) + var(--safe-bottom, 0px) + 1.25rem)')
+    const wrapper = screen.getByTestId('back-to-top-wrapper')
+    expect(wrapper.style.bottom).toBe('calc(var(--safe-bottom, 0px) + 1.25rem)')
+    expect(wrapper.className).toContain('z-30')
+    expect(wrapper.getAttribute('data-dock-raised')).toBe('true')
+    expect(wrapper.className).toContain('max-md:-translate-y-[var(--tabbar-h,80px)]')
 
     act(() => {
       useAppStore.setState({ tabbarHidden: true })
     })
     rerender(<BackToTop threshold={400} />)
 
-    btn = screen.getByRole('button', { name: '回到顶部' })
-    expect(btn.style.bottom).toBe('calc(var(--safe-bottom, 0px) + 1.25rem)')
+    expect(wrapper.style.bottom).toBe('calc(var(--safe-bottom, 0px) + 1.25rem)')
+    expect(wrapper.getAttribute('data-dock-raised')).toBeNull()
+    expect(wrapper.className).not.toContain('max-md:-translate-y-[var(--tabbar-h,80px)]')
   })
 
-  it('honors custom bottomOffset prop', () => {
+  it('honors custom bottomOffset prop without dock transform shift', () => {
     Object.defineProperty(window, 'scrollY', { value: 600, writable: true })
     render(<BackToTop threshold={400} bottomOffset="calc(5rem + var(--safe-bottom))" />)
 
-    const btn = screen.getByRole('button', { name: '回到顶部' })
-    expect(btn.style.bottom).toBe('calc(5rem + var(--safe-bottom))')
+    const wrapper = screen.getByTestId('back-to-top-wrapper')
+    expect(wrapper.style.bottom).toBe('calc(5rem + var(--safe-bottom))')
+    expect(wrapper.getAttribute('data-dock-raised')).toBeNull()
   })
 })

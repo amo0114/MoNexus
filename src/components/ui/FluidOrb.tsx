@@ -171,27 +171,85 @@ export default function FluidOrb({
     gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA)
 
     let reqId = 0
+    let disposed = false
+    let inViewport = true
+    let pageVisible = typeof document === 'undefined' ? true : document.visibilityState !== 'hidden'
     let lastTime = performance.now()
     let elapsedSec = 0
-    const mediaQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const mediaQuery =
+      typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)')
+        : null
 
-    const render = (now: number) => {
-      const delta = (now - lastTime) / 1000
-      lastTime = now
-      if (!mediaQuery.matches) {
-        elapsedSec += Math.min(delta, 0.1)
-      }
-      if (gl) {
-        gl.uniform1f(uTime, elapsedSec)
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
-      }
-      reqId = requestAnimationFrame(render)
+    const drawFrame = () => {
+      if (!gl || disposed) return
+      gl.uniform1f(uTime, elapsedSec)
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)
     }
 
-    reqId = requestAnimationFrame(render)
+    const canAnimate = () => !disposed && inViewport && pageVisible && !(mediaQuery?.matches ?? false)
+
+    const stopLoop = () => {
+      if (reqId) {
+        cancelAnimationFrame(reqId)
+        reqId = 0
+      }
+    }
+
+    const render = (now: number) => {
+      reqId = 0
+      if (!canAnimate()) return
+      const delta = (now - lastTime) / 1000
+      lastTime = now
+      elapsedSec += Math.min(Math.max(delta, 0), 0.1)
+      drawFrame()
+      if (canAnimate()) {
+        reqId = requestAnimationFrame(render)
+      }
+    }
+
+    const syncLoop = () => {
+      if (canAnimate()) {
+        if (!reqId) {
+          lastTime = performance.now()
+          reqId = requestAnimationFrame(render)
+        }
+      } else {
+        stopLoop()
+      }
+    }
+
+    // 首帧始终绘制静态流体球；减弱动效、离屏或切后台时不再提交空闲 rAF。
+    drawFrame()
+    syncLoop()
+
+    const observer =
+      typeof IntersectionObserver !== 'undefined'
+        ? new IntersectionObserver(
+            (entries) => {
+              inViewport = entries.some((entry) => entry.isIntersecting)
+              syncLoop()
+            },
+            { threshold: 0 },
+          )
+        : null
+    observer?.observe(canvas)
+
+    const handleVisibilityChange = () => {
+      pageVisible = document.visibilityState !== 'hidden'
+      syncLoop()
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+
+    const handleMotionChange = () => syncLoop()
+    mediaQuery?.addEventListener?.('change', handleMotionChange)
 
     return () => {
-      cancelAnimationFrame(reqId)
+      disposed = true
+      stopLoop()
+      observer?.disconnect()
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      mediaQuery?.removeEventListener?.('change', handleMotionChange)
       if (gl) {
         gl.deleteBuffer(buffer)
         gl.deleteProgram(program)
