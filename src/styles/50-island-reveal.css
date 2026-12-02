@@ -106,7 +106,11 @@
 }
 
 .drawer-enter {
-  animation: slideInRight 0.3s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: slideInRight 0.28s var(--ease-enter, cubic-bezier(0.16, 1, 0.3, 1)) backwards;
+}
+
+.drawer-enter[data-state='closed'] {
+  animation: slideOutRight 190ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
 }
 
 /* =========================================================

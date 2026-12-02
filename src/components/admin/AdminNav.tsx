@@ -1,5 +1,5 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -27,8 +27,11 @@ import {
   Menu,
   X,
 } from 'lucide-react'
-import { DialogOverlay } from '../ui/Dialog'
+import { DialogOverlay, useDialogStackLayer } from '../ui/Dialog'
 import CountBadge from '../ui/CountBadge'
+import { useIsMobileViewport } from '../../hooks/useMediaQuery'
+import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
+import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss'
 
 export type AdminTab =
   | 'dashboard'
@@ -153,6 +156,30 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
     () => new Set(ADMIN_NAV_GROUPS.map((g) => g.id)),
   )
   const [mobileOpen, setMobileOpen] = useState(false)
+  const isMobile = useIsMobileViewport()
+  const { overlayZIndex, contentZIndex } = useDialogStackLayer(mobileOpen)
+  const visualViewport = useMobileVisualViewport(mobileOpen)
+  const closeMobileNav = useCallback(() => setMobileOpen(false), [])
+  const swipe = useSheetSwipeDismiss({
+    onDismiss: closeMobileNav,
+    open: mobileOpen,
+    disabled: !isMobile,
+  })
+  const mobileKeyboardStyle: React.CSSProperties | undefined =
+    isMobile && visualViewport.keyboardOpen && visualViewport.maxHeightPx != null
+      ? {
+          maxHeight: `${visualViewport.maxHeightPx}px`,
+          bottom: `${visualViewport.bottomOffsetPx}px`,
+        }
+      : undefined
+  const drawerStyle: React.CSSProperties | undefined =
+    contentZIndex > 50 || mobileKeyboardStyle || swipe.surfaceStyle
+      ? {
+          ...(contentZIndex > 50 ? { zIndex: contentZIndex } : undefined),
+          ...mobileKeyboardStyle,
+          ...swipe.surfaceStyle,
+        }
+      : undefined
 
   const currentGroup = findGroupForTab(activeTab)
   const currentItem = findItemForTab(activeTab)
@@ -213,16 +240,28 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
         </div>
 
         <DialogPrimitive.Portal>
-          <DialogOverlay data-testid="admin-mobile-nav-backdrop" />
+          <DialogOverlay
+            data-testid="admin-mobile-nav-backdrop"
+            style={overlayZIndex > 45 ? { zIndex: overlayZIndex } : undefined}
+          />
           <DialogPrimitive.Content
             aria-modal="true"
             aria-label="管理后台导航"
             data-testid="admin-mobile-nav-drawer"
-            className="max-md:sheet-enter md:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards] fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
+            data-sheet-surface="true"
+            style={drawerStyle}
+            className="max-md:sheet-enter md:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards] md:data-[state=closed]:[animation:slideOutRight_190ms_var(--ease-exit,cubic-bezier(0.4,0,1,1))_forwards] fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
           >
-            <div aria-hidden="true" className="md:hidden mx-auto mt-2.5 h-1 w-10 rounded-full bg-[var(--color-border)] shrink-0" />
+            <div
+              aria-hidden="true"
+              data-testid="sheet-grab-handle"
+              {...swipe.handleProps}
+              className="md:hidden flex items-center justify-center pt-2.5 pb-1 touch-none select-none shrink-0 cursor-grab active:cursor-grabbing"
+            >
+              <span className="h-1 w-10 rounded-full bg-[var(--color-border)]" />
+            </div>
             {/* Drawer Header */}
-            <div className="flex items-center justify-between px-5 max-md:pt-3 md:pt-4 pb-4 border-b border-[var(--color-border)] shrink-0">
+            <div className="flex items-center justify-between px-5 max-md:pt-2 md:pt-4 pb-4 border-b border-[var(--color-border)] shrink-0">
               <div>
                 <DialogPrimitive.Title className="font-heading text-base font-bold text-[var(--color-text)]">
                   管理后台导航

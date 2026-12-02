@@ -10,7 +10,7 @@ import { useAppStore } from '../stores/appStore'
 import { hasStreakDetails } from '../api/checkin'
 import { useCheckin } from '../hooks/useCheckin'
 import ThemeToggle from './ThemeToggle'
-import { DialogOverlay } from './ui/Dialog'
+import { DialogOverlay, useDialogStackLayer } from './ui/Dialog'
 import UserAvatar from './ui/UserAvatar'
 import { hasMerchantCapability } from '../auth/merchantAccess'
 
@@ -34,6 +34,7 @@ const TONES = {
  */
 export default function MobileNavDrawer() {
   const [open, setOpen] = useState(false)
+  const { overlayZIndex, contentZIndex } = useDialogStackLayer(open)
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
@@ -64,8 +65,11 @@ export default function MobileNavDrawer() {
       </DialogPrimitive.Trigger>
 
       <DialogPrimitive.Portal>
-        <DialogOverlay />
-        <DialogPrimitive.Content className="drawer-enter fixed right-0 top-0 h-full w-72 max-w-[85vw] z-50 flex flex-col bg-[var(--color-surface)] border-l border-[var(--color-border)] shadow-xl focus-visible:outline-none overflow-y-auto">
+        <DialogOverlay style={overlayZIndex > 45 ? { zIndex: overlayZIndex } : undefined} />
+        <DialogPrimitive.Content
+          style={contentZIndex > 50 ? { zIndex: contentZIndex } : undefined}
+          className="drawer-enter fixed right-0 top-0 h-[100dvh] w-72 max-w-[85vw] z-50 flex flex-col bg-[var(--color-surface)] border-l border-[var(--color-border)] shadow-xl focus-visible:outline-none overflow-y-auto overscroll-contain pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[calc(1.5rem+var(--safe-bottom))]"
+        >
           {/* Header */}
           <div className="flex items-center justify-between px-4 py-4 border-b border-[var(--color-border)] shrink-0">
             <DialogPrimitive.Title className="font-heading text-base font-bold text-[var(--color-text)] tracking-[0.15em]">
@@ -232,7 +236,7 @@ export default function MobileNavDrawer() {
               <div className="px-6 mt-5 mb-1 text-xs font-semibold text-[var(--color-text-muted)] shrink-0">
                 工作台
               </div>
-              <div className="px-3 pb-6 flex flex-col gap-1.5 shrink-0">
+              <div className="px-3 flex flex-col gap-1.5 shrink-0">
                 {user?.role === 'user' && !user.merchant && (
                   <button className={`${ROW} ${TONES.primary}`} onClick={() => go('/merchant/apply')}>
                     <Plus className="w-4 h-4" />

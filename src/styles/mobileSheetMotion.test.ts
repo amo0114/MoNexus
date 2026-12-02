@@ -5,15 +5,39 @@ import { describe, expect, it } from 'vitest'
 const ROOT = resolve(import.meta.dirname, '..', '..')
 
 describe('mobile sheet motion & structure guard', () => {
-  it('defines @keyframes slideUp alongside .sheet-enter', () => {
+  it('defines @keyframes slideUp and symmetric slideDown alongside .sheet-enter', () => {
     const css = readFileSync(resolve(ROOT, 'src/styles/00-tailwind-layers.css'), 'utf8')
     expect(css).toMatch(/@keyframes\s+slideUp\s*\{/)
-    expect(css).toMatch(/\.sheet-enter\s*\{[\s\S]*animation:\s*slideUp\b/)
+    expect(css).toMatch(/@keyframes\s+slideDown\s*\{[\s\S]*var\(--sheet-drag-y,\s*0px\)/)
+    expect(css).toMatch(/\.sheet-enter\s*\{[\s\S]*animation:\s*slideUp\b[\s\S]*backwards/)
+    expect(css).toMatch(/\[data-sheet-surface='true'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*slideDown\s+190ms/)
+    expect(css).toMatch(/\[data-instant-close='true'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*none\s*!important/)
+  })
+
+  it('defines symmetric overlayOut (>= content 190ms) and slideOutRight drawer exits', () => {
+    const motionCss = readFileSync(resolve(ROOT, 'src/styles/60-motion-system.css'), 'utf8')
+    const islandCss = readFileSync(resolve(ROOT, 'src/styles/50-island-reveal.css'), 'utf8')
+    const toastCss = readFileSync(resolve(ROOT, 'src/styles/40-toast.css'), 'utf8')
+
+    expect(motionCss).toMatch(/@keyframes\s+overlayOut\s*\{/)
+    expect(motionCss).toMatch(/\.modal-overlay\[data-state='closed'\]\s*\{[\s\S]*animation:\s*overlayOut\s+200ms/)
+    expect(toastCss).toMatch(/@keyframes\s+slideOutRight\s*\{/)
+    expect(islandCss).toMatch(/\.drawer-enter\[data-state='closed'\]\s*\{[\s\S]*animation:\s*slideOutRight\s+190ms/)
   })
 
   it('uses vertical sheet-enter on mobile while preserving md+ slideInRight for AdminNav', () => {
     const source = readFileSync(resolve(ROOT, 'src/components/admin/AdminNav.tsx'), 'utf8')
     expect(source).toContain('max-md:sheet-enter md:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards]')
+    expect(source).toContain('data-sheet-surface="true"')
+  })
+
+  it('applies dvh height and safe-area padding on MobileNavDrawer', () => {
+    const source = readFileSync(resolve(ROOT, 'src/components/MobileNavDrawer.tsx'), 'utf8')
+    expect(source).toContain('h-[100dvh]')
+    expect(source).toContain('pt-[var(--safe-top)]')
+    expect(source).toContain('pr-[var(--safe-right)]')
+    expect(source).toContain('pb-[calc(1.5rem+var(--safe-bottom))]')
+    expect(source).toContain('overscroll-contain')
   })
 
   it('does not render a duplicate grab handle inside MobileSkuSheet', () => {
