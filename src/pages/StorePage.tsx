@@ -677,7 +677,11 @@ export default function StorePage() {
       const nextGridTop = grid.getBoundingClientRect().top + window.scrollY
       setViewport((prev) => (Math.abs(prev.gridTop - nextGridTop) <= 1 ? prev : { ...prev, gridTop: nextGridTop }))
     })
-    observer.observe(toolbar)
+    try {
+      observer.observe(toolbar, { box: 'border-box' })
+    } catch {
+      observer.observe(toolbar)
+    }
     return () => observer.disconnect()
   }, [])
 

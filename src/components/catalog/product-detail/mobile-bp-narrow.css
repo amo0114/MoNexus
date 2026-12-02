@@ -38,13 +38,22 @@
   }
   .pm-bottom-bar.pm-bottom-bar-flow {
     gap: 4px;
-    padding-left: max(8px, env(safe-area-inset-left));
-    padding-right: max(8px, env(safe-area-inset-right));
+    padding-left: max(6px, env(safe-area-inset-left));
+    padding-right: max(6px, env(safe-area-inset-right));
   }
   .pm-bottom-actions {
     gap: 0;
   }
+  .pm-bottom-summary {
+    padding-inline: 2px;
+  }
+  .pm-bottom-price {
+    font-size: 13px;
+  }
   .pm-bottom-bar > .pm-bottom-buy {
-    padding-inline: 12px;
+    font-size: 12px;
+    line-height: 1.2;
+    padding: 6px 8px;
+    max-width: 84px;
   }
 }

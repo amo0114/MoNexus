@@ -35,9 +35,11 @@
     border-radius: 12px;
     font-size: 13px;
     font-weight: 600;
-    padding: 9px 16px;
-    line-height: 1.5;
-    white-space: nowrap;
+    padding: 8px 14px;
+    line-height: 1.25;
+    white-space: normal;
+    text-align: center;
+    max-width: 112px;
     min-height: 44px;
     flex-shrink: 0;
     transition: transform 150ms var(--ease-standard, cubic-bezier(0.32, 0.72, 0, 1)), background-color 150ms ease;
@@ -48,9 +50,9 @@
   .pm-bottom-bar.pm-bottom-bar-flow {
     display: flex;
     align-items: center;
-    gap: 8px;
-    padding: 7px max(12px, env(safe-area-inset-right)) calc(7px + var(--safe-bottom, 0px))
-      max(12px, env(safe-area-inset-left));
+    gap: 6px;
+    padding: 7px max(10px, env(safe-area-inset-right)) calc(7px + var(--safe-bottom, 0px))
+      max(10px, env(safe-area-inset-left));
   }
   .pm-bottom-actions {
     display: flex;

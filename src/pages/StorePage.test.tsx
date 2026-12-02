@@ -23,8 +23,12 @@ vi.mock('../api/client', () => ({
   default: { get: (...args: unknown[]) => apiGet(...args) },
 }))
 
+const resizeObserveCalls: Array<{ target: Element; options?: ResizeObserverOptions }> = []
+
 class ResizeObserverStub {
-  observe(): void {}
+  observe(target: Element, options?: ResizeObserverOptions): void {
+    resizeObserveCalls.push({ target, options })
+  }
   unobserve(): void {}
   disconnect(): void {}
 }
@@ -133,6 +137,7 @@ function loginMemberForTest(): void {
 }
 
 beforeEach(() => {
+  resizeObserveCalls.length = 0
   apiGet.mockReset()
   clearStorePageCache()
   localStorage.clear()
@@ -317,6 +322,11 @@ describe('StorePage list options', () => {
     expect(chipsContainer.contains(screen.getByTestId('store-filter-instant'))).toBe(true)
     expect(chipsContainer.contains(screen.getByTestId('store-filter-affordable'))).toBe(true)
     expect(chipsContainer.contains(sortTrigger)).toBe(false)
+    expect(
+      resizeObserveCalls.some(
+        (call) => call.target.contains(chipsContainer) && call.options?.box === 'border-box',
+      ),
+    ).toBe(true)
 
     await waitFor(() => {
       const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
