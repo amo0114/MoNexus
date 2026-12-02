@@ -23,8 +23,12 @@ vi.mock('../api/client', () => ({
   default: { get: (...args: unknown[]) => apiGet(...args) },
 }))
 
+const resizeObserveCalls: Array<{ target: Element; options?: ResizeObserverOptions }> = []
+
 class ResizeObserverStub {
-  observe(): void {}
+  observe(target: Element, options?: ResizeObserverOptions): void {
+    resizeObserveCalls.push({ target, options })
+  }
   unobserve(): void {}
   disconnect(): void {}
 }
@@ -133,6 +137,7 @@ function loginMemberForTest(): void {
 }
 
 beforeEach(() => {
+  resizeObserveCalls.length = 0
   apiGet.mockReset()
   clearStorePageCache()
   localStorage.clear()
@@ -308,6 +313,20 @@ describe('StorePage list options', () => {
     fireEvent.click(screen.getByTestId('store-filter-affordable'))
     fireEvent.click(screen.getByTestId('store-sort-select'))
     fireEvent.click(screen.getByRole('option', { name: '积分从低到高' }))
+
+    // Single-row mobile filter toolbar contract: chips live in the horizontal scroller,
+    // while StoreSortMenu stays pinned outside so its dropdown menu is never clipped.
+    const chipsContainer = screen.getByTestId('storefront-filter-chips')
+    const sortTrigger = screen.getByTestId('store-sort-select')
+    expect(chipsContainer.contains(screen.getByTestId('store-filter-instock'))).toBe(true)
+    expect(chipsContainer.contains(screen.getByTestId('store-filter-instant'))).toBe(true)
+    expect(chipsContainer.contains(screen.getByTestId('store-filter-affordable'))).toBe(true)
+    expect(chipsContainer.contains(sortTrigger)).toBe(false)
+    expect(
+      resizeObserveCalls.some(
+        (call) => call.target.contains(chipsContainer) && call.options?.box === 'border-box',
+      ),
+    ).toBe(true)
 
     await waitFor(() => {
       const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
