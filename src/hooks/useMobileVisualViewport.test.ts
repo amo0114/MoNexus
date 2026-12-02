@@ -1,0 +1,141 @@
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { useMobileVisualViewport } from './useMobileVisualViewport'
+
+interface MockVisualViewport {
+  height: number
+  offsetTop: number
+  addEventListener: ReturnType<typeof vi.fn>
+  removeEventListener: ReturnType<typeof vi.fn>
+  dispatch: (type: 'resize' | 'scroll') => void
+}
+
+function createMockVisualViewport(height: number, offsetTop = 0): MockVisualViewport {
+  const listeners = new Map<string, Set<() => void>>()
+  return {
+    height,
+    offsetTop,
+    addEventListener: vi.fn((type: string, fn: () => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set())
+      listeners.get(type)!.add(fn)
+    }),
+    removeEventListener: vi.fn((type: string, fn: () => void) => {
+      listeners.get(type)?.delete(fn)
+    }),
+    dispatch(type: 'resize' | 'scroll') {
+      listeners.get(type)?.forEach((fn) => fn())
+    },
+  }
+}
+
+function mockMobileMatchMedia(matches: boolean) {
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  })
+}
+
+describe('useMobileVisualViewport', () => {
+  const originalInnerHeight = window.innerHeight
+  const originalVisualViewport = window.visualViewport
+  const originalMatchMedia = window.matchMedia
+  const originalRaf = window.requestAnimationFrame
+  const originalCaf = window.cancelAnimationFrame
+
+  beforeEach(() => {
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      cb(16)
+      return 1
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+    Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true, writable: true })
+  })
+
+  afterEach(() => {
+    Object.defineProperty(window, 'innerHeight', { value: originalInnerHeight, configurable: true, writable: true })
+    Object.defineProperty(window, 'visualViewport', {
+      value: originalVisualViewport,
+      configurable: true,
+      writable: true,
+    })
+    Object.defineProperty(window, 'matchMedia', { value: originalMatchMedia, configurable: true, writable: true })
+    window.requestAnimationFrame = originalRaf
+    window.cancelAnimationFrame = originalCaf
+    vi.restoreAllMocks()
+  })
+
+  it('stays inactive and attaches no visualViewport listeners on desktop', () => {
+    mockMobileMatchMedia(false)
+    const vv = createMockVisualViewport(400, 0)
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true, writable: true })
+
+    const { result } = renderHook(() => useMobileVisualViewport(true))
+    expect(result.current).toEqual({ keyboardOpen: false, maxHeightPx: null, bottomOffsetPx: 0 })
+    expect(vv.addEventListener).not.toHaveBeenCalled()
+  })
+
+  it('computes maxHeightPx and bottomOffsetPx when mobile soft keyboard shrinks visualViewport', () => {
+    mockMobileMatchMedia(true)
+    const vv = createMockVisualViewport(844, 0)
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true, writable: true })
+
+    const { result, unmount } = renderHook(() => useMobileVisualViewport(true))
+    expect(result.current).toEqual({ keyboardOpen: false, maxHeightPx: null, bottomOffsetPx: 0 })
+
+    act(() => {
+      vv.height = 460
+      vv.offsetTop = 24
+      vv.dispatch('resize')
+    })
+
+    expect(result.current).toEqual({
+      keyboardOpen: true,
+      maxHeightPx: 436, // 460 - 24 gutter
+      bottomOffsetPx: 360, // 844 - (460 + 24)
+    })
+
+    act(() => {
+      vv.height = 844
+      vv.offsetTop = 0
+      vv.dispatch('resize')
+    })
+
+    expect(result.current).toEqual({ keyboardOpen: false, maxHeightPx: null, bottomOffsetPx: 0 })
+
+    unmount()
+    expect(vv.removeEventListener).toHaveBeenCalledWith('resize', expect.any(Function))
+    expect(vv.removeEventListener).toHaveBeenCalledWith('scroll', expect.any(Function))
+  })
+
+  it('never exceeds visibleHeight on short keyboard viewports so sheet headers are never clipped', () => {
+    mockMobileMatchMedia(true)
+    Object.defineProperty(window, 'innerHeight', { value: 520, configurable: true, writable: true })
+    const vv = createMockVisualViewport(190, 35)
+    Object.defineProperty(window, 'visualViewport', { value: vv, configurable: true, writable: true })
+
+    const { result } = renderHook(() => useMobileVisualViewport(true))
+    expect(result.current.keyboardOpen).toBe(true)
+    expect(result.current.bottomOffsetPx).toBe(295) // 520 - (190 + 35)
+    expect(result.current.maxHeightPx).toBe(166) // 190 - 24 gutter, strictly <= 190
+    // Sheet top = layoutHeight - bottomOffsetPx - maxHeightPx = 59 >= offsetTop (35)
+    expect(520 - result.current.bottomOffsetPx - result.current.maxHeightPx!).toBeGreaterThanOrEqual(35)
+
+    act(() => {
+      vv.height = 80
+      vv.offsetTop = 20
+      vv.dispatch('resize')
+    })
+    expect(result.current.maxHeightPx).toBeLessThanOrEqual(80)
+    expect(520 - result.current.bottomOffsetPx - result.current.maxHeightPx!).toBeGreaterThanOrEqual(20)
+  })
+})
