@@ -153,11 +153,11 @@ export default function MerchantOrdersPanel({
                         <button
                           type="button"
                           onClick={() => onOpenOrder(o)}
-                          className="max-w-[220px] line-clamp-2 text-left max-md:text-right font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline cursor-pointer"
+                          className="max-w-[220px] max-md:inline-flex max-md:items-center max-md:min-h-11 text-left max-md:text-right font-medium text-[var(--color-text)] hover:text-[var(--color-primary)] hover:underline cursor-pointer"
                           title={`查看订单详情：${o.product?.name ?? ''}`}
                           data-testid={`merchant-open-order-${o.id}`}
                         >
-                          {o.product?.name}
+                          <span className="line-clamp-2">{o.product?.name}</span>
                         </button>
                       ) : (
                         <div className="max-w-[220px] line-clamp-2 max-md:text-right" title={o.product?.name}>{o.product?.name}</div>
