@@ -3,7 +3,7 @@
 - [Approved task contract](fix-mobile-overlay-focus-safety-wave2a.contract.md)
 - Implementer and sole writer was Codex on 2026-12-02.
 - Branch `fix/mobile-overlay-focus-safety-wave2a` in `/root/.t3/worktrees/MoNexus-new/t3-0b1485b5-0fe4a9f11b40cd21`.
-- Base `origin/develop@8a945c57249ed75ddd210286ed0b9529e6500768`. Implementation revision `6ed50bb7d9de3e10749c38852be8ea94058b4456`.
+- Base `origin/develop@8a945c57249ed75ddd210286ed0b9529e6500768`. Initial implementation `6ed50bb7d9de3e10749c38852be8ea94058b4456`. Round 1 fixes `a9316cfe1bb43323fa632a233c61a849c4e067d6`.
 - Browser tests used Vite on ports 5192 for mobile chrome and 5197 for the product gallery. Both suites mocked APIs. Both servers were stopped. No database or external service was used.
 
 ## Implementation and regression coverage
@@ -38,4 +38,28 @@ npm test -- src/components/ProductImageLightbox.test.tsx src/components/catalog/
 ## Outstanding verification
 
 - The seeded `e2e/mobile-ui-polish.spec.ts` suite requires the integrated application and a seeded database. This wave used frontend-only verification and the two mocked Chromium suites above.
-- Independent review and GitHub CI have yet to run. Hand off the implementation revision to the coordinator for review and integration with Wave 2B.
+- The first independent review covered `207ab5824cafddb74ae91adfc4f77482d255a5ae` and returned `REQUEST_CHANGES`. Reviewer re-check of the fixes and GitHub CI are pending.
+
+## Round 1 review fixes
+
+- The lightbox backdrop uses the shared `overlayIn` animation. A unit test checks the overlay class list and a Chromium check measures the final opacity against the production CSS.
+- Search restores the trigger when focus falls back to the document after the exit. Tests verify that an outside focus target retains focus through unmount and that Escape, cancel, and backdrop clicks still restore the trigger.
+- Toast releases pointer capture on cancellation. The test unmounts before resetting the store and verifies the captured pointer ID was released.
+- The dock clears accumulated scroll distance when focus reveals it. The regression test sends a 1 px scroll followed by fresh movement beyond the threshold.
+- Review dismissal checks the synchronous submission lock. The create and edit tests send Escape between the click and React's disabled-state update.
+
+### Round 1 verification
+
+All reruns used Node 22.23.1 and npm 10.9.8. The focused run used the command above and the same source as the implementation commit. The remaining checks started from clean revision `a9316cfe1bb43323fa632a233c61a849c4e067d6`.
+
+| Command | Result |
+| --- | --- |
+| Focused `npm test -- …` command above | Exit 0, 44 passed across 9 files, with no React `act` warnings |
+| `npm test` | Exit 0, 2,088 passed across 259 files |
+| `npm run lint` | Exit 0, 0 errors and 63 warnings |
+| `npm run build` | Exit 0, TypeScript and Vite build passed with bundle warnings |
+| `npm run test:architecture && npm run check:architecture` | Both exit 0, 22 tests passed and architecture checks passed |
+| `git diff --check` and `git diff --check 207ab5824cafddb74ae91adfc4f77482d255a5ae..HEAD` | Both exit 0 |
+| `npm run e2e:mobile-island -- e2e/mobile-chrome.spec.ts` | Exit 0, 3 Chromium tests passed |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5197 npm exec -- playwright test e2e/product-gallery-interactions.spec.ts --retries=0 --workers=1 --reporter=list` | Exit 0, 4 Chromium tests passed |
+| `node --input-type=module < /tmp/monexus-wave2a-r1-backdrop.mjs` | Exit 0, Chromium measured opacity 1 after 400 ms with the fixed classes and 0 with the previous class combination |
