@@ -4,7 +4,8 @@
 - 审查记录：待独立异构审查（Codex `gpt-6.2-sol`）
 - 写入负责人：Antigravity（2026-12-02）
 - 分支 / worktree：`feat/mobile-ux-wave1-quickfixes` / `/root/projects/worktrees/monexus-mobile-ux-wave1`
-- Base：`origin/develop@dae5cf4c`；已验证实现提交：`4be38ac8e632a8c67c3a306034ae9cfe5657f0e5`（工作区干净）
+- Base：`origin/develop@dae5cf4c`；已验证实现提交：`255b0ac5d635c03fbb03804ee73c497fee52588f`（工作区干净）
+- 审查记录：Round 1（`dae5cf4c..753730bc`）由 Codex `gpt-6.2-sol` 检出 1 P1 + 2 P2；全部已于 `255b0ac5` 修复并待 Round 2 复核。
 - 隔离资源：纯前端变更，无测试库/容器依赖
 
 ## 已完成（附证据）
@@ -28,6 +29,12 @@
 | `npm run test:architecture` | `0`（22/22 通过） | `4be38ac8` |
 | `npm run check:architecture` | `0` | `4be38ac8` |
 | `git diff --check` | `0` | `4be38ac8` |
+
+## Round 1 审查修复（`255b0ac5`）
+- [P1] 保护 `>=768px` 桌面/平板表现：`AdminNav` 改为 `max-md:sheet-enter md:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards]` 且抓手仅 `md:hidden`；`BackToTop` 改为全视口统一的合成层 `-translate-y-[var(--tabbar-h,80px)]` 避让，保持 `>=768px` 与 `<768px` 原始坐标（100px / 20px）完全不变。
+- [P2] `.sheet-enter` 恢复规格 R1 的 `0.34s var(--ease-standard, cubic-bezier(0.32, 0.72, 0, 1)) both`，仅补齐缺失的 `@keyframes slideUp`。
+- [P2] `FluidOrb` 改为读取批量 `IntersectionObserver` 回调的最后一条记录 `entries[entries.length - 1]`，并补充 `[true, false]` 批量离屏单测。
+- 验证（`255b0ac5`）：`npm run lint`（0 errors）、`npm run build`、8 个定向测试文件（40/40）、`test:architecture`（22/22）、`check:architecture`、`git diff --check` 全部退出 `0`。
 
 ## 未运行 / 无法验证
 - 后端集成测试、Playwright 浏览器 E2E、真实 iOS Safari 手感验证及 GitHub Actions `CI OK`（留待 PR 合并门禁与后续 Wave 验证）。
