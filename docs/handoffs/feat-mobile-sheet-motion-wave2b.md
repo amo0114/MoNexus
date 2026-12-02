@@ -12,7 +12,18 @@
   8. `a0ea93a674f3d99730ca8899e67e066eac2084b3` — `fix(mobile): capture sheet entrance interrupt offset only on committed close and reset on desktop-to-mobile resize`
   9. `d012b9c375f7233f0679b3833f241f44e4e782e0` — `docs(handoff): update Wave 2B handoff for Round 3 review fixes`
   10. `9691cca6343de8879bd6be9208efb7bc365a23fc` — `fix(mobile): sample live slideUp translateY in memory via self-stopping rAF and apply only on committed close`
-- **Status**: All Round 1–4 review findings fixed, verified in real headless Chromium (`< 0.01px` continuity on both mid-entrance Escape and 800→390 resize controlled close, and clean right-click behavior); ready for Round 5 independent re-review. Nothing pushed; no PR created.
+  11. `e8d238357e204a4d751170e61e7f1471c241bb49` — `docs(handoff): update Wave 2B handoff for Round 4 review fix`
+  12. `226501c3d094085352a2ad7fef17af1d16d39b6b` — `fix(mobile): refresh live slideUp offset in render phase before controlled close commit`
+- **Status**: All Round 1–5 review findings fixed, verified in headless Chromium (`< 0.005px` continuity even when parent's earlier rAF triggers controlled `open=false` before the entrance sampler runs); ready for Round 6 independent re-review. Nothing pushed; no PR created.
+
+## Round 5 Review Fix (`226501c3`)
+
+- **[P2] Earlier-rAF controlled close 1-frame lag (`Dialog.tsx`, `SideSheet.tsx`, `AdminNav.tsx`)**:
+  - Called in-memory-only `entranceInterrupt.sampleBeforeDismiss()` during the render phase (before React commits `data-state="closed"` to the DOM) and on close-button `onClick`, still applying `--sheet-drag-y` exclusively on committed dismissal (`data-state="closed"`).
+  - Verified in headless Chromium across 3 consecutive runs where a parent `requestAnimationFrame` callback registered **before** resizing triggered controlled `setDlgOpen(false)` ahead of the entrance sampler:
+    - Run 1: `prevFrameY 470.34px` → live `393.265px` → `slideDown` `393.27px` (`--sheet-drag-y: 393.27px`)
+    - Run 2: `prevFrameY 470.04px` → live `393.415px` → `slideDown` `393.42px` (`--sheet-drag-y: 393.42px`)
+    - Run 3: `prevFrameY 470.22px` → live `393.636px` → `slideDown` `393.64px` (`--sheet-drag-y: 393.64px`)
 
 ## Round 4 Review Fix (`9691cca6`)
 
@@ -67,15 +78,15 @@
 
 | Command | Commit | Exit | Result |
 | --- | --- | --- | --- |
-| `npx vitest run src/hooks/useMobileVisualViewport.test.ts src/hooks/useSheetSwipeDismiss.test.tsx src/components/ui/Dialog.motion.test.tsx src/styles/mobileSheetMotion.test.ts src/styles/tailwindVarOpacity.test.ts` | `9691cca6` | 0 | 5/5 files, 28/28 tests passed |
-| `npm run lint` | `9691cca6` | 0 | 0 errors, 63 pre-existing warnings outside touched files |
-| `npm run build` | `9691cca6` | 0 | Built cleanly |
-| `npm run test:architecture && npm run check:architecture` | `9691cca6` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `git diff --check` | `9691cca6` | 0 | Clean |
-| Headless Chromium fixture probe (`dist/assets/index-*.css`) | `9691cca6` | 0 | Verified `< 0.01px` continuity on 800→390 controlled close, mid-entrance Escape (`DialogContent` & `SideSheet`), and clean right-click |
-| `npm test` | `d012b9c3` (R4 review) | 0 | 259/259 files, 2,097/2,097 tests passed |
+| `npx vitest run src/hooks/useMobileVisualViewport.test.ts src/hooks/useSheetSwipeDismiss.test.tsx src/components/ui/Dialog.motion.test.tsx src/styles/mobileSheetMotion.test.ts src/styles/tailwindVarOpacity.test.ts` | `226501c3` | 0 | 5/5 files, 28/28 tests passed |
+| `npm run lint` | `226501c3` | 0 | 0 errors, 63 pre-existing warnings outside touched files |
+| `npm run build` | `226501c3` | 0 | Built cleanly |
+| `npm run test:architecture && npm run check:architecture` | `226501c3` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `git diff --check` | `226501c3` | 0 | Clean |
+| Headless Chromium earlier-rAF controlled close probe (3 runs) | `226501c3` | 0 | `< 0.005px` continuity (`393.265→393.27`, `393.415→393.42`, `393.636→393.64`) |
+| `npm test` | `e8d23835` (R5 review) | 0 | 259/259 files, 2,097/2,097 tests passed |
 
 ## Not Yet Run
-- Full `npm test` on `9691cca6` (all 5 touched/contract test files 28/28 + Chromium probe + `lint` + `build` + architecture checks ran on `9691cca6`).
+- Full `npm test` on `226501c3` (all 5 touched/contract test files 28/28 + Chromium probe + `lint` + `build` + architecture checks ran on `226501c3`).
 - Full browser/Playwright E2E suite (deferred to integrated Wave 2 PR with `run-e2e` CI).
-- Round 5 independent re-review (next step).
+- Round 6 independent re-review (next step).
