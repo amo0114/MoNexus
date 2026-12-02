@@ -4,7 +4,10 @@ import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState }
 import { useAppStore } from '../../stores/appStore'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
-import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss'
+import {
+  captureSheetEntranceInterruptOffset,
+  useSheetSwipeDismiss,
+} from '../../hooks/useSheetSwipeDismiss'
 
 export const Dialog = DialogPrimitive.Root
 export const DialogTrigger = DialogPrimitive.Trigger
@@ -165,7 +168,10 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
     useLayoutEffect(() => onPresenceMount(), [onPresenceMount])
 
     const isMobile = useIsMobileViewport()
+    const isMobileRef = useRef(isMobile)
+    isMobileRef.current = isMobile
     const contentRef = useRef<HTMLDivElement | null>(null)
+    const mountedAtRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : 0)
     const visualViewport = useMobileVisualViewport(true)
     const swipeCloseRef = useRef<HTMLButtonElement>(null)
     const triggerSwipeClose = useCallback(() => {
@@ -178,12 +184,39 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
     })
 
     // Freeze exit animation axis once closing begins so resizing across `md` mid-exit
-    // never restarts Content's animation past Overlay's 200ms fade-out.
+    // never restarts Content's animation past Overlay's 200ms fade-out. If reopened
+    // before unmount, MutationObserver immediately re-syncs exitMode to the live viewport.
     const [exitMode, setExitMode] = useState<'sheet' | 'modal'>(() => (isMobile ? 'sheet' : 'modal'))
+    const exitModeRef = useRef(exitMode)
+    exitModeRef.current = exitMode
+
     useLayoutEffect(() => {
       if (contentRef.current?.getAttribute('data-state') === 'closed') return
       setExitMode(isMobile ? 'sheet' : 'modal')
     }, [isMobile])
+
+    useEffect(() => {
+      const el = contentRef.current
+      if (!el || typeof MutationObserver === 'undefined') return
+      const observer = new MutationObserver(() => {
+        const state = el.getAttribute('data-state')
+        if (state === 'open') {
+          mountedAtRef.current = typeof performance !== 'undefined' ? performance.now() : 0
+          el.style.removeProperty('--sheet-drag-y')
+          setExitMode(isMobileRef.current ? 'sheet' : 'modal')
+        } else if (state === 'closed' && exitModeRef.current === 'sheet' && !instantClose) {
+          captureSheetEntranceInterruptOffset(el, mountedAtRef.current)
+        }
+      })
+      observer.observe(el, { attributes: true, attributeFilter: ['data-state'] })
+      return () => observer.disconnect()
+    }, [instantClose])
+
+    const captureIfClosingSheet = useCallback(() => {
+      if (exitModeRef.current === 'sheet' && !instantClose) {
+        captureSheetEntranceInterruptOffset(contentRef.current, mountedAtRef.current)
+      }
+    }, [instantClose])
 
     const setRefs = useCallback(
       (node: HTMLDivElement | null) => {
@@ -212,6 +245,8 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
       ...style,
     }
 
+    const { onEscapeKeyDown, onPointerDownOutside, ...restContentProps } = props
+
     return (
       <DialogPrimitive.Content
         ref={setRefs}
@@ -219,12 +254,20 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
         data-exit-mode={exitMode}
         data-instant-close={instantClose ? 'true' : undefined}
         style={Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined}
+        onEscapeKeyDown={(e) => {
+          onEscapeKeyDown?.(e)
+          if (!e.defaultPrevented) captureIfClosingSheet()
+        }}
+        onPointerDownOutside={(e) => {
+          onPointerDownOutside?.(e)
+          if (!e.defaultPrevented) captureIfClosingSheet()
+        }}
         className={`modal fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 focus-visible:outline-none
           max-md:sheet-enter max-md:inset-x-0 max-md:bottom-0 max-md:top-auto
           max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0
           max-md:rounded-b-none max-md:rounded-t-2xl max-md:max-h-[92dvh]
           max-md:p-5 max-md:pb-[calc(1.25rem+var(--safe-bottom))] ${resolvedClassName}`}
-        {...props}
+        {...restContentProps}
       >
         <div
           aria-hidden="true"
@@ -243,6 +286,7 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
         {children}
         {!hideClose && (
           <DialogPrimitive.Close
+            onClick={captureIfClosingSheet}
             className="icon-btn absolute right-4 top-4 rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text)] transition-colors focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
             aria-label="关闭"
           >

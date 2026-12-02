@@ -45,6 +45,7 @@ const SETTLE_DURATION_MS = 230
 const DISMISS_FALLBACK_RESET_MS = 260
 /** Maximum idle pause before pointerup that still counts as an active flick. */
 const FLICK_RECENCY_MS = 80
+const SHEET_ENTER_DURATION_MS = 340
 
 function isEntranceAnimationRunning(el: HTMLElement | null | undefined): boolean {
   if (!el || typeof el.getAnimations !== 'function') return false
@@ -54,6 +55,70 @@ function isEntranceAnimationRunning(el: HTMLElement | null | undefined): boolean
       'animationName' in anim &&
       (anim as CSSAnimation).animationName === 'slideUp',
   )
+}
+
+function readLiveTranslateY(el: HTMLElement): number {
+  if (typeof window === 'undefined') return 0
+  const tf = window.getComputedStyle(el).transform
+  if (!tf || tf === 'none') return 0
+  const m3d = tf.match(/^matrix3d\((.+)\)$/)
+  if (m3d) {
+    const parts = m3d[1].split(',').map(Number)
+    return Number.isFinite(parts[13]) ? parts[13] : 0
+  }
+  const m2d = tf.match(/^matrix\((.+)\)$/)
+  if (m2d) {
+    const parts = m2d[1].split(',').map(Number)
+    return Number.isFinite(parts[5]) ? parts[5] : 0
+  }
+  return 0
+}
+
+/** Evaluates `--ease-standard` = cubic-bezier(0.32, 0.72, 0, 1) at normalized time `t`. */
+function evaluateStandardEase(t: number): number {
+  if (t <= 0) return 0
+  if (t >= 1) return 1
+  let lo = 0
+  let hi = 1
+  for (let i = 0; i < 8; i++) {
+    const mid = (lo + hi) * 0.5
+    const inv = 1 - mid
+    const x = 3 * inv * inv * mid * 0.32 + mid * mid * mid
+    if (x < t) lo = mid
+    else hi = mid
+  }
+  const u = (lo + hi) * 0.5
+  const inv = 1 - u
+  return 3 * inv * inv * u * 0.72 + 3 * inv * u * u + u * u * u
+}
+
+/**
+ * If a mobile bottom sheet is dismissed mid-`slideUp` entrance, records its current
+ * vertical offset in `--sheet-drag-y` so `slideDown` starts from the live visual
+ * position instead of jumping upward to `translateY(0)` on the first exit frame.
+ */
+export function captureSheetEntranceInterruptOffset(
+  el: HTMLElement | null | undefined,
+  mountedAtMs: number,
+): void {
+  if (!el || typeof window === 'undefined') return
+  if (el.style.getPropertyValue('--sheet-drag-y')) return
+  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+
+  let y = 0
+  if (isEntranceAnimationRunning(el)) {
+    y = Math.round(readLiveTranslateY(el))
+  }
+  if (y <= 0) {
+    const elapsed = performance.now() - mountedAtMs
+    if (elapsed > 0 && elapsed < SHEET_ENTER_DURATION_MS && el.offsetHeight > 0) {
+      const progress = evaluateStandardEase(elapsed / SHEET_ENTER_DURATION_MS)
+      y = Math.round(el.offsetHeight * (1 - progress))
+    }
+  }
+  if (y > 0) {
+    el.style.setProperty('--sheet-drag-y', `${y}px`)
+  }
 }
 
 /**

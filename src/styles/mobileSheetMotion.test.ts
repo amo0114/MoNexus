@@ -10,6 +10,7 @@ describe('mobile sheet motion & structure guard', () => {
     expect(css).toMatch(/@keyframes\s+slideUp\s*\{/)
     expect(css).toMatch(/@keyframes\s+slideDown\s*\{[\s\S]*var\(--sheet-drag-y,\s*0px\)/)
     expect(css).toMatch(/\.sheet-enter\s*\{[\s\S]*animation:\s*slideUp\b[\s\S]*backwards/)
+    expect(css).not.toMatch(/\.sheet-enter:not\(\[data-exit-mode\]\)\[data-state='closed'\]/)
     expect(css).toMatch(/\[data-exit-mode='sheet'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*slideDown\s+190ms/)
     expect(css).toMatch(/\[data-exit-mode='drawer'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*slideOutRight\s+190ms/)
     expect(css).toMatch(/\[data-exit-mode='modal'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*overlayOut\s+150ms/)
@@ -25,6 +26,7 @@ describe('mobile sheet motion & structure guard', () => {
     expect(motionCss).toMatch(/\.modal-overlay\[data-state='closed'\]\s*\{[\s\S]*animation:\s*overlayOut\s+200ms/)
     expect(toastCss).toMatch(/@keyframes\s+slideOutRight\s*\{/)
     expect(islandCss).toMatch(/\.drawer-enter\[data-state='closed'\]\s*\{[\s\S]*animation:\s*slideOutRight\s+190ms/)
+    expect(islandCss).toMatch(/\.drawer-enter\[data-instant-close='true'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*none\s*!important/)
   })
 
   it('uses vertical sheet-enter on mobile while preserving md+ slideInRight for AdminNav', () => {
@@ -33,13 +35,15 @@ describe('mobile sheet motion & structure guard', () => {
     expect(source).toContain('data-exit-mode={exitMode}')
   })
 
-  it('applies dvh height and safe-area padding on MobileNavDrawer', () => {
+  it('applies dvh height, safe-area padding, and instant check-in handoff on MobileNavDrawer', () => {
     const source = readFileSync(resolve(ROOT, 'src/components/MobileNavDrawer.tsx'), 'utf8')
     expect(source).toContain('h-[100dvh]')
     expect(source).toContain('pt-[var(--safe-top)]')
     expect(source).toContain('pr-[var(--safe-right)]')
     expect(source).toContain('pb-[calc(1.5rem+var(--safe-bottom))]')
     expect(source).toContain('overscroll-contain')
+    expect(source).toContain('setInstantClose(true)')
+    expect(source).toContain('data-instant-close={instantClose ? \'true\' : undefined}')
   })
 
   it('defines canonical motion easing tokens once in 10-tokens.css and preserves compatibility aliases', () => {

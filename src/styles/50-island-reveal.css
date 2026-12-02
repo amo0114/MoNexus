@@ -113,6 +113,10 @@
   animation: slideOutRight 190ms var(--ease-exit) forwards;
 }
 
+.drawer-enter[data-instant-close='true'][data-state='closed'] {
+  animation: none !important;
+}
+
 /* =========================================================
    Scroll reveal (ui/Reveal) + reduced-motion floor
    ========================================================= */

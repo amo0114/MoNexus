@@ -4,7 +4,10 @@ import { forwardRef, useCallback, useLayoutEffect, useRef, useState, type ReactN
 import { assignRef, DialogOverlay, useDialogPortalPresence } from './Dialog'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
-import { useSheetSwipeDismiss } from '../../hooks/useSheetSwipeDismiss'
+import {
+  captureSheetEntranceInterruptOffset,
+  useSheetSwipeDismiss,
+} from '../../hooks/useSheetSwipeDismiss'
 
 interface SideSheetProps {
   open: boolean
@@ -61,6 +64,7 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
 
     const isMobile = useIsMobileViewport()
     const contentRef = useRef<HTMLDivElement | null>(null)
+    const mountedAtRef = useRef<number>(typeof performance !== 'undefined' ? performance.now() : 0)
     // Mounted strictly inside Radix Portal, so keyboard viewport metrics stay frozen
     // through the entire 190ms exit animation (no jump on close) and clean up on unmount.
     const visualViewport = useMobileVisualViewport(true)
@@ -72,10 +76,24 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
     })
 
     const [exitMode, setExitMode] = useState<'sheet' | 'drawer'>(() => (isMobile ? 'sheet' : 'drawer'))
+    const exitModeRef = useRef(exitMode)
+    exitModeRef.current = exitMode
+
     useLayoutEffect(() => {
-      if (!open || contentRef.current?.getAttribute('data-state') === 'closed') return
-      setExitMode(isMobile ? 'sheet' : 'drawer')
+      if (open) {
+        mountedAtRef.current = typeof performance !== 'undefined' ? performance.now() : 0
+        contentRef.current?.style.removeProperty('--sheet-drag-y')
+        setExitMode(isMobile ? 'sheet' : 'drawer')
+      } else if (exitModeRef.current === 'sheet') {
+        captureSheetEntranceInterruptOffset(contentRef.current, mountedAtRef.current)
+      }
     }, [isMobile, open])
+
+    const captureIfClosingSheet = useCallback(() => {
+      if (exitModeRef.current === 'sheet') {
+        captureSheetEntranceInterruptOffset(contentRef.current, mountedAtRef.current)
+      }
+    }, [])
 
     const setRefs = useCallback(
       (node: HTMLDivElement | null) => {
@@ -109,8 +127,20 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
         data-sheet-surface="true"
         data-exit-mode={exitMode}
         style={contentStyle}
-        onEscapeKeyDown={(e) => { if (locked) e.preventDefault() }}
-        onPointerDownOutside={(e) => { if (locked) e.preventDefault() }}
+        onEscapeKeyDown={(e) => {
+          if (locked) {
+            e.preventDefault()
+            return
+          }
+          captureIfClosingSheet()
+        }}
+        onPointerDownOutside={(e) => {
+          if (locked) {
+            e.preventDefault()
+            return
+          }
+          captureIfClosingSheet()
+        }}
         className={`fixed z-50 flex flex-col bg-[var(--color-surface)] shadow-2xl focus-visible:outline-none
           inset-x-0 bottom-0 max-h-[92dvh] rounded-t-2xl border-t border-[var(--color-border)] max-md:sheet-enter
           md:inset-y-0 md:left-auto md:right-0 md:max-h-none md:h-dvh md:rounded-none md:border-t-0 md:border-l
@@ -144,6 +174,7 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
           {meta && <div className="flex items-center gap-2 shrink-0">{meta}</div>}
           <DialogPrimitive.Close
             disabled={locked}
+            onClick={() => { if (!locked) captureIfClosingSheet() }}
             aria-label="关闭"
             className="icon-btn -mr-1.5 rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text)] transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
           >

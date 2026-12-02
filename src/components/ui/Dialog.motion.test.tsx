@@ -1,7 +1,8 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './Dialog'
 import SideSheet from './SideSheet'
+import { captureSheetEntranceInterruptOffset } from '../../hooks/useSheetSwipeDismiss'
 
 function dispatchPointer(
   target: Element,
@@ -22,7 +23,7 @@ function mockMobileMatchMedia(matches: boolean) {
     writable: true,
     configurable: true,
     value: vi.fn().mockImplementation((query: string) => ({
-      matches,
+      matches: query.includes('767px') ? matches : false,
       media: query,
       onchange: null,
       addEventListener: vi.fn(),
@@ -200,5 +201,70 @@ describe('Dialog & SideSheet mobile motion and stacking contracts', () => {
     expect(Number(overlays[0].style.zIndex)).toBe(115)
     expect(Number(overlays[1].style.zIndex)).toBe(125)
     expect(Number(screen.getByTestId('nested-over-high-z').style.zIndex)).toBe(130)
+  })
+
+  it('resyncs DialogContent data-exit-mode when reopened on desktop after mid-exit resize', async () => {
+    const listeners = new Set<(e: MediaQueryListEvent) => void>()
+    let mobileMatches = true
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        get matches() {
+          return query.includes('767px') ? mobileMatches : false
+        },
+        media: query,
+        onchange: null,
+        addEventListener: (_: string, cb: (e: MediaQueryListEvent) => void) => listeners.add(cb),
+        removeEventListener: (_: string, cb: (e: MediaQueryListEvent) => void) => listeners.delete(cb),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    render(
+      <Dialog open onOpenChange={vi.fn()}>
+        <DialogContent data-testid="reopen-dialog">
+          <DialogTitle>响应式弹窗</DialogTitle>
+          <DialogDescription>描述</DialogDescription>
+        </DialogContent>
+      </Dialog>,
+    )
+
+    const dialog = screen.getByTestId('reopen-dialog')
+    expect(dialog).toHaveAttribute('data-exit-mode', 'sheet')
+
+    // Simulate closing mid-exit, then resizing to desktop while closed
+    act(() => {
+      dialog.setAttribute('data-state', 'closed')
+      mobileMatches = false
+      listeners.forEach((cb) => cb({ matches: false } as MediaQueryListEvent))
+    })
+    // Frozen during exit
+    expect(dialog).toHaveAttribute('data-exit-mode', 'sheet')
+
+    // Reopen before unmount -> MutationObserver immediately resyncs to desktop modal
+    await act(async () => {
+      dialog.setAttribute('data-state', 'open')
+      await Promise.resolve()
+    })
+    expect(dialog).toHaveAttribute('data-exit-mode', 'modal')
+  })
+
+  it('captures live translateY into --sheet-drag-y when closing mid-slideUp entrance', () => {
+    const el = document.createElement('div')
+    el.getAnimations = () => [{ playState: 'running', animationName: 'slideUp' }] as unknown as Animation[]
+    vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+      transform: 'matrix(1, 0, 0, 1, 0, 457)',
+    } as CSSStyleDeclaration)
+
+    captureSheetEntranceInterruptOffset(el, performance.now() - 80)
+    expect(el.style.getPropertyValue('--sheet-drag-y')).toBe('457px')
+
+    // Does not overwrite an existing swipe offset
+    el.style.setProperty('--sheet-drag-y', '120px')
+    captureSheetEntranceInterruptOffset(el, performance.now() - 80)
+    expect(el.style.getPropertyValue('--sheet-drag-y')).toBe('120px')
   })
 })

@@ -46,6 +46,7 @@ NavDrawerContent.displayName = 'NavDrawerContent'
  */
 export default function MobileNavDrawer() {
   const [open, setOpen] = useState(false)
+  const [instantClose, setInstantClose] = useState(false)
   const { overlayZIndex, contentZIndex, register } = useDialogPortalPresence(50)
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
@@ -65,7 +66,13 @@ export default function MobileNavDrawer() {
   const displayName = user?.nickname || user?.email || '未登录'
 
   return (
-    <DialogPrimitive.Root open={open} onOpenChange={setOpen}>
+    <DialogPrimitive.Root
+      open={open}
+      onOpenChange={(next) => {
+        if (next) setInstantClose(false)
+        setOpen(next)
+      }}
+    >
       <DialogPrimitive.Trigger asChild>
         <button
           type="button"
@@ -78,11 +85,13 @@ export default function MobileNavDrawer() {
 
       <DialogPrimitive.Portal>
         <DialogOverlay
+          instantClose={instantClose}
           onPresenceMount={register}
           style={overlayZIndex > 45 ? { zIndex: overlayZIndex } : undefined}
         />
         <NavDrawerContent
           onPresenceMount={register}
+          data-instant-close={instantClose ? 'true' : undefined}
           style={contentZIndex > 50 ? { zIndex: contentZIndex } : undefined}
           className="drawer-enter fixed right-0 top-0 h-[100dvh] w-72 max-w-[85vw] z-50 flex flex-col bg-[var(--color-surface)] border-l border-[var(--color-border)] shadow-xl focus-visible:outline-none overflow-y-auto overscroll-contain pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[calc(1.5rem+var(--safe-bottom))]"
         >
@@ -131,6 +140,7 @@ export default function MobileNavDrawer() {
               type="button"
               data-testid="drawer-checkin"
               onClick={() => {
+                setInstantClose(true)
                 setOpen(false)
                 setCheckinModalOpen(true)
               }}
