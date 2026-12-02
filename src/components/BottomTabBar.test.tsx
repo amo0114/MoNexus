@@ -9,7 +9,7 @@ afterEach(() => {
   vi.unstubAllGlobals()
 })
 
-it('reveals the hidden dock when a child tab receives focus', () => {
+it('reveals the hidden dock on child focus and requires a fresh scroll to hide again', () => {
   vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame'] })
   vi.stubGlobal('scrollY', 0)
   render(<MemoryRouter><BottomTabBar /></MemoryRouter>)
@@ -27,4 +27,14 @@ it('reveals the hidden dock when a child tab receives focus', () => {
   expect(bar).not.toHaveAttribute('data-hidden')
   expect(bar).toHaveStyle({ transform: 'translateY(0)' })
   expect(useAppStore.getState().tabbarHidden).toBe(false)
+
+  vi.stubGlobal('scrollY', 101)
+  fireEvent.scroll(window)
+  act(() => vi.advanceTimersByTime(16))
+  expect(bar).not.toHaveAttribute('data-hidden')
+
+  vi.stubGlobal('scrollY', 150)
+  fireEvent.scroll(window)
+  act(() => vi.advanceTimersByTime(16))
+  expect(bar).toHaveAttribute('data-hidden', 'true')
 })

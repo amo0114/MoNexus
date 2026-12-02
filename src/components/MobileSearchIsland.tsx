@@ -36,12 +36,13 @@ export default function MobileSearchIsland({ open, anchorRef, backdropRootRef, t
   }, [present, onPresenceChange])
 
   // Runs in the commit that unmounts the surface. onPresenceChange(false) above makes
-  // the parent remove inert from the navbar synchronously in this same commit, so the
-  // frame scheduled here can always focus the trigger.
+  // the parent remove inert from the navbar synchronously in this same commit.
   useLayoutEffect(() => {
     if (present || !restoreFocusPending.current) return
     restoreFocusPending.current = false
     focusFrame.current = requestAnimationFrame(() => {
+      const focused = document.activeElement
+      if (focused && focused !== document.body) return
       if (useAppStore.getState().modalDepth === 0) triggerRef.current?.focus({ preventScroll: true })
     })
   }, [present, triggerRef])

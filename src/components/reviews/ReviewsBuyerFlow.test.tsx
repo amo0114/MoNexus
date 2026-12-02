@@ -126,19 +126,22 @@ describe('Buyer Review v2 Dialogs & OrdersPage Entry', () => {
   it.each([
     ['create', apiPost],
     ['edit', apiPut],
-  ] as const)('submits %s only once for rapid clicks in the same React batch', async (mode, request) => {
+  ] as const)('submits %s only once and blocks Escape in the same React batch', async (mode, request) => {
+    const onClose = vi.fn()
     const onSaved = vi.fn()
     request.mockResolvedValueOnce({ data: { id: 501, rating: 5 } })
-    render(<ReviewDialog open orderId={90} mode={mode} onClose={() => {}} onSaved={onSaved} />)
+    render(<ReviewDialog open orderId={90} mode={mode} onClose={onClose} onSaved={onSaved} />)
     const submit = screen.getByTestId('review-submit')
 
     act(() => {
       fireEvent.click(submit)
       expect(submit).toBeEnabled()
       fireEvent.click(submit)
+      fireEvent.keyDown(submit, { key: 'Escape' })
     })
 
     expect(request).toHaveBeenCalledTimes(1)
+    expect(onClose).not.toHaveBeenCalled()
     expect(submit).toBeDisabled()
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1))
   })

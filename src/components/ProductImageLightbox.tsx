@@ -40,7 +40,7 @@ export default function ProductImageLightbox({
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
       <DialogPortal>
-        <DialogOverlay className="!z-[95] !bg-black/[0.98] !backdrop-blur-md fade-in" />
+        <DialogOverlay className="!z-[95] !bg-black/[0.98] !backdrop-blur-md" />
         <DialogPrimitive.Content
           aria-modal="true"
           data-testid="product-image-lightbox"

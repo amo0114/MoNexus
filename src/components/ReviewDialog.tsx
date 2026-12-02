@@ -111,7 +111,7 @@ export default function ReviewDialog({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => { if (!o && !saving) onClose() }}>
+    <Dialog open={open} onOpenChange={(o) => { if (!o && !saving && !submittingRef.current) onClose() }}>
       <DialogContent className="!z-[120] max-w-lg" data-testid="review-dialog">
         <DialogTitle>{mode === 'create' ? '评价商品' : '修改评价'}</DialogTitle>
         <DialogDescription>

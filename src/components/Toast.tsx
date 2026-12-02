@@ -134,9 +134,12 @@ function ToastCard({ toast }: { toast: ToastItem }) {
     }
     resetDragTransform()
   }
-  const onPointerCancel = () => {
+  const onPointerCancel = (event: React.PointerEvent<HTMLDivElement>) => {
     if (!drag.current) return
     drag.current = null
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId)
+    }
     resetDragTransform()
   }
   function resetDragTransform() {

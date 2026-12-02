@@ -77,6 +77,15 @@ it('traps focus, participates in modal depth and scroll lock, and restores focus
   expect(document.body.style.overflow).toBe('scroll')
 })
 
+it('uses only the shared backdrop animation', async () => {
+  const user = userEvent.setup()
+  render(<Gallery />)
+  await user.click(screen.getByRole('button', { name: '查看商品图片' }))
+  const backdrop = document.querySelector('.modal-overlay')
+  expect(backdrop).toBeInTheDocument()
+  expect(backdrop).not.toHaveClass('fade-in')
+})
+
 it('moves exactly once per arrow key even when a gallery arrow has focus', async () => {
   const onIndexChange = vi.fn()
   const user = userEvent.setup()

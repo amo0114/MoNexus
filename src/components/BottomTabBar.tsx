@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { BarChart3, Coins, Home, ShieldCheck, Store, Trophy, User } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
@@ -30,10 +30,10 @@ export default function BottomTabBar() {
 
   // Auto-hide on scroll
   const [hidden, setHidden] = useState(false)
+  const scrollDistance = useRef(0)
   const setTabbarHidden = useAppStore((s) => s.setTabbarHidden)
   useEffect(() => {
     let lastY = window.scrollY
-    let acc = 0
     let ticking = false
     const onScroll = () => {
       if (ticking) return
@@ -43,14 +43,14 @@ export default function BottomTabBar() {
         const delta = y - lastY
         lastY = y
         if (y < 56) {
-          acc = 0
+          scrollDistance.current = 0
           setHidden(false)
         } else {
-          if ((delta > 0 && acc < 0) || (delta < 0 && acc > 0)) acc = 0
-          acc += delta
-          if (acc > 48) {
+          if (delta * scrollDistance.current < 0) scrollDistance.current = 0
+          scrollDistance.current += delta
+          if (scrollDistance.current > 48) {
             setHidden(true)
-          } else if (acc < -24) {
+          } else if (scrollDistance.current < -24) {
             setHidden(false)
           }
         }
@@ -180,7 +180,11 @@ export default function BottomTabBar() {
     <div
       data-testid="bottom-tab-bar"
       data-hidden={hidden || undefined}
-      onFocusCapture={() => { if (hidden) setHidden(false) }}
+      onFocusCapture={() => {
+        if (!hidden) return
+        scrollDistance.current = 0
+        setHidden(false)
+      }}
       className="md:hidden fixed z-30 inset-x-0 bottom-0 flex justify-center pointer-events-none transition-transform duration-300 will-change-transform"
       style={{
         bottom: 'calc(16px + var(--safe-bottom))',
