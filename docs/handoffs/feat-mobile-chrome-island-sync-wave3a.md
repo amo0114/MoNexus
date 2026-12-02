@@ -44,7 +44,30 @@ npm test -- \
   src/stores/islandQueue.test.ts
 ```
 
+## Round 1 review fixes
+
+Independent review of `1f07f4e21a2f051e03343379a2b7be4e6402581d` returned `REQUEST_CHANGES`. The fixes are in `2b223b0219f46dc241661ac543e6b35990b6a83c`.
+
+- The desktop favorite card renders again and uses the same remaining-time clock as mobile. The desktop layout keeps its regular navbar chrome. A unit test covers expiry across a hidden tab and a modal.
+- The Store-only search mount removes the search panel and its backdrop on navigation. A Chromium test reproduces the prior behavior with the exit clock frozen, then verifies that Browser Back removes both elements and leaves destination focus alone.
+- A pending quiet notice can activate mobile notice chrome while search is closed. Order confirmation uses 800 ms when its CSS duration is unavailable or invalid.
+
+### Round 1 verification
+
+All commands ran on the clean fix revision `2b223b0219f46dc241661ac543e6b35990b6a83c` using Node 22.23.1 and npm 10.9.8. The mocked Chromium server on port 5192 has stopped.
+
+| Command | Result |
+| --- | --- |
+| Focused `npm test -- …` command above | Exit 0, 63 tests across 11 files |
+| `npm test` | Exit 0, 2,129 tests across 265 files |
+| `npm run lint` | Exit 0, 0 errors and 63 warnings |
+| `npm run build` | Exit 0, TypeScript and Vite build passed with bundle warnings |
+| `npm run test:architecture && npm run check:architecture` | Both exit 0, 22 tests passed. Compose environment coverage, architecture and OpenAPI checks passed. |
+| `git diff --check` and `git diff --check a4d94d04..HEAD` | Both exit 0 |
+| `npm run e2e:mobile-island -- e2e/mobile-chrome.spec.ts` | Exit 0, 4 Chromium tests passed, including Browser Back with the clock frozen |
+| `npm run e2e:mobile-island -- e2e/mobile-island-quality.spec.ts` | Exit 0, 6 Chromium tests passed, including both fake-clock scenarios |
+
 ## Outstanding verification
 
 - The edited `e2e/mobile-regression.spec.ts` and `e2e/mobile-ui-polish.spec.ts` require an integrated app and seeded database. This wave ran the two requested mocked Chromium suites.
-- Independent review and GitHub CI are pending.
+- Independent re-review and GitHub CI are pending.
