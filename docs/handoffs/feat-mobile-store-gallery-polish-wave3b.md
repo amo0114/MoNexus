@@ -7,7 +7,13 @@
   3. `b45bfd1a716bd60ac4240f51b1b03dcff85533c5` — `fix(mobile): address Wave 3B R1 findings for purchase bar shortfall wrap, desktop toolbar gap, and mobile-only 1:1 gallery drag`
   4. `1429cc4088a3e9ec256d029aa044f51fd348ef8d` — `docs(handoff): update Wave 3B handoff after Round 1 fixes`
   5. `64264f1f4b856268c4da1611ebf6a5e84919f780` — `fix(mobile): keep desktop gallery release-displacement swipe without vertical axis lock`
-- **Status**: Round 2 [P1] finding fixed with unit + headless Chromium verification (`768 / 800 / 1280px` and `375px`), official gallery E2E (4/4), full Vitest (2,118/2,118), build, lint, and architecture checks; ready for Round 3 independent re-review. Nothing pushed; no PR created.
+  6. `b9a831afff3808cd2d1a23a8a467605e4b3f8c48` — `docs(handoff): update Wave 3B handoff after Round 2 fix`
+  7. `9e83080ce003f9bbf1da98d3e3ece3db5a34a2f7` — `fix(mobile): track active gallery drag across stage edge via window listeners`
+- **Status**: Round 3 [P1] finding fixed with unit + headless Chromium verification (`768 / 800 / 1280px` and `375px`), official gallery E2E (4/4), focused Vitest (14/14), build, lint, and architecture checks; ready for Round 4 independent re-review. Nothing pushed; no PR created.
+
+## Round 3 Review Fix (`9e83080c`)
+
+1. **[P1] Desktop drag across stage edge opens lightbox (`ProductDetailGallery.tsx`)**: Attached active-gesture `window` `pointermove` (passive), `pointerup`, and `pointercancel` listeners from `handlePointerDown` (cleaned up on stage release/cancel/lost-capture, window release/cancel, active-media/breakpoint reset, and unmount), routing pointer movement through a shared `processPointerMove` helper. Dragging 12px inside the left edge across the stage boundary (`-30px`) and returning to `-2px` now records horizontal drag intent (`s.axis = 'x'`) and suppresses the trailing lightbox click at `768 / 800 / 1280 / 375px`. Added unit coverage in `ProductDetailGallery.test.tsx`.
 
 ## Round 2 Review Fix (`64264f1f`)
 
@@ -39,16 +45,17 @@
 
 | Command | Commit | Exit | Result |
 | --- | --- | --- | --- |
-| `npm run build` | `64264f1f` | 0 | `tsc -b && vite build` passed |
-| `npm run lint` | `64264f1f` | 0 | 0 errors, 63 pre-existing warnings |
-| `npm run test:architecture && npm run check:architecture` | `64264f1f` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `npm test -- src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/styles/dockGlass.test.ts src/pages/StorePage.test.tsx src/styles/tailwindVarOpacity.test.ts` | `64264f1f` | 0 | 4/4 files, 11/11 focused tests passed |
+| `npm run build` | `9e83080c` | 0 | `tsc -b && vite build` passed |
+| `npm run lint` | `9e83080c` | 0 | 0 errors, 63 pre-existing warnings |
+| `npm run test:architecture && npm run check:architecture` | `9e83080c` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `npm test -- src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/styles/dockGlass.test.ts src/pages/StorePage.test.tsx src/styles/tailwindVarOpacity.test.ts src/styles/mobileCardVisibility.test.ts` | `9e83080c` | 0 | 5/5 files, 14/14 focused tests passed |
+| `git diff --check a4d94d04` | `9e83080c` | 0 | Clean |
+| `CI=1 E2E_BASE_URL=http://127.0.0.1:5198 npx playwright test e2e/product-gallery-interactions.spec.ts --reporter=list` | `9e83080c` | 0 | 4/4 Chromium tests passed |
+| Headless Chromium R3 edge-crossing + R2 change-of-direction + mobile probe (`768 / 800 / 1280 / 375px`) | `9e83080c` | 0 | `768/800/1280px`: 12px-edge `-30px -> -2px` stays `1 / 3` with `lightbox=0`; `(-3,+12)->(-60,+12)` advances to `2 / 3` with `lightbox=0` & `transform=""`; click opens lightbox (`1`); `375px`: edge `-30px -> -2px` keeps `lightbox=0`, `translate3d(-155px, 0px, 0px)` advances to `2 / 3`, vertical-first yields to Y (`transform=""`, stays `2 / 3`) |
 | `npm test -- --maxWorkers=6` | `64264f1f` | 0 | 264/264 files, 2,118/2,118 tests passed |
-| `git diff --check a4d94d04` | `64264f1f` | 0 | Clean |
-| `CI=1 E2E_BASE_URL=http://127.0.0.1:5198 npx playwright test e2e/product-gallery-interactions.spec.ts --reporter=list` | `64264f1f` | 0 | 4/4 Chromium tests passed |
-| Headless Chromium gallery drag probe (`768 / 800 / 1280 / 375px`) | `64264f1f` | 0 | `768/800/1280px`: `(-3,+12)->(-60,+12)` advances to `2 / 3` with `lightbox=0` & `transform=""`; `(-30,0)->(-2,0)` keeps `lightbox=0`; click opens lightbox (`1`); `375px`: `translate3d(-155px, 0px, 0px)` advances to `2 / 3` & vertical-first `(-3,+20)->(-60,+20)` yields to Y (`transform=""`, stays `2 / 3`) |
 | Headless Chromium purchase bar & toolbar geometry probe (`320 / 375 / 768 / 800 / 1280px`) | `b45bfd1a` | 0 | `320/375px`: `shortfallOverlapPx: 0`, `summaryOverlapPx: 0`, `barOverflow: false`; `768/800/1280px`: `sortResetGap: 8px` |
 
 ## Not Yet Run
+- Full `npm test` re-run on `9e83080c` (all 5 touched test files 14/14 + gallery E2E 4/4 + Chromium probe + `build` + `lint` + architecture checks ran on `9e83080c`; full `npm test` ran on `64264f1f` and will re-run on integrated Wave 3 branch).
 - Seeded full-app E2E suites and GitHub Actions `CI OK` (deferred to integrated Wave 3 PR with `run-e2e`).
-- Round 3 independent re-review (next step).
+- Round 4 independent re-review (next step).
