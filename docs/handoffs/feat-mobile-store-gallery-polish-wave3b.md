@@ -11,7 +11,14 @@
   7. `9e83080ce003f9bbf1da98d3e3ece3db5a34a2f7` — `fix(mobile): track active gallery drag across stage edge via window listeners`
   8. `67fd68818c62b1f57b66a61978573d55344d7b2f` — `docs(handoff): update Wave 3B handoff after Round 3 fix`
   9. `faa09d3ef90115b7f71f6b13b3aff917f9088e9f` — `fix(mobile): observe toolbar border-box and prevent 320px purchase bar price clipping`
-- **Status**: Both Round 4 [P1] findings fixed with unit + headless Chromium verification (`320 / 360 / 375px`), build, lint, architecture checks, and focused Vitest (14/14); ready for Round 5 independent re-review. Nothing pushed; no PR created.
+  10. `f1d7274a0051c766e8cc90d02e1fd4ddf128db82` — `docs(handoff): update Wave 3B handoff after Round 4 fixes`
+  11. `5067e873a5697235384f091ce33a85bdb3f511e4` — `fix(mobile): container-query price sizing for max price and single-line recent-order CTA at 320px`
+- **Status**: Both Round 5 findings ([P1] `2,000,000,000 积分` max-price clipping at `360/375px`, [P2] `查看本次订单` wrapping at `320px`) fixed and verified in headless Chromium across a 15-case matrix (`320 / 360 / 375px`); ready for Round 6 independent re-review. Nothing pushed; no PR created.
+
+## Round 5 Review Fixes (`5067e873`)
+
+1. **[P1] Max supported price (`2,000,000,000 积分`) clips at `360px` & `375px` (`mobile-bottom.css`, `mobile-bp-narrow.css`)**: Added `container-type: inline-size` to `.pm-bottom-summary` and sized `.pm-bottom-price` with `font-size: clamp(10.5px, 9.4cqi, 15px)` (plus tightened mobile CTA `padding: 8px 12px; max-width: 104px` and narrow summary `padding-inline: 0`). Verified in Chromium at `320 / 360 / 375px` for `10,999`, `10,000,000`, and `2,000,000,000 积分` across `余额不足，去充值`, `立即兑换`, and `查看本次订单`: `priceClippedPx: 0` in all 15 cases.
+2. **[P2] `查看本次订单` wraps at `320px` (`mobile-bp-narrow.css`)**: Increased `<= 359px` `.pm-bottom-buy` `max-width` from `84px` to `92px` (`padding: 6px 8px; font-size: 12px`). Verified `ctaLineCount: 1` (`88 × 44px`) at `320px` and `ctaLineCount: 1` (`102 × 44px`) at `360/375px`.
 
 ## Round 4 Review Fixes (`faa09d3e`)
 
@@ -52,17 +59,17 @@
 
 | Command | Commit | Exit | Result |
 | --- | --- | --- | --- |
-| `npm run build` | `faa09d3e` | 0 | `tsc -b && vite build` passed |
-| `npm run lint` | `faa09d3e` | 0 | 0 errors, 63 pre-existing warnings |
-| `npm run test:architecture && npm run check:architecture` | `faa09d3e` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `npm test -- src/pages/StorePage.test.tsx src/styles/dockGlass.test.ts src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/styles/tailwindVarOpacity.test.ts src/styles/mobileCardVisibility.test.ts` | `faa09d3e` | 0 | 5/5 files, 14/14 focused tests passed |
-| `git diff --check a4d94d04` | `faa09d3e` | 0 | Clean |
-| Headless Chromium R4 purchase bar (`320 / 360 / 375px`) & StorePage border-box probe (`375px`) | `faa09d3e` | 0 | `10,999 积分` & `10,000,000 积分` + `余额不足，去充值`/`立即兑换`: `priceClippedPx: 0`, `summaryOverlapPx: 0`, `shortfallOverlapPx: 0`, `barOverflowPx: 0`, all targets `>=44px`; `StorePage` toolbar `{ box: 'border-box' }` observed, `+28px` padding-bottom -> `delta: 28` |
+| `npm run build` | `5067e873` | 0 | `tsc -b && vite build` passed |
+| `npm run lint` | `5067e873` | 0 | 0 errors, 63 pre-existing warnings |
+| `npm run test:architecture && npm run check:architecture` | `5067e873` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `npm test -- src/pages/StorePage.test.tsx src/styles/dockGlass.test.ts src/components/catalog/productDetail/ProductDetailGallery.test.tsx src/styles/tailwindVarOpacity.test.ts src/styles/mobileCardVisibility.test.ts` | `5067e873` | 0 | 5/5 files, 14/14 focused tests passed |
+| `git diff --check a4d94d04` | `5067e873` | 0 | Clean |
+| Headless Chromium R5 15-case purchase bar matrix (`320 / 360 / 375px`, `10,999` / `10,000,000` / `2,000,000,000 积分` × `余额不足，去充值` / `立即兑换` / `查看本次订单`) | `5067e873` | 0 | All 15/15 cases: `priceClippedPx: 0`, `summaryOverlapPx: 0`, `shortfallOverlapPx: 0`, `barOverflowPx: 0`, icons `44×44px`, CTA `>=44px`, `立即兑换` & `查看本次订单` strictly `ctaLineCount: 1` |
+| Headless Chromium R4 StorePage border-box probe (`375px`) | `faa09d3e` | 0 | `StorePage` toolbar `{ box: 'border-box' }` observed, `+28px` padding-bottom -> `delta: 28` |
 | `CI=1 E2E_BASE_URL=http://127.0.0.1:5198 npx playwright test e2e/product-gallery-interactions.spec.ts --reporter=list` | `9e83080c` | 0 | 4/4 Chromium tests passed |
-| Headless Chromium R3 edge-crossing + R2 change-of-direction + mobile probe (`768 / 800 / 1280 / 375px`) | `9e83080c` | 0 | All desktop & mobile gallery drag checks passed |
 | `npm test -- --maxWorkers=6` | `64264f1f` | 0 | 264/264 files, 2,118/2,118 tests passed |
 
 ## Not Yet Run
-- Full `npm test` re-run on `faa09d3e` (all 5 touched test files 14/14 + Chromium probe + `build` + `lint` + architecture checks ran on `faa09d3e`; full `npm test` will re-run on integrated Wave 3 branch).
+- Full `npm test` re-run on `5067e873` (all 5 touched test files 14/14 + 15-case Chromium probe + `build` + `lint` + architecture checks ran on `5067e873`; full `npm test` will re-run on integrated Wave 3 branch).
 - Seeded full-app E2E suites and GitHub Actions `CI OK` (deferred to integrated Wave 3 PR with `run-e2e`).
-- Round 5 independent re-review (next step).
+- Round 6 independent re-review (next step).
