@@ -45,15 +45,12 @@
     gap: 0;
   }
   .pm-bottom-summary {
-    padding-inline: 2px;
-  }
-  .pm-bottom-price {
-    font-size: 13px;
+    padding-inline: 0;
   }
   .pm-bottom-bar > .pm-bottom-buy {
     font-size: 12px;
     line-height: 1.2;
     padding: 6px 8px;
-    max-width: 84px;
+    max-width: 92px;
   }
 }

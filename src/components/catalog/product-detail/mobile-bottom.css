@@ -35,11 +35,11 @@
     border-radius: 12px;
     font-size: 13px;
     font-weight: 600;
-    padding: 8px 14px;
+    padding: 8px 12px;
     line-height: 1.25;
     white-space: normal;
     text-align: center;
-    max-width: 112px;
+    max-width: 104px;
     min-height: 44px;
     flex-shrink: 0;
     transition: transform 150ms var(--ease-standard, cubic-bezier(0.32, 0.72, 0, 1)), background-color 150ms ease;
@@ -86,10 +86,11 @@
     flex: 1;
     min-width: 0;
     overflow: hidden;
+    container-type: inline-size;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    padding-inline: 4px;
+    padding-inline: 2px;
   }
   .pm-bottom-offer-row {
     display: flex;
@@ -134,7 +135,7 @@
     margin-top: 1px;
   }
   .pm-bottom-price {
-    font-size: 15px;
+    font-size: clamp(10.5px, 9.4cqi, 15px);
     font-weight: 700;
     color: var(--color-points);
     font-variant-numeric: tabular-nums;
