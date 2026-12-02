@@ -110,4 +110,15 @@ describe('FluidOrb', () => {
     ioCallback?.([{ isIntersecting: true } as IntersectionObserverEntry])
     expect(rafSpy).toHaveBeenCalledTimes(2)
   })
+
+  it('uses the latest entry when IntersectionObserver delivers batched transitions', () => {
+    render(<FluidOrb size={44} />)
+
+    expect(rafSpy).toHaveBeenCalledTimes(1)
+    ioCallback?.([
+      { isIntersecting: true } as IntersectionObserverEntry,
+      { isIntersecting: false } as IntersectionObserverEntry,
+    ])
+    expect(cafSpy).toHaveBeenCalledTimes(1)
+  })
 })

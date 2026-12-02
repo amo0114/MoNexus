@@ -218,11 +218,11 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
             aria-modal="true"
             aria-label="管理后台导航"
             data-testid="admin-mobile-nav-drawer"
-            className="sheet-enter fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
+            className="max-md:sheet-enter md:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards] fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
           >
-            <div aria-hidden="true" className="mx-auto mt-2.5 h-1 w-10 rounded-full bg-[var(--color-border)] shrink-0" />
+            <div aria-hidden="true" className="md:hidden mx-auto mt-2.5 h-1 w-10 rounded-full bg-[var(--color-border)] shrink-0" />
             {/* Drawer Header */}
-            <div className="flex items-center justify-between px-5 pt-3 pb-4 border-b border-[var(--color-border)] shrink-0">
+            <div className="flex items-center justify-between px-5 max-md:pt-3 md:pt-4 pb-4 border-b border-[var(--color-border)] shrink-0">
               <div>
                 <DialogPrimitive.Title className="font-heading text-base font-bold text-[var(--color-text)]">
                   管理后台导航

@@ -219,7 +219,7 @@ select.input.appearance-none {
 }
 
 .sheet-enter {
-  animation: slideUp 280ms var(--ease-smooth-out, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: slideUp 0.34s var(--ease-standard, cubic-bezier(0.32, 0.72, 0, 1)) both;
 }
 
 } /* @layer components */

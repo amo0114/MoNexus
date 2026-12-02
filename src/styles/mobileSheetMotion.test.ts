@@ -11,10 +11,9 @@ describe('mobile sheet motion & structure guard', () => {
     expect(css).toMatch(/\.sheet-enter\s*\{[\s\S]*animation:\s*slideUp\b/)
   })
 
-  it('uses vertical sheet-enter (not horizontal drawer-enter) for AdminNav bottom sheet', () => {
+  it('uses vertical sheet-enter on mobile while preserving md+ slideInRight for AdminNav', () => {
     const source = readFileSync(resolve(ROOT, 'src/components/admin/AdminNav.tsx'), 'utf8')
-    expect(source).not.toContain('drawer-enter')
-    expect(source).toContain('sheet-enter fixed inset-x-0 bottom-0')
+    expect(source).toContain('max-md:sheet-enter md:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards]')
   })
 
   it('does not render a duplicate grab handle inside MobileSkuSheet', () => {

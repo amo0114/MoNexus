@@ -227,7 +227,9 @@ export default function FluidOrb({
       typeof IntersectionObserver !== 'undefined'
         ? new IntersectionObserver(
             (entries) => {
-              inViewport = entries.some((entry) => entry.isIntersecting)
+              const latest = entries[entries.length - 1]
+              if (!latest) return
+              inViewport = latest.isIntersecting
               syncLoop()
             },
             { threshold: 0 },

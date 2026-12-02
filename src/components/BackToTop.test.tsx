@@ -75,7 +75,7 @@ describe('BackToTop', () => {
     expect(wrapper.style.bottom).toBe('calc(var(--safe-bottom, 0px) + 1.25rem)')
     expect(wrapper.className).toContain('z-30')
     expect(wrapper.getAttribute('data-dock-raised')).toBe('true')
-    expect(wrapper.className).toContain('max-md:-translate-y-[var(--tabbar-h,80px)]')
+    expect(wrapper.className).toContain('-translate-y-[var(--tabbar-h,80px)]')
 
     act(() => {
       useAppStore.setState({ tabbarHidden: true })
@@ -84,7 +84,7 @@ describe('BackToTop', () => {
 
     expect(wrapper.style.bottom).toBe('calc(var(--safe-bottom, 0px) + 1.25rem)')
     expect(wrapper.getAttribute('data-dock-raised')).toBeNull()
-    expect(wrapper.className).not.toContain('max-md:-translate-y-[var(--tabbar-h,80px)]')
+    expect(wrapper.className).not.toContain('-translate-y-[var(--tabbar-h,80px)]')
   })
 
   it('honors custom bottomOffset prop without dock transform shift', () => {

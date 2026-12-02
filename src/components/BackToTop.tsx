@@ -62,7 +62,7 @@ export default function BackToTop({ threshold = 250, bottomOffset }: BackToTopPr
         transitionTimingFunction: 'var(--ease-standard)',
       }}
       className={`fixed z-30 right-4 md:right-8 pointer-events-none transition-transform duration-300 will-change-transform ${
-        dockRaised ? 'max-md:-translate-y-[var(--tabbar-h,80px)] translate-y-0' : 'translate-y-0'
+        dockRaised ? '-translate-y-[var(--tabbar-h,80px)]' : 'translate-y-0'
       }`}
     >
       <button
