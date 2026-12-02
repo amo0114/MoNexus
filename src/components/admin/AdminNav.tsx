@@ -171,6 +171,9 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
     const isMobile = useIsMobileViewport()
     const contentRef = useRef<HTMLDivElement | null>(null)
     const entranceInterrupt = useSheetEntranceInterrupt(contentRef)
+    if (!open && isMobile) {
+      entranceInterrupt.sampleBeforeDismiss()
+    }
     const prevOpenRef = useRef(open)
     const visualViewport = useMobileVisualViewport(true)
     const swipe = useSheetSwipeDismiss({
@@ -264,6 +267,9 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
               type="button"
               aria-label="关闭导航"
               data-testid="admin-mobile-nav-close"
+              onClick={() => {
+                if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
+              }}
               className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer"
             >
               <X className="w-5 h-5" aria-hidden="true" />

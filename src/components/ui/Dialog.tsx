@@ -172,6 +172,11 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
     isMobileRef.current = isMobile
     const contentRef = useRef<HTMLDivElement | null>(null)
     const entranceInterrupt = useSheetEntranceInterrupt(contentRef)
+    // Sample live compositor translateY in memory during render (before React commits
+    // data-state="closed") so controlled closes inside an earlier rAF never lag by 1 frame.
+    if (isMobile && !instantClose) {
+      entranceInterrupt.sampleBeforeDismiss()
+    }
     const visualViewport = useMobileVisualViewport(true)
     const swipeCloseRef = useRef<HTMLButtonElement>(null)
     const triggerSwipeClose = useCallback(() => {
@@ -297,6 +302,9 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
         {children}
         {!hideClose && (
           <DialogPrimitive.Close
+            onClick={() => {
+              if (exitModeRef.current === 'sheet' && !instantClose) entranceInterrupt.sampleBeforeDismiss()
+            }}
             className="icon-btn absolute right-4 top-4 rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text)] transition-colors focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
             aria-label="关闭"
           >

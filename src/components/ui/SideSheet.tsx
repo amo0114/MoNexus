@@ -65,6 +65,9 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
     const isMobile = useIsMobileViewport()
     const contentRef = useRef<HTMLDivElement | null>(null)
     const entranceInterrupt = useSheetEntranceInterrupt(contentRef)
+    if (!open && isMobile) {
+      entranceInterrupt.sampleBeforeDismiss()
+    }
     const prevOpenRef = useRef(open)
     // Mounted strictly inside Radix Portal, so keyboard viewport metrics stay frozen
     // through the entire 190ms exit animation (no jump on close) and clean up on unmount.
@@ -174,6 +177,9 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
           {meta && <div className="flex items-center gap-2 shrink-0">{meta}</div>}
           <DialogPrimitive.Close
             disabled={locked}
+            onClick={() => {
+              if (!locked && exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
+            }}
             aria-label="关闭"
             className="icon-btn -mr-1.5 rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] hover:text-[var(--color-text)] transition-colors cursor-pointer disabled:opacity-40 focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
           >
