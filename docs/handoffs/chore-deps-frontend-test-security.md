@@ -27,7 +27,7 @@
 | `npm ls vite vitest @vitest/mocker ws` | 0，依次解析为 6.4.6、4.1.12、4.1.12、8.23.1 |
 | `npm audit` | 0，2026-12-02 根目录报告 0 漏洞 |
 | `npm run lint` | 0，0 个错误、63 个警告，低于配置上限 65 |
-| `npm run build` | 0，TypeScript 和 Vite 构建完成，Vite 提示部分 chunk 压缩前超过 500 kB |
+| `npm run build` | 0，TypeScript 和 Vite 构建完成，Vite 提示部分 chunk 在代码最小化后超过 500 kB |
 | `npm test` | 0，253 个文件、2043 项测试全部通过。jsdom 输出 XHR `AggregateError` 和浏览器 API 未实现提示，Vitest 汇总无失败 |
 | `npm run test:architecture && npm run check:architecture` | 均为 0，架构测试 22 项通过，Compose 变量名覆盖、架构边界和 OpenAPI 引用检查通过 |
 | `git diff --check`、`git diff --cached --check`、`git diff --check 4c9a177591758eb898253b9af2c5b90bc6a03ce4..479b62b82976f7a97544717f0a1067847dab3d51` | 均为 0 |
