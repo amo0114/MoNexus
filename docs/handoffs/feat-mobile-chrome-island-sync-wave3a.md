@@ -1,10 +1,50 @@
 # Handoff for mobile navbar and island timing (Wave 3A)
 
 - [Approved task contract](feat-mobile-chrome-island-sync-wave3a.contract.md)
-- Implementer and sole writer is Codex on 2026-12-02.
-- Branch `feat/mobile-chrome-island-sync-wave3a` at base `origin/develop@a4d94d04e3216e46a89ad2cc05616f1c7e270660`.
-- Local frontend verification uses the mocked API Playwright configuration on port 5192.
+- Implementer and sole writer was Codex on 2026-12-02.
+- Branch `feat/mobile-chrome-island-sync-wave3a` in `/root/.t3/worktrees/MoNexus-new/t3-8b13936f-761707375dd0b5ca`.
+- Base `origin/develop@a4d94d04e3216e46a89ad2cc05616f1c7e270660`. Verified implementation `400e2a1031b27ea47e3d9dd12b546941055f3f68` had a clean worktree before verification. This follow-up commit records the results.
+- The mocked Chromium suites used local Vite on port 5192. The server has stopped. Both suites ran without a backend or database.
 
-The implementation shares the mobile scroll state between brand and pill and routes search focus to the inline input or navbar brand if the compact trigger disappears. Quiet and favorite notices now wait while obscured. The shared timeout also clocks action notices and order phases. Actionable feedback remains available during the points dock's navigation into the Profile sheet.
+## Implemented behavior
 
-Final verification is in progress.
+- Mobile brand and pill now share strict 44px entry and 20px exit thresholds. Desktop brand uses its 36px and 16px thresholds.
+- The Store navbar search trigger requires a mobile viewport and compact mode. Search restores focus to the trigger, the inline Store input, or the navbar brand, in that order. Focus on an outside control or modal takes precedence.
+- Quiet and favorite expiry begins when their presentation opens. All four islands pause expiry for a hidden tab, search or a modal. Order confirmation timers use the same pause logic, and action and order notices retain pointer and focus pauses.
+- The existing queue follows the mounted layout through the points dock's navigation to the Profile sheet. Pathname changes clear brief and order notices. Session changes and layout teardown drop actionable state according to the existing store lifecycle. New feedback created inside a modal can still show as a banner.
+
+## Verification
+
+All npm commands used Node 22.23.1 and npm 10.9.8.
+
+| Command | Result | Revision |
+| --- | --- | --- |
+| `npm ci --no-audit --no-fund` | Exit 0, 443 packages installed | `a4d94d04`, same lockfile |
+| Focused `npm test -- …` command below | Exit 0, 61 tests across 11 files | `400e2a10` |
+| `npm test` | Exit 0, 2,127 tests across 265 files | `400e2a10` |
+| `npm run lint` | Exit 0, 0 errors and 63 warnings | `400e2a10` |
+| `npm run build` | Exit 0, TypeScript and Vite build passed with bundle warnings | `400e2a10` |
+| `npm run test:architecture && npm run check:architecture` | Both exit 0, 22 tests passed. Compose environment coverage, architecture and OpenAPI checks passed. | `400e2a10` |
+| `git diff --check` and `git diff --check a4d94d04..HEAD` | Both exit 0 | `400e2a10` |
+| `npm run e2e:mobile-island -- e2e/mobile-chrome.spec.ts` | Exit 0, 3 Chromium tests passed | `400e2a10` |
+| `npm run e2e:mobile-island -- e2e/mobile-island-quality.spec.ts` | Exit 0, 6 Chromium tests passed, including both fake-clock scenarios | `400e2a10` |
+
+```sh
+npm test -- \
+  src/components/layout/useNavbarScroll.test.ts \
+  src/components/layout/NavbarActions.test.tsx \
+  src/components/MobileSearchIsland.test.tsx \
+  src/hooks/useIslandQueuePause.test.ts \
+  src/components/layout/useLayoutIslands.test.ts \
+  src/components/OrderSuccessIsland.test.tsx \
+  src/components/ActionIslandNotice.test.tsx \
+  src/components/QuietIslandNotice.test.tsx \
+  src/components/FavoriteIsland.test.tsx \
+  src/stores/appStore.test.ts \
+  src/stores/islandQueue.test.ts
+```
+
+## Outstanding verification
+
+- The edited `e2e/mobile-regression.spec.ts` and `e2e/mobile-ui-polish.spec.ts` require an integrated app and seeded database. This wave ran the two requested mocked Chromium suites.
+- Independent review and GitHub CI are pending.
