@@ -5,7 +5,7 @@ import { useAppStore } from '../../stores/appStore'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
 import {
-  captureSheetEntranceInterruptOffset,
+  useSheetEntranceInterrupt,
   useSheetSwipeDismiss,
 } from '../../hooks/useSheetSwipeDismiss'
 
@@ -171,10 +171,7 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
     const isMobileRef = useRef(isMobile)
     isMobileRef.current = isMobile
     const contentRef = useRef<HTMLDivElement | null>(null)
-    const slideUpStartedAtRef = useRef<number | null>(
-      isMobile && typeof performance !== 'undefined' ? performance.now() : null,
-    )
-    const prevIsMobileRef = useRef(isMobile)
+    const entranceInterrupt = useSheetEntranceInterrupt(contentRef)
     const visualViewport = useMobileVisualViewport(true)
     const swipeCloseRef = useRef<HTMLButtonElement>(null)
     const triggerSwipeClose = useCallback(() => {
@@ -194,16 +191,14 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
     exitModeRef.current = exitMode
 
     useLayoutEffect(() => {
-      const wasMobile = prevIsMobileRef.current
-      prevIsMobileRef.current = isMobile
       if (contentRef.current?.getAttribute('data-state') === 'closed') return
-      if (!wasMobile && isMobile && typeof performance !== 'undefined') {
-        slideUpStartedAtRef.current = performance.now()
-      } else if (!isMobile) {
-        slideUpStartedAtRef.current = null
+      if (isMobile) {
+        entranceInterrupt.startTracking()
+      } else {
+        entranceInterrupt.resetInterruptOffset()
       }
       setExitMode(isMobile ? 'sheet' : 'modal')
-    }, [isMobile])
+    }, [isMobile, entranceInterrupt])
 
     useEffect(() => {
       const el = contentRef.current
@@ -211,18 +206,16 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
       const observer = new MutationObserver(() => {
         const state = el.getAttribute('data-state')
         if (state === 'open') {
-          slideUpStartedAtRef.current =
-            isMobileRef.current && typeof performance !== 'undefined' ? performance.now() : null
-          el.style.removeProperty('--sheet-drag-y')
+          entranceInterrupt.resetInterruptOffset()
+          if (isMobileRef.current) entranceInterrupt.startTracking()
           setExitMode(isMobileRef.current ? 'sheet' : 'modal')
         } else if (state === 'closed' && exitModeRef.current === 'sheet' && !instantClose) {
-          captureSheetEntranceInterruptOffset(el, slideUpStartedAtRef.current)
-          slideUpStartedAtRef.current = null
+          entranceInterrupt.commitInterruptOffset()
         }
       })
       observer.observe(el, { attributes: true, attributeFilter: ['data-state'] })
       return () => observer.disconnect()
-    }, [instantClose])
+    }, [instantClose, entranceInterrupt])
 
     const setRefs = useCallback(
       (node: HTMLDivElement | null) => {
@@ -251,7 +244,7 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
       ...style,
     }
 
-    const { onAnimationStart, onAnimationEnd, ...restContentProps } = props
+    const { onAnimationStart, onAnimationEnd, onEscapeKeyDown, onPointerDownOutside, ...restContentProps } = props
 
     return (
       <DialogPrimitive.Content
@@ -260,17 +253,25 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
         data-exit-mode={exitMode}
         data-instant-close={instantClose ? 'true' : undefined}
         style={Object.keys(mergedStyle).length > 0 ? mergedStyle : undefined}
+        onEscapeKeyDown={(e) => {
+          onEscapeKeyDown?.(e)
+          if (!e.defaultPrevented && exitModeRef.current === 'sheet' && !instantClose) {
+            entranceInterrupt.sampleBeforeDismiss()
+          }
+        }}
+        onPointerDownOutside={(e) => {
+          onPointerDownOutside?.(e)
+          if (!e.defaultPrevented && exitModeRef.current === 'sheet' && !instantClose) {
+            entranceInterrupt.sampleBeforeDismiss()
+          }
+        }}
         onAnimationStart={(e) => {
           onAnimationStart?.(e)
-          if (e.target === e.currentTarget && e.animationName === 'slideUp' && typeof performance !== 'undefined') {
-            slideUpStartedAtRef.current = performance.now()
-          }
+          entranceInterrupt.handleAnimationStart(e)
         }}
         onAnimationEnd={(e) => {
           onAnimationEnd?.(e)
-          if (e.target === e.currentTarget && e.animationName === 'slideUp') {
-            slideUpStartedAtRef.current = null
-          }
+          entranceInterrupt.handleAnimationEnd(e)
         }}
         className={`modal fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 focus-visible:outline-none
           max-md:sheet-enter max-md:inset-x-0 max-md:bottom-0 max-md:top-auto

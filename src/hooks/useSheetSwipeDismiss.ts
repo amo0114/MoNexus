@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type React from 'react'
 
 export interface UseSheetSwipeDismissOptions {
@@ -45,7 +45,7 @@ const SETTLE_DURATION_MS = 230
 const DISMISS_FALLBACK_RESET_MS = 260
 /** Maximum idle pause before pointerup that still counts as an active flick. */
 const FLICK_RECENCY_MS = 80
-const SHEET_ENTER_DURATION_MS = 340
+const ANIMATION_START_GRACE_MS = 80
 
 function isEntranceAnimationRunning(el: HTMLElement | null | undefined): boolean {
   if (!el || typeof el.getAnimations !== 'function') return false
@@ -74,56 +74,130 @@ function readLiveTranslateY(el: HTMLElement): number {
   return 0
 }
 
-/** Evaluates `--ease-standard` = cubic-bezier(0.32, 0.72, 0, 1) at normalized time `t`. */
-function evaluateStandardEase(t: number): number {
-  if (t <= 0) return 0
-  if (t >= 1) return 1
-  let lo = 0
-  let hi = 1
-  for (let i = 0; i < 8; i++) {
-    const mid = (lo + hi) * 0.5
-    const inv = 1 - mid
-    const x = 3 * inv * inv * mid * 0.32 + mid * mid * mid
-    if (x < t) lo = mid
-    else hi = mid
-  }
-  const u = (lo + hi) * 0.5
-  const inv = 1 - u
-  return 3 * inv * inv * u * 0.72 + 3 * inv * u * u + u * u * u
-}
-
 /**
- * If a mobile bottom sheet is dismissed mid-`slideUp` entrance, records its current
- * vertical offset in `--sheet-drag-y` so `slideDown` starts from the live visual
- * position instead of jumping upward to `translateY(0)` on the first exit frame.
+ * Tracks the live compositor `translateY` of an active `slideUp` entrance animation
+ * in memory (never mutating `--sheet-drag-y` while open) and applies it ONLY when
+ * dismissal actually commits (`data-state="closed"`).
  *
- * Call ONLY once dismissal is actually committed (`data-state="closed"`), passing
- * `slideUpStartedAtMs` tracked from `slideUp` activation/animationstart (or `null`
- * once `slideUp` finishes), so cancelled interactions like backdrop right-clicks
- * can never leave a stale offset.
+ * This guarantees:
+ * - Zero DOM side effects on cancelled/rejected interactions (e.g. backdrop right-click).
+ * - Pixel-accurate `slideDown` handoff when closing mid-`slideUp`, including after a
+ *   desktop-to-mobile resize or controlled `open=false` without pointer/keyboard events.
+ * - Zero idle CPU: the rAF sampler stops immediately once `slideUp` finishes.
  */
-export function captureSheetEntranceInterruptOffset(
-  el: HTMLElement | null | undefined,
-  slideUpStartedAtMs: number | null,
-): void {
-  if (!el || slideUpStartedAtMs === null || typeof window === 'undefined') return
-  if (el.style.getPropertyValue('--sheet-drag-y')) return
-  if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+export function useSheetEntranceInterrupt(surfaceRef: React.RefObject<HTMLElement | null>) {
+  const liveYRef = useRef(0)
+  const rafRef = useRef(0)
+  const startedAtRef = useRef(0)
 
-  let y = 0
-  if (isEntranceAnimationRunning(el)) {
-    y = Math.round(readLiveTranslateY(el))
-  }
-  if (y <= 0) {
-    const elapsed = performance.now() - slideUpStartedAtMs
-    if (elapsed >= 0 && elapsed < SHEET_ENTER_DURATION_MS && el.offsetHeight > 0) {
-      const progress = evaluateStandardEase(elapsed / SHEET_ENTER_DURATION_MS)
-      y = Math.round(el.offsetHeight * (1 - progress))
+  const stopTracking = useCallback(() => {
+    if (rafRef.current && typeof window !== 'undefined') {
+      window.cancelAnimationFrame(rafRef.current)
+      rafRef.current = 0
     }
-  }
-  if (y > 0) {
+  }, [])
+
+  const startTracking = useCallback(() => {
+    if (typeof window === 'undefined') return
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+      liveYRef.current = 0
+      stopTracking()
+      return
+    }
+    stopTracking()
+    startedAtRef.current = performance.now()
+
+    const tick = () => {
+      rafRef.current = 0
+      const el = surfaceRef.current
+      if (!el || el.getAttribute('data-state') === 'closed') return
+      if (isEntranceAnimationRunning(el)) {
+        const y = readLiveTranslateY(el)
+        if (y > 0) liveYRef.current = Math.round(y * 100) / 100
+        rafRef.current = window.requestAnimationFrame(tick)
+      } else if (performance.now() - startedAtRef.current < ANIMATION_START_GRACE_MS) {
+        rafRef.current = window.requestAnimationFrame(tick)
+      } else {
+        liveYRef.current = 0
+      }
+    }
+
+    const el = surfaceRef.current
+    if (el && isEntranceAnimationRunning(el)) {
+      const y = readLiveTranslateY(el)
+      if (y > 0) liveYRef.current = Math.round(y * 100) / 100
+    }
+    rafRef.current = window.requestAnimationFrame(tick)
+  }, [surfaceRef, stopTracking])
+
+  useEffect(() => () => stopTracking(), [stopTracking])
+
+  const sampleBeforeDismiss = useCallback(() => {
+    const el = surfaceRef.current
+    if (!el || typeof window === 'undefined') return
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    if (isEntranceAnimationRunning(el)) {
+      const y = readLiveTranslateY(el)
+      if (y > 0) liveYRef.current = Math.round(y * 100) / 100
+    }
+  }, [surfaceRef])
+
+  const commitInterruptOffset = useCallback(() => {
+    stopTracking()
+    const el = surfaceRef.current
+    const y = liveYRef.current
+    liveYRef.current = 0
+    if (!el || y <= 0 || typeof window === 'undefined') return
+    if (el.style.getPropertyValue('--sheet-drag-y')) return
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
     el.style.setProperty('--sheet-drag-y', `${y}px`)
-  }
+  }, [surfaceRef, stopTracking])
+
+  const resetInterruptOffset = useCallback(() => {
+    stopTracking()
+    liveYRef.current = 0
+    surfaceRef.current?.style.removeProperty('--sheet-drag-y')
+  }, [surfaceRef, stopTracking])
+
+  const handleAnimationStart = useCallback(
+    (e: React.AnimationEvent<HTMLElement>) => {
+      if (e.target === e.currentTarget && e.animationName === 'slideUp') {
+        startTracking()
+      }
+    },
+    [startTracking],
+  )
+
+  const handleAnimationEnd = useCallback(
+    (e: React.AnimationEvent<HTMLElement>) => {
+      if (e.target === e.currentTarget && e.animationName === 'slideUp') {
+        stopTracking()
+        liveYRef.current = 0
+      }
+    },
+    [stopTracking],
+  )
+
+  return useMemo(
+    () => ({
+      startTracking,
+      stopTracking,
+      sampleBeforeDismiss,
+      commitInterruptOffset,
+      resetInterruptOffset,
+      handleAnimationStart,
+      handleAnimationEnd,
+    }),
+    [
+      startTracking,
+      stopTracking,
+      sampleBeforeDismiss,
+      commitInterruptOffset,
+      resetInterruptOffset,
+      handleAnimationStart,
+      handleAnimationEnd,
+    ],
+  )
 }
 
 /**

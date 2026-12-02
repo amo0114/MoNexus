@@ -5,7 +5,7 @@ import { assignRef, DialogOverlay, useDialogPortalPresence } from './Dialog'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
 import {
-  captureSheetEntranceInterruptOffset,
+  useSheetEntranceInterrupt,
   useSheetSwipeDismiss,
 } from '../../hooks/useSheetSwipeDismiss'
 
@@ -64,11 +64,8 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
 
     const isMobile = useIsMobileViewport()
     const contentRef = useRef<HTMLDivElement | null>(null)
-    const slideUpStartedAtRef = useRef<number | null>(
-      isMobile && typeof performance !== 'undefined' ? performance.now() : null,
-    )
+    const entranceInterrupt = useSheetEntranceInterrupt(contentRef)
     const prevOpenRef = useRef(open)
-    const prevIsMobileRef = useRef(isMobile)
     // Mounted strictly inside Radix Portal, so keyboard viewport metrics stay frozen
     // through the entire 190ms exit animation (no jump on close) and clean up on unmount.
     const visualViewport = useMobileVisualViewport(true)
@@ -85,23 +82,16 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
 
     useLayoutEffect(() => {
       const wasOpen = prevOpenRef.current
-      const wasMobile = prevIsMobileRef.current
       prevOpenRef.current = open
-      prevIsMobileRef.current = isMobile
 
       if (open) {
-        if ((!wasOpen && isMobile) || (!wasMobile && isMobile)) {
-          slideUpStartedAtRef.current = typeof performance !== 'undefined' ? performance.now() : null
-        } else if (!isMobile) {
-          slideUpStartedAtRef.current = null
-        }
-        contentRef.current?.style.removeProperty('--sheet-drag-y')
+        entranceInterrupt.resetInterruptOffset()
+        if (isMobile) entranceInterrupt.startTracking()
         setExitMode(isMobile ? 'sheet' : 'drawer')
       } else if (wasOpen && exitModeRef.current === 'sheet') {
-        captureSheetEntranceInterruptOffset(contentRef.current, slideUpStartedAtRef.current)
-        slideUpStartedAtRef.current = null
+        entranceInterrupt.commitInterruptOffset()
       }
-    }, [isMobile, open])
+    }, [isMobile, open, entranceInterrupt])
 
     const setRefs = useCallback(
       (node: HTMLDivElement | null) => {
@@ -135,18 +125,22 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
         data-sheet-surface="true"
         data-exit-mode={exitMode}
         style={contentStyle}
-        onEscapeKeyDown={(e) => { if (locked) e.preventDefault() }}
-        onPointerDownOutside={(e) => { if (locked) e.preventDefault() }}
-        onAnimationStart={(e) => {
-          if (e.target === e.currentTarget && e.animationName === 'slideUp' && typeof performance !== 'undefined') {
-            slideUpStartedAtRef.current = performance.now()
+        onEscapeKeyDown={(e) => {
+          if (locked) {
+            e.preventDefault()
+            return
           }
+          if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
         }}
-        onAnimationEnd={(e) => {
-          if (e.target === e.currentTarget && e.animationName === 'slideUp') {
-            slideUpStartedAtRef.current = null
+        onPointerDownOutside={(e) => {
+          if (locked) {
+            e.preventDefault()
+            return
           }
+          if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
         }}
+        onAnimationStart={entranceInterrupt.handleAnimationStart}
+        onAnimationEnd={entranceInterrupt.handleAnimationEnd}
         className={`fixed z-50 flex flex-col bg-[var(--color-surface)] shadow-2xl focus-visible:outline-none
           inset-x-0 bottom-0 max-h-[92dvh] rounded-t-2xl border-t border-[var(--color-border)] max-md:sheet-enter
           md:inset-y-0 md:left-auto md:right-0 md:max-h-none md:h-dvh md:rounded-none md:border-t-0 md:border-l

@@ -32,7 +32,7 @@ import CountBadge from '../ui/CountBadge'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
 import {
-  captureSheetEntranceInterruptOffset,
+  useSheetEntranceInterrupt,
   useSheetSwipeDismiss,
 } from '../../hooks/useSheetSwipeDismiss'
 
@@ -170,11 +170,8 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
 
     const isMobile = useIsMobileViewport()
     const contentRef = useRef<HTMLDivElement | null>(null)
-    const slideUpStartedAtRef = useRef<number | null>(
-      isMobile && typeof performance !== 'undefined' ? performance.now() : null,
-    )
+    const entranceInterrupt = useSheetEntranceInterrupt(contentRef)
     const prevOpenRef = useRef(open)
-    const prevIsMobileRef = useRef(isMobile)
     const visualViewport = useMobileVisualViewport(true)
     const swipe = useSheetSwipeDismiss({
       onDismiss: onClose,
@@ -189,23 +186,16 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
 
     useLayoutEffect(() => {
       const wasOpen = prevOpenRef.current
-      const wasMobile = prevIsMobileRef.current
       prevOpenRef.current = open
-      prevIsMobileRef.current = isMobile
 
       if (open) {
-        if ((!wasOpen && isMobile) || (!wasMobile && isMobile)) {
-          slideUpStartedAtRef.current = typeof performance !== 'undefined' ? performance.now() : null
-        } else if (!isMobile) {
-          slideUpStartedAtRef.current = null
-        }
-        contentRef.current?.style.removeProperty('--sheet-drag-y')
+        entranceInterrupt.resetInterruptOffset()
+        if (isMobile) entranceInterrupt.startTracking()
         setExitMode(isMobile ? 'sheet' : 'drawer')
       } else if (wasOpen && exitModeRef.current === 'sheet') {
-        captureSheetEntranceInterruptOffset(contentRef.current, slideUpStartedAtRef.current)
-        slideUpStartedAtRef.current = null
+        entranceInterrupt.commitInterruptOffset()
       }
-    }, [isMobile, open])
+    }, [isMobile, open, entranceInterrupt])
 
     const setRefs = useCallback(
       (node: HTMLDivElement | null) => {
@@ -240,16 +230,14 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
         data-sheet-surface="true"
         data-exit-mode={exitMode}
         style={drawerStyle}
-        onAnimationStart={(e) => {
-          if (e.target === e.currentTarget && e.animationName === 'slideUp' && typeof performance !== 'undefined') {
-            slideUpStartedAtRef.current = performance.now()
-          }
+        onEscapeKeyDown={() => {
+          if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
         }}
-        onAnimationEnd={(e) => {
-          if (e.target === e.currentTarget && e.animationName === 'slideUp') {
-            slideUpStartedAtRef.current = null
-          }
+        onPointerDownOutside={() => {
+          if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
         }}
+        onAnimationStart={entranceInterrupt.handleAnimationStart}
+        onAnimationEnd={entranceInterrupt.handleAnimationEnd}
         className="max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards] fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
         {...rest}
       >

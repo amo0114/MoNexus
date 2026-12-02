@@ -2,7 +2,6 @@ import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './Dialog'
 import SideSheet from './SideSheet'
-import { captureSheetEntranceInterruptOffset } from '../../hooks/useSheetSwipeDismiss'
 
 function dispatchPointer(
   target: Element,
@@ -252,25 +251,42 @@ describe('Dialog & SideSheet mobile motion and stacking contracts', () => {
     expect(dialog).toHaveAttribute('data-exit-mode', 'modal')
   })
 
-  it('captures live translateY into --sheet-drag-y when closing mid-slideUp entrance', () => {
-    const el = document.createElement('div')
-    el.getAnimations = () => [{ playState: 'running', animationName: 'slideUp' }] as unknown as Animation[]
+  it('samples exact live slideUp translateY in memory and applies --sheet-drag-y only on committed close', async () => {
+    const rafQueue: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
+
+    render(
+      <Dialog open onOpenChange={vi.fn()}>
+        <DialogContent data-testid="interrupt-dialog">
+          <DialogTitle>进场中断</DialogTitle>
+          <DialogDescription>描述</DialogDescription>
+        </DialogContent>
+      </Dialog>,
+    )
+
+    const dialog = screen.getByTestId('interrupt-dialog')
+    dialog.getAnimations = () => [{ playState: 'running', animationName: 'slideUp' }] as unknown as Animation[]
     vi.spyOn(window, 'getComputedStyle').mockReturnValue({
-      transform: 'matrix(1, 0, 0, 1, 0, 457)',
+      transform: 'matrix(1, 0, 0, 1, 0, 169.43)',
     } as CSSStyleDeclaration)
 
-    captureSheetEntranceInterruptOffset(el, performance.now() - 80)
-    expect(el.style.getPropertyValue('--sheet-drag-y')).toBe('457px')
+    // rAF samples exact live offset in memory without mutating --sheet-drag-y while open
+    act(() => {
+      const cb = rafQueue.shift()
+      cb?.(16)
+    })
+    expect(dialog.style.getPropertyValue('--sheet-drag-y')).toBe('')
 
-    // Does not overwrite an existing swipe offset
-    el.style.setProperty('--sheet-drag-y', '120px')
-    captureSheetEntranceInterruptOffset(el, performance.now() - 80)
-    expect(el.style.getPropertyValue('--sheet-drag-y')).toBe('120px')
-
-    // Does nothing when slideUpStartedAtMs is null (e.g. entrance already finished)
-    el.style.removeProperty('--sheet-drag-y')
-    captureSheetEntranceInterruptOffset(el, null)
-    expect(el.style.getPropertyValue('--sheet-drag-y')).toBe('')
+    // Only once close commits (data-state="closed") is the exact live offset written
+    await act(async () => {
+      dialog.setAttribute('data-state', 'closed')
+      await Promise.resolve()
+    })
+    expect(dialog.style.getPropertyValue('--sheet-drag-y')).toBe('169.43px')
   })
 
   it('does not leave a stale --sheet-drag-y on rejected outside right-click during slideUp', () => {
@@ -294,7 +310,7 @@ describe('Dialog & SideSheet mobile motion and stacking contracts', () => {
     expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('')
   })
 
-  it('captures --sheet-drag-y on controlled close after desktop-to-mobile resize starts slideUp', async () => {
+  it('captures exact live translateY on controlled close after desktop-to-mobile resize starts slideUp', async () => {
     const listeners = new Set<(e: MediaQueryListEvent) => void>()
     let mobileMatches = false
     Object.defineProperty(window, 'matchMedia', {
@@ -314,8 +330,12 @@ describe('Dialog & SideSheet mobile motion and stacking contracts', () => {
       })),
     })
 
-    let now = 1000
-    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const rafQueue: FrameRequestCallback[] = []
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {})
 
     render(
       <Dialog open onOpenChange={vi.fn()}>
@@ -327,24 +347,28 @@ describe('Dialog & SideSheet mobile motion and stacking contracts', () => {
     )
 
     const dialog = screen.getByTestId('desktop-to-mobile-dialog')
-    Object.defineProperty(dialog, 'offsetHeight', { value: 400, configurable: true })
+    dialog.getAnimations = () => [{ playState: 'running', animationName: 'slideUp' }] as unknown as Animation[]
+    vi.spyOn(window, 'getComputedStyle').mockReturnValue({
+      transform: 'matrix(1, 0, 0, 1, 0, 169.7)',
+    } as CSSStyleDeclaration)
 
-    // Wait > 340ms on desktop, then resize to mobile so slideUp starts fresh
-    now = 1600
+    // Resize desktop -> mobile so slideUp starts fresh and rAF sampler records exact live offset
     act(() => {
       mobileMatches = true
       listeners.forEach((cb) => cb({ matches: true } as MediaQueryListEvent))
     })
     expect(dialog).toHaveAttribute('data-exit-mode', 'sheet')
+    act(() => {
+      const cb = rafQueue.shift()
+      cb?.(32)
+    })
+    expect(dialog.style.getPropertyValue('--sheet-drag-y')).toBe('')
 
-    // Controlled close 80ms into the newly started mobile slideUp
-    now = 1680
+    // Controlled close commits -> writes exact live 169.7px offset before slideDown starts
     await act(async () => {
       dialog.setAttribute('data-state', 'closed')
       await Promise.resolve()
     })
-    const captured = parseInt(dialog.style.getPropertyValue('--sheet-drag-y'), 10)
-    expect(captured).toBeGreaterThan(0)
-    expect(captured).toBeLessThan(400)
+    expect(dialog.style.getPropertyValue('--sheet-drag-y')).toBe('169.7px')
   })
 })
