@@ -1,13 +1,18 @@
 import type { ProductVideoSummary } from '../../../types/product'
 import ProductVideoPlayer from '../ProductVideoPlayer'
 import {
+  useCallback,
+  useEffect,
   useRef,
+  useState,
+  type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { ChevronLeft, ChevronRight, ZoomIn } from 'lucide-react'
 import ProductMediaFrame from '../../ui/ProductMediaFrame'
+import { useIsMobileViewport } from '../../../hooks/useMediaQuery'
 
 interface ProductDetailGalleryProps {
   productId?: number
@@ -27,6 +32,11 @@ interface ProductDetailGalleryProps {
  * intent all remain owned by the parent page. This component only renders the
  * rail/stage chrome and translates pointer + keyboard intent into callbacks.
  */
+const AXIS_LOCK_PX = 8
+const SWIPE_THRESHOLD_PX = 48
+const MAX_VISUAL_DRAG_PX = 140
+const SETTLE_DURATION_MS = 230
+
 export default function ProductDetailGallery({
   productId, promoVideo,
   productName,
@@ -38,13 +48,60 @@ export default function ProductDetailGallery({
   onMove,
   onOpenLightbox,
 }: ProductDetailGalleryProps) {
+  const isMobile = useIsMobileViewport()
+
   function moveMedia(direction: -1 | 1) {
     if (videoActive && promoVideo) { onVideoActiveChange(false); onShowImage(direction === 1 ? 0 : images.length - 1); return }
     if (promoVideo && ((activeImage === 0 && direction === -1) || (activeImage === images.length - 1 && direction === 1))) onVideoActiveChange(true)
     else onMove(direction)
   }
-  const pointerStartRef = useRef<{ x: number; y: number } | null>(null)
+
+  const pointerStateRef = useRef<{
+    pointerId: number
+    startX: number
+    startY: number
+    axis: 'pending' | 'x' | 'y'
+    dx: number
+  } | null>(null)
   const didSwipeRef = useRef(false)
+  const settleTimerRef = useRef<number | null>(null)
+  const [dragX, setDragX] = useState(0)
+  const [dragPhase, setDragPhase] = useState<'idle' | 'dragging' | 'settling'>('idle')
+
+  const clearSettleTimer = useCallback(() => {
+    if (settleTimerRef.current !== null) {
+      window.clearTimeout(settleTimerRef.current)
+      settleTimerRef.current = null
+    }
+  }, [])
+
+  useEffect(() => () => clearSettleTimer(), [clearSettleTimer])
+
+  useEffect(() => {
+    clearSettleTimer()
+    pointerStateRef.current = null
+    setDragPhase('idle')
+    setDragX(0)
+  }, [activeImage, videoActive, clearSettleTimer])
+
+  const settleBack = useCallback(
+    (hadOffset: boolean) => {
+      clearSettleTimer()
+      pointerStateRef.current = null
+      if (!hadOffset) {
+        setDragPhase('idle')
+        setDragX(0)
+        return
+      }
+      setDragPhase('settling')
+      setDragX(0)
+      settleTimerRef.current = window.setTimeout(() => {
+        settleTimerRef.current = null
+        setDragPhase('idle')
+      }, SETTLE_DURATION_MS)
+    },
+    [clearSettleTimer],
+  )
 
   const hasMultipleImages = images.length > 1
   const hasMultipleMedia = hasMultipleImages || Boolean(promoVideo)
@@ -66,23 +123,105 @@ export default function ProductDetailGallery({
   }
 
   function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.isPrimary === false) return
     if (event.pointerType === 'mouse' && event.button !== 0) return
+    if ((event.target as HTMLElement).closest('button')) return
+    clearSettleTimer()
     didSwipeRef.current = false
-    pointerStartRef.current = { x: event.clientX, y: event.clientY }
+    pointerStateRef.current = {
+      pointerId: event.pointerId ?? 0,
+      startX: event.clientX,
+      startY: event.clientY,
+      axis: 'pending',
+      dx: 0,
+    }
+  }
+
+  function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    const s = pointerStateRef.current
+    const pointerId = event.pointerId ?? 0
+    if (!s || s.pointerId !== pointerId || !hasMultipleMedia) return
+
+    const dx = event.clientX - s.startX
+    const dy = event.clientY - s.startY
+
+    if (s.axis === 'pending') {
+      if (Math.abs(dx) < AXIS_LOCK_PX && Math.abs(dy) < AXIS_LOCK_PX) return
+      if (Math.abs(dy) > Math.abs(dx)) {
+        // Yield vertical gestures cleanly to native touch-pan-y page scroll.
+        s.axis = 'y'
+        return
+      }
+      s.axis = 'x'
+      setDragPhase('dragging')
+      try {
+        event.currentTarget.setPointerCapture(pointerId)
+      } catch {
+        // Synthetic events in tests or browsers without pointer capture.
+      }
+    }
+
+    if (s.axis !== 'x') return
+    const clamped = Math.max(-MAX_VISUAL_DRAG_PX, Math.min(MAX_VISUAL_DRAG_PX, dx))
+    s.dx = clamped
+    setDragX(clamped)
   }
 
   function handlePointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
-    const start = pointerStartRef.current
-    pointerStartRef.current = null
-    if (!start) return
+    const s = pointerStateRef.current
+    const pointerId = event.pointerId ?? 0
+    if (!s || s.pointerId !== pointerId) return
 
-    const deltaX = event.clientX - start.x
-    const deltaY = event.clientY - start.y
-
-    if (hasMultipleMedia && Math.abs(deltaX) >= 48 && Math.abs(deltaX) > Math.abs(deltaY)) {
-      didSwipeRef.current = true
-      moveMedia(deltaX > 0 ? -1 : 1)
+    try {
+      if (event.currentTarget.hasPointerCapture?.(pointerId)) {
+        event.currentTarget.releasePointerCapture(pointerId)
+      }
+    } catch {
+      // Ignore if capture was already released.
     }
+
+    const deltaX = event.clientX - s.startX
+    const deltaY = event.clientY - s.startY
+    const wasHorizontal = s.axis === 'x'
+    const hadOffset = s.dx !== 0
+
+    if (hasMultipleMedia && s.axis !== 'y' && Math.abs(deltaX) >= SWIPE_THRESHOLD_PX && Math.abs(deltaX) > Math.abs(deltaY)) {
+      clearSettleTimer()
+      pointerStateRef.current = null
+      didSwipeRef.current = true
+      setDragPhase('idle')
+      setDragX(0)
+      moveMedia(deltaX > 0 ? -1 : 1)
+      return
+    }
+
+    if (wasHorizontal && Math.abs(deltaX) >= AXIS_LOCK_PX) {
+      // Prevent a cancelled horizontal drag from triggering lightbox click.
+      didSwipeRef.current = true
+    }
+    settleBack(hadOffset)
+  }
+
+  function handlePointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
+    const s = pointerStateRef.current
+    const pointerId = event.pointerId ?? 0
+    if (!s || s.pointerId !== pointerId) return
+    const hadOffset = s.dx !== 0
+    try {
+      if (event.currentTarget.hasPointerCapture?.(pointerId)) {
+        event.currentTarget.releasePointerCapture(pointerId)
+      }
+    } catch {
+      // Ignore if capture was already released.
+    }
+    settleBack(hadOffset)
+  }
+
+  function handleLostPointerCapture(event: ReactPointerEvent<HTMLDivElement>) {
+    const s = pointerStateRef.current
+    const pointerId = event.pointerId ?? 0
+    if (!s || s.pointerId !== pointerId) return
+    settleBack(s.dx !== 0)
   }
 
   function handleClick(event: ReactMouseEvent<HTMLDivElement>) {
@@ -92,6 +231,19 @@ export default function ProductDetailGallery({
     }
     if ((event.target as HTMLElement).closest('button')) return
     onOpenLightbox()
+  }
+
+  let mainImageStyle: CSSProperties | undefined
+  if (dragPhase === 'dragging') {
+    mainImageStyle = {
+      transform: `translate3d(${dragX}px, 0, 0)`,
+      transition: 'none',
+    }
+  } else if (dragPhase === 'settling') {
+    mainImageStyle = {
+      transform: 'translate3d(0px, 0, 0)',
+      transition: 'transform 220ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1))',
+    }
   }
 
   return (
@@ -150,15 +302,19 @@ export default function ProductDetailGallery({
             imageProps={{
               'data-testid': 'product-gallery-main',
               draggable: false,
+              style: mainImageStyle,
               className: 'w-full h-full object-contain z-[1]',
             }}
           >
-            {/* Blurred fill instead of flat letterbox bands for non-matching aspect ratios. */}
-            {images.length > 0 && (
+            {/* Blurred fill instead of flat letterbox bands on ≥md viewports.
+                Skipped on mobile (<md) to avoid decoding & compositing a duplicate
+                full-size blur-2xl bitmap on constrained mobile GPUs. */}
+            {!isMobile && images.length > 0 && (
               <img
                 src={images[activeImage] ?? images[0]}
                 alt=""
                 aria-hidden="true"
+                data-testid="product-gallery-blur-bg"
                 className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-50 pointer-events-none"
               />
             )}
@@ -172,10 +328,10 @@ export default function ProductDetailGallery({
               tabIndex={0}
               onKeyDown={handleKeyDown}
               onPointerDown={handlePointerDown}
+              onPointerMove={handlePointerMove}
               onPointerUp={handlePointerEnd}
-              onPointerCancel={() => {
-                pointerStartRef.current = null
-              }}
+              onPointerCancel={handlePointerCancel}
+              onLostPointerCapture={handleLostPointerCapture}
               onClick={handleClick}
               data-testid="product-gallery-stage"
               className="absolute inset-0 z-[2] cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-inset"

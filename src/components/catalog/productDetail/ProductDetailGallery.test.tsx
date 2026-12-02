@@ -1,0 +1,178 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import ProductDetailGallery from './ProductDetailGallery'
+
+function mockMobileMatchMedia(matches: boolean) {
+  Object.defineProperty(window, 'matchMedia', {
+    writable: true,
+    configurable: true,
+    value: vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('767px') ? matches : false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  })
+}
+
+function dispatchPointer(
+  target: Element,
+  type: 'pointerdown' | 'pointermove' | 'pointerup' | 'pointercancel' | 'lostpointercapture',
+  clientX: number,
+  clientY: number,
+  options: { pointerId?: number; isPrimary?: boolean; pointerType?: string } = {},
+) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX, clientY, button: 0 })
+  Object.defineProperties(event, {
+    pointerId: { value: options.pointerId ?? 1 },
+    isPrimary: { value: options.isPrimary ?? true },
+    pointerType: { value: options.pointerType ?? 'touch' },
+  })
+  fireEvent(target, event)
+}
+
+const IMAGES = ['https://cdn.test/1.png', 'https://cdn.test/2.png', 'https://cdn.test/3.png']
+
+describe('ProductDetailGallery mobile drag-follow and blur-bg optimization', () => {
+  const originalMatchMedia = window.matchMedia
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    Object.defineProperty(window, 'matchMedia', { value: originalMatchMedia, configurable: true, writable: true })
+    vi.restoreAllMocks()
+  })
+
+  it('omits duplicate full-size blur-2xl backdrop img on mobile (<768px) while preserving it on desktop', () => {
+    mockMobileMatchMedia(true)
+    const { unmount } = render(
+      <ProductDetailGallery
+        productName="测试商品"
+        images={IMAGES}
+        activeImage={0}
+        videoActive={false}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={vi.fn()}
+        onOpenLightbox={vi.fn()}
+      />,
+    )
+    expect(screen.queryByTestId('product-gallery-blur-bg')).toBeNull()
+    unmount()
+
+    mockMobileMatchMedia(false)
+    render(
+      <ProductDetailGallery
+        productName="测试商品"
+        images={IMAGES}
+        activeImage={0}
+        videoActive={false}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={vi.fn()}
+        onOpenLightbox={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('product-gallery-blur-bg')).toBeInTheDocument()
+  })
+
+  it('follows horizontal drag 1:1, advances on >=48px swipe, and suppresses trailing lightbox click', () => {
+    mockMobileMatchMedia(true)
+    const onMove = vi.fn()
+    const onOpenLightbox = vi.fn()
+    render(
+      <ProductDetailGallery
+        productName="测试商品"
+        images={IMAGES}
+        activeImage={0}
+        videoActive={false}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={onMove}
+        onOpenLightbox={onOpenLightbox}
+      />,
+    )
+
+    const stage = screen.getByTestId('product-gallery-stage')
+    const mainImg = screen.getByTestId('product-gallery-main')
+
+    dispatchPointer(stage, 'pointerdown', 240, 120)
+    dispatchPointer(stage, 'pointermove', 170, 122)
+    expect(mainImg.style.transform).toBe('translate3d(-70px, 0, 0)')
+
+    dispatchPointer(stage, 'pointerup', 170, 122)
+    expect(onMove).toHaveBeenCalledWith(1)
+    expect(mainImg.style.transform).toBe('')
+
+    // Trailing click after swipe must not open lightbox
+    fireEvent.click(stage)
+    expect(onOpenLightbox).not.toHaveBeenCalled()
+
+    // Plain tap opens lightbox
+    fireEvent.click(stage)
+    expect(onOpenLightbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('settles smoothly without swiping on short drag, pointercancel, or vertical scroll, and ignores secondary lostpointercapture', () => {
+    mockMobileMatchMedia(true)
+    const onMove = vi.fn()
+    render(
+      <ProductDetailGallery
+        productName="测试商品"
+        images={IMAGES}
+        activeImage={1}
+        videoActive={false}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={onMove}
+        onOpenLightbox={vi.fn()}
+      />,
+    )
+
+    const stage = screen.getByTestId('product-gallery-stage')
+    const mainImg = screen.getByTestId('product-gallery-main')
+
+    // 1. Short horizontal drag (< 48px) settles back without moving
+    dispatchPointer(stage, 'pointerdown', 200, 120)
+    dispatchPointer(stage, 'pointermove', 170, 122)
+    expect(mainImg.style.transform).toBe('translate3d(-30px, 0, 0)')
+    dispatchPointer(stage, 'pointerup', 170, 122)
+    expect(onMove).not.toHaveBeenCalled()
+    expect(mainImg.style.transition).toContain('transform 220ms')
+    act(() => {
+      vi.advanceTimersByTime(250)
+    })
+    expect(mainImg.style.transform).toBe('')
+
+    // 2. pointercancel mid-swipe (> 48px) never triggers onMove
+    dispatchPointer(stage, 'pointerdown', 240, 120)
+    dispatchPointer(stage, 'pointermove', 140, 120)
+    dispatchPointer(stage, 'pointercancel', 140, 120)
+    expect(onMove).not.toHaveBeenCalled()
+    act(() => {
+      vi.advanceTimersByTime(250)
+    })
+
+    // 3. Vertical scroll yields cleanly without horizontal transform
+    dispatchPointer(stage, 'pointerdown', 200, 100)
+    dispatchPointer(stage, 'pointermove', 205, 160)
+    expect(mainImg.style.transform).toBe('')
+    dispatchPointer(stage, 'pointerup', 260, 160)
+    expect(onMove).not.toHaveBeenCalled()
+
+    // 4. Secondary finger lostpointercapture does not cancel primary drag
+    dispatchPointer(stage, 'pointerdown', 120, 120, { pointerId: 1, isPrimary: true })
+    dispatchPointer(stage, 'pointermove', 160, 120, { pointerId: 1, isPrimary: true })
+    dispatchPointer(stage, 'lostpointercapture', 160, 120, { pointerId: 2, isPrimary: false })
+    dispatchPointer(stage, 'pointermove', 200, 120, { pointerId: 1, isPrimary: true })
+    dispatchPointer(stage, 'pointerup', 200, 120, { pointerId: 1, isPrimary: true })
+    expect(onMove).toHaveBeenCalledWith(-1)
+  })
+})

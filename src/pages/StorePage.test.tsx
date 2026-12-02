@@ -309,6 +309,15 @@ describe('StorePage list options', () => {
     fireEvent.click(screen.getByTestId('store-sort-select'))
     fireEvent.click(screen.getByRole('option', { name: '积分从低到高' }))
 
+    // Single-row mobile filter toolbar contract: chips live in the horizontal scroller,
+    // while StoreSortMenu stays pinned outside so its dropdown menu is never clipped.
+    const chipsContainer = screen.getByTestId('storefront-filter-chips')
+    const sortTrigger = screen.getByTestId('store-sort-select')
+    expect(chipsContainer.contains(screen.getByTestId('store-filter-instock'))).toBe(true)
+    expect(chipsContainer.contains(screen.getByTestId('store-filter-instant'))).toBe(true)
+    expect(chipsContainer.contains(screen.getByTestId('store-filter-affordable'))).toBe(true)
+    expect(chipsContainer.contains(sortTrigger)).toBe(false)
+
     await waitFor(() => {
       const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
       expect(productCalls.at(-1)?.[1]?.params).toMatchObject({ affordable: true, sort: 'price_asc' })

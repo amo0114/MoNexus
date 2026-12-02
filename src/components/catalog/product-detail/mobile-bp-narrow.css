@@ -36,4 +36,15 @@
     gap: 4px;
     padding-inline: 10px;
   }
+  .pm-bottom-bar.pm-bottom-bar-flow {
+    gap: 4px;
+    padding-left: max(8px, env(safe-area-inset-left));
+    padding-right: max(8px, env(safe-area-inset-right));
+  }
+  .pm-bottom-actions {
+    gap: 0;
+  }
+  .pm-bottom-bar > .pm-bottom-buy {
+    padding-inline: 12px;
+  }
 }
