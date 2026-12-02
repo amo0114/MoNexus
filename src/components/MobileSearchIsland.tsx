@@ -14,6 +14,16 @@ interface Props {
   onPresenceChange: (present: boolean) => void
 }
 
+function restoreSearchFocus(trigger: HTMLButtonElement | null, navbar: HTMLElement | null) {
+  const inlineSearch = document.querySelector<HTMLInputElement>('main input[aria-label="搜索商品"]')
+  const brand = navbar?.querySelector<HTMLButtonElement>('button[aria-label="MoNexus 首页"]')
+  for (const target of [trigger, inlineSearch, brand]) {
+    if (!target?.isConnected || target.disabled || target.closest('[hidden], [inert], [aria-hidden="true"]')) continue
+    target.focus({ preventScroll: true })
+    if (document.activeElement === target) return
+  }
+}
+
 /** Morph only a decorative surface. Content keeps its final, unscaled layout. */
 export default function MobileSearchIsland({ open, anchorRef, backdropRootRef, triggerRef, onClose, onPresenceChange }: Props) {
   const [present, setPresent] = useState(open)
@@ -43,9 +53,11 @@ export default function MobileSearchIsland({ open, anchorRef, backdropRootRef, t
     focusFrame.current = requestAnimationFrame(() => {
       const focused = document.activeElement
       if (focused && focused !== document.body) return
-      if (useAppStore.getState().modalDepth === 0) triggerRef.current?.focus({ preventScroll: true })
+      if (useAppStore.getState().modalDepth === 0) {
+        restoreSearchFocus(triggerRef.current, backdropRootRef.current)
+      }
     })
-  }, [present, triggerRef])
+  }, [present, triggerRef, backdropRootRef])
 
   useLayoutEffect(() => {
     const panel = panelRef.current

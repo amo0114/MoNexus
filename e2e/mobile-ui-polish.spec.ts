@@ -18,12 +18,17 @@ test.describe('mobile layout verification @375px', () => {
 
   test('store: 2-column compact grid + tab bar + no overflow', async ({ page }) => {
     await loginAs(page, SEED_ACCOUNTS.user)
-    // 灵动岛：搜索收纳进 navbar，点图标展开搜索卡片（含分类 chips）
-    await page.getByRole('button', { name: '搜索' }).click()
+    const trigger = page.getByRole('button', { name: '搜索', exact: true })
+    await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
+    await expect(trigger).toBeHidden()
+    await page.evaluate(() => window.scrollTo(0, 60))
+    await expect(trigger).toBeVisible()
+    await trigger.click()
     const search = page.getByPlaceholder('搜账号、卡密、教程...')
     await expect(search).toBeVisible({ timeout: 10_000 })
     await expect(page.getByTestId('navbar-shell').getByRole('button', { name: '全部', exact: true })).toBeVisible()
     await page.getByRole('button', { name: '取消搜索' }).click()
+    await page.evaluate(() => window.scrollTo(0, 0))
     await page.waitForTimeout(600)
 
     // Tab bar: 4 tabs for plain user (首页/积分/排行/我的), floating dock, 16px above safe area
@@ -93,7 +98,7 @@ test.describe('mobile layout verification @375px', () => {
 
   test('announcement center opens from tab bar as sheet', async ({ page }) => {
     await loginAs(page, SEED_ACCOUNTS.user)
-    await page.getByRole('button', { name: '搜索' }).waitFor({ timeout: 10_000 })
+    await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
     await page.getByTestId('announcement-center-mobile-trigger').click()
     const center = page.getByTestId('announcement-center')
     await expect(center).toBeVisible()
@@ -156,7 +161,7 @@ test.describe('mobile layout verification @320px', () => {
 
   test('store 2-col + no overflow at 320', async ({ page }) => {
     await loginAs(page, SEED_ACCOUNTS.user)
-    await page.getByRole('button', { name: '搜索' }).waitFor({ timeout: 10_000 })
+    await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
     await page.waitForTimeout(800)
     const cardEls = page.locator('[data-testid^="store-product-card-"]')
     await expect(cardEls.nth(1)).toBeVisible({ timeout: 10_000 })

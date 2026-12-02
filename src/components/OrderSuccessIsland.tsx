@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ChevronRight, Clock, X } from 'lucide-react'
 import { type IslandNotice, useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useMediaQuery } from '../hooks/useMediaQuery'
+import { isIslandForeground, useIslandExpiry, useIslandForeground, useIslandTimeout } from '../hooks/useIslandQueuePause'
 import HeartBurst from './ui/HeartBurst'
 import './OrderSuccessIsland.css'
 
@@ -27,7 +28,7 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
   const [focused, setFocused] = useState(false)
   const [phase, setPhase] = useState<OrderIslandPhase>('processing')
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
-  const remaining = useRef(0)
+  const foreground = useIslandForeground()
   const layerRef = useRef<HTMLDivElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
 
@@ -84,53 +85,44 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
     }
   }, [activeNotice, content, currentSessionKey, obscured, onOpenChange])
 
-  useEffect(() => {
-    if (!open || obscured || reducedMotion || phase !== 'processing' || activeNotice?.kind !== 'order_success') return
-    // The animation event normally advances at the next revolution. If CSS or
-    // the browser suppresses that event, an already accepted order must still
-    // reach its details. Never use this clock to infer a server-side success.
+  const spinFallback = useCallback(() => {
     const spinMs = parseFloat(getComputedStyle(layerRef.current!).getPropertyValue('--order-island-spin'))
-    const timer = window.setTimeout(() => setPhase('confirmed'), (Number.isFinite(spinMs) && spinMs > 0 ? spinMs : 800) * 2)
-    return () => window.clearTimeout(timer)
-  }, [activeNotice, open, obscured, phase, reducedMotion])
-
+    return (Number.isFinite(spinMs) && spinMs > 0 ? spinMs : 800) * 2
+  }, [])
+  const confirmDuration = useCallback(() => (
+    parseFloat(getComputedStyle(layerRef.current!).getPropertyValue('--order-island-confirm'))
+  ), [])
+  const presentationPaused = !open || obscured
+  const acceptedId = activeNotice?.kind === 'order_success' ? activeNotice.id : undefined
+  // The animation iteration normally advances the spinner. The fallback
+  // guarantees details for an already accepted order when that event is absent.
+  useIslandTimeout(!reducedMotion && phase === 'processing' ? acceptedId : undefined, spinFallback,
+    presentationPaused, () => setPhase('confirmed'))
+  useIslandTimeout(!reducedMotion && phase === 'confirmed' ? acceptedId : undefined, confirmDuration,
+    presentationPaused, () => setPhase('details'))
   useEffect(() => {
-    if (!open || obscured || activeNotice?.kind !== 'order_success') return
-    if (reducedMotion) {
+    if (!presentationPaused && foreground && reducedMotion && acceptedId !== undefined) {
       setPhase('details')
-      return
     }
-    if (phase !== 'confirmed') return
-    const duration = parseFloat(getComputedStyle(layerRef.current!).getPropertyValue('--order-island-confirm'))
-    const timer = window.setTimeout(() => setPhase('details'), duration)
-    return () => window.clearTimeout(timer)
-  }, [activeNotice, open, obscured, phase, reducedMotion])
+  }, [acceptedId, presentationPaused, foreground, reducedMotion])
 
-  useEffect(() => {
-    remaining.current = activeNotice?.durationMs ?? 7000
+  useLayoutEffect(() => {
     setHovered(false)
     setFocused(false)
-  }, [activeNotice?.id, activeNotice?.durationMs])
+  }, [activeNotice?.id, obscured])
+
+  useIslandExpiry(activeNotice?.id, activeNotice?.durationMs ?? 7000,
+    phase !== 'details' || presentationPaused || hovered || focused)
 
   useEffect(() => {
-    if (!activeNotice || phase !== 'details' || !open || obscured || hovered || focused) return
-    const startedAt = Date.now()
-    const timer = window.setTimeout(() => clearNotice(activeNotice.id), remaining.current)
-    return () => {
-      window.clearTimeout(timer)
-      remaining.current = Math.max(0, remaining.current - (Date.now() - startedAt))
-    }
-  }, [activeNotice, phase, open, obscured, hovered, focused, clearNotice])
-
-  useEffect(() => {
-    if (activeNotice) return
+    if (activeNotice || !content) return
     // Read the CSS clock so cleanup and the exit transition cannot drift apart.
     const duration = reducedMotion ? 0 : parseFloat(
       getComputedStyle(layerRef.current!).getPropertyValue('--order-island-close'),
     )
     const timer = window.setTimeout(() => setContent(null), duration)
     return () => window.clearTimeout(timer)
-  }, [activeNotice, reducedMotion])
+  }, [activeNotice, content, reducedMotion])
 
   const effectiveOpen = open && renderedContent !== null
   const pending = renderedContent?.type === 'info'
@@ -166,7 +158,9 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
                 <circle className="order-island-ring-track" cx="32" cy="32" r="24" />
                 <g className="order-island-spinner" onAnimationIteration={() => {
                   // Finish the current revolution only after the server accepts the order.
-                  if (activeNotice?.kind === 'order_success' && effectiveOpen && !obscured) setPhase('confirmed')
+                  if (acceptedId !== undefined && phase === 'processing' && !presentationPaused && isIslandForeground()) {
+                    setPhase('confirmed')
+                  }
                 }}>
                   <circle className="order-island-ring" cx="32" cy="32" r="24" pathLength="1" />
                 </g>

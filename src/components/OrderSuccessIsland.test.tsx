@@ -1,7 +1,7 @@
 import { act, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OrderSuccessIsland from './OrderSuccessIsland'
-import type { IslandNotice } from '../stores/appStore'
+import { type IslandNotice, useAppStore } from '../stores/appStore'
 
 const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useMediaQuery', () => ({ useMediaQuery: () => motion.reduced }))
@@ -23,6 +23,46 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); motion.reduced = false })
 
 describe('order confirmation presentation', () => {
+  it('pauses confirmation and details expiry while hidden or obscured', () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const notice = { ...success, durationMs: 2400 }
+    useAppStore.setState({ islandNotice: notice, islandQueue: [] })
+    const view = render(<OrderSuccessIsland {...callbacks} notice={notice} obscured={false} />)
+    const layer = view.container.firstChild
+    act(() => vi.advanceTimersByTime(40))
+    fireEvent.animationIteration(view.container.querySelector('.order-island-spinner')!)
+    act(() => vi.advanceTimersByTime(200))
+
+    const setVisibility = (state: DocumentVisibilityState) => {
+      visibility.mockReturnValue(state)
+      act(() => document.dispatchEvent(new Event('visibilitychange')))
+    }
+    setVisibility('hidden')
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(layer).toHaveAttribute('data-phase', 'confirmed')
+    setVisibility('visible')
+    act(() => vi.advanceTimersByTime(599))
+    expect(layer).toHaveAttribute('data-phase', 'confirmed')
+    act(() => vi.advanceTimersByTime(1))
+    expect(layer).toHaveAttribute('data-phase', 'details')
+
+    act(() => vi.advanceTimersByTime(600))
+    view.rerender(<OrderSuccessIsland {...callbacks} notice={notice} obscured />)
+    setVisibility('hidden')
+    act(() => vi.advanceTimersByTime(60_000))
+    view.rerender(<OrderSuccessIsland {...callbacks} notice={notice} obscured={false} />)
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(useAppStore.getState().islandNotice).toBe(notice)
+
+    setVisibility('visible')
+    act(() => vi.advanceTimersByTime(1799))
+    expect(useAppStore.getState().islandNotice).toBe(notice)
+    act(() => vi.advanceTimersByTime(1))
+    expect(useAppStore.getState().islandNotice).toBeNull()
+    view.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('reaches details for an accepted order even if no animation event arrives', () => {
     const { container } = render(<OrderSuccessIsland {...callbacks} notice={success} obscured={false} />)
     act(() => vi.advanceTimersByTime(40))

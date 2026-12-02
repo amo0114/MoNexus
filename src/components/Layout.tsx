@@ -53,36 +53,35 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const isMobileViewport = useIsMobileViewport()
   const { isScrolled, navCompact } = useNavbarScroll(isMobileViewport)
 
-  // 灵动岛搜索（V3）：商城页移动视口下，navbar 右侧出现搜索图标，
-  // 点击后 navbar morph 为搜索卡片（input + 分类 chips + 遮罩聚焦）。
-  // 路由变化即收起；仅商城页可触发（搜索是商城场景）。
+  // At the top of the mobile Store the inline search provides the entry.
+  // The compact navbar makes search accessible again as the page scrolls.
   const [searchOpen, setSearchOpen] = useState(false)
   const [searchPresent, setSearchPresent] = useState(false)
   useEffect(() => {
     setSearchOpen(false)
   }, [location.pathname, isMobileViewport])
   const searchEligible = isMobileViewport && location.pathname === '/'
-  const islandSearch = searchOpen && isMobileViewport && location.pathname === '/'
+  const islandSearch = searchOpen && searchEligible
   const searchBusy = searchEligible && (islandSearch || searchPresent)
 
   // 模态打开时 navbar 整体淡出：玻璃 chrome 在 overlay 的 backdrop-blur 下
   // 会变成半透隐约的脏条（用户反馈「背后的 navbar 被模糊了」）。淡出后
-  // 视觉只剩统一压暗的内容 + 弹窗；灵动岛通知同期自动降级为横幅 toast
-  // （见 appStore.showToast 的 modalDepth 分支），模态内反馈不丢失。
+  // 视觉只剩统一压暗的内容 + 弹窗；当前岛内通知暂停。
   const modalOpen = useAppStore((s) => s.modalDepth > 0)
   useEffect(() => {
     if (modalOpen) setSearchOpen(false)
   }, [modalOpen])
-  const islands = useLayoutIslands({ isMobileViewport, searchBusy, modalOpen })
+  const islands = useLayoutIslands({ isMobileViewport, searchBusy, modalOpen, pathname: location.pathname })
   const {
     orderNotice, favoriteNotice, actionNotice, quietNotice,
     actionIslandVisible, favoriteIslandVisible, orderIslandVisible, quietIslandVisible,
   } = islands
-  const hideNavbarContent = Boolean(islandSearch || quietNotice || quietIslandVisible || orderIslandVisible || favoriteIslandVisible || actionIslandVisible)
+  const noticeChrome = Boolean(!modalOpen && (quietNotice || quietIslandVisible || orderIslandVisible || favoriteIslandVisible || actionIslandVisible))
+  const hideNavbarContent = islandSearch || noticeChrome
   type ChromeMode = 'expanded' | 'compact' | 'notice' | 'search'
   const chromeMode: ChromeMode = searchBusy
     ? 'search'
-    : quietNotice || quietIslandVisible || orderIslandVisible || favoriteIslandVisible || actionIslandVisible
+    : noticeChrome
       ? 'notice'
       : navCompact
         ? 'compact'
@@ -221,6 +220,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           <NavbarActions
             isAdminPage={isAdminPage}
             isMobileViewport={isMobileViewport}
+            navCompact={navCompact}
             totalBellUnread={totalBellUnread}
             onOpenAnnouncements={() => announcementCenter.setOpen(true)}
             showCheckinEntry={showCheckinEntry}
@@ -231,7 +231,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           />
         </div>
 
-        {searchEligible && (
+        {isMobileViewport && (
           <MobileSearchIsland open={islandSearch} anchorRef={navbarShellRef} backdropRootRef={navRef} triggerRef={searchTriggerRef}
             onClose={() => setSearchOpen(false)} onPresenceChange={setSearchPresent} />
         )}
@@ -243,7 +243,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         />
         <FavoriteIsland
           notice={favoriteNotice}
-          suppressed={searchBusy || modalOpen || Boolean(orderNotice || quietNotice || actionNotice)}
+          suppressed={!isMobileViewport || searchBusy || modalOpen || Boolean(orderNotice || quietNotice || actionNotice)}
           onOpenChange={islands.setFavoriteIslandOpen}
         />
         <ActionIslandNotice

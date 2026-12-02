@@ -1,0 +1,12 @@
+# Mobile navbar and island timing (Wave 3A)
+
+The coordinating T3 implementation task relayed Owner approval for Option B and Wave 3A on 2026-12-02. Work locally on `feat/mobile-chrome-island-sync-wave3a` from `origin/develop@a4d94d04`. The task authorizes implementation, isolated verification, and local commits.
+
+- Mobile scroll uses one hysteresis state for the brand and navbar pill. It enters above 44px and exits below 20px. Desktop keeps brand thresholds above 36px and below 16px.
+- The mobile Store navbar shows its search trigger in compact mode. The inline Store input is visible at the top. Escape, Cancel and backdrop dismissal restore focus to the trigger when available, then the inline Store input or the navbar brand. Outside focus and modal focus take precedence.
+- Quiet, favorite, actionable and order islands consume their display time while the tab is visible and the navbar is usable. Backgrounding, search and modal coverage pause the clock. Explicit dismissal, replacement, session change and layout teardown clean up pending expiry. Pathname changes end brief and order notices. Layout-wide actionable feedback survives the points dock's navigation into the Profile sheet, as required by the existing quality suite. Existing order phases and action pointer/focus pauses are covered.
+- Verify the boundary and focus behavior, remaining duration and cleanup with focused Vitest tests. Run the clean install, full frontend tests, lint, build, architecture tests and checks, both named mocked Chromium specs, and Git whitespace checks under Node 22.23.1 and npm 10.9.8.
+
+Allowed files are `src/components/Layout.tsx`, `src/components/layout/{useNavbarScroll,NavbarActions,useLayoutIslands}`, `src/components/{MobileSearchIsland,OrderSuccessIsland,ActionIslandNotice,QuietIslandNotice,FavoriteIsland}`, `src/hooks/useIslandQueuePause`, `src/stores/appStore`, corresponding unit tests, and these two handoff documents. Targeted search assertions may be updated in `e2e/mobile-chrome.spec.ts`, `e2e/mobile-island-quality.spec.ts`, `e2e/mobile-ui-polish.spec.ts`, and `e2e/mobile-regression.spec.ts`.
+
+Wave 3B owns `src/styles/30-dock.css`, `src/pages/StorePage.tsx`, `src/components/store/StoreSortMenu.tsx`, `src/components/catalog/productDetail/ProductDetailGallery.tsx`, `src/components/catalog/productDetail/mobile/MobilePurchaseBar.tsx`, and the product detail CSS. Server, CI, Docker, push, PR operations and `master` are outside this authorization.

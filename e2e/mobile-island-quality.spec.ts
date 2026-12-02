@@ -33,7 +33,7 @@ async function prepare(page: Page) {
     return route.fulfill({ status: 404, json: { error: { message: 'isolated UI fixture' } } })
   })
   await page.goto('/')
-  await expect(page.getByRole('button', { name: '搜索', exact: true })).toBeVisible()
+  await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
   return { writes, errors }
 }
 
@@ -97,9 +97,19 @@ for (const width of [320, 390]) {
     test('a minute behind search/modal preserves queued results; omitted notifications stay unread in the center', async ({ page }) => {
       test.setTimeout(60_000)
       const { writes, errors } = await prepare(page)
+      const trigger = page.getByRole('button', { name: '搜索', exact: true })
+      await expect(trigger).toBeHidden()
+      await page.evaluate(() => {
+        const spacer = document.createElement('div')
+        spacer.style.height = '1000px'
+        document.body.append(spacer)
+        window.scrollTo(0, 100)
+      })
+      await expect(trigger).toBeVisible()
       await page.clock.install()
-      await page.getByRole('button', { name: '搜索', exact: true }).click()
+      await trigger.click()
       await expect(page.getByTestId('mobile-search-island')).toHaveAttribute('data-open', 'true')
+      await page.evaluate(() => window.scrollTo(0, 0))
       await notify(page, '先完成的操作')
       await page.evaluate(async modulePath => {
         const { useAppStore } = await import(modulePath)
