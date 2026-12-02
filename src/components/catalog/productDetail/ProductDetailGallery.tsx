@@ -34,7 +34,6 @@ interface ProductDetailGalleryProps {
  */
 const AXIS_LOCK_PX = 8
 const SWIPE_THRESHOLD_PX = 48
-const MAX_VISUAL_DRAG_PX = 140
 const SETTLE_DURATION_MS = 230
 
 export default function ProductDetailGallery({
@@ -82,7 +81,7 @@ export default function ProductDetailGallery({
     pointerStateRef.current = null
     setDragPhase('idle')
     setDragX(0)
-  }, [activeImage, videoActive, clearSettleTimer])
+  }, [activeImage, videoActive, isMobile, clearSettleTimer])
 
   const settleBack = useCallback(
     (hadOffset: boolean) => {
@@ -153,7 +152,9 @@ export default function ProductDetailGallery({
         return
       }
       s.axis = 'x'
-      setDragPhase('dragging')
+      if (isMobile) {
+        setDragPhase('dragging')
+      }
       try {
         event.currentTarget.setPointerCapture(pointerId)
       } catch {
@@ -162,9 +163,10 @@ export default function ProductDetailGallery({
     }
 
     if (s.axis !== 'x') return
-    const clamped = Math.max(-MAX_VISUAL_DRAG_PX, Math.min(MAX_VISUAL_DRAG_PX, dx))
-    s.dx = clamped
-    setDragX(clamped)
+    s.dx = dx
+    if (isMobile) {
+      setDragX(dx)
+    }
   }
 
   function handlePointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
@@ -183,7 +185,7 @@ export default function ProductDetailGallery({
     const deltaX = event.clientX - s.startX
     const deltaY = event.clientY - s.startY
     const wasHorizontal = s.axis === 'x'
-    const hadOffset = s.dx !== 0
+    const hadOffset = isMobile && s.dx !== 0
 
     if (hasMultipleMedia && s.axis !== 'y' && Math.abs(deltaX) >= SWIPE_THRESHOLD_PX && Math.abs(deltaX) > Math.abs(deltaY)) {
       clearSettleTimer()
@@ -195,8 +197,9 @@ export default function ProductDetailGallery({
       return
     }
 
-    if (wasHorizontal && Math.abs(deltaX) >= AXIS_LOCK_PX) {
-      // Prevent a cancelled horizontal drag from triggering lightbox click.
+    if (wasHorizontal) {
+      // Once the gesture locked into a horizontal drag, suppress the trailing
+      // click even if the pointer returned near its start before release.
       didSwipeRef.current = true
     }
     settleBack(hadOffset)
@@ -206,7 +209,7 @@ export default function ProductDetailGallery({
     const s = pointerStateRef.current
     const pointerId = event.pointerId ?? 0
     if (!s || s.pointerId !== pointerId) return
-    const hadOffset = s.dx !== 0
+    const hadOffset = isMobile && s.dx !== 0
     try {
       if (event.currentTarget.hasPointerCapture?.(pointerId)) {
         event.currentTarget.releasePointerCapture(pointerId)
@@ -221,7 +224,7 @@ export default function ProductDetailGallery({
     const s = pointerStateRef.current
     const pointerId = event.pointerId ?? 0
     if (!s || s.pointerId !== pointerId) return
-    settleBack(s.dx !== 0)
+    settleBack(isMobile && s.dx !== 0)
   }
 
   function handleClick(event: ReactMouseEvent<HTMLDivElement>) {
@@ -234,12 +237,12 @@ export default function ProductDetailGallery({
   }
 
   let mainImageStyle: CSSProperties | undefined
-  if (dragPhase === 'dragging') {
+  if (isMobile && dragPhase === 'dragging') {
     mainImageStyle = {
       transform: `translate3d(${dragX}px, 0, 0)`,
       transition: 'none',
     }
-  } else if (dragPhase === 'settling') {
+  } else if (isMobile && dragPhase === 'settling') {
     mainImageStyle = {
       transform: 'translate3d(0px, 0, 0)',
       transition: 'transform 220ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1))',

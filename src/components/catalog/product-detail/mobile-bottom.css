@@ -83,6 +83,7 @@
   .pm-bottom-summary {
     flex: 1;
     min-width: 0;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
     justify-content: center;
@@ -101,7 +102,8 @@
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    max-width: clamp(90px, 28vw, 160px);
+    min-width: 0;
+    flex: 0 1 auto;
   }
   .pm-bottom-change-btn {
     display: inline-flex;
@@ -122,8 +124,11 @@
   }
   .pm-bottom-price-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: baseline;
-    gap: 4px;
+    column-gap: 4px;
+    row-gap: 0;
+    min-width: 0;
     margin-top: 1px;
   }
   .pm-bottom-price {
@@ -131,12 +136,20 @@
     font-weight: 700;
     color: var(--color-points);
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .pm-bottom-shortfall {
     font-size: 10px;
     font-weight: 600;
     color: var(--color-warning-text);
     white-space: nowrap;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .pm-sku-sheet-list {
     margin-top: 14px;

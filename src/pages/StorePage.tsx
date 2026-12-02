@@ -953,7 +953,7 @@ export default function StorePage() {
                 </button>
               )}
             </div>
-            <div className="shrink-0 flex items-center gap-1.5">
+            <div className="shrink-0 flex items-center gap-1.5 md:contents">
               <StoreSortMenu value={effectiveListOptions.sort} onChange={(sort) => setListOptions(prev => ({ ...prev, sort }))} />
               {listFiltered && (
                 <button

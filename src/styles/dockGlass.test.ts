@@ -39,5 +39,13 @@ describe('Wave 3B mobile dock single-layer glass & purchase bar touch guards', (
     expect(confirmBlock).not.toBeNull()
     expect(confirmBlock![0]).toMatch(/min-height:\s*44px/)
     expect(confirmBlock![0]).toMatch(/border-radius:\s*12px/)
+
+    const summaryBlock = css.match(/\.pm-bottom-summary\s*\{[^}]*\}/)
+    expect(summaryBlock).not.toBeNull()
+    expect(summaryBlock![0]).toMatch(/overflow:\s*hidden/)
+
+    const priceRowBlock = css.match(/\.pm-bottom-price-row\s*\{[^}]*\}/)
+    expect(priceRowBlock).not.toBeNull()
+    expect(priceRowBlock![0]).toMatch(/flex-wrap:\s*wrap/)
   })
 })

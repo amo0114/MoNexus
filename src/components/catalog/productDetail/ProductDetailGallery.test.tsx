@@ -104,10 +104,11 @@ describe('ProductDetailGallery mobile drag-follow and blur-bg optimization', () 
     const mainImg = screen.getByTestId('product-gallery-main')
 
     dispatchPointer(stage, 'pointerdown', 240, 120)
-    dispatchPointer(stage, 'pointermove', 170, 122)
-    expect(mainImg.style.transform).toBe('translate3d(-70px, 0, 0)')
+    dispatchPointer(stage, 'pointermove', 85, 122)
+    // True 1:1 follow even beyond 140px
+    expect(mainImg.style.transform).toBe('translate3d(-155px, 0, 0)')
 
-    dispatchPointer(stage, 'pointerup', 170, 122)
+    dispatchPointer(stage, 'pointerup', 85, 122)
     expect(onMove).toHaveBeenCalledWith(1)
     expect(mainImg.style.transform).toBe('')
 
@@ -115,9 +116,52 @@ describe('ProductDetailGallery mobile drag-follow and blur-bg optimization', () 
     fireEvent.click(stage)
     expect(onOpenLightbox).not.toHaveBeenCalled()
 
+    // Dragging out 30px and returning within 2px of start still suppresses trailing lightbox click
+    dispatchPointer(stage, 'pointerdown', 200, 120)
+    dispatchPointer(stage, 'pointermove', 170, 120)
+    dispatchPointer(stage, 'pointermove', 198, 120)
+    dispatchPointer(stage, 'pointerup', 198, 120)
+    fireEvent.click(stage)
+    expect(onMove).toHaveBeenCalledTimes(1)
+    expect(onOpenLightbox).not.toHaveBeenCalled()
+
     // Plain tap opens lightbox
     fireEvent.click(stage)
     expect(onOpenLightbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not apply mobile translate3d drag-follow or settle transitions on desktop (>=768px)', () => {
+    mockMobileMatchMedia(false)
+    const onMove = vi.fn()
+    render(
+      <ProductDetailGallery
+        productName="测试商品"
+        images={IMAGES}
+        activeImage={0}
+        videoActive={false}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={onMove}
+        onOpenLightbox={vi.fn()}
+      />,
+    )
+
+    const stage = screen.getByTestId('product-gallery-stage')
+    const mainImg = screen.getByTestId('product-gallery-main')
+
+    dispatchPointer(stage, 'pointerdown', 240, 120, { pointerType: 'mouse' })
+    dispatchPointer(stage, 'pointermove', 210, 120, { pointerType: 'mouse' })
+    expect(mainImg.style.transform).toBe('')
+    dispatchPointer(stage, 'pointerup', 210, 120, { pointerType: 'mouse' })
+    expect(mainImg.style.transition).toBe('')
+    expect(onMove).not.toHaveBeenCalled()
+
+    // Desktop drag >= 48px still advances image without visual drag-follow
+    dispatchPointer(stage, 'pointerdown', 240, 120, { pointerType: 'mouse' })
+    dispatchPointer(stage, 'pointermove', 160, 120, { pointerType: 'mouse' })
+    expect(mainImg.style.transform).toBe('')
+    dispatchPointer(stage, 'pointerup', 160, 120, { pointerType: 'mouse' })
+    expect(onMove).toHaveBeenCalledWith(1)
   })
 
   it('settles smoothly without swiping on short drag, pointercancel, or vertical scroll, and ignores secondary lostpointercapture', () => {
