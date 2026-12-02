@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Bell, ChevronRight, Coins, X } from 'lucide-react'
 import { type IslandNotice, useAppStore } from '../stores/appStore'
+import { useIslandExpiry, useIslandForeground } from '../hooks/useIslandQueuePause'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import './QuietIslandNotice.css'
 import './ActionIslandNotice.css'
@@ -16,11 +17,10 @@ export default function ActionIslandNotice({ notice, suppressed, onVisibleChange
   const [content, setContent] = useState<IslandNotice | null>(null)
   const [interacting, setInteracting] = useState(false)
   const [announcement, setAnnouncement] = useState('')
-  const [foreground, setForeground] = useState(document.visibilityState === 'visible')
+  const foreground = useIslandForeground()
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const panelRef = useRef<HTMLDivElement>(null)
   const pointerInside = useRef(false)
-  const remaining = useRef(8000)
   const presented = useRef(new WeakSet<IslandNotice>())
   const open = Boolean(notice) && !suppressed
 
@@ -65,32 +65,17 @@ export default function ActionIslandNotice({ notice, suppressed, onVisibleChange
   }, [content, suppressed])
 
   useEffect(() => {
-    const update = () => setForeground(document.visibilityState === 'visible')
-    document.addEventListener('visibilitychange', update)
-    return () => document.removeEventListener('visibilitychange', update)
-  }, [])
-
-  useEffect(() => {
     if (!notice || !open || !foreground || presented.current.has(notice)) return
     presented.current.add(notice)
     notice.onPresented?.()
   }, [notice, open, foreground])
 
-  useEffect(() => {
-    remaining.current = notice?.durationMs ?? 8000
+  useLayoutEffect(() => {
     if (!notice) pointerInside.current = false
     setInteracting(pointerInside.current || Boolean(panelRef.current?.contains(document.activeElement)))
-  }, [notice?.id, notice?.durationMs])
+  }, [notice?.id])
 
-  useEffect(() => {
-    if (!notice || !open || !foreground || interacting) return
-    const start = Date.now()
-    const timer = window.setTimeout(() => useAppStore.getState().clearIslandNotice(notice.id), remaining.current)
-    return () => {
-      window.clearTimeout(timer)
-      remaining.current = Math.max(0, remaining.current - (Date.now() - start))
-    }
-  }, [notice, open, foreground, interacting])
+  useIslandExpiry(notice?.id, notice?.durationMs ?? 8000, !open || interacting)
 
   const dismiss = () => {
     if (!content) return

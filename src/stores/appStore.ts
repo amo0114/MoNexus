@@ -141,7 +141,7 @@ interface AppState {
   removeIslandActivity: (id: number) => void
   triggerIslandActivity: (activity: IslandActivity) => number | undefined
   setIslandNoticeAvailable: (available: boolean) => void
-  /** 搜索/弹窗打开时普通通知降级，带操作的活动保留并暂停展示。 */
+  /** Converts the current brief feedback to a banner. */
   demoteIslandNotice: () => void
   modalOpened: () => void
   modalClosed: () => void
@@ -289,7 +289,9 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set((state) => ({
       // A purchase owns its actionable slot until dismissed. Other feedback
       // can still appear below it without discarding the order action.
-      islandNotice: ownsIsland(state.islandNotice?.kind) ? state.islandNotice : null,
+      islandNotice: ownsIsland(state.islandNotice?.kind) || state.modalDepth > 0 || state.islandQueuePausedAt !== null
+        ? state.islandNotice
+        : null,
       toasts: [
         ...state.toasts.filter((t) => !(t.message === message && t.type === type)).slice(-(MAX_TOASTS - 1)),
         { id, message, type },

@@ -7,14 +7,16 @@ import { useAppStore } from '../stores/appStore'
 const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useMediaQuery', () => ({ useMediaQuery: () => motion.reduced }))
 
-function Host() {
+function Host({ showTrigger = true, showInline = false, hideTrigger = false } = {}) {
   const anchor = useRef<HTMLDivElement>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
   const [present, setPresent] = useState(false)
   return <div ref={anchor}>
-    <button ref={trigger} onClick={() => setOpen(true)}>打开搜索</button>
+    {showTrigger && <button ref={trigger} hidden={hideTrigger} onClick={() => setOpen(true)}>打开搜索</button>}
+    <button type="button" aria-label="MoNexus 首页">首页</button>
     <button type="button">页面按钮</button>
+    {showInline && <main><input aria-label="搜索商品" /></main>}
     <span data-testid="present">{String(present)}</span>
     <MobileSearchIsland open={open} anchorRef={anchor} backdropRootRef={anchor} triggerRef={trigger} onClose={() => setOpen(false)} onPresenceChange={setPresent} />
   </div>
@@ -96,6 +98,40 @@ it('restores focus to the trigger after a backdrop click', () => {
   act(() => vi.advanceTimersByTime(350))
   act(() => vi.advanceTimersByTime(20))
   expect(trigger).toHaveFocus()
+})
+
+it.each(['escape', 'cancel', 'backdrop'])('restores inline search focus on %s after the trigger unmounts', (dismissal) => {
+  const view = render(<Host showInline />)
+  fireEvent.click(screen.getByRole('button', { name: '打开搜索' }))
+  act(() => vi.advanceTimersByTime(40))
+  view.rerender(<Host showInline showTrigger={false} />)
+  if (dismissal === 'escape') fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  if (dismissal === 'cancel') fireEvent.click(screen.getByRole('button', { name: '取消搜索' }))
+  if (dismissal === 'backdrop') fireEvent.click(document.querySelector('.mobile-search-backdrop')!)
+  act(() => vi.advanceTimersByTime(350))
+  act(() => vi.advanceTimersToNextFrame())
+  expect(screen.getByRole('main').querySelector('input')).toHaveFocus()
+})
+
+it('restores the brand when the trigger is hidden and no inline search is available', () => {
+  const view = render(<Host />)
+  fireEvent.click(screen.getByRole('button', { name: '打开搜索' }))
+  view.rerender(<Host hideTrigger />)
+  fireEvent.keyDown(document.activeElement!, { key: 'Escape' })
+  act(() => vi.advanceTimersByTime(350))
+  act(() => vi.advanceTimersToNextFrame())
+  expect(screen.getByRole('button', { name: 'MoNexus 首页' })).toHaveFocus()
+})
+
+it('preserves outside focus even when the trigger unmounts and inline search is available', () => {
+  const view = render(<Host showInline />)
+  fireEvent.click(screen.getByRole('button', { name: '打开搜索' }))
+  view.rerender(<Host showInline showTrigger={false} />)
+  const outside = screen.getByRole('button', { name: '页面按钮' })
+  act(() => outside.focus())
+  act(() => vi.advanceTimersByTime(350))
+  act(() => vi.advanceTimersToNextFrame())
+  expect(outside).toHaveFocus()
 })
 
 it('reverses a close when reopened and cancels the obsolete exit timer', () => {

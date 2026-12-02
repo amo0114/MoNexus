@@ -1,0 +1,135 @@
+import { act, renderHook } from '@testing-library/react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { useLayoutIslands } from './useLayoutIslands'
+import { islandQueueNow, type IslandNotice, useAppStore } from '../../stores/appStore'
+import { useAuthStore } from '../../stores/authStore'
+
+const initial = { isMobileViewport: true, searchBusy: false, modalOpen: false, pathname: '/' }
+
+beforeEach(() => {
+  vi.useFakeTimers()
+  useAppStore.setState({
+    islandNotice: null, islandQueue: [], islandNoticeAvailable: false,
+    islandQueuePausedAt: null, islandQueuePausedMs: 0, toasts: [], modalDepth: 0,
+  })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
+
+const advance = (ms: number) => act(() => vi.advanceTimersByTime(ms))
+
+it.each(['general', 'favorite'] as const)('keeps the remaining time for a %s notice across hidden and obscured intervals', (kind) => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const view = renderHook(useLayoutIslands, { initialProps: initial })
+  const notice: IslandNotice = { id: 1, kind, type: 'success', message: '已完成' }
+  const show = () => {
+    const islands = view.result.current
+    if (kind === 'favorite') islands.setFavoriteIslandOpen(true)
+    else islands.setQuietIslandOpen(true)
+  }
+  act(() => useAppStore.setState({ islandNotice: notice }))
+  expect(vi.getTimerCount()).toBe(0)
+  act(show)
+  advance(600)
+
+  visibility.mockReturnValue('hidden')
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  expect(vi.getTimerCount()).toBe(0)
+  advance(60_000)
+  view.rerender({ ...initial, searchBusy: true })
+  visibility.mockReturnValue('visible')
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  advance(60_000)
+  view.rerender({ ...initial, modalOpen: true })
+  act(() => {
+    useAppStore.getState().modalOpened()
+    useAppStore.getState().showToast('弹窗内反馈')
+    useAppStore.getState().modalClosed()
+  })
+  advance(60_000)
+  expect(useAppStore.getState().islandNotice).toBe(notice)
+  expect(useAppStore.getState().toasts.map((toast) => toast.message)).toEqual(['弹窗内反馈'])
+
+  view.rerender(initial)
+  advance(1799)
+  expect(useAppStore.getState().islandNotice).toBe(notice)
+  advance(1)
+  expect(useAppStore.getState().islandNotice).toBeNull()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('expires a desktop favorite after its remaining foreground time without changing desktop chrome', () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const desktop = { ...initial, isMobileViewport: false }
+  const view = renderHook(useLayoutIslands, { initialProps: desktop })
+  const notice: IslandNotice = { id: 1, kind: 'favorite', type: 'success', message: '已收藏' }
+  act(() => useAppStore.setState({ islandNotice: notice }))
+  expect(vi.getTimerCount()).toBe(0)
+
+  act(() => view.result.current.setFavoriteIslandOpen(true))
+  expect(view.result.current.favoriteIslandVisible).toBe(false)
+  advance(600)
+
+  visibility.mockReturnValue('hidden')
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  expect(vi.getTimerCount()).toBe(0)
+  advance(60_000)
+  view.rerender({ ...desktop, modalOpen: true })
+  visibility.mockReturnValue('visible')
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  advance(60_000)
+  expect(useAppStore.getState().islandNotice).toBe(notice)
+
+  view.rerender(desktop)
+  advance(1799)
+  expect(useAppStore.getState().islandNotice).toBe(notice)
+  advance(1)
+  expect(useAppStore.getState().islandNotice).toBeNull()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('cancels brief expiry on dismissal, route or session change, and unmount', () => {
+  const view = renderHook(useLayoutIslands, { initialProps: initial })
+  const show = (id: number) => act(() => {
+    useAppStore.setState({ islandNotice: { id, type: 'success', message: '已完成' } })
+    view.result.current.setQuietIslandOpen(true)
+  })
+
+  show(1)
+  expect(vi.getTimerCount()).toBe(1)
+  act(() => view.result.current.clearIslandNotice(1))
+  expect(vi.getTimerCount()).toBe(0)
+
+  show(2)
+  view.rerender({ ...initial, pathname: '/profile' })
+  expect(useAppStore.getState().islandNotice).toBeNull()
+  expect(vi.getTimerCount()).toBe(0)
+
+  show(4)
+  expect(vi.getTimerCount()).toBe(1)
+  act(() => useAuthStore.setState((state) => ({ authEpoch: state.authEpoch + 1 })))
+  expect(useAppStore.getState().islandNotice).toBeNull()
+  advance(0)
+  expect(vi.getTimerCount()).toBe(0)
+
+  show(5)
+  expect(vi.getTimerCount()).toBe(1)
+  view.unmount()
+  expect(vi.getTimerCount()).toBe(0)
+  expect(useAppStore.getState().islandNotice).toBeNull()
+})
+
+it('preserves actionable feedback and its queue across a navigation into a modal', () => {
+  const view = renderHook(useLayoutIslands, { initialProps: initial })
+  const active: IslandNotice = { id: 1, kind: 'notification', type: 'info', message: '已完成' }
+  const queued: IslandNotice = { ...active, id: 2, expiresAt: islandQueueNow(useAppStore.getState()) + 30_000 }
+  act(() => useAppStore.setState({ islandNotice: active, islandQueue: [queued] }))
+  view.rerender({ ...initial, pathname: '/profile', modalOpen: true })
+  advance(60_000)
+  expect(useAppStore.getState().islandNotice).toBe(active)
+  act(() => useAppStore.getState().clearIslandNotice(active.id))
+  expect(useAppStore.getState().islandNotice).toBe(queued)
+})

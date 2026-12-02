@@ -56,10 +56,11 @@ async function mockDashboardApi(page: Page) {
 async function expectTouchTargets(
   page: Page,
   path: string,
-  opts: { ready: Locator; tab?: string; role?: 'button' | 'tab' },
+  opts: { ready: Locator; tab?: string; role?: 'button' | 'tab'; beforeTab?: () => Promise<void> },
 ) {
   await page.goto(path, { waitUntil: 'domcontentloaded' })
   if (opts.tab) {
+    await opts.beforeTab?.()
     await page.getByRole(opts.role ?? 'button', { name: opts.tab, exact: true }).click()
   }
   await expect(opts.ready).toBeVisible({ timeout: 10_000 })
@@ -175,9 +176,16 @@ test.describe('mobile 320px', () => {
     await mockDashboardApi(page)
     await loginAs(page, SEED_ACCOUNTS.merchant)
 
-    // V3 灵动岛：商城搜索收纳进 navbar——先点岛内「搜索」展开搜索卡片
     await dismissMobileEmailReminder(page)
-    await expectTouchTargets(page, '/', { tab: '搜索', ready: page.getByPlaceholder('搜账号、卡密、教程...') })
+    await expectTouchTargets(page, '/', {
+      tab: '搜索',
+      ready: page.getByTestId('mobile-search-island').getByRole('textbox', { name: '搜索商品' }),
+      beforeTab: async () => {
+        await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
+        await expect(page.getByRole('button', { name: '搜索', exact: true })).toBeHidden()
+        await page.evaluate(() => window.scrollTo(0, 60))
+      },
+    })
     // 商家后台：默认 dashboard tab + 商品/订单两个含行内操作的子 tab
     await expectTouchTargets(page, '/merchant', { ready: page.getByText('数据概览') })
     await expectTouchTargets(page, '/merchant', {
