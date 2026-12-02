@@ -8,7 +8,17 @@
   4. `7cec443c1b8ab779f3135b6629af62935c218e6e` — `fix(mobile): address Wave 2B R1 findings for portal stacking, exit-mode freeze, keyboard viewport, and swipe edge cases`
   5. `18ffb69a66a561a79f6ffb060c3a101fc97a74e0` — `docs(handoff): update Wave 2B handoff for Round 1 review fixes`
   6. `2d28da601932b08ceda34480ae626b4cfdbc7b8a` — `fix(mobile): address Wave 2B R2 findings for checkin handoff, uncoordinated sheet resize, reopen sync, and mid-entrance close`
-- **Status**: All Round 1 and Round 2 review findings fixed with regression tests and fresh build; ready for Round 3 independent re-review. Nothing pushed; no PR created.
+  7. `ca5780c1553b0b77f5a98bef112fed9c91e4773a` — `docs(handoff): update Wave 2B handoff for Round 2 review fixes`
+  8. `a0ea93a674f3d99730ca8899e67e066eac2084b3` — `fix(mobile): capture sheet entrance interrupt offset only on committed close and reset on desktop-to-mobile resize`
+- **Status**: All Round 1, Round 2, and Round 3 review findings fixed with regression tests and fresh build; ready for Round 4 independent re-review. Nothing pushed; no PR created.
+
+## Round 3 Review Fixes (`a0ea93a6`)
+
+1. **[P2] Right-click on backdrop during `slideUp` leaves stale `--sheet-drag-y` (`Dialog.tsx`, `SideSheet.tsx`, `AdminNav.tsx`, `useSheetSwipeDismiss.ts`)**:
+   - Removed eager `--sheet-drag-y` writes from `onPointerDownOutside` / `onEscapeKeyDown` / close button clicks.
+   - `captureSheetEntranceInterruptOffset` now runs **exclusively** on committed close (`data-state="closed"` in `MutationObserver` for `DialogContent`, `open: true -> false` in `useLayoutEffect` for `SideSheet` & `AdminNav`), passing `slideUpStartedAtRef.current` (cleared on `slideUp` `onAnimationEnd`). Rejected outside interactions (right-click, `locked`, prevented close) never touch `--sheet-drag-y`.
+2. **[P2] Controlled close after desktop-to-mobile resize jumps upward (`Dialog.tsx`, `SideSheet.tsx`, `AdminNav.tsx`)**:
+   - Tracked `slideUpStartedAtRef` from both `isMobile` transitions (`false -> true`) and `onAnimationStart` (`animationName === 'slideUp'`), and cleared it on `onAnimationEnd` (`animationName === 'slideUp'`) or desktop switch, so controlled `open=false` mid-`slideUp` after resizing `800px -> 390px` computes the live `slideUp` offset cleanly.
 
 ## Round 2 Review Fixes (`2d28da60`)
 
@@ -45,14 +55,14 @@
 
 | Command | Commit | Exit | Result |
 | --- | --- | --- | --- |
-| `npx vitest run src/hooks/useMobileVisualViewport.test.ts src/hooks/useSheetSwipeDismiss.test.tsx src/components/ui/Dialog.motion.test.tsx src/styles/mobileSheetMotion.test.ts src/styles/tailwindVarOpacity.test.ts` | `2d28da60` | 0 | 5/5 files, 26/26 tests passed |
-| `npm run lint` | `2d28da60` | 0 | 0 errors, 63 pre-existing warnings outside touched files |
-| `npm run build` | `2d28da60` | 0 | Built cleanly (verified updated CSS bundle) |
-| `npm run test:architecture && npm run check:architecture` | `2d28da60` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `git diff --check` | `2d28da60` | 0 | Clean |
-| `npm test` | `7cec443c` | 0 | 259/259 files, 2,093/2,093 tests passed |
+| `npx vitest run src/hooks/useMobileVisualViewport.test.ts src/hooks/useSheetSwipeDismiss.test.tsx src/components/ui/Dialog.motion.test.tsx src/styles/mobileSheetMotion.test.ts src/styles/tailwindVarOpacity.test.ts` | `a0ea93a6` | 0 | 5/5 files, 28/28 tests passed |
+| `npm run lint` | `a0ea93a6` | 0 | 0 errors, 63 pre-existing warnings outside touched files |
+| `npm run build` | `a0ea93a6` | 0 | Built cleanly |
+| `npm run test:architecture && npm run check:architecture` | `a0ea93a6` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `git diff --check` | `a0ea93a6` | 0 | Clean |
+| `npm test` | `ca5780c1` (R3 review) / `7cec443c` | 0 | 259/259 files, 2,095/2,095 tests passed |
 
 ## Not Yet Run
-- Full `npm test` on `2d28da60` (all 5 touched/contract test files 26/26 + `lint` + `build` + architecture checks ran on `2d28da60`; full 259-file suite ran on `7cec443c`).
+- Full `npm test` on `a0ea93a6` (all 5 touched/contract test files 28/28 + `lint` + `build` + architecture checks ran on `a0ea93a6`).
 - Full browser/Playwright E2E suite (deferred to integrated Wave 2 PR with `run-e2e` CI).
-- Round 3 independent re-review (next step).
+- Round 4 independent re-review (next step).
