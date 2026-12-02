@@ -144,6 +144,16 @@ export default function ProductDetailGallery({
     const dx = event.clientX - s.startX
     const dy = event.clientY - s.startY
 
+    if (!isMobile) {
+      // Preserve desktop's release-displacement swipe semantics (no vertical
+      // axis lock), while still recording horizontal drag intent so dragging
+      // out and returning near the start suppresses the trailing lightbox click.
+      if (Math.abs(dx) >= AXIS_LOCK_PX && Math.abs(dx) >= Math.abs(dy)) {
+        s.axis = 'x'
+      }
+      return
+    }
+
     if (s.axis === 'pending') {
       if (Math.abs(dx) < AXIS_LOCK_PX && Math.abs(dy) < AXIS_LOCK_PX) return
       if (Math.abs(dy) > Math.abs(dx)) {
@@ -152,9 +162,7 @@ export default function ProductDetailGallery({
         return
       }
       s.axis = 'x'
-      if (isMobile) {
-        setDragPhase('dragging')
-      }
+      setDragPhase('dragging')
       try {
         event.currentTarget.setPointerCapture(pointerId)
       } catch {
@@ -164,9 +172,7 @@ export default function ProductDetailGallery({
 
     if (s.axis !== 'x') return
     s.dx = dx
-    if (isMobile) {
-      setDragX(dx)
-    }
+    setDragX(dx)
   }
 
   function handlePointerEnd(event: ReactPointerEvent<HTMLDivElement>) {

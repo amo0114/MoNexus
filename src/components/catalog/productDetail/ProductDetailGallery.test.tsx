@@ -162,6 +162,45 @@ describe('ProductDetailGallery mobile drag-follow and blur-bg optimization', () 
     expect(mainImg.style.transform).toBe('')
     dispatchPointer(stage, 'pointerup', 160, 120, { pointerType: 'mouse' })
     expect(onMove).toHaveBeenCalledWith(1)
+
+    // Desktop drag that starts slightly vertical (-3, +12) before moving horizontally (-60, +12)
+    // preserves release-displacement swipe semantics: advances image and suppresses lightbox click
+    const onOpenLightbox = vi.fn()
+    render(
+      <ProductDetailGallery
+        productName="测试商品2"
+        images={IMAGES}
+        activeImage={0}
+        videoActive={false}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={onMove}
+        onOpenLightbox={onOpenLightbox}
+      />,
+    )
+    const stages = screen.getAllByTestId('product-gallery-stage')
+    const stage2 = stages[1]
+    const mainImgs = screen.getAllByTestId('product-gallery-main')
+    const mainImg2 = mainImgs[1]
+
+    dispatchPointer(stage2, 'pointerdown', 240, 120, { pointerType: 'mouse' })
+    dispatchPointer(stage2, 'pointermove', 237, 132, { pointerType: 'mouse' })
+    dispatchPointer(stage2, 'pointermove', 180, 132, { pointerType: 'mouse' })
+    expect(mainImg2.style.transform).toBe('')
+    dispatchPointer(stage2, 'pointerup', 180, 132, { pointerType: 'mouse' })
+    fireEvent.click(stage2)
+    expect(onMove).toHaveBeenCalledTimes(2)
+    expect(onMove).toHaveBeenLastCalledWith(1)
+    expect(onOpenLightbox).not.toHaveBeenCalled()
+
+    // Desktop drag out 30px and return within 2px still suppresses trailing lightbox click
+    dispatchPointer(stage2, 'pointerdown', 240, 120, { pointerType: 'mouse' })
+    dispatchPointer(stage2, 'pointermove', 210, 120, { pointerType: 'mouse' })
+    dispatchPointer(stage2, 'pointermove', 238, 120, { pointerType: 'mouse' })
+    dispatchPointer(stage2, 'pointerup', 238, 120, { pointerType: 'mouse' })
+    fireEvent.click(stage2)
+    expect(onMove).toHaveBeenCalledTimes(2)
+    expect(onOpenLightbox).not.toHaveBeenCalled()
   })
 
   it('settles smoothly without swiping on short drag, pointercancel, or vertical scroll, and ignores secondary lostpointercapture', () => {
