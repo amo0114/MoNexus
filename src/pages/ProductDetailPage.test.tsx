@@ -310,6 +310,16 @@ describe('ProductDetailPage createOrder term fields', () => {
     expect(screen.queryByTestId('purchase-modal')).toBeNull()
   })
 
+  it('keeps all checkout recovery actions at least 44px tall', async () => {
+    createOrder.mockRejectedValueOnce(new Error('connection lost'))
+    renderPage()
+    await submitCheckout()
+    const recovery = await screen.findByRole('dialog', { name: '兑换结果待确认' })
+    for (const name of ['用原单安全重试', '查看我的订单', '已核对订单，放弃原请求']) {
+      expect(within(recovery).getByRole('button', { name })).toHaveClass('min-h-11')
+    }
+  })
+
   it('keeps the original key when a replay is rejected before the idempotency lookup', async () => {
     createOrder
       .mockRejectedValueOnce(new Error('connection lost'))

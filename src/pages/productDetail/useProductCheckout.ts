@@ -69,6 +69,7 @@ export function useProductCheckout({
   const [purchaseModalScope, setPurchaseModalScope] = useState<{
     sessionKey: string
     productRouteId: string | undefined
+    awaitedIdempotencyKey?: string
   } | null>(null)
   const [purchasingAttempt, setPurchasingAttempt] = useState<{ id: number; sessionKey: string } | null>(null)
   const purchaseAttemptSeqRef = useRef(0)
@@ -81,6 +82,8 @@ export function useProductCheckout({
     && purchaseModalScope !== null
     && purchaseModalScope.sessionKey === currentOrderSessionKey
     && purchaseModalScope.productRouteId === routeId
+    && (purchaseModalScope.awaitedIdempotencyKey === undefined
+      || purchaseModalScope.awaitedIdempotencyKey === pendingIntent?.request.idempotencyKey)
   const purchasing =
     currentOrderSessionKey !== null
     && purchasingAttempt !== null
@@ -107,11 +110,23 @@ export function useProductCheckout({
   }, [routeId, currentOrderSessionKey])
 
   function openPurchase(sessionKey: string) {
-    setPurchaseModalScope({ sessionKey, productRouteId: routeId })
+    setPurchaseModalScope({
+      sessionKey,
+      productRouteId: routeId,
+      // A dialog opened to follow a running request closes as soon as that intent is removed.
+      awaitedIdempotencyKey: pendingIntent?.status === 'submitting' ? pendingIntent.request.idempotencyKey : undefined,
+    })
   }
 
   function closePurchase() {
     setPurchaseModalScope(null)
+  }
+
+  function releaseAwaitedIntent(intent: CheckoutIntent) {
+    // A retry or abandonment initiated here can transition this dialog back to a preview.
+    setPurchaseModalScope(scope => scope?.awaitedIdempotencyKey === intent.request.idempotencyKey
+      ? { ...scope, awaitedIdempotencyKey: undefined }
+      : scope)
   }
 
   async function submitPurchase(
@@ -150,7 +165,9 @@ export function useProductCheckout({
       return
     }
     const intent = updateCheckoutIntent(pendingIntent, 'submitting')
-    if (intent) return sendPurchase(intent, verificationPassword, true)
+    if (!intent) return
+    releaseAwaitedIntent(intent)
+    return sendPurchase(intent, verificationPassword, true)
   }
 
   function viewOrdersFromRecovery() {
@@ -160,7 +177,9 @@ export function useProductCheckout({
   }
 
   function abandonPurchase() {
-    if (pendingIntent && pendingIntent.status !== 'submitting') updateCheckoutIntent(pendingIntent, 'clear')
+    if (!pendingIntent || pendingIntent.status === 'submitting') return
+    releaseAwaitedIntent(pendingIntent)
+    updateCheckoutIntent(pendingIntent, 'clear')
   }
 
   async function sendPurchase(
@@ -210,6 +229,8 @@ export function useProductCheckout({
           provisionPending: Boolean(data.provisionPending),
         })
         setPurchaseModalScope(null)
+      } else if (!isMobileViewport) {
+        showToast('兑换成功，可在我的订单查看', 'success')
       }
       if (isMobileViewport) {
         const productName = data.productName || product?.name

@@ -15,6 +15,7 @@ export interface CheckoutIntent {
   request: OrderRequest
   requiresVerification: boolean
   startedAt: number
+  startedWallAt: number
   status: IntentStatus
 }
 
@@ -65,6 +66,7 @@ export function beginCheckoutIntent(
     request: { ...JSON.parse(fingerprint) as Omit<OrderRequest, 'idempotencyKey'>, idempotencyKey },
     requiresVerification,
     startedAt: performance.now(),
+    startedWallAt: Date.now(),
     status: 'submitting',
   }
   useCheckoutIntents.setState({ intents: new Map(intents).set(key, intent) })
@@ -72,7 +74,10 @@ export function beginCheckoutIntent(
 }
 
 export function checkoutIntentExpired(intent: CheckoutIntent) {
-  return intent.status === 'expired' || performance.now() - intent.startedAt >= REPLAY_WINDOW_MS
+  // The wall clock covers sleep. The monotonic clock covers backward clock changes.
+  return intent.status === 'expired'
+    || Date.now() - intent.startedWallAt >= REPLAY_WINDOW_MS
+    || performance.now() - intent.startedAt >= REPLAY_WINDOW_MS
 }
 
 export function updateCheckoutIntent(intent: CheckoutIntent, status: IntentStatus | 'clear') {

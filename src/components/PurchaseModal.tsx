@@ -295,11 +295,11 @@ export default function PurchaseModal({
               </label>
             )}
             {!expired && (
-              <button type="submit" className="btn-cta" disabled={pending || (recovery.requiresVerification && !verifyPassword)}>
+              <button type="submit" className="btn-cta min-h-11" disabled={pending || (recovery.requiresVerification && !verifyPassword)}>
                 用原单安全重试
               </button>
             )}
-            <button type="button" className="btn-secondary" onClick={recovery.onViewOrders}>查看我的订单</button>
+            <button type="button" className="btn-secondary min-h-11" onClick={recovery.onViewOrders}>查看我的订单</button>
             {!pending && (
               <button type="button" className="min-h-11 text-sm underline" onClick={() => {
                 setVerifyPassword('')
