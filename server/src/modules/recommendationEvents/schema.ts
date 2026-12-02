@@ -1,6 +1,6 @@
 import { z } from 'zod'
 export const eventBatchSchema = z.object({
-  listToken: z.string().min(1).max(4096), visitorId: z.string().uuid(),
+  listToken: z.string().min(1).max(4096), visitorId: z.guid(),
   events: z.array(z.object({ type: z.enum(['impression', 'click']), productId: z.number().int().positive() }).strict()).min(1).max(12),
 }).strict()
 export type EventBatch = z.infer<typeof eventBatchSchema>

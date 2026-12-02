@@ -20,8 +20,7 @@ function amountField(field: string) {
     }
     return value
   }, z.string({
-    required_error: `${field} is required`,
-    invalid_type_error: `${field} must be a decimal string`,
+    error: issue => issue.input === undefined ? `${field} is required` : `${field} must be a decimal string`,
   }).superRefine((value, ctx) => {
     if (value.startsWith('-')) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, message: BACKTEST_ERROR_CODES.NEGATIVE_AMOUNT })

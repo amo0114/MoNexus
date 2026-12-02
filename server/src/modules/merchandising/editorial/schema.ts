@@ -1,12 +1,13 @@
 import { z } from 'zod'
+import { offsetDateTimeSchema } from '../../../lib/schemaFormats.js'
 
 export const editorialPlacementSchema = z.enum(['store_editorial', 'category_editorial'])
 
 export const createEditorialSchema = z.object({
   productId: z.number().int().positive(),
   placement: editorialPlacementSchema,
-  startsAt: z.string().datetime({ offset: true }),
-  endsAt: z.string().datetime({ offset: true }),
+  startsAt: offsetDateTimeSchema,
+  endsAt: offsetDateTimeSchema,
   sortWeight: z.number().int().min(-100_000).max(100_000).default(0),
   publicReason: z.string().trim().max(120).nullable().optional(),
   internalReason: z.string().trim().min(1).max(500),
@@ -14,8 +15,8 @@ export const createEditorialSchema = z.object({
 
 export const updateEditorialSchema = z.object({
   placement: editorialPlacementSchema.optional(),
-  startsAt: z.string().datetime({ offset: true }).optional(),
-  endsAt: z.string().datetime({ offset: true }).optional(),
+  startsAt: offsetDateTimeSchema.optional(),
+  endsAt: offsetDateTimeSchema.optional(),
   sortWeight: z.number().int().min(-100_000).max(100_000).optional(),
   publicReason: z.string().trim().max(120).nullable().optional(),
   internalReason: z.string().trim().min(1).max(500).optional(),

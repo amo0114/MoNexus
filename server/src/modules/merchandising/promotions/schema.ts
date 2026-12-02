@@ -12,13 +12,14 @@
 // CHK-PROMO-001).
 
 import { z } from 'zod'
+import { offsetDateTimeSchema } from '../../../lib/schemaFormats.js'
 import { PACKAGE_BOUNDS, PACKAGE_STATUS_VALUES } from './constants.js'
 
-export const createPackageSchema = z.object({
+const packageFieldsSchema = z.object({
   code: z.string().trim().min(1, '套餐编码不能为空').max(64, '套餐编码过长'),
   label: z.string().trim().min(1, '套餐名称不能为空').max(PACKAGE_BOUNDS.labelMax, '套餐名称过长'),
   placement: z.enum(['store_home_sponsored', 'category_sponsored'], {
-    errorMap: () => ({ message: 'placement 必须是受支持的推广展位' }),
+    error: 'placement 必须是受支持的推广展位',
   }),
   durationDays: z
     .number()
@@ -29,16 +30,21 @@ export const createPackageSchema = z.object({
     .number()
     .int('积分必须是整数')
     .positive('积分必须大于 0'),
-  description: z.string().trim().max(PACKAGE_BOUNDS.descriptionMax, '描述过长').default(''),
-  sortOrder: z.number().int().min(PACKAGE_BOUNDS.sortOrderMin).max(PACKAGE_BOUNDS.sortOrderMax).default(0),
+  description: z.string().trim().max(PACKAGE_BOUNDS.descriptionMax, '描述过长'),
+  sortOrder: z.number().int().min(PACKAGE_BOUNDS.sortOrderMin).max(PACKAGE_BOUNDS.sortOrderMax),
+})
+
+export const createPackageSchema = packageFieldsSchema.extend({
+  description: packageFieldsSchema.shape.description.default(''),
+  sortOrder: packageFieldsSchema.shape.sortOrder.default(0),
 }).strict()
 
 export type CreatePackageInput = z.infer<typeof createPackageSchema>
 
-export const updatePackageSchema = createPackageSchema
+export const updatePackageSchema = packageFieldsSchema
   .omit({ code: true }) // code immutable（D-MERCH-09 snapshot 契约）
   .extend({
-    status: z.enum(PACKAGE_STATUS_VALUES, { errorMap: () => ({ message: 'status 必须是 active 或 inactive' }) }),
+    status: z.enum(PACKAGE_STATUS_VALUES, { error: 'status 必须是 active 或 inactive' }),
   })
   .partial()
   .strict()
@@ -56,7 +62,7 @@ export type ListPackagesQuery = z.infer<typeof listPackagesQuerySchema>
 
 /** ISO-8601 datetime（可为 null / 省略）。null 与省略都规范为 null（§11）。 */
 const optionalIsoDate = z
-  .union([z.string().datetime({ offset: true }), z.null()])
+  .union([offsetDateTimeSchema, z.null()])
   .optional()
   .transform(v => (v === undefined ? null : v))
 

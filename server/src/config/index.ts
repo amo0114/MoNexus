@@ -1,5 +1,6 @@
 import 'dotenv/config'
 import { z } from 'zod'
+import { urlSchema } from '../lib/schemaFormats.js'
 import {
   evaluateRechargeConfigGates,
   isParseFailure,
@@ -50,7 +51,7 @@ function realtimeBooleanEnvSchema() {
 const optionalUrlEnvSchema = z.preprocess(value => {
   if (value === undefined || value === '') return undefined
   return value
-}, z.string().url().optional())
+}, urlSchema.optional())
 
 const optionalStringEnvSchema = z.preprocess(value => {
   if (value === undefined || value === '') return undefined
@@ -60,7 +61,7 @@ const optionalStringEnvSchema = z.preprocess(value => {
 const redisUrlEnvSchema = z.preprocess(value => {
   if (value === undefined || value === '') return undefined
   return value
-}, z.string().url().default('redis://localhost:6379'))
+}, urlSchema.default('redis://localhost:6379'))
 
 const optionalEmailEnvSchema = z.preprocess(value => {
   if (value === undefined || value === '') return undefined
@@ -172,11 +173,11 @@ function hmacKeyReusesOtherSecret(
 const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   PORT: z.coerce.number().int().positive().default(3000),
-  DATABASE_URL: z.string().url().refine(value => value.startsWith('postgresql://') || value.startsWith('postgres://'), {
+  DATABASE_URL: urlSchema.refine(value => value.startsWith('postgresql://') || value.startsWith('postgres://'), {
     message: 'DATABASE_URL must be a PostgreSQL connection string',
   }),
   JWT_SECRET: z.string().min(32, 'JWT_SECRET must be at least 32 characters'),
-  FRONTEND_ORIGIN: z.string().url(),
+  FRONTEND_ORIGIN: urlSchema,
   COOKIE_SECURE: booleanEnvSchema.default(false),
   MFA_ENCRYPTION_KEY: optionalStringEnvSchema,
   RECOMMENDATION_EVENT_HMAC_KEY: optionalStringEnvSchema,
@@ -211,12 +212,12 @@ const envSchema = z.object({
   // --- Object storage (P0-C). All optional: when any are missing the
   // server falls back to an in-memory adapter that's only safe for dev
   // and tests. Production validation below enforces all-or-nothing.
-  STORAGE_ENDPOINT: z.string().url().optional(),
+  STORAGE_ENDPOINT: urlSchema.optional(),
   STORAGE_REGION: z.string().optional(),
   STORAGE_BUCKET: z.string().min(1).optional(),
   STORAGE_ACCESS_KEY: z.string().min(1).optional(),
   STORAGE_SECRET_KEY: z.string().min(1).optional(),
-  STORAGE_PUBLIC_URL_BASE: z.string().url().optional(),
+  STORAGE_PUBLIC_URL_BASE: urlSchema.optional(),
   STORAGE_FORCE_PATH_STYLE: booleanEnvSchema.default(true),
 
   // --- P5 受控文件交付的私有桶。与公开图片桶（STORAGE_BUCKET，anonymous
@@ -224,7 +225,7 @@ const envSchema = z.object({
   // DELIVERY_STORAGE_PUBLIC_ENDPOINT（浏览器可达域名，SigV4 把 Host 算进
   // 签名，两者必须一致）。未配置时回落 memory 适配器（仅 dev/test 安全）。
   DELIVERY_STORAGE_BUCKET: z.string().min(1).optional(),
-  DELIVERY_STORAGE_PUBLIC_ENDPOINT: z.string().url().optional(),
+  DELIVERY_STORAGE_PUBLIC_ENDPOINT: urlSchema.optional(),
 
   // --- SPEC-STORAGE-001：对象存储控制台（覆盖层）。底座仍由 STORAGE_* 提供。
   STORAGE_UI_CONFIG_ENABLED: booleanEnvSchema.default(true),

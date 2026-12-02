@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { offsetDateTimeSchema } from '../../lib/schemaFormats.js'
 import { HttpError } from '../../lib/httpError.js'
 
 const safeText = (label: string, min: number, max: number) => z.string().trim()
@@ -20,7 +21,7 @@ export const createValuePolicyGovernanceSchema = z.object({
   version: z.number().int().positive(),
   referenceAtomicPerPointNumerator: positiveAtomic,
   referenceAtomicPerPointDenominator: positiveAtomic,
-  effectiveAt: z.string().datetime({ offset: true }),
+  effectiveAt: offsetDateTimeSchema,
   d02DecisionRecordRef: recordRef,
   d02DecisionRecordSha256: sha256,
   d03DecisionRecordRef: recordRef,

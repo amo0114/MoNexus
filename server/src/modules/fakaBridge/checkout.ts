@@ -25,7 +25,7 @@ type Prepared =
 type Target = { email: string; sku: string; paidReset?: { accountLinkId: string } }
 
 const stableAccountInputSchema = z.object({
-  xboardAccountLinkId: z.string().uuid().optional(),
+  xboardAccountLinkId: z.guid().optional(),
   expectedXboardTargetVersion: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 })
 

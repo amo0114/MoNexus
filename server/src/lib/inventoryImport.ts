@@ -256,7 +256,7 @@ export function assertConfirmableInventoryAnalysis(
 export const inventoryImportPayloadSchema = z.object({
   text: z.string().max(INVENTORY_IMPORT_MAX_TOTAL_LENGTH).optional(),
   items: z.array(z.string().max(INVENTORY_IMPORT_MAX_ITEM_LENGTH))
-    .max(INVENTORY_IMPORT_MAX_ROWS)
+    .max(INVENTORY_IMPORT_MAX_ROWS, `单次最多导入 ${INVENTORY_IMPORT_MAX_ROWS} 条库存`)
     .optional(),
 }).superRefine((payload, ctx) => {
   if (typeof payload.text !== 'string' && !Array.isArray(payload.items)) {
@@ -268,7 +268,7 @@ export const inventoryImportPayloadSchema = z.object({
   if (rows.length > INVENTORY_IMPORT_MAX_ROWS) {
     ctx.addIssue({
       code: z.ZodIssueCode.too_big,
-      type: 'array',
+      origin: 'array',
       maximum: INVENTORY_IMPORT_MAX_ROWS,
       inclusive: true,
       path: ['items'],
@@ -280,7 +280,7 @@ export const inventoryImportPayloadSchema = z.object({
   if (totalLength > INVENTORY_IMPORT_MAX_TOTAL_LENGTH) {
     ctx.addIssue({
       code: z.ZodIssueCode.too_big,
-      type: 'string',
+      origin: 'string',
       maximum: INVENTORY_IMPORT_MAX_TOTAL_LENGTH,
       inclusive: true,
       message: `单次库存内容总长度不能超过 ${INVENTORY_IMPORT_MAX_TOTAL_LENGTH} 个字符`,

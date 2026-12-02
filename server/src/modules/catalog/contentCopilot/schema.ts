@@ -5,6 +5,7 @@ import { CONTENT_FIELDS, MAX_SOURCE_NOTES } from './constants.js'
 // key at all; `.strict()` turns any attempt into a 400.
 const targetFieldsSchema = z.array(z.enum(CONTENT_FIELDS))
   .min(1, 'targetFields 不能为空')
+  .max(CONTENT_FIELDS.length, 'targetFields 不能重复')
   .refine(fields => new Set(fields).size === fields.length, 'targetFields 不能重复')
 
 export const merchantContentSuggestionSchema = z.object({

@@ -1,5 +1,6 @@
 import { createPrivateKey, createPublicKey, X509Certificate } from 'node:crypto'
 import { z } from 'zod'
+import { urlSchema } from '../../../lib/schemaFormats.js'
 import { config } from '../../../config/index.js'
 import { getPlatformCurrencyLimits } from '../../../lib/minorAmounts.js'
 import { paymentProviderUnavailable } from '../../../lib/httpError.js'
@@ -39,7 +40,7 @@ export const paymentSettingsSchema = z.discriminatedUnion('provider', [
   z.object({ provider: z.literal('paypal'), mode, merchantId: id, clientId: id, payeeEmail: z.string().email().max(320).optional() }).strict(),
   z.object({ provider: z.literal('wechat_pay'), mode: z.literal('live'), mchid: id, appid: id, merchantSerialNo: id, platformSerialNo: id }).strict(),
   z.object({ provider: z.literal('alipay'), mode, appId: id, sellerId: id }).strict(),
-  z.object({ provider: z.literal('vmqfox'), mode: z.literal('live'), merchantId: id, baseUrl: z.string().url().max(2048),
+  z.object({ provider: z.literal('vmqfox'), mode: z.literal('live'), merchantId: id, baseUrl: urlSchema.max(2048),
     maxAmountMinor: z.string().regex(/^[1-9][0-9]{0,8}$/), requestTimeoutMs: z.number().int().min(1000).max(30000) }).strict(),
 ])
 export const paymentCredentialsSchema = z.discriminatedUnion('provider', [

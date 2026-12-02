@@ -18,7 +18,7 @@ import { isValidCalendarDate, parseAndValidateStrictRefundDate } from '../../lib
 export { parseAndValidateStrictRefundDate }
 
 export const adminUuidParamSchema = z.object({
-  id: z.string().uuid('必须是 UUID'),
+  id: z.guid('必须是 UUID'),
 })
 
 export const adminListOrdersQuerySchema = z.object({
@@ -227,7 +227,7 @@ export const adminResolveReconcileSchema = z.object({
 })
 
 export const adminListReconItemsQuerySchema = z.object({
-  runId: z.string().uuid().optional(),
+  runId: z.guid().optional(),
   status: z.enum(RECONCILIATION_ITEM_STATUSES).optional(),
   mismatchType: z.enum(RECONCILIATION_MISMATCH_TYPES).optional(),
   page: z.coerce.number().int().positive().default(1),

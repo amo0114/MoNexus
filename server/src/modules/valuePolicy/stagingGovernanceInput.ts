@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { offsetDateTimeSchema } from '../../lib/schemaFormats.js'
 
 export const STAGING_D02_RECORD_REF = 'controlled-archive://value-policy-decisions/20260818-owner-directive/d02-100pts-per-cny-v1.json'
 export const STAGING_D02_RECORD_SHA256 = '02a0d6642fec6cf542805d20970eb9d489dae8180775bc719349d1153867a998'
@@ -23,7 +24,7 @@ export const stagingGovernanceInputSchema = z.object({
   policy: z.object({
     id: policyIdSchema,
     version: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-    effectiveAt: z.string().datetime({ offset: true }),
+    effectiveAt: offsetDateTimeSchema,
   }).strict(),
 }).strict().superRefine((value, context) => {
   if (value.maker.email === value.checker.email) {

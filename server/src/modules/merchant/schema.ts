@@ -76,13 +76,13 @@ const merchantProductFieldsSchema = z.object({
   // new writes should use `categoryId` (exactly one of the two is required on
   // create, enforced by assertExactlyOneCategoryInput).
   type: productTypeSchema.optional(),
-  icon: productIconSchema.default('package'),
+  icon: productIconSchema,
   imageUrl: productImageItemSchema.optional(),
   images: productImagesSchema.optional(),
   price: productPriceSchema,
   originalPrice: productPriceSchema.optional(),
   isHot: z.boolean().default(false),
-  deliveryMode: productDeliveryModeSchema.default('instant_inventory'),
+  deliveryMode: productDeliveryModeSchema,
   stockMode: productStockModeSchema.optional(),
   stock: z.number().int().min(0).max(1_000_000).optional(),
   fixedContent: z.string().trim().min(1).max(5000).optional(),
@@ -148,6 +148,8 @@ const merchantDraftProductFieldsSchema = merchantProductFieldsSchema.omit({
 // 稳定 400 FIELD_NOT_WRITABLE，绝不落库、不进 DTO。
 export const createMerchantProductSchema = markNotWritableFields(
   merchantDraftProductFieldsSchema.extend({
+    icon: productIconSchema.default('package'),
+    deliveryMode: productDeliveryModeSchema.default('instant_inventory'),
     // B_CAT (D-CAT-09): explicit categoryId for new writes.
     categoryId: z.number().int().positive().optional(),
     primaryOfferName: z.string().trim().min(1, '默认规格名称不能为空').max(50).optional(),
@@ -263,7 +265,7 @@ export const deliverFulfillmentSchema = z.object({
   deliveryContent: z.string().trim().max(5000).optional(),
   // P4b：按规格交付字段模板提交的字段值（与 deliveryContent 二选一；
   // 逐字段的必填/限长由服务层按模板校验）。
-  structuredValues: z.record(z.string().max(2000)).optional(),
+  structuredValues: z.record(z.string(), z.string().max(2000)).optional(),
   // P5：交付附件（可与文本/结构化并存；纯文本订单允许仅附件交付）。
   attachmentFileId: z.number().int().positive().optional(),
   publicNote: z.string().trim().max(1000).optional(),

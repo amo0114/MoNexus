@@ -9,10 +9,10 @@ export const createPortableBackupSchema = z.object({
 export const importPortableBackupSchema = z.object({
   passphrase,
   confirmation: z.literal('RESTORE_PORTABLE_BACKUP', {
-    errorMap: () => ({ message: '请输入 RESTORE_PORTABLE_BACKUP 以确认导入' }),
+    error: '请输入 RESTORE_PORTABLE_BACKUP 以确认导入',
   }),
 }).strict()
 
 export const portableBackupIdParamSchema = z.object({
-  id: z.string().uuid('备份任务标识无效'),
+  id: z.guid('备份任务标识无效'),
 })

@@ -1,13 +1,14 @@
 import { z } from 'zod'
+import { urlSchema } from '../../lib/schemaFormats.js'
 import { STORAGE_PROVIDER_TYPES } from '../../lib/storage/providerPresets.js'
 
 const publicConfigSchema = z.object({
-  endpoint: z.string().url(),
+  endpoint: urlSchema,
   region: z.string().min(1).max(64).default('us-east-1'),
   publicBucket: z.string().min(1).max(128),
   privateBucket: z.string().min(1).max(128),
-  publicUrlBase: z.string().url().optional().or(z.literal('')).transform(v => (v ? v : undefined)),
-  deliveryPublicEndpoint: z.string().url().optional().or(z.literal('')).transform(v => (v ? v : undefined)),
+  publicUrlBase: urlSchema.optional().or(z.literal('')).transform(v => (v ? v : undefined)),
+  deliveryPublicEndpoint: urlSchema.optional().or(z.literal('')).transform(v => (v ? v : undefined)),
   forcePathStyle: z.boolean().default(true),
 })
 
