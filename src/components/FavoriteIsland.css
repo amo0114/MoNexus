@@ -15,9 +15,9 @@
 .favorite-island-layer[data-open='true'] {
   opacity: 1;
   pointer-events: auto;
-  /* Start opacity fade at 80ms so the button is strictly visible (opacity > 0)
-     well before FavoriteIsland enables interaction at 160ms. */
-  transition: opacity 200ms ease-in-out 80ms;
+  /* Complete opacity fade by 90ms so both the heart and its :focus-visible ring are
+     strictly at opacity 1 (full >=3:1 contrast) before interaction enables at 160ms. */
+  transition: opacity 90ms ease-out 0ms;
 }
 
 .favorite-island-feedback {

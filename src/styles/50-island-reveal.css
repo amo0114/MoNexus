@@ -16,7 +16,7 @@
   --di-fg-muted: #4b5563;
   --di-chip-fg: #374151;
   --di-chip-fg-hover: #111827;
-  --di-grabber: rgb(17 24 39 / 22%);
+  --di-grabber: #6b7280;
   --di-shadow: 0 12px 32px -8px rgb(17 24 39 / 16%), 0 2px 8px -2px rgb(17 24 39 / 7%), inset 0 1px 0 rgb(255 255 255 / 92%);
   --di-shadow-compact: 0 10px 26px -6px rgb(17 24 39 / 14%), 0 2px 6px -2px rgb(17 24 39 / 6%), inset 0 1px 0 rgb(255 255 255 / 92%);
   --di-error: #dc2626;
@@ -54,7 +54,7 @@
   --di-fg-muted: #4b5462;
   --di-chip-fg: #3b424d;
   --di-chip-fg-hover: #1a1e24;
-  --di-grabber: rgb(26 30 36 / 22%);
+  --di-grabber: #68707c;
   --di-shadow: 0 12px 32px -8px rgb(26 30 36 / 16%), 0 2px 8px -2px rgb(26 30 36 / 7%), inset 0 1px 0 rgb(255 255 255 / 92%);
   --di-shadow-compact: 0 10px 26px -6px rgb(26 30 36 / 14%), 0 2px 6px -2px rgb(26 30 36 / 6%), inset 0 1px 0 rgb(255 255 255 / 92%);
   --di-error: #dc2626;
@@ -87,7 +87,7 @@
   --di-fg-muted: #6b472b;
   --di-chip-fg: #5c3a21;
   --di-chip-fg-hover: #3e2412;
-  --di-grabber: rgb(93 58 31 / 24%);
+  --di-grabber: #856146;
   --di-shadow: 0 12px 32px -8px rgb(93 58 31 / 15%), 0 2px 8px -2px rgb(93 58 31 / 7%), inset 0 1px 0 rgb(255 255 255 / 95%);
   --di-shadow-compact: 0 10px 26px -6px rgb(93 58 31 / 13%), 0 2px 6px -2px rgb(93 58 31 / 6%), inset 0 1px 0 rgb(255 255 255 / 95%);
   --di-error: #b91c1c;
@@ -122,7 +122,7 @@
   --di-fg-muted: rgb(255 255 255 / 72%);
   --di-chip-fg: rgb(255 255 255 / 88%);
   --di-chip-fg-hover: #ffffff;
-  --di-grabber: rgb(255 255 255 / 26%);
+  --di-grabber: #8e8e93;
   --di-shadow: 0 16px 40px -6px rgb(0 0 0 / 68%), 0 0 0 1px rgb(255 255 255 / 6%);
   --di-shadow-compact: 0 12px 32px -6px rgb(0 0 0 / 62%), 0 0 0 1px rgb(255 255 255 / 6%);
   --di-error: #ff453a;

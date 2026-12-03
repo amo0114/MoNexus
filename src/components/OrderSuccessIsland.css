@@ -165,7 +165,7 @@
   opacity: 1;
   visibility: visible;
   transform: translateY(0);
-  transition: opacity 250ms ease-in-out 100ms, transform 350ms var(--resize-ease) 100ms, visibility 0s;
+  transition: opacity 180ms ease-out 100ms, transform 320ms var(--resize-ease) 100ms, visibility 0s;
 }
 
 .order-island-layer[data-obscured='true'],
@@ -280,7 +280,9 @@
 .order-island-layer[data-open='true'][data-phase='details'] .order-island-footer {
   opacity: 1;
   transform: translateY(0);
-  transition: opacity 250ms ease-in-out 140ms, transform 350ms var(--resize-ease) 140ms;
+  /* Complete opacity fade by 280ms so the CTA is strictly at opacity 1 (full WCAG AA contrast)
+     well before OrderSuccessIsland enables detail controls at 380ms. */
+  transition: opacity 180ms ease-out 100ms, transform 320ms var(--resize-ease) 100ms;
 }
 
 .order-island-footer > span {

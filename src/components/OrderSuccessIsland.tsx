@@ -12,9 +12,9 @@ import './OrderSuccessIsland.css'
 export type OrderIslandPhase = 'processing' | 'confirmed' | 'details'
 
 const EXIT_FADE_MS = 120
-// Enable detail buttons once the 100ms-delayed opacity fade completes (350ms) and
-// the resizing shell has expanded past both controls' hit areas.
-const DETAILS_INTERACTIVE_DELAY_MS = 350
+// Enable detail buttons only after both the panel/footer opacity fades complete (280ms)
+// and the resizing shell has expanded past both controls' hit areas.
+const DETAILS_INTERACTIVE_DELAY_MS = 380
 
 interface Props {
   notice: IslandNotice | null

@@ -165,7 +165,7 @@ describe('order confirmation presentation', () => {
     expect(container.firstChild).toHaveAttribute('data-phase', 'details')
     expect(container.querySelector('.order-island-dismiss')).toBeDisabled()
     expect(container.querySelector('.order-island-action')).toBeDisabled()
-    act(() => vi.advanceTimersByTime(349))
+    act(() => vi.advanceTimersByTime(379))
     expect(container.querySelector('.order-island-dismiss')).toBeDisabled()
     act(() => vi.advanceTimersByTime(1))
     expect(container.querySelector('.order-island-dismiss')).toBeEnabled()
