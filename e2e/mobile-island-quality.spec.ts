@@ -134,7 +134,9 @@ for (const width of [320, 390]) {
       })
       await expect(trigger).toBeVisible()
       await page.clock.install()
-      await trigger.click()
+      // Keep the scroll offset that makes the compact navbar trigger available.
+      await trigger.evaluate((button: HTMLButtonElement) => button.focus({ preventScroll: true }))
+      await page.keyboard.press('Enter')
       await expect(page.getByTestId('mobile-search-island')).toHaveAttribute('data-open', 'true')
       await page.evaluate(() => window.scrollTo(0, 0))
       await notify(page, '先完成的操作')
