@@ -8,9 +8,9 @@
   --color-toast-success: var(--di-success, #30d158);
   --color-toast-info: var(--di-info, #0a84ff);
   width: fit-content;
-  min-width: min(calc(100vw - 3rem), 11rem);
-  max-width: min(calc(100vw - 2rem), 21rem);
-  min-height: 44px;
+  min-width: min(calc(100vw - 32px), 11rem);
+  max-width: min(calc(100vw - 24px), 21rem);
+  min-height: 45px;
   padding: 6px 14px 6px 10px;
   border-radius: 9999px;
   color: var(--di-fg, #ffffff);

@@ -156,4 +156,28 @@ describe('order confirmation presentation', () => {
     expect(container.querySelector('.order-island-panel')).toBeNull()
     expect(onOpenChange).toHaveBeenLastCalledWith(false)
   })
+
+  it('keeps detail buttons disabled until the shell finishes expanding, except under reduced motion', () => {
+    const { container, unmount } = render(<OrderSuccessIsland {...callbacks} notice={success} obscured={false} />)
+    act(() => vi.advanceTimersByTime(40))
+    fireEvent.animationIteration(container.querySelector('.order-island-spinner')!)
+    act(() => vi.advanceTimersByTime(800))
+    expect(container.firstChild).toHaveAttribute('data-phase', 'details')
+    expect(container.querySelector('.order-island-dismiss')).toBeDisabled()
+    expect(container.querySelector('.order-island-action')).toBeDisabled()
+    act(() => vi.advanceTimersByTime(349))
+    expect(container.querySelector('.order-island-dismiss')).toBeDisabled()
+    act(() => vi.advanceTimersByTime(1))
+    expect(container.querySelector('.order-island-dismiss')).toBeEnabled()
+    expect(container.querySelector('.order-island-action')).toBeEnabled()
+    unmount()
+
+    motion.reduced = true
+    const reducedView = render(<OrderSuccessIsland {...callbacks} notice={success} obscured={false} />)
+    act(() => vi.advanceTimersByTime(40))
+    expect(reducedView.container.firstChild).toHaveAttribute('data-phase', 'details')
+    expect(reducedView.container.querySelector('.order-island-dismiss')).toBeEnabled()
+    expect(reducedView.container.querySelector('.order-island-action')).toBeEnabled()
+    reducedView.unmount()
+  })
 })

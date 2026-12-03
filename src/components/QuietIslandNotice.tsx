@@ -86,7 +86,7 @@ export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVis
         onInteractingChange?.(true)
       }}
       onBlurCapture={() => onInteractingChange?.(hovered.current)}
-      className="quiet-island-layer absolute inset-0 flex items-center justify-center"
+      className="quiet-island-layer absolute inset-0 flex items-start justify-center"
       data-open={open}
       aria-hidden={!open}
       style={{ '--quiet-island-close': `${EXIT_MS}ms` } as CSSProperties}

@@ -90,6 +90,7 @@
   gap: 10px;
   padding: 6px 6px 6px 10px;
   min-width: 0;
+  min-height: 0;
 }
 
 .feedback-island-layer--search .feedback-island-row {
@@ -139,7 +140,8 @@
 }
 
 .feedback-island-layer--search .feedback-island-body {
-  max-height: min(24dvh, 9rem);
+  /* Keep strictly below search panel max-height (200px) minus row padding (12px) and border (2px) so max scroll never clips the last line. */
+  max-height: min(24dvh, 184px);
   padding-block: 6px;
   font-size: 0.8125rem;
   color: var(--color-text);
@@ -149,8 +151,9 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 44px;
-  min-height: 44px;
+  /* 1px buffer keeps Chromium's animated boundingBox >= 44.0px under float32 translate rounding. */
+  min-width: 45px;
+  min-height: 45px;
   flex-shrink: 0;
   border: none;
   border-radius: 9999px;

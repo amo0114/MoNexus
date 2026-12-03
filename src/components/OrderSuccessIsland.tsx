@@ -12,6 +12,9 @@ import './OrderSuccessIsland.css'
 export type OrderIslandPhase = 'processing' | 'confirmed' | 'details'
 
 const EXIT_FADE_MS = 120
+// Enable detail buttons once the 100ms-delayed opacity fade completes (350ms) and
+// the resizing shell has expanded past both controls' hit areas.
+const DETAILS_INTERACTIVE_DELAY_MS = 350
 
 interface Props {
   notice: IslandNotice | null
@@ -30,6 +33,7 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [phase, setPhase] = useState<OrderIslandPhase>('processing')
+  const [detailsInteractive, setDetailsInteractive] = useState(false)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const foreground = useIslandForeground()
   const layerRef = useRef<HTMLDivElement>(null)
@@ -142,6 +146,20 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
   const effectiveOpen = open && !obscured && renderedContent !== null
   const pending = renderedContent?.type === 'info'
   const detailsVisible = effectiveOpen && phase === 'details'
+
+  useLayoutEffect(() => {
+    if (!detailsVisible) {
+      setDetailsInteractive(false)
+      return
+    }
+    if (reducedMotion) {
+      setDetailsInteractive(true)
+      return
+    }
+    setDetailsInteractive(false)
+    const timer = window.setTimeout(() => setDetailsInteractive(true), DETAILS_INTERACTIVE_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [detailsVisible, reducedMotion, renderedContent?.id])
   const announcement = useFeedbackAnnouncement(activeNotice,
     acceptedId !== undefined
       ? [activeNotice?.title, activeNotice?.subtitle].filter(Boolean).join('，')
@@ -217,8 +235,8 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
                 type="button"
                 className="order-island-dismiss"
                 aria-label={renderedContent.payload?.renewal ? '收起续费提示' : '收起兑换提示'}
-                tabIndex={detailsVisible ? 0 : -1}
-                disabled={!detailsVisible}
+                tabIndex={detailsInteractive ? 0 : -1}
+                disabled={!detailsInteractive}
                 onClick={() => clearNotice(renderedContent.id)}
               >
                 <span className="order-island-dismiss-chip" aria-hidden="true">
@@ -232,8 +250,8 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
                 type="button"
                 className="order-island-action"
                 data-testid="order-success-island"
-                tabIndex={detailsVisible ? 0 : -1}
-                disabled={!detailsVisible}
+                tabIndex={detailsInteractive ? 0 : -1}
+                disabled={!detailsInteractive}
                 onClick={() => {
                   if (useAppStore.getState().islandNotice?.id !== renderedContent.id) return
                   if (

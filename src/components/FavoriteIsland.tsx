@@ -7,6 +7,9 @@ import HeartBurst from './ui/HeartBurst'
 import './FavoriteIsland.css'
 
 const EXIT_MS = 120
+// Matches .favorite-island-layer[data-open='true'] opacity delay so the dismiss button
+// is enabled only once the shell has expanded and the heart begins fading in.
+const INTERACTIVE_DELAY_MS = 160
 
 interface Props {
   notice: IslandNotice | null
@@ -18,17 +21,20 @@ export default function FavoriteIsland({ notice, onOpenChange, suppressed = fals
   const clearNotice = useAppStore((state) => state.clearIslandNotice)
   const [content, setContent] = useState<IslandNotice | null>(null)
   const [open, setOpen] = useState(false)
+  const [interactive, setInteractive] = useState(false)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
   useLayoutEffect(() => {
     if (suppressed) {
       setContent(null)
       setOpen(false)
+      setInteractive(false)
       onOpenChange(false)
       return
     }
     if (!notice) {
       setOpen(false)
+      setInteractive(false)
       const finishExit = () => {
         setContent(null)
         onOpenChange(false)
@@ -42,16 +48,24 @@ export default function FavoriteIsland({ notice, onOpenChange, suppressed = fals
       return () => window.clearTimeout(timer)
     }
     setContent(notice)
+    setInteractive(false)
     let nextFrame = 0
+    let interactiveTimer = 0
     const frame = requestAnimationFrame(() => {
       nextFrame = requestAnimationFrame(() => {
         setOpen(true)
         onOpenChange(true)
+        if (reducedMotion) {
+          setInteractive(true)
+        } else {
+          interactiveTimer = window.setTimeout(() => setInteractive(true), INTERACTIVE_DELAY_MS)
+        }
       })
     })
     return () => {
       cancelAnimationFrame(frame)
       cancelAnimationFrame(nextFrame)
+      window.clearTimeout(interactiveTimer)
     }
   }, [notice, suppressed, reducedMotion, onOpenChange])
 
@@ -67,8 +81,8 @@ export default function FavoriteIsland({ notice, onOpenChange, suppressed = fals
           data-testid="favorite-island"
           data-liked={liked}
           className="favorite-island-feedback"
-          tabIndex={open ? 0 : -1}
-          disabled={!open}
+          tabIndex={interactive ? 0 : -1}
+          disabled={!interactive}
           aria-label={`${content.title}，关闭提示`}
           onClick={() => clearNotice(content.id)}
           onKeyDown={(event) => { if (event.key === 'Escape') clearNotice(content.id) }}
