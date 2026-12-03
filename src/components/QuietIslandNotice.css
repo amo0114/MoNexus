@@ -28,7 +28,7 @@
 }
 
 .quiet-island-copy {
-  animation: quietIslandCopyIn 220ms 40ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: quietIslandCopyIn 220ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .quiet-island-copy-badge {
@@ -75,14 +75,13 @@
   }
 }
 
+/* Keep copy opacity at 1 (surface drives the 0 -> 1 fade) so pill content is never invisible while clickable. */
 @keyframes quietIslandCopyIn {
   from {
-    opacity: 0;
-    filter: blur(4px);
-    transform: scale(0.95);
+    filter: blur(3px);
+    transform: scale(0.96);
   }
   to {
-    opacity: 1;
     filter: blur(0);
     transform: scale(1);
   }

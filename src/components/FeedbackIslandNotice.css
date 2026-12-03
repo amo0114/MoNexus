@@ -77,7 +77,7 @@
 }
 
 .feedback-island-panel--entering .feedback-island-row {
-  animation: feedbackIslandRowIn 220ms 40ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: feedbackIslandRowIn 220ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .feedback-island-layer[data-open='false'] .feedback-island-panel {
@@ -247,13 +247,12 @@
   }
 }
 
+/* Keep row opacity at 1 (panel drives the 0 -> 1 fade) so the enabled dismiss button is never invisible while clickable. */
 @keyframes feedbackIslandRowIn {
   from {
-    opacity: 0;
-    filter: blur(4px);
+    filter: blur(3px);
   }
   to {
-    opacity: 1;
     filter: blur(0);
   }
 }
