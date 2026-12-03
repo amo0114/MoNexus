@@ -9,7 +9,12 @@
   5. `1eef200c2ee41e288333718a8ab48c42d860fff0` — `fix(mobile): set touch-action none on short navbar body and avoid StrictMode unmount flicker`
   6. `3d40b681aef9e92d61c11cf881db21cad97c3fba` — `docs(handoff): update Wave 4B handoff after Round 2 fixes`
   7. `1e40570daa3c41b4b050801fcfc98f7907693bec` — `fix(mobile): keep touch-scroll pause across pointercancel, detect ancestor unmount via isConnected, and key live-region updates by notice ID`
-- **Status**: All 3 Round 3 findings fixed with Vitest (14/14) and real Chromium CDP touch-scroll-hold verification; ready for Round 4 independent re-review by GPT. Nothing pushed; no PR created.
+  8. `5c6137121b71db6cac149eb3fe38646bb0956437` — `docs(handoff): update Wave 4B handoff after Round 3 fixes`
+  9. `c3716973470ff4a0c12eabd088970de84e4cc6a4` — `fix(mobile): track panel-scoped touch identifiers so outside touches do not stall expiry`
+- **Status**: Round 4 [P2] finding fixed with multi-touch regression coverage (14/14 Vitest, 0 new lint warnings, `tsc --noEmit` passed); ready for Round 5 independent re-review by GPT. Nothing pushed; no PR created.
+
+## Round 4 Review Fix (`c3716973`)
+1. **[P2] Outside touch keeps expiry paused (`FeedbackIslandNotice.tsx`)**: Replaced document-wide `ev.touches.length > 0` check with a panel-scoped `activeTouchIdsRef` set populated from `onTouchStart`'s `changedTouches` and pruned on `touchend`/`touchcancel`. Lifting the panel touch while an outside touch stays active now emits `onInteractingChange(false)` immediately. Added unit coverage in `FeedbackIslandNotice.test.tsx`.
 
 ## Round 3 Review Fixes (`1e40570d`)
 1. **[P2] Ancestor `<section>` unmount under StrictMode (`FeedbackIslandNotice.tsx`)**: Checked `sentinel.isConnected` (when connected at setup) instead of `sentinel.parentNode !== null` in the unmount cleanup so removing an ancestor element emits `false` for both visibility and interaction while StrictMode's synthetic mount cleanup still emits `[true]` only.
@@ -36,14 +41,13 @@
 ## Verification (Node `v22.23.1`, npm `10.9.8`)
 | Command | Commit | Exit | Result |
 | --- | --- | ---: | --- |
-| `npm test -- src/components/FeedbackIslandNotice.test.tsx src/styles/tailwindVarOpacity.test.ts` | `1e40570d` | 0 | 2/2 files, 14/14 tests passed |
-| `npm run lint` | `1e40570d` | 0 | 0 errors, 63 pre-existing warnings |
-| `npm run build` | `1e40570d` | 0 | `tsc -b && vite build` passed |
-| `npm run test:architecture && npm run check:architecture` | `1e40570d` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `git diff --check origin/develop` | `1e40570d` | 0 | Clean |
+| `npm test -- src/components/FeedbackIslandNotice.test.tsx src/styles/tailwindVarOpacity.test.ts` | `c3716973` | 0 | 2/2 files, 14/14 tests passed |
+| `npm run lint` | `c3716973` | 0 | 0 errors, 63 pre-existing warnings |
+| `./node_modules/.bin/tsc --noEmit` | `c3716973` | 0 | Passed |
+| `git diff --check origin/develop` | `c3716973` | 0 | Clean |
+| `npm run build && npm run test:architecture && npm run check:architecture` | `1e40570d` | 0 | Passed (22/22 architecture tests) |
 | Headless Chromium CDP touch scroll-hold probe (`390×844`) | `1e40570d` | 0 | `scrollTop: 87`, `pointercancel` fired while `interactingLog` stayed `[true]` until `touchend:0` -> `[true, false]` |
-| Headless Chromium CDP short-body touch swipe probe (`390×844`) | `1eef200c` | 0 | `shortTA: "none"`, 44px upward touch swipe completed with zero `pointercancel` |
 
 ## Not Yet Run
 - Full `npm test`, browser E2E (`mobile-chrome`, `mobile-island-quality`, real `有用` rejection), and GitHub Actions `CI OK` (covered in Wave 4A integration & final Wave 4 PR).
-- Round 4 independent re-review by GPT (next step).
+- Round 5 independent re-review by GPT (next step).
