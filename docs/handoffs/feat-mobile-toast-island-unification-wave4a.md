@@ -8,7 +8,7 @@
 
 ## Implemented behavior
 
-- Below 768px the navbar uses a compact pill for short ordinary feedback and the Wave 4B expanded renderer for long, warning, and error feedback. Urgent feedback interrupts lower-priority islands without displacing action or order state. A FIFO backlog retains three pending urgent items and evicts the oldest lowest-priority item on overflow.
+- Below 768px the navbar uses a compact pill for short ordinary feedback and the Wave 4B expanded renderer for long, warning, and error feedback. Urgent feedback interrupts lower-priority islands without displacing action or order state. Up to three urgent items wait behind the active notice. Errors precede warnings, and each tone preserves arrival order. Overflow evicts the oldest item at the lowest pending priority.
 - Mobile search owns active warning and error feedback. Ordinary feedback waits for search to exit. Events retain their announcement and remaining-time state across hosts. Feedback dismissal returns focus when the feedback held it.
 - The Radix portal coordinator gives the topmost live Content the Toast region, including the shared Dialog and SideSheet and all ten direct consumers. During overlay-only exit, feedback waits. Desktop and standalone mobile pages use the app-level Toast outside modals. Merchant support uses the same coordinator with its centered card.
 - Chromium verified the own-review rejection over the email reminder, search focus and exit, the 120/130/140 dialog stack and overlay handoff, support email copy and FAQ navigation, standalone login, and the 767/768px boundary with desktop favorite and checkout.
@@ -61,4 +61,30 @@ npm test -- \
   src/pages/merchant/ProductCreateWizard.test.tsx
 ```
 
-Independent review and GitHub Actions `CI OK` remain pending. The local suite used mocked API responses.
+## Round 1 review fixes
+
+Independent review of `a508a253..c64fea21` returned `REQUEST_CHANGES`. The four fixes are in `d5658cb6632c00e6be1b8fd75e790b9f9ac65c43`.
+
+- The urgent queue prioritizes errors and preserves FIFO within each tone. The queue tests cover dismissal and new arrivals during an error backlog, warning preemption, deduplication, and overflow with warnings or errors pending.
+- Quiet feedback clears interaction state when exit finishes and on unmount, so a notice after a hovered dismissal expires at 2.4s. A unit test checks that swapping the interaction callback during exit leaves the timer in place.
+- Dialog Toast sits above the lightbox header and close control. Chromium opens the real product lightbox and verifies that a pointer dismissal closes the Toast while the lightbox stays open.
+- Navbar default content stays inert until expanded feedback finishes its exit. The nickname error regression checks the state immediately before and after the 220ms boundary.
+
+The first Chromium run on `d5658cb6` exited 1 with 22 passed and one timeout. At 320px, Playwright scrolled the compact search trigger into view and the trigger detached. The fixture now uses keyboard activation with focus that preserves the scroll offset. That test-only change is in `43b6604c3c4cfcacbec38c03ba525fb428ff9d6e`.
+
+### Round 1 verification
+
+All npm commands used Node `v22.23.1` and npm `10.9.8`. Both verified revisions had clean worktrees. Chromium used isolated Vite on port 5192 and mocked APIs. The server has stopped.
+
+| Command | Exit code | Result | Revision |
+| --- | ---: | --- | --- |
+| Focused `npm test` command above | 0 | 262 tests across 27 files | `d5658cb6` |
+| `npm test` | 0 | 2,149 tests across 269 files | `d5658cb6` |
+| `npm run lint` | 0 | 0 errors and 63 warnings | `d5658cb6` |
+| `npm run build` | 0 | TypeScript and Vite passed. Vite transformed 2,624 modules and reported the chunk-size warning. | `d5658cb6` |
+| `npm run test:architecture && npm run check:architecture` | 0 and 0 | 22 tests passed. Compose environment coverage, architecture boundaries, and OpenAPI references passed. | `d5658cb6` |
+| `npm run e2e:mobile-island -- e2e/mobile-chrome.spec.ts e2e/mobile-island-quality.spec.ts e2e/mobile-island-merchant-final.spec.ts` | 0 | 23 Chromium tests across 3 specs | `43b6604c` |
+| `git status --short` and `git diff --check a508a253..HEAD` | 0 and 0 | Empty output | Handoff commit |
+| `git diff --name-only a508a253..HEAD` | 0 | Zero Wave 4B files in the diff | Handoff commit |
+
+Independent re-review and GitHub Actions `CI OK` remain pending.
