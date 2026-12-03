@@ -637,5 +637,18 @@ describe('FeedbackIslandNotice', () => {
     Object.defineProperty(touchEnd, 'touches', { value: [] })
     window.dispatchEvent(touchEnd)
     expect(onInteractingChange.mock.calls).toEqual([[true], [false]])
+
+    // Lifting the panel touch while a separate outside touch stays down resumes expiry immediately
+    onInteractingChange.mockClear()
+    fireEvent.touchStart(body, {
+      changedTouches: [{ identifier: 10 }],
+      touches: [{ identifier: 10 }],
+    })
+    expect(onInteractingChange.mock.calls).toEqual([[true]])
+    const panelLiftWithOutsideActive = new Event('touchend', { bubbles: true })
+    Object.defineProperty(panelLiftWithOutsideActive, 'changedTouches', { value: [{ identifier: 10 }] })
+    Object.defineProperty(panelLiftWithOutsideActive, 'touches', { value: [{ identifier: 99 }] })
+    window.dispatchEvent(panelLiftWithOutsideActive)
+    expect(onInteractingChange.mock.calls).toEqual([[true], [false]])
   })
 })

@@ -7,6 +7,7 @@ import {
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
+  type TouchEvent as ReactTouchEvent,
 } from 'react'
 import { X } from 'lucide-react'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -109,6 +110,7 @@ export default function FeedbackIslandNotice({
   const focusRef = useRef(false)
   const pressRef = useRef(false)
   const touchActiveRef = useRef(false)
+  const activeTouchIdsRef = useRef<Set<number>>(new Set())
   const lastInteractingRef = useRef(false)
   const lastVisibleRef = useRef(false)
   const wasOpenRef = useRef(false)
@@ -193,6 +195,7 @@ export default function FeedbackIslandNotice({
     focusRef.current = false
     pressRef.current = false
     touchActiveRef.current = false
+    activeTouchIdsRef.current.clear()
     emitInteracting()
   }, [clearPressListeners, clearTouchListeners, abortDrag, emitInteracting])
 
@@ -329,6 +332,7 @@ export default function FeedbackIslandNotice({
   // isConnected, and never triggers on callback identity changes).
   useEffect(() => {
     const sentinel = sentinelRef.current
+    const activeTouchIds = activeTouchIdsRef.current
     const wasConnected = Boolean(sentinel?.isConnected)
     return () => {
       if (sentinel && (wasConnected ? sentinel.isConnected : sentinel.parentNode !== null)) return
@@ -339,6 +343,7 @@ export default function FeedbackIslandNotice({
       focusRef.current = false
       pressRef.current = false
       touchActiveRef.current = false
+      activeTouchIds.clear()
       if (lastInteractingRef.current) {
         lastInteractingRef.current = false
         onInteractingChangeRef.current?.(false)
@@ -362,23 +367,46 @@ export default function FeedbackIslandNotice({
     }
   }
 
-  const handleTouchStart = () => {
+  const handleTouchStart = (event: ReactTouchEvent<HTMLDivElement>) => {
     if (!open || !content) return
+    const activeIds = activeTouchIdsRef.current
+    const started = event.changedTouches?.length ? event.changedTouches : event.touches
+    if (started) {
+      for (let i = 0; i < started.length; i += 1) {
+        activeIds.add(started[i].identifier)
+      }
+    }
+    if (activeIds.size === 0) return
     touchActiveRef.current = true
     emitInteracting()
 
-    const handleTouchRelease = (ev: TouchEvent) => {
-      if (ev.touches.length > 0) return
-      clearTouchListeners()
-      touchActiveRef.current = false
-      emitInteracting()
-    }
-    clearTouchListeners()
-    window.addEventListener('touchend', handleTouchRelease, { passive: true })
-    window.addEventListener('touchcancel', handleTouchRelease, { passive: true })
-    touchCleanupRef.current = () => {
-      window.removeEventListener('touchend', handleTouchRelease)
-      window.removeEventListener('touchcancel', handleTouchRelease)
+    if (!touchCleanupRef.current) {
+      const handleTouchRelease = (ev: TouchEvent) => {
+        if (ev.changedTouches) {
+          for (let i = 0; i < ev.changedTouches.length; i += 1) {
+            activeIds.delete(ev.changedTouches[i].identifier)
+          }
+        }
+        if (activeIds.size > 0 && ev.touches) {
+          const remaining = new Set<number>()
+          for (let i = 0; i < ev.touches.length; i += 1) {
+            remaining.add(ev.touches[i].identifier)
+          }
+          for (const id of activeIds) {
+            if (!remaining.has(id)) activeIds.delete(id)
+          }
+        }
+        if (activeIds.size > 0) return
+        clearTouchListeners()
+        touchActiveRef.current = false
+        emitInteracting()
+      }
+      window.addEventListener('touchend', handleTouchRelease, { passive: true })
+      window.addEventListener('touchcancel', handleTouchRelease, { passive: true })
+      touchCleanupRef.current = () => {
+        window.removeEventListener('touchend', handleTouchRelease)
+        window.removeEventListener('touchcancel', handleTouchRelease)
+      }
     }
   }
 
