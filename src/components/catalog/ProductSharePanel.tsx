@@ -14,7 +14,7 @@ import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
 import { CATALOG_ERROR_CODES } from '../../types/catalog'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useAppStore } from '../../stores/appStore'
-import { Dialog, DialogClose, DialogOverlay, DialogPortal, DialogTitle } from '../ui/Dialog'
+import { Dialog, DialogClose, DialogFeedbackContent, DialogOverlay, DialogPortal, DialogTitle } from '../ui/Dialog'
 
 export type ProductShareCopyMode = 'public' | 'members_only'
 
@@ -315,7 +315,7 @@ export default function ProductSharePanel({
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
       <DialogPortal>
         <DialogOverlay className={isMobile ? '' : '!z-40 !bg-transparent !backdrop-blur-none'} />
-        <DialogPrimitive.Content
+        <DialogFeedbackContent
           ref={panelRef}
           aria-modal="true"
           aria-describedby={undefined}
@@ -342,7 +342,7 @@ export default function ProductSharePanel({
           {isMobile && <div aria-hidden="true" className="mx-auto -mt-1 mb-3 h-1 w-10 rounded-full bg-[var(--color-border)] shrink-0" />}
           {closeButton}
           {body}
-        </DialogPrimitive.Content>
+        </DialogFeedbackContent>
       </DialogPortal>
     </Dialog>
   )

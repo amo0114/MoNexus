@@ -10,7 +10,7 @@ function Host({ suppressed = false }) {
 }
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('767'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+  vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('not all and (min-width: 768px)'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   useAppStore.setState({ islandNotice: null, islandQueue: [], islandNoticeAvailable: true, modalDepth: 0 })
 })
@@ -32,17 +32,22 @@ it('shows reward breakdown and executes its action once; dismissing does not exe
 it('pauses expiry behind search/modal and during keyboard interaction', () => {
   useAppStore.getState().triggerIslandActivity({ kind: 'notification', title: '订单已发货', actionLabel: '查看订单', onAction: vi.fn(), durationMs: 2000 })
   const { rerender } = render(<Host />)
+  const panel = screen.getByTestId('action-island-notice')
   act(() => vi.advanceTimersByTime(500))
   rerender(<Host suppressed />)
   act(() => vi.advanceTimersByTime(5000))
   expect(useAppStore.getState().islandNotice).not.toBeNull()
-  expect(screen.queryByTestId('action-island-notice')).toBeNull()
+  expect(screen.getByTestId('action-island-notice')).not.toBeVisible()
   rerender(<Host />)
+  expect(screen.getByTestId('action-island-notice')).toBe(panel)
+  expect(screen.getByRole('status')).toBeEmptyDOMElement()
   fireEvent.focus(screen.getByRole('button', { name: '查看订单' }))
   act(() => vi.advanceTimersByTime(5000))
   expect(useAppStore.getState().islandNotice).not.toBeNull()
   fireEvent.blur(screen.getByRole('button', { name: '查看订单' }))
-  act(() => vi.advanceTimersByTime(1501))
+  act(() => vi.advanceTimersByTime(1499))
+  expect(useAppStore.getState().islandNotice).not.toBeNull()
+  act(() => vi.advanceTimersByTime(1))
   expect(useAppStore.getState().islandNotice).toBeNull()
 })
 

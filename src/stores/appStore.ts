@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { isMobileViewport } from '../hooks/mobileViewport'
 import { ConfigRegistry } from '../types/config'
 import { getConfigRegistry } from '../api/registry'
 import { getOrderAttentionCount } from '../api/orders'
@@ -63,8 +64,49 @@ export type IslandActivity = Omit<IslandNotice, 'id' | 'message' | 'type'> & {
 /** Keep at most this many toasts on screen; oldest is dropped. */
 const MAX_TOASTS = 3
 
-/** 灵动岛收纳的短消息上限（CJK 感知字符数）：超出则走横幅 toast。 */
-const ISLAND_MAX_CHARS = 14
+export function isUrgentFeedback(type: ToastType) {
+  return type === 'error' || type === 'warning'
+}
+
+export function isQuietFeedback(toast: Toast) {
+  return !isUrgentFeedback(toast.type) && [...toast.message].length <= 14
+}
+
+function matchesOrderFeedback(toast: Toast, activity: IslandActivity) {
+  return toast.type === 'success'
+    && (toast.message === '兑换成功' || toast.message === activity.title || toast.message === activity.message)
+}
+
+function sameFeedback(a: Toast, b: Toast) {
+  return a.type === b.type && a.message === b.message
+}
+
+function enqueueFeedback(queue: Toast[], item: Toast) {
+  if (queue.some((other) => sameFeedback(other, item))) return queue
+  const urgent = queue.filter((toast) => isUrgentFeedback(toast.type))
+  const ordinary = queue.filter((toast) => !isUrgentFeedback(toast.type))
+  if (!isUrgentFeedback(item.type)) {
+    if (ordinary.length === 4) ordinary.splice(1, 1)
+    return [...urgent, ...ordinary, item]
+  }
+
+  // Only an error can interrupt a visible warning. Once an error owns the
+  // slot, pending notices retain arrival order regardless of tone.
+  if (item.type === 'error' && urgent[0]?.type === 'warning') urgent.unshift(item)
+  else urgent.push(item)
+  if (urgent.length > 4) {
+    const oldestWarning = urgent.findIndex((toast, index) => index > 0 && toast.type === 'warning')
+    urgent.splice(oldestWarning === -1 ? 1 : oldestWarning, 1)
+  }
+  return [...urgent, ...ordinary]
+}
+
+function toToastStack(toasts: Toast[], feedback: Toast[]) {
+  const urgent = feedback.filter((toast) => isUrgentFeedback(toast.type))
+  const ordinary = feedback.filter((toast) => !isUrgentFeedback(toast.type))
+  // The first pending urgent notice stays closest to the edge of the stack.
+  return [...toasts, ...ordinary, ...urgent.reverse()].slice(-MAX_TOASTS)
+}
 
 const MAX_ISLAND_QUEUE = 4
 const queuePriority = (notice: IslandNotice) => notice.priority === 'completion' ? 0 : notice.priority === 'reminder' ? 2 : 1
@@ -86,6 +128,9 @@ export function islandQueueNow(state: { islandQueuePausedAt: number | null; isla
 interface AppState {
   activeTab: 'store' | 'profile' | 'admin'
   toasts: Toast[]
+  /** Mobile feedback keeps its event identity while it moves between hosts. */
+  feedbackQueue: Toast[]
+  flushMobileFeedback: () => void
   /** 同时一条；普通反馈可替换，业务通知合并排队，支付优先。 */
   islandNotice: IslandNotice | null
   /** Only actionable events queue; bounded and discarded on session/layout exit. */
@@ -93,10 +138,9 @@ interface AppState {
   islandQueuePausedAt: number | null
   islandQueuePausedMs: number
   setIslandQueuePaused: (paused: boolean) => void
-  /** Layout 在可承载通知的移动 navbar 挂载时打开；公开页必须回退横幅。 */
+  /** The Layout is mounted. Standalone routes use the root Toast. */
   islandNoticeAvailable: boolean
-  /** 打开中的模态数（DialogOverlay 挂载计数）：>0 时 navbar 淡出、
-      灵动岛通知降级为横幅（模态交互期间岛不可见，反馈不能丢）。 */
+  /** Portal overlays retain modal depth through their exit animations. */
   modalDepth: number
   registry: ConfigRegistry | null
   registryStatus: 'idle' | 'loading' | 'ready' | 'error'
@@ -195,6 +239,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
   islandQueue: [],
   islandQueuePausedAt: null,
   islandQueuePausedMs: 0,
+  feedbackQueue: [],
+  flushMobileFeedback: () => set((state) => state.feedbackQueue.length ? {
+    toasts: toToastStack(state.toasts, state.feedbackQueue),
+    feedbackQueue: [],
+  } : {}),
   setIslandQueuePaused: (paused) => set((state) => {
     if (paused) return state.islandQueuePausedAt === null ? { islandQueuePausedAt: Date.now() } : {}
     if (state.islandQueuePausedAt === null) return {}
@@ -267,40 +316,26 @@ export const useAppStore = create<AppState>()((set, get) => ({
     await get().refreshOrderAttention()
   },
 
-  // Auto-dismiss lives in the Toast item component (it owns the exit
-  // animation timeline); the store only adds/removes.
-  // 同文同型去重：连续触发（如重试风暴）只刷新一条，不叠罗汉。
-  //
-  // 灵动岛路由：移动端 + 简短 + 安静级（success/info）的通知由 navbar
-  // 胶囊短暂承载（iOS 灵动岛思路——轻确认不打断视线流）；重要级
-  // （error/warning）、长文、桌面端一律走横幅 toast。
   showToast: (message, type = 'success') => {
-    const id = ++toastId
-    const quiet = type === 'success' || type === 'info'
-    const short = [...message].length <= ISLAND_MAX_CHARS
-    const mobile = typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
-    // 模态打开期间灵动岛随 navbar 淡出，通知必须降级为横幅（z-80 高于
-    // 模态 z-50，反馈可见）——如兑换成功弹窗内「复制发货信息」。
-    if (quiet && short && mobile && get().modalDepth === 0 && get().islandNoticeAvailable
-      && !ownsIsland(get().islandNotice?.kind)) {
-      set({ islandNotice: { id, message, type } })
-      return
-    }
-    set((state) => ({
-      // A purchase owns its actionable slot until dismissed. Other feedback
-      // can still appear below it without discarding the order action.
-      islandNotice: ownsIsland(state.islandNotice?.kind) || state.modalDepth > 0 || state.islandQueuePausedAt !== null
-        ? state.islandNotice
-        : null,
-      toasts: [
-        ...state.toasts.filter((t) => !(t.message === message && t.type === type)).slice(-(MAX_TOASTS - 1)),
-        { id, message, type },
-      ],
-    }))
+    set((state) => {
+      const item = { id: ++toastId, message, type }
+      if (state.islandNoticeAvailable && isMobileViewport()) {
+        if (state.modalDepth === 0) {
+          return { feedbackQueue: enqueueFeedback(state.feedbackQueue, item) }
+        }
+        if (state.feedbackQueue.some((toast) => isUrgentFeedback(toast.type) && sameFeedback(toast, item))
+          || state.toasts.some((toast) => sameFeedback(toast, item))) return {}
+      }
+      return {
+        toasts: [...state.toasts.filter((toast) => !sameFeedback(toast, item)).slice(-(MAX_TOASTS - 1)), item],
+      }
+    })
   },
 
-  removeToast: (id) =>
-    set((state) => ({ toasts: state.toasts.filter((t) => t.id !== id) })),
+  removeToast: (id) => set((state) => ({
+    toasts: state.toasts.filter((toast) => toast.id !== id),
+    feedbackQueue: state.feedbackQueue.filter((toast) => toast.id !== id),
+  })),
 
   clearIslandNotice: (id) => set((state) => {
     if (id !== undefined && state.islandNotice?.id !== id) return {}
@@ -321,8 +356,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
       return undefined
     }
     if (isActionableActivity(activity.kind)) {
-      const mobile = typeof window !== 'undefined' && window.matchMedia('(max-width: 767px)').matches
-      if (!mobile || !get().islandNoticeAvailable || activity.type === 'error' || activity.type === 'warning') {
+      if (!isMobileViewport() || !get().islandNoticeAvailable || activity.type === 'error' || activity.type === 'warning') {
         get().showToast(activity.message || activity.title, activity.type)
         return
       }
@@ -357,13 +391,15 @@ export const useAppStore = create<AppState>()((set, get) => ({
     }
     const id = ++toastId
     set((state) => ({
-      islandNoticeAvailable: true,
       islandQueue: isActionableActivity(state.islandNotice?.kind)
         ? boundIslandQueue([state.islandNotice!, ...state.islandQueue])
         : state.islandQueue,
-      toasts: state.toasts.filter(
-        (t) => t.message !== '兑换成功' && t.message !== activity.title && t.message !== activity.message
-      ),
+      toasts: isOrderActivity(activity.kind)
+        ? state.toasts.filter((toast) => !matchesOrderFeedback(toast, activity))
+        : state.toasts,
+      feedbackQueue: isOrderActivity(activity.kind)
+        ? state.feedbackQueue.filter((toast) => !matchesOrderFeedback(toast, activity))
+        : state.feedbackQueue,
       islandNotice: {
         id,
         message: activity.message || activity.title,
@@ -382,30 +418,37 @@ export const useAppStore = create<AppState>()((set, get) => ({
     return id
   },
 
-  // Layout unmounts on public/auth routes. A notice must never stay in an
-  // unrendered island there, so downgrade any in-flight one atomically.
-  setIslandNoticeAvailable: (available) =>
+  setIslandNoticeAvailable: (available) => {
+    if (available) {
+      set((state) => state.modalDepth === 0 && isMobileViewport()
+        ? { islandNoticeAvailable: true, toasts: [], feedbackQueue: state.toasts.reduce(enqueueFeedback, state.feedbackQueue) }
+        : { islandNoticeAvailable: true })
+      return
+    }
     set((state) => {
-      if (available || !state.islandNotice) {
-        return { islandNoticeAvailable: available, ...(!available ? { islandQueue: [], islandQueuePausedAt: null, islandQueuePausedMs: 0 } : {}) }
-      }
-      const n = state.islandNotice
-      // Do not resurrect a purchase callback after leaving its layout.
-      if (ownsIsland(n.kind)) {
-        return { islandNoticeAvailable: false, islandNotice: null, islandQueue: [], islandQueuePausedAt: null, islandQueuePausedMs: 0 }
-      }
+      const notice = state.islandNotice
       return {
         islandNoticeAvailable: false,
         islandNotice: null,
         islandQueue: [],
+        feedbackQueue: [],
         islandQueuePausedAt: null,
         islandQueuePausedMs: 0,
-        toasts: [...state.toasts.slice(-(MAX_TOASTS - 1)), { id: n.id, message: n.message, type: n.type }],
+        toasts: toToastStack(
+          state.toasts,
+          notice && !ownsIsland(notice.kind) ? [...state.feedbackQueue, notice] : state.feedbackQueue,
+        ),
       }
-    }),
+    })
+  },
 
   modalOpened: () => set((state) => ({ modalDepth: state.modalDepth + 1 })),
-  modalClosed: () => set((state) => ({ modalDepth: Math.max(0, state.modalDepth - 1) })),
+  modalClosed: () => set((state) => {
+    if (state.modalDepth === 0) return {}
+    const modalDepth = state.modalDepth - 1
+    if (modalDepth || !state.islandNoticeAvailable || !isMobileViewport()) return { modalDepth }
+    return { modalDepth, toasts: [], feedbackQueue: state.toasts.reduce(enqueueFeedback, state.feedbackQueue) }
+  }),
 
   demoteIslandNotice: () =>
     set((state) => {
@@ -503,6 +546,7 @@ useAuthStore.subscribe((authState) => {
     notificationStreamState: 'disabled',
     checkinModalOpen: false,
     toasts: [],
+    feedbackQueue: [],
     islandNotice: null,
     islandQueue: [],
   })

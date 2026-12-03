@@ -60,7 +60,7 @@ describe('MerchantSupportModal', () => {
 
   it('closes on Escape key press', () => {
     render(<MerchantSupportModal open={true} onClose={onClose} />)
-    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(screen.getByTestId('merchant-support-modal'), { key: 'Escape' })
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 })

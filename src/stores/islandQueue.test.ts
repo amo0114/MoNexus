@@ -4,8 +4,8 @@ import { useAuthStore } from './authStore'
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('767'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
-  useAppStore.setState({ islandNotice: null, islandQueue: [], islandNoticeAvailable: true, modalDepth: 0, toasts: [], islandQueuePausedAt: null, islandQueuePausedMs: 0 })
+  vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('not all and (min-width: 768px)'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+  useAppStore.setState({ islandNotice: null, islandQueue: [], islandNoticeAvailable: true, modalDepth: 0, toasts: [], feedbackQueue: [], islandQueuePausedAt: null, islandQueuePausedMs: 0 })
 })
 
 it('a reminder burst cannot evict completions; a full completion queue keeps recent results', () => {
@@ -104,4 +104,36 @@ it('shows a completion before a passive reminder, resumes it and preserves payme
   expect(useAppStore.getState().islandNotice?.id).toBe(payment)
   useAppStore.getState().clearIslandNotice(payment)
   expect(useAppStore.getState().islandNotice?.title).toBe('申请已撤回')
+})
+
+it('preempts a warning once and evicts the oldest lowest-priority pending notice', () => {
+  const { showToast, removeToast } = useAppStore.getState()
+  showToast('warning 1', 'warning')
+  const warning = useAppStore.getState().feedbackQueue[0]
+  showToast('error 1', 'error')
+  showToast('error 2', 'error')
+  showToast('warning 2', 'warning')
+  showToast('warning 2', 'warning')
+  expect(useAppStore.getState().feedbackQueue[1]).toBe(warning)
+  showToast('error 3', 'error')
+  const queue = useAppStore.getState().feedbackQueue
+  expect(queue.map(({ message }) => message)).toEqual(['error 1', 'error 2', 'warning 2', 'error 3'])
+  removeToast(queue[0].id)
+  expect(useAppStore.getState().feedbackQueue.map(({ message }) => message)).toEqual(['error 2', 'warning 2', 'error 3'])
+})
+
+it('leaves a preempted action in its slot, preserves the full backlog and clears all feedback on session change', () => {
+  const { showToast } = useAppStore.getState()
+  notify('current')
+  const current = useAppStore.getState().islandNotice
+  for (let i = 0; i < 4; i++) notify(String(i))
+  const pending = useAppStore.getState().islandQueue
+  showToast('请求失败', 'error')
+  showToast('请求失败', 'error')
+  showToast('操作完成')
+  expect(useAppStore.getState().islandNotice).toBe(current)
+  expect(useAppStore.getState().islandQueue).toBe(pending)
+  expect(useAppStore.getState().feedbackQueue).toHaveLength(2)
+  useAuthStore.setState(({ authEpoch }) => ({ authEpoch: authEpoch + 1 }))
+  expect(useAppStore.getState()).toMatchObject({ islandNotice: null, islandQueue: [], feedbackQueue: [], toasts: [] })
 })

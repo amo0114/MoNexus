@@ -4,7 +4,7 @@ import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 beforeEach(() => {
   vi.spyOn(window, 'matchMedia').mockReturnValue({matches:true} as MediaQueryList)
-  useAppStore.setState({islandNoticeAvailable:true,islandNotice:null,islandQueue:[],modalDepth:0,toasts:[]})
+  useAppStore.setState({islandNoticeAvailable:true,islandNotice:null,islandQueue:[],modalDepth:0,toasts:[],feedbackQueue:[]})
 })
 afterEach(() => vi.restoreAllMocks())
 it('offers the published product, without inventing a review state', () => {
@@ -22,7 +22,7 @@ it('offers the published product, without inventing a review state', () => {
 it.each([{id:7,status:'draft' as const},{id:8,status:'active' as const}])('does not report success for an unconfirmed response %j', result => {
   expect(showProductPublished({id:7,name:'商品'},{...result,publishedAt:null},vi.fn())).toBe(false)
   expect(useAppStore.getState().islandNotice).toBeNull()
-  expect(useAppStore.getState().toasts[0].type).toBe('warning')
+  expect(useAppStore.getState().feedbackQueue[0].type).toBe('warning')
 })
 it('preserves the desktop message', () => {
   vi.spyOn(window,'matchMedia').mockReturnValue({matches:false} as MediaQueryList)
@@ -48,5 +48,5 @@ it('replaces the same product publication notice and opens its merchant editor a
 it.each([{ id: 7, status: 'active' as const }, { id: 8, status: 'inactive' as const }])('rejects an unconfirmed unpublish response %j', result => {
   expect(showProductUnpublished({ id: 7, name: '商品' }, { ...result, publishedAt: null }, vi.fn())).toBe(false)
   expect(useAppStore.getState().islandNotice).toBeNull()
-  expect(useAppStore.getState().toasts[0].type).toBe('warning')
+  expect(useAppStore.getState().feedbackQueue[0].type).toBe('warning')
 })

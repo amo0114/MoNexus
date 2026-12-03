@@ -5,7 +5,7 @@ import { useAuthStore } from '../../stores/authStore'
 import type { RechargeOrder } from '../../api/recharge'
 const order = (status: string, adminSandbox = false) => ({ orderId: 'r1', status, adminSandbox, totalPoints: '1200' }) as RechargeOrder
 beforeEach(() => {
-  vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('767'), media }) as MediaQueryList)
+  vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('not all and (min-width: 768px)'), media }) as MediaQueryList)
   useAppStore.setState({ islandNotice: null, islandQueue: [], islandNoticeAvailable: true, toasts: [] })
 })
 afterEach(() => vi.restoreAllMocks())

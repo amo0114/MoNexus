@@ -7,7 +7,7 @@ function mockMobileMatchMedia(matches: boolean) {
     writable: true,
     configurable: true,
     value: vi.fn().mockImplementation((query: string) => ({
-      matches: query.includes('767px') ? matches : false,
+      matches: query.includes('not all and (min-width: 768px)') ? matches : false,
       media: query,
       onchange: null,
       addEventListener: vi.fn(),

@@ -21,7 +21,7 @@ describe('mobile store card visibility CSS guards', () => {
 
   it('disables backdrop-filter on .store-card-chip under mobile viewports', () => {
     const baseCss = stripCssComments(readFileSync(join(stylesDir, '20-base.css'), 'utf8'))
-    const mobileBlock = baseCss.slice(baseCss.indexOf('@media (max-width: 767px)'))
+    const mobileBlock = baseCss.slice(baseCss.indexOf('@media (width < 768px)'))
     expect(mobileBlock).toMatch(/\.store-card-chip\s*\{[^}]*backdrop-filter:\s*none/)
     expect(mobileBlock).toMatch(/\.store-card-chip\s*\{[^}]*-webkit-backdrop-filter:\s*none/)
   })

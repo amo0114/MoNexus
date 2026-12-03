@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState, type CSSProperties } from 'react'
 import { Heart } from 'lucide-react'
 import { type IslandNotice, useAppStore } from '../stores/appStore'
+import { useFeedbackAnnouncement } from '../hooks/useFeedbackPresentation'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import HeartBurst from './ui/HeartBurst'
 import './FavoriteIsland.css'
@@ -55,10 +56,11 @@ export default function FavoriteIsland({ notice, onOpenChange, suppressed = fals
   }, [notice, suppressed, reducedMotion, onOpenChange])
 
   const liked = content?.payload?.favorite === true
+  const announcement = useFeedbackAnnouncement(notice, notice?.title ?? '', open && !suppressed)
 
   return (
     <div className="favorite-island-layer" data-open={open} aria-hidden={!open} style={{ '--favorite-island-close': `${EXIT_MS}ms` } as CSSProperties}>
-      <span role="status" aria-atomic="true" className="sr-only">{open ? content?.title : ''}</span>
+      <span role="status" aria-atomic="true" className="sr-only">{announcement}</span>
       {content && (
         <button
           type="button"

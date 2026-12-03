@@ -174,7 +174,7 @@ describe('StorePage request scheduling', () => {
     ))
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
     vi.stubGlobal('matchMedia', vi.fn().mockImplementation((query: string) => ({
-      matches: query === '(max-width: 767px)',
+      matches: query === 'not all and (min-width: 768px)',
       media: query,
       addEventListener: vi.fn(),
       removeEventListener: vi.fn(),

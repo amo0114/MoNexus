@@ -1,3 +1,4 @@
+import { isMobileViewport } from '../../hooks/mobileViewport'
 import type { RechargeOrder } from '../../api/recharge'
 import { useAppStore } from '../../stores/appStore'
 import { captureFeedbackOwner } from '../../lib/completionFeedback'
@@ -17,7 +18,7 @@ export function createRechargeIslandFeedback(openHistory: () => void) {
     update(order: RechargeOrder, resumePayment: boolean) {
       if (!isCurrent() || order.adminSandbox) return
       const state = useAppStore.getState()
-      if (!window.matchMedia('(max-width: 767px)').matches || !state.islandNoticeAvailable) return
+      if (!isMobileViewport() || !state.islandNoticeAvailable) return
       const status = `${order.orderId}:${order.status}`
       if (lastStatus === status) return
       lastStatus = status

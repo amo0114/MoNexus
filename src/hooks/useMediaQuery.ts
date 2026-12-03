@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { MOBILE_MEDIA_QUERY } from './mobileViewport'
 
 /**
  * Reactive media-query hook. SSR-safe (defaults to false server-side).
@@ -23,7 +24,7 @@ export function useMediaQuery(query: string): boolean {
 
 /** Shared Tailwind md breakpoint (768px), mobile = below it. */
 export function useIsMobileViewport(): boolean {
-  return useMediaQuery('(max-width: 767px)')
+  return useMediaQuery(MOBILE_MEDIA_QUERY)
 }
 
 /** Shared Tailwind lg breakpoint (1024px), desktop = at or above it. */

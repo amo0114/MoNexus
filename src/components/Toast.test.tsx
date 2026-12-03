@@ -6,15 +6,18 @@ import { useAppStore } from '../stores/appStore'
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
+  vi.restoreAllMocks()
   useAppStore.setState({ toasts: [] })
 })
 
 it('springs back after a canceled swipe beyond the dismiss threshold', () => {
   vi.useFakeTimers()
+  vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.startsWith('not all'), media }) as MediaQueryList)
   const toast = { id: 1, message: '测试通知', type: 'info' } as const
   useAppStore.setState({ toasts: [toast], islandNotice: null })
   render(<Toast />)
-  const card = screen.getByRole('status')
+  expect(screen.getByRole('status')).toHaveTextContent(toast.message)
+  const card = document.querySelector<HTMLElement>('[data-toast-card]')!
   const setPointerCapture = vi.fn()
   const releasePointerCapture = vi.fn()
   Object.assign(card, {

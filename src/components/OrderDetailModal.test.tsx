@@ -94,7 +94,7 @@ describe('OrderDetailModal', () => {
     vi.clearAllMocks()
     disputeOrder.mockReset().mockResolvedValue(undefined)
     closeOrder.mockReset().mockResolvedValue(undefined)
-    useAppStore.setState({ toasts: [], islandNotice: null, islandQueue: [], islandNoticeAvailable: false, modalDepth: 0 })
+    useAppStore.setState({ toasts: [], feedbackQueue: [], islandNotice: null, islandQueue: [], islandNoticeAvailable: false, modalDepth: 0 })
     useAuthStore.setState({
       user: {
         id: 1,
@@ -155,7 +155,7 @@ describe('OrderDetailModal', () => {
 
   describe('mobile renewal island', () => {
     beforeEach(() => {
-      vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('767'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+      vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('not all and (min-width: 768px)'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
       useAppStore.setState({ islandNoticeAvailable: true })
     })
 
@@ -196,7 +196,7 @@ describe('OrderDetailModal', () => {
       await act(async () => reject({ response: { data: { error: { code: 'VERIFICATION_FAILED', message: '密码错误' } } } }))
       await screen.findByTestId('purchase-modal')
       expect(useAppStore.getState().islandNotice).toBeNull()
-      expect(useAppStore.getState().toasts.some((t) => t.type === 'error')).toBe(true)
+      expect(useAppStore.getState().feedbackQueue.some((t) => t.type === 'error')).toBe(true)
       expect(screen.getByRole('button', { name: '确认支付' })).toBeEnabled()
     })
 
@@ -216,7 +216,7 @@ describe('OrderDetailModal', () => {
 
   describe('order action completion feedback', () => {
     beforeEach(() => {
-      vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('767'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+      vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media.includes('not all and (min-width: 768px)'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
       useAppStore.setState({ islandNoticeAvailable: true })
     })
 

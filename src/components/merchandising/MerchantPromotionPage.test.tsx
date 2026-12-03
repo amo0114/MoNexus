@@ -47,9 +47,9 @@ beforeEach(() => {
   sessionStorage.clear()
   localStorage.clear()
   useAuthStore.setState({ user: null, accessToken: null, sessionId: null })
-  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('767'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('not all and (min-width: 768px)'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
   Element.prototype.scrollIntoView = vi.fn()
-  useAppStore.setState({ islandNoticeAvailable: true, islandNotice: null, islandQueue: [], toasts: [], modalDepth: 0 })
+  useAppStore.setState({ islandNoticeAvailable: true, islandNotice: null, islandQueue: [], toasts: [], feedbackQueue: [], modalDepth: 0 })
   vi.mocked(api.listPromotionPackages).mockResolvedValue([packageFixture()])
   vi.mocked(api.listPromotionCampaigns).mockResolvedValue(list())
 })
@@ -111,7 +111,7 @@ describe('merchant promotion mobile completions', () => {
     if (status === 'payment_failed') {
       expect(await screen.findByRole('alert')).toHaveTextContent('推广尚未扣费')
       expect(useAppStore.getState().islandNotice).toBeNull()
-      expect(useAppStore.getState().toasts).toEqual(expect.arrayContaining([expect.objectContaining({ message: '余额不足，推广未扣费', type: 'warning' })]))
+      expect(useAppStore.getState().feedbackQueue).toEqual(expect.arrayContaining([expect.objectContaining({ message: '余额不足，推广未扣费', type: 'warning' })]))
       return
     }
     await waitFor(() => expect(useAppStore.getState().islandNotice).not.toBeNull())

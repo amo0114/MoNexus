@@ -34,7 +34,7 @@ function submit() {
 }
 beforeEach(() => {
   vi.resetAllMocks()
-  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('767'), media }) as MediaQueryList)
+  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('not all and (min-width: 768px)'), media }) as MediaQueryList)
   const token = `e30.${btoa(JSON.stringify({ userId: 1, sid: 'apply-session' }))}.test`
   useAuthStore.setState({ user, accessToken: token, sessionId: 'apply-session', authEpoch: 1, isLoggedIn: true })
   useAppStore.setState({ islandNoticeAvailable: true, islandNotice: null, islandQueue: [], modalDepth: 0, toasts: [] })
