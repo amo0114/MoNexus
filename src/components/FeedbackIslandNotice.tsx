@@ -51,7 +51,6 @@ export interface FeedbackIslandNoticeProps {
 const EXIT_MS = 220
 const SWIPE_DISMISS_PX = 36
 const FLICK_VELOCITY_PX_MS = -0.45
-const FLICK_MIN_DISTANCE_PX = 12
 const FLICK_RECENCY_MS = 80
 
 function isInteractiveTarget(target: EventTarget | null) {
@@ -68,6 +67,11 @@ interface DragState {
   lastY: number
   lastTime: number
   velocity: number
+}
+
+interface LiveAnnouncementState {
+  region: 'alert' | 'status'
+  text: string
 }
 
 /**
@@ -89,84 +93,161 @@ export default function FeedbackIslandNotice({
   const [content, setContent] = useState<FeedbackIslandItem | null>(null)
   const [entered, setEntered] = useState(false)
   const [dragExitY, setDragExitY] = useState(0)
+  const [bodyScrollable, setBodyScrollable] = useState(false)
+  const [liveAnnouncement, setLiveAnnouncement] = useState<LiveAnnouncementState | null>(null)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
   const panelRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<DragState | null>(null)
   const presentedIdsRef = useRef<Set<number>>(new Set())
+  const announcedKeysRef = useRef<Set<string>>(new Set())
 
   const hoverRef = useRef(false)
   const focusRef = useRef(false)
   const pressRef = useRef(false)
   const lastInteractingRef = useRef(false)
+  const lastVisibleRef = useRef(false)
+  const wasOpenRef = useRef(false)
+  const lastContentIdRef = useRef<number | null>(null)
   const pressCleanupRef = useRef<(() => void) | null>(null)
 
+  const onVisibleChangeRef = useRef(onVisibleChange)
+  const onPresentedRef = useRef(onPresented)
+  const onDismissRef = useRef(onDismiss)
+  const onInteractingChangeRef = useRef(onInteractingChange)
+
+  onVisibleChangeRef.current = onVisibleChange
+  onPresentedRef.current = onPresented
+  onDismissRef.current = onDismiss
+  onInteractingChangeRef.current = onInteractingChange
+
   const open = Boolean(notice) && !suppressed
+
+  const reportVisible = useCallback((next: boolean) => {
+    if (next !== lastVisibleRef.current) {
+      lastVisibleRef.current = next
+      onVisibleChangeRef.current(next)
+    }
+  }, [])
 
   const emitInteracting = useCallback(() => {
     const next = hoverRef.current || focusRef.current || pressRef.current
     if (next !== lastInteractingRef.current) {
       lastInteractingRef.current = next
-      onInteractingChange?.(next)
+      onInteractingChangeRef.current?.(next)
     }
-  }, [onInteractingChange])
+  }, [])
 
   const clearPressListeners = useCallback(() => {
     pressCleanupRef.current?.()
     pressCleanupRef.current = null
   }, [])
 
+  const clearInlineTransform = useCallback(
+    (animateBack: boolean) => {
+      const panel = panelRef.current
+      if (!panel) return
+      if (animateBack && !reducedMotion) {
+        panel.style.transition = 'transform 220ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1))'
+      } else {
+        panel.style.transition = ''
+      }
+      panel.style.transform = ''
+    },
+    [reducedMotion],
+  )
+
+  const abortDrag = useCallback(
+    (animateBack: boolean) => {
+      const d = dragRef.current
+      dragRef.current = null
+      if (d && panelRef.current) {
+        try {
+          if (panelRef.current.hasPointerCapture?.(d.pointerId)) {
+            panelRef.current.releasePointerCapture(d.pointerId)
+          }
+        } catch {
+          // Capture may already be released.
+        }
+      }
+      clearInlineTransform(animateBack)
+    },
+    [clearInlineTransform],
+  )
+
   const resetInteraction = useCallback(() => {
     clearPressListeners()
-    dragRef.current = null
+    abortDrag(false)
     hoverRef.current = false
     focusRef.current = false
     pressRef.current = false
     emitInteracting()
-  }, [clearPressListeners, emitInteracting])
+  }, [clearPressListeners, abortDrag, emitInteracting])
 
-  const clearInlineTransform = useCallback((animateBack: boolean) => {
-    const panel = panelRef.current
-    if (!panel) return
-    if (animateBack && !reducedMotion) {
-      panel.style.transition = 'transform 220ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1))'
-    } else {
-      panel.style.transition = ''
-    }
-    panel.style.transform = ''
-  }, [reducedMotion])
-
+  // Presence & exit lifecycle (callback refs keep timers stable across callback identity changes).
   useLayoutEffect(() => {
     if (suppressed) {
+      wasOpenRef.current = false
+      lastContentIdRef.current = null
       resetInteraction()
       setContent(null)
       setEntered(false)
       setDragExitY(0)
-      onVisibleChange(false)
+      reportVisible(false)
       return
     }
     if (notice) {
-      setContent((prev) => {
-        if (!prev || prev.id !== notice.id) {
-          clearInlineTransform(false)
-          setEntered(reducedMotion)
-          setDragExitY(0)
-        }
-        return notice
-      })
-      onVisibleChange(true)
+      const reopening = !wasOpenRef.current
+      const idChanged = lastContentIdRef.current !== notice.id
+      wasOpenRef.current = true
+      lastContentIdRef.current = notice.id
+      if (reopening || idChanged) {
+        abortDrag(false)
+        setEntered(reducedMotion)
+        setDragExitY(0)
+      }
+      setContent(notice)
+      reportVisible(true)
       return
     }
+    wasOpenRef.current = false
     const timer = window.setTimeout(() => {
+      lastContentIdRef.current = null
       resetInteraction()
       setContent(null)
       setEntered(false)
       setDragExitY(0)
-      onVisibleChange(false)
+      reportVisible(false)
     }, reducedMotion ? 0 : EXIT_MS)
     return () => window.clearTimeout(timer)
-  }, [notice, suppressed, reducedMotion, onVisibleChange, resetInteraction, clearInlineTransform])
+  }, [notice, suppressed, reducedMotion, reportVisible, resetInteraction, abortDrag])
+
+  // Changing placement (e.g., navbar -> search) aborts any active navbar drag.
+  useLayoutEffect(() => {
+    if (placement !== 'navbar') {
+      abortDrag(false)
+      setDragExitY(0)
+    }
+  }, [placement, abortDrag])
+
+  // Measure whether the text body overflows vertically so touch-action switches
+  // cleanly between pan-y scrolling (overflowing text) and swipe-up dismiss.
+  useLayoutEffect(() => {
+    const body = bodyRef.current
+    if (!body || !content || suppressed) {
+      setBodyScrollable(false)
+      return
+    }
+    const checkOverflow = () => {
+      setBodyScrollable(body.scrollHeight > body.clientHeight + 1)
+    }
+    checkOverflow()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(checkOverflow)
+    observer.observe(body)
+    return () => observer.disconnect()
+  }, [content, suppressed, placement])
 
   // Keep --feedback-island-bottom synchronized with the rendered panel height
   // in navbar mode so any sibling chrome can reference the live bottom edge.
@@ -198,24 +279,63 @@ export default function FeedbackIslandNotice({
     }
   }, [placement, content, suppressed])
 
+  // Fire onPresented strictly after the matching notice panel is committed to the DOM.
   useEffect(() => {
-    if (!notice || !open || presentedIdsRef.current.has(notice.id)) return
-    presentedIdsRef.current.add(notice.id)
-    onPresented?.(notice.id)
-  }, [notice, open, onPresented])
-
-  useEffect(() => () => {
-    clearPressListeners()
-    if (lastInteractingRef.current) {
-      lastInteractingRef.current = false
-      onInteractingChange?.(false)
+    if (
+      !notice ||
+      !open ||
+      !content ||
+      content.id !== notice.id ||
+      !panelRef.current ||
+      presentedIdsRef.current.has(notice.id)
+    ) {
+      return
     }
-  }, [clearPressListeners, onInteractingChange])
+    presentedIdsRef.current.add(notice.id)
+    onPresentedRef.current?.(notice.id)
+  }, [notice, open, content])
+
+  // Mount both live regions empty on first commit, then populate the matching
+  // region in an effect once per (id, announcement) so switching tone on the
+  // same ID never double-announces the same text.
+  useEffect(() => {
+    if (!open || !notice || !announcement || !content || content.id !== notice.id) {
+      setLiveAnnouncement(null)
+      return
+    }
+    const key = `${notice.id}:${announcement}`
+    if (announcedKeysRef.current.has(key)) return
+    announcedKeysRef.current.add(key)
+    setLiveAnnouncement({
+      region: notice.tone === 'error' ? 'alert' : 'status',
+      text: announcement,
+    })
+  }, [open, notice, announcement, content])
+
+  // True unmount cleanup only (never triggered by callback identity changes).
+  useEffect(
+    () => () => {
+      clearPressListeners()
+      dragRef.current = null
+      hoverRef.current = false
+      focusRef.current = false
+      pressRef.current = false
+      if (lastInteractingRef.current) {
+        lastInteractingRef.current = false
+        onInteractingChangeRef.current?.(false)
+      }
+      if (lastVisibleRef.current) {
+        lastVisibleRef.current = false
+        onVisibleChangeRef.current(false)
+      }
+    },
+    [clearPressListeners],
+  )
 
   const handleDismiss = useCallback(() => {
     if (!content || !open) return
-    onDismiss(content.id)
-  }, [content, open, onDismiss])
+    onDismissRef.current(content.id)
+  }, [content, open])
 
   const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') {
@@ -231,7 +351,8 @@ export default function FeedbackIslandNotice({
 
     const pointerId = event.pointerId ?? 0
 
-    // Always pause expiry while the user is touching/reading the panel.
+    // Always pause expiry while the user is touching/holding anywhere on the panel,
+    // including the close button or a scrollable text body.
     pressRef.current = true
     emitInteracting()
 
@@ -279,6 +400,7 @@ export default function FeedbackIslandNotice({
   }
 
   const handlePointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (placement !== 'navbar') return
     const d = dragRef.current
     const pointerId = event.pointerId ?? 0
     if (!d || d.pointerId !== pointerId || !panelRef.current) return
@@ -316,15 +438,15 @@ export default function FeedbackIslandNotice({
       // Capture may already be released.
     }
 
-    if (cancelled) {
+    if (cancelled || placement !== 'navbar') {
       clearInlineTransform(true)
       return
     }
 
     const recentFlick =
+      d.dy < 0 &&
       performance.now() - d.lastTime <= FLICK_RECENCY_MS &&
-      d.velocity <= FLICK_VELOCITY_PX_MS &&
-      d.dy <= -FLICK_MIN_DISTANCE_PX
+      d.velocity <= FLICK_VELOCITY_PX_MS
 
     if (d.dy <= -SWIPE_DISMISS_PX || recentFlick) {
       setDragExitY(Math.round(d.dy))
@@ -347,10 +469,6 @@ export default function FeedbackIslandNotice({
     clearInlineTransform(true)
   }
 
-  const activeTone: FeedbackIslandTone = notice?.tone ?? content?.tone ?? 'info'
-  const activeAnnouncement = open && announcement ? announcement : ''
-  const isErrorAnnouncement = activeTone === 'error'
-
   const renderTone = content?.tone ?? 'info'
   const { token, label } = FEEDBACK_TONES[renderTone]
   const assertive = renderTone === 'error' || renderTone === 'warning'
@@ -358,10 +476,10 @@ export default function FeedbackIslandNotice({
   return (
     <>
       <span role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">
-        {isErrorAnnouncement ? activeAnnouncement : ''}
+        {liveAnnouncement?.region === 'alert' ? liveAnnouncement.text : ''}
       </span>
       <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {!isErrorAnnouncement ? activeAnnouncement : ''}
+        {liveAnnouncement?.region === 'status' ? liveAnnouncement.text : ''}
       </span>
 
       {content && !suppressed && (
@@ -432,6 +550,7 @@ export default function FeedbackIslandNotice({
               <div
                 ref={bodyRef}
                 data-testid="feedback-island-body"
+                data-scrollable={bodyScrollable ? 'true' : 'false'}
                 className="feedback-island-body"
               >
                 <span className="sr-only">{label}：</span>
@@ -443,7 +562,6 @@ export default function FeedbackIslandNotice({
                 aria-label="关闭提示"
                 disabled={!open}
                 tabIndex={open ? 0 : -1}
-                onPointerDown={(event) => event.stopPropagation()}
                 onClick={handleDismiss}
                 className="feedback-island-dismiss"
               >

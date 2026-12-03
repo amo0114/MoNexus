@@ -42,6 +42,10 @@
   border-color: color-mix(in srgb, var(--feedback-tone) 36%, var(--color-border));
 }
 
+.feedback-island-layer--navbar .feedback-island-panel {
+  touch-action: none;
+}
+
 .feedback-island-layer--search .feedback-island-panel {
   width: 100%;
   max-height: min(36dvh, 200px);
@@ -99,6 +103,10 @@
   color: var(--color-text);
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.feedback-island-body[data-scrollable='true'] {
+  touch-action: pan-y;
 }
 
 .feedback-island-layer--search .feedback-island-body {

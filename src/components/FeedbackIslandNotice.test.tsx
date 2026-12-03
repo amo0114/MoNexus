@@ -265,4 +265,259 @@ describe('FeedbackIslandNotice', () => {
     expect(onVisibleChange).toHaveBeenLastCalledWith(false)
     expect(onInteractingChange).toHaveBeenLastCalledWith(false)
   })
+
+  it('fires onPresented only after panel exists in DOM, dedupes onVisibleChange on reopen/unmount, and preserves exit deadline across callback replacement', () => {
+    let panelExistedAtPresent = false
+    const onPresented = vi.fn(() => {
+      panelExistedAtPresent = Boolean(document.querySelector('[data-testid="feedback-island-notice"]'))
+    })
+    const onVisibleChange1 = vi.fn()
+    const onVisibleChange2 = vi.fn()
+
+    const { rerender, unmount } = render(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={onVisibleChange1}
+        onPresented={onPresented}
+        onDismiss={vi.fn()}
+      />,
+    )
+
+    expect(onPresented).toHaveBeenCalledTimes(1)
+    expect(panelExistedAtPresent).toBe(true)
+    expect(onVisibleChange1).toHaveBeenCalledTimes(1)
+    expect(onVisibleChange1).toHaveBeenCalledWith(true)
+
+    // Begin exit, reopen within 220ms -> no redundant true
+    rerender(
+      <FeedbackIslandNotice
+        notice={null}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={onVisibleChange1}
+        onPresented={onPresented}
+        onDismiss={vi.fn()}
+      />,
+    )
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    rerender(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={onVisibleChange1}
+        onPresented={onPresented}
+        onDismiss={vi.fn()}
+      />,
+    )
+    expect(onVisibleChange1).toHaveBeenCalledTimes(1)
+
+    // Exit, then replace onVisibleChange 140ms into exit -> deadline stays 220ms total (80ms remaining)
+    rerender(
+      <FeedbackIslandNotice
+        notice={null}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={onVisibleChange1}
+        onPresented={onPresented}
+        onDismiss={vi.fn()}
+      />,
+    )
+    act(() => {
+      vi.advanceTimersByTime(140)
+    })
+    rerender(
+      <FeedbackIslandNotice
+        notice={null}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={onVisibleChange2}
+        onPresented={onPresented}
+        onDismiss={vi.fn()}
+      />,
+    )
+    act(() => {
+      vi.advanceTimersByTime(80)
+    })
+    expect(screen.queryByTestId('feedback-island-notice')).toBeNull()
+    expect(onVisibleChange2).toHaveBeenCalledWith(false)
+
+    // Reopen and unmount while visible -> emits false on unmount
+    rerender(
+      <FeedbackIslandNotice
+        notice={{ id: 102, tone: 'error', message: '新错误' }}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={onVisibleChange2}
+        onPresented={onPresented}
+        onDismiss={vi.fn()}
+      />,
+    )
+    expect(onVisibleChange2).toHaveBeenLastCalledWith(true)
+    unmount()
+    expect(onVisibleChange2).toHaveBeenLastCalledWith(false)
+  })
+
+  it('never double-inserts same text when tone changes on same ID', () => {
+    const { rerender } = render(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="navbar"
+        announcement="错误：不能为自己的评价或本店评价投票"
+        onVisibleChange={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByRole('alert')).toHaveTextContent('错误：不能为自己的评价或本店评价投票')
+    expect(screen.getByRole('status')).toHaveTextContent('')
+
+    rerender(
+      <FeedbackIslandNotice
+        notice={{ ...ERROR_NOTICE, tone: 'warning' }}
+        suppressed={false}
+        placement="navbar"
+        announcement="错误：不能为自己的评价或本店评价投票"
+        onVisibleChange={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    )
+    expect(screen.getByRole('status')).toHaveTextContent('')
+  })
+
+  it('pauses when holding close button on touch and preserves active press across onInteractingChange replacement', () => {
+    const onInteracting1 = vi.fn()
+    const onInteracting2 = vi.fn()
+
+    const { rerender } = render(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={vi.fn()}
+        onDismiss={vi.fn()}
+        onInteractingChange={onInteracting1}
+      />,
+    )
+
+    // Holding close button pauses expiry and releases cleanly
+    const closeBtn = screen.getByTestId('feedback-island-dismiss')
+    dispatchPointer(closeBtn, 'pointerdown', 100, { pointerId: 3, pointerType: 'touch' })
+    expect(onInteracting1).toHaveBeenLastCalledWith(true)
+    dispatchPointer(window as unknown as Element, 'pointerup', 100, { pointerId: 3, pointerType: 'touch' })
+    expect(onInteracting1).toHaveBeenLastCalledWith(false)
+
+    // Replacing onInteractingChange mid-press does not emit false early or drop release listener
+    const panel = screen.getByTestId('feedback-island-notice')
+    dispatchPointer(panel, 'pointerdown', 100, { pointerId: 4, pointerType: 'touch' })
+    expect(onInteracting1).toHaveBeenLastCalledWith(true)
+
+    rerender(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={vi.fn()}
+        onDismiss={vi.fn()}
+        onInteractingChange={onInteracting2}
+      />,
+    )
+    expect(onInteracting1).toHaveBeenLastCalledWith(true)
+    expect(onInteracting2).not.toHaveBeenCalled()
+
+    dispatchPointer(panel, 'pointerup', 100, { pointerId: 4, pointerType: 'touch' })
+    expect(onInteracting2).toHaveBeenCalledWith(false)
+  })
+
+  it('supports 10px fast upward flick, aborts drag on navbar->search change, and resets swipe offset on rapid same-ID reopen', () => {
+    const onDismiss = vi.fn()
+    let now = 1000
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+
+    const { rerender } = render(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    )
+
+    const panel = screen.getByTestId('feedback-island-notice')
+
+    // 1. 10px upward flick in 10ms (-1.0 px/ms <= -0.45 px/ms) dismisses
+    dispatchPointer(panel, 'pointerdown', 120, { pointerId: 5 })
+    now = 1010
+    dispatchPointer(panel, 'pointermove', 110, { pointerId: 5 })
+    now = 1020
+    dispatchPointer(panel, 'pointerup', 110, { pointerId: 5 })
+    expect(onDismiss).toHaveBeenCalledTimes(1)
+
+    // 2. Swipe-dismiss at -45px, close, rapidly reopen same ID before 220ms -> --feedback-drag-y resets to 0px
+    dispatchPointer(panel, 'pointerdown', 120, { pointerId: 6 })
+    now = 1200
+    dispatchPointer(panel, 'pointermove', 75, { pointerId: 6 })
+    now = 1220
+    dispatchPointer(panel, 'pointerup', 75, { pointerId: 6 })
+    expect(panel.style.getPropertyValue('--feedback-drag-y')).toBe('-45px')
+
+    rerender(
+      <FeedbackIslandNotice
+        notice={null}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    )
+    act(() => {
+      vi.advanceTimersByTime(100)
+    })
+    rerender(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    )
+    expect(screen.getByTestId('feedback-island-notice').style.getPropertyValue('--feedback-drag-y')).toBe('0px')
+
+    // 3. Start 45px drag in navbar, switch placement to search, then release -> must NOT dismiss
+    onDismiss.mockClear()
+    const currentPanel = screen.getByTestId('feedback-island-notice')
+    dispatchPointer(currentPanel, 'pointerdown', 120, { pointerId: 7 })
+    now = 1300
+    dispatchPointer(currentPanel, 'pointermove', 75, { pointerId: 7 })
+    rerender(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="search"
+        announcement=""
+        onVisibleChange={vi.fn()}
+        onDismiss={onDismiss}
+      />,
+    )
+    dispatchPointer(screen.getByTestId('feedback-island-notice'), 'pointerup', 75, { pointerId: 7 })
+    expect(onDismiss).not.toHaveBeenCalled()
+  })
 })
