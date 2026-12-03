@@ -25,6 +25,14 @@
     border-bottom-width: 0;
   }
 
+  .mobile-navbar-chrome[data-chrome][data-feedback-open='true'] {
+    background: transparent;
+    border-color: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    transition-property: opacity;
+  }
+
   .navbar-shell.t-resize:not([data-chrome='search']) {
     position: absolute;
     top: calc(var(--safe-top) + 12px);
@@ -73,6 +81,24 @@
     transition-duration: var(--resize-dur);
   }
 
+  .navbar-shell.t-resize[data-feedback-open='true'] {
+    width: var(--feedback-island-width, min(calc(100vw - 24px), 296px));
+    height: var(--feedback-island-height, 42px);
+    max-width: 100%;
+    border-color: var(--di-border);
+    border-radius: 30px;
+    background: transparent;
+    box-shadow: var(--di-shadow);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    transition-property: width, height, border-radius, box-shadow, border-color, transform;
+    transition-duration: 280ms, 280ms, 280ms, 280ms, 280ms, var(--feedback-drag-duration, 0ms);
+  }
+
+  .navbar-shell[data-feedback-open='true'] .navbar-default-content {
+    visibility: hidden;
+  }
+
   .navbar-shell.t-resize[data-order-open='true']:not([data-order-phase='details']) {
     width: 112px;
     height: 112px;
@@ -99,7 +125,8 @@
 
   .navbar-shell.t-resize[data-chrome='compact']::before,
   .navbar-shell.t-resize[data-favorite-open='true']::before,
-  .navbar-shell.t-resize[data-order-open='true']::before { opacity: 1; }
+  .navbar-shell.t-resize[data-order-open='true']::before,
+  .navbar-shell.t-resize[data-feedback-open='true']::before { opacity: 1; }
 
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
     .navbar-shell.t-resize[data-chrome='compact']::before {
@@ -111,7 +138,8 @@
   }
 
   .navbar-shell.t-resize[data-favorite-open='true']::before,
-  .navbar-shell.t-resize[data-order-open='true']::before {
+  .navbar-shell.t-resize[data-order-open='true']::before,
+  .navbar-shell.t-resize[data-feedback-open='true']::before {
     background:
       linear-gradient(180deg, var(--di-specular, rgb(255 255 255 / 72%)), transparent 46%),
       var(--di-bg, rgb(255 255 255 / 92%));

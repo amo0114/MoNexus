@@ -160,6 +160,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         ref={navRef}
         data-testid="app-navbar"
         data-chrome={chromeMode}
+        data-feedback-open={navbarFeedbackPresent}
         className={`nav-safe-x mobile-navbar-chrome sticky top-0 z-40 w-full transition-[background-color,border-color,box-shadow,opacity] duration-200 ${
           chromeMode === 'expanded'
             ? 'glass border-b border-[var(--color-border)] py-3 sm:py-4 bg-[color-mix(in_srgb,var(--color-background)_80%,transparent)] backdrop-blur-xl'

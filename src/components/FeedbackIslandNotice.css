@@ -1,6 +1,5 @@
-/* Apple Dynamic Island feedback surface (errors, warnings, long notices).
-   - placement="navbar": obsidian hardware capsule/squircle anchored to
-     navbar-shell with center-top elastic bloom and zero lane shift.
+/* Apple Dynamic Island feedback (errors, warnings, long notices).
+   - placement="navbar": content inside the morphing navbar shell.
    - placement="search": theme-adaptive in-flow banner inside MobileSearchIsland. */
 
 .feedback-island-layer {
@@ -80,6 +79,29 @@
 
 .feedback-island-layer[data-open='false'] .feedback-island-panel {
   animation: feedbackIslandOut var(--feedback-island-close, 220ms) var(--di-spring-out, cubic-bezier(0.32, 0.72, 0, 1)) both;
+}
+
+@media (width < 768px) {
+  .navbar-shell[data-feedback-open='true'] .feedback-island-layer--navbar {
+    inset: -1px;
+  }
+
+  .navbar-shell[data-feedback-open='true'] .feedback-island-layer--navbar .feedback-island-panel {
+    width: max-content;
+    background: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+
+  .navbar-shell[data-feedback-open='true'] .feedback-island-panel--entering {
+    animation: feedbackIslandContentIn 280ms step-end both;
+  }
+
+  .navbar-shell[data-feedback-open='true'] .feedback-island-layer--navbar[data-open='false'] .feedback-island-panel {
+    animation: feedbackIslandContentOut var(--feedback-island-close, 220ms) var(--di-spring-out) both;
+  }
 }
 
 .feedback-island-row {
@@ -254,6 +276,16 @@
     opacity: 0;
     transform: translate3d(0, calc(var(--feedback-drag-y, 0px) - 6px), 0);
   }
+}
+
+/* Controls become visible at full size, after the shell has expanded. */
+@keyframes feedbackIslandContentIn {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}
+
+@keyframes feedbackIslandContentOut {
+  to { opacity: 0; }
 }
 
 @media (prefers-reduced-motion: reduce) {

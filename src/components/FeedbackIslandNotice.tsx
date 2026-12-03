@@ -159,6 +159,12 @@ export default function FeedbackIslandNotice({
     (animateBack: boolean) => {
       const panel = panelRef.current
       if (!panel) return
+      const anchor = placement === 'navbar' ? panel.closest<HTMLElement>('.navbar-shell') : null
+      if (anchor) {
+        anchor.style.setProperty('--feedback-drag-duration', animateBack && !reducedMotion ? '220ms' : '0ms')
+        anchor.style.removeProperty('transform')
+        return
+      }
       if (animateBack && !reducedMotion) {
         panel.style.transition = 'transform 220ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1))'
       } else {
@@ -166,7 +172,7 @@ export default function FeedbackIslandNotice({
       }
       panel.style.transform = ''
     },
-    [reducedMotion],
+    [placement, reducedMotion],
   )
 
   const abortDrag = useCallback(
@@ -269,18 +275,24 @@ export default function FeedbackIslandNotice({
     if (placement !== 'navbar') return
     const panel = panelRef.current
     if (!panel || !content || suppressed) return
+    const anchor = panel.closest<HTMLElement>('.navbar-shell')
     const measure = () => {
+      // The content lays out at its final intrinsic size while the shell animates.
+      const { width, height } = panel.getBoundingClientRect()
+      anchor?.style.setProperty('--feedback-island-width', `${width}px`)
+      anchor?.style.setProperty('--feedback-island-height', `${height}px`)
       document.documentElement.style.setProperty(
         '--feedback-island-bottom',
         `calc(var(--safe-top, 0px) + ${12 + panel.offsetHeight}px)`,
       )
     }
-    measure()
-    if (typeof ResizeObserver === 'undefined') {
-      return () => {
-        document.documentElement.style.removeProperty('--feedback-island-bottom')
-      }
+    const clearMeasurement = () => {
+      anchor?.style.removeProperty('--feedback-island-width')
+      anchor?.style.removeProperty('--feedback-island-height')
+      document.documentElement.style.removeProperty('--feedback-island-bottom')
     }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return clearMeasurement
     const observer = new ResizeObserver(measure)
     try {
       observer.observe(panel, { box: 'border-box' })
@@ -289,7 +301,7 @@ export default function FeedbackIslandNotice({
     }
     return () => {
       observer.disconnect()
-      document.documentElement.style.removeProperty('--feedback-island-bottom')
+      clearMeasurement()
     }
   }, [placement, content, suppressed])
 
@@ -332,12 +344,17 @@ export default function FeedbackIslandNotice({
   // isConnected, and never triggers on callback identity changes).
   useEffect(() => {
     const sentinel = sentinelRef.current
+    const anchor = placement === 'navbar' ? sentinel?.closest<HTMLElement>('.navbar-shell') : null
     const activeTouchIds = activeTouchIdsRef.current
     const wasConnected = Boolean(sentinel?.isConnected)
     return () => {
       if (sentinel && (wasConnected ? sentinel.isConnected : sentinel.parentNode !== null)) return
       clearPressListeners()
       clearTouchListeners()
+      if (dragRef.current) {
+        anchor?.style.removeProperty('transform')
+        anchor?.style.removeProperty('--feedback-drag-duration')
+      }
       dragRef.current = null
       hoverRef.current = false
       focusRef.current = false
@@ -353,7 +370,7 @@ export default function FeedbackIslandNotice({
         onVisibleChangeRef.current(false)
       }
     }
-  }, [clearPressListeners, clearTouchListeners])
+  }, [placement, clearPressListeners, clearTouchListeners])
 
   const handleDismiss = useCallback(() => {
     if (!content || !open) return
@@ -482,8 +499,11 @@ export default function FeedbackIslandNotice({
     d.lastTime = now
     d.dy = dy
 
-    panelRef.current.style.transition = 'none'
-    panelRef.current.style.transform = `translate3d(0, ${dy}px, 0)`
+    const anchor = panelRef.current.closest<HTMLElement>('.navbar-shell')
+    if (anchor) anchor.style.setProperty('--feedback-drag-duration', '0ms')
+    else panelRef.current.style.transition = 'none'
+    const surface = anchor ?? panelRef.current
+    surface.style.transform = `translate3d(0, ${dy}px, 0)`
   }
 
   const finishDrag = (event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) => {
@@ -516,7 +536,7 @@ export default function FeedbackIslandNotice({
 
     if (d.dy <= -SWIPE_DISMISS_PX || recentFlick) {
       setDragExitY(Math.round(d.dy))
-      clearInlineTransform(false)
+      clearInlineTransform(Boolean(panelRef.current?.closest('.navbar-shell')))
       handleDismiss()
       return
     }
@@ -603,7 +623,8 @@ export default function FeedbackIslandNotice({
               }
             }}
             onAnimationEnd={(event) => {
-              if (event.target === panelRef.current && event.animationName === 'feedbackIslandIn') {
+              if (event.target === panelRef.current
+                && (event.animationName === 'feedbackIslandIn' || event.animationName === 'feedbackIslandContentIn')) {
                 setEntered(true)
               }
             }}
