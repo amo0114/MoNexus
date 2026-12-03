@@ -235,10 +235,10 @@
   background: rgb(255 255 255 / 26%);
 }
 
-/* Animate without sub-1 scale so the enabled >=44px dismiss control never shrinks below 44px at any frame. */
+/* Animate without sub-1 scale or opacity:0 startup so the enabled >=44px dismiss control stays full-size and visible from frame 0. */
 @keyframes feedbackIslandIn {
   from {
-    opacity: 0;
+    opacity: 0.2;
     transform: translate3d(0, -6px, 0);
   }
   to {

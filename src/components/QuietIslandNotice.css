@@ -51,11 +51,11 @@
   outline-offset: -3px;
 }
 
-/* Animate the pill button without sub-1 scale so its >=44px touch target never shrinks at any frame;
+/* Animate the pill button without sub-1 scale or opacity:0 startup so its >=44px touch target stays full-size and visible from frame 0;
    inner non-interactive copy keeps the subtle Dynamic Island bloom. */
 @keyframes quietIslandIn {
   from {
-    opacity: 0;
+    opacity: 0.2;
     transform: translate3d(0, -6px, 0);
   }
   to {

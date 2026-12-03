@@ -141,7 +141,7 @@
 
 @keyframes actionIslandIn {
   from {
-    opacity: 0;
+    opacity: 0.2;
     transform: translate3d(0, -6px, 0);
   }
   to {
