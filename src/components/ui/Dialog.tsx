@@ -1,7 +1,8 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
-import { forwardRef, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createContext, forwardRef, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useAppStore } from '../../stores/appStore'
+import Toast from '../Toast'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
 import {
@@ -11,28 +12,50 @@ import {
 
 export const Dialog = DialogPrimitive.Root
 export const DialogTrigger = DialogPrimitive.Trigger
-export const DialogPortal = DialogPrimitive.Portal
 export const DialogClose = DialogPrimitive.Close
 
 const BASE_CONTENT_Z = 50
 const LAYER_STEP_Z = 10
 const OVERLAY_OFFSET_Z = 5
 
-/** Active portal-mounted dialog layers mapped from instance symbol -> assigned content z-index. */
-const activeDialogLayers = new Map<symbol, number>()
+interface DialogLayer {
+  z: number
+  content: HTMLDivElement | null
+}
+
+const activeDialogLayers = new Map<symbol, DialogLayer>()
+const presenceListeners = new Set<() => void>()
+
+function subscribeToDialogPresence(listener: () => void) {
+  presenceListeners.add(listener)
+  return () => presenceListeners.delete(listener)
+}
+
+function notifyDialogPresence() {
+  presenceListeners.forEach((listener) => listener())
+}
+
+function getTopFeedbackHost() {
+  let top: [symbol, DialogLayer] | undefined
+  for (const entry of activeDialogLayers) {
+    if (!top || entry[1].z > top[1].z) top = entry
+  }
+  if (!top) return null
+  const [token, { content }] = top
+  // An exiting overlay can still cover the previous dialog. Wait for it to
+  // release its layer before sending feedback to a lower host.
+  return content?.dataset.state === 'open' && !content.closest('[aria-hidden="true"]') ? token : null
+}
 
 function claimDialogZ(token: symbol, minContentZ: number): number {
   let maxActive = 0
-  for (const z of activeDialogLayers.values()) {
+  for (const { z } of activeDialogLayers.values()) {
     if (z > maxActive) maxActive = z
   }
   const nextZ = maxActive === 0 ? Math.max(BASE_CONTENT_Z, minContentZ) : Math.max(minContentZ, maxActive + LAYER_STEP_Z)
-  activeDialogLayers.set(token, nextZ)
+  activeDialogLayers.set(token, { z: nextZ, content: null })
+  notifyDialogPresence()
   return nextZ
-}
-
-function releaseDialogZ(token: symbol): void {
-  activeDialogLayers.delete(token)
 }
 
 export function parseExplicitZIndex(className: string): number | null {
@@ -68,9 +91,9 @@ export function assignRef<T>(ref: React.ForwardedRef<T> | undefined, value: T | 
  * - Explicit `z-*` callers (e.g. `!z-[120]`) get paired overlays (`z - 5`) and reserve
  *   their ceiling so subsequent child dialogs stack above them.
  */
-export function useDialogPortalPresence(minContentZ = BASE_CONTENT_Z) {
+function useDialogPortalPresence(minContentZ: number) {
   const [claimedZ, setClaimedZ] = useState<number | null>(null)
-  const tokenRef = useRef<symbol | null>(null)
+  const [token] = useState(() => Symbol('dialog-layer'))
   const mountCountRef = useRef(0)
   const minZRef = useRef(minContentZ)
   minZRef.current = minContentZ
@@ -78,61 +101,130 @@ export function useDialogPortalPresence(minContentZ = BASE_CONTENT_Z) {
   const register = useCallback(() => {
     mountCountRef.current += 1
     if (mountCountRef.current === 1) {
-      const token = Symbol('dialog-layer')
-      tokenRef.current = token
       const assigned = claimDialogZ(token, minZRef.current)
       setClaimedZ(assigned)
     }
     return () => {
       mountCountRef.current = Math.max(0, mountCountRef.current - 1)
-      if (mountCountRef.current === 0 && tokenRef.current) {
-        releaseDialogZ(tokenRef.current)
-        tokenRef.current = null
+      if (mountCountRef.current === 0) {
+        activeDialogLayers.delete(token)
+        notifyDialogPresence()
         setClaimedZ(null)
       }
     }
-  }, [])
+  }, [token])
 
   const contentZIndex = claimedZ ?? Math.max(BASE_CONTENT_Z, minContentZ)
   const overlayZIndex = contentZIndex - OVERLAY_OFFSET_Z
   return {
+    token,
     overlayZIndex,
     contentZIndex,
     register,
   }
 }
 
-type OverlayProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay> & {
-  instantClose?: boolean
-  /** Internal portal presence lifecycle callback from useDialogPortalPresence. */
-  onPresenceMount?: () => () => void
-}
-export const DialogOverlay = forwardRef<HTMLDivElement, OverlayProps>(
-  ({ className = '', instantClose = false, onPresenceMount, ...props }, ref) => {
-    useLayoutEffect(() => {
-      if (!onPresenceMount) return
-      return onPresenceMount()
-    }, [onPresenceMount])
+const DialogPortalContext = createContext<ReturnType<typeof useDialogPortalPresence> | null>(null)
 
-    // 全局模态计数：overlay 挂载即 +1、卸载 -1（嵌套弹窗自然正确）。
-    // Overlay 退场动画（200ms）>= Content 退场（190ms），确保退场完成后才释放 modalDepth。
+export function DialogPortal({ minContentZ = BASE_CONTENT_Z, ...props }:
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Portal> & { minContentZ?: number }) {
+  const presence = useDialogPortalPresence(minContentZ)
+  return (
+    <DialogPortalContext.Provider value={presence}>
+      <DialogPrimitive.Portal {...props} />
+    </DialogPortalContext.Provider>
+  )
+}
+
+type OverlayProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay> & { instantClose?: boolean }
+export const DialogOverlay = forwardRef<HTMLDivElement, OverlayProps>(
+  ({ className = '', instantClose = false, style, ...props }, ref) => {
+    const presence = useContext(DialogPortalContext)
+    const register = presence?.register
     const modalOpened = useAppStore((s) => s.modalOpened)
     const modalClosed = useAppStore((s) => s.modalClosed)
-    useEffect(() => {
+    useLayoutEffect(() => {
+      const release = register?.()
       modalOpened()
-      return () => modalClosed()
-    }, [modalOpened, modalClosed])
+      return () => {
+        release?.()
+        modalClosed()
+      }
+    }, [register, modalOpened, modalClosed])
+
+    const overlayZ = presence?.overlayZIndex ?? BASE_CONTENT_Z - OVERLAY_OFFSET_Z
+    const raised = overlayZ > BASE_CONTENT_Z - OVERLAY_OFFSET_Z
     return (
       <DialogPrimitive.Overlay
         ref={ref}
         data-instant-close={instantClose ? 'true' : undefined}
-        className={`modal-overlay ${className}`}
+        className={`modal-overlay ${raised ? stripZIndexClasses(className) : className}`}
+        style={raised ? { ...style, zIndex: overlayZ } : style}
         {...props}
       />
     )
   },
 )
 DialogOverlay.displayName = 'DialogOverlay'
+
+type RadixContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content>
+
+/** The content boundary owns feedback for its layer, including direct Radix consumers. */
+export const DialogFeedbackContent = forwardRef<HTMLDivElement, RadixContentProps>(
+  ({ children, className = '', style, onEscapeKeyDown, ...props }, forwardedRef) => {
+    const presence = useContext(DialogPortalContext)
+    const token = presence?.token
+    const register = presence?.register
+    const topHost = useSyncExternalStore(subscribeToDialogPresence, getTopFeedbackHost, () => null)
+    const contentRef = useRef<HTMLDivElement | null>(null)
+    const setRefs = useCallback((node: HTMLDivElement | null) => {
+      contentRef.current = node
+      assignRef(forwardedRef, node)
+    }, [forwardedRef])
+
+    useLayoutEffect(() => {
+      const content = contentRef.current
+      if (!register || !token || !content) return
+      const release = register()
+      const layer = activeDialogLayers.get(token)!
+      layer.content = content
+      const observer = new MutationObserver(notifyDialogPresence)
+      observer.observe(content, { attributes: true, attributeFilter: ['data-state', 'aria-hidden'] })
+      notifyDialogPresence()
+      return () => {
+        observer.disconnect()
+        layer.content = null
+        release()
+        notifyDialogPresence()
+      }
+    }, [register, token])
+
+    const contentZ = presence?.contentZIndex ?? BASE_CONTENT_Z
+    const raised = contentZ > (parseExplicitZIndex(className) ?? BASE_CONTENT_Z)
+    return (
+      <DialogPrimitive.Content
+        ref={setRefs}
+        className={raised ? stripZIndexClasses(className) : className}
+        style={raised ? { ...style, zIndex: contentZ } : style}
+        onEscapeKeyDown={(event) => {
+          const focused = document.activeElement
+          const card = focused?.closest('[data-toast-card]')
+          if (card && contentRef.current?.contains(card)) {
+            event.preventDefault()
+            card.querySelector('button')?.click()
+            return
+          }
+          onEscapeKeyDown?.(event)
+        }}
+        {...props}
+      >
+        {token && token === topHost && <Toast modal />}
+        {children}
+      </DialogPrimitive.Content>
+    )
+  },
+)
+DialogFeedbackContent.displayName = 'DialogFeedbackContent'
 
 type ContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
   /** Hide the default top-right X (e.g. nested crop dialog provides its own). */
@@ -143,13 +235,7 @@ type ContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Conten
   instantClose?: boolean
 }
 
-type ContentSurfaceProps = ContentProps & {
-  explicitZ: number | null
-  contentZIndex: number
-  onPresenceMount: () => () => void
-}
-
-const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
+const DialogContentSurface = forwardRef<HTMLDivElement, ContentProps>(
   (
     {
       className = '',
@@ -157,16 +243,11 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
       hideClose = false,
       disableSwipeDismiss = false,
       instantClose = false,
-      explicitZ,
-      contentZIndex,
-      onPresenceMount,
       style,
       ...props
     },
     forwardedRef,
   ) => {
-    useLayoutEffect(() => onPresenceMount(), [onPresenceMount])
-
     const isMobile = useIsMobileViewport()
     const isMobileRef = useRef(isMobile)
     isMobileRef.current = isMobile
@@ -238,12 +319,7 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
           }
         : undefined
 
-    const needsInlineZ = explicitZ === null ? contentZIndex > BASE_CONTENT_Z : contentZIndex > explicitZ
-    const resolvedClassName =
-      explicitZ !== null && contentZIndex > explicitZ ? stripZIndexClasses(className) : className
-
     const mergedStyle: React.CSSProperties = {
-      ...(needsInlineZ ? { zIndex: contentZIndex } : undefined),
       ...mobileKeyboardStyle,
       ...swipe.surfaceStyle,
       ...style,
@@ -252,7 +328,7 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
     const { onAnimationStart, onAnimationEnd, onEscapeKeyDown, onPointerDownOutside, ...restContentProps } = props
 
     return (
-      <DialogPrimitive.Content
+      <DialogFeedbackContent
         ref={setRefs}
         data-sheet-surface="true"
         data-exit-mode={exitMode}
@@ -282,7 +358,7 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
           max-md:sheet-enter max-md:inset-x-0 max-md:bottom-0 max-md:top-auto
           max-md:w-full max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0
           max-md:rounded-b-none max-md:rounded-t-2xl max-md:max-h-[92dvh]
-          max-md:p-5 max-md:pb-[calc(1.25rem+var(--safe-bottom))] ${resolvedClassName}`}
+          max-md:p-5 max-md:pb-[calc(1.25rem+var(--safe-bottom))] ${className}`}
         {...restContentProps}
       >
         <div
@@ -311,7 +387,7 @@ const DialogContentSurface = forwardRef<HTMLDivElement, ContentSurfaceProps>(
             <X className="w-4 h-4" />
           </DialogPrimitive.Close>
         )}
-      </DialogPrimitive.Content>
+      </DialogFeedbackContent>
     )
   },
 )
@@ -327,24 +403,16 @@ DialogContentSurface.displayName = 'DialogContentSurface'
 export const DialogContent = forwardRef<HTMLDivElement, ContentProps>(
   ({ className = '', children, hideClose = false, disableSwipeDismiss = false, instantClose = false, style, ...props }, ref) => {
     const explicitZ = parseExplicitZIndex(className)
-    const { overlayZIndex, contentZIndex, register } = useDialogPortalPresence(explicitZ ?? BASE_CONTENT_Z)
 
     return (
-      <DialogPortal>
-        <DialogOverlay
-          instantClose={instantClose}
-          onPresenceMount={register}
-          style={overlayZIndex > BASE_CONTENT_Z - OVERLAY_OFFSET_Z ? { zIndex: overlayZIndex } : undefined}
-        />
+      <DialogPortal minContentZ={explicitZ ?? BASE_CONTENT_Z}>
+        <DialogOverlay instantClose={instantClose} />
         <DialogContentSurface
           ref={ref}
           className={className}
           hideClose={hideClose}
           disableSwipeDismiss={disableSwipeDismiss}
           instantClose={instantClose}
-          explicitZ={explicitZ}
-          contentZIndex={contentZIndex}
-          onPresenceMount={register}
           style={style}
           {...props}
         >

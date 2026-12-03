@@ -6,26 +6,24 @@ import { useAuthStore } from '../stores/authStore'
 beforeEach(() => {
   vi.useFakeTimers()
   vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: true, media }) as MediaQueryList)
-  useAppStore.setState({ islandNotice: null, islandQueue: [], islandNoticeAvailable: true, modalDepth: 1, toasts: [] })
+  useAppStore.setState({ islandNotice: null, islandQueue: [], islandNoticeAvailable: true, modalDepth: 1, toasts: [], feedbackQueue: [] })
 })
 afterEach(() => { vi.runOnlyPendingTimers(); vi.useRealTimers(); vi.restoreAllMocks() })
 
-it('waits for actual overlay teardown then shows the completion exactly once', () => {
+it('keeps the same completion event on modal-to-navbar handoff', () => {
   showCompletionToast('头像已更新')
-  expect(useAppStore.getState().islandNotice).toBeNull()
-  expect(useAppStore.getState().toasts).toEqual([])
+  const [toast] = useAppStore.getState().toasts
+  expect(toast.message).toBe('头像已更新')
+  expect(useAppStore.getState().feedbackQueue).toEqual([])
   useAppStore.getState().modalClosed()
-  expect(useAppStore.getState().islandNotice?.message).toBe('头像已更新')
-  useAppStore.getState().clearIslandNotice()
-  vi.advanceTimersByTime(1000)
-  expect(useAppStore.getState().islandNotice).toBeNull()
+  expect(useAppStore.getState().toasts).toEqual([])
+  expect(useAppStore.getState().feedbackQueue[0]).toBe(toast)
 })
 
 it('keeps feedback visible when a parent dialog remains, without forcing it closed', () => {
   useAppStore.setState({ modalDepth: 2 })
   showCompletionToast('评价已提交')
   useAppStore.getState().modalClosed()
-  vi.advanceTimersByTime(700)
   expect(useAppStore.getState().modalDepth).toBe(1)
   expect(useAppStore.getState().toasts[0].message).toBe('评价已提交')
   expect(useAppStore.getState().islandNotice).toBeNull()
@@ -35,7 +33,7 @@ it('drops completion belonging to a session that ended during exit', () => {
   showCompletionToast('头像已更新')
   useAuthStore.setState({ authEpoch: useAuthStore.getState().authEpoch + 1 })
   useAppStore.getState().modalClosed()
-  vi.advanceTimersByTime(1000)
+  expect(useAppStore.getState().feedbackQueue).toEqual([])
   expect(useAppStore.getState().toasts).toEqual([])
   expect(useAppStore.getState().islandNotice).toBeNull()
 })

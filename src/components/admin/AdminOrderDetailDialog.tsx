@@ -14,7 +14,7 @@ import {
   Calendar,
   AlertCircle,
 } from 'lucide-react'
-import { DialogOverlay } from '../ui/Dialog'
+import { DialogFeedbackContent, DialogOverlay, DialogPortal } from '../ui/Dialog'
 import { AdminOrderDetail } from '../../api/admin'
 import { formatBookingDay, formatLocalDate } from '../../utils/formatLocalDate'
 import RegistryPill from '../ui/RegistryPill'
@@ -62,9 +62,9 @@ export default function AdminOrderDetailDialog({
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-      <DialogPrimitive.Portal>
+      <DialogPortal>
         <DialogOverlay data-testid="admin-order-detail-backdrop" />
-        <DialogPrimitive.Content
+        <DialogFeedbackContent
           data-testid="admin-order-detail-dialog"
           role="dialog"
           aria-modal="true"
@@ -347,8 +347,8 @@ export default function AdminOrderDetailDialog({
               </button>
             </DialogPrimitive.Close>
           </div>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
+        </DialogFeedbackContent>
+      </DialogPortal>
     </DialogPrimitive.Root>
   )
 }

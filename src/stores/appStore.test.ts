@@ -14,8 +14,9 @@ vi.mock('../api/registry', () => ({
   getConfigRegistry: vi.fn(async () => ({ capabilities: {} })),
 }))
 
-import { useAppStore } from './appStore'
+import { isQuietFeedback, useAppStore } from './appStore'
 import { useAuthStore } from './authStore'
+import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 
 const userA = { id: 101, email: 'a@test.local', nickname: 'A', role: 'user', points: 0 }
 const userB = { id: 202, email: 'b@test.local', nickname: 'B', role: 'user', points: 0 }
@@ -255,5 +256,39 @@ describe('Dynamic Island Live Activity & Demotion Protection', () => {
     expect(useAppStore.getState().toasts.map((toast) => toast.message)).toEqual(['已加入收藏', '网络异常'])
     useAppStore.getState().islandNotice?.onAction?.()
     expect(onAction).toHaveBeenCalledOnce()
+  })
+})
+
+describe('mobile feedback routing', () => {
+  beforeEach(() => {
+    useAppStore.setState({ modalDepth: 0, islandNoticeAvailable: true, toasts: [], feedbackQueue: [] })
+  })
+
+  it('classifies Unicode code points and sends warnings and errors to expanded feedback', () => {
+    const match = vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({
+      matches: media === MOBILE_MEDIA_QUERY, media,
+    }) as MediaQueryList)
+    const { showToast } = useAppStore.getState()
+    showToast('😀'.repeat(14), 'success')
+    showToast('😀'.repeat(15), 'info')
+    showToast('注意', 'warning')
+    showToast('失败', 'error')
+    expect(useAppStore.getState().feedbackQueue.map(({ type }) => type)).toEqual(['error', 'warning', 'success', 'info'])
+    expect(useAppStore.getState().feedbackQueue.map(isQuietFeedback)).toEqual([false, false, true, false])
+    expect(useAppStore.getState().toasts).toEqual([])
+    match.mockRestore()
+  })
+
+  it('keeps standalone and desktop feedback in the root queue', () => {
+    const match = vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList)
+    const { setIslandNoticeAvailable, showToast } = useAppStore.getState()
+    setIslandNoticeAvailable(false)
+    showToast('登录失败', 'error')
+    match.mockReturnValue({ matches: false } as MediaQueryList)
+    setIslandNoticeAvailable(true)
+    showToast('桌面反馈', 'info')
+    expect(useAppStore.getState().toasts.map(({ message }) => message)).toEqual(['登录失败', '桌面反馈'])
+    expect(useAppStore.getState().feedbackQueue).toEqual([])
+    match.mockRestore()
   })
 })

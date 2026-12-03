@@ -3,14 +3,16 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { useLayoutIslands } from './useLayoutIslands'
 import { islandQueueNow, type IslandNotice, useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
+import { MOBILE_MEDIA_QUERY } from '../../hooks/mobileViewport'
 
 const initial = { isMobileViewport: true, searchBusy: false, modalOpen: false, pathname: '/' }
 
 beforeEach(() => {
   vi.useFakeTimers()
+  vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({ matches: media === MOBILE_MEDIA_QUERY, media }) as MediaQueryList)
   useAppStore.setState({
     islandNotice: null, islandQueue: [], islandNoticeAvailable: false,
-    islandQueuePausedAt: null, islandQueuePausedMs: 0, toasts: [], modalDepth: 0,
+    islandQueuePausedAt: null, islandQueuePausedMs: 0, toasts: [], feedbackQueue: [], modalDepth: 0,
   })
 })
 
@@ -51,14 +53,14 @@ it.each(['general', 'favorite'] as const)('keeps the remaining time for a %s not
   })
   advance(60_000)
   expect(useAppStore.getState().islandNotice).toBe(notice)
-  expect(useAppStore.getState().toasts.map((toast) => toast.message)).toEqual(['弹窗内反馈'])
+  expect(useAppStore.getState().feedbackQueue.map((toast) => toast.message)).toEqual(['弹窗内反馈'])
 
   view.rerender(initial)
   advance(1799)
   expect(useAppStore.getState().islandNotice).toBe(notice)
   advance(1)
   expect(useAppStore.getState().islandNotice).toBeNull()
-  expect(vi.getTimerCount()).toBe(0)
+  expect(view.result.current.quietNotice?.message).toBe('弹窗内反馈')
 })
 
 it('expires a desktop favorite after its remaining foreground time without changing desktop chrome', () => {
@@ -132,4 +134,30 @@ it('preserves actionable feedback and its queue across a navigation into a modal
   expect(useAppStore.getState().islandNotice).toBe(active)
   act(() => useAppStore.getState().clearIslandNotice(active.id))
   expect(useAppStore.getState().islandNotice).toBe(queued)
+})
+
+it('selects the same urgent event for search and navbar and pauses queued deadlines until it is gone', () => {
+  const view = renderHook(useLayoutIslands, { initialProps: initial })
+  const store = useAppStore.getState()
+  act(() => {
+    store.triggerIslandActivity({ kind: 'notification', title: '邮箱提醒', priority: 'reminder' })
+    store.triggerIslandActivity({ kind: 'notification', title: '排队通知', priority: 'reminder' })
+  })
+  const deadline = useAppStore.getState().islandQueue[0].expiresAt
+  const beforeError = islandQueueNow(useAppStore.getState())
+  act(() => store.showToast('警告', 'warning'))
+  const warning = view.result.current.navbarFeedback
+  expect(warning?.message).toBe('警告')
+  expect(view.result.current.obscured).toBe(true)
+  expect(view.result.current.actionNotice?.title).toBe('邮箱提醒')
+  advance(60_000)
+  view.rerender({ ...initial, searchBusy: true })
+  expect(view.result.current.searchFeedback).toBe(warning)
+  act(() => store.removeToast(warning!.id))
+  expect(view.result.current.obscured).toBe(true)
+  expect(islandQueueNow(useAppStore.getState())).toBe(beforeError)
+  view.rerender(initial)
+  advance(500)
+  expect(islandQueueNow(useAppStore.getState())).toBe(beforeError + 500)
+  expect(useAppStore.getState().islandQueue[0].expiresAt).toBe(deadline)
 })

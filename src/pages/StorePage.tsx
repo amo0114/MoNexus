@@ -1,3 +1,4 @@
+import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { LayoutGrid, LogIn, Search, SearchX, SlidersHorizontal, X, Zap } from 'lucide-react'
@@ -652,7 +653,7 @@ export default function StorePage() {
   }, [feedItems.length])
 
   useEffect(() => {
-    const mq = window.matchMedia('(max-width: 767px)')
+    const mq = window.matchMedia(MOBILE_MEDIA_QUERY)
     const update = () => setIsMobile(mq.matches)
     update()
     mq.addEventListener('change', update)

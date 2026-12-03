@@ -1,5 +1,5 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { forwardRef, useLayoutEffect, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Menu, X, Coins, User, ShieldCheck, Store, Clock, XCircle,
@@ -10,7 +10,7 @@ import { useAppStore } from '../stores/appStore'
 import { hasStreakDetails } from '../api/checkin'
 import { useCheckin } from '../hooks/useCheckin'
 import ThemeToggle from './ThemeToggle'
-import { DialogOverlay, useDialogPortalPresence } from './ui/Dialog'
+import { DialogFeedbackContent, DialogOverlay, DialogPortal } from './ui/Dialog'
 import UserAvatar from './ui/UserAvatar'
 import { hasMerchantCapability } from '../auth/merchantAccess'
 
@@ -26,18 +26,6 @@ const TONES = {
     'text-[var(--color-danger)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] border border-[color-mix(in_srgb,var(--color-danger)_20%,transparent)]',
 } as const
 
-type NavDrawerContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.Content> & {
-  onPresenceMount: () => () => void
-}
-
-const NavDrawerContent = forwardRef<HTMLDivElement, NavDrawerContentProps>(
-  ({ onPresenceMount, ...props }, ref) => {
-    useLayoutEffect(() => onPresenceMount(), [onPresenceMount])
-    return <DialogPrimitive.Content ref={ref} {...props} />
-  },
-)
-NavDrawerContent.displayName = 'NavDrawerContent'
-
 /**
  * Mobile (<md) navigation drawer. Desktop keeps the inline pills in the
  * navbar; this drawer exposes the same role×status portal entries plus
@@ -47,7 +35,6 @@ NavDrawerContent.displayName = 'NavDrawerContent'
 export default function MobileNavDrawer() {
   const [open, setOpen] = useState(false)
   const [instantClose, setInstantClose] = useState(false)
-  const { overlayZIndex, contentZIndex, register } = useDialogPortalPresence(50)
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
@@ -83,16 +70,12 @@ export default function MobileNavDrawer() {
         </button>
       </DialogPrimitive.Trigger>
 
-      <DialogPrimitive.Portal>
+      <DialogPortal>
         <DialogOverlay
           instantClose={instantClose}
-          onPresenceMount={register}
-          style={overlayZIndex > 45 ? { zIndex: overlayZIndex } : undefined}
         />
-        <NavDrawerContent
-          onPresenceMount={register}
+        <DialogFeedbackContent
           data-instant-close={instantClose ? 'true' : undefined}
-          style={contentZIndex > 50 ? { zIndex: contentZIndex } : undefined}
           className="drawer-enter fixed right-0 top-0 h-[100dvh] w-72 max-w-[85vw] z-50 flex flex-col bg-[var(--color-surface)] border-l border-[var(--color-border)] shadow-xl focus-visible:outline-none overflow-y-auto overscroll-contain pt-[var(--safe-top)] pr-[var(--safe-right)] pb-[calc(1.5rem+var(--safe-bottom))]"
         >
           {/* Header */}
@@ -302,8 +285,8 @@ export default function MobileNavDrawer() {
               </div>
             </>
           )}
-        </NavDrawerContent>
-      </DialogPrimitive.Portal>
+        </DialogFeedbackContent>
+      </DialogPortal>
     </DialogPrimitive.Root>
   )
 }

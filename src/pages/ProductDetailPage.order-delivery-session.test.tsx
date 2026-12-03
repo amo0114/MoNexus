@@ -21,7 +21,7 @@ vi.mock('../hooks/useMediaQuery', () => ({
   useIsDesktopViewport: () => viewportState.desktop,
   useMediaQuery: (query: string) => {
     if (query === '(prefers-reduced-motion: reduce)') return false
-    if (query === '(max-width: 767px)') return viewportState.mobile
+    if (query === 'not all and (min-width: 768px)') return viewportState.mobile
     if (query === '(min-width: 1024px)') return viewportState.desktop
     return false
   },

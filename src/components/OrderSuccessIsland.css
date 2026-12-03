@@ -14,7 +14,7 @@
   will-change: width, height;
 }
 
-@media (max-width: 767px) {
+@media (width < 768px) {
   /* The document never moves when chrome or an order changes state. */
   .mobile-navbar-chrome {
     height: calc(65px + var(--safe-top));
@@ -80,7 +80,8 @@
   }
 
   .navbar-shell:has(.order-island-panel, .favorite-island-feedback) { overflow: hidden; }
-  .navbar-shell[data-action-open='true'] { overflow: visible; }
+  .navbar-shell[data-action-open='true'],
+  .navbar-shell[data-feedback-open='true'] { overflow: visible; }
 
   /* A separate glass surface stays behind the text through the whole morph.
      Blur is constant; only its opacity changes, including on the way out. */

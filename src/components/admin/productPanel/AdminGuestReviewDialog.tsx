@@ -1,7 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useEffect, useRef, useState } from 'react'
 import { ExternalLink, Loader2, X } from 'lucide-react'
-import { DialogOverlay } from '../../ui/Dialog'
+import { DialogFeedbackContent, DialogOverlay, DialogPortal } from '../../ui/Dialog'
 import {
   applyAdminGuestEligibility,
   getAdminGuestEligibility,
@@ -116,9 +116,9 @@ export default function AdminGuestReviewDialog({ product, onClose, onChanged }: 
         if (!open && !submitting) onClose()
       }}
     >
-      <DialogPrimitive.Portal>
+      <DialogPortal>
         <DialogOverlay />
-        <DialogPrimitive.Content
+        <DialogFeedbackContent
           data-testid="admin-guest-review-dialog"
           className="modal fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-50 w-full max-w-md max-h-[92dvh] overflow-y-auto bg-[var(--color-surface)] border border-[var(--color-border)] rounded-2xl shadow-2xl p-6 focus:outline-none max-md:sheet-enter max-md:inset-x-0 max-md:bottom-0 max-md:top-auto max-md:max-w-none max-md:translate-x-0 max-md:translate-y-0 max-md:rounded-b-none max-md:rounded-t-2xl max-md:pb-[calc(1.5rem+var(--safe-bottom))]"
         >
@@ -228,8 +228,8 @@ export default function AdminGuestReviewDialog({ product, onClose, onChanged }: 
               </>
             )}
           </div>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
+        </DialogFeedbackContent>
+      </DialogPortal>
     </DialogPrimitive.Root>
   )
 }

@@ -12,7 +12,7 @@ function Host({ suppressed = false }) {
 }
 const props = () => ({items:[notice],shouldShowNotice:()=>true,recordNoticeImpression:vi.fn(),dismissNotice:vi.fn(),onOpen:vi.fn()})
 beforeEach(()=>{
-  vi.spyOn(window,'matchMedia').mockImplementation(media=>({matches:media.includes('767'),media,addEventListener(){},removeEventListener(){}}) as MediaQueryList)
+  vi.spyOn(window,'matchMedia').mockImplementation(media=>({matches:media.includes('not all and (min-width: 768px)'),media,addEventListener(){},removeEventListener(){}}) as MediaQueryList)
   vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}})
   useAppStore.setState({islandNotice:null,islandQueue:[],islandNoticeAvailable:true})
 })

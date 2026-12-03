@@ -1,7 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import { forwardRef, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { assignRef, DialogOverlay, useDialogPortalPresence } from './Dialog'
+import { assignRef, DialogFeedbackContent, DialogOverlay, DialogPortal } from './Dialog'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
 import {
@@ -37,8 +37,6 @@ interface SideSheetSurfaceProps {
   size: 'md' | 'lg'
   testId?: string
   locked: boolean
-  contentZIndex: number
-  onPresenceMount: () => () => void
 }
 
 const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
@@ -54,13 +52,10 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
       size,
       testId,
       locked,
-      contentZIndex,
-      onPresenceMount,
       ...rest
     },
     forwardedRef,
   ) => {
-    useLayoutEffect(() => onPresenceMount(), [onPresenceMount])
 
     const isMobile = useIsMobileViewport()
     const contentRef = useRef<HTMLDivElement | null>(null)
@@ -113,16 +108,15 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
         : undefined
 
     const contentStyle: React.CSSProperties | undefined =
-      contentZIndex > 50 || mobileKeyboardStyle || swipe.surfaceStyle
+      mobileKeyboardStyle || swipe.surfaceStyle
         ? {
-            ...(contentZIndex > 50 ? { zIndex: contentZIndex } : undefined),
             ...mobileKeyboardStyle,
             ...swipe.surfaceStyle,
           }
         : undefined
 
     return (
-      <DialogPrimitive.Content
+      <DialogFeedbackContent
         ref={setRefs}
         data-testid={testId}
         data-sheet-surface="true"
@@ -192,7 +186,7 @@ const SideSheetSurface = forwardRef<HTMLDivElement, SideSheetSurfaceProps>(
             {footer}
           </footer>
         )}
-      </DialogPrimitive.Content>
+      </DialogFeedbackContent>
     )
   },
 )
@@ -215,7 +209,6 @@ export default function SideSheet({
   testId,
   locked = false,
 }: SideSheetProps) {
-  const { overlayZIndex, contentZIndex, register } = useDialogPortalPresence(50)
   const requestClose = useCallback(() => {
     if (!locked) onOpenChange(false)
   }, [locked, onOpenChange])
@@ -228,11 +221,8 @@ export default function SideSheet({
         onOpenChange(next)
       }}
     >
-      <DialogPrimitive.Portal>
-        <DialogOverlay
-          onPresenceMount={register}
-          style={overlayZIndex > 45 ? { zIndex: overlayZIndex } : undefined}
-        />
+      <DialogPortal>
+        <DialogOverlay />
         <SideSheetSurface
           open={open}
           onRequestClose={requestClose}
@@ -243,12 +233,10 @@ export default function SideSheet({
           size={size}
           testId={testId}
           locked={locked}
-          contentZIndex={contentZIndex}
-          onPresenceMount={register}
         >
           {children}
         </SideSheetSurface>
-      </DialogPrimitive.Portal>
+      </DialogPortal>
     </DialogPrimitive.Root>
   )
 }
