@@ -11,7 +11,7 @@
   7. `1e40570daa3c41b4b050801fcfc98f7907693bec` — `fix(mobile): keep touch-scroll pause across pointercancel, detect ancestor unmount via isConnected, and key live-region updates by notice ID`
   8. `5c6137121b71db6cac149eb3fe38646bb0956437` — `docs(handoff): update Wave 4B handoff after Round 3 fixes`
   9. `c3716973470ff4a0c12eabd088970de84e4cc6a4` — `fix(mobile): track panel-scoped touch identifiers so outside touches do not stall expiry`
-- **Status**: Round 4 [P2] finding fixed with multi-touch regression coverage (14/14 Vitest, 0 new lint warnings, `tsc --noEmit` passed); ready for Round 5 independent re-review by GPT. Nothing pushed; no PR created.
+- **Status**: Approved in Round 5 independent re-review by GPT (`APPROVE` at `90e844fa`), integrated into `feat/mobile-ux-wave4`. Nothing pushed; no PR created.
 
 ## Round 4 Review Fix (`c3716973`)
 1. **[P2] Outside touch keeps expiry paused (`FeedbackIslandNotice.tsx`)**: Replaced document-wide `ev.touches.length > 0` check with a panel-scoped `activeTouchIdsRef` set populated from `onTouchStart`'s `changedTouches` and pruned on `touchend`/`touchcancel`. Lifting the panel touch while an outside touch stays active now emits `onInteractingChange(false)` immediately. Added unit coverage in `FeedbackIslandNotice.test.tsx`.
@@ -35,8 +35,8 @@
 7. **[P2] Rapid same-ID reopen offset reset**: Tracked `wasOpenRef` and `lastContentIdRef` so reopening the same ID before the 220ms exit completes resets `--feedback-drag-y` to `0px` and aborts any stale drag state.
 
 ## Summary of Changes
-- Added [FeedbackIslandNotice.tsx](file:///root/projects/worktrees/monexus-mobile-ux-wave4b/src/components/FeedbackIslandNotice.tsx) and [FeedbackIslandNotice.css](file:///root/projects/worktrees/monexus-mobile-ux-wave4b/src/components/FeedbackIslandNotice.css) implementing the frozen Wave 4 expanded Dynamic Island contract for `navbar` and `search` placements.
-- Added [FeedbackIslandNotice.test.tsx](file:///root/projects/worktrees/monexus-mobile-ux-wave4b/src/components/FeedbackIslandNotice.test.tsx) (9 tests) covering all contract and Round 1 regression cases.
+- Added `src/components/FeedbackIslandNotice.tsx` and `src/components/FeedbackIslandNotice.css` implementing the frozen Wave 4 expanded Dynamic Island contract for `navbar` and `search` placements.
+- Added `src/components/FeedbackIslandNotice.test.tsx` (13 tests) covering all contract and Round 1–4 regression cases.
 
 ## Verification (Node `v22.23.1`, npm `10.9.8`)
 | Command | Commit | Exit | Result |
