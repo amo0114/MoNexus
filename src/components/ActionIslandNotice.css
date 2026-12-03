@@ -119,7 +119,7 @@
   font-weight: 600;
   color: var(--di-fg, #ffffff);
   background: var(--di-bg-elevated, rgb(255 255 255 / 14%));
-  transition: background-color 150ms ease, opacity 150ms ease;
+  transition: background-color 150ms ease;
 }
 
 .action-island-action:hover {
@@ -127,8 +127,7 @@
 }
 
 .action-island-action:active {
-  background: var(--di-bg-elevated-hover, rgb(255 255 255 / 22%));
-  opacity: 0.82;
+  background: color-mix(in srgb, var(--di-fg, #ffffff) 28%, transparent);
 }
 
 .action-island-action svg { flex-shrink: 0; }
