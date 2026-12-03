@@ -7,6 +7,8 @@ import FeedbackIcon from './ui/FeedbackIcon'
 import './QuietIslandNotice.css'
 
 const EXIT_MS = 250
+const ENTER_MS = 350
+const REDUCED_ENTER_MS = 80
 
 interface Props {
   notice: IslandNotice | null
@@ -19,6 +21,7 @@ interface Props {
 /** Retain only presentation during exit; ownership and expiry stay in Layout. */
 export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVisibleChange, onInteractingChange }: Props) {
   const [content, setContent] = useState<IslandNotice | null>(null)
+  const [entered, setEntered] = useState(false)
   const hovered = useRef(false)
   const onInteractingChangeRef = useRef(onInteractingChange)
   const focus = useFeedbackFocus()
@@ -26,6 +29,14 @@ export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVis
   const announcement = useFeedbackAnnouncement(notice, notice?.kind === 'copy'
     ? notice.title || '已复制到剪贴板' : notice?.message ?? '', open)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const contentId = content?.id
+
+  useLayoutEffect(() => {
+    setEntered(false)
+    if (!open || contentId === undefined) return
+    const timer = window.setTimeout(() => setEntered(true), reducedMotion ? REDUCED_ENTER_MS : ENTER_MS)
+    return () => window.clearTimeout(timer)
+  }, [open, contentId, reducedMotion])
 
   useLayoutEffect(() => {
     onInteractingChangeRef.current = onInteractingChange
@@ -75,16 +86,6 @@ export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVis
         onInteractingChange?.(true)
       }}
       onBlurCapture={() => onInteractingChange?.(hovered.current)}
-      onPointerEnter={(event) => {
-        if (event.pointerType === 'mouse') {
-          hovered.current = true
-          onInteractingChange?.(true)
-        }
-      }}
-      onPointerLeave={(event) => {
-        hovered.current = false
-        onInteractingChange?.(event.currentTarget.contains(document.activeElement))
-      }}
       className="quiet-island-layer absolute inset-0 flex items-center justify-center"
       data-open={open}
       aria-hidden={!open}
@@ -99,6 +100,21 @@ export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVis
         aria-label={`${message}，关闭提示`}
         onClick={dismiss}
         onKeyDown={(event) => { if (event.key === 'Escape') dismiss() }}
+        onAnimationEnd={(event) => {
+          if (event.target === event.currentTarget && event.animationName === 'quietIslandIn') {
+            setEntered(true)
+          }
+        }}
+        onPointerEnter={(event) => {
+          if (entered && event.pointerType === 'mouse') {
+            hovered.current = true
+            onInteractingChange?.(true)
+          }
+        }}
+        onPointerLeave={(event) => {
+          hovered.current = false
+          onInteractingChange?.(event.currentTarget.contains(document.activeElement))
+        }}
         className={`apple-island-stadium quiet-island-surface ${copy
           ? 'w-[min(calc(100vw-2.5rem),19rem)] min-h-[46px]'
           : 'w-[min(calc(100vw-2rem),20rem)] min-h-[44px]'} rounded-full

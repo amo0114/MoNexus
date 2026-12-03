@@ -46,16 +46,22 @@ describe('QuietIslandNotice presence', () => {
     expect(props.onVisibleChange).toHaveBeenLastCalledWith(true)
   })
 
-  it('expires the next quiet notice after dismissing a hovered notice', () => {
+  it('ignores stationary mouse pointerenter during entrance and expires the next quiet notice after dismissing a hovered notice', () => {
     vi.useFakeTimers()
     vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
     const second = { ...notice, id: 2, message: '复制成功' }
     useAppStore.setState({ islandNotice: notice, islandQueue: [], feedbackQueue: [], toasts: [] })
     render(<QuietIslandInLayout />)
     const button = screen.getByRole('button', { name: '打卡成功，关闭提示' })
-    const pointerOver = new MouseEvent('pointerover', { bubbles: true })
-    Object.defineProperty(pointerOver, 'pointerType', { value: 'mouse' })
-    fireEvent(button, pointerOver)
+    const earlyPointerOver = new MouseEvent('pointerover', { bubbles: true })
+    Object.defineProperty(earlyPointerOver, 'pointerType', { value: 'mouse' })
+    fireEvent(button, earlyPointerOver)
+    act(() => vi.advanceTimersByTime(350))
+    expect(useAppStore.getState().islandNotice).toBe(notice)
+
+    const hoverPointerOver = new MouseEvent('pointerover', { bubbles: true })
+    Object.defineProperty(hoverPointerOver, 'pointerType', { value: 'mouse' })
+    fireEvent(button, hoverPointerOver)
     act(() => vi.advanceTimersByTime(2400))
     expect(button).toBeEnabled()
 
@@ -63,6 +69,9 @@ describe('QuietIslandNotice presence', () => {
     act(() => vi.advanceTimersByTime(250))
     expect(screen.queryByTestId('quiet-island-notice')).toBeNull()
     act(() => useAppStore.setState({ islandNotice: second }))
+    const stationaryOnSecond = new MouseEvent('pointerover', { bubbles: true })
+    Object.defineProperty(stationaryOnSecond, 'pointerType', { value: 'mouse' })
+    fireEvent(screen.getByRole('button', { name: '复制成功，关闭提示' }), stationaryOnSecond)
     act(() => vi.advanceTimersByTime(2399))
     expect(useAppStore.getState().islandNotice).toBe(second)
     act(() => vi.advanceTimersByTime(1))

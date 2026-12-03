@@ -3,7 +3,7 @@ import { X } from 'lucide-react'
 import FeedbackIcon, { FEEDBACK_TONES } from './ui/FeedbackIcon'
 import { isUrgentFeedback, useAppStore, type Toast as ToastItem } from '../stores/appStore'
 import { isMobileViewport } from '../hooks/mobileViewport'
-import { FEEDBACK_DURATION, useFeedbackAnnouncement, useFeedbackFocus, useFeedbackTimeout } from '../hooks/useFeedbackPresentation'
+import { FEEDBACK_DURATION, useFeedbackFocus, useFeedbackLiveClaim, useFeedbackTimeout } from '../hooks/useFeedbackPresentation'
 
 /**
  * A card-level pointer capture is needed for the swipe-to-dismiss gesture,
@@ -29,7 +29,7 @@ function ToastCard({ toast, modal }: { toast: ToastItem; modal: boolean }) {
   const duration = FEEDBACK_DURATION[toast.type]
   const assertive = isUrgentFeedback(toast.type)
   const { token, label } = FEEDBACK_TONES[toast.type]
-  const announcement = useFeedbackAnnouncement(toast, `${label}：${toast.message}`, !leaving)
+  const live = useFeedbackLiveClaim(toast, !leaving)
   const interacting = hovered || focused || pressed
 
   const dismiss = () => {
@@ -107,12 +107,13 @@ function ToastCard({ toast, modal }: { toast: ToastItem; modal: boolean }) {
   }
 
   return (
-    <>
-      <span role={toast.type === 'error' ? 'alert' : 'status'} aria-atomic="true" className="sr-only">{announcement}</span>
-      <div
-        ref={cardRef}
-        data-toast-card
-        aria-hidden={leaving || undefined}
+    <div
+      ref={cardRef}
+      data-toast-card
+      role={toast.type === 'error' ? 'alert' : 'status'}
+      aria-live={live ? (toast.type === 'error' ? 'assertive' : 'polite') : 'off'}
+      aria-atomic="true"
+      aria-hidden={leaving || undefined}
         onClick={modal ? (event) => event.stopPropagation() : undefined}
         onFocusCapture={(event) => {
           focus.rememberFocus(event)
@@ -185,8 +186,7 @@ function ToastCard({ toast, modal }: { toast: ToastItem; modal: boolean }) {
             animationPlayState: interacting ? 'paused' : 'running',
           }}
         />
-      </div>
-    </>
+    </div>
   )
 }
 

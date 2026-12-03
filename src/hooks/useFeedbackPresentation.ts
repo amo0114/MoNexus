@@ -39,6 +39,24 @@ export function useFeedbackAnnouncement(event: Toast | null, message: string, vi
   return visible && foreground && announcement?.event === event ? announcement.message : ''
 }
 
+/**
+ * Claims the single live-region announcement when the visible card itself owns
+ * role="status"/"alert" (e.g. ToastCard). Later hosts for the same event keep
+ * their semantic role and single text node, with aria-live="off" so screen
+ * readers do not announce the event twice across host handoffs.
+ */
+export function useFeedbackLiveClaim(event: Toast, visible: boolean) {
+  const foreground = useIslandForeground()
+  const [owner] = useState(() => !announced.has(event))
+
+  useEffect(() => {
+    if (!visible || !foreground || !owner) return
+    announced.add(event)
+  }, [event, visible, foreground, owner])
+
+  return visible && foreground && owner
+}
+
 function focusIfUsable(target: HTMLElement | null) {
   if (!target?.isConnected || target.closest('[hidden], [inert], [aria-hidden="true"], :disabled')) return false
   target.focus({ preventScroll: true })

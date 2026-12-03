@@ -45,3 +45,24 @@ it('springs back after a canceled swipe beyond the dismiss threshold', () => {
   expect(card).toBeInTheDocument()
   expect(useAppStore.getState().toasts).toEqual([toast])
 })
+
+it('renders a single DOM text node and preserves role=status with aria-live=off across modal-to-root handoff', () => {
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const toast = { id: 99, message: '服务名额已调整，剩余 5 个', type: 'success' } as const
+  useAppStore.setState({ toasts: [toast], modalDepth: 1, feedbackQueue: [], islandNotice: null })
+
+  const modalView = render(<Toast modal />)
+  expect(screen.getAllByText(toast.message)).toHaveLength(1)
+  const modalStatus = screen.getByRole('status')
+  expect(modalStatus).toHaveTextContent(toast.message)
+  expect(modalStatus).toHaveAttribute('aria-live', 'polite')
+
+  modalView.unmount()
+  useAppStore.setState({ modalDepth: 0 })
+
+  render(<Toast />)
+  expect(screen.getAllByText(toast.message)).toHaveLength(1)
+  const rootStatus = screen.getByRole('status')
+  expect(rootStatus).toHaveTextContent(toast.message)
+  expect(rootStatus).toHaveAttribute('aria-live', 'off')
+})
