@@ -65,8 +65,8 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
-  min-width: 44px;
+  min-height: 45px;
+  min-width: 45px;
   cursor: pointer;
 }
 
