@@ -115,4 +115,26 @@ describe('order confirmation presentation', () => {
     act(() => vi.advanceTimersByTime(40))
     expect(container.firstChild).toHaveAttribute('data-phase', 'details')
   })
+
+  it('keeps the shell active while outgoing details fade out so returning navbar controls never overlap', () => {
+    const onOpenChange = vi.fn()
+    const { container, rerender } = render(
+      <OrderSuccessIsland {...callbacks} onOpenChange={onOpenChange} notice={success} obscured={false} />,
+    )
+    act(() => vi.advanceTimersByTime(40))
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+    onOpenChange.mockClear()
+
+    rerender(<OrderSuccessIsland {...callbacks} onOpenChange={onOpenChange} notice={null} obscured={false} />)
+    expect(container.firstChild).toHaveAttribute('data-open', 'false')
+    expect(container.querySelector('.order-island-panel')).not.toBeNull()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+
+    act(() => vi.advanceTimersByTime(119))
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+
+    act(() => vi.advanceTimersByTime(1))
+    expect(container.querySelector('.order-island-panel')).toBeNull()
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+  })
 })

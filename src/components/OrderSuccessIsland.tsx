@@ -11,6 +11,8 @@ import './OrderSuccessIsland.css'
 
 export type OrderIslandPhase = 'processing' | 'confirmed' | 'details'
 
+const EXIT_FADE_MS = 120
+
 interface Props {
   notice: IslandNotice | null
   obscured: boolean
@@ -67,9 +69,14 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
       // Session changed: purge immediately without waiting for the close transition.
       setContent(null)
     }
-    if (!activeNotice || obscured) {
+    if (obscured) {
       setOpen(false)
       onOpenChange(false)
+      return
+    }
+    if (!activeNotice) {
+      setOpen(false)
+      if (!content || !isOwnedByCurrentSession(content)) onOpenChange(false)
       return
     }
     // Commit the resting geometry first, then transition the same shell.
@@ -118,13 +125,19 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
 
   useEffect(() => {
     if (activeNotice || !content) return
-    // Read the CSS clock so cleanup and the exit transition cannot drift apart.
-    const duration = reducedMotion ? 0 : parseFloat(
-      getComputedStyle(layerRef.current!).getPropertyValue('--order-island-close'),
-    )
-    const timer = window.setTimeout(() => setContent(null), duration)
+    const finishExit = () => {
+      setContent(null)
+      onOpenChange(false)
+    }
+    if (reducedMotion || obscured) {
+      finishExit()
+      return
+    }
+    // Keep the obsidian shell and hidden navbar until outgoing content reaches
+    // opacity 0 so returning navbar controls never overlap outgoing order copy.
+    const timer = window.setTimeout(finishExit, EXIT_FADE_MS)
     return () => window.clearTimeout(timer)
-  }, [activeNotice, content, reducedMotion])
+  }, [activeNotice, content, obscured, reducedMotion, onOpenChange])
 
   const effectiveOpen = open && !obscured && renderedContent !== null
   const pending = renderedContent?.type === 'info'
@@ -207,7 +220,9 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
                 disabled={!detailsVisible}
                 onClick={() => clearNotice(renderedContent.id)}
               >
-                <X size={16} aria-hidden="true" />
+                <span className="order-island-dismiss-chip" aria-hidden="true">
+                  <X size={14} aria-hidden="true" />
+                </span>
               </button>
             </div>
             <div className="order-island-footer">

@@ -115,7 +115,7 @@ export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVis
           hovered.current = false
           onInteractingChange?.(event.currentTarget.contains(document.activeElement))
         }}
-        className="apple-island-stadium quiet-island-surface flex items-center justify-center cursor-pointer select-none focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+        className="apple-island-stadium quiet-island-surface flex items-center justify-center cursor-pointer select-none"
       >
         <span key={content.id} className="quiet-island-copy flex min-w-0 items-center justify-center gap-2" aria-hidden="true">
           {copy ? (

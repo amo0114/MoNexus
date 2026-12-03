@@ -46,6 +46,11 @@
   letter-spacing: -0.005em;
 }
 
+.quiet-island-surface:focus-visible {
+  outline: 2px solid var(--di-focus-outer, #1d4ed8);
+  outline-offset: 3px;
+}
+
 @keyframes quietIslandIn {
   0% {
     opacity: 0;

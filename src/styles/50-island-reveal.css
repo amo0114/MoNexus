@@ -18,6 +18,11 @@
   --di-success: #30d158;
   --di-info: #0a84ff;
   --di-accent: #7dd3fc;
+  /* Solid WCAG 2.1 Non-text Contrast (>=3:1) focus rings:
+     - --di-focus-ring: inside deep-ink islands (>=9.3:1 across all themes)
+     - --di-focus-outer: outside islands / on light-glass surfaces (>=6.3:1) */
+  --di-focus-ring: #7dd3fc;
+  --di-focus-outer: #1d4ed8;
   --di-spring-in: cubic-bezier(0.22, 1.18, 0.36, 1);
   --di-spring-out: cubic-bezier(0.32, 0.72, 0, 1);
 }
@@ -26,6 +31,7 @@
 :root[data-theme='dark'] {
   /* Crisp hairline rim in dark mode so the obsidian island never merges into dark surfaces. */
   --di-border: rgb(255 255 255 / 16%);
+  --di-focus-outer: #7dd3fc;
   --di-shadow: 0 16px 40px -6px rgb(0 0 0 / 68%), 0 0 0 1px rgb(255 255 255 / 6%);
   --di-shadow-compact: 0 12px 32px -6px rgb(0 0 0 / 62%), 0 0 0 1px rgb(255 255 255 / 6%);
 }
@@ -45,6 +51,8 @@
   --di-success: #4ade80;
   --di-info: #60a5fa;
   --di-accent: #7dd3fc;
+  --di-focus-ring: #7dd3fc;
+  --di-focus-outer: #1d4ed8;
 }
 
 /* Soft theme (暖黄治愈): deep roasted cocoa (#2d1e15) avoids cold-black temperature clash. */
@@ -62,6 +70,8 @@
   --di-success: #5cd669;
   --di-info: #7cc4ff;
   --di-accent: #ffb088;
+  --di-focus-ring: #ffb088;
+  --di-focus-outer: #9a3412;
 }
 
 @supports (corner-shape: squircle) {

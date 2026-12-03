@@ -134,8 +134,8 @@
 
 .action-island-dismiss:focus-visible,
 .action-island-action:focus-visible {
-  outline: none;
-  box-shadow: var(--shadow-focus);
+  outline: 2px solid var(--di-focus-ring, #7dd3fc);
+  outline-offset: 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {
