@@ -52,13 +52,13 @@
   }
 
   .navbar-shell.t-resize[data-order-open='true'] {
-    width: min(calc(100vw - 24px), 420px);
+    width: min(calc(100vw - 24px), 388px);
     height: var(--order-island-height);
     padding-inline: 0;
-    border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
-    border-radius: 28px;
+    border: 1px solid var(--di-border, rgb(255 255 255 / 10%));
+    border-radius: 30px;
     background: transparent;
-    box-shadow: 0 12px 32px -8px rgb(0 0 0 / 18%), 0 2px 6px rgb(0 0 0 / 4%);
+    box-shadow: var(--di-shadow, 0 14px 36px -8px rgb(0 0 0 / 42%));
     transition-duration: var(--resize-dur);
   }
 
@@ -66,10 +66,10 @@
     width: 112px;
     height: 112px;
     padding-inline: 0;
-    border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+    border: 1px solid var(--di-border, rgb(255 255 255 / 10%));
     border-radius: 34px;
     background: transparent;
-    box-shadow: 0 10px 28px -8px rgb(0 0 0 / 18%), 0 2px 6px rgb(0 0 0 / 4%);
+    box-shadow: var(--di-shadow, 0 14px 36px -8px rgb(0 0 0 / 42%));
     transition-duration: var(--resize-dur);
   }
 
@@ -83,8 +83,8 @@
   .navbar-shell[data-action-open='true'],
   .navbar-shell[data-feedback-open='true'] { overflow: visible; }
 
-  /* A separate glass surface stays behind the text through the whole morph.
-     Blur is constant; only its opacity changes, including on the way out. */
+  /* Compact navbar keeps theme glass; active order/favorite islands morph into
+     the obsidian Apple Dynamic Island hardware surface. */
   .navbar-shell.t-resize::before {
     content: '';
     position: absolute;
@@ -94,7 +94,7 @@
     background: var(--color-surface);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 24%);
     opacity: 0;
-    transition: opacity var(--order-island-close) var(--resize-ease);
+    transition: opacity var(--order-island-close) var(--resize-ease), background-color var(--order-island-close) var(--resize-ease);
   }
 
   .navbar-shell.t-resize[data-chrome='compact']::before,
@@ -102,8 +102,7 @@
   .navbar-shell.t-resize[data-order-open='true']::before { opacity: 1; }
 
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-    .navbar-shell.t-resize[data-chrome='compact']::before,
-    .navbar-shell:has(.order-island-panel, .favorite-island-feedback)::before {
+    .navbar-shell.t-resize[data-chrome='compact']::before {
       background: linear-gradient(135deg, rgb(255 255 255 / 12%), transparent 65%),
         color-mix(in srgb, var(--color-surface) var(--island-glass-tint, 82%), transparent);
       -webkit-backdrop-filter: blur(20px) saturate(1.25);
@@ -111,8 +110,18 @@
     }
   }
 
-  :root:is([data-theme='dark'], [data-theme='ink']) .navbar-shell.t-resize[data-chrome='compact']::before,
-  :root:is([data-theme='dark'], [data-theme='ink']) .navbar-shell:has(.order-island-panel, .favorite-island-feedback)::before {
+  .navbar-shell.t-resize[data-favorite-open='true']::before,
+  .navbar-shell.t-resize[data-order-open='true']::before,
+  .navbar-shell:not([data-chrome='compact']):has(.order-island-panel, .favorite-island-feedback)::before {
+    background:
+      linear-gradient(180deg, rgb(255 255 255 / 7%), transparent 46%),
+      var(--di-bg, #0b0b0f);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+    box-shadow: inset 0 1px 0 rgb(255 255 255 / 12%);
+  }
+
+  :root:is([data-theme='dark'], [data-theme='ink']) .navbar-shell.t-resize[data-chrome='compact']::before {
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%);
   }
 }
@@ -143,10 +152,10 @@
 
 .order-island-panel {
   /* Measure at the final width: the text never reflows through the square. */
-  width: min(calc(100vw - 26px), 418px);
+  width: min(calc(100vw - 26px), 386px);
   flex-shrink: 0;
-  padding: 18px 20px 20px;
-  color: var(--color-text);
+  padding: 16px 18px 18px;
+  color: var(--di-fg, #ffffff);
   opacity: 0;
   visibility: hidden;
   transform: translateY(4px);
@@ -166,11 +175,9 @@
   left: calc(50% - 32px);
   width: 64px;
   height: 64px;
-  color: #15803d;
+  color: var(--di-success, #30d158);
   transition: opacity 150ms ease-in-out, transform 250ms var(--resize-ease);
 }
-
-:root.dark .order-island-payment { color: #4ade80; }
 
 .order-island-layer[data-phase='details'] .order-island-payment {
   opacity: 0;
@@ -273,7 +280,7 @@
   min-width: 0;
   font-size: 12px;
   line-height: 20px;
-  color: var(--color-text-muted);
+  color: var(--di-fg-muted, rgb(255 255 255 / 72%));
 }
 
 .order-island-action {
@@ -283,37 +290,41 @@
   gap: 4px;
   min-height: 44px;
   flex-shrink: 0;
-  padding: 10px 12px;
-  border-radius: 22px;
-  background: var(--color-text);
-  color: var(--color-surface);
+  padding: 10px 14px;
+  border-radius: 9999px;
+  background: #ffffff;
+  color: #0b0b0f;
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 150ms ease-in-out;
+  transition: opacity 150ms ease-in-out, transform 150ms ease;
 }
 
-.order-island-action:hover { opacity: 0.85; }
-.order-island-action:active { opacity: 0.7; }
+.order-island-action:hover { opacity: 0.9; }
+.order-island-action:active { transform: scale(0.97); }
 
 .order-island-dismiss {
-  width: 32px;
-  height: 36px;
+  width: 30px;
+  height: 30px;
   flex-shrink: 0;
   align-self: flex-start;
   display: grid;
   place-items: center;
-  border-radius: 18px;
-  color: var(--color-text-muted);
+  border-radius: 9999px;
+  background: var(--di-bg-elevated, rgb(255 255 255 / 14%));
+  color: rgb(255 255 255 / 88%);
   cursor: pointer;
-  transition: background-color 150ms ease-in-out;
+  transition: background-color 150ms ease-in-out, color 150ms ease-in-out;
 }
 
-.order-island-dismiss:hover { background: var(--color-background); }
+.order-island-dismiss:hover {
+  background: var(--di-bg-elevated-hover, rgb(255 255 255 / 22%));
+  color: #ffffff;
+}
 
 .order-island-action:focus-visible,
 .order-island-dismiss:focus-visible {
-  outline: 2px solid var(--color-primary);
+  outline: 2px solid var(--di-accent, #7dd3fc);
   outline-offset: 3px;
 }
 
@@ -324,7 +335,7 @@
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  color: #15803d;
+  color: var(--di-success, #30d158);
 }
 
 .order-island-icon-face {
@@ -334,17 +345,16 @@
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  color: #fff;
-  background: linear-gradient(145deg, #22a35a, #15803d);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%);
+  color: #0b0b0f;
+  background: linear-gradient(145deg, #34d399, #30d158);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 28%);
 }
 
-:root.dark .order-island-icon { color: #4ade80; }
-.order-island-icon[data-pending='true'] { color: var(--color-primary); }
+.order-island-icon[data-pending='true'] { color: var(--di-accent, #7dd3fc); }
 .order-island-icon[data-pending='true'] .order-island-icon-face {
   color: inherit;
-  background: var(--color-primary-tint);
-  box-shadow: none;
+  background: rgb(10 132 255 / 22%);
+  box-shadow: inset 0 0 0 1px rgb(10 132 255 / 32%);
 }
 
 .order-island-orbit {
@@ -412,7 +422,7 @@
   gap: 4px;
 }
 
-.order-island-copy strong { font-size: 16px; line-height: 24px; font-weight: 600; }
+.order-island-copy strong { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--di-fg, #ffffff); }
 .order-island-copy > span {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -421,7 +431,7 @@
   overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 20px;
-  color: var(--color-text-muted);
+  color: var(--di-fg-muted, rgb(255 255 255 / 72%));
 }
 
 @media (prefers-reduced-motion: reduce) {

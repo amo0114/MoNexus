@@ -115,20 +115,19 @@ export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVis
           hovered.current = false
           onInteractingChange?.(event.currentTarget.contains(document.activeElement))
         }}
-        className={`apple-island-stadium quiet-island-surface ${copy
-          ? 'w-[min(calc(100vw-2.5rem),19rem)] min-h-[46px]'
-          : 'w-[min(calc(100vw-2rem),20rem)] min-h-[44px]'} rounded-full
-          bg-[color-mix(in_srgb,var(--color-surface)_95%,transparent)] backdrop-blur-2xl border border-black/[0.08] dark:border-white/[0.12]
-          shadow-lg flex items-center justify-center px-3.5 py-1 cursor-pointer select-none
-          focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]`}
+        className="apple-island-stadium quiet-island-surface flex items-center justify-center cursor-pointer select-none focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
       >
         <span key={content.id} className="quiet-island-copy flex min-w-0 items-center justify-center gap-2" aria-hidden="true">
           {copy ? (
-            <span className="flex items-center justify-center shrink-0 w-7 h-7 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/25">
+            <span className="quiet-island-copy-badge flex items-center justify-center shrink-0 w-6 h-6 rounded-full">
               <Check className="w-3.5 h-3.5 stroke-[2.5]" />
             </span>
-          ) : <FeedbackIcon tone={content.type} />}
-          <span className={`min-w-0 truncate text-[var(--color-text)] ${copy ? 'text-xs font-semibold' : 'text-xs sm:text-sm font-medium'}`}>
+          ) : (
+            <span className="quiet-island-tone-badge flex items-center justify-center shrink-0 w-6 h-6 rounded-full">
+              <FeedbackIcon tone={content.type} className="w-3.5 h-3.5 shrink-0" />
+            </span>
+          )}
+          <span className={`min-w-0 truncate quiet-island-text ${copy ? 'text-xs font-semibold' : 'text-[13px] font-medium'}`}>
             {message}
           </span>
         </span>

@@ -96,17 +96,23 @@ export default function ActionIslandNotice({ notice, suppressed, onVisibleChange
       onKeyDown={(event) => { if (event.key === 'Escape') dismiss() }}
       onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setInteracting(pointerInside.current) }}>
       <div ref={panelRef} className="action-island-panel" data-testid="action-island-notice">
-        <div className="flex items-start gap-2.5">
-          <span className="action-island-icon" aria-hidden="true">{content.kind === 'points' ? <Coins size={20} /> : <Bell size={20} />}</span>
-          <div className="action-island-copy flex-1 min-w-0 pt-1">
-            <strong className="block text-sm leading-5">{content.title}</strong>
-            {content.subtitle && <p className="mt-1 text-xs leading-5 text-[var(--color-text-muted)] line-clamp-2">{content.subtitle}</p>}
+        <div className="flex items-start gap-3">
+          <span className="action-island-icon" data-kind={content.kind} aria-hidden="true">{content.kind === 'points' ? <Coins size={18} /> : <Bell size={18} />}</span>
+          <div className="action-island-copy flex-1 min-w-0 pt-0.5">
+            <strong className="action-island-title block text-sm leading-5">{content.title}</strong>
+            {content.subtitle && <p className="action-island-subtitle mt-0.5 text-xs leading-5 line-clamp-2">{content.subtitle}</p>}
           </div>
-          <button className="action-island-dismiss" type="button" aria-label="收起通知" disabled={!open} tabIndex={open ? 0 : -1} onClick={dismiss}><X size={16} aria-hidden="true" /></button>
+          <button className="action-island-dismiss" type="button" aria-label="收起通知" disabled={!open} tabIndex={open ? 0 : -1} onClick={dismiss}>
+            <span className="action-island-dismiss-chip" aria-hidden="true"><X size={14} aria-hidden="true" /></span>
+          </button>
         </div>
-        {content.onAction && <button className="action-island-action" type="button" disabled={!open} tabIndex={open ? 0 : -1} onClick={act}>
-          <span>{content.actionLabel || '查看详情'}</span><ChevronRight size={15} aria-hidden="true" />
-        </button>}
+        {content.onAction && (
+          <div className="action-island-footer">
+            <button className="action-island-action" type="button" disabled={!open} tabIndex={open ? 0 : -1} onClick={act}>
+              <span>{content.actionLabel || '查看详情'}</span><ChevronRight size={15} aria-hidden="true" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
     )}
