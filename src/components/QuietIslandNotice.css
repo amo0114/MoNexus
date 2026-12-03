@@ -20,7 +20,7 @@
   border: 1px solid var(--di-border, rgb(255 255 255 / 10%));
   box-shadow: var(--di-shadow-compact, 0 10px 28px -6px rgb(0 0 0 / 38%));
   transform-origin: center top;
-  animation: quietIslandIn 360ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: quietIslandIn 280ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .quiet-island-layer[data-open='false'] .quiet-island-surface {
@@ -28,7 +28,7 @@
 }
 
 .quiet-island-copy {
-  animation: quietIslandCopyIn 220ms 45ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: quietIslandCopyIn 220ms 40ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .quiet-island-copy-badge {
@@ -51,29 +51,27 @@
   outline-offset: -3px;
 }
 
+/* Animate the pill button without sub-1 scale so its >=44px touch target never shrinks at any frame;
+   inner non-interactive copy keeps the subtle Dynamic Island bloom. */
 @keyframes quietIslandIn {
-  0% {
+  from {
     opacity: 0;
-    transform: translate3d(0, -2px, 0) scaleX(0.58) scaleY(0.78);
+    transform: translate3d(0, -6px, 0);
   }
-  60% {
+  to {
     opacity: 1;
-    transform: translate3d(0, 1px, 0) scaleX(1.018) scaleY(1.01);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes quietIslandOut {
   from {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
   to {
     opacity: 0;
-    transform: translate3d(0, -4px, 0) scaleX(0.72) scaleY(0.84);
+    transform: translate3d(0, -6px, 0);
   }
 }
 

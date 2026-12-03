@@ -73,11 +73,11 @@
 }
 
 .feedback-island-panel--entering {
-  animation: feedbackIslandIn 360ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: feedbackIslandIn 280ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .feedback-island-panel--entering .feedback-island-row {
-  animation: feedbackIslandRowIn 240ms 50ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: feedbackIslandRowIn 220ms 40ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .feedback-island-layer[data-open='false'] .feedback-island-panel {
@@ -232,18 +232,15 @@
   background: rgb(255 255 255 / 26%);
 }
 
+/* Animate without sub-1 scale so the enabled >=44px dismiss control never shrinks below 44px at any frame. */
 @keyframes feedbackIslandIn {
-  0% {
+  from {
     opacity: 0;
-    transform: translate3d(0, -2px, 0) scaleX(0.64) scaleY(0.78);
+    transform: translate3d(0, -6px, 0);
   }
-  62% {
+  to {
     opacity: 1;
-    transform: translate3d(0, 1px, 0) scaleX(1.016) scaleY(1.01);
-  }
-  100% {
-    opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 
@@ -251,23 +248,21 @@
   from {
     opacity: 0;
     filter: blur(4px);
-    transform: scale(0.96);
   }
   to {
     opacity: 1;
     filter: blur(0);
-    transform: scale(1);
   }
 }
 
 @keyframes feedbackIslandOut {
   from {
     opacity: 1;
-    transform: translate3d(0, var(--feedback-drag-y, 0px), 0) scale(1);
+    transform: translate3d(0, var(--feedback-drag-y, 0px), 0);
   }
   to {
     opacity: 0;
-    transform: translate3d(0, calc(var(--feedback-drag-y, 0px) - 6px), 0) scaleX(0.76) scaleY(0.86);
+    transform: translate3d(0, calc(var(--feedback-drag-y, 0px) - 6px), 0);
   }
 }
 
