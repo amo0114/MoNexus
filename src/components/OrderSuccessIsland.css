@@ -52,13 +52,13 @@
   }
 
   .navbar-shell.t-resize[data-order-open='true'] {
-    width: min(calc(100vw - 24px), 420px);
+    width: min(calc(100vw - 24px), 388px);
     height: var(--order-island-height);
     padding-inline: 0;
-    border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
-    border-radius: 28px;
+    border: 1px solid var(--di-border, rgb(255 255 255 / 10%));
+    border-radius: 30px;
     background: transparent;
-    box-shadow: 0 12px 32px -8px rgb(0 0 0 / 18%), 0 2px 6px rgb(0 0 0 / 4%);
+    box-shadow: var(--di-shadow, 0 14px 36px -8px rgb(0 0 0 / 42%));
     transition-duration: var(--resize-dur);
   }
 
@@ -66,10 +66,10 @@
     width: 112px;
     height: 112px;
     padding-inline: 0;
-    border: 1px solid color-mix(in srgb, var(--color-border) 70%, transparent);
+    border: 1px solid var(--di-border, rgb(255 255 255 / 10%));
     border-radius: 34px;
     background: transparent;
-    box-shadow: 0 10px 28px -8px rgb(0 0 0 / 18%), 0 2px 6px rgb(0 0 0 / 4%);
+    box-shadow: var(--di-shadow, 0 14px 36px -8px rgb(0 0 0 / 42%));
     transition-duration: var(--resize-dur);
   }
 
@@ -83,8 +83,8 @@
   .navbar-shell[data-action-open='true'],
   .navbar-shell[data-feedback-open='true'] { overflow: visible; }
 
-  /* A separate glass surface stays behind the text through the whole morph.
-     Blur is constant; only its opacity changes, including on the way out. */
+  /* Compact navbar keeps theme glass; active order/favorite islands morph into
+     the obsidian Apple Dynamic Island hardware surface. */
   .navbar-shell.t-resize::before {
     content: '';
     position: absolute;
@@ -94,7 +94,7 @@
     background: var(--color-surface);
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 24%);
     opacity: 0;
-    transition: opacity var(--order-island-close) var(--resize-ease);
+    transition: opacity var(--order-island-close) var(--resize-ease), background-color var(--order-island-close) var(--resize-ease);
   }
 
   .navbar-shell.t-resize[data-chrome='compact']::before,
@@ -102,8 +102,7 @@
   .navbar-shell.t-resize[data-order-open='true']::before { opacity: 1; }
 
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-    .navbar-shell.t-resize[data-chrome='compact']::before,
-    .navbar-shell:has(.order-island-panel, .favorite-island-feedback)::before {
+    .navbar-shell.t-resize[data-chrome='compact']::before {
       background: linear-gradient(135deg, rgb(255 255 255 / 12%), transparent 65%),
         color-mix(in srgb, var(--color-surface) var(--island-glass-tint, 82%), transparent);
       -webkit-backdrop-filter: blur(20px) saturate(1.25);
@@ -111,8 +110,17 @@
     }
   }
 
-  :root:is([data-theme='dark'], [data-theme='ink']) .navbar-shell.t-resize[data-chrome='compact']::before,
-  :root:is([data-theme='dark'], [data-theme='ink']) .navbar-shell:has(.order-island-panel, .favorite-island-feedback)::before {
+  .navbar-shell.t-resize[data-favorite-open='true']::before,
+  .navbar-shell.t-resize[data-order-open='true']::before {
+    background:
+      linear-gradient(180deg, var(--di-specular, rgb(255 255 255 / 72%)), transparent 46%),
+      var(--di-bg, rgb(255 255 255 / 92%));
+    -webkit-backdrop-filter: var(--di-backdrop, blur(24px) saturate(1.45));
+    backdrop-filter: var(--di-backdrop, blur(24px) saturate(1.45));
+    box-shadow: var(--di-inset-rim, inset 0 1px 0 rgb(255 255 255 / 92%));
+  }
+
+  :root:is([data-theme='dark'], [data-theme='ink']) .navbar-shell.t-resize[data-chrome='compact']::before {
     box-shadow: inset 0 1px 0 rgb(255 255 255 / 10%);
   }
 }
@@ -131,7 +139,7 @@
   opacity: 0;
   transform: translateY(-4px);
   pointer-events: none;
-  transition: opacity 150ms ease-in-out, transform var(--order-island-close) var(--resize-ease);
+  transition: opacity 120ms ease-out, transform 120ms var(--resize-ease);
 }
 
 .order-island-layer[data-open='true'] {
@@ -143,21 +151,29 @@
 
 .order-island-panel {
   /* Measure at the final width: the text never reflows through the square. */
-  width: min(calc(100vw - 26px), 418px);
+  width: min(calc(100vw - 26px), 386px);
   flex-shrink: 0;
-  padding: 18px 20px 20px;
-  color: var(--color-text);
+  padding: 16px 18px 18px;
+  color: var(--di-fg, #ffffff);
   opacity: 0;
   visibility: hidden;
   transform: translateY(4px);
-  transition: opacity 150ms ease-in-out, transform 150ms var(--resize-ease), visibility 0s 150ms;
+  transition: opacity 120ms ease-out, transform 120ms var(--resize-ease), visibility 0s 120ms;
 }
 
 .order-island-layer[data-open='true'][data-phase='details'] .order-island-panel {
   opacity: 1;
   visibility: visible;
   transform: translateY(0);
-  transition: opacity 250ms ease-in-out 100ms, transform 350ms var(--resize-ease) 100ms, visibility 0s;
+  transition: opacity 180ms ease-out 100ms, transform 320ms var(--resize-ease) 100ms, visibility 0s;
+}
+
+.order-island-layer[data-obscured='true'],
+.order-island-layer[data-obscured='true'] .order-island-panel,
+.order-island-layer[data-obscured='true'] .order-island-payment {
+  opacity: 0;
+  visibility: hidden;
+  transition: none;
 }
 
 .order-island-payment {
@@ -166,11 +182,9 @@
   left: calc(50% - 32px);
   width: 64px;
   height: 64px;
-  color: #15803d;
+  color: var(--di-success, #30d158);
   transition: opacity 150ms ease-in-out, transform 250ms var(--resize-ease);
 }
-
-:root.dark .order-island-payment { color: #4ade80; }
 
 .order-island-layer[data-phase='details'] .order-island-payment {
   opacity: 0;
@@ -266,14 +280,16 @@
 .order-island-layer[data-open='true'][data-phase='details'] .order-island-footer {
   opacity: 1;
   transform: translateY(0);
-  transition: opacity 250ms ease-in-out 140ms, transform 350ms var(--resize-ease) 140ms;
+  /* Complete opacity fade by 280ms so the CTA is strictly at opacity 1 (full WCAG AA contrast)
+     well before OrderSuccessIsland enables detail controls at 380ms. */
+  transition: opacity 180ms ease-out 100ms, transform 320ms var(--resize-ease) 100ms;
 }
 
 .order-island-footer > span {
   min-width: 0;
   font-size: 12px;
   line-height: 20px;
-  color: var(--color-text-muted);
+  color: var(--di-fg-muted, rgb(255 255 255 / 72%));
 }
 
 .order-island-action {
@@ -281,40 +297,61 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  min-height: 44px;
+  min-height: 45px;
   flex-shrink: 0;
-  padding: 10px 12px;
-  border-radius: 22px;
-  background: var(--color-text);
-  color: var(--color-surface);
+  padding: 10px 14px;
+  border-radius: 9999px;
+  background: var(--di-cta-bg, #1d4ed8);
+  color: var(--di-cta-fg, #ffffff);
   font-size: 13px;
   font-weight: 600;
-  cursor: pointer;
-  transition: opacity 150ms ease-in-out;
-}
-
-.order-island-action:hover { opacity: 0.85; }
-.order-island-action:active { opacity: 0.7; }
-
-.order-island-dismiss {
-  width: 32px;
-  height: 36px;
-  flex-shrink: 0;
-  align-self: flex-start;
-  display: grid;
-  place-items: center;
-  border-radius: 18px;
-  color: var(--color-text-muted);
   cursor: pointer;
   transition: background-color 150ms ease-in-out;
 }
 
-.order-island-dismiss:hover { background: var(--color-background); }
+.order-island-action:hover { background: var(--di-cta-bg-hover, #1e40af); }
+.order-island-action:active { background: var(--di-cta-bg-active, #1e3a8a); }
+
+.order-island-dismiss {
+  min-width: 45px;
+  min-height: 45px;
+  margin: -6px -8px 0 0;
+  flex-shrink: 0;
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--di-fg, #111827);
+  cursor: pointer;
+}
+
+.order-island-dismiss-chip {
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--di-bg-elevated, rgb(17 24 39 / 7%));
+  color: var(--di-chip-fg, #374151);
+  transition: background-color 150ms ease-in-out, color 150ms ease-in-out, transform 150ms ease;
+}
+
+.order-island-dismiss:hover .order-island-dismiss-chip {
+  background: var(--di-bg-elevated-hover, rgb(17 24 39 / 13%));
+  color: var(--di-chip-fg-hover, #111827);
+}
+
+.order-island-dismiss:active .order-island-dismiss-chip {
+  transform: scale(0.92);
+}
 
 .order-island-action:focus-visible,
 .order-island-dismiss:focus-visible {
-  outline: 2px solid var(--color-primary);
-  outline-offset: 3px;
+  outline: 2px solid var(--di-focus-ring, #1d4ed8);
+  outline-offset: 2px;
 }
 
 .order-island-icon {
@@ -324,7 +361,7 @@
   flex-shrink: 0;
   display: grid;
   place-items: center;
-  color: #15803d;
+  color: var(--di-success, #15803d);
 }
 
 .order-island-icon-face {
@@ -334,17 +371,16 @@
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  color: #fff;
-  background: linear-gradient(145deg, #22a35a, #15803d);
-  box-shadow: inset 0 1px 0 rgb(255 255 255 / 18%);
+  color: var(--di-check-fg, #ffffff);
+  background: var(--di-check-bg, linear-gradient(145deg, #22c55e, #15803d));
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 28%);
 }
 
-:root.dark .order-island-icon { color: #4ade80; }
-.order-island-icon[data-pending='true'] { color: var(--color-primary); }
+.order-island-icon[data-pending='true'] { color: var(--di-accent, #1d4ed8); }
 .order-island-icon[data-pending='true'] .order-island-icon-face {
   color: inherit;
-  background: var(--color-primary-tint);
-  box-shadow: none;
+  background: color-mix(in srgb, var(--di-accent, #1d4ed8) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--di-accent, #1d4ed8) 26%, transparent);
 }
 
 .order-island-orbit {
@@ -412,7 +448,7 @@
   gap: 4px;
 }
 
-.order-island-copy strong { font-size: 16px; line-height: 24px; font-weight: 600; }
+.order-island-copy strong { font-size: 16px; line-height: 24px; font-weight: 600; color: var(--di-fg, #ffffff); }
 .order-island-copy > span {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -421,7 +457,7 @@
   overflow-wrap: anywhere;
   font-size: 13px;
   line-height: 20px;
-  color: var(--color-text-muted);
+  color: var(--di-fg-muted, rgb(255 255 255 / 72%));
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -433,6 +469,9 @@
   .order-island-ring,
   .order-island-payment-check,
   .order-island-footer { transition: none !important; transform: none; }
+  /* Prevent the global 0.01ms reduced-motion transition-duration on `*` from delaying
+     inherited `visibility: visible` on detail buttons for one frame. */
+  .order-island-panel * { transition: none !important; }
   .navbar-shell.t-resize::before { transition: none !important; }
   .order-island-check path { stroke-dashoffset: 0; }
   .order-island-payment *,

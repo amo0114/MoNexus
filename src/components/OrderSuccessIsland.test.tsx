@@ -115,4 +115,69 @@ describe('order confirmation presentation', () => {
     act(() => vi.advanceTimersByTime(40))
     expect(container.firstChild).toHaveAttribute('data-phase', 'details')
   })
+
+  it('keeps the shell active while outgoing details fade out and hides immediately when obscured', () => {
+    const onOpenChange = vi.fn()
+    const { container, rerender } = render(
+      <OrderSuccessIsland {...callbacks} onOpenChange={onOpenChange} notice={success} obscured={false} />,
+    )
+    act(() => vi.advanceTimersByTime(40))
+    fireEvent.animationIteration(container.querySelector('.order-island-spinner')!)
+    act(() => vi.advanceTimersByTime(800))
+    expect(container.firstChild).toHaveAttribute('data-phase', 'details')
+    expect(container.firstChild).toHaveAttribute('data-open', 'true')
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+
+    // Obscured (e.g. urgent feedback interruption) releases the shell and hides
+    // detail content immediately without waiting for the 120ms exit fade.
+    onOpenChange.mockClear()
+    rerender(<OrderSuccessIsland {...callbacks} onOpenChange={onOpenChange} notice={success} obscured />)
+    expect(container.firstChild).toHaveAttribute('data-obscured', 'true')
+    expect(container.firstChild).toHaveAttribute('data-open', 'false')
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+
+    // Resume into details, then dismiss normally: shell stays open during 120ms fade.
+    rerender(<OrderSuccessIsland {...callbacks} onOpenChange={onOpenChange} notice={success} obscured={false} />)
+    act(() => vi.advanceTimersByTime(40))
+    expect(container.firstChild).toHaveAttribute('data-phase', 'details')
+    expect(container.firstChild).toHaveAttribute('data-open', 'true')
+    expect(onOpenChange).toHaveBeenLastCalledWith(true)
+    onOpenChange.mockClear()
+
+    rerender(<OrderSuccessIsland {...callbacks} onOpenChange={onOpenChange} notice={null} obscured={false} />)
+    expect(container.firstChild).toHaveAttribute('data-open', 'false')
+    expect(container.querySelector('.order-island-panel')).not.toBeNull()
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+
+    act(() => vi.advanceTimersByTime(119))
+    expect(onOpenChange).not.toHaveBeenCalledWith(false)
+
+    act(() => vi.advanceTimersByTime(1))
+    expect(container.querySelector('.order-island-panel')).toBeNull()
+    expect(onOpenChange).toHaveBeenLastCalledWith(false)
+  })
+
+  it('keeps detail buttons disabled until the shell finishes expanding, except under reduced motion', () => {
+    const { container, unmount } = render(<OrderSuccessIsland {...callbacks} notice={success} obscured={false} />)
+    act(() => vi.advanceTimersByTime(40))
+    fireEvent.animationIteration(container.querySelector('.order-island-spinner')!)
+    act(() => vi.advanceTimersByTime(800))
+    expect(container.firstChild).toHaveAttribute('data-phase', 'details')
+    expect(container.querySelector('.order-island-dismiss')).toBeDisabled()
+    expect(container.querySelector('.order-island-action')).toBeDisabled()
+    act(() => vi.advanceTimersByTime(379))
+    expect(container.querySelector('.order-island-dismiss')).toBeDisabled()
+    act(() => vi.advanceTimersByTime(1))
+    expect(container.querySelector('.order-island-dismiss')).toBeEnabled()
+    expect(container.querySelector('.order-island-action')).toBeEnabled()
+    unmount()
+
+    motion.reduced = true
+    const reducedView = render(<OrderSuccessIsland {...callbacks} notice={success} obscured={false} />)
+    act(() => vi.advanceTimersByTime(40))
+    expect(reducedView.container.firstChild).toHaveAttribute('data-phase', 'details')
+    expect(reducedView.container.querySelector('.order-island-dismiss')).toBeEnabled()
+    expect(reducedView.container.querySelector('.order-island-action')).toBeEnabled()
+    reducedView.unmount()
+  })
 })

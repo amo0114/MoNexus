@@ -2,6 +2,149 @@
    Apple Dynamic Island & Live Activity Liquid Morphing
    ========================================================= */
 
+:root {
+  /* Light-first Apple Liquid Glass / Porcelain Dynamic Island tokens for light themes;
+     dark theme switches to obsidian glass with a subtle bright rim below. */
+  --di-bg: rgb(255 255 255 / 92%);
+  --di-specular: rgb(255 255 255 / 72%);
+  --di-backdrop: blur(24px) saturate(1.45);
+  --di-inset-rim: inset 0 1px 0 rgb(255 255 255 / 92%);
+  --di-bg-elevated: rgb(17 24 39 / 7%);
+  --di-bg-elevated-hover: rgb(17 24 39 / 13%);
+  --di-border: rgb(17 24 39 / 10%);
+  --di-fg: #111827;
+  --di-fg-muted: #4b5563;
+  --di-chip-fg: #374151;
+  --di-chip-fg-hover: #111827;
+  --di-grabber: #6b7280;
+  --di-shadow: 0 12px 32px -8px rgb(17 24 39 / 16%), 0 2px 8px -2px rgb(17 24 39 / 7%), inset 0 1px 0 rgb(255 255 255 / 92%);
+  --di-shadow-compact: 0 10px 26px -6px rgb(17 24 39 / 14%), 0 2px 6px -2px rgb(17 24 39 / 6%), inset 0 1px 0 rgb(255 255 255 / 92%);
+  --di-error: #dc2626;
+  --di-warning: #b45309;
+  --di-success: #15803d;
+  --di-info: #1d4ed8;
+  --di-accent: #1d4ed8;
+  --di-like: #e11d48;
+  --di-check-fg: #ffffff;
+  --di-check-bg: linear-gradient(145deg, #22c55e, #15803d);
+  --di-cta-bg: #1d4ed8;
+  --di-cta-bg-hover: #1e40af;
+  --di-cta-bg-active: #1e3a8a;
+  --di-cta-fg: #ffffff;
+  --di-action-cta-bg: #1d4ed8;
+  --di-action-cta-bg-hover: #1e40af;
+  --di-action-cta-bg-active: #1e3a8a;
+  --di-action-cta-fg: #ffffff;
+  /* Solid WCAG 2.1 Non-text Contrast (>=3:1) focus rings:
+     - --di-focus-ring: inside islands (>=5.5:1 on light glass, >=11.8:1 on dark obsidian)
+     - --di-focus-outer: outside islands / on light-glass surfaces (>=6.3:1) */
+  --di-focus-ring: #1d4ed8;
+  --di-focus-outer: #1d4ed8;
+  --di-spring-out: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+/* Ink theme (墨韵): crisp Xuan-porcelain glass with pine-ink typography and indigo (花青) CTA. */
+:root[data-theme='ink'] {
+  --di-bg: rgb(252 253 252 / 93%);
+  --di-specular: rgb(255 255 255 / 76%);
+  --di-bg-elevated: rgb(26 30 36 / 7%);
+  --di-bg-elevated-hover: rgb(26 30 36 / 13%);
+  --di-border: rgb(26 30 36 / 10%);
+  --di-fg: #1a1e24;
+  --di-fg-muted: #4b5462;
+  --di-chip-fg: #3b424d;
+  --di-chip-fg-hover: #1a1e24;
+  --di-grabber: #68707c;
+  --di-shadow: 0 12px 32px -8px rgb(26 30 36 / 16%), 0 2px 8px -2px rgb(26 30 36 / 7%), inset 0 1px 0 rgb(255 255 255 / 92%);
+  --di-shadow-compact: 0 10px 26px -6px rgb(26 30 36 / 14%), 0 2px 6px -2px rgb(26 30 36 / 6%), inset 0 1px 0 rgb(255 255 255 / 92%);
+  --di-error: #dc2626;
+  --di-warning: #b45309;
+  --di-success: #15803d;
+  --di-info: #2c6e8a;
+  --di-accent: #34507a;
+  --di-like: #e11d48;
+  --di-cta-bg: #34507a;
+  --di-cta-bg-hover: #2a4266;
+  --di-cta-bg-active: #213554;
+  --di-cta-fg: #ffffff;
+  --di-action-cta-bg: #34507a;
+  --di-action-cta-bg-hover: #2a4266;
+  --di-action-cta-bg-active: #213554;
+  --di-action-cta-fg: #ffffff;
+  --di-focus-ring: #1d4ed8;
+  --di-focus-outer: #1d4ed8;
+}
+
+/* Soft theme (暖黄治愈): warm cream-porcelain glass with cocoa typography and terracotta CTA. */
+:root[data-theme='soft'] {
+  --di-bg: rgb(255 252 246 / 94%);
+  --di-specular: rgb(255 255 255 / 80%);
+  --di-inset-rim: inset 0 1px 0 rgb(255 255 255 / 95%);
+  --di-bg-elevated: rgb(93 58 31 / 8%);
+  --di-bg-elevated-hover: rgb(93 58 31 / 14%);
+  --di-border: rgb(93 58 31 / 13%);
+  --di-fg: #3e2412;
+  --di-fg-muted: #6b472b;
+  --di-chip-fg: #5c3a21;
+  --di-chip-fg-hover: #3e2412;
+  --di-grabber: #856146;
+  --di-shadow: 0 12px 32px -8px rgb(93 58 31 / 15%), 0 2px 8px -2px rgb(93 58 31 / 7%), inset 0 1px 0 rgb(255 255 255 / 95%);
+  --di-shadow-compact: 0 10px 26px -6px rgb(93 58 31 / 13%), 0 2px 6px -2px rgb(93 58 31 / 6%), inset 0 1px 0 rgb(255 255 255 / 95%);
+  --di-error: #b91c1c;
+  --di-warning: #9a6206;
+  --di-success: #2f6f3b;
+  --di-info: #1d4ed8;
+  --di-accent: #ad4b35;
+  --di-like: #e11d48;
+  --di-cta-bg: #ad4b35;
+  --di-cta-bg-hover: #963e2b;
+  --di-cta-bg-active: #7f3323;
+  --di-cta-fg: #ffffff;
+  --di-action-cta-bg: #ad4b35;
+  --di-action-cta-bg-hover: #963e2b;
+  --di-action-cta-bg-active: #7f3323;
+  --di-action-cta-fg: #ffffff;
+  --di-focus-ring: #9a3412;
+  --di-focus-outer: #9a3412;
+}
+
+/* Dark theme: obsidian Dynamic Island hardware surface with a crisp hairline rim. */
+:root.dark,
+:root[data-theme='dark'] {
+  --di-bg: #0b0b0f;
+  --di-specular: rgb(255 255 255 / 7%);
+  --di-backdrop: none;
+  --di-inset-rim: inset 0 1px 0 rgb(255 255 255 / 12%);
+  --di-bg-elevated: rgb(255 255 255 / 14%);
+  --di-bg-elevated-hover: rgb(255 255 255 / 22%);
+  --di-border: rgb(255 255 255 / 16%);
+  --di-fg: #ffffff;
+  --di-fg-muted: rgb(255 255 255 / 72%);
+  --di-chip-fg: rgb(255 255 255 / 88%);
+  --di-chip-fg-hover: #ffffff;
+  --di-grabber: #8e8e93;
+  --di-shadow: 0 16px 40px -6px rgb(0 0 0 / 68%), 0 0 0 1px rgb(255 255 255 / 6%);
+  --di-shadow-compact: 0 12px 32px -6px rgb(0 0 0 / 62%), 0 0 0 1px rgb(255 255 255 / 6%);
+  --di-error: #ff453a;
+  --di-warning: #ff9f0a;
+  --di-success: #30d158;
+  --di-info: #0a84ff;
+  --di-accent: #7dd3fc;
+  --di-like: #ff375f;
+  --di-check-fg: #0b0b0f;
+  --di-check-bg: linear-gradient(145deg, #34d399, #30d158);
+  --di-cta-bg: #ffffff;
+  --di-cta-bg-hover: #e5e7eb;
+  --di-cta-bg-active: #d1d5db;
+  --di-cta-fg: #0b0b0f;
+  --di-action-cta-bg: rgb(255 255 255 / 14%);
+  --di-action-cta-bg-hover: rgb(255 255 255 / 22%);
+  --di-action-cta-bg-active: color-mix(in srgb, #ffffff 28%, transparent);
+  --di-action-cta-fg: #ffffff;
+  --di-focus-ring: #7dd3fc;
+  --di-focus-outer: #7dd3fc;
+}
+
 @supports (corner-shape: squircle) {
   .apple-island-shell {
     corner-shape: squircle;

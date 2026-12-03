@@ -1,4 +1,5 @@
-/* Same presence timing as quiet feedback; the panel itself never grows a lane. */
+/* Apple Dynamic Island Live Activity card for actionable notifications & reminders.
+   Never shifts the document lane; maintains >=44px touch targets and WCAG AA contrast. */
 .action-island-layer {
   position: absolute;
   inset: 0;
@@ -7,47 +8,165 @@
   align-items: flex-start;
   pointer-events: none;
 }
+
 .action-island-panel {
-  width: min(calc(100vw - 24px), 420px);
+  width: min(calc(100vw - 24px), 388px);
   flex-shrink: 0;
   max-height: calc(100dvh - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 24px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 14px 16px 10px;
-  border-radius: 24px;
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  box-shadow: 0 12px 32px -8px rgb(0 0 0 / 18%);
-  animation: quietIslandIn 350ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  padding: 12px 12px 12px 14px;
+  border-radius: 30px;
+  color: var(--di-fg, #111827);
+  background:
+    linear-gradient(180deg, var(--di-specular, rgb(255 255 255 / 72%)), transparent 44%),
+    var(--di-bg, rgb(255 255 255 / 92%));
+  -webkit-backdrop-filter: var(--di-backdrop, blur(24px) saturate(1.45));
+  backdrop-filter: var(--di-backdrop, blur(24px) saturate(1.45));
+  border: 1px solid var(--di-border, rgb(17 24 39 / 10%));
+  box-shadow: var(--di-shadow, 0 12px 32px -8px rgb(17 24 39 / 16%));
+  transform-origin: center top;
+  animation: actionIslandIn 280ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
+
 .action-island-layer[data-open='true'] .action-island-panel { pointer-events: auto; }
+
 .action-island-layer[data-open='false'] .action-island-panel {
-  animation: quietIslandOut 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: actionIslandOut 220ms var(--di-spring-out, cubic-bezier(0.32, 0.72, 0, 1)) both;
 }
+
 .action-island-icon {
   display: grid;
   place-items: center;
   width: 36px;
   height: 36px;
   flex-shrink: 0;
-  border-radius: 50%;
-  color: var(--color-primary);
-  background: var(--color-primary-tint);
+  border-radius: 9999px;
+  color: var(--di-accent, #1d4ed8);
+  background: color-mix(in srgb, var(--di-accent, #1d4ed8) 13%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--di-accent, #1d4ed8) 22%, transparent);
 }
-.action-island-dismiss, .action-island-action {
-  display: flex;
+
+.action-island-icon[data-kind='points'] {
+  color: var(--di-warning, #b45309);
+  background: color-mix(in srgb, var(--di-warning, #b45309) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--di-warning, #b45309) 24%, transparent);
+}
+
+.action-island-title {
+  color: var(--di-fg, #111827);
+  letter-spacing: -0.005em;
+}
+
+.action-island-subtitle {
+  color: var(--di-fg-muted, #4b5563);
+}
+
+.action-island-dismiss,
+.action-island-action {
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 44px;
+  min-height: 45px;
+  min-width: 45px;
   cursor: pointer;
-  border-radius: 12px;
 }
-.action-island-copy, .action-island-action { overflow-wrap: anywhere; }
-.action-island-dismiss { min-width: 44px; flex-shrink: 0; margin: -4px -8px 0 0; color: var(--color-text-muted); }
-.action-island-action { margin-left: auto; max-width: 100%; flex-shrink: 0; gap: 4px; padding: 4px 8px; font-size: .75rem; font-weight: 600; color: var(--color-primary); }
+
+.action-island-copy,
+.action-island-action {
+  overflow-wrap: anywhere;
+}
+
+.action-island-dismiss {
+  flex-shrink: 0;
+  margin: -4px -4px 0 0;
+  border-radius: 9999px;
+  color: var(--di-fg, #111827);
+}
+
+.action-island-dismiss-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background: var(--di-bg-elevated, rgb(17 24 39 / 7%));
+  color: var(--di-chip-fg, #374151);
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.action-island-dismiss:hover .action-island-dismiss-chip {
+  background: var(--di-bg-elevated-hover, rgb(17 24 39 / 13%));
+  color: var(--di-chip-fg-hover, #111827);
+}
+
+.action-island-dismiss:active .action-island-dismiss-chip {
+  transform: scale(0.92);
+}
+
+.action-island-footer {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+
+.action-island-action {
+  max-width: 100%;
+  flex-shrink: 0;
+  gap: 4px;
+  padding: 8px 14px;
+  border-radius: 9999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--di-action-cta-fg, #ffffff);
+  background: var(--di-action-cta-bg, #1d4ed8);
+  transition: background-color 150ms ease;
+}
+
+.action-island-action:hover {
+  background: var(--di-action-cta-bg-hover, #1e40af);
+}
+
+.action-island-action:active {
+  background: var(--di-action-cta-bg-active, #1e3a8a);
+}
+
 .action-island-action svg { flex-shrink: 0; }
-.action-island-dismiss:focus-visible, .action-island-action:focus-visible { outline: none; box-shadow: var(--shadow-focus); }
+
+.action-island-dismiss:focus-visible,
+.action-island-action:focus-visible {
+  outline: 2px solid var(--di-focus-ring, #1d4ed8);
+  outline-offset: 2px;
+}
+
+/* Keep panel opaque from frame 0 (matching solid hardware Dynamic Island emergence)
+   so enabled controls preserve full WCAG AA contrast and >=44px size at every millisecond. */
+@keyframes actionIslandIn {
+  from {
+    opacity: 1;
+    transform: translate3d(0, -6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes actionIslandOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .action-island-panel, .action-island-layer[data-open='false'] .action-island-panel { animation: none; }
+  .action-island-panel,
+  .action-island-layer[data-open='false'] .action-island-panel {
+    animation: none;
+  }
 }
