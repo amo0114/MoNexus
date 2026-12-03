@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { isActionableActivity, isOrderActivity, useAppStore } from '../../stores/appStore'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { isActionableActivity, isOrderActivity, isQuietFeedback, isUrgentFeedback, useAppStore } from '../../stores/appStore'
 import { useIslandExpiry, useIslandQueuePause } from '../../hooks/useIslandQueuePause'
+import { useFeedbackTimeout } from '../../hooks/useFeedbackPresentation'
 import type { OrderIslandPhase } from '../OrderSuccessIsland'
 
 interface LayoutIslandsOptions {
@@ -11,14 +12,20 @@ interface LayoutIslandsOptions {
   pathname: string
 }
 
-/** Routes the current island notice to one of the four mobile navbar islands and tracks their visibility. */
+/** Chooses which feedback can use the navbar and preserves obscured islands. */
 export function useLayoutIslands({ isMobileViewport, searchBusy, modalOpen, pathname }: LayoutIslandsOptions) {
-  const obscured = searchBusy || modalOpen
   const islandNotice = useAppStore((s) => s.islandNotice)
+  const firstFeedback = useAppStore((s) => s.feedbackQueue[0])
+  const urgentFeedback = isMobileViewport && firstFeedback && isUrgentFeedback(firstFeedback.type) ? firstFeedback : null
+  const queuedOrdinary = useAppStore((s) => s.feedbackQueue.find((item) => !isUrgentFeedback(item.type)))
+  const ordinaryFeedback = isMobileViewport && !islandNotice ? queuedOrdinary : undefined
+  const quietFeedback = ordinaryFeedback && isQuietFeedback(ordinaryFeedback) ? ordinaryFeedback : null
+  const navbarFeedback = urgentFeedback ?? (quietFeedback ? null : ordinaryFeedback ?? null)
+  const obscured = searchBusy || modalOpen || Boolean(urgentFeedback)
   const orderNotice = isOrderActivity(islandNotice?.kind) ? islandNotice : null
   const favoriteNotice = islandNotice?.kind === 'favorite' ? islandNotice : null
   const actionNotice = isActionableActivity(islandNotice?.kind) ? islandNotice : null
-  const quietNotice = islandNotice && !orderNotice && !favoriteNotice && !actionNotice ? islandNotice : null
+  const quietNotice = islandNotice && !orderNotice && !favoriteNotice && !actionNotice ? islandNotice : quietFeedback
   const [actionIslandOpen, setActionIslandOpen] = useState(false)
   const actionIslandVisible = isMobileViewport && actionIslandOpen && !obscured
   const [favoriteIslandOpen, setFavoriteIslandOpen] = useState(false)
@@ -40,19 +47,25 @@ export function useLayoutIslands({ isMobileViewport, searchBusy, modalOpen, path
     const current = useAppStore.getState().islandNotice
     if (current && !isActionableActivity(current.kind)) clearIslandNotice(current.id)
   }, [pathname, clearIslandNotice])
-  // Public/auth routes render Toast without Layout. Only advertise the island
-  // while this mobile navbar is actually mounted; leaving it demotes an
-  // in-flight quiet notification back to the universally visible banner.
-  useEffect(() => {
-    setIslandNoticeAvailable(isMobileViewport)
+  useLayoutEffect(() => {
+    setIslandNoticeAvailable(true)
     return () => setIslandNoticeAvailable(false)
-  }, [isMobileViewport, setIslandNoticeAvailable])
+  }, [setIslandNoticeAvailable])
+  useLayoutEffect(() => {
+    const store = useAppStore.getState()
+    if (isMobileViewport) store.setIslandNoticeAvailable(true)
+    else store.flushMobileFeedback()
+  }, [isMobileViewport])
   useIslandQueuePause(obscured, isMobileViewport)
-  const briefNotice = quietNotice ?? favoriteNotice
-  const briefVisible = quietNotice
-    ? quietIslandVisible
-    : Boolean(favoriteNotice && favoriteIslandOpen && !obscured)
-  useIslandExpiry(briefNotice?.id, briefNotice?.durationMs ?? 2400, !briefVisible)
+
+  const [quietInteracting, setQuietInteracting] = useState(false)
+  const dismissQuiet = () => {
+    if (quietFeedback) useAppStore.getState().removeToast(quietFeedback.id)
+    else if (quietNotice) clearIslandNotice(quietNotice.id)
+  }
+  useFeedbackTimeout(quietNotice, islandNotice?.durationMs ?? 2400,
+    !quietIslandVisible || quietInteracting, dismissQuiet)
+  useIslandExpiry(favoriteNotice?.id, favoriteNotice?.durationMs ?? 2400, !favoriteIslandOpen || obscured)
 
   useLayoutEffect(() => {
     if (orderIslandVisible) {
@@ -71,6 +84,11 @@ export function useLayoutIslands({ isMobileViewport, searchBusy, modalOpen, path
     favoriteNotice,
     actionNotice,
     quietNotice,
+    navbarFeedback,
+    searchFeedback: urgentFeedback,
+    obscured,
+    dismissQuiet,
+    setQuietInteracting,
     actionIslandVisible,
     favoriteIslandVisible,
     orderIslandVisible,

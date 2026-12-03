@@ -1,3 +1,4 @@
+import { isMobileViewport } from '../hooks/mobileViewport'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { applyMerchant } from '../api/merchant'
@@ -154,7 +155,7 @@ function MerchantApplyContent() {
       setUser({ ...currentUser, merchant: {
         id: result.id, name: result.name, status: result.status, commissionRate: result.commissionRate,
       } }, requestContext)
-      if (window.matchMedia('(max-width: 767px)').matches && useAppStore.getState().islandNoticeAvailable) {
+      if (isMobileViewport() && useAppStore.getState().islandNoticeAvailable) {
         showCompletionActivity({
           title: '入驻申请已提交，待审核',
           subtitle: result.name,

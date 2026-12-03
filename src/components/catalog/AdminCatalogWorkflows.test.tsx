@@ -420,9 +420,10 @@ describe('Xboard cover loop (SPEC-CMI-UX-001 §5.5, T-UX-004)', () => {
     fireEvent.change(fileInput, {
       target: { files: [new File(['x'], 'cover.webp', { type: 'image/webp' })] },
     })
-    const alert = await screen.findByRole('alert')
-    expect(fileInput).toHaveAttribute('aria-invalid', 'true')
-    expect(fileInput).toHaveAttribute('aria-describedby', expect.stringContaining(alert.id))
+    await waitFor(() => expect(fileInput).toHaveAttribute('aria-invalid', 'true'))
+    const describedBy = fileInput.getAttribute('aria-describedby')?.split(' ') ?? []
+    const fieldAlert = screen.getAllByRole('alert').find(({ id }) => id && describedBy.includes(id))
+    expect(fieldAlert).toBeInTheDocument()
   })
 
   it('sends the uploaded objectKey (never a URL) in the preview request (AC-UX-010)', async () => {

@@ -67,7 +67,7 @@
 }
 .mobile-search-backdrop[data-open='true'] { opacity: 1; transition-duration: var(--search-open-duration); }
 
-@media (max-width: 767px) {
+@media (width < 768px) {
   .navbar-shell.t-resize[data-search-present='true'][data-chrome] {
     background: transparent;
     border-color: transparent;

@@ -27,7 +27,7 @@ import {
   Menu,
   X,
 } from 'lucide-react'
-import { assignRef, DialogOverlay, useDialogPortalPresence } from '../ui/Dialog'
+import { assignRef, DialogFeedbackContent, DialogOverlay, DialogPortal } from '../ui/Dialog'
 import CountBadge from '../ui/CountBadge'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
@@ -157,16 +157,13 @@ interface AdminNavDrawerSurfaceProps {
   activeTab: AdminTab
   onTabChange: (tab: AdminTab) => void
   badges?: Partial<Record<AdminTab, number>>
-  contentZIndex: number
-  onPresenceMount: () => () => void
 }
 
 const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfaceProps>(
   (
-    { open, onClose, groups, activeTab, onTabChange, badges, contentZIndex, onPresenceMount, ...rest },
+    { open, onClose, groups, activeTab, onTabChange, badges, ...rest },
     forwardedRef,
   ) => {
-    useLayoutEffect(() => onPresenceMount(), [onPresenceMount])
 
     const isMobile = useIsMobileViewport()
     const contentRef = useRef<HTMLDivElement | null>(null)
@@ -216,16 +213,15 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
           }
         : undefined
     const drawerStyle: React.CSSProperties | undefined =
-      contentZIndex > 50 || mobileKeyboardStyle || swipe.surfaceStyle
+      mobileKeyboardStyle || swipe.surfaceStyle
         ? {
-            ...(contentZIndex > 50 ? { zIndex: contentZIndex } : undefined),
             ...mobileKeyboardStyle,
             ...swipe.surfaceStyle,
           }
         : undefined
 
     return (
-      <DialogPrimitive.Content
+      <DialogFeedbackContent
         ref={setRefs}
         aria-modal="true"
         aria-label="管理后台导航"
@@ -316,7 +312,7 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
             </div>
           ))}
         </nav>
-      </DialogPrimitive.Content>
+      </DialogFeedbackContent>
     )
   },
 )
@@ -331,7 +327,6 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
     () => new Set(ADMIN_NAV_GROUPS.map((g) => g.id)),
   )
   const [mobileOpen, setMobileOpen] = useState(false)
-  const { overlayZIndex, contentZIndex, register } = useDialogPortalPresence(50)
   const closeMobileNav = useCallback(() => setMobileOpen(false), [])
 
   const currentGroup = findGroupForTab(activeTab)
@@ -392,11 +387,9 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
           </DialogPrimitive.Trigger>
         </div>
 
-        <DialogPrimitive.Portal>
+        <DialogPortal>
           <DialogOverlay
             data-testid="admin-mobile-nav-backdrop"
-            onPresenceMount={register}
-            style={overlayZIndex > 45 ? { zIndex: overlayZIndex } : undefined}
           />
           <AdminNavDrawerSurface
             open={mobileOpen}
@@ -405,10 +398,8 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
             activeTab={activeTab}
             onTabChange={onTabChange}
             badges={badges}
-            contentZIndex={contentZIndex}
-            onPresenceMount={register}
           />
-        </DialogPrimitive.Portal>
+        </DialogPortal>
       </DialogPrimitive.Root>
 
       {/* Desktop Vertical Disclosure Navigation (≥xl: 1280px) */}

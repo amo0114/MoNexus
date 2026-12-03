@@ -179,7 +179,7 @@ function hasToast(message: string, type: 'success' | 'error'): boolean {
 afterEach(() => vi.restoreAllMocks())
 beforeEach(() => {
   vi.resetAllMocks()
-  useAppStore.setState({ toasts: [], islandNotice: null, islandQueue: [], islandNoticeAvailable: false, modalDepth: 0 })
+  useAppStore.setState({ toasts: [], feedbackQueue: [], islandNotice: null, islandQueue: [], islandNoticeAvailable: false, modalDepth: 0 })
   merchantApi.getMerchantStats.mockResolvedValue(STATS)
   merchantApi.getMerchantProducts.mockResolvedValue(productsEnvelope())
 })
@@ -526,7 +526,7 @@ describe('MerchantDashboardPage 商品上架/下架接线', () => {
 })
 
 function enableMobileIsland() {
-  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('767'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('not all and (min-width: 768px)'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
   useAppStore.setState({ islandNoticeAvailable: true })
 }
 
@@ -547,7 +547,7 @@ it('does not announce a mismatched unpublish response as success', async () => {
   renderPage()
   await openProductsTab()
   fireEvent.click(screen.getByTestId('merchant-product-toggle-status-1'))
-  await waitFor(() => expect(useAppStore.getState().toasts.some(t => t.type === 'warning')).toBe(true))
+  await waitFor(() => expect(useAppStore.getState().feedbackQueue.some(t => t.type === 'warning')).toBe(true))
   expect(useAppStore.getState().islandNotice).toBeNull()
 })
 function fulfillmentOrder(): MerchantOrder {

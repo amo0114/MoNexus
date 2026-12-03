@@ -14,17 +14,11 @@ const mocks = vi.hoisted(() => ({
   providers: vi.fn(),
 }))
 
-vi.mock('../../stores/appStore', () => ({
-  useAppStore: (selector: (state: {
-    showToast: () => void
-    modalOpened: () => void
-    modalClosed: () => void
-  }) => unknown) => selector({
-    showToast: vi.fn(),
-    modalOpened: vi.fn(),
-    modalClosed: vi.fn(),
-  }),
-}))
+vi.mock('../../stores/appStore', async (importOriginal) => {
+  const stores = await importOriginal<typeof import('../../stores/appStore')>()
+  const state = { ...stores.useAppStore.getInitialState(), showToast: vi.fn() }
+  return { ...stores, useAppStore: (select: (value: typeof state) => unknown) => select(state) }
+})
 
 vi.mock('../../api/admin', () => ({
   archiveAdminOffer: mocks.archiveAdminOffer,

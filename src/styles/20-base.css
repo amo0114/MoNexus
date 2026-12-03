@@ -183,7 +183,7 @@ input[type='file']:disabled::file-selector-button {
    mobile GPUs, so keep the desktop glass treatment but use an opaque mobile
    lane. The shell itself is layout-contained and only animates its max-width
    / shape, which prevents the island transition from invalidating the page. */
-@media (max-width: 767px) {
+@media (width < 768px) {
   .mobile-navbar-chrome.glass {
     background-color: var(--color-surface);
     backdrop-filter: none;

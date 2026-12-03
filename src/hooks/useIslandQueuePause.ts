@@ -31,6 +31,7 @@ export function useIslandTimeout(
   duration: number | (() => number),
   paused: boolean,
   onElapsed: () => void,
+  sharedClock?: { remaining: number | null },
 ) {
   const clockRef = useRef<{ noticeId: number; duration: typeof duration; remaining: number | null } | null>(null)
   const onElapsedRef = useRef(onElapsed)
@@ -46,7 +47,7 @@ export function useIslandTimeout(
     if (clockRef.current?.noticeId !== noticeId || clockRef.current.duration !== duration) {
       clockRef.current = { noticeId, duration, remaining: typeof duration === 'number' ? duration : duration() }
     }
-    const clock = clockRef.current
+    const clock = sharedClock ?? clockRef.current
     if (paused || clock.remaining === null) return
     let timer: number | undefined
     let startedAt = 0
@@ -84,7 +85,7 @@ export function useIslandTimeout(
       unsubscribe()
       stop()
     }
-  }, [noticeId, duration, paused])
+  }, [noticeId, duration, paused, sharedClock])
 }
 
 export function useIslandExpiry(noticeId: number | undefined, duration: number, paused: boolean) {

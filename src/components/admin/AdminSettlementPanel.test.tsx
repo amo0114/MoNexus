@@ -17,9 +17,11 @@ vi.mock('../../api/adminMerchant', () => ({
   batchSettle: vi.fn(),
 }))
 
-vi.mock('../../stores/appStore', () => ({
-  useAppStore: () => vi.fn(),
-}))
+vi.mock('../../stores/appStore', async (importOriginal) => {
+  const stores = await importOriginal<typeof import('../../stores/appStore')>()
+  const state = { ...stores.useAppStore.getInitialState(), showToast: vi.fn() }
+  return { ...stores, useAppStore: (select: (value: typeof state) => unknown) => select(state) }
+})
 
 describe('AdminSettlementPanel (PR 01 Remediation)', () => {
   const mockSettlements = [

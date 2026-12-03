@@ -68,7 +68,7 @@ test('merchant filters products, imports then voids inventory with log entry', a
     await expect(page).toHaveURL(new RegExp(`inventoryLog=${productId}`))
     await expect(importedLog.getByTestId('inventory-log-table').locator('tbody tr').first()).toContainText('+1')
     await expect(importedLog).not.toContainText(uniqueItem)
-    await importedLog.getByRole('button', { name: '关闭' }).click()
+    await importedLog.getByRole('button', { name: '关闭', exact: true }).click()
     await expect(importedLog).toBeHidden()
   }
 
@@ -113,6 +113,6 @@ test('merchant filters products, imports then voids inventory with log entry', a
   await expect(firstLogRow).not.toContainText(uniqueItem)
 
   // 关闭弹窗，净变化为 0，测试可重复执行。
-  await logModal.getByRole('button', { name: '关闭' }).click()
+  await logModal.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(logModal).toBeHidden({ timeout: 10_000 })
 })

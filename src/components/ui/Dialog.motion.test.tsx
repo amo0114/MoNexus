@@ -22,7 +22,7 @@ function mockMobileMatchMedia(matches: boolean) {
     writable: true,
     configurable: true,
     value: vi.fn().mockImplementation((query: string) => ({
-      matches: query.includes('767px') ? matches : false,
+      matches: query.includes('not all and (min-width: 768px)') ? matches : false,
       media: query,
       onchange: null,
       addEventListener: vi.fn(),
@@ -210,7 +210,7 @@ describe('Dialog & SideSheet mobile motion and stacking contracts', () => {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
         get matches() {
-          return query.includes('767px') ? mobileMatches : false
+          return query.includes('not all and (min-width: 768px)') ? mobileMatches : false
         },
         media: query,
         onchange: null,
@@ -318,7 +318,7 @@ describe('Dialog & SideSheet mobile motion and stacking contracts', () => {
       configurable: true,
       value: vi.fn().mockImplementation((query: string) => ({
         get matches() {
-          return query.includes('767px') ? mobileMatches : false
+          return query.includes('not all and (min-width: 768px)') ? mobileMatches : false
         },
         media: query,
         onchange: null,

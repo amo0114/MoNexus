@@ -2,25 +2,33 @@ import { test, expect, type Page } from '@playwright/test'
 import axe from 'axe-core'
 import { createMockAccessToken } from './auth-fixtures'
 
-const user = { id: 9910, email: 'island-quality@example.test', role: 'user', nickname: '质量检查', status: 'active', points: 100, merchant: null, emailVerified: '2026-01-01' }
+const user = { id: 9910, email: 'island-quality@example.test', role: 'user', nickname: '质量检查', status: 'active', points: 100, merchant: null, emailVerified: '2026-01-01' as string | null }
 const notifications = Array.from({ length: 12 }, (_, i) => ({
   id: i + 1, relatedOrderId: i + 101, eventType: 'order.delivered_buyer', category: 'order',
   title: `订单 ${i + 101} 已交付`, body: '交付结果可在订单记录中查看', level: 'info', status: 'unread',
   readAt: null, createdAt: '2026-10-06T00:00:00Z', deeplink: `/orders?focus=${i + 101}`,
 }))
 
-async function prepare(page: Page) {
+const product = {
+  id: 42, name: '灵动岛验收商品', price: 20, description: '验收商品说明', richDescription: null,
+  images: ['/assets/e2e-cover.png'], stock: 20, sales: 1, ratingAvg: 5, ratingCount: 1, status: 'active',
+  type: 'default', stockMode: 'unlimited', deliveryMode: 'instant_fixed',
+  offers: [{ id: 7, name: '默认套餐', price: 20, stock: 20, stockMode: 'unlimited', deliveryMode: 'instant_fixed', status: 'active', isDefault: true }],
+}
+const ownReviewError = '不能为自己的评价或本店评价投票'
+
+async function prepare(page: Page, pathname = '/', account = user) {
   const writes: string[] = []
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.addInitScript(({ user, accessToken }) => {
     localStorage.setItem('monexus-auth', JSON.stringify({ state: { user, accessToken, isLoggedIn: true }, version: 0 }))
-  }, { user, accessToken: createMockAccessToken(user) })
+  }, { user: account, accessToken: createMockAccessToken(account) })
   await page.route('**/api/**', route => {
     const p = new URL(route.request().url()).pathname
     if (!p.startsWith('/api/')) return route.fallback()
     if (route.request().method() !== 'GET') writes.push(p)
-    if (p === '/api/auth/me') return route.fulfill({ json: user })
+    if (p === '/api/auth/me') return route.fulfill({ json: account })
     if (p === '/api/notifications') return route.fulfill({ json: { notifications, nextCursor: null, hasMore: false } })
     if (p.endsWith('/unread-count')) return route.fulfill({ json: { count: 12 } })
     if (p.endsWith('/attention-count')) return route.fulfill({ json: { count: 0 } })
@@ -30,10 +38,29 @@ async function prepare(page: Page) {
     if (p === '/api/points/checkin/status') return route.fulfill({ json: { hasCheckedIn: true } })
     if (p === '/api/points/tier') return route.fulfill({ json: { tier: 'bronze', label: '青铜', tone: 'neutral', lifetimeEarnedPoints: 0, bonusBps: 0, thresholds: { silver: 100, gold: 500, platinum: 1000 }, nextTier: 'silver', pointsToNextTier: 100 } })
     if (p === '/api/products') return route.fulfill({ json: { items: [], hasMore: false, nextCursor: null } })
+    if (p === '/api/products/42') return route.fulfill({ json: product })
+    if (p === '/api/products/42/reviews') return route.fulfill({ json: {
+      items: [{ id: 101, rating: 5, comment: '我提交的商品评价', displayName: account.nickname, editedAt: null, createdAt: '2026-10-06', helpfulCount: 0 }],
+      total: 1, page: 1, pageSize: 20,
+    } })
+    if (p === '/api/reviews/101/helpful' && route.request().method() === 'PUT') {
+      return route.fulfill({ status: 403, json: { error: { code: 'FORBIDDEN', message: ownReviewError } } })
+    }
+    if (p === '/api/checkout/preview') return route.fulfill({ json: {
+      productId: 42, productName: product.name, offerId: 7, offerName: '默认套餐', price: 20,
+      deliveryMode: 'instant_fixed', chargeType: 'debit', balanceBefore: 100, balanceAfter: 80,
+      sufficient: true, purchasable: true, purchaseForm: [], purchaseFormVersion: 'form-v1',
+      checkoutVersion: 'checkout-v1', requiresVerification: false, autoProvision: false,
+      productContentVersion: 1, assuranceGrantId: null,
+    } })
+    if (p === '/api/orders/101/review' && route.request().method() === 'POST') {
+      return route.fulfill({ status: 400, json: { error: { code: 'VALIDATION_ERROR', message: '评价提交失败，请稍后重试' } } })
+    }
     return route.fulfill({ status: 404, json: { error: { message: 'isolated UI fixture' } } })
   })
-  await page.goto('/')
-  await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
+  await page.goto(pathname)
+  if (pathname === '/') await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
+  else await expect(page.getByRole('heading', { level: 1, name: product.name })).toBeVisible()
   return { writes, errors }
 }
 
@@ -107,7 +134,9 @@ for (const width of [320, 390]) {
       })
       await expect(trigger).toBeVisible()
       await page.clock.install()
-      await trigger.click()
+      // Keep the scroll offset that makes the compact navbar trigger available.
+      await trigger.evaluate((button: HTMLButtonElement) => button.focus({ preventScroll: true }))
+      await page.keyboard.press('Enter')
       await expect(page.getByTestId('mobile-search-island')).toHaveAttribute('data-open', 'true')
       await page.evaluate(() => window.scrollTo(0, 0))
       await notify(page, '先完成的操作')
@@ -116,7 +145,7 @@ for (const width of [320, 390]) {
         useAppStore.getState().triggerIslandActivity({ kind: 'notification', priority: 'completion', title: '排队的操作', actionLabel: '查看记录', onAction: () => {} })
       }, '/src/stores/appStore.ts')
       await page.clock.runFor(60_000)
-      await expect(page.getByTestId('action-island-notice')).toHaveCount(0)
+      await expect(page.getByTestId('action-island-notice')).toBeHidden()
       await page.getByRole('button', { name: '取消搜索' }).click()
       const panel = page.getByTestId('action-island-notice')
       await expect(panel).toContainText('先完成的操作')
@@ -131,7 +160,7 @@ for (const width of [320, 390]) {
         useAppStore.getState().triggerIslandActivity({ kind: 'notification', priority: 'completion', title: '弹窗期间完成' })
       }, '/src/stores/appStore.ts')
       await page.clock.runFor(60_000)
-      await expect(panel).toHaveCount(0)
+      await expect(panel).toBeHidden()
       await page.keyboard.press('Escape')
       await expect(sheet).toHaveCount(0)
       await expect(panel).toContainText('排队的操作')
@@ -157,3 +186,215 @@ for (const width of [320, 390]) {
     })
   })
 }
+
+async function emitFeedback(page: Page, message: string, type: 'success' | 'info' | 'warning' | 'error') {
+  await page.evaluate(async ({ message, type, modulePath }) => {
+    const { useAppStore } = await import(modulePath)
+    useAppStore.getState().showToast(message, type)
+  }, { message, type, modulePath: '/src/stores/appStore.ts' })
+}
+
+test.describe('unified mobile feedback', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  test('own-review rejection interrupts the email reminder and restores its action', async ({ page }) => {
+    const { writes, errors } = await prepare(page, '/product/42', { ...user, emailVerified: null })
+    const reminder = page.getByTestId('action-island-notice')
+    const shell = page.getByTestId('navbar-shell')
+    await expect(reminder).toBeVisible()
+    await expect(reminder).toContainText('邮箱尚未验证')
+    await page.getByTestId('rating-summary').click()
+    await page.getByTestId('review-helpful-101').click()
+    const expanded = shell.getByTestId('feedback-island-notice')
+    await expect(expanded).toHaveAttribute('data-placement', 'navbar')
+    await expect(expanded).toContainText(ownReviewError)
+    await expect(shell.getByRole('alert').filter({ hasText: ownReviewError })).toHaveCount(1)
+    await expect(reminder).toBeHidden()
+    await expect(page.locator('[data-toast-card]')).toHaveCount(0)
+    await expect(page.getByTestId('review-helpful-101')).toHaveAttribute('aria-pressed', 'false')
+    await expanded.getByRole('button', { name: '关闭提示' }).click()
+    await expect(reminder.getByRole('button', { name: '发送验证邮件' })).toBeEnabled()
+    await expect(shell.getByRole('status').filter({ hasText: '邮箱尚未验证' })).toHaveCount(0)
+    expect(await page.evaluate(() => sessionStorage.getItem('email-banner-dismissed:9910'))).toBeNull()
+    expect(writes).toContain('/api/reviews/101/helpful')
+    expect(errors).toEqual([])
+  })
+
+  test('search owns urgent feedback, preserves input focus, and holds ordinary feedback through exit', async ({ page }) => {
+    await prepare(page)
+    await page.evaluate(() => {
+      const spacer = document.createElement('div')
+      spacer.style.height = '1000px'
+      document.body.append(spacer)
+      window.scrollTo(0, 100)
+    })
+    await page.getByRole('button', { name: '搜索', exact: true }).click()
+    const search = page.getByTestId('mobile-search-island')
+    const input = search.getByRole('textbox', { name: '搜索商品' })
+    await expect(input).toBeFocused()
+    await emitFeedback(page, '这是需要完整阅读的普通通知内容', 'info')
+    await emitFeedback(page, '当前搜索暂时无法保存，请稍后重试', 'error')
+    const expanded = search.getByTestId('feedback-island-notice')
+    await expect(expanded).toHaveAttribute('data-placement', 'search')
+    await expect(search.getByRole('alert').filter({ hasText: '当前搜索暂时无法保存' })).toHaveCount(1)
+    await expect(input).toBeFocused()
+    const closeFeedback = expanded.getByRole('button', { name: '关闭提示' })
+    await closeFeedback.focus()
+    await page.keyboard.press('Escape')
+    await expect(input).toBeFocused()
+    await expect(search).toBeVisible()
+
+    await search.getByRole('button', { name: '取消搜索' }).click()
+    await emitFeedback(page, '搜索退场时收到的警告', 'warning')
+    await expect(search.getByTestId('feedback-island-notice')).toHaveCount(0)
+    await expect(search).toHaveCount(0)
+    const navbarFeedback = page.getByTestId('navbar-shell').getByTestId('feedback-island-notice')
+    await expect(navbarFeedback).toContainText('搜索退场时收到的警告')
+    await navbarFeedback.getByRole('button', { name: '关闭提示' }).click()
+    await expect(navbarFeedback).toContainText('这是需要完整阅读的普通通知内容')
+    await expect(page.locator('[data-toast-card]')).toHaveCount(0)
+  })
+
+  test('review dialog and nested side sheet host feedback above their content', async ({ page }) => {
+    await prepare(page)
+    await page.evaluate(async (modulePath) => {
+      const { mountFeedbackDialogs } = await import(modulePath)
+      mountFeedbackDialogs()
+    }, '/e2e/fixtures/wave4-feedback-dialogs.tsx')
+    const review = page.getByTestId('review-dialog')
+    await expect(review).toHaveCSS('z-index', '120')
+    const submit = review.getByTestId('review-submit')
+    await submit.click()
+    const reviewToast = review.locator('[data-toast-card]')
+    await expect(reviewToast).toContainText('评价提交失败，请稍后重试')
+    expect(await reviewToast.evaluate(node => node.closest('[aria-hidden="true"]'))).toBeNull()
+    await expect(page.locator('[data-toast-region="root"] [data-toast-card]')).toHaveCount(0)
+    await reviewToast.getByRole('button', { name: '关闭提示' }).click()
+    await expect(reviewToast).toHaveCount(0)
+    await expect(review).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(review).toHaveCount(0)
+
+    await page.getByRole('button', { name: '打开高层弹窗' }).click()
+    const parent = page.getByTestId('high-layer-dialog')
+    await expect(parent).toHaveCSS('z-index', '130')
+    await parent.getByRole('button', { name: '打开嵌套抽屉' }).click()
+    const sheet = page.getByTestId('nested-feedback-sheet')
+    await expect(sheet).toHaveCSS('z-index', '140')
+    await sheet.getByRole('button', { name: '触发抽屉错误' }).click()
+    const sheetToast = sheet.locator('[data-toast-card]')
+    await expect(sheetToast).toContainText('抽屉操作失败')
+    expect(await sheetToast.evaluate(node => node.closest('[aria-hidden="true"]'))).toBeNull()
+    await expect(parent.locator('[data-toast-card]')).toHaveCount(0)
+    const close = sheetToast.getByRole('button', { name: '关闭提示' })
+    await close.focus()
+    await page.keyboard.press('Enter')
+    await expect(sheetToast).toHaveCount(0)
+    await expect(sheet).toBeVisible()
+    await expect(sheet.getByRole('button', { name: '触发抽屉错误' })).toBeFocused()
+
+    await page.addStyleTag({ content: '.modal-overlay[data-state="closed"] { animation-duration: 1s !important }' })
+    await page.keyboard.press('Escape')
+    await expect(sheet).toHaveCount(0)
+    await emitFeedback(page, '抽屉退场后的反馈', 'error')
+    await expect(page.locator('[data-toast-card]')).toHaveCount(0)
+    await expect(parent.getByRole('alert')).toContainText('抽屉退场后的反馈')
+    await expect(page.locator('[data-toast-card]')).toHaveCount(1)
+    await page.keyboard.press('Escape')
+    const navbar = page.getByTestId('navbar-shell')
+    await expect(navbar.getByTestId('feedback-island-notice')).toContainText('抽屉退场后的反馈')
+    await expect(navbar.getByRole('alert')).toBeEmpty()
+    await expect(page.locator('[data-toast-card]')).toHaveCount(0)
+  })
+
+  test('lightbox feedback stays above the header and remains clickable', async ({ page }) => {
+    await prepare(page, '/product/42')
+    await page.getByTestId('product-gallery-stage').click()
+    const lightbox = page.getByTestId('product-image-lightbox')
+    await expect(lightbox).toBeVisible()
+    await emitFeedback(page, '暂时无法加载完整商品图片，请稍后重试', 'error')
+
+    const region = lightbox.locator('[data-toast-region="dialog"]')
+    const closeLightbox = lightbox.getByRole('button', { name: '关闭全图预览' })
+    const regionLayer = Number(await region.evaluate((node) => getComputedStyle(node).zIndex))
+    const closeLayer = Number(await closeLightbox.evaluate((node) => getComputedStyle(node).zIndex))
+    expect(regionLayer).toBeGreaterThan(closeLayer)
+    const card = region.locator('[data-toast-card]')
+    await expect(card).toContainText('暂时无法加载完整商品图片，请稍后重试')
+    await card.getByRole('button', { name: '关闭提示' }).click()
+    await expect(card).toHaveCount(0)
+    await expect(lightbox).toBeVisible()
+    await closeLightbox.click()
+    await expect(lightbox).toHaveCount(0)
+  })
+
+  test('support copy feedback stays inside the centered support dialog', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await prepare(page, '/product/42')
+    await page.getByTestId('mobile-buy-bar').getByRole('button', { name: '联系客服' }).click()
+    const dialog = page.getByTestId('merchant-support-modal')
+    const card = dialog.locator('[data-toast-card]')
+    const box = (await dialog.boundingBox())!
+    expect(Math.abs(box.y + box.height / 2 - 422)).toBeLessThan(2)
+    await dialog.getByRole('button', { name: '复制邮箱' }).click()
+    await expect(card).toContainText('客服邮箱已复制到剪贴板')
+    await expect(page.locator('[data-toast-region="root"] [data-toast-card]')).toHaveCount(0)
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('support@monexus.io')
+    await card.getByRole('button', { name: '关闭提示' }).click()
+    await expect(dialog.getByRole('button', { name: '查看商品 FAQ' })).toBeVisible()
+    await dialog.getByRole('button', { name: '查看商品 FAQ' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByRole('tab', { name: '常见问题' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  test('standalone login errors use the safe-area root Toast', async ({ page }) => {
+    await page.route('**/api/**', (route) => {
+      const path = new URL(route.request().url()).pathname
+      if (!path.startsWith('/api/')) return route.fallback()
+      if (path === '/api/auth/login') return route.fulfill({ status: 401, json: { error: { message: '邮箱或密码错误' } } })
+      if (path === '/api/auth/login-verification') return route.fulfill({ json: { challenge: null } })
+      return route.fulfill({ status: 404, json: {} })
+    })
+    await page.goto('/login')
+    await page.addStyleTag({ content: ':root { --safe-top: 24px !important }' })
+    await page.getByRole('textbox', { name: '邮箱地址' }).fill('feedback@example.test')
+    await page.getByLabel('密码', { exact: true }).fill('mock-test-only')
+    await page.getByRole('button', { name: '登录', exact: true }).click()
+    const root = page.locator('[data-toast-region="root"]')
+    await expect(root.getByRole('alert')).toContainText('邮箱或密码错误')
+    await expect(root).toHaveCSS('top', '32px')
+    const box = (await root.boundingBox())!
+    expect(Math.abs(box.x + box.width / 2 - 195)).toBeLessThan(2)
+    await expect(page.getByTestId('navbar-shell')).toHaveCount(0)
+  })
+})
+
+test('767px uses the island, 768px keeps desktop Toast, favorite and checkout', async ({ page }) => {
+  await page.setViewportSize({ width: 767, height: 844 })
+  await prepare(page, '/product/42')
+  const shell = page.getByTestId('navbar-shell')
+  await emitFeedback(page, '移动端边界反馈', 'warning')
+  const expanded = shell.getByTestId('feedback-island-notice')
+  await expect(expanded).toContainText('移动端边界反馈')
+  await expect(page.locator('[data-toast-card]')).toHaveCount(0)
+  await expanded.getByRole('button', { name: '关闭提示' }).click()
+  await expect(expanded).toHaveCount(0)
+
+  await page.setViewportSize({ width: 768, height: 844 })
+  await expect(page.getByTestId('inflow-buy-cta')).toBeVisible()
+  await emitFeedback(page, '桌面端边界反馈', 'error')
+  const root = page.locator('[data-toast-region="root"]')
+  await expect(root.getByRole('alert')).toContainText('桌面端边界反馈')
+  await expect(root).toHaveCSS('bottom', '24px')
+  await expect(root).toHaveCSS('right', '24px')
+  await root.getByRole('button', { name: '关闭提示' }).click()
+  await page.getByRole('button', { name: '收藏', exact: true }).click()
+  await expect(shell.getByTestId('favorite-island')).toBeVisible()
+  await expect(page.getByTestId('app-navbar')).toHaveAttribute('data-chrome', 'expanded')
+  await page.getByTestId('inflow-buy-cta').click()
+  const checkout = page.getByTestId('purchase-modal')
+  await expect(checkout.getByTestId('preview-price')).toContainText('20')
+  await expect(checkout).toHaveCSS('left', '384px')
+  await page.keyboard.press('Escape')
+  await expect(checkout).toHaveCount(0)
+})

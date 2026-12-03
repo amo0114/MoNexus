@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Bell, ChevronRight, Coins, X } from 'lucide-react'
 import { type IslandNotice, useAppStore } from '../stores/appStore'
 import { useIslandExpiry, useIslandForeground } from '../hooks/useIslandQueuePause'
+import { useFeedbackAnnouncement } from '../hooks/useFeedbackPresentation'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import './QuietIslandNotice.css'
 import './ActionIslandNotice.css'
@@ -16,7 +17,6 @@ interface Props {
 export default function ActionIslandNotice({ notice, suppressed, onVisibleChange }: Props) {
   const [content, setContent] = useState<IslandNotice | null>(null)
   const [interacting, setInteracting] = useState(false)
-  const [announcement, setAnnouncement] = useState('')
   const foreground = useIslandForeground()
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const panelRef = useRef<HTMLDivElement>(null)
@@ -24,16 +24,13 @@ export default function ActionIslandNotice({ notice, suppressed, onVisibleChange
   const presented = useRef(new WeakSet<IslandNotice>())
   const open = Boolean(notice) && !suppressed
 
-  // Mount the empty live region before inserting text, including the first result.
-  useEffect(() => {
-    setAnnouncement(open && foreground ? [notice?.title, notice?.subtitle].filter(Boolean).join('，') : '')
-  }, [notice, open, foreground])
+  const announcement = useFeedbackAnnouncement(notice, [notice?.title, notice?.subtitle].filter(Boolean).join('，'), open)
 
   useLayoutEffect(() => {
     if (suppressed) {
       pointerInside.current = false
       setInteracting(false)
-      setContent(null)
+      setContent(notice)
       onVisibleChange(false)
       return
     }
@@ -91,8 +88,8 @@ export default function ActionIslandNotice({ notice, suppressed, onVisibleChange
   }
   return <>
     <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</span>
-    {content && !suppressed && (
-    <div className="action-island-layer" data-open={open} aria-hidden={!open}
+    {content && (
+    <div className="action-island-layer" data-open={open} aria-hidden={!open} style={suppressed ? { display: 'none' } : undefined}
       onPointerEnter={(event) => { if (event.pointerType === 'mouse') { pointerInside.current = true; setInteracting(true) } }}
       onPointerLeave={() => { pointerInside.current = false; if (!panelRef.current?.contains(document.activeElement)) setInteracting(false) }}
       onFocusCapture={() => setInteracting(true)}

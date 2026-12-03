@@ -1,3 +1,4 @@
+import { isMobileViewport } from '../../hooks/mobileViewport'
 // T-MERCH-FE-002 — MerchantPromotionPage: standalone, independently-mountable
 // page composing PromotionPackagePicker + MerchantCampaignPanel.
 //
@@ -205,7 +206,7 @@ function MerchantPromotionContent({
 
   function notifyResult(campaign: PromotionCampaignDTO) {
     // This page already has persistent desktop results. Only mobile adds an island.
-    if (!window.matchMedia('(max-width: 767px)').matches || !useAppStore.getState().islandNoticeAvailable) return
+    if (!isMobileViewport() || !useAppStore.getState().islandNoticeAvailable) return
     showCompletionActivity({
       ...promotionCompletion(campaign),
       groupKey: `merchant-promotion:${campaign.id}`,

@@ -589,8 +589,8 @@ describe('ProductCreateWizard draft flow (editorVersion 2)', () => {
 describe('mobile publication completion', () => {
   beforeEach(() => {
     seedRegistry()
-    vi.spyOn(window,'matchMedia').mockImplementation(media => ({matches:media.includes('767'),media,addEventListener(){},removeEventListener(){}}) as MediaQueryList)
-    useAppStore.setState({islandNoticeAvailable:true,islandNotice:null,islandQueue:[],modalDepth:0,toasts:[]})
+    vi.spyOn(window,'matchMedia').mockImplementation(media => ({matches:media.includes('not all and (min-width: 768px)'),media,addEventListener(){},removeEventListener(){}}) as MediaQueryList)
+    useAppStore.setState({islandNoticeAvailable:true,islandNotice:null,islandQueue:[],modalDepth:0,toasts:[],feedbackQueue:[]})
   })
   afterEach(() => vi.restoreAllMocks())
   async function readyToPublish(publish: unknown) {
@@ -626,7 +626,7 @@ describe('mobile publication completion', () => {
   it('keeps the draft and shows an error when publishing fails', async () => {
     await readyToPublish(()=>{throw new Error('publish failed')})
     fireEvent.click(screen.getByTestId('publication-publish'))
-    await waitFor(()=>expect(useAppStore.getState().toasts.some(t=>t.type==='error')).toBe(true))
+    await waitFor(()=>expect(useAppStore.getState().feedbackQueue.some(t=>t.type==='error')).toBe(true))
     expect(screen.getByTestId('wizard-step-publish')).toBeInTheDocument()
     expect(useAppStore.getState().islandNotice?.title).not.toBe('商品发布成功')
   })

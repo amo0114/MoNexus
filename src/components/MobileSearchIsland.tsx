@@ -2,11 +2,15 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import StoreSearchPanel from './StoreSearchPanel'
-import { useAppStore } from '../stores/appStore'
+import { useAppStore, type Toast } from '../stores/appStore'
+import FeedbackIslandHost from './FeedbackIslandHost'
 import './MobileSearchIsland.css'
 
 interface Props {
   open: boolean
+  feedback?: Toast | null
+  feedbackSuppressed?: boolean
+  feedbackSessionKey?: string
   anchorRef: RefObject<HTMLDivElement>
   backdropRootRef: RefObject<HTMLElement>
   triggerRef: RefObject<HTMLButtonElement>
@@ -25,7 +29,7 @@ function restoreSearchFocus(trigger: HTMLButtonElement | null, navbar: HTMLEleme
 }
 
 /** Morph only a decorative surface. Content keeps its final, unscaled layout. */
-export default function MobileSearchIsland({ open, anchorRef, backdropRootRef, triggerRef, onClose, onPresenceChange }: Props) {
+export default function MobileSearchIsland({ open, feedback = null, feedbackSuppressed = false, feedbackSessionKey, anchorRef, backdropRootRef, triggerRef, onClose, onPresenceChange }: Props) {
   const [present, setPresent] = useState(open)
   const [expanded, setExpanded] = useState(false)
   const panelRef = useRef<HTMLDivElement>(null)
@@ -177,6 +181,7 @@ export default function MobileSearchIsland({ open, anchorRef, backdropRootRef, t
           else element.setAttribute('inert', '')
         }}>
           <StoreSearchPanel active={open} onClose={onClose} />
+          <FeedbackIslandHost key={feedbackSessionKey} notice={feedback} placement="search" suppressed={!open || feedbackSuppressed} />
         </div>
       </div>
     </>
