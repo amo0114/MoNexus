@@ -264,12 +264,26 @@ test('mobile chrome morphs into an island and keeps banners attached', async ({ 
     mainOrigin: document.querySelector('main')!.getBoundingClientRect().top + window.scrollY,
   }))
   const before = await measureLane()
+  await page.clock.install()
   await page.getByTestId('nickname-save').click()
 
   await expect(shell.getByRole('alert').filter({ hasText: '昵称需为 1-20 个字符' })).toHaveCount(1)
-  await expect(shell.getByTestId('feedback-island-notice')).toContainText('昵称需为 1-20 个字符')
+  const feedback = shell.getByTestId('feedback-island-notice')
+  await expect(feedback).toContainText('昵称需为 1-20 个字符')
   await expect(page.locator('[data-toast-card]')).toHaveCount(0)
   expect(await measureLane()).toEqual(before)
+
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500))
+  await feedback.getByRole('button', { name: '关闭提示' }).evaluate((button: HTMLButtonElement) => button.click())
+  const defaultContent = shell.locator('.navbar-default-content')
+  await expect(shell.locator('.feedback-island-layer')).toHaveAttribute('data-open', 'false')
+  await page.clock.runFor(219)
+  await expect(shell).toHaveAttribute('data-feedback-open', 'true')
+  await expect(defaultContent).toHaveAttribute('inert', '')
+  await page.clock.runFor(1)
+  await expect(feedback).toHaveCount(0)
+  await expect(shell).toHaveAttribute('data-feedback-open', 'false')
+  await expect(defaultContent).not.toHaveAttribute('inert', '')
 })
 
 test('mobile admin has a direct leaderboard tab', async ({ page }) => {

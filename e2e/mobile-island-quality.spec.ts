@@ -11,7 +11,7 @@ const notifications = Array.from({ length: 12 }, (_, i) => ({
 
 const product = {
   id: 42, name: '灵动岛验收商品', price: 20, description: '验收商品说明', richDescription: null,
-  images: [], stock: 20, sales: 1, ratingAvg: 5, ratingCount: 1, status: 'active',
+  images: ['/assets/e2e-cover.png'], stock: 20, sales: 1, ratingAvg: 5, ratingCount: 1, status: 'active',
   type: 'default', stockMode: 'unlimited', deliveryMode: 'instant_fixed',
   offers: [{ id: 7, name: '默认套餐', price: 20, stock: 20, stockMode: 'unlimited', deliveryMode: 'instant_fixed', status: 'active', isDefault: true }],
 }
@@ -303,6 +303,27 @@ test.describe('unified mobile feedback', () => {
     await expect(navbar.getByTestId('feedback-island-notice')).toContainText('抽屉退场后的反馈')
     await expect(navbar.getByRole('alert')).toBeEmpty()
     await expect(page.locator('[data-toast-card]')).toHaveCount(0)
+  })
+
+  test('lightbox feedback stays above the header and remains clickable', async ({ page }) => {
+    await prepare(page, '/product/42')
+    await page.getByTestId('product-gallery-stage').click()
+    const lightbox = page.getByTestId('product-image-lightbox')
+    await expect(lightbox).toBeVisible()
+    await emitFeedback(page, '暂时无法加载完整商品图片，请稍后重试', 'error')
+
+    const region = lightbox.locator('[data-toast-region="dialog"]')
+    const closeLightbox = lightbox.getByRole('button', { name: '关闭全图预览' })
+    const regionLayer = Number(await region.evaluate((node) => getComputedStyle(node).zIndex))
+    const closeLayer = Number(await closeLightbox.evaluate((node) => getComputedStyle(node).zIndex))
+    expect(regionLayer).toBeGreaterThan(closeLayer)
+    const card = region.locator('[data-toast-card]')
+    await expect(card).toContainText('暂时无法加载完整商品图片，请稍后重试')
+    await card.getByRole('button', { name: '关闭提示' }).click()
+    await expect(card).toHaveCount(0)
+    await expect(lightbox).toBeVisible()
+    await closeLightbox.click()
+    await expect(lightbox).toHaveCount(0)
   })
 
   test('support copy feedback stays inside the centered support dialog', async ({ page, context }) => {

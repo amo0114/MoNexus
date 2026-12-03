@@ -201,7 +201,7 @@ export default function Toast({ modal = false }: { modal?: boolean }) {
     if (!visibleToasts.length) return null
     // Zero-height sticky anchor stays above the scrolling body without reflow.
     return (
-      <div data-toast-region="dialog" className="sticky top-0 z-10 h-0 w-full shrink-0 pointer-events-none">
+      <div data-toast-region="dialog" className="sticky top-0 z-50 h-0 w-full shrink-0 pointer-events-none">
         <div className="absolute top-2 inset-x-4 flex flex-col items-center gap-2">
           {visibleToasts.map((toast) => <ToastCard key={toast.id} toast={toast} modal />)}
         </div>

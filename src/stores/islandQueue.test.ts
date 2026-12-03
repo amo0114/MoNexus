@@ -106,20 +106,35 @@ it('shows a completion before a passive reminder, resumes it and preserves payme
   expect(useAppStore.getState().islandNotice?.title).toBe('申请已撤回')
 })
 
-it('preempts a warning once and evicts the oldest lowest-priority pending notice', () => {
+it('serves errors in arrival order before pending warnings', () => {
   const { showToast, removeToast } = useAppStore.getState()
+  showToast('error 1', 'error')
+  showToast('warning 1', 'warning')
+  showToast('error 2', 'error')
+  const first = useAppStore.getState().feedbackQueue[0]
+  expect(first.message).toBe('error 1')
+  removeToast(first.id)
+  showToast('error 3', 'error')
+  expect(useAppStore.getState().feedbackQueue.map(({ message }) => message)).toEqual(['error 2', 'error 3', 'warning 1'])
+})
+
+it('preempts a visible warning and evicts the oldest notice at the lowest pending priority', () => {
+  const { showToast } = useAppStore.getState()
+  const queued = () => useAppStore.getState().feedbackQueue.map(({ message }) => message)
   showToast('warning 1', 'warning')
   const warning = useAppStore.getState().feedbackQueue[0]
   showToast('error 1', 'error')
+  expect(useAppStore.getState().feedbackQueue[1]).toBe(warning)
   showToast('error 2', 'error')
   showToast('warning 2', 'warning')
   showToast('warning 2', 'warning')
-  expect(useAppStore.getState().feedbackQueue[1]).toBe(warning)
+  expect(queued()).toEqual(['error 1', 'error 2', 'warning 1', 'warning 2'])
   showToast('error 3', 'error')
-  const queue = useAppStore.getState().feedbackQueue
-  expect(queue.map(({ message }) => message)).toEqual(['error 1', 'error 2', 'warning 2', 'error 3'])
-  removeToast(queue[0].id)
-  expect(useAppStore.getState().feedbackQueue.map(({ message }) => message)).toEqual(['error 2', 'warning 2', 'error 3'])
+  expect(queued()).toEqual(['error 1', 'error 2', 'error 3', 'warning 2'])
+  showToast('error 4', 'error')
+  expect(queued()).toEqual(['error 1', 'error 2', 'error 3', 'error 4'])
+  showToast('error 5', 'error')
+  expect(queued()).toEqual(['error 1', 'error 3', 'error 4', 'error 5'])
 })
 
 it('leaves a preempted action in its slot, preserves the full backlog and clears all feedback on session change', () => {

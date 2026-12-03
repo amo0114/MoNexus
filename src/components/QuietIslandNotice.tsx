@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { Check } from 'lucide-react'
 import { useFeedbackAnnouncement, useFeedbackFocus } from '../hooks/useFeedbackPresentation'
 import { useMediaQuery } from '../hooks/useMediaQuery'
@@ -20,6 +20,7 @@ interface Props {
 export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVisibleChange, onInteractingChange }: Props) {
   const [content, setContent] = useState<IslandNotice | null>(null)
   const hovered = useRef(false)
+  const onInteractingChangeRef = useRef(onInteractingChange)
   const focus = useFeedbackFocus()
   const open = Boolean(notice) && !suppressed
   const announcement = useFeedbackAnnouncement(notice, notice?.kind === 'copy'
@@ -27,10 +28,19 @@ export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVis
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
   useLayoutEffect(() => {
+    onInteractingChangeRef.current = onInteractingChange
+  }, [onInteractingChange])
+
+  const resetInteraction = useCallback(() => {
+    hovered.current = false
+    onInteractingChangeRef.current?.(false)
+  }, [])
+  useLayoutEffect(() => resetInteraction, [resetInteraction])
+
+  useLayoutEffect(() => {
     if (suppressed) {
       setContent(null)
-      hovered.current = false
-      onInteractingChange?.(false)
+      resetInteraction()
       onVisibleChange(false)
       return
     }
@@ -41,10 +51,11 @@ export default function QuietIslandNotice({ notice, suppressed, onDismiss, onVis
     }
     const timer = window.setTimeout(() => {
       setContent(null)
+      resetInteraction()
       onVisibleChange(false)
     }, reducedMotion ? 0 : EXIT_MS)
     return () => window.clearTimeout(timer)
-  }, [notice, suppressed, reducedMotion, onVisibleChange, onInteractingChange])
+  }, [notice, suppressed, reducedMotion, onVisibleChange, resetInteraction])
 
   if (!content || suppressed) return null
   const copy = content.kind === 'copy'

@@ -78,10 +78,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     orderNotice, favoriteNotice, actionNotice, quietNotice,
     actionIslandVisible, favoriteIslandVisible, orderIslandVisible, quietIslandVisible,
   } = islands
-  const navbarFeedbackActive = Boolean(islands.navbarFeedback) && !searchBusy && !modalOpen
+  const [navbarFeedbackVisible, setNavbarFeedbackVisible] = useState(false)
+  const navbarFeedbackSuppressed = !isMobileViewport || searchBusy || modalOpen
+    || (!islands.navbarFeedback && Boolean(islands.islandNotice || quietNotice))
+  const navbarFeedbackPresent = !navbarFeedbackSuppressed && (Boolean(islands.navbarFeedback) || navbarFeedbackVisible)
   const quietNoticeActive = isMobileViewport && !islands.obscured && Boolean(quietNotice)
   const noticeChrome = !modalOpen && (quietNoticeActive || quietIslandVisible || orderIslandVisible || favoriteIslandVisible || actionIslandVisible)
-  const hideNavbarContent = islandSearch || noticeChrome || navbarFeedbackActive
+  const hideNavbarContent = islandSearch || noticeChrome || navbarFeedbackPresent
   type ChromeMode = 'expanded' | 'compact' | 'notice' | 'search'
   const chromeMode: ChromeMode = searchBusy
     ? 'search'
@@ -188,7 +191,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           data-order-phase={islands.orderIslandPhase}
           data-favorite-open={favoriteIslandVisible}
           data-action-open={Boolean(actionNotice) && !islands.obscured}
-          data-feedback-open={navbarFeedbackActive}
+          data-feedback-open={navbarFeedbackPresent}
           tabIndex={-1}
           className={`navbar-shell chrome-bound ${isMobileViewport ? 't-resize' : ''} pointer-events-auto ${
             isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : 'max-w-7xl'
@@ -272,7 +275,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           <FeedbackIslandHost
             notice={islands.navbarFeedback}
             placement="navbar"
-            suppressed={!isMobileViewport || searchBusy || modalOpen || (!islands.navbarFeedback && Boolean(islands.islandNotice || quietNotice))}
+            suppressed={navbarFeedbackSuppressed}
+            onVisibleChange={setNavbarFeedbackVisible}
           />
         </Fragment>
         </div>

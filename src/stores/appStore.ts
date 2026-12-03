@@ -90,9 +90,9 @@ function enqueueFeedback(queue: Toast[], item: Toast) {
     return [...urgent, ...ordinary, item]
   }
 
-  // Only an error can interrupt a visible warning. Once an error owns the
-  // slot, pending notices retain arrival order regardless of tone.
-  if (item.type === 'error' && urgent[0]?.type === 'warning') urgent.unshift(item)
+  // Errors precede warnings. Preserve arrival order within each tone.
+  const firstWarning = urgent.findIndex((toast) => toast.type === 'warning')
+  if (item.type === 'error' && firstWarning !== -1) urgent.splice(firstWarning, 0, item)
   else urgent.push(item)
   if (urgent.length > 4) {
     const oldestWarning = urgent.findIndex((toast, index) => index > 0 && toast.type === 'warning')

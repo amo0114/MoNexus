@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useState } from 'react'
 import { useFeedbackAnnouncement, useFeedbackFocus, useFeedbackTimeout, FEEDBACK_DURATION } from '../hooks/useFeedbackPresentation'
 import { useAppStore, type Toast } from '../stores/appStore'
 import FeedbackIslandNotice from './FeedbackIslandNotice'
@@ -7,14 +7,20 @@ interface Props {
   notice: Toast | null
   placement: 'navbar' | 'search'
   suppressed: boolean
+  onVisibleChange?: (visible: boolean) => void
 }
 
-export default function FeedbackIslandHost({ notice, placement, suppressed }: Props) {
+export default function FeedbackIslandHost({ notice, placement, suppressed, onVisibleChange }: Props) {
   const [visible, setVisible] = useState(false)
   const [interacting, setInteracting] = useState(false)
   const focus = useFeedbackFocus()
   const announcement = useFeedbackAnnouncement(notice, notice?.message ?? '', !suppressed && visible)
   const item = useMemo(() => notice ? { id: notice.id, tone: notice.type, message: notice.message } : null, [notice])
+  const handleVisibleChange = useCallback((next: boolean) => {
+    setVisible(next)
+    onVisibleChange?.(next)
+  }, [onVisibleChange])
+  useLayoutEffect(() => () => onVisibleChange?.(false), [onVisibleChange])
 
   const dismiss = (id: number) => {
     const region = focus.regionRef.current
@@ -41,7 +47,7 @@ export default function FeedbackIslandHost({ notice, placement, suppressed }: Pr
         placement={placement}
         suppressed={suppressed}
         announcement={announcement}
-        onVisibleChange={setVisible}
+        onVisibleChange={handleVisibleChange}
         onInteractingChange={setInteracting}
         onDismiss={dismiss}
       />
