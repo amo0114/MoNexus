@@ -5,7 +5,13 @@
   1. `5b73c0654bfa87f2fc76f8925aab0135382ad30a` — `feat(mobile): add FeedbackIslandNotice expanded Dynamic Island renderer`
   2. `a508a253a3470c130e612aec0a77ab5a7a995cf6` — `docs(handoff): add Wave 4B task contract and verification handoff`
   3. `9a198410e4355d441a9ec4c2e458fb9fea57083d` — `fix(mobile): address Wave 4B R1 findings for DOM-committed onPresented, stable callbacks, live regions, touch-action, and drag resets`
-- **Status**: All 7 Round 1 review findings fixed with regression coverage and locally verified under Node `v22.23.1`; ready for Round 2 independent re-review by GPT. Nothing pushed; no PR created.
+  4. `8c5c2ef91d251f39c06bc8147ad19b59996a578a` — `docs(handoff): update Wave 4B handoff after Round 1 fixes`
+  5. `1eef200c2ee41e288333718a8ab48c42d860fff0` — `fix(mobile): set touch-action none on short navbar body and avoid StrictMode unmount flicker`
+- **Status**: Both Round 2 findings fixed with Vitest (`StrictMode`) and headless Chromium CDP native-touch verification; ready for Round 3 independent re-review by GPT. Nothing pushed; no PR created.
+
+## Round 2 Review Fixes (`1eef200c`)
+1. **[P1] Short navbar notice body `touch-action` (`FeedbackIslandNotice.css`)**: Added `.feedback-island-layer--navbar .feedback-island-body[data-scrollable='false'] { touch-action: none; }` (since `touch-action` does not inherit onto the `overflow-y: auto` body). Verified in headless Chromium with CDP `Input.dispatchTouchEvent` 44px upward swipe on short text: `shortTA: "none"`, `pointerdown → pointermove×6 → pointerup` with zero `pointercancel`.
+2. **[P2] React StrictMode double-invoke `true → false → true` (`FeedbackIslandNotice.tsx`)**: Attached a persistent sentinel ref to the always-mounted live-region `<span>` and checked `sentinel.parentNode !== null` in the unmount cleanup so React StrictMode's synthetic mount cleanup skips emitting `false` while real unmount emits `false` synchronously. Verified in `FeedbackIslandNotice.test.tsx` under `<StrictMode>`.
 
 ## Round 1 Review Fixes (`9a198410`)
 1. **[P1] `onPresented` DOM commit timing**: Gated on `content && content.id === notice.id && panelRef.current` so `onPresented(id)` only runs after the panel exists in the DOM.
@@ -23,12 +29,13 @@
 ## Verification (Node `v22.23.1`, npm `10.9.8`)
 | Command | Commit | Exit | Result |
 | --- | --- | ---: | --- |
-| `npm test -- src/components/FeedbackIslandNotice.test.tsx src/styles/tailwindVarOpacity.test.ts` | `9a198410` | 0 | 2/2 files, 10/10 tests passed |
-| `npm run lint` | `9a198410` | 0 | 0 errors, 63 pre-existing warnings |
-| `npm run build` | `9a198410` | 0 | `tsc -b && vite build` passed |
-| `npm run test:architecture && npm run check:architecture` | `9a198410` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `git diff --check origin/develop` | `9a198410` | 0 | Clean |
+| `npm test -- src/components/FeedbackIslandNotice.test.tsx src/styles/tailwindVarOpacity.test.ts` | `1eef200c` | 0 | 2/2 files, 11/11 tests passed (including `<StrictMode>`) |
+| `npm run lint` | `1eef200c` | 0 | 0 errors, 63 pre-existing warnings |
+| `npm run build` | `1eef200c` | 0 | `tsc -b && vite build` passed |
+| `npm run test:architecture && npm run check:architecture` | `1eef200c` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `git diff --check origin/develop` | `1eef200c` | 0 | Clean |
+| Headless Chromium CDP touch swipe probe (`390×844`) | `1eef200c` | 0 | `shortTA: "none"`, 44px upward touch swipe on short text completed `pointerdown → pointermove×6 → pointerup` with zero `pointercancel` |
 
 ## Not Yet Run
 - Full `npm test`, browser E2E (`mobile-chrome`, `mobile-island-quality`, real `有用` rejection), and GitHub Actions `CI OK` (covered in Wave 4A integration & final Wave 4 PR).
-- Round 2 independent re-review by GPT (next step).
+- Round 3 independent re-review by GPT (next step).
