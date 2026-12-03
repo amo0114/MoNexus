@@ -7,7 +7,14 @@
   3. `9a198410e4355d441a9ec4c2e458fb9fea57083d` — `fix(mobile): address Wave 4B R1 findings for DOM-committed onPresented, stable callbacks, live regions, touch-action, and drag resets`
   4. `8c5c2ef91d251f39c06bc8147ad19b59996a578a` — `docs(handoff): update Wave 4B handoff after Round 1 fixes`
   5. `1eef200c2ee41e288333718a8ab48c42d860fff0` — `fix(mobile): set touch-action none on short navbar body and avoid StrictMode unmount flicker`
-- **Status**: Both Round 2 findings fixed with Vitest (`StrictMode`) and headless Chromium CDP native-touch verification; ready for Round 3 independent re-review by GPT. Nothing pushed; no PR created.
+  6. `3d40b681aef9e92d61c11cf881db21cad97c3fba` — `docs(handoff): update Wave 4B handoff after Round 2 fixes`
+  7. `1e40570daa3c41b4b050801fcfc98f7907693bec` — `fix(mobile): keep touch-scroll pause across pointercancel, detect ancestor unmount via isConnected, and key live-region updates by notice ID`
+- **Status**: All 3 Round 3 findings fixed with Vitest (14/14) and real Chromium CDP touch-scroll-hold verification; ready for Round 4 independent re-review by GPT. Nothing pushed; no PR created.
+
+## Round 3 Review Fixes (`1e40570d`)
+1. **[P2] Ancestor `<section>` unmount under StrictMode (`FeedbackIslandNotice.tsx`)**: Checked `sentinel.isConnected` (when connected at setup) instead of `sentinel.parentNode !== null` in the unmount cleanup so removing an ancestor element emits `false` for both visibility and interaction while StrictMode's synthetic mount cleanup still emits `[true]` only.
+2. **[P1] Touch-scroll hold pauses expiry across `pointercancel` (`FeedbackIslandNotice.tsx`)**: Added `onTouchStart` + `window` `touchend`/`touchcancel` tracking (`touchActiveRef`) combined into `emitInteracting()`. Verified in real headless Chromium CDP: scrolling overflowing body 87px fires `pointercancel` while `interactingLog` stays `[true]` until `touchend:0` flips it to `false`.
+3. **[P1] New error ID with identical announcement text (`FeedbackIslandNotice.tsx`)**: Wrapped live-region text in `<span key={liveAnnouncement.id}>` inside the persistent `role="alert"` / `role="status"` container so a new notice ID with identical copy triggers a real DOM `childList` mutation while same-ID tone changes still emit zero duplicate insertions.
 
 ## Round 2 Review Fixes (`1eef200c`)
 1. **[P1] Short navbar notice body `touch-action` (`FeedbackIslandNotice.css`)**: Added `.feedback-island-layer--navbar .feedback-island-body[data-scrollable='false'] { touch-action: none; }` (since `touch-action` does not inherit onto the `overflow-y: auto` body). Verified in headless Chromium with CDP `Input.dispatchTouchEvent` 44px upward swipe on short text: `shortTA: "none"`, `pointerdown → pointermove×6 → pointerup` with zero `pointercancel`.
@@ -29,13 +36,14 @@
 ## Verification (Node `v22.23.1`, npm `10.9.8`)
 | Command | Commit | Exit | Result |
 | --- | --- | ---: | --- |
-| `npm test -- src/components/FeedbackIslandNotice.test.tsx src/styles/tailwindVarOpacity.test.ts` | `1eef200c` | 0 | 2/2 files, 11/11 tests passed (including `<StrictMode>`) |
-| `npm run lint` | `1eef200c` | 0 | 0 errors, 63 pre-existing warnings |
-| `npm run build` | `1eef200c` | 0 | `tsc -b && vite build` passed |
-| `npm run test:architecture && npm run check:architecture` | `1eef200c` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
-| `git diff --check origin/develop` | `1eef200c` | 0 | Clean |
-| Headless Chromium CDP touch swipe probe (`390×844`) | `1eef200c` | 0 | `shortTA: "none"`, 44px upward touch swipe on short text completed `pointerdown → pointermove×6 → pointerup` with zero `pointercancel` |
+| `npm test -- src/components/FeedbackIslandNotice.test.tsx src/styles/tailwindVarOpacity.test.ts` | `1e40570d` | 0 | 2/2 files, 14/14 tests passed |
+| `npm run lint` | `1e40570d` | 0 | 0 errors, 63 pre-existing warnings |
+| `npm run build` | `1e40570d` | 0 | `tsc -b && vite build` passed |
+| `npm run test:architecture && npm run check:architecture` | `1e40570d` | 0 | 22/22 architecture tests + Compose env & boundary checks passed |
+| `git diff --check origin/develop` | `1e40570d` | 0 | Clean |
+| Headless Chromium CDP touch scroll-hold probe (`390×844`) | `1e40570d` | 0 | `scrollTop: 87`, `pointercancel` fired while `interactingLog` stayed `[true]` until `touchend:0` -> `[true, false]` |
+| Headless Chromium CDP short-body touch swipe probe (`390×844`) | `1eef200c` | 0 | `shortTA: "none"`, 44px upward touch swipe completed with zero `pointercancel` |
 
 ## Not Yet Run
 - Full `npm test`, browser E2E (`mobile-chrome`, `mobile-island-quality`, real `有用` rejection), and GitHub Actions `CI OK` (covered in Wave 4A integration & final Wave 4 PR).
-- Round 3 independent re-review by GPT (next step).
+- Round 4 independent re-review by GPT (next step).
