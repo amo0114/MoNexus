@@ -30,6 +30,40 @@
   --di-shadow-compact: 0 12px 32px -6px rgb(0 0 0 / 62%), 0 0 0 1px rgb(255 255 255 / 6%);
 }
 
+/* Ink theme (墨韵): cool pine-soot ink (#1a1e24) harmonizes with Xuan paper & pine green. */
+:root[data-theme='ink'] {
+  --di-bg: #1a1e24;
+  --di-border: #1a1e24;
+  --di-fg: #f8f9f7;
+  --di-fg-muted: rgb(248 249 247 / 72%);
+  --di-bg-elevated: rgb(248 249 247 / 14%);
+  --di-bg-elevated-hover: rgb(248 249 247 / 22%);
+  --di-shadow: 0 14px 34px -8px rgb(26 30 36 / 38%), 0 4px 12px -2px rgb(26 30 36 / 20%);
+  --di-shadow-compact: 0 10px 26px -6px rgb(26 30 36 / 34%), 0 2px 8px -2px rgb(26 30 36 / 18%);
+  --di-error: #fb7185;
+  --di-warning: #fbbf24;
+  --di-success: #4ade80;
+  --di-info: #60a5fa;
+  --di-accent: #7dd3fc;
+}
+
+/* Soft theme (暖黄治愈): deep roasted cocoa (#2d1e15) avoids cold-black temperature clash. */
+:root[data-theme='soft'] {
+  --di-bg: #2d1e15;
+  --di-border: #2d1e15;
+  --di-fg: #fffaf2;
+  --di-fg-muted: rgb(255 250 242 / 74%);
+  --di-bg-elevated: rgb(255 244 228 / 15%);
+  --di-bg-elevated-hover: rgb(255 244 228 / 24%);
+  --di-shadow: 0 14px 34px -8px rgb(93 58 31 / 34%), 0 4px 12px -2px rgb(93 58 31 / 18%);
+  --di-shadow-compact: 0 10px 26px -6px rgb(93 58 31 / 30%), 0 2px 8px -2px rgb(93 58 31 / 16%);
+  --di-error: #ff6b6b;
+  --di-warning: #ffad42;
+  --di-success: #5cd669;
+  --di-info: #7cc4ff;
+  --di-accent: #ffb088;
+}
+
 @supports (corner-shape: squircle) {
   .apple-island-shell {
     corner-shape: squircle;

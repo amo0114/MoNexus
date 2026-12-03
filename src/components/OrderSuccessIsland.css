@@ -292,8 +292,8 @@
   flex-shrink: 0;
   padding: 10px 14px;
   border-radius: 9999px;
-  background: #ffffff;
-  color: #0b0b0f;
+  background: var(--di-fg, #ffffff);
+  color: var(--di-bg, #0b0b0f);
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
@@ -345,8 +345,8 @@
   width: 100%;
   height: 100%;
   border-radius: 50%;
-  color: #0b0b0f;
-  background: linear-gradient(145deg, #34d399, #30d158);
+  color: var(--di-bg, #0b0b0f);
+  background: linear-gradient(145deg, #34d399, var(--di-success, #30d158));
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 28%);
 }
 
