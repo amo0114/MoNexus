@@ -205,12 +205,52 @@ select.input.appearance-none {
   }
 }
 
-/* Bottom-sheet entrance for the mobile dialog form (spec T4)。
-   唯一生效定义——.sheet-enter 仅经 max-md:sheet-enter 使用（DialogContent），
-   曲线与 iOS 标准 ease 一致（--ease-standard，0.34s）。
-   注意：不要在前文 media query 重复定义——同特异性下后写者胜，会静默覆盖。 */
+/* Bottom-sheet entrance & symmetric exit for the mobile dialog form (spec T4 / Wave 2B).
+   唯一生效定义——.sheet-enter 仅经 max-md:sheet-enter（DialogContent / SideSheet / AdminNav）
+   或移动端底部抽屉（ProductSharePanel）使用。
+   进场用 backwards，动画结束后不压住下拉手势的内联 transform；退场从 var(--sheet-drag-y, 0px) 衔接。
+   Overlay 退场（200ms）严格 >= Content 退场（190ms），防止 modalDepth 与滚动锁提前释放。 */
+@keyframes slideUp {
+  from {
+    transform: translate3d(0, 100%, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes slideDown {
+  from {
+    transform: translate3d(0, var(--sheet-drag-y, 0px), 0);
+  }
+  to {
+    transform: translate3d(0, 100%, 0);
+  }
+}
+
 .sheet-enter {
-  animation: slideUp 0.34s var(--ease-standard, cubic-bezier(0.32, 0.72, 0, 1)) forwards;
+  animation: slideUp 0.34s var(--ease-standard, cubic-bezier(0.32, 0.72, 0, 1)) backwards;
+}
+
+/* Exit mode is frozen on open→closed so crossing `md` mid-exit never restarts or drops
+   Content's animation while Radix Presence waits for animationend (preserves modalDepth
+   & scroll-lock invariant; uncoordinated max-md:sheet-enter dialogs intentionally skip
+   exit animation so crossing `md` can never strand them in unmountSuspended). */
+[data-exit-mode='sheet'][data-state='closed'] {
+  animation: slideDown 190ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+
+[data-exit-mode='drawer'][data-state='closed'] {
+  animation: slideOutRight 190ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+
+[data-exit-mode='modal'][data-state='closed'] {
+  animation: overlayOut 150ms var(--ease-exit, cubic-bezier(0.4, 0, 1, 1)) forwards;
+}
+
+.sheet-enter[data-instant-close='true'][data-state='closed'],
+[data-instant-close='true'][data-state='closed'] {
+  animation: none !important;
 }
 
 } /* @layer components */

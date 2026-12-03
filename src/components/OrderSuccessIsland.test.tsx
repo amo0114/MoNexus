@@ -1,21 +1,23 @@
 import { act, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import OrderSuccessIsland from './OrderSuccessIsland'
-import type { IslandNotice } from '../stores/appStore'
+import { type IslandNotice, useAppStore } from '../stores/appStore'
 
 const motion = vi.hoisted(() => ({ reduced: false }))
 vi.mock('../hooks/useMediaQuery', () => ({ useMediaQuery: () => motion.reduced }))
 const success: IslandNotice = { id: 1, kind: 'order_success', type: 'success', title: '兑换成功', message: '兑换成功' }
 const callbacks = { onOpenChange: vi.fn(), onHeightChange: vi.fn(), onPhaseChange: vi.fn() }
+let confirmationClock: string
 
 beforeEach(() => {
   vi.useFakeTimers()
+  confirmationClock = '800ms'
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
   const original = window.getComputedStyle
   vi.spyOn(window, 'getComputedStyle').mockImplementation((element) => {
     const style = original(element)
     const get = style.getPropertyValue.bind(style)
-    const clocks: Record<string, string> = { '--order-island-spin': '800ms', '--order-island-confirm': '800ms', '--order-island-close': '350ms' }
+    const clocks: Record<string, string> = { '--order-island-spin': '800ms', '--order-island-confirm': confirmationClock, '--order-island-close': '350ms' }
     style.getPropertyValue = (name) => clocks[name] ?? get(name)
     return style
   })
@@ -23,6 +25,46 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); motion.reduced = false })
 
 describe('order confirmation presentation', () => {
+  it('pauses confirmation and details expiry while hidden or obscured', () => {
+    const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+    const notice = { ...success, durationMs: 2400 }
+    useAppStore.setState({ islandNotice: notice, islandQueue: [] })
+    const view = render(<OrderSuccessIsland {...callbacks} notice={notice} obscured={false} />)
+    const layer = view.container.firstChild
+    act(() => vi.advanceTimersByTime(40))
+    fireEvent.animationIteration(view.container.querySelector('.order-island-spinner')!)
+    act(() => vi.advanceTimersByTime(200))
+
+    const setVisibility = (state: DocumentVisibilityState) => {
+      visibility.mockReturnValue(state)
+      act(() => document.dispatchEvent(new Event('visibilitychange')))
+    }
+    setVisibility('hidden')
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(layer).toHaveAttribute('data-phase', 'confirmed')
+    setVisibility('visible')
+    act(() => vi.advanceTimersByTime(599))
+    expect(layer).toHaveAttribute('data-phase', 'confirmed')
+    act(() => vi.advanceTimersByTime(1))
+    expect(layer).toHaveAttribute('data-phase', 'details')
+
+    act(() => vi.advanceTimersByTime(600))
+    view.rerender(<OrderSuccessIsland {...callbacks} notice={notice} obscured />)
+    setVisibility('hidden')
+    act(() => vi.advanceTimersByTime(60_000))
+    view.rerender(<OrderSuccessIsland {...callbacks} notice={notice} obscured={false} />)
+    act(() => vi.advanceTimersByTime(60_000))
+    expect(useAppStore.getState().islandNotice).toBe(notice)
+
+    setVisibility('visible')
+    act(() => vi.advanceTimersByTime(1799))
+    expect(useAppStore.getState().islandNotice).toBe(notice)
+    act(() => vi.advanceTimersByTime(1))
+    expect(useAppStore.getState().islandNotice).toBeNull()
+    view.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
   it('reaches details for an accepted order even if no animation event arrives', () => {
     const { container } = render(<OrderSuccessIsland {...callbacks} notice={success} obscured={false} />)
     act(() => vi.advanceTimersByTime(40))
@@ -30,6 +72,17 @@ describe('order confirmation presentation', () => {
     act(() => vi.advanceTimersByTime(1600))
     expect(container.firstChild).toHaveAttribute('data-phase', 'confirmed')
     act(() => vi.advanceTimersByTime(800))
+    expect(container.firstChild).toHaveAttribute('data-phase', 'details')
+  })
+
+  it('uses the default confirmation duration when the CSS value is unavailable', () => {
+    confirmationClock = ''
+    const { container } = render(<OrderSuccessIsland {...callbacks} notice={success} obscured={false} />)
+    act(() => vi.advanceTimersByTime(40))
+    fireEvent.animationIteration(container.querySelector('.order-island-spinner')!)
+    act(() => vi.advanceTimersByTime(799))
+    expect(container.firstChild).toHaveAttribute('data-phase', 'confirmed')
+    act(() => vi.advanceTimersByTime(1))
     expect(container.firstChild).toHaveAttribute('data-phase', 'details')
   })
 

@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { batchDetail, listBatches, listOfferRevisions, voidBatch } from './inventoryTraceability.js'
 import { cursorQuery, parseRequestKey, reasonInput } from '../governance/common.js'
 const id = z.coerce.number().int().positive().max(2147483647)
-const uuid = z.string().uuid()
+const uuid = z.guid()
 const key = (r: Request) => parseRequestKey(r.header('Idempotency-Key'))
 const handler =
   (f: (r: Request) => Promise<unknown>) => (r: Request, s: Response, n: NextFunction) => {

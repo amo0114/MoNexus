@@ -86,6 +86,20 @@ function getProductQueryKey(
   return JSON.stringify({ category, searchQuery, listOptions, identityKey })
 }
 
+function computeVisibleRows(
+  vp: { scrollY: number; height: number; gridTop: number },
+  rowCount: number,
+  rowStride: number,
+) {
+  const viewportStart = vp.scrollY - vp.gridTop
+  const viewportEnd = viewportStart + vp.height
+  const startRow = Math.max(0, Math.floor(viewportStart / rowStride) - OVERSCAN_ROWS)
+  const endRow = rowCount === 0
+    ? -1
+    : Math.min(rowCount - 1, Math.ceil(viewportEnd / rowStride) + OVERSCAN_ROWS)
+  return { startRow, endRow }
+}
+
 function getColumnCount(width: number, isMobile: boolean) {
   if (isMobile) return 2
   if (width >= 1200) return 4
@@ -201,6 +215,7 @@ export default function StorePage() {
     gridTop: 0,
   }))
   const gridRef = useRef<HTMLDivElement | null>(null)
+  const toolbarRef = useRef<HTMLDivElement | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
   const loadingMoreRef = useRef(false)
   /**
@@ -564,6 +579,32 @@ export default function StorePage() {
     return () => observer.disconnect()
   }, [hasMore, loadMore])
 
+  const fallbackGridWidth = typeof window === 'undefined' ? 1024 : window.innerWidth
+  const columnCount = getColumnCount(gridWidth || fallbackGridWidth, isMobile)
+  const cardHeight = isMobile ? CARD_HEIGHT_MOBILE : CARD_HEIGHT_DESKTOP
+  const gridGap = isMobile ? GRID_GAP_MOBILE : GRID_GAP_DESKTOP
+  const rowStride = cardHeight + gridGap
+  const rowCount = Math.ceil(feedItems.length / columnCount)
+  const virtualMetricsRef = useRef({ rowCount, rowStride })
+  virtualMetricsRef.current = { rowCount, rowStride }
+
+  const commitViewport = useCallback((next: { scrollY: number; height: number; gridTop: number }) => {
+    setViewport((prev) => {
+      const { rowCount: rc, rowStride: rs } = virtualMetricsRef.current
+      if (rc > 0) {
+        const prevRange = computeVisibleRows(prev, rc, rs)
+        const nextRange = computeVisibleRows(next, rc, rs)
+        if (prevRange.startRow === nextRange.startRow && prevRange.endRow === nextRange.endRow) {
+          return prev
+        }
+      }
+      if (prev.scrollY === next.scrollY && prev.height === next.height && prev.gridTop === next.gridTop) {
+        return prev
+      }
+      return next
+    })
+  }, [])
+
   useEffect(() => {
     const updateViewport = () => {
       scrollFrameRef.current = null
@@ -574,7 +615,7 @@ export default function StorePage() {
       const gridTop = gridRef.current
         ? gridRef.current.getBoundingClientRect().top + window.scrollY
         : 0
-      setViewport({ scrollY: window.scrollY, height: window.innerHeight, gridTop })
+      commitViewport({ scrollY: window.scrollY, height: window.innerHeight, gridTop })
     }
 
     const scheduleUpdate = () => {
@@ -594,7 +635,7 @@ export default function StorePage() {
       window.removeEventListener('scroll', scheduleUpdate)
       window.removeEventListener('resize', scheduleUpdate)
     }
-  }, [])
+  }, [commitViewport])
 
 
   useEffect(() => {
@@ -627,6 +668,23 @@ export default function StorePage() {
     })
   }, [gridWidth, feedItems.length])
 
+  useEffect(() => {
+    const toolbar = toolbarRef.current
+    if (!toolbar || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      const grid = gridRef.current
+      if (!grid) return
+      const nextGridTop = grid.getBoundingClientRect().top + window.scrollY
+      setViewport((prev) => (Math.abs(prev.gridTop - nextGridTop) <= 1 ? prev : { ...prev, gridTop: nextGridTop }))
+    })
+    try {
+      observer.observe(toolbar, { box: 'border-box' })
+    } catch {
+      observer.observe(toolbar)
+    }
+    return () => observer.disconnect()
+  }, [])
+
   // Feed height changes (loading skeleton → items) shift the grid's anchor
   // point. Recompute gridTop from the live DOM position so the virtual window
   // never starts from a stale value.
@@ -638,12 +696,6 @@ export default function StorePage() {
       gridTop: grid.getBoundingClientRect().top + window.scrollY,
     }))
   }, [searchQuery, loading, feedItems.length])
-
-  const fallbackGridWidth = typeof window === 'undefined' ? 1024 : window.innerWidth
-  const columnCount = getColumnCount(gridWidth || fallbackGridWidth, isMobile)
-  const cardHeight = isMobile ? CARD_HEIGHT_MOBILE : CARD_HEIGHT_DESKTOP
-  const gridGap = isMobile ? GRID_GAP_MOBILE : GRID_GAP_DESKTOP
-  const rowStride = cardHeight + gridGap
 
   useLayoutEffect(() => {
     const targetScrollY = restoreScrollRef.current
@@ -725,9 +777,6 @@ export default function StorePage() {
     }
 
     restore()
-    if (restoreScrollRef.current !== null || restoreProductIdRef.current !== null) {
-      frame = window.requestAnimationFrame(restore)
-    }
 
     return () => {
       cancelled = true
@@ -772,13 +821,7 @@ export default function StorePage() {
     setListOptions(prev => ({ ...prev, [key]: !prev[key] }))
   }
 
-  const rowCount = Math.ceil(feedItems.length / columnCount)
-  const viewportStart = viewport.scrollY - viewport.gridTop
-  const viewportEnd = viewportStart + viewport.height
-  const startRow = Math.max(0, Math.floor(viewportStart / rowStride) - OVERSCAN_ROWS)
-  const endRow = rowCount === 0
-    ? -1
-    : Math.min(rowCount - 1, Math.ceil(viewportEnd / rowStride) + OVERSCAN_ROWS)
+  const { startRow, endRow } = computeVisibleRows(viewport, rowCount, rowStride)
   const visibleStartIndex = startRow * columnCount
   const visibleEndIndex = endRow < startRow
     ? visibleStartIndex
@@ -835,7 +878,7 @@ export default function StorePage() {
               }}
               placeholder={isMobile ? '搜索商品、服务...' : '搜账号、卡密、教程...'}
               aria-label="搜索商品"
-              className="w-full pl-10 md:pl-12 pr-12 md:pr-14 py-2.5 md:py-3.5 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl md:rounded-2xl shadow-xs hover:border-[color-mix(in_srgb,var(--color-primary)_40%,transparent)] focus:outline-none focus:border-[var(--color-primary)] focus:[box-shadow:var(--shadow-focus)] transition text-sm md:text-base text-[var(--color-text)] placeholder:text-[var(--color-text-muted)]"
+              className="w-full pl-10 md:pl-12 pr-12 md:pr-14 py-2.5 md:py-3.5 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-xl md:rounded-2xl shadow-xs hover:border-[color-mix(in_srgb,var(--color-primary)_40%,transparent)] focus:outline-none focus:border-[var(--color-primary)] focus:[box-shadow:var(--shadow-focus)] transition text-base text-[var(--color-text)] placeholder:text-[var(--color-text-muted)]"
             />
             {searchQuery && (
               <button
@@ -863,61 +906,69 @@ export default function StorePage() {
           </div>
 
           <div
-            className="flex flex-wrap items-center justify-center lg:justify-end gap-2 shrink-0"
+            ref={toolbarRef}
+            className="flex items-center gap-2 max-md:w-full max-md:flex-nowrap max-md:justify-between md:flex-wrap md:justify-center lg:justify-end shrink-0"
             data-testid="storefront-filter-toolbar"
           >
-            <button
-              type="button"
-              aria-pressed={effectiveListOptions.inStock}
-              onClick={() => toggleListOption('inStock')}
-              data-testid="store-filter-instock"
-              className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium transition-colors cursor-pointer ${
-                effectiveListOptions.inStock
-                  ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
-                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
-              }`}
+            <div
+              data-testid="storefront-filter-chips"
+              className="flex items-center gap-2 hide-scrollbar scroll-fade-x max-md:flex-1 max-md:min-w-0 max-md:overflow-x-auto max-md:flex-nowrap max-md:py-0.5 md:contents"
             >
-              仅看有货
-            </button>
-            <button
-              type="button"
-              aria-pressed={effectiveListOptions.instant}
-              onClick={() => toggleListOption('instant')}
-              data-testid="store-filter-instant"
-              className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium transition-colors cursor-pointer ${
-                effectiveListOptions.instant
-                  ? 'border-[var(--color-cta)] bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)] text-[var(--color-cta)] font-semibold'
-                  : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
-              }`}
-            >
-              <Zap className="w-3 h-3" aria-hidden="true" />
-              自动秒发
-            </button>
-            {isLoggedIn && (
               <button
                 type="button"
-                aria-pressed={effectiveListOptions.affordable}
-                onClick={() => toggleListOption('affordable')}
-                data-testid="store-filter-affordable"
-                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium transition-colors cursor-pointer ${
-                  effectiveListOptions.affordable
+                aria-pressed={effectiveListOptions.inStock}
+                onClick={() => toggleListOption('inStock')}
+                data-testid="store-filter-instock"
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  effectiveListOptions.inStock
                     ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
                     : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
                 }`}
               >
-                积分可兑
+                仅看有货
               </button>
-            )}
-            <StoreSortMenu value={effectiveListOptions.sort} onChange={(sort) => setListOptions(prev => ({ ...prev, sort }))} />
-            {listFiltered && (
               <button
                 type="button"
-                onClick={resetToolbarFilters}
-                className="text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-primary)] px-1.5 py-1 max-md:min-h-10 cursor-pointer"
+                aria-pressed={effectiveListOptions.instant}
+                onClick={() => toggleListOption('instant')}
+                data-testid="store-filter-instant"
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  effectiveListOptions.instant
+                    ? 'border-[var(--color-cta)] bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)] text-[var(--color-cta)] font-semibold'
+                    : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
+                }`}
               >
-                重置
+                <Zap className="w-3 h-3" aria-hidden="true" />
+                自动秒发
               </button>
-            )}
+              {isLoggedIn && (
+                <button
+                  type="button"
+                  aria-pressed={effectiveListOptions.affordable}
+                  onClick={() => toggleListOption('affordable')}
+                  data-testid="store-filter-affordable"
+                  className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                    effectiveListOptions.affordable
+                      ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
+                      : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
+                  }`}
+                >
+                  积分可兑
+                </button>
+              )}
+            </div>
+            <div className="shrink-0 flex items-center gap-1.5 md:contents">
+              <StoreSortMenu value={effectiveListOptions.sort} onChange={(sort) => setListOptions(prev => ({ ...prev, sort }))} />
+              {listFiltered && (
+                <button
+                  type="button"
+                  onClick={resetToolbarFilters}
+                  className="text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-primary)] px-1.5 py-1 max-md:min-h-10 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  重置
+                </button>
+              )}
+            </div>
           </div>
         </div>
       </div>

@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useLayoutEffect } from 'react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import type { CheckoutPreview } from '../api/orders'
@@ -42,6 +43,17 @@ const PRODUCT = {
   sales: 0,
   merchant: null,
   offers: [{ id: 7, name: '默认规格', price: 100, originalPrice: null, status: 'active', deliveryMode: 'instant_inventory', stockMode: 'limited', stock: 10, sales: 0 }],
+}
+
+const SUCCESS_ORDER = {
+  orderId: 99,
+  productName: '条款商品',
+  price: 100,
+  status: 'delivered',
+  deliveryMode: 'instant_inventory',
+  balanceAfter: 400,
+  merchantId: null,
+  merchantName: null,
 }
 
 function preview(overrides: Partial<CheckoutPreview> = {}): CheckoutPreview {
@@ -100,7 +112,7 @@ describe('ProductDetailPage createOrder term fields', () => {
     expect(screen.queryByRole('button', { name: '去登录' })).toBeNull()
   })
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     useAppStore.setState({ toasts: [], islandNotice: null, modalDepth: 0 })
     useAuthStore.setState({
       user: {
@@ -113,6 +125,7 @@ describe('ProductDetailPage createOrder term fields', () => {
       },
       accessToken: 'token',
       isLoggedIn: true,
+      authEpoch: useAuthStore.getState().authEpoch + 1,
     })
     apiGet.mockImplementation((url: string) => {
       if (url === '/products/42') return Promise.resolve({ data: PRODUCT })
@@ -123,16 +136,7 @@ describe('ProductDetailPage createOrder term fields', () => {
       return Promise.reject(new Error(`unexpected GET ${url}`))
     })
     getCheckoutPreview.mockResolvedValue(preview())
-    createOrder.mockResolvedValue({
-      orderId: 99,
-      productName: '条款商品',
-      price: 100,
-      status: 'delivered',
-      deliveryMode: 'instant_inventory',
-      balanceAfter: 400,
-      merchantId: null,
-      merchantName: null,
-    })
+    createOrder.mockResolvedValue(SUCCESS_ORDER)
   })
 
   it.each([
@@ -182,7 +186,7 @@ describe('ProductDetailPage createOrder term fields', () => {
     expect(Object.prototype.hasOwnProperty.call(options, 'expectedAssuranceGrantId')).toBe(true)
   })
 
-  it('refreshes server availability after buying the last unit instead of keeping the stale purchasable state', async () => {
+  it('refreshes availability after buying the last unit without requesting reviews again', async () => {
     const lastUnit = {
       ...PRODUCT,
       offers: [{ ...PRODUCT.offers[0], stock: 1, availability: { status: 'available' } }],
@@ -217,6 +221,189 @@ describe('ProductDetailPage createOrder term fields', () => {
     await waitFor(() => expect(screen.getByTestId('inflow-buy-cta')).toHaveTextContent('该套餐暂不可售'))
     expect(screen.getByTestId('inflow-buy-cta')).toBeDisabled()
     expect(detailCalls).toBe(2)
+    expect(apiGet.mock.calls.filter(([url]) => url === '/products/42/reviews')).toHaveLength(1)
+  })
+
+  it('renders only the skeleton and removes the previous checkout in the first A-to-B commit', async () => {
+    const fallback = apiGet.getMockImplementation()!
+    let resolveProductB!: (value: { data: typeof PRODUCT }) => void
+    apiGet.mockImplementation((url: string) => url === '/products/43'
+      ? new Promise(resolve => { resolveProductB = resolve })
+      : fallback(url))
+    const firstCommit = vi.fn()
+    function RouteProbe() {
+      const location = useLocation()
+      const navigate = useNavigate()
+      useLayoutEffect(() => {
+        if (location.pathname === '/product/43') {
+          firstCommit({
+            loading: Boolean(document.querySelector('[data-testid="product-detail-loading"]')),
+            previousProduct: document.body.textContent?.includes(PRODUCT.name),
+            gallery: Boolean(document.querySelector('[data-testid="product-gallery"]')),
+            buyCta: Boolean(document.querySelector('[data-testid="inflow-buy-cta"]')),
+            checkout: Boolean(document.querySelector('[data-testid="purchase-modal"]')),
+          })
+        }
+      }, [location.pathname])
+      return <button type="button" onClick={() => navigate('/product/43')}>前往商品 B</button>
+    }
+    render(
+      <MemoryRouter initialEntries={['/product/42']}>
+        <Routes><Route path="/product/:id" element={<ProductDetailPage />} /></Routes>
+        <RouteProbe />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByTestId('inflow-buy-cta'))
+    await screen.findByTestId('preview-price')
+    fireEvent.click(screen.getByRole('button', { name: '前往商品 B', hidden: true }))
+    expect(firstCommit).toHaveBeenNthCalledWith(1, {
+      loading: true, previousProduct: false, gallery: false, buyCta: false, checkout: false,
+    })
+    await act(async () => resolveProductB({ data: { ...PRODUCT, id: 43, name: '商品 B' } }))
+    expect(await screen.findByRole('heading', { level: 1, name: '商品 B' })).toBeInTheDocument()
+  })
+
+  async function submitCheckout() {
+    fireEvent.click(await screen.findByTestId('inflow-buy-cta'))
+    await screen.findByTestId('preview-price')
+    fireEvent.click(screen.getByRole('button', { name: '确认支付' }))
+  }
+
+  it('rotates the checkout key after a definite 4xx business rejection', async () => {
+    createOrder.mockRejectedValueOnce({
+      response: { status: 400, data: { error: { code: 'POINT_INSUFFICIENT', message: '积分不足' } } },
+    })
+    renderPage()
+    await submitCheckout()
+    await waitFor(() => expect(useAppStore.getState().toasts).toContainEqual(expect.objectContaining({ message: '积分不足' })))
+    expect(screen.queryByText('兑换结果待确认')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '确认支付' }))
+    await waitFor(() => expect(createOrder).toHaveBeenCalledTimes(2))
+    expect(createOrder.mock.calls[0][1].idempotencyKey).not.toBe(createOrder.mock.calls[1][1].idempotencyKey)
+  })
+
+  it.each([
+    ['timeout', Object.assign(new Error('timed out'), { code: 'ECONNABORTED' })],
+    ['503', { response: { status: 503, data: { error: { code: 'BAD_REQUEST' } } } }],
+    ['still processing', { response: { status: 409, data: { error: { code: 'CONFLICT' } } } }],
+  ])('replays the same request after %s and reopening checkout', async (_type, error) => {
+    getCheckoutPreview.mockResolvedValue(preview({
+      purchaseForm: [{ key: 'cluster', label: '节点', type: 'text', required: true }],
+    }))
+    createOrder.mockRejectedValueOnce(error)
+    createOrder.mockResolvedValueOnce({ ...SUCCESS_ORDER, idempotentReplay: true })
+    renderPage()
+    fireEvent.click(await screen.findByTestId('inflow-buy-cta'))
+    fireEvent.change(await screen.findByTestId('purchase-field-cluster'), { target: { value: 'ap-east-1' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认支付' }))
+    const recovery = await screen.findByRole('dialog', { name: '兑换结果待确认' })
+    expect(recovery).toHaveTextContent('系统已保留原请求凭证防止重复扣款')
+    fireEvent.click(within(recovery).getByRole('button', { name: '关闭' }))
+    expect(screen.getByTestId('inflow-buy-cta')).toHaveTextContent('确认上次兑换结果')
+    fireEvent.click(screen.getByTestId('inflow-buy-cta'))
+    fireEvent.click(await screen.findByRole('button', { name: '用原单安全重试' }))
+    await waitFor(() => expect(createOrder).toHaveBeenCalledTimes(2))
+    expect(createOrder.mock.calls[1]).toEqual(createOrder.mock.calls[0])
+    expect(createOrder.mock.calls[1][1].formAnswers).toEqual({ cluster: 'ap-east-1' })
+    expect(getCheckoutPreview).toHaveBeenCalledTimes(1)
+    expect(await screen.findByTestId('success-modal-title')).toBeInTheDocument()
+    expect(screen.queryByTestId('purchase-modal')).toBeNull()
+  })
+
+  it('keeps all checkout recovery actions at least 44px tall', async () => {
+    createOrder.mockRejectedValueOnce(new Error('connection lost'))
+    renderPage()
+    await submitCheckout()
+    const recovery = await screen.findByRole('dialog', { name: '兑换结果待确认' })
+    for (const name of ['用原单安全重试', '查看我的订单', '已核对订单，放弃原请求']) {
+      expect(within(recovery).getByRole('button', { name })).toHaveClass('min-h-11')
+    }
+  })
+
+  it('keeps the original key when a replay is rejected before the idempotency lookup', async () => {
+    createOrder
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockRejectedValueOnce({ response: { status: 403, data: { error: { code: 'FORBIDDEN' } } } })
+    renderPage()
+    await submitCheckout()
+    fireEvent.click(await screen.findByRole('button', { name: '用原单安全重试' }))
+    await waitFor(() => expect(createOrder).toHaveBeenCalledTimes(2))
+    fireEvent.click(await screen.findByRole('button', { name: '用原单安全重试' }))
+    expect(await screen.findByTestId('success-modal-title')).toBeInTheDocument()
+    expect(createOrder.mock.calls[1]).toEqual(createOrder.mock.calls[0])
+    expect(createOrder.mock.calls[2]).toEqual(createOrder.mock.calls[0])
+  })
+
+  it('keeps the pending request across route unmounts and can replay with an unavailable offer', async () => {
+    let rejectCheckout!: (reason: Error) => void
+    createOrder.mockReturnValueOnce(new Promise((_resolve, reject) => { rejectCheckout = reject }))
+    function OrdersTarget() {
+      const navigate = useNavigate()
+      return <button type="button" onClick={() => navigate('/product/42')}>返回商品</button>
+    }
+    function LeaveProduct() {
+      const navigate = useNavigate()
+      return <button type="button" onClick={() => navigate('/orders')}>离开商品</button>
+    }
+    const fallback = apiGet.getMockImplementation()!
+    const available = { ...PRODUCT, offers: [{ ...PRODUCT.offers[0], stock: 1, availability: { status: 'available' } }] }
+    const soldOut = { ...PRODUCT, offers: [{ ...PRODUCT.offers[0], stock: 0, availability: { status: 'unavailable' } }] }
+    apiGet.mockImplementation(url => url === '/products/42' ? Promise.resolve({ data: available }) : fallback(url))
+    render(
+      <MemoryRouter initialEntries={['/product/42']}>
+        <LeaveProduct />
+        <Routes>
+          <Route path="/product/:id" element={<ProductDetailPage />} />
+          <Route path="/orders" element={<OrdersTarget />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    await submitCheckout()
+    expect(createOrder).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: '离开商品', hidden: true }))
+    await screen.findByRole('button', { name: '返回商品' })
+    await act(async () => rejectCheckout(new Error('connection interrupted')))
+    apiGet.mockImplementation(url => url === '/products/42' ? Promise.resolve({ data: soldOut }) : fallback(url))
+    fireEvent.click(screen.getByRole('button', { name: '返回商品' }))
+    expect(await screen.findByTestId('inflow-buy-cta')).toHaveTextContent('确认上次兑换结果')
+    fireEvent.click(screen.getByTestId('inflow-buy-cta'))
+    fireEvent.click(await screen.findByRole('button', { name: '查看我的订单' }))
+    fireEvent.click(await screen.findByRole('button', { name: '返回商品' }))
+    expect(await screen.findByTestId('inflow-buy-cta')).toHaveTextContent('确认上次兑换结果')
+    fireEvent.click(screen.getByTestId('inflow-buy-cta'))
+    fireEvent.click(await screen.findByRole('button', { name: '用原单安全重试' }))
+    expect(await screen.findByTestId('success-modal-title')).toBeInTheDocument()
+    expect(createOrder.mock.calls[1]).toEqual(createOrder.mock.calls[0])
+  })
+
+  it('clears unknown requests on an auth epoch change', async () => {
+    createOrder.mockRejectedValueOnce(new Error('network failure'))
+    renderPage()
+    await submitCheckout()
+    await screen.findByRole('dialog', { name: '兑换结果待确认' })
+
+    const epoch = useAuthStore.getState().authEpoch
+    act(() => useAuthStore.setState({ authEpoch: epoch + 1 }))
+    expect(screen.queryByTestId('purchase-modal')).toBeNull()
+    act(() => useAuthStore.setState({ authEpoch: epoch }))
+    await submitCheckout()
+    await waitFor(() => expect(createOrder).toHaveBeenCalledTimes(2))
+    expect(createOrder.mock.calls[1][1].idempotencyKey).not.toBe(createOrder.mock.calls[0][1].idempotencyKey)
+  })
+
+  it('requires explicit abandonment when the server replay window has expired', async () => {
+    createOrder.mockRejectedValueOnce({
+      response: { status: 409, data: { error: { code: 'IDEMPOTENCY_KEY_EXPIRED' } } },
+    })
+    renderPage()
+    await submitCheckout()
+    expect(await screen.findByText(/原请求凭证已过期/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '用原单安全重试' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '已核对订单，放弃原请求' }))
+    await screen.findByTestId('preview-price')
+    fireEvent.click(screen.getByRole('button', { name: '确认支付' }))
+    await waitFor(() => expect(createOrder).toHaveBeenCalledTimes(2))
+    expect(createOrder.mock.calls[1][1].idempotencyKey).not.toBe(createOrder.mock.calls[0][1].idempotencyKey)
   })
 
   it('drops a post-purchase refresh that lands after leaving and returning to the same product', async () => {

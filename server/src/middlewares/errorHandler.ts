@@ -39,8 +39,8 @@ export function errorHandler(error: Error, req: Request, res: Response, _next: N
       error: {
         code: 'VALIDATION_ERROR',
         message: '参数校验失败',
-        details: err.errors.map(issue => ({
-          field: issue.path.join('.'),
+        details: err.issues.map(issue => ({
+          field: issue.path.map(String).join('.'),
           message: issue.message,
         })),
       },

@@ -17,6 +17,7 @@ import MobileNavDrawer from '../MobileNavDrawer'
 interface NavbarActionsProps {
   isAdminPage: boolean
   isMobileViewport: boolean
+  navCompact: boolean
   totalBellUnread: number
   onOpenAnnouncements: () => void
   showCheckinEntry: boolean
@@ -30,6 +31,7 @@ interface NavbarActionsProps {
 export default function NavbarActions({
   isAdminPage,
   isMobileViewport,
+  navCompact,
   totalBellUnread,
   onOpenAnnouncements,
   showCheckinEntry,
@@ -293,7 +295,7 @@ export default function NavbarActions({
       )}
 
       {/* 灵动岛搜索入口（商城页·移动视口）：点击后 navbar morph 为搜索卡片 */}
-      {isMobileViewport && location.pathname === '/' && (
+      {isMobileViewport && navCompact && location.pathname === '/' && (
         <button
           ref={searchTriggerRef}
           type="button"

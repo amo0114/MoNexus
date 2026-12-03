@@ -1,12 +1,13 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { utcDateTimeSchema } from '../schemaFormats.js'
 import { callFakaV2 } from './accountV2.js'
 
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
 const id = z.string().regex(/^[1-9][0-9]{0,18}$/).refine(v => v.length < 19 || v <= '9223372036854775807')
 const decimal = z.string().regex(/^(0|[1-9][0-9]{0,18})$/).refine(v => v.length < 19 || v <= '9223372036854775807')
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
-const base = z.object({ success: z.literal(true), protocol_version: z.literal(2), request_id: uuid, queried_at: z.string().datetime() })
+const base = z.object({ success: z.literal(true), protocol_version: z.literal(2), request_id: uuid, queried_at: utcDateTimeSchema })
 const reason = z.enum(['SUBSCRIPTION_INELIGIBLE','SUBSCRIPTION_CHANGED','NOTHING_TO_RESET','ACCOUNT_NOT_FOUND','BENEFIT_ALREADY_CONSUMED','CANCELLED'])
 const snapshot = z.object({ plan_id: id.nullable(), transfer_enable: decimal, expired_at: decimal.nullable(),
   last_reset_at: decimal.nullable(), reset_count: decimal, next_reset_at: decimal.nullable(), u: decimal, d: decimal }).strict()
@@ -17,7 +18,7 @@ export const resetPayloadSchema = z.object({ operation_id: uuid, actor_ref: id, 
 export type ResetPayload = z.infer<typeof resetPayloadSchema>
 export const resetResultSchema = base.extend({ operation: z.object({ operation_id: uuid, payload_hash: hash,
   status: z.enum(['not_found','succeeded','failed','cancelled']), error_code: reason.nullable(), before: snapshot.nullable(), after: snapshot.nullable(),
-  completed_at: z.string().datetime().nullable() }).strict().refine(op => {
+  completed_at: utcDateTimeSchema.nullable() }).strict().refine(op => {
     if (op.status === 'succeeded') return op.before !== null && op.after !== null && op.completed_at !== null && op.error_code === null
       && op.after.u === '0' && op.after.d === '0' && op.after.plan_id === op.before.plan_id && op.after.transfer_enable === op.before.transfer_enable
       && op.after.expired_at === op.before.expired_at && /^[0-9]+$/.test(op.after.reset_count) && /^[0-9]+$/.test(op.before.reset_count)

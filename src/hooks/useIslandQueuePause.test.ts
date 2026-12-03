@@ -1,6 +1,6 @@
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { useIslandQueuePause } from './useIslandQueuePause'
+import { useIslandQueuePause, useIslandTimeout } from './useIslandQueuePause'
 import { islandQueueNow, useAppStore } from '../stores/appStore'
 
 beforeEach(() => {
@@ -26,4 +26,33 @@ it('keeps the queue paused across overlapping modal/search and background visibi
   expect(clock()).toBe(pausedAt + 1000)
   view.unmount()
   expect(useAppStore.getState().islandQueuePausedAt).toBeNull()
+})
+
+it('keeps one timer, uses the latest callback and discards a replaced notice clock', () => {
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden')
+  const first = vi.fn()
+  const latest = vi.fn()
+  const view = renderHook(({ id, onElapsed }) => useIslandTimeout(id, 1000, false, onElapsed), {
+    initialProps: { id: 1, onElapsed: first },
+  })
+  expect(vi.getTimerCount()).toBe(0)
+  act(() => vi.advanceTimersByTime(60_000))
+  visibility.mockReturnValue('visible')
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  act(() => vi.advanceTimersByTime(500))
+  view.rerender({ id: 2, onElapsed: first })
+  act(() => vi.advanceTimersByTime(950))
+  view.rerender({ id: 2, onElapsed: latest })
+  expect(vi.getTimerCount()).toBe(1)
+  act(() => vi.advanceTimersByTime(49))
+  expect(first).not.toHaveBeenCalled()
+  expect(latest).not.toHaveBeenCalled()
+  act(() => vi.advanceTimersByTime(1))
+  expect(latest).toHaveBeenCalledOnce()
+  expect(vi.getTimerCount()).toBe(0)
+
+  view.rerender({ id: 3, onElapsed: latest })
+  view.unmount()
+  act(() => document.dispatchEvent(new Event('visibilitychange')))
+  expect(vi.getTimerCount()).toBe(0)
 })

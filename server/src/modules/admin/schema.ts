@@ -1,6 +1,7 @@
 import { HTTP_INPUT_KEY_PATTERN } from '../../lib/httpFulfillment.js'
 import { httpExternalInputKeysSchema } from '../fulfillment/http/schema.js'
 import { z } from 'zod'
+import { offsetDateTimeSchema } from '../../lib/schemaFormats.js'
 import { markNotWritableFields } from '../../middlewares/validate.js'
 import { systemConfigKeys } from '../../lib/systemConfig.js'
 import { businessRegistry } from '../../lib/businessRegistry.js'
@@ -121,13 +122,13 @@ const adminProductFieldsSchema = z.object({
   // new writes should use `categoryId` (exactly one of the two is required on
   // create, enforced by assertExactlyOneCategoryInput).
   type: productTypeSchema.optional(),
-  icon: productIconSchema.default('package'),
+  icon: productIconSchema,
   imageUrl: productImageItemSchema.optional(),
   images: productImagesSchema.optional(),
   price: productPriceSchema,
   originalPrice: productPriceSchema.optional(),
   isHot: z.boolean().default(false),
-  deliveryMode: productDeliveryModeSchema.default('instant_inventory'),
+  deliveryMode: productDeliveryModeSchema,
   stockMode: productStockModeSchema.optional(),
   stock: z.number().int().min(0).max(1_000_000).optional(),
   fixedContent: z.string().trim().min(1).max(5000).optional(),
@@ -154,6 +155,8 @@ const adminDraftProductFieldsSchema = adminProductFieldsSchema.omit({
 // 稳定 400 FIELD_NOT_WRITABLE，绝不落库、不进 DTO。
 export const createProductSchema = markNotWritableFields(
   adminDraftProductFieldsSchema.extend({
+    icon: productIconSchema.default('package'),
+    deliveryMode: productDeliveryModeSchema.default('instant_inventory'),
     // B_CAT (D-CAT-09): explicit categoryId for new writes.
     categoryId: z.number().int().positive().optional(),
   })
@@ -349,8 +352,8 @@ export const listUsersQuerySchema = z.object({
   role: z.enum(['user','merchant','admin']).optional(),
   merchantStatus: z.enum(['pending','active','rejected','suspended']).optional(),
   emailVerified: z.enum(['true','false']).transform(v=>v==='true').optional(),
-  registeredFrom: z.string().datetime({offset:true}).optional(), registeredTo: z.string().datetime({offset:true}).optional(),
-  lastLoginFrom: z.string().datetime({offset:true}).optional(), lastLoginTo: z.string().datetime({offset:true}).optional(),
+  registeredFrom: offsetDateTimeSchema.optional(), registeredTo: offsetDateTimeSchema.optional(),
+  lastLoginFrom: offsetDateTimeSchema.optional(), lastLoginTo: offsetDateTimeSchema.optional(),
   sort: z.enum(['createdAt','lastLoginAt','orderCount','netSpentPoints']).optional(), direction: z.enum(['asc','desc']).optional(),
   q: z.string().trim().min(1).max(100).optional(),
   page: z.coerce.number().int().positive('page 必须是正整数').optional(),
@@ -516,7 +519,7 @@ export const listMerchantsQuerySchema = z.object({
 
 export const reviewMerchantSchema = z.object({
   reason: z
-    .string({ required_error: '拒绝理由不能为空' })
+    .string({ error: issue => issue.input === undefined ? '拒绝理由不能为空' : undefined })
     .trim()
     .min(2, '拒绝理由至少 2 个字符')
     .max(500, '拒绝理由最多 500 个字符'),

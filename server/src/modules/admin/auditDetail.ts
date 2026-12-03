@@ -42,7 +42,7 @@ const mailAudit = z
   .object({
     phase: z.enum(['attempt', 'sent', 'failed', 'rejected', 'rate_limited']),
     recipient: z.string().max(320),
-    correlationId: z.string().uuid(),
+    correlationId: z.guid(),
     failure: z.enum(['EAUTH', 'ETIMEDOUT', 'ENOTFOUND', 'UNKNOWN']).optional(),
   })
   .strict()

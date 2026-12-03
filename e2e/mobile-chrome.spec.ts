@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { createMockAccessToken } from './auth-fixtures'
 
 test.use({
@@ -25,7 +25,7 @@ const TEST_ADMIN = {
   role: 'admin' as const,
 }
 
-test('search morph preserves the navbar lane and completes both directions', async ({ page }) => {
+async function mockStoreSearchApis(page: Page) {
   await page.route('**/api/**', (route) => {
     const { pathname } = new URL(route.request().url())
     if (!pathname.startsWith('/api/')) return route.fallback()
@@ -37,6 +37,10 @@ test('search morph preserves the navbar lane and completes both directions', asy
     if (pathname === '/api/products') return route.fulfill({ json: { items: [], nextCursor: null, hasMore: false } })
     return route.fulfill({ status: 404, json: {} })
   })
+}
+
+test('search morph preserves the navbar lane and completes both directions', async ({ page }) => {
+  await mockStoreSearchApis(page)
   await page.goto('/')
   await page.evaluate(() => {
     const spacer = document.createElement('div')
@@ -44,43 +48,85 @@ test('search morph preserves the navbar lane and completes both directions', asy
     document.body.append(spacer)
   })
   const shell = page.getByTestId('navbar-shell')
+  const navbar = page.getByTestId('app-navbar')
   const panel = page.getByTestId('mobile-search-island')
   const trigger = page.getByRole('button', { name: '搜索', exact: true })
+  const inlineSearch = page.getByRole('main').getByRole('textbox', { name: '搜索商品' })
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 844 })
+    await page.evaluate(() => window.scrollTo(0, 0))
+    await expect(shell).toHaveAttribute('data-chrome', 'expanded')
+    await expect(inlineSearch).toBeVisible()
+    await expect(trigger).toBeHidden()
+    await expect(navbar).toHaveCSS('backdrop-filter', 'none')
+    await expect(navbar).toHaveCSS('background-color', /^rgb\(/)
     await page.evaluate(() => window.scrollTo(0, 150))
     await expect(shell).toHaveAttribute('data-chrome', 'compact')
+    await expect(trigger).toBeVisible()
     await page.waitForTimeout(400)
-    const height = (await page.getByTestId('app-navbar').boundingBox())!.height
+    const height = (await navbar.boundingBox())!.height
     await trigger.click()
     await expect(panel).toHaveAttribute('data-open', 'true')
     const input = panel.getByRole('textbox', { name: '搜索商品' })
     await expect(input).toBeFocused()
     await expect(panel.locator('.mobile-search-surface')).toHaveCSS('transform', 'matrix(1, 0, 0, 1, 0, 0)')
-    expect((await page.getByTestId('app-navbar').boundingBox())!.height).toBe(height)
+    expect((await navbar.boundingBox())!.height).toBe(height)
     const box = (await panel.boundingBox())!
     expect(box.x).toBeGreaterThanOrEqual(0)
     expect(box.x + box.width).toBeLessThanOrEqual(width)
     expect(await input.evaluate((element) => getComputedStyle(element).transform)).toBe('none')
-    await input.fill('三国')
     await panel.getByRole('button', { name: '取消搜索' }).click()
     await expect(panel).toHaveAttribute('data-closing', 'true')
     await expect(panel.locator('.mobile-search-content')).toHaveAttribute('inert', '')
     await expect(panel).toHaveCount(0)
     await expect(trigger).toBeFocused()
-    expect((await page.getByTestId('app-navbar').boundingBox())!.height).toBe(height)
-    // Reopening keeps the query. Backdrop dismissal takes the same exit path.
+    expect((await navbar.boundingBox())!.height).toBe(height)
+    // Backdrop dismissal takes the same exit path from the compact navbar.
     await trigger.click()
-    await expect(input).toHaveValue('三国')
     await page.mouse.click(4, 220)
     await expect(panel).toHaveCount(0)
   }
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await trigger.click()
   await expect(panel.locator('.mobile-search-surface')).toHaveCSS('transition-duration', '0s')
+  // Changing the query resets the Store scroll and removes the navbar trigger.
+  await panel.getByRole('textbox', { name: '搜索商品' }).fill('三国')
+  await expect(shell).toHaveAttribute('data-chrome', 'expanded')
   await page.keyboard.press('Escape')
   await expect(panel).toHaveCount(0)
-  await expect(trigger).toBeFocused()
+  await expect(trigger).toBeHidden()
+  await expect(inlineSearch).toBeFocused()
+  await expect(inlineSearch).toHaveValue('三国')
+})
+
+test('browser Back removes the open search island and backdrop on the destination route', async ({ page }) => {
+  await mockStoreSearchApis(page)
+  await page.goto('/product/1')
+  const brand = page.getByRole('button', { name: 'MoNexus 首页' })
+  await brand.click()
+  await expect(page).toHaveURL(/\/$/)
+  await expect(page.getByRole('main').getByRole('textbox', { name: '搜索商品' })).toBeVisible()
+  await page.evaluate(() => {
+    const spacer = document.createElement('div')
+    spacer.style.height = '1000px'
+    document.body.append(spacer)
+    window.scrollTo(0, 100)
+  })
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  const panel = page.getByTestId('mobile-search-island')
+  const backdrop = page.locator('.mobile-search-backdrop')
+  await expect(panel).toHaveAttribute('data-open', 'true')
+  await expect(backdrop).toHaveCount(1)
+
+  // Keep the closing timer frozen so animated dismissal cannot satisfy these assertions.
+  await page.clock.install()
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000))
+  await page.goBack()
+  await expect(page).toHaveURL(/\/product\/1$/)
+  await expect(panel).toHaveCount(0)
+  await expect(backdrop).toHaveCount(0)
+  await page.clock.runFor(400)
+  await expect(brand).not.toBeFocused()
 })
 
 test('mobile chrome morphs into an island and keeps banners attached', async ({ page }) => {
@@ -182,7 +228,7 @@ test('mobile chrome morphs into an island and keeps banners attached', async ({ 
     document.body.append(spacer)
     window.scrollTo(0, 100)
   })
-  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(48)
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(44)
   await page.waitForTimeout(400)
 
   const compactShell = await shell.boundingBox()

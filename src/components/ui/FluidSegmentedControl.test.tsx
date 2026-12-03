@@ -1,9 +1,11 @@
-import { describe, it, expect, vi } from 'vitest'
-import { render, screen, fireEvent } from '@testing-library/react'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { act, render, screen, fireEvent } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest'
 import { FluidSegmentedControl } from './FluidSegmentedControl'
 
 describe('FluidSegmentedControl', () => {
+  afterEach(() => vi.useRealTimers())
+
   const options = [
     { key: 'all', label: '全部', testId: 'tab-all' },
     { key: 'active', label: '进行中', badgeCount: 3, testId: 'tab-active' },
@@ -42,5 +44,19 @@ describe('FluidSegmentedControl', () => {
     render(<FluidSegmentedControl options={options} value="all" onChange={() => {}} />)
 
     expect(screen.getByText('3')).toBeInTheDocument()
+  })
+
+  it.each([0, 210])('clears the landing and pop timers on unmount after %i ms of travel', (elapsed) => {
+    vi.useFakeTimers()
+    const onChange = vi.fn()
+    const { rerender, unmount } = render(<FluidSegmentedControl options={options} value="all" onChange={onChange} />)
+    act(() => vi.advanceTimersByTime(60))
+    rerender(<FluidSegmentedControl options={options} value="active" onChange={onChange} />)
+    fireEvent.click(screen.getByTestId('tab-active'))
+    act(() => vi.advanceTimersByTime(elapsed))
+    expect(vi.getTimerCount()).toBe(2)
+
+    unmount()
+    expect(vi.getTimerCount()).toBe(0)
   })
 })

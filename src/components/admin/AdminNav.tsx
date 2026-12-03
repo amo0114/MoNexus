@@ -1,5 +1,5 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { useState, useEffect } from 'react'
+import { forwardRef, useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react'
 import {
   LayoutDashboard,
   ShoppingCart,
@@ -27,8 +27,14 @@ import {
   Menu,
   X,
 } from 'lucide-react'
-import { DialogOverlay } from '../ui/Dialog'
+import { assignRef, DialogOverlay, useDialogPortalPresence } from '../ui/Dialog'
 import CountBadge from '../ui/CountBadge'
+import { useIsMobileViewport } from '../../hooks/useMediaQuery'
+import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
+import {
+  useSheetEntranceInterrupt,
+  useSheetSwipeDismiss,
+} from '../../hooks/useSheetSwipeDismiss'
 
 export type AdminTab =
   | 'dashboard'
@@ -144,6 +150,178 @@ interface AdminNavProps {
   badges?: Partial<Record<AdminTab, number>>
 }
 
+interface AdminNavDrawerSurfaceProps {
+  open: boolean
+  onClose: () => void
+  groups: AdminNavGroup[]
+  activeTab: AdminTab
+  onTabChange: (tab: AdminTab) => void
+  badges?: Partial<Record<AdminTab, number>>
+  contentZIndex: number
+  onPresenceMount: () => () => void
+}
+
+const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfaceProps>(
+  (
+    { open, onClose, groups, activeTab, onTabChange, badges, contentZIndex, onPresenceMount, ...rest },
+    forwardedRef,
+  ) => {
+    useLayoutEffect(() => onPresenceMount(), [onPresenceMount])
+
+    const isMobile = useIsMobileViewport()
+    const contentRef = useRef<HTMLDivElement | null>(null)
+    const entranceInterrupt = useSheetEntranceInterrupt(contentRef)
+    if (!open && isMobile) {
+      entranceInterrupt.sampleBeforeDismiss()
+    }
+    const prevOpenRef = useRef(open)
+    const visualViewport = useMobileVisualViewport(true)
+    const swipe = useSheetSwipeDismiss({
+      onDismiss: onClose,
+      surfaceRef: contentRef,
+      open,
+      disabled: !isMobile,
+    })
+
+    const [exitMode, setExitMode] = useState<'sheet' | 'drawer'>(() => (isMobile ? 'sheet' : 'drawer'))
+    const exitModeRef = useRef(exitMode)
+    exitModeRef.current = exitMode
+
+    useLayoutEffect(() => {
+      const wasOpen = prevOpenRef.current
+      prevOpenRef.current = open
+
+      if (open) {
+        entranceInterrupt.resetInterruptOffset()
+        if (isMobile) entranceInterrupt.startTracking()
+        setExitMode(isMobile ? 'sheet' : 'drawer')
+      } else if (wasOpen && exitModeRef.current === 'sheet') {
+        entranceInterrupt.commitInterruptOffset()
+      }
+    }, [isMobile, open, entranceInterrupt])
+
+    const setRefs = useCallback(
+      (node: HTMLDivElement | null) => {
+        contentRef.current = node
+        assignRef(forwardedRef, node)
+      },
+      [forwardedRef],
+    )
+
+    const mobileKeyboardStyle: React.CSSProperties | undefined =
+      isMobile && visualViewport.keyboardOpen && visualViewport.maxHeightPx != null
+        ? {
+            maxHeight: `${visualViewport.maxHeightPx}px`,
+            bottom: `${visualViewport.bottomOffsetPx}px`,
+          }
+        : undefined
+    const drawerStyle: React.CSSProperties | undefined =
+      contentZIndex > 50 || mobileKeyboardStyle || swipe.surfaceStyle
+        ? {
+            ...(contentZIndex > 50 ? { zIndex: contentZIndex } : undefined),
+            ...mobileKeyboardStyle,
+            ...swipe.surfaceStyle,
+          }
+        : undefined
+
+    return (
+      <DialogPrimitive.Content
+        ref={setRefs}
+        aria-modal="true"
+        aria-label="管理后台导航"
+        data-testid="admin-mobile-nav-drawer"
+        data-sheet-surface="true"
+        data-exit-mode={exitMode}
+        style={drawerStyle}
+        onEscapeKeyDown={() => {
+          if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
+        }}
+        onPointerDownOutside={() => {
+          if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
+        }}
+        onAnimationStart={entranceInterrupt.handleAnimationStart}
+        onAnimationEnd={entranceInterrupt.handleAnimationEnd}
+        className="max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards] fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
+        {...rest}
+      >
+        <div
+          aria-hidden="true"
+          data-testid="sheet-grab-handle"
+          {...swipe.handleProps}
+          className="md:hidden flex items-center justify-center pt-2.5 pb-1 touch-none select-none shrink-0 cursor-grab active:cursor-grabbing"
+        >
+          <span className="h-1 w-10 rounded-full bg-[var(--color-border)]" />
+        </div>
+        {/* Drawer Header */}
+        <div className="flex items-center justify-between px-5 max-md:pt-2 md:pt-4 pb-4 border-b border-[var(--color-border)] shrink-0">
+          <div>
+            <DialogPrimitive.Title className="font-heading text-base font-bold text-[var(--color-text)]">
+              管理后台导航
+            </DialogPrimitive.Title>
+            <DialogPrimitive.Description className="text-xs text-[var(--color-text-muted)] mt-0.5">
+              选择要前往的管理面板
+            </DialogPrimitive.Description>
+          </div>
+          <DialogPrimitive.Close asChild>
+            <button
+              type="button"
+              aria-label="关闭导航"
+              data-testid="admin-mobile-nav-close"
+              onClick={() => {
+                if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
+              }}
+              className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </DialogPrimitive.Close>
+        </div>
+
+        {/* Drawer Navigation List */}
+        <nav aria-label="移动端管理导航" className="flex-1 overflow-y-auto overscroll-contain p-4 space-y-5">
+          {groups.map((group) => (
+            <div key={group.id} className="space-y-2">
+              <div className="text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider px-1">
+                {group.title}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                {group.items.map((item) => {
+                  const isActive = activeTab === item.id
+                  const Icon = item.icon
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-current={isActive ? 'page' : undefined}
+                      data-testid={`admin-mobile-nav-item-${item.id}`}
+                      onClick={() => {
+                        onTabChange(item.id)
+                        onClose()
+                      }}
+                      className={`flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-medium transition-colors cursor-pointer text-left ${
+                        isActive
+                          ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] font-bold shadow-sm'
+                          : 'bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)]'
+                      }`}
+                    >
+                      <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{item.label}</span>
+                      {badges?.[item.id] ? (
+                        <CountBadge count={badges[item.id]!} className="ml-auto shrink-0" testId={`admin-nav-badge-${item.id}`} />
+                      ) : null}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
+        </nav>
+      </DialogPrimitive.Content>
+    )
+  },
+)
+AdminNavDrawerSurface.displayName = 'AdminNavDrawerSurface'
+
 export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badges }: AdminNavProps) {
   const groups = ADMIN_NAV_GROUPS
     .map((g) => ({ ...g, items: g.items.filter((item) => (isTabAvailable ? isTabAvailable(item.id) : !item.gated)) }))
@@ -153,6 +331,8 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
     () => new Set(ADMIN_NAV_GROUPS.map((g) => g.id)),
   )
   const [mobileOpen, setMobileOpen] = useState(false)
+  const { overlayZIndex, contentZIndex, register } = useDialogPortalPresence(50)
+  const closeMobileNav = useCallback(() => setMobileOpen(false), [])
 
   const currentGroup = findGroupForTab(activeTab)
   const currentItem = findItemForTab(activeTab)
@@ -213,73 +393,21 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
         </div>
 
         <DialogPrimitive.Portal>
-          <DialogOverlay data-testid="admin-mobile-nav-backdrop" />
-          <DialogPrimitive.Content
-            aria-modal="true"
-            aria-label="管理后台导航"
-            data-testid="admin-mobile-nav-drawer"
-            className="drawer-enter fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
-          >
-            {/* Drawer Header */}
-            <div className="flex items-center justify-between px-5 py-4 border-b border-[var(--color-border)] shrink-0">
-              <div>
-                <DialogPrimitive.Title className="font-heading text-base font-bold text-[var(--color-text)]">
-                  管理后台导航
-                </DialogPrimitive.Title>
-                <DialogPrimitive.Description className="text-xs text-[var(--color-text-muted)] mt-0.5">
-                  选择要前往的管理面板
-                </DialogPrimitive.Description>
-              </div>
-              <DialogPrimitive.Close asChild>
-                <button
-                  type="button"
-                  aria-label="关闭导航"
-                  data-testid="admin-mobile-nav-close"
-                  className="p-2 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-lg text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-border)_50%,transparent)] transition-colors cursor-pointer"
-                >
-                  <X className="w-5 h-5" aria-hidden="true" />
-                </button>
-              </DialogPrimitive.Close>
-            </div>
-
-            {/* Drawer Navigation List */}
-            <nav aria-label="移动端管理导航" className="flex-1 overflow-y-auto p-4 space-y-5">
-              {groups.map((group) => (
-                <div key={group.id} className="space-y-2">
-                  <div className="text-xs font-bold text-[var(--color-text-muted)] uppercase tracking-wider px-1">
-                    {group.title}
-                  </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    {group.items.map((item) => {
-                      const isActive = activeTab === item.id
-                      const Icon = item.icon
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          aria-current={isActive ? 'page' : undefined}
-                          data-testid={`admin-mobile-nav-item-${item.id}`}
-                          onClick={() => {
-                            onTabChange(item.id)
-                            setMobileOpen(false)
-                          }}
-                          className={`flex items-center gap-2 px-3 py-2.5 min-h-[44px] rounded-xl text-xs font-medium transition-colors cursor-pointer text-left ${
-                            isActive
-                              ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] font-bold shadow-sm'
-                              : 'bg-[var(--color-background)] border border-[var(--color-border)] text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)]'
-                          }`}
-                        >
-                          <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                          <span className="truncate">{item.label}</span>
-                          {badges?.[item.id] ? <CountBadge count={badges[item.id]!} className="ml-auto shrink-0" testId={`admin-nav-badge-${item.id}`} /> : null}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-              ))}
-            </nav>
-          </DialogPrimitive.Content>
+          <DialogOverlay
+            data-testid="admin-mobile-nav-backdrop"
+            onPresenceMount={register}
+            style={overlayZIndex > 45 ? { zIndex: overlayZIndex } : undefined}
+          />
+          <AdminNavDrawerSurface
+            open={mobileOpen}
+            onClose={closeMobileNav}
+            groups={groups}
+            activeTab={activeTab}
+            onTabChange={onTabChange}
+            badges={badges}
+            contentZIndex={contentZIndex}
+            onPresenceMount={register}
+          />
         </DialogPrimitive.Portal>
       </DialogPrimitive.Root>
 

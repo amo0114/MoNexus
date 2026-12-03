@@ -85,6 +85,11 @@ export function FluidSegmentedControl<T extends string | number = string>({
   const landingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const popTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
+  useEffect(() => () => {
+    if (landingTimerRef.current !== null) clearTimeout(landingTimerRef.current)
+    if (popTimerRef.current !== null) clearTimeout(popTimerRef.current)
+  }, [])
+
   // 测量并更新滑块目标尺寸与位移
   const updatePill = useCallback(() => {
     const activeEl = itemRefs.current.get(value)

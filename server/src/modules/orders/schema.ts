@@ -10,7 +10,7 @@ export const createOrderSchema = z.object({
   productId: z.number().int().positive(),
   // 购买的规格（P4a）。可选：单 SKU 商品由服务端解析为唯一 active Offer。
   offerId: z.number().int().positive().optional(),
-  xboardAccountLinkId: z.string().uuid().optional(),
+  xboardAccountLinkId: z.guid().optional(),
   expectedXboardTargetVersion: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   // Provider-specific purchase input; the Offer's own provider validates it.
   extensionInput: extensionInputSchema.optional(),
@@ -19,7 +19,7 @@ export const createOrderSchema = z.object({
   expectedPrice: z.number().int().positive().optional(),
   // P4b：结算预览返回的 Offer 结算版本；配置变化 → 409 CHECKOUT_CHANGED。
   expectedCheckoutVersion: z.string().min(1).max(64).optional(),
-  expectedHttpFulfillmentRevisionId: z.string().uuid().optional(),
+  expectedHttpFulfillmentRevisionId: z.guid().optional(),
   // 购买前表单答案：具体校验（必填/选项合法/长度）在事务内按商品当前定义执行。
   formAnswers: z.record(z.string(), z.string().max(500)).optional(),
   // 结算预览返回的表单版本摘要；不一致返回 409 CHECKOUT_CHANGED。
@@ -57,7 +57,7 @@ export const createOrderSchema = z.object({
 })
 
 // Idempotency-Key 请求头：限定 UUID，避免任意字符串占用唯一索引空间。
-export const idempotencyKeySchema = z.string().uuid()
+export const idempotencyKeySchema = z.guid()
 
 export const transitionOrderStatusSchema = z.object({
   toStatus: fulfillmentOrderStatusSchema,

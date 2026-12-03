@@ -1,21 +1,62 @@
 import { randomUUID } from 'node:crypto'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { config } from '../../config/index.js'
 import { prisma } from '../../lib/prisma.js'
 import { api, authHeader, createTestProduct, createTestUser, loginAs } from '../../__tests__/helpers.js'
 import { signRecommendationList, verifyRecommendationList } from './token.js'
+import * as recommendationService from './service.js'
 import { cleanupRecommendationEvents, recordRecommendationEvents } from './service.js'
+import { eventBatchSchema } from './schema.js'
 import { calculateRecommendationReport } from './report.js'
 import { getProductRecommendations } from '../products/service.js'
 
 const key = Buffer.alloc(32, 17)
-afterEach(() => { config.recommendationEventHmacKey = undefined })
+afterEach(() => {
+  config.recommendationEventHmacKey = undefined
+  vi.restoreAllMocks()
+})
 const item = (id: number) => ({ id, pos: 1, tier: 3, same: false, platform: true })
 function batch(token: string, type: 'click' | 'impression', id = 5) {
   return { listToken: token, visitorId: randomUUID(), events: [{ type, productId: id }] }
 }
 
 describe('recommendation events', () => {
+  it('validates and records an anonymous batch of 12 events', async () => {
+    const parse = vi.spyOn(eventBatchSchema, 'safeParse')
+    const record = vi.spyOn(recommendationService, 'recordRecommendationEvents')
+    config.recommendationEventHmacKey = key
+    const items = Array.from({ length: 6 }, (_, index) => ({ ...item(index + 1), pos: index + 1 }))
+    const token = signRecommendationList(1, 'guest', items)!
+    const events = items.flatMap(({ id }) => [
+      { type: 'impression', productId: id },
+      { type: 'click', productId: id },
+    ])
+
+    await api.post('/api/recommendations/events').send({ ...batch(token, 'click'), events }).expect(204)
+
+    expect(parse).toHaveBeenCalledOnce()
+    expect(record).toHaveBeenCalledOnce()
+    expect(await prisma.recommendationImpression.count()).toBe(6)
+    expect(await prisma.recommendationClick.count()).toBe(6)
+  })
+
+  it.each([13, 256])('rejects an anonymous batch of %i events before parsing or recording', async (length) => {
+    const parse = vi.spyOn(eventBatchSchema, 'safeParse')
+    const record = vi.spyOn(recommendationService, 'recordRecommendationEvents')
+    const eventBatch = batch('test-list', 'click')
+    const events = Array.from({ length }, () => eventBatch.events[0])
+
+    const response = await api.post('/api/recommendations/events').send({ ...eventBatch, events }).expect(400)
+
+    expect(response.body.error).toEqual({
+      code: 'VALIDATION_ERROR',
+      message: '参数校验失败',
+      details: [{ field: 'body.events', message: 'Array must contain at most 12 element(s)' }],
+    })
+    expect(parse).not.toHaveBeenCalled()
+    expect(record).not.toHaveBeenCalled()
+  })
+
   it('drops disabled, invalid, expired and non-list events, and never trusts client dimensions', async () => {
     config.recommendationEventHmacKey = key
     const token = signRecommendationList(1, 'guest', [item(5)])!

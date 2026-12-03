@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { utcDateTimeSchema } from '../schemaFormats.js'
 import { callFakaV2 } from './accountV2.js'
 
 const uuid = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
@@ -10,7 +11,7 @@ const sku = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/)
 const hash = z.string().regex(/^[a-f0-9]{64}$/)
 const client = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/)
 const reason = z.enum(['SUBSCRIPTION_INELIGIBLE', 'RESET_NOT_FOR_SALE', 'ACCOUNT_NOT_FOUND'])
-const envelope = z.object({ success: z.literal(true), protocol_version: z.literal(2), request_id: uuid, queried_at: z.string().datetime() })
+const envelope = z.object({ success: z.literal(true), protocol_version: z.literal(2), request_id: uuid, queried_at: utcDateTimeSchema })
 const previewInput = z.object({ user_id: id, sku, expected_plan_id: planId }).strict()
 const previewSchema = envelope.extend({ preview: z.object({ user_id: id, sku, plan_id: planId,
   period: z.literal('reset_traffic'), eligible: z.boolean(), block_reason: reason.nullable() }).strict() }).strict()
@@ -24,7 +25,7 @@ const snapshot = z.object({ plan_id: planId, transfer_enable: decimal, expired_a
 const operation = z.object({ order_no: paidResetPayloadSchema.shape.order_no, user_id: id, sku, plan_id: planId,
   period: z.literal('reset_traffic'), payload_hash: hash, status: z.enum(['not_found', 'pending', 'completed', 'failed', 'revoked']),
   trade_no: z.string().min(1).max(64).nullable(), error_code: reason.nullable(),
-  before: snapshot.nullable(), after: snapshot.nullable(), completed_at: z.string().datetime().nullable(),
+  before: snapshot.nullable(), after: snapshot.nullable(), completed_at: utcDateTimeSchema.nullable(),
 }).strict().refine(op => {
   // A refund can retain a committed execution. It must retain the same proof as
   // completed; a pre-execution tombstone has no trade or invented snapshots.

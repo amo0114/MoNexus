@@ -1,15 +1,21 @@
+import { useRef, useState } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CATALOG_ERROR_CODES } from '../../types/catalog'
 import { useAppStore } from '../../stores/appStore'
-import ProductSharePanel, { buildProductShareCopy } from './ProductSharePanel'
+import ProductSharePanel, { buildProductShareCopy, ProductShareButton } from './ProductSharePanel'
 
 const mocks = vi.hoisted(() => ({
   createProductShareLink: vi.fn(),
+  isMobile: false,
 }))
 
 vi.mock('../../api/shareLink', () => ({
   createProductShareLink: mocks.createProductShareLink,
+}))
+vi.mock('../../hooks/useMediaQuery', () => ({
+  useIsMobileViewport: () => mocks.isMobile,
 }))
 
 const SHORT_URL = 'https://s.example/Ab3x9'
@@ -50,9 +56,21 @@ function toastMessages() {
   return useAppStore.getState().toasts.map((toast) => toast.message)
 }
 
+function AnchoredPanel() {
+  const anchorRef = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <ProductShareButton ref={anchorRef} onClick={() => setOpen(true)} />
+      <ProductSharePanel open={open} onClose={() => setOpen(false)} productId={42} copyMode="public" anchorRef={anchorRef} />
+    </>
+  )
+}
+
 describe('ProductSharePanel (spec §6.4)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.isMobile = false
     useAppStore.setState({ toasts: [], islandNotice: null, modalDepth: 0 })
     mocks.createProductShareLink.mockResolvedValue({
       productId: 42,
@@ -63,6 +81,54 @@ describe('ProductSharePanel (spec §6.4)', () => {
       configurable: true,
       value: { writeText: vi.fn().mockResolvedValue(undefined) },
     })
+  })
+
+  afterEach(() => {
+    document.body.style.overflow = ''
+  })
+
+  it('uses a modal sheet with focus and scroll locking on mobile and restores the anchor on Escape', async () => {
+    mocks.isMobile = true
+    document.body.style.overflow = 'auto'
+    const user = userEvent.setup()
+    render(<AnchoredPanel />)
+    const anchor = screen.getByTestId('product-share-button')
+    await user.click(anchor)
+
+    const panel = screen.getByRole('dialog', { name: '分享商品' })
+    const close = screen.getByRole('button', { name: '关闭' })
+    expect(panel).toHaveClass('sheet-enter')
+    expect(close).toHaveFocus()
+    expect(useAppStore.getState().modalDepth).toBe(1)
+    expect(document.body).toHaveAttribute('data-scroll-locked')
+    expect(document.body.style.overflow).toBe('auto')
+    await screen.findByTestId('product-share-url')
+    await user.tab({ shift: true })
+    expect(screen.getByTestId('product-share-copy-text')).toHaveFocus()
+
+    await user.keyboard('{Escape}')
+    expect(screen.queryByTestId('product-share-panel')).not.toBeInTheDocument()
+    expect(useAppStore.getState().modalDepth).toBe(0)
+    expect(document.body).not.toHaveAttribute('data-scroll-locked')
+    expect(document.body.style.overflow).toBe('auto')
+    await waitFor(() => expect(anchor).toHaveFocus())
+  })
+
+  it('keeps the desktop popover positioned against its share button', async () => {
+    const user = userEvent.setup()
+    render(<AnchoredPanel />)
+    const anchor = screen.getByTestId('product-share-button')
+    vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue(new DOMRect(462, 120, 44, 44))
+    await user.click(anchor)
+    const panel = screen.getByTestId('product-share-panel')
+    expect(panel).toHaveStyle({ top: '172px', left: '186px', width: '320px' })
+    expect(panel).not.toHaveClass('sheet-enter')
+    expect(panel).toHaveFocus()
+    expect(await screen.findByTestId('product-share-url')).toHaveTextContent(SHORT_URL)
+
+    await user.click(screen.getByRole('button', { name: '关闭' }))
+    expect(panel).not.toBeInTheDocument()
+    await waitFor(() => expect(anchor).toHaveFocus())
   })
 
   it('copies public share text with offer name and integer points', async () => {

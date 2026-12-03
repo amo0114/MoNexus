@@ -92,7 +92,7 @@ router.get('/admin/product-videos/reviews', noStore, authenticate, requireActive
   res.json(await listVideoReviews(videoReviewsQuerySchema.parse(req.query)))
 }))
 router.post('/admin/product-videos/:assetId/review', noStore, authenticate, requireActiveUser, requireAdmin, requireAdminMfa, run(async (req, res) => {
-  res.json(await reviewVideo(req.user!.userId, z.string().uuid().parse(req.params.assetId), videoModerationSchema.parse(req.body)))
+  res.json(await reviewVideo(req.user!.userId, z.guid().parse(req.params.assetId), videoModerationSchema.parse(req.body)))
 }))
 
 router.get('/admin/product-videos/health', noStore, authenticate, requireActiveUser, requireAdmin, requireAdminMfa, run(async (_req, res) => {
@@ -152,7 +152,7 @@ for (const actor of ['merchant', 'admin'] as const) {
     res.json([...available, ...failures].map(videoJob))
   }))
   router.get(`/${actor}/product-videos/:assetId/status`, noStore, authenticate, requireActiveUser, ...role, run(async (req, res) => {
-    const id = z.string().uuid().parse(req.params.assetId)
+    const id = z.guid().parse(req.params.assetId)
     const asset = await prisma.productVideoAsset.findUnique({ where: { id } })
     if (!asset || (actor === 'merchant' && asset.merchantId !== await owner(req))) throw notFound()
     res.json(videoJob(asset))
@@ -160,18 +160,18 @@ for (const actor of ['merchant', 'admin'] as const) {
 }
 
 router.get('/merchant/product-videos/:assetId/preview', noStore, authenticate, requireActiveUser, requireMerchant, run(async (req, res) => {
-  const id = z.string().uuid().parse(req.params.assetId)
+  const id = z.guid().parse(req.params.assetId)
   const merchantId = await owner(req)
   const asset = await prisma.productVideoAsset.findUnique({ where: { id } })
   if (!asset || asset.merchantId !== merchantId) throw notFound()
   res.json(await signVideoAsset(id))
 }))
 router.get('/admin/product-videos/:assetId/preview', noStore, authenticate, requireActiveUser, requireAdmin, requireAdminMfa, run(async (req, res) => {
-  res.json(await signVideoAsset(z.string().uuid().parse(req.params.assetId)))
+  res.json(await signVideoAsset(z.guid().parse(req.params.assetId)))
 }))
 router.get('/products/:id/video-playback', noStore, authenticateIfPresent, requireActiveUserIfPresent, run(async (req, res) => {
   const productId = z.coerce.number().int().positive().parse(req.params.id)
-  const expected = z.string().uuid().optional().parse(req.query.expectedVideoAssetId)
+  const expected = z.guid().optional().parse(req.query.expectedVideoAssetId)
   res.json(await productVideoPlayback(productId, resolveProductAudience(req.user), expected))
 }))
 

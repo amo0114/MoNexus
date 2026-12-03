@@ -27,6 +27,8 @@ interface MobileSkuSheetProps {
 
   redeemLabel: string
   purchaseDisabled: boolean
+  /** Skip exit animation when handing off straight into PurchaseModal. */
+  instantClose?: boolean
   /** Closes the sheet and then delegates the purchase to the parent. */
   onConfirm: () => void
 }
@@ -53,12 +55,16 @@ export default function MobileSkuSheet({
   shortfall,
   redeemLabel,
   purchaseDisabled,
+  instantClose = false,
   onConfirm,
 }: MobileSkuSheetProps) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="pm-dialog pm-sku-drawer" onCloseAutoFocus={onCloseAutoFocus}>
-        <div className="pm-sku-drawer-handle" aria-hidden="true" />
+      <DialogContent
+        className="pm-dialog pm-sku-drawer"
+        onCloseAutoFocus={onCloseAutoFocus}
+        instantClose={instantClose}
+      >
         <DialogTitle>选择套餐</DialogTitle>
         <DialogDescription>
           {productName}

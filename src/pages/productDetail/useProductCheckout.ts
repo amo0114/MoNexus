@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from 'react'
 import { useNavigate } from 'react-router-dom'
 import type { ProductDetail as Product } from '../../types/product'
 import type { FulfillmentInput } from '../../types/order'
@@ -10,6 +10,14 @@ import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { getAuthSessionContext, getAuthSessionScopeKey } from '../../auth/sessionContext'
 import type { ConfirmOutcome } from '../../components/PurchaseModal'
+import {
+  beginCheckoutIntent,
+  checkoutIntentExpired,
+  classifyCheckoutError,
+  updateCheckoutIntent,
+  usePendingCheckoutIntent,
+  type CheckoutIntent,
+} from './checkoutIntent'
 
 export interface ScopedOrderSuccess {
   sessionKey: string
@@ -51,10 +59,17 @@ export function useProductCheckout({
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
   const currentOrderSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const mountedRef = useRef(false)
+  useLayoutEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+  const pendingIntent = usePendingCheckoutIntent(currentOrderSessionKey, product?.id)
 
   const [purchaseModalScope, setPurchaseModalScope] = useState<{
     sessionKey: string
     productRouteId: string | undefined
+    awaitedIdempotencyKey?: string
   } | null>(null)
   const [purchasingAttempt, setPurchasingAttempt] = useState<{ id: number; sessionKey: string } | null>(null)
   const purchaseAttemptSeqRef = useRef(0)
@@ -67,6 +82,8 @@ export function useProductCheckout({
     && purchaseModalScope !== null
     && purchaseModalScope.sessionKey === currentOrderSessionKey
     && purchaseModalScope.productRouteId === routeId
+    && (purchaseModalScope.awaitedIdempotencyKey === undefined
+      || purchaseModalScope.awaitedIdempotencyKey === pendingIntent?.request.idempotencyKey)
   const purchasing =
     currentOrderSessionKey !== null
     && purchasingAttempt !== null
@@ -93,11 +110,23 @@ export function useProductCheckout({
   }, [routeId, currentOrderSessionKey])
 
   function openPurchase(sessionKey: string) {
-    setPurchaseModalScope({ sessionKey, productRouteId: routeId })
+    setPurchaseModalScope({
+      sessionKey,
+      productRouteId: routeId,
+      // A dialog opened to follow a running request closes as soon as that intent is removed.
+      awaitedIdempotencyKey: pendingIntent?.status === 'submitting' ? pendingIntent.request.idempotencyKey : undefined,
+    })
   }
 
   function closePurchase() {
     setPurchaseModalScope(null)
+  }
+
+  function releaseAwaitedIntent(intent: CheckoutIntent) {
+    // A retry or abandonment initiated here can transition this dialog back to a preview.
+    setPurchaseModalScope(scope => scope?.awaitedIdempotencyKey === intent.request.idempotencyKey
+      ? { ...scope, awaitedIdempotencyKey: undefined }
+      : scope)
   }
 
   async function submitPurchase(
@@ -109,51 +138,87 @@ export function useProductCheckout({
     orderInput?: FulfillmentInput
   ): Promise<ConfirmOutcome> {
     if (!product || purchasing) return 'failed'
-    const initialAuthState = useAuthStore.getState()
-    const purchaseSessionKey = getAuthSessionScopeKey(initialAuthState)
-    if (!purchaseSessionKey) return 'failed'
-    const purchaseAuthContext = getAuthSessionContext(initialAuthState)
-    const purchaseRouteId = routeId
+    const sessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    if (!sessionKey || sessionKey !== currentOrderSessionKey) return 'failed'
+    const intent = beginCheckoutIntent(sessionKey, product.id, { id: preview.offerId, name: preview.offerName }, {
+      expectedPrice: preview.price,
+      idempotencyKey,
+      orderInput,
+      offerId: selectedOfferId ?? undefined,
+      formAnswers,
+      expectedPurchaseFormVersion: preview.purchaseFormVersion,
+      expectedCheckoutVersion: preview.checkoutVersion,
+      ...(preview.httpFulfillment && { expectedHttpFulfillmentRevisionId: preview.httpFulfillment.revisionId }),
+      expectedProductContentVersion: preview.productContentVersion,
+      expectedAssuranceGrantId: preview.assuranceGrantId,
+      agreementVersions,
+    }, preview.requiresVerification)
+    if (!intent) return 'failed'
+    return sendPurchase(intent, verificationPassword)
+  }
+
+  async function retryPurchase(verificationPassword: string) {
+    if (pendingIntent?.status !== 'unknown'
+      || getAuthSessionScopeKey(useAuthStore.getState()) !== pendingIntent.sessionKey) return
+    if (checkoutIntentExpired(pendingIntent)) {
+      updateCheckoutIntent(pendingIntent, 'expired')
+      return
+    }
+    const intent = updateCheckoutIntent(pendingIntent, 'submitting')
+    if (!intent) return
+    releaseAwaitedIntent(intent)
+    return sendPurchase(intent, verificationPassword, true)
+  }
+
+  function viewOrdersFromRecovery() {
+    if (!pendingIntent || getAuthSessionScopeKey(useAuthStore.getState()) !== pendingIntent.sessionKey) return
+    closePurchase()
+    navigate('/orders')
+  }
+
+  function abandonPurchase() {
+    if (!pendingIntent || pendingIntent.status === 'submitting') return
+    releaseAwaitedIntent(pendingIntent)
+    updateCheckoutIntent(pendingIntent, 'clear')
+  }
+
+  async function sendPurchase(
+    intent: CheckoutIntent,
+    verificationPassword: string,
+    previouslyUnknown = false,
+  ): Promise<ConfirmOutcome> {
+    const purchaseSessionKey = intent.sessionKey
+    const purchaseAuthContext = getAuthSessionContext(useAuthStore.getState())
     const purchaseVisit = detailVisitRef.current
     const attemptId = ++purchaseAttemptSeqRef.current
     const isSameSession = () => getAuthSessionScopeKey(useAuthStore.getState()) === purchaseSessionKey
+    const ownsVisit = () => mountedRef.current && detailVisitRef.current === purchaseVisit
 
     setPurchasingAttempt({ id: attemptId, sessionKey: purchaseSessionKey })
     const processingNoticeId = isMobileViewport
       ? useAppStore.getState().triggerIslandActivity({
           kind: 'order_processing',
           title: '正在确认支付',
-          subtitle: product.name,
+          subtitle: product?.name,
           type: 'info',
           sessionKey: purchaseSessionKey,
         })
       : undefined
     try {
-      const data = await createOrder(product.id, {
-        expectedPrice: preview.price,
-        idempotencyKey,
-        orderInput,
-        offerId: selectedOfferId ?? undefined,
-        formAnswers,
-        expectedPurchaseFormVersion: preview.purchaseFormVersion,
-        expectedCheckoutVersion: preview.checkoutVersion,
-        ...(preview.httpFulfillment && { expectedHttpFulfillmentRevisionId: preview.httpFulfillment.revisionId }),
-        expectedProductContentVersion: preview.productContentVersion,
-        expectedAssuranceGrantId: preview.assuranceGrantId,
+      const data = await createOrder(intent.productId, {
+        ...intent.request,
         verificationPassword: verificationPassword || undefined,
-        agreementVersions,
       })
-      if (!isSameSession()) {
-        return 'failed'
-      }
+      if (!isSameSession()) return 'failed'
+      updateCheckoutIntent(intent, 'clear')
       if (purchaseAuthContext) {
         useAuthStore.getState().updatePoints(data.balanceAfter, purchaseAuthContext)
       }
       void useAppStore.getState().refreshOrderAttention()
-      if (detailVisitRef.current === purchaseVisit) {
+      if (ownsVisit()) {
         setOrderSuccess({
           sessionKey: purchaseSessionKey,
-          productRouteId: purchaseRouteId,
+          productRouteId: routeId,
           modalOpen: !isMobileViewport,
           orderId: data.orderId,
           deliveryContent: data.deliveryContent ?? '',
@@ -163,12 +228,13 @@ export function useProductCheckout({
           merchantName: data.merchantName || '',
           provisionPending: Boolean(data.provisionPending),
         })
+        setPurchaseModalScope(null)
+      } else if (!isMobileViewport) {
+        showToast('兑换成功，可在我的订单查看', 'success')
       }
-      setPurchaseModalScope((prev) => (prev?.sessionKey === purchaseSessionKey ? null : prev))
-      const offers = product.offers ?? []
-      const selectedOffer = offers.find((o) => o.id === selectedOfferId) ?? offers[0]
-      const successOfferName = selectedOffer?.name || product.name
       if (isMobileViewport) {
+        const productName = data.productName || product?.name
+        const successOfferName = intent.offerName
         const hasDelivery = Boolean(
           data.deliveryContent?.trim() || data.deliveryFile || data.deliveryStructuredContent?.fields.length,
         )
@@ -177,8 +243,8 @@ export function useProductCheckout({
           kind: 'order_success',
           title: data.provisionPending ? '下单成功，开通中' : hasDelivery ? '兑换成功' : '下单成功，待交付',
           type: awaitingDelivery ? 'info' : 'success',
-          subtitle: successOfferName === '默认规格' || successOfferName === product.name
-            ? product.name : `${product.name} · ${successOfferName}`,
+          subtitle: successOfferName && successOfferName !== '默认规格' && successOfferName !== productName
+            ? `${productName} · ${successOfferName}` : productName,
           actionLabel: awaitingDelivery ? '查看订单' : '查看交付内容',
           durationMs: 7000,
           sessionKey: purchaseSessionKey,
@@ -191,27 +257,31 @@ export function useProductCheckout({
       // public detail instead of guessing it from stock - 1. Order creation already invalidated
       // the detail cache. Non-blocking: a failed refresh keeps the old view and checkout still
       // re-validates on the next attempt.
-      if (detailVisitRef.current === purchaseVisit) {
-        void getPublicProductDetail(product.id)
+      if (ownsVisit()) {
+        void getPublicProductDetail(intent.productId)
           .then((refreshedProduct) => {
-            if (detailVisitRef.current === purchaseVisit && isSameSession()) {
+            if (ownsVisit() && isSameSession()) {
               onProductRefreshed(refreshedProduct)
             }
           })
           .catch(() => {})
       }
       return 'success'
-    } catch (err: any) {
+    } catch (err) {
       if (!isSameSession()) {
         return 'failed'
       }
       if (processingNoticeId !== undefined) {
         useAppStore.getState().clearIslandNotice(processingNoticeId)
-      } else if (useAppStore.getState().islandNotice?.kind === 'order_processing') {
-        useAppStore.getState().clearIslandNotice()
       }
+      const classification = classifyCheckoutError(err, previouslyUnknown)
+      if (classification !== 'rejected') {
+        updateCheckoutIntent(intent, classification)
+        return 'unknown'
+      }
+      updateCheckoutIntent(intent, 'clear')
       const code = getApiErrorCode(err)
-      if (code === 'CHECKOUT_CHANGED' && preview.httpFulfillment) return 'fulfillment_changed'
+      if (code === 'CHECKOUT_CHANGED' && intent.request.expectedHttpFulfillmentRevisionId !== undefined) return 'fulfillment_changed'
       if (code === 'PRICE_CHANGED' || code === 'CHECKOUT_CHANGED') {
         showToast('商品信息已变化，请重新确认', 'error')
         return 'price_changed'
@@ -229,9 +299,9 @@ export function useProductCheckout({
         return 'verification_failed'
       }
       showToast(getApiErrorMessage(err, '兑换失败'), 'error')
-      return 'failed'
+      return 'rejected'
     } finally {
-      setPurchasingAttempt((prev) => (prev?.id === attemptId ? null : prev))
+      if (mountedRef.current) setPurchasingAttempt((prev) => (prev?.id === attemptId ? null : prev))
     }
   }
 
@@ -276,6 +346,10 @@ export function useProductCheckout({
     openPurchase,
     closePurchase,
     submitPurchase,
+    pendingIntent,
+    retryPurchase,
+    abandonPurchase,
+    viewOrdersFromRecovery,
     viewRecentOrder,
     dismissOrderSuccess,
     viewOrdersFromSuccess,

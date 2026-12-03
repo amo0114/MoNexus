@@ -2,6 +2,7 @@ import { optionalFulfillmentStatus } from '../../bootstrap/optionalFulfillment.j
 import '../governance/metrics.js'
 import { Router, type Request, type Response, type NextFunction } from 'express'
 import { z } from 'zod'
+import { offsetDateTimeSchema } from '../../lib/schemaFormats.js'
 import { prisma } from '../../lib/prisma.js'
 import { HttpError, notFound } from '../../lib/httpError.js'
 import {
@@ -32,7 +33,7 @@ import {
 import { cursorQuery, parseRequestKey, reasonInput } from '../governance/common.js'
 
 const id = z.coerce.number().int().positive().max(2147483647)
-const uuid = z.string().uuid()
+const uuid = z.guid()
 export const decisionInput = reasonInput
   .extend({
     expectedLifecycleVersion: z.number().int().nonnegative(),
@@ -157,7 +158,7 @@ router.post(
           .object({
             reasonCode: z.string().trim().min(1).max(80),
             reason: z.string().trim().min(1).max(1000),
-            expiresAt: z.string().datetime({ offset: true }).nullable(),
+            expiresAt: offsetDateTimeSchema.nullable(),
           })
           .strict()
           .parse(r.body),

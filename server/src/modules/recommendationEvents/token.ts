@@ -8,7 +8,7 @@ const itemSchema = z.object({
   tier: z.number().int().min(1).max(3), same: z.boolean(), platform: z.boolean(),
 }).strict()
 const tokenSchema = z.object({
-  v: z.literal(1), listId: z.string().uuid(), src: z.number().int().positive(),
+  v: z.literal(1), listId: z.guid(), src: z.number().int().positive(),
   sv: z.literal('pdp-rec-v1'), aud: z.enum(['guest', 'member']),
   iat: z.number().int().nonnegative(), items: z.array(itemSchema).min(1).max(6),
 }).strict()

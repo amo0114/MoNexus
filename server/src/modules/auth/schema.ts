@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { urlSchema } from '../../lib/schemaFormats.js'
 import { isPresetAvatarUrl } from './avatarPresets.js'
 import { HUMAN_VERIFICATION_PAYLOAD_MAX_BYTES } from './humanVerification/types.js'
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, passwordPolicyIssue } from '../../lib/passwordPolicy.js'
@@ -69,10 +70,10 @@ export const loginSchema = z.object({
 })
 
 export const expectedSessionBodySchema = z.object({
-  expectedSessionId: z.string().uuid('登录会话标识无效').optional(),
+  expectedSessionId: z.guid('登录会话标识无效').optional(),
 }).strict().optional().default({})
 
-const mfaChallengeIdSchema = z.string().uuid('MFA 验证请求无效')
+const mfaChallengeIdSchema = z.guid('MFA 验证请求无效')
 
 // Keep the factor payload broadly shaped enough for a wrong TOTP/recovery
 // code to receive the deliberately generic MFA verification error rather
@@ -109,19 +110,19 @@ export const resetPasswordSchema = z.object({
 export const passwordChangeSchema = z.object({
   currentPassword: z.string().min(1, '请输入当前密码'),
   newPassword: newPasswordLengthSchema,
-  expectedSessionId: z.string().uuid('登录会话标识无效').optional(),
+  expectedSessionId: z.guid('登录会话标识无效').optional(),
   clearCookie: z.boolean().optional(),
 })
 
 export const updateMeSchema = z.object({
   nickname: z.string().trim().min(1, '昵称不能为空').max(20, '昵称最多 20 字').optional(),
   avatarUrl: z.string().max(2048, '头像 URL 过长')
-    .refine((value) => isPresetAvatarUrl(value) || z.string().url().safeParse(value).success, '头像 URL 无效')
+    .refine((value) => isPresetAvatarUrl(value) || urlSchema.safeParse(value).success, '头像 URL 无效')
     .nullable().optional(),
 }).strict()
 
 export const sessionIdParamSchema = z.object({
-  sessionId: z.string().uuid('会话标识无效'),
+  sessionId: z.guid('会话标识无效'),
 })
 
 export const verifyEmailSchema = z.object({

@@ -1,8 +1,9 @@
 import { z } from 'zod'
+import { offsetDateTimeSchema } from '../../../lib/schemaFormats.js'
 
 export const manualGrantEntitlementSchema = z.object({
   merchantId: z.number().int().positive(),
-  validUntil: z.string().datetime({ offset: true }),
+  validUntil: offsetDateTimeSchema,
   reason: z.string().trim().min(1).max(500),
 }).strict()
 

@@ -1,5 +1,6 @@
 import { Router } from 'express'
 import { z } from 'zod'
+import { offsetDateTimeSchema } from '../../lib/schemaFormats.js'
 import { config } from '../../config/index.js'
 import { badRequest, conflict } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
@@ -11,7 +12,7 @@ const provider = 'vmqfox'
 const key = 'payment:vmqfox'
 const inputSchema = z.object({
   enabled: z.boolean(),
-  endsAt: z.string().datetime({ offset: true })
+  endsAt: offsetDateTimeSchema
     .refine(value => Number.isFinite(Date.parse(value)), '维护结束时间无效').nullable().optional(),
   expectedVersion: integrationVersion,
 }).strict()

@@ -1,8 +1,4 @@
 @media (max-width: 767px) {
-  body:has(.pm-detail) [data-testid='back-to-top-button'] {
-    bottom: calc(80px + var(--safe-bottom, 0px)) !important;
-    z-index: 30;
-  }
   .dark .pm-detail,
   .dark .pm-bottom-bar,
   [data-theme='dark'] .pm-detail,

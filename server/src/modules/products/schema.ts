@@ -2,7 +2,7 @@ import { z } from 'zod'
 
 const queryFlagSchema = z.enum(['true', 'false', '1', '0'])
   .transform(value => value === 'true' || value === '1')
-  .default('false')
+  .default(false)
 
 export const PRODUCT_LIST_SORTS = ['default', 'sales', 'price_asc', 'price_desc', 'rating_desc'] as const
 export type ProductListSort = (typeof PRODUCT_LIST_SORTS)[number]
@@ -23,5 +23,5 @@ export const listProductsQuerySchema = z.object({
 
 export const productSummariesQuerySchema = z.object({
   ids: z.string().max(150).transform(value => value.split(','))
-    .pipe(z.array(z.coerce.number().int().positive().max(2147483647)).min(1).max(12)),
+    .pipe(z.array(z.coerce.number<string>().int().positive().max(2147483647)).min(1).max(12)),
 })

@@ -33,6 +33,8 @@ interface PointsHistorySheetProps {
   onOpenChange: (open: boolean) => void
   items: PointsHistoryItem[]
   loading: boolean
+  error?: string
+  onRetry?: () => void
 }
 
 function TypeIcon({ type }: { type: PointLogType }) {
@@ -59,7 +61,7 @@ function TypeIcon({ type }: { type: PointLogType }) {
  * - hold 与 out 分色：冻结=warning+锁，扣除=danger，避免「扣两次」误会
  * - 点击行展开详情（类型说明、变动后余额、关联订单入口）
  */
-export default function PointsHistorySheet({ open, onOpenChange, items, loading }: PointsHistorySheetProps) {
+export default function PointsHistorySheet({ open, onOpenChange, items, loading, error, onRetry }: PointsHistorySheetProps) {
   const navigate = useNavigate()
   const [shown, setShown] = useState(PAGE_SIZE)
   const [selected, setSelected] = useState<PointsHistoryItem | null>(null)
@@ -115,6 +117,11 @@ export default function PointsHistorySheet({ open, onOpenChange, items, loading 
                   </div>
                 ))}
               </div>
+            ) : error ? (
+              <div className="space-y-3 py-4">
+                <p role="alert" className="text-sm text-[var(--color-danger-text)]">{error}</p>
+                {onRetry && <button type="button" className="btn-secondary" onClick={onRetry}>重试</button>}
+              </div>
             ) : items.length === 0 ? (
               <EmptyState compact icon={Coins} title="暂无积分变动" description="每日签到即可获得第一笔积分" />
             ) : (
@@ -168,7 +175,7 @@ export default function PointsHistorySheet({ open, onOpenChange, items, loading 
             )}
           </div>
 
-          {!loading && hasMore && (
+          {!loading && !error && hasMore && (
             <button
               type="button"
               onClick={() => setShown(n => n + PAGE_SIZE)}
