@@ -35,6 +35,9 @@ async function mockStoreSearchApis(page: Page) {
     } })
     if (pathname === '/api/announcements') return route.fulfill({ json: [] })
     if (pathname === '/api/products') return route.fulfill({ json: { items: [], nextCursor: null, hasMore: false } })
+    if (pathname === '/api/products/1') {
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND' } } })
+    }
     return route.fulfill({ status: 404, json: {} })
   })
 }
@@ -251,34 +254,36 @@ test('mobile chrome morphs into an island and keeps banners attached', async ({ 
   await shell.getByRole('button', { name: '收起通知' }).click()
   await expect(shell.getByTestId('action-island-notice')).toHaveCount(0)
 
-  // A regular error uses the same measured navbar
-  // edge, rather than the former hard-coded 77px offset. This validation is
-  // local and does not need a network request.
+  // Nickname validation exercises the actual mobile feedback path.
   await page.getByRole('tab', { name: '账号设置' }).click()
   await page.getByTestId('nickname-edit').scrollIntoViewIfNeeded()
   await page.getByTestId('nickname-edit').click()
   await page.getByTestId('nickname-input').fill('')
+  const measureLane = () => page.evaluate(() => ({
+    navbarHeight: document.querySelector('[data-testid="app-navbar"]')!.getBoundingClientRect().height,
+    mainOrigin: document.querySelector('main')!.getBoundingClientRect().top + window.scrollY,
+  }))
+  const before = await measureLane()
+  await page.clock.install()
   await page.getByTestId('nickname-save').click()
 
-  const toast = page.locator('[data-toast-card]')
-  await expect(toast).toContainText('昵称需为 1-20 个字符')
+  await expect(shell.getByRole('alert').filter({ hasText: '昵称需为 1-20 个字符' })).toHaveCount(1)
+  const feedback = shell.getByTestId('feedback-island-notice')
+  await expect(feedback).toContainText('昵称需为 1-20 个字符')
+  await expect(page.locator('[data-toast-card]')).toHaveCount(0)
+  expect(await measureLane()).toEqual(before)
 
-  // The CSS custom property is the layout contract used by the fallback
-  // banner; wait for the border-box measurement rather than a fixed delay.
-  await expect.poll(() => page.evaluate(() => {
-    const nav = document.querySelector<HTMLElement>('[data-testid="app-navbar"]')
-    const currentHeight = Number.parseFloat(
-      getComputedStyle(document.documentElement).getPropertyValue('--navbar-current-h'),
-    )
-    return nav ? Math.abs(nav.getBoundingClientRect().height - currentHeight) : Number.POSITIVE_INFINITY
-  })).toBeLessThanOrEqual(1)
-
-  const [navbarBox, toastBox] = await Promise.all([navbar.boundingBox(), toast.boundingBox()])
-  expect(navbarBox).not.toBeNull()
-  expect(toastBox).not.toBeNull()
-  const gap = toastBox!.y - (navbarBox!.y + navbarBox!.height)
-  expect(gap).toBeGreaterThanOrEqual(4)
-  expect(gap).toBeLessThan(24)
+  await page.clock.pauseAt(await page.evaluate(() => Date.now() + 500))
+  await feedback.getByRole('button', { name: '关闭提示' }).evaluate((button: HTMLButtonElement) => button.click())
+  const defaultContent = shell.locator('.navbar-default-content')
+  await expect(shell.locator('.feedback-island-layer')).toHaveAttribute('data-open', 'false')
+  await page.clock.runFor(219)
+  await expect(shell).toHaveAttribute('data-feedback-open', 'true')
+  await expect(defaultContent).toHaveAttribute('inert', '')
+  await page.clock.runFor(1)
+  await expect(feedback).toHaveCount(0)
+  await expect(shell).toHaveAttribute('data-feedback-open', 'false')
+  await expect(defaultContent).not.toHaveAttribute('inert', '')
 })
 
 test('mobile admin has a direct leaderboard tab', async ({ page }) => {

@@ -1,7 +1,7 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { useState, useEffect } from 'react'
 import { X, AlertTriangle, Loader2 } from 'lucide-react'
-import { DialogOverlay } from '../ui/Dialog'
+import { DialogFeedbackContent, DialogOverlay, DialogPortal } from '../ui/Dialog'
 import { Merchant } from '../../types/merchant'
 
 interface RejectMerchantDialogProps {
@@ -61,9 +61,9 @@ export default function RejectMerchantDialog({
         onOpenChange(nextOpen)
       }}
     >
-      <DialogPrimitive.Portal>
+      <DialogPortal>
         <DialogOverlay data-testid="reject-merchant-dialog-backdrop" />
-        <DialogPrimitive.Content
+        <DialogFeedbackContent
           data-testid="reject-merchant-dialog"
           role="dialog"
           aria-modal="true"
@@ -149,8 +149,8 @@ export default function RejectMerchantDialog({
               </button>
             </div>
           </form>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
+        </DialogFeedbackContent>
+      </DialogPortal>
     </DialogPrimitive.Root>
   )
 }

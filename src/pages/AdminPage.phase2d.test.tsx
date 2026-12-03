@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminPage from './AdminPage'
 import { useAppStore } from '../stores/appStore'
@@ -383,9 +383,9 @@ describe('Phase 2D: Order Experience, Detail Modal & Date Boundary Governance', 
     fireEvent.click(screen.getByTestId('admin-order-detail-801'))
 
     // Verify error state
-    expect(await screen.findByTestId('admin-order-detail-error')).toBeInTheDocument()
-    expect(screen.getByText('加载订单详情失败')).toBeInTheDocument()
-    expect(screen.getByText('网络请求异常')).toBeInTheDocument()
+    const detailError = await screen.findByTestId('admin-order-detail-error')
+    expect(within(detailError).getByText('加载订单详情失败')).toBeInTheDocument()
+    expect(within(detailError).getByText('网络请求异常')).toBeInTheDocument()
 
     // Click retry
     const retryBtn = screen.getByTestId('admin-order-detail-retry-btn')

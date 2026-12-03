@@ -60,7 +60,7 @@ describe('CategoryApplicationPanel', () => {
 
 
 function mobile() {
-  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('767'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('not all and (min-width: 768px)'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
   useAppStore.setState({ islandNoticeAvailable: true })
 }
 function fillApplication() {
@@ -68,7 +68,7 @@ function fillApplication() {
   fireEvent.change(screen.getByTestId('application-form-label'), {target:{value:'云工具'}})
   fireEvent.change(screen.getByTestId('application-form-description'), {target:{value:'这是一份完整的分类描述，供平台审核分类申请时进行参考。'}})
 }
-beforeEach(() => useAppStore.setState({islandNotice:null,islandQueue:[],islandNoticeAvailable:false,modalDepth:0,toasts:[]}))
+beforeEach(() => useAppStore.setState({islandNotice:null,islandQueue:[],islandNoticeAvailable:false,modalDepth:0,toasts:[],feedbackQueue:[]}))
 afterEach(() => vi.restoreAllMocks())
 
 it('shows the server-confirmed application after closing and offers its history', async () => {
@@ -121,7 +121,7 @@ it('preserves inputs on create failure and never reports withdrawal success afte
   fireEvent.click(screen.getByTestId('confirm-dialog-confirm'))
   await waitFor(()=>expect(screen.queryByTestId('confirm-dialog-confirm')).toBeNull())
   expect(useAppStore.getState().islandNotice).toBeNull()
-  expect(useAppStore.getState().toasts.some(t=>t.message==='该申请已被审核或已撤回，无法撤回')).toBe(true)
+  expect(useAppStore.getState().feedbackQueue.some(t=>t.message==='该申请已被审核或已撤回，无法撤回')).toBe(true)
 })
 
 it('drops a late submission from an ended session', async () => {

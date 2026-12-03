@@ -23,7 +23,7 @@ function MobileHost() {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
 beforeEach(() => {
   vi.resetAllMocks()
-  useAppStore.setState({ toasts: [], islandNotice: null, islandQueue: [], islandNoticeAvailable: false, modalDepth: 0 })
+  useAppStore.setState({ toasts: [], feedbackQueue: [], islandNotice: null, islandQueue: [], islandNoticeAvailable: false, modalDepth: 0 })
   useAuthStore.setState({
     user: { id: 1, email: 'invite@test.local', role: 'user', status: 'active', points: 100, merchant: null },
     accessToken: `e30.${btoa(JSON.stringify({ userId: 1, sid: 'invite-test' }))}.sig`,
@@ -66,7 +66,7 @@ describe('InviteCard clipboard feedback', () => {
 describe('mobile invitation completion', () => {
   beforeEach(() => {
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
-    vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('767'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+    vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('not all and (min-width: 768px)'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
     useAppStore.setState({ islandNoticeAvailable: true })
   })
 
@@ -86,7 +86,7 @@ describe('mobile invitation completion', () => {
     expect(copyToClipboard).not.toHaveBeenCalled()
     fireEvent.click(screen.getByRole('button', { name: '复制邀请链接', exact: true }))
     await waitFor(() => expect(copyToClipboard).toHaveBeenCalledExactlyOnceWith(`${window.location.origin}/i/NEWCODE2`))
-    expect(useAppStore.getState().islandNotice?.message).toBe('邀请链接已复制')
+    expect(useAppStore.getState().feedbackQueue[0]?.message).toBe('邀请链接已复制')
   })
 
   it('keeps the generated code available for retry when copying from the island fails', async () => {
@@ -94,12 +94,12 @@ describe('mobile invitation completion', () => {
     render(<MobileHost />)
     fireEvent.click(await screen.findByRole('button', { name: '生成新码' }))
     fireEvent.click(await screen.findByRole('button', { name: '复制邀请链接', exact: true }))
-    await waitFor(() => expect(useAppStore.getState().toasts).toEqual([expect.objectContaining({ message: '复制失败，请手动复制', type: 'error' })]))
+    await waitFor(() => expect(useAppStore.getState().feedbackQueue).toEqual([expect.objectContaining({ message: '复制失败，请手动复制', type: 'error' })]))
     expect(screen.getByText('NEWCODE2')).toBeInTheDocument()
     fireEvent.click(screen.getAllByTitle('复制邀请链接')[0])
     await waitFor(() => expect(copyToClipboard).toHaveBeenCalledTimes(2))
     expect(copyToClipboard).toHaveBeenLastCalledWith(`${window.location.origin}/i/NEWCODE2`)
-    expect(useAppStore.getState().islandNotice?.message).toBe('邀请链接已复制')
+    expect(useAppStore.getState().feedbackQueue.map((notice) => notice.message)).toEqual(['复制失败，请手动复制', '邀请链接已复制'])
   })
 
   it('keeps the list and retry available after generation fails', async () => {
@@ -110,7 +110,7 @@ describe('mobile invitation completion', () => {
     await waitFor(() => expect(generate).toBeEnabled())
     expect(screen.getByText('TEST-INVITE')).toBeInTheDocument()
     expect(useAppStore.getState().islandNotice).toBeNull()
-    expect(useAppStore.getState().toasts[0]?.message).toBe('生成失败，请重试')
+    expect(useAppStore.getState().feedbackQueue[0]?.message).toBe('生成失败，请重试')
     fireEvent.click(generate)
     await screen.findByText('NEWCODE2')
     expect(useAppStore.getState().islandNotice?.title).toBe('邀请码已生成')

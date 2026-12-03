@@ -1,3 +1,4 @@
+import { isMobileViewport } from '../hooks/mobileViewport'
 import { markAsRead } from '../api/notifications'
 import { getAuthSessionContext, matchesAuthSessionContext } from '../auth/sessionContext'
 import { useAuthStore } from '../stores/authStore'
@@ -9,7 +10,7 @@ import type { RealtimeNotificationData } from './notificationInvalidation'
 export function showOrderNotificationIsland(n: RealtimeNotificationData, level: 'success' | 'info' | 'warning', navigate: (path: string) => void): boolean {
   const state = useAppStore.getState()
   const context = getAuthSessionContext(useAuthStore.getState())
-  if (!context || level === 'warning' || !state.islandNoticeAvailable || !window.matchMedia('(max-width: 767px)').matches) return false
+  if (!context || level === 'warning' || !state.islandNoticeAvailable || !isMobileViewport()) return false
   const merchant = n.eventType.endsWith('_merchant')
   const orderId = n.relatedOrderId
   if (!orderId || !Number.isSafeInteger(orderId) || orderId <= 0) return false

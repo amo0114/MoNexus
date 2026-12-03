@@ -5,7 +5,7 @@ import { hasStreakDetails } from '../../api/checkin'
 import type { useCheckin } from '../../hooks/useCheckin'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
-import { DialogOverlay } from '../ui/Dialog'
+import { DialogFeedbackContent, DialogOverlay, DialogPortal } from '../ui/Dialog'
 import PointCoin from '../ui/PointCoin'
 import CheckinCard, { CheckinButton, streakHint } from './CheckinCard'
 
@@ -34,9 +34,9 @@ export default function CheckinModal({
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-      <DialogPrimitive.Portal>
+      <DialogPortal>
         <DialogOverlay />
-        <DialogPrimitive.Content
+        <DialogFeedbackContent
           data-testid="checkin-modal"
           className="fixed inset-x-0 bottom-0 z-50 flex max-h-[85dvh] w-full flex-col rounded-t-2xl border-t border-[var(--color-border)] bg-[var(--color-surface)] shadow-2xl focus-visible:outline-none sm:inset-auto sm:left-1/2 sm:top-1/2 sm:max-h-[min(85dvh,760px)] sm:w-[calc(100%-2rem)] sm:max-w-2xl sm:-translate-x-1/2 sm:-translate-y-1/2 sm:rounded-2xl sm:border"
         >
@@ -132,8 +132,8 @@ export default function CheckinModal({
               </DialogPrimitive.Close>
             )}
           </div>
-        </DialogPrimitive.Content>
-      </DialogPrimitive.Portal>
+        </DialogFeedbackContent>
+      </DialogPortal>
     </DialogPrimitive.Root>
   )
 }

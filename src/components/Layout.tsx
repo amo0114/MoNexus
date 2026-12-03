@@ -1,7 +1,7 @@
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext } from '../auth/sessionContext'
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import EmailVerificationBanner from './EmailVerificationBanner'
 import VerifiedActionGate from './VerifiedActionGate'
 import AnnouncementBanner from './AnnouncementBanner'
@@ -13,6 +13,7 @@ import OrderSuccessIsland from './OrderSuccessIsland'
 import FavoriteIsland from './FavoriteIsland'
 import QuietIslandNotice from './QuietIslandNotice'
 import ActionIslandNotice from './ActionIslandNotice'
+import FeedbackIslandHost from './FeedbackIslandHost'
 import { useIsMobileViewport } from '../hooks/useMediaQuery'
 import { useAnnouncements } from '../hooks/useAnnouncements'
 import { NotificationRealtimeBridge } from './NotificationRealtimeBridge'
@@ -41,6 +42,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const authEpoch = useAuthStore((s) => s.authEpoch)
   const authContext = getAuthSessionContext({ userId: user?.id ?? null, accessToken, authEpoch })
   const sessionId = authContext?.sessionId ?? storedSessionId
+  const feedbackSessionKey = JSON.stringify([authEpoch, user?.id, sessionId])
   const notificationUnreadCount = useAppStore((s) => s.notificationUnreadCount)
   const checkinModalOpen = useAppStore((s) => s.checkinModalOpen)
   const setCheckinModalOpen = useAppStore((s) => s.setCheckinModalOpen)
@@ -76,9 +78,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     orderNotice, favoriteNotice, actionNotice, quietNotice,
     actionIslandVisible, favoriteIslandVisible, orderIslandVisible, quietIslandVisible,
   } = islands
-  const quietNoticeActive = isMobileViewport && !searchBusy && Boolean(quietNotice)
+  const [navbarFeedbackVisible, setNavbarFeedbackVisible] = useState(false)
+  const navbarFeedbackSuppressed = !isMobileViewport || searchBusy || modalOpen
+    || (!islands.navbarFeedback && Boolean(islands.islandNotice || quietNotice))
+  const navbarFeedbackPresent = !navbarFeedbackSuppressed && (Boolean(islands.navbarFeedback) || navbarFeedbackVisible)
+  const quietNoticeActive = isMobileViewport && !islands.obscured && Boolean(quietNotice)
   const noticeChrome = !modalOpen && (quietNoticeActive || quietIslandVisible || orderIslandVisible || favoriteIslandVisible || actionIslandVisible)
-  const hideNavbarContent = islandSearch || noticeChrome
+  const hideNavbarContent = islandSearch || noticeChrome || navbarFeedbackPresent
   type ChromeMode = 'expanded' | 'compact' | 'notice' | 'search'
   const chromeMode: ChromeMode = searchBusy
     ? 'search'
@@ -184,7 +190,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           data-order-open={orderIslandVisible}
           data-order-phase={islands.orderIslandPhase}
           data-favorite-open={favoriteIslandVisible}
-          data-action-open={Boolean(actionNotice) && !searchBusy && !modalOpen}
+          data-action-open={Boolean(actionNotice) && !islands.obscured}
+          data-feedback-open={navbarFeedbackPresent}
+          tabIndex={-1}
           className={`navbar-shell chrome-bound ${isMobileViewport ? 't-resize' : ''} pointer-events-auto ${
             isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : 'max-w-7xl'
           } mx-auto flex justify-between items-center relative w-full
@@ -234,33 +242,43 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
         {searchEligible && (
           <MobileSearchIsland open={islandSearch} anchorRef={navbarShellRef} backdropRootRef={navRef} triggerRef={searchTriggerRef}
+            feedback={islands.searchFeedback} feedbackSuppressed={modalOpen} feedbackSessionKey={feedbackSessionKey}
             onClose={() => setSearchOpen(false)} onPresenceChange={setSearchPresent} />
         )}
-        <QuietIslandNotice
-          notice={quietNotice}
-          suppressed={!isMobileViewport || searchBusy || modalOpen || Boolean(orderNotice || favoriteNotice || actionNotice)}
-          onDismiss={() => quietNotice && islands.clearIslandNotice(quietNotice.id)}
-          onVisibleChange={islands.setQuietIslandOpen}
-        />
-        <FavoriteIsland
-          notice={favoriteNotice}
-          suppressed={searchBusy || modalOpen || Boolean(orderNotice || quietNotice || actionNotice)}
-          onOpenChange={islands.setFavoriteIslandOpen}
-        />
-        <ActionIslandNotice
-          notice={actionNotice}
-          suppressed={!isMobileViewport || searchBusy || modalOpen || Boolean(orderNotice || favoriteNotice || quietNotice)}
-          onVisibleChange={islands.setActionIslandOpen}
-        />
-        {isMobileViewport && (
-          <OrderSuccessIsland
-            notice={orderNotice}
-            obscured={modalOpen || searchBusy}
-            onOpenChange={islands.setOrderIslandOpen}
-            onHeightChange={islands.setOrderIslandHeight}
-            onPhaseChange={islands.setOrderIslandPhase}
+        <Fragment key={feedbackSessionKey}>
+          <QuietIslandNotice
+            notice={quietNotice}
+            suppressed={!isMobileViewport || islands.obscured || Boolean(orderNotice || favoriteNotice || actionNotice)}
+            onDismiss={islands.dismissQuiet}
+            onInteractingChange={islands.setQuietInteracting}
+            onVisibleChange={islands.setQuietIslandOpen}
           />
-        )}
+          <FavoriteIsland
+            notice={favoriteNotice}
+            suppressed={islands.obscured || Boolean(orderNotice || quietNotice || actionNotice)}
+            onOpenChange={islands.setFavoriteIslandOpen}
+          />
+          <ActionIslandNotice
+            notice={actionNotice}
+            suppressed={!isMobileViewport || islands.obscured || Boolean(orderNotice || favoriteNotice || quietNotice)}
+            onVisibleChange={islands.setActionIslandOpen}
+          />
+          {isMobileViewport && (
+            <OrderSuccessIsland
+              notice={orderNotice}
+              obscured={islands.obscured}
+              onOpenChange={islands.setOrderIslandOpen}
+              onHeightChange={islands.setOrderIslandHeight}
+              onPhaseChange={islands.setOrderIslandPhase}
+            />
+          )}
+          <FeedbackIslandHost
+            notice={islands.navbarFeedback}
+            placement="navbar"
+            suppressed={navbarFeedbackSuppressed}
+            onVisibleChange={setNavbarFeedbackVisible}
+          />
+        </Fragment>
         </div>
       </nav>
 

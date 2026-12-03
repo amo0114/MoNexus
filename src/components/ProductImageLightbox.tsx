@@ -1,7 +1,7 @@
 import { useRef } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { ChevronLeft, ChevronRight, X, ZoomIn } from 'lucide-react'
-import { Dialog, DialogClose, DialogOverlay, DialogPortal } from './ui/Dialog'
+import { Dialog, DialogClose, DialogFeedbackContent, DialogOverlay, DialogPortal } from './ui/Dialog'
 import SafeImage from './ui/SafeImage'
 
 type ProductImageLightboxProps = {
@@ -39,9 +39,9 @@ export default function ProductImageLightbox({
 
   return (
     <Dialog open={open} onOpenChange={(nextOpen) => { if (!nextOpen) onClose() }}>
-      <DialogPortal>
+      <DialogPortal minContentZ={100}>
         <DialogOverlay className="!z-[95] !bg-black/[0.98] !backdrop-blur-md" />
-        <DialogPrimitive.Content
+        <DialogFeedbackContent
           aria-modal="true"
           data-testid="product-image-lightbox"
           className="fixed inset-0 z-[100] flex flex-col fade-in select-none outline-none"
@@ -130,7 +130,7 @@ export default function ProductImageLightbox({
             <ZoomIn className="h-3.5 w-3.5" aria-hidden="true" />
             完整显示 · 点 ✕ / Esc / 背景 关闭
           </p>
-        </DialogPrimitive.Content>
+        </DialogFeedbackContent>
       </DialogPortal>
     </Dialog>
   )

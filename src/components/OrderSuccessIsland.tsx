@@ -3,6 +3,7 @@ import { ChevronRight, Clock, X } from 'lucide-react'
 import { type IslandNotice, useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { useFeedbackAnnouncement } from '../hooks/useFeedbackPresentation'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { isIslandForeground, useIslandExpiry, useIslandForeground, useIslandTimeout } from '../hooks/useIslandQueuePause'
 import HeartBurst from './ui/HeartBurst'
@@ -125,9 +126,14 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
     return () => window.clearTimeout(timer)
   }, [activeNotice, content, reducedMotion])
 
-  const effectiveOpen = open && renderedContent !== null
+  const effectiveOpen = open && !obscured && renderedContent !== null
   const pending = renderedContent?.type === 'info'
   const detailsVisible = effectiveOpen && phase === 'details'
+  const announcement = useFeedbackAnnouncement(activeNotice,
+    acceptedId !== undefined
+      ? [activeNotice?.title, activeNotice?.subtitle].filter(Boolean).join('，')
+      : activeNotice?.payload?.renewal ? '正在提交续费' : '正在确认支付',
+    effectiveOpen && (acceptedId === undefined || phase !== 'processing'))
 
   return (
     <div
@@ -136,6 +142,7 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
       data-open={effectiveOpen}
       data-phase={phase}
       aria-hidden={!effectiveOpen}
+      style={obscured ? { visibility: 'hidden' } : undefined}
       onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(true) }}
       onPointerLeave={() => setHovered(false)}
       onFocusCapture={() => setFocused(true)}
@@ -147,8 +154,7 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
       }}
     >
       <span className="sr-only" role="status" aria-atomic="true">
-        {effectiveOpen ? phase === 'details' ? `${renderedContent?.title}，${renderedContent?.subtitle ?? ''}`
-          : phase === 'confirmed' ? (renderedContent?.payload?.renewal ? '续费订单已创建' : '下单成功') : (renderedContent?.payload?.renewal ? '正在提交续费' : '正在确认支付') : ''}
+        {announcement}
       </span>
       {renderedContent && (
         <>

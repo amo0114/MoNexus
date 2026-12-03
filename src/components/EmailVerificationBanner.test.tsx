@@ -13,7 +13,7 @@ describe('EmailVerificationBanner', () => {
   afterEach(() => vi.restoreAllMocks())
   beforeEach(() => {
     vi.mocked(sendVerificationEmail).mockReset().mockResolvedValue({ ok: true })
-    useAppStore.setState({ islandNotice: null, islandQueue: [], islandNoticeAvailable: false, toasts: [] })
+    useAppStore.setState({ islandNotice: null, islandQueue: [], islandNoticeAvailable: false, toasts: [], feedbackQueue: [] })
     sessionStorage.clear()
     useAuthStore.setState({
       user: {
@@ -76,7 +76,7 @@ describe('EmailVerificationBanner', () => {
     expect(screen.queryByText('邮箱尚未验证')).not.toBeInTheDocument()
   })
   function enableMobile() {
-    vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('767'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
+    vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('not all and (min-width: 768px)'), media, addEventListener() {}, removeEventListener() {} }) as MediaQueryList)
     useAppStore.setState({ islandNoticeAvailable: true })
   }
 
@@ -102,7 +102,7 @@ describe('EmailVerificationBanner', () => {
     render(<EmailVerificationBanner />)
     act(() => { useAppStore.getState().islandNotice?.onAction?.() })
     await waitFor(() => expect(useAppStore.getState().islandNotice?.actionLabel).toBe('重新发送'))
-    expect(useAppStore.getState().toasts[0].type).toBe('error')
+    expect(useAppStore.getState().feedbackQueue[0].type).toBe('error')
     let resolve!: (value: { ok: true }) => void
     vi.mocked(sendVerificationEmail).mockImplementation(() => new Promise(r => { resolve = r }))
     act(() => { useAppStore.getState().islandNotice?.onAction?.() })
