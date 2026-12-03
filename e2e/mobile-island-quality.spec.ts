@@ -197,6 +197,37 @@ async function emitFeedback(page: Page, message: string, type: 'success' | 'info
 test.describe('unified mobile feedback', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
 
+  test('scrolled review feedback expands the navbar shell without painting a second surface', async ({ page }) => {
+    await prepare(page, '/product/42')
+    await page.getByTestId('rating-summary').click()
+    const shell = page.getByTestId('navbar-shell')
+    const helpful = page.getByTestId('review-helpful-101')
+    await helpful.scrollIntoViewIfNeeded()
+    await expect(shell).toHaveAttribute('data-chrome', 'compact')
+    await expect(shell).toHaveCSS('height', '42px')
+    const resting = (await shell.boundingBox())!
+    const pageTop = await page.evaluate(() => window.scrollY)
+
+    await helpful.click()
+    const feedback = shell.getByTestId('feedback-island-notice')
+    await expect(feedback).toBeVisible()
+    await expect(feedback).toContainText(ownReviewError)
+    await expect(feedback).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(feedback).toHaveCSS('box-shadow', 'none')
+    await expect(shell.locator('.navbar-default-content')).toBeHidden()
+    const expanded = (await shell.boundingBox())!
+    const panel = (await feedback.boundingBox())!
+    expect(expanded.height).toBeGreaterThan(resting.height)
+    expect(expanded.height).toBeCloseTo(panel.height, 0)
+    expect(expanded.width).toBeCloseTo(panel.width, 0)
+
+    await feedback.getByRole('button', { name: '关闭提示' }).click()
+    await expect(feedback).toHaveCount(0)
+    await expect(shell).toHaveCSS('height', '42px')
+    await expect(shell.locator('.navbar-default-content')).toBeVisible()
+    expect(await page.evaluate(() => window.scrollY)).toBe(pageTop)
+  })
+
   test('own-review rejection interrupts the email reminder and restores its action', async ({ page }) => {
     const { writes, errors } = await prepare(page, '/product/42', { ...user, emailVerified: null })
     const reminder = page.getByTestId('action-island-notice')
