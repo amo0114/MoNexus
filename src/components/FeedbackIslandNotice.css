@@ -1,6 +1,7 @@
-/* Expanded Dynamic Island feedback surface (errors, warnings, long notices).
-   Anchored to navbar-shell with zero document lane shift, or in-flow inside
-   MobileSearchIsland when placement="search". */
+/* Apple Dynamic Island feedback surface (errors, warnings, long notices).
+   - placement="navbar": obsidian hardware capsule/squircle anchored to
+     navbar-shell with center-top elastic bloom and zero lane shift.
+   - placement="search": theme-adaptive in-flow banner inside MobileSearchIsland. */
 
 .feedback-island-layer {
   position: absolute;
@@ -24,33 +25,49 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  width: min(calc(100vw - 24px), 420px);
-  max-width: 100%;
+  width: fit-content;
+  min-width: min(calc(100vw - 32px), 240px);
+  max-width: min(calc(100vw - 24px), 380px);
   flex-shrink: 0;
   max-height: calc(100dvh - var(--safe-top, 0px) - var(--safe-bottom, 0px) - 24px);
-  border-radius: 22px;
-  color: var(--color-text);
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  box-shadow: 0 12px 32px -8px rgb(0 0 0 / 18%);
+  border-radius: 30px;
+  color: var(--di-fg, #111827);
+  background: var(--di-bg, rgb(255 255 255 / 92%));
+  border: 1px solid var(--di-border, rgb(17 24 39 / 10%));
+  box-shadow: var(--di-shadow, 0 12px 32px -8px rgb(17 24 39 / 16%));
+  transform-origin: center top;
   overflow: hidden;
   pointer-events: none;
 }
 
-.feedback-island-panel--assertive {
-  background: color-mix(in srgb, var(--feedback-tone) 8%, var(--color-surface));
-  border-color: color-mix(in srgb, var(--feedback-tone) 36%, var(--color-border));
-}
-
 .feedback-island-layer--navbar .feedback-island-panel {
+  --color-toast-error: var(--di-error, #dc2626);
+  --color-toast-warning: var(--di-warning, #b45309);
+  --color-toast-success: var(--di-success, #15803d);
+  --color-toast-info: var(--di-info, #1d4ed8);
+  background:
+    linear-gradient(180deg, var(--di-specular, rgb(255 255 255 / 72%)), transparent 46%),
+    var(--di-bg, rgb(255 255 255 / 92%));
+  -webkit-backdrop-filter: var(--di-backdrop, blur(24px) saturate(1.45));
+  backdrop-filter: var(--di-backdrop, blur(24px) saturate(1.45));
   touch-action: none;
 }
 
 .feedback-island-layer--search .feedback-island-panel {
   width: 100%;
+  min-width: 0;
+  max-width: 100%;
   max-height: min(36dvh, 200px);
   border-radius: 16px;
+  color: var(--color-text);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
   box-shadow: none;
+}
+
+.feedback-island-layer--search .feedback-island-panel--assertive {
+  background: color-mix(in srgb, var(--feedback-tone) 8%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--feedback-tone) 36%, var(--color-border));
 }
 
 .feedback-island-layer[data-open='true'] .feedback-island-panel {
@@ -58,35 +75,41 @@
 }
 
 .feedback-island-panel--entering {
-  animation: feedbackIslandIn 320ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: feedbackIslandIn 280ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .feedback-island-layer[data-open='false'] .feedback-island-panel {
-  animation: feedbackIslandOut var(--feedback-island-close, 220ms) var(--ease-exit, cubic-bezier(0.32, 0.72, 0, 1)) both;
+  animation: feedbackIslandOut var(--feedback-island-close, 220ms) var(--di-spring-out, cubic-bezier(0.32, 0.72, 0, 1)) both;
 }
 
 .feedback-island-row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
-  padding: 10px 8px 10px 12px;
+  padding: 6px 6px 6px 10px;
   min-width: 0;
+  min-height: 0;
 }
 
-.feedback-island-layer--navbar .feedback-island-row {
-  padding-bottom: 4px;
+.feedback-island-layer--search .feedback-island-row {
+  padding: 6px 6px 6px 10px;
 }
 
 .feedback-island-icon {
   display: grid;
   place-items: center;
-  width: 34px;
-  height: 34px;
-  margin-top: 5px;
+  width: 32px;
+  height: 32px;
   flex-shrink: 0;
   border-radius: 9999px;
   color: var(--feedback-tone);
+  background: color-mix(in srgb, var(--feedback-tone) 14%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--feedback-tone) 24%, transparent);
+}
+
+.feedback-island-layer--search .feedback-island-icon {
   background: color-mix(in srgb, var(--feedback-tone) 12%, transparent);
+  box-shadow: none;
 }
 
 .feedback-island-body {
@@ -96,11 +119,12 @@
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding-block: 10px;
-  font-size: 0.875rem;
+  padding-block: 6px;
+  font-size: 0.84375rem;
   font-weight: 500;
-  line-height: 1.4;
-  color: var(--color-text);
+  line-height: 1.38;
+  letter-spacing: -0.005em;
+  color: var(--di-fg, #ffffff);
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -114,34 +138,67 @@
 }
 
 .feedback-island-layer--search .feedback-island-body {
-  max-height: min(24dvh, 9rem);
-  padding-block: 8px;
+  /* Keep strictly below search panel max-height (200px) minus row padding (12px) and border (2px) so max scroll never clips the last line. */
+  max-height: min(24dvh, 184px);
+  padding-block: 6px;
   font-size: 0.8125rem;
+  color: var(--color-text);
 }
 
 .feedback-island-dismiss {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 44px;
-  min-height: 44px;
+  /* 1px buffer keeps Chromium's animated boundingBox >= 44.0px under float32 translate rounding. */
+  min-width: 45px;
+  min-height: 45px;
   flex-shrink: 0;
   border: none;
   border-radius: 9999px;
   background: transparent;
-  color: var(--color-text-muted);
+  color: var(--di-fg, #ffffff);
   cursor: pointer;
-  transition: color 150ms ease, background-color 150ms ease;
 }
 
-.feedback-island-dismiss:hover {
-  color: var(--color-text);
+.feedback-island-dismiss-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 9999px;
+  background: var(--di-bg-elevated, rgb(17 24 39 / 7%));
+  color: var(--di-chip-fg, #374151);
+  transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.feedback-island-dismiss:hover .feedback-island-dismiss-chip {
+  background: var(--di-bg-elevated-hover, rgb(17 24 39 / 13%));
+  color: var(--di-chip-fg-hover, #111827);
+}
+
+.feedback-island-dismiss:active .feedback-island-dismiss-chip {
+  transform: scale(0.92);
+}
+
+.feedback-island-layer--search .feedback-island-dismiss-chip {
+  background: transparent;
+  color: var(--color-text-muted);
+}
+
+.feedback-island-layer--search .feedback-island-dismiss:hover .feedback-island-dismiss-chip {
   background: var(--color-primary-tint);
+  color: var(--color-text);
 }
 
 .feedback-island-dismiss:focus-visible {
-  outline: none;
-  box-shadow: var(--shadow-focus);
+  outline: 2px solid var(--di-focus-ring, #7dd3fc);
+  outline-offset: -3px;
+}
+
+.feedback-island-layer--search .feedback-island-dismiss:focus-visible {
+  outline: 2px solid var(--di-focus-outer, #1d4ed8);
+  outline-offset: -3px;
 }
 
 .feedback-island-grabber {
@@ -149,39 +206,53 @@
   align-items: center;
   justify-content: center;
   width: 100%;
-  min-height: 18px;
-  padding-bottom: 6px;
   touch-action: none;
   user-select: none;
   cursor: grab;
 }
 
-.feedback-island-grabber-bar {
-  width: 32px;
-  height: 4px;
-  border-radius: 9999px;
-  background: color-mix(in srgb, var(--color-text-muted) 32%, transparent);
+/* Normal 1-3 line notices stay pure capsule/squircle without a drawer handle;
+   swipe-up works directly across the whole island surface. Only show a subtle
+   handle when the text body overflows vertically and claims touch scrolling. */
+.feedback-island-grabber[data-scrollable='false'] {
+  height: 0;
+  min-height: 0;
+  padding: 0;
+  overflow: hidden;
 }
 
+.feedback-island-grabber[data-scrollable='true'] {
+  min-height: 14px;
+  padding-bottom: 5px;
+}
+
+.feedback-island-grabber-bar {
+  width: 28px;
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--di-grabber, rgb(17 24 39 / 22%));
+}
+
+/* Animate without sub-1 scale or semi-transparent startup so enabled >=44px controls stay full-size and full-contrast from frame 0. */
 @keyframes feedbackIslandIn {
   from {
-    opacity: 0;
-    transform: translate3d(0, -6px, 0) scale(0.97);
+    opacity: 1;
+    transform: translate3d(0, -6px, 0);
   }
   to {
     opacity: 1;
-    transform: translate3d(0, 0, 0) scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 
 @keyframes feedbackIslandOut {
   from {
     opacity: 1;
-    transform: translate3d(0, var(--feedback-drag-y, 0px), 0) scale(1);
+    transform: translate3d(0, var(--feedback-drag-y, 0px), 0);
   }
   to {
     opacity: 0;
-    transform: translate3d(0, calc(var(--feedback-drag-y, 0px) - 8px), 0) scale(0.98);
+    transform: translate3d(0, calc(var(--feedback-drag-y, 0px) - 6px), 0);
   }
 }
 

@@ -636,12 +636,15 @@ export default function FeedbackIslandNotice({
                 onClick={handleDismiss}
                 className="feedback-island-dismiss"
               >
-                <X className="w-4 h-4" aria-hidden="true" />
+                <span className="feedback-island-dismiss-chip" aria-hidden="true">
+                  <X className="w-3.5 h-3.5" aria-hidden="true" />
+                </span>
               </button>
             </div>
             {placement === 'navbar' && (
               <div
                 data-testid="feedback-island-grabber"
+                data-scrollable={bodyScrollable ? 'true' : 'false'}
                 className="feedback-island-grabber"
                 aria-hidden="true"
               >

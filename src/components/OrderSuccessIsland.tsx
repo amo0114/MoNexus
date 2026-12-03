@@ -11,6 +11,11 @@ import './OrderSuccessIsland.css'
 
 export type OrderIslandPhase = 'processing' | 'confirmed' | 'details'
 
+const EXIT_FADE_MS = 120
+// Enable detail buttons only after both the panel/footer opacity fades complete (280ms)
+// and the resizing shell has expanded past both controls' hit areas.
+const DETAILS_INTERACTIVE_DELAY_MS = 380
+
 interface Props {
   notice: IslandNotice | null
   obscured: boolean
@@ -28,6 +33,7 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
   const [hovered, setHovered] = useState(false)
   const [focused, setFocused] = useState(false)
   const [phase, setPhase] = useState<OrderIslandPhase>('processing')
+  const [detailsInteractive, setDetailsInteractive] = useState(false)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const foreground = useIslandForeground()
   const layerRef = useRef<HTMLDivElement>(null)
@@ -67,9 +73,14 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
       // Session changed: purge immediately without waiting for the close transition.
       setContent(null)
     }
-    if (!activeNotice || obscured) {
+    if (obscured) {
       setOpen(false)
       onOpenChange(false)
+      return
+    }
+    if (!activeNotice) {
+      setOpen(false)
+      if (!content || !isOwnedByCurrentSession(content)) onOpenChange(false)
       return
     }
     // Commit the resting geometry first, then transition the same shell.
@@ -118,17 +129,37 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
 
   useEffect(() => {
     if (activeNotice || !content) return
-    // Read the CSS clock so cleanup and the exit transition cannot drift apart.
-    const duration = reducedMotion ? 0 : parseFloat(
-      getComputedStyle(layerRef.current!).getPropertyValue('--order-island-close'),
-    )
-    const timer = window.setTimeout(() => setContent(null), duration)
+    const finishExit = () => {
+      setContent(null)
+      onOpenChange(false)
+    }
+    if (reducedMotion || obscured) {
+      finishExit()
+      return
+    }
+    // Keep the obsidian shell and hidden navbar until outgoing content reaches
+    // opacity 0 so returning navbar controls never overlap outgoing order copy.
+    const timer = window.setTimeout(finishExit, EXIT_FADE_MS)
     return () => window.clearTimeout(timer)
-  }, [activeNotice, content, reducedMotion])
+  }, [activeNotice, content, obscured, reducedMotion, onOpenChange])
 
   const effectiveOpen = open && !obscured && renderedContent !== null
   const pending = renderedContent?.type === 'info'
   const detailsVisible = effectiveOpen && phase === 'details'
+
+  useLayoutEffect(() => {
+    if (!detailsVisible) {
+      setDetailsInteractive(false)
+      return
+    }
+    if (reducedMotion) {
+      setDetailsInteractive(true)
+      return
+    }
+    setDetailsInteractive(false)
+    const timer = window.setTimeout(() => setDetailsInteractive(true), DETAILS_INTERACTIVE_DELAY_MS)
+    return () => window.clearTimeout(timer)
+  }, [detailsVisible, reducedMotion, renderedContent?.id])
   const announcement = useFeedbackAnnouncement(activeNotice,
     acceptedId !== undefined
       ? [activeNotice?.title, activeNotice?.subtitle].filter(Boolean).join('，')
@@ -141,6 +172,7 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
       className="order-island-layer"
       data-open={effectiveOpen}
       data-phase={phase}
+      data-obscured={obscured || undefined}
       aria-hidden={!effectiveOpen}
       style={obscured ? { visibility: 'hidden' } : undefined}
       onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(true) }}
@@ -203,11 +235,13 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
                 type="button"
                 className="order-island-dismiss"
                 aria-label={renderedContent.payload?.renewal ? '收起续费提示' : '收起兑换提示'}
-                tabIndex={detailsVisible ? 0 : -1}
-                disabled={!detailsVisible}
+                tabIndex={detailsInteractive ? 0 : -1}
+                disabled={!detailsInteractive}
                 onClick={() => clearNotice(renderedContent.id)}
               >
-                <X size={16} aria-hidden="true" />
+                <span className="order-island-dismiss-chip" aria-hidden="true">
+                  <X size={14} aria-hidden="true" />
+                </span>
               </button>
             </div>
             <div className="order-island-footer">
@@ -216,8 +250,8 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
                 type="button"
                 className="order-island-action"
                 data-testid="order-success-island"
-                tabIndex={detailsVisible ? 0 : -1}
-                disabled={!detailsVisible}
+                tabIndex={detailsInteractive ? 0 : -1}
+                disabled={!detailsInteractive}
                 onClick={() => {
                   if (useAppStore.getState().islandNotice?.id !== renderedContent.id) return
                   if (
