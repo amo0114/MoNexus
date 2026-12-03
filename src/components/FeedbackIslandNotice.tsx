@@ -70,6 +70,7 @@ interface DragState {
 }
 
 interface LiveAnnouncementState {
+  id: number
   region: 'alert' | 'status'
   text: string
 }
@@ -107,11 +108,13 @@ export default function FeedbackIslandNotice({
   const hoverRef = useRef(false)
   const focusRef = useRef(false)
   const pressRef = useRef(false)
+  const touchActiveRef = useRef(false)
   const lastInteractingRef = useRef(false)
   const lastVisibleRef = useRef(false)
   const wasOpenRef = useRef(false)
   const lastContentIdRef = useRef<number | null>(null)
   const pressCleanupRef = useRef<(() => void) | null>(null)
+  const touchCleanupRef = useRef<(() => void) | null>(null)
 
   const onVisibleChangeRef = useRef(onVisibleChange)
   const onPresentedRef = useRef(onPresented)
@@ -133,7 +136,7 @@ export default function FeedbackIslandNotice({
   }, [])
 
   const emitInteracting = useCallback(() => {
-    const next = hoverRef.current || focusRef.current || pressRef.current
+    const next = hoverRef.current || focusRef.current || pressRef.current || touchActiveRef.current
     if (next !== lastInteractingRef.current) {
       lastInteractingRef.current = next
       onInteractingChangeRef.current?.(next)
@@ -143,6 +146,11 @@ export default function FeedbackIslandNotice({
   const clearPressListeners = useCallback(() => {
     pressCleanupRef.current?.()
     pressCleanupRef.current = null
+  }, [])
+
+  const clearTouchListeners = useCallback(() => {
+    touchCleanupRef.current?.()
+    touchCleanupRef.current = null
   }, [])
 
   const clearInlineTransform = useCallback(
@@ -179,12 +187,14 @@ export default function FeedbackIslandNotice({
 
   const resetInteraction = useCallback(() => {
     clearPressListeners()
+    clearTouchListeners()
     abortDrag(false)
     hoverRef.current = false
     focusRef.current = false
     pressRef.current = false
+    touchActiveRef.current = false
     emitInteracting()
-  }, [clearPressListeners, abortDrag, emitInteracting])
+  }, [clearPressListeners, clearTouchListeners, abortDrag, emitInteracting])
 
   // Presence & exit lifecycle (callback refs keep timers stable across callback identity changes).
   useLayoutEffect(() => {
@@ -308,22 +318,27 @@ export default function FeedbackIslandNotice({
     if (announcedKeysRef.current.has(key)) return
     announcedKeysRef.current.add(key)
     setLiveAnnouncement({
+      id: notice.id,
       region: notice.tone === 'error' ? 'alert' : 'status',
       text: announcement,
     })
   }, [open, notice, announcement, content])
 
   // True unmount cleanup only (skips StrictMode's synthetic mount cleanup while
-  // the host DOM node remains mounted, and never triggers on callback identity changes).
+  // the host DOM node stays connected, handles ancestor-element unmounts via
+  // isConnected, and never triggers on callback identity changes).
   useEffect(() => {
     const sentinel = sentinelRef.current
+    const wasConnected = Boolean(sentinel?.isConnected)
     return () => {
-      if (sentinel && sentinel.parentNode !== null) return
+      if (sentinel && (wasConnected ? sentinel.isConnected : sentinel.parentNode !== null)) return
       clearPressListeners()
+      clearTouchListeners()
       dragRef.current = null
       hoverRef.current = false
       focusRef.current = false
       pressRef.current = false
+      touchActiveRef.current = false
       if (lastInteractingRef.current) {
         lastInteractingRef.current = false
         onInteractingChangeRef.current?.(false)
@@ -333,7 +348,7 @@ export default function FeedbackIslandNotice({
         onVisibleChangeRef.current(false)
       }
     }
-  }, [clearPressListeners])
+  }, [clearPressListeners, clearTouchListeners])
 
   const handleDismiss = useCallback(() => {
     if (!content || !open) return
@@ -344,6 +359,26 @@ export default function FeedbackIslandNotice({
     if (event.key === 'Escape') {
       event.stopPropagation()
       handleDismiss()
+    }
+  }
+
+  const handleTouchStart = () => {
+    if (!open || !content) return
+    touchActiveRef.current = true
+    emitInteracting()
+
+    const handleTouchRelease = (ev: TouchEvent) => {
+      if (ev.touches.length > 0) return
+      clearTouchListeners()
+      touchActiveRef.current = false
+      emitInteracting()
+    }
+    clearTouchListeners()
+    window.addEventListener('touchend', handleTouchRelease, { passive: true })
+    window.addEventListener('touchcancel', handleTouchRelease, { passive: true })
+    touchCleanupRef.current = () => {
+      window.removeEventListener('touchend', handleTouchRelease)
+      window.removeEventListener('touchcancel', handleTouchRelease)
     }
   }
 
@@ -479,10 +514,14 @@ export default function FeedbackIslandNotice({
   return (
     <>
       <span ref={sentinelRef} role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">
-        {liveAnnouncement?.region === 'alert' ? liveAnnouncement.text : ''}
+        {liveAnnouncement?.region === 'alert' ? (
+          <span key={liveAnnouncement.id}>{liveAnnouncement.text}</span>
+        ) : null}
       </span>
       <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
-        {liveAnnouncement?.region === 'status' ? liveAnnouncement.text : ''}
+        {liveAnnouncement?.region === 'status' ? (
+          <span key={liveAnnouncement.id}>{liveAnnouncement.text}</span>
+        ) : null}
       </span>
 
       {content && !suppressed && (
@@ -540,6 +579,7 @@ export default function FeedbackIslandNotice({
                 setEntered(true)
               }
             }}
+            onTouchStart={handleTouchStart}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={(event) => finishDrag(event, false)}

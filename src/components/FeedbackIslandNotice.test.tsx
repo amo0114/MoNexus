@@ -543,4 +543,99 @@ describe('FeedbackIslandNotice', () => {
     unmount()
     expect(onVisibleChange.mock.calls).toEqual([[true], [false]])
   })
+
+  it('emits false for both visibility and interaction when an ancestor section unmounts', () => {
+    const onVisibleChange = vi.fn()
+    const onInteractingChange = vi.fn()
+
+    const { rerender } = render(
+      <StrictMode>
+        <section>
+          <FeedbackIslandNotice
+            notice={ERROR_NOTICE}
+            suppressed={false}
+            placement="navbar"
+            announcement="错误：不能为自己的评价或本店评价投票"
+            onVisibleChange={onVisibleChange}
+            onDismiss={vi.fn()}
+            onInteractingChange={onInteractingChange}
+          />
+        </section>
+      </StrictMode>,
+    )
+
+    fireEvent.focus(screen.getByTestId('feedback-island-dismiss'))
+    expect(onVisibleChange.mock.calls).toEqual([[true]])
+    expect(onInteractingChange.mock.calls).toEqual([[true]])
+
+    // Remove enclosing <section> in one React update
+    rerender(<StrictMode>{null}</StrictMode>)
+    expect(onVisibleChange.mock.calls).toEqual([[true], [false]])
+    expect(onInteractingChange.mock.calls).toEqual([[true], [false]])
+  })
+
+  it('mutates the alert live region when a new error ID arrives with identical announcement text', () => {
+    const { rerender } = render(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="navbar"
+        announcement="错误：不能为自己的评价或本店评价投票"
+        onVisibleChange={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    )
+
+    const alertRegion = screen.getByRole('alert')
+    const firstChild = alertRegion.firstElementChild
+    expect(firstChild).not.toBeNull()
+    expect(alertRegion).toHaveTextContent('错误：不能为自己的评价或本店评价投票')
+
+    rerender(
+      <FeedbackIslandNotice
+        notice={{ ...ERROR_NOTICE, id: 102 }}
+        suppressed={false}
+        placement="navbar"
+        announcement="错误：不能为自己的评价或本店评价投票"
+        onVisibleChange={vi.fn()}
+        onDismiss={vi.fn()}
+      />,
+    )
+
+    expect(alertRegion.firstElementChild).not.toBe(firstChild)
+    expect(alertRegion).toHaveTextContent('错误：不能为自己的评价或本店评价投票')
+  })
+
+  it('keeps interacting paused across pointercancel while a touch remains active until touchend', () => {
+    const onInteractingChange = vi.fn()
+    render(
+      <FeedbackIslandNotice
+        notice={ERROR_NOTICE}
+        suppressed={false}
+        placement="navbar"
+        announcement=""
+        onVisibleChange={vi.fn()}
+        onDismiss={vi.fn()}
+        onInteractingChange={onInteractingChange}
+      />,
+    )
+
+    const body = screen.getByTestId('feedback-island-body')
+    Object.defineProperty(body, 'scrollHeight', { value: 320, configurable: true })
+    Object.defineProperty(body, 'clientHeight', { value: 120, configurable: true })
+
+    fireEvent.touchStart(body, { touches: [{ identifier: 1 }] })
+    dispatchPointer(body, 'pointerdown', 120, { pointerId: 9, pointerType: 'touch' })
+    expect(onInteractingChange.mock.calls).toEqual([[true]])
+
+    // Native scroll takeover emits pointercancel while finger is still down
+    dispatchPointer(window as unknown as Element, 'pointercancel', 80, { pointerId: 9, pointerType: 'touch' })
+    expect(onInteractingChange.mock.calls).toEqual([[true]])
+
+    // Lifting the finger emits touchend with 0 remaining touches -> resumes expiry
+    const touchEnd = new Event('touchend', { bubbles: true })
+    Object.defineProperty(touchEnd, 'touches', { value: [] })
+    window.dispatchEvent(touchEnd)
+    expect(onInteractingChange.mock.calls).toEqual([[true], [false]])
+  })
 })
