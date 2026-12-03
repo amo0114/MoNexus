@@ -168,6 +168,14 @@
   transition: opacity 250ms ease-in-out 100ms, transform 350ms var(--resize-ease) 100ms, visibility 0s;
 }
 
+.order-island-layer[data-obscured='true'],
+.order-island-layer[data-obscured='true'] .order-island-panel,
+.order-island-layer[data-obscured='true'] .order-island-payment {
+  opacity: 0;
+  visibility: hidden;
+  transition: none;
+}
+
 .order-island-payment {
   position: absolute;
   top: 23px;

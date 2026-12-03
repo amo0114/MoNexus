@@ -23,7 +23,6 @@
      - --di-focus-outer: outside islands / on light-glass surfaces (>=6.3:1) */
   --di-focus-ring: #7dd3fc;
   --di-focus-outer: #1d4ed8;
-  --di-spring-in: cubic-bezier(0.22, 1.18, 0.36, 1);
   --di-spring-out: cubic-bezier(0.32, 0.72, 0, 1);
 }
 

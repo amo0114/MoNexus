@@ -24,7 +24,7 @@
   border: 1px solid var(--di-border, rgb(255 255 255 / 10%));
   box-shadow: var(--di-shadow, 0 14px 36px -8px rgb(0 0 0 / 42%));
   transform-origin: center top;
-  animation: quietIslandIn 360ms var(--di-spring-in, cubic-bezier(0.22, 1.18, 0.36, 1)) both;
+  animation: quietIslandIn 360ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .action-island-layer[data-open='true'] .action-island-panel { pointer-events: auto; }

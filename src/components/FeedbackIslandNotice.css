@@ -73,7 +73,7 @@
 }
 
 .feedback-island-panel--entering {
-  animation: feedbackIslandIn 360ms var(--di-spring-in, cubic-bezier(0.22, 1.18, 0.36, 1)) both;
+  animation: feedbackIslandIn 360ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .feedback-island-panel--entering .feedback-island-row {

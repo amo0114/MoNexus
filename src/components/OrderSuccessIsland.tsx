@@ -154,6 +154,7 @@ export default function OrderSuccessIsland({ notice, obscured, onOpenChange, onH
       className="order-island-layer"
       data-open={effectiveOpen}
       data-phase={phase}
+      data-obscured={obscured || undefined}
       aria-hidden={!effectiveOpen}
       style={obscured ? { visibility: 'hidden' } : undefined}
       onPointerEnter={(event) => { if (event.pointerType === 'mouse') setHovered(true) }}
