@@ -51,11 +51,11 @@
   outline-offset: -3px;
 }
 
-/* Animate the pill button without sub-1 scale or opacity:0 startup so its >=44px touch target stays full-size and visible from frame 0;
-   inner non-interactive copy keeps the subtle Dynamic Island bloom. */
+/* Animate the pill button without sub-1 scale or semi-transparent startup so its >=44px touch target
+   stays full-size and full-contrast from frame 0. */
 @keyframes quietIslandIn {
   from {
-    opacity: 0.2;
+    opacity: 1;
     transform: translate3d(0, -6px, 0);
   }
   to {
@@ -75,15 +75,13 @@
   }
 }
 
-/* Keep copy opacity at 1 (surface drives the 0 -> 1 fade) so pill content is never invisible while clickable. */
+/* Keep copy opaque and unblurred so text retains crisp contrast from frame 0. */
 @keyframes quietIslandCopyIn {
   from {
-    filter: blur(3px);
-    transform: scale(0.96);
+    transform: translate3d(0, -2px, 0);
   }
   to {
-    filter: blur(0);
-    transform: scale(1);
+    transform: translate3d(0, 0, 0);
   }
 }
 

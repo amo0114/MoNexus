@@ -138,9 +138,11 @@
   outline-offset: 2px;
 }
 
+/* Keep panel opaque from frame 0 (matching solid hardware Dynamic Island emergence)
+   so enabled controls preserve full WCAG AA contrast and >=44px size at every millisecond. */
 @keyframes actionIslandIn {
   from {
-    opacity: 0.2;
+    opacity: 1;
     transform: translate3d(0, -6px, 0);
   }
   to {

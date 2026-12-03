@@ -76,10 +76,6 @@
   animation: feedbackIslandIn 280ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
-.feedback-island-panel--entering .feedback-island-row {
-  animation: feedbackIslandRowIn 220ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
-}
-
 .feedback-island-layer[data-open='false'] .feedback-island-panel {
   animation: feedbackIslandOut var(--feedback-island-close, 220ms) var(--di-spring-out, cubic-bezier(0.32, 0.72, 0, 1)) both;
 }
@@ -235,25 +231,15 @@
   background: rgb(255 255 255 / 26%);
 }
 
-/* Animate without sub-1 scale or opacity:0 startup so the enabled >=44px dismiss control stays full-size and visible from frame 0. */
+/* Animate without sub-1 scale or semi-transparent startup so enabled >=44px controls stay full-size and full-contrast from frame 0. */
 @keyframes feedbackIslandIn {
   from {
-    opacity: 0.2;
+    opacity: 1;
     transform: translate3d(0, -6px, 0);
   }
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0);
-  }
-}
-
-/* Keep row opacity at 1 (panel drives the 0 -> 1 fade) so the enabled dismiss button is never invisible while clickable. */
-@keyframes feedbackIslandRowIn {
-  from {
-    filter: blur(3px);
-  }
-  to {
-    filter: blur(0);
   }
 }
 
@@ -270,9 +256,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .feedback-island-panel--entering,
-  .feedback-island-panel--entering .feedback-island-row,
   .feedback-island-layer[data-open='false'] .feedback-island-panel {
     animation: none !important;
-    filter: none !important;
   }
 }
