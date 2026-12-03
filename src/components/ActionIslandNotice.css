@@ -24,13 +24,13 @@
   border: 1px solid var(--di-border, rgb(255 255 255 / 10%));
   box-shadow: var(--di-shadow, 0 14px 36px -8px rgb(0 0 0 / 42%));
   transform-origin: center top;
-  animation: quietIslandIn 360ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
+  animation: actionIslandIn 280ms var(--ease-enter, cubic-bezier(0.22, 1, 0.36, 1)) both;
 }
 
 .action-island-layer[data-open='true'] .action-island-panel { pointer-events: auto; }
 
 .action-island-layer[data-open='false'] .action-island-panel {
-  animation: quietIslandOut 250ms var(--di-spring-out, cubic-bezier(0.32, 0.72, 0, 1)) both;
+  animation: actionIslandOut 220ms var(--di-spring-out, cubic-bezier(0.32, 0.72, 0, 1)) both;
 }
 
 .action-island-icon {
@@ -136,6 +136,28 @@
 .action-island-action:focus-visible {
   outline: 2px solid var(--di-focus-ring, #7dd3fc);
   outline-offset: 2px;
+}
+
+@keyframes actionIslandIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes actionIslandOut {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(0, -6px, 0);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
