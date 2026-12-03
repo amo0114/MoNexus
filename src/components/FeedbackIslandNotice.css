@@ -105,6 +105,10 @@
   word-break: break-word;
 }
 
+.feedback-island-layer--navbar .feedback-island-body[data-scrollable='false'] {
+  touch-action: none;
+}
+
 .feedback-island-body[data-scrollable='true'] {
   touch-action: pan-y;
 }

@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import FeedbackIslandNotice, { type FeedbackIslandItem } from './FeedbackIslandNotice'
@@ -519,5 +520,27 @@ describe('FeedbackIslandNotice', () => {
     )
     dispatchPointer(screen.getByTestId('feedback-island-notice'), 'pointerup', 75, { pointerId: 7 })
     expect(onDismiss).not.toHaveBeenCalled()
+  })
+
+  it('emits only [true] when mounted open under React StrictMode and emits [false] on real unmount', () => {
+    const onVisibleChange = vi.fn()
+    const { unmount } = render(
+      <StrictMode>
+        <FeedbackIslandNotice
+          notice={ERROR_NOTICE}
+          suppressed={false}
+          placement="navbar"
+          announcement="错误：不能为自己的评价或本店评价投票"
+          onVisibleChange={onVisibleChange}
+          onDismiss={vi.fn()}
+        />
+      </StrictMode>,
+    )
+
+    expect(onVisibleChange.mock.calls).toEqual([[true]])
+    expect(screen.getByTestId('feedback-island-body')).toHaveAttribute('data-scrollable', 'false')
+
+    unmount()
+    expect(onVisibleChange.mock.calls).toEqual([[true], [false]])
   })
 })

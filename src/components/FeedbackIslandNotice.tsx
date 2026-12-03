@@ -97,6 +97,7 @@ export default function FeedbackIslandNotice({
   const [liveAnnouncement, setLiveAnnouncement] = useState<LiveAnnouncementState | null>(null)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 
+  const sentinelRef = useRef<HTMLSpanElement>(null)
   const panelRef = useRef<HTMLDivElement>(null)
   const bodyRef = useRef<HTMLDivElement>(null)
   const dragRef = useRef<DragState | null>(null)
@@ -312,9 +313,12 @@ export default function FeedbackIslandNotice({
     })
   }, [open, notice, announcement, content])
 
-  // True unmount cleanup only (never triggered by callback identity changes).
-  useEffect(
-    () => () => {
+  // True unmount cleanup only (skips StrictMode's synthetic mount cleanup while
+  // the host DOM node remains mounted, and never triggers on callback identity changes).
+  useEffect(() => {
+    const sentinel = sentinelRef.current
+    return () => {
+      if (sentinel && sentinel.parentNode !== null) return
       clearPressListeners()
       dragRef.current = null
       hoverRef.current = false
@@ -328,9 +332,8 @@ export default function FeedbackIslandNotice({
         lastVisibleRef.current = false
         onVisibleChangeRef.current(false)
       }
-    },
-    [clearPressListeners],
-  )
+    }
+  }, [clearPressListeners])
 
   const handleDismiss = useCallback(() => {
     if (!content || !open) return
@@ -475,7 +478,7 @@ export default function FeedbackIslandNotice({
 
   return (
     <>
-      <span role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">
+      <span ref={sentinelRef} role="alert" aria-live="assertive" aria-atomic="true" className="sr-only">
         {liveAnnouncement?.region === 'alert' ? liveAnnouncement.text : ''}
       </span>
       <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
