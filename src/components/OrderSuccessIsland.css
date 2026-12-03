@@ -304,11 +304,11 @@
   font-size: 13px;
   font-weight: 600;
   cursor: pointer;
-  transition: opacity 150ms ease-in-out, transform 150ms ease;
+  transition: opacity 150ms ease-in-out;
 }
 
 .order-island-action:hover { opacity: 0.9; }
-.order-island-action:active { transform: scale(0.97); }
+.order-island-action:active { opacity: 0.78; }
 
 .order-island-dismiss {
   min-width: 45px;
@@ -467,6 +467,9 @@
   .order-island-ring,
   .order-island-payment-check,
   .order-island-footer { transition: none !important; transform: none; }
+  /* Prevent the global 0.01ms reduced-motion transition-duration on `*` from delaying
+     inherited `visibility: visible` on detail buttons for one frame. */
+  .order-island-panel * { transition: none !important; }
   .navbar-shell.t-resize::before { transition: none !important; }
   .order-island-check path { stroke-dashoffset: 0; }
   .order-island-payment *,

@@ -15,7 +15,9 @@
 .favorite-island-layer[data-open='true'] {
   opacity: 1;
   pointer-events: auto;
-  transition: opacity 200ms ease-in-out 160ms;
+  /* Start opacity fade at 80ms so the button is strictly visible (opacity > 0)
+     well before FavoriteIsland enables interaction at 160ms. */
+  transition: opacity 200ms ease-in-out 80ms;
 }
 
 .favorite-island-feedback {
