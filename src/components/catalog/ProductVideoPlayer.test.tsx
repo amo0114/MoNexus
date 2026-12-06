@@ -150,4 +150,107 @@ describe('private product video lifecycle', () => {
     expect(show).toHaveBeenCalledWith(0)
     expect(screen.queryByLabelText('商品展示视频')).toBeNull()
   })
+
+  it('falls back video poster to cover, holds crisp cover until first frame is ready, and resets on renewal', async () => {
+    vi.mocked(getProductVideoPlayback)
+      .mockResolvedValueOnce({ ...ticket, posterUrl: '', expiresAt: '2000-01-01' })
+      .mockResolvedValueOnce({ ...ticket, playbackUrl: '/renewed-video', posterUrl: '/renewed-poster' })
+    const { container } = render(<ProductVideoPlayer autoPlay productId={1} assetId="asset" cover="/fallback-cover.png" />)
+    await waitFor(() => expect(container.querySelector('video')).toHaveAttribute('src', '/private-video'))
+    const firstVideo = container.querySelector('video')!
+    expect(firstVideo).toHaveAttribute('poster', '/fallback-cover.png')
+    expect(firstVideo).toHaveAttribute('preload', 'none')
+    // Cover overlay stays mounted without opaque bg-black (preserving default blur-2xl backdrop)
+    // and skips keyboard focus / native controls until first frame arrives
+    const cover = screen.getByTestId('product-video-cover')
+    expect(cover).toHaveAttribute('src', '/fallback-cover.png')
+    expect(cover.className).not.toContain('bg-black')
+    expect(firstVideo.className).toContain('opacity-0')
+    expect(firstVideo.className).toContain('pointer-events-none')
+    expect(firstVideo).toHaveAttribute('tabindex', '-1')
+    expect(firstVideo).toHaveAttribute('controls')
+
+    // Premature playing event with readyState < 2 does not dismiss the cover overlay
+    Object.defineProperty(firstVideo, 'readyState', { configurable: true, value: 1 })
+    fireEvent.playing(firstVideo)
+    expect(screen.getByTestId('product-video-cover')).toBeInTheDocument()
+    expect(firstVideo.className).toContain('opacity-0')
+    expect(firstVideo).toHaveAttribute('tabindex', '-1')
+
+    // Once readyState >= 2 on playing, cover overlay clears and native video controls become visible/focusable
+    Object.defineProperty(firstVideo, 'readyState', { configurable: true, value: 2 })
+    fireEvent.playing(firstVideo)
+    expect(screen.queryByTestId('product-video-cover')).toBeNull()
+    expect(firstVideo.className).not.toContain('opacity-0')
+    expect(firstVideo.className).not.toContain('pointer-events-none')
+    expect(firstVideo).toHaveAttribute('controls')
+    expect(firstVideo).not.toHaveAttribute('tabindex')
+
+    // Expired ticket renewal resets cover overlay until the renewed video emits loadeddata
+    fireEvent.error(firstVideo)
+    await waitFor(() => expect(container.querySelector('video')).toHaveAttribute('src', '/renewed-video'))
+    const renewedVideo = container.querySelector('video')!
+    expect(renewedVideo).toHaveAttribute('poster', '/renewed-poster')
+    expect(screen.getByTestId('product-video-cover')).toHaveAttribute('src', '/renewed-poster')
+    expect(renewedVideo.className).toContain('opacity-0')
+    expect(renewedVideo).toHaveAttribute('tabindex', '-1')
+    fireEvent.loadedData(renewedVideo)
+    expect(screen.queryByTestId('product-video-cover')).toBeNull()
+    expect(renewedVideo.className).not.toContain('opacity-0')
+    expect(renewedVideo.className).not.toContain('pointer-events-none')
+    expect(renewedVideo).toHaveAttribute('controls')
+    expect(renewedVideo).not.toHaveAttribute('tabindex')
+  })
+
+  it('omits blur-2xl backdrop and rounded-lg only in mobileFlat mode while keeping preload="none"', async () => {
+    vi.mocked(getProductVideoPlayback).mockResolvedValue(ticket)
+    const { container, unmount } = render(<ProductVideoPlayer autoPlay mobileFlat productId={1} assetId="asset" cover="/cover.png" />)
+    await waitFor(() => expect(container.querySelector('video')).toHaveAttribute('src', '/private-video'))
+    const flatFrame = screen.getByTestId('product-video-player')
+    expect(flatFrame.className).not.toContain('rounded-lg')
+    expect(screen.queryByTestId('product-video-blur-bg')).toBeNull()
+    expect(container.querySelector('video')).toHaveAttribute('preload', 'none')
+    unmount()
+
+    render(<ProductVideoPlayer autoPlay productId={1} assetId="asset" cover="/cover.png" />)
+    await screen.findByLabelText('商品展示视频')
+    const defaultFrame = screen.getByTestId('product-video-player')
+    expect(defaultFrame.className).toContain('rounded-lg')
+    expect(screen.getByTestId('product-video-blur-bg')).toBeInTheDocument()
+  })
+
+  it('keeps a keyboard-accessible resume button when a user-paused video renews an expired ticket', async () => {
+    vi.mocked(getProductVideoPlayback)
+      .mockResolvedValueOnce({ ...ticket, expiresAt: '2000-01-01' })
+      .mockResolvedValueOnce({ ...ticket, playbackUrl: '/renewed-after-pause' })
+    const { container } = render(<ProductVideoPlayer autoPlay productId={1} assetId="asset" cover="/cover.png" />)
+    await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1))
+    const first = container.querySelector('video')!
+    fireEvent.loadedData(first)
+    expect(screen.queryByTestId('product-video-cover')).toBeNull()
+
+    // User pauses at 18s, then seeks after expiry triggering renewal
+    first.currentTime = 18
+    fireEvent.pause(first)
+    expect(screen.queryByRole('button', { name: '播放商品视频' })).toBeNull()
+    fireEvent.error(first)
+
+    await waitFor(() => expect(container.querySelector('video')).toHaveAttribute('src', '/renewed-after-pause'))
+    const renewed = container.querySelector('video')!
+    // Must respect user's pause (no unsolicited autoplay) yet expose a resume button instead of deadlocking
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('product-video-cover')).toBeInTheDocument()
+    const resumeBtn = screen.getByRole('button', { name: '播放商品视频' })
+    expect(resumeBtn).toBeEnabled()
+
+    // Clicking resume plays the renewed video, restores position on loadedmetadata, and clears the cover on loadeddata
+    fireEvent.click(resumeBtn)
+    await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2))
+    fireEvent.loadedMetadata(renewed)
+    expect(renewed.currentTime).toBe(18)
+    fireEvent.loadedData(renewed)
+    expect(screen.queryByTestId('product-video-cover')).toBeNull()
+    expect(screen.queryByRole('button', { name: '播放商品视频' })).toBeNull()
+    expect(renewed).not.toHaveAttribute('tabindex')
+  })
 })

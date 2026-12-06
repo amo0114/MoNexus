@@ -1,4 +1,4 @@
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .dark .pm-detail,
   .dark .pm-bottom-bar,
   [data-theme='dark'] .pm-detail,

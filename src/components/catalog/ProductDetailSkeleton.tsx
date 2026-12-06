@@ -35,7 +35,22 @@ export function ProductDetailSkeleton() {
               Single-image products have no thumbnail rail (and multi-image desktop puts it
               vertically beside the stage), so keep the gallery placeholder to the main stage. */}
           <div data-skeleton-part="gallery">
-            <Skeleton className="w-full aspect-[515/444] rounded-t-none rounded-b-[14px] md:aspect-auto md:h-[434px] md:rounded-2xl lg:h-auto lg:aspect-[515/444] lg:mx-auto lg:max-w-[calc((100dvh-260px)*515/444)]" />
+            {/* Mobile (<768px): 10:7 stage + 48px control strip is the minimax
+                midpoint across single-image, multi-image, single-video, and
+                mixed-video galleries from 320px to 767px. */}
+            <div className="md:hidden">
+              <Skeleton className="w-full aspect-[10/7] rounded-none" />
+              <div className="flex h-12 items-center justify-between gap-2 px-3 py-2">
+                <div className="flex items-center gap-1.5">
+                  <Skeleton className="h-8 w-11 rounded-md" />
+                  <Skeleton className="h-8 w-11 rounded-md" />
+                  <Skeleton className="h-8 w-11 rounded-md" />
+                </div>
+                <Skeleton className="h-7 w-20 rounded-full" />
+              </div>
+            </div>
+            {/* Tablet (768–1023px) & Desktop (>=1024px): unchanged */}
+            <Skeleton className="hidden md:block w-full md:aspect-auto md:h-[434px] md:rounded-2xl lg:h-auto lg:aspect-[515/444] lg:mx-auto lg:max-w-[calc((100dvh-260px)*515/444)]" />
           </div>
           <div className="hidden lg:block mt-8">
             <DetailSectionSkeleton />
@@ -43,8 +58,21 @@ export function ProductDetailSkeleton() {
         </div>
 
         {/* Summary, price, offers and purchase actions */}
-        <div data-skeleton-part="summary" className="min-w-0 px-4 pt-5 md:px-0 md:pt-6 space-y-5 lg:rounded-2xl lg:border lg:border-[var(--color-border)] lg:bg-[var(--color-surface)] lg:p-6">
-          <div className="space-y-3 md:hidden lg:block">
+        <div data-skeleton-part="summary" className="min-w-0 px-4 pt-3 md:px-0 md:pt-6 space-y-3 md:space-y-5 lg:rounded-2xl lg:border lg:border-[var(--color-border)] lg:bg-[var(--color-surface)] lg:p-6">
+          {/* Mobile (<768px): mirrors title -> compact price/stock -> merged meta row */}
+          <div className="space-y-2.5 md:hidden">
+            <Skeleton className="h-7 w-11/12" />
+            <div className="rounded-[10px] border border-[var(--color-border)] p-3 space-y-2">
+              <Skeleton className="h-7 w-36" />
+              <Skeleton className="h-3.5 w-28" />
+            </div>
+            <div className="flex items-center gap-2">
+              <Skeleton className="h-5 w-14 rounded" />
+              <Skeleton className="h-4 w-36" />
+            </div>
+          </div>
+          {/* Desktop (>=1024px): badges -> title -> rating -> price; reset space-y sibling margin */}
+          <div className="hidden lg:block lg:!mt-0 space-y-3">
             <div className="flex gap-2">
               <Skeleton className="h-5 w-14 rounded-full" />
               <Skeleton className="h-5 w-16 rounded-full" />
@@ -52,7 +80,7 @@ export function ProductDetailSkeleton() {
             <Skeleton className="h-7 w-11/12" />
             <Skeleton className="h-4 w-32" />
           </div>
-          <Skeleton className="h-9 w-40" />
+          <Skeleton className="hidden md:block md:!mt-0 lg:!mt-5 h-9 w-40" />
           <div className="space-y-2">
             <Skeleton className="h-4 w-full" />
             <Skeleton className="h-4 w-4/5" />
