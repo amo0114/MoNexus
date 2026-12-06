@@ -157,7 +157,7 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false, mobi
         playsInline
         preload="none"
         muted
-        className="relative h-full w-full object-contain"
+        className={`relative h-full w-full object-contain${showCoverOverlay ? ' opacity-0 pointer-events-none' : ''}`}
         aria-label="商品展示视频"
         onLoadedMetadata={event => { if (event.currentTarget === video.current) event.currentTarget.currentTime = position.current }}
         onLoadedData={event => { if (event.currentTarget === video.current) setReadyPlaybackUrl(ticket.playbackUrl) }}
@@ -183,7 +183,7 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false, mobi
         alt={ticket ? '' : '商品视频封面'}
         aria-hidden={ticket ? true : undefined}
         data-testid="product-video-cover"
-        className={`pointer-events-none absolute inset-0 h-full w-full object-contain${ticket ? ' bg-black' : ''}`}
+        className="pointer-events-none absolute inset-0 h-full w-full object-contain"
       />
     )}
     {busy && <span role="status" className="absolute z-10 rounded-lg bg-black/70 px-3 py-2 text-sm text-white">正在加载视频…</span>}

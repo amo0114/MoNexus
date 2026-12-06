@@ -35,7 +35,24 @@ export function ProductDetailSkeleton() {
               Single-image products have no thumbnail rail (and multi-image desktop puts it
               vertically beside the stage), so keep the gallery placeholder to the main stage. */}
           <div data-skeleton-part="gallery">
-            <Skeleton className="w-full aspect-[515/444] rounded-none md:aspect-auto md:h-[434px] md:rounded-2xl lg:h-auto lg:aspect-[515/444] lg:mx-auto lg:max-w-[calc((100dvh-260px)*515/444)]" />
+            {/* Mobile (<768px): mirrors compact 48px top tools + 16:10 stage + 56px switcher row */}
+            <div className="md:hidden">
+              <div className="flex h-12 items-center justify-between px-3">
+                <Skeleton className="h-10 w-10 rounded-full" />
+                <Skeleton className="h-10 w-10 rounded-full" />
+              </div>
+              <Skeleton className="w-full aspect-[16/10] rounded-none" />
+              <div className="flex h-14 items-center justify-between gap-2 px-3">
+                <div className="flex items-center gap-1.5">
+                  <Skeleton className="h-[42px] w-[54px] rounded-md" />
+                  <Skeleton className="h-[42px] w-[54px] rounded-md" />
+                  <Skeleton className="h-[42px] w-[54px] rounded-md" />
+                </div>
+                <Skeleton className="h-9 w-24 rounded-full" />
+              </div>
+            </div>
+            {/* Tablet (768–1023px) & Desktop (>=1024px): unchanged */}
+            <Skeleton className="hidden md:block w-full md:aspect-auto md:h-[434px] md:rounded-2xl lg:h-auto lg:aspect-[515/444] lg:mx-auto lg:max-w-[calc((100dvh-260px)*515/444)]" />
           </div>
           <div className="hidden lg:block mt-8">
             <DetailSectionSkeleton />

@@ -1,4 +1,4 @@
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .product-mobile-root {
     width: 100%;
     padding-bottom: calc(84px + var(--safe-bottom, 0px));

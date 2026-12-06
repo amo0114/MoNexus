@@ -384,7 +384,30 @@ describe('ProductDetailGallery mobile mixed video+image controls', () => {
     expect(screen.queryByRole('button', { name: '查看下一项商品媒体' })).toBeNull()
   })
 
-  it('preserves desktop vertical rail, internal video switcher, and image overlays unchanged', () => {
+  it('falls back cleanly to a dark video thumbnail when cover image[0] is empty on mobile', () => {
+    mockMobileMatchMedia(true)
+    render(
+      <ProductDetailGallery
+        productId={42}
+        promoVideo={PROMO_VIDEO}
+        productName="无封面混合商品"
+        images={['', IMAGES[1]]}
+        activeImage={0}
+        videoActive={true}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={vi.fn()}
+        onOpenLightbox={vi.fn()}
+      />,
+    )
+
+    const videoThumb = screen.getByTestId('product-gallery-thumb-video')
+    expect(videoThumb).toHaveAttribute('aria-label', '查看商品视频')
+    expect(videoThumb.querySelector('img')).toBeNull()
+    expect(videoThumb).toHaveTextContent('视频')
+  })
+
+  it('preserves desktop vertical rail, baseline video thumb button, internal switcher, and image overlays unchanged', () => {
     mockMobileMatchMedia(false)
     const { rerender } = render(
       <ProductDetailGallery
@@ -404,6 +427,9 @@ describe('ProductDetailGallery mobile mixed video+image controls', () => {
     const gallery = screen.getByTestId('product-gallery')
     expect(gallery).not.toHaveAttribute('data-mobile-mixed')
     expect(screen.queryByTestId('product-gallery-mobile-controls')).toBeNull()
+    const desktopVideoThumb = screen.getByTestId('product-gallery-thumb-video')
+    expect(desktopVideoThumb).toHaveTextContent('▶ 视频')
+    expect(desktopVideoThumb.querySelector('img')).toBeNull()
     expect(screen.getByRole('button', { name: '查看下一项商品媒体' })).toBeInTheDocument()
     expect(screen.getByTestId('product-video-player').className).toContain('rounded-lg')
 

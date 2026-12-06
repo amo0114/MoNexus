@@ -1,4 +1,4 @@
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .pm-dialog.pm-sku-drawer {
     width: 100%;
     max-width: none;

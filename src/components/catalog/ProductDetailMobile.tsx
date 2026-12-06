@@ -213,7 +213,7 @@ export default function ProductDetailMobile({
           </div>
           <div className="pm-meta-row">
             <div className="pm-badges">
-              <span>{product.type}</span>
+              <span title={product.type}>{product.type}</span>
             </div>
             <button
               type="button"

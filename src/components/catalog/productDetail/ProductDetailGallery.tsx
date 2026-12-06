@@ -324,7 +324,7 @@ export default function ProductDetailGallery({
     }
   }
 
-  const videoThumbButton = promoVideo ? (
+  const mobileVideoThumbButton = promoVideo ? (
     <button
       type="button"
       data-testid="product-gallery-thumb-video"
@@ -357,6 +357,21 @@ export default function ProductDetailGallery({
           视频
         </span>
       </span>
+    </button>
+  ) : null
+
+  const defaultVideoThumbButton = promoVideo ? (
+    <button
+      type="button"
+      data-testid="product-gallery-thumb-video"
+      aria-label="查看商品视频"
+      aria-pressed={videoActive}
+      onClick={() => onVideoActiveChange(true)}
+      className={`w-16 h-12 rounded-lg border-2 shrink-0 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
+        videoActive ? 'border-[var(--color-primary)]' : 'border-[var(--color-border)] opacity-60 hover:opacity-100'
+      }`}
+    >
+      ▶ 视频
     </button>
   ) : null
 
@@ -401,7 +416,7 @@ export default function ProductDetailGallery({
               onKeyDown={handleControlsKeyDown}
             >
               <div className="pm-gallery-mixed-thumbs flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto">
-                {videoThumbButton}
+                {mobileVideoThumbButton}
                 {imageThumbButtons}
               </div>
               <div
@@ -437,7 +452,7 @@ export default function ProductDetailGallery({
             </div>
           ) : (
             <div className="flex sm:flex-col gap-2 shrink-0 overflow-x-auto sm:overflow-y-auto max-sm:order-2">
-              {videoThumbButton}
+              {defaultVideoThumbButton}
               {imageThumbButtons}
             </div>
           )

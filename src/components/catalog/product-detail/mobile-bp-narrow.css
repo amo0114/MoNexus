@@ -8,6 +8,20 @@
   .pm-price strong {
     font-size: 22px;
   }
+  .pm-meta-row {
+    gap: 4px 5px;
+  }
+  .pm-badges span {
+    max-width: 72px;
+  }
+  .pm-rating {
+    gap: 3px;
+    font-size: 10.5px;
+  }
+  .pm-rating svg {
+    width: 11px;
+    height: 11px;
+  }
   .pm-card {
     margin-inline: 6px;
     padding-inline: 12px;

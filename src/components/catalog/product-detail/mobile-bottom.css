@@ -1,4 +1,4 @@
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .pm-bottom-bar {
     position: fixed;
     inset: auto 0 0;

@@ -1,4 +1,4 @@
-@media (max-width: 767px) {
+@media not all and (min-width: 768px) {
   .pm-price-block {
     margin-top: 8px;
     padding: 10px 12px;
@@ -35,7 +35,7 @@
     gap: 6px;
     margin-top: 5px;
     padding-inline: 0;
-    color: var(--pm-muted);
+    color: var(--pm-ink);
     font-size: 12px;
     line-height: 1.4;
   }
@@ -54,16 +54,18 @@
     display: flex;
     align-items: center;
     flex-wrap: wrap;
-    gap: 6px 8px;
+    gap: 4px 8px;
     margin-top: 8px;
     min-width: 0;
   }
   .pm-badges {
     display: inline-flex;
     gap: 6px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     margin: 0;
-    flex-shrink: 0;
+    min-width: 0;
+    max-width: 100%;
+    flex: 0 1 auto;
   }
   .pm-badges span {
     font-size: 10px;
@@ -72,6 +74,10 @@
     background: var(--color-primary-tint);
     color: var(--pm-blue);
     padding: 1px 6px;
+    max-width: min(116px, 100%);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .pm-badges span:nth-child(2) {
     background: var(--pm-soft);

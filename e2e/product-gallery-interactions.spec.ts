@@ -339,11 +339,12 @@ test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', (
     expect(overflow).toBeLessThanOrEqual(0)
   })
 
-  test('320px narrow viewport handles long titles, high price shortfall, change-offer hit area, and sold-out state without overflow', async ({ page }) => {
+  test('320px narrow viewport handles long titles, long spaceless category, high price shortfall, change-offer hit area, and sold-out state without overflow', async ({ page }) => {
     await page.setViewportSize({ width: 320, height: 667 })
     await openGallery(page, true, {
       profileOverrides: { points: 800 },
       productOverrides: {
+        type: '企业级高速多线智能云端网络加速服务分类',
         name: '超长商品名称用于验证320px窄屏自动换行且绝不出现横向滚动溢出问题测试',
         description: '窄屏可读性与首屏余量验证描述文本。',
         ratingAvg: 4.7,
@@ -358,6 +359,14 @@ test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', (
 
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(0)
+
+    // Long spaceless category truncates cleanly and stays aligned on a single meta row with rating/sales
+    const badgeBox = (await page.locator('.pm-badges span').boundingBox())!
+    const ratingBox = (await page.getByTestId('rating-summary').boundingBox())!
+    expect(badgeBox.width).toBeLessThanOrEqual(86)
+    expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(320)
+    expect(ratingBox.x + ratingBox.width).toBeLessThanOrEqual(320)
+    expect(Math.abs((badgeBox.y + badgeBox.height / 2) - (ratingBox.y + ratingBox.height / 2))).toBeLessThanOrEqual(14)
 
     const buyBar = page.getByTestId('mobile-buy-bar')
     const buyBarBox = (await buyBar.boundingBox())!
@@ -381,6 +390,67 @@ test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', (
     await expect(changeBtn).toBeFocused()
   })
 
+  test('waiting for first video frame keeps crisp cover, preserves desktop blur backdrop, and reveals interactive video controls once decoded', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 })
+    let releaseVideo!: () => void
+    const videoGate = new Promise<void>(resolve => { releaseVideo = resolve })
+    await openGallery(page, false)
+    await page.unrouteAll()
+
+    // Re-open with video held behind a gate so we observe the pre-first-frame state
+    await page.route('**/gallery-fixture.mp4', async route => {
+      await videoGate
+      await route.fulfill({
+        path: fileURLToPath(new URL('./fixtures/product-video.mp4', import.meta.url)),
+        contentType: 'video/mp4',
+      })
+    })
+    await page.route(url => url.pathname.startsWith('/api/'), async (route: Route) => {
+      const path = new URL(route.request().url()).pathname
+      if (path === apiPath('/auth/me')) await route.fulfill({ json: profile })
+      else if (path === apiPath('/config/registry')) await route.fulfill({ json: registry })
+      else if (path === apiPath('/product-templates')) await route.fulfill({ json: { registryVersion: 1, templates: [] } })
+      else if (path === apiPath('/legal/documents')) await route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '页面不存在' } } })
+      else if (path === apiPath('/announcements')) await route.fulfill({ json: [] })
+      else if (path === apiPath('/notifications/unread-count')) await route.fulfill({ json: { count: 0 } })
+      else if (path === apiPath('/notifications')) await route.fulfill({ json: { notifications: [], nextCursor: null, hasMore: false } })
+      else if (path === apiPath('/notifications/stream')) await route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '页面不存在' } } })
+      else if (path === apiPath('/orders')) await route.fulfill({ json: [] })
+      else if (path === apiPath('/orders/attention-count')) await route.fulfill({ json: { count: 0 } })
+      else if (path === apiPath('/points/tier')) await route.fulfill({ json: { tier: 'bronze', label: '普通会员', tone: 'neutral', lifetimeEarnedPoints: 0, bonusBps: 0, thresholds: { silver: 1000, gold: 5000, platinum: 20000 }, nextTier: 'silver', nextTierLabel: '银卡', pointsToNextTier: 1000 } })
+      else if (path === apiPath('/points/checkin/status')) await route.fulfill({ json: { hasCheckedIn: false, streak: 0, totalDays: 0, points: 10 } })
+      else if (path === apiPath('/products/4242/video-playback')) await route.fulfill({ json: { videoAssetId: 'gallery-video', playbackUrl: '/gallery-fixture.mp4', posterUrl: '', expiresAt: new Date(Date.now() + 180_000).toISOString() } })
+      else if (path === apiPath('/products/4242')) await route.fulfill({ json: { ...product, promoVideo: { assetId: 'gallery-video', durationMs: 1000, width: 320, height: 240, hasAudio: true } } })
+      else if (path === apiPath('/products/4242/reviews')) await route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 10 } })
+      else if (path === apiPath('/products/4242/recommendations')) await route.fulfill({ json: { productId: product.id, items: [] } })
+      else await route.abort('blockedbyclient')
+    })
+    await page.route('https://gallery.test/**', async (route: Route) => {
+      const label = new URL(route.request().url()).pathname.split('/').pop()?.replace('.svg', '') ?? 'image'
+      await route.fulfill({
+        contentType: 'image/svg+xml',
+        body: `<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="600"><rect width="1600" height="600" fill="#34507A"/><text x="800" y="310" text-anchor="middle" fill="white" font-size="96">${label}</text></svg>`,
+      })
+    })
+
+    await page.goto('/product/4242')
+    const video = page.getByLabel('商品展示视频')
+    await expect(video).toBeVisible({ timeout: 10_000 })
+    await expect(video).toHaveAttribute('poster', images[0])
+    await expect(page.getByTestId('product-video-cover')).toBeVisible()
+    await expect(page.getByTestId('product-video-cover')).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+    await expect(page.getByTestId('product-video-blur-bg')).toBeVisible()
+    const waitingVideoBox = (await video.boundingBox())!
+    const waitingFrameBox = (await page.getByTestId('product-video-player').boundingBox())!
+    expect(Math.abs(waitingVideoBox.height - waitingFrameBox.height)).toBeLessThan(2)
+
+    // Release video bytes -> first frame decodes, cover clears, video becomes fully opaque & interactive
+    releaseVideo()
+    await expect(page.getByTestId('product-video-cover')).toHaveCount(0, { timeout: 10_000 })
+    await expect(video).toHaveCSS('opacity', '1')
+    await expect(video).toHaveCSS('pointer-events', 'auto')
+  })
+
   test('crossing 767/768px and 1023/1024px breakpoints preserves media selection with zero desktop/tablet regression', async ({ page }) => {
     await page.setViewportSize({ width: 767, height: 900 })
     await openGallery(page, true)
@@ -393,12 +463,22 @@ test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', (
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     await expect(page.getByTestId('product-gallery')).not.toHaveAttribute('data-mobile-mixed', 'true')
     await expect(page.getByTestId('product-gallery-mobile-controls')).toHaveCount(0)
+    await expect(page.getByTestId('product-gallery-thumb-video')).toHaveText('▶ 视频')
     await expect(page.getByTestId('product-video-blur-bg')).toBeVisible()
+
+    // Upper edge of tablet (1023px)
+    await page.setViewportSize({ width: 1023, height: 900 })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(page.getByTestId('product-gallery')).not.toHaveAttribute('data-mobile-mixed', 'true')
+    await expect(page.getByTestId('product-gallery-thumb-video')).toHaveText('▶ 视频')
+    await expect(page.getByTestId('product-video-blur-bg')).toBeVisible()
+    await expect(page.getByTestId('product-gallery')).toHaveAttribute('data-media-kind', 'video')
 
     // Cross into desktop (1024px)
     await page.setViewportSize({ width: 1024, height: 900 })
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     await expect(page.getByTestId('product-gallery')).not.toHaveAttribute('data-mobile-mixed', 'true')
+    await expect(page.getByTestId('product-gallery-thumb-video')).toHaveText('▶ 视频')
     await expect(page.getByTestId('product-video-blur-bg')).toBeVisible()
     await expect(page.getByTestId('product-gallery')).toHaveAttribute('data-media-kind', 'video')
 
