@@ -218,4 +218,39 @@ describe('private product video lifecycle', () => {
     expect(defaultFrame.className).toContain('rounded-lg')
     expect(screen.getByTestId('product-video-blur-bg')).toBeInTheDocument()
   })
+
+  it('keeps a keyboard-accessible resume button when a user-paused video renews an expired ticket', async () => {
+    vi.mocked(getProductVideoPlayback)
+      .mockResolvedValueOnce({ ...ticket, expiresAt: '2000-01-01' })
+      .mockResolvedValueOnce({ ...ticket, playbackUrl: '/renewed-after-pause' })
+    const { container } = render(<ProductVideoPlayer autoPlay productId={1} assetId="asset" cover="/cover.png" />)
+    await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1))
+    const first = container.querySelector('video')!
+    fireEvent.loadedData(first)
+    expect(screen.queryByTestId('product-video-cover')).toBeNull()
+
+    // User pauses at 18s, then seeks after expiry triggering renewal
+    first.currentTime = 18
+    fireEvent.pause(first)
+    expect(screen.queryByRole('button', { name: '播放商品视频' })).toBeNull()
+    fireEvent.error(first)
+
+    await waitFor(() => expect(container.querySelector('video')).toHaveAttribute('src', '/renewed-after-pause'))
+    const renewed = container.querySelector('video')!
+    // Must respect user's pause (no unsolicited autoplay) yet expose a resume button instead of deadlocking
+    expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('product-video-cover')).toBeInTheDocument()
+    const resumeBtn = screen.getByRole('button', { name: '播放商品视频' })
+    expect(resumeBtn).toBeEnabled()
+
+    // Clicking resume plays the renewed video, restores position on loadedmetadata, and clears the cover on loadeddata
+    fireEvent.click(resumeBtn)
+    await waitFor(() => expect(HTMLMediaElement.prototype.play).toHaveBeenCalledTimes(2))
+    fireEvent.loadedMetadata(renewed)
+    expect(renewed.currentTime).toBe(18)
+    fireEvent.loadedData(renewed)
+    expect(screen.queryByTestId('product-video-cover')).toBeNull()
+    expect(screen.queryByRole('button', { name: '播放商品视频' })).toBeNull()
+    expect(renewed).not.toHaveAttribute('tabindex')
+  })
 })

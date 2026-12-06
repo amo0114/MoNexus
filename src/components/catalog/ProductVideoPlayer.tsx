@@ -35,6 +35,7 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false, mobi
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const [playBlocked, setPlayBlocked] = useState(false)
+  const [pausedByUser, setPausedByUser] = useState(false)
   const [eligible, setEligible] = useState(false)
   const [readyPlaybackUrl, setReadyPlaybackUrl] = useState<string | null>(null)
   const frame = useRef<HTMLDivElement>(null)
@@ -118,7 +119,7 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false, mobi
   }, [eligible, ticket, autoPlay, busy, error, load, play])
 
   function start() {
-    wantsPlayback.current = true; userPaused.current = false
+    wantsPlayback.current = true; userPaused.current = false; setPausedByUser(false)
     if (ticket) play()
     else void load()
   }
@@ -132,7 +133,7 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false, mobi
   const poster = ticket?.posterUrl || cover
   const frameReady = Boolean(ticket && readyPlaybackUrl === ticket.playbackUrl)
   const showCoverOverlay = Boolean(poster && !frameReady)
-  const showButton = !busy && (!ticket || playBlocked)
+  const showButton = !busy && (!ticket || playBlocked || (showCoverOverlay && (!wantsPlayback.current || pausedByUser)))
   return <div
     ref={frame}
     className={`relative isolate flex h-full min-h-40 w-full items-center justify-center bg-black overflow-hidden${mobileFlat ? '' : ' rounded-lg'}`}
@@ -167,14 +168,17 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false, mobi
             setReadyPlaybackUrl(ticket.playbackUrl)
           }
         }}
-        onPlay={event => { if (event.currentTarget === video.current) { userPaused.current = false; setPlayBlocked(false) } }}
+        onPlay={event => { if (event.currentTarget === video.current) { userPaused.current = false; setPausedByUser(false); setPlayBlocked(false) } }}
         onPause={event => {
           const element = event.currentTarget
           const pending = programmaticPauses.current.get(element) || 0
           if (pending) { programmaticPauses.current.set(element, pending - 1); return }
-          if (element === video.current && !element.error && !element.ended && eligibleRef.current) userPaused.current = true
+          if (element === video.current && !element.error && !element.ended && eligibleRef.current) {
+            userPaused.current = true
+            setPausedByUser(true)
+          }
         }}
-        onEnded={() => { userPaused.current = true }}
+        onEnded={() => { userPaused.current = true; setPausedByUser(true) }}
         onError={event => { if (event.currentTarget === video.current) mediaError() }}
       />
     )}
