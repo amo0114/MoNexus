@@ -46,11 +46,12 @@ export default function NavbarActions({
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
   const checkinModalOpen = useAppStore((s) => s.checkinModalOpen)
   const setCheckinModalOpen = useAppStore((s) => s.setCheckinModalOpen)
+  const adminNavAvailable = useAppStore((s) => s.adminNavAvailable)
   const adminNavDrawerOpen = useAppStore((s) => s.adminNavDrawerOpen)
   const setAdminNavDrawerOpen = useAppStore((s) => s.setAdminNavDrawerOpen)
   const adminNavHasPending = useAppStore((s) => s.adminNavHasPending)
   const isAdminConsoleRoute = /^\/admin\/?$/.test(location.pathname)
-  const showAdminIslandTrigger = isMobileViewport && navCompact && isAdminConsoleRoute
+  const showAdminIslandTrigger = isMobileViewport && navCompact && isAdminConsoleRoute && adminNavAvailable
   const checkinClaimableCount = hasStreakDetails(checkinState.status) ? checkinState.status.claimable.length : 0
   const checkinPending = Boolean(checkinState.status && !checkinState.status.hasCheckedIn)
   const checkinNeedsAction = checkinPending || checkinClaimableCount > 0
@@ -67,7 +68,7 @@ export default function NavbarActions({
             className="flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:border-[var(--color-primary-tint-strong)] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span className="hidden sm:inline">返回商城</span>
+            <span className={navCompact ? 'hidden md:inline' : 'hidden sm:inline'}>返回商城</span>
           </button>
 
           <AnnouncementBellButton
@@ -322,7 +323,7 @@ export default function NavbarActions({
           aria-haspopup="dialog"
           aria-expanded={adminNavDrawerOpen}
           aria-label={adminNavHasPending ? '切换后台面板（有待处理事项）' : '切换后台面板'}
-          className="md:hidden relative shrink-0 inline-flex items-center justify-center w-10 h-10 rounded-full text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+          className="md:hidden relative shrink-0 inline-flex items-center justify-center w-10 h-10 rounded-full text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] transition-colors cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-[var(--color-primary-hover)]"
         >
           <LayoutGrid className="w-5 h-5" aria-hidden="true" />
           {adminNavHasPending && (

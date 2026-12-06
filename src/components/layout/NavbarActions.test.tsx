@@ -55,13 +55,14 @@ it('only mounts the search trigger in the mobile compact Store navbar', () => {
 
 afterEach(() => {
   useAppStore.setState({
+    adminNavAvailable: false,
     adminNavDrawerOpen: false,
     adminNavDrawerSource: 'inline',
     adminNavHasPending: false,
   })
 })
 
-it('only mounts the admin island nav trigger on compact mobile /admin console routes and tracks pending dot', () => {
+it('only mounts the admin island nav trigger on compact mobile /admin console routes when AdminNav is available and tracks pending dot', () => {
   const renderAt = (path: string, isMobileViewport: boolean, navCompact: boolean) =>
     render(
       <MemoryRouter initialEntries={[path]}>
@@ -71,8 +72,17 @@ it('only mounts the admin island nav trigger on compact mobile /admin console ro
 
   const queryTrigger = () => screen.queryByTestId('admin-island-nav-trigger')
 
+  // Compact mobile /admin while AdminNav is not mounted (loading / error / no-access): hidden
+  let view = renderAt('/admin', true, true)
+  expect(queryTrigger()).toBeNull()
+  view.unmount()
+
+  act(() => {
+    useAppStore.getState().setAdminNavAvailable(true)
+  })
+
   // Expanded mobile /admin: hidden
-  let view = renderAt('/admin', true, false)
+  view = renderAt('/admin', true, false)
   expect(queryTrigger()).toBeNull()
   view.unmount()
 
@@ -112,4 +122,11 @@ it('only mounts the admin island nav trigger on compact mobile /admin console ro
   expect(useAppStore.getState().adminNavDrawerOpen).toBe(true)
   expect(useAppStore.getState().adminNavDrawerSource).toBe('island')
   expect(trigger).toHaveAttribute('aria-expanded', 'true')
+
+  // Revoking AdminNav availability hides trigger and resets drawer open state
+  act(() => {
+    useAppStore.getState().setAdminNavAvailable(false)
+  })
+  expect(queryTrigger()).toBeNull()
+  expect(useAppStore.getState().adminNavDrawerOpen).toBe(false)
 })

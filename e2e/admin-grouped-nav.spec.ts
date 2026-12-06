@@ -3,12 +3,46 @@ import { createMockAccessToken } from './auth-fixtures'
 
 const adminAccessToken = createMockAccessToken({ id: 1, role: 'admin' })
 
-async function setupAdminMocks(page: Page, options?: { supportPending?: number }) {
+async function setupAdminMocks(
+  page: Page,
+  options?: {
+    supportPending?: number
+    notificationUnread?: number
+    capabilitiesMode?: 'legacy404' | 'empty' | 'pending'
+  },
+) {
   // Intercept auth and admin endpoints to ensure deterministic execution
-  // Mocked pre-governance backend: capabilities absent, legacy tabs stay available.
-  await page.route('**/api/admin/capabilities', (route) =>
-    route.fulfill({ status: 404, contentType: 'application/json', json: { error: { code: 'NOT_FOUND', message: 'not found' } } }),
-  )
+  await page.route('**/api/admin/capabilities', (route) => {
+    if (options?.capabilitiesMode === 'pending') {
+      return new Promise(() => {})
+    }
+    if (options?.capabilitiesMode === 'empty') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        json: {
+          contractVersion: 'governance-v1',
+          permissions: [],
+          features: {
+            refundReview: false,
+            merchantLifecycle: false,
+            accountBans: false,
+            userDetails: false,
+            inventoryTraceability: false,
+            exports: false,
+            walletIntegrity: false,
+          },
+          limits: { pageSize: 20, exportRows: 1000, exportBytes: 1048576, exportRetentionSeconds: 3600 },
+          optionalFulfillment: { installed: false, mounted: false },
+        },
+      })
+    }
+    return route.fulfill({
+      status: 404,
+      contentType: 'application/json',
+      json: { error: { code: 'NOT_FOUND', message: 'not found' } },
+    })
+  })
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
       status: 200,
@@ -44,7 +78,7 @@ async function setupAdminMocks(page: Page, options?: { supportPending?: number }
     route.fulfill({ status: 200, contentType: 'application/json', json: [] }),
   )
   await page.route('**/api/notifications/unread-count', (route) =>
-    route.fulfill({ status: 200, contentType: 'application/json', json: { count: 0 } }),
+    route.fulfill({ status: 200, contentType: 'application/json', json: { count: options?.notificationUnread ?? 0 } }),
   )
   await page.route('**/api/admin/support-tickets/summary', (route) =>
     route.fulfill({
@@ -60,7 +94,7 @@ async function setupAdminMocks(page: Page, options?: { supportPending?: number }
       json: { users: 10, orders: 20, totalPoints: 100 },
     }),
   )
-  await page.route('**/api/admin/reports/offers', (route) =>
+  await page.route('**/api/admin/reports/offers**', (route) =>
     route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -226,69 +260,195 @@ test.describe('Admin Grouped Navigation Mobile Verification @375px', () => {
     await expect(islandTrigger).toBeHidden()
     await expect(trigger).toContainText('商家管理')
   })
-})
 
-test.describe('Admin Grouped Navigation Ultra-Narrow Verification @320px', () => {
-  test.use({ viewport: { width: 320, height: 568 }, hasTouch: true })
-
-  test('320px mobile viewport: compact island fits M·X + 4 action buttons without clipping or horizontal overflow', async ({
+  test('375px notification preemption keeps focus on visible navbar-shell and returns to island trigger after notice exits, and xl resize falls back to desktop nav', async ({
     page,
   }) => {
-    await setupAdminMocks(page, { supportPending: 1 })
+    await setupAdminMocks(page)
     await page.goto('/admin')
 
-    const trigger = page.getByTestId('admin-mobile-nav-trigger')
-    await expect(trigger).toBeVisible()
+    const islandTrigger = page.getByTestId('admin-island-nav-trigger')
+    const navbar = page.getByTestId('app-navbar')
+    const drawer = page.getByTestId('admin-mobile-nav-drawer')
+    await expect(page.getByTestId('admin-mobile-nav-trigger')).toBeVisible()
 
-    // Check zero horizontal overflow at top
-    const overflowTop = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
-    expect(overflowTop).toBeLessThanOrEqual(0)
-
-    // Switch to a panel with a long name ('数据备份与恢复') and verify no horizontal overflow
-    await trigger.click()
-    await page.getByTestId('admin-mobile-nav-item-backup').click()
-    await expect(page.getByTestId('admin-mobile-nav-drawer')).toBeHidden()
-    await expect(trigger).toContainText('数据备份与恢复')
-    const overflowLongName = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
-    expect(overflowLongName).toBeLessThanOrEqual(0)
-
-    // Scroll down into compact island mode
     await page.evaluate(() => {
       const main = document.querySelector('main')
-      if (main) main.style.minHeight = '1400px'
-      window.scrollTo(0, 200)
+      if (main) main.style.minHeight = '1600px'
+      window.scrollTo(0, 220)
     })
-
-    const navbar = page.getByTestId('app-navbar')
-    const shell = page.getByTestId('navbar-shell')
-    const islandTrigger = page.getByTestId('admin-island-nav-trigger')
     await expect(navbar).toHaveAttribute('data-chrome', 'compact')
     await expect(islandTrigger).toBeVisible()
 
-    // Verify zero horizontal overflow in compact state
-    const overflowScrolled = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
-    expect(overflowScrolled).toBeLessThanOrEqual(0)
+    // Open drawer from island, trigger a brief island notice while open, then close drawer
+    await islandTrigger.click()
+    await expect(drawer).toBeVisible()
+    await page.evaluate(async () => {
+      const { useAppStore } = await import('/src/stores/appStore.ts')
+      useAppStore.getState().triggerIslandActivity({
+        kind: 'copy',
+        title: '已复制编号',
+        durationMs: 1200,
+      })
+    })
+    await page.keyboard.press('Escape')
+    await expect(drawer).toBeHidden()
 
-    // Verify brand + all 4 right-side action buttons fit inside navbar-shell with no clipping or overlap
-    const shellBox = (await shell.boundingBox())!
-    const brandBox = (await page.getByRole('button', { name: 'MoNexus 首页' }).boundingBox())!
-    const backBox = (await page.getByRole('button', { name: '返回商城' }).boundingBox())!
-    const islandBox = (await islandTrigger.boundingBox())!
-    const bellBox = (await page.getByTestId('announcement-center-mobile-trigger').boundingBox())!
-    const menuBox = (await page.getByRole('button', { name: '打开导航菜单' }).boundingBox())!
+    // Focus must NOT move to the off-screen inline trigger; it parks on visible navbar-shell while notice holds inert
+    await expect.poll(() =>
+      page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+    ).toBe('navbar-shell')
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(180)
 
-    expect(shellBox.x).toBeGreaterThanOrEqual(0)
-    expect(shellBox.x + shellBox.width).toBeLessThanOrEqual(320.5)
+    // After the notice clears, focus automatically returns to admin-island-nav-trigger
+    await expect.poll(
+      () => page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+      { timeout: 5_000 },
+    ).toBe('admin-island-nav-trigger')
 
-    for (const btnBox of [brandBox, backBox, islandBox, bellBox, menuBox]) {
-      expect(btnBox.x).toBeGreaterThanOrEqual(shellBox.x - 0.5)
-      expect(btnBox.x + btnBox.width).toBeLessThanOrEqual(shellBox.x + shellBox.width + 0.5)
+    // Open drawer and cross the xl breakpoint (1280px) before closing -> focus lands on desktop sidebar item (not BODY)
+    await islandTrigger.click()
+    await expect(drawer).toBeVisible()
+    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.keyboard.press('Escape')
+    await expect(drawer).toBeHidden()
+    await expect.poll(() =>
+      page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+    ).toBe('admin-nav-item-dashboard')
+  })
+})
+
+test.describe('Admin Grouped Navigation Ultra-Narrow & Responsive Bounds', () => {
+  test('320px viewport: mid-animation, 99+ badge, and 200% text zoom stay inside viewport with readable panel name', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 320, height: 568 }, hasTouch: true })
+    const page = await context.newPage()
+    try {
+      await setupAdminMocks(page, { supportPending: 1, notificationUnread: 120 })
+      await page.goto('/admin')
+
+      const trigger = page.getByTestId('admin-mobile-nav-trigger')
+      await expect(trigger).toBeVisible()
+      await expect(page.getByTestId('notification-bell-total-count')).toHaveText('99+')
+
+      // Switch to a panel with a long name ('数据备份与恢复') and verify no horizontal overflow
+      await trigger.click()
+      await page.getByTestId('admin-mobile-nav-item-backup').click()
+      await expect(page.getByTestId('admin-mobile-nav-drawer')).toBeHidden()
+      await expect(trigger).toContainText('数据备份与恢复')
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+
+      // Scroll down into compact island mode and sample mid-transition frames + settled state
+      await page.evaluate(() => {
+        const main = document.querySelector('main')
+        if (main) main.style.minHeight = '1400px'
+        window.scrollTo(0, 200)
+      })
+
+      const navbar = page.getByTestId('app-navbar')
+      const shell = page.getByTestId('navbar-shell')
+      const islandTrigger = page.getByTestId('admin-island-nav-trigger')
+      await expect(navbar).toHaveAttribute('data-chrome', 'compact')
+      await expect(islandTrigger).toBeVisible()
+
+      const assertIslandFits = async (viewportWidth: number) => {
+        const shellBox = (await shell.boundingBox())!
+        const brandBox = (await page.getByRole('button', { name: 'MoNexus 首页' }).boundingBox())!
+        const backBox = (await page.getByRole('button', { name: '返回商城' }).boundingBox())!
+        const islandBox = (await islandTrigger.boundingBox())!
+        const bellBox = (await page.getByTestId('announcement-center-mobile-trigger').boundingBox())!
+        const menuBox = (await page.getByRole('button', { name: '打开导航菜单' }).boundingBox())!
+
+        expect(shellBox.x).toBeGreaterThanOrEqual(0)
+        expect(shellBox.x + shellBox.width).toBeLessThanOrEqual(viewportWidth + 0.5)
+        for (const btnBox of [brandBox, backBox, islandBox, bellBox, menuBox]) {
+          expect(btnBox.x).toBeGreaterThanOrEqual(shellBox.x - 0.5)
+          expect(btnBox.x + btnBox.width).toBeLessThanOrEqual(shellBox.x + shellBox.width + 0.5)
+          expect(btnBox.x + btnBox.width).toBeLessThanOrEqual(viewportWidth + 0.5)
+        }
+        expect(backBox.x + backBox.width).toBeLessThanOrEqual(islandBox.x + 1)
+        expect(islandBox.x + islandBox.width).toBeLessThanOrEqual(bellBox.x + 1)
+        expect(bellBox.x + bellBox.width).toBeLessThanOrEqual(menuBox.x + 1)
+      }
+
+      // Check immediately during shrink animation and again after transition settles
+      await assertIslandFits(320)
+      await page.waitForTimeout(120)
+      await assertIslandFits(320)
+      await page.waitForTimeout(450)
+      await assertIslandFits(320)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0)
+
+      // 200% root text zoom at 320px: compact island buttons stay within 320px AND inline panel name keeps width > 0
+      await page.evaluate(() => {
+        document.documentElement.style.fontSize = '32px'
+      })
+      await assertIslandFits(320)
+      await page.evaluate(() => window.scrollTo(0, 0))
+      await expect(navbar).toHaveAttribute('data-chrome', 'expanded')
+      const labelWidthAt200 = await trigger.getByText('数据备份与恢复').evaluate((el) => el.getBoundingClientRect().width)
+      expect(labelWidthAt200).toBeGreaterThan(40)
+    } finally {
+      await context.close()
     }
+  })
 
-    // No horizontal overlap between adjacent items in the island pill
-    expect(brandBox.x + brandBox.width).toBeLessThanOrEqual(backBox.x + 1)
-    expect(backBox.x + backBox.width).toBeLessThanOrEqual(islandBox.x + 1)
-    expect(islandBox.x + islandBox.width).toBeLessThanOrEqual(bellBox.x + 1)
-    expect(bellBox.x + bellBox.width).toBeLessThanOrEqual(menuBox.x + 1)
+  test('767px mobile upper-edge: compact island hides expanded badges/text and keeps all 4 buttons inside capsule', async ({
+    browser,
+  }) => {
+    const context = await browser.newContext({ viewport: { width: 767, height: 800 }, hasTouch: true })
+    const page = await context.newPage()
+    try {
+      await setupAdminMocks(page, { supportPending: 1 })
+      await page.goto('/admin')
+
+      await expect(page.getByTestId('admin-mobile-nav-trigger')).toBeVisible()
+      await page.evaluate(() => {
+        const main = document.querySelector('main')
+        if (main) main.style.minHeight = '1600px'
+        window.scrollTo(0, 220)
+      })
+
+      const navbar = page.getByTestId('app-navbar')
+      const shell = page.getByTestId('navbar-shell')
+      const islandTrigger = page.getByTestId('admin-island-nav-trigger')
+      await expect(navbar).toHaveAttribute('data-chrome', 'compact')
+      await expect(islandTrigger).toBeVisible()
+      await page.waitForTimeout(450)
+
+      const shellBox = (await shell.boundingBox())!
+      const menuBox = (await page.getByRole('button', { name: '打开导航菜单' }).boundingBox())!
+      expect(shellBox.width).toBeGreaterThanOrEqual(308)
+      expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(shellBox.x + shellBox.width + 0.5)
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('320x440 pending or empty admin access: compact island does not mount an unopenable nav trigger', async ({
+    browser,
+  }) => {
+    for (const capabilitiesMode of ['pending', 'empty'] as const) {
+      const context = await browser.newContext({ viewport: { width: 320, height: 440 }, hasTouch: true })
+      const page = await context.newPage()
+      try {
+        await setupAdminMocks(page, { capabilitiesMode })
+        await page.goto('/admin')
+        await expect(
+          page.getByTestId(capabilitiesMode === 'pending' ? 'admin-access-loading' : 'admin-access-none'),
+        ).toBeVisible()
+
+        await page.evaluate(() => {
+          const main = document.querySelector('main')
+          if (main) main.style.minHeight = '900px'
+          window.scrollTo(0, 100)
+        })
+        await expect(page.getByTestId('app-navbar')).toHaveAttribute('data-chrome', 'compact')
+        await expect(page.getByTestId('admin-island-nav-trigger')).toHaveCount(0)
+      } finally {
+        await context.close()
+      }
+    }
   })
 })

@@ -33,6 +33,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const location = useLocation()
   const isAdminPage = location.pathname.startsWith('/admin')
   const isAdminConsoleRoute = /^\/admin\/?$/.test(location.pathname)
+  const adminNavAvailable = useAppStore((s) => s.adminNavAvailable)
   const isProductDetailPage = /^\/product\/[^/]+\/?$/.test(location.pathname)
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
@@ -194,13 +195,14 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           data-favorite-open={favoriteIslandVisible}
           data-action-open={Boolean(actionNotice) && !islands.obscured}
           data-feedback-open={navbarFeedbackPresent}
+          data-admin-island={isMobileViewport && navCompact && isAdminConsoleRoute && adminNavAvailable ? 'true' : undefined}
           tabIndex={-1}
           className={`navbar-shell chrome-bound ${isMobileViewport ? 't-resize' : ''} pointer-events-auto ${
             isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : 'max-w-7xl'
           } mx-auto flex justify-between items-center relative w-full
           transition-[max-width,border-radius,box-shadow,background-color,border-color] duration-200 ${
             shellChromeMode === 'compact'
-                ? `${isAdminConsoleRoute ? 'max-md:max-w-[19.5rem] max-md:px-2.5' : 'max-md:max-w-[18.5rem] max-md:px-3.5'} max-md:min-h-[42px] max-md:rounded-full max-md:py-0 max-md:bg-[color-mix(in_srgb,var(--color-surface)_95%,transparent)] max-md:backdrop-blur-2xl max-md:border max-md:border-[var(--color-border)] max-md:shadow-lg`
+                ? `${isAdminConsoleRoute && adminNavAvailable ? 'max-md:max-w-[19.5rem] max-md:px-[10px]' : 'max-md:max-w-[18.5rem] max-md:px-3.5'} max-md:min-h-[42px] max-md:rounded-full max-md:py-0 max-md:bg-[color-mix(in_srgb,var(--color-surface)_95%,transparent)] max-md:backdrop-blur-2xl max-md:border max-md:border-[var(--color-border)] max-md:shadow-lg`
                 : 'px-4 sm:px-6'
           }`}
           style={{

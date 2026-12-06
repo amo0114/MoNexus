@@ -321,6 +321,27 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
 )
 AdminNavDrawerSurface.displayName = 'AdminNavDrawerSurface'
 
+function isElementVisibleInDom(el: HTMLElement | null): el is HTMLElement {
+  if (!el?.isConnected) return false
+  if ('disabled' in el && (el as HTMLButtonElement).disabled) return false
+  if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+  let node: HTMLElement | null = el
+  while (node && node !== document.body) {
+    const style = getComputedStyle(node)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    node = node.parentElement
+  }
+  return true
+}
+
+function isElementInViewport(el: HTMLElement): boolean {
+  const rect = el.getBoundingClientRect()
+  // In jsdom (no layout engine), unmocked rects are 0x0; enforce viewport bounds
+  // whenever real layout dimensions exist.
+  if (rect.width === 0 && rect.height === 0) return true
+  return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth
+}
+
 export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badges }: AdminNavProps) {
   const groups = ADMIN_NAV_GROUPS
     .map((g) => ({ ...g, items: g.items.filter((item) => (isTabAvailable ? isTabAvailable(item.id) : !item.gated)) }))
@@ -330,37 +351,42 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
     () => new Set(ADMIN_NAV_GROUPS.map((g) => g.id)),
   )
   const mobileOpen = useAppStore((s) => s.adminNavDrawerOpen)
+  const setAdminNavAvailable = useAppStore((s) => s.setAdminNavAvailable)
   const setAdminNavDrawerOpen = useAppStore((s) => s.setAdminNavDrawerOpen)
   const setAdminNavHasPending = useAppStore((s) => s.setAdminNavHasPending)
   const modalDepth = useAppStore((s) => s.modalDepth)
 
   const inlineTriggerRef = useRef<HTMLButtonElement>(null)
+  const activeTabRef = useRef(activeTab)
+  activeTabRef.current = activeTab
   const tabSwitchedDuringOpenRef = useRef(false)
-  const pendingFocusRestoreRef = useRef<'island' | 'inline' | null>(null)
+  const pendingFocusRestoreRef = useRef<'island' | 'inline' | 'desktop' | null>(null)
+  const inertObserverRef = useRef<MutationObserver | null>(null)
   const [focusRestoreTick, setFocusRestoreTick] = useState(0)
 
   const hasPending = groups.some((group) =>
     group.items.some((item) => (badges?.[item.id] ?? 0) > 0),
   )
 
+  useLayoutEffect(() => {
+    setAdminNavAvailable(true)
+    return () => {
+      inertObserverRef.current?.disconnect()
+      inertObserverRef.current = null
+      setAdminNavAvailable(false)
+    }
+  }, [setAdminNavAvailable])
+
   useEffect(() => {
     setAdminNavHasPending(hasPending)
   }, [hasPending, setAdminNavHasPending])
 
   useEffect(() => {
-    return () => {
-      useAppStore.setState({
-        adminNavDrawerOpen: false,
-        adminNavDrawerSource: 'inline',
-        adminNavHasPending: false,
-      })
-    }
-  }, [])
-
-  useEffect(() => {
     if (mobileOpen) {
       tabSwitchedDuringOpenRef.current = false
       pendingFocusRestoreRef.current = null
+      inertObserverRef.current?.disconnect()
+      inertObserverRef.current = null
     }
   }, [mobileOpen])
 
@@ -385,18 +411,27 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
 
   const handleCloseAutoFocus = useCallback((event: Event) => {
     const source = useAppStore.getState().adminNavDrawerSource
-    if (source !== 'island') return
-    event.preventDefault()
-    pendingFocusRestoreRef.current = tabSwitchedDuringOpenRef.current ? 'inline' : 'island'
-    setFocusRestoreTick((tick) => tick + 1)
+    if (source === 'island') {
+      event.preventDefault()
+      pendingFocusRestoreRef.current = tabSwitchedDuringOpenRef.current ? 'inline' : 'island'
+      setFocusRestoreTick((tick) => tick + 1)
+      return
+    }
+    // Opened from the inline bar, then resized to >=xl where the inline bar is display:none.
+    if (!isElementVisibleInDom(inlineTriggerRef.current)) {
+      event.preventDefault()
+      pendingFocusRestoreRef.current = 'desktop'
+      setFocusRestoreTick((tick) => tick + 1)
+    }
   }, [])
 
   useEffect(() => {
     const targetKind = pendingFocusRestoreRef.current
     if (!targetKind || mobileOpen || modalDepth > 0) return
 
+    let cancelled = false
     const frame = window.requestAnimationFrame(() => {
-      if (pendingFocusRestoreRef.current !== targetKind) return
+      if (cancelled || pendingFocusRestoreRef.current !== targetKind) return
       const { adminNavDrawerOpen, modalDepth: liveModalDepth } = useAppStore.getState()
       if (adminNavDrawerOpen || liveModalDepth > 0) return
 
@@ -408,20 +443,78 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
 
       const islandTrigger = document.querySelector<HTMLButtonElement>('[data-testid="admin-island-nav-trigger"]')
       const inlineTrigger = inlineTriggerRef.current
-      const candidates = targetKind === 'island'
-        ? [islandTrigger, inlineTrigger]
-        : [inlineTrigger, islandTrigger]
+      const desktopActiveItem = document.querySelector<HTMLButtonElement>(`[data-testid="admin-nav-item-${activeTabRef.current}"]`)
+      const navbarShell = document.querySelector<HTMLElement>('[data-testid="navbar-shell"]')
 
-      for (const candidate of candidates) {
-        if (
-          !candidate?.isConnected
-          || candidate.disabled
-          || candidate.closest('[hidden], [inert], [aria-hidden="true"]')
-        ) {
-          continue
-        }
+      const tryFocus = (candidate: HTMLElement | null, requireInViewport = false) => {
+        if (!isElementVisibleInDom(candidate)) return false
+        if (requireInViewport && !isElementInViewport(candidate)) return false
         candidate.focus({ preventScroll: true })
-        if (document.activeElement === candidate) {
+        return document.activeElement === candidate
+      }
+
+      if (targetKind === 'island') {
+        if (tryFocus(islandTrigger, true)) {
+          pendingFocusRestoreRef.current = null
+          return
+        }
+
+        const inertAncestor = islandTrigger?.isConnected
+          ? islandTrigger.closest<HTMLElement>('[inert], [aria-hidden="true"]')
+          : null
+        if (inertAncestor && !islandTrigger?.disabled) {
+          const parkedOnShell = tryFocus(navbarShell, true)
+          if (parkedOnShell || (inlineTrigger && !isElementInViewport(inlineTrigger))) {
+            inertObserverRef.current?.disconnect()
+            const observer = new MutationObserver(() => {
+              const stillBlocked = inertAncestor.hasAttribute('inert')
+                || inertAncestor.getAttribute('aria-hidden') === 'true'
+              if (stillBlocked) return
+              observer.disconnect()
+              if (inertObserverRef.current === observer) inertObserverRef.current = null
+              if (useAppStore.getState().adminNavDrawerOpen || useAppStore.getState().modalDepth > 0) return
+              const current = document.activeElement
+              const focusStillOwned = !current
+                || current === document.body
+                || current === document.documentElement
+                || current === navbarShell
+              if (!focusStillOwned) return
+              const liveIsland = document.querySelector<HTMLButtonElement>('[data-testid="admin-island-nav-trigger"]')
+              const liveDesktop = document.querySelector<HTMLButtonElement>(`[data-testid="admin-nav-item-${activeTabRef.current}"]`)
+              if (!tryFocus(liveIsland, true)) {
+                if (!tryFocus(inlineTriggerRef.current, true)) {
+                  tryFocus(liveDesktop)
+                }
+              }
+            })
+            observer.observe(inertAncestor, {
+              attributes: true,
+              attributeFilter: ['inert', 'aria-hidden'],
+            })
+            inertObserverRef.current = observer
+            pendingFocusRestoreRef.current = null
+            return
+          }
+        }
+
+        if (
+          tryFocus(inlineTrigger, true)
+          || tryFocus(desktopActiveItem)
+          || tryFocus(navbarShell, true)
+        ) {
+          pendingFocusRestoreRef.current = null
+          return
+        }
+        pendingFocusRestoreRef.current = null
+        return
+      }
+
+      const candidates: Array<[HTMLElement | null, boolean]> = targetKind === 'desktop'
+        ? [[desktopActiveItem, false], [inlineTrigger, true], [navbarShell, true]]
+        : [[inlineTrigger, true], [desktopActiveItem, false], [islandTrigger, true], [navbarShell, true]]
+
+      for (const [candidate, requireInViewport] of candidates) {
+        if (tryFocus(candidate, requireInViewport)) {
           pendingFocusRestoreRef.current = null
           return
         }
@@ -429,7 +522,10 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
       pendingFocusRestoreRef.current = null
     })
 
-    return () => window.cancelAnimationFrame(frame)
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(frame)
+    }
   }, [modalDepth, mobileOpen, focusRestoreTick])
 
   const currentGroup = findGroupForTab(activeTab)
@@ -475,15 +571,17 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
               type="button"
               aria-label={hasPending ? '管理后台导航菜单（有待处理事项）' : '管理后台导航菜单'}
               data-testid="admin-mobile-nav-trigger"
-              className="w-full flex items-center justify-between px-3.5 py-2 min-h-[44px] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium shadow-xs hover:border-[var(--color-primary-tint-strong)] active:scale-[0.99] transition cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+              className="w-full flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-2 min-h-[44px] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium shadow-xs hover:border-[var(--color-primary-tint-strong)] active:scale-[0.99] transition cursor-pointer text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary-hover)]"
             >
-              <div className="flex items-center gap-1.5 min-w-0">
-                {CurrentIcon && <CurrentIcon className="w-4 h-4 text-[var(--color-primary)] shrink-0" aria-hidden="true" />}
-                <span className="text-xs text-[var(--color-text-muted)] truncate min-w-0 flex-[0_4_auto]">{currentGroup?.title}</span>
-                <span className="text-xs text-[var(--color-text-muted)] opacity-60 shrink-0" aria-hidden="true">/</span>
-                <span className="text-[13px] font-medium text-[var(--color-text)] truncate min-w-0 flex-[0_1_auto]">{currentItem?.label}</span>
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 basis-[150px]">
+                {CurrentIcon && <CurrentIcon className="w-4 h-4 text-[var(--color-primary-hover)] shrink-0" aria-hidden="true" />}
+                <span className="min-w-0 flex flex-wrap items-baseline gap-x-1 gap-y-0.5 leading-snug">
+                  <span className="text-xs text-[var(--color-text-muted)] max-w-full truncate">{currentGroup?.title}</span>
+                  <span className="text-xs text-[var(--color-text-muted)] opacity-60 shrink-0" aria-hidden="true">/</span>
+                  <span className="text-[13px] font-medium text-[var(--color-text)] break-words">{currentItem?.label}</span>
+                </span>
               </div>
-              <div className="flex items-center gap-1.5 text-xs text-[var(--color-primary)] font-medium shrink-0 pl-2">
+              <div className="flex items-center gap-1 text-xs text-[var(--color-primary-hover)] font-semibold shrink-0 ml-auto">
                 {hasPending && (
                   <>
                     <span

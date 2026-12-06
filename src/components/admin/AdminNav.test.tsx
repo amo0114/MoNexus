@@ -6,6 +6,7 @@ import { useAppStore } from '../../stores/appStore'
 describe('Phase 2B: AdminNav Component & Grouped Navigation', () => {
   afterEach(() => {
     useAppStore.setState({
+      adminNavAvailable: false,
       adminNavDrawerOpen: false,
       adminNavDrawerSource: 'inline',
       adminNavHasPending: false,
@@ -228,8 +229,9 @@ describe('Phase 2B: AdminNav Component & Grouped Navigation', () => {
     expect(screen.queryByTestId('admin-mobile-nav-pending-dot')).not.toBeInTheDocument()
     expect(useAppStore.getState().adminNavHasPending).toBe(false)
 
-    // Re-enable pending and open via store, then verify unmount clears both
+    // Re-enable pending and open via store, then verify unmount clears all flags
     rerender(<AdminNav activeTab="dashboard" onTabChange={onTabChange} badges={{ support: 2 }} />)
+    expect(useAppStore.getState().adminNavAvailable).toBe(true)
     act(() => {
       useAppStore.getState().setAdminNavDrawerOpen(true, 'island')
     })
@@ -237,37 +239,42 @@ describe('Phase 2B: AdminNav Component & Grouped Navigation', () => {
     expect(useAppStore.getState().adminNavHasPending).toBe(true)
 
     unmount()
+    expect(useAppStore.getState().adminNavAvailable).toBe(false)
     expect(useAppStore.getState().adminNavDrawerOpen).toBe(false)
     expect(useAppStore.getState().adminNavDrawerSource).toBe('inline')
     expect(useAppStore.getState().adminNavHasPending).toBe(false)
   })
 
-  it('restores focus to island trigger with preventScroll on cancel/same-tab and to inline trigger on tab switch or fallback', async () => {
+  it('restores focus to island trigger with preventScroll on cancel/same-tab, parks on navbar-shell during inert notice, and falls back to inline or desktop trigger', async () => {
     const onTabChange = vi.fn()
     const Harness = ({ showIsland = true, islandInert = false }: { showIsland?: boolean; islandInert?: boolean }) => (
       <div>
-        <div ref={(el) => {
-          if (!el) return
-          if (islandInert) el.setAttribute('inert', '')
-          else el.removeAttribute('inert')
-        }}>
-          {showIsland && (
-            <button
-              type="button"
-              data-testid="admin-island-nav-trigger"
-              onClick={() => useAppStore.getState().setAdminNavDrawerOpen(true, 'island')}
-            >
-              切换后台面板
-            </button>
-          )}
+        <div data-testid="navbar-shell" tabIndex={-1}>
+          <div ref={(el) => {
+            if (!el) return
+            if (islandInert) el.setAttribute('inert', '')
+            else el.removeAttribute('inert')
+          }}>
+            {showIsland && (
+              <button
+                type="button"
+                data-testid="admin-island-nav-trigger"
+                onClick={() => useAppStore.getState().setAdminNavDrawerOpen(true, 'island')}
+              >
+                切换后台面板
+              </button>
+            )}
+          </div>
         </div>
         <AdminNav activeTab="dashboard" onTabChange={onTabChange} />
       </div>
     )
 
     const { rerender } = render(<Harness />)
+    const navbarShell = screen.getByTestId('navbar-shell')
     const islandTrigger = screen.getByTestId('admin-island-nav-trigger')
     const inlineTrigger = screen.getByTestId('admin-mobile-nav-trigger')
+    const desktopDashboard = screen.getByTestId('admin-nav-item-dashboard')
     const islandFocusSpy = vi.spyOn(islandTrigger, 'focus')
     const inlineFocusSpy = vi.spyOn(inlineTrigger, 'focus')
 
@@ -293,20 +300,31 @@ describe('Phase 2B: AdminNav Component & Grouped Navigation', () => {
     })
     expect(islandFocusSpy).toHaveBeenCalledWith({ preventScroll: true })
 
-    // 3. Open from island -> island becomes inert before close -> falls back to inline trigger with preventScroll
+    // 3. Open from island while scrolled (inline trigger off-screen) -> island becomes inert (notification) ->
+    //    parks focus on visible navbar-shell (never off-screen inlineTrigger), then returns to islandTrigger when inert clears
+    const offscreenRectSpy = vi.spyOn(inlineTrigger, 'getBoundingClientRect').mockReturnValue({
+      x: 16, y: -111, top: -111, bottom: -67, left: 16, right: 359, width: 343, height: 44, toJSON: () => ({}),
+    } as DOMRect)
     inlineFocusSpy.mockClear()
+    islandFocusSpy.mockClear()
     fireEvent.click(islandTrigger)
     await screen.findByTestId('admin-mobile-nav-drawer')
     rerender(<Harness showIsland islandInert />)
     fireEvent.click(screen.getByTestId('admin-mobile-nav-close'))
     await waitFor(() => {
       expect(screen.queryByTestId('admin-mobile-nav-drawer')).not.toBeInTheDocument()
-      expect(document.activeElement).toBe(inlineTrigger)
+      expect(document.activeElement).toBe(navbarShell)
     })
-    expect(inlineFocusSpy).toHaveBeenCalledWith({ preventScroll: true })
+    expect(inlineFocusSpy).not.toHaveBeenCalled()
+
+    // Once notification clears inert, focus automatically returns to islandTrigger
+    rerender(<Harness showIsland islandInert={false} />)
+    await waitFor(() => {
+      expect(document.activeElement).toBe(islandTrigger)
+    })
+    offscreenRectSpy.mockRestore()
 
     // 4. Open from island -> switch to a different panel -> focus returns to inline trigger with preventScroll
-    rerender(<Harness showIsland islandInert={false} />)
     inlineFocusSpy.mockClear()
     fireEvent.click(screen.getByTestId('admin-island-nav-trigger'))
     const merchantItem = await screen.findByTestId('admin-mobile-nav-item-merchants')
@@ -329,5 +347,19 @@ describe('Phase 2B: AdminNav Component & Grouped Navigation', () => {
       expect(document.activeElement).toBe(inlineTrigger)
     })
     expect(inlineFocusSpy).toHaveBeenCalledWith({ preventScroll: true })
+
+    // 6. Open drawer -> viewport crosses xl (>=1280px, inline wrapper display:none & island unmounted) ->
+    //    focus falls back to desktop active sidebar button instead of BODY
+    rerender(<Harness showIsland />)
+    fireEvent.click(screen.getByTestId('admin-island-nav-trigger'))
+    await screen.findByTestId('admin-mobile-nav-drawer')
+    rerender(<Harness showIsland={false} />)
+    inlineTrigger.parentElement!.style.display = 'none'
+    fireEvent.click(screen.getByTestId('admin-mobile-nav-close'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-mobile-nav-drawer')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(desktopDashboard)
+    })
+    inlineTrigger.parentElement!.style.display = ''
   })
 })

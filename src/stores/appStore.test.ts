@@ -292,15 +292,29 @@ describe('mobile feedback routing', () => {
     match.mockRestore()
   })
 
-  it('resets adminNavDrawerOpen and adminNavHasPending on logout or identity switch', () => {
+  it('resets adminNavAvailable, adminNavDrawerOpen and adminNavHasPending on logout or revoke', () => {
     useAuthStore.setState({ user: userA as never, isLoggedIn: true })
+    useAppStore.getState().setAdminNavAvailable(true)
     useAppStore.getState().setAdminNavDrawerOpen(true, 'island')
     useAppStore.getState().setAdminNavHasPending(true)
+    expect(useAppStore.getState().adminNavAvailable).toBe(true)
     expect(useAppStore.getState().adminNavDrawerOpen).toBe(true)
     expect(useAppStore.getState().adminNavDrawerSource).toBe('island')
     expect(useAppStore.getState().adminNavHasPending).toBe(true)
 
+    // Revoking availability clears open/source/pending atomically
+    useAppStore.getState().setAdminNavAvailable(false)
+    expect(useAppStore.getState().adminNavAvailable).toBe(false)
+    expect(useAppStore.getState().adminNavDrawerOpen).toBe(false)
+    expect(useAppStore.getState().adminNavDrawerSource).toBe('inline')
+    expect(useAppStore.getState().adminNavHasPending).toBe(false)
+
+    // Logout also clears all admin nav flags
+    useAppStore.getState().setAdminNavAvailable(true)
+    useAppStore.getState().setAdminNavDrawerOpen(true, 'island')
+    useAppStore.getState().setAdminNavHasPending(true)
     useAuthStore.setState({ user: null, accessToken: null, isLoggedIn: false })
+    expect(useAppStore.getState().adminNavAvailable).toBe(false)
     expect(useAppStore.getState().adminNavDrawerOpen).toBe(false)
     expect(useAppStore.getState().adminNavDrawerSource).toBe('inline')
     expect(useAppStore.getState().adminNavHasPending).toBe(false)
