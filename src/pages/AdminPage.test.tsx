@@ -161,4 +161,35 @@ describe('AdminPage — merchandising host wiring (T-CMI-001)', () => {
     const urlsAfterClick = apiGet.mock.calls.map(([url]) => url)
     expect(urlsAfterClick).toEqual(urlsBeforeClick)
   })
+
+  it('scrolls back to top only when switching to a different panel through the mobile drawer, keeping desktop sidebar scroll intact', async () => {
+    render(<AdminPage />)
+
+    expect(await screen.findByText('注册用户总数')).toBeInTheDocument()
+
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    Object.defineProperty(window, 'scrollY', { value: 240, configurable: true })
+
+    try {
+      // Desktop sidebar switch must not reset scroll position
+      fireEvent.click(screen.getByRole('button', { name: RECHARGE_NAV_LABEL }))
+      expect(screen.getByTestId('recharge-page-marker')).toBeInTheDocument()
+      expect(scrollToSpy).not.toHaveBeenCalled()
+
+      // Re-selecting the active panel inside the mobile drawer preserves scroll position
+      fireEvent.click(screen.getByTestId('admin-mobile-nav-trigger'))
+      fireEvent.click(await screen.findByTestId('admin-mobile-nav-item-recharge'))
+      expect(scrollToSpy).not.toHaveBeenCalled()
+
+      // Selecting a different panel inside the mobile drawer resets scroll to top
+      fireEvent.click(screen.getByTestId('admin-mobile-nav-trigger'))
+      fireEvent.click(await screen.findByTestId('admin-mobile-nav-item-merchandising'))
+      expect(screen.getByTestId('merchandising-page-marker')).toBeInTheDocument()
+      expect(scrollToSpy).toHaveBeenCalledTimes(1)
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'auto' })
+    } finally {
+      scrollToSpy.mockRestore()
+      Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+    }
+  })
 })

@@ -152,6 +152,11 @@ interface AppState {
   pointsHistoryOpen: boolean
   /** 全局签到弹窗：顶栏签到胶囊与移动抽屉入口共用 */
   checkinModalOpen: boolean
+  /** 管理后台移动端面板抽屉：页内触发条与灵动岛入口共用 */
+  adminNavAvailable: boolean
+  adminNavDrawerOpen: boolean
+  adminNavDrawerSource: 'inline' | 'island'
+  adminNavHasPending: boolean
   /** BottomTabBar 下滑自动隐藏状态：吸底浮层（如排行榜 MyRankBar）随之联动 */
   tabbarHidden: boolean
   /**
@@ -165,6 +170,9 @@ interface AppState {
   setStoreCategory: (c: string) => void
   setPointsHistoryOpen: (open: boolean) => void
   setCheckinModalOpen: (open: boolean) => void
+  setAdminNavAvailable: (available: boolean) => void
+  setAdminNavDrawerOpen: (open: boolean, source?: 'inline' | 'island') => void
+  setAdminNavHasPending: (hasPending: boolean) => void
   setTabbarHidden: (hidden: boolean) => void
   setOrderAttentionCount: (n: number) => void
   /**
@@ -261,6 +269,10 @@ export const useAppStore = create<AppState>()((set, get) => ({
   storeCategory: '全部',
   pointsHistoryOpen: false,
   checkinModalOpen: false,
+  adminNavAvailable: false,
+  adminNavDrawerOpen: false,
+  adminNavDrawerSource: 'inline',
+  adminNavHasPending: false,
   tabbarHidden: false,
   orderAttentionCount: -1,
   notificationUnreadCount: 0,
@@ -273,6 +285,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setStoreCategory: (c) => set({ storeCategory: c }),
   setPointsHistoryOpen: (open) => set({ pointsHistoryOpen: open }),
   setCheckinModalOpen: (open) => set({ checkinModalOpen: open }),
+  setAdminNavAvailable: (available) => set(
+    available
+      ? { adminNavAvailable: true }
+      : {
+          adminNavAvailable: false,
+          adminNavDrawerOpen: false,
+          adminNavDrawerSource: 'inline',
+          adminNavHasPending: false,
+        },
+  ),
+  setAdminNavDrawerOpen: (open, source) => set((state) => ({
+    adminNavDrawerOpen: open,
+    adminNavDrawerSource: open ? (source ?? 'inline') : (source ?? state.adminNavDrawerSource),
+  })),
+  setAdminNavHasPending: (hasPending) => set({ adminNavHasPending: hasPending }),
   setTabbarHidden: (hidden) => set({ tabbarHidden: hidden }),
   setOrderAttentionCount: (n) => set({ orderAttentionCount: Math.max(0, n) }),
   refreshOrderAttention: async () => {
@@ -545,6 +572,10 @@ useAuthStore.subscribe((authState) => {
     notificationUnreadStatus: 'unknown',
     notificationStreamState: 'disabled',
     checkinModalOpen: false,
+    adminNavAvailable: false,
+    adminNavDrawerOpen: false,
+    adminNavDrawerSource: 'inline',
+    adminNavHasPending: false,
     toasts: [],
     feedbackQueue: [],
     islandNotice: null,

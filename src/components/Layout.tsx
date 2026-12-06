@@ -32,10 +32,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate()
   const location = useLocation()
   const isAdminPage = location.pathname.startsWith('/admin')
+  const isAdminConsoleRoute = /^\/admin\/?$/.test(location.pathname)
+  const adminNavAvailable = useAppStore((s) => s.adminNavAvailable)
   const isProductDetailPage = /^\/product\/[^/]+\/?$/.test(location.pathname)
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
   const searchTriggerRef = useRef<HTMLButtonElement>(null)
+  const adminIslandFocusStolenRef = useRef(false)
   const user = useAuthStore((s) => s.user)
   const storedSessionId = useAuthStore((s) => s.sessionId)
   const accessToken = useAuthStore((s) => s.accessToken)
@@ -193,13 +196,14 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           data-favorite-open={favoriteIslandVisible}
           data-action-open={Boolean(actionNotice) && !islands.obscured}
           data-feedback-open={navbarFeedbackPresent}
+          data-admin-island={isMobileViewport && navCompact && isAdminConsoleRoute && adminNavAvailable ? 'true' : undefined}
           tabIndex={-1}
           className={`navbar-shell chrome-bound ${isMobileViewport ? 't-resize' : ''} pointer-events-auto ${
             isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : 'max-w-7xl'
           } mx-auto flex justify-between items-center relative w-full
           transition-[max-width,border-radius,box-shadow,background-color,border-color] duration-200 ${
             shellChromeMode === 'compact'
-                ? 'max-md:max-w-[18.5rem] max-md:min-h-[42px] max-md:rounded-full max-md:px-3.5 max-md:py-0 max-md:bg-[color-mix(in_srgb,var(--color-surface)_95%,transparent)] max-md:backdrop-blur-2xl max-md:border max-md:border-[var(--color-border)] max-md:shadow-lg'
+                ? `${isAdminConsoleRoute && adminNavAvailable ? 'max-md:max-w-[19.5rem] max-md:px-[10px]' : 'max-md:max-w-[18.5rem] max-md:px-3.5'} max-md:min-h-[42px] max-md:rounded-full max-md:py-0 max-md:bg-[color-mix(in_srgb,var(--color-surface)_95%,transparent)] max-md:backdrop-blur-2xl max-md:border max-md:border-[var(--color-border)] max-md:shadow-lg`
                 : 'px-4 sm:px-6'
           }`}
           style={{
@@ -211,8 +215,36 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <div
           ref={(element) => {
             if (!element) return
-            if (hideNavbarContent || searchBusy) element.setAttribute('inert', '')
-            else element.removeAttribute('inert')
+            const shouldInert = hideNavbarContent || searchBusy
+            const wasInert = element.hasAttribute('inert')
+            if (shouldInert) {
+              if (!wasInert) {
+                const active = document.activeElement
+                const hadAdminIslandFocus = active instanceof HTMLElement
+                  && active.getAttribute('data-testid') === 'admin-island-nav-trigger'
+                element.setAttribute('inert', '')
+                if (hadAdminIslandFocus) {
+                  adminIslandFocusStolenRef.current = true
+                  if (!modalOpen) {
+                    navbarShellRef.current?.focus({ preventScroll: true })
+                  }
+                }
+              }
+            } else if (wasInert) {
+              element.removeAttribute('inert')
+              if (adminIslandFocusStolenRef.current) {
+                adminIslandFocusStolenRef.current = false
+                if (useAppStore.getState().modalDepth === 0 && !useAppStore.getState().adminNavDrawerOpen) {
+                  const active = document.activeElement
+                  if (!active || active === document.body || active === document.documentElement || active === navbarShellRef.current) {
+                    const trigger = element.querySelector<HTMLButtonElement>('[data-testid="admin-island-nav-trigger"]')
+                    if (trigger?.isConnected && !trigger.disabled && !trigger.closest('[hidden], [inert], [aria-hidden="true"]')) {
+                      trigger.focus({ preventScroll: true })
+                    }
+                  }
+                }
+              }
+            }
           }}
           aria-hidden={hideNavbarContent || searchBusy ? true : undefined}
           className={`navbar-default-content flex items-center justify-between w-full ${
