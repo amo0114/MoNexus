@@ -280,3 +280,150 @@ describe('ProductDetailGallery mobile drag-follow and blur-bg optimization', () 
     expect(onMove).toHaveBeenCalledWith(-1)
   })
 })
+
+describe('ProductDetailGallery mobile mixed video+image controls', () => {
+  const originalMatchMedia = window.matchMedia
+  const PROMO_VIDEO = { assetId: 'vid-1', durationMs: 12000, width: 1280, height: 720, hasAudio: true }
+
+  afterEach(() => {
+    Object.defineProperty(window, 'matchMedia', { value: originalMatchMedia, configurable: true, writable: true })
+    vi.restoreAllMocks()
+  })
+
+  it('merges thumbnails and media pager into one compact row on mobile mixed gallery and keeps cover on video thumb', () => {
+    mockMobileMatchMedia(true)
+    const onVideoActiveChange = vi.fn()
+    const onShowImage = vi.fn()
+    const onMove = vi.fn()
+    const onOpenLightbox = vi.fn()
+
+    const { rerender } = render(
+      <ProductDetailGallery
+        productId={42}
+        promoVideo={PROMO_VIDEO}
+        productName="混合媒体商品"
+        images={IMAGES}
+        activeImage={0}
+        videoActive={true}
+        onVideoActiveChange={onVideoActiveChange}
+        onShowImage={onShowImage}
+        onMove={onMove}
+        onOpenLightbox={onOpenLightbox}
+      />,
+    )
+
+    const gallery = screen.getByTestId('product-gallery')
+    expect(gallery).toHaveAttribute('data-has-video', 'true')
+    expect(gallery).toHaveAttribute('data-mobile-mixed', 'true')
+    expect(screen.getByTestId('product-gallery-mobile-controls')).toBeInTheDocument()
+    expect(screen.getByTestId('product-gallery-media-counter')).toHaveTextContent('1 / 4')
+
+    // Video thumbnail renders cover image with play overlay and preserves aria contract
+    const videoThumb = screen.getByTestId('product-gallery-thumb-video')
+    expect(videoThumb).toHaveAttribute('aria-label', '查看商品视频')
+    expect(videoThumb).toHaveAttribute('aria-pressed', 'true')
+    expect(videoThumb.querySelector('img')).toHaveAttribute('src', IMAGES[0])
+
+    // Mobile video player runs in flat mode without blur-2xl or rounded-lg
+    const videoFrame = screen.getByTestId('product-video-player')
+    expect(videoFrame.className).not.toContain('rounded-lg')
+    expect(screen.queryByTestId('product-video-blur-bg')).toBeNull()
+
+    // Single set of prev/next buttons (no internal 44px bar inside video stage)
+    expect(screen.getAllByRole('button', { name: '查看下一项商品媒体' })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: '查看下一项商品媒体' }))
+    expect(onVideoActiveChange).toHaveBeenCalledWith(false)
+    expect(onShowImage).toHaveBeenCalledWith(0)
+
+    // Keyboard navigation on controls pager moves media
+    fireEvent.keyDown(screen.getByTestId('product-gallery-media-pager'), { key: 'ArrowLeft' })
+    expect(onShowImage).toHaveBeenLastCalledWith(2)
+
+    // Switch to image state in mobile mixed mode: counter updates, overlay arrows/pill stay hidden, tap opens lightbox
+    rerender(
+      <ProductDetailGallery
+        productId={42}
+        promoVideo={PROMO_VIDEO}
+        productName="混合媒体商品"
+        images={IMAGES}
+        activeImage={0}
+        videoActive={false}
+        onVideoActiveChange={onVideoActiveChange}
+        onShowImage={onShowImage}
+        onMove={onMove}
+        onOpenLightbox={onOpenLightbox}
+      />,
+    )
+    expect(screen.getByTestId('product-gallery-media-counter')).toHaveTextContent('2 / 4')
+    expect(screen.queryByTestId('product-gallery-prev')).toBeNull()
+    expect(screen.queryByTestId('product-gallery-next')).toBeNull()
+    expect(screen.queryByRole('button', { name: '全屏查看图片' })).toBeNull()
+    fireEvent.click(screen.getByTestId('product-gallery-stage'))
+    expect(onOpenLightbox).toHaveBeenCalledTimes(1)
+  })
+
+  it('omits the entire switcher row when a product has only a single promo video and zero images', () => {
+    mockMobileMatchMedia(true)
+    render(
+      <ProductDetailGallery
+        productId={42}
+        promoVideo={PROMO_VIDEO}
+        productName="纯视频商品"
+        images={[]}
+        activeImage={0}
+        videoActive={true}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={vi.fn()}
+        onOpenLightbox={vi.fn()}
+      />,
+    )
+
+    expect(screen.queryByTestId('product-gallery-mobile-controls')).toBeNull()
+    expect(screen.queryByTestId('product-gallery-thumb-video')).toBeNull()
+    expect(screen.queryByRole('button', { name: '查看下一项商品媒体' })).toBeNull()
+  })
+
+  it('preserves desktop vertical rail, internal video switcher, and image overlays unchanged', () => {
+    mockMobileMatchMedia(false)
+    const { rerender } = render(
+      <ProductDetailGallery
+        productId={42}
+        promoVideo={PROMO_VIDEO}
+        productName="桌面混合商品"
+        images={IMAGES}
+        activeImage={0}
+        videoActive={true}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={vi.fn()}
+        onOpenLightbox={vi.fn()}
+      />,
+    )
+
+    const gallery = screen.getByTestId('product-gallery')
+    expect(gallery).not.toHaveAttribute('data-mobile-mixed')
+    expect(screen.queryByTestId('product-gallery-mobile-controls')).toBeNull()
+    expect(screen.getByRole('button', { name: '查看下一项商品媒体' })).toBeInTheDocument()
+    expect(screen.getByTestId('product-video-player').className).toContain('rounded-lg')
+
+    rerender(
+      <ProductDetailGallery
+        productId={42}
+        promoVideo={PROMO_VIDEO}
+        productName="桌面混合商品"
+        images={IMAGES}
+        activeImage={0}
+        videoActive={false}
+        onVideoActiveChange={vi.fn()}
+        onShowImage={vi.fn()}
+        onMove={vi.fn()}
+        onOpenLightbox={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('product-gallery-prev')).toBeInTheDocument()
+    expect(screen.getByTestId('product-gallery-next')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '全屏查看图片' })).toBeInTheDocument()
+    expect(screen.getByTestId('product-gallery-blur-bg')).toBeInTheDocument()
+  })
+})

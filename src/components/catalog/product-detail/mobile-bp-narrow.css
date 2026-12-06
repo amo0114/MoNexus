@@ -3,7 +3,10 @@
     padding-inline: 14px;
   }
   .pm-overview h1 {
-    font-size: 20px;
+    font-size: 19px;
+  }
+  .pm-price strong {
+    font-size: 22px;
   }
   .pm-card {
     margin-inline: 6px;
@@ -47,10 +50,24 @@
   .pm-bottom-summary {
     padding-inline: 0;
   }
+  .pm-bottom-offer-row {
+    gap: 3px;
+  }
+  .pm-bottom-change-btn {
+    min-width: 40px;
+    padding: 4px 3px;
+  }
+  .pm-bottom-price-row {
+    column-gap: 3px;
+  }
+  .pm-bottom-price {
+    font-size: clamp(11px, 9.6cqi, 14px);
+  }
   .pm-bottom-bar > .pm-bottom-buy {
     font-size: 12px;
     line-height: 1.2;
     padding: 6px 8px;
-    max-width: 92px;
+    max-width: 94px;
+    min-width: 74px;
   }
 }

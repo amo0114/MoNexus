@@ -10,7 +10,7 @@ import {
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
-import { ChevronLeft, ChevronRight, ZoomIn } from 'lucide-react'
+import { ChevronLeft, ChevronRight, Play, ZoomIn } from 'lucide-react'
 import ProductMediaFrame from '../../ui/ProductMediaFrame'
 import { useIsMobileViewport } from '../../../hooks/useMediaQuery'
 
@@ -48,11 +48,27 @@ export default function ProductDetailGallery({
   onOpenLightbox,
 }: ProductDetailGalleryProps) {
   const isMobile = useIsMobileViewport()
+  const hasMultipleImages = images.length > 1
+  const totalMediaCount = (promoVideo ? 1 : 0) + images.length
+  const hasMultipleMedia = totalMediaCount > 1
+  const isMobileMixed = isMobile && Boolean(promoVideo)
+  const currentMediaIndex = promoVideo
+    ? (videoActive ? 1 : Math.min(images.length, activeImage + 1) + 1)
+    : activeImage + 1
 
   function moveMedia(direction: -1 | 1) {
-    if (videoActive && promoVideo) { onVideoActiveChange(false); onShowImage(direction === 1 ? 0 : images.length - 1); return }
-    if (promoVideo && ((activeImage === 0 && direction === -1) || (activeImage === images.length - 1 && direction === 1))) onVideoActiveChange(true)
-    else onMove(direction)
+    if (!hasMultipleMedia) return
+    if (videoActive && promoVideo) {
+      if (images.length === 0) return
+      onVideoActiveChange(false)
+      onShowImage(direction === 1 ? 0 : images.length - 1)
+      return
+    }
+    if (promoVideo && ((activeImage === 0 && direction === -1) || (activeImage === images.length - 1 && direction === 1))) {
+      onVideoActiveChange(true)
+    } else {
+      onMove(direction)
+    }
   }
 
   const stageRef = useRef<HTMLDivElement | null>(null)
@@ -116,9 +132,6 @@ export default function ProductDetailGallery({
     },
     [clearSettleTimer, clearWindowGestureListeners],
   )
-
-  const hasMultipleImages = images.length > 1
-  const hasMultipleMedia = hasMultipleImages || Boolean(promoVideo)
 
   const processPointerMove = useCallback(
     (clientX: number, clientY: number, pointerId: number) => {
@@ -303,57 +316,170 @@ export default function ProductDetailGallery({
     }
   }
 
+  function handleControlsKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!hasMultipleMedia) return
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      event.preventDefault()
+      moveMedia(event.key === 'ArrowRight' ? 1 : -1)
+    }
+  }
+
+  const videoThumbButton = promoVideo ? (
+    <button
+      type="button"
+      data-testid="product-gallery-thumb-video"
+      aria-label="查看商品视频"
+      aria-pressed={videoActive}
+      onClick={() => onVideoActiveChange(true)}
+      className={`w-16 h-12 rounded-lg overflow-hidden shrink-0 cursor-pointer border-2 transition p-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
+        videoActive
+          ? 'border-[var(--color-primary)] ring-2 ring-[var(--color-primary)] shadow-xs'
+          : 'border-[var(--color-border)] opacity-75 hover:opacity-100 bg-[var(--color-surface)]'
+      }`}
+    >
+      <span className="relative block w-full h-full rounded overflow-hidden bg-slate-900">
+        {images[0] && (
+          <img
+            src={images[0]}
+            alt=""
+            aria-hidden="true"
+            className="w-full h-full object-cover"
+            loading="lazy"
+          />
+        )}
+        <span aria-hidden="true" className="absolute inset-0 bg-black/40" />
+        <span aria-hidden="true" className="absolute inset-x-0 top-0 bottom-[13px] flex items-center justify-center">
+          <span className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-black/60 text-white ring-1 ring-white/45">
+            <Play className="w-2.5 h-2.5 ml-0.5 fill-current" />
+          </span>
+        </span>
+        <span aria-hidden="true" className="absolute inset-x-0 bottom-0 bg-black/65 text-center text-[9px] font-medium leading-[13px] text-white/95">
+          视频
+        </span>
+      </span>
+    </button>
+  ) : null
+
+  const imageThumbButtons = images.map((img, i) => (
+    <button
+      key={`${img}-${i}`}
+      type="button"
+      onClick={() => { onVideoActiveChange(false); onShowImage(i) }}
+      data-testid={`product-gallery-thumb-${i}`}
+      aria-label={`查看第 ${i + 1} 张图片`}
+      aria-pressed={!videoActive && i === activeImage}
+      className={`w-16 h-12 rounded-lg overflow-hidden shrink-0 cursor-pointer border-2 transition p-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
+        !videoActive && i === activeImage
+          ? 'border-[var(--color-primary)] ring-2 ring-[var(--color-primary)] shadow-xs'
+          : 'border-[var(--color-border)] opacity-60 hover:opacity-100 bg-[var(--color-surface)]'
+      }`}
+    >
+      <img
+        src={img}
+        alt={`${productName} 图 ${i + 1}`}
+        className="w-full h-full object-cover rounded"
+        loading="lazy"
+      />
+    </button>
+  ))
+
   return (
     <div
       data-testid="product-gallery"
       data-media-kind={videoActive && promoVideo ? 'video' : 'image'}
+      data-has-video={promoVideo ? 'true' : 'false'}
+      data-mobile-mixed={isMobileMixed ? 'true' : undefined}
       className="rounded-2xl overflow-hidden border border-[var(--color-border)] bg-[var(--color-surface)] shadow-xs p-2.5 sm:p-4"
     >
       <div className="flex flex-col sm:flex-row gap-3">
-        {/* Thumbnails rail if multiple images */}
-        {(hasMultipleImages || promoVideo) && (
-          <div className="flex sm:flex-col gap-2 shrink-0 overflow-x-auto sm:overflow-y-auto max-sm:order-2">
-            {promoVideo && <button type="button" data-testid="product-gallery-thumb-video" aria-label="查看商品视频" aria-pressed={videoActive} onClick={() => onVideoActiveChange(true)} className={`w-16 h-12 rounded-lg border-2 shrink-0 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${videoActive ? 'border-[var(--color-primary)]' : 'border-[var(--color-border)] opacity-60 hover:opacity-100'}`}>▶ 视频</button>}
-            {images.map((img, i) => (
-              <button
-                key={`${img}-${i}`}
-                type="button"
-                onClick={() => { onVideoActiveChange(false); onShowImage(i) }}
-                data-testid={`product-gallery-thumb-${i}`}
-                aria-label={`查看第 ${i + 1} 张图片`}
-                aria-pressed={!videoActive && i === activeImage}
-                className={`w-16 h-12 rounded-lg overflow-hidden shrink-0 cursor-pointer border-2 transition p-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] ${
-                  !videoActive && i === activeImage
-                    ? 'border-[var(--color-primary)] ring-2 ring-[var(--color-primary)] shadow-xs'
-                    : 'border-[var(--color-border)] opacity-60 hover:opacity-100 bg-[var(--color-surface)]'
-                }`}
+        {/* Controls / Thumbnails rail when total media > 1 */}
+        {hasMultipleMedia && (
+          isMobileMixed ? (
+            <div
+              data-testid="product-gallery-mobile-controls"
+              className="pm-gallery-mixed-bar flex items-center justify-between gap-2 min-w-0 order-2"
+              onKeyDown={handleControlsKeyDown}
+            >
+              <div className="pm-gallery-mixed-thumbs flex items-center gap-1.5 flex-1 min-w-0 overflow-x-auto">
+                {videoThumbButton}
+                {imageThumbButtons}
+              </div>
+              <div
+                role="group"
+                aria-label="商品媒体切换"
+                tabIndex={0}
+                data-testid="product-gallery-media-pager"
+                className="pm-gallery-media-pager shrink-0 inline-flex items-center gap-0.5 rounded-full border border-[var(--color-border)] bg-[var(--color-background)] px-1 py-0.5 text-xs text-[var(--color-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
               >
-                <img
-                  src={img}
-                  alt={`${productName} 图 ${i + 1}`}
-                  className="w-full h-full object-cover rounded"
-                  loading="lazy"
-                />
-              </button>
-            ))}
-          </div>
+                <button
+                  type="button"
+                  aria-label="查看上一项商品媒体"
+                  onClick={() => moveMedia(-1)}
+                  className="inline-flex h-8 w-7 items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+                >
+                  <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                </button>
+                <span
+                  data-testid="product-gallery-media-counter"
+                  className="px-1 font-mono text-[11px] tabular-nums text-[var(--color-text-muted)] select-none"
+                >
+                  {currentMediaIndex} / {totalMediaCount}
+                </span>
+                <button
+                  type="button"
+                  aria-label="查看下一项商品媒体"
+                  onClick={() => moveMedia(1)}
+                  className="inline-flex h-8 w-7 items-center justify-center rounded-full text-[var(--color-text)] hover:bg-[var(--color-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+                >
+                  <ChevronRight className="w-4 h-4" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="flex sm:flex-col gap-2 shrink-0 overflow-x-auto sm:overflow-y-auto max-sm:order-2">
+              {videoThumbButton}
+              {imageThumbButtons}
+            </div>
+          )
         )}
 
         {/* Balanced Aspect Container for Contain Frame */}
-        <div className="flex-1 aspect-[16/10] sm:aspect-[4/3] max-h-[280px] sm:max-h-[400px] rounded-xl bg-[color-mix(in_srgb,var(--color-image-placeholder)_50%,transparent)] overflow-hidden relative select-none">
-          {videoActive && promoVideo && productId ? <div className="flex flex-col h-full">
-            <div className="flex-1 min-h-0"><ProductVideoPlayer autoPlay assetId={promoVideo.assetId} productId={productId} cover={images[0]} /></div>
-            <div role="group" aria-label="商品媒体切换" tabIndex={0} className="flex shrink-0 min-h-11 items-center justify-between text-xs px-3" onKeyDown={event => {
-              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); moveMedia(event.key === 'ArrowRight' ? 1 : -1) }
-            }}>
-              <button type="button" aria-label="查看上一项商品媒体" onClick={() => moveMedia(-1)}>‹ 上一项</button>
-              <span>视频 · 1 / {images.length + 1}</span>
-              <button type="button" aria-label="查看下一项商品媒体" onClick={() => moveMedia(1)}>下一项 ›</button>
-            </div>
-          </div> : <ProductMediaFrame
+        <div
+          className={
+            isMobileMixed
+              ? 'flex-1 aspect-[16/10] max-h-none rounded-none bg-[color-mix(in_srgb,var(--color-image-placeholder)_50%,transparent)] overflow-hidden relative select-none'
+              : 'flex-1 aspect-[16/10] sm:aspect-[4/3] max-h-[280px] sm:max-h-[400px] rounded-xl bg-[color-mix(in_srgb,var(--color-image-placeholder)_50%,transparent)] overflow-hidden relative select-none'
+          }
+        >
+          {videoActive && promoVideo && productId ? (
+            isMobileMixed ? (
+              <div className="h-full w-full">
+                <ProductVideoPlayer autoPlay mobileFlat assetId={promoVideo.assetId} productId={productId} cover={images[0]} />
+              </div>
+            ) : (
+              <div className="flex flex-col h-full">
+                <div className="flex-1 min-h-0">
+                  <ProductVideoPlayer autoPlay assetId={promoVideo.assetId} productId={productId} cover={images[0]} />
+                </div>
+                {hasMultipleMedia && (
+                  <div
+                    role="group"
+                    aria-label="商品媒体切换"
+                    tabIndex={0}
+                    className="flex shrink-0 min-h-11 items-center justify-between text-xs px-3"
+                    onKeyDown={handleControlsKeyDown}
+                  >
+                    <button type="button" aria-label="查看上一项商品媒体" onClick={() => moveMedia(-1)}>‹ 上一项</button>
+                    <span>视频 · 1 / {totalMediaCount}</span>
+                    <button type="button" aria-label="查看下一项商品媒体" onClick={() => moveMedia(1)}>下一项 ›</button>
+                  </div>
+                )}
+              </div>
+            )
+          ) : <ProductMediaFrame
             src={images.length > 0 ? (images[activeImage] ?? images[0]) : undefined}
             alt={productName}
-            frameClassName="w-full h-full aspect-[16/10] sm:aspect-[4/3]"
+            frameClassName={isMobileMixed ? 'w-full h-full aspect-[16/10]' : 'w-full h-full aspect-[16/10] sm:aspect-[4/3]'}
             className="shrink-0 touch-pan-y select-none w-full h-full"
             fit="contain"
             imageProps={{
@@ -381,7 +507,9 @@ export default function ProductDetailGallery({
               aria-label={
                 hasMultipleImages
                   ? `商品图片，当前第 ${activeImage + 1} 张，共 ${images.length} 张。点击查看全图；可左右拖动或使用方向键切换。`
-                  : '商品图片，点击查看全图'
+                  : hasMultipleMedia
+                    ? '商品图片，点击查看全图；可左右拖动或使用方向键切换。'
+                    : '商品图片，点击查看全图'
               }
               tabIndex={0}
               onKeyDown={handleKeyDown}
@@ -394,7 +522,7 @@ export default function ProductDetailGallery({
               data-testid="product-gallery-stage"
               className="absolute inset-0 z-[2] cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-inset"
             >
-              {hasMultipleMedia && (
+              {hasMultipleMedia && !isMobileMixed && (
                 <>
                   <button
                     type="button"
@@ -424,24 +552,26 @@ export default function ProductDetailGallery({
               )}
 
               {/* Component-rendered Page Indicator & Lightbox Button */}
-              <div className="absolute bottom-3 right-3 z-20 px-2.5 py-1 rounded-lg bg-[var(--color-surface)] backdrop-blur border border-[var(--color-border)] text-xs text-[var(--color-text)] flex items-center gap-2 shadow-sm font-mono pointer-events-auto">
-                {hasMultipleImages && (
-                  <span>
-                    {activeImage + 1} / {images.length}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    onOpenLightbox()
-                  }}
-                  aria-label="全屏查看图片"
-                  className="text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
-                >
-                  <ZoomIn className="w-3.5 h-3.5" />
-                </button>
-              </div>
+              {!isMobileMixed && (
+                <div className="absolute bottom-3 right-3 z-20 px-2.5 py-1 rounded-lg bg-[var(--color-surface)] backdrop-blur border border-[var(--color-border)] text-xs text-[var(--color-text)] flex items-center gap-2 shadow-sm font-mono pointer-events-auto">
+                  {hasMultipleImages && (
+                    <span>
+                      {activeImage + 1} / {images.length}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      onOpenLightbox()
+                    }}
+                    aria-label="全屏查看图片"
+                    className="text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
+                  >
+                    <ZoomIn className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
             </div>
           </ProductMediaFrame>}
         </div>

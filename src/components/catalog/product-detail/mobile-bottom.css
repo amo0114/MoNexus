@@ -90,12 +90,12 @@
     display: flex;
     flex-direction: column;
     justify-content: center;
-    padding-inline: 2px;
+    padding: 3px 2px;
   }
   .pm-bottom-offer-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
     min-width: 0;
   }
   .pm-bottom-offer-name {
@@ -111,16 +111,24 @@
   .pm-bottom-change-btn {
     display: inline-flex;
     align-items: center;
+    justify-content: center;
     gap: 1px;
     font-size: 11px;
     font-weight: 500;
+    line-height: 1.2;
     color: var(--color-primary);
     background: transparent;
     border: none;
-    padding: 1px 3px;
-    border-radius: 4px;
+    min-width: 44px;
+    min-height: 28px;
+    padding: 4px 5px;
+    margin: -3px -2px -3px 0;
+    border-radius: 6px;
     cursor: pointer;
     flex-shrink: 0;
+  }
+  .pm-bottom-change-btn:active {
+    background: var(--color-primary-tint);
   }
   .pm-bottom-change-btn:hover {
     text-decoration: underline;
@@ -130,9 +138,9 @@
     flex-wrap: wrap;
     align-items: baseline;
     column-gap: 4px;
-    row-gap: 0;
+    row-gap: 1px;
     min-width: 0;
-    margin-top: 1px;
+    margin-top: 2px;
   }
   .pm-bottom-price {
     font-size: clamp(10.5px, 9.4cqi, 15px);

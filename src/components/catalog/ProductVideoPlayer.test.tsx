@@ -150,4 +150,53 @@ describe('private product video lifecycle', () => {
     expect(show).toHaveBeenCalledWith(0)
     expect(screen.queryByLabelText('商品展示视频')).toBeNull()
   })
+
+  it('falls back video poster to cover, holds crisp cover until first frame is ready, and resets on renewal', async () => {
+    vi.mocked(getProductVideoPlayback)
+      .mockResolvedValueOnce({ ...ticket, posterUrl: '', expiresAt: '2000-01-01' })
+      .mockResolvedValueOnce({ ...ticket, playbackUrl: '/renewed-video', posterUrl: '/renewed-poster' })
+    const { container } = render(<ProductVideoPlayer autoPlay productId={1} assetId="asset" cover="/fallback-cover.png" />)
+    await waitFor(() => expect(container.querySelector('video')).toHaveAttribute('src', '/private-video'))
+    const firstVideo = container.querySelector('video')!
+    expect(firstVideo).toHaveAttribute('poster', '/fallback-cover.png')
+    expect(firstVideo).toHaveAttribute('preload', 'none')
+    // Cover overlay stays mounted while waiting for first decoded frame
+    expect(screen.getByTestId('product-video-cover')).toHaveAttribute('src', '/fallback-cover.png')
+
+    // Premature playing event with readyState < 2 does not dismiss the cover overlay
+    Object.defineProperty(firstVideo, 'readyState', { configurable: true, value: 1 })
+    fireEvent.playing(firstVideo)
+    expect(screen.getByTestId('product-video-cover')).toBeInTheDocument()
+
+    // Once readyState >= 2 on playing, cover overlay clears cleanly
+    Object.defineProperty(firstVideo, 'readyState', { configurable: true, value: 2 })
+    fireEvent.playing(firstVideo)
+    expect(screen.queryByTestId('product-video-cover')).toBeNull()
+
+    // Expired ticket renewal resets cover overlay until the renewed video emits loadeddata
+    fireEvent.error(firstVideo)
+    await waitFor(() => expect(container.querySelector('video')).toHaveAttribute('src', '/renewed-video'))
+    const renewedVideo = container.querySelector('video')!
+    expect(renewedVideo).toHaveAttribute('poster', '/renewed-poster')
+    expect(screen.getByTestId('product-video-cover')).toHaveAttribute('src', '/renewed-poster')
+    fireEvent.loadedData(renewedVideo)
+    expect(screen.queryByTestId('product-video-cover')).toBeNull()
+  })
+
+  it('omits blur-2xl backdrop and rounded-lg only in mobileFlat mode while keeping preload="none"', async () => {
+    vi.mocked(getProductVideoPlayback).mockResolvedValue(ticket)
+    const { container, unmount } = render(<ProductVideoPlayer autoPlay mobileFlat productId={1} assetId="asset" cover="/cover.png" />)
+    await waitFor(() => expect(container.querySelector('video')).toHaveAttribute('src', '/private-video'))
+    const flatFrame = screen.getByTestId('product-video-player')
+    expect(flatFrame.className).not.toContain('rounded-lg')
+    expect(screen.queryByTestId('product-video-blur-bg')).toBeNull()
+    expect(container.querySelector('video')).toHaveAttribute('preload', 'none')
+    unmount()
+
+    render(<ProductVideoPlayer autoPlay productId={1} assetId="asset" cover="/cover.png" />)
+    await screen.findByLabelText('商品展示视频')
+    const defaultFrame = screen.getByTestId('product-video-player')
+    expect(defaultFrame.className).toContain('rounded-lg')
+    expect(screen.getByTestId('product-video-blur-bg')).toBeInTheDocument()
+  })
 })

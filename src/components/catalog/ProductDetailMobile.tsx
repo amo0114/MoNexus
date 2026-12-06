@@ -7,7 +7,6 @@ import StarRating from '../ui/StarRating'
 import MerchantSupportModal from './MerchantSupportModal'
 import { isOfferSoldOut } from './ProductOfferSelector'
 import { useProductFavorite } from '../../hooks/useProductFavorite'
-import FavoriteHeartButton from './FavoriteHeartButton'
 import MobileOfferPanel from './productDetail/mobile/MobileOfferPanel'
 import MobileMerchantSection from './productDetail/mobile/MobileMerchantSection'
 import MobileDetailContent from './productDetail/mobile/MobileDetailContent'
@@ -179,7 +178,7 @@ export default function ProductDetailMobile({
   return (
     <div className="pm-detail" data-testid="product-mobile" ref={rootRef}>
       <section className="pm-opening">
-        <div className="pm-gallery">
+        <div className="pm-gallery" data-has-video={product.promoVideo ? 'true' : undefined}>
           {gallery}
           <div className="pm-gallery-tools">
             <button
@@ -193,44 +192,47 @@ export default function ProductDetailMobile({
             </button>
             <div className="pm-gallery-actions">
               {share}
-              <FavoriteHeartButton
-                favorite={favorite}
-                onClick={toggleFavorite}
-                size={20}
-                ariaLabel={favorite ? '取消收藏' : '收藏商品'}
-              />
             </div>
           </div>
         </div>
         <div className="pm-overview">
           <h1>{product.name}</h1>
-          <div className="pm-badges">
-            <span>{product.type}</span>
+          <div className="pm-price-block">
+            <div className="pm-price" data-testid="mobile-price">
+              <strong>{money(price)}</strong>
+              {originalPrice != null && originalPrice > price && <del>{money(originalPrice)}</del>}
+              {offers.length > 1 && <span>{activeOffer?.name || '暂无可售套餐'}</span>}
+            </div>
+            <p className="pm-stock" data-testid="product-stock">
+              <i
+                data-soldout={soldOut}
+                data-pending={!!activeOffer && readAvailabilityStatus(activeOffer) === 'unknown'}
+              />
+              {stockText(soldOut, stockTitle, stockLabel)}
+            </p>
           </div>
-          <button className="pm-rating" data-testid="rating-summary" onClick={() => goToSection('reviews')}>
-            {(product.ratingCount ?? 0) > 0 && (
-              <>
-                <StarRating value={product.ratingAvg ?? 0} />
-                <strong>{(product.ratingAvg ?? 0).toFixed(1)}</strong>
-                <span>（{(product.ratingCount ?? 0).toLocaleString()} 条评价）</span>
-                <i />
-              </>
-            )}
-            <span>已售 {(product.sales ?? 0).toLocaleString()}</span>
-          </button>
-          <p className="pm-description">{product.description}</p>
-          <div className="pm-price" data-testid="mobile-price">
-            <strong>{money(price)}</strong>
-            {originalPrice != null && originalPrice > price && <del>{money(originalPrice)}</del>}
-            {offers.length > 1 && <span>{activeOffer?.name || '暂无可售套餐'}</span>}
+          <div className="pm-meta-row">
+            <div className="pm-badges">
+              <span>{product.type}</span>
+            </div>
+            <button
+              type="button"
+              className="pm-rating"
+              data-testid="rating-summary"
+              onClick={() => goToSection('reviews')}
+            >
+              {(product.ratingCount ?? 0) > 0 && (
+                <>
+                  <StarRating value={product.ratingAvg ?? 0} />
+                  <strong>{(product.ratingAvg ?? 0).toFixed(1)}</strong>
+                  <span>({(product.ratingCount ?? 0).toLocaleString()} 条评价)</span>
+                  <i />
+                </>
+              )}
+              <span>已售 {(product.sales ?? 0).toLocaleString()}</span>
+            </button>
           </div>
-          <p className="pm-stock" data-testid="product-stock">
-            <i
-              data-soldout={soldOut}
-              data-pending={!!activeOffer && readAvailabilityStatus(activeOffer) === 'unknown'}
-            />
-            {stockText(soldOut, stockTitle, stockLabel)}
-          </p>
+          {product.description ? <p className="pm-description">{product.description}</p> : null}
         </div>
       </section>
 

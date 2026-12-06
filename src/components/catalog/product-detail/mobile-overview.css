@@ -1,9 +1,69 @@
 @media (max-width: 767px) {
-  .pm-badges {
+  .pm-price-block {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--color-primary-tint);
+    border: 1px solid var(--color-primary-border-subtle, var(--color-border));
+  }
+  .pm-price {
     display: flex;
-    gap: 7px;
     flex-wrap: wrap;
-    margin: 10px 0 11px;
+    align-items: baseline;
+    gap: 4px 8px;
+  }
+  .pm-price strong {
+    color: var(--pm-price);
+    font-size: 24px;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+  }
+  .pm-price del {
+    font-size: 12px;
+    color: var(--pm-muted);
+  }
+  .pm-price > span {
+    font-size: 11px;
+    color: var(--pm-muted);
+    margin-left: auto;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+  .pm-stock {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 5px;
+    padding-inline: 0;
+    color: var(--pm-muted);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .pm-stock i {
+    width: 7px;
+    height: 7px;
+    flex-shrink: 0;
+    border-radius: 50%;
+    background: var(--color-success);
+  }
+  .pm-stock i[data-soldout='true'],
+  .pm-stock i[data-pending='true'] {
+    background: var(--color-text-muted);
+  }
+  .pm-meta-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    margin-top: 8px;
+    min-width: 0;
+  }
+  .pm-badges {
+    display: inline-flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin: 0;
+    flex-shrink: 0;
   }
   .pm-badges span {
     font-size: 10px;
@@ -18,14 +78,15 @@
     color: var(--pm-muted);
   }
   .pm-rating {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     flex-wrap: wrap;
     text-align: left;
     font-size: 11px;
     color: var(--pm-muted);
     min-height: 28px;
+    min-width: 0;
   }
   .pm-rating strong {
     font-weight: 500;
@@ -48,54 +109,10 @@
   }
   .pm-overview .pm-description {
     font-size: 13px;
-    line-height: 1.85;
+    line-height: 1.65;
     color: var(--pm-muted);
-    margin-top: 10px;
-  }
-  .pm-price {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 10px;
-    padding: 17px 13px;
-    border-radius: 8px;
-    background: var(--color-primary-tint);
-    border: 1px solid var(--color-primary-border-subtle, var(--color-border));
-    margin-top: 16px;
-  }
-  .pm-price strong {
-    color: var(--pm-price);
-    font-size: 26px;
-    line-height: 1.2;
-    font-variant-numeric: tabular-nums;
-  }
-  .pm-price del {
-    font-size: 12px;
-    color: var(--pm-muted);
-  }
-  .pm-price > span {
-    font-size: 11px;
-    color: var(--pm-muted);
-    margin-left: auto;
-  }
-  .pm-stock {
-    display: flex;
-    align-items: center;
-    gap: 7px;
-    margin-top: 12px;
-    padding-inline: 4px;
-    color: var(--pm-muted);
-    font-size: 12px;
-  }
-  .pm-stock i {
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: var(--color-success);
-  }
-  .pm-stock i[data-soldout='true'],
-  .pm-stock i[data-pending='true'] {
-    background: var(--color-text-muted);
+    margin-top: 8px;
+    overflow-wrap: anywhere;
   }
   .pm-card {
     margin: 10px 10px 0;

@@ -53,7 +53,15 @@ function apiPath(path: string) {
   return `/api${path}`
 }
 
-async function openGallery(page: Page, withVideo = false) {
+async function openGallery(
+  page: Page,
+  withVideo = false,
+  options?: {
+    productOverrides?: Record<string, unknown>
+    profileOverrides?: Record<string, unknown>
+  },
+) {
+  const effectiveProfile = { ...profile, ...options?.profileOverrides }
   await page.addInitScript(({ authenticatedProfile, accessToken }) => {
     localStorage.setItem('monexus-auth', JSON.stringify({
       state: {
@@ -63,12 +71,12 @@ async function openGallery(page: Page, withVideo = false) {
       },
       version: 0,
     }))
-  }, { authenticatedProfile: profile, accessToken: createMockAccessToken(profile) })
+  }, { authenticatedProfile: effectiveProfile, accessToken: createMockAccessToken(effectiveProfile) })
 
   await page.route(url => url.pathname.startsWith('/api/'), async (route: Route) => {
     const path = new URL(route.request().url()).pathname
     if (path === apiPath('/auth/me')) {
-      await route.fulfill({ json: profile })
+      await route.fulfill({ json: effectiveProfile })
     } else if (path === apiPath('/config/registry')) {
       await route.fulfill({ json: registry })
     } else if (path === apiPath('/product-templates')) {
@@ -103,7 +111,10 @@ async function openGallery(page: Page, withVideo = false) {
     } else if (path === apiPath('/products/4242/video-playback')) {
       await route.fulfill({ json: { videoAssetId: 'gallery-video', playbackUrl: '/gallery-fixture.mp4', posterUrl: images[0], expiresAt: new Date(Date.now() + 180_000).toISOString() } })
     } else if (path === apiPath('/products/4242')) {
-      await route.fulfill({ json: withVideo ? { ...product, promoVideo: { assetId: 'gallery-video', durationMs: 1000, width: 320, height: 240, hasAudio: true } } : product })
+      const base = withVideo
+        ? { ...product, promoVideo: { assetId: 'gallery-video', durationMs: 1000, width: 320, height: 240, hasAudio: true } }
+        : product
+      await route.fulfill({ json: { ...base, ...options?.productOverrides } })
     } else if (path === apiPath('/products/4242/reviews')) {
       await route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 10 } })
     } else if (path === apiPath('/products/4242/recommendations')) {
@@ -248,4 +259,155 @@ test('video starts without a click and leaves native controls accessible across 
     await expect(video).toHaveCount(0)
     expect(ticketRequests).toBe(beforeResize)
   }
+})
+
+test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', () => {
+  test('390x844 mixed gallery keeps zero vertical jump, deduplicates favorite, and exposes price/stock/desc above buy bar', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await openGallery(page, true, {
+      productOverrides: {
+        name: '极速云专线节点高可用订阅版',
+        description: '稳定低延迟多地区节点接入，支持全平台客户端自动配置与即时交付。',
+        ratingAvg: 4.9,
+        ratingCount: 38,
+        sales: 256,
+        offers: [
+          { id: 501, name: '月付标准版', price: 120, originalPrice: 150, status: 'active', stockMode: 'limited', stock: 18 },
+          { id: 502, name: '季付尊享版', price: 320, originalPrice: 450, status: 'active', stockMode: 'limited', stock: 9 },
+        ],
+      },
+    })
+
+    const video = page.getByLabel('商品展示视频')
+    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.currentTime)).toBeGreaterThan(0)
+    await expect(page.getByTestId('product-video-blur-bg')).toHaveCount(0)
+    await expect(page.getByTestId('product-video-player')).toHaveCSS('border-radius', '0px')
+
+    // Top tools stay strictly above video and have no duplicate favorite heart
+    const tools = page.locator('.pm-gallery-tools')
+    const toolsBox = (await tools.boundingBox())!
+    const videoBox = (await video.boundingBox())!
+    expect(toolsBox.y + toolsBox.height).toBeLessThanOrEqual(videoBox.y + 1)
+    expect(toolsBox.height).toBeLessThanOrEqual(49)
+    await expect(tools.getByRole('button', { name: /收藏/ })).toHaveCount(0)
+    await expect(page.getByTestId('mobile-buy-bar').getByRole('button', { name: /收藏/ })).toHaveCount(1)
+
+    // First-screen hierarchy: price, stock, rating, and description start fit above fixed buy bar
+    const buyBarBox = (await page.getByTestId('mobile-buy-bar').boundingBox())!
+    const heading = page.locator('.pm-overview h1')
+    const h1Before = (await heading.boundingBox())!
+    const priceBox = (await page.getByTestId('mobile-price').boundingBox())!
+    const stockBox = (await page.getByTestId('product-stock').boundingBox())!
+    const ratingBox = (await page.getByTestId('rating-summary').boundingBox())!
+    const descBox = (await page.locator('.pm-description').boundingBox())!
+
+    expect(priceBox.y).toBeGreaterThan(h1Before.y)
+    expect(stockBox.y).toBeGreaterThan(priceBox.y)
+    expect(ratingBox.y).toBeGreaterThan(stockBox.y)
+    expect(descBox.y).toBeGreaterThan(ratingBox.y)
+    expect(priceBox.y + priceBox.height).toBeLessThanOrEqual(buyBarBox.y)
+    expect(stockBox.y + stockBox.height).toBeLessThanOrEqual(buyBarBox.y)
+    expect(ratingBox.y + ratingBox.height).toBeLessThanOrEqual(buyBarBox.y)
+    expect(descBox.y + 18).toBeLessThanOrEqual(buyBarBox.y)
+
+    // Single merged control row: switch video -> image -> video with zero h1 y-coordinate shift
+    await expect(page.getByTestId('product-gallery-media-counter')).toHaveText('1 / 4')
+    await page.getByRole('button', { name: '查看下一项商品媒体' }).click()
+    await expect(page.getByTestId('product-gallery-main')).toBeVisible()
+    await expect(page.getByTestId('product-gallery-media-counter')).toHaveText('2 / 4')
+    await expect(page.getByTestId('product-gallery-prev')).toHaveCount(0)
+    await expect(page.getByTestId('product-gallery-next')).toHaveCount(0)
+
+    const h1OnImage = (await heading.boundingBox())!
+    expect(Math.abs(h1OnImage.y - h1Before.y)).toBeLessThanOrEqual(0.5)
+
+    // Tap image opens lightbox, Esc closes
+    await page.getByTestId('product-gallery-stage').click({ position: { x: 60, y: 60 } })
+    await expect(page.getByTestId('product-image-lightbox')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('product-image-lightbox')).toHaveCount(0)
+    await expect(page.locator('.modal-overlay')).toHaveCount(0)
+
+    // Switch back to video via video thumbnail and verify zero vertical shift
+    await page.getByTestId('product-gallery-thumb-video').click()
+    await expect(page.getByLabel('商品展示视频')).toBeVisible()
+    const h1BackVideo = (await heading.boundingBox())!
+    expect(Math.abs(h1BackVideo.y - h1Before.y)).toBeLessThanOrEqual(0.5)
+
+    // Zero horizontal overflow
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(overflow).toBeLessThanOrEqual(0)
+  })
+
+  test('320px narrow viewport handles long titles, high price shortfall, change-offer hit area, and sold-out state without overflow', async ({ page }) => {
+    await page.setViewportSize({ width: 320, height: 667 })
+    await openGallery(page, true, {
+      profileOverrides: { points: 800 },
+      productOverrides: {
+        name: '超长商品名称用于验证320px窄屏自动换行且绝不出现横向滚动溢出问题测试',
+        description: '窄屏可读性与首屏余量验证描述文本。',
+        ratingAvg: 4.7,
+        ratingCount: 128,
+        sales: 9999,
+        offers: [
+          { id: 601, name: '企业年度尊享超长规格旗舰套餐版本', price: 12880, originalPrice: 15880, status: 'active', stockMode: 'limited', stock: 3 },
+          { id: 602, name: '已售罄测试规格', price: 999, status: 'sold_out', stockMode: 'limited', stock: 0 },
+        ],
+      },
+    })
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(overflow).toBeLessThanOrEqual(0)
+
+    const buyBar = page.getByTestId('mobile-buy-bar')
+    const buyBarBox = (await buyBar.boundingBox())!
+    expect(buyBarBox.width).toBeLessThanOrEqual(320)
+
+    const changeBtn = buyBar.getByRole('button', { name: '更换套餐' })
+    const changeBox = (await changeBtn.boundingBox())!
+    expect(changeBox.height).toBeGreaterThanOrEqual(28)
+    expect(changeBox.width).toBeGreaterThanOrEqual(40)
+
+    const ctaBox = (await page.getByTestId('mobile-buy-bar-cta').boundingBox())!
+    expect(ctaBox.x + ctaBox.width).toBeLessThanOrEqual(320)
+    await expect(buyBar.getByTestId('product-points-shortfall')).toBeVisible()
+
+    // Open SKU sheet, close via Escape, and confirm focus returns to change-offer button
+    await changeBtn.click()
+    await expect(page.getByTestId('mobile-sku-sheet-list')).toBeVisible()
+    await expect(page.getByTestId('mobile-sku-sheet-option-602')).toBeDisabled()
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('mobile-sku-sheet-list')).toHaveCount(0)
+    await expect(changeBtn).toBeFocused()
+  })
+
+  test('crossing 767/768px and 1023/1024px breakpoints preserves media selection with zero desktop/tablet regression', async ({ page }) => {
+    await page.setViewportSize({ width: 767, height: 900 })
+    await openGallery(page, true)
+    await expect(page.getByTestId('product-gallery')).toHaveAttribute('data-mobile-mixed', 'true')
+    await expect(page.getByTestId('product-gallery-mobile-controls')).toBeVisible()
+    await expect(page.getByTestId('product-video-blur-bg')).toHaveCount(0)
+
+    // Cross into tablet (768px)
+    await page.setViewportSize({ width: 768, height: 900 })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(page.getByTestId('product-gallery')).not.toHaveAttribute('data-mobile-mixed', 'true')
+    await expect(page.getByTestId('product-gallery-mobile-controls')).toHaveCount(0)
+    await expect(page.getByTestId('product-video-blur-bg')).toBeVisible()
+
+    // Cross into desktop (1024px)
+    await page.setViewportSize({ width: 1024, height: 900 })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(page.getByTestId('product-gallery')).not.toHaveAttribute('data-mobile-mixed', 'true')
+    await expect(page.getByTestId('product-video-blur-bg')).toBeVisible()
+    await expect(page.getByTestId('product-gallery')).toHaveAttribute('data-media-kind', 'video')
+
+    // Return to mobile (767px)
+    await page.setViewportSize({ width: 767, height: 900 })
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    await expect(page.getByTestId('product-gallery')).toHaveAttribute('data-mobile-mixed', 'true')
+    await expect(page.getByTestId('product-gallery-mobile-controls')).toBeVisible()
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
+    expect(overflow).toBeLessThanOrEqual(0)
+  })
 })
