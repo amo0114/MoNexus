@@ -24,13 +24,14 @@ import {
   ScanSearch,
   Headset,
   ChevronDown,
-  Menu,
+  ChevronsUpDown,
   X,
 } from 'lucide-react'
 import { assignRef, DialogFeedbackContent, DialogOverlay, DialogPortal } from '../ui/Dialog'
 import CountBadge from '../ui/CountBadge'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
+import { useAppStore } from '../../stores/appStore'
 import {
   useSheetEntranceInterrupt,
   useSheetSwipeDismiss,
@@ -153,6 +154,7 @@ interface AdminNavProps {
 interface AdminNavDrawerSurfaceProps {
   open: boolean
   onClose: () => void
+  onCloseAutoFocus?: (event: Event) => void
   groups: AdminNavGroup[]
   activeTab: AdminTab
   onTabChange: (tab: AdminTab) => void
@@ -161,7 +163,7 @@ interface AdminNavDrawerSurfaceProps {
 
 const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfaceProps>(
   (
-    { open, onClose, groups, activeTab, onTabChange, badges, ...rest },
+    { open, onClose, onCloseAutoFocus, groups, activeTab, onTabChange, badges, ...rest },
     forwardedRef,
   ) => {
 
@@ -235,6 +237,7 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
         onPointerDownOutside={() => {
           if (exitModeRef.current === 'sheet') entranceInterrupt.sampleBeforeDismiss()
         }}
+        onCloseAutoFocus={onCloseAutoFocus}
         onAnimationStart={entranceInterrupt.handleAnimationStart}
         onAnimationEnd={entranceInterrupt.handleAnimationEnd}
         className="max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards] fixed inset-x-0 bottom-0 max-h-[92dvh] z-50 flex flex-col bg-[var(--color-background)] border-t border-[var(--color-border)] rounded-t-2xl shadow-2xl focus-visible:outline-none overflow-hidden pb-[calc(1rem+var(--safe-bottom))]"
@@ -318,6 +321,40 @@ const AdminNavDrawerSurface = forwardRef<HTMLDivElement, AdminNavDrawerSurfacePr
 )
 AdminNavDrawerSurface.displayName = 'AdminNavDrawerSurface'
 
+function isElementVisibleInDom(el: HTMLElement | null): el is HTMLElement {
+  if (!el?.isConnected) return false
+  if ('disabled' in el && (el as HTMLButtonElement).disabled) return false
+  if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return false
+  let node: HTMLElement | null = el
+  while (node && node !== document.body) {
+    const style = getComputedStyle(node)
+    if (style.display === 'none' || style.visibility === 'hidden') return false
+    node = node.parentElement
+  }
+  return true
+}
+
+function isElementInViewport(el: HTMLElement): boolean {
+  const rect = el.getBoundingClientRect()
+  // In jsdom (no layout engine), unmocked rects are 0x0; enforce viewport bounds
+  // whenever real layout dimensions exist.
+  if (rect.width === 0 && rect.height === 0) return true
+  return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth
+}
+
+function revealInDesktopNavScroller(el: HTMLElement) {
+  const scroller = el.closest<HTMLElement>('nav[aria-label="管理后台导航"]')
+  if (!scroller) return
+  const elRect = el.getBoundingClientRect()
+  const scrollerRect = scroller.getBoundingClientRect()
+  if (elRect.height === 0 || scrollerRect.height === 0) return
+  if (elRect.top < scrollerRect.top) {
+    scroller.scrollTop -= scrollerRect.top - elRect.top + 8
+  } else if (elRect.bottom > scrollerRect.bottom) {
+    scroller.scrollTop += elRect.bottom - scrollerRect.bottom + 8
+  }
+}
+
 export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badges }: AdminNavProps) {
   const groups = ADMIN_NAV_GROUPS
     .map((g) => ({ ...g, items: g.items.filter((item) => (isTabAvailable ? isTabAvailable(item.id) : !item.gated)) }))
@@ -326,8 +363,193 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
   const [expandedGroups, setExpandedGroups] = useState<Set<string>>(
     () => new Set(ADMIN_NAV_GROUPS.map((g) => g.id)),
   )
-  const [mobileOpen, setMobileOpen] = useState(false)
-  const closeMobileNav = useCallback(() => setMobileOpen(false), [])
+  const mobileOpen = useAppStore((s) => s.adminNavDrawerOpen)
+  const setAdminNavAvailable = useAppStore((s) => s.setAdminNavAvailable)
+  const setAdminNavDrawerOpen = useAppStore((s) => s.setAdminNavDrawerOpen)
+  const setAdminNavHasPending = useAppStore((s) => s.setAdminNavHasPending)
+  const modalDepth = useAppStore((s) => s.modalDepth)
+
+  const inlineTriggerRef = useRef<HTMLButtonElement>(null)
+  const activeTabRef = useRef(activeTab)
+  activeTabRef.current = activeTab
+  const tabSwitchedDuringOpenRef = useRef(false)
+  const pendingFocusRestoreRef = useRef<'island' | 'inline' | 'desktop' | null>(null)
+  const inertObserverRef = useRef<MutationObserver | null>(null)
+  const [focusRestoreTick, setFocusRestoreTick] = useState(0)
+
+  const hasPending = groups.some((group) =>
+    group.items.some((item) => (badges?.[item.id] ?? 0) > 0),
+  )
+
+  useLayoutEffect(() => {
+    setAdminNavAvailable(true)
+    return () => {
+      inertObserverRef.current?.disconnect()
+      inertObserverRef.current = null
+      setAdminNavAvailable(false)
+    }
+  }, [setAdminNavAvailable])
+
+  useEffect(() => {
+    setAdminNavHasPending(hasPending)
+  }, [hasPending, setAdminNavHasPending])
+
+  useEffect(() => {
+    if (mobileOpen) {
+      tabSwitchedDuringOpenRef.current = false
+      pendingFocusRestoreRef.current = null
+      inertObserverRef.current?.disconnect()
+      inertObserverRef.current = null
+    }
+  }, [mobileOpen])
+
+  const handleOpenChange = useCallback((nextOpen: boolean) => {
+    if (nextOpen) {
+      setAdminNavDrawerOpen(true, 'inline')
+    } else {
+      setAdminNavDrawerOpen(false)
+    }
+  }, [setAdminNavDrawerOpen])
+
+  const closeMobileNav = useCallback(() => {
+    setAdminNavDrawerOpen(false)
+  }, [setAdminNavDrawerOpen])
+
+  const handleDrawerTabSelect = useCallback((tab: AdminTab) => {
+    const switched = tab !== activeTab
+    if (switched) {
+      tabSwitchedDuringOpenRef.current = true
+    }
+    onTabChange(tab)
+    if (switched && typeof window !== 'undefined' && window.scrollY > 0) {
+      window.scrollTo({ top: 0, behavior: 'auto' })
+    }
+  }, [activeTab, onTabChange])
+
+  const handleCloseAutoFocus = useCallback((event: Event) => {
+    const source = useAppStore.getState().adminNavDrawerSource
+    if (source === 'island') {
+      event.preventDefault()
+      pendingFocusRestoreRef.current = tabSwitchedDuringOpenRef.current ? 'inline' : 'island'
+      setFocusRestoreTick((tick) => tick + 1)
+      return
+    }
+    // Opened from the inline bar, then resized to >=xl where the inline bar is display:none.
+    if (!isElementVisibleInDom(inlineTriggerRef.current)) {
+      event.preventDefault()
+      pendingFocusRestoreRef.current = 'desktop'
+      setFocusRestoreTick((tick) => tick + 1)
+    }
+  }, [])
+
+  useEffect(() => {
+    const targetKind = pendingFocusRestoreRef.current
+    if (!targetKind || mobileOpen || modalDepth > 0) return
+
+    let cancelled = false
+    const frame = window.requestAnimationFrame(() => {
+      if (cancelled || pendingFocusRestoreRef.current !== targetKind) return
+      const { adminNavDrawerOpen, modalDepth: liveModalDepth } = useAppStore.getState()
+      if (adminNavDrawerOpen || liveModalDepth > 0) return
+
+      const active = document.activeElement
+      if (active && active !== document.body && active !== document.documentElement) {
+        pendingFocusRestoreRef.current = null
+        return
+      }
+
+      const islandTrigger = document.querySelector<HTMLButtonElement>('[data-testid="admin-island-nav-trigger"]')
+      const inlineTrigger = inlineTriggerRef.current
+      const desktopActiveItem = document.querySelector<HTMLButtonElement>(`[data-testid="admin-nav-item-${activeTabRef.current}"]`)
+      const navbarShell = document.querySelector<HTMLElement>('[data-testid="navbar-shell"]')
+
+      const tryFocus = (candidate: HTMLElement | null, requireInViewport = false) => {
+        if (!isElementVisibleInDom(candidate)) return false
+        if (requireInViewport && !isElementInViewport(candidate)) return false
+        if (candidate === desktopActiveItem) {
+          revealInDesktopNavScroller(candidate)
+        }
+        candidate.focus({ preventScroll: true })
+        return document.activeElement === candidate
+      }
+
+      if (targetKind === 'island') {
+        if (tryFocus(islandTrigger, true)) {
+          pendingFocusRestoreRef.current = null
+          return
+        }
+
+        const inertAncestor = islandTrigger?.isConnected
+          ? islandTrigger.closest<HTMLElement>('[inert], [aria-hidden="true"]')
+          : null
+        if (inertAncestor && !islandTrigger?.disabled) {
+          const parkedOnShell = tryFocus(navbarShell, true)
+          if (parkedOnShell || (inlineTrigger && !isElementInViewport(inlineTrigger))) {
+            inertObserverRef.current?.disconnect()
+            const observer = new MutationObserver(() => {
+              const stillBlocked = inertAncestor.hasAttribute('inert')
+                || inertAncestor.getAttribute('aria-hidden') === 'true'
+              if (stillBlocked) return
+              observer.disconnect()
+              if (inertObserverRef.current === observer) inertObserverRef.current = null
+              if (useAppStore.getState().adminNavDrawerOpen || useAppStore.getState().modalDepth > 0) return
+              const current = document.activeElement
+              const focusStillOwned = !current
+                || current === document.body
+                || current === document.documentElement
+                || current === navbarShell
+              if (!focusStillOwned) return
+              const liveIsland = document.querySelector<HTMLButtonElement>('[data-testid="admin-island-nav-trigger"]')
+              const liveDesktop = document.querySelector<HTMLButtonElement>(`[data-testid="admin-nav-item-${activeTabRef.current}"]`)
+              if (!tryFocus(liveIsland, true)) {
+                if (!tryFocus(inlineTriggerRef.current, true)) {
+                  if (liveDesktop && isElementVisibleInDom(liveDesktop)) {
+                    revealInDesktopNavScroller(liveDesktop)
+                    liveDesktop.focus({ preventScroll: true })
+                  }
+                }
+              }
+            })
+            observer.observe(inertAncestor, {
+              attributes: true,
+              attributeFilter: ['inert', 'aria-hidden'],
+            })
+            inertObserverRef.current = observer
+            pendingFocusRestoreRef.current = null
+            return
+          }
+        }
+
+        if (
+          tryFocus(inlineTrigger, true)
+          || tryFocus(desktopActiveItem)
+          || tryFocus(navbarShell, true)
+        ) {
+          pendingFocusRestoreRef.current = null
+          return
+        }
+        pendingFocusRestoreRef.current = null
+        return
+      }
+
+      const candidates: Array<[HTMLElement | null, boolean]> = targetKind === 'desktop'
+        ? [[desktopActiveItem, false], [inlineTrigger, true], [navbarShell, true]]
+        : [[inlineTrigger, true], [desktopActiveItem, false], [islandTrigger, true], [navbarShell, true]]
+
+      for (const [candidate, requireInViewport] of candidates) {
+        if (tryFocus(candidate, requireInViewport)) {
+          pendingFocusRestoreRef.current = null
+          return
+        }
+      }
+      pendingFocusRestoreRef.current = null
+    })
+
+    return () => {
+      cancelled = true
+      window.cancelAnimationFrame(frame)
+    }
+  }, [modalDepth, mobileOpen, focusRestoreTick])
 
   const currentGroup = findGroupForTab(activeTab)
   const currentItem = findItemForTab(activeTab)
@@ -363,25 +585,39 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
 
   return (
     <>
-      {/* Mobile Sticky Trigger Bar and Radix Drawer Sheet (<md) */}
-      <DialogPrimitive.Root open={mobileOpen} onOpenChange={setMobileOpen}>
-        <div className="xl:hidden sticky top-[calc(var(--navbar-h)+var(--safe-top))] z-20 -mx-4 px-4 py-2 bg-[color-mix(in_srgb,var(--color-background)_95%,transparent)] backdrop-blur-md border-b border-[var(--color-border)] mb-4">
+      {/* Mobile In-Flow Card Trigger (<md) / Tablet Sticky Bar (md..xl) and Radix Drawer Sheet */}
+      <DialogPrimitive.Root open={mobileOpen} onOpenChange={handleOpenChange}>
+        <div className="xl:hidden md:sticky md:top-[var(--navbar-current-h)] md:z-20 md:-mx-4 md:px-4 md:py-2 md:bg-[var(--color-background)] md:border-b md:border-[var(--color-border)]">
           <DialogPrimitive.Trigger asChild>
             <button
+              ref={inlineTriggerRef}
               type="button"
-              aria-label="管理后台导航菜单"
+              aria-label={hasPending ? '管理后台导航菜单（有待处理事项）' : '管理后台导航菜单'}
               data-testid="admin-mobile-nav-trigger"
-              className="w-full flex items-center justify-between px-3.5 py-2.5 min-h-[44px] rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] text-sm font-medium shadow-xs active:scale-[0.99] transition cursor-pointer"
+              className="w-full flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 py-2 min-h-[44px] rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] text-xs font-medium shadow-xs hover:border-[var(--color-primary-tint-strong)] active:scale-[0.99] transition cursor-pointer text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--color-primary-hover)]"
             >
-              <div className="flex items-center gap-2 min-w-0">
-                {CurrentIcon && <CurrentIcon className="w-4 h-4 text-[var(--color-primary)] shrink-0" aria-hidden="true" />}
-                <span className="text-xs text-[var(--color-text-muted)] truncate">{currentGroup?.title}</span>
-                <span className="text-xs text-[var(--color-text-muted)]">/</span>
-                <span className="text-sm font-semibold text-[var(--color-text)] truncate">{currentItem?.label}</span>
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 basis-[150px]">
+                {CurrentIcon && <CurrentIcon className="w-4 h-4 text-[var(--color-primary-hover)] shrink-0" aria-hidden="true" />}
+                <span className="min-w-0 flex flex-wrap items-baseline gap-x-1 gap-y-0.5 leading-snug">
+                  <span className="text-xs text-[var(--color-text-muted)] max-w-full truncate">{currentGroup?.title}</span>
+                  <span className="text-xs text-[var(--color-text-muted)] opacity-60 shrink-0" aria-hidden="true">/</span>
+                  <span className="text-[13px] font-medium text-[var(--color-text)] break-words">{currentItem?.label}</span>
+                </span>
               </div>
-              <div className="flex items-center gap-1.5 text-xs text-[var(--color-primary)] font-semibold shrink-0 pl-2">
-                <span>切换</span>
-                <Menu className="w-4 h-4" aria-hidden="true" />
+              <div className="flex items-center gap-1 text-xs text-[var(--color-primary-hover)] font-semibold shrink-0 ml-auto">
+                {hasPending && (
+                  <>
+                    <span
+                      aria-hidden="true"
+                      data-testid="admin-mobile-nav-pending-dot"
+                      className="h-2 w-2 rounded-full bg-[var(--color-danger)] shrink-0"
+                    />
+                    <span className="sr-only">有待处理事项</span>
+                  </>
+                )}
+                <span className="hidden min-[360px]:inline">切换面板</span>
+                <span className="min-[360px]:hidden">切换</span>
+                <ChevronsUpDown className="w-4 h-4 shrink-0" aria-hidden="true" />
               </div>
             </button>
           </DialogPrimitive.Trigger>
@@ -394,9 +630,10 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
           <AdminNavDrawerSurface
             open={mobileOpen}
             onClose={closeMobileNav}
+            onCloseAutoFocus={handleCloseAutoFocus}
             groups={groups}
             activeTab={activeTab}
-            onTabChange={onTabChange}
+            onTabChange={handleDrawerTabSelect}
             badges={badges}
           />
         </DialogPortal>

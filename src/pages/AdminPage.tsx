@@ -69,6 +69,11 @@ export default function AdminPage() {
     ? requestedTab
     : TAB_ORDER.find(canEnter) ?? null
 
+  const handleTabChange = useCallback((nextTab: AdminTab) => {
+    if (nextTab === activeTab) return
+    setRequestedTab(nextTab)
+  }, [activeTab])
+
   useEffect(() => {
     if (!activeTab || !STATEFUL_TABS.has(activeTab)) return
     setVisitedTabs((prev) => {
@@ -107,9 +112,9 @@ export default function AdminPage() {
 
   return (
     <div className="fade-in">
-      <div className="flex flex-col xl:flex-row gap-6 w-full">
+      <div className="flex flex-col xl:flex-row gap-3 xl:gap-6 w-full">
         {/* Navigation Rail / Drawer */}
-        <AdminNav activeTab={activeTab} onTabChange={setRequestedTab} isTabAvailable={canEnter} badges={{ support: supportBadge }} />
+        <AdminNav activeTab={activeTab} onTabChange={handleTabChange} isTabAvailable={canEnter} badges={{ support: supportBadge }} />
 
         {/* Main Content */}
         <div className="flex-grow min-w-0 card p-4 xl:p-6 min-h-[600px]">

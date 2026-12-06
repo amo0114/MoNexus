@@ -50,13 +50,80 @@
 
   .navbar-shell.t-resize[data-chrome='compact'] {
     --island-glass-tint: 76%;
-    width: min(calc(100vw - 24px), 296px);
+    width: min(calc(100vw - 24px), var(--compact-island-max-w, 296px));
     height: 42px;
     border-radius: 21px;
     backdrop-filter: none;
     background: transparent;
     border-color: color-mix(in srgb, var(--color-border) 70%, transparent);
     box-shadow: 0 8px 24px -8px rgb(0 0 0 / 16%), 0 2px 6px rgb(0 0 0 / 4%);
+  }
+
+  /* Admin console compact capsule holds M·X + 4 action buttons. Lock pixel
+     geometry inside the 42px pill so 320px mid-transition frames, 640-767px
+     mobile widths, and 200% root text zoom never push controls out of bounds. */
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] {
+    --compact-island-max-w: 312px;
+    padding-inline: 10px;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content {
+    min-width: 0;
+    gap: 4px;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :first-child {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :first-child > span {
+    display: none;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :first-child button {
+    min-width: 0;
+    max-width: 100%;
+    height: 40px;
+    min-height: 40px;
+    padding-block: 0;
+    gap: 6px;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :first-child button > div {
+    height: 24px;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :first-child .brand-logo,
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :first-child svg {
+    width: 26px;
+    height: 26px;
+    flex-shrink: 0;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :first-child .font-display {
+    font-size: 14px;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :last-child {
+    flex-shrink: 0;
+    gap: 2px;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :last-child button {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .navbar-shell.t-resize[data-chrome='compact'][data-admin-island='true'] .navbar-default-content > :last-child button svg {
+    width: 18px;
+    height: 18px;
   }
 
   .navbar-shell.t-resize[data-order-open='true'] {
