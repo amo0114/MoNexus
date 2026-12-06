@@ -32,6 +32,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate()
   const location = useLocation()
   const isAdminPage = location.pathname.startsWith('/admin')
+  const isAdminConsoleRoute = /^\/admin\/?$/.test(location.pathname)
   const isProductDetailPage = /^\/product\/[^/]+\/?$/.test(location.pathname)
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
@@ -199,7 +200,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           } mx-auto flex justify-between items-center relative w-full
           transition-[max-width,border-radius,box-shadow,background-color,border-color] duration-200 ${
             shellChromeMode === 'compact'
-                ? 'max-md:max-w-[18.5rem] max-md:min-h-[42px] max-md:rounded-full max-md:px-3.5 max-md:py-0 max-md:bg-[color-mix(in_srgb,var(--color-surface)_95%,transparent)] max-md:backdrop-blur-2xl max-md:border max-md:border-[var(--color-border)] max-md:shadow-lg'
+                ? `${isAdminConsoleRoute ? 'max-md:max-w-[19.5rem] max-md:px-2.5' : 'max-md:max-w-[18.5rem] max-md:px-3.5'} max-md:min-h-[42px] max-md:rounded-full max-md:py-0 max-md:bg-[color-mix(in_srgb,var(--color-surface)_95%,transparent)] max-md:backdrop-blur-2xl max-md:border max-md:border-[var(--color-border)] max-md:shadow-lg`
                 : 'px-4 sm:px-6'
           }`}
           style={{

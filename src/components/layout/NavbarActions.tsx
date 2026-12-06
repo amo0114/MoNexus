@@ -1,6 +1,6 @@
 import type { RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft } from 'lucide-react'
+import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
 import { hasMerchantCapability } from '../../auth/merchantAccess'
@@ -46,13 +46,18 @@ export default function NavbarActions({
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
   const checkinModalOpen = useAppStore((s) => s.checkinModalOpen)
   const setCheckinModalOpen = useAppStore((s) => s.setCheckinModalOpen)
+  const adminNavDrawerOpen = useAppStore((s) => s.adminNavDrawerOpen)
+  const setAdminNavDrawerOpen = useAppStore((s) => s.setAdminNavDrawerOpen)
+  const adminNavHasPending = useAppStore((s) => s.adminNavHasPending)
+  const isAdminConsoleRoute = /^\/admin\/?$/.test(location.pathname)
+  const showAdminIslandTrigger = isMobileViewport && navCompact && isAdminConsoleRoute
   const checkinClaimableCount = hasStreakDetails(checkinState.status) ? checkinState.status.claimable.length : 0
   const checkinPending = Boolean(checkinState.status && !checkinState.status.hasCheckedIn)
   const checkinNeedsAction = checkinPending || checkinClaimableCount > 0
   const checkinStreak = hasStreakDetails(checkinState.status) ? checkinState.status.streak : 0
 
   return (
-    <div className="flex items-center gap-1.5 lg:gap-3">
+    <div className={`flex items-center ${showAdminIslandTrigger ? 'gap-0.5 min-[360px]:gap-1' : 'gap-1.5'} lg:gap-3`}>
       {isAdminPage ? (
         <>
           <button
@@ -305,6 +310,28 @@ export default function NavbarActions({
           className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-full text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
         >
           <Search className="w-5 h-5" />
+        </button>
+      )}
+
+      {/* 灵动岛后台面板切换入口（仅 /admin 控制台·移动视口收缩态） */}
+      {showAdminIslandTrigger && (
+        <button
+          type="button"
+          onClick={() => setAdminNavDrawerOpen(true, 'island')}
+          data-testid="admin-island-nav-trigger"
+          aria-haspopup="dialog"
+          aria-expanded={adminNavDrawerOpen}
+          aria-label={adminNavHasPending ? '切换后台面板（有待处理事项）' : '切换后台面板'}
+          className="md:hidden relative shrink-0 inline-flex items-center justify-center w-10 h-10 rounded-full text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+        >
+          <LayoutGrid className="w-5 h-5" aria-hidden="true" />
+          {adminNavHasPending && (
+            <span
+              aria-hidden="true"
+              data-testid="admin-island-nav-pending-dot"
+              className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[var(--color-danger)] ring-2 ring-[var(--color-surface)]"
+            />
+          )}
         </button>
       )}
 

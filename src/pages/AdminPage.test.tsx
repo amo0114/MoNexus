@@ -161,4 +161,28 @@ describe('AdminPage — merchandising host wiring (T-CMI-001)', () => {
     const urlsAfterClick = apiGet.mock.calls.map(([url]) => url)
     expect(urlsAfterClick).toEqual(urlsBeforeClick)
   })
+
+  it('scrolls back to top only when switching to a different panel while scrolled', async () => {
+    render(<AdminPage />)
+
+    expect(await screen.findByText('注册用户总数')).toBeInTheDocument()
+
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    Object.defineProperty(window, 'scrollY', { value: 240, configurable: true })
+
+    try {
+      // Re-selecting the active panel preserves current scroll position
+      fireEvent.click(screen.getByTestId('admin-nav-item-dashboard'))
+      expect(scrollToSpy).not.toHaveBeenCalled()
+
+      // Selecting a different panel resets scroll to top
+      fireEvent.click(screen.getByRole('button', { name: RECHARGE_NAV_LABEL }))
+      expect(screen.getByTestId('recharge-page-marker')).toBeInTheDocument()
+      expect(scrollToSpy).toHaveBeenCalledTimes(1)
+      expect(scrollToSpy).toHaveBeenCalledWith({ top: 0, behavior: 'auto' })
+    } finally {
+      scrollToSpy.mockRestore()
+      Object.defineProperty(window, 'scrollY', { value: 0, configurable: true })
+    }
+  })
 })

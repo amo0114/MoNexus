@@ -291,4 +291,18 @@ describe('mobile feedback routing', () => {
     expect(useAppStore.getState().feedbackQueue).toEqual([])
     match.mockRestore()
   })
+
+  it('resets adminNavDrawerOpen and adminNavHasPending on logout or identity switch', () => {
+    useAuthStore.setState({ user: userA as never, isLoggedIn: true })
+    useAppStore.getState().setAdminNavDrawerOpen(true, 'island')
+    useAppStore.getState().setAdminNavHasPending(true)
+    expect(useAppStore.getState().adminNavDrawerOpen).toBe(true)
+    expect(useAppStore.getState().adminNavDrawerSource).toBe('island')
+    expect(useAppStore.getState().adminNavHasPending).toBe(true)
+
+    useAuthStore.setState({ user: null, accessToken: null, isLoggedIn: false })
+    expect(useAppStore.getState().adminNavDrawerOpen).toBe(false)
+    expect(useAppStore.getState().adminNavDrawerSource).toBe('inline')
+    expect(useAppStore.getState().adminNavHasPending).toBe(false)
+  })
 })

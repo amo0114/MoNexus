@@ -1,8 +1,17 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import AdminNav, { ADMIN_NAV_GROUPS, AdminTab } from './AdminNav'
+import { useAppStore } from '../../stores/appStore'
 
 describe('Phase 2B: AdminNav Component & Grouped Navigation', () => {
+  afterEach(() => {
+    useAppStore.setState({
+      adminNavDrawerOpen: false,
+      adminNavDrawerSource: 'inline',
+      adminNavHasPending: false,
+      modalDepth: 0,
+    })
+  })
   it('renders all 5 groups and all 18 items rendered in their respective group regions in the DOM', () => {
     const onTabChange = vi.fn()
     render(<AdminNav activeTab="dashboard" onTabChange={onTabChange} />)
@@ -184,5 +193,141 @@ describe('Phase 2B: AdminNav Component & Grouped Navigation', () => {
       expect(screen.queryByTestId('admin-mobile-nav-drawer')).not.toBeInTheDocument()
     })
     expect(document.activeElement).toBe(trigger)
+  })
+
+  it('uses in-flow mobile card trigger (md-only sticky), ChevronsUpDown icon, and syncs visible pending badges to appStore', () => {
+    const onTabChange = vi.fn()
+    const { rerender, unmount } = render(
+      <AdminNav activeTab="dashboard" onTabChange={onTabChange} badges={{ support: 3 }} />,
+    )
+
+    const trigger = screen.getByTestId('admin-mobile-nav-trigger')
+    const wrapper = trigger.parentElement!
+    expect(wrapper.className).not.toMatch(/(?:^|\s)sticky(?:\s|$)/)
+    expect(wrapper.className).not.toContain('backdrop-blur')
+    expect(wrapper.className).toContain('md:sticky')
+    expect(wrapper.className).toContain('md:top-[var(--navbar-current-h)]')
+
+    // Uses ChevronsUpDown instead of Menu, and shows pending dot + sr-only notice
+    expect(trigger.querySelector('.lucide-chevrons-up-down')).toBeInTheDocument()
+    expect(trigger.querySelector('.lucide-menu')).not.toBeInTheDocument()
+    expect(trigger).toHaveTextContent('切换面板')
+    expect(screen.getByTestId('admin-mobile-nav-pending-dot')).toBeInTheDocument()
+    expect(trigger).toHaveTextContent('有待处理事项')
+    expect(useAppStore.getState().adminNavHasPending).toBe(true)
+
+    // Hidden tab badge does not flag pending
+    rerender(
+      <AdminNav
+        activeTab="dashboard"
+        onTabChange={onTabChange}
+        isTabAvailable={(tab) => tab !== 'support'}
+        badges={{ support: 3 }}
+      />,
+    )
+    expect(screen.queryByTestId('admin-mobile-nav-pending-dot')).not.toBeInTheDocument()
+    expect(useAppStore.getState().adminNavHasPending).toBe(false)
+
+    // Re-enable pending and open via store, then verify unmount clears both
+    rerender(<AdminNav activeTab="dashboard" onTabChange={onTabChange} badges={{ support: 2 }} />)
+    act(() => {
+      useAppStore.getState().setAdminNavDrawerOpen(true, 'island')
+    })
+    expect(useAppStore.getState().adminNavDrawerOpen).toBe(true)
+    expect(useAppStore.getState().adminNavHasPending).toBe(true)
+
+    unmount()
+    expect(useAppStore.getState().adminNavDrawerOpen).toBe(false)
+    expect(useAppStore.getState().adminNavDrawerSource).toBe('inline')
+    expect(useAppStore.getState().adminNavHasPending).toBe(false)
+  })
+
+  it('restores focus to island trigger with preventScroll on cancel/same-tab and to inline trigger on tab switch or fallback', async () => {
+    const onTabChange = vi.fn()
+    const Harness = ({ showIsland = true, islandInert = false }: { showIsland?: boolean; islandInert?: boolean }) => (
+      <div>
+        <div ref={(el) => {
+          if (!el) return
+          if (islandInert) el.setAttribute('inert', '')
+          else el.removeAttribute('inert')
+        }}>
+          {showIsland && (
+            <button
+              type="button"
+              data-testid="admin-island-nav-trigger"
+              onClick={() => useAppStore.getState().setAdminNavDrawerOpen(true, 'island')}
+            >
+              切换后台面板
+            </button>
+          )}
+        </div>
+        <AdminNav activeTab="dashboard" onTabChange={onTabChange} />
+      </div>
+    )
+
+    const { rerender } = render(<Harness />)
+    const islandTrigger = screen.getByTestId('admin-island-nav-trigger')
+    const inlineTrigger = screen.getByTestId('admin-mobile-nav-trigger')
+    const islandFocusSpy = vi.spyOn(islandTrigger, 'focus')
+    const inlineFocusSpy = vi.spyOn(inlineTrigger, 'focus')
+
+    // 1. Open from island -> Escape cancel -> focus returns to island trigger with preventScroll
+    fireEvent.click(islandTrigger)
+    await screen.findByTestId('admin-mobile-nav-drawer')
+    fireEvent.keyDown(document.activeElement || window, { key: 'Escape' })
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-mobile-nav-drawer')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(islandTrigger)
+    })
+    expect(islandFocusSpy).toHaveBeenCalledWith({ preventScroll: true })
+    expect(inlineFocusSpy).not.toHaveBeenCalled()
+
+    // 2. Open from island -> click currently active tab -> focus returns to island trigger
+    islandFocusSpy.mockClear()
+    fireEvent.click(islandTrigger)
+    const activeDashboardItem = await screen.findByTestId('admin-mobile-nav-item-dashboard')
+    fireEvent.click(activeDashboardItem)
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-mobile-nav-drawer')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(islandTrigger)
+    })
+    expect(islandFocusSpy).toHaveBeenCalledWith({ preventScroll: true })
+
+    // 3. Open from island -> island becomes inert before close -> falls back to inline trigger with preventScroll
+    inlineFocusSpy.mockClear()
+    fireEvent.click(islandTrigger)
+    await screen.findByTestId('admin-mobile-nav-drawer')
+    rerender(<Harness showIsland islandInert />)
+    fireEvent.click(screen.getByTestId('admin-mobile-nav-close'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-mobile-nav-drawer')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(inlineTrigger)
+    })
+    expect(inlineFocusSpy).toHaveBeenCalledWith({ preventScroll: true })
+
+    // 4. Open from island -> switch to a different panel -> focus returns to inline trigger with preventScroll
+    rerender(<Harness showIsland islandInert={false} />)
+    inlineFocusSpy.mockClear()
+    fireEvent.click(screen.getByTestId('admin-island-nav-trigger'))
+    const merchantItem = await screen.findByTestId('admin-mobile-nav-item-merchants')
+    fireEvent.click(merchantItem)
+    expect(onTabChange).toHaveBeenCalledWith('merchants')
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-mobile-nav-drawer')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(inlineTrigger)
+    })
+    expect(inlineFocusSpy).toHaveBeenCalledWith({ preventScroll: true })
+
+    // 5. Open from island -> island unmounts (scrolled back to top) before close -> falls back to inline trigger
+    inlineFocusSpy.mockClear()
+    fireEvent.click(screen.getByTestId('admin-island-nav-trigger'))
+    await screen.findByTestId('admin-mobile-nav-drawer')
+    rerender(<Harness showIsland={false} />)
+    fireEvent.click(screen.getByTestId('admin-mobile-nav-close'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('admin-mobile-nav-drawer')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(inlineTrigger)
+    })
+    expect(inlineFocusSpy).toHaveBeenCalledWith({ preventScroll: true })
   })
 })
