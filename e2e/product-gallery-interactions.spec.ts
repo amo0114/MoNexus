@@ -349,7 +349,7 @@ test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', (
         description: '窄屏可读性与首屏余量验证描述文本。',
         ratingAvg: 4.7,
         ratingCount: 12345,
-        sales: 123456,
+        sales: 1234567,
         offers: [
           { id: 601, name: '企业年度尊享超长规格旗舰套餐版本', price: 12880, originalPrice: 15880, status: 'active', stockMode: 'limited', stock: 3 },
           { id: 602, name: '已售罄测试规格', price: 999, status: 'sold_out', stockMode: 'limited', stock: 0 },
@@ -360,12 +360,17 @@ test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', (
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(0)
 
-    // Long spaceless category truncates cleanly and stays aligned on a single meta row with rating/sales
+    // Long spaceless category shrinks first so rating & 7-digit sales stay unclipped on one row
+    const ratingBtn = page.getByTestId('rating-summary')
     const badgeBox = (await page.locator('.pm-badges span').boundingBox())!
-    const ratingBox = (await page.getByTestId('rating-summary').boundingBox())!
-    expect(badgeBox.width).toBeLessThanOrEqual(86)
+    const ratingBox = (await ratingBtn.boundingBox())!
+    const salesSpanBox = (await ratingBtn.getByText('已售 1,234,567').boundingBox())!
+    const ratingClipped = await ratingBtn.evaluate(el => el.scrollWidth - el.clientWidth)
+    expect(badgeBox.width).toBeLessThanOrEqual(74)
     expect(badgeBox.x + badgeBox.width).toBeLessThanOrEqual(320)
     expect(ratingBox.x + ratingBox.width).toBeLessThanOrEqual(320)
+    expect(salesSpanBox.x + salesSpanBox.width).toBeLessThanOrEqual(320)
+    expect(ratingClipped).toBeLessThanOrEqual(0)
     expect(Math.abs((badgeBox.y + badgeBox.height / 2) - (ratingBox.y + ratingBox.height / 2))).toBeLessThanOrEqual(14)
 
     const buyBar = page.getByTestId('mobile-buy-bar')

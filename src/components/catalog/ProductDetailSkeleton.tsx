@@ -35,18 +35,18 @@ export function ProductDetailSkeleton() {
               Single-image products have no thumbnail rail (and multi-image desktop puts it
               vertically beside the stage), so keep the gallery placeholder to the main stage. */}
           <div data-skeleton-part="gallery">
-            {/* Mobile (<768px): 4:3 stage + compact 32px control strip keeps heading
-                shift bounded (<=36px) across single-image, multi-image, and mixed-video
-                products from 320px to 767px. */}
+            {/* Mobile (<768px): 10:7 stage + 48px control strip is the minimax
+                midpoint across single-image, multi-image, single-video, and
+                mixed-video galleries from 320px to 767px. */}
             <div className="md:hidden">
-              <Skeleton className="w-full aspect-[4/3] rounded-none" />
-              <div className="flex h-8 items-center justify-between gap-2 px-3 pt-2">
+              <Skeleton className="w-full aspect-[10/7] rounded-none" />
+              <div className="flex h-12 items-center justify-between gap-2 px-3 py-2">
                 <div className="flex items-center gap-1.5">
-                  <Skeleton className="h-6 w-9 rounded" />
-                  <Skeleton className="h-6 w-9 rounded" />
-                  <Skeleton className="h-6 w-9 rounded" />
+                  <Skeleton className="h-8 w-11 rounded-md" />
+                  <Skeleton className="h-8 w-11 rounded-md" />
+                  <Skeleton className="h-8 w-11 rounded-md" />
                 </div>
-                <Skeleton className="h-6 w-16 rounded-full" />
+                <Skeleton className="h-7 w-20 rounded-full" />
               </div>
             </div>
             {/* Tablet (768–1023px) & Desktop (>=1024px): unchanged */}

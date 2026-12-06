@@ -17,8 +17,7 @@
   .pm-rating {
     gap: 2.5px;
     font-size: 10px;
-    flex-shrink: 1;
-    overflow: hidden;
+    flex-shrink: 0;
   }
   .pm-rating svg {
     width: 10px;
