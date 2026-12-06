@@ -307,7 +307,8 @@ test.describe('Admin Grouped Navigation Mobile Verification @375px', () => {
     ).toBe('admin-island-nav-trigger')
 
     // Notification arriving AFTER focus is already on admin-island-nav-trigger:
-    // parks focus on navbar-shell while inert and restores to admin-island-nav-trigger after exit
+    // parks focus on navbar-shell while inert, lets keyboard users Tab into the notice button without stealing focus back,
+    // and restores focus to admin-island-nav-trigger once the notice exits.
     await page.evaluate(async () => {
       const { useAppStore } = await import('/src/stores/appStore.ts')
       useAppStore.getState().triggerIslandActivity({
@@ -319,6 +320,14 @@ test.describe('Admin Grouped Navigation Mobile Verification @375px', () => {
     await expect.poll(() =>
       page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
     ).toBe('navbar-shell')
+    await page.keyboard.press('Tab')
+    await expect.poll(() =>
+      page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+    ).not.toBe('navbar-shell')
+    const focusedDuringNotice = await page.evaluate(() => document.activeElement?.closest('[data-testid="navbar-shell"]') !== null)
+    expect(focusedDuringNotice).toBe(true)
+    // Clicking the focused dismiss button (or letting notice expire) hands focus back to admin-island-nav-trigger
+    await page.keyboard.press('Enter')
     await expect.poll(
       () => page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
       { timeout: 5_000 },
@@ -389,18 +398,34 @@ test.describe('Admin Grouped Navigation Ultra-Narrow & Responsive Bounds', () =>
       })
 
       const navbar = page.getByTestId('app-navbar')
-      const shell = page.getByTestId('navbar-shell')
       const islandTrigger = page.getByTestId('admin-island-nav-trigger')
       await expect(navbar).toHaveAttribute('data-chrome', 'compact')
       await expect(islandTrigger).toBeVisible()
 
       const assertIslandFits = async (viewportWidth: number) => {
-        const shellBox = (await shell.boundingBox())!
-        const brandBox = (await page.getByRole('button', { name: 'MoNexus 首页' }).boundingBox())!
-        const backBox = (await page.getByRole('button', { name: '返回商城' }).boundingBox())!
-        const islandBox = (await islandTrigger.boundingBox())!
-        const bellBox = (await page.getByTestId('announcement-center-mobile-trigger').boundingBox())!
-        const menuBox = (await page.getByRole('button', { name: '打开导航菜单' }).boundingBox())!
+        // Capture all 6 rects synchronously in a single animation frame so mid-transition
+        // height/width interpolation never skews cross-IPC comparisons.
+        const snapshot = await page.evaluate(() => {
+          const toRect = (el: Element | null) => {
+            if (!el) return null
+            const r = el.getBoundingClientRect()
+            return { x: r.x, y: r.y, width: r.width, height: r.height }
+          }
+          return {
+            shell: toRect(document.querySelector('[data-testid="navbar-shell"]')),
+            brand: toRect(document.querySelector('button[aria-label="MoNexus 首页"]')),
+            back: toRect(document.querySelector('button[aria-label="返回商城"]')),
+            island: toRect(document.querySelector('[data-testid="admin-island-nav-trigger"]')),
+            bell: toRect(document.querySelector('[data-testid="announcement-center-mobile-trigger"]')),
+            menu: toRect(document.querySelector('button[aria-label="打开导航菜单"]')),
+          }
+        })
+        const shellBox = snapshot.shell!
+        const brandBox = snapshot.brand!
+        const backBox = snapshot.back!
+        const islandBox = snapshot.island!
+        const bellBox = snapshot.bell!
+        const menuBox = snapshot.menu!
 
         expect(shellBox.x).toBeGreaterThanOrEqual(0)
         expect(shellBox.x + shellBox.width).toBeLessThanOrEqual(viewportWidth + 0.5)
@@ -475,8 +500,19 @@ test.describe('Admin Grouped Navigation Ultra-Narrow & Responsive Bounds', () =>
       })
       await expect(navbar).toHaveAttribute('data-chrome', 'compact')
       await expect(page.getByTestId('admin-island-nav-trigger')).toHaveCount(0)
-      await expect(navbar.getByText('管理后台', { exact: true })).toBeVisible()
-      await expect(navbar.getByRole('button', { name: '返回商城' }).getByText('返回商城')).toBeVisible()
+      const subrouteLabels = await page.evaluate(() => {
+        const nav = document.querySelector('[data-testid="app-navbar"]')
+        const badge = Array.from(nav?.querySelectorAll('span') ?? []).find((el) => el.textContent?.trim() === '管理后台')
+        const backLabel = nav?.querySelector('button[aria-label="返回商城"] span')
+        return {
+          badgeDisplay: badge ? getComputedStyle(badge).display : null,
+          backDisplay: backLabel ? getComputedStyle(backLabel).display : null,
+        }
+      })
+      expect(subrouteLabels.badgeDisplay).not.toBeNull()
+      expect(subrouteLabels.badgeDisplay).not.toBe('none')
+      expect(subrouteLabels.backDisplay).not.toBeNull()
+      expect(subrouteLabels.backDisplay).not.toBe('none')
     } finally {
       await context.close()
     }

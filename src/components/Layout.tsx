@@ -216,16 +216,21 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           ref={(element) => {
             if (!element) return
             const shouldInert = hideNavbarContent || searchBusy
+            const wasInert = element.hasAttribute('inert')
             if (shouldInert) {
-              const active = document.activeElement
-              if (active instanceof HTMLElement && active.getAttribute('data-testid') === 'admin-island-nav-trigger') {
-                adminIslandFocusStolenRef.current = true
+              if (!wasInert) {
+                const active = document.activeElement
+                const hadAdminIslandFocus = active instanceof HTMLElement
+                  && active.getAttribute('data-testid') === 'admin-island-nav-trigger'
+                element.setAttribute('inert', '')
+                if (hadAdminIslandFocus) {
+                  adminIslandFocusStolenRef.current = true
+                  if (!modalOpen) {
+                    navbarShellRef.current?.focus({ preventScroll: true })
+                  }
+                }
               }
-              element.setAttribute('inert', '')
-              if (adminIslandFocusStolenRef.current && !modalOpen) {
-                navbarShellRef.current?.focus({ preventScroll: true })
-              }
-            } else {
+            } else if (wasInert) {
               element.removeAttribute('inert')
               if (adminIslandFocusStolenRef.current) {
                 adminIslandFocusStolenRef.current = false
