@@ -4,21 +4,40 @@ import { getProductVideoPlayback, previewProductVideo, type VideoTicket } from '
 import type { ProductEditorActor } from '../../api/catalog'
 import { useAuthStore } from '../../stores/authStore'
 
-interface Props { assetId: string; productId?: number; actor?: ProductEditorActor; cover?: string; autoPlay?: boolean }
+interface Props {
+  assetId: string
+  productId?: number
+  actor?: ProductEditorActor
+  cover?: string
+  autoPlay?: boolean
+  mobileFlat?: boolean
+}
 
 /** Signed addresses live only in this mounted player, never in DTO/localStorage. */
-export default function ProductVideoPlayer({ assetId, productId, actor, cover, autoPlay = false }: Props) {
+export default function ProductVideoPlayer({ assetId, productId, actor, cover, autoPlay = false, mobileFlat = false }: Props) {
   const epoch = useAuthStore(state => state.authEpoch)
   const identity = useAuthStore(state => state.user?.id)
   const session = useAuthStore(state => state.sessionId)
-  return <VideoSession key={`${assetId}:${productId}:${actor}:${epoch}:${identity}:${session}`} assetId={assetId} productId={productId} actor={actor} cover={cover} autoPlay={autoPlay} />
+  return (
+    <VideoSession
+      key={`${assetId}:${productId}:${actor}:${epoch}:${identity}:${session}`}
+      assetId={assetId}
+      productId={productId}
+      actor={actor}
+      cover={cover}
+      autoPlay={autoPlay}
+      mobileFlat={mobileFlat}
+    />
+  )
 }
-function VideoSession({ assetId, productId, actor, cover, autoPlay = false }: Props) {
+function VideoSession({ assetId, productId, actor, cover, autoPlay = false, mobileFlat = false }: Props) {
   const [ticket, setTicket] = useState<VideoTicket | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(false)
   const [playBlocked, setPlayBlocked] = useState(false)
+  const [pausedByUser, setPausedByUser] = useState(false)
   const [eligible, setEligible] = useState(false)
+  const [readyPlaybackUrl, setReadyPlaybackUrl] = useState<string | null>(null)
   const frame = useRef<HTMLDivElement>(null)
   const video = useRef<HTMLVideoElement | null>(null)
   const eligibleRef = useRef(false)
@@ -71,7 +90,7 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false }: Pr
     const controller = new AbortController(); request.current = controller
     const current = ++generation.current
     if (!renew) { position.current = 0; retried.current = false }
-    setBusy(true); setError(false); setPlayBlocked(false)
+    setBusy(true); setError(false); setPlayBlocked(false); setReadyPlaybackUrl(null)
     try {
       const result = actor
         ? await previewProductVideo(actor, assetId, controller.signal)
@@ -100,7 +119,7 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false }: Pr
   }, [eligible, ticket, autoPlay, busy, error, load, play])
 
   function start() {
-    wantsPlayback.current = true; userPaused.current = false
+    wantsPlayback.current = true; userPaused.current = false; setPausedByUser(false)
     if (ticket) play()
     else void load()
   }
@@ -112,24 +131,68 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false }: Pr
     } else { setTicket(null); setError(true) }
   }
   const poster = ticket?.posterUrl || cover
-  const showButton = !busy && (!ticket || playBlocked)
-  return <div ref={frame} className="relative isolate flex h-full min-h-40 w-full items-center justify-center bg-black rounded-lg overflow-hidden" data-testid="product-video-player">
-    {poster && <img src={poster} alt="" aria-hidden="true" className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover blur-2xl opacity-60" />}
-    {ticket ? <video ref={attachVideo} key={ticket.playbackUrl} src={ticket.playbackUrl} poster={ticket.posterUrl} controls playsInline preload="none" muted
-      className="relative h-full w-full object-contain" aria-label="商品展示视频"
-      onLoadedMetadata={event => { if (event.currentTarget === video.current) event.currentTarget.currentTime = position.current }}
-      onPlay={event => { if (event.currentTarget === video.current) { userPaused.current = false; setPlayBlocked(false) } }}
-      onPause={event => {
-        const element = event.currentTarget
-        const pending = programmaticPauses.current.get(element) || 0
-        if (pending) { programmaticPauses.current.set(element, pending - 1); return }
-        if (element === video.current && !element.error && !element.ended && eligibleRef.current) userPaused.current = true
-      }}
-      onEnded={() => { userPaused.current = true }}
-      onError={event => { if (event.currentTarget === video.current) mediaError() }} />
-      : poster && <img src={poster} alt="商品视频封面" className="pointer-events-none absolute inset-0 w-full h-full object-contain" />}
-    {busy && <span role="status" className="absolute rounded-lg bg-black/70 px-3 py-2 text-sm text-white">正在加载视频…</span>}
-    {showButton && <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 pointer-events-none">
+  const frameReady = Boolean(ticket && readyPlaybackUrl === ticket.playbackUrl)
+  const showCoverOverlay = Boolean(poster && !frameReady)
+  const showButton = !busy && (!ticket || playBlocked || (showCoverOverlay && (!wantsPlayback.current || pausedByUser)))
+  return <div
+    ref={frame}
+    className={`relative isolate flex h-full min-h-40 w-full items-center justify-center bg-black overflow-hidden${mobileFlat ? '' : ' rounded-lg'}`}
+    data-testid="product-video-player"
+  >
+    {!mobileFlat && poster && (
+      <img
+        src={poster}
+        alt=""
+        aria-hidden="true"
+        data-testid="product-video-blur-bg"
+        className="pointer-events-none absolute inset-0 h-full w-full scale-110 object-cover blur-2xl opacity-60"
+      />
+    )}
+    {ticket && (
+      <video
+        ref={attachVideo}
+        key={ticket.playbackUrl}
+        src={ticket.playbackUrl}
+        poster={poster}
+        controls
+        tabIndex={showCoverOverlay ? -1 : undefined}
+        playsInline
+        preload="none"
+        muted
+        className={`relative h-full w-full object-contain${showCoverOverlay ? ' opacity-0 pointer-events-none' : ''}`}
+        aria-label="商品展示视频"
+        onLoadedMetadata={event => { if (event.currentTarget === video.current) event.currentTarget.currentTime = position.current }}
+        onLoadedData={event => { if (event.currentTarget === video.current) setReadyPlaybackUrl(ticket.playbackUrl) }}
+        onPlaying={event => {
+          if (event.currentTarget === video.current && event.currentTarget.readyState >= 2) {
+            setReadyPlaybackUrl(ticket.playbackUrl)
+          }
+        }}
+        onPlay={event => { if (event.currentTarget === video.current) { userPaused.current = false; setPausedByUser(false); setPlayBlocked(false) } }}
+        onPause={event => {
+          const element = event.currentTarget
+          const pending = programmaticPauses.current.get(element) || 0
+          if (pending) { programmaticPauses.current.set(element, pending - 1); return }
+          if (element === video.current && !element.error && !element.ended && eligibleRef.current) {
+            userPaused.current = true
+            setPausedByUser(true)
+          }
+        }}
+        onEnded={() => { userPaused.current = true; setPausedByUser(true) }}
+        onError={event => { if (event.currentTarget === video.current) mediaError() }}
+      />
+    )}
+    {showCoverOverlay && (
+      <img
+        src={poster}
+        alt={ticket ? '' : '商品视频封面'}
+        aria-hidden={ticket ? true : undefined}
+        data-testid="product-video-cover"
+        className="pointer-events-none absolute inset-0 h-full w-full object-contain"
+      />
+    )}
+    {busy && <span role="status" className="absolute z-10 rounded-lg bg-black/70 px-3 py-2 text-sm text-white">正在加载视频…</span>}
+    {showButton && <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 pointer-events-none">
       <button type="button" aria-label={error ? '视频暂不可播放，点击重试' : '播放商品视频'} onClick={start}
         className="pointer-events-auto flex h-16 w-16 items-center justify-center rounded-full border border-white/60 bg-black/55 text-white shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-white">
         {error ? <RotateCcw size={28} aria-hidden="true" /> : <Play size={30} fill="currentColor" aria-hidden="true" className="ml-1" />}

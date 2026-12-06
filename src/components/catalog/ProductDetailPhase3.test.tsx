@@ -342,6 +342,60 @@ describe('ProductDetailPhase3 - Edge Cases & Modes', () => {
     expect(buyBarCta).toHaveTextContent('暂时售罄')
   })
 
+  it('deduplicates top favorite button, marks video gallery, and orders overview as title -> price/stock -> meta -> description', () => {
+    const product = createProductWithOffers(2)
+    product.ratingAvg = 4.8
+    product.ratingCount = 36
+    product.promoVideo = { assetId: 'vid-1', durationMs: 8000, width: 1280, height: 720, hasAudio: true }
+
+    const { container } = render(
+      <MemoryRouter>
+        <ProductDetailMobile
+          product={product}
+          gallery={<div data-testid="mock-gallery">Gallery</div>}
+          share={<button type="button" data-testid="product-share-button">Share</button>}
+          reviews={<div>Reviews</div>}
+          template={null}
+          activeOffer={product.offers![0]}
+          selectedOfferId={product.offers![0].id}
+          onSelectOffer={vi.fn()}
+          onRedeem={vi.fn()}
+          redeemLabel="立即兑换"
+          purchaseDisabled={false}
+          stockLabel="20"
+          stockTitle="库存"
+          shortfall={0}
+        />
+      </MemoryRouter>
+    )
+
+    // .pm-gallery exposes data-has-video="true" and omits duplicate favorite heart
+    const galleryWrap = container.querySelector('.pm-gallery')!
+    expect(galleryWrap).toHaveAttribute('data-has-video', 'true')
+    const topTools = container.querySelector('.pm-gallery-tools')!
+    expect(within(topTools as HTMLElement).getByRole('button', { name: '返回上一页' })).toBeInTheDocument()
+    expect(within(topTools as HTMLElement).getByTestId('product-share-button')).toBeInTheDocument()
+    expect(within(topTools as HTMLElement).queryByRole('button', { name: /收藏/ })).toBeNull()
+    // Single favorite button lives in bottom purchase bar
+    const buyBar = screen.getByTestId('mobile-buy-bar')
+    expect(within(buyBar).getByRole('button', { name: /收藏/ })).toBeInTheDocument()
+
+    // Overview DOM order: h1 -> mobile-price -> product-stock -> meta row (badge + rating-summary) -> description
+    const heading = container.querySelector('.pm-overview h1')!
+    const price = screen.getByTestId('mobile-price')
+    const stock = screen.getByTestId('product-stock')
+    const rating = screen.getByTestId('rating-summary')
+    const description = container.querySelector('.pm-description')!
+
+    expect(heading.compareDocumentPosition(price) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(price.compareDocumentPosition(stock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(stock.compareDocumentPosition(rating) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(rating.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Half-width parentheses in compact rating count
+    expect(rating).toHaveTextContent('(36 条评价)')
+    expect(rating.textContent).not.toContain('（')
+  })
+
 })
 
 describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () => {
