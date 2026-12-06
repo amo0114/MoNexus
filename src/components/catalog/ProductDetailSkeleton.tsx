@@ -35,20 +35,18 @@ export function ProductDetailSkeleton() {
               Single-image products have no thumbnail rail (and multi-image desktop puts it
               vertically beside the stage), so keep the gallery placeholder to the main stage. */}
           <div data-skeleton-part="gallery">
-            {/* Mobile (<768px): mirrors compact 48px top tools + 16:10 stage + 56px switcher row */}
+            {/* Mobile (<768px): 4:3 stage + compact 32px control strip keeps heading
+                shift bounded (<=36px) across single-image, multi-image, and mixed-video
+                products from 320px to 767px. */}
             <div className="md:hidden">
-              <div className="flex h-12 items-center justify-between px-3">
-                <Skeleton className="h-10 w-10 rounded-full" />
-                <Skeleton className="h-10 w-10 rounded-full" />
-              </div>
-              <Skeleton className="w-full aspect-[16/10] rounded-none" />
-              <div className="flex h-14 items-center justify-between gap-2 px-3">
+              <Skeleton className="w-full aspect-[4/3] rounded-none" />
+              <div className="flex h-8 items-center justify-between gap-2 px-3 pt-2">
                 <div className="flex items-center gap-1.5">
-                  <Skeleton className="h-[42px] w-[54px] rounded-md" />
-                  <Skeleton className="h-[42px] w-[54px] rounded-md" />
-                  <Skeleton className="h-[42px] w-[54px] rounded-md" />
+                  <Skeleton className="h-6 w-9 rounded" />
+                  <Skeleton className="h-6 w-9 rounded" />
+                  <Skeleton className="h-6 w-9 rounded" />
                 </div>
-                <Skeleton className="h-9 w-24 rounded-full" />
+                <Skeleton className="h-6 w-16 rounded-full" />
               </div>
             </div>
             {/* Tablet (768–1023px) & Desktop (>=1024px): unchanged */}
@@ -73,8 +71,8 @@ export function ProductDetailSkeleton() {
               <Skeleton className="h-4 w-36" />
             </div>
           </div>
-          {/* Desktop (>=1024px): badges -> title -> rating -> price */}
-          <div className="hidden lg:block space-y-3">
+          {/* Desktop (>=1024px): badges -> title -> rating -> price; reset space-y sibling margin */}
+          <div className="hidden lg:block lg:!mt-0 space-y-3">
             <div className="flex gap-2">
               <Skeleton className="h-5 w-14 rounded-full" />
               <Skeleton className="h-5 w-16 rounded-full" />
@@ -82,7 +80,7 @@ export function ProductDetailSkeleton() {
             <Skeleton className="h-7 w-11/12" />
             <Skeleton className="h-4 w-32" />
           </div>
-          <Skeleton className="hidden md:block h-9 w-40" />
+          <Skeleton className="hidden md:block md:!mt-0 lg:!mt-5 h-9 w-40" />
           <div className="space-y-2">
             <Skeleton className="h-4 w-full" />
             <Skeleton className="h-4 w-4/5" />

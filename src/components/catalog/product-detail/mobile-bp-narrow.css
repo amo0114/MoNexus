@@ -9,18 +9,25 @@
     font-size: 22px;
   }
   .pm-meta-row {
-    gap: 4px 5px;
+    gap: 5px;
   }
   .pm-badges span {
     max-width: 72px;
   }
   .pm-rating {
-    gap: 3px;
-    font-size: 10.5px;
+    gap: 2.5px;
+    font-size: 10px;
+    flex-shrink: 1;
+    overflow: hidden;
   }
   .pm-rating svg {
-    width: 11px;
-    height: 11px;
+    width: 10px;
+    height: 10px;
+    flex-shrink: 0;
+  }
+  .pm-rating i {
+    margin-inline: 1px;
+    flex-shrink: 0;
   }
   .pm-card {
     margin-inline: 6px;

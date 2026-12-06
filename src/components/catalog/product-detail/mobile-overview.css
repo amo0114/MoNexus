@@ -53,8 +53,8 @@
   .pm-meta-row {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
-    gap: 4px 8px;
+    flex-wrap: nowrap;
+    gap: 6px;
     margin-top: 8px;
     min-width: 0;
   }
@@ -66,8 +66,10 @@
     min-width: 0;
     max-width: 100%;
     flex: 0 1 auto;
+    overflow: hidden;
   }
   .pm-badges span {
+    display: block;
     font-size: 10px;
     line-height: 18px;
     border-radius: 4px;
@@ -87,7 +89,9 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+    flex: 0 0 auto;
     text-align: left;
     font-size: 11px;
     color: var(--pm-muted);

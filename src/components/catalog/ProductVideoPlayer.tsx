@@ -154,6 +154,7 @@ function VideoSession({ assetId, productId, actor, cover, autoPlay = false, mobi
         src={ticket.playbackUrl}
         poster={poster}
         controls
+        tabIndex={showCoverOverlay ? -1 : undefined}
         playsInline
         preload="none"
         muted

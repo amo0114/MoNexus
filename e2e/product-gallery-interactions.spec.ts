@@ -348,8 +348,8 @@ test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', (
         name: '超长商品名称用于验证320px窄屏自动换行且绝不出现横向滚动溢出问题测试',
         description: '窄屏可读性与首屏余量验证描述文本。',
         ratingAvg: 4.7,
-        ratingCount: 128,
-        sales: 9999,
+        ratingCount: 12345,
+        sales: 123456,
         offers: [
           { id: 601, name: '企业年度尊享超长规格旗舰套餐版本', price: 12880, originalPrice: 15880, status: 'active', stockMode: 'limited', stock: 3 },
           { id: 602, name: '已售罄测试规格', price: 999, status: 'sold_out', stockMode: 'limited', stock: 0 },
@@ -443,12 +443,22 @@ test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', (
     const waitingVideoBox = (await video.boundingBox())!
     const waitingFrameBox = (await page.getByTestId('product-video-player').boundingBox())!
     expect(Math.abs(waitingVideoBox.height - waitingFrameBox.height)).toBeLessThan(2)
+    // While waiting for first frame, Tab must not land on the hidden video element
+    await expect(video).toHaveAttribute('tabindex', '-1')
+    await page.getByTestId('product-gallery-thumb-video').focus()
+    for (let i = 0; i < 6; i++) {
+      await page.keyboard.press('Tab')
+      const focusedTag = await page.evaluate(() => document.activeElement?.tagName ?? '')
+      expect(focusedTag).not.toBe('VIDEO')
+    }
 
     // Release video bytes -> first frame decodes, cover clears, video becomes fully opaque & interactive
     releaseVideo()
     await expect(page.getByTestId('product-video-cover')).toHaveCount(0, { timeout: 10_000 })
     await expect(video).toHaveCSS('opacity', '1')
     await expect(video).toHaveCSS('pointer-events', 'auto')
+    await expect(video).toHaveAttribute('controls', '')
+    await expect(video).not.toHaveAttribute('tabindex', '-1')
   })
 
   test('crossing 767/768px and 1023/1024px breakpoints preserves media selection with zero desktop/tablet regression', async ({ page }) => {

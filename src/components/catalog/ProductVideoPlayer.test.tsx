@@ -161,25 +161,30 @@ describe('private product video lifecycle', () => {
     expect(firstVideo).toHaveAttribute('poster', '/fallback-cover.png')
     expect(firstVideo).toHaveAttribute('preload', 'none')
     // Cover overlay stays mounted without opaque bg-black (preserving default blur-2xl backdrop)
-    // and keeps unready video visually hidden without ghost clicks until first frame arrives
+    // and skips keyboard focus / native controls until first frame arrives
     const cover = screen.getByTestId('product-video-cover')
     expect(cover).toHaveAttribute('src', '/fallback-cover.png')
     expect(cover.className).not.toContain('bg-black')
     expect(firstVideo.className).toContain('opacity-0')
     expect(firstVideo.className).toContain('pointer-events-none')
+    expect(firstVideo).toHaveAttribute('tabindex', '-1')
+    expect(firstVideo).toHaveAttribute('controls')
 
     // Premature playing event with readyState < 2 does not dismiss the cover overlay
     Object.defineProperty(firstVideo, 'readyState', { configurable: true, value: 1 })
     fireEvent.playing(firstVideo)
     expect(screen.getByTestId('product-video-cover')).toBeInTheDocument()
     expect(firstVideo.className).toContain('opacity-0')
+    expect(firstVideo).toHaveAttribute('tabindex', '-1')
 
-    // Once readyState >= 2 on playing, cover overlay clears and native video controls become visible/interactive
+    // Once readyState >= 2 on playing, cover overlay clears and native video controls become visible/focusable
     Object.defineProperty(firstVideo, 'readyState', { configurable: true, value: 2 })
     fireEvent.playing(firstVideo)
     expect(screen.queryByTestId('product-video-cover')).toBeNull()
     expect(firstVideo.className).not.toContain('opacity-0')
     expect(firstVideo.className).not.toContain('pointer-events-none')
+    expect(firstVideo).toHaveAttribute('controls')
+    expect(firstVideo).not.toHaveAttribute('tabindex')
 
     // Expired ticket renewal resets cover overlay until the renewed video emits loadeddata
     fireEvent.error(firstVideo)
@@ -188,10 +193,13 @@ describe('private product video lifecycle', () => {
     expect(renewedVideo).toHaveAttribute('poster', '/renewed-poster')
     expect(screen.getByTestId('product-video-cover')).toHaveAttribute('src', '/renewed-poster')
     expect(renewedVideo.className).toContain('opacity-0')
+    expect(renewedVideo).toHaveAttribute('tabindex', '-1')
     fireEvent.loadedData(renewedVideo)
     expect(screen.queryByTestId('product-video-cover')).toBeNull()
     expect(renewedVideo.className).not.toContain('opacity-0')
     expect(renewedVideo.className).not.toContain('pointer-events-none')
+    expect(renewedVideo).toHaveAttribute('controls')
+    expect(renewedVideo).not.toHaveAttribute('tabindex')
   })
 
   it('omits blur-2xl backdrop and rounded-lg only in mobileFlat mode while keeping preload="none"', async () => {
