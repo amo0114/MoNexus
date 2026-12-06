@@ -342,6 +342,19 @@ function isElementInViewport(el: HTMLElement): boolean {
   return rect.bottom > 0 && rect.top < window.innerHeight && rect.right > 0 && rect.left < window.innerWidth
 }
 
+function revealInDesktopNavScroller(el: HTMLElement) {
+  const scroller = el.closest<HTMLElement>('nav[aria-label="管理后台导航"]')
+  if (!scroller) return
+  const elRect = el.getBoundingClientRect()
+  const scrollerRect = scroller.getBoundingClientRect()
+  if (elRect.height === 0 || scrollerRect.height === 0) return
+  if (elRect.top < scrollerRect.top) {
+    scroller.scrollTop -= scrollerRect.top - elRect.top + 8
+  } else if (elRect.bottom > scrollerRect.bottom) {
+    scroller.scrollTop += elRect.bottom - scrollerRect.bottom + 8
+  }
+}
+
 export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badges }: AdminNavProps) {
   const groups = ADMIN_NAV_GROUPS
     .map((g) => ({ ...g, items: g.items.filter((item) => (isTabAvailable ? isTabAvailable(item.id) : !item.gated)) }))
@@ -403,10 +416,14 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
   }, [setAdminNavDrawerOpen])
 
   const handleDrawerTabSelect = useCallback((tab: AdminTab) => {
-    if (tab !== activeTab) {
+    const switched = tab !== activeTab
+    if (switched) {
       tabSwitchedDuringOpenRef.current = true
     }
     onTabChange(tab)
+    if (switched && typeof window !== 'undefined' && window.scrollY > 0) {
+      window.scrollTo({ top: 0, behavior: 'auto' })
+    }
   }, [activeTab, onTabChange])
 
   const handleCloseAutoFocus = useCallback((event: Event) => {
@@ -449,6 +466,9 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
       const tryFocus = (candidate: HTMLElement | null, requireInViewport = false) => {
         if (!isElementVisibleInDom(candidate)) return false
         if (requireInViewport && !isElementInViewport(candidate)) return false
+        if (candidate === desktopActiveItem) {
+          revealInDesktopNavScroller(candidate)
+        }
         candidate.focus({ preventScroll: true })
         return document.activeElement === candidate
       }
@@ -483,7 +503,10 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
               const liveDesktop = document.querySelector<HTMLButtonElement>(`[data-testid="admin-nav-item-${activeTabRef.current}"]`)
               if (!tryFocus(liveIsland, true)) {
                 if (!tryFocus(inlineTriggerRef.current, true)) {
-                  tryFocus(liveDesktop)
+                  if (liveDesktop && isElementVisibleInDom(liveDesktop)) {
+                    revealInDesktopNavScroller(liveDesktop)
+                    liveDesktop.focus({ preventScroll: true })
+                  }
                 }
               }
             })

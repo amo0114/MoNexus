@@ -38,6 +38,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
   const searchTriggerRef = useRef<HTMLButtonElement>(null)
+  const adminIslandFocusStolenRef = useRef(false)
   const user = useAuthStore((s) => s.user)
   const storedSessionId = useAuthStore((s) => s.sessionId)
   const accessToken = useAuthStore((s) => s.accessToken)
@@ -214,8 +215,31 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         <div
           ref={(element) => {
             if (!element) return
-            if (hideNavbarContent || searchBusy) element.setAttribute('inert', '')
-            else element.removeAttribute('inert')
+            const shouldInert = hideNavbarContent || searchBusy
+            if (shouldInert) {
+              const active = document.activeElement
+              if (active instanceof HTMLElement && active.getAttribute('data-testid') === 'admin-island-nav-trigger') {
+                adminIslandFocusStolenRef.current = true
+              }
+              element.setAttribute('inert', '')
+              if (adminIslandFocusStolenRef.current && !modalOpen) {
+                navbarShellRef.current?.focus({ preventScroll: true })
+              }
+            } else {
+              element.removeAttribute('inert')
+              if (adminIslandFocusStolenRef.current) {
+                adminIslandFocusStolenRef.current = false
+                if (useAppStore.getState().modalDepth === 0 && !useAppStore.getState().adminNavDrawerOpen) {
+                  const active = document.activeElement
+                  if (!active || active === document.body || active === document.documentElement || active === navbarShellRef.current) {
+                    const trigger = element.querySelector<HTMLButtonElement>('[data-testid="admin-island-nav-trigger"]')
+                    if (trigger?.isConnected && !trigger.disabled && !trigger.closest('[hidden], [inert], [aria-hidden="true"]')) {
+                      trigger.focus({ preventScroll: true })
+                    }
+                  }
+                }
+              }
+            }
           }}
           aria-hidden={hideNavbarContent || searchBusy ? true : undefined}
           className={`navbar-default-content flex items-center justify-between w-full ${

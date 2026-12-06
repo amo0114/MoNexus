@@ -306,15 +306,57 @@ test.describe('Admin Grouped Navigation Mobile Verification @375px', () => {
       { timeout: 5_000 },
     ).toBe('admin-island-nav-trigger')
 
-    // Open drawer and cross the xl breakpoint (1280px) before closing -> focus lands on desktop sidebar item (not BODY)
+    // Notification arriving AFTER focus is already on admin-island-nav-trigger:
+    // parks focus on navbar-shell while inert and restores to admin-island-nav-trigger after exit
+    await page.evaluate(async () => {
+      const { useAppStore } = await import('/src/stores/appStore.ts')
+      useAppStore.getState().triggerIslandActivity({
+        kind: 'copy',
+        title: '再次复制编号',
+        durationMs: 900,
+      })
+    })
+    await expect.poll(() =>
+      page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+    ).toBe('navbar-shell')
+    await expect.poll(
+      () => page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
+      { timeout: 5_000 },
+    ).toBe('admin-island-nav-trigger')
+
+    // Switch to bottom sidebar item ('backup'), scroll again, open drawer, then cross xl into a short 1280x500 viewport:
+    // desktop sidebar must scroll to reveal 'backup' before focusing it, and desktop clicks must keep page scrollY.
+    await islandTrigger.click()
+    await page.getByTestId('admin-mobile-nav-item-backup').click()
+    await expect(drawer).toBeHidden()
+    await page.evaluate(() => {
+      const main = document.querySelector('main')
+      if (main) main.style.minHeight = '1600px'
+      window.scrollTo(0, 220)
+    })
+    await expect(islandTrigger).toBeVisible()
     await islandTrigger.click()
     await expect(drawer).toBeVisible()
-    await page.setViewportSize({ width: 1280, height: 800 })
+    await page.setViewportSize({ width: 1280, height: 500 })
     await page.keyboard.press('Escape')
     await expect(drawer).toBeHidden()
     await expect.poll(() =>
       page.evaluate(() => document.activeElement?.getAttribute('data-testid')),
-    ).toBe('admin-nav-item-dashboard')
+    ).toBe('admin-nav-item-backup')
+    const desktopVisibleInNav = await page.evaluate(() => {
+      const nav = document.querySelector('nav[aria-label="管理后台导航"]')
+      const btn = document.querySelector('[data-testid="admin-nav-item-backup"]')
+      if (!nav || !btn) return false
+      const nr = nav.getBoundingClientRect()
+      const br = btn.getBoundingClientRect()
+      return br.top >= nr.top - 1 && br.bottom <= nr.bottom + 1
+    })
+    expect(desktopVisibleInNav).toBe(true)
+
+    // Desktop sidebar tab switch keeps current page scroll position
+    await page.evaluate(() => window.scrollTo(0, 220))
+    await page.getByTestId('admin-nav-item-merchants').click()
+    expect(await page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(200)
   })
 })
 
@@ -366,6 +408,8 @@ test.describe('Admin Grouped Navigation Ultra-Narrow & Responsive Bounds', () =>
           expect(btnBox.x).toBeGreaterThanOrEqual(shellBox.x - 0.5)
           expect(btnBox.x + btnBox.width).toBeLessThanOrEqual(shellBox.x + shellBox.width + 0.5)
           expect(btnBox.x + btnBox.width).toBeLessThanOrEqual(viewportWidth + 0.5)
+          expect(btnBox.y).toBeGreaterThanOrEqual(shellBox.y - 0.5)
+          expect(btnBox.y + btnBox.height).toBeLessThanOrEqual(shellBox.y + shellBox.height + 0.5)
         }
         expect(backBox.x + backBox.width).toBeLessThanOrEqual(islandBox.x + 1)
         expect(islandBox.x + islandBox.width).toBeLessThanOrEqual(bellBox.x + 1)
@@ -421,6 +465,18 @@ test.describe('Admin Grouped Navigation Ultra-Narrow & Responsive Bounds', () =>
       const menuBox = (await page.getByRole('button', { name: '打开导航菜单' }).boundingBox())!
       expect(shellBox.width).toBeGreaterThanOrEqual(308)
       expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(shellBox.x + shellBox.width + 0.5)
+
+      // Non-console admin route (/admin/products/new) at 767px keeps baseline '管理后台' & '返回商城' labels
+      await page.goto('/admin/products/new')
+      await page.evaluate(() => {
+        const main = document.querySelector('main')
+        if (main) main.style.minHeight = '1600px'
+        window.scrollTo(0, 220)
+      })
+      await expect(navbar).toHaveAttribute('data-chrome', 'compact')
+      await expect(page.getByTestId('admin-island-nav-trigger')).toHaveCount(0)
+      await expect(navbar.getByText('管理后台', { exact: true })).toBeVisible()
+      await expect(navbar.getByRole('button', { name: '返回商城' }).getByText('返回商城')).toBeVisible()
     } finally {
       await context.close()
     }

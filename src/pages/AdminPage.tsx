@@ -72,9 +72,6 @@ export default function AdminPage() {
   const handleTabChange = useCallback((nextTab: AdminTab) => {
     if (nextTab === activeTab) return
     setRequestedTab(nextTab)
-    if (typeof window !== 'undefined' && window.scrollY > 0) {
-      window.scrollTo({ top: 0, behavior: 'auto' })
-    }
   }, [activeTab])
 
   useEffect(() => {

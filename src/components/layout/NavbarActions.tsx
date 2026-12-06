@@ -68,7 +68,7 @@ export default function NavbarActions({
             className="flex items-center gap-1.5 px-3 py-2 rounded-full text-xs font-bold border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] hover:border-[var(--color-primary-tint-strong)] transition-colors cursor-pointer whitespace-nowrap focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span className={navCompact ? 'hidden md:inline' : 'hidden sm:inline'}>返回商城</span>
+            <span className={showAdminIslandTrigger ? 'hidden md:inline' : 'hidden sm:inline'}>返回商城</span>
           </button>
 
           <AnnouncementBellButton
