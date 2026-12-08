@@ -241,10 +241,16 @@
   /* Scoped WCAG AA (>=4.5:1) semantic colors for RegistryPill & pointLogVisual inside preview shelf */
   --color-cta: #166534;
   --color-warning: #8a4b08;
-  --color-danger: #b91c1c;
-  --color-info: #1d4ed8;
+  --color-danger: #991b1b;
+  --color-info: #1e40af;
   --color-primary: var(--ac-action);
   --color-text-muted: var(--ac-muted);
+}
+
+.avatar-card-preview .text-gray-500 {
+  color: var(--ac-muted);
+  background: var(--ac-pill-bg);
+  border-color: var(--ac-divider);
 }
 
 .dark .avatar-card-preview,
