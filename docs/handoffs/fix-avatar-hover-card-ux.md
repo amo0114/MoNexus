@@ -1,10 +1,10 @@
 # Handoff: fix-avatar-hover-card-ux
 
 - Spec / 契约: `docs/handoffs/fix-avatar-hover-card-ux.contract.md`
-- 审查记录: 首阶段方案 A（`48601477..bd2f23e1`）已获 GPT `APPROVE`；Owner 追加确认方案 3（布局瘦身 + 颜色收束），已在 `5115748f` 实施并进入增量复审
+- 审查记录: 方案 3 增量首轮复审（`48601477..458406ba`）指出的 2 项预览语义色 P1 + 青铜「素」印章已在 `7be3a533` 闭环修复并进入最终签核
 - 写入负责人: Gemini（2026-12-08）
 - 分支 / worktree: `fix/avatar-hover-card-ux` / `/root/projects/MoNexus-new`
-- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；已验证 revision: `5115748fcb2327b61111194ea5bc2fd785d9f446`（工作区干净）
+- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；已验证 revision: `7be3a53337f9156ecd2a0c87311cf652dab2dd76`（工作区干净）
 - 隔离资源: 无数据库改动；本地 Playwright 视觉验证使用临时 Vite 端口 `5173`（已关闭）并拦截 `/api/**`
 
 ## 已完成（附证据）
@@ -34,6 +34,9 @@
   - 卡片主体底色回归全站主题 `--color-surface`（原生融合 `light / dark / soft / ink`），移除浮层双线内框 `.tier-craft-mount-line`；四档东方等级色收束至头部轻晕染带 + 头像光环 + 印章 + 等级徽章 + 进度条；显式分离主题交互色 `--ac-action` 与等级头带色 `--ac-tier-accent`
   - 头部改为「左 52px 高清头像 + 右两行信息（昵称/印章/等级徽章 + 角色/签到加成）」紧凑横排 + 无外框轻量进度条；展开预览区改为通栏浅底局部滚动区（`max-h-[208px]` 完整容纳 3 条订单），收起总高从 `455px` 压至 `352.5px`，展开总高从 `725px` 压至 `591.5px`
   - 四档四主题实机对比度扫描 0 失败（最低 `6.24:1`）
+- 闭环修复方案 3 增量复审全部 2 项 P1 与青铜印章细节 — `7be3a533`：
+  - `[P1]` 在 `.avatar-card-preview` 作用域内为 `pointLogVisual`（入账/扣款/冻结/解冻）与 `RegistryPill`（待处理/处理中/争议中/已完成/信息）指定明暗高对比度语义色（浅色/柔和/墨韵与深色悬停叠加 10% 徽章底色均 `>=5.36:1`），不污染全站变量
+  - 同步将 `.avatar-card-shell .avatar-seal-mark[data-tier='bronze']` 文字色收敛为 `var(--ac-muted)`，柔和青铜「素」印章对比度升至 `>6.5:1`
 
 ## 待完成
 - GPT（High + Fast）在新 SHA 上复核全部 Finding 并给出最终结论（`APPROVE`）。
@@ -52,10 +55,10 @@
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
 | `npm test`（269 test files / 2179 tests） | PASS (0) | `612a79ff` |
-| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/components/profile/ExperienceProgressBar.test.tsx src/App.navigation.test.tsx src/pages/ProfilePage.logout.test.tsx src/styles/tailwindVarOpacity.test.ts`（5 files / 27 tests） | PASS (0) | `5115748f` |
-| `npm run build`（`tsc -b && vite build`） | PASS (0) | `5115748f` |
+| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/components/profile/ExperienceProgressBar.test.tsx src/App.navigation.test.tsx src/pages/ProfilePage.logout.test.tsx src/styles/tailwindVarOpacity.test.ts`（5 files / 27 tests） | PASS (0) | `7be3a533` |
+| `npm run build`（`tsc -b && vite build`） | PASS (0) | `7be3a533` |
 | `npm run test:architecture`（22 tests） | PASS (0) | `5115748f` |
-| `npm run check:architecture` | PASS (0) | `5115748f` |
+| `npm run check:architecture` | PASS (0) | `7be3a533` |
 | `npm run check:migrations` | PASS (0) | `5115748f` |
 | Playwright 方案 3 四主题视觉截图与四档四主题实机对比度扫描（0 失败，最低 6.24:1） | PASS (0) | `5115748f` |
 
