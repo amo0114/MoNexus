@@ -1,10 +1,10 @@
 # Handoff: fix-avatar-hover-card-ux
 
 - Spec / 契约: `docs/handoffs/fix-avatar-hover-card-ux.contract.md`
-- 审查记录: 方案 3 增量首轮复审（`48601477..458406ba`）指出的 2 项预览语义色 P1 + 青铜「素」印章已在 `7be3a533` 闭环修复并进入最终签核
+- 审查记录: 方案 3 二轮复审（`48601477..d5216381`）剩余 2 处细节（墨韵悬停 danger/info 徽章 + 字典失败占位）已在 `855e12ca` 闭环修复并进入最终签核
 - 写入负责人: Gemini（2026-12-08）
 - 分支 / worktree: `fix/avatar-hover-card-ux` / `/root/projects/MoNexus-new`
-- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；已验证 revision: `7be3a53337f9156ecd2a0c87311cf652dab2dd76`（工作区干净）
+- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；已验证 revision: `855e12cab2fdd92475b6948f770b5ef2c97a479a`（工作区干净）
 - 隔离资源: 无数据库改动；本地 Playwright 视觉验证使用临时 Vite 端口 `5173`（已关闭）并拦截 `/api/**`
 
 ## 已完成（附证据）
@@ -37,6 +37,9 @@
 - 闭环修复方案 3 增量复审全部 2 项 P1 与青铜印章细节 — `7be3a533`：
   - `[P1]` 在 `.avatar-card-preview` 作用域内为 `pointLogVisual`（入账/扣款/冻结/解冻）与 `RegistryPill`（待处理/处理中/争议中/已完成/信息）指定明暗高对比度语义色（浅色/柔和/墨韵与深色悬停叠加 10% 徽章底色均 `>=5.36:1`），不污染全站变量
   - 同步将 `.avatar-card-shell .avatar-seal-mark[data-tier='bronze']` 文字色收敛为 `var(--ac-muted)`，柔和青铜「素」印章对比度升至 `>6.5:1`
+- 闭环修复方案 3 二轮复审最后 2 项 P1 — `855e12ca`：
+  - `[P1]` 预览区 `--color-danger` / `--color-info` 调深至 `#991b1b` / `#1e40af`（墨韵悬停叠加 10% 徽章底色分别达 `5.78:1` / `6.15:1`）
+  - `[P1]` 为 `.avatar-card-preview` 内 `RegistryPill` 字典加载失败时的 `.text-gray-500` 占位徽章补齐卡内 `var(--ac-muted)` / `var(--ac-pill-bg)` 高对比度覆盖
 
 ## 待完成
 - GPT（High + Fast）在新 SHA 上复核全部 Finding 并给出最终结论（`APPROVE`）。
@@ -55,10 +58,10 @@
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
 | `npm test`（269 test files / 2179 tests） | PASS (0) | `612a79ff` |
-| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/components/profile/ExperienceProgressBar.test.tsx src/App.navigation.test.tsx src/pages/ProfilePage.logout.test.tsx src/styles/tailwindVarOpacity.test.ts`（5 files / 27 tests） | PASS (0) | `7be3a533` |
-| `npm run build`（`tsc -b && vite build`） | PASS (0) | `7be3a533` |
+| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/styles/tailwindVarOpacity.test.ts`（2 files / 13 tests） | PASS (0) | `855e12ca` |
+| `npm run build`（`tsc -b && vite build`） | PASS (0) | `855e12ca` |
 | `npm run test:architecture`（22 tests） | PASS (0) | `5115748f` |
-| `npm run check:architecture` | PASS (0) | `7be3a533` |
+| `npm run check:architecture` | PASS (0) | `855e12ca` |
 | `npm run check:migrations` | PASS (0) | `5115748f` |
 | Playwright 方案 3 四主题视觉截图与四档四主题实机对比度扫描（0 失败，最低 6.24:1） | PASS (0) | `5115748f` |
 
