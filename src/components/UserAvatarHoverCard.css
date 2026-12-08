@@ -103,22 +103,26 @@
 
 .avatar-card-shell[data-tier='bronze'] {
   --avatar-action-color: #4338ca;
+  --tc-points: #166534;
   --tc-muted: #475569;
 }
 
 :root[data-theme='soft'] .avatar-card-shell[data-tier='bronze'] {
   --avatar-action-color: #9a3412;
+  --tc-points: #2c612c;
   --tc-muted: #6e4a32;
 }
 
 :root[data-theme='ink'] .avatar-card-shell[data-tier='bronze'] {
   --avatar-action-color: #3730a3;
+  --tc-points: #166534;
   --tc-muted: #4b5563;
 }
 
 .dark .avatar-card-shell[data-tier='bronze'],
 :root[data-theme='dark'] .avatar-card-shell[data-tier='bronze'] {
   --avatar-action-color: #a5b4fc;
+  --tc-points: var(--color-points);
   --tc-muted: #94a3b8;
 }
 
