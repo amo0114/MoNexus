@@ -89,7 +89,12 @@
   color: #eef6f3;
 }
 
-/* Unify platinum seal palette strictly inside UserAvatarHoverCard (does not alter ProfilePage) */
+/* Unify platinum seal palette & ensure bronze seal meets AA strictly inside UserAvatarHoverCard */
+.avatar-card-shell .avatar-seal-mark[data-tier='bronze'] {
+  color: var(--ac-muted);
+  border-color: var(--ac-divider);
+}
+
 .avatar-card-shell .avatar-seal-mark[data-tier='platinum'] {
   background: #236355;
   color: #eef6f3;
@@ -233,6 +238,23 @@
 .avatar-card-preview {
   background: var(--ac-shelf-bg);
   animation: avatarPreviewReveal 140ms var(--ease-standard, ease);
+  /* Scoped WCAG AA (>=4.5:1) semantic colors for RegistryPill & pointLogVisual inside preview shelf */
+  --color-cta: #166534;
+  --color-warning: #8a4b08;
+  --color-danger: #b91c1c;
+  --color-info: #1d4ed8;
+  --color-primary: var(--ac-action);
+  --color-text-muted: var(--ac-muted);
+}
+
+.dark .avatar-card-preview,
+:root[data-theme='dark'] .avatar-card-preview {
+  --color-cta: #6ee7b7;
+  --color-warning: #fcd34d;
+  --color-danger: #fca5a5;
+  --color-info: #93c5fd;
+  --color-primary: #a5b4fc;
+  --color-text-muted: var(--ac-muted);
 }
 
 .avatar-card-preview-list {
