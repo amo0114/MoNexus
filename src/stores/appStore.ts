@@ -152,6 +152,8 @@ interface AppState {
   pointsHistoryOpen: boolean
   /** 全局签到弹窗：顶栏签到胶囊与移动抽屉入口共用 */
   checkinModalOpen: boolean
+  /** 顶栏桌面浮层互斥状态（主题菜单与头像悬浮卡不同时叠盖） */
+  activeNavbarPopover: 'avatar' | 'theme' | null
   /** 管理后台移动端面板抽屉：页内触发条与灵动岛入口共用 */
   adminNavAvailable: boolean
   adminNavDrawerOpen: boolean
@@ -170,6 +172,7 @@ interface AppState {
   setStoreCategory: (c: string) => void
   setPointsHistoryOpen: (open: boolean) => void
   setCheckinModalOpen: (open: boolean) => void
+  setActiveNavbarPopover: (popover: 'avatar' | 'theme' | null) => void
   setAdminNavAvailable: (available: boolean) => void
   setAdminNavDrawerOpen: (open: boolean, source?: 'inline' | 'island') => void
   setAdminNavHasPending: (hasPending: boolean) => void
@@ -269,6 +272,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   storeCategory: '全部',
   pointsHistoryOpen: false,
   checkinModalOpen: false,
+  activeNavbarPopover: null,
   adminNavAvailable: false,
   adminNavDrawerOpen: false,
   adminNavDrawerSource: 'inline',
@@ -285,6 +289,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setStoreCategory: (c) => set({ storeCategory: c }),
   setPointsHistoryOpen: (open) => set({ pointsHistoryOpen: open }),
   setCheckinModalOpen: (open) => set({ checkinModalOpen: open }),
+  setActiveNavbarPopover: (popover) => set({ activeNavbarPopover: popover }),
   setAdminNavAvailable: (available) => set(
     available
       ? { adminNavAvailable: true }
@@ -566,12 +571,14 @@ useAuthStore.subscribe((authState) => {
   orderAttentionTrailing = false
   orderAttentionLastFetchAt = 0
   notificationUnreadRequestSeq++
-  useAppStore.setState({
+  useAppStore.setState((state) => ({
     orderAttentionCount: authState.user ? -1 : 0,
     notificationUnreadCount: 0,
     notificationUnreadStatus: 'unknown',
     notificationStreamState: 'disabled',
+    pointsHistoryOpen: authState.user ? state.pointsHistoryOpen : false,
     checkinModalOpen: false,
+    activeNavbarPopover: null,
     adminNavAvailable: false,
     adminNavDrawerOpen: false,
     adminNavDrawerSource: 'inline',
@@ -580,7 +587,7 @@ useAuthStore.subscribe((authState) => {
     feedbackQueue: [],
     islandNotice: null,
     islandQueue: [],
-  })
+  }))
 })
 
 /**

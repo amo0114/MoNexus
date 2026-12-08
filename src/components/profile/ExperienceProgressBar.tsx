@@ -1,5 +1,6 @@
 import React from 'react'
 import type { TierResponse } from '../../api/points'
+import { computeTierProgress } from '../../lib/tierProgress'
 
 export interface ExperienceProgressBarProps {
   tierData: TierResponse | null
@@ -16,33 +17,14 @@ export function ExperienceProgressBar({
 }: ExperienceProgressBarProps) {
   if (!tierData) return null
 
-  const { tier, lifetimeEarnedPoints, thresholds, nextTier, pointsToNextTier } = tierData
-
-  // 计算当前段起点阈值
-  let currentThresh = 0
-  if (tier === 'silver') currentThresh = thresholds.silver
-  else if (tier === 'gold') currentThresh = thresholds.gold
-  else if (tier === 'platinum') currentThresh = thresholds.platinum
-
-  // 计算下一段目标阈值
-  let nextThresh: number | null = null
-  if (nextTier === 'silver') nextThresh = thresholds.silver
-  else if (nextTier === 'gold') nextThresh = thresholds.gold
-  else if (nextTier === 'platinum') nextThresh = thresholds.platinum
-
-  // 计算百分比 (0 - 100)
-  let progress = 100
-  if (nextTier && nextThresh !== null) {
-    const span = nextThresh - currentThresh
-    if (span > 0) {
-      progress = Math.max(0, Math.min(100, ((lifetimeEarnedPoints - currentThresh) / span) * 100))
-    } else {
-      progress = 0
-    }
-  }
-
-  const roundedPct = Math.round(progress)
-  const isMaxTier = !nextTier || nextThresh === null
+  const { tier, lifetimeEarnedPoints, pointsToNextTier } = tierData
+  const {
+    currentThreshold: currentThresh,
+    nextThreshold: nextThresh,
+    progressPct: progress,
+    roundedPct,
+    isMaxTier,
+  } = computeTierProgress(tierData)
 
   let progressGradient = 'bg-gradient-to-r from-stone-500 to-stone-400 dark:from-stone-400 dark:to-stone-300'
   let accentText = 'text-[var(--color-primary)]'
