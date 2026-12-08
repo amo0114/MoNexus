@@ -689,35 +689,26 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
 
   const checkinTileDisplay = (() => {
     if (checkinBusy) {
-      return { value: '签到中', label: '请稍候', color: 'var(--tc-muted)' }
+      return { value: '签到中', label: '请稍候', color: 'var(--ac-muted)' }
     }
     if (checkinState.loadFailed) {
-      return { value: '重试', label: '状态同步失败', color: 'var(--tc-danger-text)' }
+      return { value: '重试', label: '状态同步失败', color: 'var(--ac-danger-text)' }
     }
     if (!checkinStatus) {
-      return { value: '同步中', label: '每日签到', color: 'var(--tc-muted)' }
+      return { value: '同步中', label: '每日签到', color: 'var(--ac-muted)' }
     }
     if (checkinClaimableCount > 0) {
-      return { value: '领奖', label: `${checkinClaimableCount}项待领`, color: 'var(--avatar-action-color)' }
+      return { value: '领奖', label: `${checkinClaimableCount}项待领`, color: 'var(--ac-action)' }
     }
     if (hasCheckedIn) {
       return {
         value: checkinStreak > 0 ? `${checkinStreak}天` : '已签',
         label: checkinStreak > 0 ? '连续签到' : '今日已签',
-        color: 'var(--tc-points)',
+        color: 'var(--ac-points)',
       }
     }
-    return { value: '待签', label: '每日签到', color: 'var(--avatar-action-color)' }
+    return { value: '待签', label: '每日签到', color: 'var(--ac-action)' }
   })()
-
-  const cardAvatarBorderClass =
-    tier === 'platinum'
-      ? 'border-[#e4f0eb] dark:border-[#172825]'
-      : tier === 'gold'
-        ? 'border-[#faf6ec] dark:border-[#1c1813]'
-        : tier === 'silver'
-          ? 'border-[#f3f6fa] dark:border-[#161d24]'
-          : 'border-[var(--color-surface)]'
 
   return (
     <div
@@ -792,174 +783,159 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
           data-tier={tier}
           className="absolute right-0 top-full z-50 pt-2.5 w-[312px] max-w-[calc(100vw-1.5rem)]"
         >
-          {/* Outer craft shell keeps double hairline border anchored while inner area scrolls */}
-          <div className="menu-pop tier-craft-surface avatar-card-shell overflow-hidden" data-tier={tier}>
-            {tier !== 'bronze' && <span aria-hidden="true" className="tier-craft-mount-line" />}
-
+          {/* Theme-native shell: zero double-box clutter, tier craft focused in header crest */}
+          <div className="menu-pop avatar-card-shell overflow-hidden" data-tier={tier}>
             <div className="avatar-card-scroll max-h-[calc(100dvh-5.5rem)] overflow-y-auto overscroll-contain">
-              {/* Compact editorial crest: seal + subtle watermark + bonus */}
-              <div className="avatar-card-topband" data-tier={tier}>
+              {/* Compact Horizontal Identity Header + Frameless Tier Progress */}
+              <div className="avatar-card-header px-4 pt-3.5 pb-3" data-tier={tier}>
                 {(tier === 'gold' || tier === 'platinum') && (
                   <span
                     aria-hidden="true"
                     className="avatar-card-watermark"
-                    style={{ color: 'var(--tc-accent)' }}
+                    style={{ color: 'var(--ac-tier-accent)' }}
                   />
                 )}
 
-                <span
-                  className="avatar-tier-seal relative z-[1]"
-                  title={tierData?.label}
-                  aria-label={tierData?.label}
-                >
-                  <span className="avatar-seal-mark" data-tier={tier}>
-                    {seal}
-                  </span>
-                </span>
-
-                {bonusPct > 0 && (
-                  <span
-                    className="relative z-[1] text-[11px] font-medium tabular-nums"
-                    style={{ color: 'var(--avatar-action-color)' }}
-                  >
-                    签到 +{bonusPct}%
-                  </span>
-                )}
-              </div>
-
-              {/* Dedicated high-resolution card portrait + identity block (zero 38px dead gap) */}
-              <div className="px-4 -mt-3 pb-3 flex flex-col items-center text-center">
-                <span className="avatar-prestige-frame avatar-card-portrait" data-tier={tier}>
-                  <span aria-hidden="true" className="avatar-prestige-ring" />
-                  <UserAvatar
-                    userId={user.id}
-                    url={user.avatarUrl}
-                    name={user.nickname || user.email}
-                    size={56}
-                    className={`relative z-[1] border-2 shadow-sm ${cardAvatarBorderClass}`}
-                  />
-                </span>
-
-                <div
-                  className="mt-2.5 font-heading text-base font-bold truncate max-w-full"
-                  style={{ color: 'var(--tc-text)' }}
-                  title={displayName}
-                >
-                  {displayName}
-                </div>
-
-                <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
-                  {tierData && (
-                    <span
-                      data-testid="hover-card-tier-pill"
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold border"
-                      style={{
-                        background: 'var(--tc-inset-bg)',
-                        borderColor: 'var(--tc-inset-border)',
-                        color: 'var(--avatar-action-color)',
-                      }}
-                    >
-                      {tierData.label}
-                    </span>
-                  )}
-
-                  <span
-                    className="inline-flex max-w-full items-center truncate rounded-md px-2 py-0.5 text-[11px] font-medium border"
-                    style={{
-                      background: 'var(--tc-inset-bg)',
-                      borderColor: 'var(--tc-inset-border)',
-                      color: 'var(--tc-muted)',
-                    }}
-                  >
-                    {roleLabel}
-                  </span>
-                </div>
-              </div>
-
-              {/* Integrated Tier Progress Strip (shared span formula with ExperienceProgressBar) */}
-              {tierData ? (
-                <div
-                  className="mx-3.5 mb-2.5 rounded-xl border px-3 py-2"
-                  style={{
-                    background: 'var(--tc-inset-bg)',
-                    borderColor: 'var(--tc-inset-border)',
-                  }}
-                  data-testid="hover-card-tier-progress"
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums mb-1.5">
-                    <span className="font-semibold" style={{ color: 'var(--tc-text)' }}>
-                      累计 {tierData.lifetimeEarnedPoints.toLocaleString('zh-CN')} 积分
-                    </span>
-                    <span style={{ color: 'var(--tc-muted)' }}>
-                      {tierProgress.isMaxTier
-                        ? '已达最高阶'
-                        : `距${tierData.nextTierLabel ?? tierData.nextTier}还差 ${tierData.pointsToNextTier.toLocaleString('zh-CN')}`}
-                    </span>
-                  </div>
-                  <div
-                    role="progressbar"
-                    aria-label="会员等级成长进度"
-                    aria-valuenow={tierProgress.roundedPct}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuetext={`${tierProgress.roundedPct}% 成长进度`}
-                    className="h-1.5 w-full overflow-hidden rounded-full"
-                    style={{ background: 'var(--tc-track-bg)' }}
-                  >
-                    <div
-                      className="avatar-tier-fill h-full rounded-full transition-[width] duration-500"
-                      data-tier={tier}
-                      style={{ width: `${tierProgress.progressPct}%` }}
+                <div className="relative z-[1] flex items-center gap-3">
+                  <span className="avatar-prestige-frame avatar-card-portrait shrink-0" data-tier={tier}>
+                    <span aria-hidden="true" className="avatar-prestige-ring" />
+                    <UserAvatar
+                      userId={user.id}
+                      url={user.avatarUrl}
+                      name={user.nickname || user.email}
+                      size={52}
+                      className="relative z-[1] border-2 border-[var(--color-surface)] shadow-sm"
                     />
-                  </div>
-                  {scopedTier.failed && (
-                    <div
-                      className="mt-1.5 flex items-center justify-between gap-2 text-[11px]"
-                      style={{ color: 'var(--tc-muted)' }}
-                      data-testid="hover-card-tier-refresh-error"
-                      aria-live="polite"
-                    >
-                      <span>等级刷新失败</span>
-                      <button
-                        type="button"
-                        onClick={() => fetchTier(true)}
-                        data-testid="hover-card-tier-retry"
-                        className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                        style={{ color: 'var(--avatar-action-color)' }}
+                  </span>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <span
+                        className="font-heading text-[15px] font-bold truncate"
+                        style={{ color: 'var(--ac-text)' }}
+                        title={displayName}
                       >
-                        <RefreshCw className="w-3 h-3" />
-                        重试
-                      </button>
+                        {displayName}
+                      </span>
+
+                      <span
+                        className="inline-flex shrink-0 items-center"
+                        title={tierData?.label}
+                        aria-label={tierData?.label}
+                      >
+                        <span className="avatar-seal-mark" data-tier={tier}>
+                          {seal}
+                        </span>
+                      </span>
+
+                      {tierData && (
+                        <span
+                          data-testid="hover-card-tier-pill"
+                          className="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-none border"
+                          style={{
+                            background: 'var(--ac-pill-bg)',
+                            borderColor: 'var(--ac-divider)',
+                            color: 'var(--ac-tier-accent)',
+                          }}
+                        >
+                          {tierData.label}
+                        </span>
+                      )}
                     </div>
-                  )}
+
+                    <div className="mt-1 flex items-center gap-1.5 text-[11px] min-w-0">
+                      <span className="truncate" style={{ color: 'var(--ac-muted)' }} title={roleLabel}>
+                        {roleLabel}
+                      </span>
+                      {bonusPct > 0 && (
+                        <span
+                          className="shrink-0 font-medium tabular-nums"
+                          style={{ color: 'var(--ac-tier-accent)' }}
+                        >
+                          · 签到 +{bonusPct}%
+                        </span>
+                      )}
+                    </div>
+                  </div>
                 </div>
-              ) : scopedTier.failed ? (
-                <div
-                  className="mx-3.5 mb-2.5 flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px]"
-                  style={{
-                    background: 'var(--tc-inset-bg)',
-                    borderColor: 'var(--tc-inset-border)',
-                    color: 'var(--tc-muted)',
-                  }}
-                  data-testid="hover-card-tier-error"
-                  aria-live="polite"
-                >
-                  <span>等级信息加载失败</span>
-                  <button
-                    type="button"
-                    onClick={() => fetchTier(true)}
-                    data-testid="hover-card-tier-retry"
-                    className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                    style={{ color: 'var(--avatar-action-color)' }}
+
+                {/* Lightweight Frameless Tier Progress (shared span formula with ExperienceProgressBar) */}
+                {tierData ? (
+                  <div className="relative z-[1] mt-3" data-testid="hover-card-tier-progress">
+                    <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums mb-1.5">
+                      <span className="font-semibold" style={{ color: 'var(--ac-text)' }}>
+                        累计 {tierData.lifetimeEarnedPoints.toLocaleString('zh-CN')} 积分
+                      </span>
+                      <span style={{ color: 'var(--ac-muted)' }}>
+                        {tierProgress.isMaxTier
+                          ? '已达最高阶'
+                          : `距${tierData.nextTierLabel ?? tierData.nextTier}还差 ${tierData.pointsToNextTier.toLocaleString('zh-CN')}`}
+                      </span>
+                    </div>
+                    <div
+                      role="progressbar"
+                      aria-label="会员等级成长进度"
+                      aria-valuenow={tierProgress.roundedPct}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuetext={`${tierProgress.roundedPct}% 成长进度`}
+                      className="h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ background: 'var(--ac-track-bg)' }}
+                    >
+                      <div
+                        className="avatar-tier-fill h-full rounded-full transition-[width] duration-500"
+                        data-tier={tier}
+                        style={{ width: `${tierProgress.progressPct}%` }}
+                      />
+                    </div>
+                    {scopedTier.failed && (
+                      <div
+                        className="mt-1.5 flex items-center justify-between gap-2 text-[11px]"
+                        style={{ color: 'var(--ac-muted)' }}
+                        data-testid="hover-card-tier-refresh-error"
+                        aria-live="polite"
+                      >
+                        <span>等级刷新失败</span>
+                        <button
+                          type="button"
+                          onClick={() => fetchTier(true)}
+                          data-testid="hover-card-tier-retry"
+                          className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+                          style={{ color: 'var(--ac-action)' }}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          重试
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : scopedTier.failed ? (
+                  <div
+                    className="relative z-[1] mt-2.5 flex items-center justify-between gap-2 text-[11px]"
+                    style={{ color: 'var(--ac-muted)' }}
+                    data-testid="hover-card-tier-error"
+                    aria-live="polite"
                   >
-                    <RefreshCw className="w-3 h-3" />
-                    重试
-                  </button>
-                </div>
-              ) : null}
+                    <span>等级信息加载失败</span>
+                    <button
+                      type="button"
+                      onClick={() => fetchTier(true)}
+                      data-testid="hover-card-tier-retry"
+                      className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+                      style={{ color: 'var(--ac-action)' }}
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      重试
+                    </button>
+                  </div>
+                ) : null}
+              </div>
 
               {/* Live 3-column stats overview (click toggles in-card preview; zero flyout hijacking) */}
-              <div className={`grid ${showCheckin ? 'grid-cols-3' : 'grid-cols-2'} gap-1 px-3 pb-3`}>
+              <div
+                className={`grid ${showCheckin ? 'grid-cols-3' : 'grid-cols-2'} gap-1 px-2.5 py-2 border-t`}
+                style={{ borderColor: 'var(--ac-divider)' }}
+              >
                 <button
                   type="button"
                   data-active={activePreview === 'points'}
@@ -967,12 +943,12 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                   aria-controls={activePreview === 'points' ? pointsPreviewId : undefined}
                   onClick={() => togglePreview('points')}
                   data-testid="hover-card-stat-points"
-                  className="avatar-card-stat flex flex-col items-center rounded-xl py-2 px-1 cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                  className="avatar-card-stat flex flex-col items-center rounded-xl py-1.5 px-1 cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
                 >
-                  <span className="font-heading text-base font-bold tabular-nums" style={{ color: 'var(--tc-points)' }}>
+                  <span className="font-heading text-[15px] font-bold tabular-nums" style={{ color: 'var(--ac-points)' }}>
                     {user.points != null ? user.points.toLocaleString('zh-CN') : '--'}
                   </span>
-                  <span className="mt-0.5 inline-flex items-center gap-0.5 text-[11px]" style={{ color: 'var(--tc-muted)' }}>
+                  <span className="mt-0.5 inline-flex items-center gap-0.5 text-[11px]" style={{ color: 'var(--ac-muted)' }}>
                     <span>积分</span>
                     <ChevronDown
                       aria-hidden="true"
@@ -988,15 +964,15 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                   aria-controls={activePreview === 'orders' ? ordersPreviewId : undefined}
                   onClick={() => togglePreview('orders')}
                   data-testid="hover-card-stat-orders"
-                  className="avatar-card-stat flex flex-col items-center rounded-xl py-2 px-1 cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                  className="avatar-card-stat flex flex-col items-center rounded-xl py-1.5 px-1 cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
                 >
                   <span
-                    className="font-heading text-base font-bold tabular-nums"
-                    style={{ color: activeOrders > 0 ? 'var(--avatar-action-color)' : 'var(--tc-text)' }}
+                    className="font-heading text-[15px] font-bold tabular-nums"
+                    style={{ color: activeOrders > 0 ? 'var(--ac-action)' : 'var(--ac-text)' }}
                   >
                     {activeOrders}
                   </span>
-                  <span className="mt-0.5 inline-flex items-center gap-0.5 text-[11px]" style={{ color: 'var(--tc-muted)' }}>
+                  <span className="mt-0.5 inline-flex items-center gap-0.5 text-[11px]" style={{ color: 'var(--ac-muted)' }}>
                     <span>进行中订单</span>
                     <ChevronDown
                       aria-hidden="true"
@@ -1011,42 +987,36 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                     disabled={checkinBusy}
                     onClick={handleCheckinStatClick}
                     data-testid="hover-card-stat-checkin"
-                    className="avatar-card-stat flex flex-col items-center rounded-xl py-2 px-1 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                    className="avatar-card-stat flex flex-col items-center rounded-xl py-1.5 px-1 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
                   >
                     <span
-                      className="font-heading text-base font-bold tabular-nums"
+                      className="font-heading text-[15px] font-bold tabular-nums"
                       style={{ color: checkinTileDisplay.color }}
                     >
                       {checkinTileDisplay.value}
                     </span>
-                    <span className="mt-0.5 text-[11px]" style={{ color: 'var(--tc-muted)' }}>
+                    <span className="mt-0.5 text-[11px]" style={{ color: 'var(--ac-muted)' }}>
                       {checkinTileDisplay.label}
                     </span>
                   </button>
                 )}
               </div>
 
-              {/* In-card expandable preview panel (mounted only when expanded → clean Tab order) */}
+              {/* Flat Tonal In-Card Preview Shelf (mounted only when expanded, locally scrollable) */}
               {activePreview === 'orders' && (
                 <div
                   id={ordersPreviewId}
                   data-testid="hover-card-preview-orders"
-                  className="avatar-card-preview mx-3.5 mb-3 rounded-xl border p-2.5"
-                  style={{
-                    background: 'var(--tc-inset-bg)',
-                    borderColor: 'var(--tc-inset-border)',
-                  }}
+                  className="avatar-card-preview px-3 py-2.5 border-t"
+                  style={{ borderColor: 'var(--ac-divider)' }}
                 >
-                  <div
-                    className="flex items-center justify-between px-0.5 pb-2 mb-2 border-b"
-                    style={{ borderColor: 'var(--tc-divider)' }}
-                  >
-                    <span className="text-xs font-bold" style={{ color: 'var(--tc-text)' }}>最近订单</span>
+                  <div className="flex items-center justify-between px-0.5 pb-2">
+                    <span className="text-xs font-bold" style={{ color: 'var(--ac-text)' }}>最近订单</span>
                     <button
                       type="button"
                       onClick={() => go('/orders')}
                       className="text-[11px] font-medium hover:underline cursor-pointer"
-                      style={{ color: 'var(--avatar-action-color)' }}
+                      style={{ color: 'var(--ac-action)' }}
                     >
                       查看全部
                     </button>
@@ -1056,8 +1026,8 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       <div
                         className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
                         style={{
-                          borderColor: 'var(--tc-inset-border)',
-                          color: 'var(--tc-muted)',
+                          borderColor: 'var(--ac-divider)',
+                          color: 'var(--ac-muted)',
                         }}
                         data-testid="hover-card-orders-refresh-error"
                       >
@@ -1067,7 +1037,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                           onClick={() => fetchOrders(true)}
                           data-testid="hover-card-orders-retry"
                           className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                          style={{ color: 'var(--avatar-action-color)' }}
+                          style={{ color: 'var(--ac-action)' }}
                         >
                           <RefreshCw className="w-3 h-3" />
                           重试
@@ -1075,21 +1045,21 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       </div>
                     )}
                     {scopedOrders.loading && !scopedOrders.loaded ? (
-                      <div className="py-5 flex items-center justify-center gap-1.5 text-xs" style={{ color: 'var(--tc-muted)' }}>
+                      <div className="py-4 flex items-center justify-center gap-1.5 text-xs" style={{ color: 'var(--ac-muted)' }}>
                         <Loader2 className="w-4 h-4 animate-spin" />
                         <span>加载中…</span>
                       </div>
                     ) : scopedOrders.failed && !scopedOrders.loaded ? (
                       <div className="py-3 flex flex-col items-center gap-2 text-center">
-                        <p className="text-xs" style={{ color: 'var(--tc-muted)' }}>订单预览加载失败</p>
+                        <p className="text-xs" style={{ color: 'var(--ac-muted)' }}>订单预览加载失败</p>
                         <button
                           type="button"
                           onClick={() => fetchOrders(true)}
                           data-testid="hover-card-orders-retry"
                           className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
                           style={{
-                            borderColor: 'var(--tc-inset-border)',
-                            color: 'var(--avatar-action-color)',
+                            borderColor: 'var(--ac-divider)',
+                            color: 'var(--ac-action)',
                           }}
                         >
                           <RefreshCw className="w-3 h-3" />
@@ -1097,9 +1067,9 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                         </button>
                       </div>
                     ) : !scopedOrders.data || scopedOrders.data.length === 0 ? (
-                      <p className="py-4 text-center text-xs" style={{ color: 'var(--tc-muted)' }}>暂无订单记录</p>
+                      <p className="py-3 text-center text-xs" style={{ color: 'var(--ac-muted)' }}>暂无订单记录</p>
                     ) : (
-                      <div className="space-y-1.5">
+                      <div className="avatar-card-preview-list max-h-[208px] overflow-y-auto overscroll-contain space-y-1.5 pr-0.5">
                         {scopedOrders.data.map((order) => (
                           <button
                             key={order.id}
@@ -1107,18 +1077,15 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                             onClick={() => go(`/orders?focus=${order.id}`)}
                             data-testid={`hover-card-order-item-${order.id}`}
                             className="avatar-card-preview-item w-full rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer"
-                            style={{
-                              borderColor: 'var(--tc-inset-border)',
-                            }}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold truncate" style={{ color: 'var(--tc-text)' }}>
+                              <span className="text-xs font-semibold truncate" style={{ color: 'var(--ac-text)' }}>
                                 {order.product?.name ?? `订单 #${order.id}`}
                               </span>
                               <RegistryPill value={order.status} category="orderStatuses" />
                             </div>
-                            <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--tc-muted)' }}>
-                              <span className="font-semibold" style={{ color: 'var(--tc-points)' }}>
+                            <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--ac-muted)' }}>
+                              <span className="font-semibold" style={{ color: 'var(--ac-points)' }}>
                                 {order.price.toLocaleString('zh-CN')} 积分
                               </span>
                               <span>{formatDateTime(order.createdAt)}</span>
@@ -1135,22 +1102,16 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                 <div
                   id={pointsPreviewId}
                   data-testid="hover-card-preview-points"
-                  className="avatar-card-preview mx-3.5 mb-3 rounded-xl border p-2.5"
-                  style={{
-                    background: 'var(--tc-inset-bg)',
-                    borderColor: 'var(--tc-inset-border)',
-                  }}
+                  className="avatar-card-preview px-3 py-2.5 border-t"
+                  style={{ borderColor: 'var(--ac-divider)' }}
                 >
-                  <div
-                    className="flex items-center justify-between px-0.5 pb-2 mb-2 border-b"
-                    style={{ borderColor: 'var(--tc-divider)' }}
-                  >
-                    <span className="text-xs font-bold" style={{ color: 'var(--tc-text)' }}>近期积分变动</span>
+                  <div className="flex items-center justify-between px-0.5 pb-2">
+                    <span className="text-xs font-bold" style={{ color: 'var(--ac-text)' }}>近期积分变动</span>
                     <button
                       type="button"
                       onClick={() => go('/profile', () => setPointsHistoryOpen(true))}
                       className="text-[11px] font-medium hover:underline cursor-pointer"
-                      style={{ color: 'var(--avatar-action-color)' }}
+                      style={{ color: 'var(--ac-action)' }}
                     >
                       完整流水
                     </button>
@@ -1160,8 +1121,8 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       <div
                         className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
                         style={{
-                          borderColor: 'var(--tc-inset-border)',
-                          color: 'var(--tc-muted)',
+                          borderColor: 'var(--ac-divider)',
+                          color: 'var(--ac-muted)',
                         }}
                         data-testid="hover-card-points-refresh-error"
                       >
@@ -1171,7 +1132,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                           onClick={() => fetchPoints(true)}
                           data-testid="hover-card-points-retry"
                           className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                          style={{ color: 'var(--avatar-action-color)' }}
+                          style={{ color: 'var(--ac-action)' }}
                         >
                           <RefreshCw className="w-3 h-3" />
                           重试
@@ -1179,21 +1140,21 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       </div>
                     )}
                     {scopedPoints.loading && !scopedPoints.loaded ? (
-                      <div className="py-5 flex items-center justify-center gap-1.5 text-xs" style={{ color: 'var(--tc-muted)' }}>
+                      <div className="py-4 flex items-center justify-center gap-1.5 text-xs" style={{ color: 'var(--ac-muted)' }}>
                         <Loader2 className="w-4 h-4 animate-spin" />
                         <span>加载中…</span>
                       </div>
                     ) : scopedPoints.failed && !scopedPoints.loaded ? (
                       <div className="py-3 flex flex-col items-center gap-2 text-center">
-                        <p className="text-xs" style={{ color: 'var(--tc-muted)' }}>积分流水加载失败</p>
+                        <p className="text-xs" style={{ color: 'var(--ac-muted)' }}>积分流水加载失败</p>
                         <button
                           type="button"
                           onClick={() => fetchPoints(true)}
                           data-testid="hover-card-points-retry"
                           className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
                           style={{
-                            borderColor: 'var(--tc-inset-border)',
-                            color: 'var(--avatar-action-color)',
+                            borderColor: 'var(--ac-divider)',
+                            color: 'var(--ac-action)',
                           }}
                         >
                           <RefreshCw className="w-3 h-3" />
@@ -1201,24 +1162,21 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                         </button>
                       </div>
                     ) : !scopedPoints.data || scopedPoints.data.length === 0 ? (
-                      <p className="py-4 text-center text-xs" style={{ color: 'var(--tc-muted)' }}>暂无积分变动记录</p>
+                      <p className="py-3 text-center text-xs" style={{ color: 'var(--ac-muted)' }}>暂无积分变动记录</p>
                     ) : (
-                      <div className="space-y-1.5">
+                      <div className="avatar-card-preview-list max-h-[208px] overflow-y-auto overscroll-contain space-y-1.5 pr-0.5">
                         {scopedPoints.data.map((item) => {
                           const visual = pointLogVisual(item.type)
                           return (
                             <div
                               key={item.id}
                               className="avatar-card-preview-item flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2"
-                              style={{
-                                borderColor: 'var(--tc-inset-border)',
-                              }}
                             >
                               <div className="min-w-0">
-                                <div className="text-xs font-medium truncate" style={{ color: 'var(--tc-text)' }} title={item.reason}>
+                                <div className="text-xs font-medium truncate" style={{ color: 'var(--ac-text)' }} title={item.reason}>
                                   {item.reason || visual.typeLabel}
                                 </div>
-                                <div className="text-[10px] tabular-nums mt-0.5" style={{ color: 'var(--tc-muted)' }}>
+                                <div className="text-[10px] tabular-nums mt-0.5" style={{ color: 'var(--ac-muted)' }}>
                                   {formatDateTime(item.createdAt)}
                                 </div>
                               </div>
@@ -1235,7 +1193,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
               )}
 
               {/* Account-exclusive entries ONLY — Profile uses <Link> so navbar avatar remains the sole button named "个人中心" */}
-              <div className="p-2 space-y-0.5 border-t" style={{ borderColor: 'var(--tc-divider)' }}>
+              <div className="p-1.5 space-y-0.5 border-t" style={{ borderColor: 'var(--ac-divider)' }}>
                 <Link
                   to="/profile"
                   onClick={() => closeCard()}
@@ -1285,8 +1243,8 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
 
               {/* Footer logout action */}
               <div
-                className="p-2 border-t"
-                style={{ borderColor: 'var(--tc-divider)' }}
+                className="p-1.5 border-t"
+                style={{ borderColor: 'var(--ac-divider)' }}
               >
                 <button
                   type="button"

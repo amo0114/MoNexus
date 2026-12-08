@@ -1,6 +1,9 @@
 /* =========================================================
-   UserAvatarHoverCard — Layout, Trigger Rim & Interactions
-   Shared 4-tier Eastern-craft palette lives in ../styles/tierCraft.css
+   UserAvatarHoverCard — Scheme 3 Compact Layout & Theme-Harmonized Craft
+   - Card shell follows the active site theme (--color-surface / --color-border)
+     so light / dark / soft / ink all integrate seamlessly with zero clash.
+   - Eastern-craft tier identity (素笺 / 影青 / 泥金 / 青玉) is focused into
+     a restrained header wash, portrait prestige rim, seal stamp & progress fill.
    ========================================================= */
 
 /* ---------- Trigger Avatar Quiet Rim (stationary, dignified) ---------- */
@@ -93,129 +96,129 @@
   box-shadow: 0 1px 3px rgba(32, 99, 84, 0.24);
 }
 
-/* ---------- Card Shell Elevation (maps shared --tc-* tokens) ---------- */
+/* ---------- Theme-Harmonized Card Shell ---------- */
 .avatar-card-shell {
+  position: relative;
   border-radius: 1rem;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
   box-shadow: 0 16px 40px -12px rgba(20, 26, 33, 0.14), 0 2px 8px -2px rgba(20, 26, 33, 0.06);
-  /* WCAG AA (>=4.5:1) small action/accent text token scoped to the avatar card */
-  --avatar-action-color: var(--tc-accent);
+
+  /* Theme-native accessible tokens (all >= 5.5:1 across surface, shelf & hover) */
+  --ac-text: var(--color-text);
+  --ac-muted: #475569;
+  --ac-divider: var(--color-border);
+  --ac-shelf-bg: color-mix(in srgb, var(--color-background) 78%, var(--color-surface));
+  --ac-pill-bg: color-mix(in srgb, var(--color-background) 85%, var(--color-surface));
+  --ac-hover-bg: var(--color-primary-tint);
+  --ac-hover-text: var(--ac-action);
+  --ac-points: #166534;
+  --ac-action: #4338ca;
+  --ac-tier-accent: var(--ac-action);
+  --ac-track-bg: color-mix(in srgb, var(--color-border) 82%, transparent);
+  --ac-danger-bg: var(--color-danger-bg);
+  --ac-danger-text: var(--color-danger-text);
+  --ac-header-wash: none;
 }
 
-.avatar-card-shell[data-tier='bronze'] {
-  --avatar-action-color: #4338ca;
-  --tc-points: #166534;
-  --tc-muted: #475569;
+:root[data-theme='soft'] .avatar-card-shell {
+  --ac-muted: #6e4a32;
+  --ac-points: #2c612c;
+  --ac-action: #9a3412;
+  box-shadow: 0 16px 38px -12px rgba(140, 74, 30, 0.16), 0 2px 8px -2px rgba(140, 74, 30, 0.06);
 }
 
-:root[data-theme='soft'] .avatar-card-shell[data-tier='bronze'] {
-  --avatar-action-color: #9a3412;
-  --tc-points: #2c612c;
-  --tc-muted: #6e4a32;
+:root[data-theme='ink'] .avatar-card-shell {
+  --ac-muted: #4b5563;
+  --ac-points: #166534;
+  --ac-action: #2e486f;
+  box-shadow: 0 16px 38px -12px rgba(34, 38, 44, 0.14), 0 2px 8px -2px rgba(34, 38, 44, 0.06);
 }
 
-:root[data-theme='ink'] .avatar-card-shell[data-tier='bronze'] {
-  --avatar-action-color: #3730a3;
-  --tc-points: #166534;
-  --tc-muted: #4b5563;
+.dark .avatar-card-shell,
+:root[data-theme='dark'] .avatar-card-shell {
+  --ac-muted: #b0bed0;
+  --ac-shelf-bg: rgba(255, 255, 255, 0.035);
+  --ac-pill-bg: rgba(255, 255, 255, 0.055);
+  --ac-points: #6ee7b7;
+  --ac-action: #a5b4fc;
+  --ac-track-bg: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.58), 0 2px 10px -2px rgba(0, 0, 0, 0.35);
 }
 
-.dark .avatar-card-shell[data-tier='bronze'],
-:root[data-theme='dark'] .avatar-card-shell[data-tier='bronze'] {
-  --avatar-action-color: #a5b4fc;
-  --tc-points: var(--color-points);
-  --tc-muted: #94a3b8;
-}
-
+/* ---------- Restrained Tier Identity (Header Wash + Crest Accent Only) ---------- */
 .avatar-card-shell[data-tier='silver'] {
-  --tc-muted: #475a69;
+  --ac-tier-accent: #2f546d;
+  --ac-header-wash: linear-gradient(180deg, rgba(114, 152, 180, 0.15) 0%, rgba(114, 152, 180, 0.04) 68%, transparent 100%);
+}
+
+.avatar-card-shell[data-tier='gold'] {
+  --ac-tier-accent: #6b4d18;
+  --ac-header-wash: linear-gradient(180deg, rgba(186, 148, 74, 0.17) 0%, rgba(186, 148, 74, 0.045) 68%, transparent 100%);
+}
+
+.avatar-card-shell[data-tier='platinum'] {
+  --ac-tier-accent: #134e42;
+  --ac-header-wash: linear-gradient(180deg, rgba(49, 126, 106, 0.16) 0%, rgba(49, 126, 106, 0.04) 68%, transparent 100%);
 }
 
 .dark .avatar-card-shell[data-tier='silver'],
 :root[data-theme='dark'] .avatar-card-shell[data-tier='silver'] {
-  --tc-muted: #afc5d6;
-}
-
-.avatar-card-shell[data-tier='gold'] {
-  --avatar-action-color: #6b4d18;
-  --tc-muted: #524636;
-  box-shadow:
-    0 18px 42px -14px rgba(56, 42, 18, 0.18),
-    0 2px 10px -2px rgba(181, 146, 76, 0.1);
-}
-
-.avatar-card-shell[data-tier='platinum'] {
-  --avatar-action-color: #134e42;
-  --tc-points: #134e42;
-  --tc-muted: #2b4540;
-  box-shadow:
-    0 20px 44px -14px rgba(24, 68, 58, 0.22),
-    0 2px 10px -2px rgba(48, 116, 98, 0.12),
-    inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --ac-tier-accent: #a5cbe6;
+  --ac-header-wash: linear-gradient(180deg, rgba(126, 162, 190, 0.18) 0%, rgba(126, 162, 190, 0.04) 68%, transparent 100%);
 }
 
 .dark .avatar-card-shell[data-tier='gold'],
 :root[data-theme='dark'] .avatar-card-shell[data-tier='gold'] {
-  --avatar-action-color: #e2c27f;
-  --tc-muted: #c4b7a2;
-  box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.55);
+  --ac-tier-accent: #e4c685;
+  --ac-header-wash: linear-gradient(180deg, rgba(186, 148, 74, 0.19) 0%, rgba(186, 148, 74, 0.04) 68%, transparent 100%);
 }
 
 .dark .avatar-card-shell[data-tier='platinum'],
 :root[data-theme='dark'] .avatar-card-shell[data-tier='platinum'] {
-  --avatar-action-color: #a4e2d1;
-  --tc-muted: #b9d5ce;
-  box-shadow:
-    0 24px 50px -14px rgba(4, 16, 14, 0.54),
-    inset 0 1px 0 rgba(196, 232, 222, 0.12);
+  --ac-tier-accent: #9ae0cc;
+  --ac-header-wash: linear-gradient(180deg, rgba(72, 168, 142, 0.19) 0%, rgba(72, 168, 142, 0.04) 68%, transparent 100%);
 }
 
 .avatar-card-scroll {
   scrollbar-width: thin;
 }
 
-/* ---------- Top Editorial Crest (Compact, Subtle Watermark) ---------- */
-.avatar-card-topband {
+/* ---------- Compact Horizontal Header with Subtle Tier Wash ---------- */
+.avatar-card-header {
   position: relative;
-  height: 36px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 10px 15px 0;
   overflow: hidden;
+  background: var(--ac-header-wash);
 }
 
 .avatar-card-watermark {
   position: absolute;
-  right: -20px;
-  top: -26px;
-  width: 104px;
-  height: 104px;
+  right: -24px;
+  top: -32px;
+  width: 96px;
+  height: 96px;
   border-radius: 9999px;
   border: 1px solid currentColor;
-  opacity: 0.1;
+  opacity: 0.09;
   pointer-events: none;
 }
 
 .avatar-card-watermark::after {
   content: '';
   position: absolute;
-  inset: 14px;
+  inset: 13px;
   border-radius: 9999px;
   border: 1px dashed currentColor;
   opacity: 0.7;
 }
 
-.avatar-tier-seal {
-  display: inline-flex;
-  align-items: center;
-}
-
 .avatar-card-portrait {
   position: relative;
-  z-index: 3;
+  z-index: 2;
 }
 
-/* ---------- In-Card Expandable Preview Panel ---------- */
+/* ---------- Flat Tonal In-Card Preview Shelf (Local Scroll) ---------- */
 @keyframes avatarPreviewReveal {
   from {
     opacity: 0;
@@ -228,61 +231,70 @@
 }
 
 .avatar-card-preview {
+  background: var(--ac-shelf-bg);
   animation: avatarPreviewReveal 140ms var(--ease-standard, ease);
 }
 
+.avatar-card-preview-list {
+  scrollbar-width: thin;
+}
+
 .avatar-card-preview-item {
-  background: color-mix(in srgb, var(--color-surface) 78%, transparent);
+  background: var(--color-surface);
+  border-color: var(--ac-divider);
 }
 
 .avatar-card-preview-item:hover {
-  background: var(--tc-hover-bg);
+  background: var(--ac-hover-bg);
 }
 
 .dark .avatar-card-preview-item,
 :root[data-theme='dark'] .avatar-card-preview-item {
-  background: rgba(255, 255, 255, 0.03);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .dark .avatar-card-preview-item:hover,
 :root[data-theme='dark'] .avatar-card-preview-item:hover {
-  background: var(--tc-hover-bg);
+  background: var(--ac-hover-bg);
 }
 
 /* ---------- Interactive Rows & Stat Tiles inside Card ---------- */
 .avatar-card-stat {
   transition: background-color 160ms ease, box-shadow 160ms ease;
 }
+
 .avatar-card-stat:hover {
-  background: var(--tc-hover-bg);
+  background: var(--ac-hover-bg);
 }
+
 .avatar-card-stat[data-active='true'] {
-  background: var(--tc-hover-bg);
-  box-shadow: inset 0 0 0 1px var(--tc-inset-border);
+  background: var(--ac-hover-bg);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ac-action) 28%, transparent);
 }
 
 .avatar-card-row {
-  color: var(--tc-text);
+  color: var(--ac-text);
   transition: background-color 160ms ease, color 160ms ease;
 }
-.avatar-card-row:hover,
-.avatar-card-row[data-active='true'] {
-  background: var(--tc-hover-bg);
-  color: var(--tc-hover-text);
+
+.avatar-card-row:hover {
+  background: var(--ac-hover-bg);
+  color: var(--ac-hover-text);
 }
 
 .avatar-card-logout {
-  color: var(--tc-muted);
+  color: var(--ac-muted);
   transition: background-color 160ms ease, color 160ms ease;
 }
+
 .avatar-card-logout:hover {
-  background: var(--tc-danger-bg);
-  color: var(--tc-danger-text);
+  background: var(--ac-danger-bg);
+  color: var(--ac-danger-text);
 }
 
 /* ---------- Understated Craft Progress Fill ---------- */
 .avatar-tier-fill[data-tier='bronze'] {
-  background: var(--color-text-muted);
+  background: var(--ac-muted);
 }
 
 .avatar-tier-fill[data-tier='silver'] {
