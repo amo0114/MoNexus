@@ -3,7 +3,16 @@
    Shared 4-tier Eastern-craft palette lives in ../styles/tierCraft.css
    ========================================================= */
 
-/* ---------- Trigger Avatar Quiet Rim (static, dignified) ---------- */
+/* ---------- Trigger Avatar Quiet Rim (stationary, dignified) ---------- */
+.avatar-trigger-btn {
+  transition: box-shadow 200ms ease, filter 200ms ease;
+}
+
+.avatar-trigger-btn:hover .avatar-prestige-frame,
+.avatar-trigger-btn[data-open='true'] .avatar-prestige-frame {
+  box-shadow: 0 0 0 3px var(--color-primary-tint);
+}
+
 .avatar-prestige-frame {
   position: relative;
   display: inline-flex;
@@ -11,7 +20,7 @@
   justify-content: center;
   padding: 2px;
   border-radius: 9999px;
-  transition: box-shadow 260ms ease;
+  transition: box-shadow 220ms ease;
 }
 
 .avatar-prestige-ring {
@@ -40,7 +49,7 @@
   box-shadow: 0 0 0 2.5px rgba(47, 122, 104, 0.2), 0 2px 10px rgba(24, 72, 60, 0.16);
 }
 
-/* Tiny traditional seal stamp at bottom-right of collapsed navbar avatar */
+/* Tiny traditional seal stamp at bottom-right of navbar avatar */
 .avatar-seal-pip {
   position: absolute;
   right: -2px;
@@ -77,6 +86,13 @@
   color: #eef6f3;
 }
 
+/* Unify platinum seal palette strictly inside UserAvatarHoverCard (does not alter ProfilePage) */
+.avatar-card-shell .avatar-seal-mark[data-tier='platinum'] {
+  background: #236355;
+  color: #eef6f3;
+  box-shadow: 0 1px 3px rgba(32, 99, 84, 0.24);
+}
+
 /* ---------- Card Shell Elevation (maps shared --tc-* tokens) ---------- */
 .avatar-card-shell {
   border-radius: 1rem;
@@ -108,23 +124,27 @@
     inset 0 1px 0 rgba(196, 232, 222, 0.12);
 }
 
-/* ---------- Top Editorial Header (Subtle Watermark) ---------- */
+.avatar-card-scroll {
+  scrollbar-width: thin;
+}
+
+/* ---------- Top Editorial Crest (Compact, Subtle Watermark) ---------- */
 .avatar-card-topband {
   position: relative;
-  height: 48px;
+  height: 36px;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
-  padding: 12px 15px 0;
+  padding: 10px 15px 0;
   overflow: hidden;
 }
 
 .avatar-card-watermark {
   position: absolute;
-  right: -18px;
-  top: -22px;
-  width: 112px;
-  height: 112px;
+  right: -20px;
+  top: -26px;
+  width: 104px;
+  height: 104px;
   border-radius: 9999px;
   border: 1px solid currentColor;
   opacity: 0.1;
@@ -143,6 +163,45 @@
 .avatar-tier-seal {
   display: inline-flex;
   align-items: center;
+}
+
+.avatar-card-portrait {
+  position: relative;
+  z-index: 3;
+}
+
+/* ---------- In-Card Expandable Preview Panel ---------- */
+@keyframes avatarPreviewReveal {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.avatar-card-preview {
+  animation: avatarPreviewReveal 140ms var(--ease-standard, ease);
+}
+
+.avatar-card-preview-item {
+  background: color-mix(in srgb, var(--color-surface) 78%, transparent);
+}
+
+.avatar-card-preview-item:hover {
+  background: var(--tc-hover-bg);
+}
+
+.dark .avatar-card-preview-item,
+:root[data-theme='dark'] .avatar-card-preview-item {
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.dark .avatar-card-preview-item:hover,
+:root[data-theme='dark'] .avatar-card-preview-item:hover {
+  background: var(--tc-hover-bg);
 }
 
 /* ---------- Interactive Rows & Stat Tiles inside Card ---------- */
@@ -188,4 +247,10 @@
 
 .avatar-tier-fill[data-tier='platinum'] {
   background: linear-gradient(90deg, #1f6456, #378875, #6eb2a0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar-card-preview {
+    animation: none;
+  }
 }

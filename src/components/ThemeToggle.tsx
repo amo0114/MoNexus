@@ -1,6 +1,7 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef } from 'react'
 import { Brush, Moon, Sparkles, Sun } from 'lucide-react'
 import { useTheme, type Theme } from '../lib/ThemeProvider'
+import { useAppStore } from '../stores/appStore'
 
 const OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
   { value: 'light', label: '浅色主题', icon: Sun },
@@ -80,21 +81,35 @@ export default function ThemeToggle() {
  */
 export function ThemeMenu() {
   const { theme, setTheme } = useTheme()
-  const [open, setOpen] = useState(false)
+  const activeNavbarPopover = useAppStore((s) => s.activeNavbarPopover)
+  const setActiveNavbarPopover = useAppStore((s) => s.setActiveNavbarPopover)
+  const open = activeNavbarPopover === 'theme'
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuId = useId()
   const current = OPTIONS.find((o) => o.value === theme) ?? OPTIONS[0]
   const CurrentIcon = current.icon
 
+  const closeMenu = () => {
+    if (useAppStore.getState().activeNavbarPopover === 'theme') {
+      setActiveNavbarPopover(null)
+    }
+  }
+
+  useEffect(() => () => {
+    if (useAppStore.getState().activeNavbarPopover === 'theme') {
+      useAppStore.getState().setActiveNavbarPopover(null)
+    }
+  }, [])
+
   useEffect(() => {
     if (!open) return
     function onPointerDown(e: PointerEvent) {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false)
+      if (!rootRef.current?.contains(e.target as Node)) closeMenu()
     }
     function onKeyDown(e: KeyboardEvent) {
       if (e.key !== 'Escape') return
-      setOpen(false)
+      closeMenu()
       triggerRef.current?.focus()
     }
     document.addEventListener('pointerdown', onPointerDown)
@@ -115,7 +130,7 @@ export function ThemeMenu() {
         aria-controls={menuId}
         aria-label={`主题：${current.label}`}
         title="切换主题"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setActiveNavbarPopover(open ? null : 'theme')}
         className="inline-flex h-10 w-10 items-center justify-center rounded-full text-[var(--color-text-muted)] transition-colors hover:bg-[var(--color-primary-tint)] hover:text-[var(--color-primary)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
       >
         <CurrentIcon size={18} />
@@ -135,7 +150,7 @@ export function ThemeMenu() {
                 type="button"
                 role="radio"
                 aria-checked={active}
-                onClick={() => { setTheme(value); setOpen(false) }}
+                onClick={() => { setTheme(value); closeMenu() }}
                 className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] ${
                   active
                     ? 'bg-[var(--color-primary-tint)] font-semibold text-[var(--color-primary)]'
