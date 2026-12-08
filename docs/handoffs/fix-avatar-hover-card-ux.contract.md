@@ -8,7 +8,7 @@
 ### 允许修改的路径
 - `src/lib/tierProgress.ts`（新建：共享等级区间进度计算）
 - `src/components/profile/ExperienceProgressBar.tsx`（复用共享进度计算，不改变现有视觉与测试行为）
-- `src/stores/appStore.ts`（退出登录或会话失效时重置 `pointsHistoryOpen`，任意身份/会话切换重置 `activeNavbarPopover`）
+- `src/stores/appStore.ts`（退出登录或会话失效时重置 `pointsHistoryOpen`；已登录切会话保留抽屉并由 `ProfilePage` 按新会话重拉流水；任意身份/会话切换重置 `activeNavbarPopover`）
 - `src/components/ThemeToggle.tsx`（接入 `activeNavbarPopover` 互斥）
 - `src/components/UserAvatarHoverCard.tsx`
 - `src/components/UserAvatarHoverCard.css`
