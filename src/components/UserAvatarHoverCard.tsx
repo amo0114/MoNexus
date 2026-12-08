@@ -460,6 +460,12 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
       setActivePreview(null)
       if (wasOpen) {
         const key = sessionKeyRef.current
+        if (ordersReqRef.current.inFlight && ordersReqRef.current.sessionKey === key) {
+          ordersReqRef.current.invalidatedDuringFlight = true
+        }
+        if (pointsReqRef.current.inFlight && pointsReqRef.current.sessionKey === key) {
+          pointsReqRef.current.invalidatedDuringFlight = true
+        }
         setOrdersState((prev) => (prev.sessionKey === key && (prev.loaded || prev.failed) ? { ...prev, dirty: true } : prev))
         setPointsState((prev) => (prev.sessionKey === key && (prev.loaded || prev.failed) ? { ...prev, dirty: true } : prev))
       }

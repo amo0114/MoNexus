@@ -103,29 +103,44 @@
 
 .avatar-card-shell[data-tier='bronze'] {
   --avatar-action-color: #4338ca;
+  --tc-muted: #475569;
 }
 
 :root[data-theme='soft'] .avatar-card-shell[data-tier='bronze'] {
   --avatar-action-color: #9a3412;
+  --tc-muted: #6e4a32;
 }
 
 :root[data-theme='ink'] .avatar-card-shell[data-tier='bronze'] {
   --avatar-action-color: #3730a3;
+  --tc-muted: #4b5563;
 }
 
 .dark .avatar-card-shell[data-tier='bronze'],
 :root[data-theme='dark'] .avatar-card-shell[data-tier='bronze'] {
   --avatar-action-color: #a5b4fc;
+  --tc-muted: #94a3b8;
+}
+
+.avatar-card-shell[data-tier='silver'] {
+  --tc-muted: #475a69;
+}
+
+.dark .avatar-card-shell[data-tier='silver'],
+:root[data-theme='dark'] .avatar-card-shell[data-tier='silver'] {
+  --tc-muted: #9eb3c3;
 }
 
 .avatar-card-shell[data-tier='gold'] {
   --avatar-action-color: #78581f;
+  --tc-muted: #5f5241;
   box-shadow:
     0 18px 42px -14px rgba(56, 42, 18, 0.18),
     0 2px 10px -2px rgba(181, 146, 76, 0.1);
 }
 
 .avatar-card-shell[data-tier='platinum'] {
+  --tc-muted: #35504a;
   box-shadow:
     0 20px 44px -14px rgba(24, 68, 58, 0.22),
     0 2px 10px -2px rgba(48, 116, 98, 0.12),
@@ -135,11 +150,13 @@
 .dark .avatar-card-shell[data-tier='gold'],
 :root[data-theme='dark'] .avatar-card-shell[data-tier='gold'] {
   --avatar-action-color: var(--tc-accent);
+  --tc-muted: #b1a48f;
   box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.55);
 }
 
 .dark .avatar-card-shell[data-tier='platinum'],
 :root[data-theme='dark'] .avatar-card-shell[data-tier='platinum'] {
+  --tc-muted: #9ebdb5;
   box-shadow:
     0 24px 50px -14px rgba(4, 16, 14, 0.54),
     inset 0 1px 0 rgba(196, 232, 222, 0.12);

@@ -643,6 +643,58 @@ describe('UserAvatarHoverCard', () => {
     expect(screen.getByTestId('hover-card-preview-orders')).not.toHaveTextContent('旧会话迟到订单')
   })
 
+  it('refetches orders on reopen when the previous in-flight request settled after the card closed', async () => {
+    let resolveFirst!: (v: { data: unknown[] }) => void
+    let ordersCalls = 0
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/points/tier') return Promise.resolve({ data: mockTier('bronze') })
+      if (url === '/orders') {
+        ordersCalls += 1
+        if (ordersCalls === 1) {
+          return new Promise((res) => {
+            resolveFirst = res
+          })
+        }
+        return Promise.resolve({
+          data: [
+            {
+              id: 99,
+              price: 200,
+              status: 'processing',
+              deliveryMode: 'manual',
+              createdAt: '2026-12-08T00:00:00.000Z',
+              merchant: null,
+              product: { id: 9, name: '重开后新订单', type: '卡密', icon: '', imageUrl: null, deliveryMode: 'manual' },
+              delivery: null,
+            },
+          ],
+        })
+      }
+      return Promise.resolve({ data: [] })
+    })
+
+    renderCard()
+    await flushMicrotasks()
+
+    fireEvent.focus(screen.getByTestId('navbar-avatar-trigger'))
+    fireEvent.click(screen.getByTestId('hover-card-stat-orders'))
+    expect(ordersCalls).toBe(1)
+
+    // Close entire card while GET #1 is still in-flight, then let GET #1 settle
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('avatar-hover-card')).not.toBeInTheDocument()
+    resolveFirst({ data: [] })
+    await flushMicrotasks(4)
+    expect(ordersCalls).toBe(1)
+
+    // Reopen card and expand orders -> must issue GET #2 instead of reusing closed-turn snapshot
+    fireEvent.focus(screen.getByTestId('navbar-avatar-trigger'))
+    fireEvent.click(screen.getByTestId('hover-card-stat-orders'))
+    await flushMicrotasks(4)
+    expect(ordersCalls).toBe(2)
+    expect(screen.getByTestId('hover-card-preview-orders')).toHaveTextContent('重开后新订单')
+  })
+
   it('refuses to submit POST /points/checkin when cached check-in status failed to refresh and retries status instead', async () => {
     let statusCalls = 0
     apiGet.mockImplementation((url: string) => {
