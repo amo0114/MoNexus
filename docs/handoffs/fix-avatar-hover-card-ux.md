@@ -1,10 +1,10 @@
 # Handoff: fix-avatar-hover-card-ux
 
 - Spec / 契约: `docs/handoffs/fix-avatar-hover-card-ux.contract.md`
-- 审查记录: 首轮 GPT 独立审查（`48601477..79f8e2fb`）返回 `REQUEST_CHANGES`（4 P1 + 3 P2 + 1 P3）；已全部在 `dec8f1f8` 修复并进入复审
+- 审查记录: 首轮（`48601477..79f8e2fb`）与二轮（`48601477..1753db70`）GPT 独立审查的剩余 2 项 P1 + 1 项 P3 均已在 `84e17f7e` 修复并进入最终签核
 - 写入负责人: Gemini（2026-12-08）
 - 分支 / worktree: `fix/avatar-hover-card-ux` / `/root/projects/MoNexus-new`
-- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；已验证 revision: `dec8f1f80c5a31b4f4a42cacd443ec2457bf9227`（工作区干净）
+- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；已验证 revision: `84e17f7e6655399a231995d342248717c3f384c8`（工作区干净）
 - 隔离资源: 无数据库改动；本地 Playwright 视觉验证使用临时 Vite 端口 `5173`（已关闭）并拦截 `/api/**`
 
 ## 已完成（附证据）
@@ -21,6 +21,10 @@
   - `[P2]` 触摸取消（`pointercancel` / `touchcancel`）与 `rootRef.onPointerEnter` 清除残留 `touch` 标记，不阻塞后续鼠标悬停
   - `[P2]` `ThemeMenu` 监听 `useIsMobileViewport()`，离开桌面断点时同步清除 `activeNavbarPopover`
   - `[P3]` 同步 `docs/handoffs/fix-avatar-hover-card-ux.contract.md` 关于 `pointsHistoryOpen` 登出清零 / 已登录切会话保留的措辞；区分统计格 `:hover` 与 `[data-active='true']` 样式；补齐全部 11 项回归单测
+- 闭环修复二轮 GPT 独立复审全部剩余项 — `84e17f7e`：
+  - `[P1]` 全四档四主题卡内 `--tc-muted` 对比度统一加固（含青铜柔和 `#6e4a32`、浅色 `#475569`、墨韵 `#4b5563`，以及银/金/铂金浅深色），常态与展开态均 `>=5.6:1`（超 WCAG AA `4.5:1`）
+  - `[P1]` 整张卡片关闭时若订单或积分预览请求仍在途，同步设置 `invalidatedDuringFlight = true`，确保结算后保留 `dirty`、重开必然重新拉取（附回归单测）
+  - `[P3]` 同步 `docs/handoffs/fix-avatar-hover-card-ux.contract.md` 范围条目中 `appStore.ts` 的 `pointsHistoryOpen` 措辞
 
 ## 待完成
 - GPT（High + Fast）在新 SHA 上复核全部 Finding 并给出最终结论（`APPROVE`）。
@@ -39,11 +43,11 @@
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
 | `npm test`（269 test files / 2179 tests） | PASS (0) | `612a79ff` |
-| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/components/profile/ExperienceProgressBar.test.tsx src/App.navigation.test.tsx src/pages/ProfilePage.logout.test.tsx src/styles/tailwindVarOpacity.test.ts`（5 files / 26 tests） | PASS (0) | `dec8f1f8` |
-| `npm run build`（`tsc -b && vite build`） | PASS (0) | `dec8f1f8` |
-| `npm run test:architecture`（22 tests） | PASS (0) | `dec8f1f8` |
-| `npm run check:architecture` | PASS (0) | `dec8f1f8` |
-| `npm run check:migrations` | PASS (0) | `dec8f1f8` |
+| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/components/profile/ExperienceProgressBar.test.tsx src/App.navigation.test.tsx src/pages/ProfilePage.logout.test.tsx src/styles/tailwindVarOpacity.test.ts`（5 files / 27 tests） | PASS (0) | `84e17f7e` |
+| `npm run build`（`tsc -b && vite build`） | PASS (0) | `84e17f7e` |
+| `npm run test:architecture`（22 tests） | PASS (0) | `84e17f7e` |
+| `npm run check:architecture` | PASS (0) | `84e17f7e` |
+| `npm run check:migrations` | PASS (0) | `84e17f7e` |
 | Playwright 实机视觉与交互复测（明/暗/768px/440px 短屏 + 录屏 GIF） | PASS (0) | `612a79ff` |
 
 ## 未运行 / 无法验证
