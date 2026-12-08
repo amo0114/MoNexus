@@ -1,10 +1,10 @@
 # Handoff: fix-avatar-hover-card-ux
 
 - Spec / 契约: `docs/handoffs/fix-avatar-hover-card-ux.contract.md`
-- 审查记录: 前三轮 GPT 独立审查遗留项（短视口铂金档极端叠加对比度 + 契约范围措辞）已在 `e30ef280` 全部修复并进入最终签核
+- 审查记录: 四轮 GPT 独立审查剩余 2 组青铜档悬停 `--tc-points` 对比度已在 `14f1eaea` 修复并进入最终签核
 - 写入负责人: Gemini（2026-12-08）
 - 分支 / worktree: `fix/avatar-hover-card-ux` / `/root/projects/MoNexus-new`
-- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；已验证 revision: `e30ef280d7f7ea47abeb7dd96da06c2130c66ee1`（工作区干净）
+- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；已验证 revision: `14f1eaea2f0a14ab3ac4b4c59f461c1cbb26aff8`（工作区干净）
 - 隔离资源: 无数据库改动；本地 Playwright 视觉验证使用临时 Vite 端口 `5173`（已关闭）并拦截 `/api/**`
 
 ## 已完成（附证据）
@@ -28,6 +28,8 @@
 - 闭环修复三轮 GPT 独立复审剩余项 — `e30ef280`：
   - `[P1]` 铂金档浅色操作/积分色调深至 `#134e42`（在短视口上滚叠加 `#b4d0c7` 上 5.82:1）、浅色 `--tc-muted` 至 `#2b4540`（6.31:1），深色铂金 `--tc-muted` 提亮至 `#b9d5ce`（在 `#324f4a` 上 5.73:1）、`--avatar-action-color` 至 `#a4e2d1`（6.11:1），并同步抬升金/银暗色冗余对比度
   - `[P3]` 对齐 `docs/handoffs/fix-avatar-hover-card-ux.contract.md` 范围条目与验收条目的 `pointsHistoryOpen` 完整表述
+- 闭环修复四轮 GPT 独立复审最后 2 组青铜悬停对比度 — `14f1eaea`：
+  - `[P1]` 青铜档 `--tc-points` 在浅色/墨韵调至 `#166534`（在 `#eaecfb` 上 6.07:1）、柔和调至 `#2c612c`（在 `#ffead7` 上 6.31:1），112/112 四档四主题浏览器状态全部达 WCAG AA (`>=4.5:1`)
 
 ## 待完成
 - GPT（High + Fast）在新 SHA 上复核全部 Finding 并给出最终结论（`APPROVE`）。
@@ -46,10 +48,10 @@
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
 | `npm test`（269 test files / 2179 tests） | PASS (0) | `612a79ff` |
-| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/components/profile/ExperienceProgressBar.test.tsx src/App.navigation.test.tsx src/pages/ProfilePage.logout.test.tsx src/styles/tailwindVarOpacity.test.ts`（5 files / 27 tests） | PASS (0) | `e30ef280` |
-| `npm run build`（`tsc -b && vite build`） | PASS (0) | `e30ef280` |
+| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/components/profile/ExperienceProgressBar.test.tsx src/App.navigation.test.tsx src/pages/ProfilePage.logout.test.tsx src/styles/tailwindVarOpacity.test.ts`（5 files / 27 tests） | PASS (0) | `14f1eaea` |
+| `npm run build`（`tsc -b && vite build`） | PASS (0) | `14f1eaea` |
 | `npm run test:architecture`（22 tests） | PASS (0) | `84e17f7e` |
-| `npm run check:architecture` | PASS (0) | `e30ef280` |
+| `npm run check:architecture` | PASS (0) | `14f1eaea` |
 | `npm run check:migrations` | PASS (0) | `84e17f7e` |
 | Playwright 实机视觉与交互复测（明/暗/768px/440px 短屏 + 录屏 GIF） | PASS (0) | `612a79ff` |
 
