@@ -160,6 +160,7 @@ describe('UserAvatarHoverCard', () => {
     const card = screen.getByTestId('avatar-hover-card')
     expect(card).toBeInTheDocument()
     expect(card).toHaveAttribute('data-tier', 'platinum')
+    expect(screen.getByTestId('avatar-vip-pass')).toHaveAttribute('data-tier', 'platinum')
     expect(card).toHaveTextContent('玉')
     expect(card).toHaveTextContent('签到 +20%')
     expect(screen.getByTestId('hover-card-tier-progress')).toHaveTextContent('已达最高阶')

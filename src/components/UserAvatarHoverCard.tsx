@@ -83,9 +83,9 @@ function getRoleLabel(user: AuthUser): string {
 }
 
 /**
- * Refined Eastern-Craft Avatar Hover Card (素笺 / 影青 / 泥金笺 / 青玉):
- * stationary navbar trigger (zero click-miss or pill overlap), dedicated crisp
- * card-header portrait, in-card expandable previews (zero flyout hijacking),
+ * Refined Eastern-Craft Avatar Hover Card (素笺 / 影青冷银 / 泥金鎏金 / 黛玉黑金):
+ * stationary navbar trigger (zero click-miss or pill overlap), embedded top VIP pass
+ * inside a theme-native shell, in-card expandable previews (zero flyout hijacking),
  * full touch/keyboard/ThemeMenu coordination, and session-scoped freshness.
  */
 export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
@@ -783,158 +783,162 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
           data-tier={tier}
           className="absolute right-0 top-full z-50 pt-2.5 w-[312px] max-w-[calc(100vw-1.5rem)]"
         >
-          {/* Theme-native shell: zero double-box clutter, tier craft focused in header crest */}
+          {/* Theme-native shell ("上卡下栏"): physical VIP pass on top, clean site-theme actions below */}
           <div className="menu-pop avatar-card-shell overflow-hidden" data-tier={tier}>
             <div className="avatar-card-scroll max-h-[calc(100dvh-5.5rem)] overflow-y-auto overscroll-contain">
-              {/* Compact Horizontal Identity Header + Frameless Tier Progress */}
-              <div className="avatar-card-header px-4 pt-3.5 pb-3" data-tier={tier}>
-                {(tier === 'gold' || tier === 'platinum') && (
-                  <span
-                    aria-hidden="true"
-                    className="avatar-card-watermark"
-                    style={{ color: 'var(--ac-tier-accent)' }}
-                  />
-                )}
-
-                <div className="relative z-[1] flex items-center gap-3">
-                  <span className="avatar-prestige-frame avatar-card-portrait shrink-0" data-tier={tier}>
-                    <span aria-hidden="true" className="avatar-prestige-ring" />
-                    <UserAvatar
-                      userId={user.id}
-                      url={user.avatarUrl}
-                      name={user.nickname || user.email}
-                      size={52}
-                      className="relative z-[1] border-2 border-[var(--color-surface)] shadow-sm"
+              {/* Top Embedded VIP Pass (素笺 / 影青冷银 / 泥金鎏金 / 黛玉黑金) */}
+              <div className="avatar-pass-wrap">
+                <div className="avatar-vip-pass" data-tier={tier} data-testid="avatar-vip-pass">
+                  {(tier === 'gold' || tier === 'platinum') && (
+                    <span
+                      aria-hidden="true"
+                      className="avatar-card-watermark"
+                      style={{ color: 'var(--ac-pass-accent)' }}
                     />
-                  </span>
+                  )}
 
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className="font-heading text-[15px] font-bold truncate"
-                        style={{ color: 'var(--ac-text)' }}
-                        title={displayName}
-                      >
-                        {displayName}
-                      </span>
-
-                      <span
-                        className="inline-flex shrink-0 items-center"
-                        title={tierData?.label}
-                        aria-label={tierData?.label}
-                      >
-                        <span className="avatar-seal-mark" data-tier={tier}>
-                          {seal}
-                        </span>
-                      </span>
-
-                      {tierData && (
-                        <span
-                          data-testid="hover-card-tier-pill"
-                          className="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-semibold leading-none border"
-                          style={{
-                            background: 'var(--ac-pill-bg)',
-                            borderColor: 'var(--ac-divider)',
-                            color: 'var(--ac-tier-accent)',
-                          }}
-                        >
-                          {tierData.label}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="mt-1 flex items-center gap-1.5 text-[11px] min-w-0">
-                      <span className="truncate" style={{ color: 'var(--ac-muted)' }} title={roleLabel}>
-                        {roleLabel}
-                      </span>
-                      {bonusPct > 0 && (
-                        <span
-                          className="shrink-0 font-medium tabular-nums"
-                          style={{ color: 'var(--ac-tier-accent)' }}
-                        >
-                          · 签到 +{bonusPct}%
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Lightweight Frameless Tier Progress (shared span formula with ExperienceProgressBar) */}
-                {tierData ? (
-                  <div className="relative z-[1] mt-3" data-testid="hover-card-tier-progress">
-                    <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums mb-1.5">
-                      <span className="font-semibold" style={{ color: 'var(--ac-text)' }}>
-                        累计 {tierData.lifetimeEarnedPoints.toLocaleString('zh-CN')} 积分
-                      </span>
-                      <span style={{ color: 'var(--ac-muted)' }}>
-                        {tierProgress.isMaxTier
-                          ? '已达最高阶'
-                          : `距${tierData.nextTierLabel ?? tierData.nextTier}还差 ${tierData.pointsToNextTier.toLocaleString('zh-CN')}`}
-                      </span>
-                    </div>
-                    <div
-                      role="progressbar"
-                      aria-label="会员等级成长进度"
-                      aria-valuenow={tierProgress.roundedPct}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuetext={`${tierProgress.roundedPct}% 成长进度`}
-                      className="h-1.5 w-full overflow-hidden rounded-full"
-                      style={{ background: 'var(--ac-track-bg)' }}
-                    >
-                      <div
-                        className="avatar-tier-fill h-full rounded-full transition-[width] duration-500"
-                        data-tier={tier}
-                        style={{ width: `${tierProgress.progressPct}%` }}
+                  <div className="relative z-[1] flex items-center gap-3">
+                    <span className="avatar-prestige-frame avatar-card-portrait shrink-0" data-tier={tier}>
+                      <span aria-hidden="true" className="avatar-prestige-ring" />
+                      <UserAvatar
+                        userId={user.id}
+                        url={user.avatarUrl}
+                        name={user.nickname || user.email}
+                        size={48}
+                        className="relative z-[1] avatar-pass-avatar shadow-sm"
                       />
-                    </div>
-                    {scopedTier.failed && (
-                      <div
-                        className="mt-1.5 flex items-center justify-between gap-2 text-[11px]"
-                        style={{ color: 'var(--ac-muted)' }}
-                        data-testid="hover-card-tier-refresh-error"
-                        aria-live="polite"
-                      >
-                        <span>等级刷新失败</span>
-                        <button
-                          type="button"
-                          onClick={() => fetchTier(true)}
-                          data-testid="hover-card-tier-retry"
-                          className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                          style={{ color: 'var(--ac-action)' }}
+                    </span>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="font-heading text-[14.5px] font-bold truncate"
+                          style={{ color: 'var(--ac-pass-text)' }}
+                          title={displayName}
                         >
-                          <RefreshCw className="w-3 h-3" />
-                          重试
-                        </button>
+                          {displayName}
+                        </span>
+
+                        <span
+                          className="inline-flex shrink-0 items-center"
+                          title={tierData?.label}
+                          aria-label={tierData?.label}
+                        >
+                          <span className="avatar-seal-mark" data-tier={tier}>
+                            {seal}
+                          </span>
+                        </span>
+
+                        {tierData && (
+                          <span
+                            data-testid="hover-card-tier-pill"
+                            className="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold leading-none border"
+                            style={{
+                              background: 'var(--ac-pass-pill-bg)',
+                              borderColor: 'var(--ac-pass-pill-border)',
+                              color: 'var(--ac-pass-pill-text)',
+                            }}
+                          >
+                            {tierData.label}
+                          </span>
+                        )}
                       </div>
-                    )}
+
+                      <div className="mt-1 flex items-center gap-1.5 text-[11px] min-w-0">
+                        <span className="truncate" style={{ color: 'var(--ac-pass-muted)' }} title={roleLabel}>
+                          {roleLabel}
+                        </span>
+                        {bonusPct > 0 && (
+                          <span
+                            className="shrink-0 font-semibold tabular-nums"
+                            style={{ color: 'var(--ac-pass-accent)' }}
+                          >
+                            · 签到 +{bonusPct}%
+                          </span>
+                        )}
+                      </div>
+                    </div>
                   </div>
-                ) : scopedTier.failed ? (
-                  <div
-                    className="relative z-[1] mt-2.5 flex items-center justify-between gap-2 text-[11px]"
-                    style={{ color: 'var(--ac-muted)' }}
-                    data-testid="hover-card-tier-error"
-                    aria-live="polite"
-                  >
-                    <span>等级信息加载失败</span>
-                    <button
-                      type="button"
-                      onClick={() => fetchTier(true)}
-                      data-testid="hover-card-tier-retry"
-                      className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                      style={{ color: 'var(--ac-action)' }}
+
+                  {/* Tier Progress inside VIP Pass (shared span formula with ExperienceProgressBar) */}
+                  {tierData ? (
+                    <div className="relative z-[1] mt-2.5" data-testid="hover-card-tier-progress">
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums mb-1.5">
+                        <span className="font-semibold" style={{ color: 'var(--ac-pass-text)' }}>
+                          累计 {tierData.lifetimeEarnedPoints.toLocaleString('zh-CN')} 积分
+                        </span>
+                        <span
+                          className={tierProgress.isMaxTier ? 'font-semibold' : undefined}
+                          style={{ color: tierProgress.isMaxTier ? 'var(--ac-pass-accent)' : 'var(--ac-pass-muted)' }}
+                        >
+                          {tierProgress.isMaxTier
+                            ? '已达最高阶'
+                            : `距${tierData.nextTierLabel ?? tierData.nextTier}还差 ${tierData.pointsToNextTier.toLocaleString('zh-CN')}`}
+                        </span>
+                      </div>
+                      <div
+                        role="progressbar"
+                        aria-label="会员等级成长进度"
+                        aria-valuenow={tierProgress.roundedPct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuetext={`${tierProgress.roundedPct}% 成长进度`}
+                        className="h-[5px] w-full overflow-hidden rounded-full"
+                        style={{ background: 'var(--ac-pass-track)' }}
+                      >
+                        <div
+                          className="avatar-tier-fill h-full rounded-full transition-[width] duration-500"
+                          data-tier={tier}
+                          style={{ width: `${tierProgress.progressPct}%` }}
+                        />
+                      </div>
+                      {scopedTier.failed && (
+                        <div
+                          className="mt-1.5 flex items-center justify-between gap-2 text-[11px]"
+                          style={{ color: 'var(--ac-pass-muted)' }}
+                          data-testid="hover-card-tier-refresh-error"
+                          aria-live="polite"
+                        >
+                          <span>等级刷新失败</span>
+                          <button
+                            type="button"
+                            onClick={() => fetchTier(true)}
+                            data-testid="hover-card-tier-retry"
+                            className="inline-flex items-center gap-1 font-semibold hover:underline cursor-pointer"
+                            style={{ color: 'var(--ac-pass-accent)' }}
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            重试
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : scopedTier.failed ? (
+                    <div
+                      className="relative z-[1] mt-2.5 flex items-center justify-between gap-2 text-[11px]"
+                      style={{ color: 'var(--ac-pass-muted)' }}
+                      data-testid="hover-card-tier-error"
+                      aria-live="polite"
                     >
-                      <RefreshCw className="w-3 h-3" />
-                      重试
-                    </button>
-                  </div>
-                ) : null}
+                      <span>等级信息加载失败</span>
+                      <button
+                        type="button"
+                        onClick={() => fetchTier(true)}
+                        data-testid="hover-card-tier-retry"
+                        className="inline-flex items-center gap-1 font-semibold hover:underline cursor-pointer"
+                        style={{ color: 'var(--ac-pass-accent)' }}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        重试
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
               </div>
 
               {/* Live 3-column stats overview (click toggles in-card preview; zero flyout hijacking) */}
               <div
-                className={`grid ${showCheckin ? 'grid-cols-3' : 'grid-cols-2'} gap-1 px-2.5 py-2 border-t`}
-                style={{ borderColor: 'var(--ac-divider)' }}
+                className={`grid ${showCheckin ? 'grid-cols-3' : 'grid-cols-2'} gap-1 px-2.5 py-2`}
               >
                 <button
                   type="button"

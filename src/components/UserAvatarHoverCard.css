@@ -1,9 +1,14 @@
 /* =========================================================
-   UserAvatarHoverCard — Scheme 3 Compact Layout & Theme-Harmonized Craft
-   - Card shell follows the active site theme (--color-surface / --color-border)
-     so light / dark / soft / ink all integrate seamlessly with zero clash.
-   - Eastern-craft tier identity (素笺 / 影青 / 泥金 / 青玉) is focused into
-     a restrained header wash, portrait prestige rim, seal stamp & progress fill.
+   UserAvatarHoverCard — Embedded VIP Pass ("上卡下栏") & Theme-Native Shell
+   - Outer popover shell & lower interactive zone follow the active site theme
+     (--color-surface / --color-border) so light / dark / soft / ink integrate
+     seamlessly with zero background clash.
+   - Top embedded VIP Pass (.avatar-vip-pass) builds a crisp 4-tier craft ladder:
+       bronze   -> 素笺 (clean theme-aware paper baseline)
+       silver   -> 影青冷银 (brushed celadon silver / midnight silver in dark)
+       gold     -> 泥金鎏金 (champagne gilt silk / obsidian velvet gold in dark)
+       platinum -> 黛玉黑金 (Scheme A: obsidian jade & brushed gold VIP pass
+                             with cinnabar vermilion seal across all themes)
    ========================================================= */
 
 /* ---------- Trigger Avatar Quiet Rim (stationary, dignified) ---------- */
@@ -38,18 +43,18 @@
 }
 
 .avatar-prestige-frame[data-tier='silver'] .avatar-prestige-ring {
-  border: 1.5px solid #7ea1bc;
-  box-shadow: 0 0 0 2px rgba(126, 161, 188, 0.16);
+  border: 1.5px solid #7aa0bc;
+  box-shadow: 0 0 0 2px rgba(122, 160, 188, 0.2);
 }
 
 .avatar-prestige-frame[data-tier='gold'] .avatar-prestige-ring {
-  border: 1.5px solid #b5924c;
-  box-shadow: 0 0 0 2.5px rgba(181, 146, 76, 0.18);
+  border: 1.5px solid #bf923d;
+  box-shadow: 0 0 0 2.5px rgba(191, 146, 61, 0.22);
 }
 
 .avatar-prestige-frame[data-tier='platinum'] .avatar-prestige-ring {
-  border: 1.5px solid #2f7a68;
-  box-shadow: 0 0 0 2.5px rgba(47, 122, 104, 0.2), 0 2px 10px rgba(24, 72, 60, 0.16);
+  border: 1.5px solid #d6b672;
+  box-shadow: 0 0 0 2.5px rgba(61, 160, 134, 0.26), 0 2px 10px rgba(13, 29, 26, 0.24);
 }
 
 /* Tiny traditional seal stamp at bottom-right of navbar avatar */
@@ -69,39 +74,27 @@
   line-height: 1;
   letter-spacing: 0;
   border: 1.5px solid var(--color-surface);
-  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.16);
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.18);
   pointer-events: none;
   font-family: 'Songti SC', 'Noto Serif SC', 'STSong', 'SimSun', Georgia, serif;
 }
 
 .avatar-seal-pip[data-tier='silver'] {
-  background: #4e738f;
-  color: #f3f7fa;
+  background: #436782;
+  color: #f4f8fb;
 }
 
 .avatar-seal-pip[data-tier='gold'] {
   background: #9e2a2b; /* 古法朱砂印 */
-  color: #fbf7ee;
+  color: #fdf8ee;
 }
 
 .avatar-seal-pip[data-tier='platinum'] {
-  background: #236355; /* 温润青玉印 */
-  color: #eef6f3;
+  background: #a82c2d; /* 黛玉黑金配古法朱砂印 */
+  color: #fdf8ee;
 }
 
-/* Unify platinum seal palette & ensure bronze seal meets AA strictly inside UserAvatarHoverCard */
-.avatar-card-shell .avatar-seal-mark[data-tier='bronze'] {
-  color: var(--ac-muted);
-  border-color: var(--ac-divider);
-}
-
-.avatar-card-shell .avatar-seal-mark[data-tier='platinum'] {
-  background: #236355;
-  color: #eef6f3;
-  box-shadow: 0 1px 3px rgba(32, 99, 84, 0.24);
-}
-
-/* ---------- Theme-Harmonized Card Shell ---------- */
+/* ---------- Theme-Native Outer Card Shell ---------- */
 .avatar-card-shell {
   position: relative;
   border-radius: 1rem;
@@ -110,7 +103,7 @@
   color: var(--color-text);
   box-shadow: 0 16px 40px -12px rgba(20, 26, 33, 0.14), 0 2px 8px -2px rgba(20, 26, 33, 0.06);
 
-  /* Theme-native accessible tokens (all >= 5.5:1 across surface, shelf & hover) */
+  /* Theme-native accessible tokens for lower action area (all >= 5.5:1) */
   --ac-text: var(--color-text);
   --ac-muted: #475569;
   --ac-divider: var(--color-border);
@@ -120,11 +113,8 @@
   --ac-hover-text: var(--ac-action);
   --ac-points: #166534;
   --ac-action: #4338ca;
-  --ac-tier-accent: var(--ac-action);
-  --ac-track-bg: color-mix(in srgb, var(--color-border) 82%, transparent);
   --ac-danger-bg: var(--color-danger-bg);
   --ac-danger-text: var(--color-danger-text);
-  --ac-header-wash: none;
 }
 
 :root[data-theme='soft'] .avatar-card-shell {
@@ -148,64 +138,249 @@
   --ac-pill-bg: rgba(255, 255, 255, 0.055);
   --ac-points: #6ee7b7;
   --ac-action: #a5b4fc;
-  --ac-track-bg: rgba(255, 255, 255, 0.12);
   box-shadow: 0 22px 48px -12px rgba(0, 0, 0, 0.58), 0 2px 10px -2px rgba(0, 0, 0, 0.35);
-}
-
-/* ---------- Restrained Tier Identity (Header Wash + Crest Accent Only) ---------- */
-.avatar-card-shell[data-tier='silver'] {
-  --ac-tier-accent: #2f546d;
-  --ac-header-wash: linear-gradient(180deg, rgba(114, 152, 180, 0.15) 0%, rgba(114, 152, 180, 0.04) 68%, transparent 100%);
-}
-
-.avatar-card-shell[data-tier='gold'] {
-  --ac-tier-accent: #6b4d18;
-  --ac-header-wash: linear-gradient(180deg, rgba(186, 148, 74, 0.17) 0%, rgba(186, 148, 74, 0.045) 68%, transparent 100%);
-}
-
-.avatar-card-shell[data-tier='platinum'] {
-  --ac-tier-accent: #134e42;
-  --ac-header-wash: linear-gradient(180deg, rgba(49, 126, 106, 0.16) 0%, rgba(49, 126, 106, 0.04) 68%, transparent 100%);
-}
-
-.dark .avatar-card-shell[data-tier='silver'],
-:root[data-theme='dark'] .avatar-card-shell[data-tier='silver'] {
-  --ac-tier-accent: #a5cbe6;
-  --ac-header-wash: linear-gradient(180deg, rgba(126, 162, 190, 0.18) 0%, rgba(126, 162, 190, 0.04) 68%, transparent 100%);
-}
-
-.dark .avatar-card-shell[data-tier='gold'],
-:root[data-theme='dark'] .avatar-card-shell[data-tier='gold'] {
-  --ac-tier-accent: #e4c685;
-  --ac-header-wash: linear-gradient(180deg, rgba(186, 148, 74, 0.19) 0%, rgba(186, 148, 74, 0.04) 68%, transparent 100%);
-}
-
-.dark .avatar-card-shell[data-tier='platinum'],
-:root[data-theme='dark'] .avatar-card-shell[data-tier='platinum'] {
-  --ac-tier-accent: #9ae0cc;
-  --ac-header-wash: linear-gradient(180deg, rgba(72, 168, 142, 0.19) 0%, rgba(72, 168, 142, 0.04) 68%, transparent 100%);
 }
 
 .avatar-card-scroll {
   scrollbar-width: thin;
 }
 
-/* ---------- Compact Horizontal Header with Subtle Tier Wash ---------- */
-.avatar-card-header {
+/* ---------- Top Embedded VIP Pass ("实体等级卡") ---------- */
+.avatar-pass-wrap {
+  padding: 10px 10px 2px;
+}
+
+.avatar-vip-pass {
   position: relative;
   overflow: hidden;
-  background: var(--ac-header-wash);
+  border-radius: 12px;
+  padding: 12px 13px 11px;
+
+  /* Default (Bronze — 素笺 Light / Ink baseline) */
+  background: linear-gradient(160deg, #f8fafc 0%, #f1f5f9 100%);
+  border: 1px solid #e2e8f0;
+  color: #1e293b;
+  --ac-pass-text: #1e293b;
+  --ac-pass-muted: #475569;
+  --ac-pass-accent: var(--ac-action);
+  --ac-pass-track: rgba(148, 163, 184, 0.28);
+  --ac-pass-pill-bg: #ffffff;
+  --ac-pass-pill-border: #cbd5e1;
+  --ac-pass-pill-text: #475569;
+  --ac-pass-avatar-border: #ffffff;
+}
+
+:root[data-theme='soft'] .avatar-vip-pass[data-tier='bronze'] {
+  background: linear-gradient(160deg, #fffaf2 0%, #f7ede0 100%);
+  border-color: #eed9be;
+  color: #5d3a1f;
+  --ac-pass-text: #5d3a1f;
+  --ac-pass-muted: #6e4a32;
+  --ac-pass-accent: #9a3412;
+  --ac-pass-track: rgba(140, 74, 30, 0.16);
+  --ac-pass-pill-bg: #fffefb;
+  --ac-pass-pill-border: #e6cca9;
+  --ac-pass-pill-text: #6e4a32;
+  --ac-pass-avatar-border: #fffefb;
+}
+
+:root[data-theme='ink'] .avatar-vip-pass[data-tier='bronze'] {
+  background: linear-gradient(160deg, #f6f7f8 0%, #edeff2 100%);
+  border-color: #d8dee6;
+  color: #1f2937;
+  --ac-pass-text: #1f2937;
+  --ac-pass-muted: #4b5563;
+  --ac-pass-accent: #2e486f;
+  --ac-pass-pill-bg: #ffffff;
+  --ac-pass-pill-border: #cbd5e1;
+  --ac-pass-pill-text: #4b5563;
+}
+
+.dark .avatar-vip-pass[data-tier='bronze'],
+:root[data-theme='dark'] .avatar-vip-pass[data-tier='bronze'] {
+  background: linear-gradient(160deg, #1f2238 0%, #181a2d 100%);
+  border-color: rgba(148, 163, 184, 0.24);
+  color: #f1f5f9;
+  --ac-pass-text: #f1f5f9;
+  --ac-pass-muted: #b0bed0;
+  --ac-pass-accent: #a5b4fc;
+  --ac-pass-track: rgba(255, 255, 255, 0.14);
+  --ac-pass-pill-bg: rgba(255, 255, 255, 0.07);
+  --ac-pass-pill-border: rgba(148, 163, 184, 0.3);
+  --ac-pass-pill-text: #cbd5e1;
+  --ac-pass-avatar-border: #1b1e33;
+}
+
+/* SILVER — 影青冷银 (Brushed Celadon Silver) */
+.avatar-vip-pass[data-tier='silver'] {
+  background:
+    linear-gradient(125deg, rgba(255, 255, 255, 0.65) 0%, transparent 42%, rgba(148, 184, 210, 0.22) 100%),
+    linear-gradient(160deg, #eef4f9 0%, #dde8f2 52%, #cfdce8 100%);
+  border: 1px solid rgba(114, 150, 178, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85), 0 4px 12px -6px rgba(47, 84, 109, 0.25);
+  color: #162735;
+  --ac-pass-text: #162735;
+  --ac-pass-muted: #334c5e;
+  --ac-pass-accent: #1f4560;
+  --ac-pass-track: rgba(74, 107, 130, 0.22);
+  --ac-pass-pill-bg: rgba(255, 255, 255, 0.78);
+  --ac-pass-pill-border: rgba(94, 132, 160, 0.42);
+  --ac-pass-pill-text: #1f4560;
+  --ac-pass-avatar-border: rgba(255, 255, 255, 0.88);
+}
+
+.dark .avatar-vip-pass[data-tier='silver'],
+:root[data-theme='dark'] .avatar-vip-pass[data-tier='silver'] {
+  background:
+    linear-gradient(125deg, rgba(168, 206, 234, 0.18) 0%, transparent 44%, rgba(114, 158, 192, 0.14) 100%),
+    linear-gradient(158deg, #1b2633 0%, #131c26 55%, #1a2634 100%);
+  border: 1px solid rgba(138, 178, 208, 0.48);
+  box-shadow: inset 0 1px 0 rgba(206, 230, 248, 0.24), 0 8px 20px -10px rgba(0, 0, 0, 0.68);
+  color: #eef5fb;
+  --ac-pass-text: #eef5fb;
+  --ac-pass-muted: #b3c7d8;
+  --ac-pass-accent: #b8dcf6;
+  --ac-pass-track: rgba(184, 220, 246, 0.18);
+  --ac-pass-pill-bg: rgba(184, 220, 246, 0.13);
+  --ac-pass-pill-border: rgba(150, 192, 224, 0.4);
+  --ac-pass-pill-text: #d6ebfa;
+  --ac-pass-avatar-border: #16202c;
+}
+
+/* GOLD — 泥金鎏金 (Champagne Gilt Silk) */
+.avatar-vip-pass[data-tier='gold'] {
+  background:
+    linear-gradient(120deg, rgba(255, 252, 240, 0.72) 0%, transparent 38%, rgba(202, 158, 72, 0.2) 72%, rgba(255, 244, 210, 0.45) 100%),
+    linear-gradient(155deg, #fbf4e2 0%, #f3e3be 55%, #e8d09d 100%);
+  border: 1px solid rgba(181, 139, 58, 0.62);
+  box-shadow: inset 0 1px 0 rgba(255, 252, 242, 0.9), 0 6px 16px -8px rgba(138, 96, 24, 0.35);
+  color: #2b200e;
+  --ac-pass-text: #2b200e;
+  --ac-pass-muted: #523e1d;
+  --ac-pass-accent: #63410b;
+  --ac-pass-track: rgba(140, 102, 34, 0.22);
+  --ac-pass-pill-bg: rgba(255, 251, 240, 0.84);
+  --ac-pass-pill-border: rgba(176, 132, 50, 0.48);
+  --ac-pass-pill-text: #63410b;
+  --ac-pass-avatar-border: rgba(255, 251, 240, 0.9);
+}
+
+/* GOLD DARK — 暗黑黑金 (Obsidian Velvet Gold) */
+.dark .avatar-vip-pass[data-tier='gold'],
+:root[data-theme='dark'] .avatar-vip-pass[data-tier='gold'] {
+  background:
+    linear-gradient(125deg, rgba(226, 188, 108, 0.22) 0%, transparent 45%, rgba(184, 138, 54, 0.14) 100%),
+    linear-gradient(155deg, #272014 0%, #1c170e 55%, #231c11 100%);
+  border: 1px solid rgba(212, 174, 96, 0.55);
+  box-shadow: inset 0 1px 0 rgba(242, 212, 146, 0.28), 0 8px 20px -10px rgba(0, 0, 0, 0.7);
+  color: #f6eedc;
+  --ac-pass-text: #f6eedc;
+  --ac-pass-muted: #cbb994;
+  --ac-pass-accent: #ebd08f;
+  --ac-pass-track: rgba(235, 208, 143, 0.16);
+  --ac-pass-pill-bg: rgba(235, 208, 143, 0.13);
+  --ac-pass-pill-border: rgba(220, 184, 108, 0.42);
+  --ac-pass-pill-text: #f0d698;
+  --ac-pass-avatar-border: #201a10;
+}
+
+/* PLATINUM — 东方顶配「黛玉黑金」 (Obsidian Jade & Brushed Gold across all themes) */
+.avatar-vip-pass[data-tier='platinum'] {
+  background:
+    radial-gradient(ellipse 85% 70% at 88% 8%, rgba(86, 198, 166, 0.24), transparent 62%),
+    linear-gradient(130deg, rgba(224, 194, 128, 0.14) 0%, transparent 40%, rgba(52, 148, 122, 0.18) 100%),
+    linear-gradient(158deg, #132824 0%, #0d1d1a 54%, #152d28 100%);
+  border: 1px solid rgba(212, 180, 114, 0.62);
+  box-shadow:
+    inset 0 1px 0 rgba(242, 222, 174, 0.34),
+    inset 0 0 0 1px rgba(102, 196, 170, 0.12),
+    0 10px 22px -10px rgba(9, 32, 27, 0.62);
+  color: #f3f7f4;
+  --ac-pass-text: #f3f7f4;
+  --ac-pass-muted: #b5cfc7;
+  --ac-pass-accent: #ebd297;
+  --ac-pass-track: rgba(181, 207, 199, 0.18);
+  --ac-pass-pill-bg: rgba(235, 210, 151, 0.14);
+  --ac-pass-pill-border: rgba(224, 194, 128, 0.48);
+  --ac-pass-pill-text: #f2dda8;
+  --ac-pass-avatar-border: #10231f;
+}
+
+/* Scoped seal & portrait overrides strictly inside UserAvatarHoverCard VIP pass */
+.avatar-vip-pass .avatar-seal-mark[data-tier='bronze'],
+.dark .avatar-vip-pass .avatar-seal-mark[data-tier='bronze'],
+:root[data-theme='dark'] .avatar-vip-pass .avatar-seal-mark[data-tier='bronze'] {
+  background: transparent;
+  color: var(--ac-pass-muted);
+  border-color: var(--ac-pass-pill-border);
+}
+
+.avatar-vip-pass .avatar-seal-mark[data-tier='silver'],
+.dark .avatar-vip-pass .avatar-seal-mark[data-tier='silver'],
+:root[data-theme='dark'] .avatar-vip-pass .avatar-seal-mark[data-tier='silver'] {
+  background: #436782;
+  border-color: transparent;
+  color: #f4f8fb;
+}
+
+.avatar-vip-pass .avatar-seal-mark[data-tier='gold'] {
+  background: #9e2a2b;
+  color: #fdf8ee;
+  box-shadow: 0 1px 3px rgba(120, 26, 26, 0.28);
+}
+
+.dark .avatar-vip-pass .avatar-seal-mark[data-tier='gold'],
+:root[data-theme='dark'] .avatar-vip-pass .avatar-seal-mark[data-tier='gold'] {
+  background: #a82c2d;
+  color: #fdf8ee;
+}
+
+.avatar-vip-pass .avatar-seal-mark[data-tier='platinum'],
+.dark .avatar-vip-pass .avatar-seal-mark[data-tier='platinum'],
+:root[data-theme='dark'] .avatar-vip-pass .avatar-seal-mark[data-tier='platinum'] {
+  background: #a82c2d;
+  color: #fdf8ee;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.38);
+}
+
+.avatar-vip-pass .avatar-card-portrait[data-tier='bronze'] .avatar-prestige-ring {
+  border: 1.5px solid var(--ac-pass-pill-border);
+}
+
+.avatar-vip-pass .avatar-card-portrait[data-tier='silver'] .avatar-prestige-ring {
+  border: 2px solid #7aa0bc;
+  box-shadow: 0 0 0 2px rgba(122, 160, 188, 0.22);
+}
+
+.avatar-vip-pass .avatar-card-portrait[data-tier='gold'] .avatar-prestige-ring {
+  border: 2px solid #bf923d;
+  box-shadow: 0 0 0 2.5px rgba(191, 146, 61, 0.25);
+}
+
+.dark .avatar-vip-pass .avatar-card-portrait[data-tier='gold'] .avatar-prestige-ring,
+:root[data-theme='dark'] .avatar-vip-pass .avatar-card-portrait[data-tier='gold'] .avatar-prestige-ring {
+  border: 2px solid #d4ab55;
+  box-shadow: 0 0 0 2.5px rgba(212, 171, 85, 0.22);
+}
+
+.avatar-vip-pass .avatar-card-portrait[data-tier='platinum'] .avatar-prestige-ring {
+  border: 2px solid #d6b672;
+  box-shadow: 0 0 0 2.5px rgba(86, 198, 166, 0.28);
+}
+
+.avatar-pass-avatar {
+  border: 2px solid var(--ac-pass-avatar-border, var(--color-surface));
 }
 
 .avatar-card-watermark {
   position: absolute;
-  right: -24px;
-  top: -32px;
-  width: 96px;
-  height: 96px;
+  right: -22px;
+  top: -28px;
+  width: 94px;
+  height: 94px;
   border-radius: 9999px;
   border: 1px solid currentColor;
-  opacity: 0.09;
+  opacity: 0.13;
   pointer-events: none;
 }
 
@@ -320,21 +495,40 @@
   color: var(--ac-danger-text);
 }
 
-/* ---------- Understated Craft Progress Fill ---------- */
+/* ---------- Tier Craft Progress Fill inside VIP Pass ---------- */
 .avatar-tier-fill[data-tier='bronze'] {
-  background: var(--ac-muted);
+  background: #64748b;
+}
+
+:root[data-theme='soft'] .avatar-tier-fill[data-tier='bronze'] {
+  background: #9c7352;
+}
+
+.dark .avatar-tier-fill[data-tier='bronze'],
+:root[data-theme='dark'] .avatar-tier-fill[data-tier='bronze'] {
+  background: #94a3b8;
 }
 
 .avatar-tier-fill[data-tier='silver'] {
-  background: linear-gradient(90deg, #5c819b, #769cb6, #98bad0);
+  background: linear-gradient(90deg, #4b738f, #709bb8, #9fc2da);
+}
+
+.dark .avatar-tier-fill[data-tier='silver'],
+:root[data-theme='dark'] .avatar-tier-fill[data-tier='silver'] {
+  background: linear-gradient(90deg, #5c87a6, #8cb8d6, #c6e2f5);
 }
 
 .avatar-tier-fill[data-tier='gold'] {
-  background: linear-gradient(90deg, #8e6c2e, #b8934a, #cfa962);
+  background: linear-gradient(90deg, #8b621a, #bf913a, #dfc075);
+}
+
+.dark .avatar-tier-fill[data-tier='gold'],
+:root[data-theme='dark'] .avatar-tier-fill[data-tier='gold'] {
+  background: linear-gradient(90deg, #9d7529, #d4ab55, #f0d797);
 }
 
 .avatar-tier-fill[data-tier='platinum'] {
-  background: linear-gradient(90deg, #1f6456, #378875, #6eb2a0);
+  background: linear-gradient(90deg, #3da086, #7ad3ba, #e7cb8b);
 }
 
 @media (prefers-reduced-motion: reduce) {

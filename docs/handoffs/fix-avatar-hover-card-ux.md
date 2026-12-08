@@ -1,10 +1,10 @@
 # Handoff: fix-avatar-hover-card-ux
 
 - Spec / 契约: `docs/handoffs/fix-avatar-hover-card-ux.contract.md`
-- 审查记录: 方案 3 二轮复审（`48601477..d5216381`）剩余 2 处细节（墨韵悬停 danger/info 徽章 + 字典失败占位）已在 `855e12ca` 闭环修复并进入最终签核
+- 审查记录: 方案 3 已获 GPT 独立终审 `APPROVE`（`c6939d71`）；随后按 Owner 对比对照图后的确认升级为「顶部独立实体 VIP 等级卡（铂金方案 A「黛玉黑金」）+ 下方主题操作区」，待 GPT（High + Fast）在新 SHA 上复审签核
 - 写入负责人: Gemini（2026-12-08）
 - 分支 / worktree: `fix/avatar-hover-card-ux` / `/root/projects/MoNexus-new`
-- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；已验证 revision: `855e12cab2fdd92475b6948f770b5ef2c97a479a`（工作区干净）
+- Base: `origin/develop@486014770471e6dcebd5bd2642cb24865489fe54`；最新实现提交待生成（前序已签核 revision：`c6939d71b04891eff91f09b00e5c52a8e5370522`）
 - 隔离资源: 无数据库改动；本地 Playwright 视觉验证使用临时 Vite 端口 `5173`（已关闭）并拦截 `/api/**`
 
 ## 已完成（附证据）
@@ -40,15 +40,19 @@
 - 闭环修复方案 3 二轮复审最后 2 项 P1 — `855e12ca`：
   - `[P1]` 预览区 `--color-danger` / `--color-info` 调深至 `#991b1b` / `#1e40af`（墨韵悬停叠加 10% 徽章底色分别达 `5.78:1` / `6.15:1`）
   - `[P1]` 为 `.avatar-card-preview` 内 `RegistryPill` 字典加载失败时的 `.text-gray-500` 占位徽章补齐卡内 `var(--ac-muted)` / `var(--ac-pill-bg)` 高对比度覆盖
+- 按 Owner 确认升级为「上卡下栏」顶部独立实体 VIP 等级卡（四档质感跃迁，铂金采用方案 A「黛玉黑金」）— 本次提交：
+  - 外层浮层壳与下方统计/菜单/预览区维持全站原生主题底色 `--color-surface`，顶部内嵌独立圆角实体等级卡 `.avatar-vip-pass`：青铜「素笺」（随 light/soft/ink/dark 自适应纸感）→ 银卡「影青冷银」（暗黑为午夜冷银）→ 金卡「泥金鎏金」（暗黑为暗黑黑金）→ 铂金「黛玉黑金」（四主题统一黑玉金边实体牌）
+  - 铂金档印章在顶栏触发器小印与展开卡内印章统一为古法朱砂印 `#a82c2d`（严格限定于 `UserAvatarHoverCard` 作用域，不改动 `tierCraft.css` 与 `ProfilePage`）；同时覆盖深色银卡印章选择器优先级（`#436782` 底 / `#f4f8fb` 字）
+  - 等级卡内部文案、最高阶标识、等级失败重试按钮均切换为 `--ac-pass-*` 独立令牌，避免浅色主题下黑玉铂金卡内文字对比度跌落；16 组（4 档 × 4 主题）实机 Chromium 180 项对比度审计 0 失败（最低 `5.62:1`），收起高 `354.8px`、展开高 `527.3px`
 
 ## 待完成
-- GPT（High + Fast）在新 SHA 上复核全部 Finding 并给出最终结论（`APPROVE`）。
+- GPT（High + Fast）在实体 VIP 等级卡新 SHA 上完成独立增量复审并给出 `APPROVE`。
 - 获得 Owner 授权后再 push / 开 PR。
 
 ## 已批准的设计决策
 - 采用方案 A（顶栏头像原地不动 + 卡内独立头像）与卡内点击展开预览替代左侧悬停浮层 — Owner 2026-12-08 批准，`docs/handoffs/fix-avatar-hover-card-ux.contract.md`
 - 保留唯一名为「个人中心」的触发按钮，卡内入口改用 `<Link to="/profile">` 以保住 Playwright strict-mode E2E 选择器 — `docs/handoffs/fix-avatar-hover-card-ux.contract.md` 验收条件 #1
-- 铂金档印章统一为青玉 `#236355`，作用域限定在 `.avatar-card-shell` 下不影响 `ProfilePage` — `docs/handoffs/fix-avatar-hover-card-ux.contract.md` 验收条件 #2
+- 桌面端头像悬浮卡采用「顶部独立实体 VIP 等级卡 + 下方纯净主题操作区」（铂金采用方案 A「黛玉黑金」配古法朱砂印 `#a82c2d`），作用域严格限定在 `UserAvatarHoverCard` 下不影响 `ProfilePage` — Owner 2026-12-08 确认，`docs/handoffs/fix-avatar-hover-card-ux.contract.md` 验收条件 #2
 - `pointsHistoryOpen` 仅在退出登录/会话失效（`!authState.user`）时清零，已登录切会话保留抽屉由 `ProfilePage` 重拉新会话流水 — `docs/handoffs/fix-avatar-hover-card-ux.contract.md` 验收条件 #5
 
 ## 风险与阻断
@@ -57,16 +61,16 @@
 ## 验证记录
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `npm test`（269 test files / 2179 tests） | PASS (0) | `612a79ff` |
-| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/styles/tailwindVarOpacity.test.ts`（2 files / 13 tests） | PASS (0) | `855e12ca` |
-| `npm run build`（`tsc -b && vite build`） | PASS (0) | `855e12ca` |
-| `npm run test:architecture`（22 tests） | PASS (0) | `5115748f` |
-| `npm run check:architecture` | PASS (0) | `855e12ca` |
-| `npm run check:migrations` | PASS (0) | `5115748f` |
-| Playwright 方案 3 四主题视觉截图与四档四主题实机对比度扫描（0 失败，最低 6.24:1） | PASS (0) | `5115748f` |
+| `npm test`（269 test files / 2183 tests） | PASS (0) | 本次工作区（含实体等级卡实现） |
+| `npx vitest run src/components/UserAvatarHoverCard.test.tsx src/App.navigation.test.tsx src/components/ThemeToggle.test.tsx src/styles/tailwindVarOpacity.test.ts src/pages/ProfilePage.logout.test.tsx`（4 files / 23 tests） | PASS (0) | 本次工作区 |
+| `npm run build`（`tsc -b && vite build`） | PASS (0) | 本次工作区 |
+| `npm run test:architecture`（22 tests） | PASS (0) | 本次工作区 |
+| `npm run check:architecture` | PASS (0) | 本次工作区 |
+| `npm run check:migrations` | PASS (0) | 本次工作区 |
+| Playwright 16 组（4 档 × 4 主题）实机截图与 180 项 WCAG AA 对比度审计（0 失败，最低 `5.62:1`） | PASS (0) | 本次工作区 |
 
 ## 未运行 / 无法验证
 - 完整端到端 `npm run e2e`（需 `TEST_DATABASE_URL` 与迁移/seed 测试库）与后端集成测试 — 本次仅改前端文件且不触碰数据库，留待 CI `CI OK` 门禁或 Owner 要求时运行。
 
 ## 下一步
-- 由 GPT（High + Fast）对 `48601477..HEAD` 执行独立复审，核验全部 8 项 Finding 是否关闭并给出结论。
+- 提交本次改动并交由 GPT（High + Fast）对新提交执行独立复审签核。
