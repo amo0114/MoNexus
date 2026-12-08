@@ -1,13 +1,14 @@
-import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { Link, useNavigate } from 'react-router-dom'
 import {
-  ChevronLeft,
+  ChevronDown,
   ChevronRight,
   Coins,
   Headset,
-  MessagesSquare,
   Loader2,
   LogOut,
+  MessagesSquare,
+  RefreshCw,
   User,
 } from 'lucide-react'
 import UserAvatar from './ui/UserAvatar'
@@ -15,6 +16,8 @@ import RegistryPill from './ui/RegistryPill'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { useCheckin } from '../hooks/useCheckin'
+import { useIsMobileViewport } from '../hooks/useMediaQuery'
+import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { hasStreakDetails } from '../api/checkin'
 import { getOrders } from '../api/orders'
 import { getMemberTier, getPointsHistory, type TierResponse } from '../api/points'
@@ -22,7 +25,13 @@ import { hasMerchantCapability } from '../auth/merchantAccess'
 import { logoutCurrentSession } from '../api/auth'
 import { getApiErrorMessage } from '../api/error'
 import { disablePush, isPushSupported } from '../lib/webPush'
-import { AuthSessionChangedError, getAuthSessionContext, matchesAuthSessionContext } from '../auth/sessionContext'
+import {
+  AuthSessionChangedError,
+  getAuthSessionContext,
+  getAuthSessionScopeKey,
+  matchesAuthSessionContext,
+} from '../auth/sessionContext'
+import { computeTierProgress } from '../lib/tierProgress'
 import { formatPointLogAmount, pointLogVisual } from '../utils/pointLogDisplay'
 import { formatDateTime } from '../utils/datetime'
 import type { PointsHistoryItem } from './PointsHistorySheet'
@@ -32,11 +41,38 @@ import { TIER_SEALS } from '../lib/tierSeal'
 import '../styles/tierCraft.css'
 import './UserAvatarHoverCard.css'
 
-const OPEN_DELAY_MS = 70
+const OPEN_DELAY_MS = 100
 const CLOSE_DELAY_MS = 180
-const SUBMENU_SWITCH_DELAY_MS = 90
 
-type SubmenuKey = 'orders' | 'points' | null
+type PreviewKey = 'orders' | 'points' | null
+type OpenSource = 'hover' | 'focus' | 'touch' | null
+
+interface ScopedResource<T> {
+  sessionKey: string
+  data: T | null
+  loading: boolean
+  failed: boolean
+  loaded: boolean
+  dirty: boolean
+}
+
+interface RequestTracker {
+  seq: number
+  inFlight: boolean
+  sessionKey: string
+  invalidatedDuringFlight: boolean
+}
+
+function createInitialResource<T>(sessionKey: string): ScopedResource<T> {
+  return {
+    sessionKey,
+    data: null,
+    loading: false,
+    failed: false,
+    loaded: false,
+    dirty: false,
+  }
+}
 
 function getRoleLabel(user: AuthUser): string {
   if (user.role === 'admin') return '平台管理员'
@@ -47,103 +83,413 @@ function getRoleLabel(user: AuthUser): string {
 }
 
 /**
- * Refined Eastern-Craft Avatar Hover Card (素笺 / 影青 / 泥金笺 / 青玉):
- * understated materiality, scholarly double-hairline mounting frame, lone
- * traditional seal mark, zero neon/spinning gimmicks, and zero overlap with navbar items.
+ * Refined Eastern-Craft Avatar Hover Card (素笺 / 影青冷银 / 泥金鎏金 / 黛玉黑金):
+ * stationary navbar trigger (zero click-miss or pill overlap), embedded top VIP pass
+ * inside a theme-native shell, in-card expandable previews (zero flyout hijacking),
+ * full touch/keyboard/ThemeMenu coordination, and session-scoped freshness.
  */
 export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
   const navigate = useNavigate()
   const logout = useAuthStore((s) => s.logout)
   const authEpoch = useAuthStore((s) => s.authEpoch)
+  const authSessionScopeKey = useAuthStore(getAuthSessionScopeKey)
+  const effectiveSessionKey = authSessionScopeKey ?? `fallback:${authEpoch}:${user.id}`
+
+  const activeNavbarPopover = useAppStore((s) => s.activeNavbarPopover)
+  const setActiveNavbarPopover = useAppStore((s) => s.setActiveNavbarPopover)
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
   const setPointsHistoryOpen = useAppStore((s) => s.setPointsHistoryOpen)
   const setCheckinModalOpen = useAppStore((s) => s.setCheckinModalOpen)
+  const isMobileViewport = useIsMobileViewport()
   const checkinState = useCheckin({ enabled: false })
 
-  const [open, setOpen] = useState(false)
-  const [activeSubmenu, setActiveSubmenu] = useState<SubmenuKey>(null)
+  const open = !isMobileViewport && activeNavbarPopover === 'avatar'
+  const [pendingHoverOpen, setPendingHoverOpen] = useState(false)
+  const [activePreview, setActivePreview] = useState<PreviewKey>(null)
   const [loggingOut, setLoggingOut] = useState(false)
 
-  const [tierData, setTierData] = useState<TierResponse | null>(null)
+  const [tierState, setTierState] = useState<ScopedResource<TierResponse>>(
+    () => createInitialResource(effectiveSessionKey),
+  )
+  const [ordersState, setOrdersState] = useState<ScopedResource<UserOrderListItem[]>>(
+    () => createInitialResource(effectiveSessionKey),
+  )
+  const [pointsState, setPointsState] = useState<ScopedResource<PointsHistoryItem[]>>(
+    () => createInitialResource(effectiveSessionKey),
+  )
 
-  const [recentOrders, setRecentOrders] = useState<UserOrderListItem[] | null>(null)
-  const [ordersLoading, setOrdersLoading] = useState(false)
-  const [ordersFailed, setOrdersFailed] = useState(false)
-
-  const [recentPoints, setRecentPoints] = useState<PointsHistoryItem[] | null>(null)
-  const [pointsLoading, setPointsLoading] = useState(false)
-  const [pointsFailed, setPointsFailed] = useState(false)
+  const panelId = useId()
+  const ordersPreviewId = useId()
+  const pointsPreviewId = useId()
 
   const rootRef = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const openTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const closeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const submenuTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const ordersFetchingRef = useRef(false)
-  const ordersLoadedRef = useRef(false)
-  const pointsFetchingRef = useRef(false)
-  const pointsLoadedRef = useRef(false)
+  const openSourceRef = useRef<OpenSource>(null)
+  const lastPointerTypeRef = useRef<string>('')
+  const wasOpenBeforePointerDownRef = useRef(false)
+  const suppressNextFocusOpenRef = useRef(false)
 
-  const clearTimers = () => {
+  const sessionKeyRef = useRef(effectiveSessionKey)
+  sessionKeyRef.current = effectiveSessionKey
+
+  const openRef = useRef(open)
+  openRef.current = open
+  const activePreviewRef = useRef(activePreview)
+  activePreviewRef.current = activePreview
+
+  const tierReqRef = useRef<RequestTracker>({ seq: 0, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false })
+  const ordersReqRef = useRef<RequestTracker>({ seq: 0, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false })
+  const pointsReqRef = useRef<RequestTracker>({ seq: 0, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false })
+
+  const prevSessionForInvalidationRef = useRef(effectiveSessionKey)
+  const prevPointsRef = useRef(user.points)
+  const prevOrderAttentionRef = useRef(orderAttentionCount)
+  const wasOpenRef = useRef(open)
+
+  const clearOpenTimer = useCallback(() => {
     if (openTimerRef.current) {
       clearTimeout(openTimerRef.current)
       openTimerRef.current = null
     }
+    setPendingHoverOpen(false)
+  }, [])
+
+  const clearCloseTimer = useCallback(() => {
     if (closeTimerRef.current) {
       clearTimeout(closeTimerRef.current)
       closeTimerRef.current = null
     }
-    if (submenuTimerRef.current) {
-      clearTimeout(submenuTimerRef.current)
-      submenuTimerRef.current = null
-    }
-  }
+  }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    ordersFetchingRef.current = false
-    ordersLoadedRef.current = false
-    pointsFetchingRef.current = false
-    pointsLoadedRef.current = false
-    setRecentOrders(null)
-    setOrdersFailed(false)
-    setOrdersLoading(false)
-    setRecentPoints(null)
-    setPointsFailed(false)
-    setPointsLoading(false)
-    setActiveSubmenu(null)
-    setTierData(null)
+  const clearTimers = useCallback(() => {
+    clearOpenTimer()
+    clearCloseTimer()
+  }, [clearCloseTimer, clearOpenTimer])
+
+  const openCard = useCallback((source: Exclude<OpenSource, null>) => {
+    clearTimers()
+    openSourceRef.current = source
+    setActiveNavbarPopover('avatar')
+  }, [clearTimers, setActiveNavbarPopover])
+
+  const closeCard = useCallback((options?: { restoreFocus?: boolean }) => {
+    const focusWasInsidePanel = Boolean(panelRef.current?.contains(document.activeElement))
+    clearTimers()
+    openSourceRef.current = null
+    setActivePreview(null)
+    if (useAppStore.getState().activeNavbarPopover === 'avatar') {
+      setActiveNavbarPopover(null)
+    }
+    if (options?.restoreFocus && focusWasInsidePanel && triggerRef.current && document.activeElement !== triggerRef.current) {
+      suppressNextFocusOpenRef.current = true
+      triggerRef.current.focus()
+      suppressNextFocusOpenRef.current = false
+    }
+  }, [clearTimers, setActiveNavbarPopover])
+
+  const fetchTier = useCallback((force = false) => {
+    const key = sessionKeyRef.current
+    const tracker = tierReqRef.current
+    if (!force && tracker.inFlight && tracker.sessionKey === key) return
+
+    const seq = ++tracker.seq
+    tracker.inFlight = true
+    tracker.sessionKey = key
+    tracker.invalidatedDuringFlight = false
+
+    setTierState((prev) => ({
+      ...(prev.sessionKey === key ? prev : createInitialResource<TierResponse>(key)),
+      sessionKey: key,
+      loading: true,
+      failed: false,
+      dirty: false,
+    }))
 
     getMemberTier()
       .then((data) => {
-        if (!cancelled && data && typeof data.tier === 'string') {
-          setTierData(data)
+        if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current
+        const valid = data && typeof data.tier === 'string' ? data : null
+        setTierState({
+          sessionKey: key,
+          data: valid,
+          loading: false,
+          failed: false,
+          loaded: true,
+          dirty: needsFollowUp && !shouldRefetchNow,
+        })
+        if (shouldRefetchNow) {
+          fetchTier(true)
         }
       })
       .catch(() => {
-        // Gracefully stay on neutral bronze defaults
+        if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current
+        setTierState((prev) => ({
+          ...(prev.sessionKey === key ? prev : createInitialResource<TierResponse>(key)),
+          sessionKey: key,
+          loading: false,
+          failed: true,
+          dirty: needsFollowUp && !shouldRefetchNow,
+        }))
+        if (shouldRefetchNow) {
+          fetchTier(true)
+        }
       })
+      .finally(() => {
+        if (tracker.seq === seq && tracker.sessionKey === key) {
+          tracker.inFlight = false
+        }
+      })
+  }, [])
 
-    return () => { cancelled = true }
-  }, [user.id, authEpoch])
+  const fetchOrders = useCallback((force = false) => {
+    const key = sessionKeyRef.current
+    const tracker = ordersReqRef.current
+    if (!force && tracker.inFlight && tracker.sessionKey === key) return
 
-  useEffect(() => () => clearTimers(), [])
+    const seq = ++tracker.seq
+    tracker.inFlight = true
+    tracker.sessionKey = key
+    tracker.invalidatedDuringFlight = false
 
-  useEffect(() => {
-    if (!open) {
-      setActiveSubmenu(null)
+    setOrdersState((prev) => ({
+      ...(prev.sessionKey === key ? prev : createInitialResource<UserOrderListItem[]>(key)),
+      sessionKey: key,
+      loading: true,
+      failed: false,
+      dirty: false,
+    }))
+
+    getOrders({ page: 1, pageSize: 3 })
+      .then((items) => {
+        if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current && activePreviewRef.current === 'orders'
+        setOrdersState({
+          sessionKey: key,
+          data: Array.isArray(items) ? items.slice(0, 3) : [],
+          loading: false,
+          failed: false,
+          loaded: true,
+          dirty: needsFollowUp && !shouldRefetchNow,
+        })
+        if (shouldRefetchNow) {
+          fetchOrders(true)
+        }
+      })
+      .catch(() => {
+        if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current && activePreviewRef.current === 'orders'
+        setOrdersState((prev) => ({
+          ...(prev.sessionKey === key ? prev : createInitialResource<UserOrderListItem[]>(key)),
+          sessionKey: key,
+          loading: false,
+          failed: true,
+          dirty: needsFollowUp && !shouldRefetchNow,
+        }))
+        if (shouldRefetchNow) {
+          fetchOrders(true)
+        }
+      })
+      .finally(() => {
+        if (tracker.seq === seq && tracker.sessionKey === key) {
+          tracker.inFlight = false
+        }
+      })
+  }, [])
+
+  const fetchPoints = useCallback((force = false) => {
+    const key = sessionKeyRef.current
+    const tracker = pointsReqRef.current
+    if (!force && tracker.inFlight && tracker.sessionKey === key) return
+
+    const seq = ++tracker.seq
+    tracker.inFlight = true
+    tracker.sessionKey = key
+    tracker.invalidatedDuringFlight = false
+
+    setPointsState((prev) => ({
+      ...(prev.sessionKey === key ? prev : createInitialResource<PointsHistoryItem[]>(key)),
+      sessionKey: key,
+      loading: true,
+      failed: false,
+      dirty: false,
+    }))
+
+    getPointsHistory()
+      .then((data) => {
+        if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current && activePreviewRef.current === 'points'
+        setPointsState({
+          sessionKey: key,
+          data: Array.isArray(data) ? data.slice(0, 4) : [],
+          loading: false,
+          failed: false,
+          loaded: true,
+          dirty: needsFollowUp && !shouldRefetchNow,
+        })
+        if (shouldRefetchNow) {
+          fetchPoints(true)
+        }
+      })
+      .catch(() => {
+        if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current && activePreviewRef.current === 'points'
+        setPointsState((prev) => ({
+          ...(prev.sessionKey === key ? prev : createInitialResource<PointsHistoryItem[]>(key)),
+          sessionKey: key,
+          loading: false,
+          failed: true,
+          dirty: needsFollowUp && !shouldRefetchNow,
+        }))
+        if (shouldRefetchNow) {
+          fetchPoints(true)
+        }
+      })
+      .finally(() => {
+        if (tracker.seq === seq && tracker.sessionKey === key) {
+          tracker.inFlight = false
+        }
+      })
+  }, [])
+
+  const markOrdersDirty = useCallback(() => {
+    const key = sessionKeyRef.current
+    const tracker = ordersReqRef.current
+    if (tracker.inFlight && tracker.sessionKey === key) {
+      tracker.invalidatedDuringFlight = true
       return
     }
+    if (openRef.current && activePreviewRef.current === 'orders') {
+      fetchOrders(false)
+      return
+    }
+    setOrdersState((prev) => (prev.sessionKey === key && (prev.loaded || prev.failed) ? { ...prev, dirty: true } : prev))
+  }, [fetchOrders])
+
+  const markPointsDirty = useCallback(() => {
+    const key = sessionKeyRef.current
+    const tracker = pointsReqRef.current
+    if (tracker.inFlight && tracker.sessionKey === key) {
+      tracker.invalidatedDuringFlight = true
+      return
+    }
+    if (openRef.current && activePreviewRef.current === 'points') {
+      fetchPoints(false)
+      return
+    }
+    setPointsState((prev) => (prev.sessionKey === key && (prev.loaded || prev.failed) ? { ...prev, dirty: true } : prev))
+  }, [fetchPoints])
+
+  const markTierDirty = useCallback(() => {
+    const key = sessionKeyRef.current
+    const tracker = tierReqRef.current
+    if (tracker.inFlight && tracker.sessionKey === key) {
+      tracker.invalidatedDuringFlight = true
+      return
+    }
+    if (openRef.current) {
+      fetchTier(false)
+      return
+    }
+    setTierState((prev) => (prev.sessionKey === key && (prev.loaded || prev.failed) ? { ...prev, dirty: true } : prev))
+  }, [fetchTier])
+
+  // Reset all scoped state and request trackers on identity/session change (including same-user session swap).
+  useEffect(() => {
+    tierReqRef.current = { seq: tierReqRef.current.seq + 1, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false }
+    ordersReqRef.current = { seq: ordersReqRef.current.seq + 1, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false }
+    pointsReqRef.current = { seq: pointsReqRef.current.seq + 1, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false }
+
+    setActivePreview(null)
+    setTierState(createInitialResource(effectiveSessionKey))
+    setOrdersState(createInitialResource(effectiveSessionKey))
+    setPointsState(createInitialResource(effectiveSessionKey))
+
+    prevSessionForInvalidationRef.current = effectiveSessionKey
+    prevPointsRef.current = user.points
+    prevOrderAttentionRef.current = orderAttentionCount
+
+    fetchTier(true)
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentionally scoped to session identity changes
+  }, [effectiveSessionKey, fetchTier])
+
+  // Clear popover ownership on unmount or viewport drop below md.
+  useEffect(() => () => {
+    clearTimers()
+    if (useAppStore.getState().activeNavbarPopover === 'avatar') {
+      useAppStore.getState().setActiveNavbarPopover(null)
+    }
+  }, [clearTimers])
+
+  useEffect(() => {
+    if (!isMobileViewport) return
+    closeCard()
+  }, [closeCard, isMobileViewport])
+
+  // When card transitions closed, clear timers/preview and mark loaded previews dirty so reopening stays fresh.
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current
+    wasOpenRef.current = open
+
+    if (!open) {
+      clearTimers()
+      openSourceRef.current = null
+      setActivePreview(null)
+      if (wasOpen) {
+        const key = sessionKeyRef.current
+        if (ordersReqRef.current.inFlight && ordersReqRef.current.sessionKey === key) {
+          ordersReqRef.current.invalidatedDuringFlight = true
+        }
+        if (pointsReqRef.current.inFlight && pointsReqRef.current.sessionKey === key) {
+          pointsReqRef.current.invalidatedDuringFlight = true
+        }
+        setOrdersState((prev) => (prev.sessionKey === key && (prev.loaded || prev.failed) ? { ...prev, dirty: true } : prev))
+        setPointsState((prev) => (prev.sessionKey === key && (prev.loaded || prev.failed) ? { ...prev, dirty: true } : prev))
+      }
+      return
+    }
+
+    // Reopening while tier was marked dirty refreshes tier silently.
+    if (tierState.sessionKey === effectiveSessionKey && tierState.dirty) {
+      fetchTier(false)
+    }
+  }, [clearTimers, effectiveSessionKey, fetchTier, open, tierState.dirty, tierState.sessionKey])
+
+  // Global Escape + outside pointerdown while open OR waiting on hover-open delay.
+  useEffect(() => {
+    if (!open && !pendingHoverOpen) return
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
-        setOpen(false)
-        setActiveSubmenu(null)
+        e.preventDefault()
+        closeCard({ restoreFocus: open })
       }
     }
     function onPointerDown(e: PointerEvent) {
       if (!rootRef.current?.contains(e.target as Node)) {
-        setOpen(false)
-        setActiveSubmenu(null)
+        closeCard()
       }
     }
     document.addEventListener('keydown', onKeyDown)
@@ -152,113 +498,140 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [open])
+  }, [closeCard, open, pendingHoverOpen])
+
+  // Invalidate points & tier when user.points changes within the same session.
+  useEffect(() => {
+    if (prevSessionForInvalidationRef.current !== effectiveSessionKey) return
+    if (prevPointsRef.current === user.points) return
+    prevPointsRef.current = user.points
+    markPointsDirty()
+    markTierDirty()
+  }, [effectiveSessionKey, markPointsDirty, markTierDirty, user.points])
+
+  // Invalidate orders preview when orderAttentionCount changes within the same session.
+  useEffect(() => {
+    if (prevSessionForInvalidationRef.current !== effectiveSessionKey) return
+    if (prevOrderAttentionRef.current === orderAttentionCount) return
+    prevOrderAttentionRef.current = orderAttentionCount
+    markOrdersDirty()
+  }, [effectiveSessionKey, markOrdersDirty, orderAttentionCount])
+
+  // Realtime & foreground visibility invalidations (coalesced, deferred when collapsed).
+  useNotificationInvalidation('buyer.orders', markOrdersDirty)
+  useNotificationInvalidation('all.visible', () => {
+    markOrdersDirty()
+    markPointsDirty()
+    markTierDirty()
+  })
+
+  // Lazy-load or refresh in-card previews only when expanded.
+  useEffect(() => {
+    if (!open || activePreview !== 'orders') return
+    const scoped = ordersState.sessionKey === effectiveSessionKey ? ordersState : null
+    if (!scoped || (!scoped.loaded && !scoped.loading && !scoped.failed) || scoped.dirty) {
+      fetchOrders(false)
+    }
+  }, [activePreview, effectiveSessionKey, fetchOrders, open, ordersState])
 
   useEffect(() => {
-    if (!open || activeSubmenu !== 'orders' || ordersLoadedRef.current || ordersFetchingRef.current) return
-    let cancelled = false
-    ordersFetchingRef.current = true
-    setOrdersLoading(true)
-    setOrdersFailed(false)
-    getOrders({ page: 1, pageSize: 3 })
-      .then((items) => {
-        if (cancelled) return
-        ordersLoadedRef.current = true
-        setRecentOrders(Array.isArray(items) ? items.slice(0, 3) : [])
-        setOrdersLoading(false)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setOrdersFailed(true)
-        setOrdersLoading(false)
-      })
-      .finally(() => {
-        ordersFetchingRef.current = false
-      })
-    return () => {
-      cancelled = true
-      ordersFetchingRef.current = false
+    if (!open || activePreview !== 'points') return
+    const scoped = pointsState.sessionKey === effectiveSessionKey ? pointsState : null
+    if (!scoped || (!scoped.loaded && !scoped.loading && !scoped.failed) || scoped.dirty) {
+      fetchPoints(false)
     }
-  }, [open, activeSubmenu])
+  }, [activePreview, effectiveSessionKey, fetchPoints, open, pointsState])
 
-  useEffect(() => {
-    if (!open || activeSubmenu !== 'points' || pointsLoadedRef.current || pointsFetchingRef.current) return
-    let cancelled = false
-    pointsFetchingRef.current = true
-    setPointsLoading(true)
-    setPointsFailed(false)
-    getPointsHistory()
-      .then((data) => {
-        if (cancelled) return
-        pointsLoadedRef.current = true
-        setRecentPoints(Array.isArray(data) ? data.slice(0, 4) : [])
-        setPointsLoading(false)
-      })
-      .catch(() => {
-        if (cancelled) return
-        setPointsFailed(true)
-        setPointsLoading(false)
-      })
-      .finally(() => {
-        pointsFetchingRef.current = false
-      })
-    return () => {
-      cancelled = true
-      pointsFetchingRef.current = false
-    }
-  }, [open, activeSubmenu])
-
-  function scheduleOpen() {
-    clearTimers()
-    openTimerRef.current = setTimeout(() => setOpen(true), OPEN_DELAY_MS)
+  function scheduleHoverOpen() {
+    if (lastPointerTypeRef.current === 'touch') return
+    // Respect an explicitly opened ThemeMenu: passive hover over the avatar must not steal focus or close it.
+    if (useAppStore.getState().activeNavbarPopover === 'theme') return
+    clearCloseTimer()
+    if (open) return
+    clearOpenTimer()
+    setPendingHoverOpen(true)
+    openTimerRef.current = setTimeout(() => {
+      openTimerRef.current = null
+      setPendingHoverOpen(false)
+      if (useAppStore.getState().activeNavbarPopover === 'theme') return
+      openCard('hover')
+    }, OPEN_DELAY_MS)
   }
 
-  function scheduleClose() {
-    clearTimers()
+  function scheduleHoverClose() {
+    clearOpenTimer()
+    if (!open) return
+    if (openSourceRef.current === 'touch') return
+    if (panelRef.current?.contains(document.activeElement)) return
+    clearCloseTimer()
     closeTimerRef.current = setTimeout(() => {
-      setOpen(false)
-      setActiveSubmenu(null)
+      if (panelRef.current?.contains(document.activeElement)) return
+      closeCard()
     }, CLOSE_DELAY_MS)
   }
 
-  function switchSubmenu(next: SubmenuKey) {
-    if (submenuTimerRef.current) {
-      clearTimeout(submenuTimerRef.current)
-      submenuTimerRef.current = null
-    }
-    if (next === activeSubmenu) return
-    if (next !== null && activeSubmenu === null) {
-      setActiveSubmenu(next)
-    } else {
-      submenuTimerRef.current = setTimeout(() => setActiveSubmenu(next), SUBMENU_SWITCH_DELAY_MS)
+  function handleTriggerPointerDown(e: React.PointerEvent<HTMLButtonElement>) {
+    lastPointerTypeRef.current = e.pointerType || ''
+    wasOpenBeforePointerDownRef.current = open
+    if (e.pointerType === 'touch') {
+      clearTimers()
     }
   }
 
-  function keepSubmenuAlive() {
-    if (submenuTimerRef.current) {
-      clearTimeout(submenuTimerRef.current)
-      submenuTimerRef.current = null
+  function handleTriggerTouchStart() {
+    if (lastPointerTypeRef.current !== 'touch') {
+      lastPointerTypeRef.current = 'touch'
+      wasOpenBeforePointerDownRef.current = open
+      clearTimers()
     }
+  }
+
+  function handleTriggerTouchCancel() {
+    if (lastPointerTypeRef.current === 'touch') {
+      lastPointerTypeRef.current = ''
+      wasOpenBeforePointerDownRef.current = false
+    }
+  }
+
+  function handleTriggerClick(e: React.MouseEvent<HTMLButtonElement>) {
+    const pointerType = lastPointerTypeRef.current
+    lastPointerTypeRef.current = ''
+    if (pointerType === 'touch' && !wasOpenBeforePointerDownRef.current) {
+      e.preventDefault()
+      openCard('touch')
+      return
+    }
+    go('/profile')
+  }
+
+  function togglePreview(next: Exclude<PreviewKey, null>) {
+    setActivePreview((current) => (current === next ? null : next))
   }
 
   function go(path: string, after?: () => void) {
-    clearTimers()
-    setOpen(false)
-    setActiveSubmenu(null)
+    closeCard()
     navigate(path)
     after?.()
   }
 
   function handleCheckinStatClick() {
+    if (checkinState.busy) return
+    if (checkinState.loadFailed) {
+      void checkinState.refresh()
+      return
+    }
     const status = checkinState.status
     const claimableCount = hasStreakDetails(status) ? status.claimable.length : 0
-    if (status && !status.hasCheckedIn && claimableCount === 0) {
+    if (claimableCount > 0) {
+      closeCard()
+      setCheckinModalOpen(true)
+      return
+    }
+    if (status && !status.hasCheckedIn) {
       void checkinState.checkin()
       return
     }
-    clearTimers()
-    setOpen(false)
-    setActiveSubmenu(null)
+    closeCard()
     setCheckinModalOpen(true)
   }
 
@@ -274,8 +647,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
       }
       await logoutCurrentSession(logoutAuthContext)
       if (matchesAuthSessionContext(logoutAuthContext, getAuthSessionContext(useAuthStore.getState()))) {
-        setOpen(false)
-        setActiveSubmenu(null)
+        closeCard()
         logout(logoutAuthContext)
         navigate('/login')
       }
@@ -289,54 +661,99 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     }
   }
 
+  const scopedTier = tierState.sessionKey === effectiveSessionKey
+    ? tierState
+    : createInitialResource<TierResponse>(effectiveSessionKey)
+  const scopedOrders = ordersState.sessionKey === effectiveSessionKey
+    ? ordersState
+    : createInitialResource<UserOrderListItem[]>(effectiveSessionKey)
+  const scopedPoints = pointsState.sessionKey === effectiveSessionKey
+    ? pointsState
+    : createInitialResource<PointsHistoryItem[]>(effectiveSessionKey)
+
+  const tierData = scopedTier.data
   const tier: TierResponse['tier'] = tierData?.tier ?? 'bronze'
   const seal = TIER_SEALS[tier]
   const bonusPct = tierData ? Math.round(tierData.bonusBps / 100) : 0
-
-  const tierProgressPct = (() => {
-    if (!tierData) return 0
-    if (!tierData.nextTier) return 100
-    const target = tierData.lifetimeEarnedPoints + tierData.pointsToNextTier
-    if (target <= 0) return 0
-    return Math.min(100, Math.max(0, Math.round((tierData.lifetimeEarnedPoints / target) * 100)))
-  })()
+  const tierProgress = computeTierProgress(tierData)
 
   const displayName = user.nickname?.trim() || user.email.split('@')[0] || '用户'
   const roleLabel = getRoleLabel(user)
   const showCheckin = user.role !== 'admin'
-  const checkinStreak = hasStreakDetails(checkinState.status) ? checkinState.status.streak : 0
-  const hasCheckedIn = Boolean(checkinState.status?.hasCheckedIn)
+  const checkinStatus = checkinState.status
+  const checkinClaimableCount = hasStreakDetails(checkinStatus) ? checkinStatus.claimable.length : 0
+  const checkinStreak = hasStreakDetails(checkinStatus) ? checkinStatus.streak : 0
+  const hasCheckedIn = Boolean(checkinStatus?.hasCheckedIn)
+  const checkinBusy = Boolean(checkinState.busy)
   const activeOrders = orderAttentionCount > 0 ? orderAttentionCount : 0
+
+  const checkinTileDisplay = (() => {
+    if (checkinBusy) {
+      return { value: '签到中', label: '请稍候', color: 'var(--ac-muted)' }
+    }
+    if (checkinState.loadFailed) {
+      return { value: '重试', label: '状态同步失败', color: 'var(--ac-danger-text)' }
+    }
+    if (!checkinStatus) {
+      return { value: '同步中', label: '每日签到', color: 'var(--ac-muted)' }
+    }
+    if (checkinClaimableCount > 0) {
+      return { value: '领奖', label: `${checkinClaimableCount}项待领`, color: 'var(--ac-action)' }
+    }
+    if (hasCheckedIn) {
+      return {
+        value: checkinStreak > 0 ? `${checkinStreak}天` : '已签',
+        label: checkinStreak > 0 ? '连续签到' : '今日已签',
+        color: 'var(--ac-points)',
+      }
+    }
+    return { value: '待签', label: '每日签到', color: 'var(--ac-action)' }
+  })()
 
   return (
     <div
       ref={rootRef}
       className="hidden md:flex items-center ml-1 relative"
-      onMouseEnter={scheduleOpen}
-      onMouseLeave={scheduleClose}
+      onPointerEnter={(e) => {
+        if (e.pointerType && e.pointerType !== 'touch') {
+          lastPointerTypeRef.current = e.pointerType
+        }
+      }}
+      onMouseEnter={scheduleHoverOpen}
+      onMouseLeave={scheduleHoverClose}
       onFocus={() => {
-        clearTimers()
-        setOpen(true)
+        if (suppressNextFocusOpenRef.current) {
+          suppressNextFocusOpenRef.current = false
+          return
+        }
+        clearCloseTimer()
+        if (!open) {
+          openCard('focus')
+        }
       }}
       onBlur={(e) => {
         if (!rootRef.current?.contains(e.relatedTarget as Node | null)) {
-          setOpen(false)
-          setActiveSubmenu(null)
+          closeCard()
         }
       }}
     >
-      {/* Avatar trigger: glides smoothly into the upper card crest */}
+      {/* Stationary navbar trigger: never flies away or collides with adjacent pills */}
       <button
+        ref={triggerRef}
         type="button"
-        onClick={() => go('/profile')}
+        onPointerDown={handleTriggerPointerDown}
+        onPointerCancel={handleTriggerTouchCancel}
+        onTouchStart={handleTriggerTouchStart}
+        onTouchCancel={handleTriggerTouchCancel}
+        onClick={handleTriggerClick}
         aria-label="个人中心"
-        aria-haspopup="true"
+        aria-haspopup="dialog"
         aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
         data-testid="navbar-avatar-trigger"
         data-tier={tier}
-        className={`relative z-50 flex items-center justify-center rounded-full cursor-pointer transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] ${
-          open ? '-translate-x-[126px] translate-y-[48px] scale-[1.48]' : 'hover:scale-105'
-        }`}
+        data-open={open ? 'true' : 'false'}
+        className="avatar-trigger-btn relative z-40 flex items-center justify-center rounded-full cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
       >
         <span className="avatar-prestige-frame" data-tier={tier}>
           <span aria-hidden="true" className="avatar-prestige-ring" />
@@ -345,17 +762,9 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
             url={user.avatarUrl}
             name={user.nickname || user.email}
             size={42}
-            className={`relative z-[1] border-2 shadow-sm ${
-              open && tier === 'platinum'
-                ? 'border-[#e4f0eb] dark:border-[#172825]'
-                : open && tier === 'gold'
-                  ? 'border-[#faf6ec] dark:border-[#1c1813]'
-                  : open && tier === 'silver'
-                    ? 'border-[#f3f6fa] dark:border-[#161d24]'
-                    : 'border-[var(--color-surface)]'
-            }`}
+            className="relative z-[1] border-2 border-[var(--color-surface)] shadow-sm"
           />
-          {!open && tier !== 'bronze' && (
+          {tier !== 'bronze' && (
             <span aria-hidden="true" className="avatar-seal-pip" data-tier={tier}>
               {seal}
             </span>
@@ -363,317 +772,324 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
         </span>
       </button>
 
-      {/* Hover Card popover + invisible top bridge (pt-3) */}
+      {/* Hover Card popover + invisible top hover bridge (pt-2.5) */}
       {open && (
         <div
+          ref={panelRef}
+          id={panelId}
           role="dialog"
           aria-label="账户信息概览"
           data-testid="avatar-hover-card"
           data-tier={tier}
-          className="absolute right-0 top-full z-40 pt-3 w-[296px]"
+          className="absolute right-0 top-full z-50 pt-2.5 w-[312px] max-w-[calc(100vw-1.5rem)]"
         >
-          <div className="relative">
-            {/* Full-Surface Cultural Craft Card */}
-            <div className="menu-pop tier-craft-surface avatar-card-shell overflow-hidden" data-tier={tier}>
-              {/* Scholarly double-hairline inner mounting border */}
-              {tier !== 'bronze' && <span aria-hidden="true" className="tier-craft-mount-line" />}
-
-              {/* Top editorial band: traditional seal mark + subtle watermark arc + quiet bonus */}
-              <div
-                className="avatar-card-topband"
-                data-tier={tier}
-                onMouseEnter={() => switchSubmenu(null)}
-              >
-                {(tier === 'gold' || tier === 'platinum') && (
-                  <span
-                    aria-hidden="true"
-                    className="avatar-card-watermark"
-                    style={{ color: 'var(--tc-accent)' }}
-                  />
-                )}
-
-                <span
-                  className="avatar-tier-seal relative z-[1]"
-                  title={tierData?.label}
-                  aria-label={tierData?.label}
-                >
-                  <span className="avatar-seal-mark" data-tier={tier}>
-                    {seal}
-                  </span>
-                </span>
-
-                {bonusPct > 0 && (
-                  <span
-                    className="relative z-[1] text-[11px] font-medium tabular-nums"
-                    style={{ color: 'var(--tc-accent)' }}
-                  >
-                    签到 +{bonusPct}%
-                  </span>
-                )}
-              </div>
-
-              {/* Identity block */}
-              <div
-                className="px-4 pt-9 pb-3 text-center"
-                onMouseEnter={() => switchSubmenu(null)}
-              >
-                <div
-                  className="font-heading text-base font-bold truncate"
-                  style={{ color: 'var(--tc-text)' }}
-                  title={displayName}
-                >
-                  {displayName}
-                </div>
-
-                <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
-                  {tierData && (
+          {/* Theme-native shell ("上卡下栏"): physical VIP pass on top, clean site-theme actions below */}
+          <div className="menu-pop avatar-card-shell overflow-hidden" data-tier={tier}>
+            <div className="avatar-card-scroll max-h-[calc(100dvh-5.5rem)] overflow-y-auto overscroll-contain">
+              {/* Top Embedded VIP Pass (素笺 / 影青冷银 / 泥金鎏金 / 黛玉黑金) */}
+              <div className="avatar-pass-wrap">
+                <div className="avatar-vip-pass" data-tier={tier} data-testid="avatar-vip-pass">
+                  {(tier === 'gold' || tier === 'platinum') && (
                     <span
-                      data-testid="hover-card-tier-pill"
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-semibold border"
-                      style={{
-                        background: 'var(--tc-inset-bg)',
-                        borderColor: 'var(--tc-inset-border)',
-                        color: 'var(--tc-accent)',
-                      }}
-                    >
-                      {tierData.label}
-                    </span>
+                      aria-hidden="true"
+                      className="avatar-card-watermark"
+                      style={{ color: 'var(--ac-pass-accent)' }}
+                    />
                   )}
 
-                  <span
-                    className="inline-flex max-w-full items-center truncate rounded-md px-2 py-0.5 text-[11px] font-medium border"
-                    style={{
-                      background: 'var(--tc-inset-bg)',
-                      borderColor: 'var(--tc-inset-border)',
-                      color: 'var(--tc-muted)',
-                    }}
-                  >
-                    {roleLabel}
-                  </span>
+                  <div className="relative z-[1] flex items-center gap-3">
+                    <span className="avatar-prestige-frame avatar-card-portrait shrink-0" data-tier={tier}>
+                      <span aria-hidden="true" className="avatar-prestige-ring" />
+                      <UserAvatar
+                        userId={user.id}
+                        url={user.avatarUrl}
+                        name={user.nickname || user.email}
+                        size={48}
+                        className="relative z-[1] avatar-pass-avatar shadow-sm"
+                      />
+                    </span>
+
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          className="font-heading text-[14.5px] font-bold truncate"
+                          style={{ color: 'var(--ac-pass-text)' }}
+                          title={displayName}
+                        >
+                          {displayName}
+                        </span>
+
+                        <span
+                          className="inline-flex shrink-0 items-center"
+                          title={tierData?.label}
+                          aria-label={tierData?.label}
+                        >
+                          <span className="avatar-seal-mark" data-tier={tier}>
+                            {seal}
+                          </span>
+                        </span>
+
+                        {tierData && (
+                          <span
+                            data-testid="hover-card-tier-pill"
+                            className="inline-flex shrink-0 items-center rounded-md px-1.5 py-0.5 text-[10px] font-bold leading-none border"
+                            style={{
+                              background: 'var(--ac-pass-pill-bg)',
+                              borderColor: 'var(--ac-pass-pill-border)',
+                              color: 'var(--ac-pass-pill-text)',
+                            }}
+                          >
+                            {tierData.label}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="mt-1 flex items-center gap-1.5 text-[11px] min-w-0">
+                        <span className="truncate" style={{ color: 'var(--ac-pass-muted)' }} title={roleLabel}>
+                          {roleLabel}
+                        </span>
+                        {bonusPct > 0 && (
+                          <span
+                            className="shrink-0 font-semibold tabular-nums"
+                            style={{ color: 'var(--ac-pass-accent)' }}
+                          >
+                            · 签到 +{bonusPct}%
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Tier Progress inside VIP Pass (shared span formula with ExperienceProgressBar) */}
+                  {tierData ? (
+                    <div className="relative z-[1] mt-2.5" data-testid="hover-card-tier-progress">
+                      <div className="flex items-center justify-between gap-2 text-[10.5px] tabular-nums mb-1.5">
+                        <span className="font-semibold" style={{ color: 'var(--ac-pass-text)' }}>
+                          累计 {tierData.lifetimeEarnedPoints.toLocaleString('zh-CN')} 积分
+                        </span>
+                        <span
+                          className={tierProgress.isMaxTier ? 'font-semibold' : undefined}
+                          style={{ color: tierProgress.isMaxTier ? 'var(--ac-pass-accent)' : 'var(--ac-pass-muted)' }}
+                        >
+                          {tierProgress.isMaxTier
+                            ? '已达最高阶'
+                            : `距${tierData.nextTierLabel ?? tierData.nextTier}还差 ${tierData.pointsToNextTier.toLocaleString('zh-CN')}`}
+                        </span>
+                      </div>
+                      <div
+                        role="progressbar"
+                        aria-label="会员等级成长进度"
+                        aria-valuenow={tierProgress.roundedPct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuetext={`${tierProgress.roundedPct}% 成长进度`}
+                        className="h-[5px] w-full overflow-hidden rounded-full"
+                        style={{ background: 'var(--ac-pass-track)' }}
+                      >
+                        <div
+                          className="avatar-tier-fill h-full rounded-full transition-[width] duration-500"
+                          data-tier={tier}
+                          style={{ width: `${tierProgress.progressPct}%` }}
+                        />
+                      </div>
+                      {scopedTier.failed && (
+                        <div
+                          className="mt-1.5 flex items-center justify-between gap-2 text-[11px]"
+                          style={{ color: 'var(--ac-pass-muted)' }}
+                          data-testid="hover-card-tier-refresh-error"
+                          aria-live="polite"
+                        >
+                          <span>等级刷新失败</span>
+                          <button
+                            type="button"
+                            onClick={() => fetchTier(true)}
+                            data-testid="hover-card-tier-retry"
+                            className="inline-flex items-center gap-1 font-semibold hover:underline cursor-pointer"
+                            style={{ color: 'var(--ac-pass-accent)' }}
+                          >
+                            <RefreshCw className="w-3 h-3" />
+                            重试
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ) : scopedTier.failed ? (
+                    <div
+                      className="relative z-[1] mt-2.5 flex items-center justify-between gap-2 text-[11px]"
+                      style={{ color: 'var(--ac-pass-muted)' }}
+                      data-testid="hover-card-tier-error"
+                      aria-live="polite"
+                    >
+                      <span>等级信息加载失败</span>
+                      <button
+                        type="button"
+                        onClick={() => fetchTier(true)}
+                        data-testid="hover-card-tier-retry"
+                        className="inline-flex items-center gap-1 font-semibold hover:underline cursor-pointer"
+                        style={{ color: 'var(--ac-pass-accent)' }}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        重试
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               </div>
 
-              {/* Integrated Tier Progress Strip */}
-              {tierData && (
-                <div
-                  className="mx-3.5 mb-2.5 rounded-xl border px-3 py-2"
-                  style={{
-                    background: 'var(--tc-inset-bg)',
-                    borderColor: 'var(--tc-inset-border)',
-                  }}
-                  data-testid="hover-card-tier-progress"
-                  onMouseEnter={() => switchSubmenu(null)}
-                >
-                  <div className="flex items-center justify-between text-[11px] tabular-nums mb-1.5">
-                    <span className="font-semibold" style={{ color: 'var(--tc-text)' }}>
-                      累计 {tierData.lifetimeEarnedPoints.toLocaleString('zh-CN')} 积分
-                    </span>
-                    <span style={{ color: 'var(--tc-muted)' }}>
-                      {tierData.nextTier
-                        ? `距${tierData.nextTierLabel ?? tierData.nextTier}还差 ${tierData.pointsToNextTier.toLocaleString('zh-CN')}`
-                        : '已达最高阶'}
-                    </span>
-                  </div>
-                  <div
-                    className="h-1.5 w-full overflow-hidden rounded-full"
-                    style={{ background: 'var(--tc-track-bg)' }}
-                  >
-                    <div
-                      className="avatar-tier-fill h-full rounded-full transition-[width] duration-500"
-                      data-tier={tier}
-                      style={{ width: `${tierProgressPct}%` }}
-                    />
-                  </div>
-                </div>
-              )}
-
-              {/* Live 3-column stats overview */}
-              <div className={`grid ${showCheckin ? 'grid-cols-3' : 'grid-cols-2'} gap-1 px-3 pb-3`}>
+              {/* Live 3-column stats overview (click toggles in-card preview; zero flyout hijacking) */}
+              <div
+                className={`grid ${showCheckin ? 'grid-cols-3' : 'grid-cols-2'} gap-1 px-2.5 py-2`}
+              >
                 <button
                   type="button"
-                  data-active={activeSubmenu === 'points'}
-                  onMouseEnter={() => switchSubmenu('points')}
-                  onFocus={() => switchSubmenu('points')}
-                  onClick={() => go('/profile', () => setPointsHistoryOpen(true))}
+                  data-active={activePreview === 'points'}
+                  aria-expanded={activePreview === 'points'}
+                  aria-controls={activePreview === 'points' ? pointsPreviewId : undefined}
+                  onClick={() => togglePreview('points')}
                   data-testid="hover-card-stat-points"
-                  className="avatar-card-stat flex flex-col items-center rounded-xl py-2 px-1 cursor-pointer"
+                  className="avatar-card-stat flex flex-col items-center rounded-xl py-1.5 px-1 cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
                 >
-                  <span className="font-heading text-base font-bold tabular-nums" style={{ color: 'var(--tc-points)' }}>
+                  <span className="font-heading text-[15px] font-bold tabular-nums" style={{ color: 'var(--ac-points)' }}>
                     {user.points != null ? user.points.toLocaleString('zh-CN') : '--'}
                   </span>
-                  <span className="mt-0.5 text-[11px]" style={{ color: 'var(--tc-muted)' }}>积分</span>
+                  <span className="mt-0.5 inline-flex items-center gap-0.5 text-[11px]" style={{ color: 'var(--ac-muted)' }}>
+                    <span>积分</span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={`w-3 h-3 transition-transform duration-150 ${activePreview === 'points' ? 'rotate-180' : ''}`}
+                    />
+                  </span>
                 </button>
 
                 <button
                   type="button"
-                  data-active={activeSubmenu === 'orders'}
-                  onMouseEnter={() => switchSubmenu('orders')}
-                  onFocus={() => switchSubmenu('orders')}
-                  onClick={() => go('/orders')}
+                  data-active={activePreview === 'orders'}
+                  aria-expanded={activePreview === 'orders'}
+                  aria-controls={activePreview === 'orders' ? ordersPreviewId : undefined}
+                  onClick={() => togglePreview('orders')}
                   data-testid="hover-card-stat-orders"
-                  className="avatar-card-stat flex flex-col items-center rounded-xl py-2 px-1 cursor-pointer"
+                  className="avatar-card-stat flex flex-col items-center rounded-xl py-1.5 px-1 cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
                 >
                   <span
-                    className="font-heading text-base font-bold tabular-nums"
-                    style={{ color: activeOrders > 0 ? 'var(--tc-accent)' : 'var(--tc-text)' }}
+                    className="font-heading text-[15px] font-bold tabular-nums"
+                    style={{ color: activeOrders > 0 ? 'var(--ac-action)' : 'var(--ac-text)' }}
                   >
                     {activeOrders}
                   </span>
-                  <span className="mt-0.5 text-[11px]" style={{ color: 'var(--tc-muted)' }}>进行中订单</span>
+                  <span className="mt-0.5 inline-flex items-center gap-0.5 text-[11px]" style={{ color: 'var(--ac-muted)' }}>
+                    <span>进行中订单</span>
+                    <ChevronDown
+                      aria-hidden="true"
+                      className={`w-3 h-3 transition-transform duration-150 ${activePreview === 'orders' ? 'rotate-180' : ''}`}
+                    />
+                  </span>
                 </button>
 
                 {showCheckin && (
                   <button
                     type="button"
-                    onMouseEnter={() => switchSubmenu(null)}
+                    disabled={checkinBusy}
                     onClick={handleCheckinStatClick}
                     data-testid="hover-card-stat-checkin"
-                    className="avatar-card-stat flex flex-col items-center rounded-xl py-2 px-1 cursor-pointer"
+                    className="avatar-card-stat flex flex-col items-center rounded-xl py-1.5 px-1 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
                   >
                     <span
-                      className="font-heading text-base font-bold tabular-nums"
-                      style={{ color: hasCheckedIn ? 'var(--tc-points)' : 'var(--tc-accent)' }}
+                      className="font-heading text-[15px] font-bold tabular-nums"
+                      style={{ color: checkinTileDisplay.color }}
                     >
-                      {checkinStreak > 0 ? `${checkinStreak}天` : hasCheckedIn ? '已签' : '待签'}
+                      {checkinTileDisplay.value}
                     </span>
-                    <span className="mt-0.5 text-[11px]" style={{ color: 'var(--tc-muted)' }}>
-                      {checkinStreak > 0 ? '连续签到' : '每日签到'}
+                    <span className="mt-0.5 text-[11px]" style={{ color: 'var(--ac-muted)' }}>
+                      {checkinTileDisplay.label}
                     </span>
                   </button>
                 )}
               </div>
 
-              {/* Account-exclusive entries ONLY */}
-              <div className="p-2 space-y-0.5 border-t" style={{ borderColor: 'var(--tc-divider)' }}>
-                <button
-                  type="button"
-                  onMouseEnter={() => switchSubmenu(null)}
-                  onClick={() => go('/profile')}
-                  className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer"
+              {/* Flat Tonal In-Card Preview Shelf (mounted only when expanded, locally scrollable) */}
+              {activePreview === 'orders' && (
+                <div
+                  id={ordersPreviewId}
+                  data-testid="hover-card-preview-orders"
+                  className="avatar-card-preview px-3 py-2.5 border-t"
+                  style={{ borderColor: 'var(--ac-divider)' }}
                 >
-                  <User className="w-4 h-4 shrink-0 opacity-70" />
-                  <span>个人中心</span>
-                  <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-45" />
-                </button>
-
-                <button
-                  type="button"
-                  onMouseEnter={() => switchSubmenu(null)}
-                  onClick={() => go('/support')}
-                  data-testid="hover-card-row-support"
-                  className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer"
-                >
-                  <Headset className="w-4 h-4 shrink-0 opacity-70" />
-                  <span>我的工单</span>
-                  <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-45" />
-                </button>
-
-                {user.merchantStaff && (
-                  <button
-                    type="button"
-                    onMouseEnter={() => switchSubmenu(null)}
-                    onClick={() => go('/merchant-support')}
-                    data-testid="hover-card-row-merchant-support"
-                    className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer"
-                  >
-                    <MessagesSquare className="w-4 h-4 shrink-0 opacity-70" />
-                    <span>店铺客服 · {user.merchantStaff.merchantName}</span>
-                    <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-45" />
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  data-active={activeSubmenu === 'points'}
-                  onMouseEnter={() => switchSubmenu('points')}
-                  onFocus={() => switchSubmenu('points')}
-                  onClick={() => go('/profile', () => setPointsHistoryOpen(true))}
-                  aria-haspopup="true"
-                  aria-expanded={activeSubmenu === 'points'}
-                  data-testid="hover-card-row-points"
-                  className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5 shrink-0 opacity-45 -ml-1" />
-                  <Coins className="w-4 h-4 shrink-0 opacity-70" />
-                  <span>积分明细</span>
-                  <span className="ml-auto text-[11px] opacity-60">流水预览</span>
-                </button>
-              </div>
-
-              {/* Footer logout action */}
-              <div
-                className="p-2 border-t"
-                style={{ borderColor: 'var(--tc-divider)' }}
-                onMouseEnter={() => switchSubmenu(null)}
-              >
-                <button
-                  type="button"
-                  disabled={loggingOut}
-                  onClick={() => void handleLogout()}
-                  data-testid="hover-card-logout"
-                  className="avatar-card-logout flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer disabled:opacity-50"
-                >
-                  <LogOut className="w-4 h-4 shrink-0" />
-                  <span>{loggingOut ? '退出中…' : '退出登录'}</span>
-                </button>
-              </div>
-
-            </div>
-
-            {/* Selective Left-Side Secondary Preview Flyout (inherits matching craft surface) */}
-            {activeSubmenu && (
-              <div
-                onMouseEnter={keepSubmenuAlive}
-                data-testid={`hover-card-flyout-${activeSubmenu}`}
-                className={`absolute right-full z-40 pr-2.5 ${
-                  activeSubmenu === 'orders' ? 'top-28' : 'bottom-6'
-                }`}
-              >
-                {activeSubmenu === 'orders' && (
-                  <div className="menu-pop tier-craft-surface avatar-card-shell w-72 p-3" data-tier={tier}>
-                    <div
-                      className="flex items-center justify-between px-1 pb-2 mb-2 border-b"
-                      style={{ borderColor: 'var(--tc-divider)' }}
+                  <div className="flex items-center justify-between px-0.5 pb-2">
+                    <span className="text-xs font-bold" style={{ color: 'var(--ac-text)' }}>最近订单</span>
+                    <button
+                      type="button"
+                      onClick={() => go('/orders')}
+                      className="text-[11px] font-medium hover:underline cursor-pointer"
+                      style={{ color: 'var(--ac-action)' }}
                     >
-                      <span className="text-xs font-bold" style={{ color: 'var(--tc-text)' }}>最近订单</span>
-                      <button
-                        type="button"
-                        onClick={() => go('/orders')}
-                        className="text-[11px] font-medium hover:underline cursor-pointer"
-                        style={{ color: 'var(--tc-accent)' }}
+                      查看全部
+                    </button>
+                  </div>
+                  <div aria-live="polite">
+                    {scopedOrders.failed && scopedOrders.loaded && (
+                      <div
+                        className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                        style={{
+                          borderColor: 'var(--ac-divider)',
+                          color: 'var(--ac-muted)',
+                        }}
+                        data-testid="hover-card-orders-refresh-error"
                       >
-                        查看全部
-                      </button>
-                    </div>
-                    {ordersLoading ? (
-                      <div className="py-6 flex items-center justify-center" style={{ color: 'var(--tc-muted)' }}>
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>订单刷新失败</span>
+                        <button
+                          type="button"
+                          onClick={() => fetchOrders(true)}
+                          data-testid="hover-card-orders-retry"
+                          className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+                          style={{ color: 'var(--ac-action)' }}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          重试
+                        </button>
                       </div>
-                    ) : ordersFailed ? (
-                      <p className="py-4 text-center text-xs" style={{ color: 'var(--tc-muted)' }}>订单预览加载失败</p>
-                    ) : !recentOrders || recentOrders.length === 0 ? (
-                      <p className="py-5 text-center text-xs" style={{ color: 'var(--tc-muted)' }}>暂无订单记录</p>
+                    )}
+                    {scopedOrders.loading && !scopedOrders.loaded ? (
+                      <div className="py-4 flex items-center justify-center gap-1.5 text-xs" style={{ color: 'var(--ac-muted)' }}>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>加载中…</span>
+                      </div>
+                    ) : scopedOrders.failed && !scopedOrders.loaded ? (
+                      <div className="py-3 flex flex-col items-center gap-2 text-center">
+                        <p className="text-xs" style={{ color: 'var(--ac-muted)' }}>订单预览加载失败</p>
+                        <button
+                          type="button"
+                          onClick={() => fetchOrders(true)}
+                          data-testid="hover-card-orders-retry"
+                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                          style={{
+                            borderColor: 'var(--ac-divider)',
+                            color: 'var(--ac-action)',
+                          }}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          重试
+                        </button>
+                      </div>
+                    ) : !scopedOrders.data || scopedOrders.data.length === 0 ? (
+                      <p className="py-3 text-center text-xs" style={{ color: 'var(--ac-muted)' }}>暂无订单记录</p>
                     ) : (
-                      <div className="space-y-1.5">
-                        {recentOrders.map((order) => (
+                      <div className="avatar-card-preview-list max-h-[208px] overflow-y-auto overscroll-contain space-y-1.5 pr-0.5">
+                        {scopedOrders.data.map((order) => (
                           <button
                             key={order.id}
                             type="button"
-                            onClick={() => go('/orders')}
-                            className="w-full rounded-xl border px-2.5 py-2 text-left transition-colors cursor-pointer"
-                            style={{
-                              background: 'var(--tc-inset-bg)',
-                              borderColor: 'var(--tc-inset-border)',
-                            }}
+                            onClick={() => go(`/orders?focus=${order.id}`)}
+                            data-testid={`hover-card-order-item-${order.id}`}
+                            className="avatar-card-preview-item w-full rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer"
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-xs font-semibold truncate" style={{ color: 'var(--tc-text)' }}>
+                              <span className="text-xs font-semibold truncate" style={{ color: 'var(--ac-text)' }}>
                                 {order.product?.name ?? `订单 #${order.id}`}
                               </span>
                               <RegistryPill value={order.status} category="orderStatuses" />
                             </div>
-                            <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--tc-muted)' }}>
-                              <span className="font-semibold" style={{ color: 'var(--tc-points)' }}>
+                            <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--ac-muted)' }}>
+                              <span className="font-semibold" style={{ color: 'var(--ac-points)' }}>
                                 {order.price.toLocaleString('zh-CN')} 积分
                               </span>
                               <span>{formatDateTime(order.createdAt)}</span>
@@ -683,50 +1099,88 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       </div>
                     )}
                   </div>
-                )}
+                </div>
+              )}
 
-                {activeSubmenu === 'points' && (
-                  <div className="menu-pop tier-craft-surface avatar-card-shell w-72 p-3" data-tier={tier}>
-                    <div
-                      className="flex items-center justify-between px-1 pb-2 mb-2 border-b"
-                      style={{ borderColor: 'var(--tc-divider)' }}
+              {activePreview === 'points' && (
+                <div
+                  id={pointsPreviewId}
+                  data-testid="hover-card-preview-points"
+                  className="avatar-card-preview px-3 py-2.5 border-t"
+                  style={{ borderColor: 'var(--ac-divider)' }}
+                >
+                  <div className="flex items-center justify-between px-0.5 pb-2">
+                    <span className="text-xs font-bold" style={{ color: 'var(--ac-text)' }}>近期积分变动</span>
+                    <button
+                      type="button"
+                      onClick={() => go('/profile', () => setPointsHistoryOpen(true))}
+                      className="text-[11px] font-medium hover:underline cursor-pointer"
+                      style={{ color: 'var(--ac-action)' }}
                     >
-                      <span className="text-xs font-bold" style={{ color: 'var(--tc-text)' }}>近期积分变动</span>
-                      <button
-                        type="button"
-                        onClick={() => go('/profile', () => setPointsHistoryOpen(true))}
-                        className="text-[11px] font-medium hover:underline cursor-pointer"
-                        style={{ color: 'var(--tc-accent)' }}
+                      完整流水
+                    </button>
+                  </div>
+                  <div aria-live="polite">
+                    {scopedPoints.failed && scopedPoints.loaded && (
+                      <div
+                        className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                        style={{
+                          borderColor: 'var(--ac-divider)',
+                          color: 'var(--ac-muted)',
+                        }}
+                        data-testid="hover-card-points-refresh-error"
                       >
-                        完整流水
-                      </button>
-                    </div>
-                    {pointsLoading ? (
-                      <div className="py-6 flex items-center justify-center" style={{ color: 'var(--tc-muted)' }}>
-                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>流水刷新失败</span>
+                        <button
+                          type="button"
+                          onClick={() => fetchPoints(true)}
+                          data-testid="hover-card-points-retry"
+                          className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+                          style={{ color: 'var(--ac-action)' }}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          重试
+                        </button>
                       </div>
-                    ) : pointsFailed ? (
-                      <p className="py-4 text-center text-xs" style={{ color: 'var(--tc-muted)' }}>积分流水加载失败</p>
-                    ) : !recentPoints || recentPoints.length === 0 ? (
-                      <p className="py-5 text-center text-xs" style={{ color: 'var(--tc-muted)' }}>暂无积分变动记录</p>
+                    )}
+                    {scopedPoints.loading && !scopedPoints.loaded ? (
+                      <div className="py-4 flex items-center justify-center gap-1.5 text-xs" style={{ color: 'var(--ac-muted)' }}>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>加载中…</span>
+                      </div>
+                    ) : scopedPoints.failed && !scopedPoints.loaded ? (
+                      <div className="py-3 flex flex-col items-center gap-2 text-center">
+                        <p className="text-xs" style={{ color: 'var(--ac-muted)' }}>积分流水加载失败</p>
+                        <button
+                          type="button"
+                          onClick={() => fetchPoints(true)}
+                          data-testid="hover-card-points-retry"
+                          className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
+                          style={{
+                            borderColor: 'var(--ac-divider)',
+                            color: 'var(--ac-action)',
+                          }}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          重试
+                        </button>
+                      </div>
+                    ) : !scopedPoints.data || scopedPoints.data.length === 0 ? (
+                      <p className="py-3 text-center text-xs" style={{ color: 'var(--ac-muted)' }}>暂无积分变动记录</p>
                     ) : (
-                      <div className="space-y-1.5">
-                        {recentPoints.map((item) => {
+                      <div className="avatar-card-preview-list max-h-[208px] overflow-y-auto overscroll-contain space-y-1.5 pr-0.5">
+                        {scopedPoints.data.map((item) => {
                           const visual = pointLogVisual(item.type)
                           return (
                             <div
                               key={item.id}
-                              className="flex items-center justify-between gap-2 rounded-xl border px-2.5 py-2"
-                              style={{
-                                background: 'var(--tc-inset-bg)',
-                                borderColor: 'var(--tc-inset-border)',
-                              }}
+                              className="avatar-card-preview-item flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2"
                             >
                               <div className="min-w-0">
-                                <div className="text-xs font-medium truncate" style={{ color: 'var(--tc-text)' }} title={item.reason}>
+                                <div className="text-xs font-medium truncate" style={{ color: 'var(--ac-text)' }} title={item.reason}>
                                   {item.reason || visual.typeLabel}
                                 </div>
-                                <div className="text-[10px] tabular-nums mt-0.5" style={{ color: 'var(--tc-muted)' }}>
+                                <div className="text-[10px] tabular-nums mt-0.5" style={{ color: 'var(--ac-muted)' }}>
                                   {formatDateTime(item.createdAt)}
                                 </div>
                               </div>
@@ -739,9 +1193,75 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       </div>
                     )}
                   </div>
+                </div>
+              )}
+
+              {/* Account-exclusive entries ONLY — Profile uses <Link> so navbar avatar remains the sole button named "个人中心" */}
+              <div className="p-1.5 space-y-0.5 border-t" style={{ borderColor: 'var(--ac-divider)' }}>
+                <Link
+                  to="/profile"
+                  onClick={() => closeCard()}
+                  data-testid="hover-card-row-profile"
+                  className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                >
+                  <User className="w-4 h-4 shrink-0 opacity-70" />
+                  <span>个人中心</span>
+                  <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-55" />
+                </Link>
+
+                <Link
+                  to="/support"
+                  onClick={() => closeCard()}
+                  data-testid="hover-card-row-support"
+                  className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                >
+                  <Headset className="w-4 h-4 shrink-0 opacity-70" />
+                  <span>我的工单</span>
+                  <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-55" />
+                </Link>
+
+                {user.merchantStaff && (
+                  <Link
+                    to="/merchant-support"
+                    onClick={() => closeCard()}
+                    data-testid="hover-card-row-merchant-support"
+                    className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                  >
+                    <MessagesSquare className="w-4 h-4 shrink-0 opacity-70" />
+                    <span>店铺客服 · {user.merchantStaff.merchantName}</span>
+                    <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-55" />
+                  </Link>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => go('/profile', () => setPointsHistoryOpen(true))}
+                  data-testid="hover-card-row-points"
+                  className="avatar-card-row flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                >
+                  <Coins className="w-4 h-4 shrink-0 opacity-70" />
+                  <span>积分明细</span>
+                  <ChevronRight className="w-3.5 h-3.5 ml-auto opacity-55" />
+                </button>
               </div>
-            )}
+
+              {/* Footer logout action */}
+              <div
+                className="p-1.5 border-t"
+                style={{ borderColor: 'var(--ac-divider)' }}
+              >
+                <button
+                  type="button"
+                  disabled={loggingOut}
+                  onClick={() => void handleLogout()}
+                  data-testid="hover-card-logout"
+                  className="avatar-card-logout flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium cursor-pointer disabled:opacity-50 focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                >
+                  <LogOut className="w-4 h-4 shrink-0" />
+                  <span>{loggingOut ? '退出中…' : '退出登录'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
