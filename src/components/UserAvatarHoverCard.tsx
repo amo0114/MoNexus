@@ -60,6 +60,7 @@ interface RequestTracker {
   seq: number
   inFlight: boolean
   sessionKey: string
+  invalidatedDuringFlight: boolean
 }
 
 function createInitialResource<T>(sessionKey: string): ScopedResource<T> {
@@ -103,6 +104,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
   const checkinState = useCheckin({ enabled: false })
 
   const open = !isMobileViewport && activeNavbarPopover === 'avatar'
+  const [pendingHoverOpen, setPendingHoverOpen] = useState(false)
   const [activePreview, setActivePreview] = useState<PreviewKey>(null)
   const [loggingOut, setLoggingOut] = useState(false)
 
@@ -139,9 +141,9 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
   const activePreviewRef = useRef(activePreview)
   activePreviewRef.current = activePreview
 
-  const tierReqRef = useRef<RequestTracker>({ seq: 0, inFlight: false, sessionKey: effectiveSessionKey })
-  const ordersReqRef = useRef<RequestTracker>({ seq: 0, inFlight: false, sessionKey: effectiveSessionKey })
-  const pointsReqRef = useRef<RequestTracker>({ seq: 0, inFlight: false, sessionKey: effectiveSessionKey })
+  const tierReqRef = useRef<RequestTracker>({ seq: 0, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false })
+  const ordersReqRef = useRef<RequestTracker>({ seq: 0, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false })
+  const pointsReqRef = useRef<RequestTracker>({ seq: 0, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false })
 
   const prevSessionForInvalidationRef = useRef(effectiveSessionKey)
   const prevPointsRef = useRef(user.points)
@@ -153,6 +155,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
       clearTimeout(openTimerRef.current)
       openTimerRef.current = null
     }
+    setPendingHoverOpen(false)
   }, [])
 
   const clearCloseTimer = useCallback(() => {
@@ -196,6 +199,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     const seq = ++tracker.seq
     tracker.inFlight = true
     tracker.sessionKey = key
+    tracker.invalidatedDuringFlight = false
 
     setTierState((prev) => ({
       ...(prev.sessionKey === key ? prev : createInitialResource<TierResponse>(key)),
@@ -208,6 +212,10 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     getMemberTier()
       .then((data) => {
         if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current
         const valid = data && typeof data.tier === 'string' ? data : null
         setTierState({
           sessionKey: key,
@@ -215,18 +223,28 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
           loading: false,
           failed: false,
           loaded: true,
-          dirty: false,
+          dirty: needsFollowUp && !shouldRefetchNow,
         })
+        if (shouldRefetchNow) {
+          fetchTier(true)
+        }
       })
       .catch(() => {
         if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current
         setTierState((prev) => ({
           ...(prev.sessionKey === key ? prev : createInitialResource<TierResponse>(key)),
           sessionKey: key,
           loading: false,
           failed: true,
-          dirty: false,
+          dirty: needsFollowUp && !shouldRefetchNow,
         }))
+        if (shouldRefetchNow) {
+          fetchTier(true)
+        }
       })
       .finally(() => {
         if (tracker.seq === seq && tracker.sessionKey === key) {
@@ -243,6 +261,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     const seq = ++tracker.seq
     tracker.inFlight = true
     tracker.sessionKey = key
+    tracker.invalidatedDuringFlight = false
 
     setOrdersState((prev) => ({
       ...(prev.sessionKey === key ? prev : createInitialResource<UserOrderListItem[]>(key)),
@@ -255,24 +274,38 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     getOrders({ page: 1, pageSize: 3 })
       .then((items) => {
         if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current && activePreviewRef.current === 'orders'
         setOrdersState({
           sessionKey: key,
           data: Array.isArray(items) ? items.slice(0, 3) : [],
           loading: false,
           failed: false,
           loaded: true,
-          dirty: false,
+          dirty: needsFollowUp && !shouldRefetchNow,
         })
+        if (shouldRefetchNow) {
+          fetchOrders(true)
+        }
       })
       .catch(() => {
         if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current && activePreviewRef.current === 'orders'
         setOrdersState((prev) => ({
           ...(prev.sessionKey === key ? prev : createInitialResource<UserOrderListItem[]>(key)),
           sessionKey: key,
           loading: false,
           failed: true,
-          dirty: false,
+          dirty: needsFollowUp && !shouldRefetchNow,
         }))
+        if (shouldRefetchNow) {
+          fetchOrders(true)
+        }
       })
       .finally(() => {
         if (tracker.seq === seq && tracker.sessionKey === key) {
@@ -289,6 +322,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     const seq = ++tracker.seq
     tracker.inFlight = true
     tracker.sessionKey = key
+    tracker.invalidatedDuringFlight = false
 
     setPointsState((prev) => ({
       ...(prev.sessionKey === key ? prev : createInitialResource<PointsHistoryItem[]>(key)),
@@ -301,24 +335,38 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     getPointsHistory()
       .then((data) => {
         if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current && activePreviewRef.current === 'points'
         setPointsState({
           sessionKey: key,
           data: Array.isArray(data) ? data.slice(0, 4) : [],
           loading: false,
           failed: false,
           loaded: true,
-          dirty: false,
+          dirty: needsFollowUp && !shouldRefetchNow,
         })
+        if (shouldRefetchNow) {
+          fetchPoints(true)
+        }
       })
       .catch(() => {
         if (tracker.seq !== seq || sessionKeyRef.current !== key) return
+        const needsFollowUp = tracker.invalidatedDuringFlight
+        tracker.invalidatedDuringFlight = false
+        tracker.inFlight = false
+        const shouldRefetchNow = needsFollowUp && openRef.current && activePreviewRef.current === 'points'
         setPointsState((prev) => ({
           ...(prev.sessionKey === key ? prev : createInitialResource<PointsHistoryItem[]>(key)),
           sessionKey: key,
           loading: false,
           failed: true,
-          dirty: false,
+          dirty: needsFollowUp && !shouldRefetchNow,
         }))
+        if (shouldRefetchNow) {
+          fetchPoints(true)
+        }
       })
       .finally(() => {
         if (tracker.seq === seq && tracker.sessionKey === key) {
@@ -329,6 +377,11 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
 
   const markOrdersDirty = useCallback(() => {
     const key = sessionKeyRef.current
+    const tracker = ordersReqRef.current
+    if (tracker.inFlight && tracker.sessionKey === key) {
+      tracker.invalidatedDuringFlight = true
+      return
+    }
     if (openRef.current && activePreviewRef.current === 'orders') {
       fetchOrders(false)
       return
@@ -338,6 +391,11 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
 
   const markPointsDirty = useCallback(() => {
     const key = sessionKeyRef.current
+    const tracker = pointsReqRef.current
+    if (tracker.inFlight && tracker.sessionKey === key) {
+      tracker.invalidatedDuringFlight = true
+      return
+    }
     if (openRef.current && activePreviewRef.current === 'points') {
       fetchPoints(false)
       return
@@ -347,6 +405,11 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
 
   const markTierDirty = useCallback(() => {
     const key = sessionKeyRef.current
+    const tracker = tierReqRef.current
+    if (tracker.inFlight && tracker.sessionKey === key) {
+      tracker.invalidatedDuringFlight = true
+      return
+    }
     if (openRef.current) {
       fetchTier(false)
       return
@@ -356,9 +419,9 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
 
   // Reset all scoped state and request trackers on identity/session change (including same-user session swap).
   useEffect(() => {
-    tierReqRef.current = { seq: tierReqRef.current.seq + 1, inFlight: false, sessionKey: effectiveSessionKey }
-    ordersReqRef.current = { seq: ordersReqRef.current.seq + 1, inFlight: false, sessionKey: effectiveSessionKey }
-    pointsReqRef.current = { seq: pointsReqRef.current.seq + 1, inFlight: false, sessionKey: effectiveSessionKey }
+    tierReqRef.current = { seq: tierReqRef.current.seq + 1, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false }
+    ordersReqRef.current = { seq: ordersReqRef.current.seq + 1, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false }
+    pointsReqRef.current = { seq: pointsReqRef.current.seq + 1, inFlight: false, sessionKey: effectiveSessionKey, invalidatedDuringFlight: false }
 
     setActivePreview(null)
     setTierState(createInitialResource(effectiveSessionKey))
@@ -409,13 +472,13 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     }
   }, [clearTimers, effectiveSessionKey, fetchTier, open, tierState.dirty, tierState.sessionKey])
 
-  // Global Escape + outside pointerdown while open.
+  // Global Escape + outside pointerdown while open OR waiting on hover-open delay.
   useEffect(() => {
-    if (!open) return
+    if (!open && !pendingHoverOpen) return
     function onKeyDown(e: KeyboardEvent) {
       if (e.key === 'Escape') {
         e.preventDefault()
-        closeCard({ restoreFocus: true })
+        closeCard({ restoreFocus: open })
       }
     }
     function onPointerDown(e: PointerEvent) {
@@ -429,7 +492,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
       document.removeEventListener('keydown', onKeyDown)
       document.removeEventListener('pointerdown', onPointerDown)
     }
-  }, [closeCard, open])
+  }, [closeCard, open, pendingHoverOpen])
 
   // Invalidate points & tier when user.points changes within the same session.
   useEffect(() => {
@@ -480,7 +543,10 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     clearCloseTimer()
     if (open) return
     clearOpenTimer()
+    setPendingHoverOpen(true)
     openTimerRef.current = setTimeout(() => {
+      openTimerRef.current = null
+      setPendingHoverOpen(false)
       if (useAppStore.getState().activeNavbarPopover === 'theme') return
       openCard('hover')
     }, OPEN_DELAY_MS)
@@ -514,6 +580,13 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     }
   }
 
+  function handleTriggerTouchCancel() {
+    if (lastPointerTypeRef.current === 'touch') {
+      lastPointerTypeRef.current = ''
+      wasOpenBeforePointerDownRef.current = false
+    }
+  }
+
   function handleTriggerClick(e: React.MouseEvent<HTMLButtonElement>) {
     const pointerType = lastPointerTypeRef.current
     lastPointerTypeRef.current = ''
@@ -537,11 +610,11 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
 
   function handleCheckinStatClick() {
     if (checkinState.busy) return
-    const status = checkinState.status
-    if (!status && checkinState.loadFailed) {
+    if (checkinState.loadFailed) {
       void checkinState.refresh()
       return
     }
+    const status = checkinState.status
     const claimableCount = hasStreakDetails(status) ? status.claimable.length : 0
     if (claimableCount > 0) {
       closeCard()
@@ -612,14 +685,14 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     if (checkinBusy) {
       return { value: '签到中', label: '请稍候', color: 'var(--tc-muted)' }
     }
-    if (!checkinStatus && checkinState.loadFailed) {
-      return { value: '重试', label: '签到加载失败', color: 'var(--tc-danger-text)' }
+    if (checkinState.loadFailed) {
+      return { value: '重试', label: '状态同步失败', color: 'var(--tc-danger-text)' }
     }
     if (!checkinStatus) {
       return { value: '同步中', label: '每日签到', color: 'var(--tc-muted)' }
     }
     if (checkinClaimableCount > 0) {
-      return { value: '领奖', label: `${checkinClaimableCount}项待领`, color: 'var(--tc-accent)' }
+      return { value: '领奖', label: `${checkinClaimableCount}项待领`, color: 'var(--avatar-action-color)' }
     }
     if (hasCheckedIn) {
       return {
@@ -628,7 +701,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
         color: 'var(--tc-points)',
       }
     }
-    return { value: '待签', label: '每日签到', color: 'var(--tc-accent)' }
+    return { value: '待签', label: '每日签到', color: 'var(--avatar-action-color)' }
   })()
 
   const cardAvatarBorderClass =
@@ -644,6 +717,11 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
     <div
       ref={rootRef}
       className="hidden md:flex items-center ml-1 relative"
+      onPointerEnter={(e) => {
+        if (e.pointerType && e.pointerType !== 'touch') {
+          lastPointerTypeRef.current = e.pointerType
+        }
+      }}
       onMouseEnter={scheduleHoverOpen}
       onMouseLeave={scheduleHoverClose}
       onFocus={() => {
@@ -667,7 +745,9 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
         ref={triggerRef}
         type="button"
         onPointerDown={handleTriggerPointerDown}
+        onPointerCancel={handleTriggerTouchCancel}
         onTouchStart={handleTriggerTouchStart}
+        onTouchCancel={handleTriggerTouchCancel}
         onClick={handleTriggerClick}
         aria-label="个人中心"
         aria-haspopup="dialog"
@@ -734,7 +814,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                 {bonusPct > 0 && (
                   <span
                     className="relative z-[1] text-[11px] font-medium tabular-nums"
-                    style={{ color: 'var(--tc-accent)' }}
+                    style={{ color: 'var(--avatar-action-color)' }}
                   >
                     签到 +{bonusPct}%
                   </span>
@@ -770,7 +850,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       style={{
                         background: 'var(--tc-inset-bg)',
                         borderColor: 'var(--tc-inset-border)',
-                        color: 'var(--tc-accent)',
+                        color: 'var(--avatar-action-color)',
                       }}
                     >
                       {tierData.label}
@@ -826,6 +906,26 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       style={{ width: `${tierProgress.progressPct}%` }}
                     />
                   </div>
+                  {scopedTier.failed && (
+                    <div
+                      className="mt-1.5 flex items-center justify-between gap-2 text-[11px]"
+                      style={{ color: 'var(--tc-muted)' }}
+                      data-testid="hover-card-tier-refresh-error"
+                      aria-live="polite"
+                    >
+                      <span>等级刷新失败</span>
+                      <button
+                        type="button"
+                        onClick={() => fetchTier(true)}
+                        data-testid="hover-card-tier-retry"
+                        className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+                        style={{ color: 'var(--avatar-action-color)' }}
+                      >
+                        <RefreshCw className="w-3 h-3" />
+                        重试
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : scopedTier.failed ? (
                 <div
@@ -842,8 +942,9 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                   <button
                     type="button"
                     onClick={() => fetchTier(true)}
+                    data-testid="hover-card-tier-retry"
                     className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
-                    style={{ color: 'var(--tc-accent)' }}
+                    style={{ color: 'var(--avatar-action-color)' }}
                   >
                     <RefreshCw className="w-3 h-3" />
                     重试
@@ -885,7 +986,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                 >
                   <span
                     className="font-heading text-base font-bold tabular-nums"
-                    style={{ color: activeOrders > 0 ? 'var(--tc-accent)' : 'var(--tc-text)' }}
+                    style={{ color: activeOrders > 0 ? 'var(--avatar-action-color)' : 'var(--tc-text)' }}
                   >
                     {activeOrders}
                   </span>
@@ -939,12 +1040,34 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       type="button"
                       onClick={() => go('/orders')}
                       className="text-[11px] font-medium hover:underline cursor-pointer"
-                      style={{ color: 'var(--tc-accent)' }}
+                      style={{ color: 'var(--avatar-action-color)' }}
                     >
                       查看全部
                     </button>
                   </div>
                   <div aria-live="polite">
+                    {scopedOrders.failed && scopedOrders.loaded && (
+                      <div
+                        className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                        style={{
+                          borderColor: 'var(--tc-inset-border)',
+                          color: 'var(--tc-muted)',
+                        }}
+                        data-testid="hover-card-orders-refresh-error"
+                      >
+                        <span>订单刷新失败</span>
+                        <button
+                          type="button"
+                          onClick={() => fetchOrders(true)}
+                          data-testid="hover-card-orders-retry"
+                          className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+                          style={{ color: 'var(--avatar-action-color)' }}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          重试
+                        </button>
+                      </div>
+                    )}
                     {scopedOrders.loading && !scopedOrders.loaded ? (
                       <div className="py-5 flex items-center justify-center gap-1.5 text-xs" style={{ color: 'var(--tc-muted)' }}>
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -960,7 +1083,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                           className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
                           style={{
                             borderColor: 'var(--tc-inset-border)',
-                            color: 'var(--tc-accent)',
+                            color: 'var(--avatar-action-color)',
                           }}
                         >
                           <RefreshCw className="w-3 h-3" />
@@ -1021,12 +1144,34 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       type="button"
                       onClick={() => go('/profile', () => setPointsHistoryOpen(true))}
                       className="text-[11px] font-medium hover:underline cursor-pointer"
-                      style={{ color: 'var(--tc-accent)' }}
+                      style={{ color: 'var(--avatar-action-color)' }}
                     >
                       完整流水
                     </button>
                   </div>
                   <div aria-live="polite">
+                    {scopedPoints.failed && scopedPoints.loaded && (
+                      <div
+                        className="mb-2 flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                        style={{
+                          borderColor: 'var(--tc-inset-border)',
+                          color: 'var(--tc-muted)',
+                        }}
+                        data-testid="hover-card-points-refresh-error"
+                      >
+                        <span>流水刷新失败</span>
+                        <button
+                          type="button"
+                          onClick={() => fetchPoints(true)}
+                          data-testid="hover-card-points-retry"
+                          className="inline-flex items-center gap-1 font-medium hover:underline cursor-pointer"
+                          style={{ color: 'var(--avatar-action-color)' }}
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          重试
+                        </button>
+                      </div>
+                    )}
                     {scopedPoints.loading && !scopedPoints.loaded ? (
                       <div className="py-5 flex items-center justify-center gap-1.5 text-xs" style={{ color: 'var(--tc-muted)' }}>
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -1042,7 +1187,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                           className="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-medium cursor-pointer"
                           style={{
                             borderColor: 'var(--tc-inset-border)',
-                            color: 'var(--tc-accent)',
+                            color: 'var(--avatar-action-color)',
                           }}
                         >
                           <RefreshCw className="w-3 h-3" />

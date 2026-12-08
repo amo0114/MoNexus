@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef } from 'react'
 import { Brush, Moon, Sparkles, Sun } from 'lucide-react'
 import { useTheme, type Theme } from '../lib/ThemeProvider'
+import { useIsMobileViewport } from '../hooks/useMediaQuery'
 import { useAppStore } from '../stores/appStore'
 
 const OPTIONS: { value: Theme; label: string; icon: typeof Sun }[] = [
@@ -83,7 +84,8 @@ export function ThemeMenu() {
   const { theme, setTheme } = useTheme()
   const activeNavbarPopover = useAppStore((s) => s.activeNavbarPopover)
   const setActiveNavbarPopover = useAppStore((s) => s.setActiveNavbarPopover)
-  const open = activeNavbarPopover === 'theme'
+  const isMobileViewport = useIsMobileViewport()
+  const open = !isMobileViewport && activeNavbarPopover === 'theme'
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuId = useId()
@@ -95,6 +97,12 @@ export function ThemeMenu() {
       setActiveNavbarPopover(null)
     }
   }
+
+  useEffect(() => {
+    if (isMobileViewport && useAppStore.getState().activeNavbarPopover === 'theme') {
+      setActiveNavbarPopover(null)
+    }
+  }, [isMobileViewport, setActiveNavbarPopover])
 
   useEffect(() => () => {
     if (useAppStore.getState().activeNavbarPopover === 'theme') {

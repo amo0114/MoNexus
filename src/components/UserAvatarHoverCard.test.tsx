@@ -6,6 +6,7 @@ import { ThemeMenu } from './ThemeToggle'
 import { ThemeProvider } from '../lib/ThemeProvider'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
+import { useCheckin } from '../hooks/useCheckin'
 import { computeTierProgress } from '../lib/tierProgress'
 import { getInvalidationScheduler } from '../realtime/runtime'
 import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
@@ -214,7 +215,7 @@ describe('UserAvatarHoverCard', () => {
     fireEvent.click(trigger)
 
     expect(screen.getByTestId('avatar-hover-card')).toBeInTheDocument()
-    expect(screen.getByTestId('location-probe')).toHaveTextContent('/')
+    expect(screen.getByTestId('location-probe')).toHaveTextContent(/^\/$/)
 
     // Mouse leave after touch open does not auto-close
     fireEvent.mouseLeave(trigger.parentElement!)
@@ -338,13 +339,36 @@ describe('UserAvatarHoverCard', () => {
     expect(screen.queryByTestId('avatar-hover-card')).not.toBeInTheDocument()
     expect(document.activeElement).toBe(trigger)
 
-    // Pending open timer after Escape/close cannot re-open
+    // Pending hover-open timer cancelled by Escape during 100ms delay must NOT open afterward
     fireEvent.mouseEnter(trigger.parentElement!)
-    fireEvent.mouseLeave(trigger.parentElement!)
     act(() => {
-      vi.advanceTimersByTime(200)
+      vi.advanceTimersByTime(40)
+    })
+    fireEvent.keyDown(document, { key: 'Escape' })
+    act(() => {
+      vi.advanceTimersByTime(150)
     })
     expect(screen.queryByTestId('avatar-hover-card')).not.toBeInTheDocument()
+  })
+
+  it('clears touch state on pointercancel so subsequent mouse hover still opens the card', async () => {
+    renderCard()
+    await flushMicrotasks()
+
+    const trigger = screen.getByTestId('navbar-avatar-trigger')
+    const pointerDown = new Event('pointerdown', { bubbles: true, cancelable: true })
+    Object.defineProperty(pointerDown, 'pointerType', { value: 'touch' })
+    fireEvent(trigger, pointerDown)
+
+    const pointerCancel = new Event('pointercancel', { bubbles: true, cancelable: true })
+    Object.defineProperty(pointerCancel, 'pointerType', { value: 'touch' })
+    fireEvent(trigger, pointerCancel)
+
+    fireEvent.mouseEnter(trigger.parentElement!)
+    act(() => {
+      vi.advanceTimersByTime(110)
+    })
+    expect(screen.getByTestId('avatar-hover-card')).toBeInTheDocument()
   })
 
   it('coordinates mutually with ThemeMenu and protects ThemeMenu from passive avatar hover', async () => {
@@ -377,11 +401,12 @@ describe('UserAvatarHoverCard', () => {
     expect(screen.queryByTestId('avatar-hover-card')).not.toBeInTheDocument()
   })
 
-  it('closes cleanly when viewport shrinks below md and stays closed upon returning to desktop', async () => {
-    renderCard()
+  it('closes both avatar card and ThemeMenu when viewport shrinks below md and stays closed upon returning to desktop', async () => {
+    renderCard(MERCHANT_USER, true)
     await flushMicrotasks()
 
-    fireEvent.focus(screen.getByTestId('navbar-avatar-trigger'))
+    const avatarTrigger = screen.getByTestId('navbar-avatar-trigger')
+    fireEvent.focus(avatarTrigger)
     expect(screen.getByTestId('avatar-hover-card')).toBeInTheDocument()
 
     act(() => {
@@ -393,6 +418,27 @@ describe('UserAvatarHoverCard', () => {
       setMockMobileViewport(false)
     })
     expect(screen.queryByTestId('avatar-hover-card')).not.toBeInTheDocument()
+
+    // ThemeMenu must also clear activeNavbarPopover on <md shrink so it does not re-appear or block avatar hover
+    const themeTrigger = screen.getByRole('button', { name: /主题：/ })
+    fireEvent.click(themeTrigger)
+    expect(screen.getByRole('radiogroup', { name: '主题切换' })).toBeInTheDocument()
+
+    act(() => {
+      setMockMobileViewport(true)
+    })
+    expect(useAppStore.getState().activeNavbarPopover).toBeNull()
+
+    act(() => {
+      setMockMobileViewport(false)
+    })
+    expect(screen.queryByRole('radiogroup', { name: '主题切换' })).not.toBeInTheDocument()
+
+    fireEvent.mouseEnter(avatarTrigger.parentElement!)
+    act(() => {
+      vi.advanceTimersByTime(110)
+    })
+    expect(screen.getByTestId('avatar-hover-card')).toBeInTheDocument()
   })
 
   it('defers refresh on buyer.orders / all.visible when collapsed, isolates same-user session swaps, and resets pointsHistoryOpen on identity change', async () => {
@@ -465,6 +511,213 @@ describe('UserAvatarHoverCard', () => {
     })
     await flushMicrotasks()
     expect(useAppStore.getState().pointsHistoryOpen).toBe(false)
+  })
+
+  it('preserves in-flight invalidations for both expanded and collapsed previews, shows inline retry on cached refresh failures, and isolates delayed same-user session swaps', async () => {
+    type Deferred<T> = { promise: Promise<T>; resolve: (v: T) => void; reject: (e: unknown) => void }
+    const defer = <T,>(): Deferred<T> => {
+      let resolve!: (v: T) => void
+      let reject!: (e: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const makeOrder = (id: number, name: string) => ({
+      id,
+      price: 100,
+      status: 'processing',
+      deliveryMode: 'manual',
+      createdAt: '2026-11-24T08:00:00.000Z',
+      merchant: null,
+      product: { id, name, type: '卡密', icon: '', imageUrl: null, deliveryMode: 'manual' },
+      delivery: null,
+    })
+
+    const firstExpandedReq = defer<{ data: ReturnType<typeof makeOrder>[] }>()
+    const thirdCollapsedReq = defer<{ data: ReturnType<typeof makeOrder>[] }>()
+    const oldSessionReq = defer<{ data: ReturnType<typeof makeOrder>[] }>()
+    let ordersCall = 0
+    let tierCall = 0
+
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/points/tier') {
+        tierCall += 1
+        if (tierCall === 2) return Promise.reject(new Error('tier refresh failed'))
+        return Promise.resolve({ data: mockTier('gold') })
+      }
+      if (url === '/orders') {
+        ordersCall += 1
+        if (ordersCall === 1) return firstExpandedReq.promise
+        if (ordersCall === 2) return Promise.resolve({ data: [makeOrder(2, '展开态补拉订单')] })
+        if (ordersCall === 3) return Promise.reject(new Error('cached orders refresh failed'))
+        if (ordersCall === 4) return Promise.resolve({ data: [makeOrder(4, '原位重试成功订单')] })
+        if (ordersCall === 5) return thirdCollapsedReq.promise
+        if (ordersCall === 6) return Promise.resolve({ data: [makeOrder(6, '折叠态补拉订单')] })
+        if (ordersCall === 7) return oldSessionReq.promise
+        return Promise.resolve({ data: [makeOrder(8, '新会话订单')] })
+      }
+      if (url === '/points/history') {
+        return Promise.resolve({ data: [] })
+      }
+      return Promise.resolve({ data: [] })
+    })
+
+    renderCard()
+    await flushMicrotasks()
+
+    fireEvent.focus(screen.getByTestId('navbar-avatar-trigger'))
+    fireEvent.click(screen.getByTestId('hover-card-stat-orders'))
+    expect(ordersCall).toBe(1)
+
+    // Invalidation arrives while first request is still in-flight (expanded): must follow up once after settle
+    act(() => {
+      getInvalidationScheduler().publishNow('buyer.orders')
+    })
+    firstExpandedReq.resolve({ data: [makeOrder(1, '旧快照订单')] })
+    await flushMicrotasks(5)
+    expect(ordersCall).toBe(2)
+    expect(screen.getByTestId('hover-card-preview-orders')).toHaveTextContent('展开态补拉订单')
+
+    // Cached refresh failure (orders & tier): keep cached data visible AND expose inline retry buttons
+    act(() => {
+      getInvalidationScheduler().publishNow('all.visible')
+    })
+    await flushMicrotasks(5)
+    expect(ordersCall).toBe(3)
+    expect(screen.getByTestId('hover-card-orders-refresh-error')).toHaveTextContent('订单刷新失败')
+    expect(screen.getByTestId('hover-card-preview-orders')).toHaveTextContent('展开态补拉订单')
+    expect(screen.getByTestId('hover-card-tier-refresh-error')).toHaveTextContent('等级刷新失败')
+
+    fireEvent.click(screen.getByTestId('hover-card-orders-retry'))
+    fireEvent.click(screen.getByTestId('hover-card-tier-retry'))
+    await flushMicrotasks(5)
+    expect(ordersCall).toBe(4)
+    expect(screen.getByTestId('hover-card-preview-orders')).toHaveTextContent('原位重试成功订单')
+    expect(screen.queryByTestId('hover-card-orders-refresh-error')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('hover-card-tier-refresh-error')).not.toBeInTheDocument()
+
+    // In-flight invalidation while collapsed: mark dirty on settle and fetch on next expand
+    fireEvent.click(screen.getByTestId('hover-card-stat-orders'))
+    act(() => {
+      getInvalidationScheduler().publishNow('buyer.orders')
+    })
+    fireEvent.click(screen.getByTestId('hover-card-stat-orders'))
+    expect(ordersCall).toBe(5)
+    fireEvent.click(screen.getByTestId('hover-card-stat-orders')) // collapse while req #5 is in-flight
+    act(() => {
+      getInvalidationScheduler().publishNow('buyer.orders')
+    })
+    thirdCollapsedReq.resolve({ data: [makeOrder(5, '折叠期间旧响应')] })
+    await flushMicrotasks(4)
+    expect(ordersCall).toBe(5) // still deferred while collapsed
+    fireEvent.click(screen.getByTestId('hover-card-stat-orders'))
+    await flushMicrotasks(4)
+    expect(ordersCall).toBe(6)
+    expect(screen.getByTestId('hover-card-preview-orders')).toHaveTextContent('折叠态补拉订单')
+
+    // Delayed in-flight request across same-user session swap (sid-a -> sid-b): old resolve & finally are ignored
+    act(() => {
+      getInvalidationScheduler().publishNow('buyer.orders')
+    })
+    expect(ordersCall).toBe(7)
+    act(() => {
+      useAuthStore.setState({
+        accessToken: makeTestJwt(MERCHANT_USER.id, 'sid-b'),
+        sessionId: 'sid-b',
+      })
+    })
+    await flushMicrotasks(4)
+    fireEvent.focus(screen.getByTestId('navbar-avatar-trigger'))
+    fireEvent.click(screen.getByTestId('hover-card-stat-orders'))
+    await flushMicrotasks(4)
+    expect(ordersCall).toBe(8)
+    expect(screen.getByTestId('hover-card-preview-orders')).toHaveTextContent('新会话订单')
+
+    // Old session promise resolves late -> must NOT overwrite new session data
+    oldSessionReq.resolve({ data: [makeOrder(7, '旧会话迟到订单')] })
+    await flushMicrotasks(4)
+    expect(screen.getByTestId('hover-card-preview-orders')).toHaveTextContent('新会话订单')
+    expect(screen.getByTestId('hover-card-preview-orders')).not.toHaveTextContent('旧会话迟到订单')
+  })
+
+  it('refuses to submit POST /points/checkin when cached check-in status failed to refresh and retries status instead', async () => {
+    let statusCalls = 0
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/points/tier') return Promise.resolve({ data: mockTier('bronze') })
+      if (url === '/points/checkin/status') {
+        statusCalls += 1
+        if (statusCalls === 1) {
+          return Promise.resolve({
+            data: {
+              hasCheckedIn: false,
+              streak: 2,
+              baseReward: 20,
+              bonusReward: 0,
+              totalReward: 20,
+              claimable: [],
+              month: { checked: [] },
+              makeup: { available: false, price: 30, missingDates: [] },
+              recentDays: [],
+            },
+          })
+        }
+        if (statusCalls === 2) return Promise.reject(new Error('checkin refresh failed'))
+        return Promise.resolve({
+          data: {
+            hasCheckedIn: true,
+            streak: 3,
+            baseReward: 20,
+            bonusReward: 0,
+            totalReward: 20,
+            claimable: [],
+            month: { checked: [] },
+            makeup: { available: false, price: 30, missingDates: [] },
+            recentDays: [],
+          },
+        })
+      }
+      return Promise.resolve({ data: [] })
+    })
+
+    function CheckinDriver() {
+      const state = useCheckin({ enabled: true })
+      return (
+        <button type="button" data-testid="trigger-checkin-refresh" onClick={() => void state.refresh()}>
+          refresh
+        </button>
+      )
+    }
+
+    render(
+      <ThemeProvider>
+        <MemoryRouter initialEntries={['/']}>
+          <CheckinDriver />
+          <UserAvatarHoverCard user={MERCHANT_USER} />
+        </MemoryRouter>
+      </ThemeProvider>,
+    )
+    await flushMicrotasks(4)
+    expect(statusCalls).toBe(1)
+
+    // Trigger refresh that fails while cached status { hasCheckedIn: false } remains in store
+    fireEvent.click(screen.getByTestId('trigger-checkin-refresh'))
+    await flushMicrotasks(4)
+    expect(statusCalls).toBe(2)
+
+    fireEvent.focus(screen.getByTestId('navbar-avatar-trigger'))
+    const checkinTile = screen.getByTestId('hover-card-stat-checkin')
+    expect(checkinTile).toHaveTextContent('重试')
+    expect(checkinTile).toHaveTextContent('状态同步失败')
+
+    // Clicking tile must refresh status instead of firing POST /points/checkin
+    fireEvent.click(checkinTile)
+    await flushMicrotasks(4)
+    expect(apiPost).not.toHaveBeenCalled()
+    expect(statusCalls).toBe(3)
+    expect(checkinTile).toHaveTextContent('3天')
   })
 
   it('shows accurate check-in loading state instead of misleading pending text and opens check-in modal on click', async () => {

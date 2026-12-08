@@ -51,7 +51,7 @@
    - 订单预览在重开失效、`orderAttentionCount` 变化、收到 `buyer.orders` 或 `all.visible` 时标记失效；积分与等级在 `user.points` 变化或 `all.visible` 时标记失效；未展开预览仅标脏延后到下次展开时拉取，合并重复在途请求；失败态提供原位「重试」按钮。
    - 等级进度条与 `ExperienceProgressBar` 共享同一当前等级区间进度算法，并具名 `role="progressbar"`（0–100 语义）。
    - 签到统计格完整反映共享 `status` / `busy` / `loadFailed` / `claimable` / `refresh`：待领奖优先进签到弹窗，加载中/失败/提交中状态清晰不误导、提交中禁用连点。
-   - `appStore` 身份切换时同步重置 `pointsHistoryOpen: false` 与 `activeNavbarPopover: null`。
+   - `appStore` 在退出登录/会话失效（`!authState.user`）时重置 `pointsHistoryOpen: false`（已登录状态下直接切换会话时保留抽屉并由 `ProfilePage` 按新会话重拉流水，兼容 `ProfilePage.logout.test.tsx:235`）；任何身份或会话切换均同步重置 `activeNavbarPopover: null`。
 
 ## 授权边界
 - 未经 Owner 明确授权，不执行 `git push`、不创建/合并 PR、不操作 `master` 或修改生产/CI 配置。
