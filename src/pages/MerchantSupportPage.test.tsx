@@ -420,4 +420,43 @@ describe('MerchantSupportPage', () => {
     expect(await screen.findByText('成功返回的已关闭会话')).toBeInTheDocument()
     expect(screen.queryByText('会话加载失败')).toBeNull()
   })
+
+  it('discards an older visit response after switching active->closed->active when the newer active fetch fails', async () => {
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    let resolveFirstActive!: (v: unknown) => void
+    let activeCalls = 0
+    api.listMemberTickets.mockImplementation(({ view }: { view: string }) => {
+      if (view === 'active') {
+        activeCalls += 1
+        if (activeCalls === 1) {
+          return new Promise((resolve) => { resolveFirstActive = resolve })
+        }
+        return Promise.reject({ response: { status: 503, data: { error: { message: '二次加载失败' } } } })
+      }
+      return Promise.resolve({ items: [], total: 0, page: 1, pageSize: 20 })
+    })
+
+    renderPage()
+    // Wait until initial active fetch is issued, then switch active -> closed -> active
+    await waitFor(() => expect(activeCalls).toBe(1))
+    fireEvent.click(screen.getByRole('tab', { name: '已关闭' }))
+    expect(await screen.findByText('没有符合条件的会话')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: '未关闭' }))
+    expect(await screen.findByText('二次加载失败')).toBeInTheDocument()
+
+    // Now the stale first active fetch resolves -> must be discarded so the error + retry remain visible
+    await act(async () => {
+      resolveFirstActive({
+        items: [{ ticketNo: 'T-STALE', subject: '首次访问过期会话A', category: 'order', status: 'open', buyer: { id: 1, nickname: '甲', email: 'a@test.local' }, assignee: null, order: null, escalatedAt: null, overdue: false, lastActivityAt: '2026-12-01T00:00:00.000Z' }],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+      })
+    })
+
+    expect(screen.queryByText('首次访问过期会话A')).toBeNull()
+    expect(screen.getByText('二次加载失败')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+  })
 })

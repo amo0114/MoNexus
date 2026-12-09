@@ -72,6 +72,7 @@ export default function MerchantSupportPage() {
   const openNo = params.get('ticket')
   const selfRequestRef = useRef(0)
   const listRequestRef = useRef(0)
+  const listFilterGenRef = useRef(0)
   const foregroundListRequestRef = useRef(0)
   const committedListSeqRef = useRef(0)
   const activeFilterRef = useRef({ view, page })
@@ -108,6 +109,7 @@ export default function MerchantSupportPage() {
 
   const load = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++listRequestRef.current
+    const reqFilterGen = listFilterGenRef.current
     const background = opts?.background === true
     if (!background) foregroundListRequestRef.current = reqId
     const reqView = view
@@ -118,7 +120,8 @@ export default function MerchantSupportPage() {
     try {
       const next = await listMemberTickets({ view: reqView, page: reqPage, pageSize: PAGE_SIZE })
       if (
-        activeFilterRef.current.view !== reqView
+        listFilterGenRef.current !== reqFilterGen
+        || activeFilterRef.current.view !== reqView
         || activeFilterRef.current.page !== reqPage
         || reqId <= committedListSeqRef.current
       ) {
@@ -130,6 +133,7 @@ export default function MerchantSupportPage() {
     } catch (err) {
       if (
         background
+        || listFilterGenRef.current !== reqFilterGen
         || activeFilterRef.current.view !== reqView
         || activeFilterRef.current.page !== reqPage
         || reqId !== foregroundListRequestRef.current
@@ -149,9 +153,11 @@ export default function MerchantSupportPage() {
 
   useEffect(() => {
     if (!self) return
+    listFilterGenRef.current += 1
     committedListSeqRef.current = 0
     void load()
     return () => {
+      listFilterGenRef.current += 1
       listRequestRef.current += 1
       foregroundListRequestRef.current += 1
     }
