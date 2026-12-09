@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import type { ReactNode } from 'react'
+import { StrictMode, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
@@ -244,10 +244,14 @@ describe('App browser navigation', () => {
     expect(peekMerchantSupportInviteToken(state?.inviteHandoffId)).toBe(inviteToken)
   })
 
-  it('does not carry the outgoing user protected returnTo into /login when logging out from a protected route', async () => {
+  it('does not carry the outgoing user protected returnTo into /login when logging out from a protected route (even under StrictMode)', async () => {
     signIn()
     window.history.replaceState(null, '', '/profile?tab=settings')
-    render(<App />)
+    render(
+      <StrictMode>
+        <App />
+      </StrictMode>,
+    )
 
     expect(await screen.findByRole('heading', { name: '个人中心' })).toBeInTheDocument()
 

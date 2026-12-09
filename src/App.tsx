@@ -96,11 +96,17 @@ function SessionShell() {
 function RequireAuth() {
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
   const location = useLocation()
-  const wasLoggedInRef = useRef(isLoggedIn)
-  const droppedFromActiveSession = wasLoggedInRef.current && !isLoggedIn
-  wasLoggedInRef.current = isLoggedIn
+  // Track monotonically whether this RequireAuth mount ever rendered an active
+  // session. Never resetting the ref during render keeps React 18 StrictMode
+  // double-renders and intermediate re-renders before <Navigate>'s effect commits
+  // from losing the teardown signal and leaking the outgoing user's URL into returnTo.
+  const hadActiveSessionRef = useRef(isLoggedIn)
+  useEffect(() => {
+    if (isLoggedIn) hadActiveSessionRef.current = true
+  }, [isLoggedIn])
+
   if (!isLoggedIn) {
-    if (droppedFromActiveSession) {
+    if (hadActiveSessionRef.current) {
       // Explicit logout or active-session teardown must not carry the outgoing
       // user's protected URL into /login's returnTo for a subsequent login.
       return <Navigate to="/login" replace />
