@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { BOOT_THEME_ASSETS, BOOT_THEME_BACKGROUNDS, dismissBootLoader } from './bootLoader'
+import { BOOT_THEME_ASSETS, BOOT_THEME_BACKGROUNDS, dismissBootLoader, whenAppCssReady } from './bootLoader'
 
 afterEach(() => {
   vi.useRealTimers()
@@ -158,5 +158,60 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     expect(bootEl.getAttribute('data-boot-state')).toBe('failed')
     brokenCss.remove()
     window.__monexusBoot?.dismiss()
+  })
+
+  it('activates main app stylesheet directly via whenAppCssReady when theme-boot.js is missing or stale', async () => {
+    delete window.__monexusBoot
+    const bootEl = document.createElement('div')
+    bootEl.id = 'app-boot'
+    bootEl.setAttribute('data-boot-state', 'loading')
+    document.body.appendChild(bootEl)
+
+    // Case 1: link already has a sheet populated before main.tsx runs
+    const readyCss = document.createElement('link')
+    readyCss.rel = 'stylesheet'
+    readyCss.media = 'print'
+    readyCss.setAttribute('data-monexus-app-css', '')
+    Object.defineProperty(readyCss, 'sheet', { value: {}, configurable: true })
+    document.head.appendChild(readyCss)
+
+    await whenAppCssReady()
+    expect(readyCss.media).toBe('all')
+    readyCss.remove()
+
+    // Case 2: link still loading while readyState !== 'complete'
+    const readyStateSpy = vi.spyOn(document, 'readyState', 'get').mockReturnValue('interactive')
+    const pendingCss = document.createElement('link')
+    pendingCss.rel = 'stylesheet'
+    pendingCss.media = 'print'
+    pendingCss.setAttribute('data-monexus-app-css', '')
+    document.head.appendChild(pendingCss)
+
+    let resolved = false
+    const p = whenAppCssReady().then(() => { resolved = true })
+    await Promise.resolve()
+    expect(resolved).toBe(false)
+    pendingCss.dispatchEvent(new Event('load'))
+    await p
+    expect(resolved).toBe(true)
+    expect(pendingCss.media).toBe('all')
+    pendingCss.remove()
+
+    // Case 3: link errors while theme-boot.js is missing -> shows static boot failure instead of mounting FOUC
+    const failingCss = document.createElement('link')
+    failingCss.rel = 'stylesheet'
+    failingCss.media = 'print'
+    failingCss.setAttribute('data-monexus-app-css', '')
+    document.head.appendChild(failingCss)
+
+    let resolvedOnErr = false
+    void whenAppCssReady().then(() => { resolvedOnErr = true })
+    failingCss.dispatchEvent(new Event('error'))
+    await Promise.resolve()
+    expect(resolvedOnErr).toBe(false)
+    expect(bootEl.getAttribute('data-boot-state')).toBe('failed')
+    expect(bootEl.getAttribute('role')).toBe('alert')
+    failingCss.remove()
+    readyStateSpy.mockRestore()
   })
 })
