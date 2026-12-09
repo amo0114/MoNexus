@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 
 # Stage 1 — build: install full deps, generate Prisma client, transpile TS.
-FROM node:22.23.5-alpine3.24 AS builder
+FROM node:22.24.0-alpine3.24 AS builder
 RUN apk add --no-cache openssl
 WORKDIR /app
 
@@ -18,7 +18,7 @@ RUN npx tsc
 # Stage 2 — runtime: minimal image carrying built artifacts + the Prisma
 # client that was generated against this image's native binary target.
 # Pin Alpine 3.24 so postgresql16-client stays available and matches production PG 16.
-FROM node:22.23.5-alpine3.24 AS runtime
+FROM node:22.24.0-alpine3.24 AS runtime
 # pg_dump / pg_restore talk to PostgreSQL over the normal network protocol.
 # This keeps portable backups independent from Docker sockets and host volumes.
 RUN apk add --no-cache openssl tini wget tar gzip postgresql16-client ffmpeg util-linux && \
