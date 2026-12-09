@@ -3,11 +3,11 @@
 - Spec / 契约: `openspec/changes/frontend-loading-and-fallback-states/`（`openspec validate frontend-loading-and-fallback-states --strict` 通过，exit 0）
 - 审查记录:
   - P0 独立审查（GPT `codex/gpt-6.2-sol`）：三轮复核后通过（`50055198` 全部 P0/P1/P2 findings 关闭）
-  - P1 独立审查（GPT `codex/gpt-6.2-sol`）：`4cb28bbb` 余 1 条 P1，经 `0281d72b` 与 `b033337d`（修复主 CSS 提前 404/中断产生空或受污染 `CSSStyleSheet` 时序）闭环，待本轮终审复核
-  - P2 独立审查（GPT `codex/gpt-6.2-sol`）：`4cb28bbb..e684eb06` 检出 7 条 P1 与 1 条 P2，全部已在 `b033337d` 修复并补齐回归测试；待本轮复审确认闭环（范围 `e684eb06..HEAD`）
+  - P1 独立审查（GPT `codex/gpt-6.2-sol`）：全部闭环通过（`a27632b8` 实测生产 `dist/` Chromium 27/27 全部通过）
+  - P2 独立审查（GPT `codex/gpt-6.2-sol`）：`e684eb06..a27632b8` 复审确认原 8 项中 #1/#6/#8 完全闭环，检出 4 项更深边界 P1（工单 A→B→A / 关闭重开代际、商家旧回复打断新筛选、通知较早首屏失败遮住实时快照、邮箱验证 503 后 Promise ref 滞留原始 AxiosError），已在 `0e28b0d7` 全部修复并补齐单测，待最终复核（范围 `a27632b8..HEAD`）
 - 写入负责人: Antigravity 主 Agent（更新时间 2026-12-09）
 - 分支 / worktree: `feat/frontend-loading-and-fallback-states` / `/root/projects/MoNexus-new`
-- Base: `origin/develop@4c6d086a`；已验证 revision: `b033337d3e4d93d3e252e53de2ce6ed13fd1dbeb`（工作区干净）
+- Base: `origin/develop@4c6d086a`；已验证 revision: `0e28b0d7aa2b2946d0e44bf9bbf979470816c5fd`（工作区干净）
 - 隔离资源: 无测试库与外部容器变更；仅本地前端构建、Vitest 与临时静态 `dist/` Chromium 冒烟进程（运行完即关闭）
 
 ## 已完成（附证据）
@@ -24,6 +24,12 @@
   - 修复主 CSS 早 404（0 规则空表）与早连接中断（同源 `SecurityError` 不透明表）时 `whenAppCssReady` / `theme-boot.js` 误激活问题，并通过生产 `dist/` Chromium 实测 5 个冷启动场景
   - 修复 `MerchantSupportPage`（`ConversationSheet` `reply`/`act` 绑定目标 `ticketNo` 与会话、筛选切换渲染期隔离、`StaffSheet` 快照保留与内联刷新重试条）、`SupportTicketPage`（`reply`/`act` 绑定 `ticketNo` 与挂载归属）、`NotificationsPage`（筛选切换后首屏与实时刷新乱序合并保活）、`Dashboard.tsx`（`fetchTimeseries` 失败同步遮蔽 `TopProducts`/`StatusBreakdown` 误导空态与零值）、`VerifyEmailPage.tsx`（5xx/429/断网进入 `service_error` 并通过 `getMe()` 复核，严守一次性凭据契约）
   - 新增/扩展 6 组回归单测（`bootLoader.test.ts`、`MerchantSupportPage.test.tsx`、`SupportTicketPage.test.tsx`、`NotificationsPage.test.tsx`、`Dashboard.test.tsx`、`VerifyEmailPage.test.tsx`）
+
+- **终审深度边界修复（4 条 P1）** — `0e28b0d7`
+  - `SupportTicketPage.tsx` 与 `MerchantSupportPage.tsx` 引入访问/打开代际（`visitGenRef` / `openGenRef`），阻断 A→B→A 或关闭重开 A 时旧回复覆盖新快照或重置新回复幂等键
+  - `MerchantSupportPage.tsx` 改用稳定 `refreshCurrentList`（通过 `loadRef` 指向当前筛选）并在 `load` 中双重校验 `activeFilterRef`，防止旧回复推进共用请求序号导致新筛选卡在骨架屏
+  - `NotificationsPage.tsx` 在实时刷新落地时清除加载态并推进序列，较早首屏失败时若序列已前进则忽略错误、保留实时列表
+  - `VerifyEmailPage.tsx` 将 `verifyEmail(token)` 映射为纯状态枚举字符串并在 settle 后清空 Promise ref，彻底杜绝 `AxiosError.config.data` 在组件内存中滞留一次性凭据
 
 ## 待完成
 
@@ -46,15 +52,14 @@
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `npm test`（Vitest 全量：279 files, 2270 tests） | 0（279/279 files, 2270/2270 tests） | `b033337d` |
-| `npm test -- src/lib/bootLoader.test.ts`（含早 404 空表与早中断同源 `SecurityError` 用例） | 0（6/6） | `b033337d` |
-| `npm run check:architecture` | 0 | `b033337d` |
+| `npm test`（Vitest 全量：279 files, 2275 tests） | 0（279/279 files, 2275/2275 tests） | `0e28b0d7` |
+| `npm run check:architecture` | 0 | `0e28b0d7` |
 | `npm run test:architecture` | 0（22/22） | `b033337d` |
 | `npm run check:migrations` | 0（2/2） | `b033337d` |
 | `npm run check:nginx` | 0 | `b033337d` |
-| `npm run build`（`tsc -b && vite build`） | 0 | `b033337d` |
+| `npm run build`（`tsc -b && vite build`） | 0 | `0e28b0d7` |
 | `openspec validate frontend-loading-and-fallback-states --strict` | 0 | `b033337d` |
-| 生产 `dist/` Chromium 冒烟脚本（缺失/旧版 `theme-boot.js` 正常激活 + 早 CSS 404/中断保持失败态、访客 404、四主题冷启动品牌标、`reduced-motion`） | 0 | `b033337d` |
+| 生产 `dist/` Chromium 冒烟脚本（缺失/旧版 `theme-boot.js` 正常激活 + 早 CSS 404/中断保持失败态、访客 404、四主题冷启动品牌标、`reduced-motion`） | 0（GPT 独立 Chromium 27/27 同通过） | `a27632b8` |
 
 ## 未运行 / 无法验证
 
