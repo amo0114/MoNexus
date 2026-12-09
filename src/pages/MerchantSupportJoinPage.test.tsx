@@ -170,4 +170,52 @@ describe('MerchantSupportJoinPage invite token handoff', () => {
     expect(screen.getByRole('button', { name: '接受邀请' })).not.toBeDisabled()
     expect(screen.queryByTestId('joined-wrong')).not.toBeInTheDocument()
   })
+
+  it('does not overwrite authStore user when invite A profile refresh settles after switching to invite B', async () => {
+    signInSession()
+    const tokenA = 'a'.repeat(64)
+    const tokenB = 'b'.repeat(64)
+    let resolveMeA!: (user: unknown) => void
+    vi.mocked(joinShop).mockResolvedValueOnce({ merchantId: 3, merchantName: '店铺A' } as never)
+    vi.mocked(fetchMeWithRoleHealing).mockImplementationOnce(
+      () => new Promise((resolve) => { resolveMeA = resolve }) as never,
+    )
+
+    function Switcher() {
+      const navigate = useNavigate()
+      return (
+        <>
+          <button type="button" onClick={() => navigate(`/merchant-support/join?token=${tokenB}`)}>switch-b</button>
+          <MerchantSupportJoinPage />
+        </>
+      )
+    }
+
+    render(
+      <MemoryRouter initialEntries={[`/merchant-support/join?token=${tokenA}`]}>
+        <Routes>
+          <Route path="/merchant-support/join" element={<Switcher />} />
+          <Route path="/merchant-support" element={<p data-testid="joined-wrong">wrong</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '接受邀请' }))
+    await Promise.resolve()
+    fireEvent.click(screen.getByRole('button', { name: 'switch-b' }))
+
+    resolveMeA({
+      id: 11,
+      email: 'stale-a@example.invalid',
+      role: 'user',
+      status: 'active',
+      points: 999,
+      merchant: null,
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(useAuthStore.getState().user?.email).toBe('staff@example.invalid')
+    expect(screen.queryByTestId('joined-wrong')).not.toBeInTheDocument()
+  })
 })

@@ -39,7 +39,7 @@ describe('errorReporter credential scrubbing', () => {
       transport: memoryTransport,
     })
 
-    window.history.replaceState(null, '', `/reset-pass%77ord/${resetToken}`)
+    window.history.replaceState(null, '', `/reset-pass%77ord/${resetToken}//`)
     Sentry.captureException(new Error('encoded reset crash'))
     await Sentry.flush(2000)
 

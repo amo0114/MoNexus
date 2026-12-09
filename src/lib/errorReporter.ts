@@ -24,7 +24,7 @@ const SENSITIVE_OBJECT_KEYS = new Set([
 ])
 
 const SENSITIVE_PATH_PATTERNS: readonly RegExp[] = [
-  /^(\/reset-password\/)([^/]+)(\/?)$/i,
+  /^(\/+reset-password\/+)([^/]+)(\/*)$/i,
 ]
 
 function isSensitiveKey(key: string): boolean {

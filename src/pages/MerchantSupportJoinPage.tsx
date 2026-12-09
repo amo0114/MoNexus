@@ -88,7 +88,13 @@ export default function MerchantSupportJoinPage() {
       if (!stillOwnsAttempt()) return
       // Refresh the profile so the staff entry appears in the menus right away.
       const context = getAuthSessionContext(useAuthStore.getState())
-      if (context) await fetchMeWithRoleHealing().then((me) => useAuthStore.getState().setUser(me, context)).catch(() => undefined)
+      if (context) {
+        await fetchMeWithRoleHealing()
+          .then((me) => {
+            if (stillOwnsAttempt()) useAuthStore.getState().setUser(me, context)
+          })
+          .catch(() => undefined)
+      }
       if (!stillOwnsAttempt()) return
       showToast(`已加入「${shop.merchantName}」的客服团队`, 'success')
       navigate('/merchant-support', { replace: true })
