@@ -171,11 +171,14 @@ describe('StorePage — a failed append pauses that cursor', () => {
     await renderStorePage(apiGet)
     await screen.findByText('第一页商品')
 
-    // First append fails.
-    await act(async () => {
-      fireEvent.click(screen.getByTestId('store-load-more'))
-      await Promise.resolve()
-    })
+    // First append fails (on slower CI runners the viewport prefetch effect may
+    // already have issued and settled this exact cursor before click).
+    if ((tally.byCursor.get('c1') ?? 0) === 0) {
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('store-load-more'))
+        await Promise.resolve()
+      })
+    }
 
     await waitFor(() => expect(tally.byCursor.get('c1')).toBe(1))
 

@@ -243,4 +243,21 @@ describe('App browser navigation', () => {
     expect(peekMerchantSupportInviteToken(undefined)).toBeNull()
     expect(peekMerchantSupportInviteToken(state?.inviteHandoffId)).toBe(inviteToken)
   })
+
+  it('does not carry the outgoing user protected returnTo into /login when logging out from a protected route', async () => {
+    signIn()
+    window.history.replaceState(null, '', '/profile?tab=settings')
+    render(<App />)
+
+    expect(await screen.findByRole('heading', { name: '个人中心' })).toBeInTheDocument()
+
+    act(() => {
+      useAuthStore.getState().logout()
+    })
+
+    expect(await screen.findByRole('heading', { name: '登录页面' })).toBeInTheDocument()
+    expect(window.location.pathname).toBe('/login')
+    const state = (window.history.state as { usr?: { returnTo?: string } } | null)?.usr
+    expect(state?.returnTo).toBeUndefined()
+  })
 })

@@ -31,10 +31,13 @@ test.describe('legal pages: direct access & refresh', () => {
     })
   }
 
-  test('unknown legal slugs are not routable (fall through to protected area)', async ({ page }) => {
-    // 未登录访问未知路径会被受保护区重定向到登录页，而不是渲染空白文档。
+  test('unknown legal slugs render 404 instead of a blank legal document', async ({ page }) => {
+    // 未知路径渲染统一的 404 状态页，不渲染空白法务文档，也不静默跳回登录页。
     await page.goto('/legal/nonsense')
-    await expect(page).toHaveURL(/\/login/, { timeout: 10_000 })
+    await expect(page).toHaveURL(/\/legal\/nonsense$/, { timeout: 10_000 })
+    await expect(page.getByTestId('not-found-page')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByRole('heading', { level: 1, name: '页面不存在' })).toBeVisible()
+    await expect(page.getByTestId('legal-document-title')).toHaveCount(0)
   })
 })
 

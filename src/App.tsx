@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate, Outlet, matchRoutes, useLocation } from 'react-router-dom'
-import { Suspense, useEffect } from 'react'
+import { Suspense, useEffect, useRef } from 'react'
 import { useAuthStore } from './stores/authStore'
 import { useAppStore } from './stores/appStore'
 import { fetchMeWithRoleHealing } from './api/auth'
@@ -96,7 +96,15 @@ function SessionShell() {
 function RequireAuth() {
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
   const location = useLocation()
+  const wasLoggedInRef = useRef(isLoggedIn)
+  const droppedFromActiveSession = wasLoggedInRef.current && !isLoggedIn
+  wasLoggedInRef.current = isLoggedIn
   if (!isLoggedIn) {
+    if (droppedFromActiveSession) {
+      // Explicit logout or active-session teardown must not carry the outgoing
+      // user's protected URL into /login's returnTo for a subsequent login.
+      return <Navigate to="/login" replace />
+    }
     let inviteHandoffId: string | null = null
     if (matchRoutes([{ path: '/merchant-support/join' }], { pathname: location.pathname })) {
       const params = new URLSearchParams(location.search)
