@@ -4,10 +4,10 @@
 - 审查记录:
   - P0 独立审查（GPT `codex/gpt-6.2-sol`）：三轮复核后通过（`50055198` 全部 P0/P1/P2 findings 关闭）
   - P1 独立审查（GPT `codex/gpt-6.2-sol`）：全部闭环通过（`a27632b8` 实测生产 `dist/` Chromium 27/27 全部通过）
-  - P2 独立审查（GPT `codex/gpt-6.2-sol`）：`e684eb06..a27632b8` 复审确认原 8 项中 #1/#6/#8 完全闭环，检出 4 项更深边界 P1（工单 A→B→A / 关闭重开代际、商家旧回复打断新筛选、通知较早首屏失败遮住实时快照、邮箱验证 503 后 Promise ref 滞留原始 AxiosError），已在 `0e28b0d7` 全部修复并补齐单测，待最终复核（范围 `a27632b8..HEAD`）
+  - P2 独立审查（GPT `codex/gpt-6.2-sol`）：`a27632b8..8568f086` 确认工单重开与邮箱验证凭据清理完全通过，余 2 条 P1（商家旧回复后台刷新 503 覆盖前台新筛选、通知实时首屏未同步分页游标），已在 `4fb81fa8` 修复并补齐单测，待最终签收（范围 `8568f086..HEAD`）
 - 写入负责人: Antigravity 主 Agent（更新时间 2026-12-09）
 - 分支 / worktree: `feat/frontend-loading-and-fallback-states` / `/root/projects/MoNexus-new`
-- Base: `origin/develop@4c6d086a`；已验证 revision: `0e28b0d7aa2b2946d0e44bf9bbf979470816c5fd`（工作区干净）
+- Base: `origin/develop@4c6d086a`；已验证 revision: `4fb81fa852419fd7e3a8055de2036d531da252ad`（工作区干净）
 - 隔离资源: 无测试库与外部容器变更；仅本地前端构建、Vitest 与临时静态 `dist/` Chromium 冒烟进程（运行完即关闭）
 
 ## 已完成（附证据）
@@ -31,6 +31,10 @@
   - `NotificationsPage.tsx` 在实时刷新落地时清除加载态并推进序列，较早首屏失败时若序列已前进则忽略错误、保留实时列表
   - `VerifyEmailPage.tsx` 将 `verifyEmail(token)` 映射为纯状态枚举字符串并在 settle 后清空 Promise ref，彻底杜绝 `AxiosError.config.data` 在组件内存中滞留一次性凭据
 
+- **最终 2 条 P1 收尾修复** — `4fb81fa8`
+  - `MerchantSupportPage.tsx`：`refreshCurrentList` 走后台刷新语义（`background: true`），引入 `committedListSeqRef` 与 `foregroundListRequestRef`，确保迟到回复触发的后台刷新失败（503）既不作废前台新筛选查询也不覆盖已成功的快照
+  - `NotificationsPage.tsx`：引入 `hasPaginationBoundaryRef`，当切换筛选后实时刷新先于普通首屏落地时自动接管 `nextCursor`/`hasMore` 分页边界，避免普通首屏随后 503 导致「加载更多」丢失（已有边界时仍不移动用户分页游标）
+
 ## 待完成
 
 - 完成最终独立审查（覆盖 `0281d72b` P1 尾项 + `b96ad42d` P2 全量改动）并闭环任何 finding
@@ -52,12 +56,12 @@
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `npm test`（Vitest 全量：279 files, 2275 tests） | 0（279/279 files, 2275/2275 tests） | `0e28b0d7` |
-| `npm run check:architecture` | 0 | `0e28b0d7` |
+| `npm test`（Vitest 全量：279 files, 2277 tests） | 0（279/279 files, 2277/2277 tests） | `4fb81fa8` |
+| `npm run check:architecture` | 0 | `4fb81fa8` |
 | `npm run test:architecture` | 0（22/22） | `b033337d` |
 | `npm run check:migrations` | 0（2/2） | `b033337d` |
 | `npm run check:nginx` | 0 | `b033337d` |
-| `npm run build`（`tsc -b && vite build`） | 0 | `0e28b0d7` |
+| `npm run build`（`tsc -b && vite build`） | 0 | `4fb81fa8` |
 | `openspec validate frontend-loading-and-fallback-states --strict` | 0 | `b033337d` |
 | 生产 `dist/` Chromium 冒烟脚本（缺失/旧版 `theme-boot.js` 正常激活 + 早 CSS 404/中断保持失败态、访客 404、四主题冷启动品牌标、`reduced-motion`） | 0（GPT 独立 Chromium 27/27 同通过） | `a27632b8` |
 
