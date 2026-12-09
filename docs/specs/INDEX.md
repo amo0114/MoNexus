@@ -103,3 +103,4 @@
 |---|---|---|---|---|
 | [`2026-10-25-performance-and-qq-xboard/performance-plan.md`](2026-10-25-performance-and-qq-xboard/performance-plan.md) | §2.1 中"在页面内容处设置 `Suspense`，fallback 使用页面对应的稳定骨架"一条（该节其余条目不变） | `web-route-loading` | `2026-11-17-baseline-route-loading-states` | `054a4d4`（#360，2026-11-17） |
 | [`product-commerce-v2/spec.md`](product-commerce-v2/spec.md) | §10.2 表中"首次加载""需要登录"两行（其余各行不变，含"数据请求失败"） | `web-route-loading` | 同上 | 同上 |
+| [`product-commerce-v2/spec.md`](product-commerce-v2/spec.md) | §6.2 访客商品 404 条款（区分 403 与 404 的旧表述；访客统一走“登录后查看商品”防枚举契约，其余章节不变） | `web-route-loading` | `2026-12-10-frontend-loading-and-fallback-states` | `72871487`（#447，2026-12-10） |
