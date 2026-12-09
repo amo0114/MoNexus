@@ -7,6 +7,7 @@
   --boot-border: #E2E8F0;
   --boot-accent: #4F46E5;
   --boot-on-accent: #FFFFFF;
+  --boot-mark: url('/brand/ledger-knot/mark-light.png');
 }
 
 html[data-theme="ink"] {
@@ -17,6 +18,7 @@ html[data-theme="ink"] {
   --boot-border: #D5DBD5;
   --boot-accent: #181A18;
   --boot-on-accent: #FFFFFF;
+  --boot-mark: url('/brand/ledger-knot/mark-black.png');
 }
 
 html.dark {
@@ -27,6 +29,7 @@ html.dark {
   --boot-border: #252542;
   --boot-accent: #818CF8;
   --boot-on-accent: #0A0A14;
+  --boot-mark: url('/brand/ledger-knot/mark-dark.png');
 }
 
 html[data-theme="soft"] {
@@ -37,6 +40,7 @@ html[data-theme="soft"] {
   --boot-border: #FDE68A;
   --boot-accent: #B45309;
   --boot-on-accent: #FFFFFF;
+  --boot-mark: url('/brand/ledger-knot/mark-soft.png');
 }
 
 html,
@@ -85,7 +89,10 @@ body {
 #app-boot .boot-mark {
   width: 48px;
   height: 48px;
-  object-fit: contain;
+  background-image: var(--boot-mark);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
   user-select: none;
 }
 

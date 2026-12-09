@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate, Outlet, matchRoutes, useLocation } from 'react-router-dom'
-import { lazy, Suspense, useEffect } from 'react'
+import { Suspense, useEffect } from 'react'
 import { useAuthStore } from './stores/authStore'
 import { useAppStore } from './stores/appStore'
 import { fetchMeWithRoleHealing } from './api/auth'
@@ -16,48 +16,40 @@ import RouteFallback, { StandaloneRouteFallback } from './components/ui/RouteFal
 import MerchantShell from './components/merchant/MerchantShell'
 import NotFoundPage from './components/ui/NotFoundPage'
 import { RouteErrorBoundary } from './components/RouteErrorBoundary'
-import { markChunkLoadSucceeded } from './lib/chunkRecovery'
+import { lazyRoute } from './lib/chunkRecovery'
 import { buildProtectedReturnTo, extractRechargeResumeOrderId } from './utils/returnTo'
 import { stashMerchantSupportInviteToken } from './utils/merchantSupportInviteHandoff'
 
-const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'))
-const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'))
-const VerifyEmailPage = lazy(() => import('./pages/VerifyEmailPage'))
-const InviteRedirectPage = lazy(() => import('./pages/InviteRedirectPage'))
-const ProductDetailPage = lazy(() => import('./pages/ProductDetailPage'))
-const ShopPage = lazy(() => import('./pages/ShopPage'))
-const ProfilePage = lazy(() => import('./pages/ProfilePage'))
-const LeaderboardPage = lazy(() => import('./pages/LeaderboardPage'))
-const AdminPage = lazy(() => import('./pages/AdminPage'))
-const MerchantApplyPage = lazy(() => import('./pages/MerchantApplyPage'))
-const MerchantDashboardPage = lazy(() => import('./pages/MerchantDashboardPage'))
-const MerchantPromotionPage = lazy(() => import('./components/merchandising/MerchantPromotionPage'))
-const Dashboard = lazy(() => import('./pages/merchant/Dashboard'))
-const ProductCreateWizard = lazy(() => import('./pages/merchant/ProductCreateWizard'))
-const ProductEditPage = lazy(() => import('./pages/merchant/ProductEditPage'))
-const WorkbenchPage = lazy(() => import('./pages/merchant/WorkbenchPage'))
-const MerchantReviewsPage = lazy(() => import('./pages/merchant/MerchantReviewsPage'))
-const ProductCreatePage = lazy(() => import('./pages/admin/ProductCreatePage'))
-const PortableRestoreSetupPage = lazy(() => import('./pages/PortableRestoreSetupPage'))
-const LegalDocumentPage = lazy(() => import('./pages/legal/LegalDocumentPage'))
-const CreditsPage = lazy(() => import('./pages/CreditsPage'))
-const NotificationsPage = lazy(() => import('./pages/NotificationsPage'))
-const SupportPage = lazy(() => import('./pages/SupportPage'))
-const SupportNewPage = lazy(() => import('./pages/SupportNewPage'))
-const SupportTicketPage = lazy(() => import('./pages/SupportTicketPage'))
-const BanAppealPage = lazy(() => import('./pages/BanAppealPage'))
-const MerchantSupportPage = lazy(() => import('./pages/MerchantSupportPage'))
-const MerchantSupportJoinPage = lazy(() => import('./pages/MerchantSupportJoinPage'))
-const OrdersPage = lazy(() => import('./pages/OrdersPage'))
-const RechargePage = lazy(() => import('./pages/RechargePage'))
-
-function RouteSettledMarker() {
-  const { pathname } = useLocation()
-  useEffect(() => {
-    markChunkLoadSucceeded()
-  }, [pathname])
-  return null
-}
+const ForgotPasswordPage = lazyRoute(() => import('./pages/ForgotPasswordPage'))
+const ResetPasswordPage = lazyRoute(() => import('./pages/ResetPasswordPage'))
+const VerifyEmailPage = lazyRoute(() => import('./pages/VerifyEmailPage'))
+const InviteRedirectPage = lazyRoute(() => import('./pages/InviteRedirectPage'))
+const ProductDetailPage = lazyRoute(() => import('./pages/ProductDetailPage'))
+const ShopPage = lazyRoute(() => import('./pages/ShopPage'))
+const ProfilePage = lazyRoute(() => import('./pages/ProfilePage'))
+const LeaderboardPage = lazyRoute(() => import('./pages/LeaderboardPage'))
+const AdminPage = lazyRoute(() => import('./pages/AdminPage'))
+const MerchantApplyPage = lazyRoute(() => import('./pages/MerchantApplyPage'))
+const MerchantDashboardPage = lazyRoute(() => import('./pages/MerchantDashboardPage'))
+const MerchantPromotionPage = lazyRoute(() => import('./components/merchandising/MerchantPromotionPage'))
+const Dashboard = lazyRoute(() => import('./pages/merchant/Dashboard'))
+const ProductCreateWizard = lazyRoute(() => import('./pages/merchant/ProductCreateWizard'))
+const ProductEditPage = lazyRoute(() => import('./pages/merchant/ProductEditPage'))
+const WorkbenchPage = lazyRoute(() => import('./pages/merchant/WorkbenchPage'))
+const MerchantReviewsPage = lazyRoute(() => import('./pages/merchant/MerchantReviewsPage'))
+const ProductCreatePage = lazyRoute(() => import('./pages/admin/ProductCreatePage'))
+const PortableRestoreSetupPage = lazyRoute(() => import('./pages/PortableRestoreSetupPage'))
+const LegalDocumentPage = lazyRoute(() => import('./pages/legal/LegalDocumentPage'))
+const CreditsPage = lazyRoute(() => import('./pages/CreditsPage'))
+const NotificationsPage = lazyRoute(() => import('./pages/NotificationsPage'))
+const SupportPage = lazyRoute(() => import('./pages/SupportPage'))
+const SupportNewPage = lazyRoute(() => import('./pages/SupportNewPage'))
+const SupportTicketPage = lazyRoute(() => import('./pages/SupportTicketPage'))
+const BanAppealPage = lazyRoute(() => import('./pages/BanAppealPage'))
+const MerchantSupportPage = lazyRoute(() => import('./pages/MerchantSupportPage'))
+const MerchantSupportJoinPage = lazyRoute(() => import('./pages/MerchantSupportJoinPage'))
+const OrdersPage = lazyRoute(() => import('./pages/OrdersPage'))
+const RechargePage = lazyRoute(() => import('./pages/RechargePage'))
 
 function SessionShell() {
   const location = useLocation()
@@ -94,7 +86,6 @@ function SessionShell() {
     <Layout>
       <RouteErrorBoundary resetKey={`${location.pathname}:${authEpoch}`}>
         <Suspense fallback={<RouteFallback />}>
-          <RouteSettledMarker />
           <Outlet />
         </Suspense>
       </RouteErrorBoundary>

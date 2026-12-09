@@ -1,7 +1,6 @@
+import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
+
 const RECOVERY_STATE_KEY = 'monexus:chunk-reload-state'
-// Persists across reloads until markChunkLoadSucceeded() clears it (or this ceiling expires),
-// preventing slow-network loops that take longer than a few seconds.
-const MAX_RECOVERY_HOLD_MS = 10 * 60 * 1000
 
 const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
   /failed to fetch dynamically imported module/i,
@@ -11,6 +10,9 @@ const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
   /loading (?:css )?chunk .* failed/i,
   /chunkloaderror/i,
 ]
+
+const LAZY_IMPORT_ERRORS = new WeakSet<object>()
+let lastLazyImportRejectionAt = 0
 
 export type PreloadErrorKind = 'offline' | 'asset_missing' | 'evaluation_error'
 
@@ -33,18 +35,34 @@ export function isChunkLoadError(error: unknown): boolean {
   return CHUNK_LOAD_ERROR_PATTERNS.some((pattern) => pattern.test(combined))
 }
 
+export function markAsLazyImportError(error: unknown): void {
+  lastLazyImportRejectionAt = Date.now()
+  if (error && (typeof error === 'object' || typeof error === 'function')) {
+    LAZY_IMPORT_ERRORS.add(error as object)
+  }
+}
+
+export function isLazyImportError(error: unknown): boolean {
+  if (isChunkLoadError(error)) return true
+  if (error && (typeof error === 'object' || typeof error === 'function') && LAZY_IMPORT_ERRORS.has(error as object)) {
+    return true
+  }
+  return false
+}
+
 export function classifyPreloadError(event: Event, online: boolean = isBrowserOnline()): PreloadErrorKind {
   if (!online) return 'offline'
   const payload =
     (event as Event & { payload?: unknown; detail?: unknown }).payload
     ?? (event as Event & { detail?: unknown }).detail
-  // Bare synthetic Event('vite:preloadError') without payload defaults to asset_missing.
-  if (payload === undefined) return 'asset_missing'
+  // Require positive evidence of a static asset/CSS download failure;
+  // missing payload (e.g. `throw undefined`) or runtime evaluation errors never auto-reload.
+  if (payload === undefined) return 'evaluation_error'
   return isChunkLoadError(payload) ? 'asset_missing' : 'evaluation_error'
 }
 
 interface StoredRecoveryMarker {
-  path: string
+  pending: true
   at: number
 }
 
@@ -53,8 +71,8 @@ function readRecoveryMarker(): StoredRecoveryMarker | null {
   if (!raw) return null
   try {
     const parsed = JSON.parse(raw) as Partial<StoredRecoveryMarker>
-    if (typeof parsed.path === 'string' && typeof parsed.at === 'number' && Number.isFinite(parsed.at)) {
-      return { path: parsed.path, at: parsed.at }
+    if (parsed.pending === true && typeof parsed.at === 'number' && Number.isFinite(parsed.at)) {
+      return { pending: true, at: parsed.at }
     }
     return null
   } catch {
@@ -63,8 +81,9 @@ function readRecoveryMarker(): StoredRecoveryMarker | null {
 }
 
 /**
- * Clears the persisted recovery marker after a route module settles cleanly,
- * allowing a future release in the same tab to auto-recover once again.
+ * Clears the persisted recovery marker ONLY after an actual lazy route module
+ * resolves cleanly (never on auth/permission pending placeholders). Stores no
+ * URL path or token in sessionStorage.
  */
 export function markChunkLoadSucceeded(): void {
   if (typeof window === 'undefined') return
@@ -76,26 +95,50 @@ export function markChunkLoadSucceeded(): void {
 }
 
 /**
+ * Wraps React.lazy so:
+ * 1) A resolved dynamic route clears any active reload-recovery marker.
+ * 2) A rejected dynamic import (whether network 404 or top-level module evaluation
+ *    error) is tagged so RouteErrorBoundary offers a page reload rather than a
+ *    futile subtree remount against React.lazy's cached rejection.
+ */
+export function lazyRoute<T extends ComponentType<any>>(
+  importer: () => Promise<{ default: T }>,
+): LazyExoticComponent<T> {
+  return lazy(() =>
+    importer()
+      .then((mod) => {
+        markChunkLoadSucceeded()
+        return mod
+      })
+      .catch((error) => {
+        markAsLazyImportError(error)
+        throw error
+      }),
+  )
+}
+
+/**
  * After a release the old hashed chunks are gone, so lazy routes in an open tab
- * fail to import. Reload at most once when online and the failure is confirmed
- * to be a missing static asset (never on offline or module evaluation errors).
+ * fail to import. Reload at most once per recovery chain when online and the
+ * failure is confirmed to be a missing static asset (never on offline or module
+ * evaluation errors). No URL or pathname is persisted to sessionStorage.
  */
 export function recoverFromPreloadError(
   event: Event,
   reload: () => void = () => window.location.reload(),
   now: number = Date.now(),
-  options?: { online?: boolean; pathname?: string },
+  options?: { online?: boolean },
 ): boolean {
   const kind = classifyPreloadError(event, options?.online)
   if (kind !== 'asset_missing') return false
 
-  const pathname = options?.pathname ?? (typeof window !== 'undefined' ? window.location.pathname : '/')
   try {
     const existing = readRecoveryMarker()
-    if (existing && now - existing.at < MAX_RECOVERY_HOLD_MS) {
+    if (existing?.pending) {
       return false
     }
-    window.sessionStorage.setItem(RECOVERY_STATE_KEY, JSON.stringify({ path: pathname, at: now }))
+    const marker: StoredRecoveryMarker = { pending: true, at: now }
+    window.sessionStorage.setItem(RECOVERY_STATE_KEY, JSON.stringify(marker))
   } catch {
     // Without storage there is no loop guard; fall back to manual recovery UI.
     return false
@@ -109,4 +152,8 @@ export function installChunkRecovery() {
   window.addEventListener('vite:preloadError', (event) => {
     recoverFromPreloadError(event)
   })
+}
+
+export function _getLastLazyImportRejectionAt(): number {
+  return lastLazyImportRejectionAt
 }

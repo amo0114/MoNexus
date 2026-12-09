@@ -59,7 +59,7 @@ export default function ErrorState({
             className="btn-secondary btn-sm text-xs px-3 py-1.5 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
             {retryPending ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+              <Loader2 className="w-3.5 h-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
             ) : (
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
             )}

@@ -1,8 +1,9 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Link, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppErrorBoundary } from './AppErrorBoundary'
 import { RouteErrorBoundary } from './RouteErrorBoundary'
+import { markAsLazyImportError } from '../lib/chunkRecovery'
 
 afterEach(() => {
   cleanup()
@@ -69,7 +70,6 @@ describe('AppErrorBoundary & RouteErrorBoundary', () => {
     expect(screen.getByTestId('route-error-boundary')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: '当前页面遇到问题' })).toBeInTheDocument()
 
-    // Retry remounts the subtree once error condition clears
     shouldCrash = false
     fireEvent.click(screen.getByRole('button', { name: '重试此页面' }))
     expect(screen.getByRole('heading', { level: 1, name: '恢复后的页面' })).toBeInTheDocument()
@@ -110,8 +110,30 @@ describe('AppErrorBoundary & RouteErrorBoundary', () => {
     expect(screen.queryByTestId('route-error-boundary')).not.toBeInTheDocument()
   })
 
-  it('RouteErrorBoundary offers reload (not useless remount) for chunk preload errors', () => {
+  it('RouteErrorBoundary offers reload (not useless remount) for both chunk fetch errors and module evaluation errors', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {})
+    const evalErr = new ReferenceError('top-level module init crash')
+    markAsLazyImportError(evalErr)
+    function EvalCrash(): never {
+      throw evalErr
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/foo']}>
+        <RouteErrorBoundary resetKey="/foo">
+          <EvalCrash />
+        </RouteErrorBoundary>
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByRole('heading', { level: 1, name: '页面模块初始化失败' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '刷新页面' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重试此页面' })).not.toBeInTheDocument()
+  })
+
+  it('RouteErrorBoundary updates offline chunk error copy automatically when browser comes back online', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const onLineSpy = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
     function ChunkCrash(): never {
       throw new TypeError('Failed to fetch dynamically imported module: /assets/Foo-123.js')
     }
@@ -124,8 +146,14 @@ describe('AppErrorBoundary & RouteErrorBoundary', () => {
       </MemoryRouter>,
     )
 
+    expect(screen.getByRole('heading', { level: 1, name: '网络已断开，无法加载此页面' })).toBeInTheDocument()
+
+    onLineSpy.mockReturnValue(true)
+    act(() => {
+      window.dispatchEvent(new Event('online'))
+    })
+
     expect(screen.getByRole('heading', { level: 1, name: '页面资源加载失败' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '刷新页面' })).toBeInTheDocument()
-    expect(screen.queryByRole('button', { name: '重试此页面' })).not.toBeInTheDocument()
   })
 })

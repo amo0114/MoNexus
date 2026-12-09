@@ -2,7 +2,8 @@ import React, { Component, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, WifiOff } from 'lucide-react'
 import { captureException } from '../lib/errorReporter'
-import { isBrowserOnline, isChunkLoadError } from '../lib/chunkRecovery'
+import { isChunkLoadError, isLazyImportError } from '../lib/chunkRecovery'
+import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import StatusPage from './ui/StatusPage'
 
 interface Props {
@@ -14,6 +15,113 @@ interface State {
   hasError: boolean
   error: Error | null
   retryKey: number
+}
+
+function RouteErrorFallback({
+  error,
+  onRetry,
+}: {
+  error: Error | null
+  onRetry: () => void
+}) {
+  const isOnline = useOnlineStatus()
+  const chunkError = isChunkLoadError(error)
+  const importError = isLazyImportError(error)
+
+  if (chunkError && !isOnline) {
+    return (
+      <StatusPage
+        testId="route-error-boundary"
+        presentation="page"
+        tone="warning"
+        role="alert"
+        icon={WifiOff}
+        title="网络已断开，无法加载此页面"
+        description="请检查网络连接后刷新页面重试，顶部导航仍可浏览已加载的内容。"
+        primaryAction={
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
+          >
+            刷新页面
+          </button>
+        }
+        secondaryAction={
+          <Link
+            to="/"
+            className="btn-secondary inline-flex min-h-[44px] items-center justify-center px-6"
+          >
+            返回商城
+          </Link>
+        }
+      />
+    )
+  }
+
+  if (chunkError || importError) {
+    return (
+      <StatusPage
+        testId="route-error-boundary"
+        presentation="page"
+        tone="warning"
+        role="alert"
+        icon={AlertTriangle}
+        title={chunkError ? '页面资源加载失败' : '页面模块初始化失败'}
+        description={
+          chunkError
+            ? '站点可能刚完成更新，或网络波动导致资源未能加载。刷新页面即可获取最新版本。'
+            : '该页面模块未能正常初始化，刷新页面即可重新加载。'
+        }
+        primaryAction={
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
+          >
+            刷新页面
+          </button>
+        }
+        secondaryAction={
+          <Link
+            to="/"
+            className="btn-secondary inline-flex min-h-[44px] items-center justify-center px-6"
+          >
+            返回商城
+          </Link>
+        }
+      />
+    )
+  }
+
+  return (
+    <StatusPage
+      testId="route-error-boundary"
+      presentation="page"
+      tone="danger"
+      role="alert"
+      icon={AlertTriangle}
+      title="当前页面遇到问题"
+      description="该页面渲染时发生意外错误，你可以重试当前页面或返回商城继续浏览。"
+      primaryAction={
+        <button
+          type="button"
+          onClick={onRetry}
+          className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
+        >
+          重试此页面
+        </button>
+      }
+      secondaryAction={
+        <Link
+          to="/"
+          className="btn-secondary inline-flex min-h-[44px] items-center justify-center px-6"
+        >
+          返回商城
+        </Link>
+      }
+    />
+  )
 }
 
 /**
@@ -42,6 +150,7 @@ export class RouteErrorBoundary extends Component<Props, State> {
       boundary: 'route',
       resetKey: this.props.resetKey,
       isChunkError: isChunkLoadError(error),
+      isLazyImportError: isLazyImportError(error),
       reactErrorInfo: errorInfo,
     })
   }
@@ -56,99 +165,7 @@ export class RouteErrorBoundary extends Component<Props, State> {
 
   render() {
     if (this.state.hasError) {
-      const chunkError = isChunkLoadError(this.state.error)
-      const offline = !isBrowserOnline()
-
-      if (chunkError && offline) {
-        return (
-          <StatusPage
-            testId="route-error-boundary"
-            presentation="page"
-            tone="warning"
-            role="alert"
-            icon={WifiOff}
-            title="网络已断开，无法加载此页面"
-            description="请检查网络连接后刷新页面重试，顶部导航仍可浏览已加载的内容。"
-            primaryAction={
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
-              >
-                刷新页面
-              </button>
-            }
-            secondaryAction={
-              <Link
-                to="/"
-                className="btn-secondary inline-flex min-h-[44px] items-center justify-center px-6"
-              >
-                返回商城
-              </Link>
-            }
-          />
-        )
-      }
-
-      if (chunkError) {
-        return (
-          <StatusPage
-            testId="route-error-boundary"
-            presentation="page"
-            tone="warning"
-            role="alert"
-            icon={AlertTriangle}
-            title="页面资源加载失败"
-            description="站点可能刚完成更新，或网络波动导致资源未能加载。刷新页面即可获取最新版本。"
-            primaryAction={
-              <button
-                type="button"
-                onClick={() => window.location.reload()}
-                className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
-              >
-                刷新页面
-              </button>
-            }
-            secondaryAction={
-              <Link
-                to="/"
-                className="btn-secondary inline-flex min-h-[44px] items-center justify-center px-6"
-              >
-                返回商城
-              </Link>
-            }
-          />
-        )
-      }
-
-      return (
-        <StatusPage
-          testId="route-error-boundary"
-          presentation="page"
-          tone="danger"
-          role="alert"
-          icon={AlertTriangle}
-          title="当前页面遇到问题"
-          description="该页面渲染时发生意外错误，你可以重试当前页面或返回商城继续浏览。"
-          primaryAction={
-            <button
-              type="button"
-              onClick={this.handleRetry}
-              className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
-            >
-              重试此页面
-            </button>
-          }
-          secondaryAction={
-            <Link
-              to="/"
-              className="btn-secondary inline-flex min-h-[44px] items-center justify-center px-6"
-            >
-              返回商城
-            </Link>
-          }
-        />
-      )
+      return <RouteErrorFallback error={this.state.error} onRetry={this.handleRetry} />
     }
 
     return <React.Fragment key={this.state.retryKey}>{this.props.children}</React.Fragment>

@@ -69,21 +69,11 @@
   // Boot watchdog stays outside storage try/catch so entry failures still recover
   // even when localStorage is blocked.
   var dismissed = false;
+  var failed = false;
   var slowTimer = null;
 
-  function syncBootMark() {
-    var mark = document.getElementById('app-boot-mark');
-    if (mark) {
-      mark.setAttribute('src', '/brand/ledger-knot/mark-' + asset + '.png');
-    }
-  }
-
-  function showBootFailure() {
-    if (dismissed) return;
-    if (slowTimer !== null) {
-      clearTimeout(slowTimer);
-      slowTimer = null;
-    }
+  function applyBootFailureState() {
+    if (dismissed || !failed) return;
     var bootEl = document.getElementById('app-boot');
     if (bootEl) {
       bootEl.setAttribute('data-boot-state', 'failed');
@@ -92,30 +82,74 @@
     }
   }
 
-  function wireBootControls() {
-    syncBootMark();
-    var reloadBtn = document.getElementById('app-boot-reload');
-    if (reloadBtn && !reloadBtn.__monexusWired) {
-      reloadBtn.__monexusWired = true;
-      reloadBtn.addEventListener('click', function () {
-        window.location.reload();
-      });
+  function showBootFailure() {
+    if (dismissed) return;
+    failed = true;
+    if (slowTimer !== null) {
+      clearTimeout(slowTimer);
+      slowTimer = null;
+    }
+    applyBootFailureState();
+  }
+
+  // Delegate reload clicks at document level so the button works immediately even
+  // if DOMContentLoaded has not fired yet (e.g. blocked module load).
+  function onDocumentClick(ev) {
+    var target = ev && ev.target;
+    if (!target || typeof target.closest !== 'function') return;
+    if (target.closest('#app-boot-reload')) {
+      window.location.reload();
+    }
+  }
+  document.addEventListener('click', onDocumentClick);
+
+  function isSameOriginModuleAsset(url) {
+    if (!url || typeof url !== 'string') return false;
+    try {
+      var parsed = new URL(url, window.location.origin);
+      if (parsed.origin !== window.location.origin) return false;
+      return parsed.pathname.indexOf('/assets/') === 0 || parsed.pathname.indexOf('/src/') === 0;
+    } catch (e) {
+      return false;
     }
   }
 
-  // Capture-phase listener catches <script id="app-entry-script"> load errors
-  // even if the network failure settles before DOMContentLoaded fires.
-  function onEntryScriptError(ev) {
+  // Capture-phase error listener covers:
+  // 1) Vite dev/prod module <script type="module"> load 404 / static dep 404
+  //    (Vite rewrites the entry <script> tag and drops custom ids in prod builds).
+  // 2) Top-level entry module evaluation exceptions dispatched to window before React mounts.
+  function onPreBootError(ev) {
     if (dismissed) return;
     var target = ev && ev.target;
-    if (target && target.id === 'app-entry-script') {
-      showBootFailure();
+    if (target && target !== window && target.tagName === 'SCRIPT') {
+      var scriptType = (target.getAttribute && target.getAttribute('type')) || target.type || '';
+      var scriptSrc = (target.getAttribute && target.getAttribute('src')) || target.src || '';
+      if (scriptType === 'module' || target.id === 'app-entry-script' || isSameOriginModuleAsset(scriptSrc)) {
+        showBootFailure();
+      }
+      return;
+    }
+    if (ev && (ev.error || ev.message)) {
+      if (!ev.filename || isSameOriginModuleAsset(ev.filename)) {
+        showBootFailure();
+      }
     }
   }
-  window.addEventListener('error', onEntryScriptError, true);
+
+  function onPreBootRejection() {
+    if (dismissed) return;
+    showBootFailure();
+  }
+
+  window.addEventListener('error', onPreBootError, true);
+  window.addEventListener('unhandledrejection', onPreBootRejection);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', applyBootFailureState, { once: true });
+  }
 
   slowTimer = setTimeout(function () {
-    if (dismissed) return;
+    if (dismissed || failed) return;
     var bootEl = document.getElementById('app-boot');
     if (bootEl && bootEl.getAttribute('data-boot-state') !== 'failed') {
       bootEl.setAttribute('data-boot-state', 'slow');
@@ -124,17 +158,13 @@
     }
   }, 12000);
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', wireBootControls, { once: true });
-  } else {
-    wireBootControls();
-  }
-
   window.__monexusBoot = {
     dismiss: function () {
       if (dismissed) return;
       dismissed = true;
-      window.removeEventListener('error', onEntryScriptError, true);
+      window.removeEventListener('error', onPreBootError, true);
+      window.removeEventListener('unhandledrejection', onPreBootRejection);
+      document.removeEventListener('click', onDocumentClick);
       if (slowTimer !== null) {
         clearTimeout(slowTimer);
         slowTimer = null;

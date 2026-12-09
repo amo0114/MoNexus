@@ -74,6 +74,45 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     }
     for (const asset of Object.values(BOOT_THEME_ASSETS)) {
       expect(asset).toMatch(/^(black|dark|soft|light)$/)
+      // Theme brand mark is chosen purely by CSS theme selectors (never waits for DOMContentLoaded)
+      expect(bootCss).toContain(`/brand/ledger-knot/mark-${asset}.png`)
     }
+  })
+
+  it('theme-boot.js handles production module script errors and pre-boot module evaluation errors without relying on script id', () => {
+    const themeBoot = readFileSync(join(process.cwd(), 'public/theme-boot.js'), 'utf8')
+    const bootEl = document.createElement('div')
+    bootEl.id = 'app-boot'
+    bootEl.setAttribute('data-boot-state', 'loading')
+    document.body.appendChild(bootEl)
+
+    // Evaluate theme-boot.js in jsdom
+    new Function(themeBoot)()
+
+    // Simulate Vite production rewritten <script type="module" src="/assets/index-HASH.js"> without id
+    const prodScript = document.createElement('script')
+    prodScript.type = 'module'
+    prodScript.src = '/assets/index-abc123.js'
+    document.head.appendChild(prodScript)
+    prodScript.dispatchEvent(new Event('error'))
+
+    expect(bootEl.getAttribute('data-boot-state')).toBe('failed')
+    expect(bootEl.getAttribute('role')).toBe('alert')
+
+    // Clean up watchdog & verify pre-boot evaluation error path too
+    window.__monexusBoot?.dismiss()
+    prodScript.remove()
+
+    bootEl.setAttribute('data-boot-state', 'loading')
+    new Function(themeBoot)()
+    window.dispatchEvent(
+      new ErrorEvent('error', {
+        message: 'Uncaught ReferenceError: boom',
+        filename: `${window.location.origin}/assets/index-abc123.js`,
+        error: new ReferenceError('boom'),
+      }),
+    )
+    expect(bootEl.getAttribute('data-boot-state')).toBe('failed')
+    window.__monexusBoot?.dismiss()
   })
 })
