@@ -28,7 +28,7 @@
 
 - [x] 5.1 运行前端完整单元测试、架构/样式守卫与生产构建（测试层：Vitest 组件/单元测试 + TypeScript/Vite 构建）：执行 `npm test && npm run check:architecture && npm run build`，确认全部退出码为 0 且无新增告警
 - [ ] 5.2 运行针对性浏览器 E2E 与生产静态冒烟验证（测试层：Playwright E2E，参照 `docs/testing-policy.md`，因触及认证/导航关键旅程，创建 PR 时带 `run-e2e` 标签）：验证受保护路由登录回跳、访客/登录 404、法务五页直达、冷启动快/慢网与四主题及 `reduced-motion`、商品详情 390–1920px 多断点首帧几何不变（命令：`DATABASE_URL="$TEST_DATABASE_URL" npm run verify:quick` 及对应 E2E 用例；涉及静态入口时执行 `npm run check:nginx` 如脚本存在）
-- [ ] 5.3 更新 `openspec/changes/frontend-loading-and-fallback-states/handoff.md` 记录各阶段提交 SHA、实际验证命令与退出码，准备独立审查
+- [x] 5.3 更新 `openspec/changes/frontend-loading-and-fallback-states/handoff.md` 记录各阶段提交 SHA、实际验证命令与退出码，准备独立审查
 
 ## Workflow follow-up
 
