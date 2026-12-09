@@ -41,12 +41,14 @@ export default function NotificationsPage() {
   const itemsFilterRef = useRef<FilterTab>(filter)
   const loadRequestRef = useRef(0)
   const backgroundRequestRef = useRef(0)
+  const backgroundLandedSeqRef = useRef(0)
   filterRef.current = filter
 
   const load = useCallback(async (opts?: { append?: boolean; cursor?: number | null }) => {
     const request = ++loadRequestRef.current
     const requestedFilter = filter
     const append = opts?.append === true
+    const bgSeqAtStart = backgroundLandedSeqRef.current
     if (append) {
       setLoadingMore(true)
       setAppendError(null)
@@ -65,7 +67,16 @@ export default function NotificationsPage() {
       if (request !== loadRequestRef.current || filterRef.current !== requestedFilter) return
       if (append && itemsFilterRef.current !== requestedFilter) return
       if (!append) itemsFilterRef.current = requestedFilter
-      setItems((prev) => append ? appendUniqueNotifications(prev, data.notifications) : data.notifications)
+      setItems((prev) => {
+        if (append) return appendUniqueNotifications(prev, data.notifications)
+        // If a realtime first-page refresh already landed after this foreground
+        // fetch started, preserve those newer realtime notifications at the top
+        // instead of overwriting them with an older first-page snapshot.
+        if (backgroundLandedSeqRef.current > bgSeqAtStart) {
+          return mergeNotificationFirstPage(prev, data.notifications)
+        }
+        return data.notifications
+      })
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       setLoadError(null)
@@ -101,6 +112,7 @@ export default function NotificationsPage() {
       if (request !== backgroundRequestRef.current
         || filterRef.current !== requestedFilter
         || itemsFilterRef.current !== requestedFilter) return
+      backgroundLandedSeqRef.current += 1
       setItems((prev) => mergeNotificationFirstPage(data.notifications, prev))
       // Background refresh must not move the user's pagination boundary.
       void refreshNotificationUnread()
@@ -120,6 +132,7 @@ export default function NotificationsPage() {
     // the ordinary first-page load.
     loadRequestRef.current += 1
     backgroundRequestRef.current += 1
+    backgroundLandedSeqRef.current += 1
     filterRef.current = next
     itemsFilterRef.current = next
     setItems([])

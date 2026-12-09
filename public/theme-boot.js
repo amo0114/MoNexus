@@ -73,13 +73,33 @@
   var slowTimer = null;
   var appCssWaiters = [];
 
+  function isSameOriginHref(href) {
+    if (!href) return true;
+    try {
+      return new URL(href, window.location.href).origin === window.location.origin;
+    } catch (e) {
+      return true;
+    }
+  }
+
+  function hasPopulatedSheet(link) {
+    var sheet = link && link.sheet;
+    if (!sheet) return false;
+    try {
+      if (sheet.cssRules && sheet.cssRules.length === 0) return false;
+      return true;
+    } catch (e) {
+      return !isSameOriginHref(link.href || '');
+    }
+  }
+
   function findPendingAppCssLinks() {
     var links = document.querySelectorAll('link[data-monexus-app-css]');
     var pending = [];
     for (var i = 0; i < links.length; i++) {
       var link = links[i];
       if (link.media === 'all') continue;
-      if (link.sheet) {
+      if (hasPopulatedSheet(link)) {
         link.media = 'all';
         continue;
       }

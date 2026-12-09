@@ -20,7 +20,9 @@ import {
   type MemberView,
 } from '../api/merchantSupport'
 import { getApiErrorMessage } from '../api/error'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
+import { useAuthStore } from '../stores/authStore'
 import { copyToClipboard } from '../utils/clipboard'
 import { IntentKey } from '../utils/governance'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
@@ -55,13 +57,26 @@ export default function MerchantSupportPage() {
   const [fatal, setFatal] = useState<{ message: string; retryable: boolean } | null>(null)
   const [view, setView] = useState<MemberView>('active')
   const [page, setPage] = useState(1)
-  const [data, setData] = useState<Page<MemberTicketSummary> | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [dataState, setDataState] = useState<{
+    view: MemberView
+    page: number
+    data: Page<MemberTicketSummary>
+  } | null>(null)
+  const [errorState, setErrorState] = useState<{
+    view: MemberView
+    page: number
+    message: string
+  } | null>(null)
   const [staffOpen, setStaffOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
   const openNo = params.get('ticket')
   const selfRequestRef = useRef(0)
   const listRequestRef = useRef(0)
+
+  // Render-time filter/page gate: switching tabs immediately hides the prior
+  // filter's rows so users never see actionable items from another tab while loading.
+  const data = dataState && dataState.view === view && dataState.page === page ? dataState.data : null
+  const error = errorState && errorState.view === view && errorState.page === page ? errorState.message : null
 
   const loadSelf = useCallback(async () => {
     const reqId = ++selfRequestRef.current
@@ -89,14 +104,17 @@ export default function MerchantSupportPage() {
 
   const load = useCallback(async () => {
     const reqId = ++listRequestRef.current
-    setError(null)
+    const reqView = view
+    const reqPage = page
+    setErrorState((prev) => (prev?.view === reqView && prev.page === reqPage ? null : prev))
     try {
-      const next = await listMemberTickets({ view, page, pageSize: PAGE_SIZE })
+      const next = await listMemberTickets({ view: reqView, page: reqPage, pageSize: PAGE_SIZE })
       if (reqId !== listRequestRef.current) return
-      setData(next)
+      setDataState({ view: reqView, page: reqPage, data: next })
+      setErrorState(null)
     } catch (err) {
       if (reqId !== listRequestRef.current) return
-      setError(getApiErrorMessage(err, '会话加载失败'))
+      setErrorState({ view: reqView, page: reqPage, message: getApiErrorMessage(err, '会话加载失败') })
     }
   }, [view, page])
 
@@ -236,39 +254,58 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
   onChanged: () => void
 }) {
   const showToast = useAppStore((s) => s.showToast)
-  const [ticket, setTicket] = useState<MemberTicket | null>(null)
-  const [error, setError] = useState<{ message: string; notFound: boolean } | null>(null)
+  const [ticketState, setTicketState] = useState<{ ticketNo: string; ticket: MemberTicket } | null>(null)
+  const [errorState, setErrorState] = useState<{ ticketNo: string; message: string; notFound: boolean } | null>(null)
   const [members, setMembers] = useState<AssignableMember[]>([])
   const [internal, setInternal] = useState(false)
   const [busy, setBusy] = useState(false)
   const [closeReason, setCloseReason] = useState('')
   const replyIntent = useRef(new IntentKey())
   const detailRequestRef = useRef(0)
+  const activeTicketNoRef = useRef<string | null>(ticketNo)
+  const mountedRef = useRef(true)
+  activeTicketNoRef.current = ticketNo
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => { mountedRef.current = false }
+  }, [])
+
+  const ticket = ticketNo && ticketState?.ticketNo === ticketNo ? ticketState.ticket : null
+  const error = ticketNo && errorState?.ticketNo === ticketNo ? errorState : null
 
   const loadDetail = useCallback(async () => {
     const reqId = ++detailRequestRef.current
-    setTicket(null)
-    setError(null)
-    if (!ticketNo) return
+    setErrorState((prev) => (prev?.ticketNo === ticketNo ? null : prev))
+    if (!ticketNo) {
+      setTicketState(null)
+      return
+    }
     const targetNo = ticketNo
     try {
       const next = await getMemberTicket(targetNo)
-      if (reqId !== detailRequestRef.current) return
-      setTicket(next)
+      if (reqId !== detailRequestRef.current || activeTicketNoRef.current !== targetNo) return
+      setTicketState({ ticketNo: targetNo, ticket: next })
+      setErrorState(null)
     } catch (err) {
-      if (reqId !== detailRequestRef.current) return
+      if (reqId !== detailRequestRef.current || activeTicketNoRef.current !== targetNo) return
       const status = (err as { response?: { status?: number } })?.response?.status
-      setError({
+      setErrorState({
+        ticketNo: targetNo,
         message: getApiErrorMessage(err, status === 404 ? '该会话不存在或无权查看' : '会话加载失败'),
         notFound: status === 404,
       })
     }
     listAssignableMembers()
-      .then((list) => { if (reqId === detailRequestRef.current) setMembers(list) })
-      .catch(() => { if (reqId === detailRequestRef.current) setMembers([]) })
+      .then((list) => { if (reqId === detailRequestRef.current && activeTicketNoRef.current === targetNo) setMembers(list) })
+      .catch(() => { if (reqId === detailRequestRef.current && activeTicketNoRef.current === targetNo) setMembers([]) })
   }, [ticketNo])
 
   useEffect(() => {
+    replyIntent.current.reset()
+    setInternal(false)
+    setCloseReason('')
+    setBusy(false)
     void loadDetail()
     return () => { detailRequestRef.current += 1 }
   }, [loadDetail])
@@ -276,29 +313,56 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
   const loadAttachment = useCallback((id: number) => fetchMemberAttachment(ticketNo ?? '', id), [ticketNo])
 
   async function act(run: () => Promise<MemberTicket>, failure: string) {
+    const targetNo = ticket?.ticketNo ?? ticketNo
+    if (!targetNo) return false
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const ownsTarget = () =>
+      mountedRef.current
+      && activeTicketNoRef.current === targetNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     setBusy(true)
     try {
-      setTicket(await run())
-      onChanged()
+      const updated = await run()
+      if (ownsTarget()) {
+        setTicketState({ ticketNo: targetNo, ticket: updated })
+      }
+      if (mountedRef.current && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey) {
+        onChanged()
+      }
       return true
     } catch (err) {
-      showToast(getApiErrorMessage(err, failure), 'error')
+      if (ownsTarget()) {
+        showToast(getApiErrorMessage(err, failure), 'error')
+      }
       return false
     } finally {
-      setBusy(false)
+      if (ownsTarget()) setBusy(false)
     }
   }
 
   async function reply(body: string, files: File[]) {
     if (!ticket) return false
+    const targetNo = ticket.ticketNo
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const ownsTarget = () =>
+      mountedRef.current
+      && activeTicketNoRef.current === targetNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     try {
-      const key = replyIntent.current.for({ ticketNo: ticket.ticketNo, body, internal, files: files.map((f) => [f.name, f.size]) })
-      setTicket(await memberReply(ticket.ticketNo, { body, internal }, files, key))
-      replyIntent.current.reset()
-      onChanged()
+      const key = replyIntent.current.for({ ticketNo: targetNo, body, internal, files: files.map((f) => [f.name, f.size]) })
+      const updated = await memberReply(targetNo, { body, internal }, files, key)
+      if (ownsTarget()) {
+        setTicketState({ ticketNo: targetNo, ticket: updated })
+        replyIntent.current.reset()
+      }
+      if (mountedRef.current && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey) {
+        onChanged()
+      }
       return true
     } catch (err) {
-      showToast(getApiErrorMessage(err, '发送失败'), 'error')
+      if (ownsTarget()) {
+        showToast(getApiErrorMessage(err, '发送失败'), 'error')
+      }
       return false
     }
   }
@@ -481,6 +545,23 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
         </div>
       ) : (
         <div className="flex flex-col gap-5 text-sm">
+          {error && (
+            <div
+              role="alert"
+              data-testid="merchant-staff-refresh-error"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)] bg-[var(--color-danger-bg)] px-3 py-2 text-xs text-[var(--color-danger)]"
+            >
+              <span>刷新失败：{error}（当前显示上次加载结果）</span>
+              <button
+                type="button"
+                className="btn-secondary btn-sm text-xs"
+                disabled={loading}
+                onClick={() => void load()}
+              >
+                {loading ? '刷新中…' : '重试'}
+              </button>
+            </div>
+          )}
           <section className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <h3 className="font-semibold text-[var(--color-text)]">在职客服（{data.staff.length}/{data.limit}）</h3>

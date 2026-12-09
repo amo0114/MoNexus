@@ -20,15 +20,18 @@ export default function Dashboard() {
   const [summaryError, setSummaryError] = useState(false)
   const [summaryReloadKey, setSummaryReloadKey] = useState(0)
 
-  const [timeseries, setTimeseries] = useState<DashboardTimeseries>()
+  const [timeseriesState, setTimeseriesState] = useState<{ range: typeof range; data: DashboardTimeseries } | null>(null)
   const [timeseriesLoading, setTimeseriesLoading] = useState(true)
   const [timeseriesError, setTimeseriesError] = useState(false)
   const [timeseriesReloadKey, setTimeseriesReloadKey] = useState(0)
 
-  const [topOffers, setTopOffers] = useState<DashboardTopOffer[]>([])
+  const [topOffersState, setTopOffersState] = useState<{ range: typeof range; items: DashboardTopOffer[] } | null>(null)
   const [topOffersLoading, setTopOffersLoading] = useState(true)
   const [topOffersError, setTopOffersError] = useState(false)
   const [topOffersReloadKey, setTopOffersReloadKey] = useState(0)
+
+  const timeseries = timeseriesState?.range === range ? timeseriesState.data : undefined
+  const topOffers = topOffersState?.range === range ? topOffersState.items : []
 
   useEffect(() => {
     let mounted = true
@@ -58,7 +61,7 @@ export default function Dashboard() {
     fetchTimeseries(range)
       .then(data => {
         if (mounted) {
-          setTimeseries(data)
+          setTimeseriesState({ range, data })
           setTimeseriesError(false)
         }
       })
@@ -79,7 +82,7 @@ export default function Dashboard() {
     fetchTopOffers(range)
       .then(data => {
         if (mounted) {
-          setTopOffers(data.items)
+          setTopOffersState({ range, items: data.items })
           setTopOffersError(false)
         }
       })
@@ -92,6 +95,8 @@ export default function Dashboard() {
       })
     return () => { mounted = false }
   }, [range, topOffersReloadKey])
+
+  const timeseriesUnavailable = timeseriesError && !timeseriesLoading && !timeseries
 
   return (
     <div className="fade-in">
@@ -117,10 +122,10 @@ export default function Dashboard() {
         <RangeFilter />
       </div>
 
-      {timeseriesError && !timeseriesLoading ? (
+      {timeseriesUnavailable ? (
         <div className="card mb-6">
           <ErrorState
-            title="趋势与状态分布加载失败"
+            title="趋势、商品排行与订单状态加载失败"
             description="请检查网络后重试"
             onRetry={() => setTimeseriesReloadKey((k) => k + 1)}
             testId="merchant-dashboard-timeseries-error"
@@ -132,10 +137,23 @@ export default function Dashboard() {
       <TrafficPanel audience="merchant" range={range} />
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        <TopProducts data={timeseries?.top10 || []} loading={timeseriesLoading} />
-        {topOffersError && !topOffersLoading ? (
+        {timeseriesUnavailable ? (
           <div className="card">
             <ErrorState
+              compact
+              title="热销商品加载失败"
+              description="请重试以刷新本周期数据"
+              onRetry={() => setTimeseriesReloadKey((k) => k + 1)}
+              testId="merchant-dashboard-top-products-error"
+            />
+          </div>
+        ) : (
+          <TopProducts data={timeseries?.top10 || []} loading={timeseriesLoading} />
+        )}
+        {topOffersError && !topOffersLoading && topOffersState?.range !== range ? (
+          <div className="card">
+            <ErrorState
+              compact
               title="热门套餐加载失败"
               description="请检查网络后重试"
               onRetry={() => setTopOffersReloadKey((k) => k + 1)}
@@ -146,7 +164,19 @@ export default function Dashboard() {
           <TopOffers data={topOffers} loading={topOffersLoading} />
         )}
         <div className="md:col-span-2">
-          <StatusBreakdown data={timeseries?.statusBreakdown} loading={timeseriesLoading} />
+          {timeseriesUnavailable ? (
+            <div className="card">
+              <ErrorState
+                compact
+                title="订单状态分布加载失败"
+                description="请重试以刷新本周期数据"
+                onRetry={() => setTimeseriesReloadKey((k) => k + 1)}
+                testId="merchant-dashboard-status-breakdown-error"
+              />
+            </div>
+          ) : (
+            <StatusBreakdown data={timeseries?.statusBreakdown} loading={timeseriesLoading} />
+          )}
         </div>
       </div>
     </div>

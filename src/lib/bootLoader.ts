@@ -45,6 +45,38 @@ function showFallbackBootFailure(): void {
   }
 }
 
+function isSameOriginHref(href: string): boolean {
+  if (!href || typeof window === 'undefined') return true
+  try {
+    return new URL(href, window.location.href).origin === window.location.origin
+  } catch {
+    return true
+  }
+}
+
+function hasPopulatedSheet(link: HTMLLinkElement): boolean {
+  const sheet = link.sheet
+  if (!sheet) return false
+  try {
+    // Chromium can expose a non-null, 0-rule CSSStyleSheet after a 404.
+    // A real production stylesheet always has rules.
+    if (sheet.cssRules && sheet.cssRules.length === 0) return false
+    return true
+  } catch {
+    // On an aborted same-origin stylesheet fetch, Chromium exposes an opaque
+    // CSSStyleSheet whose `.cssRules` throws SecurityError — treat as failed.
+    return !isSameOriginHref(link.href)
+  }
+}
+
+function hasCompletedResourceEntry(link: HTMLLinkElement): boolean {
+  if (typeof performance === 'undefined' || typeof performance.getEntriesByName !== 'function') return false
+  const href = link.href
+  if (!href) return false
+  const entries = performance.getEntriesByName(href, 'resource') as PerformanceResourceTiming[]
+  return entries.some((entry) => entry.responseEnd > 0)
+}
+
 /**
  * Fallback activation for `link[data-monexus-app-css]` when `/theme-boot.js`
  * is missing (404) or cached from a previous release without `whenAppCssReady`.
@@ -57,13 +89,14 @@ function activateAppCssDirectly(): Promise<void> {
   const pending: HTMLLinkElement[] = []
   for (const link of links) {
     if (link.media === 'all') continue
-    if (link.sheet) {
+    if (hasPopulatedSheet(link)) {
       link.media = 'all'
       continue
     }
-    // If the document already finished loading and the link still has no sheet,
-    // it failed before main.tsx ran; keep the static failure screen instead of FOUC.
-    if (document.readyState === 'complete') {
+    // If the request already finished (e.g. 404 before main.tsx ran) or the
+    // document already completed loading without populated CSS rules, surface
+    // the static failure screen instead of mounting unstyled React.
+    if (document.readyState === 'complete' || hasCompletedResourceEntry(link)) {
       showFallbackBootFailure()
       return new Promise(() => {})
     }
@@ -90,11 +123,22 @@ function activateAppCssDirectly(): Promise<void> {
     }
 
     for (const link of pending) {
-      link.addEventListener('load', () => finishOne(link), { once: true })
+      link.addEventListener(
+        'load',
+        () => {
+          if (link.sheet && !hasPopulatedSheet(link)) {
+            failBoot()
+            return
+          }
+          finishOne(link)
+        },
+        { once: true },
+      )
       link.addEventListener('error', failBoot, { once: true })
     }
 
-    // Belt-and-suspenders: if window load completes while a link still lacks a sheet,
+    // Belt-and-suspenders: if window load completes while a link still lacks a
+    // populated stylesheet (e.g. an early network abort before main.tsx ran),
     // either activate an already-populated sheet or surface the boot failure screen.
     window.addEventListener(
       'load',
@@ -102,7 +146,7 @@ function activateAppCssDirectly(): Promise<void> {
         if (failed || remaining <= 0) return
         for (const link of pending) {
           if (link.media === 'all') continue
-          if (link.sheet) {
+          if (hasPopulatedSheet(link)) {
             finishOne(link)
           } else {
             failBoot()

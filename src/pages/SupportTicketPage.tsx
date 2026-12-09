@@ -62,6 +62,16 @@ export default function SupportTicketPage() {
   const [withdrawOpen, setWithdrawOpen] = useState(false)
   const intent = useRef(new IntentKey())
   const loadRequestRef = useRef(0)
+  const currentTicketNoRef = useRef(ticketNo)
+  const mountedRef = useRef(true)
+  currentTicketNoRef.current = ticketNo
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const ticket =
     ticketState && ticketState.ticketNo === ticketNo && ticketState.sessionKey === currentSessionKey
@@ -107,6 +117,7 @@ export default function SupportTicketPage() {
   useEffect(() => {
     intent.current.reset()
     setWithdrawOpen(false)
+    setBusy(false)
     void load()
     return () => {
       loadRequestRef.current += 1
@@ -116,16 +127,20 @@ export default function SupportTicketPage() {
   async function reply(body: string, files: File[]) {
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const ownsTicket = () =>
+      mountedRef.current
+      && currentTicketNoRef.current === reqTicketNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     try {
-      const key = intent.current.for({ body, files: files.map((f) => [f.name, f.size, f.lastModified]) })
+      const key = intent.current.for({ ticketNo: reqTicketNo, body, files: files.map((f) => [f.name, f.size, f.lastModified]) })
       const updated = await replyToTicket(reqTicketNo, body, files, key)
-      if (getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey) {
+      if (ownsTicket()) {
         setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
         intent.current.reset()
       }
       return true
     } catch (err) {
-      if (getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey) {
+      if (ownsTicket()) {
         showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
       }
       return false
@@ -135,19 +150,23 @@ export default function SupportTicketPage() {
   async function act(run: () => Promise<RequesterTicket>, failure: string) {
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const ownsTicket = () =>
+      mountedRef.current
+      && currentTicketNoRef.current === reqTicketNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     setBusy(true)
     try {
       const updated = await run()
-      if (getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey) {
+      if (ownsTicket()) {
         setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
       }
     } catch (err) {
-      if (getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey) {
+      if (ownsTicket()) {
         showToast(getApiErrorMessage(err, failure), 'error')
         void load()
       }
     } finally {
-      setBusy(false)
+      if (ownsTicket()) setBusy(false)
     }
   }
 

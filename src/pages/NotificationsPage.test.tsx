@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import NotificationsPage from './NotificationsPage'
@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   markAllAsRead: vi.fn(),
   showToast: vi.fn(),
   refreshNotificationUnread: vi.fn(),
+  invalidationHandlers: new Map<string, () => void>(),
 }))
 
 vi.mock('../api/notifications', () => ({
@@ -29,7 +30,9 @@ vi.mock('../stores/appStore', () => ({
 }))
 
 vi.mock('../hooks/useNotificationInvalidation', () => ({
-  useNotificationInvalidation: vi.fn(),
+  useNotificationInvalidation: (channel: string, cb: () => void) => {
+    mocks.invalidationHandlers.set(channel, cb)
+  },
 }))
 
 vi.mock('../realtime/readSyncBroadcast', () => ({
@@ -54,6 +57,7 @@ function makeNotification(id: number, title: string): Notification {
 describe('NotificationsPage loading, error and append recovery', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mocks.invalidationHandlers.clear()
   })
 
   afterEach(() => {
@@ -126,5 +130,38 @@ describe('NotificationsPage loading, error and append recovery', () => {
 
     await screen.findByText('消息通知暂未开启')
     expect(screen.queryByTestId('notifications-error')).not.toBeInTheDocument()
+  })
+
+  it('preserves newer realtime notifications when an earlier foreground page-1 fetch settles after filter switch', async () => {
+    let resolveOrderFirstPage!: (value: unknown) => void
+    mocks.getNotifications
+      // Initial 'all' fetch
+      .mockResolvedValueOnce({ notifications: [makeNotification(10, '初始消息')], nextCursor: null, hasMore: false })
+      // Foreground 'order' fetch (slow)
+      .mockReturnValueOnce(new Promise((resolve) => { resolveOrderFirstPage = resolve }))
+      // Realtime background refresh for 'order' (fast, has newer notification 2)
+      .mockResolvedValueOnce({ notifications: [makeNotification(2, '实时新消息')], nextCursor: null, hasMore: false })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notification-item-10')
+    fireEvent.click(screen.getByTestId('notifications-tab-order'))
+
+    // Realtime invalidation fires and resolves before the earlier foreground request
+    await act(async () => {
+      await mocks.invalidationHandlers.get('notifications')?.()
+    })
+
+    // Now the older foreground page-1 response arrives with only notification 1
+    await act(async () => {
+      resolveOrderFirstPage({ notifications: [makeNotification(1, '较旧首屏消息')], nextCursor: null, hasMore: false })
+    })
+
+    expect(await screen.findByTestId('notification-item-2')).toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-1')).toBeInTheDocument()
   })
 })

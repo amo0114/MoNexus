@@ -1,7 +1,7 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Link, MemoryRouter, Route, Routes } from 'react-router-dom'
 import SupportTicketPage from './SupportTicketPage'
 import { pickImages } from '../components/support/ReplyComposer'
 import type { RequesterTicket } from '../types/support'
@@ -124,6 +124,37 @@ describe('SupportTicketPage: order conversations', () => {
     expect(await screen.findByTestId('support-ticket-error')).toBeInTheDocument()
     await userEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByText('恢复后的工单')).toBeInTheDocument()
+  })
+
+  it('ignores a late reply response from ticket A after navigating to ticket B without blanking B to skeleton', async () => {
+    let resolveReplyA!: (value: RequesterTicket) => void
+    api.getMyTicket.mockImplementation(async (no: string) =>
+      no === 'T-A'
+        ? ticket({ ticketNo: 'T-A', subject: '工单A标题' })
+        : ticket({ ticketNo: 'T-B', subject: '工单B标题' }),
+    )
+    api.replyToTicket.mockReturnValueOnce(new Promise<RequesterTicket>((resolve) => { resolveReplyA = resolve }))
+
+    render(
+      <MemoryRouter initialEntries={['/support/T-A']}>
+        <Link to="/support/T-B">切换到B</Link>
+        <Routes><Route path="/support/:ticketNo" element={<SupportTicketPage />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('工单A标题')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('回复内容'), '给A的回复')
+    await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+
+    await userEvent.click(screen.getByRole('link', { name: '切换到B' }))
+    expect(await screen.findByText('工单B标题')).toBeInTheDocument()
+
+    await act(async () => {
+      resolveReplyA(ticket({ ticketNo: 'T-A', subject: '工单A标题' }))
+    })
+    expect(screen.getByText('工单B标题')).toBeInTheDocument()
+    expect(screen.queryByTestId('support-ticket-skeleton')).toBeNull()
   })
 })
 

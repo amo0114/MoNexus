@@ -212,6 +212,56 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     expect(bootEl.getAttribute('data-boot-state')).toBe('failed')
     expect(bootEl.getAttribute('role')).toBe('alert')
     failingCss.remove()
+
+    // Case 4: early 404/abort before main.tsx runs leaves a Chromium-style empty
+    // sheet (`cssRules: []`). whenAppCssReady must NOT mount unstyled React.
+    bootEl.setAttribute('data-boot-state', 'loading')
+    bootEl.removeAttribute('role')
+    const earlyFailedCss = document.createElement('link')
+    earlyFailedCss.rel = 'stylesheet'
+    earlyFailedCss.media = 'print'
+    earlyFailedCss.href = 'http://localhost/assets/index-early-404.css'
+    earlyFailedCss.setAttribute('data-monexus-app-css', '')
+    Object.defineProperty(earlyFailedCss, 'sheet', { value: { cssRules: [] }, configurable: true })
+    document.head.appendChild(earlyFailedCss)
+
+    let resolvedOnEarlyFail = false
+    void whenAppCssReady().then(() => { resolvedOnEarlyFail = true })
+    window.dispatchEvent(new Event('load'))
+    await Promise.resolve()
+    expect(resolvedOnEarlyFail).toBe(false)
+    expect(earlyFailedCss.media).toBe('print')
+    expect(bootEl.getAttribute('data-boot-state')).toBe('failed')
+    expect(bootEl.getAttribute('role')).toBe('alert')
+    earlyFailedCss.remove()
+
+    // Case 5: early network abort on same-origin CSS throws SecurityError when
+    // reading `sheet.cssRules`. whenAppCssReady must treat it as failed.
+    bootEl.setAttribute('data-boot-state', 'loading')
+    bootEl.removeAttribute('role')
+    const abortedCss = document.createElement('link')
+    abortedCss.rel = 'stylesheet'
+    abortedCss.media = 'print'
+    abortedCss.href = `${window.location.origin}/assets/index-aborted.css`
+    abortedCss.setAttribute('data-monexus-app-css', '')
+    const taintedSheet = {}
+    Object.defineProperty(taintedSheet, 'cssRules', {
+      get() {
+        throw new DOMException('Cannot access rules', 'SecurityError')
+      },
+    })
+    Object.defineProperty(abortedCss, 'sheet', { value: taintedSheet, configurable: true })
+    document.head.appendChild(abortedCss)
+
+    let resolvedOnAbort = false
+    void whenAppCssReady().then(() => { resolvedOnAbort = true })
+    window.dispatchEvent(new Event('load'))
+    await Promise.resolve()
+    expect(resolvedOnAbort).toBe(false)
+    expect(abortedCss.media).toBe('print')
+    expect(bootEl.getAttribute('data-boot-state')).toBe('failed')
+    expect(bootEl.getAttribute('role')).toBe('alert')
+    abortedCss.remove()
     readyStateSpy.mockRestore()
   })
 })
