@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Trophy } from 'lucide-react'
 import { getLeaderboard, LeaderboardResponse, LeaderboardScope } from '../api/leaderboard'
@@ -83,7 +83,9 @@ export default function LeaderboardPage() {
   const [loading, setLoading] = useState(true)
   const [failed, setFailed] = useState(false)
   const [refreshFailed, setRefreshFailed] = useState(false)
+  const [refreshing, setRefreshing] = useState(false)
   const [reloadKey, setReloadKey] = useState(0)
+  const manualRefreshRef = useRef<(() => Promise<void>) | null>(null)
 
   // 吸底条的收起条件：自己那一行（颁奖台或列表）已在可视区。
   const [meEl, setMeEl] = useState<HTMLElement | null>(null)
@@ -97,9 +99,11 @@ export default function LeaderboardPage() {
     setData(null)
     setLoading(true)
     setRefreshFailed(false)
+    setRefreshing(false)
     async function refresh() {
       if (inFlight) return
       inFlight = true
+      if (hasData) setRefreshing(true)
       try {
         const res = await getLeaderboard(scope)
         if (!mounted || useAuthStore.getState().authEpoch !== authEpoch) return
@@ -118,9 +122,13 @@ export default function LeaderboardPage() {
         }
       } finally {
         inFlight = false
-        if (mounted && useAuthStore.getState().authEpoch === authEpoch) setLoading(false)
+        if (mounted && useAuthStore.getState().authEpoch === authEpoch) {
+          setLoading(false)
+          setRefreshing(false)
+        }
       }
     }
+    manualRefreshRef.current = refresh
     const refreshVisible = () => {
       if (document.visibilityState !== 'hidden') void refresh()
     }
@@ -130,6 +138,7 @@ export default function LeaderboardPage() {
     window.addEventListener('focus', refreshVisible)
     return () => {
       mounted = false
+      if (manualRefreshRef.current === refresh) manualRefreshRef.current = null
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refreshVisible)
       window.removeEventListener('focus', refreshVisible)
@@ -200,8 +209,19 @@ export default function LeaderboardPage() {
             {opt.label}
           </button>
         ))}
-        <button type="button" className="ml-auto btn-secondary btn-sm" disabled={loading} onClick={() => setReloadKey((key) => key + 1)}>
-          刷新
+        <button
+          type="button"
+          className="ml-auto btn-secondary btn-sm"
+          disabled={loading || refreshing}
+          onClick={() => {
+            if (data && manualRefreshRef.current) {
+              void manualRefreshRef.current()
+            } else {
+              setReloadKey((key) => key + 1)
+            }
+          }}
+        >
+          {refreshing ? '刷新中…' : '刷新'}
         </button>
       </div>
 

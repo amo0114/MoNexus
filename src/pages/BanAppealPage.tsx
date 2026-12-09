@@ -13,6 +13,7 @@ import { useAppStore } from '../stores/appStore'
 import { IntentKey } from '../utils/governance'
 import { banReasonLabel } from '../utils/banReasons'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
+import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import ReplyComposer from '../components/support/ReplyComposer'
 import TicketThread, { requesterThread } from '../components/support/TicketThread'
@@ -23,6 +24,7 @@ type View =
   | { kind: 'loading' }
   | { kind: 'ready'; data: BanAppealOverview }
   | { kind: 'ended'; message: string }
+  | { kind: 'error'; message: string }
 
 function readToken(state: unknown): string | null {
   const token = (state as { token?: unknown } | null)?.token
@@ -60,10 +62,16 @@ export default function BanAppealPage() {
 
   const load = useCallback(async () => {
     if (!token) return
+    setView({ kind: 'loading' })
     try {
       setView({ kind: 'ready', data: await getBanAppeal(token) })
     } catch (err) {
-      setView({ kind: 'ended', message: endedMessage(err) ?? getApiErrorMessage(err, '加载失败，请重新登录后再试。') })
+      const ended = endedMessage(err)
+      if (ended) {
+        setView({ kind: 'ended', message: ended })
+      } else {
+        setView({ kind: 'error', message: getApiErrorMessage(err, '加载失败，请稍后重试。') })
+      }
     }
   }, [token])
 
@@ -108,7 +116,28 @@ export default function BanAppealPage() {
           <h1 className="font-heading text-xl font-bold text-[var(--color-text)]">账号封禁申诉</h1>
         </header>
 
-        {view.kind === 'loading' && <Skeleton className="h-64 rounded-2xl" />}
+        {view.kind === 'loading' && (
+          <div className="space-y-4" role="status" aria-label="正在加载申诉信息" data-testid="ban-appeal-loading">
+            <div className="card p-5 space-y-3">
+              <Skeleton className="h-5 w-32" />
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-3/4" />
+            </div>
+            <Skeleton className="h-40 w-full rounded-2xl" />
+          </div>
+        )}
+
+        {view.kind === 'error' && (
+          <section className="card p-5">
+            <ErrorState
+              title="申诉信息加载失败"
+              description={view.message}
+              onRetry={() => void load()}
+              testId="ban-appeal-error"
+              action={<Link to="/login" className="btn-secondary btn-sm">返回登录</Link>}
+            />
+          </section>
+        )}
 
         {view.kind === 'ended' && (
           <section className="card p-5 flex flex-col items-start gap-3">

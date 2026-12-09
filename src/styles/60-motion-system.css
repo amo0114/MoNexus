@@ -73,8 +73,13 @@
   transform: scale(0.97);
 }
 
-/* Skeleton shimmer: <md replaces the pulse with a light sweep. */
-.skeleton-shimmer { position: relative; overflow: hidden; }
+/* Skeleton shimmer: <md replaces the pulse with a light sweep.
+   200ms animation-delay avoids kinetic flicker on fast loads while keeping immediate layout geometry. */
+.skeleton-shimmer {
+  position: relative;
+  overflow: hidden;
+  animation-delay: 200ms;
+}
 @media (max-width: 767px) {
   .skeleton-shimmer::after {
     content: '';
@@ -82,10 +87,19 @@
     inset: 0;
     transform: translateX(-100%);
     background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.45), transparent);
-    animation: shimmer 1.4s var(--ease-standard) infinite;
+    animation: shimmer 1.4s var(--ease-standard) 200ms infinite;
   }
   .dark .skeleton-shimmer::after {
     background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.08), transparent);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-shimmer {
+    animation: none !important;
+  }
+  .skeleton-shimmer::after {
+    display: none !important;
+    animation: none !important;
   }
 }
 @keyframes shimmer {

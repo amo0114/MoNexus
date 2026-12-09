@@ -25,16 +25,18 @@ import { useAnnouncementCenter } from './layout/useAnnouncementCenter'
 import { useLayoutIslands } from './layout/useLayoutIslands'
 import { useNavBadgeSync } from './layout/useNavBadgeSync'
 import { useNavbarScroll } from './layout/useNavbarScroll'
+import { isAdminConsoleRoute as matchAdminConsoleRoute, isAdminRoute, isProductDetailRoute } from '../utils/routeMatch'
+import OfflineBanner from './ui/OfflineBanner'
 
 const CheckinModal = lazy(() => import('./checkin/CheckinModal'))
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const isAdminPage = location.pathname.startsWith('/admin')
-  const isAdminConsoleRoute = /^\/admin\/?$/.test(location.pathname)
+  const isAdminPage = isAdminRoute(location.pathname)
+  const isAdminConsoleRoute = matchAdminConsoleRoute(location.pathname)
   const adminNavAvailable = useAppStore((s) => s.adminNavAvailable)
-  const isProductDetailPage = /^\/product\/[^/]+\/?$/.test(location.pathname)
+  const isProductDetailPage = isProductDetailRoute(location.pathname)
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
   const searchTriggerRef = useRef<HTMLButtonElement>(null)
@@ -328,6 +330,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         onOpen={announcementCenter.openAnnouncement}
       />
 
+      <OfflineBanner />
+
       <BottomTabBar />
       <AnnouncementCenter
         open={announcementCenter.open}
@@ -340,7 +344,17 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       />
 
       {showCheckinEntry && checkinModalOpen && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div
+              role="status"
+              aria-label="正在加载签到窗口"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-[2px]"
+            >
+              <div className="card px-5 py-3 text-sm text-[var(--color-text-muted)]">正在加载…</div>
+            </div>
+          }
+        >
           <CheckinModal
             open={checkinModalOpen}
             onOpenChange={setCheckinModalOpen}
@@ -361,7 +375,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <main className={`flex-grow ${
         isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : isProductDetailPage ? 'max-w-7xl px-0 md:px-6' : 'max-w-7xl px-4 sm:px-6'
       } mx-auto w-full ${isProductDetailPage ? 'pt-0 md:pt-4' : 'pt-6 sm:pt-8'} ${
-        location.pathname.startsWith('/product')
+        isProductDetailPage
           ? 'max-md:pb-6 md:pb-8'
           : 'pb-[calc(var(--tabbar-h)+var(--safe-bottom)+3rem)] md:pb-8'
       } relative`}>

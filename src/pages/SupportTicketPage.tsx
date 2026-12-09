@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft } from 'lucide-react'
+import { ArrowLeft, Headset } from 'lucide-react'
 import { confirmTicket, escalateTicket, getMyTicket, replyToTicket, withdrawTicket } from '../api/support'
 import { getApiErrorMessage } from '../api/error'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
+import { useAuthStore } from '../stores/authStore'
 import { IntentKey } from '../utils/governance'
+import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
@@ -13,52 +16,187 @@ import TicketThread, { requesterThread } from '../components/support/TicketThrea
 import { STATUS_LABELS, STATUS_TONE, categoryLabel, formatTime } from '../components/support/supportLabels'
 import type { RequesterTicket } from '../types/support'
 
+function SupportTicketSkeleton() {
+  return (
+    <div className="max-w-3xl mx-auto flex flex-col gap-4" role="status" aria-label="正在加载工单" data-testid="support-ticket-skeleton">
+      <Skeleton className="h-5 w-24" />
+      <div className="card p-4 sm:p-5 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <Skeleton className="h-6 w-2/3" />
+          <Skeleton className="h-5 w-20 rounded-full shrink-0" />
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <Skeleton className="h-3.5 w-36" />
+          <Skeleton className="h-3.5 w-24" />
+          <Skeleton className="h-3.5 w-28" />
+        </div>
+      </div>
+      <div className="card p-4 sm:p-5 space-y-3">
+        <Skeleton className="h-20 w-5/6 rounded-xl" />
+        <Skeleton className="h-16 w-4/6 rounded-xl ml-auto" />
+        <Skeleton className="h-20 w-5/6 rounded-xl" />
+      </div>
+      <div className="card p-4 sm:p-5">
+        <Skeleton className="h-24 w-full rounded-xl" />
+      </div>
+    </div>
+  )
+}
+
 export default function SupportTicketPage() {
   const { ticketNo = '' } = useParams()
   const showToast = useAppStore((s) => s.showToast)
-  const [ticket, setTicket] = useState<RequesterTicket | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const [ticketState, setTicketState] = useState<{
+    ticketNo: string
+    sessionKey: string | null
+    ticket: RequesterTicket
+  } | null>(null)
+  const [errorState, setErrorState] = useState<{
+    ticketNo: string
+    sessionKey: string | null
+    kind: 'not_found' | 'error'
+    message: string
+  } | null>(null)
   const [busy, setBusy] = useState(false)
   const [withdrawOpen, setWithdrawOpen] = useState(false)
   const intent = useRef(new IntentKey())
+  const loadRequestRef = useRef(0)
+  const currentTicketNoRef = useRef(ticketNo)
+  const visitGenRef = useRef(0)
+  const mountedRef = useRef(true)
+  currentTicketNoRef.current = ticketNo
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const ticket =
+    ticketState && ticketState.ticketNo === ticketNo && ticketState.sessionKey === currentSessionKey
+      ? ticketState.ticket
+      : null
+  const activeError =
+    errorState && errorState.ticketNo === ticketNo && errorState.sessionKey === currentSessionKey
+      ? errorState
+      : null
 
   const load = useCallback(async () => {
-    setError(null)
+    const reqId = ++loadRequestRef.current
+    const reqTicketNo = ticketNo
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    setErrorState((prev) => (prev?.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey ? null : prev))
     try {
-      setTicket(await getMyTicket(ticketNo))
+      const next = await getMyTicket(reqTicketNo)
+      if (
+        reqId !== loadRequestRef.current
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+      ) {
+        return
+      }
+      setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: next })
+      setErrorState(null)
     } catch (err) {
-      setError(getApiErrorMessage(err, '工单加载失败'))
+      if (
+        reqId !== loadRequestRef.current
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+      ) {
+        return
+      }
+      const status = (err as { response?: { status?: number } })?.response?.status
+      setErrorState({
+        ticketNo: reqTicketNo,
+        sessionKey: reqSessionKey,
+        kind: status === 404 ? 'not_found' : 'error',
+        message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '工单加载失败'),
+      })
     }
   }, [ticketNo])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    visitGenRef.current += 1
+    intent.current.reset()
+    setWithdrawOpen(false)
+    setBusy(false)
+    void load()
+    return () => {
+      visitGenRef.current += 1
+      loadRequestRef.current += 1
+    }
+  }, [load, currentSessionKey])
 
   async function reply(body: string, files: File[]) {
+    const reqTicketNo = ticketNo
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqVisitGen = visitGenRef.current
+    const ownsTicket = () =>
+      mountedRef.current
+      && visitGenRef.current === reqVisitGen
+      && currentTicketNoRef.current === reqTicketNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     try {
-      const key = intent.current.for({ body, files: files.map((f) => [f.name, f.size, f.lastModified]) })
-      setTicket(await replyToTicket(ticketNo, body, files, key))
-      intent.current.reset()
+      const key = intent.current.for({ visitGen: reqVisitGen, ticketNo: reqTicketNo, body, files: files.map((f) => [f.name, f.size, f.lastModified]) })
+      const updated = await replyToTicket(reqTicketNo, body, files, key)
+      if (ownsTicket()) {
+        setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
+        intent.current.reset()
+      }
       return true
     } catch (err) {
-      showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
+      if (ownsTicket()) {
+        showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
+      }
       return false
     }
   }
 
   async function act(run: () => Promise<RequesterTicket>, failure: string) {
+    const reqTicketNo = ticketNo
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqVisitGen = visitGenRef.current
+    const ownsTicket = () =>
+      mountedRef.current
+      && visitGenRef.current === reqVisitGen
+      && currentTicketNoRef.current === reqTicketNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     setBusy(true)
     try {
-      setTicket(await run())
+      const updated = await run()
+      if (ownsTicket()) {
+        setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
+      }
     } catch (err) {
-      showToast(getApiErrorMessage(err, failure), 'error')
-      void load()
+      if (ownsTicket()) {
+        showToast(getApiErrorMessage(err, failure), 'error')
+        void load()
+      }
     } finally {
-      setBusy(false)
+      if (ownsTicket()) setBusy(false)
     }
   }
 
-  if (error) return <div className="card max-w-3xl mx-auto"><ErrorState title="无法打开工单" description={error} onRetry={load} /></div>
-  if (!ticket) return <div className="max-w-3xl mx-auto"><Skeleton className="h-64 rounded-2xl" /></div>
+  if (activeError?.kind === 'not_found') {
+    return (
+      <div className="card max-w-3xl mx-auto" data-testid="support-ticket-not-found">
+        <EmptyState
+          icon={Headset}
+          title="工单不存在或无权查看"
+          description={activeError.message}
+          action={<Link to="/support" className="btn-secondary btn-sm">返回我的工单</Link>}
+        />
+      </div>
+    )
+  }
+  if (activeError) {
+    return (
+      <div className="card max-w-3xl mx-auto">
+        <ErrorState title="无法打开工单" description={activeError.message} onRetry={() => void load()} testId="support-ticket-error" />
+      </div>
+    )
+  }
+  if (!ticket) return <SupportTicketSkeleton />
 
   const closed = ticket.status === 'closed'
   return (

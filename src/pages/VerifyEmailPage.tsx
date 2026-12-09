@@ -1,12 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Loader2, CheckCircle2, XCircle, LogIn } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Loader2, LogIn, XCircle } from 'lucide-react'
 import { getMe, verifyEmail } from '../api/auth'
 import { getApiErrorCode } from '../api/error'
 import { useAuthStore } from '../stores/authStore'
-import { getAuthSessionContext } from '../auth/sessionContext'
+import { getAuthSessionContext, matchesAuthSessionContext } from '../auth/sessionContext'
 
-type Status = 'checking' | 'success' | 'error' | 'login_required'
+type Status = 'checking' | 'success' | 'error' | 'login_required' | 'service_error'
+
+function isTransientVerificationError(error: unknown): boolean {
+  const status = (error as { response?: { status?: number } })?.response?.status
+  return status == null || status >= 500 || status === 429
+}
 
 /**
  * Read a fragment credential exactly once, then remove it before issuing any
@@ -32,10 +37,28 @@ export default function VerifyEmailPage() {
   const isLoggedIn = useAuthStore((state) => state.isLoggedIn)
   const setUser = useAuthStore((state) => state.setUser)
   const [status, setStatus] = useState<Status>('checking')
-  const verificationPromiseRef = useRef<Promise<{ ok: true }> | null>(null)
+  const [rechecking, setRechecking] = useState(false)
+  const [recheckNotice, setRecheckNotice] = useState<string | null>(null)
+  // Stores only a sanitized outcome promise while in flight (never a raw Axios
+  // rejection containing config.data), and clears on settle so the one-time
+  // credential cannot linger in component memory.
+  const verificationOutcomePromiseRef = useRef<Promise<Exclude<Status, 'checking'>> | null>(null)
+  const settledOutcomeRef = useRef<Exclude<Status, 'checking'> | null>(null)
   const tokenRef = useRef<string | null>(null)
   const locationHandledRef = useRef(false)
   const requiresFreshLoginRef = useRef(false)
+  const mountedRef = useRef(true)
+  const recheckRedirectTimerRef = useRef<number | undefined>(undefined)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (recheckRedirectTimerRef.current !== undefined) {
+        window.clearTimeout(recheckRedirectTimerRef.current)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     const verificationAuthContext = getAuthSessionContext(useAuthStore.getState())
@@ -64,26 +87,44 @@ export default function VerifyEmailPage() {
       return
     }
 
-    if (!verificationPromiseRef.current) {
+    if (settledOutcomeRef.current) {
+      setStatus(settledOutcomeRef.current)
+      return
+    }
+
+    if (!verificationOutcomePromiseRef.current) {
       const token = tokenRef.current
       if (!token) {
+        settledOutcomeRef.current = 'error'
         setStatus('error')
         return
       }
       // The raw token is handed directly to the POST and immediately removed
-      // from component refs. It never enters Zustand, browser storage, logs,
-      // analytics, or a URL after this point.
+      // from component refs. The Axios promise is mapped to a primitive outcome
+      // string and dropped on settle so no AxiosError/config.data retains the token.
       tokenRef.current = null
-      verificationPromiseRef.current = verifyEmail(token)
+      const outcomePromise: Promise<Exclude<Status, 'checking'>> = verifyEmail(token)
+        .then((): Exclude<Status, 'checking'> => 'success')
+        .catch((error): Exclude<Status, 'checking'> => {
+          if (getApiErrorCode(error) === 'UNAUTHENTICATED') return 'login_required'
+          if (isTransientVerificationError(error)) return 'service_error'
+          return 'error'
+        })
+        .then((outcome) => {
+          settledOutcomeRef.current = outcome
+          verificationOutcomePromiseRef.current = null
+          return outcome
+        })
+      verificationOutcomePromiseRef.current = outcomePromise
     }
 
     let active = true
     let redirectTimer: number | undefined
 
-    verificationPromiseRef.current
-      .then(() => {
-        if (!active) return
-        setStatus('success')
+    verificationOutcomePromiseRef.current.then((outcome) => {
+      if (!active) return
+      setStatus(outcome)
+      if (outcome === 'success') {
         // Refresh the persisted profile so the verification banner disappears
         // before the next protected action. A transient profile-read failure
         // does not turn a successful, already-claimed verification into UI
@@ -94,11 +135,8 @@ export default function VerifyEmailPage() {
             .catch(() => undefined)
         }
         redirectTimer = window.setTimeout(() => navigate('/profile'), 2500)
-      })
-      .catch((error) => {
-        if (!active) return
-        setStatus(getApiErrorCode(error) === 'UNAUTHENTICATED' ? 'login_required' : 'error')
-      })
+      }
+    })
 
     return () => {
       active = false
@@ -106,17 +144,50 @@ export default function VerifyEmailPage() {
     }
   }, [isLoggedIn, navigate, setUser])
 
+  async function handleRecheckVerification() {
+    if (rechecking) return
+    const ctx = getAuthSessionContext(useAuthStore.getState())
+    if (!ctx) {
+      setStatus('login_required')
+      return
+    }
+    setRechecking(true)
+    setRecheckNotice(null)
+    try {
+      // One-time token is never retained; check server profile to confirm
+      // whether the verification already completed before the network/5xx error.
+      const profile = await getMe()
+      if (!mountedRef.current || !matchesAuthSessionContext(ctx, getAuthSessionContext(useAuthStore.getState()))) return
+      setUser(profile, ctx)
+      if (profile.emailVerified) {
+        setStatus('success')
+        recheckRedirectTimerRef.current = window.setTimeout(() => navigate('/profile'), 2500)
+      } else {
+        setRecheckNotice('当前账号邮箱尚未完成验证，请前往个人中心重新发送验证邮件。')
+      }
+    } catch (error) {
+      if (!mountedRef.current || !matchesAuthSessionContext(ctx, getAuthSessionContext(useAuthStore.getState()))) return
+      if (getApiErrorCode(error) === 'UNAUTHENTICATED') {
+        setStatus('login_required')
+      } else {
+        setRecheckNotice('暂时仍无法查询验证状态，请稍后重试。')
+      }
+    } finally {
+      if (mountedRef.current) setRechecking(false)
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-[60] flex items-start justify-center overflow-x-hidden overflow-y-auto overscroll-y-contain bg-[var(--color-background)] px-4 py-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] fade-in sm:items-center">
       <div className="card my-auto w-full max-w-md shrink-0 text-center backdrop-blur-xl">
         {status === 'checking' && (
-          <>
+          <div role="status" aria-live="polite" aria-label="正在验证邮箱">
             <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)]">
-              <Loader2 className="h-8 w-8 animate-spin text-[var(--color-primary)]" />
+              <Loader2 className="h-8 w-8 animate-spin text-[var(--color-primary)]" aria-hidden="true" />
             </div>
             <h2 className="mb-2 font-heading text-xl font-bold text-[var(--color-text)]">正在验证邮箱…</h2>
-            <p className="text-sm text-[var(--color-text-muted)]" role="status">请勿关闭此页面</p>
-          </>
+            <p className="text-sm text-[var(--color-text-muted)]">请勿关闭此页面</p>
+          </div>
         )}
         {status === 'success' && (
           <>
@@ -143,6 +214,40 @@ export default function VerifyEmailPage() {
               前往登录
             </button>
           </>
+        )}
+        {status === 'service_error' && (
+          <div role="alert" data-testid="verify-email-service-error">
+            <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[var(--color-warning-bg)]">
+              <AlertTriangle className="h-8 w-8 text-[var(--color-warning-accent)]" aria-hidden="true" />
+            </div>
+            <h2 className="mb-2 font-heading text-2xl font-bold text-[var(--color-text)]">暂时无法确认验证结果</h2>
+            <p className="mb-4 text-sm text-[var(--color-text-muted)]">
+              服务或网络暂时不可用，验证请求可能已处理但未收到响应。你可以重新检查当前账号的验证状态。
+            </p>
+            {recheckNotice && (
+              <p className="mb-4 text-sm text-[var(--color-warning-text)]" data-testid="verify-email-recheck-notice">
+                {recheckNotice}
+              </p>
+            )}
+            <div className="flex flex-wrap items-center justify-center gap-3">
+              <button
+                type="button"
+                disabled={rechecking}
+                onClick={() => void handleRecheckVerification()}
+                className="btn-primary min-h-[40px]"
+                data-testid="verify-email-recheck"
+              >
+                {rechecking ? '检查中…' : '重新检查验证状态'}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('/profile')}
+                className="btn-secondary min-h-[40px]"
+              >
+                前往个人中心
+              </button>
+            </div>
+          </div>
         )}
         {status === 'error' && (
           <>

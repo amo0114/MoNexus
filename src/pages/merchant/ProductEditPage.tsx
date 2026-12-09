@@ -36,6 +36,7 @@ import ProductPublicationChecklist from '../../components/catalog/ProductPublica
 import ProductContentSuggestionDialog from '../../components/catalog/ProductContentSuggestionDialog'
 import LivePreviewSandbox, { type LivePreviewOffer, type LivePreviewProductData } from '../../components/merchant/LivePreviewSandbox'
 import EmptyState from '../../components/ui/EmptyState'
+import { Skeleton } from '../../components/ui/Skeleton'
 
 import { pickFileFromInput } from '../../utils/pickFileFromInput'
 
@@ -453,9 +454,16 @@ export default function ProductEditPage({ actor, adapter = catalogApi }: Props) 
 
   if (loading) {
     return (
-      <div className="pb-16 fade-in" data-testid="product-edit-page">
-        <div className="flex items-center gap-2 text-sm text-[var(--color-text-muted)] py-16 justify-center">
-          <Loader2 className="w-4 h-4 animate-spin" /> 正在加载编辑器…
+      <div className="pb-16 fade-in space-y-5" data-testid="product-edit-page" role="status" aria-label="正在加载编辑器">
+        <Skeleton className="h-5 w-16" />
+        <div className="space-y-2">
+          <Skeleton className="h-8 w-44" />
+          <Skeleton className="h-4 w-80 max-w-full" />
+        </div>
+        <div className="card space-y-4">
+          <Skeleton className="h-11 w-full rounded-lg" />
+          <Skeleton className="h-28 w-full rounded-lg" />
+          <Skeleton className="h-11 w-40 rounded-lg" />
         </div>
       </div>
     )

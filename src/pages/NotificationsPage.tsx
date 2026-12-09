@@ -36,18 +36,27 @@ export default function NotificationsPage() {
   // 'disabled': the deployment has notifications switched off (API 404), which
   // is a product state, not an error worth a red toast.
   const [loadError, setLoadError] = useState<null | 'disabled' | 'failed'>(null)
+  const [appendError, setAppendError] = useState<string | null>(null)
   const filterRef = useRef<FilterTab>(filter)
   const itemsFilterRef = useRef<FilterTab>(filter)
   const loadRequestRef = useRef(0)
   const backgroundRequestRef = useRef(0)
+  const backgroundLandedSeqRef = useRef(0)
+  const hasPaginationBoundaryRef = useRef(false)
   filterRef.current = filter
 
   const load = useCallback(async (opts?: { append?: boolean; cursor?: number | null }) => {
     const request = ++loadRequestRef.current
     const requestedFilter = filter
     const append = opts?.append === true
-    if (append) setLoadingMore(true)
-    else setLoading(true)
+    const bgSeqAtStart = backgroundLandedSeqRef.current
+    if (append) {
+      setLoadingMore(true)
+      setAppendError(null)
+    } else {
+      setLoading(true)
+      setAppendError(null)
+    }
     try {
       const category: NotificationCategory | undefined =
         filter === 'all' ? undefined : filter
@@ -59,15 +68,35 @@ export default function NotificationsPage() {
       if (request !== loadRequestRef.current || filterRef.current !== requestedFilter) return
       if (append && itemsFilterRef.current !== requestedFilter) return
       if (!append) itemsFilterRef.current = requestedFilter
-      setItems((prev) => append ? appendUniqueNotifications(prev, data.notifications) : data.notifications)
-      setNextCursor(data.nextCursor)
-      setHasMore(data.hasMore)
+      const realtimeLandedFirst = !append && backgroundLandedSeqRef.current > bgSeqAtStart
+      setItems((prev) => {
+        if (append) return appendUniqueNotifications(prev, data.notifications)
+        // If a realtime first-page refresh already landed after this foreground
+        // fetch started, preserve those newer realtime notifications at the top
+        // instead of overwriting them with an older first-page snapshot.
+        if (realtimeLandedFirst) {
+          return mergeNotificationFirstPage(prev, data.notifications)
+        }
+        return data.notifications
+      })
+      if (!realtimeLandedFirst || !hasPaginationBoundaryRef.current) {
+        setNextCursor(data.nextCursor)
+        setHasMore(data.hasMore)
+        hasPaginationBoundaryRef.current = true
+      }
       setLoadError(null)
     } catch (err) {
       if (request === loadRequestRef.current && filterRef.current === requestedFilter) {
         const disabled = (err as { response?: { status?: number } })?.response?.status === 404
-        if (append) showToast(getApiErrorMessage(err, '加载消息失败'), 'error')
-        else setLoadError(disabled ? 'disabled' : 'failed')
+        if (append) {
+          const message = getApiErrorMessage(err, '加载更多消息失败，请重试')
+          setAppendError(message)
+          showToast(message, 'error')
+        } else if (backgroundLandedSeqRef.current === bgSeqAtStart) {
+          // Only show a full-list error if a newer realtime first-page refresh has
+          // not already succeeded for this filter.
+          setLoadError(disabled ? 'disabled' : 'failed')
+        }
       }
     } finally {
       if (request === loadRequestRef.current) { setLoading(false); setLoadingMore(false) }
@@ -90,8 +119,18 @@ export default function NotificationsPage() {
       if (request !== backgroundRequestRef.current
         || filterRef.current !== requestedFilter
         || itemsFilterRef.current !== requestedFilter) return
+      backgroundLandedSeqRef.current += 1
       setItems((prev) => mergeNotificationFirstPage(data.notifications, prev))
-      // Background refresh must not move the user's pagination boundary.
+      // If realtime landed the initial page for this filter before any foreground
+      // fetch settled, adopt its pagination cursor so "加载更多" remains reachable;
+      // once a boundary exists, never move the user's pagination cursor.
+      if (!hasPaginationBoundaryRef.current) {
+        setNextCursor(data.nextCursor)
+        setHasMore(data.hasMore)
+        hasPaginationBoundaryRef.current = true
+      }
+      setLoadError(null)
+      setLoading(false)
       void refreshNotificationUnread()
     } catch {
       // keep old values; wait for the next calibration/fallback tick
@@ -109,6 +148,8 @@ export default function NotificationsPage() {
     // the ordinary first-page load.
     loadRequestRef.current += 1
     backgroundRequestRef.current += 1
+    backgroundLandedSeqRef.current += 1
+    hasPaginationBoundaryRef.current = false
     filterRef.current = next
     itemsFilterRef.current = next
     setItems([])
@@ -116,6 +157,7 @@ export default function NotificationsPage() {
     setHasMore(false)
     setLoading(true)
     setLoadingMore(false)
+    setAppendError(null)
     setFilter(next)
   }
 
@@ -240,7 +282,12 @@ export default function NotificationsPage() {
       )}
 
       {hasMore && (
-        <div className="mt-4 flex justify-center">
+        <div className="mt-4 flex flex-col items-center gap-2">
+          {appendError && (
+            <p role="alert" data-testid="notifications-append-error" className="text-xs text-[var(--color-danger)]">
+              {appendError}
+            </p>
+          )}
           <button
             type="button"
             onClick={() => void load({ append: true, cursor: nextCursor })}
@@ -248,7 +295,7 @@ export default function NotificationsPage() {
             className="btn-secondary btn-sm"
             data-testid="notifications-load-more"
           >
-            {loadingMore ? '加载中…' : '加载更多'}
+            {loadingMore ? '加载中…' : appendError ? '重试加载更多' : '加载更多'}
           </button>
         </div>
       )}

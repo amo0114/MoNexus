@@ -73,9 +73,17 @@ export default function ProfilePage() {
   const checkingIn = checkinState.busy === 'checkin'
 
   // 会员等级与配置统一加载
-  const [tierData, setTierData] = useState<TierResponse | null>(null)
+  const [tierState, setTierState] = useState<{ sessionKey: string; data: TierResponse } | null>(null)
   const [registry, setRegistry] = useState<any>(null)
   const [tierLoading, setTierLoading] = useState(true)
+  const [tierErrorState, setTierErrorState] = useState<{ sessionKey: string; message: string } | null>(null)
+  const [ordersErrorState, setOrdersErrorState] = useState<{ sessionKey: string; message: string } | null>(null)
+  const tierData =
+    currentSessionKey !== null && tierState?.sessionKey === currentSessionKey ? tierState.data : null
+  const tierError =
+    currentSessionKey !== null && tierErrorState?.sessionKey === currentSessionKey ? tierErrorState.message : null
+  const ordersError =
+    currentSessionKey !== null && ordersErrorState?.sessionKey === currentSessionKey ? ordersErrorState.message : null
   const effectiveTier = tierData?.tier ?? 'bronze'
 
   const [selectedOrderState, setSelectedOrderState] = useState<{
@@ -89,6 +97,8 @@ export default function ProfilePage() {
   const [listsLoading, setListsLoading] = useState(true)
   const [loggingOut, setLoggingOut] = useState(false)
   const orderDetailRequestRef = useRef(0)
+  const ordersRequestRef = useRef(0)
+  const tierRequestRef = useRef(0)
 
   const orders =
     currentSessionKey !== null && ordersState?.sessionKey === currentSessionKey
@@ -116,42 +126,76 @@ export default function ProfilePage() {
     setSearchParams({ tab: newTab }, { replace: true })
   }
 
+  const loadProfileOrders = useCallback(async (requestSessionKey: string) => {
+    const reqId = ++ordersRequestRef.current
+    const owns = () =>
+      reqId === ordersRequestRef.current
+      && getAuthSessionScopeKey(useAuthStore.getState()) === requestSessionKey
+    setListsLoading(true)
+    setOrdersErrorState((prev) => (prev?.sessionKey === requestSessionKey ? null : prev))
+    try {
+      const items = await getOrders()
+      if (!owns()) return
+      setOrdersState({ sessionKey: requestSessionKey, items })
+      setOrdersErrorState(null)
+    } catch (err) {
+      if (!owns()) return
+      setOrdersErrorState({
+        sessionKey: requestSessionKey,
+        message: getApiErrorMessage(err, '加载订单失败，请重试'),
+      })
+    } finally {
+      if (owns()) setListsLoading(false)
+    }
+  }, [])
+
+  const loadProfileTier = useCallback(async (requestSessionKey: string) => {
+    const reqId = ++tierRequestRef.current
+    const owns = () =>
+      reqId === tierRequestRef.current
+      && getAuthSessionScopeKey(useAuthStore.getState()) === requestSessionKey
+    setTierLoading(true)
+    setTierErrorState((prev) => (prev?.sessionKey === requestSessionKey ? null : prev))
+    try {
+      const [tierRes, regRes] = await Promise.allSettled([getMemberTier(), getConfigRegistry()])
+      if (!owns()) return
+      if (regRes.status === 'fulfilled') setRegistry(regRes.value)
+      if (tierRes.status === 'fulfilled') {
+        setTierState({ sessionKey: requestSessionKey, data: tierRes.value })
+        setTierErrorState(null)
+      } else {
+        setTierErrorState({
+          sessionKey: requestSessionKey,
+          message: getApiErrorMessage(tierRes.reason, '暂时无法获取会员等级信息'),
+        })
+      }
+    } finally {
+      if (owns()) setTierLoading(false)
+    }
+  }, [])
+
   useEffect(() => {
     orderDetailRequestRef.current += 1
+    ordersRequestRef.current += 1
+    tierRequestRef.current += 1
     setSelectedOrderState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
     setLoadingOrderState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
     setOrdersState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
+    setOrdersErrorState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
+    setTierState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
+    setTierErrorState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
     if (!currentSessionKey) {
       setListsLoading(false)
       setTierLoading(false)
       return
     }
-    let cancelled = false
-    const requestSessionKey = currentSessionKey
-    setListsLoading(true)
-    setTierLoading(true)
-    const isSameSession = () =>
-      !cancelled && getAuthSessionScopeKey(useAuthStore.getState()) === requestSessionKey
-    Promise.allSettled([
-      getOrders().then((items) => {
-        if (isSameSession()) setOrdersState({ sessionKey: requestSessionKey, items })
-      }),
-      getMemberTier().then((tier) => {
-        if (isSameSession()) setTierData(tier)
-      }),
-      getConfigRegistry().then((reg) => {
-        if (isSameSession()) setRegistry(reg)
-      }),
-    ]).finally(() => {
-      if (isSameSession()) {
-        setListsLoading(false)
-        setTierLoading(false)
-      }
-    })
+    void loadProfileOrders(currentSessionKey)
+    void loadProfileTier(currentSessionKey)
     return () => {
-      cancelled = true
+      ordersRequestRef.current += 1
+      tierRequestRef.current += 1
     }
-  }, [currentSessionKey])
+  }, [currentSessionKey, loadProfileOrders, loadProfileTier])
 
   const loadHistory = useCallback(async () => {
     if (!currentSessionKey
@@ -465,6 +509,8 @@ export default function ProfilePage() {
         <ProfileOrdersPanel
           orders={orders}
           listsLoading={listsLoading}
+          error={ordersError}
+          onRetry={currentSessionKey ? () => void loadProfileOrders(currentSessionKey) : undefined}
           orderFilter={orderFilter}
           onOrderFilterChange={setOrderFilter}
           loadingOrderId={loadingOrderId}
@@ -476,7 +522,13 @@ export default function ProfilePage() {
       {activeTab === 'assets' && (
         <div className="grid gap-5 lg:grid-cols-2">
           {/* 会员等级卡片 */}
-          <MemberTierCard tierData={tierData} registry={registry} loading={tierLoading} />
+          <MemberTierCard
+            tierData={tierData}
+            registry={registry}
+            loading={tierLoading}
+            error={tierError}
+            onRetry={currentSessionKey ? () => void loadProfileTier(currentSessionKey) : undefined}
+          />
 
           {/* 邀请返佣卡片 */}
           <InviteCard />

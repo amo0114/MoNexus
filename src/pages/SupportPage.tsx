@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Headset, Plus } from 'lucide-react'
 import { listMyTickets } from '../api/support'
@@ -18,17 +18,25 @@ export default function SupportPage() {
   const [page, setPage] = useState(1)
   const [data, setData] = useState<Page<TicketSummary> | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const requestRef = useRef(0)
 
   const load = useCallback(async () => {
+    const reqId = ++requestRef.current
     setError(null)
     try {
-      setData(await listMyTickets({ status: filter, page, pageSize: PAGE_SIZE }))
+      const next = await listMyTickets({ status: filter, page, pageSize: PAGE_SIZE })
+      if (reqId !== requestRef.current) return
+      setData(next)
     } catch (err) {
+      if (reqId !== requestRef.current) return
       setError(getApiErrorMessage(err, '工单加载失败'))
     }
   }, [filter, page])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => { requestRef.current += 1 }
+  }, [load])
 
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
 
@@ -52,7 +60,9 @@ export default function SupportPage() {
       {error ? (
         <div className="card"><ErrorState title="工单加载失败" description={error} onRetry={load} /></div>
       ) : !data ? (
-        <div className="flex flex-col gap-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}</div>
+        <div className="flex flex-col gap-3" role="status" aria-label="正在加载工单">
+          {[0, 1, 2].map((i) => <Skeleton key={i} className="h-20 rounded-2xl" />)}
+        </div>
       ) : data.items.length === 0 ? (
         <div className="card">
           <EmptyState icon={Headset} title="暂无工单" description="账号、充值、积分或订单遇到问题时，可以在这里联系平台。" />

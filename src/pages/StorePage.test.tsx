@@ -342,3 +342,72 @@ describe('StorePage list options', () => {
     expect(apiGet.mock.calls.filter(([url]) => url === '/storefront/candidates')).toHaveLength(1)
   })
 })
+
+describe('StorePage error states and retry', () => {
+  it('shows retryable ErrorState instead of empty state when initial load fails', async () => {
+    let attempts = 0
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-10-25T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        attempts += 1
+        if (attempts === 1) return Promise.reject(new Error('network down'))
+        return Promise.resolve({ data: { items: [GUEST_PRODUCT], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected api.get url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('store-load-error', {}, { timeout: 3000 })
+    expect(screen.getByText('商品加载失败')).toBeInTheDocument()
+    expect(screen.queryByText('暂无商品')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    await screen.findByTestId('store-product-card-201', {}, { timeout: 3000 })
+    expect(screen.queryByTestId('store-load-error')).not.toBeInTheDocument()
+  })
+
+  it('preserves loaded products and provides inline retry when appending next page fails', async () => {
+    const page2Product = makeProduct(202, '第二页商品')
+    let failPage2 = true
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-10-25T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (!config?.params?.cursor) {
+          return Promise.resolve({ data: { items: [GUEST_PRODUCT], nextCursor: 'cursor-2', hasMore: true } })
+        }
+        if (failPage2) return Promise.reject(new Error('timeout'))
+        return Promise.resolve({ data: { items: [page2Product], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected api.get url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('store-product-card-201', {}, { timeout: 3000 })
+    if (!screen.queryByTestId('store-load-more-error')) {
+      fireEvent.click(screen.getByTestId('store-load-more'))
+    }
+
+    await screen.findByTestId('store-load-more-error', {}, { timeout: 3000 })
+    expect(screen.getByTestId('store-product-card-201')).toBeInTheDocument()
+    expect(screen.getByTestId('store-load-more')).toHaveTextContent('重试加载更多')
+
+    failPage2 = false
+    fireEvent.click(screen.getByTestId('store-load-more'))
+    await screen.findByTestId('store-product-card-202', {}, { timeout: 3000 })
+    expect(screen.queryByTestId('store-load-more-error')).not.toBeInTheDocument()
+  })
+})

@@ -2,10 +2,13 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { PASSWORD_MIN_LENGTH, PASSWORD_RULE_HINT } from '../lib/passwordPolicy'
+import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
+import { useAuthStore } from '../stores/authStore'
 
-const { getRegistrationStatus, loginWithPassword } = vi.hoisted(() => ({
+const { getRegistrationStatus, loginWithPassword, getMeWithAccessToken } = vi.hoisted(() => ({
   getRegistrationStatus: vi.fn(),
   loginWithPassword: vi.fn(),
+  getMeWithAccessToken: vi.fn(),
 }))
 
 vi.mock('../api/auth', async (importOriginal) => {
@@ -14,6 +17,7 @@ vi.mock('../api/auth', async (importOriginal) => {
     ...actual,
     getRegistrationStatus,
     loginWithPassword,
+    getMeWithAccessToken,
   }
 })
 
@@ -22,6 +26,8 @@ import LoginPage from './LoginPage'
 describe('LoginPage password input', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
+    useAuthStore.setState(useAuthStore.getInitialState())
     getRegistrationStatus.mockResolvedValue({
       registrationEnabled: true,
       registrationAvailable: true,
@@ -92,5 +98,76 @@ describe('LoginPage password input', () => {
     expect(await screen.findByText('appeal:tok')).toBeInTheDocument()
     expect(window.localStorage.getItem('tok')).toBeNull()
     expect(JSON.stringify({ ...window.sessionStorage })).not.toContain('tok')
+  })
+
+  it('navigates back to a valid protected route from location.state.returnTo after login', async () => {
+    const tokenPayload = btoa(JSON.stringify({ userId: 7, sid: 'sid-1', role: 'user', exp: 4102444800 })).replace(/=+$/, '')
+    const accessToken = `h.${tokenPayload}.s`
+    loginWithPassword.mockImplementation(async (_creds, _epoch, onAuthenticated) => {
+      await onAuthenticated(accessToken, beginPendingAuthSessionCommit(accessToken))
+      return { accessToken }
+    })
+    getMeWithAccessToken.mockResolvedValue({
+      id: 7,
+      email: 'buyer@test.local',
+      role: 'user',
+      status: 'active',
+      points: 100,
+      merchant: null,
+    })
+
+    function OrdersProbe() {
+      const loc = useLocation()
+      return <p data-testid="landed">{`${loc.pathname}${loc.search}`}</p>
+    }
+
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/login', state: { returnTo: '/orders?tab=active' } }]}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/orders" element={<OrdersProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(getRegistrationStatus).toHaveBeenCalledTimes(1))
+    fireEvent.change(screen.getByLabelText('邮箱地址'), { target: { value: 'buyer@test.local' } })
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'pass123' } })
+    fireEvent.submit(screen.getByLabelText('密码').closest('form')!)
+
+    expect(await screen.findByTestId('landed')).toHaveTextContent('/orders?tab=active')
+  })
+
+  it('falls back to / when location.state.returnTo is untrusted or off-site', async () => {
+    const tokenPayload = btoa(JSON.stringify({ userId: 8, sid: 'sid-2', role: 'user', exp: 4102444800 })).replace(/=+$/, '')
+    const accessToken = `h.${tokenPayload}.s`
+    loginWithPassword.mockImplementation(async (_creds, _epoch, onAuthenticated) => {
+      await onAuthenticated(accessToken, beginPendingAuthSessionCommit(accessToken))
+      return { accessToken }
+    })
+    getMeWithAccessToken.mockResolvedValue({
+      id: 8,
+      email: 'buyer2@test.local',
+      role: 'user',
+      status: 'active',
+      points: 100,
+      merchant: null,
+    })
+
+    render(
+      <MemoryRouter initialEntries={[{ pathname: '/login', state: { returnTo: 'https://evil.example/orders' } }]}>
+        <Routes>
+          <Route path="/login" element={<LoginPage />} />
+          <Route path="/" element={<p data-testid="home-landed">storefront</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(getRegistrationStatus).toHaveBeenCalledTimes(1))
+    fireEvent.change(screen.getByLabelText('邮箱地址'), { target: { value: 'buyer2@test.local' } })
+    fireEvent.change(screen.getByLabelText('密码'), { target: { value: 'pass123' } })
+    fireEvent.submit(screen.getByLabelText('密码').closest('form')!)
+
+    expect(await screen.findByTestId('home-landed')).toHaveTextContent('storefront')
   })
 })

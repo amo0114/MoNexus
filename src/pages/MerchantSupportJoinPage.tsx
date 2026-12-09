@@ -1,35 +1,110 @@
-import { useState } from 'react'
-import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Loader2, UserPlus } from 'lucide-react'
 import { joinShop } from '../api/merchantSupport'
 import { fetchMeWithRoleHealing } from '../api/auth'
 import { getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
-import { getAuthSessionContext } from '../auth/sessionContext'
+import { getAuthSessionContext, getAuthSessionScopeKey } from '../auth/sessionContext'
+import {
+  clearMerchantSupportInviteToken,
+  isMerchantSupportInviteToken,
+  readMerchantSupportInviteHandoff,
+} from '../utils/merchantSupportInviteHandoff'
 
 /** Accepting a staff invite is an explicit click; opening the link alone changes nothing. */
 export default function MerchantSupportJoinPage() {
   const [params] = useSearchParams()
+  const location = useLocation()
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
-  const token = params.get('token') ?? ''
+  const sessionScope = useAuthStore(getAuthSessionScopeKey)
+
+  const urlToken = params.get('token')
+  const handoffId = typeof (location.state as { inviteHandoffId?: unknown } | null)?.inviteHandoffId === 'string'
+    ? (location.state as { inviteHandoffId: string }).inviteHandoffId
+    : null
+
+  const handoffLookup = urlToken === null
+    ? readMerchantSupportInviteHandoff(handoffId, { sessionScope })
+    : null
+
+  const activeToken = urlToken !== null
+    ? urlToken
+    : handoffLookup?.status === 'ready'
+      ? handoffLookup.token
+      : ''
+
+  const initialError = urlToken !== null
+    ? (isMerchantSupportInviteToken(urlToken) ? null : '邀请链接无效')
+    : handoffLookup?.status === 'ready'
+      ? null
+      : handoffLookup?.status === 'expired'
+        ? '邀请链接已过期，请重新打开邀请链接'
+        : '请重新打开邀请链接'
+
   const [joining, setJoining] = useState(false)
-  const [error, setError] = useState<string | null>(/^[0-9a-f]{64}$/.test(token) ? null : '邀请链接无效')
+  const [submitError, setSubmitError] = useState<string | null>(null)
+  const joinAttemptRef = useRef(0)
+
+  // Invalidate any in-flight join request and reset transient state when invite or session changes.
+  useEffect(() => {
+    joinAttemptRef.current += 1
+    setSubmitError(null)
+    setJoining(false)
+    return () => {
+      joinAttemptRef.current += 1
+    }
+  }, [urlToken, handoffId, location.key, sessionScope])
+
+  const error = submitError ?? initialError
 
   async function join() {
+    let tokenToSubmit = activeToken
+    if (urlToken === null) {
+      const fresh = readMerchantSupportInviteHandoff(handoffId, { sessionScope })
+      if (fresh.status !== 'ready') {
+        setSubmitError(fresh.status === 'expired' ? '邀请链接已过期，请重新打开邀请链接' : '请重新打开邀请链接')
+        return
+      }
+      tokenToSubmit = fresh.token
+    } else if (!isMerchantSupportInviteToken(tokenToSubmit)) {
+      setSubmitError('邀请链接无效')
+      return
+    }
+
+    const attempt = ++joinAttemptRef.current
+    const expectedScope = sessionScope
+    const stillOwnsAttempt = () =>
+      joinAttemptRef.current === attempt
+      && getAuthSessionScopeKey(useAuthStore.getState()) === expectedScope
+
     setJoining(true)
+    setSubmitError(null)
     try {
-      const shop = await joinShop(token)
+      const shop = await joinShop(tokenToSubmit)
+      if (handoffId) clearMerchantSupportInviteToken(handoffId)
+      if (!stillOwnsAttempt()) return
       // Refresh the profile so the staff entry appears in the menus right away.
       const context = getAuthSessionContext(useAuthStore.getState())
-      if (context) await fetchMeWithRoleHealing().then((me) => useAuthStore.getState().setUser(me, context)).catch(() => undefined)
+      if (context) {
+        await fetchMeWithRoleHealing()
+          .then((me) => {
+            if (stillOwnsAttempt()) useAuthStore.getState().setUser(me, context)
+          })
+          .catch(() => undefined)
+      }
+      if (!stillOwnsAttempt()) return
       showToast(`已加入「${shop.merchantName}」的客服团队`, 'success')
       navigate('/merchant-support', { replace: true })
     } catch (err) {
-      setError(getApiErrorMessage(err, '加入失败'))
+      if (!stillOwnsAttempt()) return
+      setSubmitError(getApiErrorMessage(err, '加入失败'))
     } finally {
-      setJoining(false)
+      if (stillOwnsAttempt()) {
+        setJoining(false)
+      }
     }
   }
 

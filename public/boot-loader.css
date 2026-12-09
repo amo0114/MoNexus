@@ -1,0 +1,206 @@
+/* Static cold-start boot overlay (strict CSP-safe, 4-theme synced with theme-boot.js) */
+:root {
+  --boot-bg: #F8FAFC;
+  --boot-surface: #FFFFFF;
+  --boot-text: #1E293B;
+  --boot-muted: #64748B;
+  --boot-border: #E2E8F0;
+  --boot-accent: #4F46E5;
+  --boot-on-accent: #FFFFFF;
+  --boot-mark: url('/brand/ledger-knot/mark-light.png');
+}
+
+html[data-theme="ink"] {
+  --boot-bg: #EEF0EE;
+  --boot-surface: #F7F8F7;
+  --boot-text: #181A18;
+  --boot-muted: #5A605A;
+  --boot-border: #D5DBD5;
+  --boot-accent: #181A18;
+  --boot-on-accent: #FFFFFF;
+  --boot-mark: url('/brand/ledger-knot/mark-black.png');
+}
+
+html.dark {
+  --boot-bg: #0A0A14;
+  --boot-surface: #131325;
+  --boot-text: #F1F5F9;
+  --boot-muted: #94A3B8;
+  --boot-border: #252542;
+  --boot-accent: #818CF8;
+  --boot-on-accent: #0A0A14;
+  --boot-mark: url('/brand/ledger-knot/mark-dark.png');
+}
+
+html[data-theme="soft"] {
+  --boot-bg: #FFF8EC;
+  --boot-surface: #FFFDF8;
+  --boot-text: #451A03;
+  --boot-muted: #92400E;
+  --boot-border: #FDE68A;
+  --boot-accent: #B45309;
+  --boot-on-accent: #FFFFFF;
+  --boot-mark: url('/brand/ledger-knot/mark-soft.png');
+}
+
+html,
+body {
+  background-color: var(--boot-bg);
+}
+
+#app-boot {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background-color: var(--boot-bg);
+  color: var(--boot-text);
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', 'HarmonyOS Sans SC', 'Microsoft YaHei', sans-serif;
+  opacity: 1;
+  transition: opacity 120ms ease-out;
+}
+
+#app-boot[data-boot-dismissing="true"] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#app-boot .boot-content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.875rem;
+  max-width: 20rem;
+  width: 100%;
+  text-align: center;
+  opacity: 0;
+  animation: monexus-boot-reveal 180ms ease-out 180ms forwards;
+}
+
+#app-boot[data-boot-state="slow"] .boot-content,
+#app-boot[data-boot-state="failed"] .boot-content {
+  opacity: 1;
+  animation: none;
+}
+
+#app-boot .boot-mark {
+  width: 48px;
+  height: 48px;
+  background-image: var(--boot-mark);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: contain;
+  user-select: none;
+}
+
+#app-boot .boot-spinner {
+  width: 20px;
+  height: 20px;
+  border-radius: 9999px;
+  border: 2px solid var(--boot-border);
+  border-top-color: var(--boot-accent);
+  animation: monexus-boot-spin 750ms linear infinite;
+}
+
+#app-boot[data-boot-state="failed"] .boot-spinner {
+  display: none;
+}
+
+#app-boot .boot-text {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.5;
+  color: var(--boot-muted);
+}
+
+#app-boot .boot-error {
+  display: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 1.25rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--boot-border);
+  background-color: var(--boot-surface);
+  width: 100%;
+}
+
+#app-boot[data-boot-state="failed"] .boot-error {
+  display: flex;
+}
+
+#app-boot[data-boot-state="failed"] .boot-loading-copy {
+  display: none;
+}
+
+#app-boot .boot-error-title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--boot-text);
+}
+
+#app-boot .boot-reload-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 0 1.25rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--boot-border);
+  background-color: var(--boot-accent);
+  color: var(--boot-on-accent);
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.boot-noscript {
+  position: fixed;
+  inset: 0;
+  z-index: 10000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  background-color: var(--boot-bg);
+  color: var(--boot-text);
+  text-align: center;
+  font-family: -apple-system, BlinkMacSystemFont, 'PingFang SC', sans-serif;
+}
+
+@keyframes monexus-boot-reveal {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes monexus-boot-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #app-boot {
+    transition: none;
+  }
+  #app-boot .boot-content {
+    animation: monexus-boot-reveal 0ms linear 180ms forwards;
+  }
+  #app-boot .boot-spinner {
+    animation: none;
+    border-color: var(--boot-accent);
+    opacity: 0.5;
+  }
+}

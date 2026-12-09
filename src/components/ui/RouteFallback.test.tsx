@@ -22,11 +22,18 @@ describe('routeFallbackKind', () => {
     ['/merchant/workbench', 'workspace'],
     ['/merchant/promotions', 'workspace'],
     ['/merchant/orders', 'workspace'],
+    ['/merchant/orders/123', 'workspace'],
+    ['/merchant/category-applications', 'workspace'],
+    ['/merchant/does-not-exist', 'page'],
+    ['/admin/does-not-exist', 'page'],
+    ['/support/TKT-1', 'page'],
+    ['/merchant-support', 'list'],
     ['/some-future-page', 'page'],
     ['/product/42/extra', 'page'],
     ['/administrator', 'page'],
-    // React Router matches these too (case-insensitive, extra slashes), so must the fallback.
+    // React Router matches these too (case-insensitive, extra slashes, percent-encoded), so must the fallback.
     ['/PRODUCT/42', 'product'],
+    ['/pr%6Fduct/42', 'product'],
     ['/product/42/', 'product'],
     ['/product/42//', 'product'],
     ['/Orders', 'list'],
@@ -100,7 +107,7 @@ describe('RouteFallback', () => {
     expect(screen.getAllByTestId('route-fallback-row')).toHaveLength(4)
   })
 
-  it('aligns workspace sidebar breakpoints for admin (xl/w-56) vs merchant (md/w-64)', () => {
+  it('aligns workspace sidebar breakpoints for admin (xl/w-56) vs merchant (lg/w-56)', () => {
     const admin = renderAt('/admin')
     const adminNav = screen.getByTestId('route-fallback-nav')
     expect(adminNav.className).toContain('xl:block')
@@ -109,8 +116,21 @@ describe('RouteFallback', () => {
 
     renderAt('/merchant/dashboard')
     const merchantNav = screen.getByTestId('route-fallback-nav')
-    expect(merchantNav.className).toContain('md:block')
-    expect(merchantNav.className).toContain('w-64')
+    expect(merchantNav.className).toContain('lg:block')
+    expect(merchantNav.className).toContain('w-56')
+  })
+
+  it('renders dedicated contour placeholders for profile, leaderboard and support ticket routes', () => {
+    const p = renderAt('/profile')
+    expect(screen.getByTestId('profile-fallback')).toBeInTheDocument()
+    p.unmount()
+
+    const lb = renderAt('/leaderboard')
+    expect(screen.getByTestId('leaderboard-fallback')).toBeInTheDocument()
+    lb.unmount()
+
+    renderAt('/support/TKT-99')
+    expect(screen.getByTestId('support-ticket-fallback')).toBeInTheDocument()
   })
 
   it('aligns product detail offers skeleton to 2-col mid / 3-col xl grid', () => {
