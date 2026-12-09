@@ -3,11 +3,11 @@
 - Spec / 契约: `openspec/changes/frontend-loading-and-fallback-states/`（`openspec validate frontend-loading-and-fallback-states --strict` 通过，exit 0）
 - 审查记录:
   - P0 独立审查（GPT `codex/gpt-6.2-sol`）：三轮复核后通过（`50055198` 全部 P0/P1/P2 findings 关闭）
-  - P1 独立审查（GPT `codex/gpt-6.2-sol`）：`4cb28bbb` 仅余 1 条 P1（`theme-boot.js` 404/陈旧缓存时主样式未激活），已在 `0281d72b` 修复并经生产 `dist/` Chromium 实测验证；待随本轮终审一并复核
-  - P2 独立审查：待本轮终审（审查范围 `4cb28bbb..HEAD`）
+  - P1 独立审查（GPT `codex/gpt-6.2-sol`）：`4cb28bbb` 余 1 条 P1，经 `0281d72b` 与 `b033337d`（修复主 CSS 提前 404/中断产生空或受污染 `CSSStyleSheet` 时序）闭环，待本轮终审复核
+  - P2 独立审查（GPT `codex/gpt-6.2-sol`）：`4cb28bbb..e684eb06` 检出 7 条 P1 与 1 条 P2，全部已在 `b033337d` 修复并补齐回归测试；待本轮复审确认闭环（范围 `e684eb06..HEAD`）
 - 写入负责人: Antigravity 主 Agent（更新时间 2026-12-09）
 - 分支 / worktree: `feat/frontend-loading-and-fallback-states` / `/root/projects/MoNexus-new`
-- Base: `origin/develop@4c6d086a`；已验证 revision: `b96ad42dd182205c129ce41ec0fd757818868984`（工作区干净）
+- Base: `origin/develop@4c6d086a`；已验证 revision: `b033337d3e4d93d3e252e53de2ce6ed13fd1dbeb`（工作区干净）
 - 隔离资源: 无测试库与外部容器变更；仅本地前端构建、Vitest 与临时静态 `dist/` Chromium 冒烟进程（运行完即关闭）
 
 ## 已完成（附证据）
@@ -19,6 +19,11 @@
   - 4.1 商城首屏/追加错误重试（保留已加载商品与并发 epoch 保护）、通知追加失败就地重试、榜单手动刷新保留快照与截止时间；新增 `StorePage.test.tsx` / `LeaderboardPage.test.tsx` / `NotificationsPage.test.tsx` 用例
   - 4.2 个人中心订单/会员等级独立分区重试与骨架屏、充值配置与充值历史错误重试（不再误报空态）、工单列表与详情骨架/404 区分/工单与会话防竞态、商家客服工作台自检重试与 `StaffSheet`/`ConversationSheet` 报错不再卡死 Spinner；扩展对应单测
   - 4.3 商家经营数据分块报错重试、待办/评价/编辑页/创建向导/推广中心替换整区裸 Spinner 为骨架屏与可重试错误态、`AdminPage`/`OptionalFulfillmentPanel`/`Layout` 消除 `Suspense fallback={null}`、`LegalDocumentPage` 按 slug 渲染期隔离防切换串文并支持重试、`VerifyEmailPage`/`BanAppealPage` 补齐可访问状态标签与瞬态错误重试；新增 `LegalDocumentPage.test.tsx`
+
+- **审查闭环修复（P1 尾项 + P2 全部 8 条 finding）** — `b033337d`
+  - 修复主 CSS 早 404（0 规则空表）与早连接中断（同源 `SecurityError` 不透明表）时 `whenAppCssReady` / `theme-boot.js` 误激活问题，并通过生产 `dist/` Chromium 实测 5 个冷启动场景
+  - 修复 `MerchantSupportPage`（`ConversationSheet` `reply`/`act` 绑定目标 `ticketNo` 与会话、筛选切换渲染期隔离、`StaffSheet` 快照保留与内联刷新重试条）、`SupportTicketPage`（`reply`/`act` 绑定 `ticketNo` 与挂载归属）、`NotificationsPage`（筛选切换后首屏与实时刷新乱序合并保活）、`Dashboard.tsx`（`fetchTimeseries` 失败同步遮蔽 `TopProducts`/`StatusBreakdown` 误导空态与零值）、`VerifyEmailPage.tsx`（5xx/429/断网进入 `service_error` 并通过 `getMe()` 复核，严守一次性凭据契约）
+  - 新增/扩展 6 组回归单测（`bootLoader.test.ts`、`MerchantSupportPage.test.tsx`、`SupportTicketPage.test.tsx`、`NotificationsPage.test.tsx`、`Dashboard.test.tsx`、`VerifyEmailPage.test.tsx`）
 
 ## 待完成
 
@@ -41,14 +46,15 @@
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `npm test`（Vitest 全量：277 files, 2262 tests） | 0（277/277 files, 2262/2262 tests） | `b96ad42d` |
-| `npm run check:architecture` | 0 | `b96ad42d` |
-| `npm run test:architecture` | 0（22/22） | `b96ad42d` |
-| `npm run check:migrations` | 0（2/2） | `b96ad42d` |
-| `npm run check:nginx` | 0 | `b96ad42d` |
-| `npm run build`（`tsc -b && vite build`） | 0 | `b96ad42d` |
-| `openspec validate frontend-loading-and-fallback-states --strict` | 0 | `b96ad42d` |
-| 生产 `dist/` Chromium 冒烟脚本（缺失/旧版 `theme-boot.js` 激活主 CSS、访客 404、四主题冷启动品牌标、`reduced-motion`） | 0 | `b96ad42d` |
+| `npm test`（Vitest 全量：279 files, 2270 tests） | 0（279/279 files, 2270/2270 tests） | `b033337d` |
+| `npm test -- src/lib/bootLoader.test.ts`（含早 404 空表与早中断同源 `SecurityError` 用例） | 0（6/6） | `b033337d` |
+| `npm run check:architecture` | 0 | `b033337d` |
+| `npm run test:architecture` | 0（22/22） | `b033337d` |
+| `npm run check:migrations` | 0（2/2） | `b033337d` |
+| `npm run check:nginx` | 0 | `b033337d` |
+| `npm run build`（`tsc -b && vite build`） | 0 | `b033337d` |
+| `openspec validate frontend-loading-and-fallback-states --strict` | 0 | `b033337d` |
+| 生产 `dist/` Chromium 冒烟脚本（缺失/旧版 `theme-boot.js` 正常激活 + 早 CSS 404/中断保持失败态、访客 404、四主题冷启动品牌标、`reduced-motion`） | 0 | `b033337d` |
 
 ## 未运行 / 无法验证
 
