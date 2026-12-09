@@ -160,7 +160,7 @@ export default function MerchantDashboardPage() {
     loadData()
   }, [activeTab, focusedOrderId, invalidOrderId, productPage, orderPage, orderStatusFilter, orderSortBooking, productSearchDebounced, productStatusFilter, productTypeFilter, productModeFilter, productLowStockOnly])
 
-  async function loadData(opts?: { background?: boolean }) {
+  async function loadData(opts?: { background?: boolean; preserveSnapshot?: boolean }) {
     const coordinator = loadCoordinatorRef.current
     const generation = coordinator.begin(opts?.background ? 'background' : 'foreground')
     const snapshot = {
@@ -178,7 +178,7 @@ export default function MerchantDashboardPage() {
     }
     const isCurrent = () => coordinator.isLatest(generation)
     if (!opts?.background || coordinator.ownsLoading(generation)) setLoading(true)
-    if (!opts?.background && snapshot.focusedOrderId) { setOrders([]); setOrderTotal(0) }
+    if (!opts?.background && !opts?.preserveSnapshot && snapshot.focusedOrderId) { setOrders([]); setOrderTotal(0) }
     try {
       if (snapshot.tab === 'dashboard') {
         const data = await getMerchantStats()
@@ -747,7 +747,7 @@ export default function MerchantDashboardPage() {
                         className="btn-secondary btn-sm text-xs inline-flex items-center gap-1.5 shrink-0"
                         onClick={() => {
                           setFocusedOrderError(null)
-                          void loadData()
+                          void loadData({ preserveSnapshot: true })
                         }}
                       >
                         <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />

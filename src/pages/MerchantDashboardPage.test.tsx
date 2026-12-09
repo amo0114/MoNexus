@@ -882,13 +882,14 @@ describe('merchant order action completions', () => {
     expect(await screen.findByText('订单不存在或已无权查看')).toBeInTheDocument()
     first.unmount()
 
+    const retryDeferred = createDeferred<MerchantOrder>()
     merchantApi.getMerchantOrderDetail
       .mockResolvedValueOnce(pendingOrder())
       .mockRejectedValueOnce({
         isAxiosError: true,
         response: { status: 500, data: { error: { message: '刷新超时' } } },
       })
-      .mockResolvedValueOnce(pendingOrder())
+      .mockReturnValueOnce(retryDeferred.promise)
 
     render(
       <MemoryRouter initialEntries={['/merchant/orders/77']}>
@@ -906,7 +907,13 @@ describe('merchant order action completions', () => {
     expect(await screen.findByTestId('merchant-order-refresh-error', {}, { timeout: 2000 })).toBeInTheDocument()
     expect(screen.getByTestId('merchant-start-order-77')).toBeInTheDocument()
 
+    // Manual retry preserves the loaded snapshot while in flight
     fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    expect(screen.getByTestId('merchant-start-order-77')).toBeInTheDocument()
+
+    await act(async () => {
+      retryDeferred.resolve(pendingOrder())
+    })
     await waitFor(() => expect(screen.queryByTestId('merchant-order-refresh-error')).not.toBeInTheDocument())
     expect(screen.getByTestId('merchant-start-order-77')).toBeInTheDocument()
   })

@@ -58,6 +58,8 @@ describe('parseSafeProtectedReturnTo & buildProtectedReturnTo', () => {
     expect(parseSafeProtectedReturnTo('/merchant-support?ticket=TKT-9')).toBe('/merchant-support?ticket=TKT-9')
     expect(parseSafeProtectedReturnTo('/merchant/orders/123')).toBe('/merchant/orders/123')
     expect(parseSafeProtectedReturnTo('/merchant/workbench?view=urgent')).toBe('/merchant/workbench?view=urgent')
+    expect(parseSafeProtectedReturnTo('/merchant/apply?view=status')).toBe('/merchant/apply?view=status')
+    expect(parseSafeProtectedReturnTo('/merchant/promotions?view=records')).toBe('/merchant/promotions?view=records')
     expect(parseSafeProtectedReturnTo('/merchant/reviews?focus=9')).toBe('/merchant/reviews?focus=9')
     expect(parseSafeProtectedReturnTo('/merchant?availabilityProductId=8&offerId=3&inventoryLog=42')).toBe(
       '/merchant?availabilityProductId=8&offerId=3&inventoryLog=42',

@@ -35,6 +35,14 @@ function isSensitiveObjectKey(key: string): boolean {
   return SENSITIVE_OBJECT_KEYS.has(key.toLowerCase())
 }
 
+function decodePathnameSafely(pathname: string): string {
+  try {
+    return decodeURIComponent(pathname)
+  } catch {
+    return pathname
+  }
+}
+
 /**
  * Redacts credential-bearing path segments and query parameters from full URLs
  * or relative app paths so tokens never leave the browser in telemetry payloads.
@@ -64,10 +72,11 @@ export function sanitizeSensitiveUrl(raw: string): string {
     const base = 'https://monexus.invalid'
     const input = looksQueryOnly ? `/${raw}` : raw
     const url = new URL(input, base)
+    const decodedPathname = decodePathnameSafely(url.pathname)
     let pathname = url.pathname
     for (const pattern of SENSITIVE_PATH_PATTERNS) {
-      if (pattern.test(pathname)) {
-        pathname = pathname.replace(pattern, `$1${REDACTED}$3`)
+      if (pattern.test(decodedPathname)) {
+        pathname = decodedPathname.replace(pattern, `$1${REDACTED}$3`)
       }
     }
     const params = new URLSearchParams(url.search)

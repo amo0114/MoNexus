@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
 import { Loader2, UserPlus } from 'lucide-react'
 import { joinShop } from '../api/merchantSupport'
@@ -46,11 +46,16 @@ export default function MerchantSupportJoinPage() {
 
   const [joining, setJoining] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
+  const joinAttemptRef = useRef(0)
 
-  // Reset transient submission error whenever the invite source or authenticated session changes.
+  // Invalidate any in-flight join request and reset transient state when invite or session changes.
   useEffect(() => {
+    joinAttemptRef.current += 1
     setSubmitError(null)
     setJoining(false)
+    return () => {
+      joinAttemptRef.current += 1
+    }
   }, [urlToken, handoffId, location.key, sessionScope])
 
   const error = submitError ?? initialError
@@ -69,20 +74,31 @@ export default function MerchantSupportJoinPage() {
       return
     }
 
+    const attempt = ++joinAttemptRef.current
+    const expectedScope = sessionScope
+    const stillOwnsAttempt = () =>
+      joinAttemptRef.current === attempt
+      && getAuthSessionScopeKey(useAuthStore.getState()) === expectedScope
+
     setJoining(true)
     setSubmitError(null)
     try {
       const shop = await joinShop(tokenToSubmit)
       if (handoffId) clearMerchantSupportInviteToken(handoffId)
+      if (!stillOwnsAttempt()) return
       // Refresh the profile so the staff entry appears in the menus right away.
       const context = getAuthSessionContext(useAuthStore.getState())
       if (context) await fetchMeWithRoleHealing().then((me) => useAuthStore.getState().setUser(me, context)).catch(() => undefined)
+      if (!stillOwnsAttempt()) return
       showToast(`已加入「${shop.merchantName}」的客服团队`, 'success')
       navigate('/merchant-support', { replace: true })
     } catch (err) {
+      if (!stillOwnsAttempt()) return
       setSubmitError(getApiErrorMessage(err, '加入失败'))
     } finally {
-      setJoining(false)
+      if (stillOwnsAttempt()) {
+        setJoining(false)
+      }
     }
   }
 

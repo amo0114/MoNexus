@@ -81,7 +81,11 @@ const PROTECTED_ROUTE_RULES: readonly ProtectedRouteRule[] = [
       ['offerId', isPositiveInt32],
     ]),
   },
-  { path: '/merchant/apply', canonicalPath: () => '/merchant/apply' },
+  {
+    path: '/merchant/apply',
+    canonicalPath: () => '/merchant/apply',
+    allowedParams: new Map<string, ParamValidator>([['view', (v) => v === 'status']]),
+  },
   { path: '/merchant/products/new', canonicalPath: () => '/merchant/products/new' },
   {
     path: '/merchant/products/:id/edit',
@@ -102,7 +106,11 @@ const PROTECTED_ROUTE_RULES: readonly ProtectedRouteRule[] = [
     canonicalPath: () => '/merchant/reviews',
     allowedParams: new Map<string, ParamValidator>([['focus', isPositiveInt32]]),
   },
-  { path: '/merchant/promotions', canonicalPath: () => '/merchant/promotions' },
+  {
+    path: '/merchant/promotions',
+    canonicalPath: () => '/merchant/promotions',
+    allowedParams: new Map<string, ParamValidator>([['view', (v) => v === 'records']]),
+  },
   {
     path: '/merchant',
     canonicalPath: () => '/merchant',

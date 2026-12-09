@@ -131,4 +131,43 @@ describe('MerchantSupportJoinPage invite token handoff', () => {
     expect(joinShop).not.toHaveBeenCalled()
     expect(await screen.findByRole('alert')).toHaveTextContent('邀请链接已过期')
   })
+
+  it('drops late error or success from invite A after switching to invite B', async () => {
+    signInSession()
+    const tokenA = 'a'.repeat(64)
+    const tokenB = 'b'.repeat(64)
+    let rejectA!: (err: unknown) => void
+    vi.mocked(joinShop).mockImplementationOnce(() => new Promise((_res, rej) => { rejectA = rej }))
+
+    function Switcher() {
+      const navigate = useNavigate()
+      return (
+        <>
+          <button type="button" onClick={() => navigate(`/merchant-support/join?token=${tokenB}`)}>switch-b</button>
+          <MerchantSupportJoinPage />
+        </>
+      )
+    }
+
+    render(
+      <MemoryRouter initialEntries={[`/merchant-support/join?token=${tokenA}`]}>
+        <Routes>
+          <Route path="/merchant-support/join" element={<Switcher />} />
+          <Route path="/merchant-support" element={<p data-testid="joined-wrong">wrong</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '接受邀请' }))
+    fireEvent.click(screen.getByRole('button', { name: 'switch-b' }))
+
+    // Late rejection from invite A must not show error or disable/hide invite B's button
+    rejectA(new Error('A failed'))
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '接受邀请' })).not.toBeDisabled()
+    expect(screen.queryByTestId('joined-wrong')).not.toBeInTheDocument()
+  })
 })
