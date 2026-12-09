@@ -2,9 +2,9 @@
 
 - Spec / 契约: `openspec/changes/frontend-loading-and-fallback-states/`（`openspec validate frontend-loading-and-fallback-states --strict` 通过，exit 0）
 - 审查记录:
-  - P0 独立审查（GPT `codex/gpt-6.2-sol`）：三轮复核后通过（`50055198` 全部 P0/P1/P2 findings 关闭）
-  - P1 独立审查（GPT `codex/gpt-6.2-sol`）：全部闭环通过（`a27632b8` 实测生产 `dist/` Chromium 27/27 全部通过）
-  - P2 独立审查（GPT `codex/gpt-6.2-sol`）：`8568f086..9ce88161` 确认通知分页与商家迟到回复后台刷新全部通过，仅余 1 条商家 `active → closed → active` 跨访问代次竞态，已在 `594e5e08` 引入 `listFilterGenRef` 修复并补齐单测，待最终签收（范围 `9ce88161..HEAD`）
+  - P0 独立审查（GPT `codex/gpt-6.2-sol`）：**APPROVE**（`50055198` 全部 P0/P1/P2 findings 闭环）
+  - P1 独立审查（GPT `codex/gpt-6.2-sol`）：**APPROVE**（`a27632b8` 生产 `dist/` Chromium 27/27 全通过）
+  - P2 独立审查（GPT `codex/gpt-6.2-sol`）：**APPROVE**（`c4d4828f` 全部 P1/P2 findings 闭环，独立单测与构建全部通过）
 - 写入负责人: Antigravity 主 Agent（更新时间 2026-12-09）
 - 分支 / worktree: `feat/frontend-loading-and-fallback-states` / `/root/projects/MoNexus-new`
 - Base: `origin/develop@4c6d086a`；已验证 revision: `594e5e08e2b260c67a661d6aad299647327b5a39`（工作区干净）
@@ -37,7 +37,6 @@
 
 ## 待完成
 
-- 完成最终独立审查（覆盖 `0281d72b` P1 尾项 + `b96ad42d` P2 全量改动）并闭环任何 finding
 - 经 Owner 明确授权后 push 分支并创建带 `run-e2e` 标签的 PR 至 `develop`，等待 GitHub Actions `CI OK`
 - 合并后执行 `openspec archive frontend-loading-and-fallback-states` 并在 `docs/specs/INDEX.md` 登记 `product-commerce-v2/spec.md` §6.2 替代说明
 
@@ -73,4 +72,4 @@
 
 ## 下一步
 
-- 发起最终一轮独立审查（`4cb28bbb..HEAD`），确认无 P0/P1 后向 Owner 汇报并请求 push / 创建带 `run-e2e` 标签 PR 的明确授权。
+- 请求 Owner 针对本次操作明确授权：push `feat/frontend-loading-and-fallback-states` 并创建带 `run-e2e` 标签的 PR 合入 `develop`。
