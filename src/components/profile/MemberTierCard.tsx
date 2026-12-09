@@ -1,6 +1,8 @@
-import { Loader2, Trophy, Sparkles, Zap, ShieldCheck, Gift } from 'lucide-react'
+import { Trophy, Sparkles, Zap, ShieldCheck, Gift } from 'lucide-react'
 import { MemberTierBadge } from '../MemberTierBadge'
 import { ExperienceProgressBar } from './ExperienceProgressBar'
+import ErrorState from '../ui/ErrorState'
+import { Skeleton } from '../ui/Skeleton'
 import type { TierResponse } from '../../api/points'
 
 // 会员等级权益详情卡片
@@ -8,23 +10,45 @@ export default function MemberTierCard({
   tierData,
   registry,
   loading,
+  error,
+  onRetry,
 }: {
   tierData: TierResponse | null
   registry: any
   loading: boolean
+  error?: string | null
+  onRetry?: () => void
 }) {
   if (loading) {
     return (
-      <div className="card h-full flex items-center justify-center py-8 text-[var(--color-text-muted)] text-sm">
-        <Loader2 className="w-4 h-4 animate-spin mr-2" /> 正在加载会员等级...
+      <div className="card h-full flex flex-col justify-between gap-4" role="status" aria-label="正在加载会员等级">
+        <div className="flex items-center gap-3">
+          <Skeleton className="w-10 h-10 rounded-xl shrink-0" />
+          <div className="flex-1 space-y-2">
+            <Skeleton className="h-4 w-28" />
+            <Skeleton className="h-3 w-44 max-w-full" />
+          </div>
+        </div>
+        <Skeleton className="h-14 w-full rounded-xl" />
+        <div className="grid grid-cols-2 gap-2">
+          <Skeleton className="h-12 rounded-lg" />
+          <Skeleton className="h-12 rounded-lg" />
+          <Skeleton className="h-12 rounded-lg" />
+          <Skeleton className="h-12 rounded-lg" />
+        </div>
       </div>
     )
   }
 
-  if (!tierData) {
+  if (error || !tierData) {
     return (
-      <div className="card h-full flex items-center justify-center py-6">
-        <p className="text-sm text-[var(--color-text-muted)]">暂时无法获取会员等级信息</p>
+      <div className="card h-full flex items-center justify-center">
+        <ErrorState
+          title="会员等级加载失败"
+          description={error || '暂时无法获取会员等级信息'}
+          onRetry={onRetry}
+          testId="profile-tier-error"
+        />
       </div>
     )
   }

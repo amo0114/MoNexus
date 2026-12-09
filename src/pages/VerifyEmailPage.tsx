@@ -110,13 +110,13 @@ export default function VerifyEmailPage() {
     <div className="fixed inset-0 z-[60] flex items-start justify-center overflow-x-hidden overflow-y-auto overscroll-y-contain bg-[var(--color-background)] px-4 py-6 pt-[max(1.5rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))] fade-in sm:items-center">
       <div className="card my-auto w-full max-w-md shrink-0 text-center backdrop-blur-xl">
         {status === 'checking' && (
-          <>
+          <div role="status" aria-live="polite" aria-label="正在验证邮箱">
             <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)]">
-              <Loader2 className="h-8 w-8 animate-spin text-[var(--color-primary)]" />
+              <Loader2 className="h-8 w-8 animate-spin text-[var(--color-primary)]" aria-hidden="true" />
             </div>
             <h2 className="mb-2 font-heading text-xl font-bold text-[var(--color-text)]">正在验证邮箱…</h2>
-            <p className="text-sm text-[var(--color-text-muted)]" role="status">请勿关闭此页面</p>
-          </>
+            <p className="text-sm text-[var(--color-text-muted)]">请勿关闭此页面</p>
+          </div>
         )}
         {status === 'success' && (
           <>

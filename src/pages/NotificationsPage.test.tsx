@@ -1,0 +1,130 @@
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import NotificationsPage from './NotificationsPage'
+import type { Notification } from '../types/notification'
+
+const mocks = vi.hoisted(() => ({
+  getNotifications: vi.fn(),
+  markAsRead: vi.fn(),
+  markAllAsRead: vi.fn(),
+  showToast: vi.fn(),
+  refreshNotificationUnread: vi.fn(),
+}))
+
+vi.mock('../api/notifications', () => ({
+  getNotifications: (...args: unknown[]) => mocks.getNotifications(...args),
+  markAsRead: (...args: unknown[]) => mocks.markAsRead(...args),
+  markAllAsRead: (...args: unknown[]) => mocks.markAllAsRead(...args),
+}))
+
+vi.mock('../stores/appStore', () => ({
+  useAppStore: (selector: (s: {
+    showToast: typeof mocks.showToast
+    refreshNotificationUnread: typeof mocks.refreshNotificationUnread
+  }) => unknown) => selector({
+    showToast: mocks.showToast,
+    refreshNotificationUnread: mocks.refreshNotificationUnread,
+  }),
+}))
+
+vi.mock('../hooks/useNotificationInvalidation', () => ({
+  useNotificationInvalidation: vi.fn(),
+}))
+
+vi.mock('../realtime/readSyncBroadcast', () => ({
+  broadcastReadInvalidation: vi.fn(),
+}))
+
+function makeNotification(id: number, title: string): Notification {
+  return {
+    id,
+    category: 'system',
+    eventType: 'system.announcement',
+    title,
+    body: `${title} 详情`,
+    deeplink: '/orders',
+    status: 'unread',
+    createdAt: '2026-06-01T01:00:00.000Z',
+    readAt: null,
+    meta: {},
+  } as Notification
+}
+
+describe('NotificationsPage loading, error and append recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    cleanup()
+  })
+
+  it('shows retryable ErrorState when initial fetch fails and recovers on retry', async () => {
+    mocks.getNotifications
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(1, '系统通知 1')],
+        nextCursor: null,
+        hasMore: false,
+      })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notifications-error')
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+
+    await screen.findByTestId('notification-item-1')
+    expect(screen.queryByTestId('notifications-error')).not.toBeInTheDocument()
+  })
+
+  it('preserves existing notifications and renders inline retry when loading more fails', async () => {
+    mocks.getNotifications
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(1, '第一页通知')],
+        nextCursor: 1,
+        hasMore: true,
+      })
+      .mockRejectedValueOnce(new Error('502'))
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(2, '第二页通知')],
+        nextCursor: null,
+        hasMore: false,
+      })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notification-item-1')
+    fireEvent.click(screen.getByTestId('notifications-load-more'))
+
+    await screen.findByTestId('notifications-append-error')
+    expect(screen.getByTestId('notification-item-1')).toBeInTheDocument()
+    expect(screen.getByTestId('notifications-load-more')).toHaveTextContent('重试加载更多')
+
+    fireEvent.click(screen.getByTestId('notifications-load-more'))
+    await screen.findByTestId('notification-item-2')
+    expect(screen.getByTestId('notification-item-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('notifications-append-error')).not.toBeInTheDocument()
+  })
+
+  it('renders disabled product state instead of error when notifications endpoint returns 404', async () => {
+    mocks.getNotifications.mockRejectedValueOnce({ response: { status: 404 } })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByText('消息通知暂未开启')
+    expect(screen.queryByTestId('notifications-error')).not.toBeInTheDocument()
+  })
+})

@@ -37,6 +37,8 @@ import {
   retryPromotionPayment,
 } from '../../api/merchandising'
 import { getMerchantProducts } from '../../api/merchant'
+import ErrorState from '../ui/ErrorState'
+import { Skeleton } from '../ui/Skeleton'
 import { isKnownCampaignStatus } from './promotionCopy'
 import { promotionCompletion } from './promotionFeedback'
 import PromotionPackagePicker from './PromotionPackagePicker'
@@ -149,29 +151,31 @@ function MerchantPromotionContent({
     }
   }, [page])
 
+  const [packagesReloadKey, setPackagesReloadKey] = useState(0)
+
   // Initial load of packages + products.
   useEffect(() => {
-    let mounted = true
+    let active = true
     const isCurrent = captureFeedbackOwner()
     setPackagesLoading(true)
     setPackagesError(null)
     Promise.all([listPromotionPackages(), fetchProducts()])
       .then(([pkg, prod]) => {
-        if (!mounted || !isCurrent()) return
+        if (!active || !isCurrent()) return
         setPackages(pkg)
         setProducts(prod)
       })
       .catch((e) => {
-        if (mounted && isCurrent()) setPackagesError(normalizePromotionError(e).message)
+        if (active && isCurrent()) setPackagesError(normalizePromotionError(e).message)
       })
       .finally(() => {
-        if (mounted && isCurrent()) setPackagesLoading(false)
+        if (active && isCurrent()) setPackagesLoading(false)
       })
     return () => {
-      mounted = false
+      active = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [packagesReloadKey])
 
   // Reload the campaign list, preserving the current filter/page.
   const reload = useCallback(async () => {
@@ -292,10 +296,18 @@ function MerchantPromotionContent({
       <h1 className="merch-promo-page-title">推广管理</h1>
 
       {packagesLoading ? (
-        <div className="merch-shelf-empty">加载中…</div>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3" role="status" aria-label="正在加载推广套餐" data-testid="merchant-promo-packages-loading">
+          <Skeleton className="h-32 rounded-xl" />
+          <Skeleton className="h-32 rounded-xl" />
+        </div>
       ) : packagesError ? (
-        <div className="merch-shelf-empty" role="alert">
-          <span>{packagesError}</span>
+        <div className="card">
+          <ErrorState
+            title="推广套餐加载失败"
+            description={packagesError}
+            onRetry={() => setPackagesReloadKey((k) => k + 1)}
+            testId="merchant-promo-packages-error"
+          />
         </div>
       ) : (
         <PromotionPackagePicker

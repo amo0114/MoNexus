@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { Headset, Loader2, RefreshCw, Users } from 'lucide-react'
+import { Headset, RefreshCw, Users } from 'lucide-react'
 import {
   createStaffInvite,
   fetchMemberAttachment,
@@ -27,7 +27,7 @@ import ConfirmDialog from '../components/ui/ConfirmDialog'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import SideSheet from '../components/ui/SideSheet'
-import { TableSkeleton } from '../components/ui/Skeleton'
+import { Skeleton, TableSkeleton } from '../components/ui/Skeleton'
 import ReplyComposer from '../components/support/ReplyComposer'
 import TicketThread, { memberThread } from '../components/support/TicketThread'
 import { STATUS_TONE, categoryLabel, formatTime } from '../components/support/supportLabels'
@@ -52,7 +52,7 @@ export default function MerchantSupportPage() {
   const [params, setParams] = useSearchParams()
   const showToast = useAppStore((s) => s.showToast)
   const [self, setSelf] = useState<MerchantMemberSelf | null>(null)
-  const [fatal, setFatal] = useState<string | null>(null)
+  const [fatal, setFatal] = useState<{ message: string; retryable: boolean } | null>(null)
   const [view, setView] = useState<MemberView>('active')
   const [page, setPage] = useState(1)
   const [data, setData] = useState<Page<MemberTicketSummary> | null>(null)
@@ -60,21 +60,51 @@ export default function MerchantSupportPage() {
   const [staffOpen, setStaffOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
   const openNo = params.get('ticket')
+  const selfRequestRef = useRef(0)
+  const listRequestRef = useRef(0)
 
-  useEffect(() => {
-    getMemberSelf().then(setSelf).catch((err) => setFatal(getApiErrorMessage(err, '无法进入店铺工作台')))
+  const loadSelf = useCallback(async () => {
+    const reqId = ++selfRequestRef.current
+    setFatal(null)
+    try {
+      const next = await getMemberSelf()
+      if (reqId !== selfRequestRef.current) return
+      setSelf(next)
+    } catch (err) {
+      if (reqId !== selfRequestRef.current) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code
+      const denied = status === 403 || status === 404 || code === 'FORBIDDEN'
+      setFatal({
+        message: getApiErrorMessage(err, '无法进入店铺工作台'),
+        retryable: !denied,
+      })
+    }
   }, [])
 
+  useEffect(() => {
+    void loadSelf()
+    return () => { selfRequestRef.current += 1 }
+  }, [loadSelf])
+
   const load = useCallback(async () => {
+    const reqId = ++listRequestRef.current
     setError(null)
     try {
-      setData(await listMemberTickets({ view, page, pageSize: PAGE_SIZE }))
+      const next = await listMemberTickets({ view, page, pageSize: PAGE_SIZE })
+      if (reqId !== listRequestRef.current) return
+      setData(next)
     } catch (err) {
+      if (reqId !== listRequestRef.current) return
       setError(getApiErrorMessage(err, '会话加载失败'))
     }
   }, [view, page])
 
-  useEffect(() => { if (self) void load() }, [self, load])
+  useEffect(() => {
+    if (!self) return
+    void load()
+    return () => { listRequestRef.current += 1 }
+  }, [self, load])
 
   const setOpenNo = (ticketNo: string | null) => {
     const next = new URLSearchParams(params)
@@ -83,7 +113,18 @@ export default function MerchantSupportPage() {
     setParams(next, { replace: true })
   }
 
-  if (fatal) return <div className="card max-w-3xl mx-auto"><ErrorState title="无法进入店铺工作台" description={fatal} /></div>
+  if (fatal) {
+    return (
+      <div className="card max-w-3xl mx-auto">
+        <ErrorState
+          title="无法进入店铺工作台"
+          description={fatal.message}
+          onRetry={fatal.retryable ? () => void loadSelf() : undefined}
+          testId="merchant-support-fatal"
+        />
+      </div>
+    )
+  }
   if (!self) return <div className="max-w-5xl mx-auto"><TableSkeleton /></div>
 
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
@@ -196,20 +237,41 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
 }) {
   const showToast = useAppStore((s) => s.showToast)
   const [ticket, setTicket] = useState<MemberTicket | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<{ message: string; notFound: boolean } | null>(null)
   const [members, setMembers] = useState<AssignableMember[]>([])
   const [internal, setInternal] = useState(false)
   const [busy, setBusy] = useState(false)
   const [closeReason, setCloseReason] = useState('')
   const replyIntent = useRef(new IntentKey())
+  const detailRequestRef = useRef(0)
 
-  useEffect(() => {
+  const loadDetail = useCallback(async () => {
+    const reqId = ++detailRequestRef.current
     setTicket(null)
     setError(null)
     if (!ticketNo) return
-    getMemberTicket(ticketNo).then(setTicket).catch((err) => setError(getApiErrorMessage(err, '会话加载失败')))
-    listAssignableMembers().then(setMembers).catch(() => setMembers([]))
+    const targetNo = ticketNo
+    try {
+      const next = await getMemberTicket(targetNo)
+      if (reqId !== detailRequestRef.current) return
+      setTicket(next)
+    } catch (err) {
+      if (reqId !== detailRequestRef.current) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      setError({
+        message: getApiErrorMessage(err, status === 404 ? '该会话不存在或无权查看' : '会话加载失败'),
+        notFound: status === 404,
+      })
+    }
+    listAssignableMembers()
+      .then((list) => { if (reqId === detailRequestRef.current) setMembers(list) })
+      .catch(() => { if (reqId === detailRequestRef.current) setMembers([]) })
   }, [ticketNo])
+
+  useEffect(() => {
+    void loadDetail()
+    return () => { detailRequestRef.current += 1 }
+  }, [loadDetail])
 
   const loadAttachment = useCallback((id: number) => fetchMemberAttachment(ticketNo ?? '', id), [ticketNo])
 
@@ -253,9 +315,21 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
       testId="merchant-support-sheet"
     >
       {error ? (
-        <ErrorState title="会话加载失败" description={error} />
+        error.notFound ? (
+          <EmptyState icon={Headset} title="会话不存在或无权查看" description={error.message} compact />
+        ) : (
+          <ErrorState title="会话加载失败" description={error.message} onRetry={() => void loadDetail()} testId="merchant-support-detail-error" />
+        )
       ) : !ticket ? (
-        <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin" aria-label="加载中" /></div>
+        <div className="space-y-4 py-2" role="status" aria-label="正在加载会话" data-testid="merchant-support-detail-skeleton">
+          <div className="space-y-2">
+            <Skeleton className="h-4 w-3/4" />
+            <Skeleton className="h-4 w-1/2" />
+          </div>
+          <Skeleton className="h-20 w-5/6 rounded-xl" />
+          <Skeleton className="h-16 w-4/6 rounded-xl ml-auto" />
+          <Skeleton className="h-24 w-full rounded-xl" />
+        </div>
       ) : (
         <div className="flex flex-col gap-5">
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
@@ -344,20 +418,43 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
 function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const showToast = useAppStore((s) => s.showToast)
   const [data, setData] = useState<StaffOverview | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
   const [link, setLink] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const requestRef = useRef(0)
 
-  const load = useCallback(() => {
-    getStaffOverview().then(setData).catch((err) => showToast(getApiErrorMessage(err, '客服列表加载失败'), 'error'))
+  const load = useCallback(async () => {
+    const reqId = ++requestRef.current
+    setLoading(true)
+    setError(null)
+    try {
+      const next = await getStaffOverview()
+      if (reqId !== requestRef.current) return
+      setData(next)
+      setError(null)
+    } catch (err) {
+      if (reqId !== requestRef.current) return
+      const message = getApiErrorMessage(err, '客服列表加载失败')
+      setError(message)
+      showToast(message, 'error')
+    } finally {
+      if (reqId === requestRef.current) setLoading(false)
+    }
   }, [showToast])
 
-  useEffect(() => { if (open) { setLink(null); load() } }, [open, load])
+  useEffect(() => {
+    if (!open) return
+    setLink(null)
+    void load()
+    return () => { requestRef.current += 1 }
+  }, [open, load])
 
   async function run(action: () => Promise<unknown>, failure: string) {
     setBusy(true)
     try {
       await action()
-      load()
+      void load()
     } catch (err) {
       showToast(getApiErrorMessage(err, failure), 'error')
     } finally {
@@ -367,8 +464,21 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
 
   return (
     <SideSheet open={open} onOpenChange={onOpenChange} title="客服管理" description="客服只能处理本店的订单会话，看不到商品、结算和交付内容。" testId="merchant-staff-sheet">
-      {!data ? (
-        <div className="flex justify-center py-12"><Loader2 className="w-5 h-5 animate-spin" aria-label="加载中" /></div>
+      {loading && !data ? (
+        <div className="space-y-3 py-2" role="status" aria-label="正在加载客服列表" data-testid="merchant-staff-skeleton">
+          <div className="flex items-center justify-between gap-3">
+            <Skeleton className="h-5 w-32" />
+            <Skeleton className="h-8 w-24 rounded-lg" />
+          </div>
+          <Skeleton className="h-12 w-full rounded-lg" />
+          <Skeleton className="h-12 w-full rounded-lg" />
+        </div>
+      ) : error && !data ? (
+        <ErrorState title="客服列表加载失败" description={error} onRetry={() => void load()} testId="merchant-staff-error" />
+      ) : !data ? (
+        <div className="space-y-3 py-2" role="status" aria-label="正在加载客服列表">
+          <Skeleton className="h-12 w-full rounded-lg" />
+        </div>
       ) : (
         <div className="flex flex-col gap-5 text-sm">
           <section className="flex flex-col gap-2">

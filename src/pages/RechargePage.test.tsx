@@ -1052,4 +1052,33 @@ describe('RechargePage', () => {
     expect(await screen.findByText('已到账')).toBeInTheDocument()
     expect(screen.queryByTestId('recharge-refresh-error')).not.toBeInTheDocument()
   })
+
+  it('shows retryable ErrorState when RechargeCheckout config fails and recovers on retry', async () => {
+    let fail = true
+    getRechargeConfig.mockImplementation(async (currency: string) => {
+      if (fail) throw apiError('INTERNAL_ERROR', '配置暂时不可用', 500)
+      return configFor(currency === 'USD' ? 'USD' : 'CNY')
+    })
+
+    renderAt('/recharge')
+    expect(await screen.findByTestId('recharge-boot-error')).toBeInTheDocument()
+
+    fail = false
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByTestId('recharge-checkout')).toBeInTheDocument()
+  })
+
+  it('shows retryable ErrorState instead of empty state when RechargeHistory fails', async () => {
+    listRechargeOrders
+      .mockRejectedValueOnce(apiError('INTERNAL_ERROR', '历史接口异常', 500))
+      .mockResolvedValueOnce({ items: [order('credited')], total: 1 })
+
+    renderAt('/recharge?history=1')
+    expect(await screen.findByTestId('recharge-history-error')).toBeInTheDocument()
+    expect(screen.queryByText('还没有充值记录')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('已到账')).toBeInTheDocument()
+    expect(screen.queryByTestId('recharge-history-error')).not.toBeInTheDocument()
+  })
 })

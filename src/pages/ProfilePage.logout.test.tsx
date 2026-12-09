@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import ProfilePage from './ProfilePage'
+import { getOrders } from '../api/orders'
+import { getMemberTier } from '../api/points'
 import { logoutCurrentSession } from '../api/auth'
 import api from '../api/client'
 import type { PointsHistoryItem } from '../components/PointsHistorySheet'
@@ -249,5 +251,50 @@ describe('ProfilePage points history request ownership', () => {
     } finally {
       historyGet.mockRestore()
     }
+  })
+})
+
+describe('ProfilePage section-level error recovery', () => {
+  it('shows retryable ErrorState in orders tab when getOrders fails and recovers without affecting tier', async () => {
+    vi.mocked(getOrders)
+      .mockRejectedValueOnce(new Error('orders down'))
+      .mockResolvedValueOnce([])
+
+    render(
+      <MemoryRouter initialEntries={['/profile?tab=orders']}>
+        <ProfilePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('profile-orders-error')).toBeInTheDocument()
+    expect(screen.queryByText('还没兑换过商品')).toBeNull()
+
+    fireEvent.click(within(screen.getByTestId('profile-orders-error')).getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('还没兑换过商品')).toBeInTheDocument()
+  })
+
+  it('shows retryable ErrorState in MemberTierCard when getMemberTier fails and recovers on retry', async () => {
+    vi.mocked(getMemberTier)
+      .mockRejectedValueOnce(new Error('tier down'))
+      .mockResolvedValueOnce({
+        tier: 'gold',
+        label: '黄金',
+        tone: 'gold',
+        lifetimeEarnedPoints: 6000,
+        bonusBps: 500,
+        thresholds: { silver: 1000, gold: 5000, platinum: 10000 },
+        nextTier: 'platinum',
+        pointsToNextTier: 4000,
+      })
+
+    render(
+      <MemoryRouter initialEntries={['/profile?tab=assets']}>
+        <ProfilePage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('profile-tier-error')).toBeInTheDocument()
+    fireEvent.click(within(screen.getByTestId('profile-tier-error')).getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('累计 6000 积分')).toBeInTheDocument()
   })
 })

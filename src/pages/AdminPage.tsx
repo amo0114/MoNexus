@@ -27,6 +27,7 @@ import { useAdminCapabilities } from '../stores/adminCapabilities'
 import { useAdminAccess } from '../auth/adminAccess'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
+import { TableSkeleton } from '../components/ui/Skeleton'
 
 const AdminFakaTasksPanel = lazy(() => import('../components/admin/AdminFakaTasksPanel'))
 
@@ -89,7 +90,7 @@ export default function AdminPage() {
 
   if (access.mode === 'pending') {
     return (
-      <div className="card flex min-h-[320px] items-center justify-center gap-2 text-sm text-[var(--color-text-muted)]" data-testid="admin-access-loading">
+      <div className="card flex min-h-[320px] items-center justify-center gap-2 text-sm text-[var(--color-text-muted)]" role="status" data-testid="admin-access-loading">
         <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
         正在读取后台权限…
       </div>
@@ -123,7 +124,7 @@ export default function AdminPage() {
           {activeTab === 'users' && <AdminUserTable />}
           {activeTab === 'orders' && <AdminOrderTable />}
           {activeTab === 'recharge' && <AdminRechargePage />}
-          {activeTab === 'faka' && <Suspense fallback={null}><AdminFakaTasksPanel /></Suspense>}
+          {activeTab === 'faka' && <Suspense fallback={<TableSkeleton rows={5} />}><AdminFakaTasksPanel /></Suspense>}
           {activeTab === 'abuse' && <AbuseProtectionPanel />}
           {activeTab === 'files' && <AdminFileGovernance />}
           {activeTab === 'storage' && <AdminStoragePanel />}

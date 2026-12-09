@@ -108,6 +108,23 @@ describe('SupportTicketPage: order conversations', () => {
     expect(api.escalateTicket).toHaveBeenCalledWith('MNTK20261130-ABCDEFGHJKMN')
     expect(await screen.findByTestId('support-escalated')).toBeInTheDocument()
   })
+
+  it('renders 404 as non-retryable missing state and retries transient errors', async () => {
+    api.getMyTicket.mockRejectedValueOnce({ response: { status: 404, data: { error: { message: '找不到该工单' } } } })
+    const view = renderPage()
+    expect(await screen.findByTestId('support-ticket-not-found')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '返回我的工单' })).toHaveAttribute('href', '/support')
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
+    view.unmount()
+
+    api.getMyTicket
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(ticket({ subject: '恢复后的工单' }))
+    renderPage()
+    expect(await screen.findByTestId('support-ticket-error')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('恢复后的工单')).toBeInTheDocument()
+  })
 })
 
 describe('pickImages', () => {

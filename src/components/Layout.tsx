@@ -344,7 +344,17 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       />
 
       {showCheckinEntry && checkinModalOpen && (
-        <Suspense fallback={null}>
+        <Suspense
+          fallback={
+            <div
+              role="status"
+              aria-label="正在加载签到窗口"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/20 backdrop-blur-[2px]"
+            >
+              <div className="card px-5 py-3 text-sm text-[var(--color-text-muted)]">正在加载…</div>
+            </div>
+          }
+        >
           <CheckinModal
             open={checkinModalOpen}
             onOpenChange={setCheckinModalOpen}

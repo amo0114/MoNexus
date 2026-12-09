@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import MerchantSupportPage from './MerchantSupportPage'
 
@@ -49,5 +49,27 @@ describe('MerchantSupportPage', () => {
     api.getMemberSelf.mockRejectedValue({ response: { data: { error: { code: 'FORBIDDEN', message: '你不是任何店铺的成员' } } } })
     renderPage()
     expect(await screen.findByText('你不是任何店铺的成员')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
+  })
+
+  it('offers retry on transient self-check errors and shows StaffSheet error instead of an endless spinner', async () => {
+    api.getMemberSelf
+      .mockRejectedValueOnce(new Error('network'))
+      .mockResolvedValueOnce({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    api.getStaffOverview
+      .mockRejectedValueOnce(new Error('staff api 500'))
+      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5 })
+
+    renderPage()
+    expect(await screen.findByTestId('merchant-support-fatal')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+
+    const staffBtn = await screen.findByTestId('merchant-support-staff')
+    fireEvent.click(staffBtn)
+    expect(await screen.findByTestId('merchant-staff-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-staff-skeleton')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('还没有客服。')).toBeInTheDocument()
   })
 })
