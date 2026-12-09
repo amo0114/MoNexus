@@ -72,6 +72,8 @@ export default function MerchantSupportPage() {
   const openNo = params.get('ticket')
   const selfRequestRef = useRef(0)
   const listRequestRef = useRef(0)
+  const activeFilterRef = useRef({ view, page })
+  activeFilterRef.current = { view, page }
 
   // Render-time filter/page gate: switching tabs immediately hides the prior
   // filter's rows so users never see actionable items from another tab while loading.
@@ -109,14 +111,32 @@ export default function MerchantSupportPage() {
     setErrorState((prev) => (prev?.view === reqView && prev.page === reqPage ? null : prev))
     try {
       const next = await listMemberTickets({ view: reqView, page: reqPage, pageSize: PAGE_SIZE })
-      if (reqId !== listRequestRef.current) return
+      if (
+        reqId !== listRequestRef.current
+        || activeFilterRef.current.view !== reqView
+        || activeFilterRef.current.page !== reqPage
+      ) {
+        return
+      }
       setDataState({ view: reqView, page: reqPage, data: next })
       setErrorState(null)
     } catch (err) {
-      if (reqId !== listRequestRef.current) return
+      if (
+        reqId !== listRequestRef.current
+        || activeFilterRef.current.view !== reqView
+        || activeFilterRef.current.page !== reqPage
+      ) {
+        return
+      }
       setErrorState({ view: reqView, page: reqPage, message: getApiErrorMessage(err, '会话加载失败') })
     }
   }, [view, page])
+
+  const loadRef = useRef(load)
+  loadRef.current = load
+  const refreshCurrentList = useCallback(() => {
+    void loadRef.current()
+  }, [])
 
   useEffect(() => {
     if (!self) return
@@ -223,7 +243,7 @@ export default function MerchantSupportPage() {
         </div>
       )}
 
-      <ConversationSheet self={self} ticketNo={openNo} onClose={() => setOpenNo(null)} onChanged={load} />
+      <ConversationSheet self={self} ticketNo={openNo} onClose={() => setOpenNo(null)} onChanged={refreshCurrentList} />
       {self.memberRole === 'owner' && <StaffSheet open={staffOpen} onOpenChange={setStaffOpen} />}
       <ConfirmDialog
         open={leaveOpen}
@@ -262,6 +282,7 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
   const [closeReason, setCloseReason] = useState('')
   const replyIntent = useRef(new IntentKey())
   const detailRequestRef = useRef(0)
+  const openGenRef = useRef(0)
   const activeTicketNoRef = useRef<string | null>(ticketNo)
   const mountedRef = useRef(true)
   activeTicketNoRef.current = ticketNo
@@ -276,6 +297,7 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
 
   const loadDetail = useCallback(async () => {
     const reqId = ++detailRequestRef.current
+    const reqOpenGen = openGenRef.current
     setErrorState((prev) => (prev?.ticketNo === ticketNo ? null : prev))
     if (!ticketNo) {
       setTicketState(null)
@@ -284,11 +306,11 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
     const targetNo = ticketNo
     try {
       const next = await getMemberTicket(targetNo)
-      if (reqId !== detailRequestRef.current || activeTicketNoRef.current !== targetNo) return
+      if (reqId !== detailRequestRef.current || openGenRef.current !== reqOpenGen || activeTicketNoRef.current !== targetNo) return
       setTicketState({ ticketNo: targetNo, ticket: next })
       setErrorState(null)
     } catch (err) {
-      if (reqId !== detailRequestRef.current || activeTicketNoRef.current !== targetNo) return
+      if (reqId !== detailRequestRef.current || openGenRef.current !== reqOpenGen || activeTicketNoRef.current !== targetNo) return
       const status = (err as { response?: { status?: number } })?.response?.status
       setErrorState({
         ticketNo: targetNo,
@@ -297,17 +319,21 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
       })
     }
     listAssignableMembers()
-      .then((list) => { if (reqId === detailRequestRef.current && activeTicketNoRef.current === targetNo) setMembers(list) })
-      .catch(() => { if (reqId === detailRequestRef.current && activeTicketNoRef.current === targetNo) setMembers([]) })
+      .then((list) => { if (reqId === detailRequestRef.current && openGenRef.current === reqOpenGen && activeTicketNoRef.current === targetNo) setMembers(list) })
+      .catch(() => { if (reqId === detailRequestRef.current && openGenRef.current === reqOpenGen && activeTicketNoRef.current === targetNo) setMembers([]) })
   }, [ticketNo])
 
   useEffect(() => {
+    openGenRef.current += 1
     replyIntent.current.reset()
     setInternal(false)
     setCloseReason('')
     setBusy(false)
     void loadDetail()
-    return () => { detailRequestRef.current += 1 }
+    return () => {
+      openGenRef.current += 1
+      detailRequestRef.current += 1
+    }
   }, [loadDetail])
 
   const loadAttachment = useCallback((id: number) => fetchMemberAttachment(ticketNo ?? '', id), [ticketNo])
@@ -316,8 +342,10 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
     const targetNo = ticket?.ticketNo ?? ticketNo
     if (!targetNo) return false
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqOpenGen = openGenRef.current
     const ownsTarget = () =>
       mountedRef.current
+      && openGenRef.current === reqOpenGen
       && activeTicketNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     setBusy(true)
@@ -344,12 +372,14 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
     if (!ticket) return false
     const targetNo = ticket.ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqOpenGen = openGenRef.current
     const ownsTarget = () =>
       mountedRef.current
+      && openGenRef.current === reqOpenGen
       && activeTicketNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     try {
-      const key = replyIntent.current.for({ ticketNo: targetNo, body, internal, files: files.map((f) => [f.name, f.size]) })
+      const key = replyIntent.current.for({ openGen: reqOpenGen, ticketNo: targetNo, body, internal, files: files.map((f) => [f.name, f.size]) })
       const updated = await memberReply(targetNo, { body, internal }, files, key)
       if (ownsTarget()) {
         setTicketState({ ticketNo: targetNo, ticket: updated })

@@ -199,4 +199,144 @@ describe('MerchantSupportPage', () => {
     fireEvent.click(within(banner).getByRole('button', { name: '重试' }))
     await waitFor(() => expect(within(sheet).queryByTestId('merchant-staff-refresh-error')).toBeNull())
   })
+
+  it('ignores an old reply from a closed drawer after reopening the same ticket A', async () => {
+    const makeTicket = (msg: string): MemberTicket => ({
+      ticketNo: 'T-A',
+      channel: 'merchant',
+      requesterRole: 'user',
+      category: 'order',
+      subject: '工单A',
+      status: 'open',
+      buyer: { id: 10, nickname: '买家', email: 'buyer@test.local' },
+      assignee: null,
+      order: { id: 1, orderNo: 'ORD-A', productNameSnapshot: '商品A', offerNameSnapshot: '默认规格', price: 10, status: 'paid', createdAt: '2026-12-01T00:00:00.000Z' },
+      createdAt: '2026-12-01T00:00:00.000Z',
+      lastActivityAt: '2026-12-01T00:00:00.000Z',
+      resolvedAt: null,
+      autoCloseAt: null,
+      closedAt: null,
+      closeReason: null,
+      appealOutcome: null,
+      escalatedAt: null,
+      firstResponseDueAt: '2026-12-02T00:00:00.000Z',
+      firstRespondedAt: null,
+      merchantName: '星河小店',
+      messages: [{ id: 1, kind: 'message', author: 'requester', body: msg, eventCode: null, createdAt: '2026-12-01T00:00:00.000Z', attachments: [] }],
+    })
+
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    api.listAssignableMembers.mockResolvedValue([])
+    api.listMemberTickets.mockResolvedValue({
+      items: [{ ticketNo: 'T-A', subject: '工单A', category: 'order', status: 'open', buyer: { id: 1, nickname: '甲', email: 'a@test.local' }, assignee: null, order: { productNameSnapshot: '商品A', orderNo: 'ORD-A' }, escalatedAt: null, overdue: false, lastActivityAt: '2026-12-01T00:00:00.000Z' }],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    })
+    api.getMemberTicket
+      .mockResolvedValueOnce(makeTicket('首次打开旧消息'))
+      .mockResolvedValueOnce(makeTicket('重新打开的新消息'))
+    let resolveOldReply!: (v: MemberTicket) => void
+    api.memberReply.mockReturnValueOnce(new Promise<MemberTicket>((resolve) => { resolveOldReply = resolve }))
+
+    renderPage()
+    fireEvent.click(await screen.findByTestId('merchant-support-row'))
+    const sheet = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(sheet).findByText('首次打开旧消息')).toBeInTheDocument()
+
+    // Start reply, close sheet, reopen same ticket A
+    fireEvent.change(within(sheet).getByLabelText('回复内容'), { target: { value: '迟到回复' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: '回复买家' }))
+    await waitFor(() => expect(api.memberReply).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(within(sheet).getByRole('button', { name: '关闭', exact: true }))
+    fireEvent.click(await screen.findByTestId('merchant-support-row'))
+    const reopenedSheet = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(reopenedSheet).findByText('重新打开的新消息')).toBeInTheDocument()
+
+    // Old reply resolves -> MUST NOT replace reopened snapshot
+    await act(async () => {
+      resolveOldReply(makeTicket('首次打开旧消息'))
+    })
+    expect(within(reopenedSheet).getByText('重新打开的新消息')).toBeInTheDocument()
+    expect(within(reopenedSheet).queryByText('首次打开旧消息')).toBeNull()
+  })
+
+  it('does not leave a newly selected filter stuck on skeleton when a prior reply resolves while switching tabs', async () => {
+    const makeTicket = (): MemberTicket => ({
+      ticketNo: 'T-A',
+      channel: 'merchant',
+      requesterRole: 'user',
+      category: 'order',
+      subject: '工单A',
+      status: 'open',
+      buyer: { id: 10, nickname: '买家', email: 'buyer@test.local' },
+      assignee: null,
+      order: { id: 1, orderNo: 'ORD-A', productNameSnapshot: '商品A', offerNameSnapshot: '默认规格', price: 10, status: 'paid', createdAt: '2026-12-01T00:00:00.000Z' },
+      createdAt: '2026-12-01T00:00:00.000Z',
+      lastActivityAt: '2026-12-01T00:00:00.000Z',
+      resolvedAt: null,
+      autoCloseAt: null,
+      closedAt: null,
+      closeReason: null,
+      appealOutcome: null,
+      escalatedAt: null,
+      firstResponseDueAt: '2026-12-02T00:00:00.000Z',
+      firstRespondedAt: null,
+      merchantName: '星河小店',
+      messages: [],
+    })
+
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    api.listAssignableMembers.mockResolvedValue([])
+    api.getMemberTicket.mockResolvedValue(makeTicket())
+
+    let resolveOldReply!: (v: MemberTicket) => void
+    api.memberReply.mockReturnValueOnce(new Promise<MemberTicket>((resolve) => { resolveOldReply = resolve }))
+
+    let resolveClosedFirst!: (v: unknown) => void
+    api.listMemberTickets.mockImplementation(({ view }: { view: string }) => {
+      if (view === 'active') {
+        return Promise.resolve({
+          items: [{ ticketNo: 'T-A', subject: '活跃工单', category: 'order', status: 'open', buyer: { id: 1, nickname: '甲', email: 'a@test.local' }, assignee: null, order: null, escalatedAt: null, overdue: false, lastActivityAt: '2026-12-01T00:00:00.000Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+      }
+      if (!resolveClosedFirst) {
+        return new Promise((resolve) => { resolveClosedFirst = resolve })
+      }
+      return Promise.resolve({
+        items: [{ ticketNo: 'T-CLOSED', subject: '已关闭会话', category: 'order', status: 'closed', buyer: { id: 2, nickname: '乙', email: 'b@test.local' }, assignee: null, order: null, escalatedAt: null, overdue: false, lastActivityAt: '2026-12-01T00:00:00.000Z' }],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+      })
+    })
+
+    renderPage()
+    fireEvent.click(await screen.findByTestId('merchant-support-row'))
+    const sheet = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(sheet).findByText('商品A')).toBeInTheDocument()
+
+    // Start reply while on active tab, close drawer, switch to closed tab
+    fireEvent.change(within(sheet).getByLabelText('回复内容'), { target: { value: '回复后切标签' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: '回复买家' }))
+    await waitFor(() => expect(api.memberReply).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(within(sheet).getByRole('button', { name: '关闭', exact: true }))
+    fireEvent.click(screen.getByRole('tab', { name: '已关闭' }))
+
+    // Old reply resolves BEFORE the first 'closed' fetch resolves; onChanged refreshes CURRENT 'closed' view
+    await act(async () => {
+      resolveOldReply(makeTicket())
+    })
+    await act(async () => {
+      resolveClosedFirst({ items: [], total: 0, page: 1, pageSize: 20 })
+    })
+
+    // Closed tab must render its loaded items rather than staying stuck on skeleton
+    expect(await screen.findByText('已关闭会话')).toBeInTheDocument()
+  })
 })

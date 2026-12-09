@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -93,5 +94,25 @@ describe('VerifyEmailPage transient vs invalid token handling', () => {
 
     await waitFor(() => expect(screen.getByText(/链接无效或已过期/)).toBeInTheDocument())
     expect(screen.queryByTestId('verify-email-service-error')).toBeNull()
+  })
+
+  it('drops the raw Axios error/config after 503 even under StrictMode so the one-time token is not retained', async () => {
+    const rawError = Object.assign(new Error('Service Unavailable'), {
+      response: { status: 503 },
+      config: { data: JSON.stringify({ token: 'one-time-tok' }) },
+    })
+    mocks.verifyEmail.mockRejectedValueOnce(rawError)
+
+    render(
+      <StrictMode>
+        <MemoryRouter initialEntries={['/verify-email']}>
+          <VerifyEmailPage />
+        </MemoryRouter>
+      </StrictMode>,
+    )
+
+    expect(await screen.findByTestId('verify-email-service-error')).toBeInTheDocument()
+    expect(mocks.verifyEmail).toHaveBeenCalledTimes(1)
+    expect(document.body.textContent).not.toContain('one-time-tok')
   })
 })

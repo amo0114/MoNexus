@@ -63,6 +63,7 @@ export default function SupportTicketPage() {
   const intent = useRef(new IntentKey())
   const loadRequestRef = useRef(0)
   const currentTicketNoRef = useRef(ticketNo)
+  const visitGenRef = useRef(0)
   const mountedRef = useRef(true)
   currentTicketNoRef.current = ticketNo
 
@@ -115,11 +116,13 @@ export default function SupportTicketPage() {
   }, [ticketNo])
 
   useEffect(() => {
+    visitGenRef.current += 1
     intent.current.reset()
     setWithdrawOpen(false)
     setBusy(false)
     void load()
     return () => {
+      visitGenRef.current += 1
       loadRequestRef.current += 1
     }
   }, [load, currentSessionKey])
@@ -127,12 +130,14 @@ export default function SupportTicketPage() {
   async function reply(body: string, files: File[]) {
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqVisitGen = visitGenRef.current
     const ownsTicket = () =>
       mountedRef.current
+      && visitGenRef.current === reqVisitGen
       && currentTicketNoRef.current === reqTicketNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     try {
-      const key = intent.current.for({ ticketNo: reqTicketNo, body, files: files.map((f) => [f.name, f.size, f.lastModified]) })
+      const key = intent.current.for({ visitGen: reqVisitGen, ticketNo: reqTicketNo, body, files: files.map((f) => [f.name, f.size, f.lastModified]) })
       const updated = await replyToTicket(reqTicketNo, body, files, key)
       if (ownsTicket()) {
         setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
@@ -150,8 +155,10 @@ export default function SupportTicketPage() {
   async function act(run: () => Promise<RequesterTicket>, failure: string) {
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqVisitGen = visitGenRef.current
     const ownsTicket = () =>
       mountedRef.current
+      && visitGenRef.current === reqVisitGen
       && currentTicketNoRef.current === reqTicketNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     setBusy(true)

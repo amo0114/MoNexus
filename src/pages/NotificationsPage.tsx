@@ -87,7 +87,9 @@ export default function NotificationsPage() {
           const message = getApiErrorMessage(err, '加载更多消息失败，请重试')
           setAppendError(message)
           showToast(message, 'error')
-        } else {
+        } else if (backgroundLandedSeqRef.current === bgSeqAtStart) {
+          // Only show a full-list error if a newer realtime first-page refresh has
+          // not already succeeded for this filter.
           setLoadError(disabled ? 'disabled' : 'failed')
         }
       }
@@ -114,6 +116,8 @@ export default function NotificationsPage() {
         || itemsFilterRef.current !== requestedFilter) return
       backgroundLandedSeqRef.current += 1
       setItems((prev) => mergeNotificationFirstPage(data.notifications, prev))
+      setLoadError(null)
+      setLoading(false)
       // Background refresh must not move the user's pagination boundary.
       void refreshNotificationUnread()
     } catch {

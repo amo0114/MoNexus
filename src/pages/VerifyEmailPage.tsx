@@ -39,7 +39,11 @@ export default function VerifyEmailPage() {
   const [status, setStatus] = useState<Status>('checking')
   const [rechecking, setRechecking] = useState(false)
   const [recheckNotice, setRecheckNotice] = useState<string | null>(null)
-  const verificationPromiseRef = useRef<Promise<{ ok: true }> | null>(null)
+  // Stores only a sanitized outcome promise while in flight (never a raw Axios
+  // rejection containing config.data), and clears on settle so the one-time
+  // credential cannot linger in component memory.
+  const verificationOutcomePromiseRef = useRef<Promise<Exclude<Status, 'checking'>> | null>(null)
+  const settledOutcomeRef = useRef<Exclude<Status, 'checking'> | null>(null)
   const tokenRef = useRef<string | null>(null)
   const locationHandledRef = useRef(false)
   const requiresFreshLoginRef = useRef(false)
@@ -83,26 +87,44 @@ export default function VerifyEmailPage() {
       return
     }
 
-    if (!verificationPromiseRef.current) {
+    if (settledOutcomeRef.current) {
+      setStatus(settledOutcomeRef.current)
+      return
+    }
+
+    if (!verificationOutcomePromiseRef.current) {
       const token = tokenRef.current
       if (!token) {
+        settledOutcomeRef.current = 'error'
         setStatus('error')
         return
       }
       // The raw token is handed directly to the POST and immediately removed
-      // from component refs. It never enters Zustand, browser storage, logs,
-      // analytics, or a URL after this point.
+      // from component refs. The Axios promise is mapped to a primitive outcome
+      // string and dropped on settle so no AxiosError/config.data retains the token.
       tokenRef.current = null
-      verificationPromiseRef.current = verifyEmail(token)
+      const outcomePromise: Promise<Exclude<Status, 'checking'>> = verifyEmail(token)
+        .then((): Exclude<Status, 'checking'> => 'success')
+        .catch((error): Exclude<Status, 'checking'> => {
+          if (getApiErrorCode(error) === 'UNAUTHENTICATED') return 'login_required'
+          if (isTransientVerificationError(error)) return 'service_error'
+          return 'error'
+        })
+        .then((outcome) => {
+          settledOutcomeRef.current = outcome
+          verificationOutcomePromiseRef.current = null
+          return outcome
+        })
+      verificationOutcomePromiseRef.current = outcomePromise
     }
 
     let active = true
     let redirectTimer: number | undefined
 
-    verificationPromiseRef.current
-      .then(() => {
-        if (!active) return
-        setStatus('success')
+    verificationOutcomePromiseRef.current.then((outcome) => {
+      if (!active) return
+      setStatus(outcome)
+      if (outcome === 'success') {
         // Refresh the persisted profile so the verification banner disappears
         // before the next protected action. A transient profile-read failure
         // does not turn a successful, already-claimed verification into UI
@@ -113,17 +135,8 @@ export default function VerifyEmailPage() {
             .catch(() => undefined)
         }
         redirectTimer = window.setTimeout(() => navigate('/profile'), 2500)
-      })
-      .catch((error) => {
-        if (!active) return
-        if (getApiErrorCode(error) === 'UNAUTHENTICATED') {
-          setStatus('login_required')
-        } else if (isTransientVerificationError(error)) {
-          setStatus('service_error')
-        } else {
-          setStatus('error')
-        }
-      })
+      }
+    })
 
     return () => {
       active = false

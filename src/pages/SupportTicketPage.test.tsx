@@ -156,6 +156,63 @@ describe('SupportTicketPage: order conversations', () => {
     expect(screen.getByText('工单B标题')).toBeInTheDocument()
     expect(screen.queryByTestId('support-ticket-skeleton')).toBeNull()
   })
+
+  it('ignores an earlier visit reply on A->B->A without overwriting reopened A or resetting A2 idempotency key', async () => {
+    let resolveOldReplyA!: (value: RequesterTicket) => void
+    let aLoads = 0
+    api.getMyTicket.mockImplementation(async (no: string) => {
+      if (no === 'T-A') {
+        aLoads += 1
+        return ticket({
+          ticketNo: 'T-A',
+          subject: aLoads === 1 ? '旧工单A快照' : '重开后的新A快照',
+        })
+      }
+      return ticket({ ticketNo: 'T-B', subject: '工单B标题' })
+    })
+    api.replyToTicket
+      .mockReturnValueOnce(new Promise<RequesterTicket>((resolve) => { resolveOldReplyA = resolve }))
+      .mockRejectedValueOnce(new Error('unknown network error'))
+      .mockResolvedValueOnce(ticket({ ticketNo: 'T-A', subject: '新回复已送达' }))
+
+    render(
+      <MemoryRouter initialEntries={['/support/T-A']}>
+        <Link to="/support/T-A">回到A</Link>
+        <Link to="/support/T-B">切换到B</Link>
+        <Routes><Route path="/support/:ticketNo" element={<SupportTicketPage />} /></Routes>
+      </MemoryRouter>,
+    )
+
+    // Visit 1 on A: send reply 1 (pending)
+    expect(await screen.findByText('旧工单A快照')).toBeInTheDocument()
+    await userEvent.type(screen.getByLabelText('回复内容'), '旧回复')
+    await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(1))
+
+    // Navigate A -> B -> A
+    await userEvent.click(screen.getByRole('link', { name: '切换到B' }))
+    expect(await screen.findByText('工单B标题')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('link', { name: '回到A' }))
+    expect(await screen.findByText('重开后的新A快照')).toBeInTheDocument()
+
+    // Visit 2 on A: send new reply 2 which fails transiently
+    await userEvent.type(screen.getByLabelText('回复内容'), '新回复内容')
+    await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(2))
+    const visit2FirstKey = api.replyToTicket.mock.calls[1][3]
+
+    // Now the stale Visit 1 reply settles -> must NOT clobber Visit 2 snapshot or reset Visit 2 intent key
+    await act(async () => {
+      resolveOldReplyA(ticket({ ticketNo: 'T-A', subject: '旧工单A快照' }))
+    })
+    expect(screen.getByText('重开后的新A快照')).toBeInTheDocument()
+
+    // Retry Visit 2 reply -> MUST reuse the exact same idempotency key
+    await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(api.replyToTicket).toHaveBeenCalledTimes(3))
+    expect(api.replyToTicket.mock.calls[2][3]).toBe(visit2FirstKey)
+    expect(await screen.findByText('新回复已送达')).toBeInTheDocument()
+  })
 })
 
 describe('pickImages', () => {

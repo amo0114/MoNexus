@@ -164,4 +164,33 @@ describe('NotificationsPage loading, error and append recovery', () => {
     expect(await screen.findByTestId('notification-item-2')).toBeInTheDocument()
     expect(screen.getByTestId('notification-item-1')).toBeInTheDocument()
   })
+
+  it('keeps newer realtime notifications visible when an earlier foreground page-1 fetch fails', async () => {
+    let rejectOrderFirstPage!: (reason?: unknown) => void
+    mocks.getNotifications
+      .mockResolvedValueOnce({ notifications: [makeNotification(10, '初始消息')], nextCursor: null, hasMore: false })
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectOrderFirstPage = reject }))
+      .mockResolvedValueOnce({ notifications: [makeNotification(2, '实时新消息')], nextCursor: null, hasMore: false })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notification-item-10')
+    fireEvent.click(screen.getByTestId('notifications-tab-order'))
+
+    await act(async () => {
+      await mocks.invalidationHandlers.get('notifications')?.()
+    })
+    expect(await screen.findByTestId('notification-item-2')).toBeInTheDocument()
+
+    await act(async () => {
+      rejectOrderFirstPage(new Error('500'))
+    })
+
+    expect(screen.getByTestId('notification-item-2')).toBeInTheDocument()
+    expect(screen.queryByTestId('notifications-error')).not.toBeInTheDocument()
+  })
 })
