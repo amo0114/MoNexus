@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate, Outlet, matchPath, useLocation } from 'react-router-dom'
+import { BrowserRouter, Routes, Route, Navigate, Outlet, matchRoutes, useLocation } from 'react-router-dom'
 import { lazy, Suspense, useEffect } from 'react'
 import { useAuthStore } from './stores/authStore'
 import { useAppStore } from './stores/appStore'
@@ -15,7 +15,7 @@ import AdminAccessGate from './components/admin/AdminAccessGate'
 import RouteFallback, { StandaloneRouteFallback } from './components/ui/RouteFallback'
 import MerchantShell from './components/merchant/MerchantShell'
 import NotFoundPage from './components/ui/NotFoundPage'
-import { buildProtectedReturnTo } from './utils/returnTo'
+import { buildProtectedReturnTo, extractRechargeResumeOrderId } from './utils/returnTo'
 import { stashMerchantSupportInviteToken } from './utils/merchantSupportInviteHandoff'
 
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'))
@@ -92,12 +92,18 @@ function RequireAuth() {
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
   const location = useLocation()
   if (!isLoggedIn) {
-    if (matchPath('/merchant-support/join', location.pathname)) {
+    let inviteHandoffId: string | null = null
+    if (matchRoutes([{ path: '/merchant-support/join' }], { pathname: location.pathname })) {
       const params = new URLSearchParams(location.search)
-      stashMerchantSupportInviteToken(params.get('token'))
+      inviteHandoffId = stashMerchantSupportInviteToken(params.get('token'), { sourceKey: location.key })
     }
     const returnTo = buildProtectedReturnTo(location)
-    return <Navigate to="/login" replace state={returnTo ? { returnTo } : undefined} />
+    const resumeRechargeOrderId = extractRechargeResumeOrderId(location)
+    const nextState: Record<string, string> = {}
+    if (returnTo) nextState.returnTo = returnTo
+    if (inviteHandoffId) nextState.inviteHandoffId = inviteHandoffId
+    if (resumeRechargeOrderId) nextState.resumeRechargeOrderId = resumeRechargeOrderId
+    return <Navigate to="/login" replace state={Object.keys(nextState).length > 0 ? nextState : undefined} />
   }
   return <Outlet />
 }

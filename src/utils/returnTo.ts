@@ -1,64 +1,126 @@
+import { matchRoutes } from 'react-router-dom'
+import { EDITOR_FOCUS_VALUES, parsePositiveId } from '../components/merchant/workbench/navigation'
+
 const MAX_RETURN_TO_LENGTH = 256
-const POSITIVE_INT = /^[1-9]\d*$/
 const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/
 const SAFE_SHORT_KEY = /^[A-Za-z0-9_-]{1,32}$/
-const PRODUCT_PATH = /^\/product\/([1-9]\d*)$/
+const GUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/
+const PRODUCT_PATH = /^\/product\/([1-9]\d{0,9})$/i
+
+const APPROVAL_RETURN_PARAMS = ['token', 'PayerID', 'paymentId', 'redirect_status', 'success'] as const
 
 type ParamValidator = (value: string) => boolean
 
 interface ProtectedRouteRule {
-  pattern: RegExp
-  params?: Record<string, ParamValidator>
+  path: string
+  canonicalPath: (params: Record<string, string | undefined>) => string | null
+  allowedParams?: ReadonlyMap<string, ParamValidator>
 }
 
+const isPositiveInt32 = (value: string): boolean => parsePositiveId(value) !== null
+const isEditorFocus = (value: string): boolean => (EDITOR_FOCUS_VALUES as readonly string[]).includes(value)
+
 const PROTECTED_ROUTE_RULES: readonly ProtectedRouteRule[] = [
-  { pattern: /^\/profile$/, params: { tab: (v) => v === 'orders' || v === 'assets' || v === 'settings' } },
   {
-    pattern: /^\/recharge$/,
-    params: {
-      order: (v) => SAFE_ID.test(v),
-      history: (v) => v === '1',
-      switchFrom: (v) => SAFE_ID.test(v),
-      returnTo: (v) => parseSafeProductReturnTo(v) !== null,
-    },
+    path: '/profile',
+    canonicalPath: () => '/profile',
+    allowedParams: new Map<string, ParamValidator>([
+      ['tab', (v) => v === 'orders' || v === 'assets' || v === 'settings'],
+    ]),
   },
   {
-    pattern: /^\/orders$/,
-    params: {
-      tab: (v) => v === 'all' || v === 'active' || v === 'delivered' || v === 'done',
-      focus: (v) => POSITIVE_INT.test(v),
-      focusReview: (v) => POSITIVE_INT.test(v),
-    },
+    path: '/recharge',
+    canonicalPath: () => '/recharge',
+    allowedParams: new Map<string, ParamValidator>([
+      ['order', (v) => GUID_RE.test(v)],
+      ['history', (v) => v === '1'],
+      ['switchFrom', (v) => GUID_RE.test(v)],
+      ['returnTo', (v) => parseSafeProductReturnTo(v) !== null],
+    ]),
   },
-  { pattern: /^\/notifications$/ },
-  { pattern: /^\/support$/ },
-  { pattern: /^\/support\/new$/, params: { category: (v) => SAFE_SHORT_KEY.test(v) } },
-  { pattern: /^\/support\/[A-Za-z0-9_-]{1,64}$/ },
-  { pattern: /^\/merchant-support$/ },
-  { pattern: /^\/merchant-support\/join$/ },
-  { pattern: /^\/leaderboard$/ },
-  { pattern: /^\/admin$/ },
-  { pattern: /^\/admin\/products\/new$/ },
-  { pattern: /^\/admin\/products\/[1-9]\d*\/edit$/ },
-  { pattern: /^\/merchant\/apply$/ },
-  { pattern: /^\/merchant\/products\/new$/ },
-  { pattern: /^\/merchant\/products\/[1-9]\d*\/edit$/ },
-  { pattern: /^\/merchant\/dashboard$/ },
-  { pattern: /^\/merchant\/workbench$/ },
-  { pattern: /^\/merchant\/reviews$/, params: { focus: (v) => POSITIVE_INT.test(v) } },
-  { pattern: /^\/merchant\/promotions$/ },
   {
-    pattern: /^\/merchant$/,
-    params: {
-      availabilityProductId: (v) => POSITIVE_INT.test(v),
-      offerId: (v) => POSITIVE_INT.test(v),
-    },
+    path: '/orders',
+    canonicalPath: () => '/orders',
+    allowedParams: new Map<string, ParamValidator>([
+      ['tab', (v) => v === 'all' || v === 'active' || v === 'delivered' || v === 'done' || v === 'pendingReview'],
+      ['focus', isPositiveInt32],
+      ['focusReview', isPositiveInt32],
+    ]),
   },
-  { pattern: /^\/merchant\/orders$/ },
-  { pattern: /^\/merchant\/orders\/[1-9]\d*$/ },
-  { pattern: /^\/merchant\/category-applications$/ },
+  { path: '/notifications', canonicalPath: () => '/notifications' },
+  { path: '/support', canonicalPath: () => '/support' },
+  {
+    path: '/support/new',
+    canonicalPath: () => '/support/new',
+    allowedParams: new Map<string, ParamValidator>([
+      ['category', (v) => SAFE_SHORT_KEY.test(v)],
+      ['to', (v) => v === 'merchant'],
+      ['as', (v) => v === 'merchant' || v === 'user'],
+      ['orderId', isPositiveInt32],
+    ]),
+  },
+  {
+    path: '/support/:ticketNo',
+    canonicalPath: ({ ticketNo }) => (ticketNo && SAFE_ID.test(ticketNo) ? `/support/${ticketNo}` : null),
+  },
+  {
+    path: '/merchant-support',
+    canonicalPath: () => '/merchant-support',
+    allowedParams: new Map<string, ParamValidator>([['ticket', (v) => SAFE_ID.test(v)]]),
+  },
+  { path: '/merchant-support/join', canonicalPath: () => '/merchant-support/join' },
+  { path: '/leaderboard', canonicalPath: () => '/leaderboard' },
+  { path: '/admin', canonicalPath: () => '/admin' },
+  { path: '/admin/products/new', canonicalPath: () => '/admin/products/new' },
+  {
+    path: '/admin/products/:id/edit',
+    canonicalPath: ({ id }) => (id && isPositiveInt32(id) ? `/admin/products/${id}/edit` : null),
+    allowedParams: new Map<string, ParamValidator>([
+      ['focus', isEditorFocus],
+      ['offerId', isPositiveInt32],
+    ]),
+  },
+  { path: '/merchant/apply', canonicalPath: () => '/merchant/apply' },
+  { path: '/merchant/products/new', canonicalPath: () => '/merchant/products/new' },
+  {
+    path: '/merchant/products/:id/edit',
+    canonicalPath: ({ id }) => (id && isPositiveInt32(id) ? `/merchant/products/${id}/edit` : null),
+    allowedParams: new Map<string, ParamValidator>([
+      ['focus', isEditorFocus],
+      ['offerId', isPositiveInt32],
+    ]),
+  },
+  { path: '/merchant/dashboard', canonicalPath: () => '/merchant/dashboard' },
+  {
+    path: '/merchant/workbench',
+    canonicalPath: () => '/merchant/workbench',
+    allowedParams: new Map<string, ParamValidator>([['view', (v) => v === 'urgent' || v === 'all']]),
+  },
+  {
+    path: '/merchant/reviews',
+    canonicalPath: () => '/merchant/reviews',
+    allowedParams: new Map<string, ParamValidator>([['focus', isPositiveInt32]]),
+  },
+  { path: '/merchant/promotions', canonicalPath: () => '/merchant/promotions' },
+  {
+    path: '/merchant',
+    canonicalPath: () => '/merchant',
+    allowedParams: new Map<string, ParamValidator>([
+      ['availabilityProductId', isPositiveInt32],
+      ['offerId', isPositiveInt32],
+      ['inventoryLog', isPositiveInt32],
+    ]),
+  },
+  { path: '/merchant/orders', canonicalPath: () => '/merchant/orders' },
+  {
+    path: '/merchant/orders/:orderId',
+    canonicalPath: ({ orderId }) => (orderId && isPositiveInt32(orderId) ? `/merchant/orders/${orderId}` : null),
+  },
+  { path: '/merchant/category-applications', canonicalPath: () => '/merchant/category-applications' },
 ]
+
+const PROTECTED_MATCH_ROUTES = PROTECTED_ROUTE_RULES.map((rule) => ({ path: rule.path, rule }))
 
 function parseSafeInternalUrl(value: unknown): URL | null {
   if (typeof value !== 'string' || !value || value.length > MAX_RETURN_TO_LENGTH) return null
@@ -75,7 +137,7 @@ function parseSafeInternalUrl(value: unknown): URL | null {
     if (url.username || url.password || url.hash) return null
     // Reject dot-segment traversal like /product/12/../admin
     const rawPath = value.split('?')[0]
-    if (rawPath !== url.pathname && `${rawPath.replace(/\/+$/, '')}` !== url.pathname.replace(/\/+$/, '')) {
+    if (rawPath !== url.pathname && rawPath.replace(/\/+$/, '') !== url.pathname.replace(/\/+$/, '')) {
       return null
     }
     return url
@@ -85,10 +147,11 @@ function parseSafeInternalUrl(value: unknown): URL | null {
 }
 
 export function parseSafeProductReturnTo(value: string | null | undefined): string | null {
-  if (!value?.startsWith('/product/')) return null
+  if (!value || !/^\/product\//i.test(value)) return null
   const url = parseSafeInternalUrl(value)
   if (!url) return null
-  if (!PRODUCT_PATH.test(url.pathname)) return null
+  const match = PRODUCT_PATH.exec(url.pathname)
+  if (!match || !isPositiveInt32(match[1])) return null
 
   const normalized = new URLSearchParams()
   for (const key of new Set(url.searchParams.keys())) {
@@ -96,28 +159,36 @@ export function parseSafeProductReturnTo(value: string | null | undefined): stri
     const values = url.searchParams.getAll(key)
     if (values.length > 1) return null
     const val = values[0]
-    if (key === 'offerId' && !POSITIVE_INT.test(val)) return null
-    if (key === 'xboardAccountLinkId' && !SAFE_ID.test(val)) return null
+    if (key === 'offerId' && !isPositiveInt32(val)) return null
+    if (key === 'xboardAccountLinkId' && !GUID_RE.test(val)) return null
     normalized.set(key, val)
   }
-  return `${url.pathname}${normalized.size ? `?${normalized}` : ''}`
+  return `/product/${match[1]}${normalized.size ? `?${normalized}` : ''}`
 }
 
-function normalizePathname(pathname: string): string {
-  return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
+function matchProtectedRoute(pathname: string): {
+  rule: ProtectedRouteRule
+  canonicalPathname: string
+} | null {
+  const matches = matchRoutes(PROTECTED_MATCH_ROUTES, { pathname })
+  const leaf = matches?.[matches.length - 1]
+  if (!leaf) return null
+  const rule = (leaf.route as { rule: ProtectedRouteRule }).rule
+  const canonicalPathname = rule.canonicalPath(leaf.params as Record<string, string | undefined>)
+  if (!canonicalPathname) return null
+  return { rule, canonicalPathname }
 }
 
 export function parseSafeProtectedReturnTo(value: unknown): string | null {
   const url = parseSafeInternalUrl(value)
   if (!url) return null
-  const pathname = normalizePathname(url.pathname)
-  const rule = PROTECTED_ROUTE_RULES.find((r) => r.pattern.test(pathname))
-  if (!rule) return null
+  const matched = matchProtectedRoute(url.pathname)
+  if (!matched) return null
 
-  const allowedParams = rule.params ?? {}
+  const allowedParams = matched.rule.allowedParams
   const normalized = new URLSearchParams()
   for (const key of new Set(url.searchParams.keys())) {
-    const validator = allowedParams[key]
+    const validator = allowedParams?.get(key)
     if (!validator) return null
     const values = url.searchParams.getAll(key)
     if (values.length > 1) return null
@@ -126,33 +197,48 @@ export function parseSafeProtectedReturnTo(value: unknown): string | null {
     normalized.set(key, val)
   }
 
-  const result = `${pathname}${normalized.size ? `?${normalized}` : ''}`
+  const result = `${matched.canonicalPathname}${normalized.size ? `?${normalized}` : ''}`
   return result.length <= MAX_RETURN_TO_LENGTH ? result : null
 }
 
 /**
  * Builds a sanitized in-app return destination from a protected route location,
- * stripping unrecognized or sensitive query parameters (e.g. invite tokens).
+ * stripping unrecognized or sensitive query parameters (e.g. invite tokens or raw PayPal params).
  */
 export function buildProtectedReturnTo(location: { pathname: string; search?: string }): string | null {
-  const rawPathname = normalizePathname(location.pathname)
-  const pathnameUrl = parseSafeInternalUrl(rawPathname)
+  const pathnameUrl = parseSafeInternalUrl(location.pathname)
   if (!pathnameUrl) return null
-  const pathname = normalizePathname(pathnameUrl.pathname)
-  const rule = PROTECTED_ROUTE_RULES.find((r) => r.pattern.test(pathname))
-  if (!rule) return null
+  const matched = matchProtectedRoute(pathnameUrl.pathname)
+  if (!matched) return null
 
-  const allowedParams = rule.params ?? {}
+  const allowedParams = matched.rule.allowedParams
   const normalized = new URLSearchParams()
-  if (location.search) {
+  if (location.search && allowedParams) {
     const incoming = new URLSearchParams(location.search)
-    for (const [key, validator] of Object.entries(allowedParams)) {
+    for (const [key, validator] of allowedParams.entries()) {
       const values = incoming.getAll(key)
       if (values.length === 1 && validator(values[0])) {
         normalized.set(key, values[0])
       }
     }
   }
-  const candidate = `${pathname}${normalized.size ? `?${normalized}` : ''}`
+  const candidate = `${matched.canonicalPathname}${normalized.size ? `?${normalized}` : ''}`
   return parseSafeProtectedReturnTo(candidate)
+}
+
+/**
+ * Extracts a safe order-bound boolean resume signal when an unauthenticated user
+ * returns from an external payment provider (e.g. PayPal PayerID/token) to /recharge.
+ */
+export function extractRechargeResumeOrderId(location: { pathname: string; search?: string }): string | null {
+  const pathnameUrl = parseSafeInternalUrl(location.pathname)
+  if (!pathnameUrl) return null
+  const matched = matchProtectedRoute(pathnameUrl.pathname)
+  if (!matched || matched.canonicalPathname !== '/recharge') return null
+  if (!location.search) return null
+  const params = new URLSearchParams(location.search)
+  const orderId = params.get('order')
+  if (!orderId || !GUID_RE.test(orderId)) return null
+  const hasApproval = APPROVAL_RETURN_PARAMS.some((key) => params.has(key))
+  return hasApproval ? orderId : null
 }

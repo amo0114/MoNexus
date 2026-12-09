@@ -1,4 +1,4 @@
-import { matchPath } from 'react-router-dom'
+import { matchRoutes } from 'react-router-dom'
 
 export const ADMIN_ROUTE_PATTERNS = [
   '/admin',
@@ -21,11 +21,16 @@ export const MERCHANT_CENTER_ROUTE_PATTERNS = [
 ] as const
 
 function matchesAny(patterns: readonly string[], pathname: string): boolean {
-  return patterns.some((pattern) => Boolean(matchPath(pattern, pathname)))
+  return Boolean(
+    matchRoutes(
+      patterns.map((path) => ({ path })),
+      { pathname },
+    ),
+  )
 }
 
 export function isProductDetailRoute(pathname: string): boolean {
-  return Boolean(matchPath('/product/:id', pathname))
+  return matchesAny(['/product/:id'], pathname)
 }
 
 export function isAdminRoute(pathname: string): boolean {
@@ -33,11 +38,11 @@ export function isAdminRoute(pathname: string): boolean {
 }
 
 export function isAdminConsoleRoute(pathname: string): boolean {
-  return Boolean(matchPath('/admin', pathname))
+  return matchesAny(['/admin'], pathname)
 }
 
 export function isMerchantDashboardRoute(pathname: string): boolean {
-  return Boolean(matchPath(MERCHANT_DASHBOARD_ROUTE_PATTERN, pathname))
+  return matchesAny([MERCHANT_DASHBOARD_ROUTE_PATTERN], pathname)
 }
 
 export function isMerchantCenterRoute(pathname: string): boolean {
@@ -49,13 +54,13 @@ export function isMerchantAreaRoute(pathname: string): boolean {
 }
 
 export function isLeaderboardRoute(pathname: string): boolean {
-  return Boolean(matchPath('/leaderboard', pathname))
+  return matchesAny(['/leaderboard'], pathname)
 }
 
 export function isProfileOrOrdersRoute(pathname: string): boolean {
-  return Boolean(matchPath('/profile', pathname) || matchPath('/orders', pathname))
+  return matchesAny(['/profile', '/orders'], pathname)
 }
 
 export function isLoginRoute(pathname: string): boolean {
-  return Boolean(matchPath('/login', pathname))
+  return matchesAny(['/login'], pathname)
 }

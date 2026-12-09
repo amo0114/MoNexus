@@ -13,7 +13,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import MerchantDashboardPage from './MerchantDashboardPage'
@@ -833,5 +833,81 @@ describe('merchant order action completions', () => {
     )
     expect(await screen.findByText('订单不存在或已无权查看')).toBeInTheDocument()
     expect(merchantApi.getMerchantOrderDetail).not.toHaveBeenCalled()
+  })
+
+  it('rejects out-of-range Int32 order IDs without fetching and discards late responses from previous valid order', async () => {
+    const deferred = createDeferred<MerchantOrder>()
+    merchantApi.getMerchantOrderDetail.mockReturnValueOnce(deferred.promise)
+
+    function NavHarness() {
+      const navigate = useNavigate()
+      return (
+        <>
+          <button type="button" onClick={() => navigate('/merchant/orders/9007199254740993')}>go-overflow</button>
+          <MerchantDashboardPage />
+        </>
+      )
+    }
+
+    render(
+      <MemoryRouter initialEntries={['/merchant/orders/77']}>
+        <Routes>
+          <Route path="/merchant/orders/:orderId" element={<NavHarness />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(merchantApi.getMerchantOrderDetail).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'go-overflow' }))
+    expect(await screen.findByText('订单不存在或已无权查看')).toBeInTheDocument()
+    expect(merchantApi.getMerchantOrderDetail).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      deferred.resolve(pendingOrder())
+    })
+    expect(screen.getByText('订单不存在或已无权查看')).toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-start-order-77')).not.toBeInTheDocument()
+  })
+
+  it('shows 403/404 empty state and keeps snapshot with in-place retry banner on background 500 refresh failure', async () => {
+    merchantApi.getMerchantOrderDetail.mockRejectedValueOnce({
+      isAxiosError: true,
+      response: { status: 404, data: { error: { message: '订单不存在' } } },
+    })
+    const first = render(
+      <MemoryRouter initialEntries={['/merchant/orders/77']}>
+        <MerchantDashboardPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('订单不存在或已无权查看')).toBeInTheDocument()
+    first.unmount()
+
+    merchantApi.getMerchantOrderDetail
+      .mockResolvedValueOnce(pendingOrder())
+      .mockRejectedValueOnce({
+        isAxiosError: true,
+        response: { status: 500, data: { error: { message: '刷新超时' } } },
+      })
+      .mockResolvedValueOnce(pendingOrder())
+
+    render(
+      <MemoryRouter initialEntries={['/merchant/orders/77']}>
+        <MerchantDashboardPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('merchant-start-order-77')).toBeInTheDocument()
+
+    // Trigger realtime background refresh failure
+    const { getInvalidationScheduler } = await import('../realtime/runtime')
+    act(() => {
+      getInvalidationScheduler().publishNow('merchant.orders')
+    })
+
+    expect(await screen.findByTestId('merchant-order-refresh-error', {}, { timeout: 2000 })).toBeInTheDocument()
+    expect(screen.getByTestId('merchant-start-order-77')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    await waitFor(() => expect(screen.queryByTestId('merchant-order-refresh-error')).not.toBeInTheDocument())
+    expect(screen.getByTestId('merchant-start-order-77')).toBeInTheDocument()
   })
 })

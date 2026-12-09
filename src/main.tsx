@@ -7,16 +7,14 @@ import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { ThemeProvider } from './lib/ThemeProvider'
 import { initWebVitals } from './lib/webVitals'
 import { installChunkRecovery } from './lib/chunkRecovery'
+import { createSentryInitOptions } from './lib/errorReporter'
 
 if ('scrollRestoration' in window.history) {
   window.history.scrollRestoration = 'manual'
 }
 
 if (import.meta.env.VITE_SENTRY_DSN) {
-  Sentry.init({
-    dsn: import.meta.env.VITE_SENTRY_DSN,
-    integrations: [],
-  })
+  Sentry.init(createSentryInitOptions(import.meta.env.VITE_SENTRY_DSN))
 }
 
 initWebVitals()

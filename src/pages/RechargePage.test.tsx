@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { createMemoryRouter, MemoryRouter, Route, RouterProvider, Routes, useLocation } from 'react-router-dom'
 import type { RechargeConfig, RechargeOrder, RechargeQuote } from '../api/recharge'
 import { useAuthStore } from '../stores/authStore'
+import { rememberPendingOrder } from './recharge/session'
 
 const {
   getRechargeConfig,
@@ -996,5 +997,59 @@ describe('RechargePage', () => {
     renderAt(`/recharge?order=${ORDER_ID}`)
     expect(await screen.findByTestId('recharge-result-not-found')).toBeInTheDocument()
     expect(screen.getByText('订单不存在')).toBeInTheDocument()
+  })
+
+  it('clears sessionStorage pending order and enters RechargeCheckout when clicking 返回充值 from initial 404', async () => {
+    rememberPendingOrder(ORDER_ID)
+    getRechargeOrder.mockRejectedValueOnce(apiError('NOT_FOUND', '找不到该充值订单', 404))
+
+    renderAt('/recharge')
+    expect(await screen.findByTestId('recharge-result-not-found')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '返回充值' }))
+
+    expect(await screen.findByTestId('recharge-checkout')).toBeInTheDocument()
+  })
+
+  it('resumes PayPal completion from router state resumeRechargeOrderId and retries with the same Idempotency-Key', async () => {
+    getRechargeOrder.mockResolvedValue(order('pending_payment', { provider: 'paypal', paymentMethod: 'redirect' }))
+    completeRechargeOrder
+      .mockRejectedValueOnce(apiError('UPSTREAM_TIMEOUT', '暂时超时', 503))
+      .mockResolvedValueOnce(order('credited', { provider: 'paypal', paymentMethod: 'redirect' }))
+
+    render(
+      <MemoryRouter
+        initialEntries={[{ pathname: '/recharge', search: `?order=${ORDER_ID}`, state: { resumeRechargeOrderId: ORDER_ID } }]}
+      >
+        <Routes>
+          <Route path="/recharge" element={<RechargePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(completeRechargeOrder).toHaveBeenCalledTimes(1))
+    const firstKey = completeRechargeOrder.mock.calls[0][1]
+    expect(firstKey).toBeTruthy()
+    await waitFor(() => expect(completeRechargeOrder).toHaveBeenCalledTimes(2), { timeout: 4000 })
+    expect(completeRechargeOrder.mock.calls[1][1]).toBe(firstKey)
+    expect(await screen.findByText('已到账')).toBeInTheDocument()
+  })
+
+  it('keeps last confirmed snapshot and offers in-place retry when a subsequent poll returns 404', async () => {
+    getRechargeOrder
+      .mockResolvedValueOnce(order('pending_payment'))
+      .mockRejectedValueOnce(apiError('NOT_FOUND', '订单已不可访问', 404))
+      .mockResolvedValueOnce(order('credited'))
+
+    renderAt(`/recharge?order=${ORDER_ID}`)
+    expect(await screen.findByTestId('recharge-result')).toBeInTheDocument()
+
+    // Wait for the next poll (~2s) to hit 404
+    expect(await screen.findByTestId('recharge-refresh-error', {}, { timeout: 4000 })).toBeInTheDocument()
+    expect(screen.queryByTestId('recharge-confirming')).not.toBeInTheDocument()
+    expect(screen.getByTestId('recharge-result')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '重新查询' }))
+    expect(await screen.findByText('已到账')).toBeInTheDocument()
+    expect(screen.queryByTestId('recharge-refresh-error')).not.toBeInTheDocument()
   })
 })

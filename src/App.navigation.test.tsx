@@ -228,7 +228,7 @@ describe('App browser navigation', () => {
     expect(merchantDashboardImported).not.toHaveBeenCalled()
   })
 
-  it('keeps merchant-support invite token out of the /login URL and stashes it in memory', async () => {
+  it('keeps merchant-support invite token out of the /login URL and binds it to an explicit handoffId in router state', async () => {
     const inviteToken = 'c'.repeat(64)
     window.history.replaceState(null, '', `/merchant-support/join?token=${inviteToken}`)
     render(<App />)
@@ -237,6 +237,10 @@ describe('App browser navigation', () => {
     expect(window.location.pathname).toBe('/login')
     expect(window.location.search).toBe('')
     expect(window.location.href).not.toContain(inviteToken)
-    expect(peekMerchantSupportInviteToken()).toBe(inviteToken)
+    const state = (window.history.state as { usr?: { returnTo?: string; inviteHandoffId?: string } } | null)?.usr
+    expect(state?.returnTo).toBe('/merchant-support/join')
+    expect(state?.inviteHandoffId).toBeTruthy()
+    expect(peekMerchantSupportInviteToken(undefined)).toBeNull()
+    expect(peekMerchantSupportInviteToken(state?.inviteHandoffId)).toBe(inviteToken)
   })
 })

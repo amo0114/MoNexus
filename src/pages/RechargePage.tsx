@@ -1,10 +1,9 @@
 import { useState } from 'react'
-import { Link, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import RechargeCheckout from './recharge/RechargeCheckout'
 import RechargeHistory from './recharge/RechargeHistory'
 import RechargeResult from './recharge/RechargeResult'
-import { isRechargeOrderId, peekPendingOrder } from './recharge/session'
-import { readRechargeReturnTo } from './recharge/session'
+import { isRechargeOrderId, peekPendingOrder, readRechargeReturnTo, takePendingOrder } from './recharge/session'
 import { parseSafeProductReturnTo } from '../utils/returnTo'
 
 function hasApprovalReturnParams(params: URLSearchParams): boolean {
@@ -17,12 +16,13 @@ function hasApprovalReturnParams(params: URLSearchParams): boolean {
 
 export default function RechargePage() {
   const [params] = useSearchParams()
+  const location = useLocation()
   const rawOrder = params.get('order')
   const orderParam = isRechargeOrderId(rawOrder) ? rawOrder : null
   const history = params.get('history') === '1'
   const rawSwitch = params.get('switchFrom')
   const switchSourceId = isRechargeOrderId(rawSwitch) ? rawSwitch : null
-  const [sessionOrderId] = useState(() => {
+  const [sessionOrderId, setSessionOrderId] = useState(() => {
     const pending = peekPendingOrder()
     if (!isRechargeOrderId(pending)) return null
     if (orderParam && pending !== orderParam) return null
@@ -32,7 +32,20 @@ export default function RechargePage() {
   const orderId = orderParam ?? (switchSourceId ? null : sessionOrderId)
   const previousOrderId = orderId ?? switchSourceId
   const returnTo = parseSafeProductReturnTo(params.get('returnTo')) ?? (previousOrderId ? readRechargeReturnTo(previousOrderId) : null)
-  const resumePayment = Boolean(sessionOrderId && orderId === sessionOrderId) || hasApprovalReturnParams(params)
+  const stateResumeOrderId = typeof (location.state as { resumeRechargeOrderId?: unknown } | null)?.resumeRechargeOrderId === 'string'
+    ? (location.state as { resumeRechargeOrderId: string }).resumeRechargeOrderId
+    : null
+  const resumePayment =
+    Boolean(sessionOrderId && orderId === sessionOrderId)
+    || hasApprovalReturnParams(params)
+    || Boolean(orderId && stateResumeOrderId === orderId)
+
+  function handleExitOrder() {
+    if (orderId && peekPendingOrder() === orderId) {
+      takePendingOrder()
+    }
+    setSessionOrderId(null)
+  }
 
   return (
     <div className="fade-in max-w-3xl mx-auto space-y-5" data-testid="recharge-page">
@@ -57,7 +70,13 @@ export default function RechargePage() {
         )}
       </div>
       {orderId ? (
-        <RechargeResult key={orderId} orderId={orderId} resumePayment={resumePayment} returnTo={returnTo} />
+        <RechargeResult
+          key={orderId}
+          orderId={orderId}
+          resumePayment={resumePayment}
+          returnTo={returnTo}
+          onExitOrder={handleExitOrder}
+        />
       ) : history ? (
         <RechargeHistory />
       ) : (

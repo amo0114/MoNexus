@@ -3,23 +3,15 @@ import { Link, useNavigate } from 'react-router-dom'
 import { SearchX } from 'lucide-react'
 import StatusPage from './StatusPage'
 
-function hasTrustedInAppHistory(): boolean {
+function hasInTabBackHistory(): boolean {
   if (typeof window === 'undefined') return false
   const idx = (window.history.state as { idx?: unknown } | null)?.idx
-  if (typeof idx === 'number' && idx > 0) return true
-  if (document.referrer) {
-    try {
-      return new URL(document.referrer).origin === window.location.origin
-    } catch {
-      return false
-    }
-  }
-  return false
+  return typeof idx === 'number' && idx > 0
 }
 
 export default function NotFoundPage() {
   const navigate = useNavigate()
-  const showBack = hasTrustedInAppHistory()
+  const showBack = hasInTabBackHistory()
 
   useEffect(() => {
     const previousTitle = document.title

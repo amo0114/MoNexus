@@ -13,6 +13,7 @@ import { catalogApi, getPublicProductDetail } from '../api/catalog'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { captureException } from '../lib/errorReporter'
 import { productCheckoutReturn } from '../utils/productCheckoutReturn'
+import { parsePositiveId } from '../components/merchant/workbench/navigation'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
@@ -100,7 +101,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   const isMobileViewport = useIsMobileViewport()
   const isDesktopViewport = useIsDesktopViewport()
 
-  const routeProductId = id && /^[1-9]\d*$/.test(id) ? Number(id) : null
+  const routeProductId = parsePositiveId(id ?? null)
   const [loadedProduct, setProduct] = useState<Product | null>(null)
   const product = loadedProduct?.id === routeProductId ? loadedProduct : null
   const productId = product?.id

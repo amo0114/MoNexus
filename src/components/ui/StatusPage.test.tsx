@@ -81,6 +81,20 @@ describe('StatusPage / NotFoundPage / ForbiddenPage', () => {
     expect(document.title).toBe('MoNexus - 商城')
   })
 
+  it('NotFoundPage does not show back button in a new tab even with same-origin referrer', () => {
+    window.history.replaceState({ idx: 0 }, '', '/unknown')
+    const referrerSpy = vi.spyOn(document, 'referrer', 'get').mockReturnValue(`${window.location.origin}/`)
+
+    render(
+      <MemoryRouter initialEntries={['/unknown']}>
+        <NotFoundPage />
+      </MemoryRouter>,
+    )
+
+    expect(screen.queryByRole('button', { name: '返回上一页' })).not.toBeInTheDocument()
+    referrerSpy.mockRestore()
+  })
+
   it('NotFoundPage offers back button when history state indicates prior in-app route', () => {
     window.history.replaceState({ idx: 2 }, '', '/unknown')
     const goSpy = vi.spyOn(window.history, 'go').mockImplementation(() => {})
@@ -114,6 +128,7 @@ describe('routeMatch helpers', () => {
   it('matches exact route patterns without prefix false positives', () => {
     expect(isProductDetailRoute('/product/42')).toBe(true)
     expect(isProductDetailRoute('/product/42/')).toBe(true)
+    expect(isProductDetailRoute('/pr%6Fduct/42')).toBe(true)
     expect(isProductDetailRoute('/product/42/extra')).toBe(false)
     expect(isProductDetailRoute('/products/42')).toBe(false)
 

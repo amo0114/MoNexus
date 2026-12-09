@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { Loader2, Wallet } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { AlertTriangle, Loader2, RotateCcw, Wallet } from 'lucide-react'
 import { completeRechargeOrder, getRechargeConfig, getRechargeOrder, type RechargeOrder } from '../../api/recharge'
 import { confirmAdminSandboxOrder } from '../../api/adminRecharge'
 import { fetchMeWithRoleHealing } from '../../api/auth'
@@ -22,6 +22,7 @@ import {
 import { completeIdempotencyKey, peekPendingOrder, takePendingOrder } from './session'
 import BrandedPaymentQr from './BrandedPaymentQr'
 import { parseSafeProductReturnTo } from '../../utils/returnTo'
+import { formatDateTime } from '../../utils/datetime'
 import { rememberRechargeReturnTo } from './session'
 import { createRechargeIslandFeedback } from './islandFeedback'
 import { captureFeedbackOwner } from '../../lib/completionFeedback'
@@ -74,16 +75,19 @@ export default function RechargeResult({
   orderId,
   resumePayment = false,
   returnTo,
+  onExitOrder,
 }: {
   orderId: string
   resumePayment?: boolean
   returnTo?: string | null
+  onExitOrder?: () => void
 }) {
   const navigate = useNavigate()
   const [returning, setReturning] = useState(false)
   const productReturnTo = parseSafeProductReturnTo(returnTo)
   useEffect(() => { rememberRechargeReturnTo(orderId, productReturnTo) }, [orderId, productReturnTo])
   const [order, setOrder] = useState<RechargeOrder | null>(null)
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null)
   const [error, setError] = useState('')
   const [errorKind, setErrorKind] = useState<'not_found' | 'error' | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
@@ -157,6 +161,7 @@ export default function RechargeResult({
         if (cancelled || !isCurrent()) return
         statusRef.current = next.status
         setOrder(next)
+        setLastUpdatedAt(new Date())
         setError('')
         setErrorKind(null)
         feedback.update(next, resumingApproval)
@@ -173,6 +178,10 @@ export default function RechargeResult({
           const status = (err as { response?: { status?: number } })?.response?.status
           const code = getApiErrorCode(err)
           const isNotFound = status === 404 || code === 'NOT_FOUND' || code === 'RECHARGE_ORDER_NOT_FOUND'
+          if (isNotFound) {
+            if (peekPendingOrder() === orderId) takePendingOrder()
+            setPollingPaused(true)
+          }
           setError(getApiErrorMessage(err, isNotFound ? '订单不存在' : '查询支付结果失败，请稍后重试'))
           setErrorKind(isNotFound ? 'not_found' : 'error')
           if (!isNotFound) scheduleNextPoll()
@@ -223,6 +232,18 @@ export default function RechargeResult({
     }
   }
 
+  function triggerManualReload() {
+    setError('')
+    setErrorKind(null)
+    setPollingPaused(false)
+    setReloadNonce((n) => n + 1)
+  }
+
+  function exitToCheckout() {
+    onExitOrder?.()
+    navigate(productReturnTo ? `/recharge?returnTo=${encodeURIComponent(productReturnTo)}` : '/recharge', { replace: true })
+  }
+
   if (error && !order) {
     if (errorKind === 'not_found') {
       return (
@@ -231,7 +252,15 @@ export default function RechargeResult({
             icon={Wallet}
             title="订单不存在"
             description={error}
-            action={<Link to="/recharge" className="btn-secondary btn-sm">返回充值</Link>}
+            action={
+              <button
+                type="button"
+                className="btn-secondary btn-sm min-h-[44px] px-4"
+                onClick={exitToCheckout}
+              >
+                返回充值
+              </button>
+            }
           />
         </div>
       )
@@ -242,11 +271,7 @@ export default function RechargeResult({
           title="查询支付结果失败"
           description={error}
           retryText="重新查询"
-          onRetry={() => {
-            setError('')
-            setErrorKind(null)
-            setReloadNonce((n) => n + 1)
-          }}
+          onRetry={triggerManualReload}
           testId="recharge-result-error"
         />
       </div>
@@ -344,7 +369,37 @@ export default function RechargeResult({
         </p>
       )}
 
-      {(waiting || confirming) && (
+      {error && (
+        <div
+          role="alert"
+          data-testid="recharge-refresh-error"
+          className="rounded-lg border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] p-3.5 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-start gap-2 text-sm text-[var(--color-danger-text)] min-w-0">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-0.5">
+              <p className="font-medium">
+                {errorKind === 'not_found' ? '刷新失败：订单当前不可访问或已不存在' : `刷新失败：${error}`}
+              </p>
+              {lastUpdatedAt && (
+                <p className="text-xs opacity-85">
+                  当前显示为上次确认的状态（更新于 {formatDateTime(lastUpdatedAt)}）
+                </p>
+              )}
+            </div>
+          </div>
+          <button
+            type="button"
+            className="btn-secondary btn-sm text-xs inline-flex items-center gap-1.5 shrink-0"
+            onClick={triggerManualReload}
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            重新查询
+          </button>
+        </div>
+      )}
+
+      {(waiting || confirming) && !pollingPaused && errorKind !== 'not_found' && (
         <p className="text-sm text-[var(--color-text-muted)] flex items-center gap-2" data-testid="recharge-confirming">
           <Loader2 className="w-4 h-4 animate-spin" />
           {confirming ? '支付已提交，正在确认入账…' : '等待支付完成，正在同步订单状态…'}
@@ -406,7 +461,7 @@ export default function RechargeResult({
       )}
 
       <div className="flex flex-col sm:flex-row gap-3">
-        <button type="button" className="btn-secondary w-full sm:w-auto" onClick={() => navigate(productReturnTo ? `/recharge?returnTo=${encodeURIComponent(productReturnTo)}` : '/recharge')}>
+        <button type="button" className="btn-secondary w-full sm:w-auto" onClick={exitToCheckout}>
           继续充值
         </button>
         <button type="button" disabled={returning} className="btn-primary w-full sm:w-auto" onClick={async () => {
