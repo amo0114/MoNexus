@@ -5,21 +5,23 @@
 // ink theme. Legacy 'default' remains an explicit light choice.
 // ink 主题使用 black 系列品牌素材（favicon-black-* / mark-black）。
 (function () {
-  try {
-    var t = localStorage.getItem('theme');
-    var variant = 'ink';
-    if (t === 'soft' || t === 'ink') {
-      document.documentElement.setAttribute('data-theme', t);
-      variant = t;
-    } else if (t === 'dark') {
+  var variant = 'ink';
+  var asset = 'black';
+
+  function applyThemeBoot(targetVariant) {
+    variant = targetVariant;
+    if (variant === 'soft' || variant === 'ink') {
+      document.documentElement.setAttribute('data-theme', variant);
+      document.documentElement.classList.remove('dark');
+    } else if (variant === 'dark') {
+      document.documentElement.removeAttribute('data-theme');
       document.documentElement.classList.add('dark');
-      variant = 'dark';
-    } else if (t === 'light' || t === 'default') {
-      variant = 'light';
     } else {
-      document.documentElement.setAttribute('data-theme', 'ink');
+      document.documentElement.removeAttribute('data-theme');
+      document.documentElement.classList.remove('dark');
     }
-    var asset = variant === 'ink' ? 'black' : variant;
+
+    asset = variant === 'ink' ? 'black' : variant;
 
     var ico = document.getElementById('brand-favicon-ico');
     if (ico) {
@@ -46,7 +48,100 @@
         variant === 'dark' ? '#0A0A14' : variant === 'soft' ? '#FFF8EC' : variant === 'ink' ? '#EEF0EE' : '#F8FAFC'
       );
     }
-  } catch (e) {}
+  }
+
+  try {
+    var t = localStorage.getItem('theme');
+    if (t === 'soft' || t === 'ink' || t === 'dark') {
+      applyThemeBoot(t);
+    } else if (t === 'light' || t === 'default') {
+      applyThemeBoot('light');
+    } else {
+      applyThemeBoot('ink');
+    }
+  } catch (e) {
+    // Storage unavailable (private mode / blocked): deterministically apply ink default.
+    try {
+      applyThemeBoot('ink');
+    } catch (ignored) {}
+  }
+
+  // Boot watchdog stays outside storage try/catch so entry failures still recover
+  // even when localStorage is blocked.
+  var dismissed = false;
+  var slowTimer = null;
+
+  function syncBootMark() {
+    var mark = document.getElementById('app-boot-mark');
+    if (mark) {
+      mark.setAttribute('src', '/brand/ledger-knot/mark-' + asset + '.png');
+    }
+  }
+
+  function showBootFailure() {
+    if (dismissed) return;
+    if (slowTimer !== null) {
+      clearTimeout(slowTimer);
+      slowTimer = null;
+    }
+    var bootEl = document.getElementById('app-boot');
+    if (bootEl) {
+      bootEl.setAttribute('data-boot-state', 'failed');
+      bootEl.setAttribute('role', 'alert');
+      bootEl.setAttribute('aria-label', '应用未能启动');
+    }
+  }
+
+  function wireBootControls() {
+    syncBootMark();
+    var reloadBtn = document.getElementById('app-boot-reload');
+    if (reloadBtn && !reloadBtn.__monexusWired) {
+      reloadBtn.__monexusWired = true;
+      reloadBtn.addEventListener('click', function () {
+        window.location.reload();
+      });
+    }
+  }
+
+  // Capture-phase listener catches <script id="app-entry-script"> load errors
+  // even if the network failure settles before DOMContentLoaded fires.
+  function onEntryScriptError(ev) {
+    if (dismissed) return;
+    var target = ev && ev.target;
+    if (target && target.id === 'app-entry-script') {
+      showBootFailure();
+    }
+  }
+  window.addEventListener('error', onEntryScriptError, true);
+
+  slowTimer = setTimeout(function () {
+    if (dismissed) return;
+    var bootEl = document.getElementById('app-boot');
+    if (bootEl && bootEl.getAttribute('data-boot-state') !== 'failed') {
+      bootEl.setAttribute('data-boot-state', 'slow');
+      var textEl = document.getElementById('app-boot-text');
+      if (textEl) textEl.textContent = '加载时间较长，请稍候…';
+    }
+  }, 12000);
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', wireBootControls, { once: true });
+  } else {
+    wireBootControls();
+  }
+
+  window.__monexusBoot = {
+    dismiss: function () {
+      if (dismissed) return;
+      dismissed = true;
+      window.removeEventListener('error', onEntryScriptError, true);
+      if (slowTimer !== null) {
+        clearTimeout(slowTimer);
+        slowTimer = null;
+      }
+    },
+    markFailed: showBootFailure,
+  };
 
   // Web fonts are progressive enhancement: links injected by script do not
   // block first paint, so an unreachable font CDN can only delay the swap,

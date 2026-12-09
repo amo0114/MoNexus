@@ -15,6 +15,8 @@ import AdminAccessGate from './components/admin/AdminAccessGate'
 import RouteFallback, { StandaloneRouteFallback } from './components/ui/RouteFallback'
 import MerchantShell from './components/merchant/MerchantShell'
 import NotFoundPage from './components/ui/NotFoundPage'
+import { RouteErrorBoundary } from './components/RouteErrorBoundary'
+import { markChunkLoadSucceeded } from './lib/chunkRecovery'
 import { buildProtectedReturnTo, extractRechargeResumeOrderId } from './utils/returnTo'
 import { stashMerchantSupportInviteToken } from './utils/merchantSupportInviteHandoff'
 
@@ -49,7 +51,16 @@ const MerchantSupportJoinPage = lazy(() => import('./pages/MerchantSupportJoinPa
 const OrdersPage = lazy(() => import('./pages/OrdersPage'))
 const RechargePage = lazy(() => import('./pages/RechargePage'))
 
+function RouteSettledMarker() {
+  const { pathname } = useLocation()
+  useEffect(() => {
+    markChunkLoadSucceeded()
+  }, [pathname])
+  return null
+}
+
 function SessionShell() {
+  const location = useLocation()
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
   const authEpoch = useAuthStore((s) => s.authEpoch)
   const userId = useAuthStore((s) => s.user?.id ?? null)
@@ -81,9 +92,12 @@ function SessionShell() {
 
   return (
     <Layout>
-      <Suspense fallback={<RouteFallback />}>
-        <Outlet />
-      </Suspense>
+      <RouteErrorBoundary resetKey={`${location.pathname}:${authEpoch}`}>
+        <Suspense fallback={<RouteFallback />}>
+          <RouteSettledMarker />
+          <Outlet />
+        </Suspense>
+      </RouteErrorBoundary>
     </Layout>
   )
 }

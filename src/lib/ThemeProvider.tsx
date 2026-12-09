@@ -100,7 +100,11 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     // A first visit should present the approved 墨韵 palette consistently,
     // rather than silently varying with the operating-system colour scheme.
     // Existing explicit choices remain untouched.
-    return normalizeTheme(localStorage.getItem(STORAGE_KEY)) ?? 'ink'
+    try {
+      return normalizeTheme(localStorage.getItem(STORAGE_KEY)) ?? 'ink'
+    } catch {
+      return 'ink'
+    }
   })
 
   useEffect(() => {

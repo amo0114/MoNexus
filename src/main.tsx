@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect } from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import './index.css'
@@ -8,6 +8,7 @@ import { ThemeProvider } from './lib/ThemeProvider'
 import { initWebVitals } from './lib/webVitals'
 import { installChunkRecovery } from './lib/chunkRecovery'
 import { createSentryInitOptions } from './lib/errorReporter'
+import { dismissBootLoader } from './lib/bootLoader'
 
 if ('scrollRestoration' in window.history) {
   window.history.scrollRestoration = 'manual'
@@ -34,11 +35,20 @@ if (import.meta.env.DEV) {
   })
 }
 
+function BootHandoff({ children }: { children: React.ReactNode }) {
+  useEffect(() => {
+    dismissBootLoader()
+  }, [])
+  return <>{children}</>
+}
+
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <AppErrorBoundary>
       <ThemeProvider>
-        <App />
+        <BootHandoff>
+          <App />
+        </BootHandoff>
       </ThemeProvider>
     </AppErrorBoundary>
   </React.StrictMode>,

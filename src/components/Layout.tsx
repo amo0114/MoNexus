@@ -26,6 +26,7 @@ import { useLayoutIslands } from './layout/useLayoutIslands'
 import { useNavBadgeSync } from './layout/useNavBadgeSync'
 import { useNavbarScroll } from './layout/useNavbarScroll'
 import { isAdminConsoleRoute as matchAdminConsoleRoute, isAdminRoute, isProductDetailRoute } from '../utils/routeMatch'
+import OfflineBanner from './ui/OfflineBanner'
 
 const CheckinModal = lazy(() => import('./checkin/CheckinModal'))
 
@@ -328,6 +329,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         dismissNotice={announcements.dismissNotice}
         onOpen={announcementCenter.openAnnouncement}
       />
+
+      <OfflineBanner />
 
       <BottomTabBar />
       <AnnouncementCenter

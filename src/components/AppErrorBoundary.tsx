@@ -1,6 +1,8 @@
-import React, { Component, ReactNode } from 'react'
-import { captureException } from '../lib/errorReporter'
+import React, { Component, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
+import { captureException } from '../lib/errorReporter'
+import { dismissBootLoader } from '../lib/bootLoader'
+import StatusPage from './ui/StatusPage'
 
 interface Props {
   children: ReactNode
@@ -21,25 +23,42 @@ export class AppErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
-    captureException(error, { reactErrorInfo: errorInfo })
+    dismissBootLoader()
+    captureException(error, { boundary: 'root', reactErrorInfo: errorInfo })
   }
 
   render() {
     if (this.state.hasError) {
       return (
         <div className="min-h-screen flex items-center justify-center bg-[var(--color-background)] p-4">
-          <div className="card max-w-sm w-full text-center space-y-4">
-            <div className="w-12 h-12 bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-[var(--color-danger)] rounded-full flex items-center justify-center mx-auto mb-2">
-              <AlertTriangle className="w-6 h-6" />
-            </div>
-            <h2 className="font-heading text-xl font-bold text-[var(--color-text)]">出错了</h2>
-            <p className="text-sm text-[var(--color-text-muted)]">抱歉，遇到了一些意外问题。</p>
-            <button
-              onClick={() => window.location.reload()}
-              className="btn-primary w-full mt-4"
-            >
-              刷新页面
-            </button>
+          <div className="card max-w-md w-full">
+            <StatusPage
+              testId="app-error-boundary"
+              presentation="page"
+              tone="danger"
+              role="alert"
+              icon={AlertTriangle}
+              title="出错了"
+              description="抱歉，应用遇到了一些意外问题。你可以尝试刷新页面或返回首页。"
+              className="min-h-0 py-6 sm:py-8"
+              primaryAction={
+                <button
+                  type="button"
+                  onClick={() => window.location.reload()}
+                  className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
+                >
+                  刷新页面
+                </button>
+              }
+              secondaryAction={
+                <a
+                  href="/"
+                  className="btn-secondary inline-flex min-h-[44px] items-center justify-center px-6"
+                >
+                  返回首页
+                </a>
+              }
+            />
           </div>
         </div>
       )

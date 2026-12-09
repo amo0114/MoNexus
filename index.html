@@ -45,10 +45,36 @@
     <title>MoNexus - 精选数字好物</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="/boot-loader.css" />
     <script src="/theme-boot.js"></script>
   </head>
   <body>
+    <div id="app-boot" role="status" aria-label="正在启动应用" data-boot-state="loading">
+      <div class="boot-content">
+        <img
+          id="app-boot-mark"
+          class="boot-mark"
+          src="/brand/ledger-knot/mark-black.png"
+          alt=""
+          aria-hidden="true"
+          width="48"
+          height="48"
+        />
+        <div class="boot-spinner" aria-hidden="true"></div>
+        <p id="app-boot-text" class="boot-text boot-loading-copy">正在加载 MoNexus…</p>
+        <div id="app-boot-error" class="boot-error">
+          <p class="boot-error-title">应用未能启动</p>
+          <p class="boot-text">入口脚本加载失败，可能是网络波动或站点刚完成更新。</p>
+          <button id="app-boot-reload" type="button" class="boot-reload-btn">刷新页面</button>
+        </div>
+      </div>
+    </div>
+    <noscript>
+      <div class="boot-noscript">
+        <p>请启用浏览器 JavaScript 后刷新页面以使用 MoNexus。</p>
+      </div>
+    </noscript>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script id="app-entry-script" type="module" src="/src/main.tsx"></script>
   </body>
 </html>

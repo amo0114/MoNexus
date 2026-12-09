@@ -8,9 +8,13 @@ export function Skeleton({ className = '' }: { className?: string }) {
 }
 
 /** Row-shaped skeleton for data tables / lists. */
-export function TableSkeleton({ rows = 5 }: { rows?: number }) {
+export function TableSkeleton({ rows = 5, decorative = false }: { rows?: number; decorative?: boolean }) {
   return (
-    <div className="space-y-3 py-2" role="status" aria-label="加载中">
+    <div
+      className="space-y-3 py-2"
+      role={decorative ? undefined : 'status'}
+      aria-label={decorative ? undefined : '加载中'}
+    >
       {Array.from({ length: rows }).map((_, i) => (
         <div key={i} className="flex items-center gap-4">
           <Skeleton className="h-4 w-16 shrink-0" />

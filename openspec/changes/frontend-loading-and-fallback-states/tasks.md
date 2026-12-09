@@ -13,10 +13,10 @@
 
 ## 3. P1 · 首屏冷启动 Boot Loader、双层错误边界与 Chunk 恢复
 
-- [ ] 3.1 在 `index.html`、`public/theme-boot.js`、`public/boot-loader.css`、`src/lib/ThemeProvider.tsx` 与 `src/main.tsx` 实现严格 CSP 兼容（无 inline `<script>`）的四主题静态启动占位：180ms 延迟显现防快网闪烁、约 12s 慢加载提示、入口脚本失败切换恢复 UI、`<noscript>` 提示、React 首次真实 commit 后幂等平滑卸载，以及 `localStorage` 不可用降级 `ink`；补充主题映射与卸载逻辑单测（验证：`npm test -- src/lib/bootLoader.test.ts` 与 `npm run build`）
-- [ ] 3.2 升级 `src/components/AppErrorBoundary.tsx`（增加静态 `<a href="/">` 出口）并新增 `RouteErrorBoundary` 包裹 `Layout` 内 `Suspense`（路由/身份切换自动 reset，保留导航壳并提供“重试此页面 / 返回商城”），同时完善 `src/lib/errorReporter.ts` 对重置/验证/申诉/邀请路径凭据的脱敏；补充两层边界与脱敏单测（验证：`npm test -- src/components/AppErrorBoundary.test.tsx src/lib/errorReporter.test.ts`）
-- [ ] 3.3 升级 `src/lib/chunkRecovery.ts` 并补充轻量离线提示钩子：区分网络离线、确认资源缺失与模块求值异常，仅在线且资源缺失时执行一次跨重载持久化的自动刷新（目标模块加载成功后清理标记），二次失败或离线走用户手动恢复，联网后仅触发幂等读；更新并扩展 `src/lib/chunkRecovery.test.ts`（验证：`npm test -- src/lib/chunkRecovery.test.ts`）
-- [ ] 3.4 补齐 `src/components/ui/RouteFallback.tsx`、`src/components/ui/Skeleton.tsx` 与 `src/components/ui/ErrorState.tsx`：补全 `/profile`、`/support/:ticketNo`、`/merchant-support`、`/leaderboard`、`/recharge` 等路由占位与商家 `lg` 侧栏断点对齐，确保组合骨架使用 `decorative` 模式仅由外层播报一次 `role="status"`，补充 reduced-motion 静态样式及单测（验证：`npm test -- src/components/ui/RouteFallback.test.tsx`）
+- [x] 3.1 在 `index.html`、`public/theme-boot.js`、`public/boot-loader.css`、`src/lib/ThemeProvider.tsx` 与 `src/main.tsx` 实现严格 CSP 兼容（无 inline `<script>`）的四主题静态启动占位：180ms 延迟显现防快网闪烁、约 12s 慢加载提示、入口脚本失败切换恢复 UI、`<noscript>` 提示、React 首次真实 commit 后幂等平滑卸载，以及 `localStorage` 不可用降级 `ink`；补充主题映射与卸载逻辑单测（验证：`npm test -- src/lib/bootLoader.test.ts` 与 `npm run build`）
+- [x] 3.2 升级 `src/components/AppErrorBoundary.tsx`（增加静态 `<a href="/">` 出口）并新增 `RouteErrorBoundary` 包裹 `Layout` 内 `Suspense`（路由/身份切换自动 reset，保留导航壳并提供“重试此页面 / 返回商城”），同时完善 `src/lib/errorReporter.ts` 对重置/验证/申诉/邀请路径凭据的脱敏；补充两层边界与脱敏单测（验证：`npm test -- src/components/AppErrorBoundary.test.tsx src/lib/errorReporter.test.ts`）
+- [x] 3.3 升级 `src/lib/chunkRecovery.ts` 并补充轻量离线提示钩子：区分网络离线、确认资源缺失与模块求值异常，仅在线且资源缺失时执行一次跨重载持久化的自动刷新（目标模块加载成功后清理标记），二次失败或离线走用户手动恢复，联网后仅触发幂等读；更新并扩展 `src/lib/chunkRecovery.test.ts`（验证：`npm test -- src/lib/chunkRecovery.test.ts`）
+- [x] 3.4 补齐 `src/components/ui/RouteFallback.tsx`、`src/components/ui/Skeleton.tsx` 与 `src/components/ui/ErrorState.tsx`：补全 `/profile`、`/support/:ticketNo`、`/merchant-support`、`/leaderboard`、`/recharge` 等路由占位与商家 `lg` 侧栏断点对齐，确保组合骨架使用 `decorative` 模式仅由外层播报一次 `role="status"`，补充 reduced-motion 静态样式及单测（验证：`npm test -- src/components/ui/RouteFallback.test.tsx`）
 
 ## 4. P2 · 业务页面加载态、错误重试与快照保留补齐
 

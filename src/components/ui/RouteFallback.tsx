@@ -1,37 +1,53 @@
-import { matchPath, useLocation } from 'react-router-dom'
+import { matchRoutes, useLocation } from 'react-router-dom'
 import { OrderCardSkeletonGrid, Skeleton } from './Skeleton'
 import { ProductDetailSkeleton } from '../catalog/ProductDetailSkeleton'
 
 export type RouteFallbackKind = 'product' | 'storefront' | 'list' | 'workspace' | 'form' | 'page'
 
-// Ordered like App.tsx; matchPath keeps React Router's case and slash
-// handling, so any URL that reaches a page gets that page's placeholder.
-const ROUTE_FALLBACK_KINDS: Array<[string, RouteFallbackKind]> = [
-  ['/product/:id', 'product'],
-  ['/shops/:merchantId', 'storefront'],
-  ['/orders', 'list'],
-  ['/notifications', 'list'],
-  ['/support', 'list'],
-  ['/support/new', 'form'],
-  ['/merchant-support', 'list'],
-  ['/leaderboard', 'list'],
-  ['/recharge', 'form'],
-  ['/merchant/apply', 'form'],
-  ['/admin/products/new', 'form'],
-  ['/admin/products/:id/edit', 'form'],
-  ['/merchant/products/new', 'form'],
-  ['/merchant/products/:id/edit', 'form'],
-  ['/admin/*', 'workspace'],
-  ['/merchant/*', 'workspace'],
+// Ordered like App.tsx; matchRoutes keeps React Router's case, decoding, and
+// slash handling, so only real known routes get specialized placeholders.
+const ROUTE_FALLBACK_ENTRIES: Array<{ path: string; kind: RouteFallbackKind }> = [
+  { path: '/product/:id', kind: 'product' },
+  { path: '/shops/:merchantId', kind: 'storefront' },
+  { path: '/orders', kind: 'list' },
+  { path: '/notifications', kind: 'list' },
+  { path: '/support', kind: 'list' },
+  { path: '/support/new', kind: 'form' },
+  { path: '/support/:ticketNo', kind: 'page' },
+  { path: '/merchant-support', kind: 'list' },
+  { path: '/merchant-support/join', kind: 'page' },
+  { path: '/leaderboard', kind: 'list' },
+  { path: '/profile', kind: 'page' },
+  { path: '/recharge', kind: 'form' },
+  { path: '/merchant/apply', kind: 'form' },
+  { path: '/admin/products/new', kind: 'form' },
+  { path: '/admin/products/:id/edit', kind: 'form' },
+  { path: '/merchant/products/new', kind: 'form' },
+  { path: '/merchant/products/:id/edit', kind: 'form' },
+  { path: '/admin', kind: 'workspace' },
+  { path: '/merchant', kind: 'workspace' },
+  { path: '/merchant/dashboard', kind: 'workspace' },
+  { path: '/merchant/workbench', kind: 'workspace' },
+  { path: '/merchant/reviews', kind: 'workspace' },
+  { path: '/merchant/promotions', kind: 'workspace' },
+  { path: '/merchant/orders', kind: 'workspace' },
+  { path: '/merchant/orders/:orderId', kind: 'workspace' },
+  { path: '/merchant/category-applications', kind: 'workspace' },
 ]
+
+function matchesRoute(pattern: string, pathname: string): boolean {
+  return Boolean(matchRoutes([{ path: pattern }], { pathname }))
+}
 
 /**
  * Picks a placeholder shaped like the page whose chunk is loading. Unknown
- * paths fall back to the neutral `page` shape so new routes never pose as a
- * product grid.
+ * paths fall back to the neutral `page` shape so new or unknown routes never
+ * pose as a product grid or workspace.
  */
 export function routeFallbackKind(pathname: string): RouteFallbackKind {
-  return ROUTE_FALLBACK_KINDS.find(([path]) => matchPath(path, pathname))?.[1] ?? 'page'
+  const matches = matchRoutes(ROUTE_FALLBACK_ENTRIES, { pathname })
+  const leaf = matches?.[matches.length - 1]
+  return (leaf?.route as { kind?: RouteFallbackKind } | undefined)?.kind ?? 'page'
 }
 
 /**
@@ -41,9 +57,13 @@ export function routeFallbackKind(pathname: string): RouteFallbackKind {
 export default function RouteFallback() {
   const { pathname } = useLocation()
   const kind = routeFallbackKind(pathname)
-  const isOrders = Boolean(matchPath('/orders', pathname))
-  const isNotifications = Boolean(matchPath('/notifications', pathname))
-  const isAdmin = Boolean(matchPath('/admin/*', pathname))
+  const isOrders = matchesRoute('/orders', pathname)
+  const isNotifications = matchesRoute('/notifications', pathname)
+  const isLeaderboard = matchesRoute('/leaderboard', pathname)
+  const isProfile = matchesRoute('/profile', pathname)
+  const isSupportTicket = matchesRoute('/support/:ticketNo', pathname) && !matchesRoute('/support/new', pathname)
+  const isAdmin = matchesRoute('/admin', pathname)
+
   return (
     <div role="status" aria-label="正在加载页面" data-fallback-kind={kind}>
       {kind === 'product' && <ProductDetailSkeleton />}
@@ -53,11 +73,19 @@ export default function RouteFallback() {
           ? <OrdersListShape />
           : isNotifications
             ? <NotificationsListShape />
-            : <ListShape />
+            : isLeaderboard
+              ? <LeaderboardShape />
+              : <ListShape />
       )}
       {kind === 'workspace' && <WorkspaceShape isAdmin={isAdmin} />}
       {kind === 'form' && <FormShape />}
-      {kind === 'page' && <PageShape />}
+      {kind === 'page' && (
+        isProfile
+          ? <ProfileShape />
+          : isSupportTicket
+            ? <SupportTicketShape />
+            : <PageShape />
+      )}
     </div>
   )
 }
@@ -109,6 +137,11 @@ function OrdersListShape() {
   return (
     <div className="space-y-5">
       <HeadingShape />
+      <div className="flex flex-wrap gap-2">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <Skeleton key={i} className="h-8 w-16 rounded-full" />
+        ))}
+      </div>
       <OrderCardSkeletonGrid count={4} decorative itemTestId="route-fallback-row" />
     </div>
   )
@@ -139,6 +172,30 @@ function NotificationsListShape() {
   )
 }
 
+function LeaderboardShape() {
+  return (
+    <div className="space-y-5" data-testid="leaderboard-fallback">
+      <HeadingShape />
+      <div className="grid grid-cols-3 gap-3 items-end">
+        <Skeleton className="h-28 rounded-xl" />
+        <Skeleton className="h-36 rounded-xl" />
+        <Skeleton className="h-24 rounded-xl" />
+      </div>
+      <Skeleton className="h-14 w-full rounded-xl" />
+      <div className="space-y-3">
+        {Array.from({ length: 5 }).map((_, i) => (
+          <div key={i} className="flex items-center gap-4 rounded-xl border border-[var(--color-border)] p-3.5" data-testid="route-fallback-row">
+            <Skeleton className="w-6 h-5 shrink-0" />
+            <Skeleton className="w-9 h-9 rounded-full shrink-0" />
+            <Skeleton className="h-4 flex-1" />
+            <Skeleton className="h-4 w-16 shrink-0" />
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 function ListShape() {
   return (
     <div className="space-y-5">
@@ -161,12 +218,18 @@ function ListShape() {
 
 function WorkspaceShape({ isAdmin }: { isAdmin: boolean }) {
   return (
-    <div className={isAdmin ? 'flex flex-col xl:flex-row gap-6' : 'flex flex-col md:flex-row gap-6'}>
-      {isAdmin && (
+    <div className={isAdmin ? 'flex flex-col xl:flex-row gap-6' : 'flex flex-col lg:flex-row gap-5 lg:gap-6'}>
+      {isAdmin ? (
         <Skeleton className="xl:hidden h-11 w-full rounded-xl" />
+      ) : (
+        <div className="lg:hidden flex gap-2 overflow-hidden">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <Skeleton key={i} className="h-10 w-24 rounded-lg shrink-0" />
+          ))}
+        </div>
       )}
       <div
-        className={isAdmin ? 'hidden xl:block w-56 shrink-0 space-y-2' : 'hidden md:block w-64 shrink-0 space-y-2'}
+        className={isAdmin ? 'hidden xl:block w-56 shrink-0 space-y-2' : 'hidden lg:block w-56 xl:w-60 shrink-0 space-y-2'}
         data-testid="route-fallback-nav"
       >
         {Array.from({ length: 7 }).map((_, i) => (
@@ -215,6 +278,43 @@ function FormShape() {
         </div>
       ))}
       <Skeleton className="h-11 w-32 rounded-lg" />
+    </div>
+  )
+}
+
+function ProfileShape() {
+  return (
+    <div className="space-y-6" data-testid="profile-fallback">
+      <div className="rounded-xl border border-[var(--color-border)] p-5 flex items-center gap-4">
+        <Skeleton className="w-16 h-16 rounded-full shrink-0" />
+        <div className="flex-1 space-y-2">
+          <Skeleton className="h-5 w-40" />
+          <Skeleton className="h-3.5 w-56 max-w-full" />
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <Skeleton className="h-9 w-24 rounded-lg" />
+        <Skeleton className="h-9 w-24 rounded-lg" />
+        <Skeleton className="h-9 w-24 rounded-lg" />
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <Skeleton className="h-36 rounded-xl" />
+        <Skeleton className="h-36 rounded-xl" />
+      </div>
+    </div>
+  )
+}
+
+function SupportTicketShape() {
+  return (
+    <div className="max-w-3xl mx-auto space-y-5" data-testid="support-ticket-fallback">
+      <HeadingShape />
+      <div className="space-y-3">
+        <Skeleton className="h-24 w-5/6 rounded-xl" />
+        <Skeleton className="h-20 w-4/6 rounded-xl ml-auto" />
+        <Skeleton className="h-24 w-5/6 rounded-xl" />
+      </div>
+      <Skeleton className="h-28 w-full rounded-xl" />
     </div>
   )
 }

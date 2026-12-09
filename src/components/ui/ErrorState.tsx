@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react'
-import { AlertTriangle, RotateCcw } from 'lucide-react'
+import { AlertTriangle, Loader2, RotateCcw } from 'lucide-react'
 
 export interface ErrorStateProps {
   icon?: LucideIcon
@@ -7,13 +7,14 @@ export interface ErrorStateProps {
   description?: string
   onRetry?: () => void
   retryText?: string
+  retryPending?: boolean
   compact?: boolean
   testId?: string
 }
 
 /**
  * Designed error state: icon + title + optional description / retry action.
- * Standard error boundary and fallback UI for admin tables and panels.
+ * Standard error fallback UI for tables, panels, and page-level request errors.
  */
 export default function ErrorState({
   icon: Icon = AlertTriangle,
@@ -21,6 +22,7 @@ export default function ErrorState({
   description,
   onRetry,
   retryText = '重试',
+  retryPending = false,
   compact = false,
   testId = 'admin-error-state',
 }: ErrorStateProps) {
@@ -33,6 +35,7 @@ export default function ErrorState({
       }`}
     >
       <div
+        aria-hidden="true"
         className={`rounded-full bg-[var(--color-danger-bg)] text-[var(--color-danger)] flex items-center justify-center ${
           compact ? 'w-10 h-10 mb-3' : 'w-14 h-14 mb-4'
         }`}
@@ -49,12 +52,18 @@ export default function ErrorState({
         <div className="mt-4">
           <button
             type="button"
+            disabled={retryPending}
+            aria-busy={retryPending || undefined}
             onClick={onRetry}
             data-testid="admin-error-retry"
-            className="btn-secondary btn-sm text-xs px-3 py-1.5 inline-flex items-center gap-1.5 cursor-pointer"
+            className="btn-secondary btn-sm text-xs px-3 py-1.5 inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
           >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>{retryText}</span>
+            {retryPending ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            )}
+            <span>{retryPending ? '重试中…' : retryText}</span>
           </button>
         </div>
       )}
