@@ -3,7 +3,7 @@ import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } fr
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { LayoutGrid, LogIn, Search, SearchX, SlidersHorizontal, X, Zap } from 'lucide-react'
 import { listStoreProducts, loadStoreCandidates, type StoreProductQuery } from '../api/storeFeed'
-import { getApiErrorCode } from '../api/error'
+import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { usePageView } from '../hooks/usePageView'
@@ -14,6 +14,7 @@ import {
 } from './storePageCache'
 import { Skeleton } from '../components/ui/Skeleton'
 import EmptyState from '../components/ui/EmptyState'
+import ErrorState from '../components/ui/ErrorState'
 import StoreProductCard from '../components/store/StoreProductCard'
 import StoreSortMenu, { type StoreSortKey } from '../components/store/StoreSortMenu'
 import type { FeedDisclosure, Product } from '../components/store/types'
@@ -201,6 +202,9 @@ export default function StorePage() {
   const searchSubmission = useAppStore((s) => s.storeSearchSubmission)
   const submitSearch = useAppStore((s) => s.submitStoreSearch)
   const [loading, setLoading] = useState(() => !initialCacheRef.current?.feedItems.length)
+  const [initialLoadError, setInitialLoadError] = useState<string | null>(null)
+  const [appendError, setAppendError] = useState<string | null>(null)
+  const [reloadKey, setReloadKey] = useState(0)
   const [nextCursor, setNextCursor] = useState<string | null>(() => initialCacheRef.current?.nextCursor ?? null)
   const [hasMore, setHasMore] = useState(() => initialCacheRef.current?.hasMore ?? false)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -370,6 +374,8 @@ export default function StorePage() {
       if (signal?.aborted || epoch !== organicEpochRef.current) return
       // A successful fetch clears any pause recorded for this cursor.
       failedCursorRef.current = null
+      if (!append) setInitialLoadError(null)
+      setAppendError(null)
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       if (!append) {
@@ -398,7 +404,13 @@ export default function StorePage() {
         }
         return
       }
+      const message = getApiErrorMessage(error, '商品加载失败，请稍后重试')
       showToast('商品加载失败', 'error')
+      if (!append) {
+        setInitialLoadError(message)
+      } else {
+        setAppendError(message)
+      }
       // Pause auto-loading for this exact cursor. The prefetch effect re-runs
       // whenever `loadMore` changes identity (it does, because the failure
       // clears `loadingMore`), so without this the same failed append would be
@@ -451,7 +463,7 @@ export default function StorePage() {
       // async continuations see a stale requestId and never setState.
       candidateRequestRef.current += 1
     }
-  }, [identityKey, category, categoryCode, waitingForCategory, searchQuery, listFiltered, maybeComposePage1])
+  }, [identityKey, category, categoryCode, waitingForCategory, searchQuery, listFiltered, maybeComposePage1, reloadKey])
 
   const saveStorePageCache = useCallback((scrollY = window.scrollY, lastProductId?: number | null) => {
     const liveIdentity = currentStoreIdentity()
@@ -499,6 +511,8 @@ export default function StorePage() {
     const controller = new AbortController()
     organicControllerRef.current = controller
     hydratedQueryKeyRef.current = null
+    setInitialLoadError(null)
+    setAppendError(null)
     setLoading(true)
     setFeedItems([])
     setNextCursor(null)
@@ -540,7 +554,7 @@ export default function StorePage() {
       controller.abort()
       organicEpochRef.current += 1
     }
-  }, [identityKey, category, fetchProducts, searchQuery, effectiveListOptions, waitingForCategory])
+  }, [identityKey, category, fetchProducts, searchQuery, effectiveListOptions, waitingForCategory, reloadKey])
 
   // Enter flushes a pending debounce. An identical in-flight or completed
   // query keeps its controller and cursor instead of being aborted/restarted.
@@ -563,6 +577,7 @@ export default function StorePage() {
     if (loadingMoreRef.current || loadingMore || loading || !hasMore || !nextCursor) return
     if (!manual && failedCursorRef.current === nextCursor) return
     failedCursorRef.current = null
+    setAppendError(null)
     loadingMoreRef.current = true
     setLoadingMore(true)
     fetchProducts(nextCursor, true)
@@ -1006,6 +1021,13 @@ export default function StorePage() {
             ))}
           </div>
         </div>
+      ) : initialLoadError && feedItems.length === 0 ? (
+        <ErrorState
+          title="商品加载失败"
+          description={initialLoadError}
+          onRetry={() => setReloadKey((k) => k + 1)}
+          testId="store-load-error"
+        />
       ) : feedItems.length === 0 ? (
         listFiltered ? (
           <EmptyState
@@ -1092,14 +1114,22 @@ export default function StorePage() {
           </div>
 
           {hasMore && (
-            <div ref={loadMoreRef} className="flex justify-center pt-4">
+            <div ref={loadMoreRef} className="flex flex-col items-center gap-2 pt-4">
+              {appendError && (
+                <p role="alert" data-testid="store-load-more-error" className="text-xs text-[var(--color-danger)]">
+                  {appendError}
+                </p>
+              )}
               <button
-                onClick={() => loadMore(true)}
+                onClick={() => {
+                  setAppendError(null)
+                  loadMore(true)
+                }}
                 disabled={loadingMore}
                 data-testid="store-load-more"
                 className="btn-secondary px-10 py-3"
               >
-                {loadingMore ? '加载中...' : '加载更多'}
+                {loadingMore ? '加载中...' : appendError ? '重试加载更多' : '加载更多'}
               </button>
             </div>
           )}

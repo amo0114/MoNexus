@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowLeft, FileText, Fingerprint, ListTree } from 'lucide-react'
 import {
@@ -8,7 +8,9 @@ import {
   type LegalDocument,
   type LegalDocumentSlug,
 } from '../../api/legal'
+import ErrorState from '../../components/ui/ErrorState'
 import Logo from '../../components/ui/Logo'
+import { Skeleton } from '../../components/ui/Skeleton'
 
 /**
  * SPEC-LEGAL-001：公开法律文档页（未登录可达——注册/下单勾选链接的落地页）。
@@ -20,9 +22,9 @@ import Logo from '../../components/ui/Logo'
  */
 
 type LoadState =
-  | { kind: 'loading' }
-  | { kind: 'ready'; document: LegalDocument }
-  | { kind: 'error' }
+  | { kind: 'loading'; slug: LegalDocumentSlug }
+  | { kind: 'ready'; slug: LegalDocumentSlug; document: LegalDocument }
+  | { kind: 'error'; slug: LegalDocumentSlug; notFound: boolean }
 
 const SERIF = "font-['Noto_Serif_SC','Songti_SC','STSong','SimSun',serif]"
 
@@ -33,24 +35,33 @@ function scrollToSection(index: number) {
 }
 
 export default function LegalDocumentPage({ slug }: { slug: LegalDocumentSlug }) {
-  const [state, setState] = useState<LoadState>({ kind: 'loading' })
+  const [state, setState] = useState<LoadState>({ kind: 'loading', slug })
+  const requestRef = useRef(0)
+
+  const loadDocument = useCallback((targetSlug: LegalDocumentSlug) => {
+    const reqId = ++requestRef.current
+    setState({ kind: 'loading', slug: targetSlug })
+    getLegalDocument(targetSlug)
+      .then((document) => {
+        if (reqId === requestRef.current) setState({ kind: 'ready', slug: targetSlug, document })
+      })
+      .catch((err) => {
+        if (reqId !== requestRef.current) return
+        const status = (err as { response?: { status?: number } })?.response?.status
+        setState({ kind: 'error', slug: targetSlug, notFound: status === 404 })
+      })
+  }, [])
 
   useEffect(() => {
-    let active = true
-    setState({ kind: 'loading' })
-    getLegalDocument(slug)
-      .then((document) => {
-        if (active) setState({ kind: 'ready', document })
-      })
-      .catch(() => {
-        if (active) setState({ kind: 'error' })
-      })
+    loadDocument(slug)
     return () => {
-      active = false
+      requestRef.current += 1
     }
-  }, [slug])
+  }, [slug, loadDocument])
 
-  const title = state.kind === 'ready' ? state.document.title : LEGAL_DOCUMENT_TITLES[slug]
+  // Render-time slug isolation: never flash the previous legal document when switching slugs.
+  const activeState: LoadState = state.slug === slug ? state : { kind: 'loading', slug }
+  const title = activeState.kind === 'ready' ? activeState.document.title : LEGAL_DOCUMENT_TITLES[slug]
 
   useEffect(() => {
     document.title = `${title} - MoNexus`
@@ -59,7 +70,7 @@ export default function LegalDocumentPage({ slug }: { slug: LegalDocumentSlug })
     }
   }, [title])
 
-  const readyDocument = state.kind === 'ready' ? state.document : null
+  const readyDocument = activeState.kind === 'ready' ? activeState.document : null
   const tocSections = readyDocument?.sections.filter((section) => section.heading) ?? []
 
   return (
@@ -182,20 +193,39 @@ export default function LegalDocumentPage({ slug }: { slug: LegalDocumentSlug })
 
         {/* 正文「文书纸面」 */}
         <main className="min-w-0">
-          {state.kind === 'loading' && (
-            <div className="card p-10 sm:p-16">
-              <p className="py-20 text-center text-sm text-[var(--color-text-muted)]" role="status">正在加载…</p>
+          {activeState.kind === 'loading' && (
+            <div className="card space-y-6 px-5 py-8 sm:px-10 sm:py-12 lg:px-14" role="status" aria-label="正在加载文档" data-testid="legal-page-loading">
+              <div className="flex flex-col items-center space-y-3">
+                <Skeleton className="h-3 w-28" />
+                <Skeleton className="h-9 w-56" />
+                <Skeleton className="h-3.5 w-64 max-w-full" />
+              </div>
+              <div className="space-y-4 pt-4">
+                <Skeleton className="h-5 w-40" />
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-11/12" />
+                <Skeleton className="h-4 w-5/6" />
+              </div>
+              <div className="space-y-4 pt-2">
+                <Skeleton className="h-5 w-36" />
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-10/12" />
+              </div>
             </div>
           )}
 
-          {state.kind === 'error' && (
-            <div className="card p-10 sm:p-16">
-              <div className="py-20 text-center" data-testid="legal-page-error">
-                <p className="text-sm text-[var(--color-text-muted)]">页面不存在或暂不可用</p>
-                <Link to="/" className="mt-4 inline-block text-sm text-[var(--color-primary)] hover:underline">
-                  返回商城
-                </Link>
-              </div>
+          {activeState.kind === 'error' && (
+            <div className="card p-6 sm:p-10" data-testid="legal-page-error">
+              <ErrorState
+                title={activeState.notFound ? '页面不存在或暂不可用' : '文档加载失败'}
+                description={activeState.notFound ? '未能找到对应的法律文档，请返回商城。' : '网络或服务暂时不可用，请重试。'}
+                onRetry={activeState.notFound ? undefined : () => loadDocument(slug)}
+                action={
+                  <Link to="/" className="btn-secondary btn-sm">
+                    返回商城
+                  </Link>
+                }
+              />
             </div>
           )}
 

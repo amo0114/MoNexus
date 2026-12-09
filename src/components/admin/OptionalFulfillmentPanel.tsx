@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useState } from 'react'
 import { getFakaPluginStatus, setFakaPluginMounted, type FakaPluginStatus } from '../../api/adminIntegrations'
 import { getApiErrorMessage } from '../../api/error'
 import { useAdminCapabilities } from '../../stores/adminCapabilities'
+import { TableSkeleton } from '../ui/Skeleton'
 
 const AdminFakaSettingsPanel = lazy(() => import('./AdminFakaSettingsPanel'))
 
@@ -38,6 +39,6 @@ export default function OptionalFulfillmentPanel() {
       </button>
       {error && <p role="alert" className="text-sm">{error}</p>}
     </section>
-    {status.mounted && <Suspense fallback={null}><AdminFakaSettingsPanel /></Suspense>}
+    {status.mounted && <Suspense fallback={<div className="mt-4"><TableSkeleton rows={3} /></div>}><AdminFakaSettingsPanel /></Suspense>}
   </>
 }

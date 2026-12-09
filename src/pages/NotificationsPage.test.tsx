@@ -1,0 +1,243 @@
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import NotificationsPage from './NotificationsPage'
+import type { Notification } from '../types/notification'
+
+const mocks = vi.hoisted(() => ({
+  getNotifications: vi.fn(),
+  markAsRead: vi.fn(),
+  markAllAsRead: vi.fn(),
+  showToast: vi.fn(),
+  refreshNotificationUnread: vi.fn(),
+  invalidationHandlers: new Map<string, () => void>(),
+}))
+
+vi.mock('../api/notifications', () => ({
+  getNotifications: (...args: unknown[]) => mocks.getNotifications(...args),
+  markAsRead: (...args: unknown[]) => mocks.markAsRead(...args),
+  markAllAsRead: (...args: unknown[]) => mocks.markAllAsRead(...args),
+}))
+
+vi.mock('../stores/appStore', () => ({
+  useAppStore: (selector: (s: {
+    showToast: typeof mocks.showToast
+    refreshNotificationUnread: typeof mocks.refreshNotificationUnread
+  }) => unknown) => selector({
+    showToast: mocks.showToast,
+    refreshNotificationUnread: mocks.refreshNotificationUnread,
+  }),
+}))
+
+vi.mock('../hooks/useNotificationInvalidation', () => ({
+  useNotificationInvalidation: (channel: string, cb: () => void) => {
+    mocks.invalidationHandlers.set(channel, cb)
+  },
+}))
+
+vi.mock('../realtime/readSyncBroadcast', () => ({
+  broadcastReadInvalidation: vi.fn(),
+}))
+
+function makeNotification(id: number, title: string): Notification {
+  return {
+    id,
+    category: 'system',
+    eventType: 'system.announcement',
+    title,
+    body: `${title} 详情`,
+    deeplink: '/orders',
+    status: 'unread',
+    createdAt: '2026-06-01T01:00:00.000Z',
+    readAt: null,
+    meta: {},
+  } as Notification
+}
+
+describe('NotificationsPage loading, error and append recovery', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.invalidationHandlers.clear()
+  })
+
+  afterEach(() => {
+    cleanup()
+  })
+
+  it('shows retryable ErrorState when initial fetch fails and recovers on retry', async () => {
+    mocks.getNotifications
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(1, '系统通知 1')],
+        nextCursor: null,
+        hasMore: false,
+      })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notifications-error')
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+
+    await screen.findByTestId('notification-item-1')
+    expect(screen.queryByTestId('notifications-error')).not.toBeInTheDocument()
+  })
+
+  it('preserves existing notifications and renders inline retry when loading more fails', async () => {
+    mocks.getNotifications
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(1, '第一页通知')],
+        nextCursor: 1,
+        hasMore: true,
+      })
+      .mockRejectedValueOnce(new Error('502'))
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(2, '第二页通知')],
+        nextCursor: null,
+        hasMore: false,
+      })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notification-item-1')
+    fireEvent.click(screen.getByTestId('notifications-load-more'))
+
+    await screen.findByTestId('notifications-append-error')
+    expect(screen.getByTestId('notification-item-1')).toBeInTheDocument()
+    expect(screen.getByTestId('notifications-load-more')).toHaveTextContent('重试加载更多')
+
+    fireEvent.click(screen.getByTestId('notifications-load-more'))
+    await screen.findByTestId('notification-item-2')
+    expect(screen.getByTestId('notification-item-1')).toBeInTheDocument()
+    expect(screen.queryByTestId('notifications-append-error')).not.toBeInTheDocument()
+  })
+
+  it('renders disabled product state instead of error when notifications endpoint returns 404', async () => {
+    mocks.getNotifications.mockRejectedValueOnce({ response: { status: 404 } })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByText('消息通知暂未开启')
+    expect(screen.queryByTestId('notifications-error')).not.toBeInTheDocument()
+  })
+
+  it('preserves newer realtime notifications when an earlier foreground page-1 fetch settles after filter switch', async () => {
+    let resolveOrderFirstPage!: (value: unknown) => void
+    mocks.getNotifications
+      // Initial 'all' fetch
+      .mockResolvedValueOnce({ notifications: [makeNotification(10, '初始消息')], nextCursor: null, hasMore: false })
+      // Foreground 'order' fetch (slow)
+      .mockReturnValueOnce(new Promise((resolve) => { resolveOrderFirstPage = resolve }))
+      // Realtime background refresh for 'order' (fast, has newer notification 2)
+      .mockResolvedValueOnce({ notifications: [makeNotification(2, '实时新消息')], nextCursor: null, hasMore: false })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notification-item-10')
+    fireEvent.click(screen.getByTestId('notifications-tab-order'))
+
+    // Realtime invalidation fires and resolves before the earlier foreground request
+    await act(async () => {
+      await mocks.invalidationHandlers.get('notifications')?.()
+    })
+
+    // Now the older foreground page-1 response arrives with only notification 1
+    await act(async () => {
+      resolveOrderFirstPage({ notifications: [makeNotification(1, '较旧首屏消息')], nextCursor: null, hasMore: false })
+    })
+
+    expect(await screen.findByTestId('notification-item-2')).toBeInTheDocument()
+    expect(screen.getByTestId('notification-item-1')).toBeInTheDocument()
+  })
+
+  it('keeps newer realtime notifications visible when an earlier foreground page-1 fetch fails', async () => {
+    let rejectOrderFirstPage!: (reason?: unknown) => void
+    mocks.getNotifications
+      .mockResolvedValueOnce({ notifications: [makeNotification(10, '初始消息')], nextCursor: null, hasMore: false })
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectOrderFirstPage = reject }))
+      .mockResolvedValueOnce({ notifications: [makeNotification(2, '实时新消息')], nextCursor: null, hasMore: false })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notification-item-10')
+    fireEvent.click(screen.getByTestId('notifications-tab-order'))
+
+    await act(async () => {
+      await mocks.invalidationHandlers.get('notifications')?.()
+    })
+    expect(await screen.findByTestId('notification-item-2')).toBeInTheDocument()
+
+    await act(async () => {
+      rejectOrderFirstPage(new Error('500'))
+    })
+
+    expect(screen.getByTestId('notification-item-2')).toBeInTheDocument()
+    expect(screen.queryByTestId('notifications-error')).not.toBeInTheDocument()
+  })
+
+  it('adopts realtime pagination cursor when realtime wins after filter switch so 加载更多 still loads history', async () => {
+    let rejectOrderFirstPage!: (reason?: unknown) => void
+    mocks.getNotifications
+      .mockResolvedValueOnce({ notifications: [makeNotification(10, '初始消息')], nextCursor: null, hasMore: false })
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectOrderFirstPage = reject }))
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(20, '实时第一页消息')],
+        nextCursor: 21,
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(21, '历史第二页消息')],
+        nextCursor: null,
+        hasMore: false,
+      })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notification-item-10')
+    fireEvent.click(screen.getByTestId('notifications-tab-order'))
+
+    await act(async () => {
+      await mocks.invalidationHandlers.get('notifications')?.()
+    })
+    expect(await screen.findByTestId('notification-item-20')).toBeInTheDocument()
+
+    await act(async () => {
+      rejectOrderFirstPage({ response: { status: 503 } })
+    })
+
+    // Realtime pagination boundary is preserved -> "加载更多" is visible and loads cursor=21
+    const loadMoreBtn = screen.getByTestId('notifications-load-more')
+    expect(loadMoreBtn).toBeInTheDocument()
+    fireEvent.click(loadMoreBtn)
+
+    expect(await screen.findByTestId('notification-item-21')).toBeInTheDocument()
+    expect(mocks.getNotifications).toHaveBeenLastCalledWith({
+      limit: 20,
+      cursor: 21,
+      category: 'order',
+    })
+  })
+})

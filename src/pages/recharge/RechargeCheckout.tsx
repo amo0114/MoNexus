@@ -15,6 +15,8 @@ import { useAuthStore } from '../../stores/authStore'
 import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import { useAppStore } from '../../stores/appStore'
 import EmptyState from '../../components/ui/EmptyState'
+import ErrorState from '../../components/ui/ErrorState'
+import { Skeleton } from '../../components/ui/Skeleton'
 import {
   currencyScale,
   formatCurrencyAmount,
@@ -62,6 +64,7 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
   const [configs, setConfigs] = useState<RechargeConfig[]>([])
   const [bootState, setBootState] = useState<'loading' | 'disabled' | 'error' | 'ready'>('loading')
   const [bootError, setBootError] = useState('')
+  const [bootRetryKey, setBootRetryKey] = useState(0)
   const [currency, setCurrency] = useState('')
   const [amountInput, setAmountInput] = useState('')
   const [amountSource, setAmountSource] = useState<RechargeAmountSource>('custom')
@@ -122,6 +125,8 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
 
   useEffect(() => {
     let cancelled = false
+    setBootState('loading')
+    setBootError('')
     async function boot() {
       try {
         async function load(code: string) {
@@ -179,7 +184,7 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
     }
     void boot()
     return () => { cancelled = true }
-  }, [switchSourceId])
+  }, [switchSourceId, bootRetryKey])
 
   function resetQuote() {
     quoteGen.current += 1
@@ -346,8 +351,27 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
 
   if (bootState === 'loading') {
     return (
-      <div className="card flex items-center justify-center py-16 text-[var(--color-text-muted)]">
-        <Loader2 className="w-5 h-5 animate-spin mr-2" /> 正在加载充值配置…
+      <div className="space-y-5" role="status" aria-label="正在加载充值配置" data-testid="recharge-checkout-loading">
+        <Skeleton className="h-32 w-full rounded-xl" />
+        <div className="card space-y-5">
+          <div className="space-y-3">
+            <Skeleton className="h-5 w-24" />
+            <div className="flex gap-2">
+              <Skeleton className="h-11 w-20 rounded-lg" />
+              <Skeleton className="h-11 w-20 rounded-lg" />
+            </div>
+          </div>
+          <div className="space-y-3">
+            <Skeleton className="h-5 w-24" />
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <Skeleton className="h-14 rounded-lg" />
+              <Skeleton className="h-14 rounded-lg" />
+              <Skeleton className="h-14 rounded-lg" />
+              <Skeleton className="h-14 rounded-lg" />
+            </div>
+          </div>
+          <Skeleton className="h-12 w-full rounded-lg" />
+        </div>
       </div>
     )
   }
@@ -363,7 +387,12 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
   if (bootState === 'error' || !config) {
     return (
       <div className="card">
-        <EmptyState icon={Wallet} title="无法加载充值" description={bootError || '请稍后重试。'} />
+        <ErrorState
+          title="无法加载充值"
+          description={bootError || '请检查网络后重试'}
+          onRetry={() => setBootRetryKey((k) => k + 1)}
+          testId="recharge-boot-error"
+        />
       </div>
     )
   }

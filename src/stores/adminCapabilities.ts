@@ -28,7 +28,8 @@ interface CapabilitiesStore {
   load: (identity: string, force?: boolean) => Promise<void>
 }
 
-let inflight: { identity: string; promise: Promise<void> } | null = null
+let inflight: { identity: string; seq: number; promise: Promise<void> } | null = null
+let activeSeq = 0
 
 export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
   identity: null,
@@ -37,6 +38,7 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
     const current = get()
     if (!force && current.identity === identity && current.state.status !== 'idle' && current.state.status !== 'error') return
     if (!force && inflight?.identity === identity) return inflight.promise
+    const seq = ++activeSeq
     set({ identity, state: { status: 'loading' } })
     const promise = (async () => {
       let next: CapabilitiesState
@@ -50,10 +52,10 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
           ? { status: 'unavailable' }
           : { status: 'error', message: getApiErrorMessage(error, '无法读取后台权限') }
       }
-      // A response for a previous identity must not land on the current admin.
-      if (get().identity === identity) set({ state: next })
+      // Drop responses belonging to a previous identity or superseded by a newer forced reload.
+      if (get().identity === identity && activeSeq === seq) set({ state: next })
     })()
-    inflight = { identity, promise }
+    inflight = { identity, seq, promise }
     try {
       await promise
     } finally {

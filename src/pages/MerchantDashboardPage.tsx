@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef, type Dispatch, type SetStateAction } from 'react'
 import { formatBookingDay } from '../utils/formatLocalDate'
+import { formatDateTime } from '../utils/datetime'
 import { blockReasonToUserMessage, PROCESSING_TIMEOUT_LABEL, SETTLEMENT_TERM } from '../utils/settlementCopy'
-import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { Link, matchRoutes, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { captureFeedbackOwner, showCompletionActivity } from '../lib/completionFeedback'
 import { showProductPublished, showProductUnpublished } from '../lib/productPublicationFeedback'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
@@ -34,7 +35,7 @@ import {
   Settlement,
   Merchant
 } from '../types/merchant'
-import { DollarSign, Loader2, ShoppingBag, Store } from 'lucide-react'
+import { AlertTriangle, DollarSign, Loader2, RotateCcw, ShoppingBag, Store } from 'lucide-react'
 import { MerchantNav, MERCHANT_TAB_STATE, type MerchantTabKey } from '../components/merchant/MerchantShell'
 import MerchantReadOnlyBanner from '../components/merchant/MerchantReadOnlyBanner'
 import ProductTraceSheet, { type TraceProduct } from '../components/admin/governance/ProductTraceSheet'
@@ -60,6 +61,7 @@ import RegistryPill from '../components/ui/RegistryPill'
 import { Dialog, DialogContent, DialogTitle } from '../components/ui/Dialog'
 import { TableSkeleton, StatCardSkeleton } from '../components/ui/Skeleton'
 import EmptyState from '../components/ui/EmptyState'
+import ErrorState from '../components/ui/ErrorState'
 import { createLatestRequestCoordinator } from '../realtime/latestRequestCoordinator'
 import WorkbenchSummary from '../components/merchant/workbench/WorkbenchSummary'
 import MerchantFinanceSummary from '../components/merchant/dashboard/MerchantFinanceSummary'
@@ -80,23 +82,30 @@ function isGoneOrForbidden(error: any) {
 export default function MerchantDashboardPage() {
   const navigate = useNavigate()
   const location = useLocation()
-  const orderRoute = /^\/merchant\/orders(?:\/(\d+))?\/?$/.exec(location.pathname)
-  const focusedOrderId = orderRoute?.[1] ? Number(orderRoute[1]) : null
-  const categoryApplicationRoute = /^\/merchant\/category-applications\/?$/.test(location.pathname)
+  const params = useParams<{ orderId?: string }>()
+  const ordersListMatch = Boolean(matchRoutes([{ path: '/merchant/orders' }], { pathname: location.pathname }))
+  const orderDetailMatches = matchRoutes([{ path: '/merchant/orders/:orderId' }], { pathname: location.pathname })
+  const rawOrderId = params.orderId ?? (orderDetailMatches?.[0]?.params.orderId as string | undefined) ?? null
+  const isOrdersPath = ordersListMatch || Boolean(orderDetailMatches)
+  const focusedOrderId = parsePositiveId(rawOrderId)
+  const invalidOrderId = Boolean(rawOrderId) && focusedOrderId === null
+  const categoryApplicationRoute = Boolean(matchRoutes([{ path: '/merchant/category-applications' }], { pathname: location.pathname }))
   const showToast = useAppStore((s) => s.showToast)
   const registry = useAppStore((s) => s.registry)
   const [activeTab, setActiveTab] = useState<TabKey>(
     // A suspended merchant's backend read scope is orders/settlements, not the live overview.
-    orderRoute || isMerchantReadOnly(useAuthStore.getState().user) ? 'orders' : categoryApplicationRoute ? 'categoryApplications' : 'dashboard',
+    isOrdersPath || isMerchantReadOnly(useAuthStore.getState().user) ? 'orders' : categoryApplicationRoute ? 'categoryApplications' : 'dashboard',
   )
   const requestedTab = (location.state as Record<string, unknown> | null)?.[MERCHANT_TAB_STATE] as TabKey | undefined
   useEffect(() => {
-    if (/^\/merchant\/orders(?:\/\d+)?\/?$/.test(location.pathname)) setActiveTab('orders')
+    if (isOrdersPath) setActiveTab('orders')
     else if (categoryApplicationRoute) setActiveTab('categoryApplications')
     else if (requestedTab) setActiveTab(requestedTab)
-  }, [location.pathname, location.key, categoryApplicationRoute, requestedTab])
+  }, [isOrdersPath, location.key, categoryApplicationRoute, requestedTab])
   const [stats, setStats] = useState<MerchantStats | null>(null)
   const [loading, setLoading] = useState(true)
+  const [focusedOrderError, setFocusedOrderError] = useState<{ kind: 'not_found' | 'error'; message: string } | null>(null)
+  const [focusedOrderUpdatedAt, setFocusedOrderUpdatedAt] = useState<Date | null>(null)
   const loadCoordinatorRef = useRef(createLatestRequestCoordinator(true))
 
   const [products, setProducts] = useState<MerchantProduct[]>([])
@@ -138,10 +147,20 @@ export default function MerchantDashboardPage() {
   const [merchant, setMerchant] = useState<Merchant | null>(null)
 
   useEffect(() => {
+    setFocusedOrderError(null)
+    if (activeTab === 'orders' && invalidOrderId) {
+      // Invalidate any in-flight detail fetch from a previously valid order ID.
+      const generation = loadCoordinatorRef.current.begin('foreground')
+      loadCoordinatorRef.current.finish(generation)
+      setOrders([])
+      setOrderTotal(0)
+      setLoading(false)
+      return
+    }
     loadData()
-  }, [activeTab, focusedOrderId, productPage, orderPage, orderStatusFilter, orderSortBooking, productSearchDebounced, productStatusFilter, productTypeFilter, productModeFilter, productLowStockOnly])
+  }, [activeTab, focusedOrderId, invalidOrderId, productPage, orderPage, orderStatusFilter, orderSortBooking, productSearchDebounced, productStatusFilter, productTypeFilter, productModeFilter, productLowStockOnly])
 
-  async function loadData(opts?: { background?: boolean }) {
+  async function loadData(opts?: { background?: boolean; preserveSnapshot?: boolean }) {
     const coordinator = loadCoordinatorRef.current
     const generation = coordinator.begin(opts?.background ? 'background' : 'foreground')
     const snapshot = {
@@ -159,7 +178,7 @@ export default function MerchantDashboardPage() {
     }
     const isCurrent = () => coordinator.isLatest(generation)
     if (!opts?.background || coordinator.ownsLoading(generation)) setLoading(true)
-    if (!opts?.background && snapshot.focusedOrderId) { setOrders([]); setOrderTotal(0) }
+    if (!opts?.background && !opts?.preserveSnapshot && snapshot.focusedOrderId) { setOrders([]); setOrderTotal(0) }
     try {
       if (snapshot.tab === 'dashboard') {
         const data = await getMerchantStats()
@@ -193,6 +212,10 @@ export default function MerchantDashboardPage() {
         if (!isCurrent()) return
         setOrders(data.items)
         setOrderTotal(data.total)
+        if (snapshot.focusedOrderId) {
+          setFocusedOrderError(null)
+          setFocusedOrderUpdatedAt(new Date())
+        }
       } else if (snapshot.tab === 'settlements') {
         const data = await getMerchantSettlements()
         if (!isCurrent()) return
@@ -203,7 +226,15 @@ export default function MerchantDashboardPage() {
         setMerchant(data)
       }
     } catch (e: any) {
-      if (isCurrent() && snapshot.focusedOrderId) { setOrders([]); setOrderTotal(0) }
+      if (isCurrent() && snapshot.focusedOrderId) {
+        if (isGoneOrForbidden(e)) {
+          setOrders([])
+          setOrderTotal(0)
+          setFocusedOrderError({ kind: 'not_found', message: getApiErrorMessage(e, '订单不存在或已无权查看') })
+        } else {
+          setFocusedOrderError({ kind: 'error', message: getApiErrorMessage(e, '加载订单详情失败，请稍后重试') })
+        }
+      }
       if (isCurrent() && !opts?.background) showToast(e.response?.data?.error?.message || '加载失败', 'error')
     } finally {
       if (coordinator.finish(generation)) {
@@ -354,9 +385,7 @@ export default function MerchantDashboardPage() {
   const canTrace = Array.isArray(authUser?.merchantCapabilities) && hasMerchantCapability(authUser, 'history.read')
   const [isInventoryLogOpen, setIsInventoryLogOpen] = useState(false)
   const [logProduct, setLogProduct] = useState<InventoryLogProduct | null>(null)
-  const inventoryLogParam = new URLSearchParams(location.search).get('inventoryLog')
-  const inventoryLogId = inventoryLogParam && /^[1-9]\d*$/.test(inventoryLogParam) && Number.isSafeInteger(Number(inventoryLogParam))
-    ? Number(inventoryLogParam) : null
+  const inventoryLogId = parsePositiveId(new URLSearchParams(location.search).get('inventoryLog'))
   const previousInventoryLogId = useRef<number | null>(null)
 
   useEffect(() => {
@@ -631,13 +660,17 @@ export default function MerchantDashboardPage() {
             <div className="fade-in">
               <WorkbenchSummary />
               <h2 className="font-heading text-xl font-bold max-md:mb-4 mb-6 text-[var(--color-text)]">数据概览</h2>
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+              <div
+                className="grid grid-cols-2 lg:grid-cols-4 gap-4"
+                role={!stats ? 'status' : undefined}
+                aria-label={!stats ? '正在加载数据概览' : undefined}
+              >
                 {!stats ? (
                   <>
-                    <StatCardSkeleton />
-                    <StatCardSkeleton />
-                    <StatCardSkeleton />
-                    <StatCardSkeleton />
+                    <StatCardSkeleton decorative />
+                    <StatCardSkeleton decorative />
+                    <StatCardSkeleton decorative />
+                    <StatCardSkeleton decorative />
                   </>
                 ) : (
                   <>
@@ -686,17 +719,72 @@ export default function MerchantDashboardPage() {
 
           {activeTab === 'orders' && (
             <>
-            {focusedOrderId ? (
+            {invalidOrderId ? (
+              <EmptyState
+                icon={ShoppingBag}
+                title="订单不存在或已无权查看"
+                action={<button type="button" className="btn-secondary btn-sm" onClick={() => navigate('/merchant/orders')}>全部订单</button>}
+              />
+            ) : focusedOrderId ? (
               // 从列表跳入时，上一页列表要到加载生效后才清空；按 id 匹配，避免闪现别的订单。
               orders[0]?.id === focusedOrderId ? (
-                <MerchantOrderDetail
-                  order={orders[0]}
-                  onOrderAction={handleOrderAction}
-                  pending={startingOrderIds.has(orders[0].id)}
-                  onBack={() => navigate('/merchant/orders')}
-                />
+                <div className="space-y-3">
+                  {focusedOrderError?.kind === 'error' && (
+                    <div
+                      role="alert"
+                      data-testid="merchant-order-refresh-error"
+                      className="rounded-lg border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] p-3 flex flex-wrap items-center justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-2 text-sm text-[var(--color-danger-text)] min-w-0">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                        <div>
+                          <p className="font-medium">刷新订单状态失败：{focusedOrderError.message}</p>
+                          {focusedOrderUpdatedAt && (
+                            <p className="text-xs opacity-85">
+                              当前展示上次成功加载的快照（更新于 {formatDateTime(focusedOrderUpdatedAt)}）
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn-secondary btn-sm text-xs inline-flex items-center gap-1.5 shrink-0"
+                        onClick={() => {
+                          setFocusedOrderError(null)
+                          void loadData({ preserveSnapshot: true })
+                        }}
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                        重新加载
+                      </button>
+                    </div>
+                  )}
+                  <MerchantOrderDetail
+                    order={orders[0]}
+                    onOrderAction={handleOrderAction}
+                    pending={startingOrderIds.has(orders[0].id)}
+                    onBack={() => navigate('/merchant/orders')}
+                  />
+                </div>
               ) : loading ? (
                 <TableSkeleton />
+              ) : focusedOrderError?.kind === 'error' ? (
+                <div className="space-y-4">
+                  <ErrorState
+                    title="加载订单详情失败"
+                    description={focusedOrderError.message}
+                    onRetry={() => {
+                      setFocusedOrderError(null)
+                      void loadData()
+                    }}
+                    testId="merchant-order-detail-error"
+                  />
+                  <div className="flex justify-center">
+                    <button type="button" className="btn-secondary btn-sm" onClick={() => navigate('/merchant/orders')}>
+                      全部订单
+                    </button>
+                  </div>
+                </div>
               ) : (
                 <EmptyState
                   icon={ShoppingBag}

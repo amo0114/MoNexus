@@ -5,6 +5,7 @@ import PointCoin from '../ui/PointCoin'
 import type { UserOrderListItem } from '../../types/order'
 import { TableSkeleton } from '../ui/Skeleton'
 import EmptyState from '../ui/EmptyState'
+import ErrorState from '../ui/ErrorState'
 import Reveal from '../ui/Reveal'
 import CoinIcon from '../ui/CoinIcon'
 import RegistryPill from '../ui/RegistryPill'
@@ -20,6 +21,8 @@ export type OrderFilter = 'all' | 'completed' | 'pending'
 export default function ProfileOrdersPanel({
   orders,
   listsLoading,
+  error,
+  onRetry,
   orderFilter,
   onOrderFilterChange,
   loadingOrderId,
@@ -27,6 +30,8 @@ export default function ProfileOrdersPanel({
 }: {
   orders: UserOrderListItem[]
   listsLoading: boolean
+  error?: string | null
+  onRetry?: () => void
   orderFilter: OrderFilter
   onOrderFilterChange: (filter: OrderFilter) => void
   loadingOrderId: number | null
@@ -117,6 +122,13 @@ export default function ProfileOrdersPanel({
 
       {listsLoading ? (
         <TableSkeleton rows={4} />
+      ) : error && orders.length === 0 ? (
+        <ErrorState
+          title="订单加载失败"
+          description={error}
+          onRetry={onRetry}
+          testId="profile-orders-error"
+        />
       ) : orders.length === 0 ? (
         <EmptyState
           compact

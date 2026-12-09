@@ -34,6 +34,7 @@ import ProductAvailabilityStep from '../../components/catalog/ProductAvailabilit
 import ProductDraftAssistant from '../../components/catalog/ProductDraftAssistant'
 import ProductPublicationChecklist from '../../components/catalog/ProductPublicationChecklist'
 import LivePreviewSandbox, { type LivePreviewOffer, type LivePreviewProductData } from '../../components/merchant/LivePreviewSandbox'
+import { Skeleton } from '../../components/ui/Skeleton'
 import {
   catalogApi,
   mapInsertedEditorImageToWriteRef,
@@ -557,8 +558,13 @@ export default function ProductCreateWizard({ adapter = catalogApi }: Props) {
               选择一种商品形态。参数与履约选项由模板决定，分类只用于展示检索。
             </p>
             {templatesLoading ? (
-              <div className="flex items-center gap-2 text-sm text-[var(--color-text-muted)]" data-testid="template-loading">
-                <Loader2 className="w-4 h-4 animate-spin" /> 正在加载商品形态…
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" role="status" aria-label="正在加载商品形态" data-testid="template-loading">
+                {Array.from({ length: 4 }).map((_, i) => (
+                  <div key={i} className="p-4 rounded-xl border border-[var(--color-border)] space-y-2">
+                    <Skeleton className="h-5 w-28" />
+                    <Skeleton className="h-3.5 w-full" />
+                  </div>
+                ))}
               </div>
             ) : templatesError ? (
               <div className="rounded-lg border border-amber-500/25 bg-amber-500/8 px-4 py-3 text-sm" data-testid="template-load-error">
@@ -700,8 +706,10 @@ export default function ProductCreateWizard({ adapter = catalogApi }: Props) {
             )}
             {draft ? (
               availabilityLoading ? (
-                <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 text-sm text-[var(--color-text-muted)] flex items-center gap-2" data-testid="availability-offers-loading">
-                  <Loader2 className="w-4 h-4 animate-spin" /> 正在加载规格…
+                <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-4 space-y-3" role="status" aria-label="正在加载规格" data-testid="availability-offers-loading">
+                  <Skeleton className="h-5 w-32" />
+                  <Skeleton className="h-12 w-full rounded-lg" />
+                  <Skeleton className="h-12 w-full rounded-lg" />
                 </div>
               ) : availabilityOffers === null ? (
                 <div className="rounded-lg border border-amber-500/25 bg-amber-500/8 px-4 py-3 text-sm text-[var(--color-text)]" data-testid="availability-offers-error">

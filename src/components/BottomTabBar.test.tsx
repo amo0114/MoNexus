@@ -38,3 +38,20 @@ it('reveals the hidden dock on child focus and requires a fresh scroll to hide a
   act(() => vi.advanceTimersByTime(16))
   expect(bar).toHaveAttribute('data-hidden', 'true')
 })
+
+it('hides only on exact /product/:id routes and stays visible on unknown /product/42/extra paths', () => {
+  const { unmount } = render(
+    <MemoryRouter initialEntries={['/product/42']}>
+      <BottomTabBar />
+    </MemoryRouter>,
+  )
+  expect(screen.queryByTestId('bottom-tab-bar')).not.toBeInTheDocument()
+  unmount()
+
+  render(
+    <MemoryRouter initialEntries={['/product/42/extra']}>
+      <BottomTabBar />
+    </MemoryRouter>,
+  )
+  expect(screen.getByTestId('bottom-tab-bar')).toBeInTheDocument()
+})

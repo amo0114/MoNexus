@@ -4,13 +4,16 @@ import { useProductCheckout } from './productDetail/useProductCheckout'
 import { checkoutIntentExpired } from './productDetail/checkoutIntent'
 import { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
-import { useParams, useNavigate, useSearchParams } from 'react-router-dom'
-import { Heart, ShieldCheck, Info, Zap } from 'lucide-react'
+import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom'
+import { Heart, ShieldCheck, Info, Zap, SearchX } from 'lucide-react'
 import PointCoin from '../components/ui/PointCoin'
+import ErrorState from '../components/ui/ErrorState'
+import StatusPage from '../components/ui/StatusPage'
 import { catalogApi, getPublicProductDetail } from '../api/catalog'
-import { getApiErrorCode } from '../api/error'
+import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { captureException } from '../lib/errorReporter'
 import { productCheckoutReturn } from '../utils/productCheckoutReturn'
+import { parsePositiveId } from '../components/merchant/workbench/navigation'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
@@ -98,12 +101,15 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   const isMobileViewport = useIsMobileViewport()
   const isDesktopViewport = useIsDesktopViewport()
 
-  const routeProductId = id && /^[1-9]\d*$/.test(id) ? Number(id) : null
+  const routeProductId = parsePositiveId(id ?? null)
   const [loadedProduct, setProduct] = useState<Product | null>(null)
   const product = loadedProduct?.id === routeProductId ? loadedProduct : null
   const productId = product?.id
   const [loading, setLoading] = useState(true)
   const [loginRequired, setLoginRequired] = useState(false)
+  const [loadOutcome, setLoadOutcome] = useState<'ready' | 'not_found' | 'error'>('ready')
+  const [loadErrorMessage, setLoadErrorMessage] = useState('')
+  const [retryNonce, setRetryNonce] = useState(0)
   const [selectedOfferId, setSelectedOfferId] = useState<number | null>(null)
   const [paidAccountLinkId, setPaidAccountLinkId] = useState(searchParams.get('xboardAccountLinkId') ?? '')
   useEffect(() => { setPaidAccountLinkId(searchParams.get('xboardAccountLinkId') ?? '') }, [id, searchParams])
@@ -295,7 +301,18 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
     async function load() {
       if (!id) return
       setLoginRequired(false)
+      setLoadOutcome('ready')
+      setLoadErrorMessage('')
       setProduct(null)
+      if (routeProductId === null) {
+        if (!isLoggedIn) {
+          setLoginRequired(true)
+        } else {
+          setLoadOutcome('not_found')
+        }
+        setLoading(false)
+        return
+      }
       setLoading(true)
       try {
         const data = await getPublicProductDetail(id)
@@ -325,14 +342,20 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
         }
       } catch (err) {
         if (!ownsVisit()) return
+        const status = (err as { response?: { status?: number } })?.response?.status
+        const isNotFound = getApiErrorCode(err) === 'NOT_FOUND' || status === 404
         // SEC-05: for guests the API answers "members only" and "missing" with
         // the same 404, so every guest 404 offers the login path.
-        if (!isLoggedIn && getApiErrorCode(err) === 'NOT_FOUND') {
-          setLoginRequired(true)
+        if (isNotFound) {
+          if (!isLoggedIn) {
+            setLoginRequired(true)
+          } else {
+            setLoadOutcome('not_found')
+          }
           return
         }
-        showToast('获取商品详情失败', 'error')
-        navigate('/')
+        setLoadOutcome('error')
+        setLoadErrorMessage(getApiErrorMessage(err, '获取商品详情失败，请稍后重试'))
       } finally {
         if (ownsVisit()) setLoading(false)
       }
@@ -341,7 +364,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
     return () => {
       cancelled = true
     }
-  }, [id, navigate, showToast, searchParams, isLoggedIn])
+  }, [id, routeProductId, showToast, searchParams, isLoggedIn, retryNonce])
 
   const galleryImages = useMemo(() => {
     if (!product) return []
@@ -397,6 +420,38 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
         >
           去登录
         </button>
+      </div>
+    )
+  }
+
+  if (loadOutcome === 'not_found') {
+    return (
+      <StatusPage
+        testId="product-not-found"
+        presentation="page"
+        tone="neutral"
+        icon={SearchX}
+        codeLabel="404"
+        title="商品不存在或暂不可用"
+        description="该商品可能已下架、已被移除，或当前账号暂无法查看。"
+        primaryAction={
+          <Link to="/" className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6">
+            返回商城
+          </Link>
+        }
+      />
+    )
+  }
+
+  if (loadOutcome === 'error') {
+    return (
+      <div className="max-w-md mx-auto py-12" data-testid="product-load-error">
+        <ErrorState
+          title="获取商品详情失败"
+          description={loadErrorMessage}
+          onRetry={() => setRetryNonce((n) => n + 1)}
+          testId="product-error-state"
+        />
       </div>
     )
   }

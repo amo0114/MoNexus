@@ -1,42 +1,139 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { recoverFromPreloadError } from './chunkRecovery'
+import {
+  _resetChunkRecoveryTestState,
+  classifyPreloadError,
+  isChunkLoadError,
+  isLazyImportError,
+  LazyImportError,
+  lazyRoute,
+  markAsLazyImportError,
+  markChunkLoadSucceeded,
+  recoverFromPreloadError,
+} from './chunkRecovery'
 
-beforeEach(() => { window.sessionStorage.clear() })
-afterEach(() => { vi.restoreAllMocks() })
+beforeEach(() => {
+  window.sessionStorage.clear()
+  _resetChunkRecoveryTestState()
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  _resetChunkRecoveryTestState()
+})
 
-it('reloads once on a stale chunk and suppresses the import error', () => {
-  const reload = vi.fn()
+function preloadEvent(payload?: unknown): Event {
   const event = new Event('vite:preloadError', { cancelable: true })
+  if (payload !== undefined) {
+    Object.defineProperty(event, 'payload', { value: payload })
+  }
+  return event
+}
 
-  expect(recoverFromPreloadError(event, reload, 1_000_000)).toBe(true)
+const MISSING_CHUNK = () => new TypeError('Failed to fetch dynamically imported module: /assets/Orders-abc.js')
+
+it('reloads once without calling preventDefault so Vite keeps rejection chain, and stores no URL/token path', () => {
+  const secretToken = 'reset-secret-token-xyz'
+  window.history.replaceState(null, '', `/reset-password/${secretToken}`)
+  const reload = vi.fn()
+  const event = preloadEvent(MISSING_CHUNK())
+
+  expect(recoverFromPreloadError(event, reload, 1_000_000, { online: true })).toBe(true)
   expect(reload).toHaveBeenCalledTimes(1)
-  expect(event.defaultPrevented).toBe(true)
+  expect(event.defaultPrevented).toBe(false)
+  expect(JSON.stringify({ ...window.sessionStorage })).not.toContain(secretToken)
+  expect(JSON.stringify({ ...window.sessionStorage })).not.toContain('reset-password')
+
+  // Even if another module resolves in the dying document before unload, marker MUST NOT be cleared
+  markChunkLoadSucceeded()
+  expect(window.sessionStorage.getItem('monexus:chunk-reload-state')).toBeTruthy()
+  window.history.replaceState(null, '', '/')
 })
 
-it('falls back to the error page when the reloaded document fails again', () => {
+it('does not loop reload after a reload document loads until a real lazy module resolves cleanly', () => {
   const reload = vi.fn()
-  recoverFromPreloadError(new Event('vite:preloadError', { cancelable: true }), reload, 1_000_000)
+  expect(recoverFromPreloadError(preloadEvent(MISSING_CHUNK()), reload, 1_000_000, { online: true })).toBe(true)
 
-  const again = new Event('vite:preloadError', { cancelable: true })
-  expect(recoverFromPreloadError(again, reload, 1_005_000)).toBe(false)
+  // Simulate fresh reloaded document (in-memory flag resets, sessionStorage marker persists)
+  _resetChunkRecoveryTestState()
+
+  // Even 15 minutes later without a successful module load, never auto-reload again
+  const lateRepeat = preloadEvent(new Error('Unable to preload CSS for /assets/Orders-abc.css'))
+  expect(recoverFromPreloadError(lateRepeat, reload, 1_900_000, { online: true })).toBe(false)
   expect(reload).toHaveBeenCalledTimes(1)
-  expect(again.defaultPrevented).toBe(false)
-})
 
-it('recovers again for a later release in the same tab', () => {
-  const reload = vi.fn()
-  recoverFromPreloadError(new Event('vite:preloadError', { cancelable: true }), reload, 1_000_000)
-
-  expect(recoverFromPreloadError(new Event('vite:preloadError', { cancelable: true }), reload, 2_000_000)).toBe(true)
+  // Once a lazy route actually resolves in the new document, the marker clears so a later release can recover again
+  markChunkLoadSucceeded()
+  const laterRelease = preloadEvent(MISSING_CHUNK())
+  expect(recoverFromPreloadError(laterRelease, reload, 1_950_000, { online: true })).toBe(true)
   expect(reload).toHaveBeenCalledTimes(2)
+})
+
+it('does not reload when offline, when payload is missing/undefined, or on module evaluation errors', () => {
+  const reload = vi.fn()
+  const offlineEvent = preloadEvent(MISSING_CHUNK())
+  expect(classifyPreloadError(offlineEvent, false)).toBe('offline')
+  expect(recoverFromPreloadError(offlineEvent, reload, 1_000_000, { online: false })).toBe(false)
+
+  const missingPayload = preloadEvent()
+  expect(classifyPreloadError(missingPayload, true)).toBe('evaluation_error')
+  expect(recoverFromPreloadError(missingPayload, reload, 1_000_000, { online: true })).toBe(false)
+
+  const evalError = preloadEvent(new ReferenceError('window is not initialized'))
+  expect(classifyPreloadError(evalError, true)).toBe('evaluation_error')
+  expect(recoverFromPreloadError(evalError, reload, 1_000_000, { online: true })).toBe(false)
+  expect(reload).not.toHaveBeenCalled()
 })
 
 it('does not reload without session storage, avoiding an unguarded loop', () => {
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
   const reload = vi.fn()
-  const event = new Event('vite:preloadError', { cancelable: true })
+  const event = preloadEvent(MISSING_CHUNK())
 
-  expect(recoverFromPreloadError(event, reload)).toBe(false)
+  expect(recoverFromPreloadError(event, reload, 1_000_000, { online: true })).toBe(false)
   expect(reload).not.toHaveBeenCalled()
-  expect(event.defaultPrevented).toBe(false)
+})
+
+it('classifies CSS preload, browser dynamic import errors, and tagged lazy import evaluation errors', () => {
+  expect(isChunkLoadError(new Error('Unable to preload CSS for /assets/x.css'))).toBe(true)
+  expect(isChunkLoadError(new TypeError('Importing a module script failed.'))).toBe(true)
+  const runtimeErr = new ReferenceError('top-level module init crash')
+  expect(isChunkLoadError(runtimeErr)).toBe(false)
+  expect(isLazyImportError(runtimeErr)).toBe(false)
+  markAsLazyImportError(runtimeErr)
+  expect(isLazyImportError(runtimeErr)).toBe(true)
+})
+
+it('lazyRoute clears recovery marker on valid resolved module and wraps primitive rejections like throw undefined', async () => {
+  const reload = vi.fn()
+  recoverFromPreloadError(preloadEvent(MISSING_CHUNK()), reload, 1_000_000, { online: true })
+  // Simulate reloaded document
+  _resetChunkRecoveryTestState()
+  expect(window.sessionStorage.getItem('monexus:chunk-reload-state')).toBeTruthy()
+
+  // Resolved module clears recovery marker
+  const Ok = lazyRoute(() => Promise.resolve({ default: () => null }))
+  const initOk = Ok as unknown as { _init: (p: unknown) => unknown; _payload: unknown }
+  try {
+    initOk._init(initOk._payload)
+  } catch (thrown) {
+    await thrown
+  }
+  expect(window.sessionStorage.getItem('monexus:chunk-reload-state')).toBeNull()
+
+  // Primitive rejection (`throw undefined`) is wrapped into LazyImportError so RouteErrorBoundary detects it
+  const PrimitiveBroken = lazyRoute(() => Promise.reject(undefined))
+  const initBroken = PrimitiveBroken as unknown as { _init: (p: unknown) => unknown; _payload: unknown }
+  let captured: unknown = null
+  try {
+    initBroken._init(initBroken._payload)
+  } catch (thrown) {
+    await Promise.resolve(thrown).catch((e) => { captured = e })
+  }
+  // Access the settled payload rejection via a second _init call
+  try {
+    initBroken._init(initBroken._payload)
+  } catch (thrown) {
+    captured = thrown
+  }
+  expect(captured).toBeInstanceOf(LazyImportError)
+  expect(isLazyImportError(captured)).toBe(true)
 })

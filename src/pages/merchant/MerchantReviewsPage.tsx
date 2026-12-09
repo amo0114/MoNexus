@@ -43,6 +43,7 @@ import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import { showCompletionToast } from '../../lib/completionFeedback'
 import { formatDate } from '../../utils/datetime'
 import StarRating from '../../components/ui/StarRating'
+import { Skeleton } from '../../components/ui/Skeleton'
 import EmptyState from '../../components/ui/EmptyState'
 import ErrorState from '../../components/ui/ErrorState'
 import AdminPagination from '../../components/admin/AdminPagination'
@@ -428,9 +429,17 @@ export default function MerchantReviewsPage() {
 
       {/* Body */}
       {loading ? (
-        <div className="flex items-center justify-center py-12 gap-2 text-sm text-[var(--color-text-muted)]" role="status">
-          <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-          正在加载评价…
+        <div className="space-y-3.5" role="status" aria-label="正在加载评价" data-testid="merchant-reviews-loading">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <div key={i} className="rounded-2xl border border-[var(--color-border)] bg-[var(--color-background)] p-4 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <Skeleton className="h-4 w-36" />
+                <Skeleton className="h-4 w-20" />
+              </div>
+              <Skeleton className="h-4 w-full" />
+              <Skeleton className="h-4 w-3/4" />
+            </div>
+          ))}
         </div>
       ) : focusUnavailable ? (
         <EmptyState

@@ -111,4 +111,27 @@ describe('LeaderboardPage current periods and identity', () => {
     expect(screen.getByTestId('leaderboard-empty')).toBeInTheDocument()
     expect(screen.queryByTestId('leaderboard-podium')).not.toBeInTheDocument()
   })
+
+  it('keeps the existing leaderboard snapshot and cutoff visible during manual refresh and on manual refresh failure', async () => {
+    await open()
+    expect(screen.getByTestId('leaderboard-podium')).toBeInTheDocument()
+    expect(screen.getByText(/09:02:03（北京时间）/)).toBeInTheDocument()
+
+    let rejectManual!: (reason?: unknown) => void
+    vi.mocked(getLeaderboard).mockReturnValueOnce(new Promise((_, reject) => { rejectManual = reject }))
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '刷新', exact: true }))
+    })
+    // Snapshot stays mounted while refreshing instead of wiping back to skeleton.
+    expect(screen.getByTestId('leaderboard-podium')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '刷新中…' })).toBeDisabled()
+
+    await act(async () => {
+      rejectManual(new Error('503'))
+    })
+    expect(screen.getByTestId('leaderboard-podium')).toBeInTheDocument()
+    expect(screen.getByText(/09:02:03（北京时间）/)).toBeInTheDocument()
+    expect(screen.getByText(/更新失败，暂时显示上次结果/)).toBeInTheDocument()
+  })
 })

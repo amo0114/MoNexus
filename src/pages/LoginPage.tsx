@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { useNavigate, Link, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, Link, useSearchParams } from 'react-router-dom'
 import PasswordInput from '../components/auth/PasswordInput'
 import { Gift, Wrench } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
@@ -27,9 +27,10 @@ import HumanVerificationWidget from '../components/auth/HumanVerificationWidget'
 import type { HumanVerificationHandle } from '../components/auth/humanVerificationTypes'
 import Logo from '../components/ui/Logo'
 import { PASSWORD_MIN_LENGTH, PASSWORD_RULE_HINT, passwordLengthIssue } from '../lib/passwordPolicy'
-import { parseSafeProductReturnTo } from '../utils/returnTo'
+import { parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/returnTo'
+import { bindMerchantSupportInviteHandoffSession } from '../utils/merchantSupportInviteHandoff'
 import type { PendingAuthSessionCommit } from '../auth/pendingAuthSession'
-import { AuthSessionChangedError } from '../auth/sessionContext'
+import { AuthSessionChangedError, getAuthSessionScopeKey } from '../auth/sessionContext'
 
 type PendingRecoveryConfirmation = {
   accessToken: string
@@ -75,8 +76,18 @@ function LoginShell({ children }: { children: ReactNode }) {
 
 export default function LoginPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const [searchParams] = useSearchParams()
-  const returnTo = parseSafeProductReturnTo(searchParams.get('returnTo')) ?? '/'
+  const navState = location.state as {
+    returnTo?: unknown
+    inviteHandoffId?: unknown
+    resumeRechargeOrderId?: unknown
+  } | null
+  const queryReturnTo = parseSafeProductReturnTo(searchParams.get('returnTo'))
+  const stateReturnTo = parseSafeProtectedReturnTo(navState?.returnTo)
+  const returnTo = queryReturnTo ?? stateReturnTo ?? '/'
+  const inviteHandoffId = typeof navState?.inviteHandoffId === 'string' ? navState.inviteHandoffId : null
+  const resumeRechargeOrderId = typeof navState?.resumeRechargeOrderId === 'string' ? navState.resumeRechargeOrderId : null
   const login = useAuthStore((state) => state.login)
   const currentAuthEpoch = useAuthStore((state) => state.authEpoch)
   const beginUnpersistedIdentityTransition = useAuthStore((state) => state.beginUnpersistedIdentityTransition)
@@ -219,7 +230,27 @@ export default function LoginPage() {
       clearMfaState()
       setPassword('')
       showToast(successMessage)
-      navigate(returnTo)
+      const forwardState: Record<string, string> = {}
+      if (returnTo === '/merchant-support/join' && inviteHandoffId) {
+        const sessionScope = getAuthSessionScopeKey(useAuthStore.getState())
+        if (bindMerchantSupportInviteHandoffSession(inviteHandoffId, sessionScope)) {
+          forwardState.inviteHandoffId = inviteHandoffId
+        }
+      }
+      if (resumeRechargeOrderId && returnTo.startsWith('/recharge')) {
+        try {
+          const targetOrder = new URL(returnTo, 'https://monexus.invalid').searchParams.get('order')
+          if (targetOrder === resumeRechargeOrderId) {
+            forwardState.resumeRechargeOrderId = resumeRechargeOrderId
+          }
+        } catch {
+          // Ignore malformed URL
+        }
+      }
+      navigate(returnTo, {
+        replace: true,
+        state: Object.keys(forwardState).length > 0 ? forwardState : undefined,
+      })
       return true
     } catch (error) {
       if (

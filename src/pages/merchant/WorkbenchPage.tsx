@@ -1,5 +1,6 @@
 import { Link, useSearchParams } from 'react-router-dom'
 import { Loader2, RefreshCw } from 'lucide-react'
+import { Skeleton } from '../../components/ui/Skeleton'
 import AgentPanel from '../../components/merchant/agent/AgentPanel'
 import WorkbenchCard, { formatShanghai } from '../../components/merchant/workbench/WorkbenchCard'
 import { useMerchantWorkbench } from '../../components/merchant/workbench/useMerchantWorkbench'
@@ -125,9 +126,15 @@ export default function WorkbenchPage() {
       )}
 
       {state.availability === 'unknown' && (
-        <p className="flex items-center gap-2 text-sm text-[var(--color-text-muted)]" data-testid="workbench-loading">
-          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />正在检查待办事项…
-        </p>
+        <div className="space-y-4" role="status" aria-label="正在检查待办事项" data-testid="workbench-loading">
+          {Array.from({ length: 2 }).map((_, i) => (
+            <div key={i} className="card space-y-3">
+              <Skeleton className="h-5 w-40" />
+              <Skeleton className="h-14 w-full rounded-xl" />
+              <Skeleton className="h-14 w-full rounded-xl" />
+            </div>
+          ))}
+        </div>
       )}
 
       {state.availability === 'enabled' && (

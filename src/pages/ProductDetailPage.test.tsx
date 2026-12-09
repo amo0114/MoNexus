@@ -101,15 +101,49 @@ describe('ProductDetailPage createOrder term fields', () => {
     fireEvent.click(await screen.findByRole('button', { name: '去登录' }))
     expect(await screen.findByTestId('login-return')).toHaveTextContent('/product/42?offerId=7&xboardAccountLinkId=chosen')
   })
-  it('keeps the not-found handling for a logged-in user (SEC-05 guide is guest-only)', async () => {
+  it('stays on the product route with resource 404 for a logged-in user (SEC-05 guide is guest-only)', async () => {
     useAuthStore.setState({ user: null, accessToken: 'token', isLoggedIn: true })
     apiGet.mockRejectedValue({ response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '商品暂不可用' } } } })
     function Home() { return <div data-testid="home" /> }
     render(<MemoryRouter initialEntries={['/product/42']}>
       <Routes><Route path="/product/:id" element={<ProductDetailPage />} /><Route path="/" element={<Home />} /></Routes>
     </MemoryRouter>)
-    expect(await screen.findByTestId('home')).toBeInTheDocument()
+    expect(await screen.findByTestId('product-not-found')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '返回商城' })).toHaveAttribute('href', '/')
+    expect(screen.queryByTestId('home')).toBeNull()
     expect(screen.queryByRole('button', { name: '去登录' })).toBeNull()
+  })
+
+  it.each([
+    ['guest', { user: null, accessToken: null, isLoggedIn: false }],
+    ['signed-in user', { user: null, accessToken: 'token', isLoggedIn: true }],
+  ])('shows retryable ErrorState instead of redirecting home on transient 500 for a %s', async (_who, auth) => {
+    useAuthStore.setState(auth)
+    let productCalls = 0
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/products/42') {
+        productCalls += 1
+        if (productCalls === 1) {
+          return Promise.reject({ response: { status: 500, data: { error: { message: '服务暂不可用' } } } })
+        }
+        return Promise.resolve({ data: PRODUCT })
+      }
+      if (typeof url === 'string' && url.startsWith('/products/42/reviews')) {
+        return Promise.resolve({ data: { items: [], total: 0, page: 1, pageSize: 20 } })
+      }
+      if (url === '/product-templates') return Promise.resolve({ data: { templates: [] } })
+      return Promise.reject(new Error(`unexpected GET ${url}`))
+    })
+
+    function Home() { return <div data-testid="home" /> }
+    render(<MemoryRouter initialEntries={['/product/42']}>
+      <Routes><Route path="/product/:id" element={<ProductDetailPage />} /><Route path="/" element={<Home />} /></Routes>
+    </MemoryRouter>)
+
+    expect(await screen.findByTestId('product-load-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('home')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByRole('heading', { name: '条款商品' })).toBeInTheDocument()
   })
   beforeEach(() => {
     vi.resetAllMocks()

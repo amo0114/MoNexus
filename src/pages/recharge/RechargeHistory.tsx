@@ -1,10 +1,13 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Wallet } from 'lucide-react'
 import { listRechargeOrders, type RechargeOrder } from '../../api/recharge'
 import { getApiErrorMessage } from '../../api/error'
+import { getAuthSessionScopeKey } from '../../auth/sessionContext'
+import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
 import EmptyState from '../../components/ui/EmptyState'
+import ErrorState from '../../components/ui/ErrorState'
 import { TableSkeleton } from '../../components/ui/Skeleton'
 import { formatCurrencyAmount, formatPoints } from '../../domain/recharge/money'
 import { buildPayableRecognitionNotice } from './payableCopy'
@@ -45,15 +48,41 @@ function HistoryRow({ order, onOpen }: { order: RechargeOrder; onOpen: () => voi
 export default function RechargeHistory() {
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const [items, setItems] = useState<RechargeOrder[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const requestRef = useRef(0)
+
+  const load = useCallback(async () => {
+    const requestId = ++requestRef.current
+    const requestSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    setLoading(true)
+    setError(null)
+    try {
+      const data = await listRechargeOrders({ page: 1, pageSize: 50 })
+      if (requestId !== requestRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== requestSessionKey) return
+      setItems(data.items)
+      setError(null)
+    } catch (err) {
+      if (requestId !== requestRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== requestSessionKey) return
+      const message = getApiErrorMessage(err, '加载充值记录失败')
+      setError(message)
+      showToast(message, 'error')
+    } finally {
+      if (requestId === requestRef.current && getAuthSessionScopeKey(useAuthStore.getState()) === requestSessionKey) {
+        setLoading(false)
+      }
+    }
+  }, [showToast])
 
   useEffect(() => {
-    listRechargeOrders({ page: 1, pageSize: 50 })
-      .then((data) => setItems(data.items))
-      .catch((err) => showToast(getApiErrorMessage(err, '加载充值记录失败'), 'error'))
-      .finally(() => setLoading(false))
-  }, [showToast])
+    setItems([])
+    void load()
+    return () => {
+      requestRef.current += 1
+    }
+  }, [load, currentSessionKey])
 
   return (
     <div className="card space-y-4" data-testid="recharge-history">
@@ -65,6 +94,8 @@ export default function RechargeHistory() {
       </div>
       {loading ? (
         <TableSkeleton rows={5} />
+      ) : error ? (
+        <ErrorState title="加载充值记录失败" description={error} onRetry={() => void load()} testId="recharge-history-error" />
       ) : items.length === 0 ? (
         <EmptyState compact icon={Wallet} title="还没有充值记录" description="现金充值记录与商品订单分开保存。" />
       ) : (

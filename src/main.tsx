@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { useEffect } from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App'
 import './index.css'
@@ -7,16 +7,15 @@ import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { ThemeProvider } from './lib/ThemeProvider'
 import { initWebVitals } from './lib/webVitals'
 import { installChunkRecovery } from './lib/chunkRecovery'
+import { createSentryInitOptions } from './lib/errorReporter'
+import { dismissBootLoader, whenAppCssReady } from './lib/bootLoader'
 
 if ('scrollRestoration' in window.history) {
   window.history.scrollRestoration = 'manual'
 }
 
 if (import.meta.env.VITE_SENTRY_DSN) {
-  Sentry.init({
-    dsn: import.meta.env.VITE_SENTRY_DSN,
-    integrations: [],
-  })
+  Sentry.init(createSentryInitOptions(import.meta.env.VITE_SENTRY_DSN))
 }
 
 initWebVitals()
@@ -36,12 +35,23 @@ if (import.meta.env.DEV) {
   })
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <AppErrorBoundary>
-      <ThemeProvider>
-        <App />
-      </ThemeProvider>
-    </AppErrorBoundary>
-  </React.StrictMode>,
-)
+function BootHandoff({ children }: { children: React.ReactNode }) {
+  useEffect(() => {
+    dismissBootLoader()
+  }, [])
+  return <>{children}</>
+}
+
+void whenAppCssReady().then(() => {
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <AppErrorBoundary>
+        <ThemeProvider>
+          <BootHandoff>
+            <App />
+          </BootHandoff>
+        </ThemeProvider>
+      </AppErrorBoundary>
+    </React.StrictMode>,
+  )
+})
