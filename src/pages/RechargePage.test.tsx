@@ -977,4 +977,24 @@ describe('RechargePage', () => {
     expect(button.className).not.toMatch(/truncate/)
     expect(button.className).toMatch(/min-w-0/)
   })
+
+  it('shows retryable ErrorState on 500 and only shows 订单不存在 on genuine 404 in RechargeResult', async () => {
+    getRechargeOrder
+      .mockRejectedValueOnce(apiError('INTERNAL_ERROR', '支付查询暂时不可用', 500))
+      .mockResolvedValueOnce(order('credited'))
+
+    const view = renderAt(`/recharge?order=${ORDER_ID}`)
+    expect(await screen.findByTestId('recharge-result-error')).toBeInTheDocument()
+    expect(screen.getByText('查询支付结果失败')).toBeInTheDocument()
+    expect(screen.queryByText('订单不存在')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '重新查询' }))
+    expect(await screen.findByTestId('recharge-result')).toBeInTheDocument()
+    view.unmount()
+
+    getRechargeOrder.mockRejectedValueOnce(apiError('NOT_FOUND', '找不到该充值订单', 404))
+    renderAt(`/recharge?order=${ORDER_ID}`)
+    expect(await screen.findByTestId('recharge-result-not-found')).toBeInTheDocument()
+    expect(screen.getByText('订单不存在')).toBeInTheDocument()
+  })
 })

@@ -806,4 +806,32 @@ describe('merchant order action completions', () => {
     await waitFor(() => expect(hasToast('补救方案已提交', 'success')).toBe(true))
     expect(useAppStore.getState().islandNotice).toBeNull()
   })
+
+  it('distinguishes 500 error (retryable) from 404/invalid ID on merchant order detail route', async () => {
+    merchantApi.getMerchantOrderDetail
+      .mockRejectedValueOnce({ isAxiosError: true, response: { status: 500, data: { error: { message: '订单服务超时' } } } })
+      .mockResolvedValueOnce(pendingOrder())
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/merchant/orders/77']}>
+        <MerchantDashboardPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('merchant-order-detail-error')).toBeInTheDocument()
+    expect(screen.queryByText('订单不存在或已无权查看')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByTestId('merchant-start-order-77')).toBeInTheDocument()
+    unmount()
+
+    merchantApi.getMerchantOrderDetail.mockClear()
+    render(
+      <MemoryRouter initialEntries={['/merchant/orders/not-a-number']}>
+        <MerchantDashboardPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('订单不存在或已无权查看')).toBeInTheDocument()
+    expect(merchantApi.getMerchantOrderDetail).not.toHaveBeenCalled()
+  })
 })

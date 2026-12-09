@@ -46,6 +46,33 @@ describe('admin capabilities', () => {
     render(<Probe />)
     await waitFor(() => expect(screen.getByTestId('caps')).toHaveTextContent('unavailable|false'))
   })
+
+  it('drops stale responses when a forced reload settles before an earlier request for the same identity', async () => {
+    let resolveFirst!: (val: ReturnType<typeof fx.capabilitiesOperator>) => void
+    let resolveSecond!: (val: ReturnType<typeof fx.capabilitiesOperator>) => void
+    vi.mocked(getAdminCapabilities)
+      .mockImplementationOnce(() => new Promise((r) => { resolveFirst = r }))
+      .mockImplementationOnce(() => new Promise((r) => { resolveSecond = r }))
+
+    const store = useCapabilitiesStore.getState()
+    const firstLoad = store.load('1:s:1')
+    const forcedLoad = store.load('1:s:1', true)
+
+    const newerCaps = { ...fx.capabilitiesOperator(), permissions: ['users.read', 'users.ban'] as const }
+    resolveSecond(newerCaps as ReturnType<typeof fx.capabilitiesOperator>)
+    await forcedLoad
+    expect(useCapabilitiesStore.getState().state).toMatchObject({
+      status: 'ready',
+      capabilities: { permissions: ['users.read', 'users.ban'] },
+    })
+
+    resolveFirst(fx.capabilitiesOperator())
+    await firstLoad
+    expect(useCapabilitiesStore.getState().state).toMatchObject({
+      status: 'ready',
+      capabilities: { permissions: ['users.read', 'users.ban'] },
+    })
+  })
 })
 
 describe('RoleGuard merchant capability', () => {

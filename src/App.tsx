@@ -1,5 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom'
-import { SearchX } from 'lucide-react'
+import { BrowserRouter, Routes, Route, Navigate, Outlet, matchPath, useLocation } from 'react-router-dom'
 import { lazy, Suspense, useEffect } from 'react'
 import { useAuthStore } from './stores/authStore'
 import { useAppStore } from './stores/appStore'
@@ -15,7 +14,9 @@ import RoleGuard from './components/RoleGuard'
 import AdminAccessGate from './components/admin/AdminAccessGate'
 import RouteFallback, { StandaloneRouteFallback } from './components/ui/RouteFallback'
 import MerchantShell from './components/merchant/MerchantShell'
-import EmptyState from './components/ui/EmptyState'
+import NotFoundPage from './components/ui/NotFoundPage'
+import { buildProtectedReturnTo } from './utils/returnTo'
+import { stashMerchantSupportInviteToken } from './utils/merchantSupportInviteHandoff'
 
 const ForgotPasswordPage = lazy(() => import('./pages/ForgotPasswordPage'))
 const ResetPasswordPage = lazy(() => import('./pages/ResetPasswordPage'))
@@ -48,13 +49,7 @@ const MerchantSupportJoinPage = lazy(() => import('./pages/MerchantSupportJoinPa
 const OrdersPage = lazy(() => import('./pages/OrdersPage'))
 const RechargePage = lazy(() => import('./pages/RechargePage'))
 
-function SessionLayout({
-  children,
-  requireAuth = false,
-}: {
-  children: React.ReactNode
-  requireAuth?: boolean
-}) {
+function SessionShell() {
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
   const authEpoch = useAuthStore((s) => s.authEpoch)
   const userId = useAuthStore((s) => s.user?.id ?? null)
@@ -84,13 +79,34 @@ function SessionLayout({
       })
   }, [isLoggedIn, authEpoch, userId, setUser, logout])
 
-  if (requireAuth && !isLoggedIn) return <Navigate to="/login" replace />
   return (
     <Layout>
-      <Suspense fallback={<RouteFallback />}>{children}</Suspense>
+      <Suspense fallback={<RouteFallback />}>
+        <Outlet />
+      </Suspense>
     </Layout>
   )
 }
+
+function RequireAuth() {
+  const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
+  const location = useLocation()
+  if (!isLoggedIn) {
+    if (matchPath('/merchant-support/join', location.pathname)) {
+      const params = new URLSearchParams(location.search)
+      stashMerchantSupportInviteToken(params.get('token'))
+    }
+    const returnTo = buildProtectedReturnTo(location)
+    return <Navigate to="/login" replace state={returnTo ? { returnTo } : undefined} />
+  }
+  return <Outlet />
+}
+
+const merchantDashboardRouteElement = (
+  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
+    <MerchantDashboardPage />
+  </RoleGuard>
+)
 
 export default function App() {
   const loadRegistry = useAppStore((state) => state.loadRegistry)
@@ -126,160 +142,123 @@ export default function App() {
           <Route path="/points-rules" element={<LegalDocumentPage slug="points-rules" />} />
           <Route path="/about" element={<LegalDocumentPage slug="about" />} />
           <Route path="/credits" element={<CreditsPage />} />
-          <Route
-            path="/"
-            element={(
-              <SessionLayout>
-                <StorePage />
-              </SessionLayout>
-            )}
-          />
-          <Route
-            path="/product/:id"
-            element={(
-              <SessionLayout>
-                <ProductDetailPage />
-              </SessionLayout>
-            )}
-          />
-          <Route
-            path="/shops/:merchantId"
-            element={(
-              <SessionLayout>
-                <ShopPage />
-              </SessionLayout>
-            )}
-          />
-          <Route
-            path="/*"
-            element={
-              <SessionLayout requireAuth>
-                  <Routes>
-                    <Route path="/profile" element={<ProfilePage />} />
-                    <Route path="/recharge" element={<RechargePage />} />
-                    <Route path="/orders" element={<OrdersPage />} />
-                    <Route path="/notifications" element={<NotificationsPage />} />
-                    <Route path="/support" element={<SupportPage />} />
-                    <Route path="/support/new" element={<SupportNewPage />} />
-                    <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
-                    {/* Owner and staff share one workbench; staff keep role=user, the server checks membership. */}
-                    <Route path="/merchant-support" element={<MerchantSupportPage />} />
-                    <Route path="/merchant-support/join" element={<MerchantSupportJoinPage />} />
-                    <Route path="/leaderboard" element={<LeaderboardPage />} />
-                    <Route
-                      path="/admin"
-                      element={
-                        <RoleGuard allowedRoles={['admin']}>
-                          <AdminPage />
-                        </RoleGuard>
-                      }
-                    />
-                    <Route
-                      path="/admin/products/new"
-                      element={
-                        <RoleGuard allowedRoles={['admin']}>
-                          <AdminAccessGate tab="products" action="edit">
-                            <ProductCreatePage />
-                          </AdminAccessGate>
-                        </RoleGuard>
-                      }
-                    />
-                    <Route
-                      path="/admin/products/:id/edit"
-                      element={
-                        <RoleGuard allowedRoles={['admin']}>
-                          <AdminAccessGate tab="products" action="edit">
-                            <ProductEditPage actor="admin" />
-                          </AdminAccessGate>
-                        </RoleGuard>
-                      }
-                    />
-                    <Route path="/merchant/apply" element={<MerchantApplyPage />} />
-                    <Route
-                      path="/merchant/products/new"
-                      element={
-                        <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="catalog.write">
-                          <ProductCreateWizard />
-                        </RoleGuard>
-                      }
-                    />
-                    <Route
-                      path="/merchant/products/:id/edit"
-                      element={
-                        <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="catalog.write">
-                          <ProductEditPage actor="merchant" />
-                        </RoleGuard>
-                      }
-                    />
-                    <Route
-                      path="/merchant/dashboard"
-                      element={
-                        <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
-                          <MerchantShell active="operations">
-                            <Dashboard />
-                          </MerchantShell>
-                        </RoleGuard>
-                      }
-                    />
-                    <Route
-                      path="/merchant/workbench"
-                      element={
-                        <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
-                          <MerchantShell active="dashboard">
-                            <WorkbenchPage />
-                          </MerchantShell>
-                        </RoleGuard>
-                      }
-                    />
-                    <Route
-                      path="/merchant/reviews"
-                      element={
-                        <RoleGuard
-                          allowedRoles={['merchant']}
-                          requireActiveMerchant
-                          merchantCapability="history.read"
-                          allowedMerchantStatuses={['active', 'suspended']}
-                        >
-                          <MerchantShell active="reviews">
-                            <MerchantReviewsPage />
-                          </MerchantShell>
-                        </RoleGuard>
-                      }
-                    />
-                    <Route
-                      path="/merchant/promotions"
-                      element={
-                        <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="marketing.write">
-                          <MerchantShell active="promotions">
-                            <MerchantPromotionPage />
-                          </MerchantShell>
-                        </RoleGuard>
-                      }
-                    />
-                    <Route
-                      path="/merchant/*"
-                      element={
-                        <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
-                          <MerchantDashboardPage />
-                        </RoleGuard>
-                      }
-                    />
-                    <Route
-                      path="*"
-                      element={
-                        <EmptyState
-                          icon={SearchX}
-                          title="页面不存在"
-                          description="链接可能有误，或页面已被移除。"
-                          action={<Link to="/" className="btn-primary inline-flex min-h-[44px] items-center px-6">返回首页</Link>}
-                        />
-                      }
-                    />
-                  </Routes>
-            </SessionLayout>
-          }
-        />
-      </Routes>
+
+          <Route element={<SessionShell />}>
+            <Route path="/" element={<StorePage />} />
+            <Route path="/product/:id" element={<ProductDetailPage />} />
+            <Route path="/shops/:merchantId" element={<ShopPage />} />
+
+            <Route element={<RequireAuth />}>
+              <Route path="/profile" element={<ProfilePage />} />
+              <Route path="/recharge" element={<RechargePage />} />
+              <Route path="/orders" element={<OrdersPage />} />
+              <Route path="/notifications" element={<NotificationsPage />} />
+              <Route path="/support" element={<SupportPage />} />
+              <Route path="/support/new" element={<SupportNewPage />} />
+              <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
+              {/* Owner and staff share one workbench; staff keep role=user, the server checks membership. */}
+              <Route path="/merchant-support" element={<MerchantSupportPage />} />
+              <Route path="/merchant-support/join" element={<MerchantSupportJoinPage />} />
+              <Route path="/leaderboard" element={<LeaderboardPage />} />
+              <Route
+                path="/admin"
+                element={
+                  <RoleGuard allowedRoles={['admin']}>
+                    <AdminPage />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/admin/products/new"
+                element={
+                  <RoleGuard allowedRoles={['admin']}>
+                    <AdminAccessGate tab="products" action="edit">
+                      <ProductCreatePage />
+                    </AdminAccessGate>
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/admin/products/:id/edit"
+                element={
+                  <RoleGuard allowedRoles={['admin']}>
+                    <AdminAccessGate tab="products" action="edit">
+                      <ProductEditPage actor="admin" />
+                    </AdminAccessGate>
+                  </RoleGuard>
+                }
+              />
+              <Route path="/merchant/apply" element={<MerchantApplyPage />} />
+              <Route
+                path="/merchant/products/new"
+                element={
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="catalog.write">
+                    <ProductCreateWizard />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/merchant/products/:id/edit"
+                element={
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="catalog.write">
+                    <ProductEditPage actor="merchant" />
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/merchant/dashboard"
+                element={
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
+                    <MerchantShell active="operations">
+                      <Dashboard />
+                    </MerchantShell>
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/merchant/workbench"
+                element={
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
+                    <MerchantShell active="dashboard">
+                      <WorkbenchPage />
+                    </MerchantShell>
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/merchant/reviews"
+                element={
+                  <RoleGuard
+                    allowedRoles={['merchant']}
+                    requireActiveMerchant
+                    merchantCapability="history.read"
+                    allowedMerchantStatuses={['active', 'suspended']}
+                  >
+                    <MerchantShell active="reviews">
+                      <MerchantReviewsPage />
+                    </MerchantShell>
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/merchant/promotions"
+                element={
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="marketing.write">
+                    <MerchantShell active="promotions">
+                      <MerchantPromotionPage />
+                    </MerchantShell>
+                  </RoleGuard>
+                }
+              />
+              <Route path="/merchant" element={merchantDashboardRouteElement} />
+              <Route path="/merchant/orders" element={merchantDashboardRouteElement} />
+              <Route path="/merchant/orders/:orderId" element={merchantDashboardRouteElement} />
+              <Route path="/merchant/category-applications" element={merchantDashboardRouteElement} />
+            </Route>
+
+            <Route path="*" element={<NotFoundPage />} />
+          </Route>
+        </Routes>
       </Suspense>
       <Toast />
     </BrowserRouter>

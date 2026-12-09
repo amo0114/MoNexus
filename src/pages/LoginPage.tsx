@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { useNavigate, Link, useSearchParams } from 'react-router-dom'
+import { useLocation, useNavigate, Link, useSearchParams } from 'react-router-dom'
 import PasswordInput from '../components/auth/PasswordInput'
 import { Gift, Wrench } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
@@ -27,7 +27,7 @@ import HumanVerificationWidget from '../components/auth/HumanVerificationWidget'
 import type { HumanVerificationHandle } from '../components/auth/humanVerificationTypes'
 import Logo from '../components/ui/Logo'
 import { PASSWORD_MIN_LENGTH, PASSWORD_RULE_HINT, passwordLengthIssue } from '../lib/passwordPolicy'
-import { parseSafeProductReturnTo } from '../utils/returnTo'
+import { parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/returnTo'
 import type { PendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import { AuthSessionChangedError } from '../auth/sessionContext'
 
@@ -75,8 +75,11 @@ function LoginShell({ children }: { children: ReactNode }) {
 
 export default function LoginPage() {
   const navigate = useNavigate()
+  const location = useLocation()
   const [searchParams] = useSearchParams()
-  const returnTo = parseSafeProductReturnTo(searchParams.get('returnTo')) ?? '/'
+  const queryReturnTo = parseSafeProductReturnTo(searchParams.get('returnTo'))
+  const stateReturnTo = parseSafeProtectedReturnTo((location.state as { returnTo?: unknown } | null)?.returnTo)
+  const returnTo = queryReturnTo ?? stateReturnTo ?? '/'
   const login = useAuthStore((state) => state.login)
   const currentAuthEpoch = useAuthStore((state) => state.authEpoch)
   const beginUnpersistedIdentityTransition = useAuthStore((state) => state.beginUnpersistedIdentityTransition)
@@ -219,7 +222,7 @@ export default function LoginPage() {
       clearMfaState()
       setPassword('')
       showToast(successMessage)
-      navigate(returnTo)
+      navigate(returnTo, { replace: true })
       return true
     } catch (error) {
       if (

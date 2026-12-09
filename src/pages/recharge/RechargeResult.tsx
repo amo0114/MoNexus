@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { Loader2, Wallet } from 'lucide-react'
 import { completeRechargeOrder, getRechargeConfig, getRechargeOrder, type RechargeOrder } from '../../api/recharge'
 import { confirmAdminSandboxOrder } from '../../api/adminRecharge'
@@ -9,6 +9,7 @@ import { useAuthStore } from '../../stores/authStore'
 import { getAuthSessionContext } from '../../auth/sessionContext'
 import { useAppStore } from '../../stores/appStore'
 import EmptyState from '../../components/ui/EmptyState'
+import ErrorState from '../../components/ui/ErrorState'
 import { formatCurrencyAmount, formatPoints } from '../../domain/recharge/money'
 import { canPayAmount, paymentPaths } from '../../domain/recharge/paymentRouting'
 import { buildPayableRecognitionNotice } from './payableCopy'
@@ -84,6 +85,8 @@ export default function RechargeResult({
   useEffect(() => { rememberRechargeReturnTo(orderId, productReturnTo) }, [orderId, productReturnTo])
   const [order, setOrder] = useState<RechargeOrder | null>(null)
   const [error, setError] = useState('')
+  const [errorKind, setErrorKind] = useState<'not_found' | 'error' | null>(null)
+  const [reloadNonce, setReloadNonce] = useState(0)
   const [pollingPaused, setPollingPaused] = useState(false)
   const [confirmingSandbox, setConfirmingSandbox] = useState(false)
   const [sandboxConfirmError, setSandboxConfirmError] = useState('')
@@ -155,6 +158,7 @@ export default function RechargeResult({
         statusRef.current = next.status
         setOrder(next)
         setError('')
+        setErrorKind(null)
         feedback.update(next, resumingApproval)
         if (next.status === 'credited' && !creditedRefreshed.current) {
           creditedRefreshed.current = true
@@ -166,8 +170,12 @@ export default function RechargeResult({
         }
       } catch (err) {
         if (!cancelled && isCurrent()) {
-          setError(getApiErrorMessage(err, '无法加载充值订单'))
-          scheduleNextPoll()
+          const status = (err as { response?: { status?: number } })?.response?.status
+          const code = getApiErrorCode(err)
+          const isNotFound = status === 404 || code === 'NOT_FOUND' || code === 'RECHARGE_ORDER_NOT_FOUND'
+          setError(getApiErrorMessage(err, isNotFound ? '订单不存在' : '查询支付结果失败，请稍后重试'))
+          setErrorKind(isNotFound ? 'not_found' : 'error')
+          if (!isNotFound) scheduleNextPoll()
         }
       }
     }
@@ -178,7 +186,7 @@ export default function RechargeResult({
       feedback.dispose()
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [orderId, resumePayment, navigate])
+  }, [orderId, resumePayment, navigate, reloadNonce])
 
   const switchMethod = order?.stripeSwitch?.eligible ? order.stripeSwitch.paymentMethod : null
   const switchCurrency = order?.currency
@@ -216,9 +224,31 @@ export default function RechargeResult({
   }
 
   if (error && !order) {
+    if (errorKind === 'not_found') {
+      return (
+        <div className="card" data-testid="recharge-result-not-found">
+          <EmptyState
+            icon={Wallet}
+            title="订单不存在"
+            description={error}
+            action={<Link to="/recharge" className="btn-secondary btn-sm">返回充值</Link>}
+          />
+        </div>
+      )
+    }
     return (
-      <div className="card">
-        <EmptyState icon={Wallet} title="订单不存在" description={error} />
+      <div className="card" data-testid="recharge-result-error-card">
+        <ErrorState
+          title="查询支付结果失败"
+          description={error}
+          retryText="重新查询"
+          onRetry={() => {
+            setError('')
+            setErrorKind(null)
+            setReloadNonce((n) => n + 1)
+          }}
+          testId="recharge-result-error"
+        />
       </div>
     )
   }

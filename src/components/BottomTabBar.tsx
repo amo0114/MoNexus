@@ -5,6 +5,15 @@ import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { FluidSegmentedControl, type FluidSegmentOption } from './ui/FluidSegmentedControl'
 import { hasMerchantCapability } from '../auth/merchantAccess'
+import {
+  isAdminRoute,
+  isLeaderboardRoute,
+  isLoginRoute,
+  isMerchantCenterRoute,
+  isMerchantDashboardRoute,
+  isProductDetailRoute,
+  isProfileOrOrdersRoute,
+} from '../utils/routeMatch'
 
 interface TabItem {
   key: string
@@ -67,18 +76,18 @@ export default function BottomTabBar() {
   useEffect(() => () => setTabbarHidden(false), [setTabbarHidden])
 
   // Product detail yields tab bar
-  if (pathname.startsWith('/product')) return null
+  if (isProductDetailRoute(pathname)) return null
 
   const isMerchant = hasMerchantCapability(user, 'history.read')
   const isAdmin = user?.role === 'admin'
-  const inMerchantDashboard = pathname.startsWith('/merchant/dashboard')
+  const inMerchantDashboard = isMerchantDashboardRoute(pathname)
 
   const tabs: TabItem[] = [
     {
       key: 'home',
       label: '首页',
       icon: Home,
-      active: pathname === '/' || pathname.startsWith('/product'),
+      active: pathname === '/' || isProductDetailRoute(pathname),
       onSelect: () => navigate('/'),
     },
   ]
@@ -89,7 +98,7 @@ export default function BottomTabBar() {
         key: 'merchant',
         label: '商家',
         icon: Store,
-        active: pathname.startsWith('/merchant') && !inMerchantDashboard,
+        active: isMerchantCenterRoute(pathname),
         onSelect: () => navigate('/merchant'),
       },
       {
@@ -106,14 +115,14 @@ export default function BottomTabBar() {
         key: 'admin',
         label: '管理',
         icon: ShieldCheck,
-        active: pathname.startsWith('/admin'),
+        active: isAdminRoute(pathname),
         onSelect: () => navigate('/admin'),
       },
       {
         key: 'leaderboard',
         label: '排行',
         icon: Trophy,
-        active: pathname.startsWith('/leaderboard'),
+        active: isLeaderboardRoute(pathname),
         onSelect: () => navigate('/leaderboard'),
         testId: 'tab-bar-leaderboard',
         ariaLabel: '积分排行榜',
@@ -136,7 +145,7 @@ export default function BottomTabBar() {
       key: 'leaderboard',
       label: '排行',
       icon: Trophy,
-      active: pathname.startsWith('/leaderboard'),
+      active: isLeaderboardRoute(pathname),
       onSelect: () => navigate('/leaderboard'),
       testId: 'tab-bar-leaderboard',
       ariaLabel: '积分排行榜',
@@ -148,7 +157,7 @@ export default function BottomTabBar() {
     key: 'profile',
     label: '我的',
     icon: User,
-    active: pathname.startsWith('/profile') || pathname.startsWith('/orders'),
+    active: isProfileOrOrdersRoute(pathname),
     onSelect: () => navigate('/profile'),
     testId: 'tab-bar-profile',
     ariaLabel:
@@ -158,7 +167,7 @@ export default function BottomTabBar() {
     key: 'login',
     label: '登录',
     icon: User,
-    active: pathname.startsWith('/login'),
+    active: isLoginRoute(pathname),
     onSelect: () => navigate('/login'),
     testId: 'tab-bar-login',
     ariaLabel: '登录',

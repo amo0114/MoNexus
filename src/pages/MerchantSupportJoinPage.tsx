@@ -7,20 +7,33 @@ import { getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext } from '../auth/sessionContext'
+import {
+  clearMerchantSupportInviteToken,
+  isMerchantSupportInviteToken,
+  peekMerchantSupportInviteToken,
+} from '../utils/merchantSupportInviteHandoff'
 
 /** Accepting a staff invite is an explicit click; opening the link alone changes nothing. */
 export default function MerchantSupportJoinPage() {
   const [params] = useSearchParams()
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
-  const token = params.get('token') ?? ''
+  const urlToken = params.get('token')
+  const [token] = useState<string>(() => {
+    if (urlToken !== null) return urlToken
+    return peekMerchantSupportInviteToken() ?? ''
+  })
   const [joining, setJoining] = useState(false)
-  const [error, setError] = useState<string | null>(/^[0-9a-f]{64}$/.test(token) ? null : '邀请链接无效')
+  const [error, setError] = useState<string | null>(() => {
+    if (isMerchantSupportInviteToken(token)) return null
+    return urlToken === null ? '请重新打开邀请链接' : '邀请链接无效'
+  })
 
   async function join() {
     setJoining(true)
     try {
       const shop = await joinShop(token)
+      clearMerchantSupportInviteToken()
       // Refresh the profile so the staff entry appears in the menus right away.
       const context = getAuthSessionContext(useAuthStore.getState())
       if (context) await fetchMeWithRoleHealing().then((me) => useAuthStore.getState().setUser(me, context)).catch(() => undefined)
