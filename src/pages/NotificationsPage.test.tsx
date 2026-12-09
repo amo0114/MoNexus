@@ -193,4 +193,51 @@ describe('NotificationsPage loading, error and append recovery', () => {
     expect(screen.getByTestId('notification-item-2')).toBeInTheDocument()
     expect(screen.queryByTestId('notifications-error')).not.toBeInTheDocument()
   })
+
+  it('adopts realtime pagination cursor when realtime wins after filter switch so 加载更多 still loads history', async () => {
+    let rejectOrderFirstPage!: (reason?: unknown) => void
+    mocks.getNotifications
+      .mockResolvedValueOnce({ notifications: [makeNotification(10, '初始消息')], nextCursor: null, hasMore: false })
+      .mockReturnValueOnce(new Promise((_, reject) => { rejectOrderFirstPage = reject }))
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(20, '实时第一页消息')],
+        nextCursor: 21,
+        hasMore: true,
+      })
+      .mockResolvedValueOnce({
+        notifications: [makeNotification(21, '历史第二页消息')],
+        nextCursor: null,
+        hasMore: false,
+      })
+
+    render(
+      <MemoryRouter>
+        <NotificationsPage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('notification-item-10')
+    fireEvent.click(screen.getByTestId('notifications-tab-order'))
+
+    await act(async () => {
+      await mocks.invalidationHandlers.get('notifications')?.()
+    })
+    expect(await screen.findByTestId('notification-item-20')).toBeInTheDocument()
+
+    await act(async () => {
+      rejectOrderFirstPage({ response: { status: 503 } })
+    })
+
+    // Realtime pagination boundary is preserved -> "加载更多" is visible and loads cursor=21
+    const loadMoreBtn = screen.getByTestId('notifications-load-more')
+    expect(loadMoreBtn).toBeInTheDocument()
+    fireEvent.click(loadMoreBtn)
+
+    expect(await screen.findByTestId('notification-item-21')).toBeInTheDocument()
+    expect(mocks.getNotifications).toHaveBeenLastCalledWith({
+      limit: 20,
+      cursor: 21,
+      category: 'order',
+    })
+  })
 })

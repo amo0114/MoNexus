@@ -42,6 +42,7 @@ export default function NotificationsPage() {
   const loadRequestRef = useRef(0)
   const backgroundRequestRef = useRef(0)
   const backgroundLandedSeqRef = useRef(0)
+  const hasPaginationBoundaryRef = useRef(false)
   filterRef.current = filter
 
   const load = useCallback(async (opts?: { append?: boolean; cursor?: number | null }) => {
@@ -67,18 +68,22 @@ export default function NotificationsPage() {
       if (request !== loadRequestRef.current || filterRef.current !== requestedFilter) return
       if (append && itemsFilterRef.current !== requestedFilter) return
       if (!append) itemsFilterRef.current = requestedFilter
+      const realtimeLandedFirst = !append && backgroundLandedSeqRef.current > bgSeqAtStart
       setItems((prev) => {
         if (append) return appendUniqueNotifications(prev, data.notifications)
         // If a realtime first-page refresh already landed after this foreground
         // fetch started, preserve those newer realtime notifications at the top
         // instead of overwriting them with an older first-page snapshot.
-        if (backgroundLandedSeqRef.current > bgSeqAtStart) {
+        if (realtimeLandedFirst) {
           return mergeNotificationFirstPage(prev, data.notifications)
         }
         return data.notifications
       })
-      setNextCursor(data.nextCursor)
-      setHasMore(data.hasMore)
+      if (!realtimeLandedFirst || !hasPaginationBoundaryRef.current) {
+        setNextCursor(data.nextCursor)
+        setHasMore(data.hasMore)
+        hasPaginationBoundaryRef.current = true
+      }
       setLoadError(null)
     } catch (err) {
       if (request === loadRequestRef.current && filterRef.current === requestedFilter) {
@@ -116,9 +121,16 @@ export default function NotificationsPage() {
         || itemsFilterRef.current !== requestedFilter) return
       backgroundLandedSeqRef.current += 1
       setItems((prev) => mergeNotificationFirstPage(data.notifications, prev))
+      // If realtime landed the initial page for this filter before any foreground
+      // fetch settled, adopt its pagination cursor so "加载更多" remains reachable;
+      // once a boundary exists, never move the user's pagination cursor.
+      if (!hasPaginationBoundaryRef.current) {
+        setNextCursor(data.nextCursor)
+        setHasMore(data.hasMore)
+        hasPaginationBoundaryRef.current = true
+      }
       setLoadError(null)
       setLoading(false)
-      // Background refresh must not move the user's pagination boundary.
       void refreshNotificationUnread()
     } catch {
       // keep old values; wait for the next calibration/fallback tick
@@ -137,6 +149,7 @@ export default function NotificationsPage() {
     loadRequestRef.current += 1
     backgroundRequestRef.current += 1
     backgroundLandedSeqRef.current += 1
+    hasPaginationBoundaryRef.current = false
     filterRef.current = next
     itemsFilterRef.current = next
     setItems([])

@@ -339,4 +339,85 @@ describe('MerchantSupportPage', () => {
     // Closed tab must render its loaded items rather than staying stuck on skeleton
     expect(await screen.findByText('已关闭会话')).toBeInTheDocument()
   })
+
+  it('keeps the succeeded closed-tab fetch when a background refresh triggered by a late reply returns 503', async () => {
+    const makeTicket = (): MemberTicket => ({
+      ticketNo: 'T-A',
+      channel: 'merchant',
+      requesterRole: 'user',
+      category: 'order',
+      subject: '工单A',
+      status: 'open',
+      buyer: { id: 10, nickname: '买家', email: 'buyer@test.local' },
+      assignee: null,
+      order: { id: 1, orderNo: 'ORD-A', productNameSnapshot: '商品A', offerNameSnapshot: '默认规格', price: 10, status: 'paid', createdAt: '2026-12-01T00:00:00.000Z' },
+      createdAt: '2026-12-01T00:00:00.000Z',
+      lastActivityAt: '2026-12-01T00:00:00.000Z',
+      resolvedAt: null,
+      autoCloseAt: null,
+      closedAt: null,
+      closeReason: null,
+      appealOutcome: null,
+      escalatedAt: null,
+      firstResponseDueAt: '2026-12-02T00:00:00.000Z',
+      firstRespondedAt: null,
+      merchantName: '星河小店',
+      messages: [],
+    })
+
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    api.listAssignableMembers.mockResolvedValue([])
+    api.getMemberTicket.mockResolvedValue(makeTicket())
+
+    let resolveOldReply!: (v: MemberTicket) => void
+    api.memberReply.mockReturnValueOnce(new Promise<MemberTicket>((resolve) => { resolveOldReply = resolve }))
+
+    let resolveClosedFirst!: (v: unknown) => void
+    let closedCalls = 0
+    api.listMemberTickets.mockImplementation(({ view }: { view: string }) => {
+      if (view === 'active') {
+        return Promise.resolve({
+          items: [{ ticketNo: 'T-A', subject: '活跃工单', category: 'order', status: 'open', buyer: { id: 1, nickname: '甲', email: 'a@test.local' }, assignee: null, order: null, escalatedAt: null, overdue: false, lastActivityAt: '2026-12-01T00:00:00.000Z' }],
+          total: 1,
+          page: 1,
+          pageSize: 20,
+        })
+      }
+      closedCalls += 1
+      if (closedCalls === 1) {
+        return new Promise((resolve) => { resolveClosedFirst = resolve })
+      }
+      return Promise.reject({ response: { status: 503, data: { error: { message: '服务暂不可用' } } } })
+    })
+
+    renderPage()
+    fireEvent.click(await screen.findByTestId('merchant-support-row'))
+    const sheet = await screen.findByTestId('merchant-support-sheet')
+    expect(await within(sheet).findByText('商品A')).toBeInTheDocument()
+
+    fireEvent.change(within(sheet).getByLabelText('回复内容'), { target: { value: '回复后切标签' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: '回复买家' }))
+    await waitFor(() => expect(api.memberReply).toHaveBeenCalledTimes(1))
+
+    fireEvent.click(within(sheet).getByRole('button', { name: '关闭', exact: true }))
+    fireEvent.click(screen.getByRole('tab', { name: '已关闭' }))
+
+    // Late reply resolves first and triggers a second 'closed' fetch that fails with 503
+    await act(async () => {
+      resolveOldReply(makeTicket())
+    })
+
+    // First foreground 'closed' fetch succeeds -> must render closed session instead of error state
+    await act(async () => {
+      resolveClosedFirst({
+        items: [{ ticketNo: 'T-CLOSED-1', subject: '成功返回的已关闭会话', category: 'order', status: 'closed', buyer: { id: 2, nickname: '乙', email: 'b@test.local' }, assignee: null, order: null, escalatedAt: null, overdue: false, lastActivityAt: '2026-12-01T00:00:00.000Z' }],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+      })
+    })
+
+    expect(await screen.findByText('成功返回的已关闭会话')).toBeInTheDocument()
+    expect(screen.queryByText('会话加载失败')).toBeNull()
+  })
 })

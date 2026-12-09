@@ -72,6 +72,8 @@ export default function MerchantSupportPage() {
   const openNo = params.get('ticket')
   const selfRequestRef = useRef(0)
   const listRequestRef = useRef(0)
+  const foregroundListRequestRef = useRef(0)
+  const committedListSeqRef = useRef(0)
   const activeFilterRef = useRef({ view, page })
   activeFilterRef.current = { view, page }
 
@@ -104,27 +106,34 @@ export default function MerchantSupportPage() {
     return () => { selfRequestRef.current += 1 }
   }, [loadSelf])
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++listRequestRef.current
+    const background = opts?.background === true
+    if (!background) foregroundListRequestRef.current = reqId
     const reqView = view
     const reqPage = page
-    setErrorState((prev) => (prev?.view === reqView && prev.page === reqPage ? null : prev))
+    if (!background) {
+      setErrorState((prev) => (prev?.view === reqView && prev.page === reqPage ? null : prev))
+    }
     try {
       const next = await listMemberTickets({ view: reqView, page: reqPage, pageSize: PAGE_SIZE })
       if (
-        reqId !== listRequestRef.current
-        || activeFilterRef.current.view !== reqView
+        activeFilterRef.current.view !== reqView
         || activeFilterRef.current.page !== reqPage
+        || reqId <= committedListSeqRef.current
       ) {
         return
       }
+      committedListSeqRef.current = reqId
       setDataState({ view: reqView, page: reqPage, data: next })
       setErrorState(null)
     } catch (err) {
       if (
-        reqId !== listRequestRef.current
+        background
         || activeFilterRef.current.view !== reqView
         || activeFilterRef.current.page !== reqPage
+        || reqId !== foregroundListRequestRef.current
+        || committedListSeqRef.current > 0
       ) {
         return
       }
@@ -135,13 +144,17 @@ export default function MerchantSupportPage() {
   const loadRef = useRef(load)
   loadRef.current = load
   const refreshCurrentList = useCallback(() => {
-    void loadRef.current()
+    void loadRef.current({ background: true })
   }, [])
 
   useEffect(() => {
     if (!self) return
+    committedListSeqRef.current = 0
     void load()
-    return () => { listRequestRef.current += 1 }
+    return () => {
+      listRequestRef.current += 1
+      foregroundListRequestRef.current += 1
+    }
   }, [self, load])
 
   const setOpenNo = (ticketNo: string | null) => {
