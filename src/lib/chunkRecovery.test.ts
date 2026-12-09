@@ -1,16 +1,24 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import {
+  _resetChunkRecoveryTestState,
   classifyPreloadError,
   isChunkLoadError,
   isLazyImportError,
+  LazyImportError,
   lazyRoute,
   markAsLazyImportError,
   markChunkLoadSucceeded,
   recoverFromPreloadError,
 } from './chunkRecovery'
 
-beforeEach(() => { window.sessionStorage.clear() })
-afterEach(() => { vi.restoreAllMocks() })
+beforeEach(() => {
+  window.sessionStorage.clear()
+  _resetChunkRecoveryTestState()
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+  _resetChunkRecoveryTestState()
+})
 
 function preloadEvent(payload?: unknown): Event {
   const event = new Event('vite:preloadError', { cancelable: true })
@@ -22,7 +30,7 @@ function preloadEvent(payload?: unknown): Event {
 
 const MISSING_CHUNK = () => new TypeError('Failed to fetch dynamically imported module: /assets/Orders-abc.js')
 
-it('reloads once on a confirmed missing chunk and stores no URL/token path in sessionStorage', () => {
+it('reloads once without calling preventDefault so Vite keeps rejection chain, and stores no URL/token path', () => {
   const secretToken = 'reset-secret-token-xyz'
   window.history.replaceState(null, '', `/reset-password/${secretToken}`)
   const reload = vi.fn()
@@ -30,23 +38,29 @@ it('reloads once on a confirmed missing chunk and stores no URL/token path in se
 
   expect(recoverFromPreloadError(event, reload, 1_000_000, { online: true })).toBe(true)
   expect(reload).toHaveBeenCalledTimes(1)
-  expect(event.defaultPrevented).toBe(true)
+  expect(event.defaultPrevented).toBe(false)
   expect(JSON.stringify({ ...window.sessionStorage })).not.toContain(secretToken)
   expect(JSON.stringify({ ...window.sessionStorage })).not.toContain('reset-password')
+
+  // Even if another module resolves in the dying document before unload, marker MUST NOT be cleared
+  markChunkLoadSucceeded()
+  expect(window.sessionStorage.getItem('monexus:chunk-reload-state')).toBeTruthy()
   window.history.replaceState(null, '', '/')
 })
 
-it('does not loop reload even after 11+ minutes until a real lazy module resolves cleanly', () => {
+it('does not loop reload after a reload document loads until a real lazy module resolves cleanly', () => {
   const reload = vi.fn()
   expect(recoverFromPreloadError(preloadEvent(MISSING_CHUNK()), reload, 1_000_000, { online: true })).toBe(true)
+
+  // Simulate fresh reloaded document (in-memory flag resets, sessionStorage marker persists)
+  _resetChunkRecoveryTestState()
 
   // Even 15 minutes later without a successful module load, never auto-reload again
   const lateRepeat = preloadEvent(new Error('Unable to preload CSS for /assets/Orders-abc.css'))
   expect(recoverFromPreloadError(lateRepeat, reload, 1_900_000, { online: true })).toBe(false)
   expect(reload).toHaveBeenCalledTimes(1)
-  expect(lateRepeat.defaultPrevented).toBe(false)
 
-  // Once a lazy route actually resolves, the marker clears so a later release can recover again
+  // Once a lazy route actually resolves in the new document, the marker clears so a later release can recover again
   markChunkLoadSucceeded()
   const laterRelease = preloadEvent(MISSING_CHUNK())
   expect(recoverFromPreloadError(laterRelease, reload, 1_950_000, { online: true })).toBe(true)
@@ -76,7 +90,6 @@ it('does not reload without session storage, avoiding an unguarded loop', () => 
 
   expect(recoverFromPreloadError(event, reload, 1_000_000, { online: true })).toBe(false)
   expect(reload).not.toHaveBeenCalled()
-  expect(event.defaultPrevented).toBe(false)
 })
 
 it('classifies CSS preload, browser dynamic import errors, and tagged lazy import evaluation errors', () => {
@@ -89,12 +102,14 @@ it('classifies CSS preload, browser dynamic import errors, and tagged lazy impor
   expect(isLazyImportError(runtimeErr)).toBe(true)
 })
 
-it('lazyRoute clears recovery marker on resolved import and tags rejected imports', async () => {
+it('lazyRoute clears recovery marker on valid resolved module and wraps primitive rejections like throw undefined', async () => {
   const reload = vi.fn()
   recoverFromPreloadError(preloadEvent(MISSING_CHUNK()), reload, 1_000_000, { online: true })
+  // Simulate reloaded document
+  _resetChunkRecoveryTestState()
   expect(window.sessionStorage.getItem('monexus:chunk-reload-state')).toBeTruthy()
 
-  // React.lazy's _init throws the Suspense promise synchronously on first call
+  // Resolved module clears recovery marker
   const Ok = lazyRoute(() => Promise.resolve({ default: () => null }))
   const initOk = Ok as unknown as { _init: (p: unknown) => unknown; _payload: unknown }
   try {
@@ -104,13 +119,21 @@ it('lazyRoute clears recovery marker on resolved import and tags rejected import
   }
   expect(window.sessionStorage.getItem('monexus:chunk-reload-state')).toBeNull()
 
-  const evalErr = new ReferenceError('module top-level throw')
-  const Broken = lazyRoute(() => Promise.reject(evalErr))
-  const initBroken = Broken as unknown as { _init: (p: unknown) => unknown; _payload: unknown }
+  // Primitive rejection (`throw undefined`) is wrapped into LazyImportError so RouteErrorBoundary detects it
+  const PrimitiveBroken = lazyRoute(() => Promise.reject(undefined))
+  const initBroken = PrimitiveBroken as unknown as { _init: (p: unknown) => unknown; _payload: unknown }
+  let captured: unknown = null
   try {
     initBroken._init(initBroken._payload)
   } catch (thrown) {
-    await Promise.resolve(thrown).catch(() => undefined)
+    await Promise.resolve(thrown).catch((e) => { captured = e })
   }
-  expect(isLazyImportError(evalErr)).toBe(true)
+  // Access the settled payload rejection via a second _init call
+  try {
+    initBroken._init(initBroken._payload)
+  } catch (thrown) {
+    captured = thrown
+  }
+  expect(captured).toBeInstanceOf(LazyImportError)
+  expect(isLazyImportError(captured)).toBe(true)
 })

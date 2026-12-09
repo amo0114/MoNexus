@@ -8,7 +8,7 @@ import { ThemeProvider } from './lib/ThemeProvider'
 import { initWebVitals } from './lib/webVitals'
 import { installChunkRecovery } from './lib/chunkRecovery'
 import { createSentryInitOptions } from './lib/errorReporter'
-import { dismissBootLoader } from './lib/bootLoader'
+import { dismissBootLoader, whenAppCssReady } from './lib/bootLoader'
 
 if ('scrollRestoration' in window.history) {
   window.history.scrollRestoration = 'manual'
@@ -42,14 +42,16 @@ function BootHandoff({ children }: { children: React.ReactNode }) {
   return <>{children}</>
 }
 
-ReactDOM.createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <AppErrorBoundary>
-      <ThemeProvider>
-        <BootHandoff>
-          <App />
-        </BootHandoff>
-      </ThemeProvider>
-    </AppErrorBoundary>
-  </React.StrictMode>,
-)
+void whenAppCssReady().then(() => {
+  ReactDOM.createRoot(document.getElementById('root')!).render(
+    <React.StrictMode>
+      <AppErrorBoundary>
+        <ThemeProvider>
+          <BootHandoff>
+            <App />
+          </BootHandoff>
+        </ThemeProvider>
+      </AppErrorBoundary>
+    </React.StrictMode>,
+  )
+})

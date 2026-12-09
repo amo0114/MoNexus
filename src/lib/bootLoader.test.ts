@@ -115,4 +115,48 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     expect(bootEl.getAttribute('data-boot-state')).toBe('failed')
     window.__monexusBoot?.dismiss()
   })
+
+  it('activates non-blocking app stylesheet on load and transitions to failed state if it 404s', async () => {
+    const themeBoot = readFileSync(join(process.cwd(), 'public/theme-boot.js'), 'utf8')
+    const bootEl = document.createElement('div')
+    bootEl.id = 'app-boot'
+    bootEl.setAttribute('data-boot-state', 'loading')
+    document.body.appendChild(bootEl)
+
+    new Function(themeBoot)()
+
+    const cssLink = document.createElement('link')
+    cssLink.rel = 'stylesheet'
+    cssLink.media = 'print'
+    cssLink.setAttribute('data-monexus-app-css', '')
+    cssLink.href = '/assets/index-test.css'
+    document.head.appendChild(cssLink)
+
+    let resolved = false
+    const readyPromise = window.__monexusBoot!.whenAppCssReady!().then(() => { resolved = true })
+    await Promise.resolve()
+    expect(resolved).toBe(false)
+
+    cssLink.dispatchEvent(new Event('load'))
+    await readyPromise
+    expect(resolved).toBe(true)
+    expect(cssLink.media).toBe('all')
+
+    cssLink.remove()
+    window.__monexusBoot?.dismiss()
+
+    // Error on app stylesheet transitions boot overlay to failed
+    bootEl.setAttribute('data-boot-state', 'loading')
+    new Function(themeBoot)()
+    const brokenCss = document.createElement('link')
+    brokenCss.rel = 'stylesheet'
+    brokenCss.media = 'print'
+    brokenCss.setAttribute('data-monexus-app-css', '')
+    brokenCss.href = '/assets/index-missing.css'
+    document.head.appendChild(brokenCss)
+    brokenCss.dispatchEvent(new Event('error'))
+    expect(bootEl.getAttribute('data-boot-state')).toBe('failed')
+    brokenCss.remove()
+    window.__monexusBoot?.dismiss()
+  })
 })

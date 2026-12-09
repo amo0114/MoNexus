@@ -71,6 +71,40 @@
   var dismissed = false;
   var failed = false;
   var slowTimer = null;
+  var appCssWaiters = [];
+
+  function findPendingAppCssLinks() {
+    var links = document.querySelectorAll('link[data-monexus-app-css]');
+    var pending = [];
+    for (var i = 0; i < links.length; i++) {
+      var link = links[i];
+      if (link.media === 'all') continue;
+      if (link.sheet) {
+        link.media = 'all';
+        continue;
+      }
+      pending.push(link);
+    }
+    return pending;
+  }
+
+  function flushAppCssWaiters() {
+    if (findPendingAppCssLinks().length > 0) return;
+    var callbacks = appCssWaiters.splice(0, appCssWaiters.length);
+    for (var i = 0; i < callbacks.length; i++) {
+      try {
+        callbacks[i]();
+      } catch (e) {}
+    }
+  }
+
+  function onAppCssLoad(ev) {
+    var target = ev && ev.target;
+    if (target && target.tagName === 'LINK' && target.hasAttribute && target.hasAttribute('data-monexus-app-css')) {
+      target.media = 'all';
+      flushAppCssWaiters();
+    }
+  }
 
   function applyBootFailureState() {
     if (dismissed || !failed) return;
@@ -117,10 +151,17 @@
   // Capture-phase error listener covers:
   // 1) Vite dev/prod module <script type="module"> load 404 / static dep 404
   //    (Vite rewrites the entry <script> tag and drops custom ids in prod builds).
-  // 2) Top-level entry module evaluation exceptions dispatched to window before React mounts.
+  // 2) Main app stylesheet <link data-monexus-app-css> load 404.
+  // 3) Top-level entry module evaluation exceptions dispatched to window before React mounts.
   function onPreBootError(ev) {
     if (dismissed) return;
     var target = ev && ev.target;
+    if (target && target !== window && target.tagName === 'LINK') {
+      if (target.hasAttribute && target.hasAttribute('data-monexus-app-css')) {
+        showBootFailure();
+      }
+      return;
+    }
     if (target && target !== window && target.tagName === 'SCRIPT') {
       var scriptType = (target.getAttribute && target.getAttribute('type')) || target.type || '';
       var scriptSrc = (target.getAttribute && target.getAttribute('src')) || target.src || '';
@@ -141,11 +182,20 @@
     showBootFailure();
   }
 
+  // Per HTML spec, resource `load` events on <link>/<script> propagate through
+  // `document` in capture phase (skipping `window`), so listen on `document`.
+  document.addEventListener('load', onAppCssLoad, true);
+  document.addEventListener('error', onPreBootError, true);
   window.addEventListener('error', onPreBootError, true);
   window.addEventListener('unhandledrejection', onPreBootRejection);
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', applyBootFailureState, { once: true });
+    document.addEventListener('DOMContentLoaded', function () {
+      applyBootFailureState();
+      flushAppCssWaiters();
+    }, { once: true });
+  } else {
+    flushAppCssWaiters();
   }
 
   slowTimer = setTimeout(function () {
@@ -162,6 +212,8 @@
     dismiss: function () {
       if (dismissed) return;
       dismissed = true;
+      document.removeEventListener('load', onAppCssLoad, true);
+      document.removeEventListener('error', onPreBootError, true);
       window.removeEventListener('error', onPreBootError, true);
       window.removeEventListener('unhandledrejection', onPreBootRejection);
       document.removeEventListener('click', onDocumentClick);
@@ -171,6 +223,17 @@
       }
     },
     markFailed: showBootFailure,
+    whenAppCssReady: function () {
+      if (failed) {
+        return new Promise(function () {});
+      }
+      if (findPendingAppCssLinks().length === 0) {
+        return Promise.resolve();
+      }
+      return new Promise(function (resolve) {
+        appCssWaiters.push(resolve);
+      });
+    },
   };
 
   // Web fonts are progressive enhancement: links injected by script do not

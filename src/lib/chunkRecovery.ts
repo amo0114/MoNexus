@@ -12,7 +12,21 @@ const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
 ]
 
 const LAZY_IMPORT_ERRORS = new WeakSet<object>()
-let lastLazyImportRejectionAt = 0
+let reloadTriggeredInThisDocument = false
+
+export class LazyImportError extends Error {
+  readonly cause: unknown
+
+  constructor(cause: unknown) {
+    super(
+      typeof cause === 'string' && cause
+        ? cause
+        : '页面模块初始化失败',
+    )
+    this.name = 'LazyImportError'
+    this.cause = cause
+  }
+}
 
 export type PreloadErrorKind = 'offline' | 'asset_missing' | 'evaluation_error'
 
@@ -35,15 +49,28 @@ export function isChunkLoadError(error: unknown): boolean {
   return CHUNK_LOAD_ERROR_PATTERNS.some((pattern) => pattern.test(combined))
 }
 
-export function markAsLazyImportError(error: unknown): void {
-  lastLazyImportRejectionAt = Date.now()
+/**
+ * Tags an error as originating from a rejected React.lazy dynamic import.
+ * Wraps primitive rejections (e.g. `throw undefined` or `throw "boom"`) into a
+ * real Error instance so RouteErrorBoundary can always identify them reliably.
+ */
+export function tagLazyImportError(error: unknown): Error | object {
   if (error && (typeof error === 'object' || typeof error === 'function')) {
     LAZY_IMPORT_ERRORS.add(error as object)
+    return error as object
   }
+  const wrapped = new LazyImportError(error)
+  LAZY_IMPORT_ERRORS.add(wrapped)
+  return wrapped
+}
+
+export function markAsLazyImportError(error: unknown): void {
+  tagLazyImportError(error)
 }
 
 export function isLazyImportError(error: unknown): boolean {
   if (isChunkLoadError(error)) return true
+  if (error instanceof LazyImportError) return true
   if (error && (typeof error === 'object' || typeof error === 'function') && LAZY_IMPORT_ERRORS.has(error as object)) {
     return true
   }
@@ -82,11 +109,10 @@ function readRecoveryMarker(): StoredRecoveryMarker | null {
 
 /**
  * Clears the persisted recovery marker ONLY after an actual lazy route module
- * resolves cleanly (never on auth/permission pending placeholders). Stores no
- * URL path or token in sessionStorage.
+ * resolves cleanly in a document that has NOT already triggered a reload.
  */
 export function markChunkLoadSucceeded(): void {
-  if (typeof window === 'undefined') return
+  if (typeof window === 'undefined' || reloadTriggeredInThisDocument) return
   try {
     window.sessionStorage.removeItem(RECOVERY_STATE_KEY)
   } catch {
@@ -96,9 +122,10 @@ export function markChunkLoadSucceeded(): void {
 
 /**
  * Wraps React.lazy so:
- * 1) A resolved dynamic route clears any active reload-recovery marker.
- * 2) A rejected dynamic import (whether network 404 or top-level module evaluation
- *    error) is tagged so RouteErrorBoundary offers a page reload rather than a
+ * 1) A resolved dynamic route with an actual default export clears any active
+ *    reload-recovery marker (unless a reload has already been triggered in this document).
+ * 2) A rejected dynamic import (including primitive rejections like `throw undefined`)
+ *    is tagged/wrapped so RouteErrorBoundary offers a page reload rather than a
  *    futile subtree remount against React.lazy's cached rejection.
  */
 export function lazyRoute<T extends ComponentType<any>>(
@@ -107,12 +134,13 @@ export function lazyRoute<T extends ComponentType<any>>(
   return lazy(() =>
     importer()
       .then((mod) => {
-        markChunkLoadSucceeded()
+        if (!reloadTriggeredInThisDocument && mod && typeof mod.default !== 'undefined') {
+          markChunkLoadSucceeded()
+        }
         return mod
       })
       .catch((error) => {
-        markAsLazyImportError(error)
-        throw error
+        throw tagLazyImportError(error)
       }),
   )
 }
@@ -122,6 +150,10 @@ export function lazyRoute<T extends ComponentType<any>>(
  * fail to import. Reload at most once per recovery chain when online and the
  * failure is confirmed to be a missing static asset (never on offline or module
  * evaluation errors). No URL or pathname is persisted to sessionStorage.
+ *
+ * Importantly, we do NOT call `event.preventDefault()` — keeping Vite's rejection
+ * chain intact guarantees `lazyRoute` never enters `.then()` and clears the marker
+ * before the browser finishes reloading (both for JS 404 and CSS preload 404).
  */
 export function recoverFromPreloadError(
   event: Event,
@@ -143,7 +175,7 @@ export function recoverFromPreloadError(
     // Without storage there is no loop guard; fall back to manual recovery UI.
     return false
   }
-  event.preventDefault()
+  reloadTriggeredInThisDocument = true
   reload()
   return true
 }
@@ -154,6 +186,6 @@ export function installChunkRecovery() {
   })
 }
 
-export function _getLastLazyImportRejectionAt(): number {
-  return lastLazyImportRejectionAt
+export function _resetChunkRecoveryTestState(): void {
+  reloadTriggeredInThisDocument = false
 }

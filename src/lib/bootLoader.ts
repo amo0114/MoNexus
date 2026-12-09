@@ -6,6 +6,7 @@ declare global {
     __monexusBoot?: {
       dismiss: () => void
       markFailed?: () => void
+      whenAppCssReady?: () => Promise<void>
     }
   }
 }
@@ -27,6 +28,19 @@ export const BOOT_THEME_ASSETS = {
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+/**
+ * Waits for the non-blocking main application stylesheet (if present in production
+ * builds) to finish loading and activate (`media="all"`) before mounting React,
+ * ensuring zero FOUC and preserving product-shell first-frame geometry.
+ */
+export function whenAppCssReady(): Promise<void> {
+  if (typeof window === 'undefined') return Promise.resolve()
+  if (typeof window.__monexusBoot?.whenAppCssReady === 'function') {
+    return window.__monexusBoot.whenAppCssReady()
+  }
+  return Promise.resolve()
 }
 
 /**
