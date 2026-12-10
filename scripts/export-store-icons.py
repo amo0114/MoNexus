@@ -210,29 +210,44 @@ def cutout_transparent_subject(im: Image.Image) -> tuple[Image.Image, dict]:
 
     is_outer = dist > r_circle * 0.985
     is_rim = (dist >= r_circle * 0.95) & (dist <= r_circle * 1.02)
-    is_pastel = diff_bg < 16.0
-    is_shadow = (
-        (lum_ratio >= 0.62)
+    # Require flat gradient + tight hue alignment on the pastel disc so same-hue curved
+    # metallic pins (ai-compute) and glowing rings (network-node) are never eaten.
+    is_pastel = (diff_bg < 11.0) & (grad < 3.8) & (hue_cos > 0.986)
+    # Soft outer fade-in of cast shadows (lum 0.85..1.02) bridges smoothly from is_pastel
+    # into is_shadow with tight hue (>0.988) and chroma ([0.75, 1.38]) so mint clips
+    # (chr=1.46), lavender metal pins (hue<=0.980), and bright cyan rings stay untouched.
+    is_shadow_fade = (
+        (lum_ratio >= 0.85)
         & (lum_ratio <= 1.02)
-        & (hue_cos > 0.88)
-        & (chroma_ratio >= 0.70)
-        & (chroma_ratio <= 1.75)
-        & (grad < 9.5)
+        & (hue_cos > 0.988)
+        & (chroma_ratio >= 0.75)
+        & (chroma_ratio <= 1.38)
+        & (grad < 5.0)
     )
-    # Soft colored outer glow aura (e.g. warm lightbulb glow blending smoothly into pastel backdrop):
-    # require chroma >= 22 so neutral white objects (clouds, paper planes, cards) are NEVER touched!
+    # Cast shadow on the pastel disc: strictly darker than bg_plane (lum_ratio <= 0.94),
+    # tightly hue-locked (hue_cos > 0.972), and smooth (grad < 8.5).
+    is_shadow = (
+        (lum_ratio >= 0.36)
+        & (lum_ratio <= 0.94)
+        & (hue_cos > 0.972)
+        & (chroma_ratio >= 0.65)
+        & (chroma_ratio <= 1.95)
+        & (grad < 8.5)
+    )
+    # Soft outer glow halo (e.g. warm lightbulb aura on learning-docs): ultra-low gradient
+    # (< 3.0) so crisp glowing rings (network-node) and white clouds stay untouched.
     min_ch = rgb.min(axis=2)
     max_ch = rgb.max(axis=2)
     chroma = max_ch - min_ch
     is_soft_glow = (
-        (grad < 5.2)
-        & (min_ch > 188.0)
+        (grad < 3.0)
+        & (min_ch > 192.0)
         & (chroma >= 28.0)
-        & (chroma < 62.0)
-        & (diff_bg < 55.0)
-        & (lum_ratio >= 0.92)
+        & (chroma < 58.0)
+        & (diff_bg < 42.0)
+        & (lum_ratio >= 0.93)
     )
-    bg_cand = is_outer | is_rim | is_pastel | is_shadow | is_soft_glow
+    bg_cand = is_outer | is_rim | is_pastel | is_shadow_fade | is_shadow | is_soft_glow
 
     # 4-connected flood-fill from image border.
     bg_mask = np.zeros((h, w), dtype=bool)
@@ -263,10 +278,65 @@ def cutout_transparent_subject(im: Image.Image) -> tuple[Image.Image, dict]:
             bg_mask[y, x + 1] = True
             queue.append((y, x + 1))
 
-    # Punch enclosed pure-pastel openings (orbital ring gaps, trophy handles, palette thumbhole)
-    # with tight flat-backdrop match so curved translucent glass lenses remain intact.
-    inner_seed = (~bg_mask) & (diff_bg < 4.0) & (grad < 2.5)
-    hole_cand = (~bg_mask) & (diff_bg < 11.0)
+    # Peel stubborn tight ground-contact shadows (up to 10px inward from current bg_mask)
+    # restricted to the lower half (yn > 0.56) where floor shadows sit, plus a tight 2px
+    # pastel fringe peel around the entire silhouette to remove anti-aliased backdrop halos.
+    pastel_fringe_peel = (diff_bg < 16.0) & (hue_cos > 0.985)
+    for _ in range(3):
+        dilated = bg_mask.copy()
+        dilated[1:, :] |= bg_mask[:-1, :]
+        dilated[:-1, :] |= bg_mask[1:, :]
+        dilated[:, 1:] |= bg_mask[:, :-1]
+        dilated[:, :-1] |= bg_mask[:, 1:]
+        add = dilated & (~bg_mask) & pastel_fringe_peel
+        if not np.any(add):
+            break
+        bg_mask |= add
+
+    deep_shadow_peel = (
+        (yn > 0.62)
+        & (lum_ratio >= 0.28)
+        & (lum_ratio <= 0.90)
+        & (hue_cos > 0.92)
+        & (chroma_ratio >= 0.65)
+        & (chroma_ratio <= 2.15)
+        & (grad < 14.0)
+    )
+    for _ in range(22):
+        dilated = bg_mask.copy()
+        dilated[1:, :] |= bg_mask[:-1, :]
+        dilated[:-1, :] |= bg_mask[1:, :]
+        dilated[:, 1:] |= bg_mask[:, :-1]
+        dilated[:, :-1] |= bg_mask[:, 1:]
+        add = dilated & (~bg_mask) & deep_shadow_peel
+        if not np.any(add):
+            break
+        bg_mask |= add
+
+    # Punch enclosed backdrop openings (orbital ring gaps, wrench eyelet, palette thumbhole,
+    # calendar ring holes, lanyard slot, tote handle gaps, key bow gap, 4-tile center gap)
+    # including deeply shadowed holes. Component-level filters separate genuine openings
+    # (either crisp unshadowed pastel >= 350px with min_diff < 4.0 & hue > 0.9994, or
+    # flat shadowed backdrop >= 1000px with lum <= 0.92 & grad <= 2.0) from tiny same-hue
+    # highlights on rings, clips, and avatar seams.
+    inner_seed = (~bg_mask) & (
+        ((diff_bg < 6.0) & (grad < 6.0) & (hue_cos > 0.995) & (chroma_ratio >= 0.85))
+        | (
+            (lum_ratio >= 0.36)
+            & (lum_ratio <= 1.005)
+            & (hue_cos > 0.9965)
+            & (chroma_ratio >= 0.85)
+            & (chroma_ratio <= 1.42)
+            & (grad < 5.0)
+        )
+    )
+    hole_cand = (~bg_mask) & (
+        (lum_ratio >= 0.34)
+        & (lum_ratio <= 1.005)
+        & (hue_cos > 0.975)
+        & (chroma_ratio >= 0.85)
+        & (chroma_ratio <= 1.46)
+    )
     visited = np.zeros((h, w), dtype=bool)
     hole_seeds: list[tuple[int, int]] = []
     ys_h, xs_h = np.where(inner_seed)
@@ -283,7 +353,30 @@ def cutout_transparent_subject(im: Image.Image) -> tuple[Image.Image, dict]:
                 if 0 <= ny < h and 0 <= nx < w and inner_seed[ny, nx] and not visited[ny, nx]:
                     visited[ny, nx] = True
                     hq.append((ny, nx))
-        if len(comp) >= 300:
+        area = len(comp)
+        if area < 220 or area > 35_000:
+            continue
+        c_ys = np.fromiter((p[0] for p in comp), dtype=np.int32)
+        c_xs = np.fromiter((p[1] for p in comp), dtype=np.int32)
+        min_d = float(diff_bg[c_ys, c_xs].min())
+        med_hue = float(np.median(hue_cos[c_ys, c_xs]))
+        med_chr = float(np.median(chroma_ratio[c_ys, c_xs]))
+        med_lum = float(np.median(lum_ratio[c_ys, c_xs]))
+        med_grad = float(np.median(grad[c_ys, c_xs]))
+        is_unshadowed_hole = (
+            min_d < 4.0
+            and med_hue > 0.9994
+            and 0.90 <= med_chr <= 1.15
+            and med_lum <= 1.005
+        )
+        is_shadowed_hole = (
+            area >= 1000
+            and med_hue > 0.997
+            and 0.85 <= med_chr <= 1.40
+            and med_lum <= 0.92
+            and med_grad <= 2.0
+        )
+        if is_unshadowed_hole or is_shadowed_hole:
             hole_seeds.extend(comp)
 
     if hole_seeds:

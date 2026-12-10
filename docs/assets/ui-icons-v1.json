@@ -20,14 +20,14 @@
         {
           "url": "/assets/ui-icons/v1/192/checkin-calendar.webp",
           "width": 192,
-          "sha256": "facd1d0b3625ff660ba8084a81de7342b5482826bb7b7f1bf12ee91b0a762a7e",
-          "bytes": 10190
+          "sha256": "fe6b4318681fb25f2cbc46350f6d915cb2e88e0cb0ca24673fb892f6c9d0a8de",
+          "bytes": 9898
         },
         {
           "url": "/assets/ui-icons/v1/96/checkin-calendar.webp",
           "width": 96,
-          "sha256": "da52cb0cce1cc896a151a7602273d83cfc531b5012d8ee4606134bdd68497159",
-          "bytes": 4514
+          "sha256": "0931d0cc3715756236a58d8ebd8db3fa63b97fdb72ce3231df481878a07adf00",
+          "bytes": 4384
         }
       ]
     },
@@ -47,14 +47,14 @@
         {
           "url": "/assets/ui-icons/v1/192/leaderboard-trophy.webp",
           "width": 192,
-          "sha256": "4fefdd82c8ec6d12f8362fb15f4bf329bb3b042cde12b4e1114f45b193c94c91",
-          "bytes": 12332
+          "sha256": "db8803c814a19fe729cb669e6730ac5bf8e559fda6935032277f55f3ddb4c793",
+          "bytes": 12242
         },
         {
           "url": "/assets/ui-icons/v1/96/leaderboard-trophy.webp",
           "width": 96,
-          "sha256": "633232b69ecff915060731cf4f373fefaf79c7229b8b7a13b66169fce2260a21",
-          "bytes": 5220
+          "sha256": "b7eb05742b98a6727bdc58bc192cc52c27fc9200e2085c95fc7567ba00db2d39",
+          "bytes": 5154
         }
       ]
     },
@@ -74,14 +74,14 @@
         {
           "url": "/assets/ui-icons/v1/192/empty-search.webp",
           "width": 192,
-          "sha256": "39e959c62ec8f5c17782a6f57965f8f215e679cd8e6d4e79caf03a12c17a007a",
-          "bytes": 9204
+          "sha256": "708f9dbae07a21f566d52a6db806c438c6ca6782cb9f1277ee5924febe48c019",
+          "bytes": 9208
         },
         {
           "url": "/assets/ui-icons/v1/96/empty-search.webp",
           "width": 96,
-          "sha256": "480d24f0bd24991582ae70bd028dbf796a3709926eb4a912dc55c34d2c56504f",
-          "bytes": 4072
+          "sha256": "2cdd3f74296457372ccd1da56d2403a66b982b5b2d792c27e495bc2040073341",
+          "bytes": 4070
         }
       ]
     },
@@ -101,14 +101,14 @@
         {
           "url": "/assets/ui-icons/v1/192/empty-box.webp",
           "width": 192,
-          "sha256": "c5faa09c1d0d14750f651a644328fd52548bc3f842c98a072f06926f06c86512",
-          "bytes": 9196
+          "sha256": "92a4657f7fd6fe539043ae58325722d3cb68c16c60b6a4ca197c3b265e936a62",
+          "bytes": 9132
         },
         {
           "url": "/assets/ui-icons/v1/96/empty-box.webp",
           "width": 96,
-          "sha256": "5ae05e670b2356fc65b18e0cb51ad076f8551658e255d550a85ed47f3e4a5386",
-          "bytes": 4016
+          "sha256": "874671d67b8edbd79bd73b3e46a16d78d17cccb8d754801225f0c9957ac155d2",
+          "bytes": 4054
         }
       ]
     },
@@ -128,14 +128,14 @@
         {
           "url": "/assets/ui-icons/v1/192/empty-login.webp",
           "width": 192,
-          "sha256": "86631dd005950c90412442e8c560bcf91fb9d5fc6b45b3dc037021eca490bc9f",
-          "bytes": 9388
+          "sha256": "f4e6ef02ae93b7b35fc0bf6bde5ceef86033778dd6eaa0ba7c9db5d43990acee",
+          "bytes": 9172
         },
         {
           "url": "/assets/ui-icons/v1/96/empty-login.webp",
           "width": 96,
-          "sha256": "c42e84c8ad1b5cf6d1876d826cd881abc365db9c9512996d9527fdd97ee44e03",
-          "bytes": 4124
+          "sha256": "28e9f15c8bb57c5a6d893359444f30e16e31142a13a96d643a45f6bef24229ae",
+          "bytes": 4148
         }
       ]
     }
