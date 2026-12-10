@@ -350,7 +350,7 @@ export default function ProfilePage() {
             {/* 头像与身份基础行 */}
             <div className="flex items-start sm:items-center gap-4 sm:gap-5 min-w-0">
               <div
-                className="relative group cursor-pointer shrink-0 rounded-full profile-hero-avatar-ring transition duration-300"
+                className="relative group cursor-pointer shrink-0 flex items-center justify-center rounded-full profile-hero-avatar-ring transition duration-300"
                 data-tier={effectiveTier}
                 onClick={() => handleTabChange('settings')}
                 title="前往设置修改头像"

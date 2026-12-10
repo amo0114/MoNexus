@@ -27,7 +27,7 @@ export default function TopProducts({ data, loading }: { data: DashboardTopProdu
             ) : data.length === 0 ? (
               <tr>
                 <td colSpan={4}>
-                  <EmptyState compact icon={BarChart3} title="暂无数据" description="产生销量后将展示 TOP10 榜单" />
+                  <EmptyState compact icon={BarChart3} spotIcon="empty-analytics" title="暂无数据" description="产生销量后将展示 TOP10 榜单" />
                 </td>
               </tr>
             ) : (

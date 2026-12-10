@@ -54,6 +54,7 @@ export default function ProductReviewList({
         <EmptyState
           compact
           icon={Star}
+          spotIcon="empty-review"
           title="没有符合条件的评价"
           description="试试调整或清空筛选条件"
           action={
@@ -66,7 +67,7 @@ export default function ProductReviewList({
         />
       )
     }
-    return <EmptyState compact icon={Star} title="暂无评价" description="兑换后即可发表第一条评价" />
+    return <EmptyState compact icon={Star} spotIcon="empty-review" title="暂无评价" description="兑换后即可发表第一条评价" />
   }
 
   return (

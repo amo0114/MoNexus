@@ -429,6 +429,8 @@ describe('SuccessModal & renewal delivery session isolation', () => {
 
     render(<SuccessModal deliveryContent="" orderId={703} provisionPending onClose={() => {}} />)
     expect(screen.getByTestId('success-provision-pending')).toBeInTheDocument()
+    expect(screen.getByTestId('success-provision-spinner')).toBeInTheDocument()
+    expect(screen.queryByTestId('success-check-icon')).not.toBeInTheDocument()
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(800)
@@ -448,6 +450,7 @@ describe('SuccessModal & renewal delivery session isolation', () => {
 
     expect(getOrderDetail).toHaveBeenCalledTimes(2)
     expect(screen.getByTestId('delivery-text-content')).toHaveTextContent('SYNTH-ROTATED-POLL-DELIVERY')
+    expect(screen.getByTestId('success-check-icon')).toContainElement(screen.getByTestId('ui-spot-icon-order-success'))
   })
 
   it('OrderDetailModal renewal SuccessModal hides immediately on session change', async () => {

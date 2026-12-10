@@ -213,7 +213,7 @@ export default function MerchantProductsPanel({
             {!loading && products.length === 0 ? (
               <tr>
                 <td colSpan={6}>
-                  <EmptyState compact icon={Package} title="暂无商品" description="点击右上角「新建商品」上架第一个商品" />
+                  <EmptyState compact icon={Package} spotIcon="empty-box" title="暂无商品" description="点击右上角「新建商品」上架第一个商品" />
                 </td>
               </tr>
             ) : (

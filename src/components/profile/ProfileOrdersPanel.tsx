@@ -133,6 +133,7 @@ export default function ProfileOrdersPanel({
         <EmptyState
           compact
           icon={ShoppingBag}
+          spotIcon="empty-box"
           title="还没兑换过商品"
           description="快去大厅逛逛吧，做任务赚取积分兑换丰富资源"
           action={

@@ -1,11 +1,14 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import type { LucideIcon } from 'lucide-react'
+import type { UiSpotIconKey } from '../../data/uiIcons'
+import UiSpotIcon from './UiSpotIcon'
 
 export type StatusTone = 'neutral' | 'warning' | 'danger'
 export type StatusPresentation = 'page' | 'section'
 
 export interface StatusPageProps {
   icon?: LucideIcon
+  spotIcon?: UiSpotIconKey
   codeLabel?: string
   title: string
   description?: ReactNode
@@ -39,6 +42,7 @@ const TONE_BADGE_STYLES: Record<StatusTone, string> = {
  */
 export default function StatusPage({
   icon: Icon,
+  spotIcon,
   codeLabel,
   title,
   description,
@@ -79,7 +83,15 @@ export default function StatusPage({
         .join(' ')}
     >
       <div className={isPage ? 'w-full max-w-md space-y-4' : 'w-full max-w-sm space-y-3'}>
-        {Icon && (
+        {spotIcon ? (
+          <UiSpotIcon
+            name={spotIcon}
+            size={isPage ? 72 : 56}
+            fallbackIcon={Icon}
+            fallbackClassName={`rounded-full ${TONE_ICON_STYLES[tone]}`}
+            className="mx-auto"
+          />
+        ) : Icon && (
           <div
             aria-hidden="true"
             className={[

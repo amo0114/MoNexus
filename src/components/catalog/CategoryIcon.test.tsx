@@ -43,4 +43,16 @@ describe('CategoryIcon', () => {
     fireEvent.error(img)
     expect(screen.getByTestId('category-icon-fallback')).toBeInTheDocument()
   })
+
+  it('shows an instant SVG loading placeholder while fetching and fades the 3D WebP in on load', () => {
+    render(<CategoryIcon code="team-privilege" iconKey={null} size="responsive" />)
+
+    const img = screen.getByTestId('category-icon-img-team-privilege')
+    expect(screen.getByTestId('category-icon-loading-placeholder')).toBeInTheDocument()
+    expect(img).toHaveClass('opacity-0')
+
+    fireEvent.load(img)
+    expect(screen.queryByTestId('category-icon-loading-placeholder')).not.toBeInTheDocument()
+    expect(img).toHaveClass('opacity-100')
+  })
 })

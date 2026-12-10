@@ -5,6 +5,7 @@ import { getMyMerchantApplication, resubmitMerchantApplication } from '../../api
 import type { GVMerchantApplication, GVMerchantEvent } from '../../types/governance'
 import { IntentKey, classifyGovernanceError, formatDateTime, merchantActionLabel, type GovernanceFailure } from '../../utils/governance'
 import { ConflictNotice, Notice, Timeline } from '../admin/governance/GovernanceKit'
+import UiSpotIcon from '../ui/UiSpotIcon'
 
 function latest(app: GVMerchantApplication, action: GVMerchantEvent['action']): GVMerchantEvent | undefined {
   return [...app.history].reverse().find((e) => e.action === action)
@@ -130,7 +131,7 @@ export default function MerchantApplicationStatus({ onChanged }: { onChanged: ()
       <div className="card space-y-5">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-3">
-            <header.Icon aria-hidden="true" className={`mt-1 h-6 w-6 shrink-0 ${header.tone}`} />
+            <UiSpotIcon name="merchant-shop" size={56} fallbackIcon={header.Icon} fallbackClassName={header.tone} />
             <div>
               <h2 className="font-heading text-2xl font-bold text-[var(--color-text)]">{header.title}</h2>
               {app.currentApplication && (

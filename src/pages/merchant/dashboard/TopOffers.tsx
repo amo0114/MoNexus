@@ -28,7 +28,7 @@ export default function TopOffers({ data, loading }: { data: DashboardTopOffer[]
             ) : data.length === 0 ? (
               <tr>
                 <td colSpan={4}>
-                  <EmptyState compact icon={BarChart3} title="暂无数据" description="产生销量后将展示热销规格榜单" />
+                  <EmptyState compact icon={BarChart3} spotIcon="empty-analytics" title="暂无数据" description="产生销量后将展示热销规格榜单" />
                 </td>
               </tr>
             ) : (

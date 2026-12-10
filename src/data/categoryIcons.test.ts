@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { FolderTree, Gem, LayoutGrid, Package, Sparkles } from 'lucide-react'
 import {
@@ -12,7 +14,7 @@ describe('categoryIcons manifest & resolver', () => {
     const keys = new Set(CATEGORY_ICON_MANIFEST.icons.map((item) => item.key))
     expect(keys.has(CATEGORY_ICON_MANIFEST.allKey)).toBe(true)
     expect(CATEGORY_3D_ICON_OPTIONS.some((item) => item.key === CATEGORY_ICON_MANIFEST.allKey)).toBe(false)
-    expect(CATEGORY_3D_ICON_OPTIONS.length).toBeGreaterThanOrEqual(13)
+    expect(CATEGORY_3D_ICON_OPTIONS.length).toBeGreaterThanOrEqual(14)
 
     for (const target of Object.values(CATEGORY_ICON_MANIFEST.aliases)) {
       expect(keys.has(target)).toBe(true)
@@ -23,6 +25,9 @@ describe('categoryIcons manifest & resolver', () => {
     for (const item of CATEGORY_ICON_MANIFEST.icons) {
       expect(item.src144).toMatch(/^\/assets\/icons\/v\d+(?:\.\d+)*\/144\/[a-z0-9-]+\.webp$/)
       expect(item.src64).toMatch(/^\/assets\/icons\/v\d+(?:\.\d+)*\/64\/[a-z0-9-]+\.webp$/)
+      for (const src of [item.src64, item.src144]) {
+        expect(existsSync(resolve('public', src.slice(1)))).toBe(true)
+      }
     }
   })
 
@@ -77,8 +82,8 @@ describe('categoryIcons manifest & resolver', () => {
     }
   })
 
-  it('falls back to seed category code defaults when iconKey is null or empty', () => {
-    for (const code of ['network-node', 'shared-account', 'recharge-card', 'invite-code']) {
+  it('falls back to seed and platform category code defaults when iconKey is null or empty', () => {
+    for (const code of ['network-node', 'shared-account', 'team-privilege', 'recharge-card', 'invite-code']) {
       const resolved = resolveCategoryIcon({ code, iconKey: null })
       expect(resolved.kind).toBe('asset')
       if (resolved.kind === 'asset') {

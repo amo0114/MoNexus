@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { resolveCategoryIcon } from '../../data/categoryIcons'
 
 export type CategoryIconSize = 'xs' | 'sm' | 'md' | 'lg' | 'responsive'
@@ -57,22 +57,49 @@ export default function CategoryIcon({
   const sizesAttr = srcSet ? '(max-width: 767px) 44px, 22px' : undefined
 
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+
   useEffect(() => {
     setFailedSrc(null)
   }, [src])
 
+  useLayoutEffect(() => {
+    const img = imgRef.current
+    if (src && img && img.complete && img.naturalWidth > 0) {
+      setLoadedSrc(src)
+    }
+  }, [src])
+
   const imageFailed = Boolean(src && failedSrc === src)
+  const imageLoaded = Boolean(src && loadedSrc === src)
   const boxClass = isResponsive ? 'w-11 h-11 md:w-[22px] md:h-[22px]' : ''
   const boxStyle = isResponsive ? undefined : { width: px, height: px }
+  const FallbackIcon = resolved.kind === 'lucide' ? resolved.Icon : resolved.fallbackIcon
+  const badgeClasses =
+    size === 'lg'
+      ? 'rounded-full bg-[var(--color-primary-tint)] text-[var(--color-primary)]'
+      : isResponsive
+        ? 'rounded-full bg-[var(--color-primary-tint)] text-[var(--color-primary)] md:bg-[color-mix(in_srgb,var(--color-text)_8%,transparent)] md:text-current'
+        : 'rounded-full bg-[color-mix(in_srgb,var(--color-text)_8%,transparent)] text-current'
 
   if (src && !imageFailed) {
     return (
       <span
         aria-hidden="true"
-        className={`inline-flex shrink-0 items-center justify-center ${boxClass} ${className}`.trim()}
+        className={`relative inline-flex shrink-0 items-center justify-center ${boxClass} ${className}`.trim()}
         style={boxStyle}
       >
+        {!imageLoaded && (
+          <span
+            className={`absolute inset-0 inline-flex items-center justify-center ${badgeClasses}`}
+            data-testid="category-icon-loading-placeholder"
+          >
+            <FallbackIcon className={LUCIDE_ICON_PX[size]} />
+          </span>
+        )}
         <img
+          ref={imgRef}
           src={src}
           srcSet={srcSet}
           sizes={sizesAttr}
@@ -81,21 +108,16 @@ export default function CategoryIcon({
           height={px}
           decoding="async"
           draggable={false}
+          onLoad={() => setLoadedSrc(src)}
           onError={() => setFailedSrc(src)}
-          className="h-full w-full object-contain select-none"
+          className={`relative z-[1] h-full w-full object-contain select-none transition-opacity duration-200 motion-reduce:transition-none ${
+            imageLoaded ? 'opacity-100' : 'opacity-0'
+          }`}
           data-testid={`category-icon-img-${resolved.kind === 'asset' ? resolved.asset.key : 'custom'}`}
         />
       </span>
     )
   }
-
-  const FallbackIcon = resolved.kind === 'lucide' ? resolved.Icon : resolved.fallbackIcon
-  const badgeClasses =
-    size === 'lg'
-      ? 'rounded-full bg-[var(--color-primary-tint)] text-[var(--color-primary)]'
-      : isResponsive
-        ? 'rounded-full bg-[var(--color-primary-tint)] text-[var(--color-primary)] md:bg-[color-mix(in_srgb,var(--color-text)_8%,transparent)] md:text-current'
-        : 'rounded-full bg-[color-mix(in_srgb,var(--color-text)_8%,transparent)] text-current'
 
   return (
     <span

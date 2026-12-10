@@ -123,7 +123,7 @@ export default function PointsHistorySheet({ open, onOpenChange, items, loading,
                 {onRetry && <button type="button" className="btn-secondary" onClick={onRetry}>重试</button>}
               </div>
             ) : items.length === 0 ? (
-              <EmptyState compact icon={Coins} title="暂无积分变动" description="每日签到即可获得第一笔积分" />
+              <EmptyState compact icon={Coins} spotIcon="empty-wallet" title="暂无积分变动" description="每日签到即可获得第一笔积分" />
             ) : (
               <div className="space-y-1">
                 {visible.map(item => {
