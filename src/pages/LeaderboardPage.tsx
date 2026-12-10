@@ -6,6 +6,7 @@ import { getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import EmptyState from '../components/ui/EmptyState'
+import UiSpotIcon from '../components/ui/UiSpotIcon'
 import { Skeleton } from '../components/ui/Skeleton'
 import Podium from './leaderboard/Podium'
 import RankRow from './leaderboard/RankRow'
@@ -170,9 +171,11 @@ export default function LeaderboardPage() {
     <div className="fade-in max-w-3xl lg:max-w-none mx-auto">
       <header>
         <div className="flex items-center gap-3 flex-wrap">
-          <span className="w-10 h-10 shrink-0 inline-flex items-center justify-center rounded-full bg-[var(--color-primary-tint)] text-[var(--color-primary)]">
-            <Trophy className="w-5 h-5" aria-hidden="true" />
-          </span>
+          <UiSpotIcon
+            name="leaderboard-trophy"
+            size={42}
+            fallbackIcon={Trophy}
+          />
           <h1 className="font-heading text-2xl lg:text-[28px] font-bold tracking-tight text-[var(--color-text)]">积分排行榜</h1>
           {data && scope !== 'total' && (
             <span className="px-2.5 py-1 rounded-full text-xs font-medium border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]">
@@ -232,6 +235,7 @@ export default function LeaderboardPage() {
           <div className="card lg:max-w-2xl lg:mx-auto" data-testid="leaderboard-error">
             <EmptyState
               icon={Trophy}
+              spotIcon="leaderboard-trophy"
               title="榜单加载失败"
               description="网络或服务暂时不可用，请稍后重试"
               action={
@@ -249,6 +253,7 @@ export default function LeaderboardPage() {
           <div className="card lg:max-w-2xl lg:mx-auto" data-testid="leaderboard-empty">
             <EmptyState
               icon={Trophy}
+              spotIcon="leaderboard-trophy"
               title={copy.title}
               description={copy.description}
               action={

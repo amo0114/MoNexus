@@ -32,11 +32,13 @@ import AdminPagination from '../admin/AdminPagination'
 import EmptyState from '../ui/EmptyState'
 import { TableSkeleton } from '../ui/Skeleton'
 import CategoryFormDialog from './categoryManager/CategoryFormDialog'
+import CategoryIcon from './CategoryIcon'
 import ReviewDialog from './categoryManager/ReviewDialog'
 import ReorderList from './categoryManager/ReorderList'
 import CategoryStatusBadge from './categoryManager/CategoryStatusBadge'
 import type { CategoryFormState, ReviewMode } from './categoryManager/types'
 import { useAppStore } from '../../stores/appStore'
+import { invalidateRegistryCache } from '../../api/registry'
 import {
   catalogGovernanceApi,
   getCatalogGovernanceErrorMessage,
@@ -229,6 +231,10 @@ export default function AdminCategoryManager({ adapter = catalogGovernanceApi }:
 
   function refreshCategories() {
     setCatReload((x) => x + 1)
+    if (adapter === catalogGovernanceApi) {
+      invalidateRegistryCache()
+      void useAppStore.getState().loadRegistry()
+    }
   }
   function refreshApplications() {
     setAppReload((x) => x + 1)
@@ -527,6 +533,7 @@ export default function AdminCategoryManager({ adapter = catalogGovernanceApi }:
                     <td className="font-mono text-sm">{c.code}</td>
                     <td>
                       <div className="font-semibold text-[var(--color-text)] flex items-center gap-2">
+                        <CategoryIcon code={c.code} iconKey={c.iconKey} size="md" />
                         {c.label}
                         {c.status === CATEGORY_STATUS.INACTIVE && (
                           <span className="text-xs text-[var(--color-text-muted)]" data-testid="inactive-historical-label">

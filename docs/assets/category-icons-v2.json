@@ -1,0 +1,386 @@
+{
+  "version": "v2",
+  "kind": "category",
+  "model": "gpt-image-2.6",
+  "cutoutMode": "transparent",
+  "icons": [
+    {
+      "key": "all",
+      "label": "全部",
+      "model": "gpt-image-2.6",
+      "source": "all.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8421,
+      "sourceSha256": "c67a45ca6056309ebaedc35bc768fe6edb97ed9e1cebb3cffa113a2b170da9a3",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/all.webp",
+          "width": 144,
+          "sha256": "316642f131b4d61288493fdf5dd50b168839d2bd007207ba533095f53bf03d7a",
+          "bytes": 5706
+        },
+        {
+          "url": "/assets/icons/v2/64/all.webp",
+          "width": 64,
+          "sha256": "9f60958cd077cea5422fb92d9dd856e79038404891d28ad80c9f3c8b9f58c1e1",
+          "bytes": 2376
+        }
+      ]
+    },
+    {
+      "key": "network-node",
+      "label": "网络节点",
+      "model": "gpt-image-2.6",
+      "source": "network-node.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8421,
+      "sourceSha256": "8b0e4bfc79e4083506119e2542743be3464b445c8c2145fc6f3a5d1a48d12b12",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/network-node.webp",
+          "width": 144,
+          "sha256": "cbecf6b2db19a3a56d829c2d177271f772f8149f631a36d54956d6cbd7d120d8",
+          "bytes": 6612
+        },
+        {
+          "url": "/assets/icons/v2/64/network-node.webp",
+          "width": 64,
+          "sha256": "04e1a6187d085f648f85471498cc6f1d49d6b8ca29a24ce27d1401cd995717aa",
+          "bytes": 2462
+        }
+      ]
+    },
+    {
+      "key": "shared-account",
+      "label": "共享账号",
+      "model": "gpt-image-2.6",
+      "source": "shared-account.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8612,
+      "sourceSha256": "72b3fa6ead22dc0835cd58b83384edde61a8535cab36d2e8f1d413beb5a45022",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/shared-account.webp",
+          "width": 144,
+          "sha256": "48c103ba058dc12b48511584b21c4e973f0dbf9f4af28d142db2259ba9a85fc5",
+          "bytes": 5326
+        },
+        {
+          "url": "/assets/icons/v2/64/shared-account.webp",
+          "width": 64,
+          "sha256": "bac8db5a1df09c482b4cc5bc6bbf9e2f03970460b2c32a0f843f9b5138ee3acb",
+          "bytes": 2062
+        }
+      ]
+    },
+    {
+      "key": "recharge-card",
+      "label": "充值卡密",
+      "model": "gpt-image-2.6",
+      "source": "recharge-card.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8915,
+      "sourceSha256": "a08a1f41978b85d34e392c0e2e1c9e3a83a4aedb497650f8de8d52f115966bcd",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/recharge-card.webp",
+          "width": 144,
+          "sha256": "40d85a83aba3d5ceebf3badb9d5593ad6d899687f714d7a565192c4ad3a44a53",
+          "bytes": 7268
+        },
+        {
+          "url": "/assets/icons/v2/64/recharge-card.webp",
+          "width": 64,
+          "sha256": "11f2bb57d9d373d9eb14e3d8c5c57a03f0c717561ae97af51e14ab419b5398c3",
+          "bytes": 2964
+        }
+      ]
+    },
+    {
+      "key": "invite-code",
+      "label": "邀请码",
+      "model": "gpt-image-2.6",
+      "source": "invite-code.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8995,
+      "sourceSha256": "93813f7474ac0e71e1e585ad53dcb60818170fd92dcbe98e449a63945dccfdc9",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/invite-code.webp",
+          "width": 144,
+          "sha256": "fcbd0894c9bead52279f15332b8b7db6b3adbcfa4048d6d0150561d05492cf99",
+          "bytes": 6814
+        },
+        {
+          "url": "/assets/icons/v2/64/invite-code.webp",
+          "width": 64,
+          "sha256": "0a6d66e82ae0a098ee5e1b5b26685ff1597e844041d356eccf32288bfa21b7a6",
+          "bytes": 2574
+        }
+      ]
+    },
+    {
+      "key": "ai-compute",
+      "label": "AI 算力",
+      "model": "gpt-image-2.6",
+      "source": "ai-compute.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8549,
+      "sourceSha256": "77c3757ac3d075f1e480479e84defd3cd8542613dab87d203f49f189a047c272",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/ai-compute.webp",
+          "width": 144,
+          "sha256": "5ab5f4f820aea127d2b9ef1cf2e6ea02a4ad60cded91cc14786d1a73287ce901",
+          "bytes": 9738
+        },
+        {
+          "url": "/assets/icons/v2/64/ai-compute.webp",
+          "width": 64,
+          "sha256": "170ee8e87d38a9ac7fc29d649b1f44d2f7daab9b147ffd438a5df151c3a3e7f3",
+          "bytes": 3436
+        }
+      ]
+    },
+    {
+      "key": "cloud-service",
+      "label": "云服务",
+      "model": "gpt-image-2.6",
+      "source": "cloud-service.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8788,
+      "sourceSha256": "e6a21153070859438a668b420a0ad941deb9ec354f3541e94b3ebcbd1b84ee05",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/cloud-service.webp",
+          "width": 144,
+          "sha256": "c6814b9d37dedd6833b05fbc33e1ad816eac408bf973ca928a7052edea13cd62",
+          "bytes": 4438
+        },
+        {
+          "url": "/assets/icons/v2/64/cloud-service.webp",
+          "width": 64,
+          "sha256": "1320a06174d7e5dd670cb2eaa49f7b79306310f69f6b1c7ba8f167e5ef14253f",
+          "bytes": 1858
+        }
+      ]
+    },
+    {
+      "key": "dev-tools",
+      "label": "开发工具",
+      "model": "gpt-image-2.6",
+      "source": "dev-tools.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8501,
+      "sourceSha256": "3fd8a705f5cbbe915a850434fd70ef2415ab5f3055abfc33a1a61f3f09b204c6",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/dev-tools.webp",
+          "width": 144,
+          "sha256": "ba727080334429529fe0135c7fe84c3fccc1f11e676c2927d5b6fd37f7ce7ec7",
+          "bytes": 7388
+        },
+        {
+          "url": "/assets/icons/v2/64/dev-tools.webp",
+          "width": 64,
+          "sha256": "0b79a96be5e72a102f741a2d597fb7daebb0cb6721093e91a6483b98017ab593",
+          "bytes": 2852
+        }
+      ]
+    },
+    {
+      "key": "learning-docs",
+      "label": "学习资料",
+      "model": "gpt-image-2.6",
+      "source": "learning-docs.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8812,
+      "sourceSha256": "9f799b87df86ad29f1598bd92de980c9933f974333b89625e28e1735b1a2a5df",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/learning-docs.webp",
+          "width": 144,
+          "sha256": "2b5cda3e7d8652c5f0aa8285d0fb69d290b14b5dcccb3ed8e7789774a027a579",
+          "bytes": 7926
+        },
+        {
+          "url": "/assets/icons/v2/64/learning-docs.webp",
+          "width": 64,
+          "sha256": "f38724adde85a748be0e17f8178f252609ae11a3a6bc9484a0f4be14c9a8c448",
+          "bytes": 2742
+        }
+      ]
+    },
+    {
+      "key": "gaming",
+      "label": "游戏娱乐",
+      "model": "gpt-image-2.6",
+      "source": "gaming.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8644,
+      "sourceSha256": "c0d28003e61fda3e41adc5b6a4a7ce47a8d8880cf4195edc2cb2d649f36f7b74",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/gaming.webp",
+          "width": 144,
+          "sha256": "6c18e765aa550ab36ac5e9710063be1dbb1e723a44f4215480b327907d3a8662",
+          "bytes": 5814
+        },
+        {
+          "url": "/assets/icons/v2/64/gaming.webp",
+          "width": 64,
+          "sha256": "4edad322746a72959bef75f28e0c142dd95957ef4f8387dadf62897c5f778b7f",
+          "bytes": 2392
+        }
+      ]
+    },
+    {
+      "key": "membership",
+      "label": "会员权益",
+      "model": "gpt-image-2.6",
+      "source": "membership.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8421,
+      "sourceSha256": "3e8388367ddb8ce33907cae0b620b91a1451da70e4bc5847dc26b9bed51e9df1",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/membership.webp",
+          "width": 144,
+          "sha256": "2f4f0d38dec08c0e737092071ac913a8ab411e7cd5ae80e6e1ca392676c26277",
+          "bytes": 7924
+        },
+        {
+          "url": "/assets/icons/v2/64/membership.webp",
+          "width": 64,
+          "sha256": "e03d94d982acc5ddb71bc28f4c48df658f626f53d01b361d681da30389e5c6f0",
+          "bytes": 2836
+        }
+      ]
+    },
+    {
+      "key": "api-quota",
+      "label": "API 额度",
+      "model": "gpt-image-2.6",
+      "source": "api-quota.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.862,
+      "sourceSha256": "b3a7c24ae99ebcc5f8c582c9d5d45e10686aedfae88312de0447398fca6c8f8c",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/api-quota.webp",
+          "width": 144,
+          "sha256": "3e5390702985957c268b9197bce922587944b76e31fbb77fabce0c9f34503888",
+          "bytes": 5372
+        },
+        {
+          "url": "/assets/icons/v2/64/api-quota.webp",
+          "width": 64,
+          "sha256": "eaa13d4b0f16e1115900a8d150e9f860a8fcdb01efbcf74f91a957a5fbfd77fb",
+          "bytes": 2272
+        }
+      ]
+    },
+    {
+      "key": "design-assets",
+      "label": "设计素材",
+      "model": "gpt-image-2.6",
+      "source": "design-assets.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8708,
+      "sourceSha256": "3026858e0d6d2cb76d18f32a8d696b7836afba33e05a907c6ef94423eef29b9c",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/design-assets.webp",
+          "width": 144,
+          "sha256": "9fb0fc46d789ff19e090f96ed316c54b704a9a6ee508caab23b413434f09efb3",
+          "bytes": 7608
+        },
+        {
+          "url": "/assets/icons/v2/64/design-assets.webp",
+          "width": 64,
+          "sha256": "f40541761cd7a715527620ca876137f2200a0406350cb7d699a9fe6f3974bc83",
+          "bytes": 2862
+        }
+      ]
+    },
+    {
+      "key": "general-box",
+      "label": "通用好物",
+      "model": "gpt-image-2.6",
+      "source": "general-box.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8581,
+      "sourceSha256": "37b3ca05fcb03d2781ab984d59047a13cb56e56b205fe9665fdc39ed5f586e85",
+      "assets": [
+        {
+          "url": "/assets/icons/v2/144/general-box.webp",
+          "width": 144,
+          "sha256": "345cf97d5d99639a3925ba8c69bb653568a18b51c4e6f92446e6854cb5514c57",
+          "bytes": 6780
+        },
+        {
+          "url": "/assets/icons/v2/64/general-box.webp",
+          "width": 64,
+          "sha256": "a02b7cfa12cdb30b33eeb01f28ac0718f4a256a0d9fb3666d7d47b07ab4409c2",
+          "bytes": 2520
+        }
+      ]
+    }
+  ]
+}

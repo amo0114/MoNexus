@@ -226,7 +226,7 @@ export default function MerchantSupportPage() {
       ) : !data ? (
         <TableSkeleton />
       ) : data.items.length === 0 ? (
-        <EmptyState icon={Headset} title="没有符合条件的会话" compact />
+        <EmptyState icon={Headset} spotIcon="empty-support" title="没有符合条件的会话" compact />
       ) : (
         <ul className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden">
           {data.items.map((t) => (
@@ -429,7 +429,7 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
     >
       {error ? (
         error.notFound ? (
-          <EmptyState icon={Headset} title="会话不存在或无权查看" description={error.message} compact />
+          <EmptyState icon={Headset} spotIcon="empty-support" title="会话不存在或无权查看" description={error.message} compact />
         ) : (
           <ErrorState title="会话加载失败" description={error.message} onRetry={() => void loadDetail()} testId="merchant-support-detail-error" />
         )

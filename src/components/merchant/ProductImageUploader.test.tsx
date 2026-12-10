@@ -2,6 +2,7 @@ import { useState, type Dispatch, type SetStateAction } from 'react'
 import { describe, expect, it, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ProductImageUploader from './ProductImageUploader'
+import { PRODUCT_IMAGE_PRESETS } from '../../data/productPresets'
 import { useAppStore } from '../../stores/appStore'
 
 vi.mock('../../api/uploads', () => ({
@@ -124,16 +125,7 @@ describe('ProductImageUploader objectKey tracking', () => {
   })
 
   it('allows toggling and applying visual presets directly', () => {
-    const onChange: Dispatch<SetStateAction<string[]>> = vi.fn()
-    const onImageKeysChange: Dispatch<SetStateAction<Record<string, string>>> = vi.fn()
-    render(
-      <ProductImageUploader
-        images={[]}
-        imageKeys={{}}
-        onChange={onChange}
-        onImageKeysChange={onImageKeysChange}
-      />,
-    )
+    render(<Harness />)
 
     // Initially preset panel is not open
     expect(screen.queryByTestId('product-image-presets-panel')).not.toBeInTheDocument()
@@ -143,17 +135,22 @@ describe('ProductImageUploader objectKey tracking', () => {
     fireEvent.click(toggleBtn)
     expect(screen.getByTestId('product-image-presets-panel')).toBeInTheDocument()
 
-    // Verify all 4 presets are listed
+    const presets = screen.getAllByTestId(/^product-preset-/)
+    expect(presets).toHaveLength(PRODUCT_IMAGE_PRESETS.length)
+    expect(presets[0]).toHaveAttribute('data-testid', 'product-preset-network_node')
     expect(screen.getByTestId('product-preset-ai_token')).toBeInTheDocument()
     expect(screen.getByTestId('product-preset-cloud_license')).toBeInTheDocument()
     expect(screen.getByTestId('product-preset-membership_pass')).toBeInTheDocument()
     expect(screen.getByTestId('product-preset-dev_tools')).toBeInTheDocument()
 
-    // Click on preset
+    fireEvent.click(screen.getByTestId('product-preset-network_node'))
     fireEvent.click(screen.getByTestId('product-preset-ai_token'))
 
-    // onChange is called to append the static path; onImageKeysChange is not called (static asset)
-    expect(onChange).toHaveBeenCalled()
-    expect(onImageKeysChange).not.toHaveBeenCalled()
+    expect(JSON.parse(screen.getByTestId('tracked-urls').textContent ?? '[]')).toEqual([
+      expect.stringMatching(/^\/assets\/presets\/v[\d.]+\/preset_network_node\.webp$/),
+      '/assets/presets/preset_ai_token.webp',
+    ])
+    expect(screen.getByTestId('tracked-keys')).toHaveTextContent('{}')
+    expect(mockedUpload).not.toHaveBeenCalled()
   })
 })

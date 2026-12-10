@@ -7,6 +7,7 @@ import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { DialogFeedbackContent, DialogOverlay, DialogPortal } from '../ui/Dialog'
 import PointCoin from '../ui/PointCoin'
+import UiSpotIcon from '../ui/UiSpotIcon'
 import CheckinCard, { CheckinButton, streakHint } from './CheckinCard'
 
 type CheckinState = ReturnType<typeof useCheckin>
@@ -48,9 +49,12 @@ export default function CheckinModal({
           {/* Header */}
           <div className="flex items-center justify-between gap-3 border-b border-[var(--color-border)] px-4 py-3 sm:px-5 sm:py-3.5 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
-              <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] text-[var(--color-warning)]">
-                <Flame className="h-4 w-4" aria-hidden="true" />
-              </span>
+              <UiSpotIcon
+                name="checkin-calendar"
+                size={34}
+                fallbackIcon={Flame}
+                fallbackClassName="rounded-xl bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] text-[var(--color-warning)]"
+              />
               <div className="min-w-0">
                 <DialogPrimitive.Title className="font-heading text-base font-bold text-[var(--color-text)] truncate">
                   {titleText}
