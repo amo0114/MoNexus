@@ -178,6 +178,7 @@ export default function ShopPage() {
       <PageFrame>
         <EmptyState
           icon={SearchX}
+          spotIcon="empty-search"
           title="搜索词过长"
           description={`店内搜索最多 ${MAX_QUERY_LENGTH} 字`}
           action={<button type="button" className="btn-secondary btn-sm" onClick={() => setSearchParams({})}>清空搜索</button>}
@@ -198,6 +199,7 @@ function Unavailable() {
       <BackToStore />
       <EmptyState
         icon={Store}
+        spotIcon="empty-box"
         title="店铺暂不可用"
         description="该店铺不存在或暂未开放"
         action={<Link to="/" className="btn-secondary btn-sm">返回商城</Link>}
@@ -243,6 +245,7 @@ function ShopListing({ merchantId, query, onApply }: { merchantId: number; query
           searching ? (
             <EmptyState
               icon={SearchX}
+              spotIcon="empty-search"
               title="本店未找到相关商品"
               description="换个关键词试试"
               action={<button type="button" className="btn-secondary btn-sm" onClick={() => onApply('')}>清空搜索</button>}
@@ -250,6 +253,7 @@ function ShopListing({ merchantId, query, onApply }: { merchantId: number; query
           ) : (
             <EmptyState
               icon={PackageOpen}
+              spotIcon="empty-box"
               title="暂无可浏览商品"
               action={<Link to="/" className="btn-secondary btn-sm">返回商城</Link>}
             />

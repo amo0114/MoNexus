@@ -9,6 +9,12 @@ export type UiSpotIconKey =
   | 'empty-notifications'
   | 'empty-wallet'
   | 'empty-support'
+  | 'empty-review'
+  | 'empty-analytics'
+  | 'invite-gift'
+  | 'merchant-shop'
+  | 'empty-announcements'
+  | 'order-success'
 
 export interface UiSpotIconAsset {
   key: string

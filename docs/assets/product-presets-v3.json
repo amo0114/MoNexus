@@ -1,0 +1,162 @@
+{
+  "version": "v3",
+  "model": "gpt-image-2.6",
+  "presets": [
+    {
+      "id": "network_node",
+      "carriedFrom": "/assets/presets/v2/preset_network_node.webp",
+      "url": "/assets/presets/v3/preset_network_node.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 32490,
+      "sha256": "c895b636af1764e576f2fc60730524eedb055356a746c9f050508995a1e97f69"
+    },
+    {
+      "id": "shared_account",
+      "carriedFrom": "/assets/presets/v2/preset_shared_account.webp",
+      "url": "/assets/presets/v3/preset_shared_account.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 24408,
+      "sha256": "fefa98be84d91be003d5918a894a489418edb7dd700797f33814a666daa7429b"
+    },
+    {
+      "id": "recharge_card",
+      "carriedFrom": "/assets/presets/v2/preset_recharge_card.webp",
+      "url": "/assets/presets/v3/preset_recharge_card.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 36638,
+      "sha256": "adbab539789e7fd6f049bffb918197a4b5a32fa9652e0ca79964410f44edb366"
+    },
+    {
+      "id": "invite_code",
+      "carriedFrom": "/assets/presets/v2/preset_invite_code.webp",
+      "url": "/assets/presets/v3/preset_invite_code.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 32486,
+      "sha256": "743af05723cbd8ba381072f988d12967e719baf2e7b82ebcd3d045c28bce598e"
+    },
+    {
+      "id": "api_quota",
+      "carriedFrom": "/assets/presets/v2/preset_api_quota.webp",
+      "url": "/assets/presets/v3/preset_api_quota.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 28774,
+      "sha256": "80a02e51b6d01c1c8263d30c9d3f06f6a702e772dda175b794b56e8b2bfd7240"
+    },
+    {
+      "id": "learning_docs",
+      "carriedFrom": "/assets/presets/v2/preset_learning_docs.webp",
+      "url": "/assets/presets/v3/preset_learning_docs.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 36526,
+      "sha256": "41892cf41d2869eb83d418282bf42d47322a97b3419b59d726acc9d66863ec74"
+    },
+    {
+      "id": "gaming",
+      "carriedFrom": "/assets/presets/v2/preset_gaming.webp",
+      "url": "/assets/presets/v3/preset_gaming.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 28850,
+      "sha256": "c8ea5bc9c389190e99f010cd84c7962668aa9df4f51e25a1e54a9594a1a4fcab"
+    },
+    {
+      "id": "design_assets",
+      "carriedFrom": "/assets/presets/v2/preset_design_assets.webp",
+      "url": "/assets/presets/v3/preset_design_assets.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 34878,
+      "sha256": "15f29674bd86725d31f9a6e2ff2939ea34e1392afe64cde23d562c7a5627c442"
+    },
+    {
+      "id": "team_privilege",
+      "source": "team_privilege.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "fa10d18fb6484ff81d01ef8ce62a3266f04edf550d8013ae9f77f9767e7455f9",
+      "url": "/assets/presets/v3/preset_team_privilege.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 39724,
+      "sha256": "f6fe403d0db3b7dde9c96e0fb995888fab64365c1bd8b16592fbaa0cddc591f1"
+    },
+    {
+      "id": "general_box",
+      "source": "general_box.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "ea42667346f034bddd643a51108f5b23a033daa3bb2c6e239f2495b109665fc4",
+      "url": "/assets/presets/v3/preset_general_box.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 24392,
+      "sha256": "2d9442778bca326e0676d2c476a1633db1f9c6f1650cdf871840867089598b63"
+    },
+    {
+      "id": "ai_compute",
+      "source": "ai_compute.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "855bd03d91e088199068765ad1453278036c48e69358d79633f49b3c13247243",
+      "url": "/assets/presets/v3/preset_ai_compute.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 40916,
+      "sha256": "6b9d56d6db2eac08f4ec17b4e6283301b87f44af285a07d26c08a316e958ed67"
+    },
+    {
+      "id": "cloud_service",
+      "source": "cloud_service.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "89f50be1c232f7941ba1d9ba8645a65c56f8bae55563af808f99fec8b50d652e",
+      "url": "/assets/presets/v3/preset_cloud_service.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 20712,
+      "sha256": "2ac50bdf2bf0d56226dda77e2e9f313af63f856aab35ffacd266cc41cdccecaa"
+    },
+    {
+      "id": "membership",
+      "source": "membership.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "2bf28f4e78078f6be4936473c77f3cdc2ea6a9f3d5f4c14271dc334ad1493ad2",
+      "url": "/assets/presets/v3/preset_membership.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 42784,
+      "sha256": "e27ad9b58e2c065e99dd92f7650354a9ef41924c2b12707350455759276f98fe"
+    },
+    {
+      "id": "dev_toolbox",
+      "source": "dev_toolbox.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "49def0cca9d79d1dd9e9721208347bb32075a235e5cd059479517938ff0d745e",
+      "url": "/assets/presets/v3/preset_dev_toolbox.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 29556,
+      "sha256": "e22ce086b8c8a522f31067c2808382f7229ff9dc28fdc392ae7a5716afd2f14b"
+    }
+  ]
+}

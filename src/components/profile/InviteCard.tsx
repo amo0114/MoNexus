@@ -7,6 +7,7 @@ import { copyToClipboard } from '../../utils/clipboard'
 import { useAuthStore } from '../../stores/authStore'
 import { readAccessTokenIdentity } from '../../auth/sessionContext'
 import { captureFeedbackOwner, showCompletionActivity } from '../../lib/completionFeedback'
+import UiSpotIcon from '../ui/UiSpotIcon'
 
 // 邀请返佣卡片
 export default function InviteCard() {
@@ -112,9 +113,7 @@ export default function InviteCard() {
     <div className="card h-full flex flex-col gap-4">
       <div className="flex items-start sm:items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 rounded-xl flex items-center justify-center shrink-0">
-            <Sparkles className="w-5 h-5" />
-          </div>
+          <UiSpotIcon name="invite-gift" size={40} fallbackIcon={Sparkles} className="shrink-0" />
           <div>
             <h4 className="font-heading font-bold text-sm sm:text-base text-[var(--color-text)]">邀请赚积分</h4>
             <p className="text-xs text-[var(--color-text-muted)] mt-0.5">好友验证邮箱并完成签到，奖励即刻入账</p>

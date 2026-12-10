@@ -62,7 +62,7 @@ export default function TrendChart({ data, loading }: { data: DashboardSeriesPoi
   if (!data || data.length === 0) {
     return (
       <div className="card h-[300px] flex items-center justify-center mb-6">
-        <EmptyState compact icon={LineChart} title="暂无数据" description="所选时间范围内还没有经营数据" />
+        <EmptyState compact icon={LineChart} spotIcon="empty-analytics" title="暂无数据" description="所选时间范围内还没有经营数据" />
       </div>
     )
   }

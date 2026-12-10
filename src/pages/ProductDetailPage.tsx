@@ -431,6 +431,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
         presentation="page"
         tone="neutral"
         icon={SearchX}
+        spotIcon="empty-search"
         codeLabel="404"
         title="商品不存在或暂不可用"
         description="该商品可能已下架、已被移除，或当前账号暂无法查看。"

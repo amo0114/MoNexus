@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Bell, CheckCheck, CircleAlert, Megaphone, ShieldCheck } from 'lucide-react'
+import { Bell, CheckCheck, CircleAlert, Inbox, Megaphone, ShieldCheck } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog'
 import type { PublicAnnouncement } from '../types/admin'
 import type { Notification } from '../types/notification'
@@ -15,6 +15,7 @@ import { getAuthSessionContext } from '../auth/sessionContext'
 import { formatDateTime } from '../utils/datetime'
 import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
 import NotificationCard from './NotificationCard'
+import EmptyState from './ui/EmptyState'
 
 // Updates of one order collapse into one card, so fetch enough rows to fill a few cards.
 const MESSAGE_PREVIEW_LIMIT = 10
@@ -290,7 +291,7 @@ export default function AnnouncementCenter({
           {tab === 'announcements' && (
             <>
               {items.length === 0 && (
-                <div className="py-12 text-center text-sm text-[var(--color-text-muted)]">目前没有生效中的公告</div>
+                <EmptyState compact icon={Megaphone} spotIcon="empty-announcements" title="目前没有生效中的公告" />
               )}
               {items.map((announcement) => {
                 const meta = presentationMeta[announcement.presentation]
@@ -356,8 +357,8 @@ export default function AnnouncementCenter({
                 <div className="py-12 text-center text-sm text-[var(--color-text-muted)]">加载中…</div>
               )}
               {!messagesLoading && messages.length === 0 && (
-                <div className="py-12 text-center text-sm text-[var(--color-text-muted)]" data-testid="notification-center-messages-empty">
-                  暂无消息
+                <div data-testid="notification-center-messages-empty">
+                  <EmptyState compact icon={Inbox} spotIcon="empty-notifications" title="暂无消息" />
                 </div>
               )}
               {!messagesLoading && groupNotificationsByOrder(messages).map((group) => (

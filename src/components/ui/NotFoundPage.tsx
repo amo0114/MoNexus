@@ -27,6 +27,7 @@ export default function NotFoundPage() {
       presentation="page"
       tone="neutral"
       icon={SearchX}
+      spotIcon="empty-search"
       codeLabel="404"
       title="页面不存在"
       description="链接可能有误，或页面已被移除。"

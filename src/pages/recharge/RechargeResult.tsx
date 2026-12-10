@@ -250,6 +250,7 @@ export default function RechargeResult({
         <div className="card" data-testid="recharge-result-not-found">
           <EmptyState
             icon={Wallet}
+            spotIcon="empty-wallet"
             title="订单不存在"
             description={error}
             action={

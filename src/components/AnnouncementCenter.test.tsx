@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { BrowserRouter } from 'react-router-dom'
 import AnnouncementCenter from './AnnouncementCenter'
@@ -129,5 +129,31 @@ describe('AnnouncementCenter Tab Prioritization (NTF-11)', () => {
     const announcementsTab = screen.getByRole('tab', { name: /公告/ })
     expect(announcementsTab).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByText('普通更新公告')).toBeInTheDocument()
+  })
+
+  it('shows the empty-state illustrations and preserves the announcement and message copy', async () => {
+    useAppStore.setState({ notificationUnreadCount: 0 })
+    getNotifications.mockResolvedValue({ notifications: [], total: 0, unreadCount: 0 })
+
+    render(
+      <BrowserRouter>
+        <AnnouncementCenter
+          open={true}
+          onOpenChange={vi.fn()}
+          items={[]}
+          unreadCount={0}
+          onMarkRead={vi.fn()}
+          onAcknowledge={vi.fn()}
+        />
+      </BrowserRouter>,
+    )
+
+    expect(screen.getByText('目前没有生效中的公告')).toBeInTheDocument()
+    expect(screen.getByTestId('ui-spot-icon-empty-announcements')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('tab', { name: '消息' }))
+    const emptyMessages = await screen.findByTestId('notification-center-messages-empty')
+    expect(within(emptyMessages).getByText('暂无消息')).toBeInTheDocument()
+    expect(within(emptyMessages).getByTestId('ui-spot-icon-empty-notifications')).toBeInTheDocument()
   })
 })

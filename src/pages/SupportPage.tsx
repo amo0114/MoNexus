@@ -65,7 +65,7 @@ export default function SupportPage() {
         </div>
       ) : data.items.length === 0 ? (
         <div className="card">
-          <EmptyState icon={Headset} title="暂无工单" description="账号、充值、积分或订单遇到问题时，可以在这里联系平台。" />
+          <EmptyState icon={Headset} spotIcon="empty-support" title="暂无工单" description="账号、充值、积分或订单遇到问题时，可以在这里联系平台。" />
         </div>
       ) : (
         <ul className="flex flex-col gap-3">

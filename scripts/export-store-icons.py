@@ -39,6 +39,7 @@ DEFAULT_LABELS: dict[str, str] = {
     "all": "全部",
     "network-node": "网络节点",
     "shared-account": "共享账号",
+    "team-privilege": "团队特权",
     "recharge-card": "充值卡密",
     "invite-code": "邀请码",
     "ai-compute": "AI 算力",
@@ -56,6 +57,7 @@ DEFAULT_ORDER = [
     "all",
     "network-node",
     "shared-account",
+    "team-privilege",
     "recharge-card",
     "invite-code",
     "ai-compute",
@@ -82,6 +84,7 @@ DEFAULT_ALIASES: dict[str, str] = {
 DEFAULT_CATEGORY_CODES: dict[str, str] = {
     "network-node": "network-node",
     "shared-account": "shared-account",
+    "team-privilege": "team-privilege",
     "recharge-card": "recharge-card",
     "invite-code": "invite-code",
     "ai-compute": "ai-compute",
@@ -104,6 +107,12 @@ DEFAULT_UI_LABELS: dict[str, str] = {
     "empty-notifications": "消息通知",
     "empty-wallet": "充值钱包",
     "empty-support": "客服工单",
+    "empty-review": "评价反馈",
+    "empty-analytics": "经营数据",
+    "invite-gift": "邀请有礼",
+    "merchant-shop": "商家入驻",
+    "empty-announcements": "暂无公告",
+    "order-success": "兑换成功",
 }
 
 DEFAULT_UI_ORDER = [
@@ -115,6 +124,12 @@ DEFAULT_UI_ORDER = [
     "empty-notifications",
     "empty-wallet",
     "empty-support",
+    "empty-review",
+    "empty-analytics",
+    "invite-gift",
+    "merchant-shop",
+    "empty-announcements",
+    "order-success",
 ]
 
 

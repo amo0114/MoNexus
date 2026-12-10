@@ -1,53 +1,89 @@
 {
-  "version": "v2",
+  "version": "v3",
   "icons": [
     {
       "key": "checkin-calendar",
       "label": "每日签到",
-      "src192": "/assets/ui-icons/v2/192/checkin-calendar.webp",
-      "src96": "/assets/ui-icons/v2/96/checkin-calendar.webp"
+      "src192": "/assets/ui-icons/v3/192/checkin-calendar.webp",
+      "src96": "/assets/ui-icons/v3/96/checkin-calendar.webp"
     },
     {
       "key": "leaderboard-trophy",
       "label": "积分排行",
-      "src192": "/assets/ui-icons/v2/192/leaderboard-trophy.webp",
-      "src96": "/assets/ui-icons/v2/96/leaderboard-trophy.webp"
+      "src192": "/assets/ui-icons/v3/192/leaderboard-trophy.webp",
+      "src96": "/assets/ui-icons/v3/96/leaderboard-trophy.webp"
     },
     {
       "key": "empty-search",
       "label": "暂无搜索结果",
-      "src192": "/assets/ui-icons/v2/192/empty-search.webp",
-      "src96": "/assets/ui-icons/v2/96/empty-search.webp"
+      "src192": "/assets/ui-icons/v3/192/empty-search.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-search.webp"
     },
     {
       "key": "empty-box",
       "label": "空列表",
-      "src192": "/assets/ui-icons/v2/192/empty-box.webp",
-      "src96": "/assets/ui-icons/v2/96/empty-box.webp"
+      "src192": "/assets/ui-icons/v3/192/empty-box.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-box.webp"
     },
     {
       "key": "empty-login",
       "label": "登录解锁",
-      "src192": "/assets/ui-icons/v2/192/empty-login.webp",
-      "src96": "/assets/ui-icons/v2/96/empty-login.webp"
+      "src192": "/assets/ui-icons/v3/192/empty-login.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-login.webp"
     },
     {
       "key": "empty-notifications",
       "label": "消息通知",
-      "src192": "/assets/ui-icons/v2/192/empty-notifications.webp",
-      "src96": "/assets/ui-icons/v2/96/empty-notifications.webp"
+      "src192": "/assets/ui-icons/v3/192/empty-notifications.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-notifications.webp"
     },
     {
       "key": "empty-wallet",
       "label": "充值钱包",
-      "src192": "/assets/ui-icons/v2/192/empty-wallet.webp",
-      "src96": "/assets/ui-icons/v2/96/empty-wallet.webp"
+      "src192": "/assets/ui-icons/v3/192/empty-wallet.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-wallet.webp"
     },
     {
       "key": "empty-support",
       "label": "客服工单",
-      "src192": "/assets/ui-icons/v2/192/empty-support.webp",
-      "src96": "/assets/ui-icons/v2/96/empty-support.webp"
+      "src192": "/assets/ui-icons/v3/192/empty-support.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-support.webp"
+    },
+    {
+      "key": "empty-review",
+      "label": "评价反馈",
+      "src192": "/assets/ui-icons/v3/192/empty-review.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-review.webp"
+    },
+    {
+      "key": "empty-analytics",
+      "label": "经营数据",
+      "src192": "/assets/ui-icons/v3/192/empty-analytics.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-analytics.webp"
+    },
+    {
+      "key": "invite-gift",
+      "label": "邀请有礼",
+      "src192": "/assets/ui-icons/v3/192/invite-gift.webp",
+      "src96": "/assets/ui-icons/v3/96/invite-gift.webp"
+    },
+    {
+      "key": "merchant-shop",
+      "label": "商家入驻",
+      "src192": "/assets/ui-icons/v3/192/merchant-shop.webp",
+      "src96": "/assets/ui-icons/v3/96/merchant-shop.webp"
+    },
+    {
+      "key": "empty-announcements",
+      "label": "暂无公告",
+      "src192": "/assets/ui-icons/v3/192/empty-announcements.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-announcements.webp"
+    },
+    {
+      "key": "order-success",
+      "label": "兑换成功",
+      "src192": "/assets/ui-icons/v3/192/order-success.webp",
+      "src96": "/assets/ui-icons/v3/96/order-success.webp"
     }
   ]
 }
