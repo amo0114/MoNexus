@@ -220,6 +220,7 @@ export default function StorePage() {
     gridTop: 0,
   }))
   const gridRef = useRef<HTMLDivElement | null>(null)
+  const headerControlsRef = useRef<HTMLDivElement | null>(null)
   const toolbarRef = useRef<HTMLDivElement | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
   const loadingMoreRef = useRef(false)
@@ -685,25 +686,31 @@ export default function StorePage() {
   }, [gridWidth, feedItems.length])
 
   useEffect(() => {
+    const headerControls = headerControlsRef.current
     const toolbar = toolbarRef.current
-    if (!toolbar || typeof ResizeObserver === 'undefined') return
+    if ((!headerControls && !toolbar) || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
       const grid = gridRef.current
       if (!grid) return
       const nextGridTop = grid.getBoundingClientRect().top + window.scrollY
       setViewport((prev) => (Math.abs(prev.gridTop - nextGridTop) <= 1 ? prev : { ...prev, gridTop: nextGridTop }))
     })
-    try {
-      observer.observe(toolbar, { box: 'border-box' })
-    } catch {
-      observer.observe(toolbar)
+    const observeTarget = (el: HTMLDivElement | null) => {
+      if (!el) return
+      try {
+        observer.observe(el, { box: 'border-box' })
+      } catch {
+        observer.observe(el)
+      }
     }
+    observeTarget(headerControls)
+    observeTarget(toolbar)
     return () => observer.disconnect()
   }, [])
 
-  // Feed height changes (loading skeleton → items) shift the grid's anchor
-  // point. Recompute gridTop from the live DOM position so the virtual window
-  // never starts from a stale value.
+  // Feed height changes (loading skeleton → items) or responsive category strip
+  // height shifts move the grid's anchor point. Recompute gridTop from the live
+  // DOM position so the virtual window never starts from a stale value.
   useEffect(() => {
     const grid = gridRef.current
     if (!grid) return
@@ -711,7 +718,7 @@ export default function StorePage() {
       ...prev,
       gridTop: grid.getBoundingClientRect().top + window.scrollY,
     }))
-  }, [searchQuery, loading, feedItems.length])
+  }, [searchQuery, loading, feedItems.length, isMobile, registry?.productCategories?.length])
 
   useLayoutEffect(() => {
     const targetScrollY = restoreScrollRef.current
@@ -829,6 +836,11 @@ export default function StorePage() {
     return registry?.productTypes.find(type => type.value === value)?.label ?? value
   }
 
+  function getCategoryIconKey(value: string) {
+    if (value === '全部') return null
+    return dynamicCategories.find(cat => cat.code === value)?.iconKey ?? null
+  }
+
   function resetToolbarFilters() {
     setListOptions(DEFAULT_LIST_OPTIONS)
   }
@@ -853,13 +865,13 @@ export default function StorePage() {
   }, [columnCount, loadMore, feedItems.length, visibleEndIndex])
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 md:space-y-6">
       {/* Guest welcome hero — signed-in users go straight to search & catalog; check-in lives in navbar / drawer */}
       {!isLoggedIn && (
-        <div className="flex flex-col items-center justify-center text-center max-md:pt-0 max-md:pb-1 pt-2 pb-2 relative">
-          <div className="mb-2">
+        <div className="flex flex-col items-center justify-center text-center max-md:pt-0 max-md:pb-0 pt-2 pb-2 relative">
+          <div className="mb-1.5 md:mb-2">
             <FluidOrb
-              size={isMobile ? 44 : 56}
+              size={isMobile ? 40 : 56}
               color={
                 theme === 'dark'
                   ? '#818CF8'
@@ -881,7 +893,7 @@ export default function StorePage() {
       )}
 
       {/* Search + full-width categories & sort/filter toolbar */}
-      <div className="space-y-3 md:space-y-4">
+      <div ref={headerControlsRef} className="space-y-2.5 md:space-y-4">
         <div className="max-w-3xl mx-auto w-full space-y-2">
           <div className="relative group">
             <Search className="w-4 h-4 md:w-5 md:h-5 absolute left-3.5 md:left-5 top-1/2 -translate-y-1/2 text-[var(--color-text-muted)] group-focus-within:text-[var(--color-primary)] group-focus-within:scale-110 transition duration-200 pointer-events-none" />
@@ -917,6 +929,7 @@ export default function StorePage() {
               activeCategory={category}
               onSelectCategory={setCategory}
               getCategoryLabel={getCategoryLabel}
+              getCategoryIconKey={getCategoryIconKey}
               align="start"
             />
           </div>

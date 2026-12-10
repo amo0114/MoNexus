@@ -1,0 +1,61 @@
+{
+  "version": "v1",
+  "allKey": "all",
+  "icons": [
+    {
+      "key": "all",
+      "label": "全部",
+      "selectable": false,
+      "src144": "/assets/icons/v1/144/all.webp",
+      "src64": "/assets/icons/v1/64/all.webp"
+    },
+    {
+      "key": "network-node",
+      "label": "网络节点",
+      "selectable": true,
+      "src144": "/assets/icons/v1/144/network-node.webp",
+      "src64": "/assets/icons/v1/64/network-node.webp"
+    },
+    {
+      "key": "shared-account",
+      "label": "共享账号",
+      "selectable": true,
+      "src144": "/assets/icons/v1/144/shared-account.webp",
+      "src64": "/assets/icons/v1/64/shared-account.webp"
+    },
+    {
+      "key": "recharge-card",
+      "label": "充值卡密",
+      "selectable": true,
+      "src144": "/assets/icons/v1/144/recharge-card.webp",
+      "src64": "/assets/icons/v1/64/recharge-card.webp"
+    },
+    {
+      "key": "invite-code",
+      "label": "邀请码",
+      "selectable": true,
+      "src144": "/assets/icons/v1/144/invite-code.webp",
+      "src64": "/assets/icons/v1/64/invite-code.webp"
+    },
+    {
+      "key": "ai-compute",
+      "label": "AI 算力",
+      "selectable": true,
+      "src144": "/assets/icons/v1/144/ai-compute.webp",
+      "src64": "/assets/icons/v1/64/ai-compute.webp"
+    }
+  ],
+  "aliases": {
+    "network": "network-node",
+    "user-round": "shared-account",
+    "credit-card": "recharge-card",
+    "file-text": "invite-code"
+  },
+  "defaultsByCategoryCode": {
+    "network-node": "network-node",
+    "shared-account": "shared-account",
+    "recharge-card": "recharge-card",
+    "invite-code": "invite-code",
+    "ai-compute": "ai-compute"
+  }
+}
