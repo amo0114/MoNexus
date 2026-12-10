@@ -444,6 +444,7 @@ export default function MerchantReviewsPage() {
       ) : focusUnavailable ? (
         <EmptyState
           icon={AlertCircle}
+          spotIcon="empty-review"
           title="该评价当前不可查看"
           description="该评价可能已被平台隐藏、不存在或不属于当前店铺。"
           action={
@@ -457,6 +458,7 @@ export default function MerchantReviewsPage() {
       ) : items.length === 0 ? (
         <EmptyState
           icon={MessageSquareText}
+          spotIcon="empty-review"
           title="暂无匹配的评价"
           description="当买家对你的商品提交评价后，会显示在这里。"
         />

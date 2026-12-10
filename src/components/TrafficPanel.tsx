@@ -38,7 +38,7 @@ function Ranking({ title, rows }: { title: string; rows: Array<{ key: number | s
 
 function TrafficTrend({ points }: { points: TrafficReport['points'] }) {
   if (!points.some(point => point.pv > 0)) {
-    return <EmptyState compact icon={LineChart} title="所选时间内暂无访问" description="有访客浏览后，这里会显示每日趋势" />
+    return <EmptyState compact icon={LineChart} spotIcon="empty-analytics" title="所选时间内暂无访问" description="有访客浏览后，这里会显示每日趋势" />
   }
   const max = Math.max(1, ...points.map(point => point.pv))
   const path = (metric: 'pv' | 'uv') => points.map((point, index) =>

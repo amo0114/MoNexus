@@ -297,4 +297,16 @@ describe('ProfilePage section-level error recovery', () => {
     fireEvent.click(within(screen.getByTestId('profile-tier-error')).getByRole('button', { name: '重试' }))
     expect(await screen.findByText('累计 6000 积分')).toBeInTheDocument()
   })
+
+  it('uses flex layout on the hero avatar ring so inline-flex descender space cannot stretch the outer border', async () => {
+    const { container } = render(
+      <MemoryRouter initialEntries={['/profile?tab=assets']}>
+        <ProfilePage />
+      </MemoryRouter>,
+    )
+
+    const avatarRing = container.querySelector('.profile-hero-avatar-ring')
+    expect(avatarRing).toBeInTheDocument()
+    expect(avatarRing).toHaveClass('flex', 'items-center', 'justify-center', 'rounded-full')
+  })
 })

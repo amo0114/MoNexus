@@ -133,7 +133,7 @@ export default function MerchantOrdersPanel({
             {!loading && orders.length === 0 ? (
               <tr>
                 <td colSpan={7}>
-                  <EmptyState compact icon={ShoppingBag} title="你还没有订单" description="订单产生后将显示在这里" />
+                  <EmptyState compact icon={ShoppingBag} spotIcon="empty-box" title="你还没有订单" description="订单产生后将显示在这里" />
                 </td>
               </tr>
             ) : (

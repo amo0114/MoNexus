@@ -2,12 +2,12 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { Bell, Headset, Trophy, Wallet } from 'lucide-react'
+import { BarChart3, Bell, Headset, Star, Trophy, Wallet } from 'lucide-react'
 import UiSpotIcon from './UiSpotIcon'
 import { UI_ICON_MANIFEST } from '../../data/uiIcons'
 
 describe('UiSpotIcon & uiIcons manifest', () => {
-  it('exports the eight UI spot icons with both versioned WebP sizes', () => {
+  it('exports the ten UI spot icons with both versioned WebP sizes', () => {
     const keys = UI_ICON_MANIFEST.icons.map((i) => i.key)
     expect(keys).toEqual([
       'checkin-calendar',
@@ -18,6 +18,8 @@ describe('UiSpotIcon & uiIcons manifest', () => {
       'empty-notifications',
       'empty-wallet',
       'empty-support',
+      'empty-review',
+      'empty-analytics',
     ])
     for (const item of UI_ICON_MANIFEST.icons) {
       expect(item.src192).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/192\/[a-z0-9-]+\.webp$/)
@@ -43,6 +45,8 @@ describe('UiSpotIcon & uiIcons manifest', () => {
     { name: 'empty-notifications', fallback: Bell },
     { name: 'empty-wallet', fallback: Wallet },
     { name: 'empty-support', fallback: Headset },
+    { name: 'empty-review', fallback: Star },
+    { name: 'empty-analytics', fallback: BarChart3 },
   ] as const)('renders responsive sources and fallback for $name', ({ name, fallback }) => {
     render(<UiSpotIcon name={name} size={36} fallbackIcon={fallback} />)
 

@@ -722,6 +722,7 @@ export default function MerchantDashboardPage() {
             {invalidOrderId ? (
               <EmptyState
                 icon={ShoppingBag}
+                spotIcon="empty-box"
                 title="订单不存在或已无权查看"
                 action={<button type="button" className="btn-secondary btn-sm" onClick={() => navigate('/merchant/orders')}>全部订单</button>}
               />
@@ -788,6 +789,7 @@ export default function MerchantDashboardPage() {
               ) : (
                 <EmptyState
                   icon={ShoppingBag}
+                  spotIcon="empty-box"
                   title="订单不存在或已无权查看"
                   action={<button type="button" className="btn-secondary btn-sm" onClick={() => navigate('/merchant/orders')}>全部订单</button>}
                 />
@@ -837,7 +839,7 @@ export default function MerchantDashboardPage() {
                     {!loading && settlements.length === 0 ? (
                       <tr>
                         <td colSpan={7}>
-                          <EmptyState compact icon={DollarSign} title="暂无结算记录" description="订单完成后将生成待结算记录" />
+                          <EmptyState compact icon={DollarSign} spotIcon="empty-wallet" title="暂无结算记录" description="订单完成后将生成待结算记录" />
                         </td>
                       </tr>
                     ) : (
