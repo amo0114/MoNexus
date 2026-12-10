@@ -1,6 +1,7 @@
 import { isMobileViewport } from '../hooks/mobileViewport'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
+import { Store } from 'lucide-react'
 import { applyMerchant } from '../api/merchant'
 import { getMe } from '../api/auth'
 import { useAuthStore } from '../stores/authStore'
@@ -9,6 +10,7 @@ import { getAuthSessionContext, matchesAuthSessionContext } from '../auth/sessio
 import { useAppStore } from '../stores/appStore'
 import { showCompletionActivity } from '../lib/completionFeedback'
 import MerchantApplicationStatus from '../components/merchant/MerchantApplicationStatus'
+import UiSpotIcon from '../components/ui/UiSpotIcon'
 
 export default function MerchantApplyPage() {
   const authEpoch = useAuthStore((s) => s.authEpoch)
@@ -76,10 +78,12 @@ function MerchantApplyContent() {
   const isRejected = user?.merchant?.status === 'rejected'
   const isSuspended = user?.merchant?.status === 'suspended'
   const isActive = user?.merchant?.status === 'active'
+  const statusIcon = <UiSpotIcon name="merchant-shop" size={56} fallbackIcon={Store} className="mx-auto mb-3" />
 
   if (isActive) {
     return (
       <div ref={statusRef} tabIndex={-1} className="max-w-3xl mx-auto text-center">
+        {statusIcon}
         <h2 className="font-heading text-2xl font-bold mb-4 text-[var(--color-text)]">你已经是商家了</h2>
         <button
           onClick={() => navigate('/merchant')}
@@ -99,6 +103,7 @@ function MerchantApplyContent() {
   if (isPending) {
     return (
       <div ref={statusRef} tabIndex={-1} className="card max-w-3xl mx-auto text-center">
+        {statusIcon}
         <h2 className="font-heading text-2xl font-bold mb-4 text-[var(--color-text)]">商家申请审核中</h2>
         <p className="text-[var(--color-text-muted)]">你的入驻申请已提交，请耐心等待平台审核。</p>
         {statusRefresh}
@@ -109,6 +114,7 @@ function MerchantApplyContent() {
   if (isSuspended) {
     return (
       <div ref={statusRef} tabIndex={-1} className="card max-w-3xl mx-auto text-center">
+        {statusIcon}
         <h2 className="font-heading text-2xl font-bold mb-4 text-[var(--color-text)]">账号已停用</h2>
         <p className="text-[var(--color-text-muted)]">你的商家账号已被停用，请联系平台管理员。</p>
         {statusRefresh}
@@ -120,6 +126,7 @@ function MerchantApplyContent() {
   if (isRejected) {
     return (
       <div ref={statusRef} tabIndex={-1} className="card max-w-3xl mx-auto text-center">
+        {statusIcon}
         <h2 className="font-heading text-2xl font-bold mb-4 text-[var(--color-text)]">商家申请未通过</h2>
         <p className="text-[var(--color-text-muted)]">如需进一步处理，请联系平台管理员。</p>
         {statusRefresh}
@@ -177,7 +184,10 @@ function MerchantApplyContent() {
 
   return (
     <div ref={statusRef} tabIndex={-1} className="max-w-3xl mx-auto">
-      <h2 className="font-heading text-2xl font-bold mb-6 text-[var(--color-text)]">商家入驻申请</h2>
+      <div className="mb-6 flex items-center gap-3">
+        <UiSpotIcon name="merchant-shop" size={40} fallbackIcon={Store} />
+        <h2 className="font-heading text-2xl font-bold text-[var(--color-text)]">商家入驻申请</h2>
+      </div>
       {(viewStatus || refreshError || error) && statusRefresh}
       <form onSubmit={handleSubmit} className="card flex flex-col gap-5">
         {error && (

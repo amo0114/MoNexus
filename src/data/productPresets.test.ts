@@ -4,10 +4,10 @@ import { describe, expect, it } from 'vitest'
 import { PRODUCT_IMAGE_PRESETS } from './productPresets'
 
 describe('product image presets', () => {
-  it('lists the eight 3D presets before the four legacy presets, with unique IDs', () => {
+  it('lists the fourteen 3D presets before the four legacy presets, with unique IDs', () => {
     const fresh = PRODUCT_IMAGE_PRESETS.slice(0, -4)
     expect(fresh.every((preset) => preset.style === '3d-fresh')).toBe(true)
-    expect(fresh.slice(0, 8).map((preset) => preset.id))
+    expect(fresh.map((preset) => preset.id))
       .toEqual([
         'network_node',
         'shared_account',
@@ -17,6 +17,12 @@ describe('product image presets', () => {
         'learning_docs',
         'gaming',
         'design_assets',
+        'team_privilege',
+        'general_box',
+        'ai_compute',
+        'cloud_service',
+        'membership',
+        'dev_toolbox',
       ])
     const legacy = PRODUCT_IMAGE_PRESETS.slice(-4)
     expect(legacy.map((preset) => preset.id)).toEqual(['ai_token', 'cloud_license', 'membership_pass', 'dev_tools'])
@@ -27,9 +33,11 @@ describe('product image presets', () => {
     expect(new Set(PRODUCT_IMAGE_PRESETS.map((preset) => preset.id)).size).toBe(PRODUCT_IMAGE_PRESETS.length)
   })
 
-  it('references files in public/assets and keeps new covers under 120 KB', () => {
+  it('references public v3 and legacy files and keeps all 3D covers under 120 KB', () => {
     for (const preset of PRODUCT_IMAGE_PRESETS) {
-      expect(preset.url).toMatch(/^\/assets\/presets\/(?:v\d+(?:\.\d+)*\/)?preset_[a-z0-9_]+\.webp$/)
+      if (preset.style === '3d-fresh') {
+        expect(preset.url).toBe(`/assets/presets/v3/preset_${preset.id}.webp`)
+      }
       const asset = statSync(resolve('public', preset.url.slice(1)))
       expect(asset.isFile()).toBe(true)
       if (preset.style === '3d-fresh') expect(asset.size).toBeLessThan(120_000)

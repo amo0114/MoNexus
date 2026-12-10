@@ -72,6 +72,10 @@ describe('StatusPage / NotFoundPage / ForbiddenPage', () => {
 
     expect(document.title).toBe('页面不存在 · MoNexus')
     expect(screen.getByText('404')).toBeInTheDocument()
+    const icon = screen.getByTestId('ui-spot-icon-empty-search')
+    expect(icon).toHaveAttribute('width', '72')
+    fireEvent.error(icon)
+    expect(screen.getByTestId('ui-spot-icon-fallback-empty-search')).toBeInTheDocument()
     const heading = screen.getByRole('heading', { level: 1, name: '页面不存在' })
     expect(heading).toHaveFocus()
     expect(screen.getByRole('link', { name: '返回商城' })).toHaveAttribute('href', '/')

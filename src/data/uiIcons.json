@@ -60,6 +60,24 @@
       "label": "经营数据",
       "src192": "/assets/ui-icons/v3/192/empty-analytics.webp",
       "src96": "/assets/ui-icons/v3/96/empty-analytics.webp"
+    },
+    {
+      "key": "invite-gift",
+      "label": "邀请有礼",
+      "src192": "/assets/ui-icons/v3/192/invite-gift.webp",
+      "src96": "/assets/ui-icons/v3/96/invite-gift.webp"
+    },
+    {
+      "key": "merchant-shop",
+      "label": "商家入驻",
+      "src192": "/assets/ui-icons/v3/192/merchant-shop.webp",
+      "src96": "/assets/ui-icons/v3/96/merchant-shop.webp"
+    },
+    {
+      "key": "empty-announcements",
+      "label": "暂无公告",
+      "src192": "/assets/ui-icons/v3/192/empty-announcements.webp",
+      "src96": "/assets/ui-icons/v3/96/empty-announcements.webp"
     }
   ]
 }

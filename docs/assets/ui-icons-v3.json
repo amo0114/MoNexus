@@ -207,6 +207,84 @@
           "bytes": 4208
         }
       ]
+    },
+    {
+      "key": "invite-gift",
+      "label": "邀请有礼",
+      "model": "gpt-image-2.6",
+      "source": "invite-gift.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "native-alpha",
+      "sourceSha256": "9fdba0f53a9da178d5968e403b4294e4c4bba62f9960503a920776d6d9b8c34b",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v3/192/invite-gift.webp",
+          "width": 192,
+          "sha256": "43b96143200b7e6dd844c4ff09ae7236ff114d7687c19037ea0a335143c7e86c",
+          "bytes": 10138
+        },
+        {
+          "url": "/assets/ui-icons/v3/96/invite-gift.webp",
+          "width": 96,
+          "sha256": "224ad2cffefd86481cbf5c0db7ae1af0865fa5272fad3c02ad62ebcf3c426f23",
+          "bytes": 4336
+        }
+      ]
+    },
+    {
+      "key": "merchant-shop",
+      "label": "商家入驻",
+      "model": "gpt-image-2.6",
+      "source": "merchant-shop.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "native-alpha",
+      "sourceSha256": "60338a6104c773a541d002c2e6b87d1f8aff38e1e1aa565c4a019a31ae5a5f0d",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v3/192/merchant-shop.webp",
+          "width": 192,
+          "sha256": "f35d24555a548cecd88fdc2ee98492a49e1879e75c67295b697763be6588db26",
+          "bytes": 12668
+        },
+        {
+          "url": "/assets/ui-icons/v3/96/merchant-shop.webp",
+          "width": 96,
+          "sha256": "ef15b5c10d83512b14dbf5354404c1a6a348d0802f07928b5488c4aa378faa42",
+          "bytes": 5312
+        }
+      ]
+    },
+    {
+      "key": "empty-announcements",
+      "label": "暂无公告",
+      "model": "gpt-image-2.6",
+      "source": "empty-announcements.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "native-alpha",
+      "sourceSha256": "a883228a9ec338df9c4c2d74cb8ace1399a6aac406ac2e5a75c3792dcd912f06",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v3/192/empty-announcements.webp",
+          "width": 192,
+          "sha256": "c0fbf7952bbf6a6b39ae8e96a3d6ea4401e8911f5781fe6e4271466fce5f40bf",
+          "bytes": 11416
+        },
+        {
+          "url": "/assets/ui-icons/v3/96/empty-announcements.webp",
+          "width": 96,
+          "sha256": "bfc71aee46924daaef9c9dabbe765f65f02f0acec68ce096cfa149594b267f0f",
+          "bytes": 4858
+        }
+      ]
     }
   ]
 }

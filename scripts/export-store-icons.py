@@ -109,6 +109,9 @@ DEFAULT_UI_LABELS: dict[str, str] = {
     "empty-support": "客服工单",
     "empty-review": "评价反馈",
     "empty-analytics": "经营数据",
+    "invite-gift": "邀请有礼",
+    "merchant-shop": "商家入驻",
+    "empty-announcements": "暂无公告",
 }
 
 DEFAULT_UI_ORDER = [
@@ -122,6 +125,9 @@ DEFAULT_UI_ORDER = [
     "empty-support",
     "empty-review",
     "empty-analytics",
+    "invite-gift",
+    "merchant-shop",
+    "empty-announcements",
 ]
 
 
