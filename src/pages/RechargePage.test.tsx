@@ -803,6 +803,7 @@ describe('RechargePage', () => {
     getRechargeConfig.mockRejectedValue(apiError('RECHARGE_DISABLED', 'disabled', 404))
     renderAt('/recharge')
     expect(await screen.findByTestId('recharge-disabled')).toBeInTheDocument()
+    expect(screen.getByTestId('ui-spot-icon-empty-wallet')).toBeInTheDocument()
   })
 
   it('renders no-provider, failed, and refund states', async () => {
@@ -811,6 +812,7 @@ describe('RechargePage', () => {
     )
     renderAt('/recharge')
     expect(await screen.findByTestId('recharge-no-provider')).toBeInTheDocument()
+    expect(screen.getByTestId('ui-spot-icon-empty-wallet')).toBeInTheDocument()
     expect(screen.getByTestId('recharge-pay')).toBeDisabled()
     cleanup()
 
@@ -1066,6 +1068,14 @@ describe('RechargePage', () => {
     fail = false
     await userEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByTestId('recharge-checkout')).toBeInTheDocument()
+  })
+
+  it('shows the wallet illustration when recharge history is empty', async () => {
+    listRechargeOrders.mockResolvedValueOnce({ items: [], total: 0 })
+
+    renderAt('/recharge?history=1')
+    expect(await screen.findByText('还没有充值记录')).toBeInTheDocument()
+    expect(screen.getByTestId('ui-spot-icon-empty-wallet')).toBeInTheDocument()
   })
 
   it('shows retryable ErrorState instead of empty state when RechargeHistory fails', async () => {

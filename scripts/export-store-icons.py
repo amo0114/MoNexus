@@ -101,6 +101,9 @@ DEFAULT_UI_LABELS: dict[str, str] = {
     "empty-search": "暂无搜索结果",
     "empty-box": "空列表",
     "empty-login": "登录解锁",
+    "empty-notifications": "消息通知",
+    "empty-wallet": "充值钱包",
+    "empty-support": "客服工单",
 }
 
 DEFAULT_UI_ORDER = [
@@ -109,6 +112,9 @@ DEFAULT_UI_ORDER = [
     "empty-search",
     "empty-box",
     "empty-login",
+    "empty-notifications",
+    "empty-wallet",
+    "empty-support",
 ]
 
 

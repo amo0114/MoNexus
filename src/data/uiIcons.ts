@@ -6,6 +6,9 @@ export type UiSpotIconKey =
   | 'empty-search'
   | 'empty-box'
   | 'empty-login'
+  | 'empty-notifications'
+  | 'empty-wallet'
+  | 'empty-support'
 
 export interface UiSpotIconAsset {
   key: string

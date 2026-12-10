@@ -113,6 +113,7 @@ describe('SupportTicketPage: order conversations', () => {
     api.getMyTicket.mockRejectedValueOnce({ response: { status: 404, data: { error: { message: '找不到该工单' } } } })
     const view = renderPage()
     expect(await screen.findByTestId('support-ticket-not-found')).toBeInTheDocument()
+    expect(screen.getByTestId('ui-spot-icon-empty-support')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '返回我的工单' })).toHaveAttribute('href', '/support')
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull()
     view.unmount()

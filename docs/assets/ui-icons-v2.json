@@ -1,0 +1,184 @@
+{
+  "version": "v2",
+  "kind": "ui",
+  "model": "gpt-image-2.6",
+  "cutoutMode": "transparent",
+  "icons": [
+    {
+      "key": "checkin-calendar",
+      "label": "每日签到",
+      "carriedFrom": "/assets/ui-icons/v1/192/checkin-calendar.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v2/192/checkin-calendar.webp",
+          "width": 192,
+          "sha256": "fe6b4318681fb25f2cbc46350f6d915cb2e88e0cb0ca24673fb892f6c9d0a8de",
+          "bytes": 9898
+        },
+        {
+          "url": "/assets/ui-icons/v2/96/checkin-calendar.webp",
+          "width": 96,
+          "sha256": "0931d0cc3715756236a58d8ebd8db3fa63b97fdb72ce3231df481878a07adf00",
+          "bytes": 4384
+        }
+      ]
+    },
+    {
+      "key": "leaderboard-trophy",
+      "label": "积分排行",
+      "carriedFrom": "/assets/ui-icons/v1/192/leaderboard-trophy.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v2/192/leaderboard-trophy.webp",
+          "width": 192,
+          "sha256": "db8803c814a19fe729cb669e6730ac5bf8e559fda6935032277f55f3ddb4c793",
+          "bytes": 12242
+        },
+        {
+          "url": "/assets/ui-icons/v2/96/leaderboard-trophy.webp",
+          "width": 96,
+          "sha256": "b7eb05742b98a6727bdc58bc192cc52c27fc9200e2085c95fc7567ba00db2d39",
+          "bytes": 5154
+        }
+      ]
+    },
+    {
+      "key": "empty-search",
+      "label": "暂无搜索结果",
+      "carriedFrom": "/assets/ui-icons/v1/192/empty-search.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v2/192/empty-search.webp",
+          "width": 192,
+          "sha256": "708f9dbae07a21f566d52a6db806c438c6ca6782cb9f1277ee5924febe48c019",
+          "bytes": 9208
+        },
+        {
+          "url": "/assets/ui-icons/v2/96/empty-search.webp",
+          "width": 96,
+          "sha256": "2cdd3f74296457372ccd1da56d2403a66b982b5b2d792c27e495bc2040073341",
+          "bytes": 4070
+        }
+      ]
+    },
+    {
+      "key": "empty-box",
+      "label": "空列表",
+      "carriedFrom": "/assets/ui-icons/v1/192/empty-box.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v2/192/empty-box.webp",
+          "width": 192,
+          "sha256": "92a4657f7fd6fe539043ae58325722d3cb68c16c60b6a4ca197c3b265e936a62",
+          "bytes": 9132
+        },
+        {
+          "url": "/assets/ui-icons/v2/96/empty-box.webp",
+          "width": 96,
+          "sha256": "874671d67b8edbd79bd73b3e46a16d78d17cccb8d754801225f0c9957ac155d2",
+          "bytes": 4054
+        }
+      ]
+    },
+    {
+      "key": "empty-login",
+      "label": "登录解锁",
+      "carriedFrom": "/assets/ui-icons/v1/192/empty-login.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v2/192/empty-login.webp",
+          "width": 192,
+          "sha256": "f4e6ef02ae93b7b35fc0bf6bde5ceef86033778dd6eaa0ba7c9db5d43990acee",
+          "bytes": 9172
+        },
+        {
+          "url": "/assets/ui-icons/v2/96/empty-login.webp",
+          "width": 96,
+          "sha256": "28e9f15c8bb57c5a6d893359444f30e16e31142a13a96d643a45f6bef24229ae",
+          "bytes": 4148
+        }
+      ]
+    },
+    {
+      "key": "empty-notifications",
+      "label": "消息通知",
+      "model": "gpt-image-2.6",
+      "source": "empty-notifications.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8796,
+      "sourceSha256": "8915bfa521aaab00137df4d0edcc0bba25fdb620e6306e7f780e75f07ab13fe3",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v2/192/empty-notifications.webp",
+          "width": 192,
+          "sha256": "000351b56ba33053d2bc86e66c708aba53b74b04206eeb64ca2bc2ec8ae52191",
+          "bytes": 10158
+        },
+        {
+          "url": "/assets/ui-icons/v2/96/empty-notifications.webp",
+          "width": 96,
+          "sha256": "b4fa748cf5ee19e7dd79a37da123135ad3d67351c60549d214da29f97b8af196",
+          "bytes": 4390
+        }
+      ]
+    },
+    {
+      "key": "empty-wallet",
+      "label": "充值钱包",
+      "model": "gpt-image-2.6",
+      "source": "empty-wallet.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8788,
+      "sourceSha256": "d6670586a1d2e31e7f7ea8ecf4f7f0b186a904e37aab1748964a4e6726458751",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v2/192/empty-wallet.webp",
+          "width": 192,
+          "sha256": "c0ee805530e7f1e4d270c8fe94af1c533ee9690f87ec2e9f3013ad3a0fd8fe28",
+          "bytes": 8550
+        },
+        {
+          "url": "/assets/ui-icons/v2/96/empty-wallet.webp",
+          "width": 96,
+          "sha256": "d143819f3ee66904b36f34a61073d387403577a203c4fc89e9cc119ad6be3405",
+          "bytes": 3848
+        }
+      ]
+    },
+    {
+      "key": "empty-support",
+      "label": "客服工单",
+      "model": "gpt-image-2.6",
+      "source": "empty-support.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.878,
+      "sourceSha256": "fcfccd19f835db1fcd20fb5591cc6a00975a7dd5f95a9dd7e22fb1393333df72",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v2/192/empty-support.webp",
+          "width": 192,
+          "sha256": "bb558fdcc29dfc2fbc6ae891a75e4a882a3ff644584e55e754f8fd1840982eb5",
+          "bytes": 11544
+        },
+        {
+          "url": "/assets/ui-icons/v2/96/empty-support.webp",
+          "width": 96,
+          "sha256": "208bbbb31c072befdeb618a0c5e92a2a56979fb1396bfc744f9aea21b27fdfff",
+          "bytes": 5112
+        }
+      ]
+    }
+  ]
+}

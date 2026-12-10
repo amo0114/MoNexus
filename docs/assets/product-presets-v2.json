@@ -1,0 +1,118 @@
+{
+  "version": "v2",
+  "model": "gpt-image-2.6",
+  "presets": [
+    {
+      "id": "network_node",
+      "source": "network_node.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "34d530f980f2774eb410482783c405455e40a601fb22fa6fe187f0da202f133d",
+      "url": "/assets/presets/v2/preset_network_node.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 32490,
+      "sha256": "c895b636af1764e576f2fc60730524eedb055356a746c9f050508995a1e97f69"
+    },
+    {
+      "id": "shared_account",
+      "source": "shared_account.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "79cbf4f91b8c3f0177194400f68fb09a5e74790b34399c761e169db5dda8dfb0",
+      "url": "/assets/presets/v2/preset_shared_account.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 24408,
+      "sha256": "fefa98be84d91be003d5918a894a489418edb7dd700797f33814a666daa7429b"
+    },
+    {
+      "id": "recharge_card",
+      "source": "recharge_card.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "3e3aa1343448b32ee5b3d9a3ac6f87c5ab37b9e056a9ab07ef242446c75d4d27",
+      "url": "/assets/presets/v2/preset_recharge_card.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 36638,
+      "sha256": "adbab539789e7fd6f049bffb918197a4b5a32fa9652e0ca79964410f44edb366"
+    },
+    {
+      "id": "invite_code",
+      "source": "invite_code.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "3c0b615d31f1fa2b46e5fa30b147b009ec7a5c7eac3f147c1800a78895749bb2",
+      "url": "/assets/presets/v2/preset_invite_code.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 32486,
+      "sha256": "743af05723cbd8ba381072f988d12967e719baf2e7b82ebcd3d045c28bce598e"
+    },
+    {
+      "id": "api_quota",
+      "source": "api_quota.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "0f07b80bb779da073eff6323df98d127112336eae2a88b5d7da8a8d832e27a2a",
+      "url": "/assets/presets/v2/preset_api_quota.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 28774,
+      "sha256": "80a02e51b6d01c1c8263d30c9d3f06f6a702e772dda175b794b56e8b2bfd7240"
+    },
+    {
+      "id": "learning_docs",
+      "source": "learning_docs.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "4bd6ebf965b24c58845f01ac9893b20fe1c860fcc762e8e92d8de235c4158ebf",
+      "url": "/assets/presets/v2/preset_learning_docs.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 36526,
+      "sha256": "41892cf41d2869eb83d418282bf42d47322a97b3419b59d726acc9d66863ec74"
+    },
+    {
+      "id": "gaming",
+      "source": "gaming.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "30b70cbc8601bafd0ca4f1419698b701db46294c5ddd56a90044a85a9f85fe93",
+      "url": "/assets/presets/v2/preset_gaming.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 28850,
+      "sha256": "c8ea5bc9c389190e99f010cd84c7962668aa9df4f51e25a1e54a9594a1a4fcab"
+    },
+    {
+      "id": "design_assets",
+      "source": "design_assets.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "602d55ec5277ee54949aa92612707ddeccdc52878fccc056d407b0877cb625e6",
+      "url": "/assets/presets/v2/preset_design_assets.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 34878,
+      "sha256": "15f29674bd86725d31f9a6e2ff2939ea34e1392afe64cde23d562c7a5627c442"
+    }
+  ]
+}

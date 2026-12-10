@@ -1,8 +1,8 @@
 // CategoryCoverField — category default-cover upload/preview/replace/remove
 // widget (SPEC-CMI-UX-001 §5.4; D-UX-10/11/13; AC-UX-009/012/014/016/017).
 //
-// The admin picks a cover by choosing a local image — never by typing a
-// storage path or CDN URL. The upload response `{ key, url }` is used for an
+// The admin picks a cover by choosing a local image or a built-in preset.
+// The upload response `{ key, url }` is used for an
 // immediate preview (SafeImage) while the objectKey becomes the write/confirm
 // trust anchor (D-UX-13); the client URL is display-only.
 //
@@ -12,9 +12,10 @@
 //   local error; keyboard + label + busy + error wiring is accessible.
 
 import { useRef, useState } from 'react'
-import { Loader2, RefreshCw, Trash2, Upload } from 'lucide-react'
+import { Loader2, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react'
 import { getApiErrorMessage } from '../../api/error'
 import { uploadImage } from '../../api/uploads'
+import { PRODUCT_IMAGE_PRESETS, type ProductImagePreset } from '../../data/productPresets'
 import type { PlatformMediaRef } from '../../types/catalog'
 import SafeImage from '../ui/SafeImage'
 
@@ -23,7 +24,7 @@ interface CategoryCoverFieldProps {
   existingUrl: string | null
   /** Current form-draft cover ref (null = removed, undefined = untouched). */
   value: PlatformMediaRef | null | undefined
-  /** Reports the draft ref whenever the user uploads/removes a cover. */
+  /** Reports the draft ref whenever the user uploads, selects, or removes a cover. */
   onChange: (ref: PlatformMediaRef | null) => void
   disabled?: boolean
   /** True for new-category (active) form — cover is mandatory. */
@@ -45,6 +46,7 @@ export default function CategoryCoverField({
   const [uploading, setUploading] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [draftPreviewUrl, setDraftPreviewUrl] = useState<string | null>(null)
+  const [showPresets, setShowPresets] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const previewUrl =
@@ -56,8 +58,9 @@ export default function CategoryCoverField({
           ? null
           : existingUrl
 
-  const hasCover = previewUrl != null
+  const busy = disabled || uploading
   const helpId = `${testId}-help`
+  const presetsId = `${testId}-presets`
   const actionErrorId = `${testId}-action-error`
   const formErrorId = `${testId}-form-error`
   const describedBy = [helpId, actionError ? actionErrorId : null, error ? formErrorId : null]
@@ -84,57 +87,83 @@ export default function CategoryCoverField({
     onChange(null)
   }
 
+  function applyPreset(preset: ProductImagePreset) {
+    setDraftPreviewUrl(null)
+    setActionError(null)
+    onChange({ kind: 'static', path: preset.url })
+  }
+
   return (
     <div data-testid={testId}>
       <label htmlFor={`${testId}-file`} className="block text-sm font-semibold mb-1">
         默认封面{required ? ' *' : ''}
       </label>
 
-      {hasCover ? (
-        <div className="flex items-start gap-3">
+      <div className={previewUrl
+        ? 'flex items-start gap-3'
+        : 'flex items-center justify-center rounded-lg border border-dashed border-[var(--color-border)] p-4'}>
+        {previewUrl && (
           <SafeImage
-            src={previewUrl!}
+            src={previewUrl}
             alt="分类默认封面预览"
             className="w-24 h-24 object-cover rounded-lg border border-[var(--color-border)] shrink-0"
             data-testid={`${testId}-preview`}
           />
-          <div className="flex flex-col gap-2">
-            <button
-              type="button"
-              className="btn-secondary inline-flex items-center gap-2 text-sm w-fit"
-              disabled={disabled || uploading}
-              aria-busy={uploading}
-              aria-describedby={describedBy}
-              onClick={() => fileInputRef.current?.click()}
-            >
-              {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <RefreshCw className="w-4 h-4" />}
-              {uploading ? '上传中…' : '替换图片'}
-            </button>
-            <button
-              type="button"
-              className="btn-secondary inline-flex items-center gap-2 text-sm w-fit"
-              disabled={disabled || uploading}
-              onClick={handleRemove}
-            >
-              <Trash2 className="w-4 h-4" /> 移除封面
-            </button>
-          </div>
-        </div>
-      ) : (
-        <div className="rounded-lg border border-dashed border-[var(--color-border)] p-4 flex flex-col items-center gap-2">
+        )}
+        <div className="flex flex-wrap gap-2">
           <button
             type="button"
             className="btn-secondary inline-flex items-center gap-2 text-sm"
-            disabled={disabled || uploading}
+            disabled={busy}
             aria-busy={uploading}
             aria-describedby={describedBy}
             onClick={() => fileInputRef.current?.click()}
           >
-            {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />}
-            {uploading ? '上传中…' : '上传图片'}
+            {uploading ? <Loader2 className="w-4 h-4 animate-spin" /> : previewUrl ? <RefreshCw className="w-4 h-4" /> : <Upload className="w-4 h-4" />}
+            {uploading ? '上传中…' : previewUrl ? '替换图片' : '上传图片'}
           </button>
+          <button
+            type="button"
+            className="btn-secondary inline-flex items-center gap-2 text-sm aria-expanded:border-[var(--color-primary)] aria-expanded:bg-[var(--color-primary-tint)]"
+            disabled={busy}
+            aria-expanded={showPresets}
+            aria-controls={presetsId}
+            onClick={() => setShowPresets((open) => !open)}
+          >
+            <Sparkles className="w-4 h-4 text-[var(--color-primary)]" /> 推荐预设
+          </button>
+          {previewUrl && (
+            <button
+              type="button"
+              className="btn-secondary inline-flex items-center gap-2 text-sm"
+              disabled={busy}
+              onClick={handleRemove}
+            >
+              <Trash2 className="w-4 h-4" /> 移除封面
+            </button>
+          )}
         </div>
-      )}
+      </div>
+
+      <div id={presetsId} hidden={!showPresets}>
+        {showPresets && (
+          <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4">
+            {PRODUCT_IMAGE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                onClick={() => applyPreset(preset)}
+                disabled={busy}
+                aria-pressed={previewUrl === preset.url}
+                className="min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1 text-left hover:border-[var(--color-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] aria-pressed:border-[var(--color-primary)] aria-pressed:bg-[var(--color-primary-tint)]"
+              >
+                <img src={preset.url} alt="" loading="lazy" className="aspect-square w-full rounded-md object-cover" />
+                <span className="mt-1 block truncate text-xs font-semibold text-[var(--color-text)]">{preset.label}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
 
       <p id={helpId} className="text-xs text-[var(--color-text-muted)] mt-2">PNG / JPEG / WebP / GIF，最大 5MB</p>
 
@@ -144,7 +173,7 @@ export default function CategoryCoverField({
         type="file"
         className="hidden"
         accept="image/png,image/jpeg,image/webp,image/gif"
-        disabled={disabled || uploading}
+        disabled={busy}
         aria-busy={uploading}
         aria-invalid={Boolean(actionError || error)}
         aria-describedby={describedBy}

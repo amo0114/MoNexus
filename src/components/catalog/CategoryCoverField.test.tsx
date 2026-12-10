@@ -103,6 +103,41 @@ describe('CategoryCoverField — upload / replace / remove', () => {
   })
 })
 
+describe('CategoryCoverField — recommended presets', () => {
+  it('opens the shared preset grid and reports a static cover ref', () => {
+    const onChange = vi.fn()
+    render(<CategoryCoverField existingUrl={null} value={undefined} onChange={onChange} testId="cover" />)
+
+    const toggle = screen.getByRole('button', { name: '推荐预设' })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: '开发者与工具箱' })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '网络节点' }))
+    expect(onChange).toHaveBeenCalledWith({
+      kind: 'static',
+      path: expect.stringMatching(/^\/assets\/presets\/v[\d.]+\/preset_network_node\.webp$/),
+    })
+    fireEvent.click(toggle)
+    expect(screen.queryByRole('button', { name: '网络节点' })).not.toBeInTheDocument()
+  })
+
+  it('replaces the preview and marks the selected preset', () => {
+    render(<Harness existingUrl="/assets/category/network.webp" />)
+
+    fireEvent.click(screen.getByRole('button', { name: '推荐预设' }))
+    const preset = screen.getByRole('button', { name: '游戏娱乐' })
+    fireEvent.click(preset)
+
+    expect(screen.getByTestId('cover-preview')).toHaveAttribute(
+      'src',
+      expect.stringMatching(/^\/assets\/presets\/v[\d.]+\/preset_gaming\.webp$/),
+    )
+    expect(preset).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('button', { name: '替换图片' })).toBeInTheDocument()
+  })
+})
+
 describe('CategoryCoverField — a11y (AC-UX-017)', () => {
   it('exposes a labelled, keyboard-operable file input with busy/error wiring', async () => {
     mockedUpload.mockImplementation(() => new Promise(() => {})) // never resolves → busy
@@ -121,6 +156,7 @@ describe('CategoryCoverField — a11y (AC-UX-017)', () => {
     fireEvent.change(fileInput, { target: { files: [makeFile()] } })
     await waitFor(() => expect(fileInput).toHaveAttribute('aria-busy', 'true'))
     expect(trigger).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByRole('button', { name: '推荐预设' })).toBeDisabled()
   })
 
   it('renders a form-level error with role=alert (AC-UX-012)', () => {

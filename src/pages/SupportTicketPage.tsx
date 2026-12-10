@@ -182,6 +182,7 @@ export default function SupportTicketPage() {
       <div className="card max-w-3xl mx-auto" data-testid="support-ticket-not-found">
         <EmptyState
           icon={Headset}
+          spotIcon="empty-support"
           title="工单不存在或无权查看"
           description={activeError.message}
           action={<Link to="/support" className="btn-secondary btn-sm">返回我的工单</Link>}
