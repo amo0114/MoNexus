@@ -259,12 +259,12 @@ export default function NotificationsPage() {
           ))}
         </ul>
       ) : loadError === 'disabled' ? (
-        <EmptyState icon={BellOff} title="消息通知暂未开启" description="平台开启后，订单与系统消息会出现在这里" />
+        <EmptyState icon={BellOff} spotIcon="empty-notifications" title="消息通知暂未开启" description="平台开启后，订单与系统消息会出现在这里" />
       ) : loadError === 'failed' ? (
         <ErrorState title="消息加载失败" description="请检查网络后重试" onRetry={() => void load()} testId="notifications-error" />
       ) : items.length === 0 ? (
         <div data-testid="notifications-empty">
-          <EmptyState icon={Inbox} title="暂无消息" description="订单进度与系统通知会第一时间出现在这里" />
+          <EmptyState icon={Inbox} spotIcon="empty-notifications" title="暂无消息" description="订单进度与系统通知会第一时间出现在这里" />
         </div>
       ) : (
         <ul className="space-y-3" data-testid="notifications-list">

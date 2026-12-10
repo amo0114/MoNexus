@@ -66,4 +66,31 @@ describe('CategorySlidingNav', () => {
     fireEvent.keyDown(accountsBtn, { key: 'ArrowLeft' })
     expect(onSelect).toHaveBeenCalledWith('全部')
   })
+
+  it('renders resolved 3D category icons for "全部", seed codes, and explicit iconKeys while keeping button names accessible', () => {
+    render(
+      <CategorySlidingNav
+        categories={['全部', 'network-node', 'custom-ai', 'custom-other']}
+        activeCategory="全部"
+        onSelectCategory={vi.fn()}
+        getCategoryLabel={(cat) => ({
+          '全部': '全部',
+          'network-node': '网络节点',
+          'custom-ai': 'AI 算力',
+          'custom-other': '其他服务',
+        }[cat] ?? cat)}
+        getCategoryIconKey={(cat) => (cat === 'custom-ai' ? 'ai-compute' : null)}
+      />
+    )
+
+    expect(screen.getByRole('button', { name: '全部' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '网络节点' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'AI 算力' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '其他服务' })).toBeInTheDocument()
+
+    expect(screen.getByTestId('category-icon-img-all')).toBeInTheDocument()
+    expect(screen.getByTestId('category-icon-img-network-node')).toBeInTheDocument()
+    expect(screen.getByTestId('category-icon-img-ai-compute')).toBeInTheDocument()
+    expect(screen.getByTestId('category-icon-fallback')).toBeInTheDocument()
+  })
 })

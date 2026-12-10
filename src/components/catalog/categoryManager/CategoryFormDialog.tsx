@@ -1,21 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import {
-  Book,
-  FolderTree,
-  Gamepad2,
-  Gem,
-  Loader2,
-  Network,
-  Package,
-  Sparkles,
-} from 'lucide-react'
+import { Loader2 } from 'lucide-react'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../ui/Dialog'
 import {
   CATEGORY_CODE_PATTERN,
   type CategoryAdminDto,
   type PlatformMediaRef,
 } from '../../../types/catalog'
+import {
+  CATEGORY_3D_ICON_OPTIONS,
+  LEGACY_LUCIDE_ICON_PRESETS,
+} from '../../../data/categoryIcons'
 import CategoryCoverField from '../CategoryCoverField'
+import CategoryIcon from '../CategoryIcon'
 import type { CategoryFormState } from './types'
 
 /**
@@ -32,16 +28,10 @@ function slugifyCategoryCode(label: string): string {
   return CATEGORY_CODE_PATTERN.test(slug) ? slug : ''
 }
 
-/** Small icon picker for category.iconKey (D-UX-17, §6.3). */
-const CATEGORY_ICON_PRESETS = [
-  { key: 'network', label: '网络', Icon: Network },
-  { key: 'folder-tree', label: '文件夹', Icon: FolderTree },
-  { key: 'book', label: '资料', Icon: Book },
-  { key: 'gamepad2', label: '游戏', Icon: Gamepad2 },
-  { key: 'gem', label: '账号', Icon: Gem },
-  { key: 'sparkles', label: '精选', Icon: Sparkles },
-  { key: 'package', label: '通用', Icon: Package },
-] as const
+const KNOWN_ICON_KEYS = new Set<string>([
+  ...CATEGORY_3D_ICON_OPTIONS.map((item) => item.key),
+  ...LEGACY_LUCIDE_ICON_PRESETS.map((item) => item.key),
+])
 
 const EMPTY_CATEGORY_FORM: CategoryFormState = {
   code: '',
@@ -285,29 +275,74 @@ export default function CategoryFormDialog({
                 {errors.code && <p role="alert" className="text-xs text-[var(--color-danger)] mt-1">{errors.code}</p>}
               </div>
               <div>
-                <span className="block text-sm font-semibold mb-1">分类图标</span>
-                <div className="flex flex-wrap gap-2">
-                  {CATEGORY_ICON_PRESETS.map(({ key, label, Icon }) => (
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <span className="block text-sm font-semibold">分类图标</span>
+                  {form.iconKey && (
                     <button
-                      key={key}
                       type="button"
-                      aria-pressed={form.iconKey === key}
-                      data-testid={`category-icon-${key}`}
-                      className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs ${
-                        form.iconKey === key
-                          ? 'border-[var(--color-primary)] text-[var(--color-primary)] bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)]'
-                          : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[color-mix(in_srgb,var(--color-primary)_40%,transparent)]'
-                      }`}
-                      onClick={() => setForm((f) => ({ ...f, iconKey: key }))}
+                      data-testid="category-icon-clear"
+                      className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-primary)] cursor-pointer"
+                      onClick={() => setForm((f) => ({ ...f, iconKey: '' }))}
                       disabled={busy}
                     >
-                      <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                      {label}
+                      恢复默认
                     </button>
-                  ))}
+                  )}
                 </div>
-                {form.iconKey && !CATEGORY_ICON_PRESETS.some(p => p.key === form.iconKey) && (
-                  <p className="text-xs text-[var(--color-text-muted)] mt-1 font-mono">
+                <p className="text-xs text-[var(--color-text-muted)] mb-2">
+                  3D 彩色图标（前台商城分类栏优先展示）
+                </p>
+                <div className="flex flex-wrap gap-2 mb-3">
+                  {CATEGORY_3D_ICON_OPTIONS.map(({ key, label }) => {
+                    const selected = form.iconKey === key
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={selected}
+                        data-testid={`category-icon-${key}`}
+                        className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[var(--color-primary)] text-[var(--color-primary)] bg-[var(--color-primary-tint)] font-semibold'
+                            : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
+                        }`}
+                        onClick={() => setForm((f) => ({ ...f, iconKey: selected ? '' : key }))}
+                        disabled={busy}
+                      >
+                        <CategoryIcon iconKey={key} size="md" />
+                        {label}
+                      </button>
+                    )
+                  })}
+                </div>
+                <p className="text-xs text-[var(--color-text-muted)] mb-1.5">
+                  线性图标（兼容旧键）
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {LEGACY_LUCIDE_ICON_PRESETS.map(({ key, label, Icon }) => {
+                    const selected = form.iconKey === key
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        aria-pressed={selected}
+                        data-testid={`category-icon-${key}`}
+                        className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1.5 text-xs transition-colors cursor-pointer ${
+                          selected
+                            ? 'border-[var(--color-primary)] text-[var(--color-primary)] bg-[var(--color-primary-tint)] font-semibold'
+                            : 'border-[var(--color-border)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
+                        }`}
+                        onClick={() => setForm((f) => ({ ...f, iconKey: selected ? '' : key }))}
+                        disabled={busy}
+                      >
+                        <Icon className="w-3.5 h-3.5" aria-hidden="true" />
+                        {label}
+                      </button>
+                    )
+                  })}
+                </div>
+                {form.iconKey && !KNOWN_ICON_KEYS.has(form.iconKey) && (
+                  <p className="text-xs text-[var(--color-text-muted)] mt-1.5 font-mono">
                     图标键：{form.iconKey}
                   </p>
                 )}

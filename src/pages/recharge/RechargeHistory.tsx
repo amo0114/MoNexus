@@ -97,7 +97,7 @@ export default function RechargeHistory() {
       ) : error ? (
         <ErrorState title="加载充值记录失败" description={error} onRetry={() => void load()} testId="recharge-history-error" />
       ) : items.length === 0 ? (
-        <EmptyState compact icon={Wallet} title="还没有充值记录" description="现金充值记录与商品订单分开保存。" />
+        <EmptyState compact icon={Wallet} spotIcon="empty-wallet" title="还没有充值记录" description="现金充值记录与商品订单分开保存。" />
       ) : (
         <div className="space-y-3">
           {items.map((order) => (

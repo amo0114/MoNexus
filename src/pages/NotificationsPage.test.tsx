@@ -129,6 +129,7 @@ describe('NotificationsPage loading, error and append recovery', () => {
     )
 
     await screen.findByText('消息通知暂未开启')
+    expect(screen.getByTestId('ui-spot-icon-empty-notifications')).toBeInTheDocument()
     expect(screen.queryByTestId('notifications-error')).not.toBeInTheDocument()
   })
 

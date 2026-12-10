@@ -1,0 +1,56 @@
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import { Bell, Headset, Trophy, Wallet } from 'lucide-react'
+import UiSpotIcon from './UiSpotIcon'
+import { UI_ICON_MANIFEST } from '../../data/uiIcons'
+
+describe('UiSpotIcon & uiIcons manifest', () => {
+  it('exports the eight UI spot icons with both versioned WebP sizes', () => {
+    const keys = UI_ICON_MANIFEST.icons.map((i) => i.key)
+    expect(keys).toEqual([
+      'checkin-calendar',
+      'leaderboard-trophy',
+      'empty-search',
+      'empty-box',
+      'empty-login',
+      'empty-notifications',
+      'empty-wallet',
+      'empty-support',
+    ])
+    for (const item of UI_ICON_MANIFEST.icons) {
+      expect(item.src192).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/192\/[a-z0-9-]+\.webp$/)
+      expect(item.src96).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/96\/[a-z0-9-]+\.webp$/)
+      for (const src of [item.src96, item.src192]) {
+        expect(existsSync(resolve('public', src.slice(1)))).toBe(true)
+      }
+    }
+  })
+
+  it('renders transparent 3D spot icon and falls back cleanly on image load error', () => {
+    render(<UiSpotIcon name="leaderboard-trophy" size={48} fallbackIcon={Trophy} />)
+
+    const img = screen.getByTestId('ui-spot-icon-leaderboard-trophy')
+    expect(img).toHaveAttribute('src', `/assets/ui-icons/${UI_ICON_MANIFEST.version}/192/leaderboard-trophy.webp`)
+
+    fireEvent.error(img)
+    expect(screen.queryByTestId('ui-spot-icon-leaderboard-trophy')).not.toBeInTheDocument()
+    expect(screen.getByTestId('ui-spot-icon-fallback-leaderboard-trophy')).toBeInTheDocument()
+  })
+
+  it.each([
+    { name: 'empty-notifications', fallback: Bell },
+    { name: 'empty-wallet', fallback: Wallet },
+    { name: 'empty-support', fallback: Headset },
+  ] as const)('renders responsive sources and fallback for $name', ({ name, fallback }) => {
+    render(<UiSpotIcon name={name} size={36} fallbackIcon={fallback} />)
+
+    const prefix = `/assets/ui-icons/${UI_ICON_MANIFEST.version}`
+    const img = screen.getByTestId(`ui-spot-icon-${name}`)
+    expect(img).toHaveAttribute('src', `${prefix}/96/${name}.webp`)
+    expect(img).toHaveAttribute('srcset', `${prefix}/96/${name}.webp 96w, ${prefix}/192/${name}.webp 192w`)
+    fireEvent.error(img)
+    expect(screen.getByTestId(`ui-spot-icon-fallback-${name}`)).toBeInTheDocument()
+  })
+})

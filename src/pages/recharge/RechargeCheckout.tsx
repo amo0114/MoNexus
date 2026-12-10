@@ -379,7 +379,7 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
   if (bootState === 'disabled') {
     return (
       <div className="card" data-testid="recharge-disabled">
-        <EmptyState icon={Wallet} title="充值暂未开放" description="当前环境未启用充值，请稍后再试。" />
+        <EmptyState icon={Wallet} spotIcon="empty-wallet" title="充值暂未开放" description="当前环境未启用充值，请稍后再试。" />
       </div>
     )
   }
@@ -506,7 +506,7 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
           {maintenance && <p data-testid="recharge-maintenance" role="status" className="mb-3 text-sm text-[var(--color-warning-accent)]">小额扫码支付维护中</p>}
           {noProvider && !maintenance ? (
             <div data-testid="recharge-no-provider">
-              <EmptyState compact icon={Wallet} title="暂无可用支付方式" description="当前币种没有已启用的支付渠道。" />
+              <EmptyState compact icon={Wallet} spotIcon="empty-wallet" title="暂无可用支付方式" description="当前币种没有已启用的支付渠道。" />
             </div>
           ) : !noProvider && <>
             <div className="grid gap-2 sm:grid-cols-3">

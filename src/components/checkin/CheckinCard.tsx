@@ -3,6 +3,7 @@ import { CalendarCheck, CalendarDays, Check, ChevronDown, Flame, Gift, Plus } fr
 import { hasStreakDetails, type CheckinStatus } from '../../api/checkin'
 import ConfirmDialog from '../ui/ConfirmDialog'
 import PointCoin from '../ui/PointCoin'
+import UiSpotIcon from '../ui/UiSpotIcon'
 import type { useCheckin } from '../../hooks/useCheckin'
 import CheckinHeatmapWall from './CheckinHeatmap'
 
@@ -375,9 +376,12 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
         <div className="flex items-start justify-between gap-3">
           <div className="min-w-0">
             <h3 className="font-heading font-bold text-base sm:text-lg text-[var(--color-text)] flex items-center gap-2">
-              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] text-[var(--color-warning)]">
-                <Flame className="w-4 h-4" />
-              </span>
+              <UiSpotIcon
+                name="checkin-calendar"
+                size={32}
+                fallbackIcon={Flame}
+                fallbackClassName="rounded-lg bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] text-[var(--color-warning)]"
+              />
               <span className="truncate">{streakHint(status)}</span>
             </h3>
             <p className="text-xs text-[var(--color-text-muted)] mt-1">

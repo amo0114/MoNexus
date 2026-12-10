@@ -1,6 +1,7 @@
 import { useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { Loader2, Sparkles, Star, Trash2, Upload } from 'lucide-react'
 import { uploadImage, UploadError } from '../../api/uploads'
+import { PRODUCT_IMAGE_PRESETS, type ProductImagePreset } from '../../data/productPresets'
 import { useAppStore } from '../../stores/appStore'
 import { fileToObjectUrl } from '../../utils/cropImage'
 import ImageCropDialog from '../ui/ImageCropDialog'
@@ -8,32 +9,7 @@ import SafeImage from '../ui/SafeImage'
 
 const MAX_IMAGES = 6
 
-export const PRODUCT_IMAGE_PRESETS = [
-  {
-    id: 'ai_token',
-    label: 'AI 算力与模型',
-    url: '/assets/presets/preset_ai_token.webp',
-    description: 'AI 模型调用与算力抽象科技背景',
-  },
-  {
-    id: 'cloud_license',
-    label: '云原生与架构',
-    url: '/assets/presets/preset_cloud_license.webp',
-    description: '云原生部署与软件架构概念背景',
-  },
-  {
-    id: 'membership_pass',
-    label: '数字会员与权益',
-    url: '/assets/presets/preset_membership_pass.webp',
-    description: '数字会员与社群权益概念背景',
-  },
-  {
-    id: 'dev_tools',
-    label: '开发者与工具箱',
-    url: '/assets/presets/preset_dev_tools.webp',
-    description: '开发者代码与工具箱概念背景',
-  },
-] as const
+export { PRODUCT_IMAGE_PRESETS } from '../../data/productPresets'
 
 type PendingCrop = {
   src: string
@@ -94,7 +70,7 @@ export default function ProductImageUploader({
   const [pending, setPending] = useState<PendingCrop | null>(null)
   const [showPresets, setShowPresets] = useState(false)
 
-  function applyPreset(preset: typeof PRODUCT_IMAGE_PRESETS[number]) {
+  function applyPreset(preset: ProductImagePreset) {
     if (disabled || uploading) return
     if (images.length >= MAX_IMAGES) {
       showToast(`最多上传 ${MAX_IMAGES} 张图片`, 'error')
@@ -329,7 +305,7 @@ export default function ProductImageUploader({
               : ''
           }`}
           data-testid="product-image-presets-toggle"
-          title="选择官方推荐的 4:3 概念背景素材"
+          aria-expanded={showPresets}
         >
           <Sparkles className="w-4 h-4 text-[var(--color-primary)]" /> 推荐预设
         </button>
@@ -348,16 +324,7 @@ export default function ProductImageUploader({
           className="mt-3 p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] space-y-2.5"
           data-testid="product-image-presets-panel"
         >
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold text-[var(--color-text)] flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-[var(--color-primary)]" />
-              推荐视觉预设（点击直接选用为商品图片）
-            </span>
-            <span className="text-[10px] text-[var(--color-text-muted)] font-mono">
-              4:3 WebP · &lt;150KB
-            </span>
-          </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
             {PRODUCT_IMAGE_PRESETS.map((preset) => (
               <button
                 key={preset.id}
@@ -370,13 +337,13 @@ export default function ProductImageUploader({
                 <div className="aspect-[4/3] w-full rounded-lg overflow-hidden relative bg-[var(--color-surface)] mb-1.5 border border-[var(--color-border)]">
                   <img
                     src={preset.url}
-                    alt={preset.label}
+                    alt=""
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                     loading="lazy"
                   />
                 </div>
-                <div className="font-bold text-xs text-[var(--color-text)] truncate">{preset.label}</div>
-                <div className="text-[10px] text-[var(--color-text-muted)] truncate">{preset.description}</div>
+                <span className="w-full truncate font-bold text-xs text-[var(--color-text)]">{preset.label}</span>
+                <span className="w-full truncate text-[10px] text-[var(--color-text-muted)]">{preset.description}</span>
               </button>
             ))}
           </div>

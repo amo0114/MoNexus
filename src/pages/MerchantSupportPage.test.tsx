@@ -108,6 +108,7 @@ describe('MerchantSupportPage', () => {
       resolveClosed({ items: [], total: 0, page: 1, pageSize: 20 })
     })
     expect(await screen.findByText('没有符合条件的会话')).toBeInTheDocument()
+    expect(screen.getByTestId('ui-spot-icon-empty-support')).toBeInTheDocument()
   })
 
   it('ignores a late reply response from ticket A after switching to ticket B so actions still target B', async () => {
