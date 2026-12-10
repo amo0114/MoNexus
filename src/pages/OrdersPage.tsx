@@ -414,6 +414,7 @@ export default function OrdersPage() {
         <div className="card p-6">
           <EmptyState
             icon={ShoppingBag}
+            spotIcon={searchQuery ? 'empty-search' : 'empty-box'}
             title={
               searchQuery
                 ? '未找到匹配的订单'

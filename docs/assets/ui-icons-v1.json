@@ -1,0 +1,143 @@
+{
+  "version": "v1",
+  "kind": "ui",
+  "model": "gpt-image-2.6",
+  "cutoutMode": "transparent",
+  "icons": [
+    {
+      "key": "checkin-calendar",
+      "label": "每日签到",
+      "model": "gpt-image-2.6",
+      "source": "checkin-calendar.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.9003,
+      "sourceSha256": "2f2d314bcfefadeb55b2d4b378e62e824f9eb09393ecec1e24635ad0b052a18b",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v1/192/checkin-calendar.webp",
+          "width": 192,
+          "sha256": "facd1d0b3625ff660ba8084a81de7342b5482826bb7b7f1bf12ee91b0a762a7e",
+          "bytes": 10190
+        },
+        {
+          "url": "/assets/ui-icons/v1/96/checkin-calendar.webp",
+          "width": 96,
+          "sha256": "da52cb0cce1cc896a151a7602273d83cfc531b5012d8ee4606134bdd68497159",
+          "bytes": 4514
+        }
+      ]
+    },
+    {
+      "key": "leaderboard-trophy",
+      "label": "积分排行",
+      "model": "gpt-image-2.6",
+      "source": "leaderboard-trophy.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8979,
+      "sourceSha256": "e86622d4e06a1f300de723ac26e8d881fd9a2c6a4aff39e37ceb1b0c8506650a",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v1/192/leaderboard-trophy.webp",
+          "width": 192,
+          "sha256": "4fefdd82c8ec6d12f8362fb15f4bf329bb3b042cde12b4e1114f45b193c94c91",
+          "bytes": 12332
+        },
+        {
+          "url": "/assets/ui-icons/v1/96/leaderboard-trophy.webp",
+          "width": 96,
+          "sha256": "633232b69ecff915060731cf4f373fefaf79c7229b8b7a13b66169fce2260a21",
+          "bytes": 5220
+        }
+      ]
+    },
+    {
+      "key": "empty-search",
+      "label": "暂无搜索结果",
+      "model": "gpt-image-2.6",
+      "source": "empty-search.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8788,
+      "sourceSha256": "1b425cab59c7a51679a0f4532d82e3f9e818e37c9d11c5ae309d7580f5b3c6b5",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v1/192/empty-search.webp",
+          "width": 192,
+          "sha256": "39e959c62ec8f5c17782a6f57965f8f215e679cd8e6d4e79caf03a12c17a007a",
+          "bytes": 9204
+        },
+        {
+          "url": "/assets/ui-icons/v1/96/empty-search.webp",
+          "width": 96,
+          "sha256": "480d24f0bd24991582ae70bd028dbf796a3709926eb4a912dc55c34d2c56504f",
+          "bytes": 4072
+        }
+      ]
+    },
+    {
+      "key": "empty-box",
+      "label": "空列表",
+      "model": "gpt-image-2.6",
+      "source": "empty-box.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8876,
+      "sourceSha256": "963bbb283729eb173edfbe1d109eb6196b03b254e595bbb33c8eb800af76d63c",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v1/192/empty-box.webp",
+          "width": 192,
+          "sha256": "c5faa09c1d0d14750f651a644328fd52548bc3f842c98a072f06926f06c86512",
+          "bytes": 9196
+        },
+        {
+          "url": "/assets/ui-icons/v1/96/empty-box.webp",
+          "width": 96,
+          "sha256": "5ae05e670b2356fc65b18e0cb51ad076f8551658e255d550a85ed47f3e4a5386",
+          "bytes": 4016
+        }
+      ]
+    },
+    {
+      "key": "empty-login",
+      "label": "登录解锁",
+      "model": "gpt-image-2.6",
+      "source": "empty-login.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "transparent",
+      "detectedCircleRatio": 0.8796,
+      "sourceSha256": "9faf6c8c6634c62a320510dd78353a9df8baf29419988a4a8bfc9625eae0a28c",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v1/192/empty-login.webp",
+          "width": 192,
+          "sha256": "86631dd005950c90412442e8c560bcf91fb9d5fc6b45b3dc037021eca490bc9f",
+          "bytes": 9388
+        },
+        {
+          "url": "/assets/ui-icons/v1/96/empty-login.webp",
+          "width": 96,
+          "sha256": "c42e84c8ad1b5cf6d1876d826cd881abc365db9c9512996d9527fdd97ee44e03",
+          "bytes": 4124
+        }
+      ]
+    }
+  ]
+}

@@ -1009,6 +1009,7 @@ export default function StorePage() {
       {urlCategory && !registry && registryStatus === 'error' ? (
         <EmptyState
           icon={SearchX}
+          spotIcon="empty-search"
           title="商品分类加载失败"
           description="请重新加载后查看此分类"
           action={
@@ -1045,6 +1046,7 @@ export default function StorePage() {
         listFiltered ? (
           <EmptyState
             icon={SlidersHorizontal}
+            spotIcon="empty-search"
             title="当前筛选条件下暂无商品"
             description="放宽筛选条件或重置后查看全部商品"
             action={
@@ -1056,6 +1058,7 @@ export default function StorePage() {
         ) : searchQuery ? (
           <EmptyState
             icon={SearchX}
+            spotIcon="empty-search"
             title={`没有找到「${searchQuery}」相关的商品`}
             description="换个关键词试试，或浏览其他分类"
             action={
@@ -1067,6 +1070,7 @@ export default function StorePage() {
         ) : category !== '全部' ? (
           <EmptyState
             icon={LayoutGrid}
+            spotIcon="empty-box"
             title="这个分类暂时没有商品"
             description="去看看全部商品"
             action={
@@ -1078,6 +1082,7 @@ export default function StorePage() {
         ) : !isLoggedIn ? (
           <EmptyState
             icon={LogIn}
+            spotIcon="empty-login"
             title="登录后查看全部商品"
             description="部分商品仅对登录用户开放，登录即可浏览与兑换"
             action={
@@ -1087,7 +1092,7 @@ export default function StorePage() {
             }
           />
         ) : (
-          <EmptyState icon={SearchX} title="暂时还没有上架商品" description="稍后再来看看" />
+          <EmptyState icon={SearchX} spotIcon="empty-box" title="暂时还没有上架商品" description="稍后再来看看" />
         )
       ) : (
         <>

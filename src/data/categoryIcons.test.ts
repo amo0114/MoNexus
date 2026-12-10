@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Book, LayoutGrid, Package } from 'lucide-react'
+import { FolderTree, Gem, LayoutGrid, Package, Sparkles } from 'lucide-react'
 import {
   CATEGORY_3D_ICON_OPTIONS,
   CATEGORY_ICON_MANIFEST,
@@ -12,7 +12,7 @@ describe('categoryIcons manifest & resolver', () => {
     const keys = new Set(CATEGORY_ICON_MANIFEST.icons.map((item) => item.key))
     expect(keys.has(CATEGORY_ICON_MANIFEST.allKey)).toBe(true)
     expect(CATEGORY_3D_ICON_OPTIONS.some((item) => item.key === CATEGORY_ICON_MANIFEST.allKey)).toBe(false)
-    expect(CATEGORY_3D_ICON_OPTIONS.length).toBeGreaterThanOrEqual(5)
+    expect(CATEGORY_3D_ICON_OPTIONS.length).toBeGreaterThanOrEqual(13)
 
     for (const target of Object.values(CATEGORY_ICON_MANIFEST.aliases)) {
       expect(keys.has(target)).toBe(true)
@@ -57,14 +57,23 @@ describe('categoryIcons manifest & resolver', () => {
     expect(getCategoryIconAsset('user-round')?.key).toBe('shared-account')
     expect(getCategoryIconAsset('credit-card')?.key).toBe('recharge-card')
     expect(getCategoryIconAsset('file-text')?.key).toBe('invite-code')
+    expect(getCategoryIconAsset('book')?.key).toBe('learning-docs')
+    expect(getCategoryIconAsset('gamepad2')?.key).toBe('gaming')
+    expect(getCategoryIconAsset('package')?.key).toBe('general-box')
   })
 
-  it('preserves legacy Lucide iconKey semantics instead of hijacking them', () => {
-    const resolved = resolveCategoryIcon({ code: 'network-node', iconKey: 'book' })
-    expect(resolved.kind).toBe('lucide')
-    if (resolved.kind === 'lucide') {
-      expect(resolved.Icon).toBe(Book)
-      expect(resolved.key).toBe('book')
+  it('preserves unaliased legacy Lucide iconKey semantics instead of hijacking them', () => {
+    for (const [key, Expected] of [
+      ['folder-tree', FolderTree],
+      ['gem', Gem],
+      ['sparkles', Sparkles],
+    ] as const) {
+      const resolved = resolveCategoryIcon({ code: 'network-node', iconKey: key })
+      expect(resolved.kind).toBe('lucide')
+      if (resolved.kind === 'lucide') {
+        expect(resolved.Icon).toBe(Expected)
+        expect(resolved.key).toBe(key)
+      }
     }
   })
 

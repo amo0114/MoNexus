@@ -42,6 +42,14 @@ DEFAULT_LABELS: dict[str, str] = {
     "recharge-card": "充值卡密",
     "invite-code": "邀请码",
     "ai-compute": "AI 算力",
+    "cloud-service": "云服务",
+    "dev-tools": "开发工具",
+    "learning-docs": "学习资料",
+    "gaming": "游戏娱乐",
+    "membership": "会员权益",
+    "api-quota": "API 额度",
+    "design-assets": "设计素材",
+    "general-box": "通用好物",
 }
 
 DEFAULT_ORDER = [
@@ -51,6 +59,14 @@ DEFAULT_ORDER = [
     "recharge-card",
     "invite-code",
     "ai-compute",
+    "cloud-service",
+    "dev-tools",
+    "learning-docs",
+    "gaming",
+    "membership",
+    "api-quota",
+    "design-assets",
+    "general-box",
 ]
 
 DEFAULT_ALIASES: dict[str, str] = {
@@ -58,6 +74,9 @@ DEFAULT_ALIASES: dict[str, str] = {
     "user-round": "shared-account",
     "credit-card": "recharge-card",
     "file-text": "invite-code",
+    "book": "learning-docs",
+    "gamepad2": "gaming",
+    "package": "general-box",
 }
 
 DEFAULT_CATEGORY_CODES: dict[str, str] = {
@@ -66,7 +85,31 @@ DEFAULT_CATEGORY_CODES: dict[str, str] = {
     "recharge-card": "recharge-card",
     "invite-code": "invite-code",
     "ai-compute": "ai-compute",
+    "cloud-service": "cloud-service",
+    "dev-tools": "dev-tools",
+    "learning-docs": "learning-docs",
+    "gaming": "gaming",
+    "membership": "membership",
+    "api-quota": "api-quota",
+    "design-assets": "design-assets",
+    "general-box": "general-box",
 }
+
+DEFAULT_UI_LABELS: dict[str, str] = {
+    "checkin-calendar": "每日签到",
+    "leaderboard-trophy": "积分排行",
+    "empty-search": "暂无搜索结果",
+    "empty-box": "空列表",
+    "empty-login": "登录解锁",
+}
+
+DEFAULT_UI_ORDER = [
+    "checkin-calendar",
+    "leaderboard-trophy",
+    "empty-search",
+    "empty-box",
+    "empty-login",
+]
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -123,22 +166,28 @@ def cutout_transparent_subject(im: Image.Image) -> tuple[Image.Image, dict]:
     yy, xx = np.mgrid[0:h, 0:w]
     dist = np.hypot(xx - cx, yy - cy)
 
-    # Fit smooth linear pastel plane C_bg(x, y) from the outer annulus of the backdrop circle.
-    ring_mask = (dist >= r_circle * 0.90) & (dist <= r_circle * 0.965)
+    # Fit smooth quadratic pastel surface C_bg(x, y) from the outer annulus of the backdrop circle
+    # so both diagonal and radial gradients inside the disc are modeled accurately.
+    ring_mask = (dist >= r_circle * 0.89) & (dist <= r_circle * 0.965)
     ring_rgb = rgb[ring_mask]
     med_bg = np.median(ring_rgb, axis=0)
     ring_dists = np.linalg.norm(ring_rgb - med_bg, axis=1)
-    good = ring_dists < np.percentile(ring_dists, 75) + 4.0
-    ry = yy[ring_mask][good]
-    rx = xx[ring_mask][good]
+    good = ring_dists < np.percentile(ring_dists, 82) + 8.0
+    ry = yy[ring_mask][good] / h
+    rx = xx[ring_mask][good] / w
     rc = ring_rgb[good]
 
-    a_mat = np.stack([rx / w, ry / h, np.ones_like(rx)], axis=1)
+    a_mat = np.stack([rx, ry, rx * rx, rx * ry, ry * ry, np.ones_like(rx)], axis=1)
     coeffs, _, _, _ = np.linalg.lstsq(a_mat, rc, rcond=None)
+    xn = xx / w
+    yn = yy / h
     bg_plane = (
-        coeffs[0][None, None, :] * (xx / w)[:, :, None]
-        + coeffs[1][None, None, :] * (yy / h)[:, :, None]
-        + coeffs[2][None, None, :]
+        coeffs[0][None, None, :] * xn[:, :, None]
+        + coeffs[1][None, None, :] * yn[:, :, None]
+        + coeffs[2][None, None, :] * (xn * xn)[:, :, None]
+        + coeffs[3][None, None, :] * (xn * yn)[:, :, None]
+        + coeffs[4][None, None, :] * (yn * yn)[:, :, None]
+        + coeffs[5][None, None, :]
     )
 
     diff_bg = np.linalg.norm(rgb - bg_plane, axis=2)
@@ -160,8 +209,8 @@ def cutout_transparent_subject(im: Image.Image) -> tuple[Image.Image, dict]:
     grad = np.maximum(gx, gy)
 
     is_outer = dist > r_circle * 0.985
-    is_rim = (dist >= r_circle * 0.96) & (dist <= r_circle * 1.02)
-    is_pastel = diff_bg < 15.0
+    is_rim = (dist >= r_circle * 0.95) & (dist <= r_circle * 1.02)
+    is_pastel = diff_bg < 16.0
     is_shadow = (
         (lum_ratio >= 0.62)
         & (lum_ratio <= 1.02)
@@ -170,7 +219,20 @@ def cutout_transparent_subject(im: Image.Image) -> tuple[Image.Image, dict]:
         & (chroma_ratio <= 1.75)
         & (grad < 9.5)
     )
-    bg_cand = is_outer | is_rim | is_pastel | is_shadow
+    # Soft colored outer glow aura (e.g. warm lightbulb glow blending smoothly into pastel backdrop):
+    # require chroma >= 22 so neutral white objects (clouds, paper planes, cards) are NEVER touched!
+    min_ch = rgb.min(axis=2)
+    max_ch = rgb.max(axis=2)
+    chroma = max_ch - min_ch
+    is_soft_glow = (
+        (grad < 5.2)
+        & (min_ch > 188.0)
+        & (chroma >= 28.0)
+        & (chroma < 62.0)
+        & (diff_bg < 55.0)
+        & (lum_ratio >= 0.92)
+    )
+    bg_cand = is_outer | is_rim | is_pastel | is_shadow | is_soft_glow
 
     # 4-connected flood-fill from image border.
     bg_mask = np.zeros((h, w), dtype=bool)
@@ -201,9 +263,10 @@ def cutout_transparent_subject(im: Image.Image) -> tuple[Image.Image, dict]:
             bg_mask[y, x + 1] = True
             queue.append((y, x + 1))
 
-    # Punch enclosed pure-pastel openings (e.g., orbital ring gaps) without touching highlights.
-    inner_seed = (~bg_mask) & (diff_bg < 8.5) & (grad < 4.5)
-    hole_cand = (~bg_mask) & (is_pastel | is_shadow)
+    # Punch enclosed pure-pastel openings (orbital ring gaps, trophy handles, palette thumbhole)
+    # with tight flat-backdrop match so curved translucent glass lenses remain intact.
+    inner_seed = (~bg_mask) & (diff_bg < 4.0) & (grad < 2.5)
+    hole_cand = (~bg_mask) & (diff_bg < 11.0)
     visited = np.zeros((h, w), dtype=bool)
     hole_seeds: list[tuple[int, int]] = []
     ys_h, xs_h = np.where(inner_seed)
@@ -236,7 +299,7 @@ def cutout_transparent_subject(im: Image.Image) -> tuple[Image.Image, dict]:
                     bg_mask[ny, nx] = True
                     hq.append((ny, nx))
 
-    # Drop tiny disconnected dust specs (< 250px) while keeping all real object elements & sparkles.
+    # Drop tiny dust specs (< 250px) and detached faint rim/backdrop crescents (mean diff_bg < 28).
     fg_mask = ~bg_mask
     visited_fg = np.zeros((h, w), dtype=bool)
     ys_f, xs_f = np.where(fg_mask)
@@ -256,6 +319,12 @@ def cutout_transparent_subject(im: Image.Image) -> tuple[Image.Image, dict]:
         if len(comp) < 250:
             for y, x in comp:
                 bg_mask[y, x] = True
+        elif len(comp) < 8000:
+            c_ys = np.fromiter((p[0] for p in comp), dtype=np.int32)
+            c_xs = np.fromiter((p[1] for p in comp), dtype=np.int32)
+            if float(diff_bg[c_ys, c_xs].mean()) < 28.0:
+                for y, x in comp:
+                    bg_mask[y, x] = True
 
     fg_u8 = np.where(bg_mask, 0, 255).astype(np.uint8)
     eroded = Image.fromarray(fg_u8, mode="L").filter(ImageFilter.MinFilter(3))
@@ -305,7 +374,15 @@ def cutout_circle_badge(im: Image.Image) -> tuple[Image.Image, dict]:
     return canvas, {"cutoutMode": "circle", "detectedCircleRatio": round(2.0 * radius / w, 4)}
 
 
-def render_icon_variants(raw_path: Path, out_root: Path, version: str, key: str, cutout_mode: str) -> dict:
+def render_icon_variants(
+    raw_path: Path,
+    out_root: Path,
+    url_prefix: str,
+    version: str,
+    key: str,
+    cutout_mode: str,
+    sizes: tuple[tuple[int, int], ...] = ((144, 90), (64, 88)),
+) -> dict:
     im = Image.open(raw_path)
     w, h = im.size
     if cutout_mode == "circle":
@@ -315,9 +392,9 @@ def render_icon_variants(raw_path: Path, out_root: Path, version: str, key: str,
 
     assets: list[dict] = []
     urls: dict[int, str] = {}
-    for side, quality in ((144, 90), (64, 88)):
+    for side, quality in sizes:
         final = prepared.resize((side, side), Image.Resampling.LANCZOS)
-        url = f"/assets/icons/{version}/{side}/{key}.webp"
+        url = f"{url_prefix}/{version}/{side}/{key}.webp"
         dest = out_root / url.lstrip("/")
         dest.parent.mkdir(parents=True, exist_ok=True)
         final.save(dest, format="WEBP", quality=quality, method=6)
@@ -347,14 +424,15 @@ def render_icon_variants(raw_path: Path, out_root: Path, version: str, key: str,
     }
 
 
-def copy_existing_variant(prev_url: str, new_version: str, side: int, key: str) -> dict:
+def copy_existing_variant(prev_url: str, url_prefix: str, new_version: str, side: int, key: str) -> dict:
     src = ROOT / "public" / prev_url.lstrip("/")
     if not src.exists():
         raise FileNotFoundError(f"Base manifest asset missing: {src}")
-    url = f"/assets/icons/{new_version}/{side}/{key}.webp"
+    url = f"{url_prefix}/{new_version}/{side}/{key}.webp"
     dest = ROOT / "public" / url.lstrip("/")
     dest.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(src, dest)
+    if src.resolve() != dest.resolve():
+        shutil.copy2(src, dest)
     raw_bytes = dest.read_bytes()
     return {
         "url": url,
@@ -365,8 +443,14 @@ def copy_existing_variant(prev_url: str, new_version: str, side: int, key: str) 
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Export versioned MoNexus 3D category icons.")
+    parser = argparse.ArgumentParser(description="Export versioned MoNexus 3D icons.")
     parser.add_argument("--source", required=True, help="Directory of raw <key>.png or <key>.webp source icons.")
+    parser.add_argument(
+        "--kind",
+        choices=["category", "ui"],
+        default="category",
+        help="Asset group: 'category' (storefront/admin categories) or 'ui' (checkin/leaderboard/empty-state icons).",
+    )
     parser.add_argument("--version", default="v1", help="Target immutable version path (e.g. v1, v2).")
     parser.add_argument("--model", default="gpt-image-2.6", help="Generator model recorded in provenance metadata.")
     parser.add_argument(
@@ -377,7 +461,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--base-manifest",
-        help="Optional previous categoryIcons.json to carry forward unchanged icons when adding/replacing a subset.",
+        help="Optional previous manifest JSON to carry forward unchanged icons when adding/replacing a subset.",
     )
     parser.add_argument("--labels", help="Optional JSON file mapping icon keys to Chinese display labels.")
     parser.add_argument(
@@ -394,7 +478,12 @@ def main() -> int:
     if not VERSION_RE.fullmatch(version):
         raise ValueError(f"Invalid --version '{version}': expected pattern like v1 or v2.1")
 
-    version_dir = ROOT / "public" / "assets" / "icons" / version
+    is_ui = args.kind == "ui"
+    url_prefix = "/assets/ui-icons" if is_ui else "/assets/icons"
+    sizes: tuple[tuple[int, int], ...] = ((192, 90), (96, 88)) if is_ui else ((144, 90), (64, 88))
+    big_side, small_side = sizes[0][0], sizes[1][0]
+
+    version_dir = ROOT / "public" / url_prefix.lstrip("/") / version
     if version_dir.exists() and any(version_dir.rglob("*.webp")) and not args.force:
         raise FileExistsError(
             f"Refusing to overwrite existing immutable icon version {version_dir}. "
@@ -405,7 +494,8 @@ def main() -> int:
     if not source_dir.is_dir():
         raise FileNotFoundError(f"Source directory not found: {source_dir}")
 
-    labels = dict(DEFAULT_LABELS)
+    labels = dict(DEFAULT_UI_LABELS if is_ui else DEFAULT_LABELS)
+    order = DEFAULT_UI_ORDER if is_ui else DEFAULT_ORDER
     if args.labels:
         custom_labels = json.loads(Path(args.labels).expanduser().read_text(encoding="utf-8"))
         if not isinstance(custom_labels, dict):
@@ -418,9 +508,14 @@ def main() -> int:
     all_key = "all"
     if args.base_manifest:
         base_data = json.loads(Path(args.base_manifest).expanduser().read_text(encoding="utf-8"))
-        all_key = str(base_data.get("allKey", "all"))
-        aliases = dict(base_data.get("aliases", aliases))
-        defaults_by_code = dict(base_data.get("defaultsByCategoryCode", defaults_by_code))
+        if not is_ui:
+            all_key = str(base_data.get("allKey", "all"))
+            merged_aliases = dict(base_data.get("aliases", {}))
+            merged_aliases.update(DEFAULT_ALIASES)
+            aliases = merged_aliases
+            merged_defaults = dict(base_data.get("defaultsByCategoryCode", {}))
+            merged_defaults.update(DEFAULT_CATEGORY_CODES)
+            defaults_by_code = merged_defaults
         for item in base_data.get("icons", []):
             base_icons[item["key"]] = item
             labels.setdefault(item["key"], item["label"])
@@ -436,7 +531,7 @@ def main() -> int:
 
     all_keys = sorted(
         set(base_icons.keys()) | set(raw_files.keys()),
-        key=lambda k: (DEFAULT_ORDER.index(k) if k in DEFAULT_ORDER else len(DEFAULT_ORDER), k),
+        key=lambda k: (order.index(k) if k in order else len(order), k),
     )
     if not all_keys:
         raise ValueError(f"No .png or .webp icons found in {source_dir}")
@@ -448,9 +543,9 @@ def main() -> int:
 
     for key in all_keys:
         if key in raw_files:
-            rendered = render_icon_variants(raw_files[key], public_root, version, key, args.cutout)
-            src144 = rendered["urls"][144]
-            src64 = rendered["urls"][64]
+            rendered = render_icon_variants(raw_files[key], public_root, url_prefix, version, key, args.cutout, sizes)
+            src_big = rendered["urls"][big_side]
+            src_small = rendered["urls"][small_side]
             assets = rendered["assets"]
             provenance_items.append({
                 "key": key,
@@ -465,57 +560,77 @@ def main() -> int:
             })
         else:
             prev = base_icons[key]
-            a144 = copy_existing_variant(prev["src144"], version, 144, key)
-            a64 = copy_existing_variant(prev["src64"], version, 64, key)
-            src144 = a144["url"]
-            src64 = a64["url"]
-            assets = [a144, a64]
+            big_key = f"src{big_side}"
+            small_key = f"src{small_side}"
+            a_big = copy_existing_variant(prev[big_key], url_prefix, version, big_side, key)
+            a_small = copy_existing_variant(prev[small_key], url_prefix, version, small_side, key)
+            src_big = a_big["url"]
+            src_small = a_small["url"]
+            assets = [a_big, a_small]
             provenance_items.append({
                 "key": key,
                 "label": labels.get(key, key),
-                "carriedFrom": prev["src144"],
+                "carriedFrom": prev[big_key],
                 "assets": assets,
             })
 
         total_bytes += sum(asset["bytes"] for asset in assets)
-        manifest_icons.append({
-            "key": key,
-            "label": labels.get(key, key),
-            "selectable": key != all_key,
-            "src144": src144,
-            "src64": src64,
-        })
+        if is_ui:
+            manifest_icons.append({
+                "key": key,
+                "label": labels.get(key, key),
+                f"src{big_side}": src_big,
+                f"src{small_side}": src_small,
+            })
+        else:
+            manifest_icons.append({
+                "key": key,
+                "label": labels.get(key, key),
+                "selectable": key != all_key,
+                f"src{big_side}": src_big,
+                f"src{small_side}": src_small,
+            })
 
-    valid_keys = {item["key"] for item in manifest_icons}
-    if all_key not in valid_keys:
-        raise ValueError(f"allKey '{all_key}' is missing from exported icons: {sorted(valid_keys)}")
-    for alias, target in aliases.items():
-        if target not in valid_keys:
-            raise ValueError(f"Alias '{alias}' points to unknown icon key '{target}'")
-    for code, target in defaults_by_code.items():
-        if target not in valid_keys:
-            raise ValueError(f"Default mapping for category '{code}' points to unknown icon key '{target}'")
-
-    frontend_manifest = {
-        "version": version,
-        "allKey": all_key,
-        "icons": manifest_icons,
-        "aliases": aliases,
-        "defaultsByCategoryCode": defaults_by_code,
-    }
-    provenance_manifest = {
-        "version": version,
-        "model": args.model,
-        "cutoutMode": args.cutout,
-        "icons": provenance_items,
-    }
-
-    write_json(ROOT / "src" / "data" / "categoryIcons.json", frontend_manifest)
-    write_json(ROOT / "docs" / "assets" / f"category-icons-{version}.json", provenance_manifest)
+    if is_ui:
+        frontend_manifest = {
+            "version": version,
+            "icons": manifest_icons,
+        }
+        provenance_manifest = {
+            "version": version,
+            "kind": "ui",
+            "model": args.model,
+            "cutoutMode": args.cutout,
+            "icons": provenance_items,
+        }
+        write_json(ROOT / "src" / "data" / "uiIcons.json", frontend_manifest)
+        write_json(ROOT / "docs" / "assets" / f"ui-icons-{version}.json", provenance_manifest)
+    else:
+        valid_keys = {item["key"] for item in manifest_icons}
+        if all_key not in valid_keys:
+            raise ValueError(f"allKey '{all_key}' is missing from exported icons: {sorted(valid_keys)}")
+        aliases = {k: v for k, v in aliases.items() if v in valid_keys}
+        defaults_by_code = {k: v for k, v in defaults_by_code.items() if v in valid_keys}
+        frontend_manifest = {
+            "version": version,
+            "allKey": all_key,
+            "icons": manifest_icons,
+            "aliases": aliases,
+            "defaultsByCategoryCode": defaults_by_code,
+        }
+        provenance_manifest = {
+            "version": version,
+            "kind": "category",
+            "model": args.model,
+            "cutoutMode": args.cutout,
+            "icons": provenance_items,
+        }
+        write_json(ROOT / "src" / "data" / "categoryIcons.json", frontend_manifest)
+        write_json(ROOT / "docs" / "assets" / f"category-icons-{version}.json", provenance_manifest)
 
     print(
-        f"Exported {len(manifest_icons)} icons ({len(manifest_icons) * 2} WebPs, "
-        f"{total_bytes:,} bytes total, cutout={args.cutout}) to public/assets/icons/{version}/"
+        f"Exported {len(manifest_icons)} {args.kind} icons ({len(manifest_icons) * 2} WebPs, "
+        f"{total_bytes:,} bytes total, cutout={args.cutout}) to public{url_prefix}/{version}/"
     )
     return 0
 
