@@ -1,7 +1,7 @@
 {
   "version": "v3",
   "kind": "category",
-  "model": "nano-banana",
+  "model": "gpt-image-2.6",
   "cutoutMode": "transparent",
   "icons": [
     {
@@ -64,27 +64,26 @@
     {
       "key": "team-privilege",
       "label": "团队特权",
-      "model": "nano-banana",
+      "model": "gpt-image-2.6",
       "source": "team-privilege.png",
       "sourceSize": [
-        1024,
-        1024
+        1254,
+        1254
       ],
-      "cutoutMode": "transparent",
-      "detectedCircleRatio": 0.999,
-      "sourceSha256": "22cb42d2eac7ba300a1ac75b1f90e39832b1549afa0f61f3886b350cbdedc499",
+      "cutoutMode": "native-alpha",
+      "sourceSha256": "db71a18df810ad2ddededc54cc495fdddea2cfd39642d56d99658a5567789c61",
       "assets": [
         {
           "url": "/assets/icons/v3/144/team-privilege.webp",
           "width": 144,
-          "sha256": "9100c90a9ec12b998171f200ba1eac6b11ec95d018908d1fafd0573b88054070",
-          "bytes": 6730
+          "sha256": "d3bd7f384008b0f71d18a3b21185397cba16ca5e8a1a35ba09af472909ead734",
+          "bytes": 7630
         },
         {
           "url": "/assets/icons/v3/64/team-privilege.webp",
           "width": 64,
-          "sha256": "7f785435709d74963d8184afa5e6f32cab34fd6324545c070d05e165006bf841",
-          "bytes": 2638
+          "sha256": "b25e7ac22664f42f280182ef5d5c41aa350d4697d5f7549aa3db268db9a93a70",
+          "bytes": 2762
         }
       ]
     },

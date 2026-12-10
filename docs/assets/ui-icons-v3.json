@@ -1,7 +1,7 @@
 {
   "version": "v3",
   "kind": "ui",
-  "model": "nano-banana",
+  "model": "gpt-image-2.6",
   "cutoutMode": "transparent",
   "icons": [
     {
@@ -159,54 +159,52 @@
     {
       "key": "empty-review",
       "label": "评价反馈",
-      "model": "nano-banana",
+      "model": "gpt-image-2.6",
       "source": "empty-review.png",
       "sourceSize": [
-        1024,
-        1024
+        1254,
+        1254
       ],
-      "cutoutMode": "transparent",
-      "detectedCircleRatio": 0.999,
-      "sourceSha256": "d582e70b20b9516aec7d82616ad756fd94eddbde7a386c41b5e583fa4909dbd6",
+      "cutoutMode": "native-alpha",
+      "sourceSha256": "160c3ab9e05bcf704efa5b78e5b943879efeb9a09e90b3deb1b7cb6605419411",
       "assets": [
         {
           "url": "/assets/ui-icons/v3/192/empty-review.webp",
           "width": 192,
-          "sha256": "945f198fdd18e03bc2a3f99ef2b2aef5bb7b38944ade8d579e9def808fe95308",
-          "bytes": 8674
+          "sha256": "9db95d75a5eef95219aea95848287cd3543a70723e85f6b1c25f882ca38845e0",
+          "bytes": 10554
         },
         {
           "url": "/assets/ui-icons/v3/96/empty-review.webp",
           "width": 96,
-          "sha256": "838294fadc36048d03d88b8cc6f990e0c963c9ddea5cdfa90a898420727b832f",
-          "bytes": 3864
+          "sha256": "861a3c06cc87095838d081ba9c1552de278cbb1bebcec57a2dd5b278682737f5",
+          "bytes": 4762
         }
       ]
     },
     {
       "key": "empty-analytics",
       "label": "经营数据",
-      "model": "nano-banana",
+      "model": "gpt-image-2.6",
       "source": "empty-analytics.png",
       "sourceSize": [
-        1024,
-        1024
+        1254,
+        1254
       ],
-      "cutoutMode": "transparent",
-      "detectedCircleRatio": 0.999,
-      "sourceSha256": "25c7db8e968bdbbe1a82fc5b17e73fb5bb9390aa6cfbd31b624d16fc021c0492",
+      "cutoutMode": "native-alpha",
+      "sourceSha256": "ee297c48fef8c077927364c6afc48cec8763c64ae4e24b819c807ad9c6d5ea0e",
       "assets": [
         {
           "url": "/assets/ui-icons/v3/192/empty-analytics.webp",
           "width": 192,
-          "sha256": "49e9d00322419e2db3fd32267e22b6abf6443f39a94f3c7366477c2d362b3491",
-          "bytes": 9294
+          "sha256": "22eed7d0d6cbc979f49316d870baf8e9e0f5704aaf9580b75c9cbdc02780cce5",
+          "bytes": 9876
         },
         {
           "url": "/assets/ui-icons/v3/96/empty-analytics.webp",
           "width": 96,
-          "sha256": "80c406fe3860fbb08eca8b6abf801013ebec78c6dc2b8e2c7b6917eb0adfd226",
-          "bytes": 4010
+          "sha256": "4ad92c8e0886c090e883ae81b701685fabc474fa17e68e20a59975f49c83e3d7",
+          "bytes": 4208
         }
       ]
     }
