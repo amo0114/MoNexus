@@ -2,12 +2,12 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { BarChart3, Bell, Headset, Megaphone, Sparkles, Star, Store, Trophy, Wallet } from 'lucide-react'
+import { BarChart3, Bell, Check, Headset, Megaphone, Sparkles, Star, Store, Trophy, Wallet } from 'lucide-react'
 import UiSpotIcon from './UiSpotIcon'
 import { UI_ICON_MANIFEST } from '../../data/uiIcons'
 
 describe('UiSpotIcon & uiIcons manifest', () => {
-  it('exports the thirteen UI spot icons with both versioned WebP sizes', () => {
+  it('exports the fourteen UI spot icons with both versioned WebP sizes', () => {
     const keys = UI_ICON_MANIFEST.icons.map((i) => i.key)
     expect(keys).toEqual([
       'checkin-calendar',
@@ -23,6 +23,7 @@ describe('UiSpotIcon & uiIcons manifest', () => {
       'invite-gift',
       'merchant-shop',
       'empty-announcements',
+      'order-success',
     ])
     for (const item of UI_ICON_MANIFEST.icons) {
       expect(item.src192).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/192\/[a-z0-9-]+\.webp$/)
@@ -53,6 +54,7 @@ describe('UiSpotIcon & uiIcons manifest', () => {
     { name: 'invite-gift', fallback: Sparkles },
     { name: 'merchant-shop', fallback: Store },
     { name: 'empty-announcements', fallback: Megaphone },
+    { name: 'order-success', fallback: Check },
   ] as const)('renders responsive sources and fallback for $name', ({ name, fallback }) => {
     render(<UiSpotIcon name={name} size={36} fallbackIcon={fallback} />)
 
@@ -62,5 +64,17 @@ describe('UiSpotIcon & uiIcons manifest', () => {
     expect(img).toHaveAttribute('srcset', `${prefix}/96/${name}.webp 96w, ${prefix}/192/${name}.webp 192w`)
     fireEvent.error(img)
     expect(screen.getByTestId(`ui-spot-icon-fallback-${name}`)).toBeInTheDocument()
+  })
+
+  it('shows an instant fallback placeholder while fetching and fades the 3D WebP in on load', () => {
+    render(<UiSpotIcon name="order-success" size={72} fallbackIcon={Check} />)
+
+    const img = screen.getByTestId('ui-spot-icon-order-success')
+    expect(screen.getByTestId('ui-spot-icon-loading-order-success')).toBeInTheDocument()
+    expect(img).toHaveClass('opacity-0')
+
+    fireEvent.load(img)
+    expect(screen.queryByTestId('ui-spot-icon-loading-order-success')).not.toBeInTheDocument()
+    expect(img).toHaveClass('opacity-100')
   })
 })

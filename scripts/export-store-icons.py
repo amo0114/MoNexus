@@ -112,6 +112,7 @@ DEFAULT_UI_LABELS: dict[str, str] = {
     "invite-gift": "邀请有礼",
     "merchant-shop": "商家入驻",
     "empty-announcements": "暂无公告",
+    "order-success": "兑换成功",
 }
 
 DEFAULT_UI_ORDER = [
@@ -128,6 +129,7 @@ DEFAULT_UI_ORDER = [
     "invite-gift",
     "merchant-shop",
     "empty-announcements",
+    "order-success",
 ]
 
 

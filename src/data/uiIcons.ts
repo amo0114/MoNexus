@@ -14,6 +14,7 @@ export type UiSpotIconKey =
   | 'invite-gift'
   | 'merchant-shop'
   | 'empty-announcements'
+  | 'order-success'
 
 export interface UiSpotIconAsset {
   key: string

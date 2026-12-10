@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -36,6 +36,16 @@ describe('SuccessModal delivery reveal', () => {
     useAppStore.setState({ toasts: [] })
     signInBuyer()
     vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null)
+  })
+
+  it('shows the 72 px redemption badge and falls back if its image fails', () => {
+    render(<SuccessModal deliveryContent="CARD-1234-ABCD" deliveryContentType="text" orderId={7} onClose={() => {}} />)
+
+    const badge = within(screen.getByTestId('success-check-icon'))
+    const icon = badge.getByTestId('ui-spot-icon-order-success')
+    expect(icon).toHaveAttribute('width', '72')
+    fireEvent.error(icon)
+    expect(badge.getByTestId('ui-spot-icon-fallback-order-success')).toBeInTheDocument()
   })
 
   it('coats a plain-text code and reveals it when the buyer copies', async () => {

@@ -285,6 +285,32 @@
           "bytes": 4858
         }
       ]
+    },
+    {
+      "key": "order-success",
+      "label": "兑换成功",
+      "model": "gpt-image-2.6",
+      "source": "order-success.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "native-alpha",
+      "sourceSha256": "3017cd49db5db45ae7cc354fde0cf478fe32eb9f49dc6fd3b4d0bc4b88cc6259",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v3/192/order-success.webp",
+          "width": 192,
+          "sha256": "db8ccaa045dbeb210e4b0202e608e6c90af919bc952fd728beea8eace95b9b38",
+          "bytes": 11944
+        },
+        {
+          "url": "/assets/ui-icons/v3/96/order-success.webp",
+          "width": 96,
+          "sha256": "d596bc1ede0902a5e7d04a932619d2ec7a3c613e2f61353d72b318df90431b5a",
+          "bytes": 4932
+        }
+      ]
     }
   ]
 }

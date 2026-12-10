@@ -78,6 +78,12 @@
       "label": "暂无公告",
       "src192": "/assets/ui-icons/v3/192/empty-announcements.webp",
       "src96": "/assets/ui-icons/v3/96/empty-announcements.webp"
+    },
+    {
+      "key": "order-success",
+      "label": "兑换成功",
+      "src192": "/assets/ui-icons/v3/192/order-success.webp",
+      "src96": "/assets/ui-icons/v3/96/order-success.webp"
     }
   ]
 }

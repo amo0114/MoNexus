@@ -48,3 +48,25 @@ Node v22.23.1 / npm 10.9.8。前端测试和构建运行于 scratch 快照，v3 
 
 - 2026-12-10 上游已独立审阅 `qa_option_c_3_ui_icons.png`、`qa_option_c_6_covers.png` 及全部前端接线 diff，并在当前工作区（Node `v22.23.1` / npm `10.9.8`）复跑通过 15 个关联单测文件（160 项用例）、`npm run build`、架构/契约/迁移检查及 `npm run lint`（均退出 0）。
 - 尚未 push 或创建 PR（待 Owner 授权）。
+
+## 兑换成功徽章（2026-12-11）
+
+- T3 实施子代理在 `fc9187dbe95912011f52734ccbe4cad9168a278b` 的本地工作树完成[兑换成功徽章契约](avatar-alignment-and-3d-icons-v3.contract.md#兑换成功徽章)，待上游复核。`SuccessModal` 的 `!showSpinner && !refunded` 分支显示 72 px 徽章，沿用测试标记及 Lucide 回退。
+- [UI 来源清单](../assets/ui-icons-v3.json)收录 14 枚图标。16 个继承 WebP 与 `b2677d00` 逐字节一致，新增来源条目记录 `gpt-image-2.6` 和 `native-alpha`，原有 13 个条目与 HEAD 相同。
+- 委派指定 scratch 下的 `option-c-raw/ui/order-success.png` 为 1254 × 1254 RGBA，946,249 字节。服务商原始响应保存在 `option-c-raw/work/order-success-provider-2.png`。导出用 PNG 将最外圈的 16 个 alpha=1 像素归零，RGB 和内部 alpha 逐像素一致。192 px / 96 px WebP 分别为 11,944 / 4,932 字节，原图及两档 WebP 整圈 alpha 均为 0。
+- 已查看 `qa_order_success.png` 的 200 px 深色棋盘格、Ink 浅色、深色和 72/48/24 px 样本，边缘无可见色边。
+
+| 命令 | 结果 |
+| --- | --- |
+| `python3 scripts/export-store-icons.py --kind ui --version v3 --model gpt-image-2.6 --force --source <scratch>/option-c-raw/work/order-success-export --base-manifest <scratch>/option-c-raw/work/order-success-base-ui-icons.json` | 退出 0，14 枚图标，28 个 WebP |
+| `python3 <scratch>/option-c-raw/work/verify_order_success.py <scratch>` | 退出 0 |
+| `npm test -- src/components/ui/UiSpotIcon.test.tsx src/components/SuccessModal.test.tsx src/components/SuccessModal.session.test.tsx` | 退出 0，3 个文件共 33 项通过 |
+| `npm run build` | 退出 0，Vite 报告混用静态与动态导入及 chunk 超出 500 KB |
+| `git diff --check` | 退出 0 |
+
+前端单测与构建使用 Node v22.23.1 / npm 10.9.8。浏览器 E2E、后端集成与 CI 不在本次素材及前端展示验证范围内。工作树留给上游复核。
+
+### 上游独立复核与弱网占位增强
+
+- 2026-12-11 上游已独立审阅 `qa_order_success.png` 及全部 diff，并为 `CategoryIcon.tsx` 与 `UiSpotIcon.tsx` 补充了弱网加载中即时 SVG 占位与加载完成平滑淡入（`useLayoutEffect` 检测已命中缓存的 `img.complete && naturalWidth > 0`，缓存命中零闪烁，遵循 `motion-reduce:transition-none`），补齐 `CategoryIcon.test.tsx` 与 `UiSpotIcon.test.tsx` 对应单测。
+- 在当前工作区（Node `v22.23.1` / npm `10.9.8`）独立复跑 7 个关联测试文件（48 条用例）、`npm run build`、架构/契约/迁移检查及 `npm run lint`（均退出 0）。尚未 push 或创建 PR（待 Owner 授权）。
