@@ -27,7 +27,10 @@
 - **构图规则**：所有 `3d-fresh` 预设封面采用 **1 主角（居中 1:1 安全区）+ 2~3 互动配角（左右纵深）** 的 4:3 微缩场景，导出为 `960×720` WebP 且单张严格 `< 120 KB`。
 - **明暗双套自动切换**：每套预设在 `public/assets/presets/<version>/` 同时提供 `preset_<id>.webp`（浅色/暖色/墨韵主题）与 `preset_<id>_dark.webp`（深色主题）。
   - 业务层持久化的仍是规范浅色路径 `preset.url`。
-  - `SafeImage` 与预设选择器经 `resolveThemedPresetImageUrl(src, theme)` 在 `theme === 'dark'` 时自动切换为对应 `darkUrl`（同时兼容历史库内存储的 `v2`/`v3` 预设 URL）；商家自定义上传图与外链保持原样透传。
+  - `SafeImage` 与预设选择器经 `resolveThemedPresetImageUrl(src, theme)` 在 `theme === 'dark'` 时自动切换为对应 `darkUrl`（同时兼容历史库内存储的 `v2`/`v3` 预设 URL 与 `blueprint-v1` 科技图解预设）；商家自定义上传图与外链保持原样透传。
+- **双风格预设并存**：
+  - `3d-fresh`（`public/assets/presets/v4/`）：14 类明/暗微缩 3D 场景封面。
+  - `tech-blueprint`（`public/assets/presets/blueprint-v1/`）：14 类具象等距科技图解封面（`800×600` WebP，单张 `< 120 KB`，亮暗同构图一键自适应；来源清单见 `docs/assets/product-presets-blueprint-v1.json`），在 `ProductImageUploader` 与 `CategoryCoverField` 中提供「全部 / 科技图解 / 3D 清新 / 暗黑概念」风格筛选。
 - **导出命令**：
   ```bash
   python3 scripts/export-product-presets.py \

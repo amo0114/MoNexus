@@ -9,6 +9,17 @@ export type PresetColorFamily =
   | 'berry-violet'
   | 'coral-warm'
 
+export type ProductPresetStyle = '3d-fresh' | 'tech-blueprint' | 'tech-dark'
+
+export type PresetStyleFilter = 'all' | ProductPresetStyle
+
+export const PRESET_STYLE_FILTERS: readonly { key: PresetStyleFilter; label: string }[] = [
+  { key: 'all', label: '全部' },
+  { key: 'tech-blueprint', label: '科技图解' },
+  { key: '3d-fresh', label: '3D 清新' },
+  { key: 'tech-dark', label: '暗黑概念' },
+]
+
 export interface ProductImagePreset {
   id: string
   label: string
@@ -16,12 +27,12 @@ export interface ProductImagePreset {
   darkUrl?: `/assets/${string}`
   colorFamily?: PresetColorFamily
   description: string
-  style: '3d-fresh' | 'tech-dark'
+  style: ProductPresetStyle
 }
 
 export const PRODUCT_IMAGE_PRESETS = rawPresets as readonly ProductImagePreset[]
 
-const PRESET_URL_RE = /^\/assets\/presets\/(?:v\d+(?:\.\d+)*\/)?preset_([a-z0-9_]+)\.webp$/
+const PRESET_URL_RE = /^\/assets\/presets\/(?:(?:[a-z0-9-]+-)?v\d+(?:\.\d+)*\/)?preset_([a-z0-9_]+)\.webp$/
 
 const DARK_URL_BY_ID = new Map<string, string>(
   PRODUCT_IMAGE_PRESETS
@@ -30,10 +41,10 @@ const DARK_URL_BY_ID = new Map<string, string>(
 )
 
 /**
- * Resolves a stored preset cover URL to its Dark Mode diorama variant when the
- * active theme is `dark`. Works for both current (v4) and legacy (v2/v3) preset
- * URLs persisted on existing products/categories, while leaving uploaded or
- * external images untouched.
+ * Resolves a stored preset cover URL to its Dark Mode variant when the
+ * active theme is `dark`. Works for `3d-fresh` (v4 & legacy v2/v3) and
+ * `tech-blueprint` (blueprint-v1) presets while leaving uploaded or external
+ * images untouched.
  */
 export function resolveThemedPresetImageUrl(
   src: string | null | undefined,

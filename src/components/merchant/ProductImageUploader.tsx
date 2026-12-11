@@ -1,7 +1,13 @@
 import { useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { Loader2, Sparkles, Star, Trash2, Upload } from 'lucide-react'
 import { uploadImage, UploadError } from '../../api/uploads'
-import { PRODUCT_IMAGE_PRESETS, resolveThemedPresetImageUrl, type ProductImagePreset } from '../../data/productPresets'
+import {
+  PRESET_STYLE_FILTERS,
+  PRODUCT_IMAGE_PRESETS,
+  resolveThemedPresetImageUrl,
+  type PresetStyleFilter,
+  type ProductImagePreset,
+} from '../../data/productPresets'
 import { useTheme } from '../../lib/ThemeProvider'
 import { useAppStore } from '../../stores/appStore'
 import { fileToObjectUrl } from '../../utils/cropImage'
@@ -71,6 +77,10 @@ export default function ProductImageUploader({
   const [uploading, setUploading] = useState(false)
   const [pending, setPending] = useState<PendingCrop | null>(null)
   const [showPresets, setShowPresets] = useState(false)
+  const [presetStyle, setPresetStyle] = useState<PresetStyleFilter>('all')
+  const visiblePresets = presetStyle === 'all'
+    ? PRODUCT_IMAGE_PRESETS
+    : PRODUCT_IMAGE_PRESETS.filter((preset) => preset.style === presetStyle)
 
   function applyPreset(preset: ProductImagePreset) {
     if (disabled || uploading) return
@@ -326,8 +336,29 @@ export default function ProductImageUploader({
           className="mt-3 p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] space-y-2.5"
           data-testid="product-image-presets-panel"
         >
+          <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="预设风格筛选">
+            {PRESET_STYLE_FILTERS.map((tab) => {
+              const active = presetStyle === tab.key
+              return (
+                <button
+                  key={tab.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => setPresetStyle(tab.key)}
+                  data-testid={`preset-style-filter-${tab.key}`}
+                  className={`px-2.5 py-1 rounded-full text-xs font-medium border transition cursor-pointer ${
+                    active
+                      ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
+                      : 'border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text-muted)] hover:border-[var(--color-primary)] hover:text-[var(--color-text)]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              )
+            })}
+          </div>
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5">
-            {PRODUCT_IMAGE_PRESETS.map((preset) => (
+            {visiblePresets.map((preset) => (
               <button
                 key={preset.id}
                 type="button"

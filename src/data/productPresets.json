@@ -126,6 +126,132 @@
     "colorFamily": "azure-cyan"
   },
   {
+    "id": "bp_network_node",
+    "label": "网络节点 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_network_node.webp",
+    "description": "等距地球中继站、卫星天线与双网线工程图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_network_node_dark.webp",
+    "colorFamily": "azure-cyan"
+  },
+  {
+    "id": "bp_shared_account",
+    "label": "共享账号 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_shared_account.webp",
+    "description": "双席位身份卡底座与共享密钥等距图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_shared_account_dark.webp",
+    "colorFamily": "cobalt-lavender"
+  },
+  {
+    "id": "bp_recharge_card",
+    "label": "充值卡密 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_recharge_card.webp",
+    "description": "闪电浮雕卡券、刮刮条与黄铜密钥积分币图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_recharge_card_dark.webp",
+    "colorFamily": "emerald-gold"
+  },
+  {
+    "id": "bp_invite_code",
+    "label": "邀请码 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_invite_code.webp",
+    "description": "火漆信封、矩阵码通行卡与金属钥匙图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_invite_code_dark.webp",
+    "colorFamily": "cobalt-lavender"
+  },
+  {
+    "id": "bp_api_quota",
+    "label": "API 额度 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_api_quota.webp",
+    "description": "双编织线接口网关、代码视窗与阶梯配额柱图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_api_quota_dark.webp",
+    "colorFamily": "violet-indigo"
+  },
+  {
+    "id": "bp_learning_docs",
+    "label": "学习资料 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_learning_docs.webp",
+    "description": "摊开技术手册、书签带、制图笔与灵感灯图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_learning_docs_dark.webp",
+    "colorFamily": "coral-warm"
+  },
+  {
+    "id": "bp_gaming",
+    "label": "游戏娱乐 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_gaming.webp",
+    "description": "双摇杆手柄、几何骰子与游戏代币等距图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_gaming_dark.webp",
+    "colorFamily": "berry-violet"
+  },
+  {
+    "id": "bp_design_assets",
+    "label": "设计素材 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_design_assets.webp",
+    "description": "色卡扇、贝塞尔曲线画板、压感笔与几何体图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_design_assets_dark.webp",
+    "colorFamily": "berry-violet"
+  },
+  {
+    "id": "bp_team_privilege",
+    "label": "团队特权 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_team_privilege.webp",
+    "description": "三席绿金团队通行票、席位灯与主密钥图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_team_privilege_dark.webp",
+    "colorFamily": "emerald-gold"
+  },
+  {
+    "id": "bp_general_box",
+    "label": "通用好物 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_general_box.webp",
+    "description": "开盖丝带礼盒、凭证卡与金属密钥精选图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_general_box_dark.webp",
+    "colorFamily": "coral-warm"
+  },
+  {
+    "id": "bp_ai_compute",
+    "label": "AI 算力 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_ai_compute.webp",
+    "description": "四卡双风扇 GPU 开放式算力机柜工程图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_ai_compute_dark.webp",
+    "colorFamily": "violet-indigo"
+  },
+  {
+    "id": "bp_cloud_service",
+    "label": "云服务 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_cloud_service.webp",
+    "description": "立体云冠、总线立柱与双层容器机架图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_cloud_service_dark.webp",
+    "colorFamily": "azure-cyan"
+  },
+  {
+    "id": "bp_membership",
+    "label": "会员权益 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_membership.webp",
+    "description": "绿金王冠会员通行卡与循环续订日历图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_membership_dark.webp",
+    "colorFamily": "emerald-gold"
+  },
+  {
+    "id": "bp_dev_toolbox",
+    "label": "开发工具 · 图解",
+    "url": "/assets/presets/blueprint-v1/preset_bp_dev_toolbox.webp",
+    "description": "金属工具箱、扳手齿轮与命令行终端等距图解",
+    "style": "tech-blueprint",
+    "darkUrl": "/assets/presets/blueprint-v1/preset_bp_dev_toolbox_dark.webp",
+    "colorFamily": "azure-cyan"
+  },
+  {
     "id": "ai_token",
     "label": "AI 算力与模型",
     "url": "/assets/presets/preset_ai_token.webp",

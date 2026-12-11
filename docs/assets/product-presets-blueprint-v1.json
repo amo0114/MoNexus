@@ -1,0 +1,237 @@
+{
+  "version": "blueprint-v1",
+  "style": "tech-blueprint",
+  "model": "gpt-image-2.6",
+  "dimensions": {
+    "width": 800,
+    "height": 600
+  },
+  "items": [
+    {
+      "id": "bp_network_node",
+      "category": "network_node",
+      "label": "网络节点",
+      "colorFamily": "azure-cyan",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_network_node.webp",
+        "bytes": 53692,
+        "sha256": "f868666f510a44acaf2685e7f981bf43e9c92ef7c42fbdd0000e3ec3355f5f55"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_network_node_dark.webp",
+        "bytes": 44402,
+        "sha256": "17da5a4fa3310cea915c60a3c2e28666211df85b7e6141ff00697b5220d6048a"
+      }
+    },
+    {
+      "id": "bp_shared_account",
+      "category": "shared_account",
+      "label": "共享账号",
+      "colorFamily": "cobalt-lavender",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_shared_account.webp",
+        "bytes": 34638,
+        "sha256": "16ad9333875b39305af75b41e368b1d74adcbc448c3fc09b9c5f741fc076048f"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_shared_account_dark.webp",
+        "bytes": 27028,
+        "sha256": "49d686844951ea026979001c48482fb1c44b854cb47e335fbbb8200da264d40b"
+      }
+    },
+    {
+      "id": "bp_recharge_card",
+      "category": "recharge_card",
+      "label": "充值卡密",
+      "colorFamily": "emerald-gold",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_recharge_card.webp",
+        "bytes": 39264,
+        "sha256": "eede13f3e2700080dfe2cf8969571be2c0be520fff16344b6da7cbdd46275db5"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_recharge_card_dark.webp",
+        "bytes": 32934,
+        "sha256": "f39d848a0065af5becaed27f526928e7852a6eddc6ff5dd3cb223766f838c7c9"
+      }
+    },
+    {
+      "id": "bp_invite_code",
+      "category": "invite_code",
+      "label": "邀请码",
+      "colorFamily": "cobalt-lavender",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_invite_code.webp",
+        "bytes": 34552,
+        "sha256": "0ca01d71c3dca09420d0359a5c6d99d92ac47114bc3050e13951ecaf692fe241"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_invite_code_dark.webp",
+        "bytes": 29002,
+        "sha256": "4aa3733ec95f49c36d3371e80f47da15d996172ae72c28de68ea0ad95d337e52"
+      }
+    },
+    {
+      "id": "bp_api_quota",
+      "category": "api_quota",
+      "label": "API 额度",
+      "colorFamily": "violet-indigo",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_api_quota.webp",
+        "bytes": 43688,
+        "sha256": "5cc298fc2c0a3beeb3dff3bf1b95a64845d81feb5290e2f3435e9fa51a51ee70"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_api_quota_dark.webp",
+        "bytes": 34016,
+        "sha256": "dc19f4232ba7fbc38487445d51c4f2d720069f3e3d97129ccd6fa3ddc9407274"
+      }
+    },
+    {
+      "id": "bp_learning_docs",
+      "category": "learning_docs",
+      "label": "学习资料",
+      "colorFamily": "coral-warm",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_learning_docs.webp",
+        "bytes": 59024,
+        "sha256": "d6d68ade857f74e332e7b65f65a57991f83aa94a70a554260cf27d499938508e"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_learning_docs_dark.webp",
+        "bytes": 49006,
+        "sha256": "c4a9d4f9b008ce1fdcc335accc49d4f82a21e96f123fc25ec26ac8874fe8bc4c"
+      }
+    },
+    {
+      "id": "bp_gaming",
+      "category": "gaming",
+      "label": "游戏娱乐",
+      "colorFamily": "berry-violet",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_gaming.webp",
+        "bytes": 42578,
+        "sha256": "cd61f52116aa7c7c91c19b2ab00b5c14bacac67de25beb9fd3160f01de9df89f"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_gaming_dark.webp",
+        "bytes": 35662,
+        "sha256": "47960a78713ae3b5aa6d8e7331a68040db30d789c7154d7e0001a8d17cdda5f9"
+      }
+    },
+    {
+      "id": "bp_design_assets",
+      "category": "design_assets",
+      "label": "设计素材",
+      "colorFamily": "berry-violet",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_design_assets.webp",
+        "bytes": 41064,
+        "sha256": "f5910cadf99f999abdf506f08fd9dd03723d83699f2f02a71bdd705972b8e632"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_design_assets_dark.webp",
+        "bytes": 36800,
+        "sha256": "8f881a1de2bc3da227987ef0dd31363e44ab4b39a5e2b3492e6b1c9096489966"
+      }
+    },
+    {
+      "id": "bp_team_privilege",
+      "category": "team_privilege",
+      "label": "团队特权",
+      "colorFamily": "emerald-gold",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_team_privilege.webp",
+        "bytes": 52978,
+        "sha256": "fedd60dce34f5b6c645485733202a870c141aa325fa2cfd7032942f2523faa48"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_team_privilege_dark.webp",
+        "bytes": 48448,
+        "sha256": "b0a8acc544f3de5adf820ad64bcd9b1643667fb5f72e851efd962aa4b9b4cda8"
+      }
+    },
+    {
+      "id": "bp_general_box",
+      "category": "general_box",
+      "label": "通用好物",
+      "colorFamily": "coral-warm",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_general_box.webp",
+        "bytes": 35180,
+        "sha256": "07a61b9fba03a061779825d1daac99f33a43df4df09396dbe5218d4645371e1a"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_general_box_dark.webp",
+        "bytes": 28550,
+        "sha256": "f8d7614590533c17c05088d3f36fec80e42abd6085f4eb6d4f0e44bc7390e56a"
+      }
+    },
+    {
+      "id": "bp_ai_compute",
+      "category": "ai_compute",
+      "label": "AI 算力",
+      "colorFamily": "violet-indigo",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_ai_compute.webp",
+        "bytes": 74640,
+        "sha256": "99c1b458506ba53faf2f7982871c8e510a12c2fc8694c78337b1ca317ef0911e"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_ai_compute_dark.webp",
+        "bytes": 59208,
+        "sha256": "870e1de751b09e75d6c821724b1c7b45260d0614aed8ed7600325b06036c97ac"
+      }
+    },
+    {
+      "id": "bp_cloud_service",
+      "category": "cloud_service",
+      "label": "云服务",
+      "colorFamily": "azure-cyan",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_cloud_service.webp",
+        "bytes": 38958,
+        "sha256": "cea77dd2c4da62b9ba8a9dead72a7559ccdd4a3f86bb6afcdbfc5ffbaff77c26"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_cloud_service_dark.webp",
+        "bytes": 29602,
+        "sha256": "9da347c693345192e10a75a4c6574e797f021a105b7fb2ecf1267ce8c20f9e3b"
+      }
+    },
+    {
+      "id": "bp_membership",
+      "category": "membership",
+      "label": "会员权益",
+      "colorFamily": "emerald-gold",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_membership.webp",
+        "bytes": 42268,
+        "sha256": "d0445d1cdcb8ad179275322510744891da2aa1ea6c51696c3e4dc9e29a8a8df6"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_membership_dark.webp",
+        "bytes": 31270,
+        "sha256": "f6f8f229b11e5c3df771bd503576a43d7f75edf538adb941bdc1ecacd89fb2d9"
+      }
+    },
+    {
+      "id": "bp_dev_toolbox",
+      "category": "dev_toolbox",
+      "label": "开发工具",
+      "colorFamily": "azure-cyan",
+      "light": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_dev_toolbox.webp",
+        "bytes": 57920,
+        "sha256": "8e12012358c1ebb60c63e8ee7acc4cc39353533755ed7de9009987f3f411e506"
+      },
+      "dark": {
+        "url": "/assets/presets/blueprint-v1/preset_bp_dev_toolbox_dark.webp",
+        "bytes": 44708,
+        "sha256": "cf1a1ec976037e1a9223eb9475db88b91a4e8aed9fe1a1fbf73339b27190616c"
+      }
+    }
+  ],
+  "totalAssets": 28,
+  "totalBytes": 1181080
+}
