@@ -139,5 +139,10 @@ export function resolveCategoryIcon({
     }
   }
 
+  const genericAsset = ICON_BY_KEY.get('general-box')
+  if (genericAsset) {
+    return { kind: 'asset', asset: genericAsset, fallbackIcon }
+  }
+
   return { kind: 'lucide', Icon: Package, key: 'package' }
 }

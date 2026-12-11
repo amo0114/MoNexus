@@ -379,6 +379,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
               <UiSpotIcon
                 name="checkin-calendar"
                 size={32}
+                motion={status.hasCheckedIn ? 'none' : 'nudge'}
                 fallbackIcon={Flame}
                 fallbackClassName="rounded-lg bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] text-[var(--color-warning)]"
               />

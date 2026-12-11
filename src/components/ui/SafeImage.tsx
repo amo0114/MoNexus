@@ -1,9 +1,15 @@
 import { useState } from 'react'
 import { ImageOff } from 'lucide-react'
+import { useTheme } from '../../lib/ThemeProvider'
+import { resolveThemedPresetImageUrl } from '../../data/productPresets'
 
 /**
  * <img> with an onError fallback: broken/missing src renders the design
  * system's image placeholder instead of the browser's broken-image icon.
+ *
+ * Preset cover URLs automatically resolve to their Dark Mode diorama variant
+ * when the dark theme is active; custom uploaded images are passed through
+ * unchanged.
  *
  * The failure is tracked per-src (`failedSrc`): when the parent swaps in
  * a different src the component retries instead of staying on the
@@ -16,10 +22,12 @@ export default function SafeImage({
   className = '',
   ...rest
 }: React.ImgHTMLAttributes<HTMLImageElement>) {
+  const { theme } = useTheme()
+  const resolvedSrc = resolveThemedPresetImageUrl(src, theme)
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
-  const error = src != null && failedSrc === src
+  const error = resolvedSrc != null && failedSrc === resolvedSrc
 
-  if (!src || error) {
+  if (!resolvedSrc || error) {
     return (
       <div
         className={`bg-[var(--color-image-placeholder)] flex items-center justify-center ${className}`}
@@ -34,10 +42,10 @@ export default function SafeImage({
 
   return (
     <img
-      src={src}
+      src={resolvedSrc}
       alt={alt}
       className={className}
-      onError={() => setFailedSrc(src)}
+      onError={() => setFailedSrc(resolvedSrc)}
       {...rest}
     />
   )

@@ -502,11 +502,14 @@ describe('RechargePage', () => {
     completeRechargeOrder.mockResolvedValue(order('pending_payment'))
     renderAt(`/recharge?order=${ORDER_ID}&success=1`)
     expect(await screen.findByTestId('recharge-result-status')).toHaveTextContent('确认中')
+    expect(screen.queryByTestId('recharge-credited-hero')).not.toBeInTheDocument()
     expect(screen.queryByText('已到账')).not.toBeInTheDocument()
     await waitFor(() => expect(completeRechargeOrder).toHaveBeenCalled())
 
     getRechargeOrder.mockResolvedValue(order('credited'))
     await waitFor(() => expect(screen.getByTestId('recharge-result-status')).toHaveTextContent('已到账'), { timeout: 4000 })
+    expect(screen.getByTestId('recharge-credited-hero')).toBeInTheDocument()
+    expect(screen.getByTestId('ui-spot-icon-recharge-success')).toHaveAttribute('width', '72')
     await waitFor(() => expect(fetchMeWithRoleHealing).toHaveBeenCalled())
   })
 

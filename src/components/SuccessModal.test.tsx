@@ -92,13 +92,28 @@ describe('SuccessModal async provision', () => {
     signInBuyer()
   })
 
-  it('shows a refunded provision as a failure, not as a successful redemption', async () => {
+  it('shows the 72 px provisioning hourglass while async provision is pending and falls back on error', () => {
+    vi.mocked(getOrderDetail).mockReturnValue(new Promise(() => {}) as never)
+    render(<SuccessModal deliveryContent="" orderId={7} provisionPending onClose={() => {}} />)
+
+    const pending = within(screen.getByTestId('success-provision-spinner'))
+    const icon = pending.getByTestId('ui-spot-icon-order-provisioning')
+    expect(icon).toHaveAttribute('width', '72')
+    fireEvent.error(icon)
+    expect(pending.getByTestId('ui-spot-icon-fallback-order-provisioning')).toBeInTheDocument()
+  })
+
+  it('shows a refunded provision as a failure with the 72 px refund badge, not as a successful redemption', async () => {
     vi.mocked(getOrderDetail).mockResolvedValue({ status: 'refunded' } as never)
     render(<SuccessModal deliveryContent="" orderId={7} provisionPending onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByTestId('success-provision-refunded')).toBeInTheDocument(), { timeout: 2000 })
     expect(screen.getByTestId('success-modal-title')).toHaveTextContent('开通失败')
-    expect(screen.getByTestId('success-refunded-icon')).toBeInTheDocument()
+    const refundedBadge = within(screen.getByTestId('success-refunded-icon'))
+    const icon = refundedBadge.getByTestId('ui-spot-icon-order-refunded')
+    expect(icon).toHaveAttribute('width', '72')
+    fireEvent.error(icon)
+    expect(refundedBadge.getByTestId('ui-spot-icon-fallback-order-refunded')).toBeInTheDocument()
     expect(screen.queryByTestId('success-check-icon')).not.toBeInTheDocument()
     expect(screen.queryByTestId('success-copy-content')).not.toBeInTheDocument()
   })

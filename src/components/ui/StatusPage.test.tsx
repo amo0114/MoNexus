@@ -115,7 +115,7 @@ describe('StatusPage / NotFoundPage / ForbiddenPage', () => {
     goSpy.mockRestore()
   })
 
-  it('ForbiddenPage renders 403 badge and default storefront CTA', () => {
+  it('ForbiddenPage renders 403 badge, 72 px 3D lock-shield icon with fallback, and default storefront CTA', () => {
     render(
       <MemoryRouter>
         <ForbiddenPage />
@@ -123,6 +123,10 @@ describe('StatusPage / NotFoundPage / ForbiddenPage', () => {
     )
 
     expect(screen.getByText('403')).toBeInTheDocument()
+    const icon = screen.getByTestId('ui-spot-icon-status-forbidden')
+    expect(icon).toHaveAttribute('width', '72')
+    fireEvent.error(icon)
+    expect(screen.getByTestId('ui-spot-icon-fallback-status-forbidden')).toBeInTheDocument()
     expect(screen.getByRole('heading', { level: 1, name: '访问被拒绝' })).toHaveFocus()
     expect(screen.getByRole('link', { name: '返回商城' })).toHaveAttribute('href', '/')
   })
