@@ -1,8 +1,8 @@
 import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { LayoutGrid, LogIn, Search, SearchX, SlidersHorizontal, X, Zap } from 'lucide-react'
-import { listStoreProducts, loadStoreCandidates, type StoreProductQuery } from '../api/storeFeed'
+import { Building2, Handshake, LayoutGrid, LogIn, Search, SearchX, SlidersHorizontal, Store, X, Zap } from 'lucide-react'
+import { listStoreProducts, loadStoreCandidates, type StoreProductQuery, type StoreSellerScope } from '../api/storeFeed'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -15,6 +15,7 @@ import {
 import { Skeleton } from '../components/ui/Skeleton'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
+import UiSpotIcon from '../components/ui/UiSpotIcon'
 import StoreProductCard from '../components/store/StoreProductCard'
 import StoreSortMenu, { type StoreSortKey } from '../components/store/StoreSortMenu'
 import type { FeedDisclosure, Product } from '../components/store/types'
@@ -32,15 +33,33 @@ import { useTheme } from '../lib/ThemeProvider'
 /** Sorting and filtering run on the server; the page only forwards the toggles. */
 interface StoreListOptions {
   sort: StoreSortKey
+  sellerScope: StoreSellerScope
   inStock: boolean
   instant: boolean
   affordable: boolean
 }
 
-const DEFAULT_LIST_OPTIONS: StoreListOptions = { sort: 'default', inStock: false, instant: false, affordable: false }
+const DEFAULT_LIST_OPTIONS: StoreListOptions = {
+  sort: 'default',
+  sellerScope: 'all',
+  inStock: false,
+  instant: false,
+  affordable: false,
+}
+
+const SELLER_SCOPE_OPTIONS = [
+  { key: 'all' as const, label: '全部卖家', spotIcon: null, fallbackIcon: null },
+  { key: 'platform' as const, label: '平台自营', spotIcon: 'seller-platform' as const, fallbackIcon: Building2 },
+  { key: 'partner' as const, label: '平台合作伙伴', spotIcon: 'seller-partner' as const, fallbackIcon: Handshake },
+  { key: 'merchant' as const, label: '其他商家', spotIcon: 'merchant-shop' as const, fallbackIcon: Store },
+]
 
 function isDefaultListOptions(options: StoreListOptions) {
-  return options.sort === 'default' && !options.inStock && !options.instant && !options.affordable
+  return options.sort === 'default'
+    && options.sellerScope === 'all'
+    && !options.inStock
+    && !options.instant
+    && !options.affordable
 }
 
 interface StorePageCache extends Omit<StoredStorePageCache, 'feedItems' | 'listOptions'> {
@@ -58,8 +77,8 @@ const MAX_CURSOR_RECOVERY_ATTEMPTS = 1
 // virtual scroller needs uniform row height, hence fixed buckets
 // instead of per-card measurement.
 // Keep in sync with ProductCard media (h-36/md:h-44) + content block.
-const CARD_HEIGHT_DESKTOP = 372
-const CARD_HEIGHT_MOBILE = 256
+const CARD_HEIGHT_DESKTOP = 388
+const CARD_HEIGHT_MOBILE = 280
 const GRID_GAP_DESKTOP = 24
 const GRID_GAP_MOBILE = 12
 const OVERSCAN_ROWS = 8
@@ -162,7 +181,7 @@ export default function StorePage() {
   })())
   // Restored with the cached feed so returning from a detail page keeps the same result set.
   const [listOptions, setListOptions] = useState<StoreListOptions>(
-    () => initialCacheRef.current?.listOptions ?? DEFAULT_LIST_OPTIONS,
+    () => ({ ...DEFAULT_LIST_OPTIONS, ...(initialCacheRef.current?.listOptions ?? {}) }),
   )
   // 积分可兑 needs a signed-in balance; the server ignores it for guests anyway.
   const effectiveListOptions = useMemo<StoreListOptions>(
@@ -187,7 +206,7 @@ export default function StorePage() {
       ? getProductQueryKey(
           initialCacheRef.current.category,
           initialCacheRef.current.searchQuery,
-          initialCacheRef.current.listOptions ?? DEFAULT_LIST_OPTIONS,
+          { ...DEFAULT_LIST_OPTIONS, ...(initialCacheRef.current.listOptions ?? {}) },
           initialCacheRef.current.identityKey,
         )
       : null,
@@ -368,6 +387,7 @@ export default function StorePage() {
         else params.category = category
       }
       if (effectiveListOptions.sort !== 'default') params.sort = effectiveListOptions.sort
+      if (effectiveListOptions.sellerScope !== 'all') params.sellerScope = effectiveListOptions.sellerScope
       if (effectiveListOptions.inStock) params.inStock = true
       if (effectiveListOptions.instant) params.instant = true
       if (effectiveListOptions.affordable) params.affordable = true
@@ -943,6 +963,40 @@ export default function StorePage() {
               data-testid="storefront-filter-chips"
               className="flex items-center gap-2 hide-scrollbar scroll-fade-x max-md:flex-1 max-md:min-w-0 max-md:overflow-x-auto max-md:flex-nowrap max-md:py-0.5 md:contents"
             >
+              <div
+                role="group"
+                aria-label="按卖家范围筛选"
+                data-testid="store-seller-scope-group"
+                className="inline-flex items-center gap-1.5 shrink-0"
+              >
+                {SELLER_SCOPE_OPTIONS.map((option) => {
+                  const active = effectiveListOptions.sellerScope === option.key
+                  return (
+                    <button
+                      key={option.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setListOptions((prev) => ({ ...prev, sellerScope: option.key }))}
+                      data-testid={`store-filter-seller-${option.key}`}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 max-md:min-h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
+                          : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
+                      }`}
+                    >
+                      {option.spotIcon && option.fallbackIcon && (
+                        <UiSpotIcon
+                          name={option.spotIcon}
+                          size={18}
+                          fallbackIcon={option.fallbackIcon}
+                          fallbackClassName="rounded-full bg-transparent text-current"
+                        />
+                      )}
+                      {option.label}
+                    </button>
+                  )
+                })}
+              </div>
               <button
                 type="button"
                 aria-pressed={effectiveListOptions.inStock}
@@ -1046,7 +1100,15 @@ export default function StorePage() {
         listFiltered ? (
           <EmptyState
             icon={SlidersHorizontal}
-            spotIcon="empty-search"
+            spotIcon={
+              effectiveListOptions.sellerScope === 'platform'
+                ? 'seller-platform'
+                : effectiveListOptions.sellerScope === 'partner'
+                  ? 'seller-partner'
+                  : effectiveListOptions.sellerScope === 'merchant'
+                    ? 'merchant-shop'
+                    : 'empty-search'
+            }
             title="当前筛选条件下暂无商品"
             description="放宽筛选条件或重置后查看全部商品"
             action={

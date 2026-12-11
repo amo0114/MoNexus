@@ -94,9 +94,10 @@ describe('StoreProductCard', () => {
     const partner = screen.getByRole('button', { name: /平台合作伙伴/ })
     expect(link.contains(partner)).toBe(false)
     expect(partner.closest('a')).toBeNull()
-    const sellerChip = screen.getByText('同店').parentElement
-    expect(sellerChip).toHaveClass('flex')
-    expect(sellerChip).not.toHaveClass('hidden')
+    const sellerRow = screen.getByTestId('store-seller-identity-12')
+    expect(sellerRow).toHaveTextContent('同店')
+    expect(sellerRow).toHaveTextContent('平台合作伙伴')
+    expect(sellerRow).not.toHaveClass('hidden')
   })
 
   it('compact cards keep the real link and availability text but drop the seller chip and rating', () => {
@@ -115,13 +116,13 @@ describe('StoreProductCard', () => {
     expect(screen.queryByText('暂无评分')).toBeNull()
     expect(screen.queryByText('节点描述')).toBeNull()
     expect(container.firstChild).toHaveClass('h-full')
-    expect(container.firstChild).not.toHaveClass('h-[256px]')
+    expect(container.firstChild).not.toHaveClass('h-[280px]')
   })
 
-  it('styles media chips via .store-card-chip without inline backdropFilter so mobile media queries can disable blur', () => {
-    render(
+  it('styles media chips via .store-card-chip without inline backdropFilter and renders 3-tier seller identity in content', () => {
+    const { rerender } = render(
       <StoreProductCard
-        product={makeProduct({ id: 31, type: '充值卡密', merchant: { id: 9, name: '自营店' } })}
+        product={makeProduct({ id: 31, type: '充值卡密', merchant: { id: 9, name: '星光小店' } })}
         onOpen={vi.fn()}
       />,
     )
@@ -129,8 +130,20 @@ describe('StoreProductCard', () => {
     expect(categoryChip).toHaveClass('store-card-chip')
     expect(categoryChip.getAttribute('style')).toBeNull()
 
-    const sellerChip = screen.getByText('自营店').parentElement
-    expect(sellerChip).toHaveClass('store-card-chip')
-    expect(sellerChip?.getAttribute('style')).toBeNull()
+    expect(screen.getByTestId('store-product-card-31')).toHaveAttribute('data-seller-tier', 'merchant')
+    expect(screen.getByTestId('store-seller-identity-31')).toHaveTextContent('星光小店')
+
+    rerender(
+      <StoreProductCard
+        product={makeProduct({
+          id: 31,
+          type: '充值卡密',
+          merchandising: { hot: null, platformOwned: true, platformPick: null, merchantPartner: null },
+        })}
+        onOpen={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('store-product-card-31')).toHaveAttribute('data-seller-tier', 'platform')
+    expect(screen.getByText('平台自营')).toBeInTheDocument()
   })
 })

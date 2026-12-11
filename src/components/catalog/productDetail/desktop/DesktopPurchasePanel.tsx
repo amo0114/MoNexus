@@ -100,6 +100,8 @@ export default function DesktopPurchasePanel({
                 name: merchant,
               }
             }
+            isPlatformOwned={Boolean(product.merchandising?.platformOwned || !product.merchant)}
+            merchantPartner={product.merchandising?.merchantPartner ?? null}
             onContactSupport={onOpenSupport}
             shopHref={shopHref}
           />

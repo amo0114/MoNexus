@@ -6,11 +6,11 @@
 // audience caching, pagination and scroll restore stay in the page.
 
 import { Link } from 'react-router-dom'
-import { Star, Store, Zap } from 'lucide-react'
+import { Building2, Star, Store, Zap } from 'lucide-react'
 import PointCoin from '../ui/PointCoin'
 import ProductMediaFrame from '../ui/ProductMediaFrame'
 import BadgeMark from '../merchandising/BadgeMark'
-import MerchantPartnerMark from '../merchandising/MerchantPartnerMark'
+import MerchantPartnerMark, { isPartnerEntitlementActive } from '../merchandising/MerchantPartnerMark'
 import { badgeSpecsFromProjection } from '../merchandising/badges'
 import { truncateEditorialReason } from '../merchandising/storeFeed'
 import { readAvailabilityStatus } from '../../utils/publicAvailability'
@@ -41,8 +41,12 @@ export interface StoreProductCardProps {
 
 export default function StoreProductCard({ product, onOpen, href, onNavigate, sellerLabel, disclosure, compact = false, imageLoading = 'lazy', imageFetchPriority = 'auto' }: StoreProductCardProps) {
   const badges = badgeSpecsFromProjection(product.merchandising)
-  // The platform-owned badge already says who sells it; don't repeat it in the seller chip.
-  const showSellerChip = !compact && (Boolean(sellerLabel || product.merchant?.name) || !badges.some((b) => b.code === 'platform_owned'))
+  const isPlatformOwned = badges.some((b) => b.code === 'platform_owned')
+  const hasPartnerMark = isPartnerEntitlementActive(product.merchandising?.merchantPartner)
+  const sellerTier = isPlatformOwned ? 'platform' : hasPartnerMark ? 'partner' : 'merchant'
+  // Show a concise seller identity row below the title on both desktop and mobile
+  // so 1P vs partner vs regular merchants are scannable without covering the 4:3 diorama.
+  const showSellerRow = !compact && (Boolean(sellerLabel || product.merchant?.name) || !isPlatformOwned)
   const hasRating = !compact && (product.ratingCount ?? 0) > 0
   const availability = readAvailabilityStatus(product)
   const isSoldOut = availability === 'unavailable'
@@ -60,7 +64,7 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
   const isInstantDelivery = !compact && product.instantDelivery === true
 
   const extraRows = Number(Boolean(disclosure?.kind === 'editorial' && disclosure.publicReason))
-    + Number(Boolean(product.merchandising?.merchantPartner))
+    + Number(hasPartnerMark || showSellerRow)
   const descriptionLines = Math.max(0, 2 - extraRows)
 
   return (
@@ -68,15 +72,22 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
       key={product.id}
       onClick={href ? undefined : () => onOpen?.(product)}
       data-testid={`store-product-card-${product.id}`}
+      data-seller-tier={sellerTier}
       aria-label={disclosure ? `${disclosure.label}，${product.name}` : product.name}
-      className={`relative overflow-hidden group cursor-pointer flex flex-col min-w-0 ${compact ? 'h-full' : 'h-[256px] md:h-[372px]'}
-        rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)]
+      className={`relative overflow-hidden group cursor-pointer flex flex-col min-w-0 ${compact ? 'h-full' : 'h-[280px] md:h-[388px]'}
+        rounded-xl bg-[var(--color-surface)] border ${isPlatformOwned ? 'border-[color-mix(in_srgb,var(--color-primary)_26%,var(--color-border))]' : 'border-[var(--color-border)]'}
         shadow-sm hover:shadow-xl hover:border-[color-mix(in_srgb,var(--color-primary)_50%,transparent)]
         shadow-[inset_0_1px_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_1px_0_rgba(255,255,255,0.12)]
         hover:-translate-y-1.5 transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]
         max-md:rounded-2xl max-md:shadow-sm max-md:hover:translate-y-0 max-md:active:scale-[0.98]
         ${isSoldOut ? 'opacity-60 grayscale' : ''}`}
     >
+      {isPlatformOwned && (
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 top-0 h-[2px] bg-[var(--color-primary)] z-20 pointer-events-none"
+        />
+      )}
       {/* 物理光泽反射扫光层：鼠标悬停时一道通透的高光掠过卡面，极具实体玻璃/金属卡片质感 */}
       <div aria-hidden="true" className="card-shine-glare" />
 
@@ -129,16 +140,10 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
 
         <div className="absolute bottom-2 left-2 right-2 md:bottom-2.5 md:left-2.5 md:right-2.5 z-10 flex gap-1.5 md:gap-2 min-w-0">
           <span
-            className={`store-card-chip text-[10px] md:text-xs font-bold px-1.5 py-0.5 md:px-2.5 md:py-1 rounded-lg text-[var(--color-text)] shadow-sm flex items-center gap-1.5 ${sellerLabel ? 'max-w-[48%]' : 'max-w-[85%] sm:max-w-[48%]'} truncate`}
+            className="store-card-chip text-[10px] md:text-xs font-bold px-1.5 py-0.5 md:px-2.5 md:py-1 rounded-lg text-[var(--color-text)] shadow-sm flex items-center gap-1.5 max-w-[85%] truncate"
           >
             {product.category?.label ?? product.type}
           </span>
-          {showSellerChip && <span
-            className={`store-card-chip ${sellerLabel ? 'flex' : 'hidden sm:flex'} text-[10px] md:text-xs font-bold px-1.5 py-0.5 md:px-2.5 md:py-1 rounded-lg text-[var(--color-primary)] shadow-sm items-center gap-1.5 max-w-[48%] truncate`}
-          >
-            <Store className="w-3 h-3 shrink-0" />
-            <span className="truncate">{sellerLabel ?? (product.merchant?.name || '平台自营')}</span>
-          </span>}
         </div>
       </ProductMediaFrame>
 
@@ -162,9 +167,24 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
             {truncateEditorialReason(disclosure.publicReason)}
           </p>
         )}
-        {product.merchandising?.merchantPartner && (
-          <div className={`mb-1.5 ${href ? 'relative z-30' : ''}`}>
-            <MerchantPartnerMark merchantPartner={product.merchandising.merchantPartner} />
+        {(showSellerRow || hasPartnerMark) && (
+          <div
+            className={`mb-1.5 flex flex-wrap items-center gap-1.5 min-w-0 ${href ? 'relative z-30' : ''}`}
+            data-testid={`store-seller-identity-${product.id}`}
+          >
+            {showSellerRow && (
+              <span className="inline-flex items-center gap-1 min-w-0 max-w-full text-[11px] md:text-xs font-medium text-[var(--color-text-muted)]">
+                {!sellerLabel && !product.merchant?.name ? (
+                  <Building2 className="w-3 h-3 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+                ) : (
+                  <Store className="w-3 h-3 shrink-0 opacity-80" aria-hidden="true" />
+                )}
+                <span className="truncate">{sellerLabel ?? (product.merchant?.name || '平台自营')}</span>
+              </span>
+            )}
+            {hasPartnerMark && (
+              <MerchantPartnerMark merchantPartner={product.merchandising?.merchantPartner} />
+            )}
           </div>
         )}
         {!compact && descriptionLines > 0 && (

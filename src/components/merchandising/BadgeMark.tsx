@@ -10,13 +10,13 @@
 // The SponsoredShelf disclosure (推广) is deliberately OUT of this component:
 // sponsored disclosure never counts toward the badge cap.
 
-import { Bookmark, Flame, Store, type LucideIcon } from 'lucide-react'
+import { Bookmark, Building2, Flame, type LucideIcon } from 'lucide-react'
 import { MAX_PRODUCT_BADGES, type BadgeCode, type BadgeSpec } from '../../types/merchandising'
 import { normalizeBadges } from './badges'
 import './merchandising.css'
 
 const BADGE_ICON: Record<BadgeCode, LucideIcon> = {
-  platform_owned: Store,
+  platform_owned: Building2,
   platform_pick: Bookmark,
   hot: Flame,
 }

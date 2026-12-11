@@ -18,6 +18,7 @@ type ProductListCacheParams = {
   audience?: 'guest' | 'member'
   merchantId?: number
   sort?: 'default' | 'sales' | 'price_asc' | 'price_desc' | 'rating_desc'
+  sellerScope?: 'all' | 'platform' | 'partner' | 'merchant'
   inStock?: boolean
   instant?: boolean
   maxPrice?: number | null
@@ -84,6 +85,7 @@ export function normalizeProductListParams(params: ProductListCacheParams) {
   if (params.merchantId != null) normalized.merchantId = params.merchantId
   if (params.sort && params.sort !== 'default') normalized.orderBy = [`${params.sort}`, 'id']
   if (params.sort === 'rating_desc') normalized.ratingSortVersion = 1
+  if (params.sellerScope && params.sellerScope !== 'all') normalized.sellerScope = params.sellerScope
   // The cached cursor is bound to inStock even though items are filtered after the cache.
   if (params.inStock) normalized.inStock = true
   if (params.instant) normalized.instant = true

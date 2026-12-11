@@ -39,12 +39,21 @@
   flex-shrink: 0;
 }
 
-/* Each badge carries its own high-contrast surface-backed tint so it remains
- * legible over both dark and bright cover photos across all themes. */
+/* Platform-owned is the sole solid high-contrast identity pill across all 4 themes
+ * (light uses indigo-600 #4F46E5 for >=6:1 white contrast; dark/soft/ink use their
+ * AA-verified --color-primary / --color-on-primary pairs). */
 .merch-badge[data-badge='platform_owned'] {
-  background: color-mix(in srgb, var(--color-surface) 92%, var(--color-primary) 8%);
-  border-color: color-mix(in srgb, var(--color-primary) 36%, var(--color-border));
-  color: var(--color-primary);
+  background: var(--color-primary-hover, #4f46e5);
+  border-color: transparent;
+  color: var(--color-on-primary, #ffffff);
+  box-shadow: 0 2px 8px color-mix(in srgb, var(--color-primary) 28%, transparent);
+}
+.dark .merch-badge[data-badge='platform_owned'],
+:root[data-theme='dark'] .merch-badge[data-badge='platform_owned'],
+:root[data-theme='soft'] .merch-badge[data-badge='platform_owned'],
+:root[data-theme='ink'] .merch-badge[data-badge='platform_owned'] {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
 }
 .merch-badge[data-badge='platform_pick'] {
   background: color-mix(in srgb, var(--color-surface) 88%, var(--color-warning-bg, #fffbeb) 12%);
@@ -157,13 +166,15 @@
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.125rem 0.5rem;
-  border: 1px solid var(--color-border);
+  padding: 0.125rem 0.4375rem;
+  border: 1px solid var(--color-primary-border-subtle, var(--color-border));
   border-radius: var(--radius-pill, 9999px);
-  background: var(--color-surface);
+  background: var(--color-primary-tint, var(--color-surface));
   color: var(--color-text);
-  font-size: 0.75rem;
+  font-size: 0.6875rem;
   font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
   cursor: help;
 }
 
@@ -173,21 +184,22 @@
 }
 
 .merch-partner-icon {
-  width: 0.875rem;
-  height: 0.875rem;
-  color: var(--color-primary);
+  width: 0.8125rem;
+  height: 0.8125rem;
+  color: currentColor;
+  flex-shrink: 0;
 }
 
 /* Tooltip is always in the DOM (screen readers can announce it through
  * aria-describedby) but visually hidden until hover/focus. Keyboard users
- * reach it via the focusable trigger (group-focus-within). */
+ * reach it via the focusable trigger (group-focus-within). Anchored left-0 so
+ * narrow 2-column storefront cards do not clip the tooltip off-edge. */
 .merch-partner-tooltip {
   position: absolute;
   bottom: calc(100% + 0.375rem);
-  left: 50%;
-  transform: translateX(-50%);
+  left: 0;
   width: max-content;
-  max-width: 16rem;
+  max-width: min(14.5rem, calc(100vw - 2rem));
   padding: 0.5rem 0.625rem;
   border-radius: var(--radius-md, 0.5rem);
   background: var(--color-text);

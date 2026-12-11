@@ -2,12 +2,12 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { BarChart3, Bell, Check, Headset, Loader2, Megaphone, ShieldOff, Sparkles, Star, Store, Trophy, Wallet, X } from 'lucide-react'
+import { BarChart3, Bell, Building2, Check, Handshake, Headset, Loader2, Megaphone, ShieldOff, Sparkles, Star, Store, Trophy, Wallet, X } from 'lucide-react'
 import UiSpotIcon from './UiSpotIcon'
 import { UI_ICON_MANIFEST } from '../../data/uiIcons'
 
 describe('UiSpotIcon & uiIcons manifest', () => {
-  it('exports the eighteen UI spot icons with both versioned WebP sizes', () => {
+  it('exports the twenty UI spot icons with versioned WebP sizes and animated hourglass assets', () => {
     const keys = UI_ICON_MANIFEST.icons.map((i) => i.key)
     expect(keys).toEqual([
       'checkin-calendar',
@@ -28,12 +28,20 @@ describe('UiSpotIcon & uiIcons manifest', () => {
       'order-refunded',
       'status-forbidden',
       'recharge-success',
+      'seller-platform',
+      'seller-partner',
     ])
     for (const item of UI_ICON_MANIFEST.icons) {
       expect(item.src192).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/192\/[a-z0-9-]+\.webp$/)
       expect(item.src96).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/96\/[a-z0-9-]+\.webp$/)
       for (const src of [item.src96, item.src192]) {
         expect(existsSync(resolve('public', src.slice(1)))).toBe(true)
+      }
+      if (item.key === 'order-provisioning') {
+        expect(item.animatedSrc192).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/animated\/192\/order-provisioning\.webp$/)
+        expect(item.animatedSrc96).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/animated\/96\/order-provisioning\.webp$/)
+        expect(existsSync(resolve('public', item.animatedSrc192!.slice(1)))).toBe(true)
+        expect(existsSync(resolve('public', item.animatedSrc96!.slice(1)))).toBe(true)
       }
     }
   })
@@ -59,10 +67,11 @@ describe('UiSpotIcon & uiIcons manifest', () => {
     { name: 'merchant-shop', fallback: Store },
     { name: 'empty-announcements', fallback: Megaphone },
     { name: 'order-success', fallback: Check },
-    { name: 'order-provisioning', fallback: Loader2 },
     { name: 'order-refunded', fallback: X },
     { name: 'status-forbidden', fallback: ShieldOff },
     { name: 'recharge-success', fallback: Wallet },
+    { name: 'seller-platform', fallback: Building2 },
+    { name: 'seller-partner', fallback: Handshake },
   ] as const)('renders responsive sources and fallback for $name', ({ name, fallback }) => {
     render(<UiSpotIcon name={name} size={36} fallbackIcon={fallback} />)
 
@@ -72,6 +81,22 @@ describe('UiSpotIcon & uiIcons manifest', () => {
     expect(img).toHaveAttribute('srcset', `${prefix}/96/${name}.webp 96w, ${prefix}/192/${name}.webp 192w`)
     fireEvent.error(img)
     expect(screen.getByTestId(`ui-spot-icon-fallback-${name}`)).toBeInTheDocument()
+  })
+
+  it('uses Animated WebP with prefers-reduced-motion static fallback for order-provisioning', () => {
+    const { container } = render(<UiSpotIcon name="order-provisioning" size={72} fallbackIcon={Loader2} />)
+
+    const prefix = `/assets/ui-icons/${UI_ICON_MANIFEST.version}`
+    const picture = container.querySelector('picture')
+    expect(picture).not.toBeNull()
+    const source = picture?.querySelector('source')
+    expect(source).toHaveAttribute('media', '(prefers-reduced-motion: reduce)')
+    expect(source).toHaveAttribute('srcset', `${prefix}/96/order-provisioning.webp 96w, ${prefix}/192/order-provisioning.webp 192w`)
+
+    const img = screen.getByTestId('ui-spot-icon-order-provisioning')
+    expect(img).toHaveAttribute('src', `${prefix}/animated/192/order-provisioning.webp`)
+    fireEvent.error(img)
+    expect(screen.getByTestId('ui-spot-icon-fallback-order-provisioning')).toBeInTheDocument()
   })
 
   it('shows an instant fallback placeholder while fetching and fades the 3D WebP in on load', () => {

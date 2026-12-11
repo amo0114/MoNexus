@@ -42,7 +42,7 @@ import {
 import { loadPublicAssuranceByProductIds } from '../catalog/assurance/service.js'
 import { queryRecommendationCandidates } from './recommendations.js'
 import { signRecommendationList } from '../recommendationEvents/token.js'
-import type { ProductListSort } from './schema.js'
+import type { ProductListSort, ProductSellerScope } from './schema.js'
 import {
   aggregateOfferAvailability,
   evaluatePublicOfferAvailability,
@@ -60,6 +60,7 @@ interface ProductListParams {
   /** Internal shop scope; never accepted from the public `/api/products` query. */
   merchantId?: number
   sort?: ProductListSort
+  sellerScope?: ProductSellerScope
   /** Drop cards whose public availability is `unavailable` (same status the card renders). */
   inStock?: boolean
   instant?: boolean
@@ -615,6 +616,7 @@ interface NormalizedProductFilters {
   legacyCategory: string | null
   merchantId: number | null
   sort: ProductListSort
+  sellerScope: ProductSellerScope
   inStock: boolean
   instant: boolean
   /** Resolved from the caller's balance; null = no affordability filter. */
@@ -673,6 +675,20 @@ interface ProductListContext {
   run: ProjectionRun | null
 }
 
+/** Active partner entitlement predicate matching `publicProjection.ts` (`loadIdentityProjectionBounded`). */
+function activePartnerMerchantSql() {
+  return Prisma.sql`EXISTS (
+    SELECT 1 FROM "MerchantEntitlement" me
+    JOIN "Merchant" pm ON pm."id" = me."merchantId"
+    WHERE me."merchantId" = p."merchantId"
+      AND me."code" = 'partner'
+      AND me."status" = 'active'
+      AND me."validFrom" <= (now() AT TIME ZONE 'UTC')
+      AND me."validUntil" > (now() AT TIME ZONE 'UTC')
+      AND pm."status" = 'active'
+  )`
+}
+
 function normalizeProductFilters(params: ProductListParams, maxPrice: number | null): NormalizedProductFilters {
   const query = params.query?.trim().toLowerCase().normalize('NFKC') || null
   const categoryCode = params.categoryCode?.trim().toLowerCase() || null
@@ -683,6 +699,7 @@ function normalizeProductFilters(params: ProductListParams, maxPrice: number | n
     legacyCategory: categoryCode || !legacy || legacy === '全部' ? null : legacy,
     merchantId: params.merchantId ?? null,
     sort: params.sort ?? 'default',
+    sellerScope: params.sellerScope ?? 'all',
     inStock: params.inStock ?? false,
     instant: params.instant ?? false,
     maxPrice,
@@ -710,6 +727,7 @@ function productFilterHashInput(
     // ceiling itself is left out so a points change mid-scroll does not 409.
     ...(filters.sort !== 'default' ? { sort: filters.sort } : {}),
     ...(filters.sort === 'rating_desc' ? { ratingSortVersion: 1 } : {}),
+    ...(filters.sellerScope !== 'all' ? { sellerScope: filters.sellerScope } : {}),
     ...(filters.inStock ? { inStock: true } : {}),
     ...(filters.instant ? { instant: true } : {}),
     ...(filters.maxPrice != null ? { affordable: true } : {}),
@@ -728,6 +746,13 @@ async function listRankedProductRows(
   ]
   if (params.audience === 'guest') where.push(guestVisibilitySql())
   if (filters.merchantId != null) where.push(Prisma.sql`p."merchantId" = ${filters.merchantId}`)
+  if (filters.sellerScope === 'platform') {
+    where.push(Prisma.sql`p."merchantId" IS NULL`)
+  } else if (filters.sellerScope === 'partner') {
+    where.push(Prisma.sql`p."merchantId" IS NOT NULL AND ${activePartnerMerchantSql()}`)
+  } else if (filters.sellerScope === 'merchant') {
+    where.push(Prisma.sql`p."merchantId" IS NOT NULL AND NOT ${activePartnerMerchantSql()}`)
+  }
 
   if (filters.categoryCode) {
     where.push(Prisma.sql`c."code" = ${filters.categoryCode} AND c."status" = 'active'`)
@@ -829,17 +854,23 @@ export async function listProducts(params: ProductListParams = {}) {
   const pinned = await resolveCursorForRequest(cursor)
   const run = pinned.mode === 'run' ? pinned.run : null
   const context: ProductListContext = { filters, cursor, run }
-  const cacheKey = await buildProductListCacheKey({
-    ...params,
-    categoryCode: filters.categoryCode ?? undefined,
-    category: filters.legacyCategory ?? undefined,
-    rankingRunId: run?.id ?? null,
-    audience,
-    sort: filters.sort,
-    inStock: filters.inStock,
-    instant: filters.instant,
-    maxPrice: filters.maxPrice,
-  })
+  // Partner/merchant scopes depend on live MerchantEntitlement expiry/revocation,
+  // so bypass the product-list cache to avoid freezing entitlement state.
+  const bypassCacheForLiveEntitlement = filters.sellerScope === 'partner' || filters.sellerScope === 'merchant'
+  const cacheKey = bypassCacheForLiveEntitlement
+    ? null
+    : await buildProductListCacheKey({
+        ...params,
+        categoryCode: filters.categoryCode ?? undefined,
+        category: filters.legacyCategory ?? undefined,
+        rankingRunId: run?.id ?? null,
+        audience,
+        sort: filters.sort,
+        sellerScope: filters.sellerScope,
+        inStock: filters.inStock,
+        instant: filters.instant,
+        maxPrice: filters.maxPrice,
+      })
 
   const load = () => listProductsFromDb(params, context)
   const { data: baseResult, dependencies, candidateIds } = cacheKey
@@ -854,9 +885,10 @@ export async function listProducts(params: ProductListParams = {}) {
   // Merch identity/entitlement is decorated after the Catalog cache, so expiry,
   // revocation and editorial changes never get frozen inside a product cache entry.
   const live = await readLivePublicState(candidateIds, Object.values(dependencies).flatMap(item => Object.keys(item.http)))
-  // A cached shop page must not keep showing a product that moved to another owner.
+  // A cached shop or platform-scoped page must not keep showing a product that moved to another owner.
   const visible = live.products.filter(row => isCurrentlyPubliclyVisible(row, audience)
-    && (params.merchantId == null || row.merchantId === params.merchantId))
+    && (params.merchantId == null || row.merchantId === params.merchantId)
+    && (filters.sellerScope !== 'platform' || row.merchantId === null))
   const visibleIds = new Set(visible.map(row => row.id))
   const changedIds = visible.filter(row => publicDependenciesChanged(dependencies[row.id], row, live.http)).map(row => row.id)
   const cardsById = new Map(baseResult.items.map(item => [item.id, item]))

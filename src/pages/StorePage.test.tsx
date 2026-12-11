@@ -341,6 +341,48 @@ describe('StorePage list options', () => {
     })
     expect(apiGet.mock.calls.filter(([url]) => url === '/storefront/candidates')).toHaveLength(1)
   })
+
+  it('forwards sellerScope filter selection (platform / partner / merchant) and resets to all', async () => {
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-10-25T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'partner') {
+          return Promise.resolve({ data: { items: [], nextCursor: null, hasMore: false } })
+        }
+        return Promise.resolve({ data: { items: [GUEST_PRODUCT], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected api.get url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('store-product-card-201', {}, { timeout: 3000 })
+    fireEvent.click(screen.getByTestId('store-filter-seller-platform'))
+    await waitFor(() => {
+      const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
+      expect(productCalls.at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'platform' })
+    })
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
+    await waitFor(() => {
+      const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
+      expect(productCalls.at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'partner' })
+    })
+    await screen.findByText('当前筛选条件下暂无商品')
+    expect(screen.getAllByTestId('ui-spot-icon-seller-partner')).toHaveLength(2)
+
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }))
+    await waitFor(() => {
+      const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
+      expect(productCalls.at(-1)?.[1]?.params).not.toHaveProperty('sellerScope')
+    })
+  })
 })
 
 describe('StorePage error states and retry', () => {
