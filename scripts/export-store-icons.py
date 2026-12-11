@@ -113,6 +113,10 @@ DEFAULT_UI_LABELS: dict[str, str] = {
     "merchant-shop": "商家入驻",
     "empty-announcements": "暂无公告",
     "order-success": "兑换成功",
+    "order-provisioning": "开通中",
+    "order-refunded": "已退款",
+    "status-forbidden": "无权访问",
+    "recharge-success": "充值成功",
 }
 
 DEFAULT_UI_ORDER = [
@@ -130,6 +134,10 @@ DEFAULT_UI_ORDER = [
     "merchant-shop",
     "empty-announcements",
     "order-success",
+    "order-provisioning",
+    "order-refunded",
+    "status-forbidden",
+    "recharge-success",
 ]
 
 
@@ -560,6 +568,10 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Export versioned MoNexus 3D icons.")
     parser.add_argument("--source", required=True, help="Directory of raw <key>.png or <key>.webp source icons.")
     parser.add_argument(
+        "--source-64",
+        help="Optional directory of simplified raw <key>.png/.webp icons used only for the small (64px) category variant.",
+    )
+    parser.add_argument(
         "--kind",
         choices=["category", "ui"],
         default="category",
@@ -643,8 +655,23 @@ def main() -> int:
             raise ValueError(f"Invalid icon filename '{candidate.name}': stem must match {ICON_KEY_RE.pattern}")
         raw_files[key] = candidate
 
+    raw_small_files: dict[str, Path] = {}
+    if args.source_64:
+        if is_ui:
+            raise ValueError("--source-64 is only supported for --kind category")
+        source_small_dir = Path(args.source_64).expanduser().resolve()
+        if not source_small_dir.is_dir():
+            raise FileNotFoundError(f"Small-variant source directory not found: {source_small_dir}")
+        for candidate in sorted(source_small_dir.iterdir()):
+            if not candidate.is_file() or candidate.suffix.lower() not in {".png", ".webp"}:
+                continue
+            key = candidate.stem
+            if not ICON_KEY_RE.fullmatch(key):
+                raise ValueError(f"Invalid icon filename '{candidate.name}': stem must match {ICON_KEY_RE.pattern}")
+            raw_small_files[key] = candidate
+
     all_keys = sorted(
-        set(base_icons.keys()) | set(raw_files.keys()),
+        set(base_icons.keys()) | set(raw_files.keys()) | set(raw_small_files.keys()),
         key=lambda k: (order.index(k) if k in order else len(order), k),
     )
     if not all_keys:
@@ -656,7 +683,32 @@ def main() -> int:
     total_bytes = 0
 
     for key in all_keys:
-        if key in raw_files:
+        if key in raw_files and key in raw_small_files:
+            rendered_big = render_icon_variants(
+                raw_files[key], public_root, url_prefix, version, key, args.cutout, (sizes[0],)
+            )
+            rendered_small = render_icon_variants(
+                raw_small_files[key], public_root, url_prefix, version, key, args.cutout, (sizes[1],)
+            )
+            src_big = rendered_big["urls"][big_side]
+            src_small = rendered_small["urls"][small_side]
+            assets = [*rendered_big["assets"], *rendered_small["assets"]]
+            provenance_items.append({
+                "key": key,
+                "label": labels.get(key, key),
+                "model": args.model,
+                "source": rendered_big["source"],
+                "sourceSize": rendered_big["sourceSize"],
+                "cutoutMode": rendered_big["cutoutMode"],
+                **({"detectedCircleRatio": rendered_big["detectedCircleRatio"]} if "detectedCircleRatio" in rendered_big else {}),
+                "sourceSha256": rendered_big["sourceSha256"],
+                "source64": rendered_small["source"],
+                "source64Size": rendered_small["sourceSize"],
+                "source64CutoutMode": rendered_small["cutoutMode"],
+                "source64Sha256": rendered_small["sourceSha256"],
+                "assets": assets,
+            })
+        elif key in raw_files:
             rendered = render_icon_variants(raw_files[key], public_root, url_prefix, version, key, args.cutout, sizes)
             src_big = rendered["urls"][big_side]
             src_small = rendered["urls"][small_side]
@@ -670,6 +722,29 @@ def main() -> int:
                 "cutoutMode": rendered["cutoutMode"],
                 **({"detectedCircleRatio": rendered["detectedCircleRatio"]} if "detectedCircleRatio" in rendered else {}),
                 "sourceSha256": rendered["sourceSha256"],
+                "assets": assets,
+            })
+        elif key in raw_small_files:
+            if key not in base_icons:
+                raise ValueError(f"--source-64 icon '{key}' has no 144px source or base manifest entry")
+            prev = base_icons[key]
+            big_key = f"src{big_side}"
+            a_big = copy_existing_variant(prev[big_key], url_prefix, version, big_side, key)
+            rendered_small = render_icon_variants(
+                raw_small_files[key], public_root, url_prefix, version, key, args.cutout, (sizes[1],)
+            )
+            src_big = a_big["url"]
+            src_small = rendered_small["urls"][small_side]
+            assets = [a_big, *rendered_small["assets"]]
+            provenance_items.append({
+                "key": key,
+                "label": labels.get(key, key),
+                "carriedFrom": prev[big_key],
+                "model64": args.model,
+                "source64": rendered_small["source"],
+                "source64Size": rendered_small["sourceSize"],
+                "source64CutoutMode": rendered_small["cutoutMode"],
+                "source64Sha256": rendered_small["sourceSha256"],
                 "assets": assets,
             })
         else:

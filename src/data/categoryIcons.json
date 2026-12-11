@@ -1,111 +1,111 @@
 {
-  "version": "v3",
+  "version": "v4",
   "allKey": "all",
   "icons": [
     {
       "key": "all",
       "label": "全部",
       "selectable": false,
-      "src144": "/assets/icons/v3/144/all.webp",
-      "src64": "/assets/icons/v3/64/all.webp"
+      "src144": "/assets/icons/v4/144/all.webp",
+      "src64": "/assets/icons/v4/64/all.webp"
     },
     {
       "key": "network-node",
       "label": "网络节点",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/network-node.webp",
-      "src64": "/assets/icons/v3/64/network-node.webp"
+      "src144": "/assets/icons/v4/144/network-node.webp",
+      "src64": "/assets/icons/v4/64/network-node.webp"
     },
     {
       "key": "shared-account",
       "label": "共享账号",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/shared-account.webp",
-      "src64": "/assets/icons/v3/64/shared-account.webp"
+      "src144": "/assets/icons/v4/144/shared-account.webp",
+      "src64": "/assets/icons/v4/64/shared-account.webp"
     },
     {
       "key": "team-privilege",
       "label": "团队特权",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/team-privilege.webp",
-      "src64": "/assets/icons/v3/64/team-privilege.webp"
+      "src144": "/assets/icons/v4/144/team-privilege.webp",
+      "src64": "/assets/icons/v4/64/team-privilege.webp"
     },
     {
       "key": "recharge-card",
       "label": "充值卡密",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/recharge-card.webp",
-      "src64": "/assets/icons/v3/64/recharge-card.webp"
+      "src144": "/assets/icons/v4/144/recharge-card.webp",
+      "src64": "/assets/icons/v4/64/recharge-card.webp"
     },
     {
       "key": "invite-code",
       "label": "邀请码",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/invite-code.webp",
-      "src64": "/assets/icons/v3/64/invite-code.webp"
+      "src144": "/assets/icons/v4/144/invite-code.webp",
+      "src64": "/assets/icons/v4/64/invite-code.webp"
     },
     {
       "key": "ai-compute",
       "label": "AI 算力",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/ai-compute.webp",
-      "src64": "/assets/icons/v3/64/ai-compute.webp"
+      "src144": "/assets/icons/v4/144/ai-compute.webp",
+      "src64": "/assets/icons/v4/64/ai-compute.webp"
     },
     {
       "key": "cloud-service",
       "label": "云服务",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/cloud-service.webp",
-      "src64": "/assets/icons/v3/64/cloud-service.webp"
+      "src144": "/assets/icons/v4/144/cloud-service.webp",
+      "src64": "/assets/icons/v4/64/cloud-service.webp"
     },
     {
       "key": "dev-tools",
       "label": "开发工具",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/dev-tools.webp",
-      "src64": "/assets/icons/v3/64/dev-tools.webp"
+      "src144": "/assets/icons/v4/144/dev-tools.webp",
+      "src64": "/assets/icons/v4/64/dev-tools.webp"
     },
     {
       "key": "learning-docs",
       "label": "学习资料",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/learning-docs.webp",
-      "src64": "/assets/icons/v3/64/learning-docs.webp"
+      "src144": "/assets/icons/v4/144/learning-docs.webp",
+      "src64": "/assets/icons/v4/64/learning-docs.webp"
     },
     {
       "key": "gaming",
       "label": "游戏娱乐",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/gaming.webp",
-      "src64": "/assets/icons/v3/64/gaming.webp"
+      "src144": "/assets/icons/v4/144/gaming.webp",
+      "src64": "/assets/icons/v4/64/gaming.webp"
     },
     {
       "key": "membership",
       "label": "会员权益",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/membership.webp",
-      "src64": "/assets/icons/v3/64/membership.webp"
+      "src144": "/assets/icons/v4/144/membership.webp",
+      "src64": "/assets/icons/v4/64/membership.webp"
     },
     {
       "key": "api-quota",
       "label": "API 额度",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/api-quota.webp",
-      "src64": "/assets/icons/v3/64/api-quota.webp"
+      "src144": "/assets/icons/v4/144/api-quota.webp",
+      "src64": "/assets/icons/v4/64/api-quota.webp"
     },
     {
       "key": "design-assets",
       "label": "设计素材",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/design-assets.webp",
-      "src64": "/assets/icons/v3/64/design-assets.webp"
+      "src144": "/assets/icons/v4/144/design-assets.webp",
+      "src64": "/assets/icons/v4/64/design-assets.webp"
     },
     {
       "key": "general-box",
       "label": "通用好物",
       "selectable": true,
-      "src144": "/assets/icons/v3/144/general-box.webp",
-      "src64": "/assets/icons/v3/64/general-box.webp"
+      "src144": "/assets/icons/v4/144/general-box.webp",
+      "src64": "/assets/icons/v4/64/general-box.webp"
     }
   ],
   "aliases": {

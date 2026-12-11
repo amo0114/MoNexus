@@ -2,10 +2,22 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { LucideIcon } from 'lucide-react'
 import { getUiSpotIconAsset, type UiSpotIconKey } from '../../data/uiIcons'
 
+export type UiSpotIconMotion = 'none' | 'pop' | 'float' | 'pulse' | 'nudge'
+
+const MOTION_CLASS: Record<UiSpotIconMotion, string> = {
+  none: '',
+  pop: 'spot-motion-pop',
+  float: 'spot-motion-float',
+  pulse: 'spot-motion-pulse',
+  nudge: 'spot-motion-nudge',
+}
+
 export interface UiSpotIconProps {
   name: UiSpotIconKey
   /** Display box size in CSS pixels (fixed to prevent layout shift). */
   size?: number
+  /** Restrained micro-motion for key emotional/state anchors (respects prefers-reduced-motion). */
+  motion?: UiSpotIconMotion
   fallbackIcon?: LucideIcon
   fallbackClassName?: string
   className?: string
@@ -19,6 +31,7 @@ export interface UiSpotIconProps {
 export default function UiSpotIcon({
   name,
   size = 48,
+  motion = 'none',
   fallbackIcon: FallbackIcon,
   fallbackClassName = 'rounded-full bg-[var(--color-primary-tint)] text-[var(--color-primary)]',
   className = '',
@@ -26,6 +39,7 @@ export default function UiSpotIcon({
   const asset = getUiSpotIconAsset(name)
   const src = asset ? (size >= 48 ? asset.src192 : asset.src96) : null
   const srcSet = asset ? `${asset.src96} 96w, ${asset.src192} 192w` : undefined
+  const motionClass = MOTION_CLASS[motion]
 
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
   const [loadedSrc, setLoadedSrc] = useState<string | null>(null)
@@ -49,7 +63,7 @@ export default function UiSpotIcon({
     return (
       <span
         aria-hidden="true"
-        className={`relative inline-flex shrink-0 items-center justify-center ${className}`.trim()}
+        className={`relative inline-flex shrink-0 items-center justify-center ${motionClass} ${className}`.trim()}
         style={{ width: size, height: size }}
       >
         {!imageLoaded && (

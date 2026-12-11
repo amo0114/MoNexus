@@ -1,0 +1,342 @@
+{
+  "version": "v4",
+  "model": "gpt-image-2.6",
+  "presets": [
+    {
+      "id": "network_node",
+      "colorFamily": "azure-cyan",
+      "source": "network_node.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "33ca02fe4b4f53a753cc3f3f397cb6fd419f88dc6366e585aa5b0bc9f8e278ac",
+      "url": "/assets/presets/v4/preset_network_node.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 43750,
+      "sha256": "0ff7456900d4892f1d6863bb91ff749423e27fc3a0545fe914c4a43bb817502e",
+      "darkSource": "network_node.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "383f1ca4f4b9f1617e5b5f9ef032217d9ad10f5d6032c16a5268e19eee965464",
+      "darkUrl": "/assets/presets/v4/preset_network_node_dark.webp",
+      "darkBytes": 53808,
+      "darkSha256": "096df1ec926122f4b99d401e0caad605a02249ecfd29d038c277cc177d058259"
+    },
+    {
+      "id": "shared_account",
+      "colorFamily": "cobalt-lavender",
+      "source": "shared_account.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "fbdb13b1deb2205a7d1354a5396be90efa41013cf9c8a415f657a53346b591ff",
+      "url": "/assets/presets/v4/preset_shared_account.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 35348,
+      "sha256": "46e5ae58f67bf253144ff6095d34835c641365319ff002e825867223b5392851",
+      "darkSource": "shared_account.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "b946ac39f4629dc59c2c87995511228f689f5b20721bcde2d9883cfe0e90f28d",
+      "darkUrl": "/assets/presets/v4/preset_shared_account_dark.webp",
+      "darkBytes": 44386,
+      "darkSha256": "09fb8d7e6a1f85eb9901ac81f3cb62a667874992bfe4958633b8410ca7f0b21b"
+    },
+    {
+      "id": "recharge_card",
+      "colorFamily": "emerald-gold",
+      "source": "recharge_card.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "31c655881d560ef822fc5a3a9696b26f3593b6c9e3737f6c5f5296749022b753",
+      "url": "/assets/presets/v4/preset_recharge_card.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 50988,
+      "sha256": "0c33bbcb8111c33299081e7eb20d7e1a141a7785e5301a9d12a9cd6fb256bc6c",
+      "darkSource": "recharge_card.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "83fac13a9935b9f8c9a255b2120265b63de2e0de194c4cf4b75405da0703c555",
+      "darkUrl": "/assets/presets/v4/preset_recharge_card_dark.webp",
+      "darkBytes": 65552,
+      "darkSha256": "677b0e457208055a4ad7b9054a6559b1f697327b9a7a52b40249f824b2951458"
+    },
+    {
+      "id": "invite_code",
+      "colorFamily": "cobalt-lavender",
+      "source": "invite_code.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "f1256f0960a4ec1523e2487502267b21a47e08771952318419a43bb513e8fdb5",
+      "url": "/assets/presets/v4/preset_invite_code.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 41556,
+      "sha256": "e02edf1d70f2ba52547c918d2f22587e3674fb339baacdf681e0fb3c571fc702",
+      "darkSource": "invite_code.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "de5507963cc49babbb89ab2845112bafcd08634722ba71a36fcc1658fcb5fbf6",
+      "darkUrl": "/assets/presets/v4/preset_invite_code_dark.webp",
+      "darkBytes": 47626,
+      "darkSha256": "2fa872812754768d65c7f8367354f6918bb4fe0425eab4fe15b2b38da6afd25d"
+    },
+    {
+      "id": "api_quota",
+      "colorFamily": "violet-indigo",
+      "source": "api_quota.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "032897eac3842a6f3ef26d240860c3bd7c802a56df376d4ccf8425c75d6b1e67",
+      "url": "/assets/presets/v4/preset_api_quota.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 44850,
+      "sha256": "bde56d46474f5fd9a08118269a5efbb6b8c42e4ae2e521659bb5748060b024c4",
+      "darkSource": "api_quota.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "00829fe39da4be0c64be6d7a109cc4dac0a50191192ce1caa9419203ebfd706e",
+      "darkUrl": "/assets/presets/v4/preset_api_quota_dark.webp",
+      "darkBytes": 52198,
+      "darkSha256": "baf87443073a2a3b1f8922a3aac28f97e1495c4be1416a2390f1aa877d36053e"
+    },
+    {
+      "id": "learning_docs",
+      "colorFamily": "coral-warm",
+      "source": "learning_docs.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "ad6f5991a0f6dd65175955c01bec54acc90a79125d730cd708add84906c9f447",
+      "url": "/assets/presets/v4/preset_learning_docs.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 47522,
+      "sha256": "5f4c10ed0553aaa2b8489bb6daceefcc7756cc02c21d009dc84275b1f3f87309",
+      "darkSource": "learning_docs.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "d86045fe110d4876c49daea6a0910b4e0103986e6a6c295855dfa8c73df1c944",
+      "darkUrl": "/assets/presets/v4/preset_learning_docs_dark.webp",
+      "darkBytes": 55784,
+      "darkSha256": "7fcf89c56a6ca89010e44f21135fceb9c7d26687bc0f803f25552458372267ae"
+    },
+    {
+      "id": "gaming",
+      "colorFamily": "berry-violet",
+      "source": "gaming.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "fd81a0dfaa5f3f2d17371f4296ef0206345a12326c49ffce4b5b3bec8698a9bc",
+      "url": "/assets/presets/v4/preset_gaming.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 37296,
+      "sha256": "2e31c8694515bab0cde2f9f5f8f3aca2197d53668cf953e4776eb02459a1b326",
+      "darkSource": "gaming.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "b8774fcc7d8542482155e1268b02fc3b363f445b443e08a86078462b4f3e7356",
+      "darkUrl": "/assets/presets/v4/preset_gaming_dark.webp",
+      "darkBytes": 43836,
+      "darkSha256": "ef7e9165301fd0fe7a7876287b6202e28583aa6cbe49d1e6e3067fe56c3dd104"
+    },
+    {
+      "id": "design_assets",
+      "colorFamily": "berry-violet",
+      "source": "design_assets.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "0d48d83430626ad530d93915adda4c6d25ec51e58001eb7df05cade712d6051f",
+      "url": "/assets/presets/v4/preset_design_assets.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 38452,
+      "sha256": "c1e74255a9b41893a20775aea146fd985cc04b9068919f1e1057c250cfca7d81",
+      "darkSource": "design_assets.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "a0f05b483ab1d74f73279ea62049b9acba36b5bf6c72791d36ef3bd81bd7ab35",
+      "darkUrl": "/assets/presets/v4/preset_design_assets_dark.webp",
+      "darkBytes": 50762,
+      "darkSha256": "51575a2ab326b6731c58f6ac5d3aa020a3d63cc9929ffc6f8e03cf08a98862a7"
+    },
+    {
+      "id": "team_privilege",
+      "colorFamily": "emerald-gold",
+      "source": "team_privilege.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "29b33a09660c339efb3b237c37c679f5197618d8250455306f922b9791268d62",
+      "url": "/assets/presets/v4/preset_team_privilege.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 48654,
+      "sha256": "c0f5701e36944d6ea6dba36aec502baf76f782b519105fd69a4ac662993bb1f6",
+      "darkSource": "team_privilege.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "f1ecc4723665c35d442343387bbb874d219e52a48b51ae7de19f7017ee0b25c1",
+      "darkUrl": "/assets/presets/v4/preset_team_privilege_dark.webp",
+      "darkBytes": 61274,
+      "darkSha256": "5eb6b9006b2c2f7a0a64d91ce90d3fb37b04db8d945938bf97158cc1420cb4ed"
+    },
+    {
+      "id": "general_box",
+      "colorFamily": "coral-warm",
+      "source": "general_box.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "818a56fd9cc25747dbcc5dd2418143e11edb5908cbe3d75fddb59f8edb704ae2",
+      "url": "/assets/presets/v4/preset_general_box.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 35860,
+      "sha256": "252d95039569f2f6b1a83786e45e339c341f9a9e8aad0a4449d339b7e1f7934b",
+      "darkSource": "general_box.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "6088bf28d4e1cd4d521220f763f9712b14eaef4449736b2f62fcdc068074b480",
+      "darkUrl": "/assets/presets/v4/preset_general_box_dark.webp",
+      "darkBytes": 44230,
+      "darkSha256": "f70216675a1f9814723e08fbc879c1976503c553be916051557774ba250969a8"
+    },
+    {
+      "id": "ai_compute",
+      "colorFamily": "violet-indigo",
+      "source": "ai_compute.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "9de1cfebf000572f313c6e01d3c55308e40f732da7b3562054f562bc6b5e404d",
+      "url": "/assets/presets/v4/preset_ai_compute.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 48176,
+      "sha256": "df8344bafdcc39e2ac3c3ba58595d216bfdc90dfe8d5fb82ac54ee1024f72f28",
+      "darkSource": "ai_compute.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "2908e515200d5363c2da12dd824058b1e22a3157de51629b7b28bb4de2ed7f28",
+      "darkUrl": "/assets/presets/v4/preset_ai_compute_dark.webp",
+      "darkBytes": 61324,
+      "darkSha256": "e72d66d85d4716a6835f840abc246ee3c1a22bda256ed0d418b586f1fcff25ba"
+    },
+    {
+      "id": "cloud_service",
+      "colorFamily": "azure-cyan",
+      "source": "cloud_service.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "2b30facf98eadf6b9eedb2f469b6912e0ba81710033abd9ce8ed587b47f82d59",
+      "url": "/assets/presets/v4/preset_cloud_service.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 29930,
+      "sha256": "a0f77d3fe8dbd677366112f5d58c77abeefe86d4e45fc969f2325b6f94d013c0",
+      "darkSource": "cloud_service.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "29e34f8b24d1dbba5ac548e208687dc0fb1de73df75826b9612ef0b4470b2fed",
+      "darkUrl": "/assets/presets/v4/preset_cloud_service_dark.webp",
+      "darkBytes": 39472,
+      "darkSha256": "d21da8da8519d6377f3b979429a48bc704490c462adf403cb73b7fa4049c8e1d"
+    },
+    {
+      "id": "membership",
+      "colorFamily": "emerald-gold",
+      "source": "membership.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "9017238b722b7ef06a6bc3cce6e12aaf68e85871cc560365b2bf47891abcaa52",
+      "url": "/assets/presets/v4/preset_membership.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 56824,
+      "sha256": "a6f37c7c12184ed52d85090fb62b3a25abaac2e619986cfc2d59a604831c6627",
+      "darkSource": "membership.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "9a6174b998bafffb9de0c7d83c722d52c757804d629937c15fed3be5e4894cb6",
+      "darkUrl": "/assets/presets/v4/preset_membership_dark.webp",
+      "darkBytes": 68250,
+      "darkSha256": "f909702b48ea80a960bb92392c0b3e7cebc7df5db98562c304461bc51f99a2d8"
+    },
+    {
+      "id": "dev_toolbox",
+      "colorFamily": "azure-cyan",
+      "source": "dev_toolbox.png",
+      "sourceSize": [
+        1448,
+        1086
+      ],
+      "sourceSha256": "9ea128c73aebccac15b74cb5ede2b1fbc6bb593f2fd74ca734e1cb6bd799ce70",
+      "url": "/assets/presets/v4/preset_dev_toolbox.webp",
+      "width": 960,
+      "height": 720,
+      "bytes": 40730,
+      "sha256": "d8d3a8cb9ad01bdc79f17e0eee2adbd75de96eebf70436c6c53290e66e0daeb1",
+      "darkSource": "dev_toolbox.png",
+      "darkSourceSize": [
+        1448,
+        1086
+      ],
+      "darkSourceSha256": "5b3650079166c576ed3080a1bbe487b081d0361d4f04b3d88cc2003992a8d3ea",
+      "darkUrl": "/assets/presets/v4/preset_dev_toolbox_dark.webp",
+      "darkBytes": 48134,
+      "darkSha256": "0baa58244675283d15fe6df4e862a8f0d3cadf840098229e388e03bcb1f22f23"
+    }
+  ]
+}

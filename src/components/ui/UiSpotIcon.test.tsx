@@ -2,12 +2,12 @@ import { existsSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
-import { BarChart3, Bell, Check, Headset, Megaphone, Sparkles, Star, Store, Trophy, Wallet } from 'lucide-react'
+import { BarChart3, Bell, Check, Headset, Loader2, Megaphone, ShieldOff, Sparkles, Star, Store, Trophy, Wallet, X } from 'lucide-react'
 import UiSpotIcon from './UiSpotIcon'
 import { UI_ICON_MANIFEST } from '../../data/uiIcons'
 
 describe('UiSpotIcon & uiIcons manifest', () => {
-  it('exports the fourteen UI spot icons with both versioned WebP sizes', () => {
+  it('exports the eighteen UI spot icons with both versioned WebP sizes', () => {
     const keys = UI_ICON_MANIFEST.icons.map((i) => i.key)
     expect(keys).toEqual([
       'checkin-calendar',
@@ -24,6 +24,10 @@ describe('UiSpotIcon & uiIcons manifest', () => {
       'merchant-shop',
       'empty-announcements',
       'order-success',
+      'order-provisioning',
+      'order-refunded',
+      'status-forbidden',
+      'recharge-success',
     ])
     for (const item of UI_ICON_MANIFEST.icons) {
       expect(item.src192).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/192\/[a-z0-9-]+\.webp$/)
@@ -55,6 +59,10 @@ describe('UiSpotIcon & uiIcons manifest', () => {
     { name: 'merchant-shop', fallback: Store },
     { name: 'empty-announcements', fallback: Megaphone },
     { name: 'order-success', fallback: Check },
+    { name: 'order-provisioning', fallback: Loader2 },
+    { name: 'order-refunded', fallback: X },
+    { name: 'status-forbidden', fallback: ShieldOff },
+    { name: 'recharge-success', fallback: Wallet },
   ] as const)('renders responsive sources and fallback for $name', ({ name, fallback }) => {
     render(<UiSpotIcon name={name} size={36} fallbackIcon={fallback} />)
 
@@ -67,9 +75,10 @@ describe('UiSpotIcon & uiIcons manifest', () => {
   })
 
   it('shows an instant fallback placeholder while fetching and fades the 3D WebP in on load', () => {
-    render(<UiSpotIcon name="order-success" size={72} fallbackIcon={Check} />)
+    render(<UiSpotIcon name="order-success" size={72} motion="pop" fallbackIcon={Check} />)
 
     const img = screen.getByTestId('ui-spot-icon-order-success')
+    expect(img.parentElement).toHaveClass('spot-motion-pop')
     expect(screen.getByTestId('ui-spot-icon-loading-order-success')).toBeInTheDocument()
     expect(img).toHaveClass('opacity-0')
 

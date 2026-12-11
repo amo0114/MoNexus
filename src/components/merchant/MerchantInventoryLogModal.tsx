@@ -98,7 +98,7 @@ export default function MerchantInventoryLogModal({ isOpen, onClose, product }: 
               ) : logs.length === 0 ? (
                 <tr>
                   <td colSpan={6}>
-                    <EmptyState compact icon={History} title="暂无流水记录" />
+                    <EmptyState compact icon={History} spotIcon="empty-box" title="暂无流水记录" />
                   </td>
                 </tr>
               ) : (

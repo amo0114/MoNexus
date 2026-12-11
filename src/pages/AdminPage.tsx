@@ -106,7 +106,7 @@ export default function AdminPage() {
   if (!activeTab) {
     return (
       <div className="card" data-testid="admin-access-none">
-        <EmptyState icon={ShieldOff} title="暂无可用的后台权限" description="当前账号没有任何后台入口的授权，请联系超级管理员分配权限。" />
+        <EmptyState icon={ShieldOff} spotIcon="status-forbidden" title="暂无可用的后台权限" description="当前账号没有任何后台入口的授权，请联系超级管理员分配权限。" />
       </div>
     )
   }

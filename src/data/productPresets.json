@@ -2,100 +2,128 @@
   {
     "id": "network_node",
     "label": "网络节点",
-    "url": "/assets/presets/v3/preset_network_node.webp",
-    "description": "地球与发光轨道呈现全球专线",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_network_node.webp",
+    "description": "地球与中继卫星微缩场景呈现全球专线",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_network_node_dark.webp",
+    "colorFamily": "azure-cyan"
   },
   {
     "id": "shared_account",
     "label": "共享账号",
-    "url": "/assets/presets/v3/preset_shared_account.webp",
-    "description": "双人头像与认证标记呈现团队合租",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_shared_account.webp",
+    "description": "双人头像与认证通行卡片呈现团队合租",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_shared_account_dark.webp",
+    "colorFamily": "cobalt-lavender"
   },
   {
     "id": "recharge_card",
     "label": "充值卡密",
-    "url": "/assets/presets/v3/preset_recharge_card.webp",
-    "description": "预付卡与金币呈现礼品点卡",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_recharge_card.webp",
+    "description": "预付卡、金币堆与礼结呈现礼品点卡",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_recharge_card_dark.webp",
+    "colorFamily": "emerald-gold"
   },
   {
     "id": "invite_code",
     "label": "邀请码",
-    "url": "/assets/presets/v3/preset_invite_code.webp",
-    "description": "火漆信封与入场券呈现邀请资格",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_invite_code.webp",
+    "description": "火漆信封、二维码与金钥匙呈现邀请资格",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_invite_code_dark.webp",
+    "colorFamily": "cobalt-lavender"
   },
   {
     "id": "api_quota",
     "label": "API 额度",
-    "url": "/assets/presets/v3/preset_api_quota.webp",
-    "description": "接口模块与分段额度条",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_api_quota.webp",
+    "description": "接口终端与能量燃料槽呈现调用额度",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_api_quota_dark.webp",
+    "colorFamily": "violet-indigo"
   },
   {
     "id": "learning_docs",
     "label": "学习资料",
-    "url": "/assets/presets/v3/preset_learning_docs.webp",
-    "description": "展开的书本与灯泡呈现教程专栏",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_learning_docs.webp",
+    "description": "珊瑚书本、灵感灯泡与笔记呈现教程专栏",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_learning_docs_dark.webp",
+    "colorFamily": "coral-warm"
   },
   {
     "id": "gaming",
     "label": "游戏娱乐",
-    "url": "/assets/presets/v3/preset_gaming.webp",
-    "description": "游戏手柄与星芒呈现点券激活",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_gaming.webp",
+    "description": "游戏手柄、金币与骰子呈现点券激活",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_gaming_dark.webp",
+    "colorFamily": "berry-violet"
   },
   {
     "id": "design_assets",
     "label": "设计素材",
-    "url": "/assets/presets/v3/preset_design_assets.webp",
-    "description": "调色盘与画笔呈现创意资源",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_design_assets.webp",
+    "description": "调色盘、色卡与几何体呈现创意资源",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_design_assets_dark.webp",
+    "colorFamily": "berry-violet"
   },
   {
     "id": "team_privilege",
     "label": "团队特权",
-    "url": "/assets/presets/v3/preset_team_privilege.webp",
-    "description": "翡翠绿金边票券与双人徽记呈现团队特权",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_team_privilege.webp",
+    "description": "翡翠绿金边票券与金钥匙呈现团队特权",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_team_privilege_dark.webp",
+    "colorFamily": "emerald-gold"
   },
   {
     "id": "general_box",
     "label": "通用好物",
-    "url": "/assets/presets/v3/preset_general_box.webp",
-    "description": "珊瑚橙购物袋与数字好物呈现精选商品",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_general_box.webp",
+    "description": "珊瑚橙购物袋与礼盒呈现精选数字商品",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_general_box_dark.webp",
+    "colorFamily": "coral-warm"
   },
   {
     "id": "ai_compute",
     "label": "AI 算力",
-    "url": "/assets/presets/v3/preset_ai_compute.webp",
-    "description": "立体智能芯片与能量光效呈现 AI 算力",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_ai_compute.webp",
+    "description": "立体智算芯片与能量电池呈现 AI 算力",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_ai_compute_dark.webp",
+    "colorFamily": "violet-indigo"
   },
   {
     "id": "cloud_service",
     "label": "云服务",
-    "url": "/assets/presets/v3/preset_cloud_service.webp",
-    "description": "白云与服务器机架呈现云端部署服务",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_cloud_service.webp",
+    "description": "白云、服务器机架与云容器呈现部署服务",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_cloud_service_dark.webp",
+    "colorFamily": "azure-cyan"
   },
   {
     "id": "membership",
     "label": "会员权益",
-    "url": "/assets/presets/v3/preset_membership.webp",
-    "description": "黄金宝石皇冠呈现会员尊享权益",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_membership.webp",
+    "description": "翡翠金冠、丝带与黑金卡呈现会员尊享权益",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_membership_dark.webp",
+    "colorFamily": "emerald-gold"
   },
   {
     "id": "dev_toolbox",
     "label": "开发工具",
-    "url": "/assets/presets/v3/preset_dev_toolbox.webp",
-    "description": "立体扳手与代码工具呈现开发者效率资源",
-    "style": "3d-fresh"
+    "url": "/assets/presets/v4/preset_dev_toolbox.webp",
+    "description": "立体扳手、齿轮与代码卡片呈现效率资源",
+    "style": "3d-fresh",
+    "darkUrl": "/assets/presets/v4/preset_dev_toolbox_dark.webp",
+    "colorFamily": "azure-cyan"
   },
   {
     "id": "ai_token",

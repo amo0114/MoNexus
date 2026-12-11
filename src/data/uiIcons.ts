@@ -15,6 +15,10 @@ export type UiSpotIconKey =
   | 'merchant-shop'
   | 'empty-announcements'
   | 'order-success'
+  | 'order-provisioning'
+  | 'order-refunded'
+  | 'status-forbidden'
+  | 'recharge-success'
 
 export interface UiSpotIconAsset {
   key: string

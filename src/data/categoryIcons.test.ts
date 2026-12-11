@@ -92,7 +92,7 @@ describe('categoryIcons manifest & resolver', () => {
     }
   })
 
-  it('falls back to neutral Package icon for unknown iconKey or unknown category code', () => {
+  it('falls back to neutral Package for unknown explicit iconKey and 3D general-box for custom categories without iconKey', () => {
     const unknownKey = resolveCategoryIcon({ code: 'network-node', iconKey: 'non-existent-icon' })
     expect(unknownKey.kind).toBe('lucide')
     if (unknownKey.kind === 'lucide') {
@@ -100,9 +100,10 @@ describe('categoryIcons manifest & resolver', () => {
     }
 
     const unknownCat = resolveCategoryIcon({ code: 'brand-new-cat', iconKey: null })
-    expect(unknownCat.kind).toBe('lucide')
-    if (unknownCat.kind === 'lucide') {
-      expect(unknownCat.Icon).toBe(Package)
+    expect(unknownCat.kind).toBe('asset')
+    if (unknownCat.kind === 'asset') {
+      expect(unknownCat.asset.key).toBe('general-box')
+      expect(unknownCat.fallbackIcon).toBe(Package)
     }
   })
 
