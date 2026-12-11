@@ -74,7 +74,7 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
       data-testid={`store-product-card-${product.id}`}
       data-seller-tier={sellerTier}
       aria-label={disclosure ? `${disclosure.label}，${product.name}` : product.name}
-      className={`relative overflow-hidden group cursor-pointer flex flex-col min-w-0 ${compact ? 'h-full' : 'h-[280px] md:h-[388px]'}
+      className={`relative overflow-hidden group cursor-pointer flex flex-col min-w-0 ${compact ? 'h-full' : 'h-[296px] md:h-[388px]'}
         rounded-xl bg-[var(--color-surface)] border ${isPlatformOwned ? 'border-[color-mix(in_srgb,var(--color-primary)_26%,var(--color-border))]' : 'border-[var(--color-border)]'}
         shadow-sm hover:shadow-xl hover:border-[color-mix(in_srgb,var(--color-primary)_50%,transparent)]
         shadow-[inset_0_1px_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_1px_0_rgba(255,255,255,0.12)]
@@ -95,7 +95,7 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
       <ProductMediaFrame
         src={product.images?.[0] || product.imageUrl}
         alt={product.name}
-        frameClassName={`${compact ? 'h-28 md:h-36' : 'h-36 md:h-44'} overflow-hidden`}
+        frameClassName={`${compact ? 'h-28 md:h-36' : 'h-32 md:h-44'} overflow-hidden`}
         className="shrink-0 border-b border-[var(--color-border)]"
         imageClassName="transition duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 group-hover:opacity-95"
         fit="cover"
@@ -147,8 +147,8 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
         </div>
       </ProductMediaFrame>
 
-      <div className={`${compact ? 'p-3 md:p-4' : 'p-3 md:p-5'} flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]`}>
-        <h3 className="product-text-readable text-sm md:text-base font-semibold leading-snug group-hover:text-[var(--color-primary)] transition-colors text-[var(--color-text)] mb-1 md:mb-1.5 line-clamp-2 min-h-[2.375rem] md:min-h-[2.5rem]">
+      <div className={`${compact ? 'p-2.5 md:p-4' : 'p-2.5 md:p-5'} flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]`}>
+        <h3 className="product-text-readable text-[13px] md:text-base font-semibold leading-snug group-hover:text-[var(--color-primary)] transition-colors text-[var(--color-text)] mb-1 md:mb-1.5 line-clamp-2 min-h-[2.25rem] md:min-h-[2.5rem]">
           {href ? (
             <Link
               to={href}
@@ -169,11 +169,11 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
         )}
         {(showSellerRow || hasPartnerMark) && (
           <div
-            className={`mb-1.5 flex flex-wrap items-center gap-1.5 min-w-0 ${href ? 'relative z-30' : ''}`}
+            className={`mb-1 md:mb-1.5 flex flex-nowrap items-center gap-1 md:gap-1.5 min-w-0 ${href ? 'relative z-30' : ''}`}
             data-testid={`store-seller-identity-${product.id}`}
           >
             {showSellerRow && (
-              <span className="inline-flex items-center gap-1 min-w-0 max-w-full text-[11px] md:text-xs font-medium text-[var(--color-text-muted)]">
+              <span className="inline-flex items-center gap-1 min-w-0 flex-1 text-[11px] md:text-xs font-medium text-[var(--color-text-muted)]">
                 {!sellerLabel && !product.merchant?.name ? (
                   <Building2 className="w-3 h-3 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
                 ) : (
@@ -183,7 +183,7 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
               </span>
             )}
             {hasPartnerMark && (
-              <MerchantPartnerMark merchantPartner={product.merchandising?.merchantPartner} />
+              <MerchantPartnerMark merchantPartner={product.merchandising?.merchantPartner} className="shrink-0" />
             )}
           </div>
         )}
@@ -199,23 +199,23 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
             {product.description}
           </p>
         )}
-        {/* Compact cards are narrow on phones: long prices wrap instead of overlapping the status column. */}
-        <div className={`flex flex-wrap items-end justify-between mt-auto ${compact ? 'gap-x-2 gap-y-1' : 'gap-x-2 gap-y-1 md:gap-x-3'}`}>
+        {/* Compact cards are narrow on phones: tighten price/meta typography so bottom facts never clip. */}
+        <div className={`flex flex-nowrap items-end justify-between mt-auto gap-x-1.5 md:gap-x-3`}>
           <div className="flex flex-col min-w-0">
             {product.originalPrice && product.originalPrice > product.price && (
-              <span className="product-text-readable text-xs text-[var(--color-text-muted)] line-through mb-0.5 tabular-nums">
+              <span className="product-text-readable text-[11px] md:text-xs leading-tight text-[var(--color-text-muted)] line-through mb-0.5 tabular-nums">
                 {product.originalPrice.toLocaleString('zh-CN')}
               </span>
             )}
-            <div className={`flex items-baseline gap-1 text-[var(--color-points)] font-bold text-lg md:text-xl tracking-tight ${compact ? 'flex-wrap' : 'whitespace-nowrap'}`}>
-              <PointCoin className="w-4 h-4 shrink-0 self-center" />
+            <div className={`flex items-baseline gap-0.5 md:gap-1 text-[var(--color-points)] font-bold text-base md:text-xl leading-tight tracking-tight ${compact ? 'flex-wrap' : 'whitespace-nowrap'}`}>
+              <PointCoin className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0 self-center" />
               <span className="tabular-nums font-semibold" style={{ fontFeatureSettings: '"tnum" 1' }}>
                 {product.price.toLocaleString('zh-CN')}
               </span>
-              <span className="product-text-readable text-xs font-normal text-[var(--color-text-muted)] ml-0.5">积分</span>
+              <span className="product-text-readable text-[11px] md:text-xs font-normal text-[var(--color-text-muted)] ml-0.5">积分</span>
             </div>
           </div>
-          <div className="flex flex-col items-end gap-0.5 text-[10px] md:text-xs text-[var(--color-text-muted)] ml-auto whitespace-nowrap tabular-nums">
+          <div className="flex flex-col items-end gap-0.5 text-[10px] md:text-xs leading-tight text-[var(--color-text-muted)] ml-auto shrink-0 whitespace-nowrap tabular-nums">
             {hasRating && (
               <span className="flex items-center gap-1">
                 <Star className="w-3 h-3 star-filled" />

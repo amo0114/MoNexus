@@ -25,6 +25,7 @@ import {
   type FeedOutputItem,
   type SponsoredFeedCandidate,
 } from '../components/merchandising/storeFeed'
+import { isPartnerEntitlementActive } from '../components/merchandising/MerchantPartnerMark'
 import CategorySlidingNav from '../components/catalog/CategorySlidingNav'
 import FluidOrb from '../components/ui/FluidOrb'
 import BackToTop from '../components/BackToTop'
@@ -72,13 +73,17 @@ const PAGE_SIZE = 60
 // more would hammer the same failing response, so a second 409 surfaces as an
 // ordinary load failure instead of an unbounded retry loop.
 const MAX_CURSOR_RECOVERY_ATTEMPTS = 1
+function isLiveEntitlementScope(scope: StoreSellerScope | undefined): boolean {
+  return scope === 'partner' || scope === 'merchant'
+}
+
 // Card geometry is bucketed by viewport (spec M2): <768px renders a
 // 2-column compact grid; ≥768px keeps the original roomy card. The
 // virtual scroller needs uniform row height, hence fixed buckets
 // instead of per-card measurement.
-// Keep in sync with ProductCard media (h-36/md:h-44) + content block.
+// Keep in sync with ProductCard media (h-32/md:h-44) + content block.
 const CARD_HEIGHT_DESKTOP = 388
-const CARD_HEIGHT_MOBILE = 280
+const CARD_HEIGHT_MOBILE = 296
 const GRID_GAP_DESKTOP = 24
 const GRID_GAP_MOBILE = 12
 const OVERSCAN_ROWS = 8
@@ -179,10 +184,28 @@ export default function StorePage() {
     const cached = readMatchingStoreCache()
     return urlCategory && cached?.category !== category ? null : cached
   })())
-  // Restored with the cached feed so returning from a detail page keeps the same result set.
-  const [listOptions, setListOptions] = useState<StoreListOptions>(
-    () => ({ ...DEFAULT_LIST_OPTIONS, ...(initialCacheRef.current?.listOptions ?? {}) }),
+  const initialListOptionsRef = useRef<StoreListOptions>({
+    ...DEFAULT_LIST_OPTIONS,
+    ...(initialCacheRef.current?.listOptions ?? {}),
+  })
+  const initialFeedItemsRef = useRef<FeedOutputItem<Product>[]>((() => {
+    const cached = initialCacheRef.current
+    if (!cached?.feedItems.length) return []
+    if (initialListOptionsRef.current.sellerScope !== 'partner') return cached.feedItems
+    // Fail-closed on expired partner entitlements before the live revalidation arrives.
+    return cached.feedItems.filter(
+      item => item.kind !== 'organic' || isPartnerEntitlementActive(item.product.merchandising?.merchantPartner),
+    )
+  })())
+  const needsLiveScopeRevalidationRef = useRef<boolean>(
+    Boolean(
+      initialCacheRef.current
+      && initialFeedItemsRef.current.length > 0
+      && isLiveEntitlementScope(initialListOptionsRef.current.sellerScope),
+    ),
   )
+  // Restored with the cached feed so returning from a detail page keeps the same result set.
+  const [listOptions, setListOptions] = useState<StoreListOptions>(() => initialListOptionsRef.current)
   // 积分可兑 needs a signed-in balance; the server ignores it for guests anyway.
   const effectiveListOptions = useMemo<StoreListOptions>(
     () => (isLoggedIn ? listOptions : { ...listOptions, affordable: false }),
@@ -202,17 +225,17 @@ export default function StorePage() {
         : null),
   )
   const hydratedQueryKeyRef = useRef<string | null>(
-    initialCacheRef.current?.feedItems.length
+    initialCacheRef.current && initialFeedItemsRef.current.length > 0
       ? getProductQueryKey(
           initialCacheRef.current.category,
           initialCacheRef.current.searchQuery,
-          { ...DEFAULT_LIST_OPTIONS, ...(initialCacheRef.current.listOptions ?? {}) },
+          initialListOptionsRef.current,
           initialCacheRef.current.identityKey,
         )
       : null,
   )
 
-  const [feedItems, setFeedItems] = useState<FeedOutputItem<Product>[]>(() => initialCacheRef.current?.feedItems ?? [])
+  const [feedItems, setFeedItems] = useState<FeedOutputItem<Product>[]>(() => initialFeedItemsRef.current)
   // V3 灵动岛：搜索/分类上提至 appStore，岛内交互与本页网格共享；
   // store 在 SPA 生命周期内持续，详情页返回时状态自然保留
   const draftSearchQuery = useAppStore((s) => s.storeQuery)
@@ -220,12 +243,17 @@ export default function StorePage() {
   const setSearchQuery = useAppStore((s) => s.setStoreQuery)
   const searchSubmission = useAppStore((s) => s.storeSearchSubmission)
   const submitSearch = useAppStore((s) => s.submitStoreSearch)
-  const [loading, setLoading] = useState(() => !initialCacheRef.current?.feedItems.length)
+  const [loading, setLoading] = useState(() => initialFeedItemsRef.current.length === 0)
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null)
   const [appendError, setAppendError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
-  const [nextCursor, setNextCursor] = useState<string | null>(() => initialCacheRef.current?.nextCursor ?? null)
-  const [hasMore, setHasMore] = useState(() => initialCacheRef.current?.hasMore ?? false)
+  // Live-entitlement scopes drop the cached cursor until revalidation returns a fresh cursor.
+  const [nextCursor, setNextCursor] = useState<string | null>(() =>
+    needsLiveScopeRevalidationRef.current ? null : (initialCacheRef.current?.nextCursor ?? null),
+  )
+  const [hasMore, setHasMore] = useState(() =>
+    needsLiveScopeRevalidationRef.current ? false : (initialCacheRef.current?.hasMore ?? false),
+  )
   const [loadingMore, setLoadingMore] = useState(false)
   const [gridWidth, setGridWidth] = useState(0)
   // Viewport-driven (<768px) compact-grid flag. matchMedia 'change'
@@ -261,7 +289,7 @@ export default function StorePage() {
   } | null>(null)
   const pendingSearchRef = useRef<{ timer: ReturnType<typeof setTimeout>; start: () => void } | null>(null)
   // Session dedup: productIds already shown in this browse session.
-  const seenRef = useRef<Set<number>>(new Set(initialCacheRef.current?.seenIds ?? []))
+  const seenRef = useRef<Set<number>>(new Set(initialFeedItemsRef.current.map(item => item.productId)))
   // Commit page 1 exactly once. Only candidates already ready at that instant
   // participate; late candidates never replace visible organic cards.
   const page1OrganicRef = useRef<Product[] | null>(null)
@@ -270,7 +298,7 @@ export default function StorePage() {
     editorial: EditorialFeedCandidate<Product>[]
   }>({ sponsored: [], editorial: [] })
   const candidatesSettledRef = useRef(false)
-  const composedRef = useRef(Boolean(initialCacheRef.current?.feedItems.length))
+  const composedRef = useRef(initialFeedItemsRef.current.length > 0)
   // Public `/` stays mounted across login/logout. The feed + module cache are
   // session-scoped; keep them aligned before paint so another account's cards
   // cannot remain visible or be saved into the new session's cache.
@@ -372,6 +400,7 @@ export default function StorePage() {
     append: boolean,
     queryKey = getProductQueryKey(category, searchQuery, effectiveListOptions),
     recoveryAttempt = 0,
+    replaceExisting = false,
   ) => {
     // Stale-response guard: a category/search switch while a list request is
     // in flight must never land old-filter results (AC-CAT-017).
@@ -400,6 +429,11 @@ export default function StorePage() {
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       if (!append) {
+        if (replaceExisting) {
+          seenRef.current = new Set()
+          composedRef.current = false
+          candidatesSettledRef.current = true
+        }
         // First page commits immediately with whichever candidates are ready.
         hydratedQueryKeyRef.current = queryKey
         page1OrganicRef.current = data.items
@@ -521,6 +555,15 @@ export default function StorePage() {
       setLoading(false)
       setLoadingMore(false)
       loadingMoreRef.current = false
+      if (isLiveEntitlementScope(effectiveListOptions.sellerScope) && needsLiveScopeRevalidationRef.current) {
+        // Returning from detail to partner/merchant scope: keep the active filter
+        // and scroll-restore intent while revalidating live membership & cursor.
+        void Promise.resolve().then(() => {
+          if (controller.signal.aborted) return
+          needsLiveScopeRevalidationRef.current = false
+          return fetchProducts(null, false, queryKey, 0, true)
+        })
+      }
       return () => {
         controller.abort()
         organicEpochRef.current += 1

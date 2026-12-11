@@ -190,16 +190,29 @@
   flex-shrink: 0;
 }
 
-/* Tooltip is always in the DOM (screen readers can announce it through
- * aria-describedby) but visually hidden until hover/focus. Keyboard users
- * reach it via the focusable trigger (group-focus-within). Anchored left-0 so
- * narrow 2-column storefront cards do not clip the tooltip off-edge. */
+@media (max-width: 767px) {
+  .merch-partner-trigger {
+    gap: 0.1875rem;
+    padding: 0.0625rem 0.375rem;
+    font-size: 0.625rem;
+    line-height: 1.25;
+  }
+
+  .merch-partner-icon {
+    width: 0.6875rem;
+    height: 0.6875rem;
+  }
+}
+
+/* Tooltip is portaled into document.body (always in the DOM for screen readers
+ * via aria-describedby) and positioned with viewport-clamped fixed coordinates
+ * so narrow 2-column cards with overflow-hidden/transform never clip it. */
 .merch-partner-tooltip {
-  position: absolute;
-  bottom: calc(100% + 0.375rem);
-  left: 0;
+  position: fixed;
+  top: -9999px;
+  left: -9999px;
   width: max-content;
-  max-width: min(14.5rem, calc(100vw - 2rem));
+  max-width: min(14.5rem, calc(100vw - 1.5rem));
   padding: 0.5rem 0.625rem;
   border-radius: var(--radius-md, 0.5rem);
   background: var(--color-text);
@@ -211,13 +224,12 @@
   visibility: hidden;
   opacity: 0;
   transition: opacity 0.15s ease-in-out;
-  z-index: 30;
+  z-index: 60;
   pointer-events: none;
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(0, 0, 0, 0.18));
 }
 
-.merch-partner:hover .merch-partner-tooltip,
-.merch-partner:focus-within .merch-partner-tooltip,
-.merch-partner-trigger[aria-expanded='true'] ~ .merch-partner-tooltip {
+.merch-partner-tooltip[data-open='true'] {
   visibility: visible;
   opacity: 1;
 }

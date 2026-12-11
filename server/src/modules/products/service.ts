@@ -628,6 +628,7 @@ interface RankedProductRow {
   isHot: boolean
   effectiveOrderCount: number
   sortValue: number | null
+  partnerValidUntil: Date | null
 }
 
 const EXPLICIT_SORT_SQL: Record<Exclude<ProductListSort, 'default'>, { column: Prisma.Sql; descending: boolean }> = {
@@ -675,10 +676,15 @@ interface ProductListContext {
   run: ProjectionRun | null
 }
 
-/** Active partner entitlement predicate matching `publicProjection.ts` (`loadIdentityProjectionBounded`). */
-function activePartnerMerchantSql() {
-  return Prisma.sql`EXISTS (
-    SELECT 1 FROM "MerchantEntitlement" me
+/**
+ * Latest active partner entitlement row per product merchant, evaluated in the
+ * same PostgreSQL snapshot as pagination so `sellerScope` membership and
+ * `merchandising.merchantPartner` never diverge within a single response.
+ */
+function activePartnerLateralJoinSql() {
+  return Prisma.sql`LEFT JOIN LATERAL (
+    SELECT me."validUntil"
+    FROM "MerchantEntitlement" me
     JOIN "Merchant" pm ON pm."id" = me."merchantId"
     WHERE me."merchantId" = p."merchantId"
       AND me."code" = 'partner'
@@ -686,7 +692,9 @@ function activePartnerMerchantSql() {
       AND me."validFrom" <= (now() AT TIME ZONE 'UTC')
       AND me."validUntil" > (now() AT TIME ZONE 'UTC')
       AND pm."status" = 'active'
-  )`
+    ORDER BY me."validUntil" DESC, me."id" DESC
+    LIMIT 1
+  ) pe ON true`
 }
 
 function normalizeProductFilters(params: ProductListParams, maxPrice: number | null): NormalizedProductFilters {
@@ -746,12 +754,16 @@ async function listRankedProductRows(
   ]
   if (params.audience === 'guest') where.push(guestVisibilitySql())
   if (filters.merchantId != null) where.push(Prisma.sql`p."merchantId" = ${filters.merchantId}`)
+  const needsPartnerSnapshot = filters.sellerScope === 'partner' || filters.sellerScope === 'merchant'
+  const partnerLateralJoin = needsPartnerSnapshot ? activePartnerLateralJoinSql() : Prisma.empty
+  const partnerValidUntilExpr = needsPartnerSnapshot ? Prisma.sql`pe."validUntil"` : Prisma.sql`NULL::timestamp`
+
   if (filters.sellerScope === 'platform') {
     where.push(Prisma.sql`p."merchantId" IS NULL`)
   } else if (filters.sellerScope === 'partner') {
-    where.push(Prisma.sql`p."merchantId" IS NOT NULL AND ${activePartnerMerchantSql()}`)
+    where.push(Prisma.sql`p."merchantId" IS NOT NULL AND pe."validUntil" IS NOT NULL`)
   } else if (filters.sellerScope === 'merchant') {
-    where.push(Prisma.sql`p."merchantId" IS NOT NULL AND NOT ${activePartnerMerchantSql()}`)
+    where.push(Prisma.sql`p."merchantId" IS NOT NULL AND pe."validUntil" IS NULL`)
   }
 
   if (filters.categoryCode) {
@@ -788,9 +800,11 @@ async function listRankedProductRows(
         p."id" AS "id",
         false AS "isHot",
         0 AS "effectiveOrderCount",
-        ${column} AS "sortValue"
+        ${column} AS "sortValue",
+        ${partnerValidUntilExpr} AS "partnerValidUntil"
       FROM "Product" p
       INNER JOIN "ProductCategory" c ON c."id" = p."categoryId"
+      ${partnerLateralJoin}
       WHERE ${Prisma.join(where, ' AND ')}
       ORDER BY ${column} ${direction}, p."id" ${direction}
       LIMIT ${pageSize + 1}
@@ -821,9 +835,11 @@ async function listRankedProductRows(
       p."id" AS "id",
       ${hotExpression} AS "isHot",
       ${countExpression}::int AS "effectiveOrderCount",
-      NULL::int AS "sortValue"
+      NULL::int AS "sortValue",
+      ${partnerValidUntilExpr} AS "partnerValidUntil"
     FROM "Product" p
     INNER JOIN "ProductCategory" c ON c."id" = p."categoryId"
+    ${partnerLateralJoin}
     ${snapshotJoin}
     WHERE ${Prisma.join(where, ' AND ')}
     ORDER BY "isHot" DESC, "effectiveOrderCount" DESC, p."id" DESC
@@ -834,7 +850,11 @@ async function listRankedProductRows(
 
 async function attachListMerchandising<
   T extends { items: Array<{ id: number; merchant: { id: number } | null }> },
->(result: T, run: ProjectionRun | null) {
+>(
+  result: T,
+  run: ProjectionRun | null,
+  partnerSnapshotByProductId?: Record<number, string | null>,
+) {
   const decorated = await decorateProducts(
     result.items.map(item => ({ id: item.id, merchantId: item.merchant?.id ?? null })),
     run,
@@ -842,7 +862,23 @@ async function attachListMerchandising<
   const projectionById = new Map(decorated.map(item => [item.id, item.merchandising]))
   return {
     ...result,
-    items: result.items.map(item => ({ ...item, merchandising: projectionById.get(item.id)! })),
+    items: result.items.map(item => {
+      const projection = projectionById.get(item.id)!
+      if (!partnerSnapshotByProductId || !(item.id in partnerSnapshotByProductId)) {
+        return { ...item, merchandising: projection }
+      }
+      const validUntil = partnerSnapshotByProductId[item.id]
+      return {
+        ...item,
+        merchandising: {
+          ...projection,
+          merchantPartner:
+            item.merchant && validUntil
+              ? { label: '平台合作伙伴' as const, validUntil }
+              : null,
+        },
+      }
+    }),
   }
 }
 
@@ -873,7 +909,7 @@ export async function listProducts(params: ProductListParams = {}) {
       })
 
   const load = () => listProductsFromDb(params, context)
-  const { data: baseResult, dependencies, candidateIds } = cacheKey
+  const { data: baseResult, dependencies, candidateIds, partnerSnapshotByProductId } = cacheKey
     ? await wrapCache('product-list', cacheKey, params.query ? 10 : params.cursor ? 20 : 30, load, {
         // A cold public read returns unknown capacity while its Xboard probe runs in
         // the background. Judge by every evaluated offer, not the product summary or
@@ -905,7 +941,7 @@ export async function listProducts(params: ProductListParams = {}) {
   const decorated = await attachListMerchandising({
     ...baseResult,
     items: visibleItems,
-  }, run)
+  }, run, partnerSnapshotByProductId)
   const assuranceById = await loadPublicAssuranceByProductIds(decorated.items.map(item => item.id))
   return {
     ...decorated,
@@ -969,6 +1005,20 @@ async function listProductsFromDb(params: ProductListParams, context: ProductLis
   const hasMore = ranked.length > pageSize
   const filterHash = computeFilterHash(productFilterHashInput(context.filters, params.audience ?? 'guest'))
 
+  const partnerSnapshotByProductId =
+    context.filters.sellerScope === 'partner' || context.filters.sellerScope === 'merchant'
+      ? Object.fromEntries(
+          pageRows.map(row => [
+            row.id,
+            row.partnerValidUntil instanceof Date
+              ? row.partnerValidUntil.toISOString()
+              : typeof row.partnerValidUntil === 'string'
+                ? new Date(row.partnerValidUntil).toISOString()
+                : null,
+          ]),
+        )
+      : undefined
+
   return {
     data: {
       items,
@@ -985,7 +1035,7 @@ async function listProductsFromDb(params: ProductListParams, context: ProductLis
         : null,
       hasMore,
     },
-    hasUnknownFakaCapacity, dependencies, candidateIds,
+    hasUnknownFakaCapacity, dependencies, candidateIds, partnerSnapshotByProductId,
   }
 }
 

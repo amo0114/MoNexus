@@ -13,8 +13,8 @@
 // validUntil, or a validUntil that is not strictly in the future. It is NOT
 // part of the product badge strip (D-MERCH-19).
 
-import { useState, type MouseEvent, type FocusEvent, type KeyboardEvent } from 'react'
-import { useId } from 'react'
+import { useCallback, useId, useLayoutEffect, useRef, useState, type MouseEvent, type FocusEvent, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { Handshake } from 'lucide-react'
 import type { MerchantPartnerProjection } from '../../types/merchandising'
 import './merchandising.css'
@@ -49,6 +49,39 @@ export function isPartnerEntitlementActive(
 export default function MerchantPartnerMark({ merchantPartner, className = '' }: MerchantPartnerMarkProps) {
   const tooltipId = useId()
   const [open, setOpen] = useState(false)
+  const [coords, setCoords] = useState<{ top: number; left: number } | null>(null)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const tooltipRef = useRef<HTMLSpanElement | null>(null)
+
+  const updatePosition = useCallback(() => {
+    const trigger = triggerRef.current
+    const tooltip = tooltipRef.current
+    if (!trigger || !tooltip || typeof window === 'undefined') return
+    const rect = trigger.getBoundingClientRect()
+    const tipRect = tooltip.getBoundingClientRect()
+    const pad = 12
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    const tipWidth = tipRect.width || Math.min(232, Math.max(120, vw - pad * 2))
+    const tipHeight = tipRect.height || 56
+    const left = Math.max(pad, Math.min(rect.left, vw - tipWidth - pad))
+    const aboveTop = rect.top - tipHeight - 6
+    const top = aboveTop >= pad
+      ? aboveTop
+      : Math.min(rect.bottom + 6, Math.max(pad, vh - tipHeight - pad))
+    setCoords({ top, left })
+  }, [])
+
+  useLayoutEffect(() => {
+    if (!open) return
+    updatePosition()
+    window.addEventListener('scroll', updatePosition, true)
+    window.addEventListener('resize', updatePosition)
+    return () => {
+      window.removeEventListener('scroll', updatePosition, true)
+      window.removeEventListener('resize', updatePosition)
+    }
+  }, [open, updatePosition])
 
   if (!merchantPartner) return null
   // Fail-closed on entitlement expiry (AC-MERCH-021): an invalid or
@@ -61,9 +94,25 @@ export default function MerchantPartnerMark({ merchantPartner, className = '' }:
     if (event.key === 'Escape') hide()
   }
 
+  // Render tooltip in document.body so card overflow-hidden and hover transforms
+  // never clip it, while clamping coordinates inside the viewport on narrow phones.
+  const tooltipNode = (
+    <span
+      ref={tooltipRef}
+      role="tooltip"
+      id={tooltipId}
+      data-open={open ? 'true' : 'false'}
+      className="merch-partner-tooltip"
+      style={open && coords ? { top: `${coords.top}px`, left: `${coords.left}px` } : undefined}
+    >
+      {PARTNER_TOOLTIP}
+    </span>
+  )
+
   return (
     <span className={`merch-partner ${className}`.trim()} data-testid="merch-partner-mark">
       <button
+        ref={triggerRef}
         type="button"
         className="merch-partner-trigger"
         aria-describedby={tooltipId}
@@ -84,9 +133,7 @@ export default function MerchantPartnerMark({ merchantPartner, className = '' }:
         <Handshake className="merch-partner-icon" aria-hidden="true" />
         <span>{merchantPartner.label}</span>
       </button>
-      <span role="tooltip" id={tooltipId} className="merch-partner-tooltip">
-        {PARTNER_TOOLTIP}
-      </span>
+      {typeof document !== 'undefined' ? createPortal(tooltipNode, document.body) : tooltipNode}
     </span>
   )
 }

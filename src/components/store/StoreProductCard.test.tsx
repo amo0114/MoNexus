@@ -116,7 +116,7 @@ describe('StoreProductCard', () => {
     expect(screen.queryByText('暂无评分')).toBeNull()
     expect(screen.queryByText('节点描述')).toBeNull()
     expect(container.firstChild).toHaveClass('h-full')
-    expect(container.firstChild).not.toHaveClass('h-[280px]')
+    expect(container.firstChild).not.toHaveClass('h-[296px]')
   })
 
   it('styles media chips via .store-card-chip without inline backdropFilter and renders 3-tier seller identity in content', () => {
