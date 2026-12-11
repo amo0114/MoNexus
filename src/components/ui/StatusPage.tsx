@@ -87,6 +87,7 @@ export default function StatusPage({
           <UiSpotIcon
             name={spotIcon}
             size={isPage ? 72 : 56}
+            motion={isPage ? 'float' : 'none'}
             fallbackIcon={Icon}
             fallbackClassName={`rounded-full ${TONE_ICON_STYLES[tone]}`}
             className="mx-auto"

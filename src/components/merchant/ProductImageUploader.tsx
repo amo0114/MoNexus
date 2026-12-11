@@ -1,7 +1,8 @@
 import { useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { Loader2, Sparkles, Star, Trash2, Upload } from 'lucide-react'
 import { uploadImage, UploadError } from '../../api/uploads'
-import { PRODUCT_IMAGE_PRESETS, type ProductImagePreset } from '../../data/productPresets'
+import { PRODUCT_IMAGE_PRESETS, resolveThemedPresetImageUrl, type ProductImagePreset } from '../../data/productPresets'
+import { useTheme } from '../../lib/ThemeProvider'
 import { useAppStore } from '../../stores/appStore'
 import { fileToObjectUrl } from '../../utils/cropImage'
 import ImageCropDialog from '../ui/ImageCropDialog'
@@ -63,6 +64,7 @@ export default function ProductImageUploader({
   onImageKeysChange,
   disabled = false,
 }: ProductImageUploaderProps) {
+  const { theme } = useTheme()
   const showToast = useAppStore((s) => s.showToast)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [imageUrlInput, setImageUrlInput] = useState('')
@@ -336,7 +338,7 @@ export default function ProductImageUploader({
               >
                 <div className="aspect-[4/3] w-full rounded-lg overflow-hidden relative bg-[var(--color-surface)] mb-1.5 border border-[var(--color-border)]">
                   <img
-                    src={preset.url}
+                    src={resolveThemedPresetImageUrl(preset.url, theme)}
                     alt=""
                     className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                     loading="lazy"

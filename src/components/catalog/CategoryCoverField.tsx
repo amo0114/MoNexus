@@ -15,7 +15,8 @@ import { useRef, useState } from 'react'
 import { Loader2, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react'
 import { getApiErrorMessage } from '../../api/error'
 import { uploadImage } from '../../api/uploads'
-import { PRODUCT_IMAGE_PRESETS, type ProductImagePreset } from '../../data/productPresets'
+import { PRODUCT_IMAGE_PRESETS, resolveThemedPresetImageUrl, type ProductImagePreset } from '../../data/productPresets'
+import { useTheme } from '../../lib/ThemeProvider'
 import type { PlatformMediaRef } from '../../types/catalog'
 import SafeImage from '../ui/SafeImage'
 
@@ -43,6 +44,7 @@ export default function CategoryCoverField({
   error = null,
   testId = 'category-cover-field',
 }: CategoryCoverFieldProps) {
+  const { theme } = useTheme()
   const [uploading, setUploading] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
   const [draftPreviewUrl, setDraftPreviewUrl] = useState<string | null>(null)
@@ -157,7 +159,7 @@ export default function CategoryCoverField({
                 aria-pressed={previewUrl === preset.url}
                 className="min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1 text-left hover:border-[var(--color-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] aria-pressed:border-[var(--color-primary)] aria-pressed:bg-[var(--color-primary-tint)]"
               >
-                <img src={preset.url} alt="" loading="lazy" className="aspect-square w-full rounded-md object-cover" />
+                <img src={resolveThemedPresetImageUrl(preset.url, theme)} alt="" loading="lazy" className="aspect-square w-full rounded-md object-cover" />
                 <span className="mt-1 block truncate text-xs font-semibold text-[var(--color-text)]">{preset.label}</span>
               </button>
             ))}

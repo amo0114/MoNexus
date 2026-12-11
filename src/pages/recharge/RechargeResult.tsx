@@ -10,6 +10,7 @@ import { getAuthSessionContext } from '../../auth/sessionContext'
 import { useAppStore } from '../../stores/appStore'
 import EmptyState from '../../components/ui/EmptyState'
 import ErrorState from '../../components/ui/ErrorState'
+import UiSpotIcon from '../../components/ui/UiSpotIcon'
 import { formatCurrencyAmount, formatPoints } from '../../domain/recharge/money'
 import { canPayAmount, paymentPaths } from '../../domain/recharge/paymentRouting'
 import { buildPayableRecognitionNotice } from './payableCopy'
@@ -301,6 +302,27 @@ export default function RechargeResult({
         <h2 className="font-heading text-xl font-bold text-[var(--color-text)]">充值结果</h2>
         <StatusPill status={shownStatus} />
       </div>
+
+      {order.status === 'credited' && (
+        <div
+          className="flex flex-col items-center text-center pt-1 pb-2 space-y-2"
+          data-testid="recharge-credited-hero"
+        >
+          <UiSpotIcon
+            name="recharge-success"
+            size={72}
+            motion="pop"
+            fallbackIcon={Wallet}
+            fallbackClassName="rounded-full border-2 bg-[var(--color-success-bg)] border-[var(--color-success-border)] text-[var(--color-success-text)]"
+          />
+          <p className="font-heading text-lg font-bold text-[var(--color-text)]">
+            {order.adminSandbox ? '沙箱充值已入账' : '积分已到账'}
+          </p>
+          <p className="text-sm text-[var(--color-text-muted)]">
+            已为你充入 <span className="font-bold text-[var(--color-cta)]">{formatPoints(order.totalPoints)}</span>
+          </p>
+        </div>
+      )}
 
       {payableNotice && (
         <div

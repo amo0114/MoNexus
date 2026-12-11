@@ -304,28 +304,41 @@ export default function SuccessModal({
   return (
     <Dialog open onOpenChange={(o) => { if (!o) onClose() }}>
       <DialogContent className="max-w-md text-center flex flex-col max-h-[90dvh] overflow-hidden">
-        {showSpinner || refunded ? (
-          <div className={`w-16 h-16 border-2 rounded-full flex items-center justify-center mx-auto mb-5 ${
-            refunded
-              ? 'bg-[var(--color-danger-bg)] border-[var(--color-danger-border)] text-[var(--color-danger-text)]'
-              : 'bg-[var(--color-success-bg)] border-[var(--color-success-border)] text-[var(--color-success-text)]'
-          } ${
-            !showSpinner ? 'animate-in zoom-in-75 duration-300 ease-[cubic-bezier(0.34,1.3,0.64,1)]' : ''
-          }`}>
-            {showSpinner ? (
-              <Loader2 className="w-8 h-8 text-[var(--color-cta)] animate-spin" data-testid="success-provision-spinner" />
-            ) : (
-              <X className="w-8 h-8 stroke-[2.5]" data-testid="success-refunded-icon" />
-            )}
+        {showSpinner ? (
+          <div
+            className="mx-auto mb-4 flex items-center justify-center"
+            data-testid="success-provision-spinner"
+          >
+            <UiSpotIcon
+              name="order-provisioning"
+              size={72}
+              motion="pulse"
+              fallbackIcon={Loader2}
+              fallbackClassName="rounded-full border-2 bg-[var(--color-success-bg)] border-[var(--color-success-border)] text-[var(--color-cta)] [&>svg]:animate-spin"
+            />
+          </div>
+        ) : refunded ? (
+          <div
+            className="mx-auto mb-4 flex items-center justify-center"
+            data-testid="success-refunded-icon"
+          >
+            <UiSpotIcon
+              name="order-refunded"
+              size={72}
+              motion="pop"
+              fallbackIcon={X}
+              fallbackClassName="rounded-full border-2 bg-[var(--color-danger-bg)] border-[var(--color-danger-border)] text-[var(--color-danger-text)]"
+            />
           </div>
         ) : (
           <div
-            className="mx-auto mb-4 flex items-center justify-center animate-in zoom-in-75 duration-300 ease-[cubic-bezier(0.34,1.3,0.64,1)]"
+            className="mx-auto mb-4 flex items-center justify-center"
             data-testid="success-check-icon"
           >
             <UiSpotIcon
               name="order-success"
               size={72}
+              motion="pop"
               fallbackIcon={Check}
               fallbackClassName="rounded-full border-2 bg-[var(--color-success-bg)] border-[var(--color-success-border)] text-[var(--color-success-text)]"
             />
