@@ -146,9 +146,16 @@ describe('ProductImageUploader objectKey tracking', () => {
     fireEvent.click(screen.getByTestId('product-preset-network_node'))
     fireEvent.click(screen.getByTestId('product-preset-ai_token'))
 
+    // Filter to tech-blueprint style tab and apply one blueprint preset.
+    fireEvent.click(screen.getByTestId('preset-style-filter-tech-blueprint'))
+    expect(screen.getAllByTestId(/^product-preset-bp_/)).toHaveLength(14)
+    expect(screen.queryByTestId('product-preset-network_node')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('product-preset-bp_ai_compute'))
+
     expect(JSON.parse(screen.getByTestId('tracked-urls').textContent ?? '[]')).toEqual([
       expect.stringMatching(/^\/assets\/presets\/v[\d.]+\/preset_network_node\.webp$/),
       '/assets/presets/preset_ai_token.webp',
+      '/assets/presets/blueprint-v1/preset_bp_ai_compute.webp',
     ])
     expect(screen.getByTestId('tracked-keys')).toHaveTextContent('{}')
     expect(mockedUpload).not.toHaveBeenCalled()

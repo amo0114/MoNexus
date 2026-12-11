@@ -15,7 +15,13 @@ import { useRef, useState } from 'react'
 import { Loader2, RefreshCw, Sparkles, Trash2, Upload } from 'lucide-react'
 import { getApiErrorMessage } from '../../api/error'
 import { uploadImage } from '../../api/uploads'
-import { PRODUCT_IMAGE_PRESETS, resolveThemedPresetImageUrl, type ProductImagePreset } from '../../data/productPresets'
+import {
+  PRESET_STYLE_FILTERS,
+  PRODUCT_IMAGE_PRESETS,
+  resolveThemedPresetImageUrl,
+  type PresetStyleFilter,
+  type ProductImagePreset,
+} from '../../data/productPresets'
 import { useTheme } from '../../lib/ThemeProvider'
 import type { PlatformMediaRef } from '../../types/catalog'
 import SafeImage from '../ui/SafeImage'
@@ -49,6 +55,10 @@ export default function CategoryCoverField({
   const [actionError, setActionError] = useState<string | null>(null)
   const [draftPreviewUrl, setDraftPreviewUrl] = useState<string | null>(null)
   const [showPresets, setShowPresets] = useState(false)
+  const [presetStyle, setPresetStyle] = useState<PresetStyleFilter>('all')
+  const visiblePresets = presetStyle === 'all'
+    ? PRODUCT_IMAGE_PRESETS
+    : PRODUCT_IMAGE_PRESETS.filter((preset) => preset.style === presetStyle)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
   const previewUrl =
@@ -149,20 +159,43 @@ export default function CategoryCoverField({
 
       <div id={presetsId} hidden={!showPresets}>
         {showPresets && (
-          <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4">
-            {PRODUCT_IMAGE_PRESETS.map((preset) => (
-              <button
-                key={preset.id}
-                type="button"
-                onClick={() => applyPreset(preset)}
-                disabled={busy}
-                aria-pressed={previewUrl === preset.url}
-                className="min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1 text-left hover:border-[var(--color-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] aria-pressed:border-[var(--color-primary)] aria-pressed:bg-[var(--color-primary-tint)]"
-              >
-                <img src={resolveThemedPresetImageUrl(preset.url, theme)} alt="" loading="lazy" className="aspect-square w-full rounded-md object-cover" />
-                <span className="mt-1 block truncate text-xs font-semibold text-[var(--color-text)]">{preset.label}</span>
-              </button>
-            ))}
+          <div className="mt-2 space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="预设风格筛选">
+              {PRESET_STYLE_FILTERS.map((tab) => {
+                const active = presetStyle === tab.key
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setPresetStyle(tab.key)}
+                    data-testid={`${testId}-style-${tab.key}`}
+                    className={`px-2 py-0.5 rounded-full text-xs font-medium border transition cursor-pointer ${
+                      active
+                        ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
+                        : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary)] hover:text-[var(--color-text)]'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="grid grid-cols-3 gap-2 sm:grid-cols-4">
+              {visiblePresets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => applyPreset(preset)}
+                  disabled={busy}
+                  aria-pressed={previewUrl === preset.url}
+                  className="min-w-0 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] p-1 text-left hover:border-[var(--color-primary)] focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] aria-pressed:border-[var(--color-primary)] aria-pressed:bg-[var(--color-primary-tint)]"
+                >
+                  <img src={resolveThemedPresetImageUrl(preset.url, theme)} alt="" loading="lazy" className="aspect-square w-full rounded-md object-cover" />
+                  <span className="mt-1 block truncate text-xs font-semibold text-[var(--color-text)]">{preset.label}</span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
       </div>
