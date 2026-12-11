@@ -49,7 +49,21 @@
 | `motion` 值 | 适用锚点 | 行为说明 |
 | :--- | :--- | :--- |
 | `pop` | 兑换成功 `order-success`、充值入账 `recharge-success`、已退款 `order-refunded` | 一次性弹簧入场后静止，不循环抖动 |
-| `pulse` | 异步开通中 `order-provisioning` | 温和慢呼吸微摆，传达正在处理 |
+| `pulse` | 异步开通中静态回退（若有动画 WebP 则改用 `<picture>`） | 温和慢呼吸微摆，传达正在处理 |
 | `float` | 全页级 404 / 403 状态页 | 3.6s 极缓上下漂浮（列表内紧凑空态保持 `none`） |
 | `nudge` | 每日签到 `checkin-calendar`（仅未签到态） | 每 4.6s 轻晃提示一次，签到完成后自动切换 `none` |
-| `none`（默认） | 分类栏、商品网格、列表空态 | 保持静止，仅由容器交互态提供微反馈 |
+| `none`（默认） | 分类栏、商品网格、列表空态、已接 Animated WebP 的 `order-provisioning` | 保持静止（或仅播放内部动画 WebP），减少重叠加动画 |
+
+### Animated WebP 规范（v5）
+
+- 仅对确实需要内部零件运动的关键状态（当前为 `order-provisioning` 翡翠流沙沙漏）提供 Animated WebP，位于 `public/assets/ui-icons/<version>/animated/{192,96}/<key>.webp`（单文件 `< 120 KB`，每帧四角 `alpha = 0`）。
+- `UiSpotIcon` 通过 `<picture>` + `<source media="(prefers-reduced-motion: reduce)" />` 原生回退至静态 WebP。
+
+## 6. 三层卖家身份区分规范（平台自营 / 平台合作伙伴 / 其他入驻商家）
+
+- **商品卡片（12–14px 密集场景用清晰矢量 + 色块，不用 14px 3D 栅格图）**：
+  - **平台自营**：卡片顶部 `2px` 品牌主色眉线 + 实底高对比品牌色 `平台自营` 胶囊（`Building2` 图标，四主题 WCAG AA ≥4.5:1）。
+  - **平台合作伙伴**：内容区固定一行展示商家名 + 浅品牌色细边 `平台合作伙伴` 胶囊（`Handshake` 图标 + 非担保说明 tooltip）。**严禁**使用盾勾、金勾、蜡封、奖章等认证/担保隐喻，严格遵守 `SPEC-MERCH-001 §8.3`。
+  - **其他入驻商家**：内容区中性灰 `Store` + 商家名，全端可见，释放封面右下角完整呈现 4:3 微缩场景。
+- **详情页（PDP）**：平台自营复用四主题 Ledger Knot 品牌标（`Logo`）+ 实底 `平台自营` 标；商家身份区不使用 `ShieldCheck` 装饰。
+- **商城卖家范围筛选与空状态（18–72px）**：工具栏支持 `全部卖家 / 平台自营 / 平台合作伙伴 / 其他商家` 服务端筛选（`sellerScope` 参与游标哈希绑定），搭配 3D 图标 `seller-platform`、`seller-partner`、`merchant-shop` 呈现。

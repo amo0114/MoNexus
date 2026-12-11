@@ -101,4 +101,62 @@ describe('GET /api/products list options', () => {
     expect(ids).toEqual(expect.arrayContaining([available.id, unlimited.id]))
     expect(ids).not.toContain(soldOut.id)
   })
+
+  it('filters by sellerScope (platform / partner / merchant) before pagination and binds cursors', async () => {
+    const platformA = await createTestProduct('自营甲', 100)
+    const platformB = await createTestProduct('自营乙', 200)
+    const platformC = await createTestProduct('自营丙', 300)
+
+    const { user: u1 } = await createTestUser('partner-m@monexus.local', 'testpass123', 'user', 0)
+    const { user: u2 } = await createTestUser('expired-m@monexus.local', 'testpass123', 'user', 0)
+    const { user: u3 } = await createTestUser('regular-m@monexus.local', 'testpass123', 'user', 0)
+    const partnerMerchant = await prisma.merchant.create({ data: { userId: u1.id, name: '合作商铺', status: 'active' } })
+    const expiredMerchant = await prisma.merchant.create({ data: { userId: u2.id, name: '过期商铺', status: 'active' } })
+    const regularMerchant = await prisma.merchant.create({ data: { userId: u3.id, name: '普通商铺', status: 'active' } })
+
+    const now = Date.now()
+    await prisma.merchantEntitlement.create({
+      data: {
+        merchantId: partnerMerchant.id,
+        code: 'partner',
+        source: 'admin_grant',
+        status: 'active',
+        validFrom: new Date(now - 60_000),
+        validUntil: new Date(now + 86_400_000),
+        reason: '合作测试',
+      },
+    })
+    await prisma.merchantEntitlement.create({
+      data: {
+        merchantId: expiredMerchant.id,
+        code: 'partner',
+        source: 'admin_grant',
+        status: 'active',
+        validFrom: new Date(now - 172_800_000),
+        validUntil: new Date(now - 60_000),
+        reason: '已过期测试',
+      },
+    })
+
+    const partnerProd = await createTestProduct('合作商品', 150, 5, ['K1'], partnerMerchant.id)
+    const expiredProd = await createTestProduct('过期合作商品', 160, 5, ['K2'], expiredMerchant.id)
+    const regularProd = await createTestProduct('普通商家商品', 170, 5, ['K3'], regularMerchant.id)
+
+    expect(await collectAllPages({ sellerScope: 'platform', sort: 'price_asc' }))
+      .toEqual([platformA.name, platformB.name, platformC.name])
+
+    const partnerRes = await api.get('/api/products').query({ sellerScope: 'partner' }).expect(200)
+    expect(partnerRes.body.items.map((item: ListItem) => item.id)).toEqual([partnerProd.id])
+
+    const merchantRes = await api.get('/api/products').query({ sellerScope: 'merchant', sort: 'price_asc' }).expect(200)
+    expect(merchantRes.body.items.map((item: ListItem) => item.id)).toEqual([expiredProd.id, regularProd.id])
+
+    // Cursor issued for sellerScope=platform must reject when replayed under another scope.
+    const page1 = await api.get('/api/products').query({ sellerScope: 'platform', pageSize: '2' }).expect(200)
+    expect(page1.body.hasMore).toBe(true)
+    const mismatched = await api.get('/api/products')
+      .query({ sellerScope: 'merchant', pageSize: '2', cursor: page1.body.nextCursor })
+      .expect(409)
+    expect(mismatched.body.error.code).toBe('PRODUCT_CURSOR_EXPIRED')
+  })
 })

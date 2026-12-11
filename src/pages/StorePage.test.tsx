@@ -341,6 +341,118 @@ describe('StorePage list options', () => {
     })
     expect(apiGet.mock.calls.filter(([url]) => url === '/storefront/candidates')).toHaveLength(1)
   })
+
+  it('forwards sellerScope filter selection (platform / partner / merchant) and resets to all', async () => {
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-10-25T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'partner') {
+          return Promise.resolve({ data: { items: [], nextCursor: null, hasMore: false } })
+        }
+        return Promise.resolve({ data: { items: [GUEST_PRODUCT], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected api.get url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('store-product-card-201', {}, { timeout: 3000 })
+    fireEvent.click(screen.getByTestId('store-filter-seller-platform'))
+    await waitFor(() => {
+      const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
+      expect(productCalls.at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'platform' })
+    })
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
+    await waitFor(() => {
+      const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
+      expect(productCalls.at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'partner' })
+    })
+    await screen.findByText('当前筛选条件下暂无商品')
+    expect(screen.getAllByTestId('ui-spot-icon-seller-partner')).toHaveLength(2)
+
+    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }))
+    await waitFor(() => {
+      const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
+      expect(productCalls.at(-1)?.[1]?.params).not.toHaveProperty('sellerScope')
+    })
+  })
+
+  it('revalidates cached partner list on remount instead of keeping stale/expired partner items', async () => {
+    const activePartnerProduct = {
+      ...makeProduct(401, '合作旗舰节点'),
+      merchant: { id: 10, name: '星云科技' },
+      merchandising: {
+        hot: null,
+        platformOwned: false,
+        platformPick: null,
+        merchantPartner: { label: '平台合作伙伴' as const, validUntil: '2099-12-31T23:59:59.000Z' },
+      },
+    }
+    const revokedPartnerProduct = {
+      ...makeProduct(402, '即将撤销合作商品'),
+      merchant: { id: 11, name: '旧合作店' },
+      merchandising: {
+        hot: null,
+        platformOwned: false,
+        platformPick: null,
+        merchantPartner: { label: '平台合作伙伴' as const, validUntil: '2099-12-31T23:59:59.000Z' },
+      },
+    }
+
+    let partnerFetchCount = 0
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-10-25T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'partner') {
+          partnerFetchCount += 1
+          return Promise.resolve({
+            data: {
+              items: partnerFetchCount === 1
+                ? [activePartnerProduct, revokedPartnerProduct]
+                : [activePartnerProduct],
+              nextCursor: null,
+              hasMore: false,
+            },
+          })
+        }
+        return Promise.resolve({ data: { items: [GUEST_PRODUCT], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected api.get url: ${url}`)
+    })
+
+    const first = render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('store-product-card-201', {}, { timeout: 3000 })
+    fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
+    await screen.findByTestId('store-product-card-402', {}, { timeout: 3000 })
+    first.unmount()
+
+    // Simulate returning from product detail: cached partner scope stays selected,
+    // and live revalidation runs immediately to drop the revoked partner product.
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('store-filter-seller-partner')).toHaveAttribute('aria-pressed', 'true')
+    await waitFor(() => {
+      expect(partnerFetchCount).toBe(2)
+      expect(screen.queryByTestId('store-product-card-402')).not.toBeInTheDocument()
+      expect(screen.getByTestId('store-product-card-401')).toBeInTheDocument()
+    })
+  })
 })
 
 describe('StorePage error states and retry', () => {

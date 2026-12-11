@@ -29,7 +29,7 @@ import shutil
 import sys
 from pathlib import Path
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageSequence
 
 ROOT = Path(__file__).resolve().parents[1]
 ICON_KEY_RE = re.compile(r"^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$")
@@ -117,6 +117,8 @@ DEFAULT_UI_LABELS: dict[str, str] = {
     "order-refunded": "已退款",
     "status-forbidden": "无权访问",
     "recharge-success": "充值成功",
+    "seller-platform": "平台自营",
+    "seller-partner": "平台合作伙伴",
 }
 
 DEFAULT_UI_ORDER = [
@@ -138,6 +140,8 @@ DEFAULT_UI_ORDER = [
     "order-refunded",
     "status-forbidden",
     "recharge-success",
+    "seller-platform",
+    "seller-partner",
 ]
 
 
@@ -572,6 +576,10 @@ def parse_args() -> argparse.Namespace:
         help="Optional directory of simplified raw <key>.png/.webp icons used only for the small (64px) category variant.",
     )
     parser.add_argument(
+        "--animated-source",
+        help="Optional directory of pre-rendered Animated WebP pairs (<key>.webp at 192x192 and required <key>-96.webp at 96x96) for UI icons.",
+    )
+    parser.add_argument(
         "--kind",
         choices=["category", "ui"],
         default="category",
@@ -670,12 +678,64 @@ def main() -> int:
                 raise ValueError(f"Invalid icon filename '{candidate.name}': stem must match {ICON_KEY_RE.pattern}")
             raw_small_files[key] = candidate
 
+    raw_animated_files: dict[str, tuple[Path, Path]] = {}
+    validated_animated_frames: dict[tuple[str, int], int] = {}
+    if args.animated_source:
+        if not is_ui:
+            raise ValueError("--animated-source is only supported for --kind ui")
+        anim_dir = Path(args.animated_source).expanduser().resolve()
+        if not anim_dir.is_dir():
+            raise FileNotFoundError(f"Animated source directory not found: {anim_dir}")
+        small_only_stems: set[str] = set()
+        for candidate in sorted(anim_dir.iterdir()):
+            if not candidate.is_file() or candidate.suffix.lower() != ".webp":
+                continue
+            stem = candidate.stem
+            if stem.endswith(f"-{small_side}"):
+                base_stem = stem[: -(len(str(small_side)) + 1)]
+                if not ICON_KEY_RE.fullmatch(base_stem):
+                    raise ValueError(f"Invalid animated icon filename '{candidate.name}'")
+                small_only_stems.add(base_stem)
+                continue
+            if not ICON_KEY_RE.fullmatch(stem):
+                raise ValueError(f"Invalid animated icon filename '{candidate.name}'")
+            small_candidate = anim_dir / f"{stem}-{small_side}.webp"
+            if not small_candidate.is_file():
+                raise FileNotFoundError(
+                    f"Missing required {small_side}px animated WebP companion '{small_candidate.name}' for '{candidate.name}'"
+                )
+            raw_animated_files[stem] = (candidate, small_candidate)
+        orphan_small = sorted(small_only_stems - set(raw_animated_files.keys()))
+        if orphan_small:
+            raise FileNotFoundError(
+                f"Found -{small_side}.webp animated file(s) without matching {big_side}px '<key>.webp': {', '.join(orphan_small)}"
+            )
+
     all_keys = sorted(
         set(base_icons.keys()) | set(raw_files.keys()) | set(raw_small_files.keys()),
         key=lambda k: (order.index(k) if k in order else len(order), k),
     )
     if not all_keys:
         raise ValueError(f"No .png or .webp icons found in {source_dir}")
+
+    unknown_animated = sorted(set(raw_animated_files.keys()) - set(all_keys))
+    if unknown_animated:
+        raise ValueError(f"Animated WebP key(s) missing static source/base entry: {', '.join(unknown_animated)}")
+
+    # Pre-validate all animated pairs before writing any files to public/.
+    for key, (anim_big_src, anim_small_src) in raw_animated_files.items():
+        for side, anim_src in ((big_side, anim_big_src), (small_side, anim_small_src)):
+            with Image.open(anim_src) as anim_im:
+                if not getattr(anim_im, "is_animated", False):
+                    raise ValueError(f"Expected animated WebP for {anim_src}")
+                if anim_im.size != (side, side):
+                    raise ValueError(f"Animated WebP {anim_src} size {anim_im.size} != ({side}, {side})")
+                for frame in ImageSequence.Iterator(anim_im):
+                    rgba = frame.convert("RGBA")
+                    corners = [rgba.getpixel(pt)[3] for pt in ((0, 0), (side - 1, 0), (0, side - 1), (side - 1, side - 1))]
+                    if any(alpha != 0 for alpha in corners):
+                        raise AssertionError(f"Non-transparent animated frame corners in {anim_src}: {corners}")
+                validated_animated_frames[(key, side)] = anim_im.n_frames
 
     public_root = ROOT / "public"
     manifest_icons: list[dict] = []
@@ -765,12 +825,46 @@ def main() -> int:
 
         total_bytes += sum(asset["bytes"] for asset in assets)
         if is_ui:
-            manifest_icons.append({
+            entry: dict[str, object] = {
                 "key": key,
                 "label": labels.get(key, key),
                 f"src{big_side}": src_big,
                 f"src{small_side}": src_small,
-            })
+            }
+            if key in raw_animated_files:
+                anim_big_src, anim_small_src = raw_animated_files[key]
+                anim_assets: list[dict[str, object]] = []
+                for side, anim_src in ((big_side, anim_big_src), (small_side, anim_small_src)):
+                    n_frames = validated_animated_frames[(key, side)]
+                    anim_url = f"{url_prefix}/{version}/animated/{side}/{key}.webp"
+                    anim_dest = public_root / anim_url.lstrip("/")
+                    anim_dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(anim_src, anim_dest)
+                    anim_bytes = anim_dest.read_bytes()
+                    total_bytes += len(anim_bytes)
+                    entry[f"animatedSrc{side}"] = anim_url
+                    anim_assets.append({
+                        "url": anim_url,
+                        "width": side,
+                        "frames": n_frames,
+                        "sha256": sha256_bytes(anim_bytes),
+                        "bytes": len(anim_bytes),
+                    })
+                provenance_items[-1]["animatedAssets"] = anim_assets
+            elif key in base_icons and base_icons[key].get(f"animatedSrc{big_side}"):
+                for side in (big_side, small_side):
+                    prev_anim_url = base_icons[key].get(f"animatedSrc{side}")
+                    if not prev_anim_url:
+                        continue
+                    src_file = ROOT / "public" / str(prev_anim_url).lstrip("/")
+                    anim_url = f"{url_prefix}/{version}/animated/{side}/{key}.webp"
+                    anim_dest = public_root / anim_url.lstrip("/")
+                    anim_dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src_file, anim_dest)
+                    anim_bytes = anim_dest.read_bytes()
+                    total_bytes += len(anim_bytes)
+                    entry[f"animatedSrc{side}"] = anim_url
+            manifest_icons.append(entry)
         else:
             manifest_icons.append({
                 "key": key,

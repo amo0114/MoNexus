@@ -1,7 +1,9 @@
 import { Link } from 'react-router-dom'
-import { Headphones, Star } from 'lucide-react'
+import { Building2, Headphones, Star } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../../types/product'
 import { formatPositiveRate } from '../../../../domain/reviews'
+import Logo from '../../../ui/Logo'
+import MerchantPartnerMark, { isPartnerEntitlementActive } from '../../../merchandising/MerchantPartnerMark'
 import { POLICY_NOTE, productAssurances } from '../productDetailContent'
 
 type Offer = NonNullable<Product['offers']>[number]
@@ -31,6 +33,8 @@ export default function MobileMerchantSection({
   onOpenSupport,
 }: MobileMerchantSectionProps) {
   // Platform products have no shop.
+  const isPlatformOwned = Boolean(product.merchandising?.platformOwned || !product.merchant)
+  const showPartnerMark = !isPlatformOwned && isPartnerEntitlementActive(product.merchandising?.merchantPartner)
   const shopHref = product.merchant ? `/shops/${product.merchant.id}` : undefined
 
   return (
@@ -38,7 +42,11 @@ export default function MobileMerchantSection({
       <section className="pm-card pm-merchant" aria-label="商家信息">
         <div className="pm-merchant-head">
           <div className="pm-merchant-avatar-wrap">
-            {avatarUrl ? (
+            {isPlatformOwned ? (
+              <div className="pm-merchant-avatar-fallback">
+                <Logo className="w-7 h-7" />
+              </div>
+            ) : avatarUrl ? (
               <img src={avatarUrl} alt="" className="pm-merchant-avatar-img" />
             ) : (
               <div className="pm-merchant-avatar-fallback">
@@ -47,8 +55,17 @@ export default function MobileMerchantSection({
             )}
           </div>
           <div className="pm-merchant-meta">
-            <div className="pm-merchant-title-row">
+            <div className="pm-merchant-title-row flex flex-wrap items-center gap-1.5">
               <h2>{merchantName}</h2>
+              {isPlatformOwned && (
+                <span className="merch-badge" data-badge="platform_owned">
+                  <Building2 className="merch-badge-icon" aria-hidden="true" />
+                  <span className="merch-badge-text">平台自营</span>
+                </span>
+              )}
+              {showPartnerMark && (
+                <MerchantPartnerMark merchantPartner={product.merchandising?.merchantPartner} />
+              )}
             </div>
             <p className="pm-merchant-sub">{primaryTitle}</p>
             {product.merchant?.reputation && product.merchant.reputation.ratingCount > 0 && (

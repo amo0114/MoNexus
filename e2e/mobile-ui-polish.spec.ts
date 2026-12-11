@@ -45,7 +45,7 @@ test.describe('mobile layout verification @375px', () => {
     expect(Math.round(barBox!.y + barBox!.height)).toBe(796)
     expect(barBox!.height).toBeGreaterThanOrEqual(56)
 
-    // Grid: first two product cards sit side by side (2 columns), 256px tall.
+    // Grid: first two product cards sit side by side (2 columns), 296px tall.
     // Keep this independent of utility-class implementation details.
     const cardImage = page.locator('[data-testid^="store-product-image-"]').first()
     // Store grid uses cover for dense cards; full art is on product detail / lightbox.
@@ -53,7 +53,7 @@ test.describe('mobile layout verification @375px', () => {
     const first = await cardEls.nth(0).boundingBox()
     const second = await cardEls.nth(1).boundingBox()
     expect(Math.round(first!.y)).toBe(Math.round(second!.y)) // same row → 2 cols
-    expect(first!.height).toBe(256)
+    expect(first!.height).toBe(296)
     expect(second!.x).toBeGreaterThan(first!.x)
 
     // Tab bar never covers content: last card bottom <= tab bar top after scroll-to-bottom

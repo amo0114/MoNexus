@@ -1,0 +1,418 @@
+{
+  "version": "v5",
+  "kind": "ui",
+  "model": "gpt-image-2.6",
+  "cutoutMode": "transparent",
+  "icons": [
+    {
+      "key": "checkin-calendar",
+      "label": "每日签到",
+      "carriedFrom": "/assets/ui-icons/v4/192/checkin-calendar.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/checkin-calendar.webp",
+          "width": 192,
+          "sha256": "fe6b4318681fb25f2cbc46350f6d915cb2e88e0cb0ca24673fb892f6c9d0a8de",
+          "bytes": 9898
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/checkin-calendar.webp",
+          "width": 96,
+          "sha256": "0931d0cc3715756236a58d8ebd8db3fa63b97fdb72ce3231df481878a07adf00",
+          "bytes": 4384
+        }
+      ]
+    },
+    {
+      "key": "leaderboard-trophy",
+      "label": "积分排行",
+      "carriedFrom": "/assets/ui-icons/v4/192/leaderboard-trophy.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/leaderboard-trophy.webp",
+          "width": 192,
+          "sha256": "db8803c814a19fe729cb669e6730ac5bf8e559fda6935032277f55f3ddb4c793",
+          "bytes": 12242
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/leaderboard-trophy.webp",
+          "width": 96,
+          "sha256": "b7eb05742b98a6727bdc58bc192cc52c27fc9200e2085c95fc7567ba00db2d39",
+          "bytes": 5154
+        }
+      ]
+    },
+    {
+      "key": "empty-search",
+      "label": "暂无搜索结果",
+      "carriedFrom": "/assets/ui-icons/v4/192/empty-search.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/empty-search.webp",
+          "width": 192,
+          "sha256": "708f9dbae07a21f566d52a6db806c438c6ca6782cb9f1277ee5924febe48c019",
+          "bytes": 9208
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/empty-search.webp",
+          "width": 96,
+          "sha256": "2cdd3f74296457372ccd1da56d2403a66b982b5b2d792c27e495bc2040073341",
+          "bytes": 4070
+        }
+      ]
+    },
+    {
+      "key": "empty-box",
+      "label": "空列表",
+      "carriedFrom": "/assets/ui-icons/v4/192/empty-box.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/empty-box.webp",
+          "width": 192,
+          "sha256": "92a4657f7fd6fe539043ae58325722d3cb68c16c60b6a4ca197c3b265e936a62",
+          "bytes": 9132
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/empty-box.webp",
+          "width": 96,
+          "sha256": "874671d67b8edbd79bd73b3e46a16d78d17cccb8d754801225f0c9957ac155d2",
+          "bytes": 4054
+        }
+      ]
+    },
+    {
+      "key": "empty-login",
+      "label": "登录解锁",
+      "carriedFrom": "/assets/ui-icons/v4/192/empty-login.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/empty-login.webp",
+          "width": 192,
+          "sha256": "f4e6ef02ae93b7b35fc0bf6bde5ceef86033778dd6eaa0ba7c9db5d43990acee",
+          "bytes": 9172
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/empty-login.webp",
+          "width": 96,
+          "sha256": "28e9f15c8bb57c5a6d893359444f30e16e31142a13a96d643a45f6bef24229ae",
+          "bytes": 4148
+        }
+      ]
+    },
+    {
+      "key": "empty-notifications",
+      "label": "消息通知",
+      "carriedFrom": "/assets/ui-icons/v4/192/empty-notifications.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/empty-notifications.webp",
+          "width": 192,
+          "sha256": "000351b56ba33053d2bc86e66c708aba53b74b04206eeb64ca2bc2ec8ae52191",
+          "bytes": 10158
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/empty-notifications.webp",
+          "width": 96,
+          "sha256": "b4fa748cf5ee19e7dd79a37da123135ad3d67351c60549d214da29f97b8af196",
+          "bytes": 4390
+        }
+      ]
+    },
+    {
+      "key": "empty-wallet",
+      "label": "充值钱包",
+      "carriedFrom": "/assets/ui-icons/v4/192/empty-wallet.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/empty-wallet.webp",
+          "width": 192,
+          "sha256": "c0ee805530e7f1e4d270c8fe94af1c533ee9690f87ec2e9f3013ad3a0fd8fe28",
+          "bytes": 8550
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/empty-wallet.webp",
+          "width": 96,
+          "sha256": "d143819f3ee66904b36f34a61073d387403577a203c4fc89e9cc119ad6be3405",
+          "bytes": 3848
+        }
+      ]
+    },
+    {
+      "key": "empty-support",
+      "label": "客服工单",
+      "carriedFrom": "/assets/ui-icons/v4/192/empty-support.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/empty-support.webp",
+          "width": 192,
+          "sha256": "bb558fdcc29dfc2fbc6ae891a75e4a882a3ff644584e55e754f8fd1840982eb5",
+          "bytes": 11544
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/empty-support.webp",
+          "width": 96,
+          "sha256": "208bbbb31c072befdeb618a0c5e92a2a56979fb1396bfc744f9aea21b27fdfff",
+          "bytes": 5112
+        }
+      ]
+    },
+    {
+      "key": "empty-review",
+      "label": "评价反馈",
+      "carriedFrom": "/assets/ui-icons/v4/192/empty-review.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/empty-review.webp",
+          "width": 192,
+          "sha256": "9db95d75a5eef95219aea95848287cd3543a70723e85f6b1c25f882ca38845e0",
+          "bytes": 10554
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/empty-review.webp",
+          "width": 96,
+          "sha256": "861a3c06cc87095838d081ba9c1552de278cbb1bebcec57a2dd5b278682737f5",
+          "bytes": 4762
+        }
+      ]
+    },
+    {
+      "key": "empty-analytics",
+      "label": "经营数据",
+      "carriedFrom": "/assets/ui-icons/v4/192/empty-analytics.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/empty-analytics.webp",
+          "width": 192,
+          "sha256": "22eed7d0d6cbc979f49316d870baf8e9e0f5704aaf9580b75c9cbdc02780cce5",
+          "bytes": 9876
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/empty-analytics.webp",
+          "width": 96,
+          "sha256": "4ad92c8e0886c090e883ae81b701685fabc474fa17e68e20a59975f49c83e3d7",
+          "bytes": 4208
+        }
+      ]
+    },
+    {
+      "key": "invite-gift",
+      "label": "邀请有礼",
+      "carriedFrom": "/assets/ui-icons/v4/192/invite-gift.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/invite-gift.webp",
+          "width": 192,
+          "sha256": "43b96143200b7e6dd844c4ff09ae7236ff114d7687c19037ea0a335143c7e86c",
+          "bytes": 10138
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/invite-gift.webp",
+          "width": 96,
+          "sha256": "224ad2cffefd86481cbf5c0db7ae1af0865fa5272fad3c02ad62ebcf3c426f23",
+          "bytes": 4336
+        }
+      ]
+    },
+    {
+      "key": "merchant-shop",
+      "label": "商家入驻",
+      "carriedFrom": "/assets/ui-icons/v4/192/merchant-shop.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/merchant-shop.webp",
+          "width": 192,
+          "sha256": "f35d24555a548cecd88fdc2ee98492a49e1879e75c67295b697763be6588db26",
+          "bytes": 12668
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/merchant-shop.webp",
+          "width": 96,
+          "sha256": "ef15b5c10d83512b14dbf5354404c1a6a348d0802f07928b5488c4aa378faa42",
+          "bytes": 5312
+        }
+      ]
+    },
+    {
+      "key": "empty-announcements",
+      "label": "暂无公告",
+      "carriedFrom": "/assets/ui-icons/v4/192/empty-announcements.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/empty-announcements.webp",
+          "width": 192,
+          "sha256": "c0fbf7952bbf6a6b39ae8e96a3d6ea4401e8911f5781fe6e4271466fce5f40bf",
+          "bytes": 11416
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/empty-announcements.webp",
+          "width": 96,
+          "sha256": "bfc71aee46924daaef9c9dabbe765f65f02f0acec68ce096cfa149594b267f0f",
+          "bytes": 4858
+        }
+      ]
+    },
+    {
+      "key": "order-success",
+      "label": "兑换成功",
+      "carriedFrom": "/assets/ui-icons/v4/192/order-success.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/order-success.webp",
+          "width": 192,
+          "sha256": "db8ccaa045dbeb210e4b0202e608e6c90af919bc952fd728beea8eace95b9b38",
+          "bytes": 11944
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/order-success.webp",
+          "width": 96,
+          "sha256": "d596bc1ede0902a5e7d04a932619d2ec7a3c613e2f61353d72b318df90431b5a",
+          "bytes": 4932
+        }
+      ]
+    },
+    {
+      "key": "order-provisioning",
+      "label": "开通中",
+      "carriedFrom": "/assets/ui-icons/v4/192/order-provisioning.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/order-provisioning.webp",
+          "width": 192,
+          "sha256": "3a9f81854945c8bb0c8766504d9ffb9487ed6c4abdb95e77647cf61cf2c754b7",
+          "bytes": 14010
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/order-provisioning.webp",
+          "width": 96,
+          "sha256": "90cb72c845422e10ffee5d040c9ed8654f03617c1e9239433d75481b055a471a",
+          "bytes": 5568
+        }
+      ],
+      "animatedAssets": [
+        {
+          "url": "/assets/ui-icons/v5/animated/192/order-provisioning.webp",
+          "width": 192,
+          "frames": 40,
+          "sha256": "959487c111da098d634ca9491fa3030413e8cccb4b9214a692ac8c9d33adf967",
+          "bytes": 76914
+        },
+        {
+          "url": "/assets/ui-icons/v5/animated/96/order-provisioning.webp",
+          "width": 96,
+          "frames": 40,
+          "sha256": "40c0f2b9b9326050bc9a5aad3bcbfb40773730926d445fcd61f6e23f6cd4d244",
+          "bytes": 26896
+        }
+      ]
+    },
+    {
+      "key": "order-refunded",
+      "label": "已退款",
+      "carriedFrom": "/assets/ui-icons/v4/192/order-refunded.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/order-refunded.webp",
+          "width": 192,
+          "sha256": "8d7ce07e5b25f1f17483f75d8c93196f401d8f53a5aa1c648be364a6fbbf8475",
+          "bytes": 9230
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/order-refunded.webp",
+          "width": 96,
+          "sha256": "c231e64307fbb4f1a9f4cfa30499c40f62f24d08f5d727bc8efa64211c8c1f3d",
+          "bytes": 3872
+        }
+      ]
+    },
+    {
+      "key": "status-forbidden",
+      "label": "无权访问",
+      "carriedFrom": "/assets/ui-icons/v4/192/status-forbidden.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/status-forbidden.webp",
+          "width": 192,
+          "sha256": "477c88a9ddffa09343640852d739806f68ce03e0c8dea72866fdf1613406b8aa",
+          "bytes": 9132
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/status-forbidden.webp",
+          "width": 96,
+          "sha256": "b87dfffef052f5bd4688aa227f4e914b7ab0c6f18ccc88911f295fcf1bbfd79f",
+          "bytes": 3816
+        }
+      ]
+    },
+    {
+      "key": "recharge-success",
+      "label": "充值成功",
+      "carriedFrom": "/assets/ui-icons/v4/192/recharge-success.webp",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/recharge-success.webp",
+          "width": 192,
+          "sha256": "549a589270fd7bd232b841df84eedb8ce8c0070ec70f888d8984a41e63f933b5",
+          "bytes": 11176
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/recharge-success.webp",
+          "width": 96,
+          "sha256": "648aa294e33ffca364bbba782c3c94590ffabe4beacadc09fef4d695f1563cef",
+          "bytes": 4822
+        }
+      ]
+    },
+    {
+      "key": "seller-platform",
+      "label": "平台自营",
+      "model": "gpt-image-2.6",
+      "source": "seller-platform.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "native-alpha",
+      "sourceSha256": "9ec4bafcc81548686cf9590c5988b372a38e59990b8f29db0e8d57da9b39fce8",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/seller-platform.webp",
+          "width": 192,
+          "sha256": "b3b5a0e251e7732aa22947af3109cc6ca8de18352f5a04b099e07b0a20b052b6",
+          "bytes": 13498
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/seller-platform.webp",
+          "width": 96,
+          "sha256": "edf7e2e1f9f303e27b5c8369aa5a5d9b92d7d53b96bfee9281340984ea7c0d73",
+          "bytes": 5444
+        }
+      ]
+    },
+    {
+      "key": "seller-partner",
+      "label": "平台合作伙伴",
+      "model": "gpt-image-2.6",
+      "source": "seller-partner.png",
+      "sourceSize": [
+        1254,
+        1254
+      ],
+      "cutoutMode": "native-alpha",
+      "sourceSha256": "5b5847662118f425c10b03e7ead7eed0e9885435c50c9b114cac7d1382986f25",
+      "assets": [
+        {
+          "url": "/assets/ui-icons/v5/192/seller-partner.webp",
+          "width": 192,
+          "sha256": "774862328fcc1ba52c6c6ff141142b08699422b4a5fa72994538888fcbff1e6d",
+          "bytes": 8586
+        },
+        {
+          "url": "/assets/ui-icons/v5/96/seller-partner.webp",
+          "width": 96,
+          "sha256": "ec2117c1050a08edd6beb8490f83434afeb1edf343821403e9c98d7235fdb43f",
+          "bytes": 3726
+        }
+      ]
+    }
+  ]
+}
