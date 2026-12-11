@@ -13730,6 +13730,21 @@
             }
           },
           {
+            "name": "sellerScope",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "all",
+                "platform",
+                "partner",
+                "merchant"
+              ],
+              "default": "all",
+              "description": "按卖家范围筛选：all（全部）、platform（平台自营）、partner（平台合作伙伴）、merchant（其他入驻商家）。"
+            }
+          },
+          {
             "name": "inStock",
             "in": "query",
             "schema": {

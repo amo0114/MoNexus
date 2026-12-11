@@ -32,7 +32,7 @@ const merchandising: MerchandisingProjection = {
   hot: { label: '热卖' },
   platformOwned: true,
   platformPick: { label: '平台精选', publicReason: '本周上新' },
-  merchantPartner: { label: '平台合作伙伴', validUntil: '2026-09-08T00:00:00.000Z' },
+  merchantPartner: { label: '平台合作伙伴', validUntil: '2999-01-01T00:00:00.000Z' },
 }
 
 function assertNoForbiddenWords(text: string) {

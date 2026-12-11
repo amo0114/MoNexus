@@ -312,7 +312,7 @@ export default function SuccessModal({
             <UiSpotIcon
               name="order-provisioning"
               size={72}
-              motion="pulse"
+              motion="none"
               fallbackIcon={Loader2}
               fallbackClassName="rounded-full border-2 bg-[var(--color-success-bg)] border-[var(--color-success-border)] text-[var(--color-cta)] [&>svg]:animate-spin"
             />

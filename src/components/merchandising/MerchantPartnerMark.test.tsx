@@ -95,6 +95,21 @@ describe('MerchantPartnerMark', () => {
     const { container } = render(<MerchantPartnerMark merchantPartner={partner} />)
     expect(await axe(container, { rules: { 'color-contrast': { enabled: false } } })).toHaveNoViolations()
   })
+
+  it('portals the tooltip into document.body so clipping ancestors never truncate it', async () => {
+    const user = userEvent.setup()
+    const { container } = render(
+      <div style={{ overflow: 'hidden', width: 160 }}>
+        <MerchantPartnerMark merchantPartner={partner} />
+      </div>,
+    )
+    const trigger = screen.getByRole('button')
+    const tooltip = screen.getByRole('tooltip')
+    expect(container.contains(tooltip)).toBe(false)
+    expect(document.body.contains(tooltip)).toBe(true)
+    await user.click(trigger)
+    expect(tooltip).toHaveAttribute('data-open', 'true')
+  })
 })
 
 describe('isPartnerEntitlementActive (AC-MERCH-021 fail-closed boundary)', () => {

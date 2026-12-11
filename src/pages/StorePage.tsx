@@ -1,8 +1,8 @@
 import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { LayoutGrid, LogIn, Search, SearchX, SlidersHorizontal, X, Zap } from 'lucide-react'
-import { listStoreProducts, loadStoreCandidates, type StoreProductQuery } from '../api/storeFeed'
+import { Building2, Handshake, LayoutGrid, LogIn, Search, SearchX, SlidersHorizontal, Store, X, Zap } from 'lucide-react'
+import { listStoreProducts, loadStoreCandidates, type StoreProductQuery, type StoreSellerScope } from '../api/storeFeed'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -15,6 +15,7 @@ import {
 import { Skeleton } from '../components/ui/Skeleton'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
+import UiSpotIcon from '../components/ui/UiSpotIcon'
 import StoreProductCard from '../components/store/StoreProductCard'
 import StoreSortMenu, { type StoreSortKey } from '../components/store/StoreSortMenu'
 import type { FeedDisclosure, Product } from '../components/store/types'
@@ -24,6 +25,7 @@ import {
   type FeedOutputItem,
   type SponsoredFeedCandidate,
 } from '../components/merchandising/storeFeed'
+import { isPartnerEntitlementActive } from '../components/merchandising/MerchantPartnerMark'
 import CategorySlidingNav from '../components/catalog/CategorySlidingNav'
 import FluidOrb from '../components/ui/FluidOrb'
 import BackToTop from '../components/BackToTop'
@@ -32,15 +34,33 @@ import { useTheme } from '../lib/ThemeProvider'
 /** Sorting and filtering run on the server; the page only forwards the toggles. */
 interface StoreListOptions {
   sort: StoreSortKey
+  sellerScope: StoreSellerScope
   inStock: boolean
   instant: boolean
   affordable: boolean
 }
 
-const DEFAULT_LIST_OPTIONS: StoreListOptions = { sort: 'default', inStock: false, instant: false, affordable: false }
+const DEFAULT_LIST_OPTIONS: StoreListOptions = {
+  sort: 'default',
+  sellerScope: 'all',
+  inStock: false,
+  instant: false,
+  affordable: false,
+}
+
+const SELLER_SCOPE_OPTIONS = [
+  { key: 'all' as const, label: '全部卖家', spotIcon: null, fallbackIcon: null },
+  { key: 'platform' as const, label: '平台自营', spotIcon: 'seller-platform' as const, fallbackIcon: Building2 },
+  { key: 'partner' as const, label: '平台合作伙伴', spotIcon: 'seller-partner' as const, fallbackIcon: Handshake },
+  { key: 'merchant' as const, label: '其他商家', spotIcon: 'merchant-shop' as const, fallbackIcon: Store },
+]
 
 function isDefaultListOptions(options: StoreListOptions) {
-  return options.sort === 'default' && !options.inStock && !options.instant && !options.affordable
+  return options.sort === 'default'
+    && options.sellerScope === 'all'
+    && !options.inStock
+    && !options.instant
+    && !options.affordable
 }
 
 interface StorePageCache extends Omit<StoredStorePageCache, 'feedItems' | 'listOptions'> {
@@ -53,13 +73,17 @@ const PAGE_SIZE = 60
 // more would hammer the same failing response, so a second 409 surfaces as an
 // ordinary load failure instead of an unbounded retry loop.
 const MAX_CURSOR_RECOVERY_ATTEMPTS = 1
+function isLiveEntitlementScope(scope: StoreSellerScope | undefined): boolean {
+  return scope === 'partner' || scope === 'merchant'
+}
+
 // Card geometry is bucketed by viewport (spec M2): <768px renders a
 // 2-column compact grid; ≥768px keeps the original roomy card. The
 // virtual scroller needs uniform row height, hence fixed buckets
 // instead of per-card measurement.
-// Keep in sync with ProductCard media (h-36/md:h-44) + content block.
-const CARD_HEIGHT_DESKTOP = 372
-const CARD_HEIGHT_MOBILE = 256
+// Keep in sync with ProductCard media (h-32/md:h-44) + content block.
+const CARD_HEIGHT_DESKTOP = 388
+const CARD_HEIGHT_MOBILE = 296
 const GRID_GAP_DESKTOP = 24
 const GRID_GAP_MOBILE = 12
 const OVERSCAN_ROWS = 8
@@ -160,10 +184,28 @@ export default function StorePage() {
     const cached = readMatchingStoreCache()
     return urlCategory && cached?.category !== category ? null : cached
   })())
-  // Restored with the cached feed so returning from a detail page keeps the same result set.
-  const [listOptions, setListOptions] = useState<StoreListOptions>(
-    () => initialCacheRef.current?.listOptions ?? DEFAULT_LIST_OPTIONS,
+  const initialListOptionsRef = useRef<StoreListOptions>({
+    ...DEFAULT_LIST_OPTIONS,
+    ...(initialCacheRef.current?.listOptions ?? {}),
+  })
+  const initialFeedItemsRef = useRef<FeedOutputItem<Product>[]>((() => {
+    const cached = initialCacheRef.current
+    if (!cached?.feedItems.length) return []
+    if (initialListOptionsRef.current.sellerScope !== 'partner') return cached.feedItems
+    // Fail-closed on expired partner entitlements before the live revalidation arrives.
+    return cached.feedItems.filter(
+      item => item.kind !== 'organic' || isPartnerEntitlementActive(item.product.merchandising?.merchantPartner),
+    )
+  })())
+  const needsLiveScopeRevalidationRef = useRef<boolean>(
+    Boolean(
+      initialCacheRef.current
+      && initialFeedItemsRef.current.length > 0
+      && isLiveEntitlementScope(initialListOptionsRef.current.sellerScope),
+    ),
   )
+  // Restored with the cached feed so returning from a detail page keeps the same result set.
+  const [listOptions, setListOptions] = useState<StoreListOptions>(() => initialListOptionsRef.current)
   // 积分可兑 needs a signed-in balance; the server ignores it for guests anyway.
   const effectiveListOptions = useMemo<StoreListOptions>(
     () => (isLoggedIn ? listOptions : { ...listOptions, affordable: false }),
@@ -183,17 +225,17 @@ export default function StorePage() {
         : null),
   )
   const hydratedQueryKeyRef = useRef<string | null>(
-    initialCacheRef.current?.feedItems.length
+    initialCacheRef.current && initialFeedItemsRef.current.length > 0
       ? getProductQueryKey(
           initialCacheRef.current.category,
           initialCacheRef.current.searchQuery,
-          initialCacheRef.current.listOptions ?? DEFAULT_LIST_OPTIONS,
+          initialListOptionsRef.current,
           initialCacheRef.current.identityKey,
         )
       : null,
   )
 
-  const [feedItems, setFeedItems] = useState<FeedOutputItem<Product>[]>(() => initialCacheRef.current?.feedItems ?? [])
+  const [feedItems, setFeedItems] = useState<FeedOutputItem<Product>[]>(() => initialFeedItemsRef.current)
   // V3 灵动岛：搜索/分类上提至 appStore，岛内交互与本页网格共享；
   // store 在 SPA 生命周期内持续，详情页返回时状态自然保留
   const draftSearchQuery = useAppStore((s) => s.storeQuery)
@@ -201,12 +243,17 @@ export default function StorePage() {
   const setSearchQuery = useAppStore((s) => s.setStoreQuery)
   const searchSubmission = useAppStore((s) => s.storeSearchSubmission)
   const submitSearch = useAppStore((s) => s.submitStoreSearch)
-  const [loading, setLoading] = useState(() => !initialCacheRef.current?.feedItems.length)
+  const [loading, setLoading] = useState(() => initialFeedItemsRef.current.length === 0)
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null)
   const [appendError, setAppendError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
-  const [nextCursor, setNextCursor] = useState<string | null>(() => initialCacheRef.current?.nextCursor ?? null)
-  const [hasMore, setHasMore] = useState(() => initialCacheRef.current?.hasMore ?? false)
+  // Live-entitlement scopes drop the cached cursor until revalidation returns a fresh cursor.
+  const [nextCursor, setNextCursor] = useState<string | null>(() =>
+    needsLiveScopeRevalidationRef.current ? null : (initialCacheRef.current?.nextCursor ?? null),
+  )
+  const [hasMore, setHasMore] = useState(() =>
+    needsLiveScopeRevalidationRef.current ? false : (initialCacheRef.current?.hasMore ?? false),
+  )
   const [loadingMore, setLoadingMore] = useState(false)
   const [gridWidth, setGridWidth] = useState(0)
   // Viewport-driven (<768px) compact-grid flag. matchMedia 'change'
@@ -242,7 +289,7 @@ export default function StorePage() {
   } | null>(null)
   const pendingSearchRef = useRef<{ timer: ReturnType<typeof setTimeout>; start: () => void } | null>(null)
   // Session dedup: productIds already shown in this browse session.
-  const seenRef = useRef<Set<number>>(new Set(initialCacheRef.current?.seenIds ?? []))
+  const seenRef = useRef<Set<number>>(new Set(initialFeedItemsRef.current.map(item => item.productId)))
   // Commit page 1 exactly once. Only candidates already ready at that instant
   // participate; late candidates never replace visible organic cards.
   const page1OrganicRef = useRef<Product[] | null>(null)
@@ -251,7 +298,7 @@ export default function StorePage() {
     editorial: EditorialFeedCandidate<Product>[]
   }>({ sponsored: [], editorial: [] })
   const candidatesSettledRef = useRef(false)
-  const composedRef = useRef(Boolean(initialCacheRef.current?.feedItems.length))
+  const composedRef = useRef(initialFeedItemsRef.current.length > 0)
   // Public `/` stays mounted across login/logout. The feed + module cache are
   // session-scoped; keep them aligned before paint so another account's cards
   // cannot remain visible or be saved into the new session's cache.
@@ -353,6 +400,7 @@ export default function StorePage() {
     append: boolean,
     queryKey = getProductQueryKey(category, searchQuery, effectiveListOptions),
     recoveryAttempt = 0,
+    replaceExisting = false,
   ) => {
     // Stale-response guard: a category/search switch while a list request is
     // in flight must never land old-filter results (AC-CAT-017).
@@ -368,6 +416,7 @@ export default function StorePage() {
         else params.category = category
       }
       if (effectiveListOptions.sort !== 'default') params.sort = effectiveListOptions.sort
+      if (effectiveListOptions.sellerScope !== 'all') params.sellerScope = effectiveListOptions.sellerScope
       if (effectiveListOptions.inStock) params.inStock = true
       if (effectiveListOptions.instant) params.instant = true
       if (effectiveListOptions.affordable) params.affordable = true
@@ -380,6 +429,11 @@ export default function StorePage() {
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       if (!append) {
+        if (replaceExisting) {
+          seenRef.current = new Set()
+          composedRef.current = false
+          candidatesSettledRef.current = true
+        }
         // First page commits immediately with whichever candidates are ready.
         hydratedQueryKeyRef.current = queryKey
         page1OrganicRef.current = data.items
@@ -501,6 +555,15 @@ export default function StorePage() {
       setLoading(false)
       setLoadingMore(false)
       loadingMoreRef.current = false
+      if (isLiveEntitlementScope(effectiveListOptions.sellerScope) && needsLiveScopeRevalidationRef.current) {
+        // Returning from detail to partner/merchant scope: keep the active filter
+        // and scroll-restore intent while revalidating live membership & cursor.
+        void Promise.resolve().then(() => {
+          if (controller.signal.aborted) return
+          needsLiveScopeRevalidationRef.current = false
+          return fetchProducts(null, false, queryKey, 0, true)
+        })
+      }
       return () => {
         controller.abort()
         organicEpochRef.current += 1
@@ -943,6 +1006,40 @@ export default function StorePage() {
               data-testid="storefront-filter-chips"
               className="flex items-center gap-2 hide-scrollbar scroll-fade-x max-md:flex-1 max-md:min-w-0 max-md:overflow-x-auto max-md:flex-nowrap max-md:py-0.5 md:contents"
             >
+              <div
+                role="group"
+                aria-label="按卖家范围筛选"
+                data-testid="store-seller-scope-group"
+                className="inline-flex items-center gap-1.5 shrink-0"
+              >
+                {SELLER_SCOPE_OPTIONS.map((option) => {
+                  const active = effectiveListOptions.sellerScope === option.key
+                  return (
+                    <button
+                      key={option.key}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setListOptions((prev) => ({ ...prev, sellerScope: option.key }))}
+                      data-testid={`store-filter-seller-${option.key}`}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 max-md:min-h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                        active
+                          ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
+                          : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
+                      }`}
+                    >
+                      {option.spotIcon && option.fallbackIcon && (
+                        <UiSpotIcon
+                          name={option.spotIcon}
+                          size={18}
+                          fallbackIcon={option.fallbackIcon}
+                          fallbackClassName="rounded-full bg-transparent text-current"
+                        />
+                      )}
+                      {option.label}
+                    </button>
+                  )
+                })}
+              </div>
               <button
                 type="button"
                 aria-pressed={effectiveListOptions.inStock}
@@ -1046,7 +1143,15 @@ export default function StorePage() {
         listFiltered ? (
           <EmptyState
             icon={SlidersHorizontal}
-            spotIcon="empty-search"
+            spotIcon={
+              effectiveListOptions.sellerScope === 'platform'
+                ? 'seller-platform'
+                : effectiveListOptions.sellerScope === 'partner'
+                  ? 'seller-partner'
+                  : effectiveListOptions.sellerScope === 'merchant'
+                    ? 'merchant-shop'
+                    : 'empty-search'
+            }
             title="当前筛选条件下暂无商品"
             description="放宽筛选条件或重置后查看全部商品"
             action={

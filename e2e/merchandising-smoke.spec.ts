@@ -231,7 +231,11 @@ test.describe.serial('T-MERCH-QA-003 merchandising smoke', () => {
     const candidateRequests = new Set<Request>()
     page.on('request', (req) => { if (req.url().includes('/api/storefront/candidates')) candidateRequests.add(req) })
     page.on('requestfinished', (req) => { if (candidateRequests.has(req)) releaseOrganic() })
-    page.on('requestfailed', (req) => { if (candidateRequests.has(req)) releaseOrganic() })
+    page.on('requestfailed', (req) => {
+      // Ignore StrictMode / pre-hydration aborted candidates requests so /api/products
+      // still waits for the active candidates fetch to settle before composing page 1.
+      if (candidateRequests.has(req) && req.failure()?.errorText !== 'net::ERR_ABORTED') releaseOrganic()
+    })
     await page.route(/\/api\/products(\?|$)/, async (route) => {
       await candidatesSettled
       await route.continue()

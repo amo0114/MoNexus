@@ -177,7 +177,7 @@ function isValidCursorPayload(value: unknown): value is OrganicCursorPayload {
  * 前端必须清页重启分页而非混用新旧页（D-MERCH-07 / SPEC-MERCH-001 §6.3）。
  */
 export function decodeOrganicCursor(raw: string): OrganicCursorPayload {
-  if (raw.length > MAX_ORGANIC_CURSOR_LENGTH || !base64Url.test(raw)) throw cursorInvalid()
+  if (typeof raw !== 'string' || raw.length > MAX_ORGANIC_CURSOR_LENGTH || !base64Url.test(raw)) throw cursorInvalid()
   let envelope: Record<string, unknown>
   try {
     const decoded: unknown = JSON.parse(Buffer.from(raw, 'base64url').toString('utf8'))

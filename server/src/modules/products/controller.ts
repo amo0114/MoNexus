@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express'
 import * as productService from './service.js'
 import { resolveProductAudience } from '../../lib/productCatalog/visibility.js'
-import type { ProductListSort } from './schema.js'
+import type { ProductListSort, ProductSellerScope } from './schema.js'
 
 function noStore(res: Response) {
   res.set('Cache-Control', 'private, no-store')
@@ -15,7 +15,7 @@ export function noStoreHeaders(_req: Request, res: Response, next: NextFunction)
 
 export async function list(req: Request, res: Response, next: NextFunction) {
   try {
-    const { q, categoryCode, category, cursor, page, pageSize, sort, inStock, instant, affordable } = req.query as unknown as {
+    const { q, categoryCode, category, cursor, page, pageSize, sort, sellerScope, inStock, instant, affordable } = req.query as unknown as {
       q?: string
       categoryCode?: string
       category?: string
@@ -23,6 +23,7 @@ export async function list(req: Request, res: Response, next: NextFunction) {
       page?: number
       pageSize?: number
       sort?: ProductListSort
+      sellerScope?: ProductSellerScope
       inStock?: boolean
       instant?: boolean
       affordable?: boolean
@@ -35,6 +36,7 @@ export async function list(req: Request, res: Response, next: NextFunction) {
       page,
       pageSize,
       sort,
+      sellerScope,
       inStock,
       instant,
       affordableForUserId: affordable ? req.user?.userId : undefined,

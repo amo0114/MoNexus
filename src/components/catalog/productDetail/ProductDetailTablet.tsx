@@ -1,6 +1,7 @@
 import { forwardRef, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router-dom'
-import { ArrowLeft, Check, ChevronRight, FileText, Headphones, Store, Zap } from 'lucide-react'
+import { ArrowLeft, Building2, Check, ChevronRight, FileText, Headphones, Store, Zap } from 'lucide-react'
+import MerchantPartnerMark, { isPartnerEntitlementActive } from '../../merchandising/MerchantPartnerMark'
 import PointCoin from '../../ui/PointCoin'
 import type { ProductDetail as Product } from '../../../types/product'
 import type { ProductTemplateDefinition } from '../../../types/catalog'
@@ -150,21 +151,26 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
               {product.type}
             </span>
             {product.merchant ? (
-              <Link
-                to={`/shops/${product.merchant.id}`}
-                data-testid="tablet-shop-link"
-                aria-label={`进入店铺：${product.merchant.name}`}
-                className="inline-flex items-center gap-1 min-w-0 max-w-full px-2.5 py-0.5 rounded-full border border-[var(--color-border)] hover:border-[var(--color-primary)] text-[var(--color-text-muted)] hover:text-[var(--color-primary)] font-medium transition-colors focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
-              >
-                <Store className="w-3.5 h-3.5 shrink-0" />
-                <span className="truncate">{product.merchant.name}</span>
-                <span className="shrink-0">· 进店</span>
-                <ChevronRight className="w-3 h-3 shrink-0" />
-              </Link>
+              <>
+                <Link
+                  to={`/shops/${product.merchant.id}`}
+                  data-testid="tablet-shop-link"
+                  aria-label={`进入店铺：${product.merchant.name}`}
+                  className="inline-flex items-center gap-1 min-w-0 max-w-full px-2.5 py-0.5 rounded-full border border-[var(--color-border)] hover:border-[var(--color-primary)] text-[var(--color-text-muted)] hover:text-[var(--color-primary)] font-medium transition-colors focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+                >
+                  <Store className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">{product.merchant.name}</span>
+                  <span className="shrink-0">· 进店</span>
+                  <ChevronRight className="w-3 h-3 shrink-0" />
+                </Link>
+                {isPartnerEntitlementActive(product.merchandising?.merchantPartner) && (
+                  <MerchantPartnerMark merchantPartner={product.merchandising?.merchantPartner} />
+                )}
+              </>
             ) : (
-              <span className="text-[var(--color-text-muted)] font-medium flex items-center gap-1">
-                <Store className="w-3.5 h-3.5" />
-                平台自营
+              <span className="merch-badge" data-badge="platform_owned">
+                <Building2 className="merch-badge-icon" aria-hidden="true" />
+                <span className="merch-badge-text">平台自营</span>
               </span>
             )}
             <button

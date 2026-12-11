@@ -19,12 +19,16 @@ export type UiSpotIconKey =
   | 'order-refunded'
   | 'status-forbidden'
   | 'recharge-success'
+  | 'seller-platform'
+  | 'seller-partner'
 
 export interface UiSpotIconAsset {
   key: string
   label: string
   src192: string
   src96: string
+  animatedSrc192?: string
+  animatedSrc96?: string
 }
 
 export interface UiIconManifest {

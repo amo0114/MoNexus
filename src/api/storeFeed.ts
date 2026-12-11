@@ -2,6 +2,8 @@ import api from './client'
 import type { ProductSummary } from '../types/product'
 export { loadStoreCandidates } from './storeCandidates'
 
+export type StoreSellerScope = 'all' | 'platform' | 'partner' | 'merchant'
+
 export interface StoreProductQuery {
   pageSize: number
   cursor?: string
@@ -9,6 +11,7 @@ export interface StoreProductQuery {
   categoryCode?: string
   category?: string
   sort?: 'sales' | 'price_asc' | 'price_desc' | 'rating_desc'
+  sellerScope?: Exclude<StoreSellerScope, 'all'>
   inStock?: boolean
   instant?: boolean
   /** The server applies the caller's own balance; no points value is sent. */

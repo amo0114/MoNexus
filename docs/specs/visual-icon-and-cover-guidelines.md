@@ -27,7 +27,10 @@
 - **构图规则**：所有 `3d-fresh` 预设封面采用 **1 主角（居中 1:1 安全区）+ 2~3 互动配角（左右纵深）** 的 4:3 微缩场景，导出为 `960×720` WebP 且单张严格 `< 120 KB`。
 - **明暗双套自动切换**：每套预设在 `public/assets/presets/<version>/` 同时提供 `preset_<id>.webp`（浅色/暖色/墨韵主题）与 `preset_<id>_dark.webp`（深色主题）。
   - 业务层持久化的仍是规范浅色路径 `preset.url`。
-  - `SafeImage` 与预设选择器经 `resolveThemedPresetImageUrl(src, theme)` 在 `theme === 'dark'` 时自动切换为对应 `darkUrl`（同时兼容历史库内存储的 `v2`/`v3` 预设 URL）；商家自定义上传图与外链保持原样透传。
+  - `SafeImage` 与预设选择器经 `resolveThemedPresetImageUrl(src, theme)` 在 `theme === 'dark'` 时自动切换为对应 `darkUrl`（同时兼容历史库内存储的 `v2`/`v3` 预设 URL 与 `blueprint-v1` 科技图解预设）；商家自定义上传图与外链保持原样透传。
+- **双风格预设并存**：
+  - `3d-fresh`（`public/assets/presets/v4/`）：14 类明/暗微缩 3D 场景封面。
+  - `tech-blueprint`（`public/assets/presets/blueprint-v1/`）：14 类具象等距科技图解封面（`800×600` WebP，单张 `< 120 KB`，亮暗同构图一键自适应；来源清单见 `docs/assets/product-presets-blueprint-v1.json`），在 `ProductImageUploader` 与 `CategoryCoverField` 中提供「全部 / 科技图解 / 3D 清新 / 暗黑概念」风格筛选。
 - **导出命令**：
   ```bash
   python3 scripts/export-product-presets.py \
@@ -49,7 +52,21 @@
 | `motion` 值 | 适用锚点 | 行为说明 |
 | :--- | :--- | :--- |
 | `pop` | 兑换成功 `order-success`、充值入账 `recharge-success`、已退款 `order-refunded` | 一次性弹簧入场后静止，不循环抖动 |
-| `pulse` | 异步开通中 `order-provisioning` | 温和慢呼吸微摆，传达正在处理 |
+| `pulse` | 异步开通中静态回退（若有动画 WebP 则改用 `<picture>`） | 温和慢呼吸微摆，传达正在处理 |
 | `float` | 全页级 404 / 403 状态页 | 3.6s 极缓上下漂浮（列表内紧凑空态保持 `none`） |
 | `nudge` | 每日签到 `checkin-calendar`（仅未签到态） | 每 4.6s 轻晃提示一次，签到完成后自动切换 `none` |
-| `none`（默认） | 分类栏、商品网格、列表空态 | 保持静止，仅由容器交互态提供微反馈 |
+| `none`（默认） | 分类栏、商品网格、列表空态、已接 Animated WebP 的 `order-provisioning` | 保持静止（或仅播放内部动画 WebP），减少重叠加动画 |
+
+### Animated WebP 规范（v5）
+
+- 仅对确实需要内部零件运动的关键状态（当前为 `order-provisioning` 翡翠流沙沙漏）提供 Animated WebP，位于 `public/assets/ui-icons/<version>/animated/{192,96}/<key>.webp`（单文件 `< 120 KB`，每帧四角 `alpha = 0`）。
+- `UiSpotIcon` 通过 `<picture>` + `<source media="(prefers-reduced-motion: reduce)" />` 原生回退至静态 WebP。
+
+## 6. 三层卖家身份区分规范（平台自营 / 平台合作伙伴 / 其他入驻商家）
+
+- **商品卡片（12–14px 密集场景用清晰矢量 + 色块，不用 14px 3D 栅格图）**：
+  - **平台自营**：卡片顶部 `2px` 品牌主色眉线 + 实底高对比品牌色 `平台自营` 胶囊（`Building2` 图标，四主题 WCAG AA ≥4.5:1）。
+  - **平台合作伙伴**：内容区固定一行展示商家名 + 浅品牌色细边 `平台合作伙伴` 胶囊（`Handshake` 图标 + 非担保说明 tooltip）。**严禁**使用盾勾、金勾、蜡封、奖章等认证/担保隐喻，严格遵守 `SPEC-MERCH-001 §8.3`。
+  - **其他入驻商家**：内容区中性灰 `Store` + 商家名，全端可见，释放封面右下角完整呈现 4:3 微缩场景。
+- **详情页（PDP）**：平台自营复用四主题 Ledger Knot 品牌标（`Logo`）+ 实底 `平台自营` 标；商家身份区不使用 `ShieldCheck` 装饰。
+- **商城卖家范围筛选与空状态（18–72px）**：工具栏支持 `全部卖家 / 平台自营 / 平台合作伙伴 / 其他商家` 服务端筛选（`sellerScope` 参与游标哈希绑定），搭配 3D 图标 `seller-platform`、`seller-partner`、`merchant-shop` 呈现。

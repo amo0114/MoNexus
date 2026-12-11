@@ -37,8 +37,15 @@ export default function UiSpotIcon({
   className = '',
 }: UiSpotIconProps) {
   const asset = getUiSpotIconAsset(name)
-  const src = asset ? (size >= 48 ? asset.src192 : asset.src96) : null
-  const srcSet = asset ? `${asset.src96} 96w, ${asset.src192} 192w` : undefined
+  const staticSrc = asset ? (size >= 48 ? asset.src192 : asset.src96) : null
+  const staticSrcSet = asset ? `${asset.src96} 96w, ${asset.src192} 192w` : undefined
+  const hasAnimated = Boolean(asset?.animatedSrc192 && asset?.animatedSrc96)
+  const src = hasAnimated
+    ? (size >= 48 ? asset!.animatedSrc192! : asset!.animatedSrc96!)
+    : staticSrc
+  const srcSet = hasAnimated
+    ? `${asset!.animatedSrc96!} 96w, ${asset!.animatedSrc192!} 192w`
+    : staticSrcSet
   const motionClass = MOTION_CLASS[motion]
 
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
@@ -60,6 +67,25 @@ export default function UiSpotIcon({
   const imageLoaded = Boolean(src && loadedSrc === src)
 
   if (src && !imageFailed) {
+    const imgEl = (
+      <img
+        ref={imgRef}
+        src={src}
+        srcSet={srcSet}
+        sizes={`${size}px`}
+        alt=""
+        width={size}
+        height={size}
+        decoding="async"
+        draggable={false}
+        onLoad={() => setLoadedSrc(src)}
+        onError={() => setFailedSrc(src)}
+        className={`relative z-[1] h-full w-full object-contain select-none transition-opacity duration-200 motion-reduce:transition-none ${
+          imageLoaded ? 'opacity-100' : 'opacity-0'
+        }`}
+        data-testid={`ui-spot-icon-${name}`}
+      />
+    )
     return (
       <span
         aria-hidden="true"
@@ -76,23 +102,14 @@ export default function UiSpotIcon({
             )}
           </span>
         )}
-        <img
-          ref={imgRef}
-          src={src}
-          srcSet={srcSet}
-          sizes={`${size}px`}
-          alt=""
-          width={size}
-          height={size}
-          decoding="async"
-          draggable={false}
-          onLoad={() => setLoadedSrc(src)}
-          onError={() => setFailedSrc(src)}
-          className={`relative z-[1] h-full w-full object-contain select-none transition-opacity duration-200 motion-reduce:transition-none ${
-            imageLoaded ? 'opacity-100' : 'opacity-0'
-          }`}
-          data-testid={`ui-spot-icon-${name}`}
-        />
+        {hasAnimated && staticSrcSet ? (
+          <picture className="contents">
+            <source media="(prefers-reduced-motion: reduce)" srcSet={staticSrcSet} sizes={`${size}px`} />
+            {imgEl}
+          </picture>
+        ) : (
+          imgEl
+        )}
       </span>
     )
   }
