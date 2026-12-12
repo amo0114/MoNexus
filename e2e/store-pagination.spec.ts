@@ -110,29 +110,33 @@ test('store loads the next cursor page; detail page has gallery and no review se
     response.url().includes('cursor=') &&
     response.status() === 200
   )
-  await loadMore.scrollIntoViewIfNeeded()
+  // 滚到页面底部触发分页：不用 loadMore.scrollIntoViewIfNeeded()，避免最后一页加载完
+  // hasMore 变 false 卸载按钮时打断 Playwright 的元素稳定性等待。
+  await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight))
   const response = await nextPageResponse
   const body = await response.json()
   expect(body.items.length).toBeGreaterThan(0)
 
-  // 在当前滚动位置打开第一个可见商品详情，返回后应恢复列表状态和滚动位置。
-  await expect.poll(async () => cards.count(), { timeout: 10_000 }).toBeGreaterThan(0)
+  // 在当前滚动位置等待虚拟网格完成 rAF 视口窗口重绘后，打开第一个可见商品详情，返回应恢复滚动位置。
   // 卡片跳转已改为卡内真实链接（无障碍改造）：定位当前可见卡片的链接并用真实点击触发，
   // 直接对卡片容器 dispatch 合成点击不会经过子级 Link，无法再触发跳转。
-  const visibleLinkTestId = await page.evaluate(() => {
-    const saleNodes = [...document.querySelectorAll('span')]
-      .filter(el => /^已售 \d+$/.test(el.textContent || ''))
-    for (const node of saleNodes) {
-      const card = node.closest('.cursor-pointer')
-      if (!card) continue
-      const rect = card.getBoundingClientRect()
-      if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue
-      const link = card.querySelector('a[data-testid^="store-product-link-"]')
-      if (link) return link.getAttribute('data-testid')
-    }
-    return null
-  })
-  expect(visibleLinkTestId).toBeTruthy()
+  let visibleLinkTestId: string | null = null
+  await expect.poll(async () => {
+    visibleLinkTestId = await page.evaluate(() => {
+      const saleNodes = [...document.querySelectorAll('span')]
+        .filter(el => /^已售 \d+$/.test(el.textContent || ''))
+      for (const node of saleNodes) {
+        const card = node.closest('.cursor-pointer')
+        if (!card) continue
+        const rect = card.getBoundingClientRect()
+        if (rect.bottom <= 0 || rect.top >= window.innerHeight) continue
+        const link = card.querySelector('a[data-testid^="store-product-link-"]')
+        if (link) return link.getAttribute('data-testid')
+      }
+      return null
+    })
+    return visibleLinkTestId
+  }, { timeout: 10_000 }).toBeTruthy()
   const cardLink = page.getByTestId(visibleLinkTestId!)
   await cardLink.scrollIntoViewIfNeeded()
   // 以点击瞬间的位置为恢复基准：真实点击前会先把目标链接滚入视口，
