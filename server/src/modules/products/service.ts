@@ -1193,6 +1193,8 @@ export async function getProductSummaries(ids: number[], audience: ProductAudien
     price: item.price, originalPrice: item.originalPrice, stock: item.stock,
     stockMode: item.stockMode, sales: item.sales, ratingAvg: item.ratingAvg,
     ratingCount: item.ratingCount, category: item.category, merchant: item.merchant,
+    instantDelivery: item.instantDelivery, offerCount: item.offerCount,
+    hasPriceRange: item.hasPriceRange, highlights: item.highlights,
     availability: item.availability, fakaCapacity: item.fakaCapacity, merchandising: projectionById.get(item.id),
   })) }
 }

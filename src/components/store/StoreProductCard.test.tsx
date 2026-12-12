@@ -279,6 +279,68 @@ describe('StoreProductCard', () => {
     expect(chips).toHaveTextContent('团队共享')
     expect(chips).toHaveTextContent('团队特权')
   })
+
+  it('compact cards keep the partner mark outside the link and hide it on live expiry while hiding shop name', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+
+    render(
+      <MemoryRouter>
+        <StoreProductCard
+          product={makeProduct({
+            id: 92,
+            name: '店铺合作商品',
+            merchant: { id: 12, name: '同店名不重复展示' },
+            merchandising: {
+              hot: null,
+              platformOwned: false,
+              platformPick: null,
+              merchantPartner: { label: '平台合作伙伴', validUntil: '2026-12-12T00:00:02.000Z' },
+            },
+          })}
+          href="/product/92"
+          compact
+        />
+      </MemoryRouter>,
+    )
+
+    const card = screen.getByTestId('store-product-card-92')
+    const link = screen.getByRole('link', { name: '店铺合作商品' })
+    const partner = screen.getByRole('button', { name: /平台合作伙伴/ })
+    expect(card).toHaveAttribute('data-seller-tier', 'partner')
+    expect(link.contains(partner)).toBe(false)
+    expect(partner.closest('a')).toBeNull()
+    expect(screen.queryByText('同店名不重复展示')).toBeNull()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+
+    expect(card).toHaveAttribute('data-seller-tier', 'merchant')
+    expect(screen.queryByTestId('merch-partner-mark')).not.toBeInTheDocument()
+  })
+
+  it('allows long merchant highlights to truncate so the second decision item stays allocated', () => {
+    render(
+      <StoreProductCard
+        product={makeProduct({
+          id: 93,
+          name: '长亮点测试商品',
+          description: '简短描述',
+          type: '网络节点',
+          highlights: ['这是一段特别长的二十四个字商家自定义商品核心卖点亮点'],
+        })}
+        onOpen={vi.fn()}
+      />,
+    )
+
+    const chips = screen.getByTestId('store-product-meta-chips-93')
+    expect(chips.children).toHaveLength(2)
+    expect(chips.children[0]).toHaveClass('min-w-0', 'flex-1', 'truncate')
+    expect(chips.children[0]).not.toHaveClass('shrink-0')
+    expect(chips.children[1]).toHaveClass('min-w-0', 'shrink-0', 'truncate')
+    expect(chips).toHaveTextContent('网络节点')
+  })
 })
 
 afterEach(() => {

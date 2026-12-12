@@ -75,29 +75,63 @@ describe('GET /api/products list options', () => {
     expect(filtered.body.items.map((item: ListItem) => item.id)).toEqual([instant.id])
   })
 
-  it('projects offerCount, hasPriceRange, and up to 2 highlights on list items without leaking raw details', async () => {
-    const multi = await createTestProduct('多规格高亮商品', 100)
+  it('projects offerCount, hasPriceRange, and up to 2 highlights across offer/detail edge cases without leaking raw details', async () => {
+    const multiDiff = await createTestProduct('多规格不同价', 100)
     await prisma.product.update({
-      where: { id: multi.id },
+      where: { id: multiDiff.id },
       data: {
         details: {
           highlights: ['独立节点', '低延迟专线', '第三条不展示'],
-          usageInstructions: '内部说明不在列表展开',
+          usageInstructions: 'PRIVATE_LIST_DETAILS_SENTINEL',
         },
       },
     })
     await prisma.offer.create({
-      data: { productId: multi.id, name: '季付套餐', price: 280, stock: 5, deliveryMode: 'manual_service' },
+      data: { productId: multiDiff.id, name: '季付套餐', price: 280, stock: 5, deliveryMode: 'manual_service' },
+    })
+    await prisma.offer.create({
+      data: { productId: multiDiff.id, name: '停用高价规格', price: 999, stock: 5, status: 'inactive' },
     })
 
+    const multiSame = await createTestProduct('多规格同价', 100)
+    await prisma.offer.create({
+      data: { productId: multiSame.id, name: '同价备选', price: 100, stock: 5 },
+    })
+    await prisma.offer.create({
+      data: { productId: multiSame.id, name: '停用异价', price: 500, stock: 5, status: 'inactive' },
+    })
+
+    const singleEmpty = await createTestProduct('单规格无详情', 150)
+
     const res = await api.get('/api/products').expect(200)
-    const item = res.body.items.find((entry: ListItem & { details?: unknown }) => entry.id === multi.id)
-    expect(item).toMatchObject({
+    const byId = new Map(res.body.items.map((entry: ListItem & { details?: unknown; offers?: unknown }) => [entry.id, entry]))
+
+    const diffItem = byId.get(multiDiff.id)
+    expect(diffItem).toMatchObject({
       offerCount: 2,
       hasPriceRange: true,
       highlights: ['独立节点', '低延迟专线'],
     })
-    expect(item).not.toHaveProperty('details')
+    expect(diffItem).not.toHaveProperty('details')
+    expect(diffItem).not.toHaveProperty('offers')
+
+    const sameItem = byId.get(multiSame.id)
+    expect(sameItem).toMatchObject({
+      offerCount: 2,
+      hasPriceRange: false,
+      highlights: [],
+    })
+    expect(sameItem).not.toHaveProperty('details')
+
+    const singleItem = byId.get(singleEmpty.id)
+    expect(singleItem).toMatchObject({
+      offerCount: 1,
+      hasPriceRange: false,
+      highlights: [],
+    })
+    expect(singleItem).not.toHaveProperty('details')
+
+    expect(JSON.stringify(res.body)).not.toContain('PRIVATE_LIST_DETAILS_SENTINEL')
   })
 
   it('filters affordability by the caller balance, never a client value', async () => {
