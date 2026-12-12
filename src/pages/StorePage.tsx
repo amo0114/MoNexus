@@ -85,9 +85,9 @@ function isLiveEntitlementScope(scope: StoreSellerScope | undefined): boolean {
 // 2-column compact grid; ≥768px keeps the original roomy card. The
 // virtual scroller needs uniform row height, hence fixed buckets
 // instead of per-card measurement.
-// Keep in sync with StoreProductCard media (h-[118px] / md:h-[184px]) + content block.
-const CARD_HEIGHT_DESKTOP = 388
-const CARD_HEIGHT_MOBILE = 296
+// Keep in sync with StoreProductCard media (h-[156px] / md:h-[214px]) + content block.
+const CARD_HEIGHT_DESKTOP = 396
+const CARD_HEIGHT_MOBILE = 316
 const GRID_GAP_DESKTOP = 24
 const GRID_GAP_MOBILE = 12
 const OVERSCAN_ROWS = 8
@@ -1095,14 +1095,14 @@ export default function StorePage() {
     <div className="pt-2">
       <div className="grid" style={{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`, gap: gridGap }} role="status" aria-label="加载中">
         {Array.from({ length: columnCount * 2 }).map((_, i) => (
-          <div key={i} className="card p-0 overflow-hidden rounded-[14px] max-md:rounded-2xl flex flex-col" style={{ height: cardHeight }}>
-            <Skeleton className="h-[118px] md:h-[184px] w-full rounded-none shrink-0" />
-            <div className="px-2.5 py-2 md:px-4 md:py-2.5 flex flex-col flex-grow gap-2">
-              <Skeleton className="h-4 md:h-[18px] w-3/4" />
-              <Skeleton className="h-3 w-2/3" />
+          <div key={i} className="card p-0 overflow-hidden rounded-[16px] flex flex-col" style={{ height: cardHeight }}>
+            <Skeleton className="h-[156px] md:h-[214px] w-full rounded-none shrink-0" />
+            <div className="px-2.5 pt-2.5 pb-2.5 md:px-4 md:pt-3 md:pb-3 flex flex-col flex-grow gap-2">
+              <Skeleton className="h-4 md:h-[19px] w-3/4" />
               <Skeleton className="h-3 w-1/2" />
-              <Skeleton className="h-5 w-20 rounded-full" />
-              <div className="mt-auto pt-2 border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex items-center justify-between">
+              <Skeleton className="h-3 w-2/5" />
+              <Skeleton className="h-3 w-3/5" />
+              <div className="mt-2 md:mt-2.5 flex items-center justify-between">
                 <Skeleton className="h-5 w-20" />
                 <Skeleton className="h-3.5 w-12" />
               </div>
