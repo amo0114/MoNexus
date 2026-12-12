@@ -343,13 +343,39 @@ describe('StorePage list options', () => {
   })
 
   it('forwards sellerScope filter selection (platform / partner / merchant) and resets to all', async () => {
+    const platformProduct = {
+      ...makeProduct(351, '平台自营商品'),
+      merchant: null,
+      merchandising: { hot: null, platformOwned: true, platformPick: null, merchantPartner: null },
+    }
+    const partnerProduct = {
+      ...makeProduct(352, '合作旗舰商品'),
+      merchant: { id: 10, name: '合作商家' },
+      merchandising: {
+        hot: null,
+        platformOwned: false,
+        platformPick: null,
+        merchantPartner: { label: '平台合作伙伴' as const, validUntil: '2099-12-31T23:59:59.000Z' },
+      },
+    }
+    const merchantProduct = {
+      ...makeProduct(353, '普通商家商品'),
+      merchant: { id: 12, name: '普通小店' },
+      merchandising: { hot: null, platformOwned: false, platformPick: null, merchantPartner: null },
+    }
     apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
       if (url === '/storefront/candidates') {
         return Promise.resolve({ data: { version: 1, generatedAt: '2026-10-25T00:00:00Z', sponsored: [], editorial: [] } })
       }
       if (url === '/products') {
+        if (config?.params?.sellerScope === 'platform') {
+          return Promise.resolve({ data: { items: [platformProduct], nextCursor: null, hasMore: false } })
+        }
         if (config?.params?.sellerScope === 'partner') {
-          return Promise.resolve({ data: { items: [], nextCursor: null, hasMore: false } })
+          return Promise.resolve({ data: { items: [partnerProduct], nextCursor: null, hasMore: false } })
+        }
+        if (config?.params?.sellerScope === 'merchant') {
+          return Promise.resolve({ data: { items: [merchantProduct], nextCursor: null, hasMore: false } })
         }
         return Promise.resolve({ data: { items: [GUEST_PRODUCT], nextCursor: null, hasMore: false } })
       }
@@ -363,25 +389,23 @@ describe('StorePage list options', () => {
     )
 
     await screen.findByTestId('store-product-card-201', {}, { timeout: 3000 })
+
     fireEvent.click(screen.getByTestId('store-filter-seller-platform'))
-    await waitFor(() => {
-      const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
-      expect(productCalls.at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'platform' })
-    })
+    await screen.findByTestId('store-product-card-351', {}, { timeout: 3000 })
+    expect(apiGet.mock.calls.filter(([url]) => url === '/products').at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'platform' })
 
     fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
-    await waitFor(() => {
-      const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
-      expect(productCalls.at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'partner' })
-    })
-    await screen.findByText('当前筛选条件下暂无商品')
-    expect(screen.getAllByTestId('ui-spot-icon-seller-partner')).toHaveLength(2)
+    await screen.findByTestId('store-product-card-352', {}, { timeout: 3000 })
+    expect(screen.getByTestId('merch-partner-mark')).toBeInTheDocument()
+    expect(apiGet.mock.calls.filter(([url]) => url === '/products').at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'partner' })
 
-    fireEvent.click(screen.getByRole('button', { name: '重置筛选' }))
-    await waitFor(() => {
-      const productCalls = apiGet.mock.calls.filter(([url]) => url === '/products')
-      expect(productCalls.at(-1)?.[1]?.params).not.toHaveProperty('sellerScope')
-    })
+    fireEvent.click(screen.getByTestId('store-filter-seller-merchant'))
+    await screen.findByTestId('store-product-card-353', {}, { timeout: 3000 })
+    expect(apiGet.mock.calls.filter(([url]) => url === '/products').at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'merchant' })
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-all'))
+    await screen.findByTestId('store-product-card-201', {}, { timeout: 3000 })
+    expect(apiGet.mock.calls.filter(([url]) => url === '/products').at(-1)?.[1]?.params).not.toHaveProperty('sellerScope')
   })
 
   it('revalidates cached partner list on remount instead of keeping stale/expired partner items', async () => {

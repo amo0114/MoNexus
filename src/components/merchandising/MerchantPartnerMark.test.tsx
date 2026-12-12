@@ -2,10 +2,10 @@
 // AC-MERCH-021 (nothing when not a partner), frozen non-guarantee tooltip
 // (CHK-ID-004), keyboard/touch/pointer access, forbidden-word absence.
 
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { axe } from 'vitest-axe'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DISPLAY_LABEL, type MerchantPartnerProjection } from '../../types/merchandising'
 import MerchantPartnerMark, { isPartnerEntitlementActive, PARTNER_TOOLTIP } from './MerchantPartnerMark'
 
@@ -110,6 +110,36 @@ describe('MerchantPartnerMark', () => {
     await user.click(trigger)
     expect(tooltip).toHaveAttribute('data-open', 'true')
   })
+
+  it('auto-hides and tears down open tooltip portal & global listeners upon expiry (AC-MERCH-021)', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+    const removeWindowListenerSpy = vi.spyOn(window, 'removeEventListener')
+
+    render(
+      <MerchantPartnerMark
+        merchantPartner={{ label: '平台合作伙伴', validUntil: '2026-12-12T00:00:01.000Z' }}
+      />,
+    )
+
+    const trigger = screen.getByRole('button')
+    fireEvent.click(trigger)
+    expect(screen.getByRole('tooltip')).toHaveAttribute('data-open', 'true')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000)
+    })
+
+    expect(screen.queryByTestId('merch-partner-mark')).not.toBeInTheDocument()
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument()
+    expect(removeWindowListenerSpy).toHaveBeenCalledWith('scroll', expect.any(Function), true)
+    expect(removeWindowListenerSpy).toHaveBeenCalledWith('resize', expect.any(Function))
+  })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('isPartnerEntitlementActive (AC-MERCH-021 fail-closed boundary)', () => {

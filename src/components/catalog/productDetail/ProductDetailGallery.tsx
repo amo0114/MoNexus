@@ -3,6 +3,7 @@ import ProductVideoPlayer from '../ProductVideoPlayer'
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -13,6 +14,8 @@ import {
 import { ChevronLeft, ChevronRight, Play, ZoomIn } from 'lucide-react'
 import ProductMediaFrame from '../../ui/ProductMediaFrame'
 import { useIsMobileViewport } from '../../../hooks/useMediaQuery'
+import { useTheme } from '../../../lib/ThemeProvider'
+import { resolveThemedPresetImageUrl } from '../../../data/productPresets'
 
 interface ProductDetailGalleryProps {
   productId?: number
@@ -48,6 +51,13 @@ export default function ProductDetailGallery({
   onOpenLightbox,
 }: ProductDetailGalleryProps) {
   const isMobile = useIsMobileViewport()
+  const { theme } = useTheme()
+  const displayImages = useMemo(
+    () => images.map((url) => resolveThemedPresetImageUrl(url, theme) ?? url),
+    [images, theme],
+  )
+  const coverImage = displayImages[0]
+  const activeImageUrl = displayImages[activeImage] ?? coverImage
   const hasMultipleImages = images.length > 1
   const totalMediaCount = (promoVideo ? 1 : 0) + images.length
   const hasMultipleMedia = totalMediaCount > 1
@@ -338,9 +348,9 @@ export default function ProductDetailGallery({
       }`}
     >
       <span className="relative block w-full h-full rounded overflow-hidden bg-slate-900">
-        {images[0] && (
+        {coverImage && (
           <img
-            src={images[0]}
+            src={coverImage}
             alt=""
             aria-hidden="true"
             className="w-full h-full object-cover"
@@ -390,7 +400,7 @@ export default function ProductDetailGallery({
       }`}
     >
       <img
-        src={img}
+        src={displayImages[i] ?? img}
         alt={`${productName} 图 ${i + 1}`}
         className="w-full h-full object-cover rounded"
         loading="lazy"
@@ -469,12 +479,12 @@ export default function ProductDetailGallery({
           {videoActive && promoVideo && productId ? (
             isMobileMixed ? (
               <div className="h-full w-full">
-                <ProductVideoPlayer autoPlay mobileFlat assetId={promoVideo.assetId} productId={productId} cover={images[0]} />
+                <ProductVideoPlayer autoPlay mobileFlat assetId={promoVideo.assetId} productId={productId} cover={coverImage} />
               </div>
             ) : (
               <div className="flex flex-col h-full">
                 <div className="flex-1 min-h-0">
-                  <ProductVideoPlayer autoPlay assetId={promoVideo.assetId} productId={productId} cover={images[0]} />
+                  <ProductVideoPlayer autoPlay assetId={promoVideo.assetId} productId={productId} cover={coverImage} />
                 </div>
                 {hasMultipleMedia && (
                   <div
@@ -492,7 +502,7 @@ export default function ProductDetailGallery({
               </div>
             )
           ) : <ProductMediaFrame
-            src={images.length > 0 ? (images[activeImage] ?? images[0]) : undefined}
+            src={displayImages.length > 0 ? activeImageUrl : undefined}
             alt={productName}
             frameClassName={isMobileMixed ? 'w-full h-full aspect-[16/10]' : 'w-full h-full aspect-[16/10] sm:aspect-[4/3]'}
             className="shrink-0 touch-pan-y select-none w-full h-full"
@@ -507,9 +517,9 @@ export default function ProductDetailGallery({
             {/* Blurred fill instead of flat letterbox bands on ≥md viewports.
                 Skipped on mobile (<md) to avoid decoding & compositing a duplicate
                 full-size blur-2xl bitmap on constrained mobile GPUs. */}
-            {!isMobile && images.length > 0 && (
+            {!isMobile && activeImageUrl && (
               <img
-                src={images[activeImage] ?? images[0]}
+                src={activeImageUrl}
                 alt=""
                 aria-hidden="true"
                 data-testid="product-gallery-blur-bg"

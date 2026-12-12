@@ -1,7 +1,11 @@
 import { statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { PRODUCT_IMAGE_PRESETS, resolveThemedPresetImageUrl } from './productPresets'
+import {
+  PRODUCT_IMAGE_PRESETS,
+  isTrustedPresetCoverUrl,
+  resolveThemedPresetImageUrl,
+} from './productPresets'
 
 describe('product image presets', () => {
   it('lists fourteen 3D presets, fourteen tech-blueprint presets, and four legacy presets with unique IDs', () => {
@@ -85,6 +89,27 @@ describe('product image presets', () => {
       .toBe('/assets/presets/preset_ai_token.webp')
     expect(resolveThemedPresetImageUrl('/uploads/custom-cover.webp', 'dark'))
       .toBe('/uploads/custom-cover.webp')
+    // Already-resolved dark URLs must stay idempotent without appending _dark twice.
+    expect(resolveThemedPresetImageUrl('/assets/presets/v4/preset_network_node_dark.webp', 'dark'))
+      .toBe('/assets/presets/v4/preset_network_node_dark.webp')
+    expect(resolveThemedPresetImageUrl('/assets/presets/blueprint-v1/preset_bp_ai_compute_dark.webp', 'dark'))
+      .toBe('/assets/presets/blueprint-v1/preset_bp_ai_compute_dark.webp')
     expect(resolveThemedPresetImageUrl(undefined, 'dark')).toBeUndefined()
+  })
+
+  it('strictly allowlists canonical preset URLs in isTrustedPresetCoverUrl', () => {
+    for (const preset of PRODUCT_IMAGE_PRESETS) {
+      expect(isTrustedPresetCoverUrl(preset.url)).toBe(true)
+      if (preset.darkUrl) {
+        expect(isTrustedPresetCoverUrl(preset.darkUrl)).toBe(false)
+      }
+    }
+    expect(isTrustedPresetCoverUrl('/assets/presets/v999/preset_network_node.webp')).toBe(false)
+    expect(isTrustedPresetCoverUrl('/assets/presets/v4/preset_fake.webp')).toBe(false)
+    expect(isTrustedPresetCoverUrl('/assets/presets/v4/preset_network_node.webp?x=1')).toBe(false)
+    expect(isTrustedPresetCoverUrl('https://example.com/assets/presets/v4/preset_network_node.webp')).toBe(false)
+    expect(isTrustedPresetCoverUrl('/uploads/custom.webp')).toBe(false)
+    expect(isTrustedPresetCoverUrl(null)).toBe(false)
+    expect(isTrustedPresetCoverUrl(undefined)).toBe(false)
   })
 })

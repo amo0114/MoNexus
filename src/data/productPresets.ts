@@ -32,6 +32,21 @@ export interface ProductImagePreset {
 
 export const PRODUCT_IMAGE_PRESETS = rawPresets as readonly ProductImagePreset[]
 
+const PRESET_COVER_URLS = new Set<string>(
+  PRODUCT_IMAGE_PRESETS.map((preset) => preset.url),
+)
+
+/**
+ * Exact allowlist check against the current canonical preset manifest URLs.
+ * Unlike `resolveThemedPresetImageUrl`, this never trusts arbitrary paths
+ * under `/assets/presets/` or display-only `_dark.webp` URLs.
+ */
+export function isTrustedPresetCoverUrl(
+  url: string | null | undefined,
+): boolean {
+  return typeof url === 'string' && PRESET_COVER_URLS.has(url)
+}
+
 const PRESET_URL_RE = /^\/assets\/presets\/(?:(?:[a-z0-9-]+-)?v\d+(?:\.\d+)*\/)?preset_([a-z0-9_]+)\.webp$/
 
 const DARK_URL_BY_ID = new Map<string, string>(

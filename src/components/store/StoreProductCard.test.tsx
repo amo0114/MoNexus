@@ -7,8 +7,8 @@
 //      (previously only exercised by e2e/store-pagination.spec.ts);
 //   2. the card-exclusive faka/stock derivation that moved with it.
 
-import { fireEvent, render, screen } from '@testing-library/react'
-import { describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import type { Product } from './types'
 import StoreProductCard from './StoreProductCard'
@@ -119,6 +119,41 @@ describe('StoreProductCard', () => {
     expect(container.firstChild).not.toHaveClass('h-[296px]')
   })
 
+  it('transitions data-seller-tier from partner to merchant and hides partner mark upon expiry', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+
+    render(
+      <MemoryRouter>
+        <StoreProductCard
+          product={makeProduct({
+            id: 77,
+            name: '即将到期的合作商品',
+            merchant: { id: 8, name: '合作商铺' },
+            merchandising: {
+              hot: null,
+              platformOwned: false,
+              platformPick: null,
+              merchantPartner: { label: '平台合作伙伴', validUntil: '2026-12-12T00:00:02.000Z' },
+            },
+          })}
+          href="/product/77"
+        />
+      </MemoryRouter>,
+    )
+
+    const card = screen.getByTestId('store-product-card-77')
+    expect(card).toHaveAttribute('data-seller-tier', 'partner')
+    expect(screen.getByTestId('merch-partner-mark')).toBeInTheDocument()
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+
+    expect(card).toHaveAttribute('data-seller-tier', 'merchant')
+    expect(screen.queryByTestId('merch-partner-mark')).not.toBeInTheDocument()
+  })
+
   it('styles media chips via .store-card-chip without inline backdropFilter and renders 3-tier seller identity in content', () => {
     const { rerender } = render(
       <StoreProductCard
@@ -146,4 +181,9 @@ describe('StoreProductCard', () => {
     expect(screen.getByTestId('store-product-card-31')).toHaveAttribute('data-seller-tier', 'platform')
     expect(screen.getByText('平台自营')).toBeInTheDocument()
   })
+})
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
 })
