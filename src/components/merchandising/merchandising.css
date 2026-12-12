@@ -193,6 +193,16 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-toast-error, #b91c1c) 26%, transparent);
 }
 
+/* Muted copy inside StoreProductCard: keeps soft theme secondary text >= 4.5:1 AA
+ * on #FFFEFB card surfaces (raw --color-text-muted #A07050 is 4.22:1). */
+.store-card-muted {
+  color: var(--color-text-muted);
+}
+
+:root[data-theme='soft'] .store-card-muted {
+  color: color-mix(in srgb, var(--color-text-muted, #a07050) 70%, var(--color-text, #5d3a1f));
+}
+
 /* ---------- Shelf primitives (Sponsored / Editorial) ---------- */
 .merch-shelf {
   display: flex;

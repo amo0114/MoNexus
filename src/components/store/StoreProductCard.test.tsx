@@ -341,6 +341,29 @@ describe('StoreProductCard', () => {
     expect(chips.children[1]).toHaveClass('min-w-0', 'shrink-0', 'truncate')
     expect(chips).toHaveTextContent('网络节点')
   })
+
+  it('keeps both fixed decision tags untruncated when instantDelivery and multi-offer appear together', () => {
+    render(
+      <StoreProductCard
+        product={makeProduct({
+          id: 94,
+          name: '秒发多规格商品',
+          description: '支持自动秒发',
+          instantDelivery: true,
+          offerCount: 3,
+        })}
+        onOpen={vi.fn()}
+      />,
+    )
+
+    const chips = screen.getByTestId('store-product-meta-chips-94')
+    expect(chips.children).toHaveLength(2)
+    expect(chips.children[0]).toHaveClass('shrink-0', 'whitespace-nowrap')
+    expect(chips.children[1]).toHaveClass('shrink-0', 'whitespace-nowrap')
+    expect(chips.children[1]).not.toHaveClass('max-w-[50%]')
+    expect(chips).toHaveTextContent('自动秒发')
+    expect(chips).toHaveTextContent('3 款规格')
+  })
 })
 
 afterEach(() => {

@@ -341,7 +341,7 @@ export default function StoreProductCard({
           </h3>
           {sellingPoint && (
             <p
-              className="product-text-readable mt-[2px] text-[11.5px] leading-[15px] md:text-[13px] md:leading-[18px] text-[var(--color-text-muted)] truncate"
+              className="product-text-readable mt-[2px] text-[11.5px] leading-[15px] md:text-[13px] md:leading-[18px] store-card-muted truncate"
               data-testid={`store-product-description-${product.id}`}
             >
               {sellingPoint}
@@ -352,11 +352,12 @@ export default function StoreProductCard({
           {hasDecisionTags && (
             <div
               data-testid={`store-product-meta-chips-${product.id}`}
-              className="mt-[4px] md:mt-[7px] h-[16px] md:h-[20px] flex flex-nowrap items-center gap-1 md:gap-1.5 min-w-0 overflow-hidden"
+              className="mt-[4px] md:mt-[7px] h-[16px] md:h-[20px] flex flex-nowrap items-center gap-1 max-[359px]:gap-0.5 md:gap-1.5 min-w-0 overflow-hidden"
             >
               {decisionTags.map((tag, index) => {
                 const isSecondary = index > 0
-                const canReserveFixed = Boolean(tag.fixedWidth) && !isSecondary
+                const bothFixed = decisionTags.length === 2 && Boolean(decisionTags[0]?.fixedWidth) && Boolean(decisionTags[1]?.fixedWidth)
+                const canReserveFixed = Boolean(tag.fixedWidth) && (!isSecondary || bothFixed)
                 const sizingClass = canReserveFixed
                   ? 'shrink-0 whitespace-nowrap'
                   : isSecondary
@@ -368,19 +369,19 @@ export default function StoreProductCard({
                   <span
                     key={tag.key}
                     data-testid={tag.testId}
-                    className={`inline-flex items-center gap-0.5 text-[11px] leading-[16px] md:text-[12px] md:leading-[18px] font-medium ${sizingClass} ${
+                    className={`inline-flex items-center gap-0.5 text-[11px] max-[359px]:text-[10px] leading-[16px] md:text-[12px] md:leading-[18px] font-medium ${sizingClass} ${
                       tag.tone === 'instant'
                         ? 'text-[var(--color-points)]'
-                        : 'text-[var(--color-text-muted)]'
+                        : 'store-card-muted'
                     }`}
                   >
                     {isSecondary && (
-                      <span aria-hidden="true" className="mr-0.5 md:mr-1 opacity-40 select-none shrink-0">
+                      <span aria-hidden="true" className="mr-0.5 max-[359px]:mr-0 md:mr-1 opacity-40 select-none shrink-0">
                         ·
                       </span>
                     )}
-                    {tag.icon === 'zap' && <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />}
-                    {tag.icon === 'layers' && <Layers className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />}
+                    {tag.icon === 'zap' && <Zap className="w-3 h-3 max-[359px]:w-2.5 max-[359px]:h-2.5 shrink-0" aria-hidden="true" />}
+                    {tag.icon === 'layers' && <Layers className="w-3 h-3 max-[359px]:w-2.5 max-[359px]:h-2.5 shrink-0 opacity-75" aria-hidden="true" />}
                     <span className={canReserveFixed ? undefined : 'truncate'}>{tag.label}</span>
                   </span>
                 )
@@ -435,32 +436,25 @@ export default function StoreProductCard({
             </div>
           )}
 
-          {/* 4. Dedicated rating & sales social-proof row */}
-          <div className="mt-[5px] md:mt-[7px] h-[15px] md:h-[18px] flex flex-nowrap items-center justify-between gap-1 md:gap-2 text-[10.5px] md:text-[12.5px] leading-none min-w-0">
-            <div className="flex items-center gap-1 md:gap-1.5 min-w-0">
-              {hasRating ? (
-                <span className="inline-flex items-center gap-0.5 md:gap-1 font-semibold text-[var(--color-text)] tabular-nums whitespace-nowrap shrink-0">
-                  <Star className="w-3 h-3 md:w-3.5 md:h-3.5 star-filled shrink-0" aria-hidden="true" />
-                  {product.ratingAvg!.toFixed(1)}
-                </span>
-              ) : (
-                <span className="text-[10.5px] md:text-xs text-[var(--color-text-muted)] whitespace-nowrap shrink-0">
-                  暂无评价
-                </span>
-              )}
-              {hasOriginalPrice && (
-                <span className="text-[10px] md:text-[11.5px] text-[var(--color-text-muted)] line-through tabular-nums whitespace-nowrap shrink-0">
-                  {product.originalPrice!.toLocaleString('zh-CN')}
-                </span>
-              )}
-            </div>
-            <span className="text-[10.5px] md:text-xs text-[var(--color-text-muted)] tabular-nums shrink-0 whitespace-nowrap">
+          {/* 4. Dedicated rating & sales social-proof row (strictly 2 items so 320px never overlaps even with 4-digit sales) */}
+          <div className="mt-[5px] md:mt-[7px] shrink-0 h-[15px] md:h-[18px] flex flex-nowrap items-center justify-between gap-1 md:gap-2 text-[10.5px] md:text-[12.5px] leading-none min-w-0">
+            {hasRating ? (
+              <span className="inline-flex items-center gap-0.5 md:gap-1 font-semibold text-[var(--color-text)] tabular-nums whitespace-nowrap shrink-0">
+                <Star className="w-3 h-3 md:w-3.5 md:h-3.5 star-filled shrink-0" aria-hidden="true" />
+                {product.ratingAvg!.toFixed(1)}
+              </span>
+            ) : (
+              <span className="text-[10.5px] md:text-xs store-card-muted whitespace-nowrap shrink-0">
+                暂无评价
+              </span>
+            )}
+            <span className="text-[10.5px] md:text-xs store-card-muted tabular-nums shrink-0 whitespace-nowrap">
               已售 {product.sales}
             </span>
           </div>
 
-          {/* 5. Hairline divider + price & stock anchor footer (wraps cleanly on narrow 320px/375px cards with long prices) */}
-          <div className="mt-auto pt-[5px] md:pt-[8px] border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex flex-wrap md:flex-nowrap items-center justify-between gap-x-1.5 gap-y-0.5 md:gap-2 min-w-0">
+          {/* 5. Hairline divider + price, optional originalPrice & stock anchor footer (wraps cleanly on narrow 320px/375px cards) */}
+          <div className="mt-auto pt-[5px] md:pt-[8px] shrink-0 border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex flex-wrap md:flex-nowrap items-center justify-between gap-x-1.5 gap-y-0.5 md:gap-2 min-w-0">
             <div className="flex items-baseline gap-0.5 md:gap-1 shrink-0 whitespace-nowrap text-[var(--color-points)]">
               <span
                 className="text-[18px] leading-[21px] md:text-[23px] md:leading-[26px] font-bold tracking-tight tabular-nums"
@@ -472,6 +466,11 @@ export default function StoreProductCard({
                 积分{product.hasPriceRange ? '起' : ''}
               </span>
             </div>
+            {hasOriginalPrice && (
+              <span className="text-[10px] md:text-[11.5px] leading-tight store-card-muted line-through tabular-nums whitespace-nowrap shrink-0">
+                {product.originalPrice!.toLocaleString('zh-CN')}
+              </span>
+            )}
             <span
               data-testid={`store-stock-${product.id}`}
               data-stock-urgency={isCriticalStock ? 'critical' : isLowStock ? 'low' : 'normal'}
@@ -480,7 +479,7 @@ export default function StoreProductCard({
                   ? `ml-auto inline-flex items-center gap-1 rounded-full px-1.5 py-[1px] md:px-2 md:py-[2px] text-[10.5px] md:text-[11.5px] leading-tight font-semibold shrink-0 whitespace-nowrap tabular-nums store-stock-pill ${
                       isCriticalStock ? 'store-stock-pill--critical' : ''
                     }`
-                  : 'ml-auto text-[11px] md:text-[12.5px] leading-tight shrink-0 whitespace-nowrap tabular-nums text-[var(--color-text-muted)]'
+                  : 'ml-auto text-[11px] md:text-[12.5px] leading-tight shrink-0 whitespace-nowrap tabular-nums store-card-muted'
               }
             >
               {isLowStock && (
