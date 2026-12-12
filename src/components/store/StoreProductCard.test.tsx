@@ -1,13 +1,13 @@
-// StoreProductCard boundary tests (R10 extraction).
+// StoreProductCard boundary tests (R10 extraction + card density redesign).
 //
-// The card is a verbatim move out of StorePage, so existing StorePage suites
-// already cover its rendering, badges, disclosure and aria-label. Two things
-// the extraction does expose and the page suites do NOT cover:
-//   1. the `onOpen(product)` contract reached straight from the card root
-//      (previously only exercised by e2e/store-pagination.spec.ts);
-//   2. the card-exclusive faka/stock derivation that moved with it.
+// Covers:
+//   1. the `onOpen(product)` contract reached straight from the card root;
+//   2. availability/stock copy derivation (normal & compact, low-stock 1..5, unlimited, Faka, unavailable, unknown);
+//   3. 3-tier seller identity (platform_owned inline badge, active/expiring partner mark outside link, regular merchant);
+//   4. selling-point fallback & deduplication, decision micro-tags (max 2, no false "人工交付" for instantDelivery=false),
+//      rating / "暂无评价" + sales row, and integer price / "积分起" footer.
 
-import { act, fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter } from 'react-router-dom'
 import type { Product } from './types'
@@ -22,7 +22,7 @@ function makeProduct(overrides: Partial<Product> = {}): Product {
     icon: '',
     imageUrl: 'https://example.test/1.png',
     price: 100,
-    stock: 5,
+    stock: 12,
     sales: 7,
     ...overrides,
   }
@@ -43,8 +43,9 @@ describe('StoreProductCard', () => {
   const xboard = { remaining: 3, capacityLimit: 10, sellable: true, source: 'xboard' as const }
 
   it.each([
-    ['available local product keeps its stock label', { availability: { status: 'available' as const }, stock: 5 }, '库存 5', false],
-    ['available unlimited local product', { availability: { status: 'available' as const }, stockMode: 'unlimited' }, '库存 不限', false],
+    ['available local product with normal stock keeps its stock label', { availability: { status: 'available' as const }, stock: 29 }, '库存 29', false],
+    ['available local product with low stock 1..5 highlights 余 N 件', { availability: { status: 'available' as const }, stock: 4 }, '余 4 件', false],
+    ['available unlimited local product uses compact 库存不限', { availability: { status: 'available' as const }, stockMode: 'unlimited' }, '库存不限', false],
     ['available Faka product defers quota to the detail page', { availability: { status: 'available' as const }, fakaCapacity: xboard }, '查看套餐', false],
     ['unavailable product, even with a positive representative quota', { availability: { status: 'unavailable' as const }, fakaCapacity: xboard }, '暂不可售', true],
     ['unknown capacity is neither sold out nor a number', { availability: { status: 'unknown' as const }, stock: 0, fakaCapacity: { ...xboard, source: 'unavailable' as const, remaining: null } }, '状态待确认', false],
@@ -76,7 +77,6 @@ describe('StoreProductCard', () => {
             id: 12,
             name: '推荐商品',
             merchandising: {
-
               hot: null,
               platformOwned: false,
               platformPick: null,
@@ -100,11 +100,11 @@ describe('StoreProductCard', () => {
     expect(sellerRow).not.toHaveClass('hidden')
   })
 
-  it('compact cards keep the real link and availability text but drop the seller chip and rating', () => {
+  it('compact cards keep the real link, .store-card-chip, and availability text while dropping seller row and rating', () => {
     const { container } = render(
       <MemoryRouter>
         <StoreProductCard
-          product={makeProduct({ id: 30, name: '店内商品', merchant: { id: 5, name: '某店' }, availability: { status: 'unknown' } })}
+          product={makeProduct({ id: 30, name: '店内商品', type: '充值卡密', merchant: { id: 5, name: '某店' }, availability: { status: 'unknown' } })}
           href="/product/30"
           compact
         />
@@ -112,8 +112,11 @@ describe('StoreProductCard', () => {
     )
     expect(screen.getByRole('link', { name: '店内商品' })).toHaveAttribute('href', '/product/30')
     expect(screen.getByTestId('store-stock-30').textContent).toBe('状态待确认')
+    const categoryChip = screen.getByText('充值卡密')
+    expect(categoryChip).toHaveClass('store-card-chip')
+    expect(categoryChip.getAttribute('style')).toBeNull()
     expect(screen.queryByText('某店')).toBeNull()
-    expect(screen.queryByText('暂无评分')).toBeNull()
+    expect(screen.queryByText('暂无评价')).toBeNull()
     expect(screen.queryByText('节点描述')).toBeNull()
     expect(container.firstChild).toHaveClass('h-full')
     expect(container.firstChild).not.toHaveClass('h-[296px]')
@@ -154,16 +157,13 @@ describe('StoreProductCard', () => {
     expect(screen.queryByTestId('merch-partner-mark')).not.toBeInTheDocument()
   })
 
-  it('styles media chips via .store-card-chip without inline backdropFilter and renders 3-tier seller identity in content', () => {
+  it('renders 3-tier seller identity in body and shows 平台自营 exactly once without duplicating 平台直供', () => {
     const { rerender } = render(
       <StoreProductCard
         product={makeProduct({ id: 31, type: '充值卡密', merchant: { id: 9, name: '星光小店' } })}
         onOpen={vi.fn()}
       />,
     )
-    const categoryChip = screen.getByText('充值卡密')
-    expect(categoryChip).toHaveClass('store-card-chip')
-    expect(categoryChip.getAttribute('style')).toBeNull()
 
     expect(screen.getByTestId('store-product-card-31')).toHaveAttribute('data-seller-tier', 'merchant')
     expect(screen.getByTestId('store-seller-identity-31')).toHaveTextContent('星光小店')
@@ -173,13 +173,109 @@ describe('StoreProductCard', () => {
         product={makeProduct({
           id: 31,
           type: '充值卡密',
-          merchandising: { hot: null, platformOwned: true, platformPick: null, merchantPartner: null },
+          merchandising: { hot: { label: '热卖' }, platformOwned: true, platformPick: null, merchantPartner: null },
         })}
         onOpen={vi.fn()}
       />,
     )
-    expect(screen.getByTestId('store-product-card-31')).toHaveAttribute('data-seller-tier', 'platform')
-    expect(screen.getByText('平台自营')).toBeInTheDocument()
+    const card = screen.getByTestId('store-product-card-31')
+    expect(card).toHaveAttribute('data-seller-tier', 'platform')
+    expect(within(card).getAllByText('平台自营')).toHaveLength(1)
+    expect(card.textContent).not.toContain('平台直供')
+    const sellerRow = screen.getByTestId('store-seller-identity-31')
+    expect(within(sellerRow).getByRole('list', { name: '商品标识' })).toBeInTheDocument()
+    expect(sellerRow).toHaveTextContent('平台自营')
+    expect(sellerRow).toHaveTextContent('热卖')
+  })
+
+  it('renders selling point, capped decision micro-tags without false 人工交付, rating/sales, and price-range suffix', () => {
+    const { rerender } = render(
+      <StoreProductCard
+        product={makeProduct({
+          id: 88,
+          name: '多规格专线节点',
+          description: '全球低延迟专线，支持多端订阅管理',
+          price: 1000,
+          instantDelivery: false,
+          offerCount: 6,
+          hasPriceRange: true,
+          highlights: ['独立节点', '低延迟'],
+          ratingAvg: 4.9,
+          ratingCount: 18,
+          sales: 128,
+          merchandising: { hot: { label: '热卖' }, platformOwned: true, platformPick: null, merchantPartner: null },
+        })}
+        onOpen={vi.fn()}
+      />,
+    )
+
+    const card = screen.getByTestId('store-product-card-88')
+    const desc = screen.getByTestId('store-product-description-88')
+    expect(desc).toHaveTextContent('全球低延迟专线，支持多端订阅管理')
+    expect(desc).not.toHaveClass('max-md:hidden')
+
+    const chips = screen.getByTestId('store-product-meta-chips-88')
+    // Must not falsely label instantDelivery=false as 人工交付 (mixed offers also serialize false).
+    expect(chips.textContent).not.toContain('人工交付')
+    expect(chips).toHaveTextContent('6 款规格')
+    expect(chips).toHaveTextContent('独立节点')
+    // Strictly capped at 2 micro-tags.
+    expect(chips.children).toHaveLength(2)
+
+    expect(card).toHaveTextContent('4.9')
+    expect(card).toHaveTextContent('已售 128')
+    expect(card).toHaveTextContent('1,000')
+    expect(card).toHaveTextContent('积分起')
+
+    // Instant-delivery single-offer low-stock product without ratings shows 自动秒发, 暂无评价, and single 余 4 件 in footer.
+    rerender(
+      <StoreProductCard
+        product={makeProduct({
+          id: 88,
+          name: '秒发点卡',
+          description: '下单自动发码',
+          type: '电子卡密',
+          price: 30,
+          stock: 4,
+          sales: 1,
+          instantDelivery: true,
+          offerCount: 1,
+          hasPriceRange: false,
+          availability: { status: 'available' },
+        })}
+        onOpen={vi.fn()}
+      />,
+    )
+    expect(screen.getByTestId('store-instant-badge-88')).toHaveTextContent('自动秒发')
+    expect(screen.getByTestId('store-product-meta-chips-88')).toHaveTextContent('电子卡密')
+    expect(screen.getByTestId('store-stock-88')).toHaveTextContent('余 4 件')
+    expect(card).toHaveTextContent('暂无评价')
+    expect(card.textContent).not.toContain('仅剩')
+    expect(card.textContent).not.toContain('积分起')
+  })
+
+  it('deduplicates highlights and category against the selling point when description is absent', () => {
+    render(
+      <StoreProductCard
+        product={makeProduct({
+          id: 91,
+          name: '团队特权月卡',
+          description: '',
+          type: '团队特权',
+          highlights: ['30 天', '团队共享'],
+          price: 320,
+          stock: 10,
+          sales: 86,
+        })}
+        onOpen={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('store-product-description-91')).toHaveTextContent('30 天')
+    const chips = screen.getByTestId('store-product-meta-chips-91')
+    expect(chips.textContent).not.toContain('30 天')
+    expect(chips).toHaveTextContent('团队共享')
+    expect(chips).toHaveTextContent('团队特权')
   })
 })
 

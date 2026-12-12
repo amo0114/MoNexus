@@ -102,6 +102,7 @@ const productListSelect = {
   templateKey: true,
   templateVersion: true,
   contentVersion: true,
+  details: true,
   purchaseForm: true,
   visibility: true,
   merchant: { select: { id: true, name: true, status: true } },
@@ -116,6 +117,7 @@ const productListSelect = {
     where: { status: 'active' },
     select: {
       id: true,
+      price: true,
       deliveryMode: true,
       stockMode: true,
       stock: true,
@@ -377,11 +379,14 @@ function serializePublicProductListItem(
 ) {
   // Visibility inputs (SPEC-CATALOG-VIS-001 §4.2) are read for the access check only, never serialized.
   const {
-    offers, merchant, category, contentVersion: _contentVersion, purchaseForm: _purchaseForm,
+    offers, merchant, category, details: rawDetails, contentVersion: _contentVersion, purchaseForm: _purchaseForm,
     archivedAt: _archivedAt, guestEligibility: _guestEligibility, publicContentRevision: _publicContentRevision,
     ...publicProduct
   } = product
   const localAvailability = computePublicAvailability(product, offers, offerAvailableCounts, productAvailableCounts)
+  const offerCount = offers.length
+  const hasPriceRange = offerCount > 1 && new Set(offers.map((offer) => offer.price)).size > 1
+  const highlights = toPublicProductDetails(rawDetails).highlights.slice(0, 2)
 
   const fakaCaps: ExternalCapacitySnapshot[] = []
   for (const offer of offers) {
@@ -406,6 +411,9 @@ function serializePublicProductListItem(
     fakaCapacity,
     availability: { status: availability },
     instantDelivery: isInstantDelivery(product),
+    offerCount,
+    hasPriceRange,
+    highlights,
     ratingAvg: Number(product.ratingAvg),
   }
 }

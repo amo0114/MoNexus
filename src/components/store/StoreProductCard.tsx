@@ -6,7 +6,7 @@
 // audience caching, pagination and scroll restore stay in the page.
 
 import { Link } from 'react-router-dom'
-import { Building2, Star, Store, Zap } from 'lucide-react'
+import { Layers, Star, Store, Zap } from 'lucide-react'
 import PointCoin from '../ui/PointCoin'
 import ProductMediaFrame from '../ui/ProductMediaFrame'
 import BadgeMark from '../merchandising/BadgeMark'
@@ -40,33 +40,165 @@ export interface StoreProductCardProps {
   imageFetchPriority?: 'high' | 'auto'
 }
 
-export default function StoreProductCard({ product, onOpen, href, onNavigate, sellerLabel, disclosure, compact = false, imageLoading = 'lazy', imageFetchPriority = 'auto' }: StoreProductCardProps) {
+interface DecisionTag {
+  key: string
+  label: string
+  icon?: 'zap' | 'layers'
+  tone: 'instant' | 'neutral'
+  testId?: string
+}
+
+const MAX_DECISION_TAGS = 2
+
+export default function StoreProductCard({
+  product,
+  onOpen,
+  href,
+  onNavigate,
+  sellerLabel,
+  disclosure,
+  compact = false,
+  imageLoading = 'lazy',
+  imageFetchPriority = 'auto',
+}: StoreProductCardProps) {
   const badges = badgeSpecsFromProjection(product.merchandising)
   const isPlatformOwned = badges.some((b) => b.code === 'platform_owned')
   const hasPartnerMark = usePartnerEntitlementActive(product.merchandising?.merchantPartner)
   const sellerTier = isPlatformOwned ? 'platform' : hasPartnerMark ? 'partner' : 'merchant'
-  // Show a concise seller identity row below the title on both desktop and mobile
-  // so 1P vs partner vs regular merchants are scannable without covering the 4:3 diorama.
-  const showSellerRow = !compact && (Boolean(sellerLabel || product.merchant?.name) || !isPlatformOwned)
-  const hasRating = !compact && (product.ratingCount ?? 0) > 0
+
   const availability = readAvailabilityStatus(product)
   const isSoldOut = availability === 'unavailable'
+  const isLowStock =
+    !compact
+    && availability === 'available'
+    && product.stockMode !== 'unlimited'
+    && !product.fakaCapacity
+    && product.stock >= 1
+    && product.stock <= 5
+
   // One representative plan's x/y misleads for multi-plan/mixed products, so Faka cards
   // defer exact quota to the selected offer on the detail page.
   const stockText =
     availability === 'unavailable'
       ? '暂不可售'
       : availability === 'unknown'
-        ? '状态待确认' // short enough for the fixed-height phone card
+        ? '状态待确认'
         : product.fakaCapacity
           ? '查看套餐'
-          : `库存 ${product.stockMode === 'unlimited' ? '不限' : product.stock}`
+          : compact
+            ? `库存 ${product.stockMode === 'unlimited' ? '不限' : product.stock}`
+            : product.stockMode === 'unlimited'
+              ? '库存不限'
+              : isLowStock
+                ? `余 ${product.stock} 件`
+                : `库存 ${product.stock}`
 
-  const isInstantDelivery = !compact && product.instantDelivery === true
+  const hasRating = !compact && (product.ratingCount ?? 0) > 0 && product.ratingAvg != null
+  const hasOriginalPrice = Boolean(product.originalPrice && product.originalPrice > product.price)
+  const categoryLabel = (product.category?.label ?? product.type ?? '').trim()
+  const trimmedDescription = product.description?.trim() ?? ''
+  const trimmedHighlights = (product.highlights ?? [])
+    .map((item) => item.trim())
+    .filter(Boolean)
 
-  const extraRows = Number(Boolean(disclosure?.kind === 'editorial' && disclosure.publicReason))
-    + Number(hasPartnerMark || showSellerRow)
-  const descriptionLines = Math.max(0, 2 - extraRows)
+  // Selling point priority (1 line below title; deduplicated against decision tags below):
+  // 1) editorial publicReason, 2) concise product description, 3) first highlight, 4) category label.
+  const editorialReason =
+    disclosure?.kind === 'editorial' && disclosure.publicReason
+      ? (truncateEditorialReason(disclosure.publicReason) ?? '').trim()
+      : ''
+  let sellingPoint = ''
+  let sellingPointSource: 'editorial' | 'description' | 'highlight' | 'category' | null = null
+  if (!compact) {
+    if (editorialReason) {
+      sellingPoint = editorialReason
+      sellingPointSource = 'editorial'
+    } else if (trimmedDescription) {
+      sellingPoint = trimmedDescription
+      sellingPointSource = 'description'
+    } else if (trimmedHighlights.length > 0) {
+      sellingPoint = trimmedHighlights[0]
+      sellingPointSource = 'highlight'
+    } else if (categoryLabel) {
+      sellingPoint = categoryLabel
+      sellingPointSource = 'category'
+    }
+  }
+
+  // Decision micro-tags (max 2, never infer "人工交付" from instantDelivery === false
+  // because mixed-delivery products also serialize instantDelivery as false).
+  const decisionTags: DecisionTag[] = []
+  if (!compact) {
+    const seen = new Set<string>()
+    if (sellingPoint) seen.add(sellingPoint.toLowerCase())
+
+    const pushTag = (tag: DecisionTag) => {
+      if (decisionTags.length >= MAX_DECISION_TAGS) return
+      const normalized = tag.label.trim().toLowerCase()
+      if (!normalized || seen.has(normalized)) return
+      seen.add(normalized)
+      decisionTags.push(tag)
+    }
+
+    if (product.instantDelivery === true) {
+      pushTag({
+        key: 'instant',
+        label: '自动秒发',
+        icon: 'zap',
+        tone: 'instant',
+        testId: `store-instant-badge-${product.id}`,
+      })
+    }
+
+    const offerCount = typeof product.offerCount === 'number' && product.offerCount > 1 ? product.offerCount : 0
+    if (offerCount > 1) {
+      pushTag({
+        key: 'offers',
+        label: `${offerCount} 款规格`,
+        icon: 'layers',
+        tone: 'neutral',
+      })
+    }
+
+    const remainingHighlights = sellingPointSource === 'highlight' ? trimmedHighlights.slice(1) : trimmedHighlights
+    for (let i = 0; i < remainingHighlights.length; i += 1) {
+      pushTag({
+        key: `hl-${i}`,
+        label: remainingHighlights[i],
+        tone: 'neutral',
+      })
+    }
+
+    if (product.fakaCapacity && availability !== 'unavailable') {
+      pushTag({
+        key: 'faka',
+        label: '按套餐交付',
+        tone: 'neutral',
+      })
+    }
+
+    if (categoryLabel) {
+      pushTag({
+        key: 'category',
+        label: categoryLabel,
+        tone: 'neutral',
+      })
+    }
+  }
+
+  const merchantName = (sellerLabel ?? product.merchant?.name ?? '').trim()
+  const extraPlatformSellerLabel =
+    isPlatformOwned && sellerLabel && sellerLabel.trim() !== '' && sellerLabel.trim() !== '平台自营'
+      ? sellerLabel.trim()
+      : ''
+  const showSellerRow = !compact && (isPlatformOwned || hasPartnerMark || Boolean(merchantName))
+
+  // On normal storefront cards:
+  // - Platform-owned products move their entire BadgeMark strip into the body seller identity row
+  //   so the cover stays clean, 平台自营 appears once, and D-MERCH-20 list order stays intact.
+  // - Non-platform products keep optional hot / platform_pick badges in the cover top-right.
+  const showCoverBadgeMark = compact || !isPlatformOwned
+  const hasDecisionTags = decisionTags.length > 0
 
   return (
     <div
@@ -76,29 +208,19 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
       data-seller-tier={sellerTier}
       aria-label={disclosure ? `${disclosure.label}，${product.name}` : product.name}
       className={`relative overflow-hidden group cursor-pointer flex flex-col min-w-0 ${compact ? 'h-full' : 'h-[296px] md:h-[388px]'}
-        rounded-xl bg-[var(--color-surface)] border ${isPlatformOwned ? 'border-[color-mix(in_srgb,var(--color-primary)_26%,var(--color-border))]' : 'border-[var(--color-border)]'}
-        shadow-sm hover:shadow-xl hover:border-[color-mix(in_srgb,var(--color-primary)_50%,transparent)]
-        shadow-[inset_0_1px_1px_0_rgba(255,255,255,0.75)] dark:shadow-[inset_0_1px_1px_0_rgba(255,255,255,0.12)]
-        hover:-translate-y-1.5 transition duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]
-        max-md:rounded-2xl max-md:shadow-sm max-md:hover:translate-y-0 max-md:active:scale-[0.98]
+        rounded-[14px] max-md:rounded-2xl bg-[var(--color-surface)] border border-[var(--color-border)]
+        shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[color-mix(in_srgb,var(--color-primary)_35%,var(--color-border))]
+        md:hover:-translate-y-0.5 transition-[transform,box-shadow,border-color] duration-200 ease-out
+        max-md:active:scale-[0.99]
         ${isSoldOut ? 'opacity-60 grayscale' : ''}`}
     >
-      {isPlatformOwned && (
-        <div
-          aria-hidden="true"
-          className="absolute inset-x-0 top-0 h-[2px] bg-[var(--color-primary)] z-20 pointer-events-none"
-        />
-      )}
-      {/* 物理光泽反射扫光层：鼠标悬停时一道通透的高光掠过卡面，极具实体玻璃/金属卡片质感 */}
-      <div aria-hidden="true" className="card-shine-glare" />
-
-      {/* 电商惯例：固定槽位 + cover 铺满；完整原图在详情灯箱查看。 */}
+      {/* Clean showcase cover: fixed slot + cover crop; full artwork lives in detail/lightbox. */}
       <ProductMediaFrame
         src={product.images?.[0] || product.imageUrl}
         alt={product.name}
-        frameClassName={`${compact ? 'h-28 md:h-36' : 'h-32 md:h-44'} overflow-hidden`}
-        className="shrink-0 border-b border-[var(--color-border)]"
-        imageClassName="transition duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105 group-hover:opacity-95"
+        frameClassName={`${compact ? 'h-28 md:h-36' : 'h-32 md:h-[200px]'} overflow-hidden`}
+        className="shrink-0 border-b border-[color-mix(in_srgb,var(--color-border)_75%,transparent)]"
+        imageClassName="transition-transform duration-200 ease-out md:group-hover:scale-[1.025]"
         fit="cover"
         imageProps={{
           loading: imageLoading,
@@ -110,133 +232,230 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
             : '(min-width: 1280px) 25vw, (min-width: 1024px) 33vw, 50vw',
         }}
       >
-        {(disclosure || isInstantDelivery) && (
+        {disclosure && (
           <div className="absolute top-2 left-2 z-10 flex items-center gap-1.5">
-            {disclosure && (
-              <span
-                data-testid={`store-disclosure-${product.id}`}
-                data-kind={disclosure.kind}
-                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] md:text-xs font-bold text-[var(--color-background)] shadow-sm"
-                style={{ background: disclosure.kind === 'sponsored' ? 'var(--color-primary)' : 'var(--color-cta)' }}
-              >
-                {disclosure.label}
-              </span>
-            )}
-            {isInstantDelivery && (
-              <span
-                data-testid={`store-instant-badge-${product.id}`}
-                className="store-card-chip inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] md:text-[11px] font-semibold text-[var(--color-cta)] shadow-sm whitespace-nowrap"
-              >
-                <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />
-                自动秒发
-              </span>
-            )}
+            <span
+              data-testid={`store-disclosure-${product.id}`}
+              data-kind={disclosure.kind}
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] md:text-xs font-bold text-[var(--color-background)] shadow-sm"
+              style={{ background: disclosure.kind === 'sponsored' ? 'var(--color-primary)' : 'var(--color-cta)' }}
+            >
+              {disclosure.label}
+            </span>
           </div>
         )}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-300 pointer-events-none" />
-        <BadgeMark
-          badges={badges}
-          className="absolute top-2 right-2 z-10 justify-end max-w-[calc(100%-1rem)]"
-        />
-
-        <div className="absolute bottom-2 left-2 right-2 md:bottom-2.5 md:left-2.5 md:right-2.5 z-10 flex gap-1.5 md:gap-2 min-w-0">
-          <span
-            className="store-card-chip text-[10px] md:text-xs font-bold px-1.5 py-0.5 md:px-2.5 md:py-1 rounded-lg text-[var(--color-text)] shadow-sm flex items-center gap-1.5 max-w-[85%] truncate"
-          >
-            {product.category?.label ?? product.type}
-          </span>
-        </div>
+        {showCoverBadgeMark && (
+          <BadgeMark
+            badges={badges}
+            className="absolute top-2 right-2 z-10 justify-end max-w-[calc(100%-1rem)]"
+          />
+        )}
+        {compact && categoryLabel && (
+          <div className="absolute bottom-2 left-2 right-2 md:bottom-2.5 md:left-2.5 md:right-2.5 z-10 flex gap-1.5 md:gap-2 min-w-0">
+            <span className="store-card-chip text-[10px] md:text-xs font-bold px-1.5 py-0.5 md:px-2.5 md:py-1 rounded-lg text-[var(--color-text)] shadow-sm flex items-center gap-1.5 max-w-[85%] truncate">
+              {categoryLabel}
+            </span>
+          </div>
+        )}
       </ProductMediaFrame>
 
-      <div className={`${compact ? 'p-2.5 md:p-4' : 'p-2.5 md:p-5'} flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]`}>
-        <h3 className="product-text-readable text-[13px] md:text-base font-semibold leading-snug group-hover:text-[var(--color-primary)] transition-colors text-[var(--color-text)] mb-1 md:mb-1.5 line-clamp-2 min-h-[2.25rem] md:min-h-[2.5rem]">
-          {href ? (
-            <Link
-              to={href}
-              onClick={() => onNavigate?.(product)}
-              data-testid={`store-product-link-${product.id}`}
-              className="after:absolute after:inset-0 after:z-20 after:rounded-xl max-md:after:rounded-2xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-[var(--color-primary)]"
-            >
-              {product.name}
-            </Link>
-          ) : (
-            product.name
-          )}
-        </h3>
-        {disclosure?.kind === 'editorial' && disclosure.publicReason && (
-          <p className="product-text-readable text-xs text-[var(--color-text-muted)] mb-1 line-clamp-1">
-            {truncateEditorialReason(disclosure.publicReason)}
-          </p>
-        )}
-        {(showSellerRow || hasPartnerMark) && (
-          <div
-            className={`mb-1 md:mb-1.5 flex flex-nowrap items-center gap-1 md:gap-1.5 min-w-0 ${href ? 'relative z-30' : ''}`}
-            data-testid={`store-seller-identity-${product.id}`}
-          >
-            {showSellerRow && (
-              <span className="inline-flex items-center gap-1 min-w-0 flex-1 text-[11px] md:text-xs font-medium text-[var(--color-text-muted)]">
-                {!sellerLabel && !product.merchant?.name ? (
-                  <Building2 className="w-3 h-3 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
-                ) : (
-                  <Store className="w-3 h-3 shrink-0 opacity-80" aria-hidden="true" />
-                )}
-                <span className="truncate">{sellerLabel ?? (product.merchant?.name || '平台自营')}</span>
-              </span>
+      {compact ? (
+        <div className="p-2.5 md:p-4 flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]">
+          <h3 className="product-text-readable text-[13px] md:text-[15px] font-semibold leading-snug group-hover:text-[var(--color-primary)] transition-colors text-[var(--color-text)] mb-1 line-clamp-2">
+            {href ? (
+              <Link
+                to={href}
+                onClick={() => onNavigate?.(product)}
+                data-testid={`store-product-link-${product.id}`}
+                className="after:absolute after:inset-0 after:z-20 after:rounded-[14px] max-md:after:rounded-2xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-[var(--color-primary)]"
+              >
+                {product.name}
+              </Link>
+            ) : (
+              product.name
             )}
-            {hasPartnerMark && (
-              <MerchantPartnerMark
-                merchantPartner={product.merchandising?.merchantPartner}
-                active={hasPartnerMark}
-                className="shrink-0"
-              />
-            )}
-          </div>
-        )}
-        {!compact && descriptionLines > 0 && (
-          // The card height is fixed: each extra row above takes one description line,
-          // otherwise the shrinking box cuts the clamped text through the middle of a line.
-          // Keep line-clamp's -webkit-box display (md:block would disable the clamp) and
-          // no flex-grow: a stretched box would expose the top of the third line.
-          <p
-            className={`product-text-readable max-md:hidden text-[var(--color-text-muted)] text-xs mb-4 leading-relaxed ${descriptionLines === 2 ? 'line-clamp-2' : 'line-clamp-1'}`}
-            data-testid={`store-product-description-${product.id}`}
-          >
-            {product.description}
-          </p>
-        )}
-        {/* Compact cards are narrow on phones: tighten price/meta typography so bottom facts never clip. */}
-        <div className={`flex flex-nowrap items-end justify-between mt-auto gap-x-1.5 md:gap-x-3`}>
-          <div className="flex flex-col min-w-0">
-            {product.originalPrice && product.originalPrice > product.price && (
-              <span className="product-text-readable text-[11px] md:text-xs leading-tight text-[var(--color-text-muted)] line-through mb-0.5 tabular-nums">
-                {product.originalPrice.toLocaleString('zh-CN')}
+          </h3>
+          <div className="flex flex-nowrap items-end justify-between mt-auto gap-x-1.5 md:gap-x-3">
+            <div className="flex flex-col min-w-0">
+              {hasOriginalPrice && (
+                <span className="product-text-readable text-[11px] md:text-xs leading-tight text-[var(--color-text-muted)] line-through mb-0.5 tabular-nums">
+                  {product.originalPrice!.toLocaleString('zh-CN')}
+                </span>
+              )}
+              <div className="flex items-baseline gap-0.5 md:gap-1 text-[var(--color-points)] font-bold text-base md:text-xl leading-tight tracking-tight flex-wrap">
+                <PointCoin className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0 self-center" />
+                <span className="tabular-nums font-semibold" style={{ fontFeatureSettings: '"tnum" 1' }}>
+                  {product.price.toLocaleString('zh-CN')}
+                </span>
+                <span className="product-text-readable text-[11px] md:text-xs font-normal text-[var(--color-text-muted)] ml-0.5">
+                  积分{product.hasPriceRange ? '起' : ''}
+                </span>
+              </div>
+            </div>
+            <div className="flex flex-col items-end gap-0.5 text-[10px] md:text-xs leading-tight text-[var(--color-text-muted)] ml-auto shrink-0 whitespace-nowrap tabular-nums">
+              <span className="flex flex-col items-end gap-0.5 md:flex-row md:items-center md:gap-0">
+                <span>已售 {product.sales}</span>
+                <span aria-hidden="true" className="hidden md:inline mx-1 opacity-50">·</span>
+                <span data-testid={`store-stock-${product.id}`}>{stockText}</span>
               </span>
-            )}
-            <div className={`flex items-baseline gap-0.5 md:gap-1 text-[var(--color-points)] font-bold text-base md:text-xl leading-tight tracking-tight ${compact ? 'flex-wrap' : 'whitespace-nowrap'}`}>
-              <PointCoin className="w-3.5 h-3.5 md:w-4 md:h-4 shrink-0 self-center" />
-              <span className="tabular-nums font-semibold" style={{ fontFeatureSettings: '"tnum" 1' }}>
-                {product.price.toLocaleString('zh-CN')}
-              </span>
-              <span className="product-text-readable text-[11px] md:text-xs font-normal text-[var(--color-text-muted)] ml-0.5">积分</span>
             </div>
           </div>
-          <div className="flex flex-col items-end gap-0.5 text-[10px] md:text-xs leading-tight text-[var(--color-text-muted)] ml-auto shrink-0 whitespace-nowrap tabular-nums">
-            {hasRating && (
-              <span className="flex items-center gap-1">
-                <Star className="w-3 h-3 star-filled" />
-                {(product.ratingAvg ?? 0).toFixed(1)}
-                <span className="opacity-70">({product.ratingCount})</span>
-              </span>
+        </div>
+      ) : (
+        <div className="px-2.5 py-2 md:px-4 md:py-2.5 flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]">
+          {/* 1. Title + 1-line selling point */}
+          <h3
+            className={`product-text-readable text-[14px] leading-[20px] md:text-[16px] md:leading-[22px] font-semibold tracking-[-0.01em] text-[var(--color-text)] group-hover:text-[var(--color-primary)] transition-colors ${
+              sellingPoint ? 'truncate' : 'line-clamp-2'
+            }`}
+          >
+            {href ? (
+              <Link
+                to={href}
+                onClick={() => onNavigate?.(product)}
+                data-testid={`store-product-link-${product.id}`}
+                className="after:absolute after:inset-0 after:z-20 after:rounded-[14px] max-md:after:rounded-2xl focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-[var(--color-primary)]"
+              >
+                {product.name}
+              </Link>
+            ) : (
+              product.name
             )}
-            {/* Phones stack the two facts so the fixed-height card never wraps the price row. */}
-            <span className="flex flex-col items-end gap-0.5 md:flex-row md:items-center md:gap-0">
-              <span>已售 {product.sales}</span>
-              <span aria-hidden="true" className="hidden md:inline mx-1 opacity-50">·</span>
-              <span data-testid={`store-stock-${product.id}`}>{stockText}</span>
+          </h3>
+          {sellingPoint && (
+            <p
+              className={`product-text-readable mt-[2px] text-[11.5px] leading-[15px] md:text-[13px] md:leading-[18px] text-[var(--color-text-muted)] ${
+                hasDecisionTags ? 'truncate' : 'line-clamp-2'
+              }`}
+              data-testid={`store-product-description-${product.id}`}
+            >
+              {sellingPoint}
+            </p>
+          )}
+
+          {/* 2. Decision micro-tags (max 2, neutral craft pills) */}
+          {hasDecisionTags && (
+            <div
+              data-testid={`store-product-meta-chips-${product.id}`}
+              className="mt-[6px] md:mt-[7px] flex flex-nowrap items-center gap-1 md:gap-1.5 min-w-0 overflow-hidden"
+            >
+              {decisionTags.map((tag, index) => (
+                <span
+                  key={tag.key}
+                  data-testid={tag.testId}
+                  className={`inline-flex items-center gap-1 rounded-[5px] md:rounded-[6px] px-[6px] py-[2px] md:px-[7px] text-[10.5px] leading-[14px] md:text-[11.5px] md:leading-[16px] font-medium ${
+                    index === 0 ? 'shrink-0 whitespace-nowrap' : 'min-w-0 truncate'
+                  } ${
+                    tag.tone === 'instant'
+                      ? 'bg-[color-mix(in_srgb,var(--color-points)_10%,transparent)] text-[var(--color-points)]'
+                      : 'bg-[var(--color-image-placeholder)] text-[var(--color-text-muted)]'
+                  }`}
+                >
+                  {tag.icon === 'zap' && <Zap className="w-2.5 h-2.5 md:w-3 md:h-3 shrink-0" aria-hidden="true" />}
+                  {tag.icon === 'layers' && <Layers className="w-2.5 h-2.5 md:w-3 md:h-3 shrink-0 opacity-85" aria-hidden="true" />}
+                  <span className={index === 0 ? undefined : 'truncate'}>{tag.label}</span>
+                </span>
+              ))}
+            </div>
+          )}
+
+          {/* 3. Unified 3-tier seller identity row */}
+          {showSellerRow && (
+            <div
+              className={`mt-[7px] h-[20px] md:h-[22px] flex flex-nowrap items-center gap-1.5 min-w-0 ${href ? 'relative z-30' : ''}`}
+              data-testid={`store-seller-identity-${product.id}`}
+            >
+              {isPlatformOwned ? (
+                <>
+                  <BadgeMark badges={badges} className="merch-badge-list--inline" />
+                  {extraPlatformSellerLabel && (
+                    <span className="text-[11px] md:text-xs font-medium text-[var(--color-text-muted)] truncate">
+                      {extraPlatformSellerLabel}
+                    </span>
+                  )}
+                  {hasPartnerMark && (
+                    <MerchantPartnerMark
+                      merchantPartner={product.merchandising?.merchantPartner}
+                      active={hasPartnerMark}
+                      className="shrink-0"
+                    />
+                  )}
+                </>
+              ) : hasPartnerMark ? (
+                <>
+                  {merchantName && (
+                    <span className="text-[12px] md:text-[13px] font-medium text-[var(--color-text)] truncate min-w-0">
+                      {merchantName}
+                    </span>
+                  )}
+                  {merchantName && (
+                    <span aria-hidden="true" className="hidden md:inline-block h-3 w-px bg-[var(--color-border)] shrink-0" />
+                  )}
+                  <MerchantPartnerMark
+                    merchantPartner={product.merchandising?.merchantPartner}
+                    active={hasPartnerMark}
+                    className="shrink-0"
+                  />
+                </>
+              ) : (
+                <span className="inline-flex items-center gap-1 min-w-0 text-[12px] md:text-[13px] font-medium text-[var(--color-text)]">
+                  <Store className="w-3.5 h-3.5 shrink-0 text-[var(--color-text-muted)]" aria-hidden="true" />
+                  <span className="truncate">{merchantName}</span>
+                </span>
+              )}
+            </div>
+          )}
+
+          {/* 4. Dedicated rating & sales social-proof row */}
+          <div className="mt-[7px] h-[16px] md:h-[18px] flex flex-nowrap items-center justify-between gap-2 text-[11.5px] md:text-[12.5px] leading-none min-w-0">
+            <div className="flex items-center gap-1.5 min-w-0">
+              {hasRating ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-text)] tabular-nums whitespace-nowrap">
+                  <Star className="w-3 h-3 md:w-3.5 md:h-3.5 star-filled shrink-0" aria-hidden="true" />
+                  {product.ratingAvg!.toFixed(1)}
+                </span>
+              ) : (
+                <span className="text-[11px] md:text-xs text-[var(--color-text-muted)] whitespace-nowrap">
+                  暂无评价
+                </span>
+              )}
+              {hasOriginalPrice && (
+                <span className="text-[10.5px] md:text-[11.5px] text-[var(--color-text-muted)] line-through tabular-nums truncate">
+                  {product.originalPrice!.toLocaleString('zh-CN')}
+                </span>
+              )}
+            </div>
+            <span className="text-[11px] md:text-xs text-[var(--color-text-muted)] tabular-nums shrink-0 whitespace-nowrap">
+              已售 {product.sales}
+            </span>
+          </div>
+
+          {/* 5. Hairline divider + price & stock anchor footer */}
+          <div className="mt-auto pt-[7px] md:pt-[8px] border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex flex-nowrap items-baseline justify-between gap-2 min-w-0">
+            <div className="flex items-baseline gap-0.5 md:gap-1 min-w-0 whitespace-nowrap text-[var(--color-points)]">
+              <span
+                className="text-[19px] leading-[24px] md:text-[23px] md:leading-[26px] font-bold tracking-tight tabular-nums"
+                style={{ fontFeatureSettings: '"tnum" 1' }}
+              >
+                {product.price.toLocaleString('zh-CN')}
+              </span>
+              <span className="product-text-readable text-[11px] md:text-[13px] font-medium">
+                积分{product.hasPriceRange ? '起' : ''}
+              </span>
+            </div>
+            <span
+              data-testid={`store-stock-${product.id}`}
+              className={`text-[11px] md:text-[12.5px] leading-tight shrink-0 whitespace-nowrap tabular-nums ${
+                isLowStock
+                  ? 'font-medium text-[var(--color-warning-text)]'
+                  : 'text-[var(--color-text-muted)]'
+              }`}
+            >
+              {stockText}
             </span>
           </div>
         </div>
-      </div>
+      )}
     </div>
   )
 }

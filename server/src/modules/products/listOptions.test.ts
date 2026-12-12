@@ -10,7 +10,15 @@ import {
   makeManualService,
 } from '../../__tests__/helpers.js'
 
-type ListItem = { id: number; name: string; price: number; instantDelivery: boolean }
+type ListItem = {
+  id: number
+  name: string
+  price: number
+  instantDelivery: boolean
+  offerCount?: number
+  hasPriceRange?: boolean
+  highlights?: string[]
+}
 
 async function collectAllPages(query: Record<string, string>, token?: string) {
   const names: string[] = []
@@ -65,6 +73,31 @@ describe('GET /api/products list options', () => {
 
     const filtered = await api.get('/api/products').query({ instant: 'true' }).expect(200)
     expect(filtered.body.items.map((item: ListItem) => item.id)).toEqual([instant.id])
+  })
+
+  it('projects offerCount, hasPriceRange, and up to 2 highlights on list items without leaking raw details', async () => {
+    const multi = await createTestProduct('多规格高亮商品', 100)
+    await prisma.product.update({
+      where: { id: multi.id },
+      data: {
+        details: {
+          highlights: ['独立节点', '低延迟专线', '第三条不展示'],
+          usageInstructions: '内部说明不在列表展开',
+        },
+      },
+    })
+    await prisma.offer.create({
+      data: { productId: multi.id, name: '季付套餐', price: 280, stock: 5, deliveryMode: 'manual_service' },
+    })
+
+    const res = await api.get('/api/products').expect(200)
+    const item = res.body.items.find((entry: ListItem & { details?: unknown }) => entry.id === multi.id)
+    expect(item).toMatchObject({
+      offerCount: 2,
+      hasPriceRange: true,
+      highlights: ['独立节点', '低延迟专线'],
+    })
+    expect(item).not.toHaveProperty('details')
   })
 
   it('filters affordability by the caller balance, never a client value', async () => {
