@@ -370,7 +370,7 @@ export default function StoreProductCard({
                   : isSecondary
                     ? 'min-w-0 shrink-0 max-w-[50%] truncate'
                     : decisionTags.length > 1
-                      ? 'min-w-0 flex-1 truncate'
+                      ? 'min-w-0 flex-initial truncate'
                       : 'min-w-0 truncate'
                 return (
                   <span

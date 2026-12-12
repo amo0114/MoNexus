@@ -336,7 +336,7 @@ describe('StoreProductCard', () => {
 
     const chips = screen.getByTestId('store-product-meta-chips-93')
     expect(chips.children).toHaveLength(2)
-    expect(chips.children[0]).toHaveClass('min-w-0', 'flex-1', 'truncate')
+    expect(chips.children[0]).toHaveClass('min-w-0', 'flex-initial', 'truncate')
     expect(chips.children[0]).not.toHaveClass('shrink-0')
     expect(chips.children[1]).toHaveClass('min-w-0', 'shrink-0', 'truncate')
     expect(chips).toHaveTextContent('网络节点')
