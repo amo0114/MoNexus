@@ -12,21 +12,22 @@
 | 2 | `6c48f10e` | `fix(storefront): expire partner marks and revalidate seller scopes safely` | **P1-2a/b/c**：`usePartnerEntitlementActive` 分段定时 + `visibilitychange`/`pageshow` 唤醒、tooltip Portal/监听释放、卡片与详情同步响应、详情返回 `partner`/`merchant` 实时安全重校验、`partner` 页面级单次到期刷新与时钟偏差防循环 |
 | 3 | `6587ea57` | `fix(storefront): clarify guest empty states and filter reset actions` | **P2-4**：游客筛选防枚举统一空态（登录查看 + 清除全部条件）、工具栏「重置」与「清除全部条件」语义分离、仅清理 URL `category` 参数 |
 | 4 | `8c147f20` | `fix(covers): preserve preset styles and themed cover references` | **P2-1 / P2-2 / P2-3**：`export-product-presets.py` 三风格兼容与部分暗色继承 + 原子写入、`ProductDetailGallery` 明暗预设 URL 统一、`isTrustedPresetCoverUrl` 精确白名单免裁剪置顶 |
-| 5 | `53b78dd4` | `fix(storefront,covers): address independent review findings (2 P1 + 5 P2)` | 独立复审闭环：**P1-01** 渲染与被动 effect 之间到期补刷（Hook + `StorePage`）；**P1-02** 空首页有后续游标及慢分页（>15 rAF）下保留滚动恢复意图；**P2-01** 跨页全过期合作项统一错误态；**P2-02** `MerchantHoverCard` / `MobileMerchantSection` 透传 `active` 去重订阅；**P2-03/04/05** 导出器明暗文件名冲突检测、`--base-manifest` 自定义元数据/扩展字段继承、暂存目录与来源/清单失败回滚 |
+| 5 | `53b78dd4` | `fix(storefront,covers): address independent review findings (2 P1 + 5 P2)` | 第一轮复审闭环（P1-01/02、P2-01..05） |
+| 6 | `17c5d0c7` | `fix(storefront,covers): close round-2 review races and lock exporter commit` | 第二轮复查闭环：`subscribeExpiry` 去除入口 TOCTOU 早返由 `schedule()` 统一触发过期、深页滚动恢复在可重试 `appendError` 下保留目标并用可控 rAF 队列覆盖 ≥20 帧、导出器加跨进程排他 `fcntl.flock`（锁文件放系统临时目录）在锁内复检不可覆盖保护并先读旧来源再建暂存目录 |
 
-## 2. 实际验证记录（最新代码提交：`53b78dd4`，Node `v22.23.1` / npm `10.9.8` / Python `3.10.12` / Pillow `12.3.0`）
+## 2. 实际验证记录（最新代码提交：`17c5d0c7`，Node `v22.23.1` / npm `10.9.8` / Python `3.10.12` / Pillow `12.3.0`）
 
 | 命令 | 退出码 | 结果摘要 |
 |---|---:|---|
 | `npm run check:runtime` | 0 | 运行时版本校验通过 |
-| `npx vitest run src/hooks/usePartnerEntitlementActive.test.tsx src/components/merchandising/MerchantPartnerMark.test.tsx src/components/store/StoreProductCard.test.tsx src/pages/StorePage --maxWorkers=2` | 0 | **9/9 文件通过，94/94 用例通过**（含 P1-01 / P1-02 / P2-01 回归用例） |
+| `npx vitest run src/hooks/usePartnerEntitlementActive.test.tsx src/components/merchandising/MerchantPartnerMark.test.tsx src/components/store/StoreProductCard.test.tsx src/pages/StorePage --maxWorkers=2` | 0 | **9/9 文件通过，95/95 用例通过**（含 `subscribeExpiry` 入口竞态、≥20 真实 rAF 帧与 503 手动重试滚动恢复） |
 | `npm test -- --maxWorkers=4 --reporter=dot`（验证于 `8c147f20`） | 0 | **287 passed (287 files) / 2364 passed (2364 tests)**，90.69s |
-| `npm run build`（验证于 `53b78dd4`） | 0 | `tsc -b && vite build` 通过，2643 modules transformed |
-| `npm run test:architecture`（验证于 `53b78dd4`） | 0 | 通过 |
-| `npm run check:architecture`（验证于 `53b78dd4`） | 0 | 通过 |
-| `npm run check:migrations`（验证于 `53b78dd4`） | 0 | 通过 |
-| `npm run lint`（验证于 `53b78dd4`） | 0 | 0 errors（63 warnings，消除既有 `StorePage` 依赖告警） |
-| `python3 -B -m unittest discover -s scripts -p 'test_export_product_presets.py' -v`（验证于 `53b78dd4`） | 0 | **11 tests OK**（含 P2-03/04/05，全在临时目录执行，零仓库素材变更） |
+| `npm run build`（验证于 `17c5d0c7`） | 0 | `tsc -b && vite build` 通过，2643 modules transformed |
+| `npm run test:architecture`（验证于 `17c5d0c7`） | 0 | 通过 |
+| `npm run check:architecture`（验证于 `17c5d0c7`） | 0 | 通过 |
+| `npm run check:migrations`（验证于 `17c5d0c7`） | 0 | 通过 |
+| `npm run lint`（验证于 `17c5d0c7`） | 0 | 0 errors（63 warnings） |
+| `python3 -B -m unittest discover -s scripts -p 'test_export_product_presets.py' -v`（验证于 `17c5d0c7`） | 0 | **13 tests OK**（含并发不可覆盖保护与读旧来源失败零残留） |
 | `git diff --check develop...HEAD` & 边界守卫 | 0 | 确认未改动后端、静态素材、资产清单与 CI |
 
 ## 3. 未执行检查与原因
