@@ -247,12 +247,21 @@ export default function StorePage() {
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null)
   const [appendError, setAppendError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
+  const lastReloadKeyRef = useRef(0)
   // Live-entitlement scopes drop the cached cursor until revalidation returns a fresh cursor.
   const [nextCursor, setNextCursor] = useState<string | null>(() =>
     needsLiveScopeRevalidationRef.current ? null : (initialCacheRef.current?.nextCursor ?? null),
   )
   const [hasMore, setHasMore] = useState(() =>
     needsLiveScopeRevalidationRef.current ? false : (initialCacheRef.current?.hasMore ?? false),
+  )
+  // Binds `nextCursor` to the exact queryKey that produced it so the prefetch
+  // effect cannot fire an append with the previous query's cursor during a
+  // filter switch before state resets commit.
+  const cursorQueryKeyRef = useRef<string | null>(
+    !needsLiveScopeRevalidationRef.current && initialCacheRef.current?.nextCursor
+      ? hydratedQueryKeyRef.current
+      : null,
   )
   const [loadingMore, setLoadingMore] = useState(false)
   const [gridWidth, setGridWidth] = useState(0)
@@ -320,6 +329,7 @@ export default function StorePage() {
     restoreScrollRef.current = null
     restoreProductIdRef.current = null
     hydratedQueryKeyRef.current = null
+    cursorQueryKeyRef.current = null
     failedCursorRef.current = null
     setListOptions(prev => ({ ...prev, affordable: false }))
   }
@@ -378,6 +388,9 @@ export default function StorePage() {
    */
   const recoverFromExpiredCursor = useCallback(() => {
     organicEpochRef.current += 1
+    setLoading(true)
+    setInitialLoadError(null)
+    setAppendError(null)
     setNextCursor(null)
     setHasMore(false)
     setFeedItems([])
@@ -385,6 +398,7 @@ export default function StorePage() {
     page1OrganicRef.current = null
     composedRef.current = false
     hydratedQueryKeyRef.current = null
+    cursorQueryKeyRef.current = null
     restoreScrollRef.current = null
     restoreProductIdRef.current = null
     // Candidates are audience/query scoped, not run scoped, so they are kept and
@@ -428,6 +442,7 @@ export default function StorePage() {
       setAppendError(null)
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
+      cursorQueryKeyRef.current = data.hasMore && data.nextCursor ? queryKey : null
       if (!append) {
         if (replaceExisting) {
           seenRef.current = new Set()
@@ -435,7 +450,9 @@ export default function StorePage() {
           candidatesSettledRef.current = true
         }
         // First page commits immediately with whichever candidates are ready.
-        hydratedQueryKeyRef.current = queryKey
+        // Do not mark malformed pagination (hasMore=true, nextCursor=null) as
+        // hydrated so a manual retry can refetch page 1.
+        hydratedQueryKeyRef.current = data.hasMore && !data.nextCursor ? null : queryKey
         page1OrganicRef.current = data.items
         maybeComposePage1()
       } else {
@@ -543,6 +560,11 @@ export default function StorePage() {
     const queryKey = getProductQueryKey(category, searchQuery, effectiveListOptions, identityKey)
     if (waitingForCategory) return
 
+    if (reloadKey !== lastReloadKeyRef.current) {
+      lastReloadKeyRef.current = reloadKey
+      hydratedQueryKeyRef.current = null
+    }
+
     const previous = scheduledQueryRef.current
     const debounceSearch = previous != null && previous.category === category
       && previous.identityKey === identityKey && previous.searchQuery !== searchQuery
@@ -575,6 +597,7 @@ export default function StorePage() {
     const controller = new AbortController()
     organicControllerRef.current = controller
     hydratedQueryKeyRef.current = null
+    cursorQueryKeyRef.current = null
     setInitialLoadError(null)
     setAppendError(null)
     setLoading(true)
@@ -638,14 +661,16 @@ export default function StorePage() {
    * must respect a cursor paused by a previous failure.
    */
   const loadMore = useCallback((manual = false) => {
+    const currentQueryKey = getProductQueryKey(category, searchQuery, effectiveListOptions, identityKey)
     if (loadingMoreRef.current || loadingMore || loading || !hasMore || !nextCursor) return
+    if (cursorQueryKeyRef.current !== currentQueryKey) return
     if (!manual && failedCursorRef.current === nextCursor) return
     failedCursorRef.current = null
     setAppendError(null)
     loadingMoreRef.current = true
     setLoadingMore(true)
-    fetchProducts(nextCursor, true)
-  }, [fetchProducts, hasMore, loading, loadingMore, nextCursor])
+    fetchProducts(nextCursor, true, currentQueryKey)
+  }, [category, effectiveListOptions, fetchProducts, hasMore, identityKey, loading, loadingMore, nextCursor, searchQuery])
 
   useEffect(() => {
     const target = loadMoreRef.current
@@ -927,6 +952,31 @@ export default function StorePage() {
     if (visibleEndIndex >= prefetchStartIndex) loadMore()
   }, [columnCount, loadMore, feedItems.length, visibleEndIndex])
 
+  const isFeedEmpty = feedItems.length === 0
+  const hasPendingPage = hasMore && nextCursor !== null
+  const malformedPagination = isFeedEmpty && hasMore && nextCursor === null && !loading
+  const emptyAppendFailed = isFeedEmpty && hasPendingPage && Boolean(appendError)
+  const waitingForNextVisiblePage = isFeedEmpty && hasPendingPage && !appendError
+
+  const skeletonGrid = (
+    // P2-3：骨架与最终网格同几何（列数/gap/卡高）且共享同一 pt-2
+    // 起点容器——加载完成零跳动（R2）
+    <div className="pt-2">
+      <div className="grid" style={{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`, gap: gridGap }} role="status" aria-label="加载中">
+        {Array.from({ length: columnCount * 2 }).map((_, i) => (
+          <div key={i} className="card p-0 overflow-hidden" style={{ height: cardHeight }}>
+            <Skeleton className="h-32 md:h-40 w-full rounded-none" />
+            <div className="p-3 md:p-4 space-y-3">
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-3 w-1/2 max-md:hidden" />
+              <Skeleton className="h-6 w-1/3" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+
   return (
     <div className="space-y-4 md:space-y-6">
       {/* Guest welcome hero — signed-in users go straight to search & catalog; check-in lives in navbar / drawer */}
@@ -1115,31 +1165,36 @@ export default function StorePage() {
             </button>
           }
         />
-      ) : loading || (feedItems.length === 0 && hasMore && failedCursorRef.current !== nextCursor) ? (
-        // P2-3：骨架与最终网格同几何（列数/gap/卡高）且共享同一 pt-2
-        // 起点容器——加载完成零跳动（R2）
-        <div className="pt-2">
-          <div className="grid" style={{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`, gap: gridGap }} role="status" aria-label="加载中">
-            {Array.from({ length: columnCount * 2 }).map((_, i) => (
-              <div key={i} className="card p-0 overflow-hidden" style={{ height: cardHeight }}>
-                <Skeleton className="h-32 md:h-40 w-full rounded-none" />
-                <div className="p-3 md:p-4 space-y-3">
-                  <Skeleton className="h-4 w-3/4" />
-                  <Skeleton className="h-3 w-1/2 max-md:hidden" />
-                  <Skeleton className="h-6 w-1/3" />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : initialLoadError && feedItems.length === 0 ? (
+      ) : loading ? (
+        skeletonGrid
+      ) : initialLoadError && isFeedEmpty ? (
         <ErrorState
           title="商品加载失败"
           description={initialLoadError}
           onRetry={() => setReloadKey((k) => k + 1)}
           testId="store-load-error"
         />
-      ) : feedItems.length === 0 ? (
+      ) : emptyAppendFailed ? (
+        <ErrorState
+          title="商品加载失败"
+          description="后续商品未能加载，请重试。"
+          onRetry={() => loadMore(true)}
+          retryText="重试加载"
+          retryPending={loadingMore}
+          testId="store-empty-append-error"
+        />
+      ) : malformedPagination ? (
+        <ErrorState
+          title="商品加载失败"
+          description="分页状态异常，请重试。"
+          onRetry={() => setReloadKey((k) => k + 1)}
+          retryText="重试加载"
+          retryPending={loading}
+          testId="store-empty-append-error"
+        />
+      ) : waitingForNextVisiblePage ? (
+        skeletonGrid
+      ) : isFeedEmpty ? (
         listFiltered ? (
           <EmptyState
             icon={SlidersHorizontal}
