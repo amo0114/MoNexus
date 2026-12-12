@@ -114,7 +114,7 @@
 | D-MERCH-17 | platform_owned 从 merchantId=null 派生；没有可写 entitlement/boolean |
 | D-MERCH-18 | partner entitlement label固定“平台合作伙伴”；自动源为近90天净推广消费积分 `Σ(chargedPoints-refundedPoints) >= 1000`，manual源必须reason+expiry |
 | D-MERCH-19 | partner entitlement展示在merchant identity区域，不放在商品性能badge区；不得使用认证/担保词 |
-| D-MERCH-20 | 商品badge顺序为平台自营→平台精选→热卖，最多三项；sponsored disclosure独立 |
+| D-MERCH-20 | 商品badge数据顺序为平台自营→平台精选→热卖，最多三项；sponsored disclosure独立。（2026-12-12 Owner批准UI布局口径：主商城卡片将`平台自营`作为正文卖家身份行轻量图文呈现，封面右上角`商品标识`承载`平台精选 → 热卖`；`BadgeMark`组件与`compact`卡片仍保持完整三项顺序） |
 | D-MERCH-21 | Image2仅离线概念设计；通过api-image脚本读取当前provider，默认gpt-image-2，opaque输出；不得请求transparent或泄露key |
 | D-MERCH-22 | 生产badge使用SVG/CSS/token和可选已审纹理；每个AI资产保存prompt/角色/模型/hash/reviewer，不在runtime调用API |
 | D-MERCH-23 | 本波不新增notification event、不修改订单/settlement状态机、不把Promotion塞进Settlement |
@@ -674,3 +674,4 @@ Owner 于 2026-08-09 批准 v0.1.1 唯一修订：CMI Foundation DAG 改为 `S�
 | 0.1.0 | 2026-08-09 | Frozen for Implementation | Owner 批准：自然热卖、积分推广、精选/自营/合作权益、Image2 资产治理 |
 | 0.1.1 | 2026-08-09 | Frozen for Implementation | Owner 批准唯一修订：CMI Foundation DAG 改为 S→A_CMI→F0→B_CAT→F；Merch 只消费最终 F、不参与 B_CAT，schema 仍 F0 落地 |
 | 0.1.2 | 2026-08-13 | Frozen for Implementation | Owner 批准 QA 收口修订（AMD-CMI-012）：证据规则对齐 testing-policy；QA 卡收敛；T-MERCH-ASSET-001 拆出本次交付 |
+| 0.1.3 | 2026-12-12 | Owner Approved Addendum | Owner 批准 Digital Boutique 商城卡片视觉口径（D-MERCH-20）：主卡将`平台自营`置于正文卖家身份行轻量图文呈现，封面右上角`商品标识`承载`平台精选 → 热卖`；`BadgeMark`组件与`compact`卡保持完整三项顺序 |
