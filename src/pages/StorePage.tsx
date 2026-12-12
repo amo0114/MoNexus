@@ -973,6 +973,16 @@ export default function StorePage() {
     setListOptions(DEFAULT_LIST_OPTIONS)
   }
 
+  function clearAllStoreFilters() {
+    if (pendingSearchRef.current) {
+      clearTimeout(pendingSearchRef.current.timer)
+      pendingSearchRef.current = null
+    }
+    setListOptions(DEFAULT_LIST_OPTIONS)
+    setSearchQuery('')
+    setCategory('全部')
+  }
+
   function toggleListOption(key: 'inStock' | 'instant' | 'affordable') {
     setListOptions(prev => ({ ...prev, [key]: !prev[key] }))
   }
@@ -1032,6 +1042,14 @@ export default function StorePage() {
   const malformedPagination = isFeedEmpty && hasMore && nextCursor === null && !loading
   const emptyAppendFailed = isFeedEmpty && hasPendingPage && Boolean(appendError)
   const waitingForNextVisiblePage = isFeedEmpty && hasPendingPage && !appendError
+  const hasAnyStoreCondition = listFiltered || Boolean(searchQuery) || category !== '全部'
+  const sellerScopeEmptySpotIcon = effectiveListOptions.sellerScope === 'platform'
+    ? 'seller-platform'
+    : effectiveListOptions.sellerScope === 'partner'
+      ? 'seller-partner'
+      : effectiveListOptions.sellerScope === 'merchant'
+        ? 'merchant-shop'
+        : 'empty-search'
 
   const skeletonGrid = (
     // P2-3：骨架与最终网格同几何（列数/gap/卡高）且共享同一 pt-2
@@ -1214,6 +1232,8 @@ export default function StorePage() {
                 <button
                   type="button"
                   onClick={resetToolbarFilters}
+                  aria-label="重置工具栏筛选"
+                  title="重置卖家、排序和快捷筛选"
                   className="text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-primary)] px-1.5 py-1 max-md:min-h-10 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   重置
@@ -1271,23 +1291,32 @@ export default function StorePage() {
       ) : waitingForNextVisiblePage ? (
         skeletonGrid
       ) : isFeedEmpty ? (
-        listFiltered ? (
+        !isLoggedIn && hasAnyStoreCondition ? (
+          <EmptyState
+            icon={listFiltered ? SlidersHorizontal : searchQuery ? SearchX : LayoutGrid}
+            spotIcon={listFiltered ? sellerScopeEmptySpotIcon : searchQuery ? 'empty-search' : 'empty-box'}
+            title="当前条件下暂无可浏览商品"
+            description="你可以调整筛选条件，或登录后继续浏览。"
+            action={
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button type="button" className="btn-primary px-6 py-2" onClick={() => navigate('/login')}>
+                  登录查看
+                </button>
+                <button type="button" className="btn-secondary px-6 py-2" onClick={clearAllStoreFilters}>
+                  清除全部条件
+                </button>
+              </div>
+            }
+          />
+        ) : listFiltered ? (
           <EmptyState
             icon={SlidersHorizontal}
-            spotIcon={
-              effectiveListOptions.sellerScope === 'platform'
-                ? 'seller-platform'
-                : effectiveListOptions.sellerScope === 'partner'
-                  ? 'seller-partner'
-                  : effectiveListOptions.sellerScope === 'merchant'
-                    ? 'merchant-shop'
-                    : 'empty-search'
-            }
+            spotIcon={sellerScopeEmptySpotIcon}
             title="当前筛选条件下暂无商品"
-            description="放宽筛选条件或重置后查看全部商品"
+            description="尝试调整卖家范围、分类或其他筛选条件。"
             action={
-              <button type="button" className="btn-secondary px-6 py-2" onClick={resetToolbarFilters}>
-                重置筛选
+              <button type="button" className="btn-secondary px-6 py-2" onClick={clearAllStoreFilters}>
+                清除全部条件
               </button>
             }
           />
@@ -1298,9 +1327,20 @@ export default function StorePage() {
             title={`没有找到「${searchQuery}」相关的商品`}
             description="换个关键词试试，或浏览其他分类"
             action={
-              <button type="button" className="btn-secondary px-6 py-2" onClick={() => setSearchQuery('')}>
-                清除搜索
-              </button>
+              category !== '全部' ? (
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button type="button" className="btn-secondary px-6 py-2" onClick={() => setSearchQuery('')}>
+                    清除搜索
+                  </button>
+                  <button type="button" className="btn-secondary px-6 py-2" onClick={clearAllStoreFilters}>
+                    清除全部条件
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className="btn-secondary px-6 py-2" onClick={() => setSearchQuery('')}>
+                  清除搜索
+                </button>
+              )
             }
           />
         ) : category !== '全部' ? (
@@ -1319,8 +1359,8 @@ export default function StorePage() {
           <EmptyState
             icon={LogIn}
             spotIcon="empty-login"
-            title="登录后查看全部商品"
-            description="部分商品仅对登录用户开放，登录即可浏览与兑换"
+            title="登录后继续浏览"
+            description="登录后可使用完整的商城浏览与兑换功能。"
             action={
               <button type="button" className="btn-primary px-6 py-2" onClick={() => navigate('/login')}>
                 登录 / 注册

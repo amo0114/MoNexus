@@ -6,7 +6,7 @@
 import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import type { AuthUser } from '../types/merchant'
 import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import { useAppStore } from '../stores/appStore'
@@ -955,5 +955,213 @@ describe('StorePage live-scope revalidation & expiry (P1-2b, P1-2c, R01-R10)', (
       await Promise.resolve()
     })
     expect(partnerFetches).toBe(2)
+  })
+})
+
+function LocationProbe() {
+  const loc = useLocation()
+  return <div data-testid="location-probe">{`${loc.pathname}${loc.search}`}</div>
+}
+
+describe('StorePage guest empty states & reset semantics (P2-4, G01-G10)', () => {
+  it('G01-G03 & G10: guest empty states use uniform anti-enumeration copy across scopes and navigate to /login', async () => {
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope) {
+          return Promise.resolve({ data: { items: [], nextCursor: null, hasMore: false } })
+        }
+        return Promise.resolve({ data: { items: [makeProduct(801, '游客可见商品')], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Routes>
+          <Route path="/" element={<><StorePage /><LocationProbe /></>} />
+          <Route path="/login" element={<div data-testid="login-page">登录页</div>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('store-product-card-801')
+
+    for (const [scope, spotTestId] of [
+      ['platform', 'ui-spot-icon-seller-platform'],
+      ['partner', 'ui-spot-icon-seller-partner'],
+      ['merchant', 'ui-spot-icon-merchant-shop'],
+    ] as const) {
+      fireEvent.click(screen.getByTestId(`store-filter-seller-${scope}`))
+      await screen.findByText('当前条件下暂无可浏览商品')
+      expect(screen.getByText('你可以调整筛选条件，或登录后继续浏览。')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '登录查看' })).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '清除全部条件' })).toBeInTheDocument()
+      // Toolbar icon + empty-state icon
+      expect(screen.getAllByTestId(spotTestId).length).toBeGreaterThanOrEqual(2)
+      // Anti-enumeration: never mention member-only counts or restricted existence.
+      const bodyText = document.body.textContent ?? ''
+      expect(bodyText).not.toContain('会员专属')
+      expect(bodyText).not.toContain('暂无权限')
+    }
+
+    // No extra count endpoints were called for guest.
+    expect(apiGet.mock.calls.every(([url]) => url === '/products' || url === '/storefront/candidates')).toBe(true)
+
+    // G10: clicking 登录查看 navigates to /login.
+    fireEvent.click(screen.getByRole('button', { name: '登录查看' }))
+    await screen.findByTestId('login-page')
+  })
+
+  it('G04: guest error state never falls back to login prompt or empty copy', async () => {
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'platform') return Promise.reject(serverError(500))
+        return Promise.resolve({ data: { items: [makeProduct(804, '初始商品')], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('store-product-card-804')
+    fireEvent.click(screen.getByTestId('store-filter-seller-platform'))
+
+    await screen.findByTestId('store-load-error')
+    expect(screen.queryByText('登录查看')).not.toBeInTheDocument()
+    expect(screen.queryByText('当前条件下暂无可浏览商品')).not.toBeInTheDocument()
+  })
+
+  it('G05, G06, G07, G08: member empty hides login CTA; toolbar reset keeps search/category; clearAll removes only category URL param', async () => {
+    loginMemberForTest()
+    useAppStore.setState({
+      registry: {
+        productCategories: [
+          { id: 1, code: 'network_nodes', label: '网络节点', iconKey: 'network', sortOrder: 1 },
+        ],
+        productTypes: [],
+      } as unknown as ReturnType<typeof useAppStore.getState>['registry'],
+      registryStatus: 'ready',
+    })
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'platform') {
+          return Promise.resolve({ data: { items: [], nextCursor: null, hasMore: false } })
+        }
+        return Promise.resolve({ data: { items: [makeProduct(805, '全部商品')], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/?category=network_nodes&ref=campaign']}>
+        <StorePage />
+        <LocationProbe />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('store-product-card-805')
+    const searchInput = screen.getByLabelText('搜索商品')
+    fireEvent.change(searchInput, { target: { value: '节点' } })
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+    fireEvent.click(screen.getByTestId('store-filter-seller-platform'))
+    fireEvent.click(screen.getByTestId('store-filter-instock'))
+
+    await screen.findByText('当前筛选条件下暂无商品')
+    // G05: logged-in member never sees guest login button.
+    expect(screen.queryByRole('button', { name: '登录查看' })).not.toBeInTheDocument()
+
+    // G06: toolbar reset resets only toolbar options, keeping search and category intact.
+    fireEvent.click(screen.getByRole('button', { name: '重置工具栏筛选' }))
+    await waitFor(() => {
+      const last = productCalls().at(-1)?.[1]?.params as Record<string, unknown>
+      expect(last).not.toHaveProperty('sellerScope')
+      expect(last).not.toHaveProperty('inStock')
+      expect(last).toMatchObject({ q: '节点', categoryCode: 'network_nodes' })
+    })
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/?category=network_nodes&ref=campaign')
+
+    // Re-apply platform scope so empty state returns, then click 清除全部条件 (G07 & G08).
+    fireEvent.click(screen.getByTestId('store-filter-seller-platform'))
+    await screen.findByText('当前筛选条件下暂无商品')
+    fireEvent.click(screen.getByRole('button', { name: '清除全部条件' }))
+
+    await waitFor(() => {
+      const last = productCalls().at(-1)?.[1]?.params as Record<string, unknown>
+      expect(last).not.toHaveProperty('sellerScope')
+      expect(last).not.toHaveProperty('q')
+      expect(last).not.toHaveProperty('categoryCode')
+      expect(last).not.toHaveProperty('inStock')
+      expect(last).not.toHaveProperty('instant')
+      expect(last).not.toHaveProperty('affordable')
+      expect(last).not.toHaveProperty('sort')
+    })
+    // G08: category removed from URL while unrelated query param `ref=campaign` is preserved.
+    expect(screen.getByTestId('location-probe')).toHaveTextContent('/?ref=campaign')
+  })
+
+  it('G09: clearing all conditions cancels a pending 250ms search debounce so stale keyword never fires', async () => {
+    vi.useFakeTimers()
+    loginMemberForTest()
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'platform') {
+          return Promise.resolve({ data: { items: [], nextCursor: null, hasMore: false } })
+        }
+        return Promise.resolve({ data: { items: [makeProduct(809, '商品')], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('store-filter-seller-platform'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByText('当前筛选条件下暂无商品')).toBeInTheDocument()
+
+    // Type keyword (starts 250ms debounce), then clear search & reset toolbar before debounce elapses.
+    fireEvent.change(screen.getByLabelText('搜索商品'), { target: { value: '未发送关键词' } })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100)
+    })
+    fireEvent.click(screen.getByRole('button', { name: '清除搜索词' }))
+    fireEvent.click(screen.getByRole('button', { name: '重置工具栏筛选' }))
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    const queriesSent = productCalls().map((c) => c[1]?.params?.q).filter(Boolean)
+    expect(queriesSent).not.toContain('未发送关键词')
+    expect(screen.getByTestId('store-product-card-809')).toBeInTheDocument()
   })
 })
