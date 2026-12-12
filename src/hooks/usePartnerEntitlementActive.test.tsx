@@ -5,6 +5,7 @@ import type { MerchantPartnerProjection } from '../types/merchandising'
 import {
   MAX_TIMER_DELAY_MS,
   isPartnerEntitlementActive,
+  subscribeExpiry,
   usePartnerEntitlementActive,
 } from './usePartnerEntitlementActive'
 
@@ -176,24 +177,21 @@ describe('usePartnerEntitlementActive (P1-2a)', () => {
     expect(screen.getByTestId('probe')).toHaveTextContent('inactive')
   })
 
-  it('P1-01 subscribeExpiry entry race: clock reaching exact expiry at subscribe entry still expires immediately', () => {
-    const expiry = 1000
-    const times = [999, 1000]
-    let idx = 0
-    vi.spyOn(Date, 'now').mockImplementation(() => {
-      const value = times[Math.min(idx, times.length - 1)]!
-      idx += 1
-      return value
-    })
+  it('P1-01 subscribeExpiry entry race: fires immediately at exact expiry without attaching timers or listeners', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(1000)
+    const onExpire = vi.fn()
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout')
+    const docAddSpy = vi.spyOn(document, 'addEventListener')
+    const winAddSpy = vi.spyOn(window, 'addEventListener')
 
-    render(
-      <Probe
-        partner={{
-          label: '平台合作伙伴',
-          validUntil: new Date(expiry).toISOString(),
-        }}
-      />,
-    )
-    expect(screen.getByTestId('probe')).toHaveTextContent('inactive')
+    const unsubscribe = subscribeExpiry(1000, onExpire)
+
+    expect(onExpire).toHaveBeenCalledTimes(1)
+    expect(setTimeoutSpy).not.toHaveBeenCalled()
+    expect(vi.getTimerCount()).toBe(0)
+    expect(docAddSpy).not.toHaveBeenCalledWith('visibilitychange', expect.any(Function))
+    expect(winAddSpy).not.toHaveBeenCalledWith('pageshow', expect.any(Function))
+    unsubscribe()
   })
 })

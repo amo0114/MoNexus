@@ -63,14 +63,17 @@ LEGACY_PRESETS = {
 @contextmanager
 def export_lock(asset_root: Path):
     asset_root.mkdir(parents=True, exist_ok=True)
-    lock_key = hashlib.sha256(str(asset_root.resolve()).encode("utf-8")).hexdigest()[:16]
-    lock_path = Path(tempfile.gettempdir()) / f"monexus-export-presets-{lock_key}.lock"
-    with lock_path.open("a+", encoding="utf-8") as lock_file:
-        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+    # Lock the shared presets directory descriptor directly: leaves zero lock
+    # files in the repository and works across processes regardless of TMPDIR.
+    dir_fd = os.open(asset_root, os.O_RDONLY)
+    try:
+        fcntl.flock(dir_fd, fcntl.LOCK_EX)
         try:
             yield
         finally:
-            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            fcntl.flock(dir_fd, fcntl.LOCK_UN)
+    finally:
+        os.close(dir_fd)
 
 
 def write_json(path: Path, payload: object) -> None:

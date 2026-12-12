@@ -8,8 +8,11 @@ from __future__ import annotations
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -386,6 +389,61 @@ class ExportProductPresetsTest(unittest.TestCase):
 
         leftovers = [p.name for p in (self.tmp_root / "public" / "assets" / "presets").iterdir() if p.name.startswith(".v4")]
         self.assertEqual(leftovers, [])
+
+    def test_P1_concurrent_processes_with_different_tmpdirs_preserve_all_three_artifacts(self) -> None:
+        self._seed_workspace()
+        src_dir = self._seed_source_pngs(self.tmp_root / "raw_two_proc", list(self.mod.DEFAULT_PRESETS.keys()))
+        tmp_a = self.tmp_root / "tmp_a"
+        tmp_b = self.tmp_root / "tmp_b"
+        tmp_a.mkdir()
+        tmp_b.mkdir()
+
+        runner = (
+            "import importlib.util, pathlib, sys;"
+            "spec = importlib.util.spec_from_file_location('exp', sys.argv[1]);"
+            "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod);"
+            "mod.ROOT = pathlib.Path(sys.argv[2]);"
+            "mod.main(['--source', sys.argv[3], '--version', 'v5', '--model', 'test-model'])"
+        )
+        env_a = {**os.environ, "TMPDIR": str(tmp_a), "PYTHONDONTWRITEBYTECODE": "1"}
+        env_b = {**os.environ, "TMPDIR": str(tmp_b), "PYTHONDONTWRITEBYTECODE": "1"}
+
+        proc_a = subprocess.Popen(
+            [sys.executable, "-B", "-c", runner, str(SCRIPT_PATH), str(self.tmp_root), str(src_dir)],
+            env=env_a,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        proc_b = subprocess.Popen(
+            [sys.executable, "-B", "-c", runner, str(SCRIPT_PATH), str(self.tmp_root), str(src_dir)],
+            env=env_b,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        out_a, err_a = proc_a.communicate(timeout=30)
+        out_b, err_b = proc_b.communicate(timeout=30)
+
+        codes = sorted([proc_a.returncode, proc_b.returncode])
+        self.assertEqual(codes, [0, 1], f"expected one winner and one FileExistsError loser: A=({proc_a.returncode},{err_a}) B=({proc_b.returncode},{err_b})")
+
+        # All three outputs from the winning process must exist and remain completely consistent.
+        v5_dir = self.tmp_root / "public" / "assets" / "presets" / "v5"
+        v5_prov = self.tmp_root / "docs" / "assets" / "product-presets-v5.json"
+        manifest_path = self.tmp_root / "src" / "data" / "productPresets.json"
+        self.assertTrue(v5_dir.is_dir())
+        self.assertEqual(len(list(v5_dir.glob("*.webp"))), 14)
+        self.assertTrue(v5_prov.is_file(), "winning provenance file must not be unlinked by loser")
+        prov_data = json.loads(v5_prov.read_text(encoding="utf-8"))
+        self.assertEqual(prov_data["version"], "v5")
+        self.assertEqual(len(prov_data["presets"]), 14)
+        manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(len(manifest_data), 32)
+        self.assertEqual(manifest_data[0]["url"], "/assets/presets/v5/preset_network_node.webp")
+        # Zero leftover lock or staging artifacts in presets root.
+        hidden = [p.name for p in (self.tmp_root / "public" / "assets" / "presets").iterdir() if p.name.startswith(".")]
+        self.assertEqual(hidden, [])
 
 
 if __name__ == "__main__":
