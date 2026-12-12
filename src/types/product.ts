@@ -17,6 +17,12 @@ export interface ProductSummary {
   stockMode?: string
   /** Server-derived: every active offer delivers instantly. */
   instantDelivery?: boolean
+  /** Number of active SKUs/offers for multi-plan display on storefront cards. */
+  offerCount?: number
+  /** True when active offers span more than one price point ("起"). */
+  hasPriceRange?: boolean
+  /** Up to 2 concise merchant/platform highlights for card decision chips. */
+  highlights?: string[]
   sales: number
   ratingAvg?: number
   ratingCount?: number
