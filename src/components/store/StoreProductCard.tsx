@@ -170,6 +170,7 @@ export default function StoreProductCard({
       : ''
   const showSellerRow = !compact && (isPlatformOwned || hasPartnerMark || Boolean(merchantName))
   const hasAttributeRow = attributeItems.length > 0
+  const cardAccessibleName = disclosure ? `${disclosure.label}，${product.name}` : product.name
 
   return (
     <div
@@ -177,7 +178,7 @@ export default function StoreProductCard({
       onClick={href ? undefined : () => onOpen?.(product)}
       data-testid={`store-product-card-${product.id}`}
       data-seller-tier={sellerTier}
-      aria-label={disclosure ? `${disclosure.label}，${product.name}` : product.name}
+      aria-label={cardAccessibleName}
       className={`relative overflow-hidden group cursor-pointer flex flex-col min-w-0 ${compact ? 'h-full' : 'h-[316px] md:h-[396px]'}
         rounded-[16px] bg-[var(--color-surface)] border border-[var(--color-border)]
         shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[color-mix(in_srgb,var(--color-primary)_30%,var(--color-border))]
@@ -203,23 +204,26 @@ export default function StoreProductCard({
             : '(min-width: 1280px) 25vw, (min-width: 1024px) 33vw, 50vw',
         }}
       >
-        {disclosure && (
-          <div className="absolute top-2 left-2 z-10 flex items-center gap-1.5">
-            <span
-              data-testid={`store-disclosure-${product.id}`}
-              data-kind={disclosure.kind}
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] md:text-[11px] font-semibold text-[var(--color-background)] shadow-sm"
-              style={{ background: disclosure.kind === 'sponsored' ? 'var(--color-primary)' : 'var(--color-cta)' }}
-            >
-              {disclosure.label}
-            </span>
+        {(disclosure || coverBadges.length > 0) && (
+          <div className="absolute top-2 inset-x-2 z-10 flex items-start justify-between gap-1.5 pointer-events-none">
+            {disclosure ? (
+              <span
+                data-testid={`store-disclosure-${product.id}`}
+                data-kind={disclosure.kind}
+                className="store-disclosure-pill shrink-0 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] md:text-[11px] font-semibold shadow-sm"
+              >
+                {disclosure.label}
+              </span>
+            ) : (
+              <span aria-hidden="true" />
+            )}
+            {coverBadges.length > 0 && (
+              <BadgeMark
+                badges={coverBadges}
+                className={`${compact ? '' : 'merch-badge-list--cover'} min-w-0 flex-1 justify-end`.trim()}
+              />
+            )}
           </div>
-        )}
-        {coverBadges.length > 0 && (
-          <BadgeMark
-            badges={coverBadges}
-            className={`${compact ? '' : 'merch-badge-list--cover'} absolute top-2 right-2 z-10 justify-end max-w-[calc(100%-1rem)]`.trim()}
-          />
         )}
         {compact && categoryLabel && (
           <div className="absolute bottom-2 left-2 right-2 md:bottom-2.5 md:left-2.5 md:right-2.5 z-10 flex gap-1.5 md:gap-2 min-w-0">
@@ -239,13 +243,14 @@ export default function StoreProductCard({
 
       {compact ? (
         <div className="p-2.5 md:p-4 flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]">
-          <h3 className="product-text-readable text-[13px] md:text-[15px] font-semibold leading-snug group-hover:text-[var(--color-primary)] transition-colors text-[var(--color-text)] mb-1 line-clamp-2">
+          <h3 className="product-text-readable store-card-title text-[13px] md:text-[15px] font-semibold leading-snug transition-colors text-[var(--color-text)] mb-1 line-clamp-2">
             {href ? (
               <Link
                 to={href}
                 onClick={() => onNavigate?.(product)}
+                aria-label={disclosure ? cardAccessibleName : undefined}
                 data-testid={`store-product-link-${product.id}`}
-                className="after:absolute after:inset-0 after:z-20 after:rounded-[16px] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-[var(--color-primary)]"
+                className="store-card-link after:absolute after:inset-0 after:z-20 after:rounded-[16px] focus-visible:outline-none"
               >
                 {product.name}
               </Link>
@@ -255,13 +260,13 @@ export default function StoreProductCard({
           </h3>
           {hasPartnerMark && (
             <div
-              className={`mb-1.5 flex items-center min-w-0 ${href ? 'relative z-30' : ''}`}
+              className="mb-1.5 flex items-center min-w-0"
               data-testid={`store-seller-identity-${product.id}`}
             >
               <MerchantPartnerMark
                 merchantPartner={product.merchandising?.merchantPartner}
                 active={hasPartnerMark}
-                className="merch-partner--boutique shrink-0"
+                className={`merch-partner--boutique shrink-0 ${href ? 'relative z-30' : ''}`.trim()}
               />
             </div>
           )}
@@ -294,13 +299,14 @@ export default function StoreProductCard({
       ) : (
         <div className="px-2.5 pt-2.5 pb-2.5 md:px-4 md:pt-3 md:pb-3 flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]">
           {/* Title */}
-          <h3 className="product-text-readable shrink-0 text-[14px] leading-[19px] md:text-[16px] md:leading-[22px] font-semibold tracking-[-0.01em] text-[var(--color-text)] group-hover:text-[var(--color-primary)] transition-colors truncate">
+          <h3 className="product-text-readable store-card-title shrink-0 text-[14px] leading-[19px] md:text-[16px] md:leading-[22px] font-semibold tracking-[-0.01em] text-[var(--color-text)] transition-colors truncate">
             {href ? (
               <Link
                 to={href}
                 onClick={() => onNavigate?.(product)}
+                aria-label={disclosure ? cardAccessibleName : undefined}
                 data-testid={`store-product-link-${product.id}`}
-                className="after:absolute after:inset-0 after:z-20 after:rounded-[16px] focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-[var(--color-primary)]"
+                className="store-card-link after:absolute after:inset-0 after:z-20 after:rounded-[16px] focus-visible:outline-none"
               >
                 {product.name}
               </Link>
@@ -322,15 +328,15 @@ export default function StoreProductCard({
                   <span
                     key={item.key}
                     data-testid={item.testId}
-                    className={`inline-flex items-center gap-1 max-[359px]:gap-0.5 text-[11.5px] max-[359px]:text-[10.5px] leading-[16px] md:text-[12.5px] md:leading-[18px] font-normal store-card-muted ${sizingClass}`}
+                    className={`inline-flex items-center gap-1 max-[359px]:gap-0.5 text-[11.5px] max-[359px]:text-[10px] leading-[16px] md:text-[12.5px] md:leading-[18px] font-normal store-card-muted ${sizingClass}`}
                   >
                     {isSecondary && (
-                      <span aria-hidden="true" className="mr-0.5 opacity-45 select-none shrink-0">
+                      <span aria-hidden="true" className="mr-0.5 max-[359px]:mr-0 opacity-45 select-none shrink-0">
                         ·
                       </span>
                     )}
-                    {item.icon === 'zap' && <Zap className="w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted" aria-hidden="true" />}
-                    {item.icon === 'layers' && <Layers className="w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted" aria-hidden="true" />}
+                    {item.icon === 'zap' && <Zap className="w-3 h-3 max-[359px]:w-2.5 max-[359px]:h-2.5 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted" aria-hidden="true" />}
+                    {item.icon === 'layers' && <Layers className={`${isSecondary ? 'max-[359px]:hidden ' : ''}w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted`} aria-hidden="true" />}
                     {item.icon === 'tag' && <Tag className="w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted" aria-hidden="true" />}
                     {item.icon === 'bookmark' && <Bookmark className="w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted" aria-hidden="true" />}
                     <span className={item.fixedWidth ? undefined : 'truncate'}>{item.label}</span>
@@ -340,10 +346,10 @@ export default function StoreProductCard({
             </div>
           )}
 
-          {/* Lightweight seller identity row (no heavy capsules competing with price/urgency) */}
+          {/* Lightweight seller identity row (only the interactive partner trigger sits above the card link) */}
           {showSellerRow && (
             <div
-              className={`mt-1 md:mt-1.5 shrink-0 h-[17px] md:h-[19px] flex flex-nowrap items-center gap-1 md:gap-1.5 min-w-0 ${href ? 'relative z-30' : ''}`}
+              className="mt-1 md:mt-1.5 shrink-0 h-[17px] md:h-[19px] flex flex-nowrap items-center gap-1 md:gap-1.5 min-w-0"
               data-testid={`store-seller-identity-${product.id}`}
             >
               {isPlatformOwned ? (
@@ -359,14 +365,14 @@ export default function StoreProductCard({
                     <MerchantPartnerMark
                       merchantPartner={product.merchandising?.merchantPartner}
                       active={hasPartnerMark}
-                      className="merch-partner--boutique shrink-0"
+                      className={`merch-partner--boutique shrink-0 ${href ? 'relative z-30' : ''}`.trim()}
                     />
                   )}
                 </>
               ) : hasPartnerMark ? (
                 <>
                   {merchantName && (
-                    <span className="text-[11.5px] md:text-[13px] leading-[17px] md:leading-[19px] font-medium store-card-seller truncate min-w-0">
+                    <span className="text-[11.5px] max-[359px]:text-[10.5px] md:text-[13px] leading-[17px] md:leading-[19px] font-medium store-card-seller truncate min-w-[2.25rem]">
                       {merchantName}
                     </span>
                   )}
@@ -376,7 +382,7 @@ export default function StoreProductCard({
                   <MerchantPartnerMark
                     merchantPartner={product.merchandising?.merchantPartner}
                     active={hasPartnerMark}
-                    className="merch-partner--boutique shrink-0"
+                    className={`merch-partner--boutique shrink-0 ${href ? 'relative z-30' : ''}`.trim()}
                   />
                 </>
               ) : (
@@ -406,45 +412,45 @@ export default function StoreProductCard({
             </span>
           </div>
 
-          {/* 2nd visual hierarchy — Deep green price anchor + restrained urgency pill */}
+          {/* 2nd visual hierarchy — Deep green price anchor + restrained urgency pill (strictly <= 2 rows) */}
           <div className="mt-3 md:mt-3.5 shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
-            <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
-              <div className="flex items-baseline gap-0.5 md:gap-1 shrink-0 whitespace-nowrap text-[var(--color-points)]">
-                <span
-                  className="text-[19px] leading-[22px] md:text-[22px] md:leading-[26px] font-bold tracking-tight tabular-nums"
-                  style={{ fontFeatureSettings: '"tnum" 1' }}
-                >
-                  {product.price.toLocaleString('zh-CN')}
-                </span>
-                <span className="product-text-readable text-[11.5px] md:text-[13px] font-medium">
-                  积分{product.hasPriceRange ? '起' : ''}
-                </span>
-              </div>
+            <div className="flex items-baseline gap-0.5 md:gap-1 min-w-0 max-w-full overflow-hidden whitespace-nowrap text-[var(--color-points)]">
+              <span
+                className="truncate text-[19px] leading-[22px] md:text-[22px] md:leading-[26px] font-bold tracking-tight tabular-nums"
+                style={{ fontFeatureSettings: '"tnum" 1' }}
+              >
+                {product.price.toLocaleString('zh-CN')}
+              </span>
+              <span className="shrink-0 product-text-readable text-[11.5px] md:text-[13px] font-medium">
+                积分{product.hasPriceRange ? '起' : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5 min-w-0 max-w-full shrink-0 whitespace-nowrap">
               {hasOriginalPrice && (
-                <span className="text-[10.5px] md:text-[11.5px] leading-tight store-card-muted line-through tabular-nums whitespace-nowrap shrink-0">
+                <span className="text-[10.5px] md:text-[11.5px] leading-tight store-card-muted line-through tabular-nums truncate">
                   {product.originalPrice!.toLocaleString('zh-CN')}
                 </span>
               )}
+              <span
+                data-testid={`store-stock-${product.id}`}
+                data-stock-urgency={isCriticalStock ? 'critical' : isLowStock ? 'low' : 'normal'}
+                className={
+                  isLowStock
+                    ? `inline-flex items-center gap-1 rounded-full px-2 py-[2px] md:px-2.5 md:py-[2px] text-[10.5px] md:text-[11.5px] leading-tight font-semibold shrink-0 whitespace-nowrap tabular-nums store-stock-pill ${
+                        isCriticalStock ? 'store-stock-pill--critical' : ''
+                      }`
+                    : 'text-[11px] md:text-[12px] leading-tight shrink-0 whitespace-nowrap tabular-nums store-card-muted'
+                }
+              >
+                {isLowStock && (
+                  <span
+                    aria-hidden="true"
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--color-danger)] shrink-0"
+                  />
+                )}
+                {stockText}
+              </span>
             </div>
-            <span
-              data-testid={`store-stock-${product.id}`}
-              data-stock-urgency={isCriticalStock ? 'critical' : isLowStock ? 'low' : 'normal'}
-              className={
-                isLowStock
-                  ? `inline-flex items-center gap-1 rounded-full px-2 py-[2px] md:px-2.5 md:py-[2px] text-[10.5px] md:text-[11.5px] leading-tight font-semibold shrink-0 whitespace-nowrap tabular-nums store-stock-pill ${
-                      isCriticalStock ? 'store-stock-pill--critical' : ''
-                    }`
-                  : 'text-[11px] md:text-[12px] leading-tight shrink-0 whitespace-nowrap tabular-nums store-card-muted'
-              }
-            >
-              {isLowStock && (
-                <span
-                  aria-hidden="true"
-                  className="w-1.5 h-1.5 rounded-full bg-[var(--color-danger)] shrink-0"
-                />
-              )}
-              {stockText}
-            </span>
           </div>
         </div>
       )}

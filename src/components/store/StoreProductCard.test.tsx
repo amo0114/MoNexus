@@ -1,11 +1,11 @@
-// StoreProductCard boundary tests (R10 extraction + card density redesign).
+// StoreProductCard boundary tests (R10 extraction + Digital Boutique card redesign).
 //
 // Covers:
 //   1. the `onOpen(product)` contract reached straight from the card root;
 //   2. availability/stock copy derivation (normal & compact, low-stock 1..5, unlimited, Faka, unavailable, unknown);
-//   3. 3-tier seller identity (platform_owned inline badge, active/expiring partner mark outside link, regular merchant);
-//   4. selling-point fallback & deduplication, decision micro-tags (max 2, no false "人工交付" for instantDelivery=false),
-//      rating / "暂无评价" + sales row, and integer price / "积分起" footer.
+//   3. Digital Boutique badge/identity split (平台自营 in body seller row, 平台精选→热卖 on cover, partner mark outside link);
+//   4. concise single attribute row (no organic description noise, editorial publicReason, no false "人工交付"),
+//      accessible disclosure link names, rating | sales row, and <=2-row price/stock footer.
 
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -99,6 +99,9 @@ describe('StoreProductCard', () => {
     expect(sellerRow).toHaveTextContent('同店')
     expect(sellerRow).toHaveTextContent('平台合作伙伴')
     expect(sellerRow).not.toHaveClass('hidden')
+    // Only the interactive partner mark sits above the stretched card link; plain row text/space stays clickable.
+    expect(sellerRow).not.toHaveClass('z-30')
+    expect(screen.getByTestId('merch-partner-mark')).toHaveClass('z-30')
   })
 
   it('compact cards keep the real link, .store-card-chip, and availability text while dropping seller row and rating', () => {
@@ -381,6 +384,42 @@ describe('StoreProductCard', () => {
     expect(chips.children[1]).toHaveClass('shrink-0', 'whitespace-nowrap')
     expect(chips).toHaveTextContent('自动秒发')
     expect(chips).toHaveTextContent('3 款规格')
+  })
+
+  it('exposes disclosure on the stretched link accessible name and shares one top overlay container with cover badges', () => {
+    render(
+      <MemoryRouter>
+        <StoreProductCard
+          product={makeProduct({
+            id: 95,
+            name: '组合披露商品',
+            price: 19999,
+            originalPrice: 29999,
+            hasPriceRange: true,
+            stock: 2,
+            availability: { status: 'available' },
+            merchandising: {
+              platformOwned: true,
+              platformPick: { label: '平台精选', publicReason: null },
+              hot: { label: '热卖' },
+              merchantPartner: null,
+            },
+          })}
+          href="/product/95"
+          disclosure={{ kind: 'sponsored', label: '推广' }}
+        />
+      </MemoryRouter>,
+    )
+
+    const link = screen.getByRole('link', { name: '推广，组合披露商品' })
+    expect(link).toHaveAttribute('href', '/product/95')
+    expect(link).toHaveClass('store-card-link')
+
+    const disclosure = screen.getByTestId('store-disclosure-95')
+    const badgeList = screen.getByRole('list', { name: '商品标识' })
+    expect(disclosure.parentElement).toBe(badgeList.parentElement)
+    expect(disclosure).toHaveClass('shrink-0')
+    expect(badgeList).toHaveClass('flex-1', 'min-w-0')
   })
 })
 

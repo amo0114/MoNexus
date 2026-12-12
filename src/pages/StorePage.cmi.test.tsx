@@ -12,11 +12,12 @@
  *    category/merchandising renders name + legacy type without a badge strip
  *    (aria-label=商品标识) or merch-partner-mark — rolling compatibility
  *    must not crash.
- * C. On the store home ('全部') the public sponsored/editorial shelves hydrate
+ * C. On the store home ('全部') the public sponsored/editorial candidates hydrate
  *    their own products (one aggregate response) independently of the organic
  *    /products cursor; the organic card mounts its merchandising projection
- *    (badge strip order platform_owned/platform_pick/hot, merchant-partner
- *    mark); shelf products never appear as organic store cards.
+ *    (cover badge strip order platform_pick/hot, body platform_owned seller row,
+ *    merchant-partner mark); sponsored/editorial cards render disclosure on both
+ *    card and stretched link accessible names.
  * D. A store search query suppresses both public shelves — only the organic
  *    /products path is hit (params.q), no /products/sponsored|/editorial.
  */
@@ -372,11 +373,13 @@ describe('StorePage CMI — step 2 (T-CMI-002)', () => {
     const spDisclosure = within(sponsoredCard).getByTestId('store-disclosure-2')
     expect(spDisclosure.textContent).toBe('推广')
     expect(sponsoredCard.getAttribute('aria-label')).toBe('推广，赞助商品B')
+    expect(within(sponsoredCard).getByRole('link', { name: '推广，赞助商品B' })).toHaveAttribute('href', '/product/2')
 
     const editorialCard = await screen.findByTestId('store-product-card-3', {}, { timeout: 3000 })
     const edDisclosure = within(editorialCard).getByTestId('store-disclosure-3')
     expect(edDisclosure.textContent).toBe('精选')
     expect(editorialCard.getAttribute('aria-label')).toBe('精选，精选商品C')
+    expect(within(editorialCard).getByRole('link', { name: '精选，精选商品C' })).toHaveAttribute('href', '/product/3')
     await within(editorialCard).findByText('编辑精选理由', {}, { timeout: 3000 })
 
     // No standalone shelves render anymore.
