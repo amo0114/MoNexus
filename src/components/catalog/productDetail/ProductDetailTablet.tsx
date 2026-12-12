@@ -1,7 +1,8 @@
 import { forwardRef, type ReactNode, type Ref } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowLeft, Building2, Check, ChevronRight, FileText, Headphones, Store, Zap } from 'lucide-react'
-import MerchantPartnerMark, { isPartnerEntitlementActive } from '../../merchandising/MerchantPartnerMark'
+import MerchantPartnerMark from '../../merchandising/MerchantPartnerMark'
+import { usePartnerEntitlementActive } from '../../../hooks/usePartnerEntitlementActive'
 import PointCoin from '../../ui/PointCoin'
 import type { ProductDetail as Product } from '../../../types/product'
 import type { ProductTemplateDefinition } from '../../../types/catalog'
@@ -114,6 +115,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
     },
     inflowCardRef,
   ) {
+    const partnerActive = usePartnerEntitlementActive(product.merchant ? product.merchandising?.merchantPartner : null)
     return (
       <>
         {/* Top Bar: Back, Favorite & Share */}
@@ -163,8 +165,11 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                   <span className="shrink-0">· 进店</span>
                   <ChevronRight className="w-3 h-3 shrink-0" />
                 </Link>
-                {isPartnerEntitlementActive(product.merchandising?.merchantPartner) && (
-                  <MerchantPartnerMark merchantPartner={product.merchandising?.merchantPartner} />
+                {partnerActive && (
+                  <MerchantPartnerMark
+                    merchantPartner={product.merchandising?.merchantPartner}
+                    active={partnerActive}
+                  />
                 )}
               </>
             ) : (

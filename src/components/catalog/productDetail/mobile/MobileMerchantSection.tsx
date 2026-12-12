@@ -3,7 +3,8 @@ import { Building2, Headphones, Star } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../../types/product'
 import { formatPositiveRate } from '../../../../domain/reviews'
 import Logo from '../../../ui/Logo'
-import MerchantPartnerMark, { isPartnerEntitlementActive } from '../../../merchandising/MerchantPartnerMark'
+import MerchantPartnerMark from '../../../merchandising/MerchantPartnerMark'
+import { usePartnerEntitlementActive } from '../../../../hooks/usePartnerEntitlementActive'
 import { POLICY_NOTE, productAssurances } from '../productDetailContent'
 
 type Offer = NonNullable<Product['offers']>[number]
@@ -34,7 +35,8 @@ export default function MobileMerchantSection({
 }: MobileMerchantSectionProps) {
   // Platform products have no shop.
   const isPlatformOwned = Boolean(product.merchandising?.platformOwned || !product.merchant)
-  const showPartnerMark = !isPlatformOwned && isPartnerEntitlementActive(product.merchandising?.merchantPartner)
+  const partnerActive = usePartnerEntitlementActive(isPlatformOwned ? null : product.merchandising?.merchantPartner)
+  const showPartnerMark = !isPlatformOwned && partnerActive
   const shopHref = product.merchant ? `/shops/${product.merchant.id}` : undefined
 
   return (
@@ -64,7 +66,10 @@ export default function MobileMerchantSection({
                 </span>
               )}
               {showPartnerMark && (
-                <MerchantPartnerMark merchantPartner={product.merchandising?.merchantPartner} />
+                <MerchantPartnerMark
+                  merchantPartner={product.merchandising?.merchantPartner}
+                  active={partnerActive}
+                />
               )}
             </div>
             <p className="pm-merchant-sub">{primaryTitle}</p>

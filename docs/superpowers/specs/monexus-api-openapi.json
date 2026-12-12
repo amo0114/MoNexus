@@ -10557,6 +10557,23 @@
           "assurance": {
             "type": "object",
             "nullable": true
+          },
+          "instantDelivery": {
+            "type": "boolean"
+          },
+          "offerCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hasPriceRange": {
+            "type": "boolean"
+          },
+          "highlights": {
+            "type": "array",
+            "maxItems": 2,
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

@@ -66,6 +66,143 @@
   color: var(--color-danger, #ef4444);
 }
 
+/* Body-inline badge strip for StoreProductCard seller identity row:
+ * clear 3-tier hierarchy without heavy card-cover clutter:
+ * - platform_owned: sleek solid primary pill (Tier 1 authoritative anchor)
+ * - hot / platform_pick: vibrant borderless warm micro-pills with softly filled icons
+ * Wraps cleanly onto 2 compact lines when all 3 badges appear on 320px/375px cards
+ * so no badge text is ever clipped. All 4 themes stay >=4.5:1 WCAG AA. */
+.merch-badge-list--inline {
+  flex-wrap: wrap;
+  row-gap: 0.1875rem;
+  column-gap: 0.1875rem;
+  min-width: 0;
+}
+
+.merch-badge-list--inline .merch-badge {
+  min-height: 1.0625rem;
+  padding: 0.0625rem 0.3125rem;
+  gap: 0.125rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill, 9999px);
+  font-size: 0.625rem;
+  font-weight: 600;
+  line-height: 1.15;
+  letter-spacing: 0;
+  box-shadow: none;
+}
+
+.merch-badge-list--inline .merch-badge-icon {
+  width: 0.625rem;
+  height: 0.625rem;
+}
+
+@media (min-width: 360px) {
+  .merch-badge-list--inline {
+    column-gap: 0.25rem;
+  }
+
+  .merch-badge-list--inline .merch-badge {
+    min-height: 1.1875rem;
+    padding: 0.0625rem 0.4375rem;
+    gap: 0.1875rem;
+    font-size: 0.6875rem;
+    letter-spacing: 0.01em;
+  }
+
+  .merch-badge-list--inline .merch-badge-icon {
+    width: 0.71875rem;
+    height: 0.71875rem;
+  }
+}
+
+.merch-badge-list--inline .merch-badge[data-badge='platform_owned'] {
+  background: var(--color-primary-hover, #4f46e5);
+  border-color: transparent;
+  color: var(--color-on-primary, #ffffff);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+
+.dark .merch-badge-list--inline .merch-badge[data-badge='platform_owned'],
+:root[data-theme='dark'] .merch-badge-list--inline .merch-badge[data-badge='platform_owned'],
+:root[data-theme='soft'] .merch-badge-list--inline .merch-badge[data-badge='platform_owned'],
+:root[data-theme='ink'] .merch-badge-list--inline .merch-badge[data-badge='platform_owned'] {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.merch-badge-list--inline .merch-badge[data-badge='hot'] {
+  background: color-mix(in srgb, var(--color-danger, #ef4444) 12%, var(--color-surface));
+  border-color: transparent;
+  color: var(--color-danger-text, #b91c1c);
+}
+
+.merch-badge-list--inline .merch-badge[data-badge='hot'] .merch-badge-icon {
+  fill: color-mix(in srgb, currentColor 24%, transparent);
+}
+
+.merch-badge-list--inline .merch-badge[data-badge='platform_pick'] {
+  background: color-mix(in srgb, var(--color-warning, #f59e0b) 16%, var(--color-surface));
+  border-color: transparent;
+  color: var(--color-warning-text, #78350f);
+}
+
+.merch-badge-list--inline .merch-badge[data-badge='platform_pick'] .merch-badge-icon {
+  fill: color-mix(in srgb, currentColor 22%, transparent);
+}
+
+@media (min-width: 768px) {
+  .merch-badge-list--inline {
+    row-gap: 0.25rem;
+    column-gap: 0.3125rem;
+  }
+
+  .merch-badge-list--inline .merch-badge {
+    min-height: 1.25rem;
+    padding: 0.125rem 0.5rem;
+    gap: 0.25rem;
+    font-size: 0.71875rem;
+  }
+
+  .merch-badge-list--inline .merch-badge-icon {
+    width: 0.75rem;
+    height: 0.75rem;
+  }
+}
+
+/* Low-stock scarcity pill in StoreProductCard footer — AA-verified across all 4 themes,
+ * including soft theme where --color-toast-error (#B91C1C) provides safe headroom >5:1. */
+.store-stock-pill {
+  background: color-mix(in srgb, var(--color-danger, #ef4444) 10%, var(--color-surface));
+  color: var(--color-danger-text, #b91c1c);
+}
+
+.store-stock-pill--critical {
+  background: color-mix(in srgb, var(--color-danger, #ef4444) 14%, var(--color-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-danger, #ef4444) 28%, transparent);
+}
+
+:root[data-theme='soft'] .store-stock-pill {
+  background: color-mix(in srgb, var(--color-danger, #ff7b6b) 9%, var(--color-surface));
+  color: var(--color-toast-error, #b91c1c);
+}
+
+:root[data-theme='soft'] .store-stock-pill--critical {
+  background: color-mix(in srgb, var(--color-danger, #ff7b6b) 13%, var(--color-surface));
+  color: var(--color-toast-error, #b91c1c);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-toast-error, #b91c1c) 26%, transparent);
+}
+
+/* Muted copy inside StoreProductCard: keeps soft theme secondary text >= 4.5:1 AA
+ * on #FFFEFB card surfaces (raw --color-text-muted #A07050 is 4.22:1). */
+.store-card-muted {
+  color: var(--color-text-muted);
+}
+
+:root[data-theme='soft'] .store-card-muted {
+  color: color-mix(in srgb, var(--color-text-muted, #a07050) 70%, var(--color-text, #5d3a1f));
+}
+
 /* ---------- Shelf primitives (Sponsored / Editorial) ---------- */
 .merch-shelf {
   display: flex;
@@ -166,16 +303,41 @@
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
-  padding: 0.125rem 0.4375rem;
-  border: 1px solid var(--color-primary-border-subtle, var(--color-border));
+  padding: 0.125rem 0.5rem;
+  border: 1px solid color-mix(in srgb, var(--color-info, #2563eb) 24%, transparent);
   border-radius: var(--radius-pill, 9999px);
-  background: var(--color-primary-tint, var(--color-surface));
-  color: var(--color-text);
+  background: color-mix(in srgb, var(--color-info, #2563eb) 10%, var(--color-surface));
+  color: var(--color-toast-info, #1d4ed8);
   font-size: 0.6875rem;
-  font-weight: 700;
+  font-weight: 600;
   line-height: 1.25;
+  letter-spacing: 0.01em;
   white-space: nowrap;
   cursor: help;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.merch-partner-trigger:hover {
+  background: color-mix(in srgb, var(--color-info, #2563eb) 14%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-info, #2563eb) 32%, transparent);
+}
+
+:root[data-theme='ink'] .merch-partner-trigger {
+  background: color-mix(in srgb, var(--color-info, #2c6e8a) 9%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-info, #2c6e8a) 22%, transparent);
+  color: color-mix(in srgb, var(--color-toast-info, #2c6e8a) 84%, var(--color-text, #22262c));
+}
+
+:root[data-theme='ink'] .merch-partner-trigger:hover {
+  background: color-mix(in srgb, var(--color-info, #2c6e8a) 13%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-info, #2c6e8a) 30%, transparent);
+}
+
+.dark .merch-partner-trigger,
+:root[data-theme='dark'] .merch-partner-trigger {
+  background: color-mix(in srgb, var(--color-info, #60a5fa) 15%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-info, #60a5fa) 28%, transparent);
+  color: var(--color-toast-info, #60a5fa);
 }
 
 .merch-partner-trigger:focus-visible {

@@ -25,7 +25,11 @@ import {
   type FeedOutputItem,
   type SponsoredFeedCandidate,
 } from '../components/merchandising/storeFeed'
-import { isPartnerEntitlementActive } from '../components/merchandising/MerchantPartnerMark'
+import {
+  isPartnerEntitlementActive,
+  parsePartnerExpiry,
+  subscribeExpiry,
+} from '../hooks/usePartnerEntitlementActive'
 import CategorySlidingNav from '../components/catalog/CategorySlidingNav'
 import FluidOrb from '../components/ui/FluidOrb'
 import BackToTop from '../components/BackToTop'
@@ -81,7 +85,7 @@ function isLiveEntitlementScope(scope: StoreSellerScope | undefined): boolean {
 // 2-column compact grid; ≥768px keeps the original roomy card. The
 // virtual scroller needs uniform row height, hence fixed buckets
 // instead of per-card measurement.
-// Keep in sync with ProductCard media (h-32/md:h-44) + content block.
+// Keep in sync with StoreProductCard media (h-[118px] / md:h-[184px]) + content block.
 const CARD_HEIGHT_DESKTOP = 388
 const CARD_HEIGHT_MOBILE = 296
 const GRID_GAP_DESKTOP = 24
@@ -188,22 +192,19 @@ export default function StorePage() {
     ...DEFAULT_LIST_OPTIONS,
     ...(initialCacheRef.current?.listOptions ?? {}),
   })
+  const restoreLiveScope = Boolean(
+    initialCacheRef.current
+    && isLiveEntitlementScope(initialListOptionsRef.current.sellerScope),
+  )
   const initialFeedItemsRef = useRef<FeedOutputItem<Product>[]>((() => {
     const cached = initialCacheRef.current
     if (!cached?.feedItems.length) return []
-    if (initialListOptionsRef.current.sellerScope !== 'partner') return cached.feedItems
-    // Fail-closed on expired partner entitlements before the live revalidation arrives.
-    return cached.feedItems.filter(
-      item => item.kind !== 'organic' || isPartnerEntitlementActive(item.product.merchandising?.merchantPartner),
-    )
+    // Partner/merchant scopes restore the filter and scroll intent, but wait
+    // for live revalidation before showing items so revoked or expired seller
+    // memberships never flash or linger if revalidation fails.
+    if (restoreLiveScope) return []
+    return cached.feedItems
   })())
-  const needsLiveScopeRevalidationRef = useRef<boolean>(
-    Boolean(
-      initialCacheRef.current
-      && initialFeedItemsRef.current.length > 0
-      && isLiveEntitlementScope(initialListOptionsRef.current.sellerScope),
-    ),
-  )
   // Restored with the cached feed so returning from a detail page keeps the same result set.
   const [listOptions, setListOptions] = useState<StoreListOptions>(() => initialListOptionsRef.current)
   // 积分可兑 needs a signed-in balance; the server ignores it for guests anyway.
@@ -224,14 +225,20 @@ export default function StorePage() {
         ? Number(window.sessionStorage.getItem('monexus:restore-product-id')) || null
         : null),
   )
+  const initialCachedQueryKey = initialCacheRef.current
+    ? getProductQueryKey(
+        initialCacheRef.current.category,
+        initialCacheRef.current.searchQuery,
+        isLoggedIn ? initialListOptionsRef.current : { ...initialListOptionsRef.current, affordable: false },
+        initialCacheRef.current.identityKey,
+      )
+    : null
+  const pendingLiveRestoreQueryKeyRef = useRef<string | null>(
+    restoreLiveScope ? initialCachedQueryKey : null,
+  )
   const hydratedQueryKeyRef = useRef<string | null>(
-    initialCacheRef.current && initialFeedItemsRef.current.length > 0
-      ? getProductQueryKey(
-          initialCacheRef.current.category,
-          initialCacheRef.current.searchQuery,
-          initialListOptionsRef.current,
-          initialCacheRef.current.identityKey,
-        )
+    !restoreLiveScope && initialCacheRef.current && initialFeedItemsRef.current.length > 0
+      ? initialCachedQueryKey
       : null,
   )
 
@@ -247,12 +254,23 @@ export default function StorePage() {
   const [initialLoadError, setInitialLoadError] = useState<string | null>(null)
   const [appendError, setAppendError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
+  const lastReloadKeyRef = useRef(0)
+  const autoExpiredRefreshRef = useRef<Set<string>>(new Set())
+  const filteredExpiredPartnerCountRef = useRef(0)
   // Live-entitlement scopes drop the cached cursor until revalidation returns a fresh cursor.
   const [nextCursor, setNextCursor] = useState<string | null>(() =>
-    needsLiveScopeRevalidationRef.current ? null : (initialCacheRef.current?.nextCursor ?? null),
+    restoreLiveScope ? null : (initialCacheRef.current?.nextCursor ?? null),
   )
   const [hasMore, setHasMore] = useState(() =>
-    needsLiveScopeRevalidationRef.current ? false : (initialCacheRef.current?.hasMore ?? false),
+    restoreLiveScope ? false : (initialCacheRef.current?.hasMore ?? false),
+  )
+  // Binds `nextCursor` to the exact queryKey that produced it so the prefetch
+  // effect cannot fire an append with the previous query's cursor during a
+  // filter switch before state resets commit.
+  const cursorQueryKeyRef = useRef<string | null>(
+    !restoreLiveScope && initialCacheRef.current?.nextCursor
+      ? hydratedQueryKeyRef.current
+      : null,
   )
   const [loadingMore, setLoadingMore] = useState(false)
   const [gridWidth, setGridWidth] = useState(0)
@@ -319,8 +337,14 @@ export default function StorePage() {
     candidatesSettledRef.current = false
     restoreScrollRef.current = null
     restoreProductIdRef.current = null
+    pendingLiveRestoreQueryKeyRef.current = null
     hydratedQueryKeyRef.current = null
+    cursorQueryKeyRef.current = null
     failedCursorRef.current = null
+    autoExpiredRefreshRef.current.clear()
+    filteredExpiredPartnerCountRef.current = 0
+    setInitialLoadError(null)
+    setAppendError(null)
     setListOptions(prev => ({ ...prev, affordable: false }))
   }
   // A cached pre-Catalog session may still hold a legacy label. Once the
@@ -378,6 +402,9 @@ export default function StorePage() {
    */
   const recoverFromExpiredCursor = useCallback(() => {
     organicEpochRef.current += 1
+    setLoading(true)
+    setInitialLoadError(null)
+    setAppendError(null)
     setNextCursor(null)
     setHasMore(false)
     setFeedItems([])
@@ -385,6 +412,7 @@ export default function StorePage() {
     page1OrganicRef.current = null
     composedRef.current = false
     hydratedQueryKeyRef.current = null
+    cursorQueryKeyRef.current = null
     restoreScrollRef.current = null
     restoreProductIdRef.current = null
     // Candidates are audience/query scoped, not run scoped, so they are kept and
@@ -393,6 +421,7 @@ export default function StorePage() {
     candidatesSettledRef.current = true
     // The paused cursor belonged to the dead run; a fresh page 1 will issue new ones.
     failedCursorRef.current = null
+    filteredExpiredPartnerCountRef.current = 0
   }, [])
 
   const fetchProducts = useCallback(async (
@@ -400,7 +429,6 @@ export default function StorePage() {
     append: boolean,
     queryKey = getProductQueryKey(category, searchQuery, effectiveListOptions),
     recoveryAttempt = 0,
-    replaceExisting = false,
   ) => {
     // Stale-response guard: a category/search switch while a list request is
     // in flight must never land old-filter results (AC-CAT-017).
@@ -422,24 +450,70 @@ export default function StorePage() {
       if (effectiveListOptions.affordable) params.affordable = true
       const data = await listStoreProducts(params, signal)
       if (signal?.aborted || epoch !== organicEpochRef.current) return
+      const activeItems = effectiveListOptions.sellerScope === 'partner'
+        ? data.items.filter((item) => isPartnerEntitlementActive(item.merchandising?.merchantPartner))
+        : data.items
+      if (effectiveListOptions.sellerScope === 'partner') {
+        const droppedExpired = data.items.length - activeItems.length
+        if (droppedExpired > 0) {
+          filteredExpiredPartnerCountRef.current += droppedExpired
+        }
+      }
+      const hasAnyVisibleAfterResponse = append
+        ? seenRef.current.size > 0 || activeItems.length > 0
+        : activeItems.length > 0
+      const allPartnerItemsExpired =
+        effectiveListOptions.sellerScope === 'partner'
+        && !data.hasMore
+        && !hasAnyVisibleAfterResponse
+        && filteredExpiredPartnerCountRef.current > 0
+      if (allPartnerItemsExpired) {
+        hydratedQueryKeyRef.current = null
+        cursorQueryKeyRef.current = null
+        seenRef.current = new Set()
+        composedRef.current = false
+        page1OrganicRef.current = null
+        setFeedItems([])
+        setNextCursor(null)
+        setHasMore(false)
+        setAppendError(null)
+        setInitialLoadError('请重试以获取最新的卖家商品。')
+        return
+      }
       // A successful fetch clears any pause recorded for this cursor.
       failedCursorRef.current = null
       if (!append) setInitialLoadError(null)
       setAppendError(null)
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
+      cursorQueryKeyRef.current = data.hasMore && data.nextCursor ? queryKey : null
       if (!append) {
-        if (replaceExisting) {
-          seenRef.current = new Set()
-          composedRef.current = false
-          candidatesSettledRef.current = true
+        if (pendingLiveRestoreQueryKeyRef.current === queryKey) {
+          if (activeItems.length > 0) {
+            pendingLiveRestoreQueryKeyRef.current = null
+          } else if (!data.hasMore) {
+            pendingLiveRestoreQueryKeyRef.current = null
+            restoreScrollRef.current = null
+            restoreProductIdRef.current = null
+          }
         }
         // First page commits immediately with whichever candidates are ready.
-        hydratedQueryKeyRef.current = queryKey
-        page1OrganicRef.current = data.items
+        // Do not mark malformed pagination (hasMore=true, nextCursor=null) as
+        // hydrated so a manual retry can refetch page 1.
+        hydratedQueryKeyRef.current = data.hasMore && !data.nextCursor ? null : queryKey
+        page1OrganicRef.current = activeItems
         maybeComposePage1()
       } else {
-        appendOrganicPage(data.items)
+        if (pendingLiveRestoreQueryKeyRef.current === queryKey) {
+          if (activeItems.length > 0) {
+            pendingLiveRestoreQueryKeyRef.current = null
+          } else if (!data.hasMore && seenRef.current.size === 0) {
+            pendingLiveRestoreQueryKeyRef.current = null
+            restoreScrollRef.current = null
+            restoreProductIdRef.current = null
+          }
+        }
+        appendOrganicPage(activeItems)
       }
     } catch (error) {
       if (signal?.aborted || epoch !== organicEpochRef.current) return
@@ -462,6 +536,14 @@ export default function StorePage() {
       const message = getApiErrorMessage(error, '商品加载失败，请稍后重试')
       showToast('商品加载失败', 'error')
       if (!append) {
+        hydratedQueryKeyRef.current = null
+        cursorQueryKeyRef.current = null
+        seenRef.current = new Set()
+        composedRef.current = false
+        page1OrganicRef.current = null
+        setFeedItems([])
+        setNextCursor(null)
+        setHasMore(false)
         setInitialLoadError(message)
       } else {
         setAppendError(message)
@@ -543,6 +625,11 @@ export default function StorePage() {
     const queryKey = getProductQueryKey(category, searchQuery, effectiveListOptions, identityKey)
     if (waitingForCategory) return
 
+    if (reloadKey !== lastReloadKeyRef.current) {
+      lastReloadKeyRef.current = reloadKey
+      hydratedQueryKeyRef.current = null
+    }
+
     const previous = scheduledQueryRef.current
     const debounceSearch = previous != null && previous.category === category
       && previous.identityKey === identityKey && previous.searchQuery !== searchQuery
@@ -555,15 +642,6 @@ export default function StorePage() {
       setLoading(false)
       setLoadingMore(false)
       loadingMoreRef.current = false
-      if (isLiveEntitlementScope(effectiveListOptions.sellerScope) && needsLiveScopeRevalidationRef.current) {
-        // Returning from detail to partner/merchant scope: keep the active filter
-        // and scroll-restore intent while revalidating live membership & cursor.
-        void Promise.resolve().then(() => {
-          if (controller.signal.aborted) return
-          needsLiveScopeRevalidationRef.current = false
-          return fetchProducts(null, false, queryKey, 0, true)
-        })
-      }
       return () => {
         controller.abort()
         organicEpochRef.current += 1
@@ -571,10 +649,15 @@ export default function StorePage() {
     }
     // 搜索词 / 分类 / audience 变化：重置列表、游标与滚动缓存（AC-CAT-017）。
     // 递增 epoch 使任何在途旧列表响应失效（stale-response guard）。
+    const preservingLiveRestore = pendingLiveRestoreQueryKeyRef.current === queryKey
+    if (!preservingLiveRestore) {
+      pendingLiveRestoreQueryKeyRef.current = null
+    }
     organicEpochRef.current += 1
     const controller = new AbortController()
     organicControllerRef.current = controller
     hydratedQueryKeyRef.current = null
+    cursorQueryKeyRef.current = null
     setInitialLoadError(null)
     setAppendError(null)
     setLoading(true)
@@ -590,16 +673,19 @@ export default function StorePage() {
     // reset it here — doing so after the candidate effect's synchronous search
     // settle would block the first-page compose.
     composedRef.current = false
-    restoreScrollRef.current = null
-    restoreProductIdRef.current = null
     // New query/category: any paused cursor belongs to the previous result set.
     failedCursorRef.current = null
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.removeItem('monexus:restore-store-scroll')
-      window.sessionStorage.removeItem('monexus:restore-product-id')
-      window.sessionStorage.removeItem('monexus:restore-scroll-y')
+    filteredExpiredPartnerCountRef.current = 0
+    if (!preservingLiveRestore) {
+      restoreScrollRef.current = null
+      restoreProductIdRef.current = null
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.removeItem('monexus:restore-store-scroll')
+        window.sessionStorage.removeItem('monexus:restore-product-id')
+        window.sessionStorage.removeItem('monexus:restore-scroll-y')
+      }
+      window.scrollTo?.({ top: 0, behavior: 'instant' })
     }
-    window.scrollTo?.({ top: 0, behavior: 'instant' })
     const start = () => {
       if (pendingSearchRef.current) clearTimeout(pendingSearchRef.current.timer)
       pendingSearchRef.current = null
@@ -638,14 +724,16 @@ export default function StorePage() {
    * must respect a cursor paused by a previous failure.
    */
   const loadMore = useCallback((manual = false) => {
+    const currentQueryKey = getProductQueryKey(category, searchQuery, effectiveListOptions, identityKey)
     if (loadingMoreRef.current || loadingMore || loading || !hasMore || !nextCursor) return
+    if (cursorQueryKeyRef.current !== currentQueryKey) return
     if (!manual && failedCursorRef.current === nextCursor) return
     failedCursorRef.current = null
     setAppendError(null)
     loadingMoreRef.current = true
     setLoadingMore(true)
-    fetchProducts(nextCursor, true)
-  }, [fetchProducts, hasMore, loading, loadingMore, nextCursor])
+    fetchProducts(nextCursor, true, currentQueryKey)
+  }, [category, effectiveListOptions, fetchProducts, hasMore, identityKey, loading, loadingMore, nextCursor, searchQuery])
 
   useEffect(() => {
     const target = loadMoreRef.current
@@ -809,8 +897,22 @@ export default function StorePage() {
       }
 
       const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+      const hasRetryableCursor = hasMore && nextCursor !== null
+      const needsMorePagesForTarget =
+        maxScrollY < calculatedTargetY
+        || (
+          targetProductId != null
+          && (targetScrollY == null || targetScrollY === 0)
+          && !feedItems.some((it) => it.productId === targetProductId)
+        )
+      if (needsMorePagesForTarget && (loadingMore || hasRetryableCursor)) {
+        // Pause attempt budget while more pages remain reachable (either in
+        // flight or awaiting a manual retry after an append failure) so the
+        // restore target is never truncated or dropped before pagination ends.
+        if (!loadingMore && !appendError && hasRetryableCursor) loadMore()
+        return
+      }
       if (maxScrollY < calculatedTargetY && attempts < 15) {
-        if (hasMore) loadMore()
         attempts += 1
         frame = window.requestAnimationFrame(restore)
         return
@@ -868,7 +970,7 @@ export default function StorePage() {
       cancelled = true
       if (frame) window.cancelAnimationFrame(frame)
     }
-  }, [hasMore, loadMore, loading, feedItems.length, columnCount, rowStride])
+  }, [appendError, columnCount, feedItems, hasMore, loadMore, loading, loadingMore, nextCursor, rowStride])
 
   function openDetail(product: Product) {
     const currentY = window.scrollY || window.pageYOffset || 0
@@ -908,6 +1010,16 @@ export default function StorePage() {
     setListOptions(DEFAULT_LIST_OPTIONS)
   }
 
+  function clearAllStoreFilters() {
+    if (pendingSearchRef.current) {
+      clearTimeout(pendingSearchRef.current.timer)
+      pendingSearchRef.current = null
+    }
+    setListOptions(DEFAULT_LIST_OPTIONS)
+    setSearchQuery('')
+    setCategory('全部')
+  }
+
   function toggleListOption(key: 'inStock' | 'instant' | 'affordable') {
     setListOptions(prev => ({ ...prev, [key]: !prev[key] }))
   }
@@ -922,10 +1034,84 @@ export default function StorePage() {
     ? rowCount * cardHeight + (rowCount - 1) * gridGap
     : 0
 
+  // P1-2c: while staying on the partner scope, schedule one page-level refresh
+  // at the earliest partner entitlement expiry (including any item that crossed
+  // expiry between response/render and passive effect commit) without looping.
+  const earliestPartnerExpiry = useMemo(() => {
+    if (effectiveListOptions.sellerScope !== 'partner' || loading || initialLoadError) return null
+    let earliest: number | null = null
+    for (const item of feedItems) {
+      const expiry = parsePartnerExpiry(item.product.merchandising?.merchantPartner)
+      if (expiry !== null && (earliest === null || expiry < earliest)) {
+        earliest = expiry
+      }
+    }
+    return earliest
+  }, [effectiveListOptions.sellerScope, feedItems, initialLoadError, loading])
+
+  useEffect(() => {
+    if (effectiveListOptions.sellerScope !== 'partner' || earliestPartnerExpiry === null) return
+    const queryKey = getProductQueryKey(category, searchQuery, effectiveListOptions, identityKey)
+    const refreshKey = `${queryKey}::${earliestPartnerExpiry}`
+    if (autoExpiredRefreshRef.current.has(refreshKey)) return
+    const triggerRefresh = () => {
+      if (autoExpiredRefreshRef.current.has(refreshKey)) return
+      autoExpiredRefreshRef.current.add(refreshKey)
+      hydratedQueryKeyRef.current = null
+      cursorQueryKeyRef.current = null
+      failedCursorRef.current = null
+      setFeedItems((prev) =>
+        prev.filter((item) => isPartnerEntitlementActive(item.product.merchandising?.merchantPartner)),
+      )
+      setNextCursor(null)
+      setHasMore(false)
+      setReloadKey((k) => k + 1)
+    }
+    return subscribeExpiry(earliestPartnerExpiry, triggerRefresh)
+  }, [category, earliestPartnerExpiry, effectiveListOptions, identityKey, searchQuery])
+
   useEffect(() => {
     const prefetchStartIndex = Math.max(0, feedItems.length - columnCount * PREFETCH_ROWS)
     if (visibleEndIndex >= prefetchStartIndex) loadMore()
   }, [columnCount, loadMore, feedItems.length, visibleEndIndex])
+
+  const isFeedEmpty = feedItems.length === 0
+  const hasPendingPage = hasMore && nextCursor !== null
+  const malformedPagination = isFeedEmpty && hasMore && nextCursor === null && !loading
+  const emptyAppendFailed = isFeedEmpty && hasPendingPage && Boolean(appendError)
+  const waitingForNextVisiblePage = isFeedEmpty && hasPendingPage && !appendError
+  const hasAnyStoreCondition = listFiltered || Boolean(searchQuery) || category !== '全部'
+  const sellerScopeEmptySpotIcon = effectiveListOptions.sellerScope === 'platform'
+    ? 'seller-platform'
+    : effectiveListOptions.sellerScope === 'partner'
+      ? 'seller-partner'
+      : effectiveListOptions.sellerScope === 'merchant'
+        ? 'merchant-shop'
+        : 'empty-search'
+
+  const skeletonGrid = (
+    // P2-3：骨架与最终网格同几何（列数/gap/卡高）且共享同一 pt-2
+    // 起点容器——加载完成零跳动（R2）
+    <div className="pt-2">
+      <div className="grid" style={{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`, gap: gridGap }} role="status" aria-label="加载中">
+        {Array.from({ length: columnCount * 2 }).map((_, i) => (
+          <div key={i} className="card p-0 overflow-hidden rounded-[14px] max-md:rounded-2xl flex flex-col" style={{ height: cardHeight }}>
+            <Skeleton className="h-[118px] md:h-[184px] w-full rounded-none shrink-0" />
+            <div className="px-2.5 py-2 md:px-4 md:py-2.5 flex flex-col flex-grow gap-2">
+              <Skeleton className="h-4 md:h-[18px] w-3/4" />
+              <Skeleton className="h-3 w-2/3" />
+              <Skeleton className="h-3 w-1/2" />
+              <Skeleton className="h-5 w-20 rounded-full" />
+              <div className="mt-auto pt-2 border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex items-center justify-between">
+                <Skeleton className="h-5 w-20" />
+                <Skeleton className="h-3.5 w-12" />
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  )
 
   return (
     <div className="space-y-4 md:space-y-6">
@@ -1089,6 +1275,8 @@ export default function StorePage() {
                 <button
                   type="button"
                   onClick={resetToolbarFilters}
+                  aria-label="重置工具栏筛选"
+                  title="重置卖家、排序和快捷筛选"
                   className="text-xs font-medium text-[var(--color-text-muted)] hover:text-[var(--color-primary)] px-1.5 py-1 max-md:min-h-10 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   重置
@@ -1115,48 +1303,63 @@ export default function StorePage() {
             </button>
           }
         />
-      ) : loading || (feedItems.length === 0 && hasMore && failedCursorRef.current !== nextCursor) ? (
-        // P2-3：骨架与最终网格同几何（列数/gap/卡高）且共享同一 pt-2
-        // 起点容器——加载完成零跳动（R2）
-        <div className="pt-2">
-          <div className="grid" style={{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`, gap: gridGap }} role="status" aria-label="加载中">
-            {Array.from({ length: columnCount * 2 }).map((_, i) => (
-              <div key={i} className="card p-0 overflow-hidden" style={{ height: cardHeight }}>
-                <Skeleton className="h-32 md:h-40 w-full rounded-none" />
-                <div className="p-3 md:p-4 space-y-3">
-                  <Skeleton className="h-4 w-3/4" />
-                  <Skeleton className="h-3 w-1/2 max-md:hidden" />
-                  <Skeleton className="h-6 w-1/3" />
-                </div>
-              </div>
-            ))}
-          </div>
-        </div>
-      ) : initialLoadError && feedItems.length === 0 ? (
+      ) : loading ? (
+        skeletonGrid
+      ) : initialLoadError && isFeedEmpty ? (
         <ErrorState
-          title="商品加载失败"
-          description={initialLoadError}
+          title={isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '商品列表暂时无法更新' : '商品加载失败'}
+          description={isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '请重试以获取最新的卖家商品。' : initialLoadError}
+          retryText={isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '重新加载' : '重试'}
           onRetry={() => setReloadKey((k) => k + 1)}
           testId="store-load-error"
         />
-      ) : feedItems.length === 0 ? (
-        listFiltered ? (
+      ) : emptyAppendFailed ? (
+        <ErrorState
+          title="商品加载失败"
+          description="后续商品未能加载，请重试。"
+          onRetry={() => loadMore(true)}
+          retryText="重试加载"
+          retryPending={loadingMore}
+          testId="store-empty-append-error"
+        />
+      ) : malformedPagination ? (
+        <ErrorState
+          title="商品加载失败"
+          description="分页状态异常，请重试。"
+          onRetry={() => setReloadKey((k) => k + 1)}
+          retryText="重试加载"
+          retryPending={loading}
+          testId="store-empty-append-error"
+        />
+      ) : waitingForNextVisiblePage ? (
+        skeletonGrid
+      ) : isFeedEmpty ? (
+        !isLoggedIn && hasAnyStoreCondition ? (
+          <EmptyState
+            icon={listFiltered ? SlidersHorizontal : searchQuery ? SearchX : LayoutGrid}
+            spotIcon={listFiltered ? sellerScopeEmptySpotIcon : searchQuery ? 'empty-search' : 'empty-box'}
+            title="当前条件下暂无可浏览商品"
+            description="你可以调整筛选条件，或登录后继续浏览。"
+            action={
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <button type="button" className="btn-primary px-6 py-2" onClick={() => navigate('/login')}>
+                  登录查看
+                </button>
+                <button type="button" className="btn-secondary px-6 py-2" onClick={clearAllStoreFilters}>
+                  清除全部条件
+                </button>
+              </div>
+            }
+          />
+        ) : listFiltered ? (
           <EmptyState
             icon={SlidersHorizontal}
-            spotIcon={
-              effectiveListOptions.sellerScope === 'platform'
-                ? 'seller-platform'
-                : effectiveListOptions.sellerScope === 'partner'
-                  ? 'seller-partner'
-                  : effectiveListOptions.sellerScope === 'merchant'
-                    ? 'merchant-shop'
-                    : 'empty-search'
-            }
+            spotIcon={sellerScopeEmptySpotIcon}
             title="当前筛选条件下暂无商品"
-            description="放宽筛选条件或重置后查看全部商品"
+            description="尝试调整卖家范围、分类或其他筛选条件。"
             action={
-              <button type="button" className="btn-secondary px-6 py-2" onClick={resetToolbarFilters}>
-                重置筛选
+              <button type="button" className="btn-secondary px-6 py-2" onClick={clearAllStoreFilters}>
+                清除全部条件
               </button>
             }
           />
@@ -1167,9 +1370,20 @@ export default function StorePage() {
             title={`没有找到「${searchQuery}」相关的商品`}
             description="换个关键词试试，或浏览其他分类"
             action={
-              <button type="button" className="btn-secondary px-6 py-2" onClick={() => setSearchQuery('')}>
-                清除搜索
-              </button>
+              category !== '全部' ? (
+                <div className="flex flex-wrap items-center justify-center gap-3">
+                  <button type="button" className="btn-secondary px-6 py-2" onClick={() => setSearchQuery('')}>
+                    清除搜索
+                  </button>
+                  <button type="button" className="btn-secondary px-6 py-2" onClick={clearAllStoreFilters}>
+                    清除全部条件
+                  </button>
+                </div>
+              ) : (
+                <button type="button" className="btn-secondary px-6 py-2" onClick={() => setSearchQuery('')}>
+                  清除搜索
+                </button>
+              )
             }
           />
         ) : category !== '全部' ? (
@@ -1188,8 +1402,8 @@ export default function StorePage() {
           <EmptyState
             icon={LogIn}
             spotIcon="empty-login"
-            title="登录后查看全部商品"
-            description="部分商品仅对登录用户开放，登录即可浏览与兑换"
+            title="登录后继续浏览"
+            description="登录后可使用完整的商城浏览与兑换功能。"
             action={
               <button type="button" className="btn-primary px-6 py-2" onClick={() => navigate('/login')}>
                 登录 / 注册

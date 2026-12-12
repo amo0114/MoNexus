@@ -57,19 +57,63 @@ async function fixture() {
 describe('storefront candidate aggregation', () => {
   it('hydrates union IDs once and exposes only public cards and disclosure', async () => {
     const fx = await fixture(), product = await fx.makeProduct('候选商品')
+    await prisma.product.update({
+      where: { id: product.id },
+      data: {
+        details: {
+          highlights: ['独立专线', '多端可用', '第三条截断'],
+          usageInstructions: 'PRIVATE_DETAILS_SENTINEL',
+        },
+      },
+    })
+    await prisma.offer.create({
+      data: { productId: product.id, name: '进阶规格', price: 240, stock: 5, stockMode: 'limited', status: 'active' },
+    })
     await fx.addSponsored(product.id)
     await fx.addEditorial(product.id)
     const batch = vi.spyOn(cards, 'getPublicProductCardsByIds')
-    const res = await request().expect(200)
+    const [res, organic] = await Promise.all([
+      request().expect(200),
+      api.get('/api/products').expect(200),
+    ])
+    const organicCard = organic.body.items.find((entry: { id: number }) => entry.id === product.id)
+    expect(organicCard).toMatchObject({
+      instantDelivery: true,
+      offerCount: 2,
+      hasPriceRange: true,
+      highlights: ['独立专线', '多端可用'],
+    })
     expect(res.headers['cache-control']).toBe('private, no-store')
     expect(res.body).toMatchObject({ version: 1,
-      sponsored: [{ productId: product.id, product: { id: product.id, name: product.name }, disclosure: { code: 'sponsored', label: '推广' } }],
-      editorial: [{ productId: product.id, publicReason: '公开精选理由', label: '精选' }],
+      sponsored: [{
+        productId: product.id,
+        product: {
+          id: product.id,
+          name: product.name,
+          instantDelivery: organicCard.instantDelivery,
+          offerCount: organicCard.offerCount,
+          hasPriceRange: organicCard.hasPriceRange,
+          highlights: organicCard.highlights,
+        },
+        disclosure: { code: 'sponsored', label: '推广' },
+      }],
+      editorial: [{
+        productId: product.id,
+        product: {
+          id: product.id,
+          instantDelivery: organicCard.instantDelivery,
+          offerCount: organicCard.offerCount,
+          hasPriceRange: organicCard.hasPriceRange,
+          highlights: organicCard.highlights,
+        },
+        publicReason: '公开精选理由',
+        label: '精选',
+      }],
     })
     expect(Number.isNaN(Date.parse(res.body.generatedAt))).toBe(false)
     expect(batch).toHaveBeenCalledExactlyOnceWith([product.id], 'guest')
     for (const item of [...res.body.sponsored, ...res.body.editorial]) {
-      for (const key of ['offers', 'fixedContent', 'richDescription', 'visibility', 'guestEligibility', 'publicContentRevision']) expect(item.product).not.toHaveProperty(key)
+      for (const key of ['offers', 'details', 'fixedContent', 'richDescription', 'visibility', 'guestEligibility', 'publicContentRevision']) expect(item.product).not.toHaveProperty(key)
       for (const key of ['internalReason', 'chargedPoints', 'requestPayloadHash', 'reviewedByUserId']) expect(item).not.toHaveProperty(key)
     }
     expect(JSON.stringify(res.body)).not.toContain('PRIVATE_')

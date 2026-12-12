@@ -4,6 +4,7 @@ import { uploadImage, UploadError } from '../../api/uploads'
 import {
   PRESET_STYLE_FILTERS,
   PRODUCT_IMAGE_PRESETS,
+  isTrustedPresetCoverUrl,
   resolveThemedPresetImageUrl,
   type PresetStyleFilter,
   type ProductImagePreset,
@@ -214,6 +215,7 @@ export default function ProductImageUploader({
   }
 
   function removeImage(index: number) {
+    if (disabled || uploading || pending) return
     const removedUrl = images[index]
     const remaining = images.filter((_, i) => i !== index)
     onChange((prev) => prev.filter((_, i) => i !== index))
@@ -221,9 +223,18 @@ export default function ProductImageUploader({
   }
 
   function setAsCover(index: number) {
-    if (index === 0) return
+    if (disabled || uploading || pending) return
+    if (index <= 0 || index >= images.length) return
     const url = images[index]
     if (!url) return
+    if (isTrustedPresetCoverUrl(url)) {
+      onChange((prev) => {
+        if (index >= prev.length || prev[index] !== url) return prev
+        return [url, ...prev.slice(0, index), ...prev.slice(index + 1)]
+      })
+      showToast('已设为封面')
+      return
+    }
     const ok = window.confirm(
       '设为封面需要按 1:1 重新裁剪并上传新图。确定后将打开裁剪框；取消则保持不变。',
     )
@@ -236,6 +247,7 @@ export default function ProductImageUploader({
   }
 
   const busy = uploading || disabled
+  const reorderDisabled = busy || Boolean(pending)
 
   return (
     <div data-testid="product-images-uploader">
@@ -400,20 +412,22 @@ export default function ProductImageUploader({
                 {index !== 0 && (
                   <button
                     type="button"
-                    title="设为封面（需 1:1 重裁）"
+                    disabled={reorderDisabled}
+                    title={isTrustedPresetCoverUrl(url) ? '设为封面（保留预设原图）' : '设为封面（需 1:1 重裁）'}
                     aria-label={`将第 ${index + 1} 张设为封面`}
                     onClick={() => setAsCover(index)}
-                    className="icon-btn p-1 rounded bg-white/90 text-[var(--color-text)] hover:bg-white cursor-pointer"
+                    className="icon-btn p-1 rounded bg-white/90 text-[var(--color-text)] hover:bg-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Star className="w-3.5 h-3.5" />
                   </button>
                 )}
                 <button
                   type="button"
+                  disabled={reorderDisabled}
                   title="删除"
                   aria-label={`删除第 ${index + 1} 张`}
                   onClick={() => removeImage(index)}
-                  className="icon-btn p-1 rounded bg-white/90 text-red-600 hover:bg-white cursor-pointer"
+                  className="icon-btn p-1 rounded bg-white/90 text-red-600 hover:bg-white cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                 </button>

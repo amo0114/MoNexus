@@ -13,11 +13,14 @@
 // validUntil, or a validUntil that is not strictly in the future. It is NOT
 // part of the product badge strip (D-MERCH-19).
 
-import { useCallback, useId, useLayoutEffect, useRef, useState, type MouseEvent, type FocusEvent, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent, type FocusEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Handshake } from 'lucide-react'
 import type { MerchantPartnerProjection } from '../../types/merchandising'
+import { isPartnerEntitlementActive, usePartnerEntitlementActive } from '../../hooks/usePartnerEntitlementActive'
 import './merchandising.css'
+
+export { isPartnerEntitlementActive }
 
 /** Frozen non-guarantee tooltip (SPEC-MERCH-001 §8.3). */
 export const PARTNER_TOOLTIP = '该商家当前参与平台商业合作计划；不代表平台对商品质量作保证。'
@@ -25,33 +28,28 @@ export const PARTNER_TOOLTIP = '该商家当前参与平台商业合作计划；
 export interface MerchantPartnerMarkProps {
   /** Active partner projection, or null/undefined when not a partner. */
   merchantPartner: MerchantPartnerProjection | null | undefined
+  /**
+   * Optional pre-computed reactive active state from a parent that already
+   * subscribes to `usePartnerEntitlementActive`, avoiding duplicate timers.
+   */
+  active?: boolean
   className?: string
 }
 
-/**
- * Deterministic, fail-closed entitlement check (AC-MERCH-021).
- *
- * Active only when a partner projection exists AND `validUntil` parses to a
- * finite timestamp strictly after `now`. Missing projection, unparseable /
- * invalid date, already expired, or exactly-at-`now` are all inactive. `now`
- * is injectable so tests are exact and never depend on wall-clock drift.
- */
-export function isPartnerEntitlementActive(
-  merchantPartner: MerchantPartnerProjection | null | undefined,
-  now: number = Date.now(),
-): boolean {
-  if (!merchantPartner) return false
-  const expiry = Date.parse(merchantPartner.validUntil)
-  if (Number.isNaN(expiry)) return false
-  return expiry > now
-}
-
-export default function MerchantPartnerMark({ merchantPartner, className = '' }: MerchantPartnerMarkProps) {
+export default function MerchantPartnerMark({ merchantPartner, active, className = '' }: MerchantPartnerMarkProps) {
   const tooltipId = useId()
   const [open, setOpen] = useState(false)
   const [coords, setCoords] = useState<{ top: number; left: number } | null>(null)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const tooltipRef = useRef<HTMLSpanElement | null>(null)
+  const ownPartnerActive = usePartnerEntitlementActive(active === undefined ? merchantPartner : null)
+  const partnerActive = active ?? ownPartnerActive
+
+  useEffect(() => {
+    if (!partnerActive && open) {
+      setOpen(false)
+    }
+  }, [partnerActive, open])
 
   const updatePosition = useCallback(() => {
     const trigger = triggerRef.current
@@ -73,7 +71,7 @@ export default function MerchantPartnerMark({ merchantPartner, className = '' }:
   }, [])
 
   useLayoutEffect(() => {
-    if (!open) return
+    if (!open || !partnerActive) return
     updatePosition()
     window.addEventListener('scroll', updatePosition, true)
     window.addEventListener('resize', updatePosition)
@@ -81,12 +79,9 @@ export default function MerchantPartnerMark({ merchantPartner, className = '' }:
       window.removeEventListener('scroll', updatePosition, true)
       window.removeEventListener('resize', updatePosition)
     }
-  }, [open, updatePosition])
+  }, [open, partnerActive, updatePosition])
 
-  if (!merchantPartner) return null
-  // Fail-closed on entitlement expiry (AC-MERCH-021): an invalid or
-  // non-future validUntil hides the mark even when a projection is present.
-  if (!isPartnerEntitlementActive(merchantPartner)) return null
+  if (!merchantPartner || !partnerActive) return null
 
   const show = () => setOpen(true)
   const hide = () => setOpen(false)

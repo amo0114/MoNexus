@@ -1,8 +1,9 @@
 import { useState, type Dispatch, type SetStateAction } from 'react'
-import { describe, expect, it, vi, beforeEach } from 'vitest'
+import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import ProductImageUploader from './ProductImageUploader'
 import { PRODUCT_IMAGE_PRESETS } from '../../data/productPresets'
+import { ThemeProvider } from '../../lib/ThemeProvider'
 import { useAppStore } from '../../stores/appStore'
 
 vi.mock('../../api/uploads', () => ({
@@ -18,18 +19,29 @@ vi.mock('../ui/ImageCropDialog', () => ({
   default: ({
     open,
     onConfirm,
+    onCancel,
   }: {
     open: boolean
     onConfirm: (blob: Blob) => void | Promise<void>
+    onCancel?: () => void
   }) =>
     open ? (
-      <button
-        type="button"
-        data-testid="crop-confirm"
-        onClick={() => { void onConfirm(new Blob(['x'], { type: 'image/jpeg' })) }}
-      >
-        确认并上传
-      </button>
+      <div data-testid="crop-dialog">
+        <button
+          type="button"
+          data-testid="crop-confirm"
+          onClick={() => { void onConfirm(new Blob(['x'], { type: 'image/jpeg' })) }}
+        >
+          确认并上传
+        </button>
+        <button
+          type="button"
+          data-testid="crop-cancel"
+          onClick={() => onCancel?.()}
+        >
+          取消裁剪
+        </button>
+      </div>
     ) : null,
 }))
 
@@ -159,5 +171,116 @@ describe('ProductImageUploader objectKey tracking', () => {
     ])
     expect(screen.getByTestId('tracked-keys')).toHaveTextContent('{}')
     expect(mockedUpload).not.toHaveBeenCalled()
+  })
+})
+
+describe('ProductImageUploader trusted preset set-as-cover (P2-3)', () => {
+  beforeEach(() => {
+    useAppStore.setState({ toasts: [] })
+    mockedUpload.mockReset()
+  })
+
+  afterEach(() => {
+    window.localStorage.removeItem('theme')
+    vi.restoreAllMocks()
+  })
+
+  it('promotes trusted presets (tech-blueprint, 3d-fresh, tech-dark) directly without confirm, crop, or upload', () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const bpUrl = '/assets/presets/blueprint-v1/preset_bp_ai_compute.webp'
+    const freshUrl = '/assets/presets/v4/preset_network_node.webp'
+    const darkUrl = '/assets/presets/preset_ai_token.webp'
+    const uploadA = 'https://files.example/a.webp'
+    const uploadB = 'https://files.example/b.webp'
+    const uploadD = 'https://files.example/d.webp'
+
+    render(
+      <Harness
+        initialImages={[uploadA, uploadB, bpUrl, uploadD, freshUrl, darkUrl]}
+        initialKeys={{ [uploadA]: 'objects/a.webp', [uploadB]: 'objects/b.webp' }}
+      />,
+    )
+
+    // 6-image limit reached: promoting index 2 (tech-blueprint) still works, preserves order & keys.
+    const starBtn = screen.getByLabelText('将第 3 张设为封面')
+    expect(starBtn).toHaveAttribute('title', '设为封面（保留预设原图）')
+    fireEvent.click(starBtn)
+
+    expect(JSON.parse(screen.getByTestId('tracked-urls').textContent ?? '[]')).toEqual([
+      bpUrl, uploadA, uploadB, uploadD, freshUrl, darkUrl,
+    ])
+    expect(JSON.parse(screen.getByTestId('tracked-keys').textContent ?? '{}')).toEqual({
+      [uploadA]: 'objects/a.webp',
+      [uploadB]: 'objects/b.webp',
+    })
+
+    // Promote 3d-fresh preset (now index 4) and tech-dark preset (now index 5).
+    fireEvent.click(screen.getByLabelText('将第 5 张设为封面'))
+    expect(JSON.parse(screen.getByTestId('tracked-urls').textContent ?? '[]')[0]).toBe(freshUrl)
+
+    fireEvent.click(screen.getByLabelText('将第 6 张设为封面'))
+    expect(JSON.parse(screen.getByTestId('tracked-urls').textContent ?? '[]')[0]).toBe(darkUrl)
+
+    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(mockedUpload).not.toHaveBeenCalled()
+    expect(screen.queryByTestId('crop-dialog')).not.toBeInTheDocument()
+  })
+
+  it('moves only the selected index when duplicate presets exist and persists canonical light URL in dark theme', () => {
+    window.localStorage.setItem('theme', 'dark')
+    const presetUrl = '/assets/presets/blueprint-v1/preset_bp_network_node.webp'
+    const uploadUrl = 'https://files.example/cover.webp'
+
+    render(
+      <ThemeProvider>
+        <Harness initialImages={[uploadUrl, presetUrl, presetUrl]} />
+      </ThemeProvider>,
+    )
+
+    // Preview shows dark twin while canonical light URL is stored.
+    const imgs = screen.getAllByAltText(/^商品图 /)
+    expect(imgs[1]).toHaveAttribute('src', '/assets/presets/blueprint-v1/preset_bp_network_node_dark.webp')
+
+    fireEvent.click(screen.getByLabelText('将第 3 张设为封面'))
+    expect(JSON.parse(screen.getByTestId('tracked-urls').textContent ?? '[]')).toEqual([
+      presetUrl,
+      uploadUrl,
+      presetUrl,
+    ])
+  })
+
+  it('forces confirm + 1:1 crop for forged preset paths and ordinary uploads, disables reorder while crop pending, and preserves state on cancel', () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const uploadA = 'https://files.example/a.webp'
+    const forgedPreset = '/assets/presets/v999/preset_fake.webp'
+    const uploadB = 'https://files.example/b.webp'
+
+    render(
+      <Harness
+        initialImages={[uploadA, forgedPreset, uploadB]}
+        initialKeys={{ [uploadA]: 'objects/a.webp', [uploadB]: 'objects/b.webp' }}
+      />,
+    )
+
+    const forgedStar = screen.getByLabelText('将第 2 张设为封面')
+    expect(forgedStar).toHaveAttribute('title', '设为封面（需 1:1 重裁）')
+    fireEvent.click(forgedStar)
+
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('crop-dialog')).toBeInTheDocument()
+    // Reorder and delete buttons are disabled while crop dialog is pending.
+    expect(screen.getByLabelText('将第 3 张设为封面')).toBeDisabled()
+    expect(screen.getByLabelText('删除第 1 张')).toBeDisabled()
+
+    // Cancelling crop leaves order and keys completely unchanged.
+    fireEvent.click(screen.getByTestId('crop-cancel'))
+    expect(screen.queryByTestId('crop-dialog')).not.toBeInTheDocument()
+    expect(JSON.parse(screen.getByTestId('tracked-urls').textContent ?? '[]')).toEqual([
+      uploadA, forgedPreset, uploadB,
+    ])
+    expect(JSON.parse(screen.getByTestId('tracked-keys').textContent ?? '{}')).toEqual({
+      [uploadA]: 'objects/a.webp',
+      [uploadB]: 'objects/b.webp',
+    })
   })
 })
