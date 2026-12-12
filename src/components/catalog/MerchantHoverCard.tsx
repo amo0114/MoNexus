@@ -5,7 +5,8 @@ import type { ProductMerchant } from '../../types/product'
 import type { MerchantPartnerProjection } from '../../types/merchandising'
 import { formatPositiveRate } from '../../domain/reviews'
 import Logo from '../ui/Logo'
-import MerchantPartnerMark, { isPartnerEntitlementActive } from '../merchandising/MerchantPartnerMark'
+import MerchantPartnerMark from '../merchandising/MerchantPartnerMark'
+import { usePartnerEntitlementActive } from '../../hooks/usePartnerEntitlementActive'
 import './MerchantHoverCard.css'
 
 interface MerchantHoverCardProps {
@@ -69,7 +70,8 @@ export default function MerchantHoverCard({
   const avatarUrl = merchant.logoUrl || merchant.avatarUrl
   const initial = merchant.name.trim().charAt(0) || '商'
   const primaryTitle = merchant.title || (isPlatformOwned ? '平台自营' : '商家服务')
-  const showPartnerMark = !isPlatformOwned && isPartnerEntitlementActive(merchantPartner)
+  const partnerActive = usePartnerEntitlementActive(isPlatformOwned ? null : merchantPartner)
+  const showPartnerMark = !isPlatformOwned && partnerActive
 
   return (
     <div className="inline-flex flex-wrap items-center gap-1.5 min-w-0">

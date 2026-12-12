@@ -10,7 +10,8 @@ import { Building2, Star, Store, Zap } from 'lucide-react'
 import PointCoin from '../ui/PointCoin'
 import ProductMediaFrame from '../ui/ProductMediaFrame'
 import BadgeMark from '../merchandising/BadgeMark'
-import MerchantPartnerMark, { isPartnerEntitlementActive } from '../merchandising/MerchantPartnerMark'
+import MerchantPartnerMark from '../merchandising/MerchantPartnerMark'
+import { usePartnerEntitlementActive } from '../../hooks/usePartnerEntitlementActive'
 import { badgeSpecsFromProjection } from '../merchandising/badges'
 import { truncateEditorialReason } from '../merchandising/storeFeed'
 import { readAvailabilityStatus } from '../../utils/publicAvailability'
@@ -42,7 +43,7 @@ export interface StoreProductCardProps {
 export default function StoreProductCard({ product, onOpen, href, onNavigate, sellerLabel, disclosure, compact = false, imageLoading = 'lazy', imageFetchPriority = 'auto' }: StoreProductCardProps) {
   const badges = badgeSpecsFromProjection(product.merchandising)
   const isPlatformOwned = badges.some((b) => b.code === 'platform_owned')
-  const hasPartnerMark = isPartnerEntitlementActive(product.merchandising?.merchantPartner)
+  const hasPartnerMark = usePartnerEntitlementActive(product.merchandising?.merchantPartner)
   const sellerTier = isPlatformOwned ? 'platform' : hasPartnerMark ? 'partner' : 'merchant'
   // Show a concise seller identity row below the title on both desktop and mobile
   // so 1P vs partner vs regular merchants are scannable without covering the 4:3 diorama.
@@ -183,7 +184,11 @@ export default function StoreProductCard({ product, onOpen, href, onNavigate, se
               </span>
             )}
             {hasPartnerMark && (
-              <MerchantPartnerMark merchantPartner={product.merchandising?.merchantPartner} className="shrink-0" />
+              <MerchantPartnerMark
+                merchantPartner={product.merchandising?.merchantPartner}
+                active={hasPartnerMark}
+                className="shrink-0"
+              />
             )}
           </div>
         )}

@@ -25,7 +25,11 @@ import {
   type FeedOutputItem,
   type SponsoredFeedCandidate,
 } from '../components/merchandising/storeFeed'
-import { isPartnerEntitlementActive } from '../components/merchandising/MerchantPartnerMark'
+import {
+  isPartnerEntitlementActive,
+  parsePartnerExpiry,
+  subscribeExpiry,
+} from '../hooks/usePartnerEntitlementActive'
 import CategorySlidingNav from '../components/catalog/CategorySlidingNav'
 import FluidOrb from '../components/ui/FluidOrb'
 import BackToTop from '../components/BackToTop'
@@ -188,22 +192,19 @@ export default function StorePage() {
     ...DEFAULT_LIST_OPTIONS,
     ...(initialCacheRef.current?.listOptions ?? {}),
   })
+  const restoreLiveScope = Boolean(
+    initialCacheRef.current
+    && isLiveEntitlementScope(initialListOptionsRef.current.sellerScope),
+  )
   const initialFeedItemsRef = useRef<FeedOutputItem<Product>[]>((() => {
     const cached = initialCacheRef.current
     if (!cached?.feedItems.length) return []
-    if (initialListOptionsRef.current.sellerScope !== 'partner') return cached.feedItems
-    // Fail-closed on expired partner entitlements before the live revalidation arrives.
-    return cached.feedItems.filter(
-      item => item.kind !== 'organic' || isPartnerEntitlementActive(item.product.merchandising?.merchantPartner),
-    )
+    // Partner/merchant scopes restore the filter and scroll intent, but wait
+    // for live revalidation before showing items so revoked or expired seller
+    // memberships never flash or linger if revalidation fails.
+    if (restoreLiveScope) return []
+    return cached.feedItems
   })())
-  const needsLiveScopeRevalidationRef = useRef<boolean>(
-    Boolean(
-      initialCacheRef.current
-      && initialFeedItemsRef.current.length > 0
-      && isLiveEntitlementScope(initialListOptionsRef.current.sellerScope),
-    ),
-  )
   // Restored with the cached feed so returning from a detail page keeps the same result set.
   const [listOptions, setListOptions] = useState<StoreListOptions>(() => initialListOptionsRef.current)
   // 积分可兑 needs a signed-in balance; the server ignores it for guests anyway.
@@ -224,14 +225,20 @@ export default function StorePage() {
         ? Number(window.sessionStorage.getItem('monexus:restore-product-id')) || null
         : null),
   )
+  const initialCachedQueryKey = initialCacheRef.current
+    ? getProductQueryKey(
+        initialCacheRef.current.category,
+        initialCacheRef.current.searchQuery,
+        isLoggedIn ? initialListOptionsRef.current : { ...initialListOptionsRef.current, affordable: false },
+        initialCacheRef.current.identityKey,
+      )
+    : null
+  const pendingLiveRestoreQueryKeyRef = useRef<string | null>(
+    restoreLiveScope ? initialCachedQueryKey : null,
+  )
   const hydratedQueryKeyRef = useRef<string | null>(
-    initialCacheRef.current && initialFeedItemsRef.current.length > 0
-      ? getProductQueryKey(
-          initialCacheRef.current.category,
-          initialCacheRef.current.searchQuery,
-          initialListOptionsRef.current,
-          initialCacheRef.current.identityKey,
-        )
+    !restoreLiveScope && initialCacheRef.current && initialFeedItemsRef.current.length > 0
+      ? initialCachedQueryKey
       : null,
   )
 
@@ -248,18 +255,19 @@ export default function StorePage() {
   const [appendError, setAppendError] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const lastReloadKeyRef = useRef(0)
+  const autoExpiredRefreshRef = useRef<Set<string>>(new Set())
   // Live-entitlement scopes drop the cached cursor until revalidation returns a fresh cursor.
   const [nextCursor, setNextCursor] = useState<string | null>(() =>
-    needsLiveScopeRevalidationRef.current ? null : (initialCacheRef.current?.nextCursor ?? null),
+    restoreLiveScope ? null : (initialCacheRef.current?.nextCursor ?? null),
   )
   const [hasMore, setHasMore] = useState(() =>
-    needsLiveScopeRevalidationRef.current ? false : (initialCacheRef.current?.hasMore ?? false),
+    restoreLiveScope ? false : (initialCacheRef.current?.hasMore ?? false),
   )
   // Binds `nextCursor` to the exact queryKey that produced it so the prefetch
   // effect cannot fire an append with the previous query's cursor during a
   // filter switch before state resets commit.
   const cursorQueryKeyRef = useRef<string | null>(
-    !needsLiveScopeRevalidationRef.current && initialCacheRef.current?.nextCursor
+    !restoreLiveScope && initialCacheRef.current?.nextCursor
       ? hydratedQueryKeyRef.current
       : null,
   )
@@ -328,9 +336,13 @@ export default function StorePage() {
     candidatesSettledRef.current = false
     restoreScrollRef.current = null
     restoreProductIdRef.current = null
+    pendingLiveRestoreQueryKeyRef.current = null
     hydratedQueryKeyRef.current = null
     cursorQueryKeyRef.current = null
     failedCursorRef.current = null
+    autoExpiredRefreshRef.current.clear()
+    setInitialLoadError(null)
+    setAppendError(null)
     setListOptions(prev => ({ ...prev, affordable: false }))
   }
   // A cached pre-Catalog session may still hold a legacy label. Once the
@@ -414,7 +426,6 @@ export default function StorePage() {
     append: boolean,
     queryKey = getProductQueryKey(category, searchQuery, effectiveListOptions),
     recoveryAttempt = 0,
-    replaceExisting = false,
   ) => {
     // Stale-response guard: a category/search switch while a list request is
     // in flight must never land old-filter results (AC-CAT-017).
@@ -436,6 +447,28 @@ export default function StorePage() {
       if (effectiveListOptions.affordable) params.affordable = true
       const data = await listStoreProducts(params, signal)
       if (signal?.aborted || epoch !== organicEpochRef.current) return
+      const activeItems = effectiveListOptions.sellerScope === 'partner'
+        ? data.items.filter((item) => isPartnerEntitlementActive(item.merchandising?.merchantPartner))
+        : data.items
+      const allPartnerItemsExpired =
+        effectiveListOptions.sellerScope === 'partner'
+        && !append
+        && data.items.length > 0
+        && activeItems.length === 0
+        && !data.hasMore
+      if (allPartnerItemsExpired) {
+        hydratedQueryKeyRef.current = null
+        cursorQueryKeyRef.current = null
+        seenRef.current = new Set()
+        composedRef.current = false
+        page1OrganicRef.current = null
+        setFeedItems([])
+        setNextCursor(null)
+        setHasMore(false)
+        setAppendError(null)
+        setInitialLoadError('请重试以获取最新的卖家商品。')
+        return
+      }
       // A successful fetch clears any pause recorded for this cursor.
       failedCursorRef.current = null
       if (!append) setInitialLoadError(null)
@@ -444,19 +477,21 @@ export default function StorePage() {
       setHasMore(data.hasMore)
       cursorQueryKeyRef.current = data.hasMore && data.nextCursor ? queryKey : null
       if (!append) {
-        if (replaceExisting) {
-          seenRef.current = new Set()
-          composedRef.current = false
-          candidatesSettledRef.current = true
+        if (pendingLiveRestoreQueryKeyRef.current === queryKey) {
+          pendingLiveRestoreQueryKeyRef.current = null
+          if (activeItems.length === 0) {
+            restoreScrollRef.current = null
+            restoreProductIdRef.current = null
+          }
         }
         // First page commits immediately with whichever candidates are ready.
         // Do not mark malformed pagination (hasMore=true, nextCursor=null) as
         // hydrated so a manual retry can refetch page 1.
         hydratedQueryKeyRef.current = data.hasMore && !data.nextCursor ? null : queryKey
-        page1OrganicRef.current = data.items
+        page1OrganicRef.current = activeItems
         maybeComposePage1()
       } else {
-        appendOrganicPage(data.items)
+        appendOrganicPage(activeItems)
       }
     } catch (error) {
       if (signal?.aborted || epoch !== organicEpochRef.current) return
@@ -479,6 +514,14 @@ export default function StorePage() {
       const message = getApiErrorMessage(error, '商品加载失败，请稍后重试')
       showToast('商品加载失败', 'error')
       if (!append) {
+        hydratedQueryKeyRef.current = null
+        cursorQueryKeyRef.current = null
+        seenRef.current = new Set()
+        composedRef.current = false
+        page1OrganicRef.current = null
+        setFeedItems([])
+        setNextCursor(null)
+        setHasMore(false)
         setInitialLoadError(message)
       } else {
         setAppendError(message)
@@ -577,15 +620,6 @@ export default function StorePage() {
       setLoading(false)
       setLoadingMore(false)
       loadingMoreRef.current = false
-      if (isLiveEntitlementScope(effectiveListOptions.sellerScope) && needsLiveScopeRevalidationRef.current) {
-        // Returning from detail to partner/merchant scope: keep the active filter
-        // and scroll-restore intent while revalidating live membership & cursor.
-        void Promise.resolve().then(() => {
-          if (controller.signal.aborted) return
-          needsLiveScopeRevalidationRef.current = false
-          return fetchProducts(null, false, queryKey, 0, true)
-        })
-      }
       return () => {
         controller.abort()
         organicEpochRef.current += 1
@@ -593,6 +627,10 @@ export default function StorePage() {
     }
     // 搜索词 / 分类 / audience 变化：重置列表、游标与滚动缓存（AC-CAT-017）。
     // 递增 epoch 使任何在途旧列表响应失效（stale-response guard）。
+    const preservingLiveRestore = pendingLiveRestoreQueryKeyRef.current === queryKey
+    if (!preservingLiveRestore) {
+      pendingLiveRestoreQueryKeyRef.current = null
+    }
     organicEpochRef.current += 1
     const controller = new AbortController()
     organicControllerRef.current = controller
@@ -613,16 +651,18 @@ export default function StorePage() {
     // reset it here — doing so after the candidate effect's synchronous search
     // settle would block the first-page compose.
     composedRef.current = false
-    restoreScrollRef.current = null
-    restoreProductIdRef.current = null
     // New query/category: any paused cursor belongs to the previous result set.
     failedCursorRef.current = null
-    if (typeof window !== 'undefined') {
-      window.sessionStorage.removeItem('monexus:restore-store-scroll')
-      window.sessionStorage.removeItem('monexus:restore-product-id')
-      window.sessionStorage.removeItem('monexus:restore-scroll-y')
+    if (!preservingLiveRestore) {
+      restoreScrollRef.current = null
+      restoreProductIdRef.current = null
+      if (typeof window !== 'undefined') {
+        window.sessionStorage.removeItem('monexus:restore-store-scroll')
+        window.sessionStorage.removeItem('monexus:restore-product-id')
+        window.sessionStorage.removeItem('monexus:restore-scroll-y')
+      }
+      window.scrollTo?.({ top: 0, behavior: 'instant' })
     }
-    window.scrollTo?.({ top: 0, behavior: 'instant' })
     const start = () => {
       if (pendingSearchRef.current) clearTimeout(pendingSearchRef.current.timer)
       pendingSearchRef.current = null
@@ -947,6 +987,41 @@ export default function StorePage() {
     ? rowCount * cardHeight + (rowCount - 1) * gridGap
     : 0
 
+  // P1-2c: while staying on the partner scope, schedule one page-level refresh
+  // at the earliest active partner entitlement expiry so expired merchants leave
+  // the filtered list automatically without looping on clock skew.
+  const earliestPartnerExpiry = useMemo(() => {
+    if (effectiveListOptions.sellerScope !== 'partner' || loading || initialLoadError) return null
+    const now = Date.now()
+    let earliest: number | null = null
+    for (const item of feedItems) {
+      const expiry = parsePartnerExpiry(item.product.merchandising?.merchantPartner)
+      if (expiry !== null && expiry > now && (earliest === null || expiry < earliest)) {
+        earliest = expiry
+      }
+    }
+    return earliest
+  }, [effectiveListOptions.sellerScope, feedItems, initialLoadError, loading])
+
+  useEffect(() => {
+    if (effectiveListOptions.sellerScope !== 'partner' || earliestPartnerExpiry === null) return
+    const queryKey = getProductQueryKey(category, searchQuery, effectiveListOptions, identityKey)
+    const refreshKey = `${queryKey}::${earliestPartnerExpiry}`
+    return subscribeExpiry(earliestPartnerExpiry, () => {
+      if (autoExpiredRefreshRef.current.has(refreshKey)) return
+      autoExpiredRefreshRef.current.add(refreshKey)
+      hydratedQueryKeyRef.current = null
+      cursorQueryKeyRef.current = null
+      failedCursorRef.current = null
+      setFeedItems((prev) =>
+        prev.filter((item) => isPartnerEntitlementActive(item.product.merchandising?.merchantPartner)),
+      )
+      setNextCursor(null)
+      setHasMore(false)
+      setReloadKey((k) => k + 1)
+    })
+  }, [category, earliestPartnerExpiry, effectiveListOptions, identityKey, searchQuery])
+
   useEffect(() => {
     const prefetchStartIndex = Math.max(0, feedItems.length - columnCount * PREFETCH_ROWS)
     if (visibleEndIndex >= prefetchStartIndex) loadMore()
@@ -1169,8 +1244,9 @@ export default function StorePage() {
         skeletonGrid
       ) : initialLoadError && isFeedEmpty ? (
         <ErrorState
-          title="商品加载失败"
-          description={initialLoadError}
+          title={isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '商品列表暂时无法更新' : '商品加载失败'}
+          description={isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '请重试以获取最新的卖家商品。' : initialLoadError}
+          retryText={isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '重新加载' : '重试'}
           onRetry={() => setReloadKey((k) => k + 1)}
           testId="store-load-error"
         />

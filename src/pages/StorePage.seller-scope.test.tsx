@@ -3,6 +3,7 @@
  * revalidation, and guest empty/reset behaviour.
  */
 
+import { StrictMode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
@@ -10,7 +11,7 @@ import type { AuthUser } from '../types/merchant'
 import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
-import { clearStorePageCache } from './storePageCache'
+import { clearStorePageCache, setStorePageCache } from './storePageCache'
 import StorePage from './StorePage'
 
 const { apiGet } = vi.hoisted(() => ({
@@ -160,9 +161,45 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
   clearStorePageCache()
   useAuthStore.getState().logout()
 })
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+function makePartnerProduct(id: number, name: string, validUntil = '2099-12-31T23:59:59.000Z', merchantId = 10) {
+  return makeProduct(id, name, {
+    merchant: { id: merchantId, name: '合作商家' },
+    merchandising: {
+      hot: null,
+      platformOwned: false,
+      platformPick: null,
+      merchantPartner: { label: '平台合作伙伴', validUntil },
+    },
+  })
+}
+
+function makeMerchantProduct(id: number, name: string, merchantId = 20) {
+  return makeProduct(id, name, {
+    merchant: { id: merchantId, name: '普通商铺' },
+    merchandising: {
+      hot: null,
+      platformOwned: false,
+      platformPick: null,
+      merchantPartner: null,
+    },
+  })
+}
 
 describe('StorePage empty-page append failure recovery (P1-1)', () => {
   it('F01: automatically advances from an empty page with cursor to a non-empty terminal page', async () => {
@@ -433,5 +470,490 @@ describe('StorePage empty-page append failure recovery (P1-1)', () => {
     await screen.findByTestId('store-empty-append-error', {}, { timeout: 3000 })
     fireEvent.click(screen.getByRole('button', { name: '重试加载' }))
     await screen.findByTestId('store-product-card-511', {}, { timeout: 3000 })
+  })
+})
+
+describe('StorePage sellerScope filtering matrix (S01-S08)', () => {
+  it('S01-S05 & S08: switches platform/partner/merchant/all without stale cursors and combines toolbar filters', async () => {
+    loginMemberForTest()
+    const platformItem = makeProduct(601, '平台自营A')
+    const partnerItem = makePartnerProduct(602, '合作伙伴B')
+    const merchantItem = makeMerchantProduct(603, '普通商家C')
+    const allItem = makeProduct(604, '全量商品D')
+
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        const scope = config?.params?.sellerScope
+        if (scope === 'platform') return Promise.resolve({ data: { items: [platformItem], nextCursor: 'p-cur', hasMore: false } })
+        if (scope === 'partner') return Promise.resolve({ data: { items: [partnerItem], nextCursor: 'pt-cur', hasMore: false } })
+        if (scope === 'merchant') return Promise.resolve({ data: { items: [merchantItem], nextCursor: 'm-cur', hasMore: false } })
+        return Promise.resolve({ data: { items: [allItem], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('store-product-card-604')
+    expect(productCalls().at(-1)?.[1]?.params).not.toHaveProperty('sellerScope')
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-platform'))
+    await screen.findByTestId('store-product-card-601')
+    expect(productCalls().at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'platform' })
+    expect(productCalls().at(-1)?.[1]?.params).not.toHaveProperty('cursor')
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
+    await screen.findByTestId('store-product-card-602')
+    expect(screen.getByTestId('merch-partner-mark')).toBeInTheDocument()
+    expect(productCalls().at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'partner' })
+    expect(productCalls().at(-1)?.[1]?.params).not.toHaveProperty('cursor')
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-merchant'))
+    await screen.findByTestId('store-product-card-603')
+    expect(productCalls().at(-1)?.[1]?.params).toMatchObject({ sellerScope: 'merchant' })
+    expect(productCalls().at(-1)?.[1]?.params).not.toHaveProperty('cursor')
+
+    // S08: combine sellerScope with inStock, instant, affordable, sort
+    fireEvent.click(screen.getByTestId('store-filter-instock'))
+    fireEvent.click(screen.getByTestId('store-filter-instant'))
+    fireEvent.click(screen.getByTestId('store-filter-affordable'))
+    fireEvent.click(screen.getByTestId('store-sort-select'))
+    fireEvent.click(screen.getByRole('option', { name: '销量优先' }))
+    await waitFor(() => {
+      expect(productCalls().at(-1)?.[1]?.params).toMatchObject({
+        sellerScope: 'merchant',
+        inStock: true,
+        instant: true,
+        affordable: true,
+        sort: 'sales',
+      })
+    })
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-all'))
+    await waitFor(() => {
+      const params = productCalls().at(-1)?.[1]?.params as Record<string, unknown>
+      expect(params).not.toHaveProperty('sellerScope')
+      expect(params).toMatchObject({ inStock: true, instant: true, affordable: true, sort: 'sales' })
+    })
+  })
+
+  it('S06 & S07: ignores late candidates and stale aborted sellerScope responses during rapid switches', async () => {
+    const candidateDeferred = deferred<{ data: unknown }>()
+    const partnerDeferred = deferred<{ data: unknown }>()
+    const merchantDeferred = deferred<{ data: unknown }>()
+    const sponsoredProduct = makeProduct(699, '迟到推广商品')
+    const stalePartner = makePartnerProduct(610, '旧合作响应')
+    const freshMerchant = makeMerchantProduct(611, '新商家响应')
+
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') return candidateDeferred.promise
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'partner') return partnerDeferred.promise
+        if (config?.params?.sellerScope === 'merchant') return merchantDeferred.promise
+        return Promise.resolve({ data: { items: [makeProduct(609, '初始')], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('store-product-card-609')
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
+    await waitFor(() => {
+      expect(productCalls().some((c) => c[1]?.params?.sellerScope === 'partner')).toBe(true)
+    })
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-merchant'))
+    await waitFor(() => {
+      expect(productCalls().some((c) => c[1]?.params?.sellerScope === 'merchant')).toBe(true)
+    })
+
+    // Resolve fresh merchant first, then late candidates and stale partner response.
+    merchantDeferred.resolve({ data: { items: [freshMerchant], nextCursor: null, hasMore: false } })
+    await screen.findByTestId('store-product-card-611')
+
+    await act(async () => {
+      candidateDeferred.resolve({
+        data: {
+          version: 1,
+          generatedAt: '2026-12-12T00:00:00Z',
+          sponsored: [{ productId: 699, product: sponsoredProduct }],
+          editorial: [],
+        },
+      })
+      partnerDeferred.resolve({ data: { items: [stalePartner], nextCursor: null, hasMore: false } })
+      await Promise.resolve()
+    })
+
+    expect(screen.getByTestId('store-product-card-611')).toBeInTheDocument()
+    expect(screen.queryByTestId('store-product-card-610')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('store-product-card-699')).not.toBeInTheDocument()
+  })
+})
+
+describe('StorePage live-scope revalidation & expiry (P1-2b, P1-2c, R01-R10)', () => {
+  function seedCachedLiveScope(
+    sellerScope: 'partner' | 'merchant',
+    items: Array<ReturnType<typeof makeProduct>>,
+    options: { cursor?: string | null; scrollY?: number; lastProductId?: number | null } = {},
+  ) {
+    const auth = useAuthStore.getState()
+    const identityKey = JSON.stringify([auth.isLoggedIn ? auth.user?.id : 'guest', auth.sessionId, auth.authEpoch])
+    setStorePageCache({
+      feedItems: items.map((product) => ({ kind: 'organic', productId: product.id, product })),
+      seenIds: items.map((p) => p.id),
+      category: '全部',
+      searchQuery: '',
+      listOptions: { sort: 'default', sellerScope, inStock: false, instant: false, affordable: false },
+      nextCursor: options.cursor ?? 'old-cached-cursor',
+      hasMore: Boolean(options.cursor ?? 'old-cached-cursor'),
+      scrollY: options.scrollY ?? 480,
+      audience: auth.isLoggedIn ? 'member' : 'guest',
+      identityKey,
+      lastProductId: options.lastProductId ?? items[0]?.id ?? null,
+    })
+  }
+
+  it('R01, R02, R03, R06: never shows stale partner items when revalidation fails, drops cached cursor, and recovers on retry', async () => {
+    const revokedPartner = makePartnerProduct(701, '已撤销合作商品')
+    const livePartner = makePartnerProduct(702, '最新合作商品')
+    seedCachedLiveScope('partner', [revokedPartner], { cursor: 'stale-partner-cursor' })
+
+    const firstAttempt = deferred<{ data: unknown }>()
+    let partnerCalls = 0
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products' && config?.params?.sellerScope === 'partner') {
+        partnerCalls += 1
+        if (partnerCalls === 1) return firstAttempt.promise
+        return Promise.resolve({ data: { items: [livePartner], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    // Scope stays selected, cached revoked item is NOT shown while revalidating.
+    expect(screen.getByTestId('store-filter-seller-partner')).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByTestId('store-product-card-701')).not.toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(partnerCalls).toBe(1)
+    })
+    // R06: cached cursor is dropped on revalidation.
+    expect(productCalls()[0]?.[1]?.params).not.toHaveProperty('cursor')
+
+    // R02: failure shows retryable error and never leaks stale cached partner product.
+    firstAttempt.reject(serverError(503))
+    const errEl = await screen.findByTestId('store-load-error', {}, { timeout: 3000 })
+    expect(errEl).toHaveTextContent('商品列表暂时无法更新')
+    expect(screen.queryByTestId('store-product-card-701')).not.toBeInTheDocument()
+
+    // R03: manual retry refetches page 1 without cursor and renders fresh partner item.
+    fireEvent.click(screen.getByRole('button', { name: '重新加载' }))
+    await screen.findByTestId('store-product-card-702', {}, { timeout: 3000 })
+    expect(partnerCalls).toBe(2)
+    expect(productCalls()[1]?.[1]?.params).not.toHaveProperty('cursor')
+    expect(screen.queryByTestId('store-product-card-701')).not.toBeInTheDocument()
+  })
+
+  it('R04: merchant scope remount drops merchant that was upgraded to partner', async () => {
+    const upgradedMerchant = makeMerchantProduct(704, '已升级为合作的商家')
+    const remainingMerchant = makeMerchantProduct(705, '仍为普通商家')
+    seedCachedLiveScope('merchant', [upgradedMerchant, remainingMerchant])
+
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products' && config?.params?.sellerScope === 'merchant') {
+        return Promise.resolve({ data: { items: [remainingMerchant], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('store-filter-seller-merchant')).toHaveAttribute('aria-pressed', 'true')
+    await screen.findByTestId('store-product-card-705')
+    expect(screen.queryByTestId('store-product-card-704')).not.toBeInTheDocument()
+  })
+
+  it('R05: keeps partner scope selected and refetches page 1 even when all cached items are expired', async () => {
+    const expiredCached = makePartnerProduct(706, '已过期缓存合作商品', '2020-01-01T00:00:00.000Z')
+    const renewedPartner = makePartnerProduct(706, '续期后的合作商品', '2099-12-31T23:59:59.000Z')
+    seedCachedLiveScope('partner', [expiredCached])
+
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products' && config?.params?.sellerScope === 'partner') {
+        return Promise.resolve({ data: { items: [renewedPartner], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByTestId('store-filter-seller-partner')).toHaveAttribute('aria-pressed', 'true')
+    await screen.findByTestId('store-product-card-706')
+    expect(screen.getByText('续期后的合作商品')).toBeInTheDocument()
+  })
+
+  it('R07: switching scope while revalidation is in flight ignores stale failure and stale response', async () => {
+    const cachedPartner = makePartnerProduct(707, '旧合作')
+    const freshMerchant = makeMerchantProduct(708, '新商家')
+    seedCachedLiveScope('partner', [cachedPartner])
+
+    const partnerReq = deferred<{ data: unknown }>()
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'partner') return partnerReq.promise
+        if (config?.params?.sellerScope === 'merchant') {
+          return Promise.resolve({ data: { items: [freshMerchant], nextCursor: null, hasMore: false } })
+        }
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(productCalls().some((c) => c[1]?.params?.sellerScope === 'partner')).toBe(true)
+    })
+
+    fireEvent.click(screen.getByTestId('store-filter-seller-merchant'))
+    await screen.findByTestId('store-product-card-708')
+
+    // Reject the aborted partner request; it must not overwrite merchant list with an error.
+    await act(async () => {
+      partnerReq.reject(serverError(500))
+      await Promise.resolve()
+    })
+
+    expect(screen.getByTestId('store-product-card-708')).toBeInTheDocument()
+    expect(screen.queryByTestId('store-load-error')).not.toBeInTheDocument()
+  })
+
+  it('R08 & R10: StrictMode remount sends a single effective live revalidation and preserves scroll restore intent', async () => {
+    const livePartner = makePartnerProduct(709, '严格模式合作商品')
+    seedCachedLiveScope('partner', [livePartner], { scrollY: 320, lastProductId: 709 })
+
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products' && config?.params?.sellerScope === 'partner') {
+        return Promise.resolve({ data: { items: [livePartner], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <StrictMode>
+        <MemoryRouter>
+          <StorePage />
+        </MemoryRouter>
+      </StrictMode>,
+    )
+
+    await screen.findByTestId('store-product-card-709')
+    expect(productCalls()).toHaveLength(1)
+    // Scroll restore ran rather than resetting scroll to top before live revalidation finished.
+    expect(scrollToSpy).not.toHaveBeenCalledWith({ top: 0, behavior: 'instant' })
+  })
+
+  it('R09: identity logout during live revalidation drops previous account results', async () => {
+    loginMemberForTest()
+    const memberPartner = makePartnerProduct(710, '会员态合作商品')
+    const guestPartner = makePartnerProduct(711, '游客态合作商品')
+    seedCachedLiveScope('partner', [memberPartner])
+
+    const memberReq = deferred<{ data: unknown }>()
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products' && config?.params?.sellerScope === 'partner') {
+        if (useAuthStore.getState().isLoggedIn) return memberReq.promise
+        return Promise.resolve({ data: { items: [guestPartner], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => {
+      expect(productCalls()).toHaveLength(1)
+    })
+
+    await act(async () => {
+      useAuthStore.getState().logout()
+    })
+
+    await screen.findByTestId('store-product-card-711')
+    await act(async () => {
+      memberReq.resolve({ data: { items: [memberPartner], nextCursor: null, hasMore: false } })
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('store-product-card-710')).not.toBeInTheDocument()
+    expect(screen.getByTestId('store-product-card-711')).toBeInTheDocument()
+  })
+
+  it('P1-2c: multiple partner products expiring together trigger one refresh, and clock-skew expired repeats do not loop', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+
+    const expiringA = makePartnerProduct(720, '同商家商品A', '2026-12-12T00:00:05.000Z', 50)
+    const expiringB = makePartnerProduct(721, '同商家商品B', '2026-12-12T00:00:05.000Z', 50)
+    const stillValid = makePartnerProduct(722, '仍有效合作商品', '2026-12-12T01:00:00.000Z', 51)
+
+    let partnerFetches = 0
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'partner') {
+          partnerFetches += 1
+          if (partnerFetches === 1) {
+            return Promise.resolve({ data: { items: [expiringA, expiringB, stillValid], nextCursor: null, hasMore: false } })
+          }
+          // Second fetch drops the expired merchant and keeps only stillValid.
+          return Promise.resolve({ data: { items: [stillValid], nextCursor: null, hasMore: false } })
+        }
+        return Promise.resolve({ data: { items: [makeProduct(719, '默认')], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('store-product-card-719')).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('store-product-card-720')).toBeInTheDocument()
+    expect(screen.getByTestId('store-product-card-721')).toBeInTheDocument()
+    expect(partnerFetches).toBe(1)
+
+    // Advance 5s: both 720 and 721 expire at the same timestamp -> exactly ONE refresh.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5000)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(partnerFetches).toBe(2)
+    expect(screen.queryByTestId('store-product-card-720')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('store-product-card-721')).not.toBeInTheDocument()
+    expect(screen.getByTestId('store-product-card-722')).toBeInTheDocument()
+  })
+
+  it('P1-2c clock-skew guard: server repeating already-expired partner items shows retryable error with zero loop', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+
+    const skewItem = makePartnerProduct(730, '时钟偏差商品', '2026-12-12T00:00:02.000Z', 60)
+    let partnerFetches = 0
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'partner') {
+          partnerFetches += 1
+          // Server keeps returning the item whose validUntil has passed on client clock.
+          return Promise.resolve({ data: { items: [skewItem], nextCursor: null, hasMore: false } })
+        }
+        return Promise.resolve({ data: { items: [makeProduct(729, '默认')], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('store-product-card-730')).toBeInTheDocument()
+    expect(partnerFetches).toBe(1)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(partnerFetches).toBe(2)
+    expect(screen.queryByTestId('store-product-card-730')).not.toBeInTheDocument()
+    expect(screen.getByTestId('store-load-error')).toBeInTheDocument()
+
+    // Advancing further time must NOT trigger an infinite auto-refresh loop.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000)
+      await Promise.resolve()
+    })
+    expect(partnerFetches).toBe(2)
   })
 })
