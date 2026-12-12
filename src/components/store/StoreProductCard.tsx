@@ -262,6 +262,13 @@ export default function StoreProductCard({
             </span>
           </div>
         )}
+        {!compact && extraPlatformSellerLabel && (
+          <div className="absolute bottom-2 left-2 z-10 max-w-[calc(100%-1rem)]">
+            <span className="store-card-chip inline-flex items-center rounded-md px-1.5 py-0.5 text-[10.5px] md:text-[11px] font-semibold leading-tight text-[var(--color-text)] shadow-sm truncate max-w-full">
+              {extraPlatformSellerLabel}
+            </span>
+          </div>
+        )}
       </ProductMediaFrame>
 
       {compact ? (
@@ -322,7 +329,7 @@ export default function StoreProductCard({
         <div className="px-2.5 py-1.5 md:px-4 md:py-2 flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]">
           {/* 1. Title + strict 1-line selling point */}
           <h3
-            className={`product-text-readable text-[13.5px] leading-[18px] md:text-[16px] md:leading-[22px] font-semibold tracking-[-0.01em] text-[var(--color-text)] group-hover:text-[var(--color-primary)] transition-colors ${
+            className={`product-text-readable shrink-0 text-[13.5px] leading-[18px] md:text-[16px] md:leading-[22px] font-semibold tracking-[-0.01em] text-[var(--color-text)] group-hover:text-[var(--color-primary)] transition-colors ${
               sellingPoint ? 'truncate' : 'line-clamp-2'
             }`}
           >
@@ -341,7 +348,7 @@ export default function StoreProductCard({
           </h3>
           {sellingPoint && (
             <p
-              className="product-text-readable mt-[2px] text-[11.5px] leading-[15px] md:text-[13px] md:leading-[18px] store-card-muted truncate"
+              className="product-text-readable shrink-0 mt-[2px] text-[11.5px] leading-[15px] md:text-[13px] md:leading-[18px] store-card-muted truncate"
               data-testid={`store-product-description-${product.id}`}
             >
               {sellingPoint}
@@ -352,7 +359,7 @@ export default function StoreProductCard({
           {hasDecisionTags && (
             <div
               data-testid={`store-product-meta-chips-${product.id}`}
-              className="mt-[4px] md:mt-[5px] h-[16px] md:h-[18px] flex flex-nowrap items-center gap-1 max-[359px]:gap-0.5 md:gap-1.5 min-w-0 overflow-hidden"
+              className="mt-[4px] md:mt-[5px] shrink-0 h-[16px] md:h-[18px] flex flex-nowrap items-center gap-1 max-[359px]:gap-0.5 md:gap-1.5 min-w-0 overflow-hidden"
             >
               {decisionTags.map((tag, index) => {
                 const isSecondary = index > 0
@@ -398,11 +405,6 @@ export default function StoreProductCard({
               {isPlatformOwned ? (
                 <>
                   <BadgeMark badges={badges} className="merch-badge-list--inline" />
-                  {extraPlatformSellerLabel && (
-                    <span className="text-[11px] md:text-xs font-medium text-[var(--color-text-muted)] truncate">
-                      {extraPlatformSellerLabel}
-                    </span>
-                  )}
                   {hasPartnerMark && (
                     <MerchantPartnerMark
                       merchantPartner={product.merchandising?.merchantPartner}
