@@ -13,21 +13,19 @@
 | 3 | `6587ea57` | `fix(storefront): clarify guest empty states and filter reset actions` | **P2-4**：游客筛选防枚举统一空态（登录查看 + 清除全部条件）、工具栏「重置」与「清除全部条件」语义分离、仅清理 URL `category` 参数 |
 | 4 | `8c147f20` | `fix(covers): preserve preset styles and themed cover references` | **P2-1 / P2-2 / P2-3**：`export-product-presets.py` 三风格兼容与部分暗色继承 + 原子写入、`ProductDetailGallery` 明暗预设 URL 统一、`isTrustedPresetCoverUrl` 精确白名单免裁剪置顶 |
 | 5 | `53b78dd4` | `fix(storefront,covers): address independent review findings (2 P1 + 5 P2)` | 第一轮复审闭环（P1-01/02、P2-01..05） |
-| 6 | `17c5d0c7` | `fix(storefront,covers): close round-2 review races and lock exporter commit` | 第二轮复查闭环：`subscribeExpiry` 去除入口 TOCTOU 早返由 `schedule()` 统一触发过期、深页滚动恢复在可重试 `appendError` 下保留目标并用可控 rAF 队列覆盖 ≥20 帧、导出器加跨进程排他 `fcntl.flock`（锁文件放系统临时目录）在锁内复检不可覆盖保护并先读旧来源再建暂存目录 |
+| 6 | `17c5d0c7` | `fix(storefront,covers): close round-2 review races and lock exporter commit` | 第二轮复查闭环：`subscribeExpiry` 去除入口 TOCTOU 早返、深页滚动恢复在可重试 `appendError` 下保留目标并用可控 rAF 队列覆盖 ≥20 帧、导出器先读旧来源再建暂存目录 |
+| 7 | `519560a8` | `fix(covers,storefront): lock presets directory fd directly and cover subscribeExpiry boundary` | 终审闭环：`export_lock` 改用 `os.open(asset_root, os.O_RDONLY)` 直接对目录 fd 执行 `fcntl.flock(LOCK_EX)`（彻底脱离 `TMPDIR` 且零锁文件残留）并补真实双进程不同 `TMPDIR` 并发测试；直接测试 `subscribeExpiry(1000, onExpire)` 在 `now === 1000` 触发一次且零定时器/监听 |
 
-## 2. 实际验证记录（最新代码提交：`17c5d0c7`，Node `v22.23.1` / npm `10.9.8` / Python `3.10.12` / Pillow `12.3.0`）
+## 2. 实际验证记录（最新代码提交：`519560a8`，Node `v22.23.1` / npm `10.9.8` / Python `3.10.12` / Pillow `12.3.0`）
 
 | 命令 | 退出码 | 结果摘要 |
 |---|---:|---|
 | `npm run check:runtime` | 0 | 运行时版本校验通过 |
-| `npx vitest run src/hooks/usePartnerEntitlementActive.test.tsx src/components/merchandising/MerchantPartnerMark.test.tsx src/components/store/StoreProductCard.test.tsx src/pages/StorePage --maxWorkers=2` | 0 | **9/9 文件通过，95/95 用例通过**（含 `subscribeExpiry` 入口竞态、≥20 真实 rAF 帧与 503 手动重试滚动恢复） |
+| `npx vitest run src/hooks/usePartnerEntitlementActive.test.tsx --reporter=verbose`（验证于 `519560a8`） | 0 | **8/8 用例通过**（含 `subscribeExpiry(1000)` 边界直接测试） |
+| `npx vitest run src/hooks/usePartnerEntitlementActive.test.tsx src/components/merchandising/MerchantPartnerMark.test.tsx src/components/store/StoreProductCard.test.tsx src/pages/StorePage --maxWorkers=2`（验证于 `17c5d0c7`） | 0 | **9/9 文件通过，95/95 用例通过** |
 | `npm test -- --maxWorkers=4 --reporter=dot`（验证于 `8c147f20`） | 0 | **287 passed (287 files) / 2364 passed (2364 tests)**，90.69s |
-| `npm run build`（验证于 `17c5d0c7`） | 0 | `tsc -b && vite build` 通过，2643 modules transformed |
-| `npm run test:architecture`（验证于 `17c5d0c7`） | 0 | 通过 |
-| `npm run check:architecture`（验证于 `17c5d0c7`） | 0 | 通过 |
-| `npm run check:migrations`（验证于 `17c5d0c7`） | 0 | 通过 |
-| `npm run lint`（验证于 `17c5d0c7`） | 0 | 0 errors（63 warnings） |
-| `python3 -B -m unittest discover -s scripts -p 'test_export_product_presets.py' -v`（验证于 `17c5d0c7`） | 0 | **13 tests OK**（含并发不可覆盖保护与读旧来源失败零残留） |
+| `npm run build` / `test:architecture` / `check:architecture` / `check:migrations` / `npm run lint`（验证于 `17c5d0c7`） | 0 | 全部通过，0 lint errors |
+| `python3 -B -m unittest discover -s scripts -p 'test_export_product_presets.py' -v`（验证于 `519560a8`） | 0 | **14 tests OK**（含真实双进程不同 `TMPDIR` 并发导出测试） |
 | `git diff --check develop...HEAD` & 边界守卫 | 0 | 确认未改动后端、静态素材、资产清单与 CI |
 
 ## 3. 未执行检查与原因
