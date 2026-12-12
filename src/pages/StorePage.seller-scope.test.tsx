@@ -1063,54 +1063,118 @@ describe('StorePage live-scope revalidation & expiry (P1-2b, P1-2c, R01-R10)', (
       })
       first.unmount()
 
-      // Case B: deep target scrollY=8100 where page 2 takes longer than 15 rAF frames.
+      // Case B (P1-02 & P2-03): deep target scrollY=8100 where page 2 spans >=20 real rAF frames.
       apiGet.mockReset()
       scrollToSpy.mockClear()
       currentScrollHeight = 4000
-      const page1Deep = makeMerchantProduct(751, '深页首屏')
-      const page2Deep = makeMerchantProduct(752, '深页目标')
-      const slowPage2 = deferred<{ data: unknown }>()
-      seedCachedLiveScope('merchant', [page1Deep, page2Deep], { scrollY: 8100, lastProductId: 752 })
-
-      apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
-        if (url === '/storefront/candidates') {
-          return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
-        }
-        if (url === '/products' && config?.params?.sellerScope === 'merchant') {
-          if (!config?.params?.cursor) {
-            return Promise.resolve({ data: { items: [page1Deep], nextCursor: 'deep-cursor-2', hasMore: true } })
-          }
-          return slowPage2.promise
-        }
-        throw new Error(`unexpected url: ${url}`)
-      })
-
-      render(
-        <MemoryRouter>
-          <StorePage />
-        </MemoryRouter>,
-      )
-
-      await waitFor(() => {
-        expect(productCalls().some((c) => c[1]?.params?.cursor === 'deep-cursor-2')).toBe(true)
-      })
-      // Let >15 animation frames pass while page 2 is still in flight; restore must not truncate early.
-      for (let i = 0; i < 20; i++) {
-        await act(async () => {
-          await new Promise((r) => setTimeout(r, 2))
-        })
+      const rafQueue = new Map<number, FrameRequestCallback>()
+      let nextRafId = 1
+      const originalRaf = window.requestAnimationFrame
+      const originalCancelRaf = window.cancelAnimationFrame
+      window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+        const id = nextRafId++
+        rafQueue.set(id, cb)
+        return id
       }
-      expect(scrollToSpy).not.toHaveBeenCalledWith({ top: 3200, behavior: 'instant' })
+      window.cancelAnimationFrame = (id: number) => {
+        rafQueue.delete(id)
+      }
+      const flushRafFrames = async (count: number) => {
+        for (let i = 0; i < count; i++) {
+          await act(async () => {
+            const batch = [...rafQueue.entries()]
+            rafQueue.clear()
+            for (const [, cb] of batch) cb(performance.now())
+            await Promise.resolve()
+          })
+        }
+      }
 
-      // Page 2 finishes and expands document height; scroll restore now reaches 8100.
-      currentScrollHeight = 10000
-      await act(async () => {
-        slowPage2.resolve({ data: { items: [page2Deep], nextCursor: null, hasMore: false } })
-        await Promise.resolve()
-      })
-      await waitFor(() => {
+      try {
+        const page1Deep = makeMerchantProduct(751, '深页首屏')
+        const page2Deep = makeMerchantProduct(752, '深页目标')
+        const slowPage2 = deferred<{ data: unknown }>()
+        seedCachedLiveScope('merchant', [page1Deep, page2Deep], { scrollY: 8100, lastProductId: 752 })
+
+        apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+          if (url === '/storefront/candidates') {
+            return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+          }
+          if (url === '/products' && config?.params?.sellerScope === 'merchant') {
+            if (!config?.params?.cursor) {
+              return Promise.resolve({ data: { items: [page1Deep], nextCursor: 'deep-cursor-2', hasMore: true } })
+            }
+            return slowPage2.promise
+          }
+          throw new Error(`unexpected url: ${url}`)
+        })
+
+        const second = render(
+          <MemoryRouter>
+            <StorePage />
+          </MemoryRouter>,
+        )
+
+        await waitFor(() => {
+          expect(productCalls().some((c) => c[1]?.params?.cursor === 'deep-cursor-2')).toBe(true)
+        })
+        // Explicitly drive 20 animation frames while page 2 is still in flight; restore must not truncate.
+        await flushRafFrames(20)
+        expect(scrollToSpy).not.toHaveBeenCalledWith({ top: 3200, behavior: 'instant' })
+
+        // Page 2 finishes and expands document height; scroll restore now reaches 8100.
+        currentScrollHeight = 10000
+        await act(async () => {
+          slowPage2.resolve({ data: { items: [page2Deep], nextCursor: null, hasMore: false } })
+          await Promise.resolve()
+        })
+        await flushRafFrames(5)
         expect(scrollToSpy).toHaveBeenCalledWith({ top: 8100, behavior: 'instant' })
-      })
+        second.unmount()
+
+        // Case C (P2-01): page 2 fails with 503, 20 rAF frames pass, manual retry succeeds -> reaches 8100.
+        apiGet.mockReset()
+        scrollToSpy.mockClear()
+        currentScrollHeight = 4000
+        const page1Retry = makeMerchantProduct(753, '重试首屏')
+        const page2Retry = makeMerchantProduct(754, '重试目标')
+        let retryAppendCalls = 0
+        seedCachedLiveScope('merchant', [page1Retry, page2Retry], { scrollY: 8100, lastProductId: 754 })
+
+        apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+          if (url === '/storefront/candidates') {
+            return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+          }
+          if (url === '/products' && config?.params?.sellerScope === 'merchant') {
+            if (!config?.params?.cursor) {
+              return Promise.resolve({ data: { items: [page1Retry], nextCursor: 'retry-cursor-2', hasMore: true } })
+            }
+            retryAppendCalls += 1
+            if (retryAppendCalls === 1) return Promise.reject(serverError(503))
+            return Promise.resolve({ data: { items: [page2Retry], nextCursor: null, hasMore: false } })
+          }
+          throw new Error(`unexpected url: ${url}`)
+        })
+
+        render(
+          <MemoryRouter>
+            <StorePage />
+          </MemoryRouter>,
+        )
+
+        await screen.findByTestId('store-load-more-error')
+        await flushRafFrames(20)
+        expect(scrollToSpy).not.toHaveBeenCalledWith({ top: 3200, behavior: 'instant' })
+
+        currentScrollHeight = 10000
+        fireEvent.click(screen.getByTestId('store-load-more'))
+        await screen.findByTestId('store-product-card-754')
+        await flushRafFrames(5)
+        expect(scrollToSpy).toHaveBeenCalledWith({ top: 8100, behavior: 'instant' })
+      } finally {
+        window.requestAnimationFrame = originalRaf
+        window.cancelAnimationFrame = originalCancelRaf
+      }
     } finally {
       if (originalScrollHeight) Object.defineProperty(document.documentElement, 'scrollHeight', originalScrollHeight)
       if (originalInnerHeight) Object.defineProperty(window, 'innerHeight', originalInnerHeight)

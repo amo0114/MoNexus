@@ -47,9 +47,6 @@ export function subscribeExpiry(expiryMs: number | null, onExpire: () => void): 
   if (expiryMs === null || !Number.isFinite(expiryMs) || typeof window === 'undefined') {
     return () => {}
   }
-  if (expiryMs <= Date.now()) {
-    return () => {}
-  }
 
   let timer: number | null = null
   let disposed = false
@@ -87,6 +84,12 @@ export function subscribeExpiry(expiryMs: number | null, onExpire: () => void): 
 
   schedule()
 
+  if (fired) {
+    return () => {
+      disposed = true
+    }
+  }
+
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', handleWake)
   }
@@ -106,7 +109,8 @@ export function subscribeExpiry(expiryMs: number | null, onExpire: () => void): 
  * Reactive partner entitlement check (AC-MERCH-021).
  *
  * Evaluates strictly against current time on render and re-renders automatically
- * once `validUntil` elapses (including across >24.85d durations and tab sleep).
+ * once `validUntil` elapses (including across >24.85d durations, render-to-effect
+ * boundary crossings, and tab sleep).
  */
 export function usePartnerEntitlementActive(
   merchantPartner: MerchantPartnerProjection | null | undefined,
@@ -118,9 +122,7 @@ export function usePartnerEntitlementActive(
   useEffect(() => {
     if (!renderedActive) return
     const expiry = validUntil ? Date.parse(validUntil) : Number.NaN
-    if (!Number.isFinite(expiry) || expiry <= Date.now()) {
-      // Entitlement expired between render and passive effect commit: force an
-      // immediate re-render so the rendered active state never lingers stale.
+    if (!Number.isFinite(expiry)) {
       refresh()
       return
     }

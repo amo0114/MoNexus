@@ -340,6 +340,53 @@ class ExportProductPresetsTest(unittest.TestCase):
         self.assertEqual(v4_prov.read_text(encoding="utf-8"), '{"original": true}\n')
         self.assertEqual(manifest_path.read_bytes(), original_manifest)
 
+    def test_P1_02_refuses_concurrent_version_overwrite_without_force(self) -> None:
+        self._seed_workspace()
+        manifest_path = self.tmp_root / "src" / "data" / "productPresets.json"
+        original_manifest = manifest_path.read_bytes()
+        src_dir = self._seed_source_pngs(self.tmp_root / "raw_race", list(self.mod.DEFAULT_PRESETS.keys()))
+        v5_dir = self.tmp_root / "public" / "assets" / "presets" / "v5"
+        sentinel_file = v5_dir / "sentinel.txt"
+
+        real_merge = self.mod.merge_frontend_presets
+
+        def race_create_v5(*args, **kwargs):
+            # Simulate another exporter creating v5 after initial check, before commit lock.
+            v5_dir.mkdir(parents=True, exist_ok=True)
+            sentinel_file.write_text("do-not-overwrite", encoding="utf-8")
+            return real_merge(*args, **kwargs)
+
+        with mock.patch.object(self.mod, "ROOT", self.tmp_root):
+            with mock.patch.object(self.mod, "merge_frontend_presets", side_effect=race_create_v5):
+                with self.assertRaises(FileExistsError):
+                    self.mod.main(["--source", str(src_dir), "--version", "v5", "--model", "test-model"])
+
+        self.assertEqual(sentinel_file.read_text(encoding="utf-8"), "do-not-overwrite")
+        self.assertEqual(manifest_path.read_bytes(), original_manifest)
+        leftovers = [p.name for p in (self.tmp_root / "public" / "assets" / "presets").iterdir() if p.name.startswith(".v5")]
+        self.assertEqual(leftovers, [])
+
+    def test_P2_02_read_prior_provenance_error_leaves_no_staging_directory(self) -> None:
+        self._seed_workspace()
+        src_dir = self._seed_source_pngs(self.tmp_root / "raw_perm", list(self.mod.DEFAULT_PRESETS.keys()))
+        v4_prov = self.tmp_root / "docs" / "assets" / "product-presets-v4.json"
+        v4_prov.write_text('{"locked": true}\n', encoding="utf-8")
+
+        real_read_bytes = Path.read_bytes
+
+        def fail_on_prior_prov(path_self: Path) -> bytes:
+            if path_self == v4_prov:
+                raise PermissionError("simulated read permission denied")
+            return real_read_bytes(path_self)
+
+        with mock.patch.object(self.mod, "ROOT", self.tmp_root):
+            with mock.patch.object(Path, "read_bytes", autospec=True, side_effect=fail_on_prior_prov):
+                with self.assertRaises(PermissionError):
+                    self.mod.main(["--source", str(src_dir), "--version", "v4", "--model", "test-model", "--force"])
+
+        leftovers = [p.name for p in (self.tmp_root / "public" / "assets" / "presets").iterdir() if p.name.startswith(".v4")]
+        self.assertEqual(leftovers, [])
+
 
 if __name__ == "__main__":
     unittest.main()

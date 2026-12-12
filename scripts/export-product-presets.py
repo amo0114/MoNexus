@@ -13,7 +13,9 @@ unpublished iterations only.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import copy
+import fcntl
 import hashlib
 from io import BytesIO
 import json
@@ -56,6 +58,19 @@ LEGACY_PRESETS = {
     "membership_pass": ("数字会员与权益", "数字会员与社群权益概念背景"),
     "dev_tools": ("开发者与工具箱", "开发者代码与工具箱概念背景"),
 }
+
+
+@contextmanager
+def export_lock(asset_root: Path):
+    asset_root.mkdir(parents=True, exist_ok=True)
+    lock_key = hashlib.sha256(str(asset_root.resolve()).encode("utf-8")).hexdigest()[:16]
+    lock_path = Path(tempfile.gettempdir()) / f"monexus-export-presets-{lock_key}.lock"
+    with lock_path.open("a+", encoding="utf-8") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def write_json(path: Path, payload: object) -> None:
@@ -402,49 +417,60 @@ def main(argv: list[str] | None = None) -> None:
     frontend = merge_frontend_presets(generated_fresh, preserved_entries)
 
     asset_root.mkdir(parents=True, exist_ok=True)
-    staging_dir = Path(tempfile.mkdtemp(prefix=f".{args.version}.staging.", dir=asset_root))
     prov_path = ROOT / "docs" / "assets" / f"product-presets-{args.version}.json"
-    prior_prov_bytes = prov_path.read_bytes() if prov_path.is_file() else None
-    backup_dir: Path | None = None
-    destination_committed = False
-    prov_written = False
 
-    try:
-        for filename, data in files.items():
-            (staging_dir / filename).write_bytes(data)
+    with export_lock(asset_root):
+        if destination.exists() and not args.force:
+            raise FileExistsError(
+                f"Refusing to overwrite immutable version {destination}. Choose a new --version."
+            )
 
-        write_json(prov_path, {
-            "version": args.version,
-            "model": args.model,
-            "presets": provenance,
-        })
-        prov_written = True
+        prior_prov_bytes = prov_path.read_bytes() if prov_path.is_file() else None
+        staging_dir = Path(tempfile.mkdtemp(prefix=f".{args.version}.staging.", dir=asset_root))
+        backup_dir: Path | None = None
+        destination_committed = False
+        prov_written = False
 
-        if destination.exists():
-            backup_dir = Path(tempfile.mkdtemp(prefix=f".{args.version}.backup.", dir=asset_root))
-            backup_dir.rmdir()
-            os.replace(destination, backup_dir)
+        try:
+            for filename, data in files.items():
+                (staging_dir / filename).write_bytes(data)
 
-        os.replace(staging_dir, destination)
-        destination_committed = True
+            write_json(prov_path, {
+                "version": args.version,
+                "model": args.model,
+                "presets": provenance,
+            })
+            prov_written = True
 
-        write_json(frontend_manifest_path, frontend)
-    except BaseException:
-        if destination_committed and destination.exists():
-            shutil.rmtree(destination, ignore_errors=True)
-        if backup_dir is not None and backup_dir.exists() and not destination.exists():
-            os.replace(backup_dir, destination)
-        if staging_dir.exists():
-            shutil.rmtree(staging_dir, ignore_errors=True)
-        if prov_written:
-            if prior_prov_bytes is None:
-                prov_path.unlink(missing_ok=True)
-            else:
-                prov_path.write_bytes(prior_prov_bytes)
-        raise
-    else:
-        if backup_dir is not None and backup_dir.exists():
-            shutil.rmtree(backup_dir, ignore_errors=True)
+            if destination.exists():
+                if not args.force:
+                    raise FileExistsError(
+                        f"Refusing to overwrite immutable version {destination}. Choose a new --version."
+                    )
+                backup_dir = Path(tempfile.mkdtemp(prefix=f".{args.version}.backup.", dir=asset_root))
+                backup_dir.rmdir()
+                os.replace(destination, backup_dir)
+
+            os.replace(staging_dir, destination)
+            destination_committed = True
+
+            write_json(frontend_manifest_path, frontend)
+        except BaseException:
+            if destination_committed and destination.exists():
+                shutil.rmtree(destination, ignore_errors=True)
+            if backup_dir is not None and backup_dir.exists() and not destination.exists():
+                os.replace(backup_dir, destination)
+            if staging_dir.exists():
+                shutil.rmtree(staging_dir, ignore_errors=True)
+            if prov_written:
+                if prior_prov_bytes is None:
+                    prov_path.unlink(missing_ok=True)
+                else:
+                    prov_path.write_bytes(prior_prov_bytes)
+            raise
+        else:
+            if backup_dir is not None and backup_dir.exists():
+                shutil.rmtree(backup_dir, ignore_errors=True)
 
     print(f"Exported {len(files)} presets ({sum(map(len, files.values())):,} bytes) to {destination}")
 

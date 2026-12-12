@@ -175,4 +175,25 @@ describe('usePartnerEntitlementActive (P1-2a)', () => {
     render(<CrossingLayoutBoundary />)
     expect(screen.getByTestId('probe')).toHaveTextContent('inactive')
   })
+
+  it('P1-01 subscribeExpiry entry race: clock reaching exact expiry at subscribe entry still expires immediately', () => {
+    const expiry = 1000
+    const times = [999, 1000]
+    let idx = 0
+    vi.spyOn(Date, 'now').mockImplementation(() => {
+      const value = times[Math.min(idx, times.length - 1)]!
+      idx += 1
+      return value
+    })
+
+    render(
+      <Probe
+        partner={{
+          label: '平台合作伙伴',
+          validUntil: new Date(expiry).toISOString(),
+        }}
+      />,
+    )
+    expect(screen.getByTestId('probe')).toHaveTextContent('inactive')
+  })
 })

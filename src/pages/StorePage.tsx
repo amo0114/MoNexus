@@ -897,7 +897,7 @@ export default function StorePage() {
       }
 
       const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
-      const canFetchMoreForRestore = hasMore && nextCursor !== null && !appendError
+      const hasRetryableCursor = hasMore && nextCursor !== null
       const needsMorePagesForTarget =
         maxScrollY < calculatedTargetY
         || (
@@ -905,10 +905,11 @@ export default function StorePage() {
           && (targetScrollY == null || targetScrollY === 0)
           && !feedItems.some((it) => it.productId === targetProductId)
         )
-      if (needsMorePagesForTarget && (loadingMore || canFetchMoreForRestore)) {
-        // Pause attempt budget while waiting for subsequent pages so slow
-        // appends (>15 rAF frames) never truncate or discard the restore target.
-        if (!loadingMore && canFetchMoreForRestore) loadMore()
+      if (needsMorePagesForTarget && (loadingMore || hasRetryableCursor)) {
+        // Pause attempt budget while more pages remain reachable (either in
+        // flight or awaiting a manual retry after an append failure) so the
+        // restore target is never truncated or dropped before pagination ends.
+        if (!loadingMore && !appendError && hasRetryableCursor) loadMore()
         return
       }
       if (maxScrollY < calculatedTargetY && attempts < 15) {
@@ -1065,10 +1066,6 @@ export default function StorePage() {
       setNextCursor(null)
       setHasMore(false)
       setReloadKey((k) => k + 1)
-    }
-    if (earliestPartnerExpiry <= Date.now()) {
-      triggerRefresh()
-      return
     }
     return subscribeExpiry(earliestPartnerExpiry, triggerRefresh)
   }, [category, earliestPartnerExpiry, effectiveListOptions, identityKey, searchQuery])
