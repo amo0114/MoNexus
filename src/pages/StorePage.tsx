@@ -85,7 +85,7 @@ function isLiveEntitlementScope(scope: StoreSellerScope | undefined): boolean {
 // 2-column compact grid; ≥768px keeps the original roomy card. The
 // virtual scroller needs uniform row height, hence fixed buckets
 // instead of per-card measurement.
-// Keep in sync with StoreProductCard media (h-[118px] / md:h-[200px]) + content block.
+// Keep in sync with StoreProductCard media (h-[118px] / md:h-[184px]) + content block.
 const CARD_HEIGHT_DESKTOP = 388
 const CARD_HEIGHT_MOBILE = 296
 const GRID_GAP_DESKTOP = 24
@@ -1096,7 +1096,7 @@ export default function StorePage() {
       <div className="grid" style={{ gridTemplateColumns: `repeat(${columnCount}, minmax(0, 1fr))`, gap: gridGap }} role="status" aria-label="加载中">
         {Array.from({ length: columnCount * 2 }).map((_, i) => (
           <div key={i} className="card p-0 overflow-hidden rounded-[14px] max-md:rounded-2xl flex flex-col" style={{ height: cardHeight }}>
-            <Skeleton className="h-[118px] md:h-[200px] w-full rounded-none shrink-0" />
+            <Skeleton className="h-[118px] md:h-[184px] w-full rounded-none shrink-0" />
             <div className="px-2.5 py-2 md:px-4 md:py-2.5 flex flex-col flex-grow gap-2">
               <Skeleton className="h-4 md:h-[18px] w-3/4" />
               <Skeleton className="h-3 w-2/3" />

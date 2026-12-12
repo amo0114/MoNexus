@@ -223,7 +223,7 @@ export default function StoreProductCard({
       <ProductMediaFrame
         src={product.images?.[0] || product.imageUrl}
         alt={product.name}
-        frameClassName={`${compact ? 'h-28 md:h-36' : 'h-[118px] md:h-[200px]'} overflow-hidden`}
+        frameClassName={`${compact ? 'h-28 md:h-36' : 'h-[118px] md:h-[184px]'} overflow-hidden`}
         className="shrink-0 border-b border-[color-mix(in_srgb,var(--color-border)_75%,transparent)]"
         imageClassName="transition-transform duration-200 ease-out md:group-hover:scale-[1.025]"
         fit="cover"
@@ -319,7 +319,7 @@ export default function StoreProductCard({
           </div>
         </div>
       ) : (
-        <div className="px-2.5 py-1.5 md:px-4 md:py-2.5 flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]">
+        <div className="px-2.5 py-1.5 md:px-4 md:py-2 flex flex-col flex-grow min-h-0 bg-[var(--color-surface)]">
           {/* 1. Title + strict 1-line selling point */}
           <h3
             className={`product-text-readable text-[13.5px] leading-[18px] md:text-[16px] md:leading-[22px] font-semibold tracking-[-0.01em] text-[var(--color-text)] group-hover:text-[var(--color-primary)] transition-colors ${
@@ -352,7 +352,7 @@ export default function StoreProductCard({
           {hasDecisionTags && (
             <div
               data-testid={`store-product-meta-chips-${product.id}`}
-              className="mt-[4px] md:mt-[7px] h-[16px] md:h-[20px] flex flex-nowrap items-center gap-1 max-[359px]:gap-0.5 md:gap-1.5 min-w-0 overflow-hidden"
+              className="mt-[4px] md:mt-[5px] h-[16px] md:h-[18px] flex flex-nowrap items-center gap-1 max-[359px]:gap-0.5 md:gap-1.5 min-w-0 overflow-hidden"
             >
               {decisionTags.map((tag, index) => {
                 const isSecondary = index > 0
@@ -389,10 +389,10 @@ export default function StoreProductCard({
             </div>
           )}
 
-          {/* 3. Unified 3-tier seller identity row (wraps cleanly if all 3 platform badges appear on narrow phones) */}
+          {/* 3. Unified 3-tier seller identity row (wraps cleanly on narrow phone cards or narrow 3-col desktop related cards) */}
           {showSellerRow && (
             <div
-              className={`mt-[5px] md:mt-[7px] shrink-0 min-h-[18px] md:min-h-[22px] flex flex-wrap md:flex-nowrap items-center gap-1 md:gap-1.5 min-w-0 ${href ? 'relative z-30' : ''}`}
+              className={`mt-[5px] shrink-0 min-h-[18px] md:min-h-[20px] flex flex-wrap items-center gap-1 md:gap-1.5 min-w-0 ${href ? 'relative z-30' : ''}`}
               data-testid={`store-seller-identity-${product.id}`}
             >
               {isPlatformOwned ? (
@@ -437,7 +437,7 @@ export default function StoreProductCard({
           )}
 
           {/* 4. Dedicated rating & sales social-proof row (strictly 2 items so 320px never overlaps even with 4-digit sales) */}
-          <div className="mt-[5px] md:mt-[7px] shrink-0 h-[15px] md:h-[18px] flex flex-nowrap items-center justify-between gap-1 md:gap-2 text-[10.5px] md:text-[12.5px] leading-none min-w-0">
+          <div className="mt-[5px] shrink-0 h-[15px] md:h-[17px] flex flex-nowrap items-center justify-between gap-1 md:gap-2 text-[10.5px] md:text-[12.5px] leading-none min-w-0">
             {hasRating ? (
               <span className="inline-flex items-center gap-0.5 md:gap-1 font-semibold text-[var(--color-text)] tabular-nums whitespace-nowrap shrink-0">
                 <Star className="w-3 h-3 md:w-3.5 md:h-3.5 star-filled shrink-0" aria-hidden="true" />
@@ -453,11 +453,11 @@ export default function StoreProductCard({
             </span>
           </div>
 
-          {/* 5. Hairline divider + price, optional originalPrice & stock anchor footer (wraps cleanly on narrow 320px/375px cards) */}
-          <div className="mt-auto pt-[5px] md:pt-[8px] shrink-0 border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex flex-wrap md:flex-nowrap items-center justify-between gap-x-1.5 gap-y-0.5 md:gap-2 min-w-0">
+          {/* 5. Hairline divider + price, optional originalPrice & stock anchor footer (wraps cleanly on narrow mobile or narrow desktop related cards) */}
+          <div className="mt-auto pt-[5px] md:pt-[6px] shrink-0 border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex flex-wrap items-center justify-between gap-x-1.5 gap-y-0.5 md:gap-x-2 min-w-0">
             <div className="flex items-baseline gap-0.5 md:gap-1 shrink-0 whitespace-nowrap text-[var(--color-points)]">
               <span
-                className="text-[18px] leading-[21px] md:text-[23px] md:leading-[26px] font-bold tracking-tight tabular-nums"
+                className="text-[18px] leading-[21px] md:text-[22px] md:leading-[24px] font-bold tracking-tight tabular-nums"
                 style={{ fontFeatureSettings: '"tnum" 1' }}
               >
                 {product.price.toLocaleString('zh-CN')}
