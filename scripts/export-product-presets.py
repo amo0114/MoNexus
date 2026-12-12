@@ -20,6 +20,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import sys
 import tempfile
 
@@ -291,13 +292,10 @@ def main(argv: list[str] | None = None) -> None:
         if entry["style"] == "3d-fresh"
     }
     for preset_id, entry in base_presets.items():
-        presets.setdefault(
-            preset_id,
-            (
-                str(entry["label"]),
-                str(entry["description"]),
-                str(entry["colorFamily"]) if isinstance(entry.get("colorFamily"), str) else None,
-            ),
+        presets[preset_id] = (
+            str(entry["label"]),
+            str(entry["description"]),
+            str(entry["colorFamily"]) if isinstance(entry.get("colorFamily"), str) else None,
         )
     if args.metadata:
         metadata = json.loads(args.metadata.read_text(encoding="utf-8"))
@@ -311,7 +309,9 @@ def main(argv: list[str] | None = None) -> None:
                 for field in ("label", "description")
             ):
                 raise ValueError(f"Preset {preset_id} requires a label and description")
-            presets[preset_id] = (info["label"], info["description"], info.get("colorFamily"))
+            existing_color = presets.get(preset_id, (None, None, None))[2]
+            color_family = info["colorFamily"] if "colorFamily" in info else existing_color
+            presets[preset_id] = (info["label"], info["description"], color_family)
 
     preserved_entries = collect_preserved_entries(current_manifest_entries, base_manifest_entries, asset_root)
 
@@ -321,6 +321,8 @@ def main(argv: list[str] | None = None) -> None:
     for preset_id, (label, description, color_family) in presets.items():
         source = args.source / f"{preset_id}.png"
         filename = f"preset_{preset_id}.webp"
+        if filename in files:
+            raise ValueError(f"Output filename collision: {filename}")
         if not source.exists() and preset_id in base_presets:
             base_url = str(base_presets[preset_id]["url"])
             data = read_base_cover(base_url)
@@ -337,6 +339,8 @@ def main(argv: list[str] | None = None) -> None:
         base_dark_url = base_presets.get(preset_id, {}).get("darkUrl")
         if dark_source is not None and dark_source.exists():
             dark_filename = f"preset_{preset_id}_dark.webp"
+            if dark_filename in files:
+                raise ValueError(f"Output filename collision: {dark_filename}")
             dark_data, dark_size, dark_sha = export_cover(dark_source)
             files[dark_filename] = dark_data
             dark_url = f"/assets/presets/{args.version}/{dark_filename}"
@@ -350,6 +354,8 @@ def main(argv: list[str] | None = None) -> None:
             }
         elif isinstance(base_dark_url, str) and base_dark_url.strip():
             dark_filename = f"preset_{preset_id}_dark.webp"
+            if dark_filename in files:
+                raise ValueError(f"Output filename collision: {dark_filename}")
             dark_data = read_base_cover(base_dark_url)
             files[dark_filename] = dark_data
             dark_url = f"/assets/presets/{args.version}/{dark_filename}"
@@ -360,17 +366,24 @@ def main(argv: list[str] | None = None) -> None:
                 "darkSha256": hashlib.sha256(dark_data).hexdigest(),
             }
 
-        frontend_entry: dict[str, object] = {
+        frontend_entry: dict[str, object] = (
+            copy.deepcopy(base_presets[preset_id]) if preset_id in base_presets else {}
+        )
+        frontend_entry.update({
             "id": preset_id,
             "label": label,
             "url": url,
             "description": description,
             "style": "3d-fresh",
-        }
+        })
         if dark_url:
             frontend_entry["darkUrl"] = dark_url
+        else:
+            frontend_entry.pop("darkUrl", None)
         if color_family:
             frontend_entry["colorFamily"] = color_family
+        else:
+            frontend_entry.pop("colorFamily", None)
         generated_fresh.append(frontend_entry)
 
         prov_entry: dict[str, object] = {
@@ -388,15 +401,51 @@ def main(argv: list[str] | None = None) -> None:
 
     frontend = merge_frontend_presets(generated_fresh, preserved_entries)
 
-    destination.mkdir(parents=True, exist_ok=args.force)
-    for filename, data in files.items():
-        (destination / filename).write_bytes(data)
-    write_json(frontend_manifest_path, frontend)
-    write_json(ROOT / "docs" / "assets" / f"product-presets-{args.version}.json", {
-        "version": args.version,
-        "model": args.model,
-        "presets": provenance,
-    })
+    asset_root.mkdir(parents=True, exist_ok=True)
+    staging_dir = Path(tempfile.mkdtemp(prefix=f".{args.version}.staging.", dir=asset_root))
+    prov_path = ROOT / "docs" / "assets" / f"product-presets-{args.version}.json"
+    prior_prov_bytes = prov_path.read_bytes() if prov_path.is_file() else None
+    backup_dir: Path | None = None
+    destination_committed = False
+    prov_written = False
+
+    try:
+        for filename, data in files.items():
+            (staging_dir / filename).write_bytes(data)
+
+        write_json(prov_path, {
+            "version": args.version,
+            "model": args.model,
+            "presets": provenance,
+        })
+        prov_written = True
+
+        if destination.exists():
+            backup_dir = Path(tempfile.mkdtemp(prefix=f".{args.version}.backup.", dir=asset_root))
+            backup_dir.rmdir()
+            os.replace(destination, backup_dir)
+
+        os.replace(staging_dir, destination)
+        destination_committed = True
+
+        write_json(frontend_manifest_path, frontend)
+    except BaseException:
+        if destination_committed and destination.exists():
+            shutil.rmtree(destination, ignore_errors=True)
+        if backup_dir is not None and backup_dir.exists() and not destination.exists():
+            os.replace(backup_dir, destination)
+        if staging_dir.exists():
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        if prov_written:
+            if prior_prov_bytes is None:
+                prov_path.unlink(missing_ok=True)
+            else:
+                prov_path.write_bytes(prior_prov_bytes)
+        raise
+    else:
+        if backup_dir is not None and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
     print(f"Exported {len(files)} presets ({sum(map(len, files.values())):,} bytes) to {destination}")
 
 

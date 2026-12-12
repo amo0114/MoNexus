@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+import { StrictMode, useLayoutEffect } from 'react'
 import { act, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { MerchantPartnerProjection } from '../types/merchandising'
@@ -154,5 +154,25 @@ describe('usePartnerEntitlementActive (P1-2a)', () => {
     expect(vi.getTimerCount()).toBe(0)
     expect(docRemoveSpy).toHaveBeenCalledWith('visibilitychange', expect.any(Function))
     expect(winRemoveSpy).toHaveBeenCalledWith('pageshow', expect.any(Function))
+  })
+
+  it('P1-01: reconciles immediately when entitlement expires between render and passive effect', () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-12-12T00:00:00.000Z'))
+
+    function CrossingLayoutBoundary() {
+      const active = usePartnerEntitlementActive({
+        label: '平台合作伙伴',
+        validUntil: '2026-12-12T00:00:00.005Z',
+      })
+      useLayoutEffect(() => {
+        // Advance clock past expiry after render but before passive useEffect commits.
+        vi.setSystemTime(new Date('2026-12-12T00:00:00.010Z'))
+      }, [])
+      return <div data-testid="probe">{active ? 'active' : 'inactive'}</div>
+    }
+
+    render(<CrossingLayoutBoundary />)
+    expect(screen.getByTestId('probe')).toHaveTextContent('inactive')
   })
 })

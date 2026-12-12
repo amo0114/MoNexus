@@ -183,7 +183,7 @@ export default function MerchantHoverCard({
           </div>
         )}
       </div>
-      {showPartnerMark && <MerchantPartnerMark merchantPartner={merchantPartner} />}
+      {showPartnerMark && <MerchantPartnerMark merchantPartner={merchantPartner} active={partnerActive} />}
     </div>
   )
 }

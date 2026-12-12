@@ -956,6 +956,201 @@ describe('StorePage live-scope revalidation & expiry (P1-2b, P1-2c, R01-R10)', (
     })
     expect(partnerFetches).toBe(2)
   })
+
+  it('P1-01: refreshes partner list when item expires between response commit and passive effect', async () => {
+    vi.useFakeTimers()
+    const beforeExpiry = Date.parse('2026-12-12T00:00:00.000Z')
+    const afterExpiry = Date.parse('2026-12-12T00:00:00.010Z')
+    vi.setSystemTime(beforeExpiry)
+
+    const borderlineItem = makePartnerProduct(740, '临界到期合作商品', '2026-12-12T00:00:00.005Z', 70)
+    const renewedItem = makePartnerProduct(741, '刷新后有效合作商品', '2026-12-12T01:00:00.000Z', 71)
+    let partnerCalls = 0
+    let crossedBoundary = false
+
+    const realDateNow = Date.now.bind(Date)
+    vi.spyOn(Date, 'now').mockImplementation(() => {
+      if (!crossedBoundary && document.querySelector('[data-testid="store-product-card-740"]')) {
+        crossedBoundary = true
+        vi.setSystemTime(afterExpiry)
+        return afterExpiry
+      }
+      return crossedBoundary ? afterExpiry : realDateNow()
+    })
+
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'partner') {
+          partnerCalls += 1
+          if (partnerCalls === 1) {
+            return Promise.resolve({ data: { items: [borderlineItem], nextCursor: null, hasMore: false } })
+          }
+          return Promise.resolve({ data: { items: [renewedItem], nextCursor: null, hasMore: false } })
+        }
+        return Promise.resolve({ data: { items: [makeProduct(739, '默认')], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
+      for (let i = 0; i < 8; i++) {
+        await Promise.resolve()
+      }
+    })
+
+    expect(crossedBoundary).toBe(true)
+    expect(partnerCalls).toBe(2)
+    expect(screen.queryByTestId('store-product-card-740')).not.toBeInTheDocument()
+    expect(screen.getByTestId('store-product-card-741')).toBeInTheDocument()
+  })
+
+  it('P1-02: preserves scroll restore target across empty first page and slow (>15 rAF) deep pagination', async () => {
+    const originalScrollHeight = Object.getOwnPropertyDescriptor(document.documentElement, 'scrollHeight')
+    const originalInnerHeight = Object.getOwnPropertyDescriptor(window, 'innerHeight')
+    let currentScrollHeight = 2000
+    Object.defineProperty(document.documentElement, 'scrollHeight', {
+      configurable: true,
+      get: () => currentScrollHeight,
+    })
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      get: () => 800,
+    })
+
+    try {
+      // Case A: empty first page with valid cursor, second page has target item -> reaches scrollY=320.
+      const page2Item = makeMerchantProduct(750, '第二页商家商品')
+      seedCachedLiveScope('merchant', [page2Item], { scrollY: 320, lastProductId: 750 })
+      const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+
+      apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+        if (url === '/storefront/candidates') {
+          return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+        }
+        if (url === '/products' && config?.params?.sellerScope === 'merchant') {
+          if (!config?.params?.cursor) {
+            return Promise.resolve({ data: { items: [], nextCursor: 'merchant-page-2', hasMore: true } })
+          }
+          return Promise.resolve({ data: { items: [page2Item], nextCursor: null, hasMore: false } })
+        }
+        throw new Error(`unexpected url: ${url}`)
+      })
+
+      const first = render(
+        <MemoryRouter>
+          <StorePage />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('store-product-card-750')
+      await waitFor(() => {
+        expect(scrollToSpy).toHaveBeenCalledWith({ top: 320, behavior: 'instant' })
+      })
+      first.unmount()
+
+      // Case B: deep target scrollY=8100 where page 2 takes longer than 15 rAF frames.
+      apiGet.mockReset()
+      scrollToSpy.mockClear()
+      currentScrollHeight = 4000
+      const page1Deep = makeMerchantProduct(751, '深页首屏')
+      const page2Deep = makeMerchantProduct(752, '深页目标')
+      const slowPage2 = deferred<{ data: unknown }>()
+      seedCachedLiveScope('merchant', [page1Deep, page2Deep], { scrollY: 8100, lastProductId: 752 })
+
+      apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+        if (url === '/storefront/candidates') {
+          return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+        }
+        if (url === '/products' && config?.params?.sellerScope === 'merchant') {
+          if (!config?.params?.cursor) {
+            return Promise.resolve({ data: { items: [page1Deep], nextCursor: 'deep-cursor-2', hasMore: true } })
+          }
+          return slowPage2.promise
+        }
+        throw new Error(`unexpected url: ${url}`)
+      })
+
+      render(
+        <MemoryRouter>
+          <StorePage />
+        </MemoryRouter>,
+      )
+
+      await waitFor(() => {
+        expect(productCalls().some((c) => c[1]?.params?.cursor === 'deep-cursor-2')).toBe(true)
+      })
+      // Let >15 animation frames pass while page 2 is still in flight; restore must not truncate early.
+      for (let i = 0; i < 20; i++) {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 2))
+        })
+      }
+      expect(scrollToSpy).not.toHaveBeenCalledWith({ top: 3200, behavior: 'instant' })
+
+      // Page 2 finishes and expands document height; scroll restore now reaches 8100.
+      currentScrollHeight = 10000
+      await act(async () => {
+        slowPage2.resolve({ data: { items: [page2Deep], nextCursor: null, hasMore: false } })
+        await Promise.resolve()
+      })
+      await waitFor(() => {
+        expect(scrollToSpy).toHaveBeenCalledWith({ top: 8100, behavior: 'instant' })
+      })
+    } finally {
+      if (originalScrollHeight) Object.defineProperty(document.documentElement, 'scrollHeight', originalScrollHeight)
+      if (originalInnerHeight) Object.defineProperty(window, 'innerHeight', originalInnerHeight)
+    }
+  })
+
+  it('P2-01: shows retryable error instead of empty state when expired partner items span multiple pages', async () => {
+    const expired1 = makePartnerProduct(760, '过期页1', '2020-01-01T00:00:00.000Z', 80)
+    const expired2 = makePartnerProduct(761, '过期页2', '2020-01-01T00:00:00.000Z', 81)
+
+    apiGet.mockImplementation((url: string, config?: { params?: Record<string, unknown> }) => {
+      if (url === '/storefront/candidates') {
+        return Promise.resolve({ data: { version: 1, generatedAt: '2026-12-12T00:00:00Z', sponsored: [], editorial: [] } })
+      }
+      if (url === '/products') {
+        if (config?.params?.sellerScope === 'partner') {
+          if (!config?.params?.cursor) {
+            return Promise.resolve({ data: { items: [expired1], nextCursor: 'exp-page-2', hasMore: true } })
+          }
+          return Promise.resolve({ data: { items: [expired2], nextCursor: null, hasMore: false } })
+        }
+        return Promise.resolve({ data: { items: [makeProduct(759, '初始')], nextCursor: null, hasMore: false } })
+      }
+      throw new Error(`unexpected url: ${url}`)
+    })
+
+    render(
+      <MemoryRouter>
+        <StorePage />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('store-product-card-759')
+    fireEvent.click(screen.getByTestId('store-filter-seller-partner'))
+
+    const errorEl = await screen.findByTestId('store-load-error', {}, { timeout: 3000 })
+    expect(errorEl).toHaveTextContent('商品列表暂时无法更新')
+    expect(screen.queryByText('当前条件下暂无可浏览商品')).not.toBeInTheDocument()
+    expect(screen.queryByText('登录查看')).not.toBeInTheDocument()
+  })
 })
 
 function LocationProbe() {

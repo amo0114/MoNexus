@@ -256,6 +256,7 @@ export default function StorePage() {
   const [reloadKey, setReloadKey] = useState(0)
   const lastReloadKeyRef = useRef(0)
   const autoExpiredRefreshRef = useRef<Set<string>>(new Set())
+  const filteredExpiredPartnerCountRef = useRef(0)
   // Live-entitlement scopes drop the cached cursor until revalidation returns a fresh cursor.
   const [nextCursor, setNextCursor] = useState<string | null>(() =>
     restoreLiveScope ? null : (initialCacheRef.current?.nextCursor ?? null),
@@ -341,6 +342,7 @@ export default function StorePage() {
     cursorQueryKeyRef.current = null
     failedCursorRef.current = null
     autoExpiredRefreshRef.current.clear()
+    filteredExpiredPartnerCountRef.current = 0
     setInitialLoadError(null)
     setAppendError(null)
     setListOptions(prev => ({ ...prev, affordable: false }))
@@ -419,6 +421,7 @@ export default function StorePage() {
     candidatesSettledRef.current = true
     // The paused cursor belonged to the dead run; a fresh page 1 will issue new ones.
     failedCursorRef.current = null
+    filteredExpiredPartnerCountRef.current = 0
   }, [])
 
   const fetchProducts = useCallback(async (
@@ -450,12 +453,20 @@ export default function StorePage() {
       const activeItems = effectiveListOptions.sellerScope === 'partner'
         ? data.items.filter((item) => isPartnerEntitlementActive(item.merchandising?.merchantPartner))
         : data.items
+      if (effectiveListOptions.sellerScope === 'partner') {
+        const droppedExpired = data.items.length - activeItems.length
+        if (droppedExpired > 0) {
+          filteredExpiredPartnerCountRef.current += droppedExpired
+        }
+      }
+      const hasAnyVisibleAfterResponse = append
+        ? seenRef.current.size > 0 || activeItems.length > 0
+        : activeItems.length > 0
       const allPartnerItemsExpired =
         effectiveListOptions.sellerScope === 'partner'
-        && !append
-        && data.items.length > 0
-        && activeItems.length === 0
         && !data.hasMore
+        && !hasAnyVisibleAfterResponse
+        && filteredExpiredPartnerCountRef.current > 0
       if (allPartnerItemsExpired) {
         hydratedQueryKeyRef.current = null
         cursorQueryKeyRef.current = null
@@ -478,8 +489,10 @@ export default function StorePage() {
       cursorQueryKeyRef.current = data.hasMore && data.nextCursor ? queryKey : null
       if (!append) {
         if (pendingLiveRestoreQueryKeyRef.current === queryKey) {
-          pendingLiveRestoreQueryKeyRef.current = null
-          if (activeItems.length === 0) {
+          if (activeItems.length > 0) {
+            pendingLiveRestoreQueryKeyRef.current = null
+          } else if (!data.hasMore) {
+            pendingLiveRestoreQueryKeyRef.current = null
             restoreScrollRef.current = null
             restoreProductIdRef.current = null
           }
@@ -491,6 +504,15 @@ export default function StorePage() {
         page1OrganicRef.current = activeItems
         maybeComposePage1()
       } else {
+        if (pendingLiveRestoreQueryKeyRef.current === queryKey) {
+          if (activeItems.length > 0) {
+            pendingLiveRestoreQueryKeyRef.current = null
+          } else if (!data.hasMore && seenRef.current.size === 0) {
+            pendingLiveRestoreQueryKeyRef.current = null
+            restoreScrollRef.current = null
+            restoreProductIdRef.current = null
+          }
+        }
         appendOrganicPage(activeItems)
       }
     } catch (error) {
@@ -653,6 +675,7 @@ export default function StorePage() {
     composedRef.current = false
     // New query/category: any paused cursor belongs to the previous result set.
     failedCursorRef.current = null
+    filteredExpiredPartnerCountRef.current = 0
     if (!preservingLiveRestore) {
       restoreScrollRef.current = null
       restoreProductIdRef.current = null
@@ -874,8 +897,21 @@ export default function StorePage() {
       }
 
       const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+      const canFetchMoreForRestore = hasMore && nextCursor !== null && !appendError
+      const needsMorePagesForTarget =
+        maxScrollY < calculatedTargetY
+        || (
+          targetProductId != null
+          && (targetScrollY == null || targetScrollY === 0)
+          && !feedItems.some((it) => it.productId === targetProductId)
+        )
+      if (needsMorePagesForTarget && (loadingMore || canFetchMoreForRestore)) {
+        // Pause attempt budget while waiting for subsequent pages so slow
+        // appends (>15 rAF frames) never truncate or discard the restore target.
+        if (!loadingMore && canFetchMoreForRestore) loadMore()
+        return
+      }
       if (maxScrollY < calculatedTargetY && attempts < 15) {
-        if (hasMore) loadMore()
         attempts += 1
         frame = window.requestAnimationFrame(restore)
         return
@@ -933,7 +969,7 @@ export default function StorePage() {
       cancelled = true
       if (frame) window.cancelAnimationFrame(frame)
     }
-  }, [hasMore, loadMore, loading, feedItems.length, columnCount, rowStride])
+  }, [appendError, columnCount, feedItems, hasMore, loadMore, loading, loadingMore, nextCursor, rowStride])
 
   function openDetail(product: Product) {
     const currentY = window.scrollY || window.pageYOffset || 0
@@ -998,15 +1034,14 @@ export default function StorePage() {
     : 0
 
   // P1-2c: while staying on the partner scope, schedule one page-level refresh
-  // at the earliest active partner entitlement expiry so expired merchants leave
-  // the filtered list automatically without looping on clock skew.
+  // at the earliest partner entitlement expiry (including any item that crossed
+  // expiry between response/render and passive effect commit) without looping.
   const earliestPartnerExpiry = useMemo(() => {
     if (effectiveListOptions.sellerScope !== 'partner' || loading || initialLoadError) return null
-    const now = Date.now()
     let earliest: number | null = null
     for (const item of feedItems) {
       const expiry = parsePartnerExpiry(item.product.merchandising?.merchantPartner)
-      if (expiry !== null && expiry > now && (earliest === null || expiry < earliest)) {
+      if (expiry !== null && (earliest === null || expiry < earliest)) {
         earliest = expiry
       }
     }
@@ -1017,7 +1052,8 @@ export default function StorePage() {
     if (effectiveListOptions.sellerScope !== 'partner' || earliestPartnerExpiry === null) return
     const queryKey = getProductQueryKey(category, searchQuery, effectiveListOptions, identityKey)
     const refreshKey = `${queryKey}::${earliestPartnerExpiry}`
-    return subscribeExpiry(earliestPartnerExpiry, () => {
+    if (autoExpiredRefreshRef.current.has(refreshKey)) return
+    const triggerRefresh = () => {
       if (autoExpiredRefreshRef.current.has(refreshKey)) return
       autoExpiredRefreshRef.current.add(refreshKey)
       hydratedQueryKeyRef.current = null
@@ -1029,7 +1065,12 @@ export default function StorePage() {
       setNextCursor(null)
       setHasMore(false)
       setReloadKey((k) => k + 1)
-    })
+    }
+    if (earliestPartnerExpiry <= Date.now()) {
+      triggerRefresh()
+      return
+    }
+    return subscribeExpiry(earliestPartnerExpiry, triggerRefresh)
   }, [category, earliestPartnerExpiry, effectiveListOptions, identityKey, searchQuery])
 
   useEffect(() => {

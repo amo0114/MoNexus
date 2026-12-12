@@ -66,7 +66,10 @@ export default function MobileMerchantSection({
                 </span>
               )}
               {showPartnerMark && (
-                <MerchantPartnerMark merchantPartner={product.merchandising?.merchantPartner} />
+                <MerchantPartnerMark
+                  merchantPartner={product.merchandising?.merchantPartner}
+                  active={partnerActive}
+                />
               )}
             </div>
             <p className="pm-merchant-sub">{primaryTitle}</p>

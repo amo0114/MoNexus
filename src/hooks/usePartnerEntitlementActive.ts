@@ -113,12 +113,19 @@ export function usePartnerEntitlementActive(
 ): boolean {
   const [, refresh] = useReducer((value: number) => value + 1, 0)
   const validUntil = merchantPartner?.validUntil ?? null
+  const renderedActive = isPartnerEntitlementActive(merchantPartner)
 
   useEffect(() => {
+    if (!renderedActive) return
     const expiry = validUntil ? Date.parse(validUntil) : Number.NaN
-    if (!Number.isFinite(expiry) || expiry <= Date.now()) return
+    if (!Number.isFinite(expiry) || expiry <= Date.now()) {
+      // Entitlement expired between render and passive effect commit: force an
+      // immediate re-render so the rendered active state never lingers stale.
+      refresh()
+      return
+    }
     return subscribeExpiry(expiry, refresh)
-  }, [validUntil])
+  }, [renderedActive, validUntil])
 
-  return isPartnerEntitlementActive(merchantPartner)
+  return renderedActive
 }

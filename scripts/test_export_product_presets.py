@@ -249,6 +249,97 @@ class ExportProductPresetsTest(unittest.TestCase):
         out = json.loads((self.tmp_root / "src" / "data" / "productPresets.json").read_text(encoding="utf-8"))
         self.assertEqual(len(out), 32)
 
+    def test_P2_03_rejects_light_and_dark_output_filename_collision_before_write(self) -> None:
+        self._seed_workspace()
+        base_manifest = self.tmp_root / "src" / "data" / "productPresets.json"
+        original_bytes = base_manifest.read_bytes()
+        meta_path = self.tmp_root / "dark-collision-meta.json"
+        meta_path.write_text(
+            json.dumps({"network_node_dark": {"label": "撞名", "description": "与暗色文件撞名"}}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+        src_dir = self._seed_source_pngs(
+            self.tmp_root / "raw_dark_collision",
+            [*self.mod.DEFAULT_PRESETS.keys(), "network_node_dark"],
+        )
+
+        with mock.patch.object(self.mod, "ROOT", self.tmp_root):
+            with self.assertRaisesRegex(ValueError, "Output filename collision"):
+                self.mod.main([
+                    "--source", str(src_dir),
+                    "--version", "v5",
+                    "--model", "test-model",
+                    "--base-manifest", str(base_manifest),
+                    "--metadata", str(meta_path),
+                ])
+
+        self.assertEqual(base_manifest.read_bytes(), original_bytes)
+        self.assertFalse((self.tmp_root / "public" / "assets" / "presets" / "v5").exists())
+
+    def test_P2_04_preserves_custom_metadata_and_extension_fields_from_base_manifest(self) -> None:
+        self._seed_workspace()
+        manifest_path = self.tmp_root / "src" / "data" / "productPresets.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest[0]["label"] = "自定义网络节点"
+        manifest[0]["extra"] = {"badge": "v4-custom"}
+        manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+        src_dir = self._seed_source_pngs(self.tmp_root / "raw_custom", ["network_node"])
+        with mock.patch.object(self.mod, "ROOT", self.tmp_root):
+            self.mod.main([
+                "--source", str(src_dir),
+                "--version", "v5",
+                "--model", "test-model",
+                "--base-manifest", str(manifest_path),
+            ])
+
+        out = json.loads(manifest_path.read_text(encoding="utf-8"))
+        self.assertEqual(out[0]["id"], "network_node")
+        self.assertEqual(out[0]["label"], "自定义网络节点")
+        self.assertEqual(out[0]["extra"], {"badge": "v4-custom"})
+        self.assertEqual(out[0]["url"], "/assets/presets/v5/preset_network_node.webp")
+
+    def test_P2_05_rolls_back_staged_dir_and_provenance_on_write_failure(self) -> None:
+        self._seed_workspace()
+        manifest_path = self.tmp_root / "src" / "data" / "productPresets.json"
+        original_manifest = manifest_path.read_bytes()
+        src_dir = self._seed_source_pngs(self.tmp_root / "raw_fail", list(self.mod.DEFAULT_PRESETS.keys()))
+
+        real_write_json = self.mod.write_json
+
+        # 1) Fail when writing frontend manifest -> staged v5 dir and provenance must both roll back.
+        def fail_on_frontend(path: Path, payload: object) -> None:
+            if path.name == "productPresets.json":
+                raise OSError("simulated disk full on frontend manifest")
+            real_write_json(path, payload)
+
+        with mock.patch.object(self.mod, "ROOT", self.tmp_root):
+            with mock.patch.object(self.mod, "write_json", side_effect=fail_on_frontend):
+                with self.assertRaises(OSError):
+                    self.mod.main(["--source", str(src_dir), "--version", "v5", "--model", "test-model"])
+
+        self.assertEqual(manifest_path.read_bytes(), original_manifest)
+        self.assertFalse((self.tmp_root / "public" / "assets" / "presets" / "v5").exists())
+        self.assertFalse((self.tmp_root / "docs" / "assets" / "product-presets-v5.json").exists())
+        # No leftover hidden staging dirs
+        leftovers = [p.name for p in (self.tmp_root / "public" / "assets" / "presets").iterdir() if p.name.startswith(".v5")]
+        self.assertEqual(leftovers, [])
+
+        # 2) Fail during --force overwrite of v4 -> original v4 assets & provenance are restored intact.
+        v4_file = self.tmp_root / "public" / "assets" / "presets" / "v4" / "preset_network_node.webp"
+        original_v4_bytes = v4_file.read_bytes()
+        v4_prov = self.tmp_root / "docs" / "assets" / "product-presets-v4.json"
+        v4_prov.write_text('{"original": true}\n', encoding="utf-8")
+
+        with mock.patch.object(self.mod, "ROOT", self.tmp_root):
+            with mock.patch.object(self.mod, "write_json", side_effect=fail_on_frontend):
+                with self.assertRaises(OSError):
+                    self.mod.main(["--source", str(src_dir), "--version", "v4", "--model", "test-model", "--force"])
+
+        self.assertEqual(v4_file.read_bytes(), original_v4_bytes)
+        self.assertEqual(v4_prov.read_text(encoding="utf-8"), '{"original": true}\n')
+        self.assertEqual(manifest_path.read_bytes(), original_manifest)
+
 
 if __name__ == "__main__":
     unittest.main()
