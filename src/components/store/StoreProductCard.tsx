@@ -333,26 +333,31 @@ export default function StoreProductCard({
             </p>
           )}
 
-          {/* 2. Decision micro-tags (max 2, neutral craft pills) */}
+          {/* 2. Decision metadata line (max 2 items, airy dot-separated typography so badges below stand out cleanly) */}
           {hasDecisionTags && (
             <div
               data-testid={`store-product-meta-chips-${product.id}`}
-              className="mt-[6px] md:mt-[7px] flex flex-nowrap items-center gap-1 md:gap-1.5 min-w-0 overflow-hidden"
+              className="mt-[6px] md:mt-[7px] h-[18px] md:h-[20px] flex flex-nowrap items-center gap-1 md:gap-1.5 min-w-0 overflow-hidden"
             >
               {decisionTags.map((tag, index) => (
                 <span
                   key={tag.key}
                   data-testid={tag.testId}
-                  className={`inline-flex items-center gap-1 rounded-[5px] md:rounded-[6px] px-[6px] py-[2px] md:px-[7px] text-[10.5px] leading-[14px] md:text-[11.5px] md:leading-[16px] font-medium ${
+                  className={`inline-flex items-center gap-0.5 text-[11px] leading-[16px] md:text-[12px] md:leading-[18px] font-medium ${
                     index === 0 ? 'shrink-0 whitespace-nowrap' : 'min-w-0 truncate'
                   } ${
                     tag.tone === 'instant'
-                      ? 'bg-[color-mix(in_srgb,var(--color-points)_10%,transparent)] text-[var(--color-points)]'
-                      : 'bg-[var(--color-image-placeholder)] text-[var(--color-text-muted)]'
+                      ? 'text-[var(--color-points)]'
+                      : 'text-[var(--color-text-muted)]'
                   }`}
                 >
-                  {tag.icon === 'zap' && <Zap className="w-2.5 h-2.5 md:w-3 md:h-3 shrink-0" aria-hidden="true" />}
-                  {tag.icon === 'layers' && <Layers className="w-2.5 h-2.5 md:w-3 md:h-3 shrink-0 opacity-85" aria-hidden="true" />}
+                  {index > 0 && (
+                    <span aria-hidden="true" className="mr-0.5 md:mr-1 opacity-40 select-none">
+                      ·
+                    </span>
+                  )}
+                  {tag.icon === 'zap' && <Zap className="w-3 h-3 shrink-0" aria-hidden="true" />}
+                  {tag.icon === 'layers' && <Layers className="w-3 h-3 shrink-0 opacity-75" aria-hidden="true" />}
                   <span className={index === 0 ? undefined : 'truncate'}>{tag.label}</span>
                 </span>
               ))}

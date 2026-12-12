@@ -1100,11 +1100,8 @@ export default function StorePage() {
             <div className="px-2.5 py-2 md:px-4 md:py-2.5 flex flex-col flex-grow gap-2">
               <Skeleton className="h-4 md:h-[18px] w-3/4" />
               <Skeleton className="h-3 w-2/3" />
-              <div className="flex gap-1.5">
-                <Skeleton className="h-5 w-16 rounded-[5px]" />
-                <Skeleton className="h-5 w-14 rounded-[5px]" />
-              </div>
-              <Skeleton className="h-5 w-20 rounded-[6px]" />
+              <Skeleton className="h-3 w-1/2" />
+              <Skeleton className="h-5 w-20 rounded-full" />
               <div className="mt-auto pt-2 border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex items-center justify-between">
                 <Skeleton className="h-5 w-20" />
                 <Skeleton className="h-3.5 w-12" />
