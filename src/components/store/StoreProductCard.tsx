@@ -172,8 +172,10 @@ export default function StoreProductCard({
   const hasAttributeRow = attributeItems.length > 0
   const cardAccessibleName = disclosure ? `${disclosure.label}，${product.name}` : product.name
   const formattedPrice = product.price.toLocaleString('zh-CN')
+  const formattedOriginalPrice = hasOriginalPrice ? product.originalPrice!.toLocaleString('zh-CN') : ''
   const isVeryLongPrice = formattedPrice.length >= 10
   const isLongPrice = !isVeryLongPrice && formattedPrice.length >= 7
+  const hideLongOriginalOnMobile = formattedOriginalPrice.length >= 7
   const priceNumberClass = isVeryLongPrice
     ? 'text-[12.5px] max-[359px]:text-[10.5px] leading-[18px] md:text-[15.5px] md:leading-[22px]'
     : isLongPrice
@@ -448,8 +450,13 @@ export default function StoreProductCard({
             </div>
             <div className="flex items-center gap-1.5 min-w-0 max-w-full shrink-0 whitespace-nowrap">
               {hasOriginalPrice && (
-                <span className="text-[10.5px] md:text-[11.5px] leading-tight store-card-muted line-through tabular-nums truncate">
-                  {product.originalPrice!.toLocaleString('zh-CN')}
+                <span
+                  data-testid={`store-original-price-${product.id}`}
+                  className={`${
+                    hideLongOriginalOnMobile ? 'hidden md:inline ' : ''
+                  }text-[10.5px] max-[359px]:text-[9.5px] md:text-[11.5px] leading-tight store-card-muted line-through tabular-nums shrink-0`}
+                >
+                  {formattedOriginalPrice}
                 </span>
               )}
               <span

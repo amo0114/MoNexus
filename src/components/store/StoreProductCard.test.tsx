@@ -430,14 +430,16 @@ describe('StoreProductCard', () => {
     expect(badgeList).toHaveClass('flex-1', 'min-w-0')
   })
 
-  it('scales valid 10-digit API prices adaptively without truncating any digits', () => {
+  it('scales valid 10-digit API prices adaptively without truncating any digits and hides ultra-long originalPrice on narrow mobile', () => {
     render(
       <StoreProductCard
         product={makeProduct({
           id: 96,
           name: '超高价边界测试商品',
           price: 1_999_999_999,
+          originalPrice: 2_000_000_000,
           hasPriceRange: true,
+          stock: 1,
           availability: { status: 'available' },
         })}
         onOpen={vi.fn()}
@@ -447,6 +449,11 @@ describe('StoreProductCard', () => {
     const priceBlock = screen.getByTestId('store-price-96')
     expect(priceBlock).toHaveTextContent('1,999,999,999积分起')
     expect(priceBlock.querySelector('.truncate')).toBeNull()
+
+    const origPrice = screen.getByTestId('store-original-price-96')
+    expect(origPrice).toHaveTextContent('2,000,000,000')
+    expect(origPrice).not.toHaveClass('truncate')
+    expect(origPrice).toHaveClass('hidden', 'md:inline')
   })
 })
 
