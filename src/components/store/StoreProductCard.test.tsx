@@ -54,8 +54,16 @@ describe('StoreProductCard', () => {
     const onOpen = vi.fn()
     const { container } = render(<StoreProductCard product={makeProduct({ id: 20, ...overrides })} onOpen={onOpen} />)
     expect(screen.getByTestId('store-stock-20').textContent).toBe(text)
-    if (greyed) expect(container.firstChild).toHaveClass('opacity-60', 'grayscale')
-    else expect(container.firstChild).not.toHaveClass('opacity-60')
+    const image = screen.getByTestId('store-product-image-20')
+    // Unavailable greyscale/dimming stays on the cover media so mandatory disclosures, copy, and focus rings keep full contrast.
+    expect(container.firstChild).not.toHaveClass('opacity-60')
+    if (greyed) {
+      expect(container.firstChild).toHaveAttribute('data-sold-out', 'true')
+      expect(image).toHaveClass('opacity-60', 'grayscale')
+    } else {
+      expect(container.firstChild).not.toHaveAttribute('data-sold-out')
+      expect(image).not.toHaveClass('opacity-60')
+    }
     fireEvent.click(screen.getByTestId('store-product-card-20'))
     expect(onOpen).toHaveBeenCalledTimes(1)
   })
@@ -420,6 +428,25 @@ describe('StoreProductCard', () => {
     expect(disclosure.parentElement).toBe(badgeList.parentElement)
     expect(disclosure).toHaveClass('shrink-0')
     expect(badgeList).toHaveClass('flex-1', 'min-w-0')
+  })
+
+  it('scales valid 10-digit API prices adaptively without truncating any digits', () => {
+    render(
+      <StoreProductCard
+        product={makeProduct({
+          id: 96,
+          name: '超高价边界测试商品',
+          price: 1_999_999_999,
+          hasPriceRange: true,
+          availability: { status: 'available' },
+        })}
+        onOpen={vi.fn()}
+      />,
+    )
+
+    const priceBlock = screen.getByTestId('store-price-96')
+    expect(priceBlock).toHaveTextContent('1,999,999,999积分起')
+    expect(priceBlock.querySelector('.truncate')).toBeNull()
   })
 })
 

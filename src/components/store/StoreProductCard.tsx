@@ -171,6 +171,17 @@ export default function StoreProductCard({
   const showSellerRow = !compact && (isPlatformOwned || hasPartnerMark || Boolean(merchantName))
   const hasAttributeRow = attributeItems.length > 0
   const cardAccessibleName = disclosure ? `${disclosure.label}，${product.name}` : product.name
+  const formattedPrice = product.price.toLocaleString('zh-CN')
+  const isVeryLongPrice = formattedPrice.length >= 10
+  const isLongPrice = !isVeryLongPrice && formattedPrice.length >= 7
+  const priceNumberClass = isVeryLongPrice
+    ? 'text-[12.5px] max-[359px]:text-[10.5px] leading-[18px] md:text-[15.5px] md:leading-[22px]'
+    : isLongPrice
+      ? 'text-[15px] max-[359px]:text-[13px] leading-[20px] md:text-[18.5px] md:leading-[24px]'
+      : 'text-[19px] leading-[22px] md:text-[22px] md:leading-[26px]'
+  const priceUnitClass = isVeryLongPrice
+    ? 'text-[10px] max-[359px]:text-[9px] md:text-[11.5px]'
+    : 'text-[11.5px] md:text-[13px]'
 
   return (
     <div
@@ -178,13 +189,13 @@ export default function StoreProductCard({
       onClick={href ? undefined : () => onOpen?.(product)}
       data-testid={`store-product-card-${product.id}`}
       data-seller-tier={sellerTier}
+      data-sold-out={isSoldOut ? 'true' : undefined}
       aria-label={cardAccessibleName}
       className={`relative overflow-hidden group cursor-pointer flex flex-col min-w-0 ${compact ? 'h-full' : 'h-[316px] md:h-[396px]'}
         rounded-[16px] bg-[var(--color-surface)] border border-[var(--color-border)]
         shadow-[var(--shadow-sm)] hover:shadow-[var(--shadow-md)] hover:border-[color-mix(in_srgb,var(--color-primary)_30%,var(--color-border))]
         md:hover:-translate-y-0.5 transition-[transform,box-shadow,border-color] duration-200 ease-out
-        max-md:active:scale-[0.99]
-        ${isSoldOut ? 'opacity-60 grayscale' : ''}`}
+        max-md:active:scale-[0.99]`}
     >
       {/* 1st visual hierarchy — Hero cover showcase */}
       <ProductMediaFrame
@@ -192,7 +203,7 @@ export default function StoreProductCard({
         alt={product.name}
         frameClassName={`${compact ? 'h-28 md:h-36' : 'h-[156px] md:h-[214px]'} overflow-hidden`}
         className="shrink-0 border-b border-[color-mix(in_srgb,var(--color-border)_50%,transparent)]"
-        imageClassName="transition-transform duration-300 ease-out md:group-hover:scale-[1.03]"
+        imageClassName={`transition-transform duration-300 ease-out md:group-hover:scale-[1.03] ${isSoldOut ? 'opacity-60 grayscale' : ''}`.trim()}
         fit="cover"
         imageProps={{
           loading: imageLoading,
@@ -319,24 +330,31 @@ export default function StoreProductCard({
           {hasAttributeRow && (
             <div
               data-testid={`store-product-meta-chips-${product.id}`}
-              className="mt-1.5 shrink-0 h-[16px] md:h-[18px] flex flex-nowrap items-center gap-1 max-[359px]:gap-0.5 md:gap-1.5 min-w-0 overflow-hidden"
+              className={`mt-1.5 shrink-0 h-[16px] md:h-[18px] flex flex-nowrap items-center ${
+                attributeItems.length > 1 ? 'gap-0.5 md:gap-1.5' : 'gap-1 md:gap-1.5'
+              } min-w-0 overflow-hidden`}
             >
               {attributeItems.map((item, index) => {
                 const isSecondary = index > 0
+                const isDual = attributeItems.length > 1
                 const sizingClass = item.fixedWidth ? 'shrink-0 whitespace-nowrap' : 'min-w-0 truncate'
                 return (
                   <span
                     key={item.key}
                     data-testid={item.testId}
-                    className={`inline-flex items-center gap-1 max-[359px]:gap-0.5 text-[11.5px] max-[359px]:text-[10px] leading-[16px] md:text-[12.5px] md:leading-[18px] font-normal store-card-muted ${sizingClass}`}
+                    className={`inline-flex items-center ${
+                      isDual
+                        ? 'gap-0.5 md:gap-1 text-[10.5px] max-[359px]:text-[10px]'
+                        : 'gap-1 max-[359px]:gap-0.5 text-[11.5px] max-[359px]:text-[10.5px]'
+                    } leading-[16px] md:text-[12.5px] md:leading-[18px] font-normal store-card-muted ${sizingClass}`}
                   >
                     {isSecondary && (
-                      <span aria-hidden="true" className="mr-0.5 max-[359px]:mr-0 opacity-45 select-none shrink-0">
+                      <span aria-hidden="true" className="mr-0 md:mr-0.5 opacity-45 select-none shrink-0">
                         ·
                       </span>
                     )}
                     {item.icon === 'zap' && <Zap className="w-3 h-3 max-[359px]:w-2.5 max-[359px]:h-2.5 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted" aria-hidden="true" />}
-                    {item.icon === 'layers' && <Layers className={`${isSecondary ? 'max-[359px]:hidden ' : ''}w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted`} aria-hidden="true" />}
+                    {item.icon === 'layers' && <Layers className={`${isSecondary ? 'max-md:hidden ' : ''}w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted`} aria-hidden="true" />}
                     {item.icon === 'tag' && <Tag className="w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted" aria-hidden="true" />}
                     {item.icon === 'bookmark' && <Bookmark className="w-3 h-3 md:w-3.5 md:h-3.5 shrink-0 store-card-icon-muted" aria-hidden="true" />}
                     <span className={item.fixedWidth ? undefined : 'truncate'}>{item.label}</span>
@@ -412,16 +430,19 @@ export default function StoreProductCard({
             </span>
           </div>
 
-          {/* 2nd visual hierarchy — Deep green price anchor + restrained urgency pill (strictly <= 2 rows) */}
+          {/* 2nd visual hierarchy — Deep green price anchor + restrained urgency pill (strictly <= 2 rows, never truncates price digits) */}
           <div className="mt-3 md:mt-3.5 shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
-            <div className="flex items-baseline gap-0.5 md:gap-1 min-w-0 max-w-full overflow-hidden whitespace-nowrap text-[var(--color-points)]">
+            <div
+              data-testid={`store-price-${product.id}`}
+              className="flex items-baseline gap-0.5 md:gap-1 min-w-0 max-w-full whitespace-nowrap text-[var(--color-points)]"
+            >
               <span
-                className="truncate text-[19px] leading-[22px] md:text-[22px] md:leading-[26px] font-bold tracking-tight tabular-nums"
+                className={`${priceNumberClass} font-bold tracking-tight tabular-nums`}
                 style={{ fontFeatureSettings: '"tnum" 1' }}
               >
-                {product.price.toLocaleString('zh-CN')}
+                {formattedPrice}
               </span>
-              <span className="shrink-0 product-text-readable text-[11.5px] md:text-[13px] font-medium">
+              <span className={`shrink-0 product-text-readable ${priceUnitClass} font-medium`}>
                 积分{product.hasPriceRange ? '起' : ''}
               </span>
             </div>
