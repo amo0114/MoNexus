@@ -114,7 +114,7 @@
 | D-MERCH-17 | platform_owned 从 merchantId=null 派生；没有可写 entitlement/boolean |
 | D-MERCH-18 | partner entitlement label固定“平台合作伙伴”；自动源为近90天净推广消费积分 `Σ(chargedPoints-refundedPoints) >= 1000`，manual源必须reason+expiry |
 | D-MERCH-19 | partner entitlement展示在merchant identity区域，不放在商品性能badge区；不得使用认证/担保词 |
-| D-MERCH-20 | 商品badge顺序为平台自营→平台精选→热卖，最多三项；sponsored disclosure独立 |
+| D-MERCH-20 | 商品badge数据顺序为平台自营→平台精选→热卖，最多三项；sponsored disclosure独立。（2026-12-12 Owner批准UI布局口径：主商城卡片将`平台自营`作为正文卖家身份行轻量图文呈现，封面右上角`商品标识`承载`平台精选 → 热卖`；`BadgeMark`组件与`compact`卡片仍保持完整三项顺序） |
 | D-MERCH-21 | Image2仅离线概念设计；通过api-image脚本读取当前provider，默认gpt-image-2，opaque输出；不得请求transparent或泄露key |
 | D-MERCH-22 | 生产badge使用SVG/CSS/token和可选已审纹理；每个AI资产保存prompt/角色/模型/hash/reviewer，不在runtime调用API |
 | D-MERCH-23 | 本波不新增notification event、不修改订单/settlement状态机、不把Promotion塞进Settlement |

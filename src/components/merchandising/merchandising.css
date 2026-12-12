@@ -66,107 +66,77 @@
   color: var(--color-danger, #ef4444);
 }
 
-/* Body-inline badge strip for StoreProductCard seller identity row:
- * clear 3-tier hierarchy without heavy card-cover clutter:
- * - platform_owned: sleek solid primary pill (Tier 1 authoritative anchor)
- * - hot / platform_pick: vibrant borderless warm micro-pills with softly filled icons
- * Wraps cleanly onto 2 compact lines when all 3 badges appear on 320px/375px cards
- * so no badge text is ever clipped. All 4 themes stay >=4.5:1 WCAG AA. */
-.merch-badge-list--inline {
+/* Cover overlay badge strip for Digital Boutique StoreProductCard:
+ * crisp frosted surface pills floating in cover top-right so promotional signals
+ * (热卖 / 平台精选) stay out of body copy while preserving >=4.5:1 WCAG AA across
+ * all 4 themes regardless of cover photo brightness. */
+.merch-badge-list--cover {
   flex-wrap: wrap;
-  row-gap: 0.1875rem;
-  column-gap: 0.1875rem;
+  row-gap: 0.25rem;
+  column-gap: 0.25rem;
   min-width: 0;
 }
 
-.merch-badge-list--inline .merch-badge {
-  min-height: 1.0625rem;
-  padding: 0.0625rem 0.3125rem;
-  gap: 0.125rem;
-  border: 1px solid transparent;
+.merch-badge-list--cover .merch-badge {
+  min-height: 1.3125rem;
+  padding: 0.125rem 0.5rem;
+  gap: 0.1875rem;
+  border: 1px solid color-mix(in srgb, var(--color-surface) 65%, var(--color-border));
   border-radius: var(--radius-pill, 9999px);
-  font-size: 0.625rem;
+  background: color-mix(in srgb, var(--color-surface) 92%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  font-size: 0.6875rem;
   font-weight: 600;
-  line-height: 1.15;
-  letter-spacing: 0;
-  box-shadow: none;
+  line-height: 1.2;
+  letter-spacing: 0.01em;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.14);
 }
 
-.merch-badge-list--inline .merch-badge-icon {
-  width: 0.625rem;
-  height: 0.625rem;
+.merch-badge-list--cover .merch-badge-icon {
+  width: 0.75rem;
+  height: 0.75rem;
 }
 
-@media (min-width: 360px) {
-  .merch-badge-list--inline {
-    column-gap: 0.25rem;
-  }
-
-  .merch-badge-list--inline .merch-badge {
-    min-height: 1.1875rem;
-    padding: 0.0625rem 0.4375rem;
-    gap: 0.1875rem;
-    font-size: 0.6875rem;
-    letter-spacing: 0.01em;
-  }
-
-  .merch-badge-list--inline .merch-badge-icon {
-    width: 0.71875rem;
-    height: 0.71875rem;
-  }
-}
-
-.merch-badge-list--inline .merch-badge[data-badge='platform_owned'] {
-  background: var(--color-primary-hover, #4f46e5);
-  border-color: transparent;
-  color: var(--color-on-primary, #ffffff);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-}
-
-.dark .merch-badge-list--inline .merch-badge[data-badge='platform_owned'],
-:root[data-theme='dark'] .merch-badge-list--inline .merch-badge[data-badge='platform_owned'],
-:root[data-theme='soft'] .merch-badge-list--inline .merch-badge[data-badge='platform_owned'],
-:root[data-theme='ink'] .merch-badge-list--inline .merch-badge[data-badge='platform_owned'] {
-  background: var(--color-primary);
-  color: var(--color-on-primary);
-}
-
-.merch-badge-list--inline .merch-badge[data-badge='hot'] {
-  background: color-mix(in srgb, var(--color-danger, #ef4444) 12%, var(--color-surface));
-  border-color: transparent;
+.merch-badge-list--cover .merch-badge[data-badge='hot'] {
+  background: color-mix(in srgb, var(--color-surface) 92%, transparent);
+  border-color: color-mix(in srgb, var(--color-surface) 70%, var(--color-danger, #ef4444) 30%);
   color: var(--color-danger-text, #b91c1c);
 }
 
-.merch-badge-list--inline .merch-badge[data-badge='hot'] .merch-badge-icon {
-  fill: color-mix(in srgb, currentColor 24%, transparent);
-}
-
-.merch-badge-list--inline .merch-badge[data-badge='platform_pick'] {
-  background: color-mix(in srgb, var(--color-warning, #f59e0b) 16%, var(--color-surface));
-  border-color: transparent;
-  color: var(--color-warning-text, #78350f);
-}
-
-.merch-badge-list--inline .merch-badge[data-badge='platform_pick'] .merch-badge-icon {
+.merch-badge-list--cover .merch-badge[data-badge='hot'] .merch-badge-icon {
   fill: color-mix(in srgb, currentColor 22%, transparent);
 }
 
+:root[data-theme='soft'] .merch-badge-list--cover .merch-badge[data-badge='hot'] {
+  color: var(--color-toast-error, #b91c1c);
+}
+
+.merch-badge-list--cover .merch-badge[data-badge='platform_pick'] {
+  background: color-mix(in srgb, var(--color-surface) 92%, transparent);
+  border-color: color-mix(in srgb, var(--color-surface) 68%, var(--color-warning, #f59e0b) 32%);
+  color: var(--color-warning-text, #78350f);
+}
+
+.merch-badge-list--cover .merch-badge[data-badge='platform_pick'] .merch-badge-icon {
+  fill: color-mix(in srgb, currentColor 20%, transparent);
+}
+
+:root[data-theme='soft'] .merch-badge-list--cover .merch-badge[data-badge='platform_pick'] {
+  color: color-mix(in srgb, var(--color-toast-warning, #9a6206) 72%, var(--color-text, #5d3a1f));
+}
+
 @media (min-width: 768px) {
-  .merch-badge-list--inline {
-    row-gap: 0.25rem;
-    column-gap: 0.3125rem;
-  }
-
-  .merch-badge-list--inline .merch-badge {
-    min-height: 1.25rem;
-    padding: 0.125rem 0.5rem;
+  .merch-badge-list--cover .merch-badge {
+    min-height: 1.4375rem;
+    padding: 0.125rem 0.5625rem;
     gap: 0.25rem;
-    font-size: 0.71875rem;
+    font-size: 0.75rem;
   }
 
-  .merch-badge-list--inline .merch-badge-icon {
-    width: 0.75rem;
-    height: 0.75rem;
+  .merch-badge-list--cover .merch-badge-icon {
+    width: 0.8125rem;
+    height: 0.8125rem;
   }
 }
 
@@ -193,14 +163,28 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-toast-error, #b91c1c) 26%, transparent);
 }
 
-/* Muted copy inside StoreProductCard: keeps soft theme secondary text >= 4.5:1 AA
- * on #FFFEFB card surfaces (raw --color-text-muted #A07050 is 4.22:1). */
+/* Muted copy & quiet seller typography inside StoreProductCard:
+ * keeps soft theme secondary text >= 4.5:1 AA on #FFFEFB card surfaces. */
 .store-card-muted {
   color: var(--color-text-muted);
 }
 
 :root[data-theme='soft'] .store-card-muted {
   color: color-mix(in srgb, var(--color-text-muted, #a07050) 70%, var(--color-text, #5d3a1f));
+}
+
+.store-card-seller {
+  color: color-mix(in srgb, var(--color-text) 82%, var(--color-text-muted));
+}
+
+.store-card-icon-muted {
+  color: var(--color-text-muted);
+  opacity: 0.82;
+}
+
+:root[data-theme='soft'] .store-card-icon-muted {
+  color: color-mix(in srgb, var(--color-text-muted, #a07050) 72%, var(--color-text, #5d3a1f));
+  opacity: 0.85;
 }
 
 /* ---------- Shelf primitives (Sponsored / Editorial) ---------- */
@@ -363,6 +347,65 @@
   .merch-partner-icon {
     width: 0.6875rem;
     height: 0.6875rem;
+  }
+}
+
+/* Quiet Digital Boutique modifier used inside StoreProductCard:
+ * replaces the competing blue pill box with lightweight icon + text while
+ * keeping interactive hover/focus states, non-guarantee tooltip, and >=4.5:1 AA. */
+.merch-partner--boutique .merch-partner-trigger {
+  gap: 0.25rem;
+  padding: 0.0625rem 0.1875rem;
+  margin-left: -0.1875rem;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: color-mix(in srgb, var(--color-text) 82%, var(--color-text-muted));
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: 0;
+}
+
+.merch-partner--boutique .merch-partner-trigger:hover {
+  background: color-mix(in srgb, var(--color-text) 6%, transparent);
+  border-color: transparent;
+  color: var(--color-text);
+}
+
+:root[data-theme='ink'] .merch-partner--boutique .merch-partner-trigger,
+:root[data-theme='ink'] .merch-partner--boutique .merch-partner-trigger:hover,
+.dark .merch-partner--boutique .merch-partner-trigger,
+:root[data-theme='dark'] .merch-partner--boutique .merch-partner-trigger {
+  background: transparent;
+  border-color: transparent;
+  color: color-mix(in srgb, var(--color-text) 82%, var(--color-text-muted));
+}
+
+:root[data-theme='ink'] .merch-partner--boutique .merch-partner-trigger:hover,
+.dark .merch-partner--boutique .merch-partner-trigger:hover,
+:root[data-theme='dark'] .merch-partner--boutique .merch-partner-trigger:hover {
+  background: color-mix(in srgb, var(--color-text) 7%, transparent);
+  color: var(--color-text);
+}
+
+.merch-partner--boutique .merch-partner-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  color: var(--color-text-muted);
+}
+
+@media (max-width: 767px) {
+  .merch-partner--boutique .merch-partner-trigger {
+    gap: 0.1875rem;
+    padding: 0.0625rem 0.125rem;
+    margin-left: -0.125rem;
+    font-size: 0.71875rem;
+  }
+
+  .merch-partner--boutique .merch-partner-icon {
+    width: 0.75rem;
+    height: 0.75rem;
   }
 }
 

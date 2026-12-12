@@ -120,7 +120,7 @@ describe('StoreProductCard', () => {
     expect(screen.queryByText('暂无评价')).toBeNull()
     expect(screen.queryByText('节点描述')).toBeNull()
     expect(container.firstChild).toHaveClass('h-full')
-    expect(container.firstChild).not.toHaveClass('h-[296px]')
+    expect(container.firstChild).not.toHaveClass('h-[316px]')
   })
 
   it('transitions data-seller-tier from partner to merchant and hides partner mark upon expiry', async () => {
@@ -158,7 +158,7 @@ describe('StoreProductCard', () => {
     expect(screen.queryByTestId('merch-partner-mark')).not.toBeInTheDocument()
   })
 
-  it('renders 3-tier seller identity in body and shows 平台自营 exactly once without duplicating 平台直供', () => {
+  it('splits seller identity and cover badges: 平台自营 in body, 平台精选→热卖 on cover, without duplicating 平台直供', () => {
     const { rerender } = render(
       <StoreProductCard
         product={makeProduct({ id: 31, type: '充值卡密', merchant: { id: 9, name: '星光小店' } })}
@@ -174,7 +174,12 @@ describe('StoreProductCard', () => {
         product={makeProduct({
           id: 31,
           type: '充值卡密',
-          merchandising: { hot: { label: '热卖' }, platformOwned: true, platformPick: null, merchantPartner: null },
+          merchandising: {
+            hot: { label: '热卖' },
+            platformOwned: true,
+            platformPick: { label: '平台精选', publicReason: null },
+            merchantPartner: null,
+          },
         })}
         onOpen={vi.fn()}
       />,
@@ -183,13 +188,20 @@ describe('StoreProductCard', () => {
     expect(card).toHaveAttribute('data-seller-tier', 'platform')
     expect(within(card).getAllByText('平台自营')).toHaveLength(1)
     expect(card.textContent).not.toContain('平台直供')
+
     const sellerRow = screen.getByTestId('store-seller-identity-31')
-    expect(within(sellerRow).getByRole('list', { name: '商品标识' })).toBeInTheDocument()
     expect(sellerRow).toHaveTextContent('平台自营')
-    expect(sellerRow).toHaveTextContent('热卖')
+    expect(sellerRow.textContent).not.toContain('热卖')
+    expect(sellerRow.textContent).not.toContain('平台精选')
+
+    const coverBadgeStrip = within(card).getByRole('list', { name: '商品标识' })
+    expect(within(coverBadgeStrip).getAllByRole('listitem').map((li) => li.getAttribute('data-badge'))).toEqual([
+      'platform_pick',
+      'hot',
+    ])
   })
 
-  it('renders selling point, capped decision micro-tags without false 人工交付, rating/sales, and price-range suffix', () => {
+  it('renders Digital Boutique concise attribute row without noisy organic description or false 人工交付', () => {
     const { rerender } = render(
       <StoreProductCard
         product={makeProduct({
@@ -211,17 +223,14 @@ describe('StoreProductCard', () => {
     )
 
     const card = screen.getByTestId('store-product-card-88')
-    const desc = screen.getByTestId('store-product-description-88')
-    expect(desc).toHaveTextContent('全球低延迟专线，支持多端订阅管理')
-    expect(desc).not.toHaveClass('max-md:hidden')
+    // Organic cards omit truncated body descriptions so the cover & price lead visually.
+    expect(screen.queryByTestId('store-product-description-88')).not.toBeInTheDocument()
 
-    const chips = screen.getByTestId('store-product-meta-chips-88')
+    const attrs = screen.getByTestId('store-product-meta-chips-88')
     // Must not falsely label instantDelivery=false as 人工交付 (mixed offers also serialize false).
-    expect(chips.textContent).not.toContain('人工交付')
-    expect(chips).toHaveTextContent('6 款规格')
-    expect(chips).toHaveTextContent('独立节点')
-    // Strictly capped at 2 micro-tags.
-    expect(chips.children).toHaveLength(2)
+    expect(attrs.textContent).not.toContain('人工交付')
+    expect(attrs).toHaveTextContent('6 款规格')
+    expect(attrs.children).toHaveLength(1)
 
     expect(card).toHaveTextContent('4.9')
     expect(card).toHaveTextContent('已售 128')
@@ -248,7 +257,6 @@ describe('StoreProductCard', () => {
       />,
     )
     expect(screen.getByTestId('store-instant-badge-88')).toHaveTextContent('自动秒发')
-    expect(screen.getByTestId('store-product-meta-chips-88')).toHaveTextContent('电子卡密')
     expect(screen.getByTestId('store-stock-88')).toHaveTextContent('仅剩 4 件')
     expect(screen.getByTestId('store-stock-88')).toHaveAttribute('data-stock-urgency', 'low')
     expect(screen.getByTestId('store-product-meta-chips-88').textContent).not.toContain('仅剩')
@@ -256,8 +264,8 @@ describe('StoreProductCard', () => {
     expect(card.textContent).not.toContain('积分起')
   })
 
-  it('deduplicates highlights and category against the selling point when description is absent', () => {
-    render(
+  it('falls back to category or first highlight cleanly, and shows editorial publicReason on editorial cards', () => {
+    const { rerender } = render(
       <StoreProductCard
         product={makeProduct({
           id: 91,
@@ -273,11 +281,24 @@ describe('StoreProductCard', () => {
       />,
     )
 
-    expect(screen.getByTestId('store-product-description-91')).toHaveTextContent('30 天')
-    const chips = screen.getByTestId('store-product-meta-chips-91')
-    expect(chips.textContent).not.toContain('30 天')
-    expect(chips).toHaveTextContent('团队共享')
-    expect(chips).toHaveTextContent('团队特权')
+    expect(screen.getByTestId('store-product-meta-chips-91')).toHaveTextContent('团队特权')
+
+    rerender(
+      <StoreProductCard
+        product={makeProduct({
+          id: 91,
+          name: '编辑精选节点',
+          type: '网络节点',
+          price: 320,
+          stock: 10,
+          sales: 86,
+        })}
+        disclosure={{ kind: 'editorial', label: '精选', publicReason: '本周编辑推荐低延迟专线' }}
+        onOpen={vi.fn()}
+      />,
+    )
+
+    expect(screen.getByTestId('store-product-description-91')).toHaveTextContent('本周编辑推荐低延迟专线')
   })
 
   it('compact cards keep the partner mark outside the link and hide it on live expiry while hiding shop name', async () => {
@@ -320,26 +341,24 @@ describe('StoreProductCard', () => {
     expect(screen.queryByTestId('merch-partner-mark')).not.toBeInTheDocument()
   })
 
-  it('allows long merchant highlights to truncate so the second decision item stays allocated', () => {
+  it('truncates long fallback highlight cleanly without overflowing the single attribute row', () => {
     render(
       <StoreProductCard
         product={makeProduct({
           id: 93,
           name: '长亮点测试商品',
           description: '简短描述',
-          type: '网络节点',
+          type: '',
           highlights: ['这是一段特别长的二十四个字商家自定义商品核心卖点亮点'],
         })}
         onOpen={vi.fn()}
       />,
     )
 
-    const chips = screen.getByTestId('store-product-meta-chips-93')
-    expect(chips.children).toHaveLength(2)
-    expect(chips.children[0]).toHaveClass('min-w-0', 'flex-initial', 'truncate')
-    expect(chips.children[0]).not.toHaveClass('shrink-0')
-    expect(chips.children[1]).toHaveClass('min-w-0', 'shrink-0', 'truncate')
-    expect(chips).toHaveTextContent('网络节点')
+    const attrs = screen.getByTestId('store-product-meta-chips-93')
+    expect(attrs.children).toHaveLength(1)
+    expect(attrs.children[0]).toHaveClass('min-w-0', 'truncate')
+    expect(attrs).toHaveTextContent('这是一段特别长的二十四个字商家自定义商品核心卖点亮点')
   })
 
   it('keeps both fixed decision tags untruncated when instantDelivery and multi-offer appear together', () => {
@@ -360,7 +379,6 @@ describe('StoreProductCard', () => {
     expect(chips.children).toHaveLength(2)
     expect(chips.children[0]).toHaveClass('shrink-0', 'whitespace-nowrap')
     expect(chips.children[1]).toHaveClass('shrink-0', 'whitespace-nowrap')
-    expect(chips.children[1]).not.toHaveClass('max-w-[50%]')
     expect(chips).toHaveTextContent('自动秒发')
     expect(chips).toHaveTextContent('3 款规格')
   })

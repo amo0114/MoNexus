@@ -356,8 +356,13 @@ describe('StorePage CMI — step 2 (T-CMI-002)', () => {
     const badgeCodes = within(badgeStrip)
       .getAllByRole('listitem')
       .map((li) => li.getAttribute('data-badge'))
-    expect(badgeCodes).toEqual(['platform_owned', 'platform_pick', 'hot'])
+    // Digital Boutique card layout places promotional badges (平台精选 → 热卖) on the cover
+    // while keeping 平台自营 as a lightweight seller-identity row in the card body.
+    expect(badgeCodes).toEqual(['platform_pick', 'hot'])
     expect(badgeStrip.textContent).not.toContain('推广')
+    const sellerIdentity = within(card).getByTestId('store-seller-identity-1')
+    expect(sellerIdentity.querySelector('[data-badge="platform_owned"]')).toBeInTheDocument()
+    expect(sellerIdentity).toHaveTextContent('平台自营')
     expect(within(card).getByTestId('merch-partner-mark')).toBeInTheDocument()
     expect(within(card).getByText('平台合作伙伴')).toBeInTheDocument()
 
