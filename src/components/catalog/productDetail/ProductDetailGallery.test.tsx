@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { ThemeProvider } from '../../../lib/ThemeProvider'
 import ProductDetailGallery from './ProductDetailGallery'
 
 function mockMobileMatchMedia(matches: boolean) {
@@ -451,5 +452,136 @@ describe('ProductDetailGallery mobile mixed video+image controls', () => {
     expect(screen.getByTestId('product-gallery-next')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '全屏查看图片' })).toBeInTheDocument()
     expect(screen.getByTestId('product-gallery-blur-bg')).toBeInTheDocument()
+  })
+})
+
+describe('ProductDetailGallery themed preset URL unification (P2-2)', () => {
+  const originalMatchMedia = window.matchMedia
+  const THEME_IMAGES = [
+    '/assets/presets/v4/preset_network_node.webp',
+    '/assets/presets/blueprint-v1/preset_bp_ai_compute.webp',
+    '/assets/presets/v3/preset_membership.webp',
+    '/assets/presets/preset_ai_token.webp',
+    '/uploads/custom-photo.webp',
+  ]
+
+  afterEach(() => {
+    window.localStorage.removeItem('theme')
+    Object.defineProperty(window, 'matchMedia', { value: originalMatchMedia, configurable: true, writable: true })
+    vi.restoreAllMocks()
+  })
+
+  it('uses matching dark preset URLs across main image, thumbs, and desktop blur-bg without mutating source array', () => {
+    mockMobileMatchMedia(false)
+    window.localStorage.setItem('theme', 'dark')
+    const inputImages = [...THEME_IMAGES]
+
+    render(
+      <ThemeProvider>
+        <ProductDetailGallery
+          productName="深色主题商品"
+          images={inputImages}
+          activeImage={1}
+          videoActive={false}
+          onVideoActiveChange={vi.fn()}
+          onShowImage={vi.fn()}
+          onMove={vi.fn()}
+          onOpenLightbox={vi.fn()}
+        />
+      </ThemeProvider>,
+    )
+
+    // Active image = blueprint-v1 preset -> both main and blur-bg use dark twin (no double _dark suffix).
+    expect(screen.getByTestId('product-gallery-main')).toHaveAttribute(
+      'src',
+      '/assets/presets/blueprint-v1/preset_bp_ai_compute_dark.webp',
+    )
+    expect(screen.getByTestId('product-gallery-blur-bg')).toHaveAttribute(
+      'src',
+      '/assets/presets/blueprint-v1/preset_bp_ai_compute_dark.webp',
+    )
+
+    // All thumbnails match dark variants for v4, blueprint-v1, and legacy v3, while tech-dark and uploads pass through.
+    expect(screen.getByTestId('product-gallery-thumb-0').querySelector('img')).toHaveAttribute(
+      'src',
+      '/assets/presets/v4/preset_network_node_dark.webp',
+    )
+    expect(screen.getByTestId('product-gallery-thumb-1').querySelector('img')).toHaveAttribute(
+      'src',
+      '/assets/presets/blueprint-v1/preset_bp_ai_compute_dark.webp',
+    )
+    expect(screen.getByTestId('product-gallery-thumb-2').querySelector('img')).toHaveAttribute(
+      'src',
+      '/assets/presets/v4/preset_membership_dark.webp',
+    )
+    expect(screen.getByTestId('product-gallery-thumb-3').querySelector('img')).toHaveAttribute(
+      'src',
+      '/assets/presets/preset_ai_token.webp',
+    )
+    expect(screen.getByTestId('product-gallery-thumb-4').querySelector('img')).toHaveAttribute(
+      'src',
+      '/uploads/custom-photo.webp',
+    )
+    // Original persisted URLs array was never mutated.
+    expect(inputImages).toEqual(THEME_IMAGES)
+  })
+
+  it('uses themed dark cover on mobile video thumbnail and falls back to light URL in light/ink themes', () => {
+    mockMobileMatchMedia(true)
+    window.localStorage.setItem('theme', 'dark')
+    const promoVideo = {
+      assetId: 'vid-dark-1',
+      durationMs: 12000,
+      width: 1280,
+      height: 720,
+      hasAudio: false,
+      moderation: 'approved' as const,
+    }
+
+    const { unmount } = render(
+      <ThemeProvider>
+        <ProductDetailGallery
+          productId={99}
+          promoVideo={promoVideo}
+          productName="移动视频商品"
+          images={['/assets/presets/v4/preset_network_node.webp']}
+          activeImage={0}
+          videoActive={false}
+          onVideoActiveChange={vi.fn()}
+          onShowImage={vi.fn()}
+          onMove={vi.fn()}
+          onOpenLightbox={vi.fn()}
+        />
+      </ThemeProvider>,
+    )
+
+    expect(screen.getByTestId('product-gallery-thumb-video').querySelector('img')).toHaveAttribute(
+      'src',
+      '/assets/presets/v4/preset_network_node_dark.webp',
+    )
+    unmount()
+
+    window.localStorage.setItem('theme', 'ink')
+    render(
+      <ThemeProvider>
+        <ProductDetailGallery
+          productId={99}
+          promoVideo={promoVideo}
+          productName="墨色主题商品"
+          images={['/assets/presets/v4/preset_network_node.webp']}
+          activeImage={0}
+          videoActive={false}
+          onVideoActiveChange={vi.fn()}
+          onShowImage={vi.fn()}
+          onMove={vi.fn()}
+          onOpenLightbox={vi.fn()}
+        />
+      </ThemeProvider>,
+    )
+
+    expect(screen.getByTestId('product-gallery-thumb-video').querySelector('img')).toHaveAttribute(
+      'src',
+      '/assets/presets/v4/preset_network_node.webp',
+    )
   })
 })
