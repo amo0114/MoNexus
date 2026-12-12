@@ -44,7 +44,8 @@ describe('StoreProductCard', () => {
 
   it.each([
     ['available local product with normal stock keeps its stock label', { availability: { status: 'available' as const }, stock: 29 }, '库存 29', false],
-    ['available local product with low stock 1..5 highlights 余 N 件', { availability: { status: 'available' as const }, stock: 4 }, '余 4 件', false],
+    ['available local product with low stock 3..5 highlights 仅剩 N 件', { availability: { status: 'available' as const }, stock: 4 }, '仅剩 4 件', false],
+    ['available local product with critical stock 1..2 highlights 仅剩 N 件', { availability: { status: 'available' as const }, stock: 2 }, '仅剩 2 件', false],
     ['available unlimited local product uses compact 库存不限', { availability: { status: 'available' as const }, stockMode: 'unlimited' }, '库存不限', false],
     ['available Faka product defers quota to the detail page', { availability: { status: 'available' as const }, fakaCapacity: xboard }, '查看套餐', false],
     ['unavailable product, even with a positive representative quota', { availability: { status: 'unavailable' as const }, fakaCapacity: xboard }, '暂不可售', true],
@@ -227,7 +228,7 @@ describe('StoreProductCard', () => {
     expect(card).toHaveTextContent('1,000')
     expect(card).toHaveTextContent('积分起')
 
-    // Instant-delivery single-offer low-stock product without ratings shows 自动秒发, 暂无评价, and single 余 4 件 in footer.
+    // Instant-delivery single-offer low-stock product without ratings shows 自动秒发, 暂无评价, and single urgent 仅剩 4 件 pill in footer.
     rerender(
       <StoreProductCard
         product={makeProduct({
@@ -248,9 +249,10 @@ describe('StoreProductCard', () => {
     )
     expect(screen.getByTestId('store-instant-badge-88')).toHaveTextContent('自动秒发')
     expect(screen.getByTestId('store-product-meta-chips-88')).toHaveTextContent('电子卡密')
-    expect(screen.getByTestId('store-stock-88')).toHaveTextContent('余 4 件')
+    expect(screen.getByTestId('store-stock-88')).toHaveTextContent('仅剩 4 件')
+    expect(screen.getByTestId('store-stock-88')).toHaveAttribute('data-stock-urgency', 'low')
+    expect(screen.getByTestId('store-product-meta-chips-88').textContent).not.toContain('仅剩')
     expect(card).toHaveTextContent('暂无评价')
-    expect(card.textContent).not.toContain('仅剩')
     expect(card.textContent).not.toContain('积分起')
   })
 

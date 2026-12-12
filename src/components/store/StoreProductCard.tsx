@@ -76,6 +76,8 @@ export default function StoreProductCard({
     && product.stock >= 1
     && product.stock <= 5
 
+  const isCriticalStock = isLowStock && product.stock <= 2
+
   // One representative plan's x/y misleads for multi-plan/mixed products, so Faka cards
   // defer exact quota to the selected offer on the detail page.
   const stockText =
@@ -90,7 +92,7 @@ export default function StoreProductCard({
             : product.stockMode === 'unlimited'
               ? '库存不限'
               : isLowStock
-                ? `余 ${product.stock} 件`
+                ? `仅剩 ${product.stock} 件`
                 : `库存 ${product.stock}`
 
   const hasRating = !compact && (product.ratingCount ?? 0) > 0 && product.ratingAvg != null
@@ -436,7 +438,7 @@ export default function StoreProductCard({
           </div>
 
           {/* 5. Hairline divider + price & stock anchor footer */}
-          <div className="mt-auto pt-[7px] md:pt-[8px] border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex flex-nowrap items-baseline justify-between gap-2 min-w-0">
+          <div className="mt-auto pt-[7px] md:pt-[8px] border-t border-[color-mix(in_srgb,var(--color-border)_65%,transparent)] flex flex-nowrap items-center justify-between gap-1.5 md:gap-2 min-w-0">
             <div className="flex items-baseline gap-0.5 md:gap-1 min-w-0 whitespace-nowrap text-[var(--color-points)]">
               <span
                 className="text-[19px] leading-[24px] md:text-[23px] md:leading-[26px] font-bold tracking-tight tabular-nums"
@@ -450,12 +452,23 @@ export default function StoreProductCard({
             </div>
             <span
               data-testid={`store-stock-${product.id}`}
-              className={`text-[11px] md:text-[12.5px] leading-tight shrink-0 whitespace-nowrap tabular-nums ${
+              data-stock-urgency={isCriticalStock ? 'critical' : isLowStock ? 'low' : 'normal'}
+              className={
                 isLowStock
-                  ? 'font-medium text-[var(--color-warning-text)]'
-                  : 'text-[var(--color-text-muted)]'
-              }`}
+                  ? `inline-flex items-center gap-1 rounded-full px-1.5 py-[2px] md:px-2 md:py-[2px] text-[10.5px] md:text-[11.5px] leading-tight font-semibold shrink-0 whitespace-nowrap tabular-nums text-[var(--color-danger-text)] ${
+                      isCriticalStock
+                        ? 'bg-[color-mix(in_srgb,var(--color-danger)_15%,var(--color-surface))] ring-1 ring-inset ring-[color-mix(in_srgb,var(--color-danger)_28%,transparent)]'
+                        : 'bg-[color-mix(in_srgb,var(--color-danger)_10%,var(--color-surface))]'
+                    }`
+                  : 'text-[11px] md:text-[12.5px] leading-tight shrink-0 whitespace-nowrap tabular-nums text-[var(--color-text-muted)]'
+              }
             >
+              {isLowStock && (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-[var(--color-danger)] shrink-0"
+                />
+              )}
               {stockText}
             </span>
           </div>
