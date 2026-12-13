@@ -6,6 +6,8 @@ import type {
   GVExportStatus,
   GVMerchantAction,
   GVRefundStatus,
+  GVSecurityEvent,
+  GVSessionStatus,
   GVShopOrderStatus,
   GVUserRole,
   LegacyCompleteness,
@@ -174,6 +176,81 @@ const POINT_ORIGIN: Record<string, StatusLabel> = {
   legacy_unknown: { label: '历史未知来源', tone: 'neutral' },
 }
 export const pointOriginLabel = (v: string | null | undefined) => lookup(POINT_ORIGIN, v, '未标记')
+
+const SESSION_STATUS: Record<GVSessionStatus, StatusLabel> = {
+  active: { label: '有效', tone: 'success' },
+  expired: { label: '已过期', tone: 'neutral' },
+  revoked: { label: '已撤销', tone: 'neutral' },
+}
+export const sessionStatusLabel = (v: string | null | undefined) => lookup(SESSION_STATUS, v)
+
+const SESSION_REVOKE_REASON: Record<string, string> = {
+  logout: '主动退出',
+  single_session: '手动移除设备',
+  revoke_others: '退出其他设备',
+  revoke_all: '全部会话已撤销',
+  refresh_replay: '检测到续签凭据重放',
+  login_replaced: '同账号重新登录',
+  session_limit: '超出登录设备上限',
+  expired: '会话已过期',
+  mfa_reconfigured: '管理员验证方式变更',
+  mfa_break_glass_reset: '管理员紧急验证重置',
+  mfa_migration: '管理员验证机制升级',
+  refresh_rotation: '正常续签轮换',
+}
+
+export function sessionRevokeReasonLabel(reason: string | null | undefined): string {
+  if (!reason) return '历史原因未知'
+  return SESSION_REVOKE_REASON[reason] ?? '历史原因未知'
+}
+
+const MFA_METHOD_LABEL: Record<'totp' | 'recovery_code', string> = {
+  totp: '动态验证码',
+  recovery_code: '恢复码',
+}
+
+const MFA_FAILURE_REASON_LABEL: Record<string, string> = {
+  invalid_code: '验证码错误',
+  challenge_expired: '验证会话已过期',
+  challenge_consumed: '验证会话已使用',
+  challenge_attempt_limit: '尝试次数过多',
+}
+
+export function securityEventSummary(event: Pick<GVSecurityEvent, 'type' | 'reason' | 'revokedCount' | 'method'>): string {
+  switch (event.type) {
+    case 'session_replay_detected':
+      return event.revokedCount !== null
+        ? `检测到续签凭据重放，已撤销 ${event.revokedCount} 个会话`
+        : '检测到续签凭据重放'
+    case 'session_revoked': {
+      const parts = ['会话已撤销']
+      if (event.reason) parts.push(`原因：${sessionRevokeReasonLabel(event.reason)}`)
+      if (event.revokedCount !== null) parts.push(`已撤销 ${event.revokedCount} 个会话`)
+      return parts.join(' · ')
+    }
+    case 'mfa_enrolled':
+      return '已开启两步验证'
+    case 'mfa_login_succeeded':
+      return event.method ? `两步验证登录成功（${MFA_METHOD_LABEL[event.method]}）` : '两步验证登录成功'
+    case 'mfa_login_failed': {
+      const parts = [
+        event.method ? `两步验证登录失败（${MFA_METHOD_LABEL[event.method]}）` : '两步验证登录失败',
+      ]
+      if (event.reason) {
+        parts.push(MFA_FAILURE_REASON_LABEL[event.reason] ?? '历史原因未知')
+      }
+      return parts.join(' · ')
+    }
+    case 'mfa_recovery_used':
+      return '使用了两步验证恢复码'
+    case 'mfa_break_glass_reset':
+      return event.revokedCount !== null
+        ? `管理员紧急验证重置，已撤销 ${event.revokedCount} 个会话`
+        : '管理员紧急验证重置'
+    default:
+      return `安全事件（${event.type}）`
+  }
+}
 
 // committed is a local decision only — never shown as cash returned or a finished job.
 const AUDIT_OPERATION_STATE: Record<GVAuditOperationState, StatusLabel & { hint: string }> = {

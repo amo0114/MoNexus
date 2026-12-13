@@ -24,12 +24,21 @@ export function AuditDetailInline({ id }: { id: number }) {
   if (!detail) return <p className="mt-2 text-xs text-[var(--color-text-muted)]">读取中…</p>
   const safe = detail.detailSafe ?? {}
   const state = auditOperationStateLabel(detail.operationState)
+  const sourceLabel =
+    safe.source === 'session'
+      ? '登录会话'
+      : safe.source === 'security_event'
+        ? '安全事件'
+        : safe.source
   const rows: Array<[string, ReactNode]> = [
     ['原因类型', safe.reasonCode],
     ['理由', safe.reason],
     ['备注', safe.note],
     ['状态变化', safe.fromStatus || safe.toStatus ? `${safe.fromStatus ?? '—'} → ${safe.toStatus ?? '—'}` : undefined],
     ['决定后版本', safe.versionAfter !== undefined ? `v${safe.versionAfter}` : undefined],
+    ['查看来源', sourceLabel],
+    ['会话 ID', safe.sessionId ? <code className="font-mono">{safe.sessionId}</code> : undefined],
+    ['事件 ID', safe.eventId !== undefined ? <code className="font-mono">#{safe.eventId}</code> : undefined],
     ['影响条数', safe.count],
     ['请求号', detail.requestId],
   ].filter(([, v]) => v !== undefined && v !== null && v !== '') as Array<[string, ReactNode]>

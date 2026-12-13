@@ -7,6 +7,7 @@ import { commandInTx, governanceConflict, writeGovernanceAudit } from '../govern
 export const PERMISSIONS = [
   'users.read',
   'users.ban',
+  'users.network.read',
   'points.read',
   'points.adjust',
   'merchants.read',

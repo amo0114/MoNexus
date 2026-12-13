@@ -228,6 +228,7 @@ export async function importPortableBackup(
     if (manifest.formatVersion !== 3) await rebindRestoredVideos([])
     const rewrittenProductImages = await rewriteRestoredProductImageUrls(restoredObjectUrls)
     await prisma.$transaction([
+      prisma.authNetworkSnapshot.deleteMany(),
       prisma.refreshToken.deleteMany(),
       prisma.authChallenge.deleteMany(),
       prisma.passwordResetToken.deleteMany(),
@@ -387,12 +388,13 @@ export async function dumpDatabase(destination: string, snapshot?: string) {
     '--no-privileges',
     '--exclude-table-data=public."RefreshToken"',
     '--exclude-table-data=public."AuthChallenge"',
+    '--exclude-table-data=public."AuthNetworkSnapshot"',
     '--file', destination,
     '--dbname', url.toString(),
   ], { env })
 }
 
-const EXCLUDED_RESTORE_TABLE_DATA_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE DATA\s+public\s+"?(?:RefreshToken|AuthChallenge)"?(?:\s|$)/i
+const EXCLUDED_RESTORE_TABLE_DATA_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE DATA\s+public\s+"?(?:RefreshToken|AuthChallenge|AuthNetworkSnapshot)"?(?:\s|$)/i
 
 /**
  * Removes `TABLE DATA` entries for ephemeral authentication tables from a

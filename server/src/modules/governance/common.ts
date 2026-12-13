@@ -113,6 +113,8 @@ export async function writeGovernanceAudit(
     'support.ticket.priority': '调整工单优先级',
     'support.ticket.resolved': '标记工单已解决',
     'support.ticket.closed': '关闭工单',
+    'user.session.network.viewed': '查看用户登录完整网络信息',
+    'user.security_event.network.viewed': '查看安全事件完整网络信息',
   }
   await tx.adminLog.create({
     data: {

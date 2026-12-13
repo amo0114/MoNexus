@@ -2,6 +2,7 @@
   "permissions": [
     "users.read",
     "users.ban",
+    "users.network.read",
     "points.read",
     "points.adjust",
     "merchants.read",

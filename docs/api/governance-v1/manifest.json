@@ -24,10 +24,13 @@
     "offer-revision.json",
     "audit-attempt.json",
     "audit-unknown.json",
-    "audit-mail-sent.json"
+    "audit-mail-sent.json",
+    "session-network-detail.json",
+    "session-network-unavailable.json",
+    "security-event-network-detail.json"
   ],
   "validatedRuntimeCommit": "0f0d95d",
   "pullRequest": "https://github.com/amo0114/MoNexus/pull/349",
   "deploymentStatus": "not_deployed",
-  "contractRevision": "1.0.3"
+  "contractRevision": "1.1.0"
 }

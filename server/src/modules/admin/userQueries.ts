@@ -2,11 +2,136 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { badRequest, notFound } from '../../lib/httpError.js'
+import { redactIpHint } from '../../lib/clientIp.js'
+import { isKnownDeviceLabel, normalizeStoredDeviceLabel, sessionDeviceLabel } from '../../lib/deviceHint.js'
+import { adminNetworkAccessTotal } from '../../lib/metrics.js'
 import { accountStatus, effectiveBanWhere, legacyStatus } from '../accountGovernance/status.js'
 import { assertPermission, authorization } from '../adminAuthorization/service.js'
+import { legacyAdminSessionStartCutoff } from '../auth/sessionPolicy.js'
+import {
+  MFA_LOGIN_FAILURE_REASONS,
+  MFA_VERIFICATION_METHODS,
+  SESSION_REVOCATION_REASONS,
+} from '../auth/securityEvents.js'
+import {
+  readSecurityEventNetworkSnapshot,
+  readSessionNetworkSnapshots,
+} from '../auth/networkSnapshot.js'
 import { accountSources } from '../wallet/index.js'
-import { cursorPage, decodeCursor } from '../governance/common.js'
+import { cursorPage, decodeCursor, writeGovernanceAudit } from '../governance/common.js'
 import { serializeBan } from '../accountGovernance/service.js'
+
+const SESSION_REVOCATION_REASON_SET = new Set<string>(SESSION_REVOCATION_REASONS)
+const MFA_VERIFICATION_METHOD_SET = new Set<string>(MFA_VERIFICATION_METHODS)
+const MFA_LOGIN_FAILURE_REASON_SET = new Set<string>(MFA_LOGIN_FAILURE_REASONS)
+const MAX_SAFE_SECURITY_EVENT_COUNT = 100_000
+
+type SessionFamilySqlRow = {
+  id: string
+  createdAt: Date
+  lastUsedAt: Date
+  expiresAt: Date
+  absoluteExpiresAt: Date | null
+  revokedAt: Date | null
+  revokeReason: string | null
+  familyTerminalReason: string | null
+  deviceLabel: string | null
+  ipHint: string | null
+  ip: string | null
+  userAgent: string | null
+  revoked: boolean
+  status: 'active' | 'expired' | 'revoked'
+}
+
+function parseSafeSecurityEventCount(value: unknown): number | null {
+  if (
+    typeof value === 'number'
+    && Number.isSafeInteger(value)
+    && value >= 0
+    && value <= MAX_SAFE_SECURITY_EVENT_COUNT
+  ) {
+    return value
+  }
+  return null
+}
+
+function projectAdminSecurityEvent(row: {
+  id: number
+  type: string
+  sessionId: string | null
+  deviceHint: string | null
+  detailSafe: unknown
+  createdAt: Date
+}) {
+  const safeDeviceHint = isKnownDeviceLabel(row.deviceHint) ? row.deviceHint : null
+  const detail =
+    row.detailSafe && typeof row.detailSafe === 'object' && !Array.isArray(row.detailSafe)
+      ? (row.detailSafe as Record<string, unknown>)
+      : null
+
+  let reason: string | null = null
+  let action: string | null = null
+  let revokedCount: number | null = null
+  let method: 'totp' | 'recovery_code' | null = null
+
+  if (detail) {
+    switch (row.type) {
+      case 'session_revoked': {
+        if (typeof detail.reason === 'string' && SESSION_REVOCATION_REASON_SET.has(detail.reason)) {
+          reason = detail.reason
+        }
+        revokedCount = parseSafeSecurityEventCount(detail.revokedCount)
+        break
+      }
+      case 'session_replay_detected': {
+        if (detail.action === 'revoke_all_user_sessions') {
+          action = 'revoke_all_user_sessions'
+        }
+        revokedCount = parseSafeSecurityEventCount(detail.revokedCount)
+        break
+      }
+      case 'mfa_login_succeeded': {
+        if (typeof detail.method === 'string' && MFA_VERIFICATION_METHOD_SET.has(detail.method)) {
+          method = detail.method as 'totp' | 'recovery_code'
+        }
+        break
+      }
+      case 'mfa_login_failed': {
+        if (typeof detail.method === 'string' && MFA_VERIFICATION_METHOD_SET.has(detail.method)) {
+          method = detail.method as 'totp' | 'recovery_code'
+        }
+        if (typeof detail.reason === 'string' && MFA_LOGIN_FAILURE_REASON_SET.has(detail.reason)) {
+          reason = detail.reason
+        }
+        break
+      }
+      case 'mfa_enrolled': {
+        if (detail.method === 'totp') {
+          method = 'totp'
+        }
+        break
+      }
+      case 'mfa_break_glass_reset': {
+        revokedCount = parseSafeSecurityEventCount(detail.revokedCount)
+        break
+      }
+      default:
+        break
+    }
+  }
+
+  return {
+    id: row.id,
+    type: row.type,
+    sessionId: row.sessionId ?? null,
+    deviceHint: safeDeviceHint,
+    createdAt: row.createdAt,
+    reason,
+    action,
+    revokedCount,
+    method,
+  }
+}
 
 export type UserListQuery = {
   page?: number
@@ -320,10 +445,130 @@ export async function userSection(
       origin: null,
     }))
   } else if (section === 'sessions') {
-    rows = await prisma.$queryRaw<Array<{ id: string; createdAt: Date }>>`WITH families AS (
-      SELECT "sessionId"::text id, MIN("sessionStartedAt") "createdAt", MAX("lastUsedAt") "lastUsedAt", MAX("expiresAt") "expiresAt", BOOL_AND(revoked) revoked,
-      NULL::text "deviceName" FROM "RefreshToken" WHERE "userId"=${userId} GROUP BY "sessionId")
-      SELECT * FROM families ${c ? Prisma.sql`WHERE ("createdAt",id)<(${c.time},${String(c.id)})` : Prisma.empty} ORDER BY "createdAt" DESC,id DESC LIMIT ${size + 1}`
+    const now = new Date()
+    const adminCutoff = legacyAdminSessionStartCutoff(now)
+    const rawRows = await prisma.$queryRaw<SessionFamilySqlRow[]>`
+      WITH ranked AS (
+        SELECT
+          rt."sessionId"::text AS id,
+          MIN(rt."sessionStartedAt") OVER (
+            PARTITION BY rt."userId", rt."sessionId"
+          ) AS "createdAt",
+          rt."lastUsedAt",
+          rt."expiresAt",
+          rt."absoluteExpiresAt",
+          rt."revokedAt",
+          rt."revokeReason",
+          FIRST_VALUE(
+            CASE
+              WHEN rt."revokeReason" IS NOT NULL AND rt."revokeReason" <> 'refresh_rotation'
+                THEN rt."revokeReason"
+              ELSE NULL
+            END
+          ) OVER (
+            PARTITION BY rt."userId", rt."sessionId"
+            ORDER BY
+              CASE
+                WHEN rt."revokeReason" IS NOT NULL AND rt."revokeReason" <> 'refresh_rotation'
+                  THEN 0
+                ELSE 1
+              END ASC,
+              rt."revokedAt" DESC NULLS LAST,
+              rt."id" DESC
+          ) AS "familyTerminalReason",
+          rt."deviceLabel",
+          rt."ipHint",
+          rt."ip",
+          rt."userAgent",
+          rt."revoked",
+          u."role",
+          rt."sessionStartedAt",
+          ROW_NUMBER() OVER (
+            PARTITION BY rt."userId", rt."sessionId"
+            ORDER BY
+              CASE
+                WHEN rt."revoked" = false
+                  AND rt."expiresAt" > (${now} AT TIME ZONE 'UTC')
+                  AND (rt."absoluteExpiresAt" IS NULL OR rt."absoluteExpiresAt" > (${now} AT TIME ZONE 'UTC'))
+                  AND NOT (
+                    rt."absoluteExpiresAt" IS NULL
+                    AND u."role" = 'admin'
+                    AND rt."sessionStartedAt" <= (${adminCutoff} AT TIME ZONE 'UTC')
+                  )
+                  THEN 0
+                ELSE 1
+              END ASC,
+              rt."lastUsedAt" DESC,
+              rt."createdAt" DESC,
+              rt."id" DESC
+          ) AS rn
+        FROM "RefreshToken" rt
+        JOIN "User" u ON u."id" = rt."userId"
+        WHERE rt."userId" = ${userId}
+      ),
+      families AS (
+        SELECT
+          id,
+          "createdAt",
+          "lastUsedAt",
+          "expiresAt",
+          "absoluteExpiresAt",
+          "revokedAt",
+          "revokeReason",
+          "familyTerminalReason",
+          "deviceLabel",
+          "ipHint",
+          "ip",
+          "userAgent",
+          "revoked",
+          CASE
+            WHEN "revokeReason" = 'expired' THEN 'expired'
+            WHEN "revoked" THEN 'revoked'
+            WHEN "expiresAt" <= (${now} AT TIME ZONE 'UTC') THEN 'expired'
+            WHEN "absoluteExpiresAt" IS NOT NULL AND "absoluteExpiresAt" <= (${now} AT TIME ZONE 'UTC') THEN 'expired'
+            WHEN "absoluteExpiresAt" IS NULL
+              AND "role" = 'admin'
+              AND "sessionStartedAt" <= (${adminCutoff} AT TIME ZONE 'UTC')
+              THEN 'expired'
+            ELSE 'active'
+          END AS "status"
+        FROM ranked
+        WHERE rn = 1
+      )
+      SELECT *
+      FROM families
+      ${c ? Prisma.sql`WHERE ("createdAt", id) < ((${c.time} AT TIME ZONE 'UTC'), ${String(c.id)})` : Prisma.empty}
+      ORDER BY "createdAt" DESC, id DESC
+      LIMIT ${size + 1}
+    `
+    rows = rawRows.map((row) => {
+      const deviceLabel = row.deviceLabel
+        ? normalizeStoredDeviceLabel(row.deviceLabel)
+        : sessionDeviceLabel(row.userAgent)
+      const ipHint = row.ipHint ?? redactIpHint(row.ip)
+      const rawReason = row.revokeReason === 'refresh_rotation'
+        ? row.familyTerminalReason
+        : row.revokeReason
+      const revokeReason = row.status === 'active'
+        ? null
+        : row.status === 'expired'
+          ? (rawReason === 'expired' ? 'expired' : null)
+          : (rawReason && rawReason !== 'refresh_rotation' ? rawReason : null)
+      return {
+        id: row.id,
+        deviceName: deviceLabel,
+        deviceLabel,
+        ipHint,
+        createdAt: row.createdAt,
+        lastUsedAt: row.lastUsedAt,
+        expiresAt: row.expiresAt,
+        absoluteExpiresAt: row.absoluteExpiresAt ?? null,
+        revoked: row.revoked,
+        revokedAt: row.revoked ? (row.revokedAt ?? null) : null,
+        revokeReason,
+        status: row.status,
+      }
+    })
   } else if (section === 'referrals') {
     const relations = await prisma.inviteRelation.findMany({
       where: { OR: [{ inviteeId: userId }, { inviterId: userId }], AND: after },
@@ -337,14 +582,22 @@ export async function userSection(
       status: r.status,
       createdAt: r.createdAt,
     }))
-  } else if (section === 'security-events')
-    rows = await prisma.securityEvent.findMany({
+  } else if (section === 'security-events') {
+    const events = await prisma.securityEvent.findMany({
       where: { userId, ...after },
-      select: { id: true, type: true, createdAt: true },
+      select: {
+        id: true,
+        type: true,
+        sessionId: true,
+        deviceHint: true,
+        detailSafe: true,
+        createdAt: true,
+      },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: size + 1,
     })
-  else if (section === 'audit') {
+    rows = events.map(projectAdminSecurityEvent)
+  } else if (section === 'audit') {
     const logs = await prisma.adminLog.findMany({
       where: { targetType: 'user', targetId: userId, ...after },
       select: {
@@ -369,4 +622,129 @@ export async function userSection(
       })
     ).map(serializeBan)
   return cursorPage(rows, size, scope)
+}
+
+/**
+ * On-demand admin lookup of encrypted first-login and latest-refresh network
+ * snapshots for one session family. Requires both `users.read` and
+ * `users.network.read`, verifies user ownership (404 on mismatch), and writes
+ * a mandatory `AdminLog` entry in the same transaction before returning data.
+ */
+export async function getAdminUserSessionNetwork(
+  actor: number,
+  userId: number,
+  sessionId: string,
+) {
+  try {
+    await assertPermission(actor, 'users.read')
+    await assertPermission(actor, 'users.network.read')
+  } catch (err) {
+    adminNetworkAccessTotal.inc({ target: 'session', outcome: 'denied' })
+    throw err
+  }
+
+  const now = new Date()
+  const detail = await prisma.$transaction(async (tx) => {
+    await assertPermission(actor, 'users.read', tx)
+    await assertPermission(actor, 'users.network.read', tx)
+
+    const sessionRow = await tx.refreshToken.findFirst({
+      where: { userId, sessionId },
+      select: { id: true },
+    })
+    if (!sessionRow) {
+      adminNetworkAccessTotal.inc({ target: 'session', outcome: 'not_found' })
+      throw notFound('会话不存在')
+    }
+
+    const { login, latest, availability, count } = await readSessionNetworkSnapshots(
+      tx,
+      userId,
+      sessionId,
+      now,
+    )
+    try {
+      await writeGovernanceAudit(tx, actor, 'user.session.network.viewed', 'user', userId, {
+        source: 'session',
+        sessionId,
+        count,
+      })
+    } catch (err) {
+      adminNetworkAccessTotal.inc({ target: 'session', outcome: 'audit_failed' })
+      throw err
+    }
+
+    return {
+      sessionId,
+      login,
+      latest,
+      availability,
+    }
+  })
+
+  adminNetworkAccessTotal.inc({ target: 'session', outcome: 'allowed' })
+  return detail
+}
+
+/**
+ * On-demand admin lookup of the encrypted request network snapshot bound to one
+ * security event. Requires `users.read`, `audit.details.read`, and
+ * `users.network.read`, verifies user ownership (404 on mismatch), and writes a
+ * mandatory `AdminLog` entry in the same transaction before returning data.
+ */
+export async function getAdminUserSecurityEventNetwork(
+  actor: number,
+  userId: number,
+  eventId: number,
+) {
+  try {
+    await assertPermission(actor, 'users.read')
+    await assertPermission(actor, 'audit.details.read')
+    await assertPermission(actor, 'users.network.read')
+  } catch (err) {
+    adminNetworkAccessTotal.inc({ target: 'security_event', outcome: 'denied' })
+    throw err
+  }
+
+  const now = new Date()
+  const detail = await prisma.$transaction(async (tx) => {
+    await assertPermission(actor, 'users.read', tx)
+    await assertPermission(actor, 'audit.details.read', tx)
+    await assertPermission(actor, 'users.network.read', tx)
+
+    const event = await tx.securityEvent.findFirst({
+      where: { id: eventId, userId },
+      select: { id: true },
+    })
+    if (!event) {
+      adminNetworkAccessTotal.inc({ target: 'security_event', outcome: 'not_found' })
+      throw notFound('安全事件不存在')
+    }
+
+    const { network, availability, count } = await readSecurityEventNetworkSnapshot(
+      tx,
+      userId,
+      eventId,
+      now,
+    )
+    try {
+      await writeGovernanceAudit(tx, actor, 'user.security_event.network.viewed', 'user', userId, {
+        source: 'security_event',
+        eventId,
+        count,
+      })
+    } catch (err) {
+      adminNetworkAccessTotal.inc({ target: 'security_event', outcome: 'audit_failed' })
+      throw err
+    }
+
+    return {
+      eventId,
+      network,
+      availability,
+    }
+  })
+
+  adminNetworkAccessTotal.inc({ target: 'security_event', outcome: 'allowed' })
+  return detail
 }

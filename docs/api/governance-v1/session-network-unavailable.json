@@ -1,0 +1,14 @@
+{
+  "contractVersion": "governance-v1",
+  "synthetic": true,
+  "method": "GET",
+  "path": "/api/admin/users/42/sessions/22222222-2222-4222-8222-222222222222/network",
+  "status": 200,
+  "schema": "GVSessionNetworkDetail",
+  "response": {
+    "sessionId": "22222222-2222-4222-8222-222222222222",
+    "login": null,
+    "latest": null,
+    "availability": "unavailable"
+  }
+}

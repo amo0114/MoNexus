@@ -1,11 +1,11 @@
-# 后台标签与动作权限（契约 1.0.3）
+# 后台标签与动作权限（契约 1.1.0）
 
 机器可读来源：[admin-navigation.json](admin-navigation.json)。当前后端动作词表见 permissions.json，真实授权取 GET /api/admin/capabilities.permissions。entryAllOf 全部满足才进入标签；actions 是相应子区/动作的额外检查，不能推导出其他权限。所有请求仍由服务端鉴权。
 
 | 标签 key / 名称 | 入口必须具备 | 额外动作与分区 |
 | --- | --- | --- |
 | dashboard / 数据仪表盘 | catalog.read | — |
-| users / 用户管理 | users.read | ban：users.ban；wallet：points.read；adjustPoints：points.adjust；orders：orders.read；audit：audit.read；auditDetails：audit.details.read；authorizations：admin.permissions.manage |
+| users / 用户管理 | users.read | ban：users.ban；sessionNetwork：users.read, users.network.read；securityEventNetwork：users.read, audit.details.read, users.network.read；wallet：points.read；adjustPoints：points.adjust；orders：orders.read；audit：audit.read；auditDetails：audit.details.read；authorizations：admin.permissions.manage |
 | products / 商品与库存 | catalog.read | edit：catalog.write；inventory：inventory.manage；ai：ai.manage；videos：videos.read；manageVideos：videos.manage；uploadImage：files.manage |
 | orders / 订单记录 | orders.read | detail：orders.delivery.read；resolve：orders.resolve；executeAfterSales：orders.after_sales.execute；uploadDelivery：files.manage |
 | logs / 积分流水 | points.read | adjust：points.adjust |
@@ -38,6 +38,6 @@
 - walletIntegrity：另检查 features.walletIntegrity。
 - exports：另检查 features.exports；任务列表/下载仍按归属和当前种类读取权限验证。
 
-用户详情的 sessions/referrals 要 users.read，订单要 orders.read，积分明细/来源要 points.read，风险事件要 audit.details.read，操作摘要要 audit.read，封禁历史及释放要 users.ban。钱包统计缺权限返回 null；按 sections 决定是否请求。
+用户详情的 sessions/referrals 要 users.read，订单要 orders.read，积分明细/来源要 points.read，风险事件要 audit.details.read，操作摘要要 audit.read，封禁历史及释放要 users.ban，按需查看会话完整网络信息要 users.read + users.network.read，按需查看安全事件完整网络信息要 users.read + audit.details.read + users.network.read（每次查看必写 AdminLog）。钱包统计缺权限返回 null；按 sections 决定是否请求。
 
 加载能力前不要推断 super；无权限面板不挂载也不后台预取，撤权后清除其 keep-alive 与当前选择。保留明确的无权限/能力不可用状态。旧后端无 capabilities 时，只按前端明确的旧版兼容策略处理，不能拿新权限词表空集推断为无限权限。

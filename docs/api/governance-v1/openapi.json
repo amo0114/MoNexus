@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "MoNexus governance-v1 contract",
-    "version": "1.0.3",
+    "version": "1.1.0",
     "description": "后端已实现并完成本地定向验证；完整 CI 见 PR #349，未部署生产。admin 要求当前管理员及 MFA；夹具为合成数据。"
   },
   "servers": [
@@ -4682,6 +4682,251 @@
           }
         }
       }
+    },
+    "/api/admin/users/{id}/sessions/{sessionId}/network": {
+      "get": {
+        "tags": [
+          "Governance v1"
+        ],
+        "operationId": "gv_get_api_admin_users_id_sessions_sessionId_network",
+        "summary": "/api/admin/users/{id}/sessions/{sessionId}/network",
+        "description": "按需读取单条登录会话的加密网络快照（首次登录与最近续签）。权限：users.read + users.network.read，且必须通过管理员 MFA；每次查看在同事务内写入 AdminLog（user.session.network.viewed），审计失败不返回明文；响应强制 Cache-Control: private, no-store。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permissions": [
+          "users.read",
+          "users.network.read"
+        ],
+        "x-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "敏感网络明细禁止任何缓存",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              },
+              "Pragma": {
+                "description": "HTTP/1.0 兼容禁缓存头",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-cache"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVSessionNetworkDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "输入错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或会话撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PERMISSION_DENIED / MFA_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/users/{id}/security-events/{eventId}/network": {
+      "get": {
+        "tags": [
+          "Governance v1"
+        ],
+        "operationId": "gv_get_api_admin_users_id_security_events_eventId_network",
+        "summary": "/api/admin/users/{id}/security-events/{eventId}/network",
+        "description": "按需读取单条安全事件的加密请求网络快照。权限：users.read + audit.details.read + users.network.read，且必须通过管理员 MFA；每次查看在同事务内写入 AdminLog（user.security_event.network.viewed），审计失败不返回明文；响应强制 Cache-Control: private, no-store。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permissions": [
+          "users.read",
+          "audit.details.read",
+          "users.network.read"
+        ],
+        "x-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "敏感网络明细禁止任何缓存",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              },
+              "Pragma": {
+                "description": "HTTP/1.0 兼容禁缓存头",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-cache"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVSecurityEventNetworkDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "输入错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或会话撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PERMISSION_DENIED / MFA_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4820,6 +5065,7 @@
               "enum": [
                 "users.read",
                 "users.ban",
+                "users.network.read",
                 "points.read",
                 "points.adjust",
                 "merchants.read",
@@ -6184,6 +6430,12 @@
             "type": "string",
             "nullable": true
           },
+          "deviceLabel": {
+            "type": "string"
+          },
+          "ipHint": {
+            "type": "string"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -6197,17 +6449,45 @@
             "type": "string",
             "format": "date-time"
           },
+          "absoluteExpiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
           "revoked": {
             "type": "boolean"
+          },
+          "revokedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "revokeReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "expired",
+              "revoked"
+            ]
           }
         },
         "required": [
           "id",
           "deviceName",
+          "deviceLabel",
+          "ipHint",
           "createdAt",
           "lastUsedAt",
           "expiresAt",
-          "revoked"
+          "absoluteExpiresAt",
+          "revoked",
+          "revokedAt",
+          "revokeReason",
+          "status"
         ],
         "additionalProperties": false
       },
@@ -6253,15 +6533,50 @@
           "type": {
             "type": "string"
           },
+          "sessionId": {
+            "type": "string",
+            "nullable": true
+          },
+          "deviceHint": {
+            "type": "string",
+            "nullable": true
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "action": {
+            "type": "string",
+            "nullable": true
+          },
+          "revokedCount": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "totp",
+              "recovery_code"
+            ],
+            "nullable": true
           }
         },
         "required": [
           "id",
           "type",
-          "createdAt"
+          "sessionId",
+          "deviceHint",
+          "createdAt",
+          "reason",
+          "action",
+          "revokedCount",
+          "method"
         ],
         "additionalProperties": false
       },
@@ -6334,6 +6649,21 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "session",
+              "security_event"
+            ]
+          },
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "eventId": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "required": [],
@@ -6980,6 +7310,7 @@
               "enum": [
                 "users.read",
                 "users.ban",
+                "users.network.read",
                 "points.read",
                 "points.adjust",
                 "merchants.read",
@@ -7052,6 +7383,7 @@
               "enum": [
                 "users.read",
                 "users.ban",
+                "users.network.read",
                 "points.read",
                 "points.adjust",
                 "merchants.read",
@@ -7586,6 +7918,146 @@
             "format": "date-time"
           }
         },
+        "additionalProperties": false
+      },
+      "GVNetworkSnapshot": {
+        "type": "object",
+        "properties": {
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ip": {
+            "type": "string",
+            "nullable": true
+          },
+          "ipVersion": {
+            "type": "integer",
+            "enum": [
+              4,
+              6
+            ],
+            "nullable": true
+          },
+          "ipv6Prefix56": {
+            "type": "string",
+            "nullable": true
+          },
+          "userAgent": {
+            "type": "string",
+            "nullable": true
+          },
+          "userAgentTruncated": {
+            "type": "boolean"
+          },
+          "countryCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "region": {
+            "type": "string",
+            "nullable": true
+          },
+          "city": {
+            "type": "string",
+            "nullable": true
+          },
+          "asn": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295,
+            "nullable": true
+          },
+          "asOrganization": {
+            "type": "string",
+            "nullable": true
+          },
+          "geoSource": {
+            "type": "string",
+            "enum": [
+              "trusted_edge",
+              "offline_mmdb"
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "capturedAt",
+          "expiresAt",
+          "ip",
+          "ipVersion",
+          "ipv6Prefix56",
+          "userAgent",
+          "userAgentTruncated",
+          "countryCode",
+          "region",
+          "city",
+          "asn",
+          "asOrganization",
+          "geoSource"
+        ],
+        "additionalProperties": false
+      },
+      "GVSessionNetworkDetail": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "login": {
+            "$ref": "#/components/schemas/GVNetworkSnapshot",
+            "nullable": true
+          },
+          "latest": {
+            "$ref": "#/components/schemas/GVNetworkSnapshot",
+            "nullable": true
+          },
+          "availability": {
+            "type": "string",
+            "enum": [
+              "available",
+              "partial",
+              "unavailable"
+            ]
+          }
+        },
+        "required": [
+          "sessionId",
+          "login",
+          "latest",
+          "availability"
+        ],
+        "additionalProperties": false
+      },
+      "GVSecurityEventNetworkDetail": {
+        "type": "object",
+        "properties": {
+          "eventId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "network": {
+            "$ref": "#/components/schemas/GVNetworkSnapshot",
+            "nullable": true
+          },
+          "availability": {
+            "type": "string",
+            "enum": [
+              "available",
+              "unavailable"
+            ]
+          }
+        },
+        "required": [
+          "eventId",
+          "network",
+          "availability"
+        ],
         "additionalProperties": false
       }
     }

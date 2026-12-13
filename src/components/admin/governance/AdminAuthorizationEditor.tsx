@@ -7,7 +7,7 @@ import { IntentKey, classifyGovernanceError, formatDateTime, type GovernanceFail
 import { ConflictNotice, ForbiddenNotice, Notice } from './GovernanceKit'
 
 const PERMISSION_GROUPS: Array<{ title: string; items: Array<[AdminPermission, string]> }> = [
-  { title: '用户与积分', items: [['users.read', '查看用户'], ['users.ban', '封禁/解封'], ['points.read', '查看积分'], ['points.adjust', '调整积分']] },
+  { title: '用户与积分', items: [['users.read', '查看用户'], ['users.ban', '封禁/解封'], ['users.network.read', '查看完整登录网络信息'], ['points.read', '查看积分'], ['points.adjust', '调整积分']] },
   { title: '商家与商品', items: [['merchants.read', '查看商家'], ['merchants.review', '审核入驻'], ['merchants.suspend', '停用/恢复商家'], ['catalog.read', '查看商品'], ['catalog.write', '编辑商品'], ['inventory.manage', '库存治理']] },
   { title: '订单与结算', items: [['orders.read', '查看订单'], ['orders.delivery.read', '查看交付内容'], ['orders.resolve', '裁决订单'], ['orders.after_sales.execute', '执行售后'], ['settlements.read', '查看结算'], ['settlements.execute', '执行结算']] },
   { title: '支付', items: [['payments.read', '查看支付'], ['payments.refunds.review', '审核退款'], ['payments.disputes.resolve', '处理争议'], ['wallet.integrity.read', '资金巡检']] },

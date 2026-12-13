@@ -12,6 +12,10 @@ Privileged surface for the platform operator: user / merchant / product / settle
 | POST | `/api/admin/users/:id/adjust` | Add or deduct points (1..1,000,000). Requires `Idempotency-Key`; a retry with the same key replays the first result without a second `AdminLog`. Transactional `PointAccount` + `PointLog` + `AdminLog`. Rejects deduct when balance is insufficient. |
 | PUT | `/api/admin/users/:id/ban` | Sets `status = 已封禁`, **revokes all refresh tokens**, writes `AdminLog`. Cannot ban self or other admins. |
 | PUT | `/api/admin/users/:id/unban` | Sets `status = 正常`, writes `AdminLog`. The user must log in again to mint fresh tokens. |
+| GET | `/api/admin/users/:id/sessions` | Window-grouped session families (`users.read`). Returns minimized `deviceLabel`/`deviceName`, `ipHint`, timestamps, non-rotation `revokeReason`, and `status`; never decrypts `AuthNetworkSnapshot`. |
+| GET | `/api/admin/users/:id/security-events` | Whitelisted `SecurityEvent` summaries (`audit.details.read`). Never exposes `ipHash` or arbitrary JSON. |
+| GET | `/api/admin/users/:id/sessions/:sessionId/network` | On-demand encrypted network detail (`users.read` + `users.network.read` + MFA). Verifies ownership (404 on mismatch), enforces `Cache-Control: private, no-store`, and writes mandatory same-transaction `AdminLog` (`user.session.network.viewed`) before returning plaintext. |
+| GET | `/api/admin/users/:id/security-events/:eventId/network` | On-demand security-event request network detail (`users.read` + `audit.details.read` + `users.network.read` + MFA). Verifies ownership (404 on mismatch), enforces `Cache-Control: private, no-store`, and writes mandatory same-transaction `AdminLog` (`user.security_event.network.viewed`). |
 
 ### Product management
 | Method | Path | Notes |
@@ -118,7 +122,7 @@ echoed, so `deliveryReady: true` with `from: null` is a legal, documented combin
 
 ### `AdminLog`
 
-**Every admin write action persists one `AdminLog` row** inside the same transaction as the state change. Required fields: `adminUserId`, `action` (Chinese verb), `targetType`, `targetId` (when applicable), `detail` (free text). Implemented for: point adjustment, ban, unban, merchant approve / reject / suspend / commission update, inventory import, platform capacity adjustment, settlement batch, system config update.
+**Every admin write action persists one `AdminLog` row** inside the same transaction as the state change. Required fields: `adminUserId`, `action` (Chinese verb), `targetType`, `targetId` (when applicable), `detail` (free text). Implemented for: point adjustment, ban, unban, merchant approve / reject / suspend / commission update, inventory import, platform capacity adjustment, settlement batch, system config update. On-demand privileged reads of `AuthNetworkSnapshot` (`user.session.network.viewed` and `user.security_event.network.viewed`) likewise require a same-transaction `AdminLog` row (carrying only safe target IDs and snapshot counts, never raw IP/UA/geo) and fail closed without returning plaintext if auditing fails.
 
 **Exception — mail delivery test** (`targetType = mailDelivery`): an SMTP call must never run
 inside a database transaction, so this one action cannot be atomic with its audit. The ordering

@@ -1,6 +1,6 @@
 # 后端治理 v1：前端协作契约
 
-版本：`governance-v1 / 1.0.3`。基线：`develop@8da71e0`。
+版本：`governance-v1 / 1.1.0`。基线：`develop@416d751`。
 
 **契约和后端实现已交付；运行时代码 0f0d95d 已完成本地定向验证，完整 CI 见 [PR #349](https://github.com/amo0114/MoNexus/pull/349)。尚未部署生产；此目录 JSON 均为合成数据。**
 
@@ -58,6 +58,14 @@
 `history.read` 不是所有 GET 的通行证。本批停用商家可读本人 `/merchant/me`、`/orders[/:id]`、`/settlements`、`/stats`、`/finance/summary`、`/finance/entries`、库存批次及规格修订；商品列表 `/merchant/products`、经营看板 `/merchant/dashboard/*`、原始库存条目/日志及经营配置不在该范围，继续返回 403。账号封禁优先。前端默认落到订单页，并表述为“可查看历史订单与结算”，无需恢复商品或经营看板入口。
 
 旧后台标签按 `admin-navigation.json` 的 entryAllOf 过滤，再对 actions 独立判断；写权限不隐含读权限。配置父面板现有加载要求 settings.manage，AI 子面板还要 ai.manage；仅有 AI 权限的独立入口需要前端先拆分父级加载。
+
+## 1.1.0 后台登录会话与安全事件风控网络明细
+
+- 新增独立权限 `users.network.read`（仅 `super` 自动拥有，不回填既有 `operator`）。
+- `GET /api/admin/users/{id}/sessions` 改为窗口函数按会话家族聚合，补齐 `deviceLabel`、`ipHint`、`absoluteExpiresAt`、`revokedAt`、`revokeReason`、`status`（`deviceName` 保留向后兼容），不再返回“未知设备”。
+- `GET /api/admin/users/{id}/security-events` 补齐白名单摘要字段 `sessionId`、`deviceHint`、`reason`、`action`、`revokedCount`、`method`，不返回 `ipHash` 或自由 JSON。
+- 新增两个按需查看明细接口：`GET /api/admin/users/{id}/sessions/{sessionId}/network`（`users.read` + `users.network.read`）与 `GET /api/admin/users/{id}/security-events/{eventId}/network`（`users.read` + `audit.details.read` + `users.network.read`）。响应强制 `Cache-Control: private, no-store`、`Pragma: no-cache`，并在同事务内强制写入 `AdminLog`（`user.session.network.viewed` / `user.security_event.network.viewed`，审计失败禁止返回明文）。
+- 普通用户端 `GET /api/auth/sessions` 保持原 6 字段最小化契约不变。
 
 ## 真实接口联调
 

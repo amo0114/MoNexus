@@ -22,6 +22,8 @@ export function permissionForAdminRoute(
   if (/^(point-logs|logs)(\/|$)/.test(p) || /^users\/\d+\/(point-sources|point-logs)(\/|$)/.test(p))
     return 'points.read'
   if (/^users\/\d+\/orders$/.test(p)) return 'orders.read'
+  if (/^users\/\d+\/sessions\/[^/]+\/network$/.test(p)) return 'users.network.read'
+  if (/^users\/\d+\/security-events\/\d+\/network$/.test(p)) return 'users.network.read'
   if (/^users\/\d+\/security-events$/.test(p)) return 'audit.details.read'
   if (/^users\/\d+\/audit$/.test(p)) return 'audit.read'
   if (/^users(\/|$)/.test(p)) return 'users.read'

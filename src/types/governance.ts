@@ -6,6 +6,7 @@ export const GOVERNANCE_CONTRACT_VERSION = 'governance-v1'
 export type AdminPermission =
   | 'users.read'
   | 'users.ban'
+  | 'users.network.read'
   | 'points.read'
   | 'points.adjust'
   | 'merchants.read'
@@ -372,13 +373,21 @@ export interface GVPointLog {
   createdAt: string
 }
 
+export type GVSessionStatus = 'active' | 'expired' | 'revoked'
+
 export interface GVSession {
   id: string
   deviceName: string | null
+  deviceLabel: string
+  ipHint: string
   createdAt: string
   lastUsedAt: string | null
   expiresAt: string
+  absoluteExpiresAt: string | null
   revoked: boolean
+  revokedAt: string | null
+  revokeReason: string | null
+  status: GVSessionStatus
 }
 
 export interface GVReferral {
@@ -392,7 +401,44 @@ export interface GVReferral {
 export interface GVSecurityEvent {
   id: number
   type: string
+  sessionId: string | null
+  deviceHint: string | null
   createdAt: string
+  reason: string | null
+  action: string | null
+  revokedCount: number | null
+  method: 'totp' | 'recovery_code' | null
+}
+
+export type GVNetworkGeoSource = 'trusted_edge' | 'offline_mmdb'
+
+export interface GVNetworkSnapshot {
+  capturedAt: string
+  expiresAt: string
+  ip: string | null
+  ipVersion: 4 | 6 | null
+  ipv6Prefix56: string | null
+  userAgent: string | null
+  userAgentTruncated: boolean
+  countryCode: string | null
+  region: string | null
+  city: string | null
+  asn: number | null
+  asOrganization: string | null
+  geoSource: GVNetworkGeoSource | null
+}
+
+export interface GVSessionNetworkDetail {
+  sessionId: string
+  login: GVNetworkSnapshot | null
+  latest: GVNetworkSnapshot | null
+  availability: 'available' | 'partial' | 'unavailable'
+}
+
+export interface GVSecurityEventNetworkDetail {
+  eventId: number
+  network: GVNetworkSnapshot | null
+  availability: 'available' | 'unavailable'
 }
 
 export interface GVAuditSummary {
@@ -413,6 +459,9 @@ export interface GVAuditSafe {
   toStatus?: string
   versionAfter?: number
   count?: number
+  source?: 'session' | 'security_event'
+  sessionId?: string
+  eventId?: number
 }
 
 /** What the audit row proves happened (contract 1.0.3); never inferred from the action text. */

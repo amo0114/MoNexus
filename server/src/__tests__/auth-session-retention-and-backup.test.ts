@@ -410,6 +410,22 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
         expiresAt: new Date(Date.now() + 300_000),
       },
     })
+    await prisma.authNetworkSnapshot.create({
+      data: {
+        userId: user.id,
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        securityEventId: null,
+        source: 'session_login',
+        capturedAt: new Date(),
+        expiresAt: new Date(Date.now() + 30 * DAY_MS),
+        ipVersion: 4,
+        ipCorrelationHash: 'a'.repeat(64),
+        ciphertext: Buffer.from('backup-canary-network-snapshot-ciphertext'),
+        nonce: Buffer.alloc(12, 1),
+        authTag: Buffer.alloc(16, 2),
+        keyVersion: 1,
+      },
+    })
 
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'monexus-backup-exclude-'))
     const dumpPath = path.join(tmpDir, 'database.dump')
@@ -417,14 +433,16 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
       await dumpDatabase(dumpPath)
       const toc = await runProgram('pg_restore', ['--list', dumpPath])
 
-      // Schema DDL for both tables must remain present so restore creates the tables cleanly.
+      // Schema DDL for all three tables must remain present so restore creates them cleanly.
       expect(toc).toMatch(/TABLE public RefreshToken/)
       expect(toc).toMatch(/TABLE public AuthChallenge/)
+      expect(toc).toMatch(/TABLE public AuthNetworkSnapshot/)
       // Business data like User must still be exported.
       expect(toc).toMatch(/TABLE DATA public User/)
-      // Ephemeral auth credentials must NOT have TABLE DATA entries in the dump.
+      // Ephemeral auth credentials and raw network snapshots must NOT have TABLE DATA entries in the dump.
       expect(toc).not.toMatch(/TABLE DATA public RefreshToken/)
       expect(toc).not.toMatch(/TABLE DATA public AuthChallenge/)
+      expect(toc).not.toMatch(/TABLE DATA public AuthNetworkSnapshot/)
 
       // Also verify legacy-dump restore filtering (`pg_restore --use-list`): take
       // an UNFILTERED dump (simulating a pre-upgrade backup that still holds
@@ -447,13 +465,16 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
       const legacyToc = await runProgram('pg_restore', ['--list', legacyDumpPath], { env: pgEnv })
       expect(legacyToc).toMatch(/TABLE DATA public RefreshToken/)
       expect(legacyToc).toMatch(/TABLE DATA public AuthChallenge/)
+      expect(legacyToc).toMatch(/TABLE DATA public AuthNetworkSnapshot/)
 
       const filteredToc = filterRestoreTocList(legacyToc)
       expect(filteredToc).toMatch(/TABLE public RefreshToken/)
       expect(filteredToc).toMatch(/TABLE public AuthChallenge/)
+      expect(filteredToc).toMatch(/TABLE public AuthNetworkSnapshot/)
       expect(filteredToc).toMatch(/TABLE DATA public User/)
       expect(filteredToc).not.toMatch(/TABLE DATA public RefreshToken/)
       expect(filteredToc).not.toMatch(/TABLE DATA public AuthChallenge/)
+      expect(filteredToc).not.toMatch(/TABLE DATA public AuthNetworkSnapshot/)
 
       const listPath = path.join(tmpDir, 'restore.list')
       const sqlPath = path.join(tmpDir, 'restore.sql')
@@ -470,10 +491,13 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
       const restoreSql = await fsp.readFile(sqlPath, 'utf8')
       expect(restoreSql).toMatch(/CREATE TABLE public\."RefreshToken"/)
       expect(restoreSql).toMatch(/CREATE TABLE public\."AuthChallenge"/)
+      expect(restoreSql).toMatch(/CREATE TABLE public\."AuthNetworkSnapshot"/)
       expect(restoreSql).toMatch(/COPY public\."User"/)
       expect(restoreSql).not.toMatch(/COPY public\."RefreshToken"/)
       expect(restoreSql).not.toMatch(/COPY public\."AuthChallenge"/)
+      expect(restoreSql).not.toMatch(/COPY public\."AuthNetworkSnapshot"/)
       expect(restoreSql).not.toContain('backup-canary-secret-ciphertext')
+      expect(restoreSql).not.toContain('backup-canary-network-snapshot-ciphertext')
     } finally {
       await fsp.rm(tmpDir, { recursive: true, force: true })
     }

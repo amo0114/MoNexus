@@ -37,9 +37,15 @@ and `/me`.
   same-account login replacement (`login_replaced`), session-limit eviction
   (`session_limit`), family revocation, and revoke-all auditing.
 - `sessionRetentionCron.ts` runs daily via `defineLeasedCron` (`CronLease`) to
-  delete fully expired families past the 30-day replay/audit grace window and
-  run idempotent primary-key batched PII scrubs for legacy `RefreshToken` and
-  `FileGrantLog` rows.
+  delete fully expired families past the 30-day replay/audit grace window,
+  purge expired `AuthNetworkSnapshot` rows (`expiresAt <= now`) in bounded
+  batches, and run idempotent primary-key batched PII scrubs for legacy
+  `RefreshToken` and `FileGrantLog` rows.
+- `networkSnapshotCrypto.ts` and `networkSnapshot.ts` implement the approved
+  admin risk-control exception: optional AES-256-GCM encrypted short-lived
+  network snapshots (`AuthNetworkSnapshot`, 30-day TTL) capturing first-login,
+  latest-refresh, and user-originated security-event request metadata only when
+  an independent runtime key is mounted.
 
 Implementation modules do not import the `service.ts` facade; the architecture
 check enforces this dependency direction. Controllers call registration, MFA,
@@ -130,12 +136,29 @@ public-registration switch, written through `PUT /api/admin/config/registrationE
 - `sessionId` identifies a browser/device family, not a RefreshToken row.
   Refresh rotation creates a new row in the same family, so a refresh never
   appears as a new device.
-- Session summaries contain exactly `sessionId`, `deviceLabel`, `ipHint`,
-  `sessionStartedAt`, `lastUsedAt`, and `current`. New `RefreshToken` writes
-  persist only minimized `deviceLabel` and `ipHint` (writing `null` to legacy
-  `ip` and `userAgent` columns). Public IPv4 is redacted to `/24`; public IPv6
-  remains `'IPv6 地址'`; IPv4-mapped IPv6 is normalized to IPv4 first.
-  Never expose raw IP, complete User-Agent, token, token hash, MFA seed, or recovery code.
+- Session summaries (`/api/auth/sessions`, admin summary lists, and audit logs)
+  contain minimized metadata only: user-facing `/api/auth/sessions` returns
+  exactly `sessionId`, `deviceLabel`, `ipHint`, `sessionStartedAt`,
+  `lastUsedAt`, and `current`. New `RefreshToken` writes persist only minimized
+  `deviceLabel` and `ipHint` (writing `null` to legacy `ip` and `userAgent`
+  columns). Public IPv4 is redacted to `/24`; public IPv6 remains
+  `'IPv6 地址'`; IPv4-mapped IPv6 is normalized to IPv4 first.
+  Never expose raw IP, complete User-Agent, token, token hash, MFA seed, or recovery code
+  in user-facing session endpoints, general summaries, logs, or audit details.
+- **Gated admin risk-control exception (`AuthNetworkSnapshot`)**: Under Owner
+  approval (contract `governance-v1` 1.1.0), full canonical IPv4/IPv6, IPv6 `/56`,
+  bounded full User-Agent (16 KiB UTF-8 cap), and optional trusted-edge geo/ASN
+  may be encrypted with an independent AES-256-GCM key mounted outside the
+  database (`/run/secrets/monexus_auth_network_key_v1`) and stored in a
+  short-lived `AuthNetworkSnapshot` table (30-day TTL, purged automatically by
+  `sessionRetentionCron.ts`, excluded from portable backup TABLE DATA). When no
+  independent key is mounted, capture stays disabled and authentication flows
+  proceed normally without plaintext fallback. Decryption is permitted only via
+  on-demand admin detail routes gated by MFA plus the independent
+  `users.network.read` permission (combined with `users.read`, and
+  `audit.details.read` for security events), with mandatory same-transaction
+  `AdminLog` auditing (`user.session.network.viewed` /
+  `user.security_event.network.viewed`) and `Cache-Control: private, no-store`.
 - `revokeOtherSessions` retains the caller's family. Same-account re-login
   (password login or admin MFA verification) replaces only a refresh cookie
   belonging to the same user (`login_replaced`) before enforcing the 20-family
@@ -184,10 +207,11 @@ public-registration switch, written through `PUT /api/admin/config/registrationE
   last-processed `(expiresAt, id)` cursor in `AuthSessionRetentionCursor` across
   bounded runs (wrapping to `null` at the tail), and deletes whole expired
   families atomically under the user advisory lock.
-- Portable backups exclude `RefreshToken` and `AuthChallenge` table data via
-  `pg_dump --exclude-table-data` while preserving schema DDL, and restore
-  applies `pg_restore --use-list` filtering on both restore paths so even legacy
-  backups never commit ephemeral credentials before post-restore cleanup.
+- Portable backups exclude `RefreshToken`, `AuthChallenge`, and
+  `AuthNetworkSnapshot` table data via `pg_dump --exclude-table-data` while
+  preserving schema DDL, and restore applies `pg_restore --use-list` filtering
+  on both restore paths so even legacy backups never commit ephemeral
+  credentials or raw network snapshots before post-restore cleanup.
 - IP-based abuse limiters and SSE per-IP connection caps normalize IPv4-mapped
   IPv6 to canonical IPv4 and aggregate IPv6 clients at `/56` via
   `clientIpRateLimitKey`. Production boot also enforces the

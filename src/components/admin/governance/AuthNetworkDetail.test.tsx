@@ -1,0 +1,254 @@
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AuthNetworkDetail } from './AuthNetworkDetail'
+import * as governanceApi from '../../../api/governance'
+import { useAppStore } from '../../../stores/appStore'
+import { useAuthStore } from '../../../stores/authStore'
+import { forbiddenError, fx, httpError } from '../../../test/governanceFixtures'
+import type { GVSessionNetworkDetail } from '../../../types/governance'
+
+vi.mock('../../../api/governance', () => ({
+  getAdminUserSessionNetwork: vi.fn(),
+  getAdminUserSecurityEventNetwork: vi.fn(),
+}))
+
+const api = vi.mocked(governanceApi)
+
+function signInAdmin(id = 1, sessionId = 'admin-s1', authEpoch = 1) {
+  useAuthStore.setState({
+    user: { id, email: `admin${id}@example.invalid`, role: 'admin', status: '正常', points: 0, merchant: null },
+    sessionId,
+    authEpoch,
+    isLoggedIn: true,
+  })
+}
+
+beforeEach(() => {
+  vi.resetAllMocks()
+  localStorage.clear()
+  sessionStorage.clear()
+  useAppStore.setState({ toasts: [] })
+  signInAdmin()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('AuthNetworkDetail', () => {
+  it('makes no network request when allowed=false and displays forbidden notice', () => {
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId="11111111-1111-4111-8111-111111111111"
+        allowed={false}
+        onClose={() => {}}
+      />,
+    )
+    expect(api.getAdminUserSessionNetwork).not.toHaveBeenCalled()
+    expect(screen.getByTestId('governance-forbidden')).toBeInTheDocument()
+  })
+
+  it('renders full IPv4/IPv6, IPv6 /56, geo/ASN, truncated UA badge, and XSS strings safely as text', async () => {
+    const xssUa = '<img src=x onerror="window.__xss=1"> SyntheticAgent/2.0'
+    const detail = fx.sessionNetworkDetail()
+    detail.latest!.userAgent = xssUa
+    detail.latest!.userAgentTruncated = true
+    api.getAdminUserSessionNetwork.mockResolvedValue(detail)
+
+    const storageBefore = JSON.stringify({ ...localStorage })
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        onClose={() => {}}
+      />,
+    )
+
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+    expect(screen.getByTestId('network-geo-login')).toHaveTextContent('SG / Central Singapore / Singapore')
+    expect(screen.getByTestId('network-asn-login')).toHaveTextContent('AS13335 · Example Transit Network')
+    expect(screen.getByTestId('network-ip-latest')).toHaveTextContent('2001:db8:abcd:12::1')
+    expect(screen.getByTestId('network-ipv6-prefix-latest')).toHaveTextContent('2001:db8:abcd::/56')
+    expect(screen.getByTestId('network-geo-latest')).toHaveTextContent('未提供')
+    expect(screen.getByTestId('network-asn-latest')).toHaveTextContent('未提供')
+    expect(screen.getByTestId('network-ua-truncated-latest')).toHaveTextContent('已截断')
+    expect(screen.getByTestId('network-ua-latest').textContent).toBe(xssUa)
+    expect(screen.getByTestId('network-ua-latest').querySelector('img')).toBeNull()
+    const storageAfter = JSON.stringify({ ...localStorage })
+    expect(storageAfter).toBe(storageBefore)
+    expect(storageAfter).not.toContain('203.0.113.42')
+    expect(storageAfter).not.toContain('2001:db8:abcd:12::1')
+    expect(storageAfter).not.toContain('SyntheticAgent/2.0')
+    expect(sessionStorage.length).toBe(0)
+  })
+
+  it('copies IP, IPv6 /56, and UA on user click without echoing sensitive values in toast', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    })
+    const detail = fx.sessionNetworkDetail()
+    api.getAdminUserSessionNetwork.mockResolvedValue(detail)
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        onClose={() => {}}
+      />,
+    )
+
+    await screen.findByTestId('network-ip-login')
+    fireEvent.click(screen.getByRole('button', { name: '复制首次登录网络完整 IP' }))
+    fireEvent.click(screen.getByRole('button', { name: '复制最近续签网络 IPv6 /56' }))
+    fireEvent.click(screen.getByRole('button', { name: '复制首次登录网络完整 User-Agent' }))
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(3))
+    expect(writeText).toHaveBeenNthCalledWith(1, '203.0.113.42')
+    expect(writeText).toHaveBeenNthCalledWith(2, '2001:db8:abcd::/56')
+    expect(writeText).toHaveBeenNthCalledWith(3, detail.login!.userAgent)
+
+    const toastMessages = useAppStore.getState().toasts.map((t) => t.message).join(' | ')
+    expect(toastMessages).not.toContain('203.0.113.42')
+    expect(toastMessages).not.toContain('2001:db8:abcd::/56')
+    expect(toastMessages).not.toContain('Mozilla/5.0')
+  })
+
+  it('aborts and drops delayed responses when switching userId, losing permission, logging out, or closing', async () => {
+    let resolveA!: (value: GVSessionNetworkDetail) => void
+    const signals: Array<AbortSignal | undefined> = []
+    api.getAdminUserSessionNetwork
+      .mockImplementationOnce((_uid, _sid, signal) => {
+        signals.push(signal as AbortSignal | undefined)
+        return new Promise((r) => { resolveA = r })
+      })
+      .mockImplementationOnce((_uid, _sid, signal) => {
+        signals.push(signal as AbortSignal | undefined)
+        return Promise.resolve(fx.sessionNetworkUnavailable())
+      })
+
+    const onClose = vi.fn()
+    const { rerender } = render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={10}
+        sessionId="11111111-1111-4111-8111-111111111111"
+        allowed={true}
+        onClose={onClose}
+      />,
+    )
+
+    rerender(
+      <AuthNetworkDetail
+        kind="session"
+        userId={20}
+        sessionId="22222222-2222-4222-8222-222222222222"
+        allowed={true}
+        onClose={onClose}
+      />,
+    )
+    expect(signals[0]?.aborted).toBe(true)
+    expect(await screen.findByTestId('network-unavailable-notice')).toBeInTheDocument()
+
+    // Late resolution for user 10 must never paint user 10's IP into user 20's panel.
+    await act(async () => {
+      resolveA(fx.sessionNetworkDetail())
+    })
+    expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
+
+    // Load a populated response, then lose permission -> state wiped immediately.
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(fx.sessionNetworkDetail())
+    rerender(
+      <AuthNetworkDetail
+        kind="session"
+        userId={30}
+        sessionId="11111111-1111-4111-8111-111111111111"
+        allowed={true}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+
+    rerender(
+      <AuthNetworkDetail
+        kind="session"
+        userId={30}
+        sessionId="11111111-1111-4111-8111-111111111111"
+        allowed={false}
+        onClose={onClose}
+      />,
+    )
+    expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
+    expect(screen.getByTestId('governance-forbidden')).toBeInTheDocument()
+
+    // Reload, then logout -> sensitive info wiped immediately.
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(fx.sessionNetworkDetail())
+    rerender(
+      <AuthNetworkDetail
+        kind="session"
+        userId={30}
+        sessionId="11111111-1111-4111-8111-111111111111"
+        allowed={true}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+
+    act(() => {
+      useAuthStore.setState({ user: null, sessionId: null, isLoggedIn: false })
+    })
+    expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '收起完整网络信息' }))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('handles security event detail, 403 forbidden, and 404 not found distinctly', async () => {
+    const eventDetail = fx.securityEventNetworkDetail()
+    api.getAdminUserSecurityEventNetwork.mockResolvedValueOnce(eventDetail)
+
+    const { rerender } = render(
+      <AuthNetworkDetail
+        kind="securityEvent"
+        userId={42}
+        eventId={901}
+        allowed={true}
+        onClose={() => {}}
+      />,
+    )
+
+    expect(await screen.findByTestId('network-ip-event')).toHaveTextContent('198.51.100.77')
+    expect(screen.getByTestId('network-ua-event')).toHaveTextContent('SyntheticReplayClient/1.0')
+
+    api.getAdminUserSecurityEventNetwork.mockRejectedValueOnce(forbiddenError())
+    rerender(
+      <AuthNetworkDetail
+        kind="securityEvent"
+        userId={42}
+        eventId={902}
+        allowed={true}
+        onClose={() => {}}
+      />,
+    )
+    expect(await screen.findByTestId('governance-forbidden')).toBeInTheDocument()
+
+    api.getAdminUserSecurityEventNetwork.mockRejectedValueOnce(httpError(404, { error: { code: 'NOT_FOUND', message: '不存在' } }))
+    rerender(
+      <AuthNetworkDetail
+        kind="securityEvent"
+        userId={42}
+        eventId={903}
+        allowed={true}
+        onClose={() => {}}
+      />,
+    )
+    expect(await screen.findByText('记录不存在')).toBeInTheDocument()
+  })
+})

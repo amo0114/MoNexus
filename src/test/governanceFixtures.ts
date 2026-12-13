@@ -19,6 +19,9 @@ import offerRevision from '../../docs/api/governance-v1/offer-revision.json'
 import auditAttempt from '../../docs/api/governance-v1/audit-attempt.json'
 import auditUnknown from '../../docs/api/governance-v1/audit-unknown.json'
 import auditSafe from '../../docs/api/governance-v1/audit-safe.json'
+import sessionNetworkDetail from '../../docs/api/governance-v1/session-network-detail.json'
+import sessionNetworkUnavailable from '../../docs/api/governance-v1/session-network-unavailable.json'
+import securityEventNetworkDetail from '../../docs/api/governance-v1/security-event-network-detail.json'
 import type {
   GVAuditDetail,
   GVCapabilities,
@@ -28,6 +31,8 @@ import type {
   GVOfferRevision,
   GVRefundDetail,
   GVRefundReviewResult,
+  GVSecurityEventNetworkDetail,
+  GVSessionNetworkDetail,
   GVUserDetail,
 } from '../types/governance'
 
@@ -47,6 +52,9 @@ export const fx = {
   auditSafe: () => clone(auditSafe.response) as GVAuditDetail,
   offerRevisions: () => clone(offerRevision.response) as GVCursorPage<GVOfferRevision>,
   exports: () => [exportQueued, exportRunning, exportSucceeded, exportFailed, exportExpired].map((f) => clone(f.response) as GVExportJob),
+  sessionNetworkDetail: () => clone(sessionNetworkDetail.response) as GVSessionNetworkDetail,
+  sessionNetworkUnavailable: () => clone(sessionNetworkUnavailable.response) as GVSessionNetworkDetail,
+  securityEventNetworkDetail: () => clone(securityEventNetworkDetail.response) as GVSecurityEventNetworkDetail,
 }
 
 /** Axios-shaped HTTP error carrying a contract error body. */

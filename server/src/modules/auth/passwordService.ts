@@ -322,6 +322,7 @@ export async function changePassword(
     await revokeAllUserRefreshTokens(userId, tx, 'revoke_all', {
       ip: options.ip,
       userAgent: options.userAgent,
+      network: options.network,
     }, now)
   })
 

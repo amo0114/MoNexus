@@ -25,6 +25,8 @@ import {
 } from './sessionService.js'
 import { computeSessionExpiry } from './sessionPolicy.js'
 import { recordSecurityEvent } from './securityEvents.js'
+import { recordReplaySecurityEventNetworkSnapshotBestEffort } from './networkSnapshot.js'
+import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
 import { createAuthChallenge } from './mfa.js'
 import { clearLoginFailures, enforceLoginVerification, recordLoginFailure } from './loginFailures.js'
 import { issueBanAppealToken } from './banAppealToken.js'
@@ -65,6 +67,7 @@ export async function loginUser(
   userAgent?: string,
   humanVerification?: HumanVerificationRequest['humanVerification'],
   existingRefreshToken?: string,
+  network?: NetworkRequestMetadata | null,
 ): Promise<LoginResult> {
   // Checked before the account lookup so unknown emails behave identically.
   await enforceLoginVerification(email, humanVerification, ip)
@@ -128,7 +131,7 @@ export async function loginUser(
       userId: user.id,
       tokenHash: existingRefreshToken ? hashRefreshToken(existingRefreshToken) : null,
       now,
-      metadata: { ip, userAgent },
+      metadata: { ip, userAgent, network },
     })
     await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: now } })
     const session = await createStoredRefreshToken(
@@ -140,6 +143,7 @@ export async function loginUser(
       undefined,
       user.role,
       now,
+      network,
     )
     return { kind: 'authenticated' as const, user, session }
   })
@@ -191,7 +195,15 @@ async function handleRefreshReplay(
   // Reuse the same lock-held `now` from replay classification so a successor
   // that was active at classification time is always marked `refresh_replay`
   // rather than drifting across an expiry boundary into `expired`.
-  const revokedCount = await revokeAllUserRefreshTokens(token.userId, tx, 'refresh_replay', metadata, now)
+  // Pass only summary metadata (no network snapshot) inside the replay tx so an
+  // optional snapshot failure can never roll back core D4 replay revocation.
+  const revokedCount = await revokeAllUserRefreshTokens(
+    token.userId,
+    tx,
+    'refresh_replay',
+    { ip: metadata.ip, userAgent: metadata.userAgent },
+    now,
+  )
   // Explicitly verify a `refresh_replay` marker exists on this family so the
   // family revocation reason stays consistent with `session_replay_detected`.
   const hasReplayMarker = await tx.refreshToken.findFirst({
@@ -209,15 +221,23 @@ async function handleRefreshReplay(
       data: { revoked: true, revokedAt: now, revokeReason: 'refresh_replay' },
     })
   }
-  await recordSecurityEvent({
+  const replayEvent = await recordSecurityEvent({
     type: 'session_replay_detected',
     userId: token.userId,
     sessionId: token.sessionId,
     ip: metadata.ip,
     userAgent: metadata.userAgent,
     detail: { action: 'revoke_all_user_sessions', revokedCount },
+    skipNetworkSnapshot: true,
   }, tx)
-  return { kind: 'reused' as const }
+  return {
+    kind: 'reused' as const,
+    replaySnapshotTarget: {
+      userId: token.userId,
+      securityEventId: replayEvent.id,
+      capturedAt: replayEvent.createdAt,
+    },
+  }
 }
 
 async function handleRevokedRefreshToken(
@@ -237,6 +257,7 @@ export async function refreshAccessToken(
   ip?: string,
   userAgent?: string,
   expectedSessionId?: string,
+  network?: NetworkRequestMetadata | null,
 ) {
   const tokenHash = hashRefreshToken(rawRefreshToken)
   // This lookup discovers the only safe advisory-lock key. It does not decide
@@ -247,7 +268,7 @@ export async function refreshAccessToken(
   // Read once before taking the session lock so the winning DB row and cookie
   // share one runtime setting without doing a global Prisma read under lock.
   const maxAgeMs = await getRefreshTokenMaxAgeMs()
-  const metadata: SessionRequestMetadata = { ip, userAgent }
+  const metadata: SessionRequestMetadata = { ip, userAgent, network }
 
   const result = await prisma.$transaction(async tx => {
     await lockUserRefreshSessionMutations(tx, pointer.userId)
@@ -342,6 +363,7 @@ export async function refreshAccessToken(
       },
       storedToken.user.role,
       now,
+      network,
     )
     return {
       kind: 'rotated' as const,
@@ -356,7 +378,17 @@ export async function refreshAccessToken(
 
   if (result.kind === 'invalid') throw unauthenticated('Refresh Token 无效')
   if (result.kind === 'session_changed') throw sessionChanged()
-  if (result.kind === 'reused') throw unauthenticated('Refresh Token 已被使用，请重新登录')
+  if (result.kind === 'reused') {
+    if (network && result.replaySnapshotTarget) {
+      await recordReplaySecurityEventNetworkSnapshotBestEffort({
+        userId: result.replaySnapshotTarget.userId,
+        securityEventId: result.replaySnapshotTarget.securityEventId,
+        network,
+        now: result.replaySnapshotTarget.capturedAt,
+      })
+    }
+    throw unauthenticated('Refresh Token 已被使用，请重新登录')
+  }
   if (result.kind === 'revoked') throw unauthenticated('Refresh Token 已失效，请重新登录')
   if (result.kind === 'expired') throw unauthenticated('Refresh Token 已过期')
   if (result.kind === 'banned') throw badRequest('账号已被封禁')
@@ -382,12 +414,13 @@ export async function revokeRefreshToken(
   ip?: string,
   userAgent?: string,
   expectedSessionId?: string,
+  network?: NetworkRequestMetadata | null,
 ) {
   const tokenHash = hashRefreshToken(rawRefreshToken)
   await revokeRefreshSessionByTokenHash({
     tokenHash,
     expectedSessionId,
-    metadata: { ip, userAgent },
+    metadata: { ip, userAgent, network },
   })
 }
 

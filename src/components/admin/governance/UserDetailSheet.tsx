@@ -35,6 +35,9 @@ import {
   merchantStatusLabel,
   pointOriginLabel,
   roleLabel,
+  securityEventSummary,
+  sessionRevokeReasonLabel,
+  sessionStatusLabel,
   shopOrderStatusLabel,
 } from '../../../utils/governance'
 import { BanUserDialog, ReleaseBanDialog } from './BanDialogs'
@@ -42,6 +45,7 @@ import { banReasonLabel } from '../../../utils/banReasons'
 import { ExportButton } from './Exports'
 import AdminAuthorizationEditor from './AdminAuthorizationEditor'
 import { AuditDetailInline } from './AuditDetail'
+import { AuthNetworkDetail } from './AuthNetworkDetail'
 import {
   FactGrid,
   ForbiddenNotice,
@@ -458,6 +462,14 @@ function PointLogsSection({ userId }: { userId: number }) {
 }
 
 function SessionsSection({ userId }: { userId: number }) {
+  const caps = useAdminCapabilities()
+  const canViewNetwork = caps.can('users.read') && caps.can('users.network.read')
+  const [openSessionId, setOpenSessionId] = useState<string | null>(null)
+
+  useEffect(() => {
+    setOpenSessionId(null)
+  }, [userId, canViewNetwork])
+
   return (
     <SectionList<GVSession>
       sectionKey={`sessions:${userId}`}
@@ -466,23 +478,56 @@ function SessionsSection({ userId }: { userId: number }) {
       empty="没有登录会话"
       render={(items) => (
         <ul className="space-y-2" data-testid="user-detail-sessions">
-          {items.map((s) => (
-            <li key={s.id} className={ROW}>
-              <div className="min-w-0 text-xs">
-                <div className="font-semibold text-[var(--color-text)]">{s.deviceName || '未知设备'}</div>
-                <div className="mt-0.5 text-[11px] text-[var(--color-text-muted)]">
-                  创建 {formatDateTime(s.createdAt)} · 最近使用 {formatDateTime(s.lastUsedAt)}
+          {items.map((s) => {
+            const isOpen = openSessionId === s.id
+            const deviceDisplay = s.deviceLabel || s.deviceName || '浏览器会话'
+            return (
+              <li key={s.id} className="rounded-lg border border-[var(--color-border)] px-3 py-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 text-xs">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[var(--color-text)]">{deviceDisplay}</span>
+                      <StatusChip status={sessionStatusLabel(s.status)} />
+                    </div>
+                    <div className="mt-0.5 font-mono text-[11px] text-[var(--color-text-muted)]">
+                      {s.ipHint || '未知 IP'}
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-[var(--color-text-muted)]">
+                      <span>首次登录 {formatDateTime(s.createdAt)}</span>
+                      <span>最近续签 {formatDateTime(s.lastUsedAt)}</span>
+                      <span>到期时间 {formatDateTime(s.expiresAt)}</span>
+                    </div>
+                    {s.status === 'revoked' && (
+                      <div className="mt-0.5 text-[11px] text-[var(--color-text-muted)]">
+                        撤销原因：{sessionRevokeReasonLabel(s.revokeReason)}
+                        {s.revokedAt && ` · ${formatDateTime(s.revokedAt)}`}
+                      </div>
+                    )}
+                  </div>
+                  {canViewNetwork && (
+                    <button
+                      type="button"
+                      className="btn-tonal shrink-0"
+                      data-testid={`session-network-toggle-${s.id}`}
+                      aria-expanded={isOpen}
+                      onClick={() => setOpenSessionId(isOpen ? null : s.id)}
+                    >
+                      {isOpen ? '收起网络信息' : '查看完整网络信息'}
+                    </button>
+                  )}
                 </div>
-              </div>
-              <StatusChip
-                status={s.revoked
-                  ? { label: '已撤销', tone: 'neutral' }
-                  : Date.parse(s.expiresAt) <= Date.now()
-                    ? { label: '已过期', tone: 'neutral' }
-                    : { label: '有效', tone: 'success' }}
-              />
-            </li>
-          ))}
+                {isOpen && canViewNetwork && (
+                  <AuthNetworkDetail
+                    kind="session"
+                    userId={userId}
+                    sessionId={s.id}
+                    allowed={canViewNetwork}
+                    onClose={() => setOpenSessionId(null)}
+                  />
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
     />
@@ -514,6 +559,15 @@ function ReferralsSection({ userId }: { userId: number }) {
 }
 
 function SecurityEventsSection({ userId }: { userId: number }) {
+  const caps = useAdminCapabilities()
+  const canViewNetwork =
+    caps.can('users.read') && caps.can('audit.details.read') && caps.can('users.network.read')
+  const [openEventId, setOpenEventId] = useState<number | null>(null)
+
+  useEffect(() => {
+    setOpenEventId(null)
+  }, [userId, canViewNetwork])
+
   return (
     <SectionList<GVSecurityEvent>
       sectionKey={`security:${userId}`}
@@ -522,12 +576,45 @@ function SecurityEventsSection({ userId }: { userId: number }) {
       empty="没有安全事件"
       render={(items) => (
         <ul className="space-y-2" data-testid="user-detail-security-events">
-          {items.map((e) => (
-            <li key={e.id} className={ROW}>
-              <code className="text-xs text-[var(--color-text)]">{e.type}</code>
-              <span className="text-[11px] text-[var(--color-text-muted)]">{formatDateTime(e.createdAt)}</span>
-            </li>
-          ))}
+          {items.map((e) => {
+            const isOpen = openEventId === e.id
+            return (
+              <li key={e.id} className="rounded-lg border border-[var(--color-border)] px-3 py-2.5">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="min-w-0 text-xs">
+                    <div className="font-semibold text-[var(--color-text)]">
+                      {securityEventSummary(e)}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--color-text-muted)]">
+                      <code>{e.type}</code>
+                      {e.deviceHint && <span>· {e.deviceHint}</span>}
+                      <span>· {formatDateTime(e.createdAt)}</span>
+                    </div>
+                  </div>
+                  {canViewNetwork && (
+                    <button
+                      type="button"
+                      className="btn-tonal shrink-0"
+                      data-testid={`security-event-network-toggle-${e.id}`}
+                      aria-expanded={isOpen}
+                      onClick={() => setOpenEventId(isOpen ? null : e.id)}
+                    >
+                      {isOpen ? '收起网络信息' : '查看完整网络信息'}
+                    </button>
+                  )}
+                </div>
+                {isOpen && canViewNetwork && (
+                  <AuthNetworkDetail
+                    kind="securityEvent"
+                    userId={userId}
+                    eventId={e.id}
+                    allowed={canViewNetwork}
+                    onClose={() => setOpenEventId(null)}
+                  />
+                )}
+              </li>
+            )
+          })}
         </ul>
       )}
     />

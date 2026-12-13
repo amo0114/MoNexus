@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
 import { redactIpHint } from '../../lib/clientIp.js'
 import { sessionDeviceLabel } from '../../lib/deviceHint.js'
 import { badRequest, notFound, sessionChanged, unauthenticated } from '../../lib/httpError.js'
@@ -37,6 +38,12 @@ const EXPLICIT_SESSION_TERMINATION_REASONS: readonly SessionRevocationReason[] =
 export type SessionRequestMetadata = {
   ip?: string | null
   userAgent?: string | null
+  /**
+   * Present only for user-originated auth requests; admin-initiated revocations
+   * (bans, merchant actions) omit `network` so admin IPs are never attributed to
+   * the target user's risk-control snapshots.
+   */
+  network?: NetworkRequestMetadata | null
 }
 
 export type CreateRefreshTokenInput = {
@@ -197,6 +204,7 @@ export async function revokeSameUserRefreshCookieSession(
       sessionId: presented.sessionId,
       ip: input.metadata?.ip,
       userAgent: input.metadata?.userAgent,
+      network: input.metadata?.network,
       detail: { reason: 'login_replaced', revokedCount: 1 },
     }, tx)
     return 1
@@ -248,6 +256,7 @@ export async function enforceUserActiveSessionLimit(
     userId,
     ip: metadata?.ip,
     userAgent: metadata?.userAgent,
+    network: metadata?.network,
     detail: { reason: 'session_limit', revokedCount: evictedSessionIds.length },
   }, tx)
 
@@ -359,6 +368,7 @@ async function revokeFamily(
       sessionId: input.sessionId,
       ip: input.metadata?.ip,
       userAgent: input.metadata?.userAgent,
+      network: input.metadata?.network,
       detail: { reason: input.reason, revokedCount: 1 },
     }, tx)
   }
@@ -434,6 +444,7 @@ export async function revokeOtherSessions(input: {
       userId: input.userId,
       ip: input.metadata?.ip,
       userAgent: input.metadata?.userAgent,
+      network: input.metadata?.network,
       detail: { reason: 'revoke_others', revokedCount: sessionIds.length },
     }, tx)
 
@@ -506,6 +517,7 @@ export async function revokeAllUserRefreshTokens(
         userId,
         ip: metadata.ip,
         userAgent: metadata.userAgent,
+        network: metadata.network,
         detail: { reason: revokeReason, revokedCount: revokedFamilyCount },
       }, transaction)
     }

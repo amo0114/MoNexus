@@ -28,7 +28,9 @@ import type {
   GVRefundReviewInput,
   GVRefundReviewResult,
   GVSecurityEvent,
+  GVSecurityEventNetworkDetail,
   GVSession,
+  GVSessionNetworkDetail,
   GVUserDetail,
   GVUserList,
   GVUserListQuery,
@@ -136,6 +138,30 @@ export const listUserSecurityEvents = (userId: number, q: CursorQuery) =>
   getUserSection<GVSecurityEvent>(userId, 'security-events', q)
 export const listUserAudit = (userId: number, q: CursorQuery) => getUserSection<GVAuditSummary>(userId, 'audit', q)
 export const listUserBans = (userId: number, q: CursorQuery) => getUserSection<GVBan>(userId, 'bans', q)
+
+export async function getAdminUserSessionNetwork(
+  userId: number,
+  sessionId: string,
+  signal?: GenericAbortSignal,
+): Promise<GVSessionNetworkDetail> {
+  const { data } = await api.get<GVSessionNetworkDetail>(
+    `/admin/users/${userId}/sessions/${encodeURIComponent(sessionId)}/network`,
+    { signal },
+  )
+  return data
+}
+
+export async function getAdminUserSecurityEventNetwork(
+  userId: number,
+  eventId: number,
+  signal?: GenericAbortSignal,
+): Promise<GVSecurityEventNetworkDetail> {
+  const { data } = await api.get<GVSecurityEventNetworkDetail>(
+    `/admin/users/${userId}/security-events/${eventId}/network`,
+    { signal },
+  )
+  return data
+}
 
 export async function createUserBan(userId: number, input: GVBanInput, idempotencyKey: string): Promise<GVBan> {
   const { data } = await api.post<GVBan>(`/admin/users/${userId}/bans`, input, withKey(idempotencyKey))
