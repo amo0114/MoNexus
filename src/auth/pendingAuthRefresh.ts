@@ -1,6 +1,7 @@
 export const PENDING_AUTH_REFRESH_KEY = 'monexus-auth-pending-refresh-v1'
 export const AUTH_REFRESH_UNCERTAIN_EVENT = 'monexus:auth-refresh-uncertain'
 export const AUTH_REFRESH_RECOVERED_EVENT = 'monexus:auth-refresh-recovered'
+export const AUTH_REFRESH_RELEASED_EVENT = 'monexus:auth-refresh-released'
 export const AUTH_REFRESH_UNCERTAIN_MESSAGE =
   '上次登录续签未能确认。为保护其他设备的登录状态，请在此设备重新登录。'
 
@@ -96,6 +97,21 @@ export function notifyAuthRefreshRecovered(
 ): void {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent(AUTH_REFRESH_RECOVERED_EVENT, {
+    detail: { identity, attemptId },
+  }))
+}
+
+/**
+ * Emitted when a pending refresh claim exited cleanly WITHOUT rotating the
+ * refresh cookie (e.g. HTTP 429 rate limit), allowing sibling tabs bound to
+ * that exact attemptId to release any transient waiting prompt.
+ */
+export function notifyAuthRefreshReleased(
+  identity: AuthRefreshIdentity,
+  attemptId: string,
+): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent(AUTH_REFRESH_RELEASED_EVENT, {
     detail: { identity, attemptId },
   }))
 }
@@ -381,13 +397,49 @@ async function runIndexedDbTransaction<T>(
   })
 }
 
+type PendingStorageClaimIntegrity =
+  | { ok: true }
+  | {
+      ok: false
+      reason: 'corrupted' | 'storage_unavailable' | 'already_pending' | 'uncertain'
+      existing?: PendingAuthRefresh
+    }
+
+function checkPendingStorageIntegrityForClaim(
+  identity: AuthRefreshIdentity,
+  lastCompletedAttemptId?: string | null,
+): PendingStorageClaimIntegrity {
+  const state = readPendingAuthRefreshStorageState()
+  if (state.status === 'corrupted') {
+    return { ok: false, reason: 'corrupted' }
+  }
+  if (state.status === 'unavailable') {
+    return { ok: false, reason: 'storage_unavailable' }
+  }
+  if (state.status === 'valid' && matchesIdentity(state.marker, identity)) {
+    if (!lastCompletedAttemptId || state.marker.attemptId !== lastCompletedAttemptId) {
+      return {
+        ok: false,
+        reason: state.marker.phase === 'uncertain' ? 'uncertain' : 'already_pending',
+        existing: state.marker,
+      }
+    }
+  }
+  return { ok: true }
+}
+
 async function claimInIndexedDb(
   identity: AuthRefreshIdentity,
   lastCompletedAttemptId?: string | null,
   beforeCommit?: () => boolean,
 ): Promise<
   | { claimed: true; marker: PendingAuthRefresh }
-  | { claimed: false; existing?: PendingAuthRefresh; abortedBeforeCommit?: boolean }
+  | {
+      claimed: false
+      existing?: PendingAuthRefresh
+      abortedBeforeCommit?: boolean
+      integrityFailure?: Exclude<PendingStorageClaimIntegrity, { ok: true }>
+    }
   | null
 > {
   if (!supportsIndexedDb()) return null
@@ -397,7 +449,12 @@ async function claimInIndexedDb(
 
   return runIndexedDbTransaction<
     | { claimed: true; marker: PendingAuthRefresh }
-    | { claimed: false; existing?: PendingAuthRefresh; abortedBeforeCommit?: boolean }
+    | {
+        claimed: false
+        existing?: PendingAuthRefresh
+        abortedBeforeCommit?: boolean
+        integrityFailure?: Exclude<PendingStorageClaimIntegrity, { ok: true }>
+      }
     | null
   >((store, setResult) => {
     const getReq = store.get(sessionKey)
@@ -418,6 +475,12 @@ async function claimInIndexedDb(
           setResult({ claimed: false, existing })
           return
         }
+      }
+
+      const integrity = checkPendingStorageIntegrityForClaim(identity, lastCompletedAttemptId)
+      if (!integrity.ok) {
+        setResult({ claimed: false, integrityFailure: integrity })
+        return
       }
 
       if (beforeCommit && !beforeCommit()) {
@@ -700,26 +763,42 @@ export async function claimPendingAuthRefresh(
     return { ok: false, reason: 'no_cross_tab_facility' }
   }
   if (!idbOutcome.claimed) {
+    if (idbOutcome.integrityFailure) {
+      return {
+        ok: false,
+        reason: idbOutcome.integrityFailure.reason,
+        existing: idbOutcome.integrityFailure.existing,
+      }
+    }
     if (idbOutcome.abortedBeforeCommit) {
       return { ok: false, reason: 'aborted_before_commit' }
     }
-    if (idbOutcome.existing) {
-      const canMirrorExisting =
-        (!options.beforeCommitMirror || options.beforeCommitMirror())
-        && (() => {
-          const persisted = readCurrentPersistedAuthIdentitySafe()
-          return !persisted || matchesIdentity(persisted, identity)
-        })()
-      if (canMirrorExisting) {
-        // Mirror existing claim into localStorage only when this identity still
-        // owns the shared slot, so a late losing tab never overwrites a new session.
-        writeAndVerifyLocalPendingMarker(idbOutcome.existing)
-      }
-    }
+    // Never mirror a losing transaction's stale `idbOutcome.existing` snapshot
+    // back into localStorage: if the winning tab already received HTTP 429 or
+    // completed and cleared localStorage before this transaction callback ran,
+    // re-writing the stale snapshot would resurrect a dead marker permanently.
+    // IndexedDB remains the authoritative cross-tab barrier whenever Web Locks
+    // are unavailable.
     return {
       ok: false,
       reason: idbOutcome.existing?.phase === 'uncertain' ? 'uncertain' : 'already_pending',
       existing: idbOutcome.existing,
+    }
+  }
+
+  // Re-verify pending-key storage integrity synchronously right before writing
+  // the localStorage mirror so a `corrupted` / `unavailable` state introduced
+  // during async IndexedDB open or commit is NEVER overwritten.
+  const postIdbIntegrity = checkPendingStorageIntegrityForClaim(
+    identity,
+    options.lastCompletedAttemptId,
+  )
+  if (!postIdbIntegrity.ok) {
+    await clearIndexedDbClaimIfOwned(idbOutcome.marker)
+    return {
+      ok: false,
+      reason: postIdbIntegrity.reason,
+      existing: postIdbIntegrity.existing,
     }
   }
 
@@ -795,6 +874,26 @@ export function clearPendingAuthRefreshIfOwned(
     void clearIndexedDbClaimIfOwned(attempt)
   }
   return cleared
+}
+
+/**
+ * Awaits exact attempt-level cleanup of both `localStorage` and IndexedDB
+ * (when IndexedDB was used) before returning, ensuring deterministic cleanup
+ * after definite non-rotation rejections (429/400/401/409) and successful commits.
+ */
+export async function clearPendingAuthRefreshIfOwnedAsync(
+  attempt: PendingAuthRefresh,
+  options?: { skipIndexedDb?: boolean },
+): Promise<boolean> {
+  const cleared = clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb: true })
+  if (!options?.skipIndexedDb) {
+    await clearIndexedDbClaimIfOwned(attempt)
+  }
+  return cleared
+}
+
+export function parsePendingAuthRefreshMarker(rawValue: string | null): PendingAuthRefresh | null {
+  return parsePendingAuthRefresh(rawValue)
 }
 
 /**

@@ -650,24 +650,42 @@ describe('refreshAccessToken session ownership', () => {
     expect(post).toHaveBeenCalledTimes(1)
   })
 
-  it('re-verifies authoritative state after slow IndexedDB claim await without Web Locks: adopts sibling refresh or aborts on identity switch without overwriting localStorage', async () => {
+  it('re-verifies authoritative state and pending-key integrity at actual IndexedDB open and post-put commit boundaries without Web Locks (F2 / R3-01 / R3-02 / R3-03)', async () => {
     Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
 
-    const installDelayedIndexedDb = () => {
+    const installControlledIndexedDb = () => {
       const claims = new Map<string, unknown>()
-      let openGate: (() => void) | null = null
-      let gatePromise: Promise<void> | null = null
+      let openCount = 0
+      let putCount = 0
+      let pauseOpen = false
+      let pauseCommitAfterPut = false
+      let pauseCommitAfterGet = false
 
-      const pauseNextOpen = () => {
-        gatePromise = new Promise<void>((resolve) => {
-          openGate = resolve
-        })
-      }
-      const releaseOpen = () => {
-        const resolve = openGate
-        openGate = null
-        gatePromise = null
-        resolve?.()
+      let openEnteredResolve: (() => void) | null = null
+      let openEnteredPromise = new Promise<void>((r) => { openEnteredResolve = r })
+      let openReleaseResolve: (() => void) | null = null
+      let openReleasePromise = new Promise<void>((r) => { openReleaseResolve = r })
+
+      let putEnteredResolve: (() => void) | null = null
+      let putEnteredPromise = new Promise<void>((r) => { putEnteredResolve = r })
+      let commitReleaseResolve: (() => void) | null = null
+      let commitReleasePromise = new Promise<void>((r) => { commitReleaseResolve = r })
+
+      let getEnteredResolve: (() => void) | null = null
+      let getEnteredPromise = new Promise<void>((r) => { getEnteredResolve = r })
+      let getCommitReleaseResolve: (() => void) | null = null
+      let getCommitReleasePromise = new Promise<void>((r) => { getCommitReleaseResolve = r })
+
+      const resetGates = () => {
+        pauseOpen = false
+        pauseCommitAfterPut = false
+        pauseCommitAfterGet = false
+        openEnteredPromise = new Promise<void>((r) => { openEnteredResolve = r })
+        openReleasePromise = new Promise<void>((r) => { openReleaseResolve = r })
+        putEnteredPromise = new Promise<void>((r) => { putEnteredResolve = r })
+        commitReleasePromise = new Promise<void>((r) => { commitReleaseResolve = r })
+        getEnteredPromise = new Promise<void>((r) => { getEnteredResolve = r })
+        getCommitReleasePromise = new Promise<void>((r) => { getCommitReleaseResolve = r })
       }
 
       const mockDb = {
@@ -675,6 +693,7 @@ describe('refreshAccessToken session ownership', () => {
         createObjectStore: () => ({}),
         close: () => {},
         transaction: () => {
+          let didPutInThisTx = false
           const tx = {
             oncomplete: null as null | (() => void),
             onerror: null as null | (() => void),
@@ -688,12 +707,24 @@ describe('refreshAccessToken session ownership', () => {
                 queueMicrotask(() => {
                   req.result = claims.get(key)
                   req.onsuccess?.()
-                  queueMicrotask(() => tx.oncomplete?.())
+                  if (didPutInThisTx && pauseCommitAfterPut) {
+                    pauseCommitAfterPut = false
+                    void commitReleasePromise.then(() => tx.oncomplete?.())
+                  } else if (!didPutInThisTx && pauseCommitAfterGet) {
+                    pauseCommitAfterGet = false
+                    getEnteredResolve?.()
+                    void getCommitReleasePromise.then(() => tx.oncomplete?.())
+                  } else {
+                    queueMicrotask(() => tx.oncomplete?.())
+                  }
                 })
                 return req
               },
               put: (val: { sessionKey: string }) => {
+                didPutInThisTx = true
+                putCount += 1
                 claims.set(val.sessionKey, val)
+                putEnteredResolve?.()
               },
               delete: (key: string) => {
                 claims.delete(key)
@@ -706,6 +737,7 @@ describe('refreshAccessToken session ownership', () => {
 
       vi.stubGlobal('indexedDB', {
         open: () => {
+          openCount += 1
           const req: {
             result: typeof mockDb
             onsuccess: null | (() => void)
@@ -719,86 +751,214 @@ describe('refreshAccessToken session ownership', () => {
             onupgradeneeded: null,
             onblocked: null,
           }
-          const finish = () => {
-            req.onsuccess?.()
-          }
-          if (gatePromise) {
-            void gatePromise.then(finish)
+          if (pauseOpen) {
+            pauseOpen = false
+            openEnteredResolve?.()
+            void openReleasePromise.then(() => req.onsuccess?.())
           } else {
-            queueMicrotask(finish)
+            queueMicrotask(() => req.onsuccess?.())
           }
           return req
         },
       })
 
-      return { claims, pauseNextOpen, releaseOpen }
+      return {
+        claims,
+        getOpenCount: () => openCount,
+        getPutCount: () => putCount,
+        armPauseOnOpen: () => {
+          resetGates()
+          pauseOpen = true
+        },
+        waitForOpenEntered: () => openEnteredPromise,
+        releaseOpen: () => openReleaseResolve?.(),
+        armPauseAfterPut: () => {
+          resetGates()
+          pauseCommitAfterPut = true
+        },
+        waitForPutEntered: () => putEnteredPromise,
+        releaseCommitAfterPut: () => commitReleaseResolve?.(),
+        armPauseAfterLosingGet: () => {
+          resetGates()
+          pauseCommitAfterGet = true
+        },
+        waitForLosingGetEntered: () => getEnteredPromise,
+        releaseLosingGetCommit: () => getCommitReleaseResolve?.(),
+      }
     }
 
-    // Case 1: Sibling tab completes same-session refresh while this tab awaits IndexedDB claim.
-    const idb1 = installDelayedIndexedDb()
-    const oldToken = createAccessToken(userA.id, 'session-idb-race-1', -10)
-    const siblingToken = createAccessToken(userA.id, 'session-idb-race-1', 300)
-    establishSession(userA, oldToken)
-    const ctx1 = getAuthSessionContext(useAuthStore.getState())!
+    // 1) Sibling completes same-session refresh while paused at BOTH open() AND post-put pre-oncomplete.
+    for (const stage of ['open', 'post-put'] as const) {
+      localStorage.clear()
+      const idb = installControlledIndexedDb()
+      const sid = `session-idb-sibling-${stage}`
+      const oldToken = createAccessToken(userA.id, sid, -10)
+      const siblingToken = createAccessToken(userA.id, sid, 300)
+      establishSession(userA, oldToken)
+      const ctx = getAuthSessionContext(useAuthStore.getState())!
 
-    idb1.pauseNextOpen()
-    const post1 = vi.spyOn(axios, 'post')
-    const refresh1 = refreshAccessToken(oldToken, ctx1)
-    await Promise.resolve()
+      if (stage === 'open') idb.armPauseOnOpen()
+      else idb.armPauseAfterPut()
 
-    // While paused inside IndexedDB, Tab A commits siblingToken + new attemptId into monexus-auth.
-    localStorage.setItem('monexus-auth', JSON.stringify({
-      state: {
-        user: userA,
-        isLoggedIn: true,
-        accessToken: siblingToken,
-        sessionId: 'session-idb-race-1',
-        lastCompletedRefreshAttemptId: 'attempt-sibling-raced',
-      },
-      version: 0,
-    }))
+      const post = vi.spyOn(axios, 'post')
+      const pending = refreshAccessToken(oldToken, ctx)
 
-    idb1.releaseOpen()
-    await expect(refresh1).resolves.toBe(siblingToken)
-    expect(post1).not.toHaveBeenCalled()
-    expect(readPendingAuthRefresh()).toBeNull()
-    expect(idb1.claims.get(`${userA.id}:session-idb-race-1`)).toBeUndefined()
-    expect(useAuthStore.getState().accessToken).toBe(siblingToken)
-    post1.mockRestore()
+      if (stage === 'open') {
+        await idb.waitForOpenEntered()
+        expect(idb.getOpenCount()).toBe(1)
+      } else {
+        await idb.waitForPutEntered()
+        expect(idb.getPutCount()).toBe(1)
+      }
 
-    // Case 2: Another tab switches identity to User B and claims User B's refresh while User A awaits IndexedDB.
+      // Mutate monexus-auth AFTER confirming execution actually entered the IndexedDB window.
+      localStorage.setItem('monexus-auth', JSON.stringify({
+        state: {
+          user: userA,
+          isLoggedIn: true,
+          accessToken: siblingToken,
+          sessionId: sid,
+          lastCompletedRefreshAttemptId: `attempt-sibling-${stage}`,
+        },
+        version: 0,
+      }))
+
+      if (stage === 'open') idb.releaseOpen()
+      else idb.releaseCommitAfterPut()
+
+      await expect(pending, stage).resolves.toBe(siblingToken)
+      expect(post, stage).not.toHaveBeenCalled()
+      expect(readPendingAuthRefresh(), stage).toBeNull()
+      expect(idb.claims.get(`${userA.id}:${sid}`), stage).toBeUndefined()
+      expect(useAuthStore.getState().accessToken, stage).toBe(siblingToken)
+      post.mockRestore()
+    }
+
+    // 2) Sibling replaces identity with User B + claims User B's refresh at BOTH open() AND post-put boundaries.
+    for (const stage of ['open', 'post-put'] as const) {
+      localStorage.clear()
+      const idb = installControlledIndexedDb()
+      const sidA = `session-idb-switch-a-${stage}`
+      const sidB = `session-idb-switch-b-${stage}`
+      const tokenA = createAccessToken(userA.id, sidA, -10)
+      const tokenB = createAccessToken(userB.id, sidB, 300)
+      establishSession(userA, tokenA)
+      const ctxA = getAuthSessionContext(useAuthStore.getState())!
+
+      if (stage === 'open') idb.armPauseOnOpen()
+      else idb.armPauseAfterPut()
+
+      const post = vi.spyOn(axios, 'post')
+      const pending = refreshAccessToken(tokenA, ctxA)
+
+      if (stage === 'open') {
+        await idb.waitForOpenEntered()
+        expect(idb.getOpenCount()).toBe(1)
+      } else {
+        await idb.waitForPutEntered()
+        expect(idb.getPutCount()).toBe(1)
+      }
+
+      localStorage.setItem('monexus-auth', JSON.stringify({
+        state: {
+          user: userB,
+          isLoggedIn: true,
+          accessToken: tokenB,
+          sessionId: sidB,
+          lastCompletedRefreshAttemptId: null,
+        },
+        version: 0,
+      }))
+      const markerB = beginPendingAuthRefresh({ userId: userB.id, sessionId: sidB })!
+
+      if (stage === 'open') idb.releaseOpen()
+      else idb.releaseCommitAfterPut()
+
+      await expect(pending, stage).rejects.toBeInstanceOf(AuthSessionChangedError)
+      expect(post, stage).not.toHaveBeenCalled()
+      expect(readPendingAuthRefresh()?.attemptId, stage).toBe(markerB.attemptId)
+      expect(readPendingAuthRefresh()?.userId, stage).toBe(userB.id)
+      expect(idb.claims.get(`${userA.id}:${sidA}`), stage).toBeUndefined()
+      post.mockRestore()
+    }
+
+    // 3) R3-02: pending key becomes corrupted (`""`) during IDB open() OR after put() pre-commit -> MUST fail closed (0 POSTs, corrupted key preserved, IDB claim released).
+    for (const stage of ['open', 'post-put'] as const) {
+      localStorage.clear()
+      const idb = installControlledIndexedDb()
+      const sid = `session-idb-corrupt-${stage}`
+      const token = createAccessToken(userA.id, sid, -10)
+      establishSession(userA, token)
+      const ctx = getAuthSessionContext(useAuthStore.getState())!
+
+      if (stage === 'open') idb.armPauseOnOpen()
+      else idb.armPauseAfterPut()
+
+      const post = vi.spyOn(axios, 'post')
+      const pending = refreshAccessToken(token, ctx)
+
+      if (stage === 'open') {
+        await idb.waitForOpenEntered()
+        expect(idb.getOpenCount()).toBe(1)
+      } else {
+        await idb.waitForPutEntered()
+        expect(idb.getPutCount()).toBe(1)
+      }
+
+      localStorage.setItem(PENDING_AUTH_REFRESH_KEY, '')
+
+      if (stage === 'open') idb.releaseOpen()
+      else idb.releaseCommitAfterPut()
+
+      await expect(pending, stage).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+      expect(post, stage).not.toHaveBeenCalled()
+      expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY), stage).toBe('')
+      expect(idb.claims.get(`${userA.id}:${sid}`), stage).toBeUndefined()
+      post.mockRestore()
+    }
+
+    // 4) R3-01: Late losing IndexedDB claim after owner cleared on HTTP 429 MUST NOT resurrect the cleared localStorage marker.
     localStorage.clear()
-    const idb2 = installDelayedIndexedDb()
-    const tokenA = createAccessToken(userA.id, 'session-idb-race-a', -10)
-    const tokenB = createAccessToken(userB.id, 'session-idb-race-b', 300)
-    establishSession(userA, tokenA)
-    const ctxA = getAuthSessionContext(useAuthStore.getState())!
+    const idb429 = installControlledIndexedDb()
+    const sid429 = 'session-idb-429-resurrect'
+    const token429 = createAccessToken(userA.id, sid429, -10)
+    const rotated429 = createAccessToken(userA.id, sid429, 300)
+    establishSession(userA, token429)
+    const ctx429 = getAuthSessionContext(useAuthStore.getState())!
 
-    idb2.pauseNextOpen()
-    const post2 = vi.spyOn(axios, 'post')
-    const refreshA = refreshAccessToken(tokenA, ctxA)
-    await Promise.resolve()
+    // Tab A won claim X in IndexedDB; Tab B enters IDB while localStorage was empty, reads existing X, and pauses before oncomplete.
+    const tabAClaim = {
+      sessionKey: `${userA.id}:${sid429}`,
+      version: 1 as const,
+      attemptId: 'attempt-tab-a-429',
+      userId: userA.id,
+      sessionId: sid429,
+      startedAt: Date.now(),
+      phase: 'pending' as const,
+    }
+    idb429.claims.set(tabAClaim.sessionKey, tabAClaim)
+    idb429.armPauseAfterLosingGet()
 
-    // Sibling tab logs in as User B and places User B's own pending marker in localStorage.
-    localStorage.setItem('monexus-auth', JSON.stringify({
-      state: {
-        user: userB,
-        isLoggedIn: true,
-        accessToken: tokenB,
-        sessionId: 'session-idb-race-b',
-        lastCompletedRefreshAttemptId: null,
-      },
-      version: 0,
-    }))
-    const markerB = beginPendingAuthRefresh({ userId: userB.id, sessionId: 'session-idb-race-b' })!
+    const post429 = vi.spyOn(axios, 'post')
+    const tabBAttempt = refreshAccessToken(token429, ctx429)
+    await idb429.waitForLosingGetEntered()
 
-    idb2.releaseOpen()
-    await expect(refreshA).rejects.toBeInstanceOf(AuthSessionChangedError)
-    expect(post2).not.toHaveBeenCalled()
-    // User B's localStorage marker MUST remain untouched and User A must leave no orphan IDB claim.
-    expect(readPendingAuthRefresh()?.attemptId).toBe(markerB.attemptId)
-    expect(readPendingAuthRefresh()?.userId).toBe(userB.id)
-    expect(idb2.claims.get(`${userA.id}:session-idb-race-a`)).toBeUndefined()
+    // Before Tab B processes its losing transaction completion, Tab A gets HTTP 429 and clears both localStorage & IDB.
+    localStorage.removeItem(PENDING_AUTH_REFRESH_KEY)
+    idb429.claims.delete(tabAClaim.sessionKey)
+
+    idb429.releaseLosingGetCommit()
+    await expect(tabBAttempt).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    // Tab B MUST NOT resurrect Tab A's dead pending marker in localStorage!
+    expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY)).toBeNull()
+    expect(idb429.claims.get(tabAClaim.sessionKey)).toBeUndefined()
+
+    // Next independent refresh succeeds cleanly with 1 POST.
+    post429.mockResolvedValueOnce({ data: { accessToken: rotated429 } } as never)
+    await expect(refreshAccessToken(token429, ctx429)).resolves.toBe(rotated429)
+    expect(post429).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY)).toBeNull()
+    expect(idb429.claims.get(tabAClaim.sessionKey)).toBeUndefined()
     vi.unstubAllGlobals()
   })
 

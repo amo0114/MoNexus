@@ -6,6 +6,7 @@ import {
   beginPendingAuthRefresh,
   clearPendingAuthRefreshIfOwned,
   notifyAuthRefreshRecovered,
+  notifyAuthRefreshReleased,
   notifyAuthRefreshUncertain,
 } from '../auth/pendingAuthRefresh'
 import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
@@ -164,6 +165,64 @@ describe('AuthRefreshUncertainBanner', () => {
     // Completing the exact matching attemptId dismisses it cleanly.
     act(() => {
       notifyAuthRefreshRecovered({ userId: 909, sessionId: 'sess-hist' }, 'attempt-exact-3')
+    })
+    expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
+  })
+
+  it('dismisses a competing-attempt banner when attempt X exits cleanly on 429 or when a subsequent attempt Y succeeds (R3-04)', () => {
+    const token0 = createToken(910, 'sess-429-y', 't0')
+    const tokenY = createToken(910, 'sess-429-y', 'tY')
+    const epoch = useAuthStore.getState().beginIdentityTransition()
+    useAuthStore.getState().login(
+      { id: 910, email: 'r304@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+      token0,
+      epoch,
+      beginPendingAuthSessionCommit(token0),
+    )
+    const ctx = getAuthSessionContext(useAuthStore.getState())!
+
+    render(
+      <MemoryRouter initialEntries={['/orders']}>
+        <AuthRefreshUncertainBanner />
+      </MemoryRouter>,
+    )
+
+    // Case A: Tab B is bound to Tab A's attempt X; Tab A receives 429, clears X, and later attempt Y succeeds.
+    const attemptX = beginPendingAuthRefresh({ userId: 910, sessionId: 'sess-429-y' })!
+    act(() => {
+      notifyAuthRefreshUncertain({ userId: 910, sessionId: 'sess-429-y' }, attemptX.attemptId)
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    // While X is still pending, an unrelated release or recovery cannot dismiss the banner.
+    act(() => {
+      notifyAuthRefreshReleased({ userId: 910, sessionId: 'sess-429-y' }, attemptX.attemptId)
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    // Tab A clears X on 429 (without BroadcastChannel reaching Tab B), then later attempt Y succeeds and syncs to Tab B.
+    act(() => {
+      clearPendingAuthRefreshIfOwned(attemptX)
+      useAuthStore.getState().syncAccessTokenFromStorage(tokenY, ctx, 'attempt-y-succeeded')
+    })
+    expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
+
+    // Case B: Explicit attempt-matched release signal after clearing X dismisses the banner directly,
+    // while mismatched release signals are ignored.
+    const attemptX2 = beginPendingAuthRefresh({ userId: 910, sessionId: 'sess-429-y' })!
+    act(() => {
+      notifyAuthRefreshUncertain({ userId: 910, sessionId: 'sess-429-y' }, attemptX2.attemptId)
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    act(() => {
+      clearPendingAuthRefreshIfOwned(attemptX2)
+      notifyAuthRefreshReleased({ userId: 910, sessionId: 'sess-429-y' }, 'wrong-attempt-id')
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    act(() => {
+      notifyAuthRefreshReleased({ userId: 910, sessionId: 'sess-429-y' }, attemptX2.attemptId)
     })
     expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
   })

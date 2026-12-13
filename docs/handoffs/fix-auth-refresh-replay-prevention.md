@@ -48,6 +48,13 @@
 6. **自动 `vite:preloadError` 等锁与超时状态共享至错误边界（F6 / P2）**：`src/lib/chunkRecovery.ts` 新增可订阅的 `getSafeReloadStatus()` / `subscribeSafeReloadStatus()`，`installChunkRecovery()` 返回卸载函数并共享自动恢复状态；`RouteErrorBoundary.tsx` 与 `AppErrorBoundary.tsx` 订阅共享状态，在自动预加载恢复等待与超时后无需点击即可即时展示提示与按钮状态。补充真实 `vite:preloadError` 事件驱动组件测试。
 7. **重登提示横幅历史完成编号防误消隐与 `attemptId` 透传（F7 / P2）**：`src/App.tsx` 透传 `err.attemptId`；`src/components/AuthRefreshUncertainBanner.tsx` 记录提示触发时的 `baselineCompletedAttemptId`，无 `attemptId` 的提示仅在出现严格更新的完成编号（或切号/退出）时消隐，且禁止空 `attemptId` 覆盖已有精确 `attemptId` 提示。补充已有历史完成编号后的存储异常组件测试。
 
+## 独立审查第三轮修复（针对 `f55d3380` 的 3 P1 + 1 P2，经 Owner 授权第 4 轮收口）
+
+1. **禁止失败认领回写复活 429 已清标记（R3-01 / P1）**：`src/auth/pendingAuthRefresh.ts` 移除 `!idbOutcome.claimed` 分支中将旧事务快照 `idbOutcome.existing` 回写到 `localStorage` 的逻辑（IndexedDB 本身维持无 Web Locks 跨标签权威屏障）；新增 `clearPendingAuthRefreshIfOwnedAsync` 在 HTTP 429、明确 400/401/409 拒绝及刷新成功路径上等待 IndexedDB 精确清理完成。
+2. **IndexedDB 写入与本地镜像前双重同步校验 pending 存储完整性（R3-02 / P1）**：`src/auth/pendingAuthRefresh.ts` 新增 `checkPendingStorageIntegrityForClaim()`，在 `claimInIndexedDb` 执行 `store.put` 前与 `claimPendingAuthRefresh` 写入 `localStorage` 镜像前均同步复核 pending 键状态；若等待期间出现 `corrupted`（含空串）或 `unavailable`，立即拒绝、保留损坏态不覆盖并精确释放尚未发送的 IDB 认领；`src/api/authRefresh.ts` 对 `corrupted`/`storage_unavailable` 保持 fail-closed。
+3. **F2/R3-01/R3-02 真实异步窗口可控闸门测试（R3-03 / P1）**：`src/api/authRefresh.test.ts` 改用显式 `waitForOpenEntered()`、`waitForPutEntered()` 与 `waitForLosingGetEntered()` 闸门并断言 `openCount === 1` / `putCount === 1` 后再修改共享状态，分别覆盖 `open()` 与 `post-put pre-oncomplete` 两个暂停点的同会话刷新复用、跨身份切换不覆盖他签标记、存储损坏零 POST，以及 429 迟到失败认领不复活标记场景。
+4. **他签 429 清理及后续成功刷新自动消隐旧横幅（R3-04 / P2）**：`src/auth/pendingAuthRefresh.ts` 新增 `AUTH_REFRESH_RELEASED_EVENT` / `notifyAuthRefreshReleased`；`src/auth/sessionStorageSync.ts` 新增 `broadcastAuthRefreshReleased` 并在 `PENDING_AUTH_REFRESH_KEY` 由 `pending` 正常清空的 `storage` 事件中派发；`src/api/authRefresh.ts` 在 429 清理后发出释放通知；`src/components/AuthRefreshUncertainBanner.tsx` 在匹配 `attemptId` 的释放通知或 `lastCompletedRefreshAttemptId` 推进至严格更新编号且无阻塞 pending/corrupted/unavailable 标记时自动消隐，同时保持 `onRecovered` 对无关恢复事件的严格过滤与 F7 历史完成编号保护。
+
 ## 已执行验证
 
 均在 Node `v22.23.1` / npm `10.9.8`（`node scripts/check-runtime.mjs` 退出码 `0`）下针对本分支最终代码执行：
@@ -56,7 +63,7 @@
 |---|---|
 | `npm run test:architecture` | 退出码 `0`（22/22） |
 | `npm run check:architecture` | 退出码 `0` |
-| `npm test` | 退出码 `0`（290/290 文件，2437/2437 用例，含全部 R1 与 R2 新增回归用例） |
+| `npm test` | 退出码 `0`（290/290 文件，2438/2438 用例，含 R1/R2/R3 全部回归用例） |
 | `npm run build` | 退出码 `0` |
 | `git diff --check` | 退出码 `0` |
 | `git diff --exit-code develop -- server/ nginx.conf Dockerfile docker-compose.yml docker-compose.prod.yml .github/ package.json package-lock.json` | 退出码 `0`（零差异） |

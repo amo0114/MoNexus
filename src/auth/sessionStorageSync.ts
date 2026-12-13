@@ -11,7 +11,10 @@ import {
 } from './pendingAuthSession'
 import {
   notifyAuthRefreshRecovered,
+  notifyAuthRefreshReleased,
+  parsePendingAuthRefreshMarker,
   PENDING_AUTH_REFRESH_KEY,
+  readPendingAuthRefreshStorageState,
 } from './pendingAuthRefresh'
 import {
   isAuthCookieMutationInProgress,
@@ -28,6 +31,13 @@ type AuthSessionEvent = {
   version: 1
   eventId: string
   identity: { userId: number; sessionId: string } | null
+}
+
+type AuthRefreshReleasedBroadcast = {
+  version: 1
+  kind: 'refresh-released'
+  identity: { userId: number; sessionId: string }
+  attemptId: string
 }
 
 const seenAuthEventIds = new Set<string>()
@@ -241,6 +251,21 @@ export function broadcastAuthSessionChange(identity: AuthSessionEvent['identity'
   }
 }
 
+/** Broadcast a non-secret attemptId released without cookie rotation (e.g. HTTP 429). */
+export function broadcastAuthRefreshReleased(
+  identity: { userId: number; sessionId: string },
+  attemptId: string,
+): void {
+  if (typeof window === 'undefined' || !attemptId) return
+  const payload: AuthRefreshReleasedBroadcast = {
+    version: 1,
+    kind: 'refresh-released',
+    identity,
+    attemptId,
+  }
+  ensureAuthSessionChannel()?.postMessage(payload)
+}
+
 export function subscribeToAuthSessionChanges(): () => void {
   if (typeof window === 'undefined') return () => {}
 
@@ -265,13 +290,31 @@ export function subscribeToAuthSessionChanges(): () => void {
   const channel = ensureAuthSessionChannel()
   if (channel) {
     channel.onmessage = (message: MessageEvent<unknown>) => {
-      const event = message.data as Partial<AuthSessionEvent> | null
+      const data = message.data as
+        | Partial<AuthSessionEvent & AuthRefreshReleasedBroadcast>
+        | null
       if (
-        event?.version !== 1
-        || typeof event.eventId !== 'string'
-        || !('identity' in event)
+        data?.version === 1
+        && data.kind === 'refresh-released'
+        && typeof data.attemptId === 'string'
+        && data.attemptId.length > 0
+        && data.identity
+        && Number.isSafeInteger(data.identity.userId)
+        && typeof data.identity.sessionId === 'string'
+        && data.identity.sessionId.length > 0
+      ) {
+        notifyAuthRefreshReleased(
+          { userId: data.identity.userId, sessionId: data.identity.sessionId },
+          data.attemptId,
+        )
+        return
+      }
+      if (
+        data?.version !== 1
+        || typeof data.eventId !== 'string'
+        || !('identity' in data)
       ) return
-      handleAuthSessionBroadcast(event as AuthSessionEvent)
+      handleAuthSessionBroadcast(data as AuthSessionEvent)
     }
   }
 
@@ -292,7 +335,20 @@ export function subscribeToAuthSessionChanges(): () => void {
 
     if (event.key === PENDING_AUTH_REFRESH_KEY) {
       // Refresh marker tracks rotation state only and must never alter login
-      // identity; only pull a verified newer same-session token if present.
+      // identity; only pull a verified newer same-session token if present,
+      // and notify when a competing `pending` claim exited cleanly (e.g. 429).
+      if (event.newValue === null && event.oldValue) {
+        const previousMarker = parsePendingAuthRefreshMarker(event.oldValue)
+        if (
+          previousMarker?.phase === 'pending'
+          && readPendingAuthRefreshStorageState().status === 'empty'
+        ) {
+          notifyAuthRefreshReleased(
+            { userId: previousMarker.userId, sessionId: previousMarker.sessionId },
+            previousMarker.attemptId,
+          )
+        }
+      }
       if (!isAuthCookieMutationInProgress()) {
         syncSameSessionAccessTokenFromStorage()
       }

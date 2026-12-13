@@ -7,15 +7,20 @@ import {
   unregisterActiveLocalRefreshAttempt,
   withAuthCookieMutationLock,
 } from './authCookieLock'
-import { broadcastAuthSessionChange } from '../auth/sessionStorageSync'
+import {
+  broadcastAuthRefreshReleased,
+  broadcastAuthSessionChange,
+} from '../auth/sessionStorageSync'
 import { readPendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import {
   AuthRefreshUncertainError,
   claimPendingAuthRefresh,
   clearPendingAuthRefreshIfOwned,
+  clearPendingAuthRefreshIfOwnedAsync,
   isOwnedPendingAuthRefresh,
   markAuthRefreshUncertain,
   notifyAuthRefreshRecovered,
+  notifyAuthRefreshReleased,
   notifyAuthRefreshUncertain,
   reconcileCompletedPendingAuthRefresh,
   type PendingAuthRefresh,
@@ -334,7 +339,17 @@ async function refreshWithinCookieLock(
       // falsely surfacing an uncertain prompt for a stale snapshot.
       if (!crossTabLockActive) {
         const afterFailedClaim = inspectAuthoritativeStateBeforePost(staleToken, context, crossTabLockActive)
-        if (afterFailedClaim.status === 'adopt_token') {
+        if (afterFailedClaim.status === 'session_changed') {
+          return finalizeNonProceedPrecheck(afterFailedClaim, context, identity)
+        }
+        // Preserve fail-closed protection whenever pending storage itself is
+        // corrupted or unavailable; only adopt a sibling token when pending
+        // storage integrity was not violated.
+        if (
+          claim.reason !== 'corrupted'
+          && claim.reason !== 'storage_unavailable'
+          && afterFailedClaim.status === 'adopt_token'
+        ) {
           if (afterFailedClaim.lastCompletedRefreshAttemptId) {
             await reconcileCompletedPendingAuthRefresh(identity, afterFailedClaim.lastCompletedRefreshAttemptId, {
               crossTabLockActive,
@@ -344,9 +359,6 @@ async function refreshWithinCookieLock(
               return finalizeNonProceedPrecheck(rechecked, context, identity)
             }
           }
-          return finalizeNonProceedPrecheck(afterFailedClaim, context, identity)
-        }
-        if (afterFailedClaim.status === 'session_changed') {
           return finalizeNonProceedPrecheck(afterFailedClaim, context, identity)
         }
       }
@@ -378,12 +390,15 @@ async function refreshWithinCookieLock(
       data = response.data
     } catch (error) {
       if (isRateLimitRefreshError(error)) {
-        // Rate-limited before server rotation: clear our own pending marker
-        // and preserve the session without retrying immediately.
-        clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
+        // Rate-limited before server rotation: await exact cleanup of both
+        // localStorage and IndexedDB, then notify sibling tabs waiting on this
+        // attemptId that it exited without rotating the cookie.
+        await clearPendingAuthRefreshIfOwnedAsync(attempt, { skipIndexedDb })
+        notifyAuthRefreshReleased(identity, attempt.attemptId)
+        broadcastAuthRefreshReleased(identity, attempt.attemptId)
       } else if (isTerminalRefreshError(error) || isServerSessionChangedError(error)) {
-        // Definite server rejection: clear our own pending marker only.
-        clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
+        // Definite server rejection: await exact cleanup of our own pending marker.
+        await clearPendingAuthRefreshIfOwnedAsync(attempt, { skipIndexedDb })
       } else {
         // Timeout, abort, network drop, or 5xx: server may have committed the
         // rotation. Persist uncertain protection so we never replay the old cookie.
@@ -447,7 +462,7 @@ async function refreshWithinCookieLock(
       throw new AuthRefreshUncertainError(identity, undefined, attempt.attemptId)
     }
 
-    clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
+    await clearPendingAuthRefreshIfOwnedAsync(attempt, { skipIndexedDb })
     notifyAuthRefreshRecovered(identity, attempt.attemptId)
     broadcastAuthSessionChange({ userId: context.userId, sessionId: context.sessionId })
     return nextAccessToken

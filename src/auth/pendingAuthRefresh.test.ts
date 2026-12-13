@@ -234,17 +234,19 @@ describe('pendingAuthRefresh non-secret guard', () => {
     })
 
     // A second tab (even if localStorage read was stale/cleared) cannot reclaim
-    // the same session in IndexedDB, and preserves the live `pending` phase so
-    // Tab A's in-flight refresh can still complete cleanly.
+    // the same session in IndexedDB, and MUST NOT resurrect a removed localStorage
+    // marker from its losing transaction snapshot (R3-01: prevents resurrecting
+    // claims that the owner already cleared on HTTP 429).
     localStorage.removeItem(PENDING_AUTH_REFRESH_KEY)
     const secondClaim = await claimPendingAuthRefresh(identity, { crossTabLockActive: false })
     expect(secondClaim.ok).toBe(false)
     if (secondClaim.ok) throw new Error('expected blocked claim')
     expect(secondClaim.reason).toBe('already_pending')
     expect(secondClaim.existing?.attemptId).toBe(firstClaim.attempt.attemptId)
-    expect(readPendingAuthRefresh()?.phase).toBe('pending')
+    expect(readPendingAuthRefresh()).toBeNull()
 
     // Reconciling with the matching completed attemptId clears both localStorage & IDB.
+    localStorage.setItem(PENDING_AUTH_REFRESH_KEY, JSON.stringify(firstClaim.attempt))
     const reconciled = await reconcileCompletedPendingAuthRefresh(identity, firstClaim.attempt.attemptId)
     expect(reconciled).toBe(true)
     expect(readPendingAuthRefresh()).toBeNull()
