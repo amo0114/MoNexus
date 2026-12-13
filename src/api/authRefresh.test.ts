@@ -34,7 +34,7 @@ function createAccessToken(userId: number, sessionId: string, expirationOffsetSe
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/g, '')
-  return `header.${encodedPayload}.signature`
+  return `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.${encodedPayload}.c2lnbmF0dXJl`
 }
 
 const userA = {
@@ -588,26 +588,35 @@ describe('refreshAccessToken session ownership', () => {
   })
 
   it('rejects same-identity 200 refresh tokens that are missing exp, have invalid exp, or are already expired and blocks follow-up POSTs', async () => {
-    const encodeRawJwt = (payload: Record<string, unknown>) => {
+    const encodeRawJwt = (
+      payload: Record<string, unknown>,
+      headerSegment = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9',
+      signatureSegment = 'c2lnbmF0dXJl',
+    ) => {
       const bytes = new TextEncoder().encode(JSON.stringify(payload))
       const bin = Array.from(bytes, (v) => String.fromCharCode(v)).join('')
-      return `header.${btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')}.sig`
+      return `${headerSegment}.${btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')}.${signatureSegment}`
     }
 
-    const cases: Array<[string, Record<string, unknown>]> = [
-      ['missing exp', { userId: userA.id, sid: 's-no-exp' }],
-      ['non-numeric exp', { userId: userA.id, sid: 's-bad-exp', exp: 'never' }],
-      ['already expired', { userId: userA.id, sid: 's-expired-exp', exp: Math.floor(Date.now() / 1000) - 30 }],
-      ['mismatched session', { userId: userA.id, sid: 's-wrong', exp: Math.floor(Date.now() / 1000) + 120 }],
+    const futureExp = Math.floor(Date.now() / 1000) + 120
+    const cases: Array<[string, string, string]> = [
+      ['missing exp', 's-no-exp', encodeRawJwt({ userId: userA.id, sid: 's-no-exp' })],
+      ['non-numeric exp', 's-bad-exp', encodeRawJwt({ userId: userA.id, sid: 's-bad-exp', exp: 'never' })],
+      ['already expired', 's-expired-exp', encodeRawJwt({ userId: userA.id, sid: 's-expired-exp', exp: Math.floor(Date.now() / 1000) - 30 })],
+      ['mismatched session', 's-expected', encodeRawJwt({ userId: userA.id, sid: 's-wrong', exp: futureExp })],
+      ['empty header segment', 's-empty-hdr', encodeRawJwt({ userId: userA.id, sid: 's-empty-hdr', exp: futureExp }, '', 'c2lnbmF0dXJl')],
+      ['empty signature segment', 's-empty-sig', encodeRawJwt({ userId: userA.id, sid: 's-empty-sig', exp: futureExp }, 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', '')],
+      ['non-JSON header segment', 's-nonjson-hdr', encodeRawJwt({ userId: userA.id, sid: 's-nonjson-hdr', exp: futureExp }, 'header', 'signature')],
+      ['array JSON header', 's-array-hdr', encodeRawJwt({ userId: userA.id, sid: 's-array-hdr', exp: futureExp }, 'W10', 'c2lnbmF0dXJl')],
+      ['alg none header', 's-alg-none', encodeRawJwt({ userId: userA.id, sid: 's-alg-none', exp: futureExp }, 'eyJhbGciOiJub25lIn0', 'c2lnbmF0dXJl')],
+      ['invalid base64url signature', 's-bad-sig', encodeRawJwt({ userId: userA.id, sid: 's-bad-sig', exp: futureExp }, 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9', 'bad!sig')],
     ]
 
-    for (const [label, payload] of cases) {
+    for (const [label, sid, badToken] of cases) {
       localStorage.clear()
-      const sid = label === 'mismatched session' ? 's-expected' : String(payload.sid)
       const originalToken = createAccessToken(userA.id, sid)
       establishSession(userA, originalToken)
       const context = getAuthSessionContext(useAuthStore.getState())!
-      const badToken = encodeRawJwt(payload)
       const post = vi.spyOn(axios, 'post').mockResolvedValueOnce({ data: { accessToken: badToken } } as never)
 
       await expect(refreshAccessToken(originalToken, context), label).rejects.toBeInstanceOf(AuthRefreshUncertainError)
@@ -619,6 +628,178 @@ describe('refreshAccessToken session ownership', () => {
       expect(post, label).toHaveBeenCalledTimes(1)
       post.mockRestore()
     }
+  })
+
+  it('requires HTTP 409 for SESSION_CHANGED so a 503 with SESSION_CHANGED keeps login, marks uncertain, and blocks retry', async () => {
+    const originalToken = createAccessToken(userA.id, 'session-503-code')
+    establishSession(userA, originalToken)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+
+    const bogus503 = Object.assign(new Error('Service Unavailable'), {
+      isAxiosError: true,
+      response: { status: 503, data: { error: { code: 'SESSION_CHANGED' } } },
+    })
+    const post = vi.spyOn(axios, 'post').mockRejectedValueOnce(bogus503)
+
+    await expect(refreshAccessToken(originalToken, context)).rejects.toBe(bogus503)
+    expect(useAuthStore.getState().isLoggedIn).toBe(true)
+    expect(useAuthStore.getState().accessToken).toBe(originalToken)
+    expect(readPendingAuthRefresh()?.phase).toBe('uncertain')
+
+    await expect(refreshAccessToken(originalToken, context)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('re-verifies authoritative state after slow IndexedDB claim await without Web Locks: adopts sibling refresh or aborts on identity switch without overwriting localStorage', async () => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+
+    const installDelayedIndexedDb = () => {
+      const claims = new Map<string, unknown>()
+      let openGate: (() => void) | null = null
+      let gatePromise: Promise<void> | null = null
+
+      const pauseNextOpen = () => {
+        gatePromise = new Promise<void>((resolve) => {
+          openGate = resolve
+        })
+      }
+      const releaseOpen = () => {
+        const resolve = openGate
+        openGate = null
+        gatePromise = null
+        resolve?.()
+      }
+
+      const mockDb = {
+        objectStoreNames: { contains: (name: string) => name === 'claims' },
+        createObjectStore: () => ({}),
+        close: () => {},
+        transaction: () => {
+          const tx = {
+            oncomplete: null as null | (() => void),
+            onerror: null as null | (() => void),
+            onabort: null as null | (() => void),
+            objectStore: () => ({
+              get: (key: string) => {
+                const req: { result?: unknown; onsuccess: null | (() => void); onerror: null | (() => void) } = {
+                  onsuccess: null,
+                  onerror: null,
+                }
+                queueMicrotask(() => {
+                  req.result = claims.get(key)
+                  req.onsuccess?.()
+                  queueMicrotask(() => tx.oncomplete?.())
+                })
+                return req
+              },
+              put: (val: { sessionKey: string }) => {
+                claims.set(val.sessionKey, val)
+              },
+              delete: (key: string) => {
+                claims.delete(key)
+              },
+            }),
+          }
+          return tx
+        },
+      }
+
+      vi.stubGlobal('indexedDB', {
+        open: () => {
+          const req: {
+            result: typeof mockDb
+            onsuccess: null | (() => void)
+            onerror: null | (() => void)
+            onupgradeneeded: null | (() => void)
+            onblocked: null | (() => void)
+          } = {
+            result: mockDb,
+            onsuccess: null,
+            onerror: null,
+            onupgradeneeded: null,
+            onblocked: null,
+          }
+          const finish = () => {
+            req.onsuccess?.()
+          }
+          if (gatePromise) {
+            void gatePromise.then(finish)
+          } else {
+            queueMicrotask(finish)
+          }
+          return req
+        },
+      })
+
+      return { claims, pauseNextOpen, releaseOpen }
+    }
+
+    // Case 1: Sibling tab completes same-session refresh while this tab awaits IndexedDB claim.
+    const idb1 = installDelayedIndexedDb()
+    const oldToken = createAccessToken(userA.id, 'session-idb-race-1', -10)
+    const siblingToken = createAccessToken(userA.id, 'session-idb-race-1', 300)
+    establishSession(userA, oldToken)
+    const ctx1 = getAuthSessionContext(useAuthStore.getState())!
+
+    idb1.pauseNextOpen()
+    const post1 = vi.spyOn(axios, 'post')
+    const refresh1 = refreshAccessToken(oldToken, ctx1)
+    await Promise.resolve()
+
+    // While paused inside IndexedDB, Tab A commits siblingToken + new attemptId into monexus-auth.
+    localStorage.setItem('monexus-auth', JSON.stringify({
+      state: {
+        user: userA,
+        isLoggedIn: true,
+        accessToken: siblingToken,
+        sessionId: 'session-idb-race-1',
+        lastCompletedRefreshAttemptId: 'attempt-sibling-raced',
+      },
+      version: 0,
+    }))
+
+    idb1.releaseOpen()
+    await expect(refresh1).resolves.toBe(siblingToken)
+    expect(post1).not.toHaveBeenCalled()
+    expect(readPendingAuthRefresh()).toBeNull()
+    expect(idb1.claims.get(`${userA.id}:session-idb-race-1`)).toBeUndefined()
+    expect(useAuthStore.getState().accessToken).toBe(siblingToken)
+    post1.mockRestore()
+
+    // Case 2: Another tab switches identity to User B and claims User B's refresh while User A awaits IndexedDB.
+    localStorage.clear()
+    const idb2 = installDelayedIndexedDb()
+    const tokenA = createAccessToken(userA.id, 'session-idb-race-a', -10)
+    const tokenB = createAccessToken(userB.id, 'session-idb-race-b', 300)
+    establishSession(userA, tokenA)
+    const ctxA = getAuthSessionContext(useAuthStore.getState())!
+
+    idb2.pauseNextOpen()
+    const post2 = vi.spyOn(axios, 'post')
+    const refreshA = refreshAccessToken(tokenA, ctxA)
+    await Promise.resolve()
+
+    // Sibling tab logs in as User B and places User B's own pending marker in localStorage.
+    localStorage.setItem('monexus-auth', JSON.stringify({
+      state: {
+        user: userB,
+        isLoggedIn: true,
+        accessToken: tokenB,
+        sessionId: 'session-idb-race-b',
+        lastCompletedRefreshAttemptId: null,
+      },
+      version: 0,
+    }))
+    const markerB = beginPendingAuthRefresh({ userId: userB.id, sessionId: 'session-idb-race-b' })!
+
+    idb2.releaseOpen()
+    await expect(refreshA).rejects.toBeInstanceOf(AuthSessionChangedError)
+    expect(post2).not.toHaveBeenCalled()
+    // User B's localStorage marker MUST remain untouched and User A must leave no orphan IDB claim.
+    expect(readPendingAuthRefresh()?.attemptId).toBe(markerB.attemptId)
+    expect(readPendingAuthRefresh()?.userId).toBe(userB.id)
+    expect(idb2.claims.get(`${userA.id}:session-idb-race-a`)).toBeUndefined()
+    vi.unstubAllGlobals()
   })
 
   it('adopts a sibling tab completed refresh token without Web Locks when lastCompletedRefreshAttemptId proves completion before storage event arrives', async () => {

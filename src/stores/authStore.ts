@@ -319,15 +319,7 @@ export const useAuthStore = create<AuthState>()(
         ) return false
 
         const replacementIdentity = { userId: user.id, sessionId }
-        const previousPersistedIdentity = (() => {
-          try {
-            return readPersistedAuthIdentity(localStorage.getItem('monexus-auth'))
-          } catch {
-            return null
-          }
-        })()
         const capturedOldRefresh = capturePendingAuthRefreshForReplacement(replacementIdentity)
-        const replacementStartedAt = Date.now()
 
         allowIdentityReplacementPersistence = true
         try {
@@ -365,8 +357,6 @@ export const useAuthStore = create<AuthState>()(
         clearPendingAuthSessionCommit(commitProof)
         clearPendingAuthRefreshForReplacedIdentity(replacementIdentity, {
           capturedAttempt: capturedOldRefresh,
-          previousIdentity: previousPersistedIdentity,
-          replacementStartedAt,
           verifiedPersistedReplacement: true,
         })
         remotePersistenceFence = false

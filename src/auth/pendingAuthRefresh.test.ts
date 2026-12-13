@@ -196,8 +196,17 @@ describe('pendingAuthRefresh non-secret guard', () => {
     expect(clearPendingAuthRefreshForReplacedIdentity(identityA)).toBe(false)
     expect(readPendingAuthRefresh()?.attemptId).toBe(attemptA.attemptId)
 
-    // Replacing with session B clears session A's old marker.
-    expect(clearPendingAuthRefreshForReplacedIdentity(identityB)).toBe(true)
+    // Replacing without a pre-captured attemptId triple MUST fail closed and retain the valid marker.
+    expect(clearPendingAuthRefreshForReplacedIdentity(identityB)).toBe(false)
+    expect(readPendingAuthRefresh()?.attemptId).toBe(attemptA.attemptId)
+
+    // Replacing with session B using the exact captured triple clears session A's old marker.
+    const capturedA = {
+      userId: attemptA.userId,
+      sessionId: attemptA.sessionId,
+      attemptId: attemptA.attemptId,
+    }
+    expect(clearPendingAuthRefreshForReplacedIdentity(identityB, { capturedAttempt: capturedA })).toBe(true)
     expect(readPendingAuthRefresh()).toBeNull()
   })
 
@@ -267,18 +276,81 @@ describe('pendingAuthRefresh non-secret guard', () => {
     expect(claimC.ok).toBe(true)
     if (!claimC.ok) throw new Error('expected claimC')
 
-    // Now B's stale cleanup executes: must NOT delete C's claim (or even touch unrelated session keys).
+    // Now B's stale cleanup executes: must NOT delete C's claim in EITHER localStorage OR IndexedDB.
     clearPendingAuthRefreshForReplacedIdentity(identityB, {
       capturedAttempt: capturedForB,
-      previousIdentity: identityA,
-      replacementStartedAt: Date.now() - 1000,
       verifiedPersistedReplacement: true,
     })
     await new Promise((r) => setTimeout(r, 20))
+    expect(readPendingAuthRefresh()).toMatchObject({
+      attemptId: claimC.attempt.attemptId,
+      userId: 603,
+      sessionId: 'session-c',
+    })
     expect(stores.get('claims')?.get('603:session-c')).toMatchObject({
       attemptId: claimC.attempt.attemptId,
       userId: 603,
       sessionId: 'session-c',
+    })
+  })
+
+  it('retains a newer session claim in both localStorage and IndexedDB during A->B->C empty-capture and same-ms distinct-attempt races', async () => {
+    const { stores } = installMockIndexedDb()
+    const { capturePendingAuthRefreshForReplacement } = await import('./pendingAuthRefresh')
+    const identityA = { userId: 701, sessionId: 'session-a-empty' }
+    const identityB = { userId: 702, sessionId: 'session-b-empty' }
+    const identityC = { userId: 703, sessionId: 'session-c-empty' }
+
+    const fixedNow = 1_770_000_000_123
+    vi.spyOn(Date, 'now').mockReturnValue(fixedNow)
+
+    // B begins login when NO pending refresh marker exists -> capturedOldRefresh === null.
+    const capturedForB = capturePendingAuthRefreshForReplacement(identityB)
+    expect(capturedForB).toBeNull()
+
+    // Before B's replacement cleanup executes, C logs in and claims its refresh in the same millisecond.
+    localStorage.setItem('monexus-auth', JSON.stringify({
+      state: { user: { id: identityC.userId }, sessionId: identityC.sessionId, isLoggedIn: true },
+      version: 0,
+    }))
+    const claimC = await claimPendingAuthRefresh(identityC, { crossTabLockActive: false })
+    expect(claimC.ok).toBe(true)
+    if (!claimC.ok) throw new Error('expected claimC')
+
+    // Even if a same-ms distinct claim for A also exists in IndexedDB, B had no captured triple.
+    stores.get('claims')?.set('701:session-a-empty', {
+      sessionKey: '701:session-a-empty',
+      version: 1,
+      attemptId: 'distinct-same-ms-attempt',
+      userId: identityA.userId,
+      sessionId: identityA.sessionId,
+      startedAt: fixedNow,
+      phase: 'pending',
+    })
+
+    // B executes delayed replacement cleanup with capturedAttempt: null -> MUST NOT delete C or A.
+    expect(
+      clearPendingAuthRefreshForReplacedIdentity(identityB, {
+        capturedAttempt: capturedForB,
+        verifiedPersistedReplacement: true,
+      }),
+    ).toBe(false)
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(readPendingAuthRefresh()).toMatchObject({
+      attemptId: claimC.attempt.attemptId,
+      userId: identityC.userId,
+      sessionId: identityC.sessionId,
+    })
+    expect(stores.get('claims')?.get('703:session-c-empty')).toMatchObject({
+      attemptId: claimC.attempt.attemptId,
+      userId: identityC.userId,
+      sessionId: identityC.sessionId,
+    })
+    expect(stores.get('claims')?.get('701:session-a-empty')).toMatchObject({
+      attemptId: 'distinct-same-ms-attempt',
+      userId: identityA.userId,
+      sessionId: identityA.sessionId,
     })
   })
 

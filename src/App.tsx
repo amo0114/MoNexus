@@ -77,10 +77,13 @@ function SessionShell() {
       .catch((err) => {
         if (isAuthRefreshUncertainError(err)) {
           if (matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) {
-            notifyAuthRefreshUncertain({
-              userId: requestContext.userId,
-              sessionId: requestContext.sessionId,
-            })
+            notifyAuthRefreshUncertain(
+              {
+                userId: requestContext.userId,
+                sessionId: requestContext.sessionId,
+              },
+              err.attemptId,
+            )
           }
           return
         }

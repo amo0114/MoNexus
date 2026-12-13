@@ -15,6 +15,7 @@ import { buildProtectedReturnTo } from '../utils/returnTo'
 interface UncertainNoticeState {
   sessionKey: string
   attemptId: string | null
+  baselineCompletedAttemptId: string | null
 }
 
 /**
@@ -49,11 +50,15 @@ export default function AuthRefreshUncertainBanner() {
       setUncertainNotice(null)
       return
     }
-    const completedSameAttempt = Boolean(
+    const completedNewerAttempt = Boolean(
       lastCompletedRefreshAttemptId
-      && (!uncertainNotice.attemptId || uncertainNotice.attemptId === lastCompletedRefreshAttemptId),
+      && (
+        uncertainNotice.attemptId !== null
+          ? uncertainNotice.attemptId === lastCompletedRefreshAttemptId
+          : lastCompletedRefreshAttemptId !== uncertainNotice.baselineCompletedAttemptId
+      ),
     )
-    if (completedSameAttempt && !isPendingAuthRefreshFor({ userId: sessionContext.userId, sessionId: sessionContext.sessionId })) {
+    if (completedNewerAttempt && !isPendingAuthRefreshFor({ userId: sessionContext.userId, sessionId: sessionContext.sessionId })) {
       setUncertainNotice(null)
     }
   }, [currentSessionKey, lastCompletedRefreshAttemptId, sessionContext, uncertainNotice])
@@ -64,7 +69,8 @@ export default function AuthRefreshUncertainBanner() {
         identity?: AuthRefreshIdentity | null
         attemptId?: string | null
       }>).detail
-      const active = getAuthSessionContext(useAuthStore.getState())
+      const authState = useAuthStore.getState()
+      const active = getAuthSessionContext(authState)
       if (!active) return
       if (
         detail?.identity
@@ -73,14 +79,26 @@ export default function AuthRefreshUncertainBanner() {
         return
       }
       const sessionKey = `${active.userId}:${active.sessionId}:${active.authEpoch}`
-      const attemptId = typeof detail?.attemptId === 'string' && detail.attemptId.length > 0
+      const incomingAttemptId = typeof detail?.attemptId === 'string' && detail.attemptId.length > 0
         ? detail.attemptId
         : null
-      setUncertainNotice((prev) =>
-        prev?.sessionKey === sessionKey && prev.attemptId === attemptId
-          ? prev
-          : { sessionKey, attemptId },
-      )
+      const baselineCompletedAttemptId = authState.lastCompletedRefreshAttemptId ?? null
+      setUncertainNotice((prev) => {
+        if (prev?.sessionKey === sessionKey) {
+          // Never allow a less-precise null attemptId event to downgrade an
+          // existing exact attemptId notice for the same session.
+          if (!incomingAttemptId && prev.attemptId) {
+            return prev
+          }
+          if (
+            prev.attemptId === incomingAttemptId
+            && prev.baselineCompletedAttemptId === baselineCompletedAttemptId
+          ) {
+            return prev
+          }
+        }
+        return { sessionKey, attemptId: incomingAttemptId, baselineCompletedAttemptId }
+      })
     }
 
     const onRecovered = (event: Event) => {
@@ -96,7 +114,15 @@ export default function AuthRefreshUncertainBanner() {
       const sessionKey = `${active.userId}:${active.sessionId}:${active.authEpoch}`
       setUncertainNotice((prev) => {
         if (!prev || prev.sessionKey !== sessionKey) return prev
-        if (prev.attemptId && detail.attemptId && prev.attemptId !== detail.attemptId) return prev
+        if (prev.attemptId) {
+          if (!detail.attemptId || prev.attemptId !== detail.attemptId) return prev
+        } else if (
+          detail.attemptId
+          && prev.baselineCompletedAttemptId
+          && detail.attemptId === prev.baselineCompletedAttemptId
+        ) {
+          return prev
+        }
         if (isPendingAuthRefreshFor({ userId: active.userId, sessionId: active.sessionId })) return prev
         return null
       })

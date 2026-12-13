@@ -3,10 +3,19 @@ import { MemoryRouter, Link, Route, Routes, useLocation } from 'react-router-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AppErrorBoundary } from './AppErrorBoundary'
 import { RouteErrorBoundary } from './RouteErrorBoundary'
-import { markAsLazyImportError } from '../lib/chunkRecovery'
+import {
+  _resetChunkRecoveryTestState,
+  installChunkRecovery,
+  markAsLazyImportError,
+  SAFE_RELOAD_TIMEOUT_MESSAGE,
+} from '../lib/chunkRecovery'
+import { withAuthCookieMutationLock } from '../api/authCookieLock'
 
 afterEach(() => {
   cleanup()
+  _resetChunkRecoveryTestState()
+  window.sessionStorage.clear()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   document.getElementById('app-boot')?.remove()
 })
@@ -155,5 +164,71 @@ describe('AppErrorBoundary & RouteErrorBoundary', () => {
 
     expect(screen.getByRole('heading', { level: 1, name: '页面资源加载失败' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '刷新页面' })).toBeInTheDocument()
+  })
+
+  it('surfaces automatic vite:preloadError wait and timeout feedback in both RouteErrorBoundary and AppErrorBoundary without manual clicks', async () => {
+    vi.useFakeTimers()
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    const reload = vi.fn()
+    const uninstall = installChunkRecovery({ reload, timeoutMs: 120 })
+
+    let releaseLock!: () => void
+    const lockGate = new Promise<void>((resolve) => {
+      releaseLock = resolve
+    })
+    const inFlightLock = withAuthCookieMutationLock(async () => {
+      await lockGate
+    }, { kind: 'session' })
+    await Promise.resolve()
+
+    function ChunkCrash(): never {
+      throw new TypeError('Failed to fetch dynamically imported module: /assets/NewRelease-123.js')
+    }
+
+    const preloadEvent = Object.assign(new Event('vite:preloadError'), {
+      payload: new TypeError('Failed to fetch dynamically imported module: /assets/NewRelease-123.js'),
+    })
+
+    try {
+      act(() => {
+        window.dispatchEvent(preloadEvent)
+      })
+
+      const routeView = render(
+        <MemoryRouter initialEntries={['/new-release']}>
+          <RouteErrorBoundary resetKey="/new-release">
+            <ChunkCrash />
+          </RouteErrorBoundary>
+        </MemoryRouter>,
+      )
+      const appView = render(
+        <AppErrorBoundary>
+          <ChunkCrash />
+        </AppErrorBoundary>,
+      )
+
+      // Both boundaries immediately reflect the automatic preload wait state before any button click.
+      const waitButtons = screen.getAllByRole('button', { name: '正在等待同步…' })
+      expect(waitButtons).toHaveLength(2)
+      waitButtons.forEach((btn) => expect(btn).toBeDisabled())
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(150)
+      })
+
+      // Once automatic recovery times out, both boundaries show the timeout notice and re-enable manual reload.
+      expect(reload).not.toHaveBeenCalled()
+      expect(screen.getAllByText(SAFE_RELOAD_TIMEOUT_MESSAGE)).toHaveLength(2)
+      const reloadButtons = screen.getAllByRole('button', { name: '刷新页面' })
+      expect(reloadButtons).toHaveLength(2)
+      reloadButtons.forEach((btn) => expect(btn).toBeEnabled())
+
+      routeView.unmount()
+      appView.unmount()
+    } finally {
+      uninstall()
+      releaseLock()
+      await inFlightLock
+    }
   })
 })

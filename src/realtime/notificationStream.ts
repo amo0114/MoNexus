@@ -56,7 +56,7 @@ export class NotificationStream {
   private stopped = false
   private paused = false
   private pendingReconnectOnResume = false
-  private blockedByRefreshUncertain = false
+  private authBlockReason: 'forbidden' | 'refresh_uncertain' | null = null
   private generation = 0
   private readyGeneration = 0
 
@@ -73,7 +73,7 @@ export class NotificationStream {
     this.token = token
     this.authContext = authContext
     this.stopped = false
-    this.blockedByRefreshUncertain = false
+    this.authBlockReason = null
     if (userChanged) {
       this.backoffIndex = 0
       this.authRetryCount = 0
@@ -97,14 +97,16 @@ export class NotificationStream {
     this.token = token
     this.authRetryCount = 0
     if (this.state === 'auth_blocked') {
-      if (!this.blockedByRefreshUncertain || !tokenChanged) {
+      if (this.authBlockReason !== 'refresh_uncertain' || !tokenChanged) {
         return
       }
-      this.blockedByRefreshUncertain = false
       if (this.isHidden()) {
+        // Keep `authBlockReason = 'refresh_uncertain'` until we actually
+        // transition into `enterConnecting()` on visible resume.
         this.pendingReconnectOnResume = true
         return
       }
+      this.authBlockReason = null
       this.pendingReconnectOnResume = false
       this.enterConnecting()
       return
@@ -120,9 +122,17 @@ export class NotificationStream {
   }
 
   /** Pause stream reconnects while refresh confirmation is uncertain (distinct from terminal 403). */
-  markRefreshUncertain(): void {
+  markRefreshUncertain(options?: { visible?: boolean }): void {
     if (this.stopped) return
-    this.blockedByRefreshUncertain = true
+    if (options?.visible === true) {
+      this.paused = false
+    }
+    // Never downgrade an existing terminal HTTP 403 block into a recoverable
+    // refresh-uncertain block.
+    if (this.state === 'auth_blocked' && this.authBlockReason === 'forbidden') {
+      return
+    }
+    this.authBlockReason = 'refresh_uncertain'
     this.invalidateConnection()
     this.clearTimers()
     this.setState('auth_blocked')
@@ -149,8 +159,12 @@ export class NotificationStream {
     }
 
     if (this.state === 'auth_blocked') {
-      if (this.blockedByRefreshUncertain && tokenChanged && options?.allowReconnect !== false) {
-        this.blockedByRefreshUncertain = false
+      if (
+        this.authBlockReason === 'refresh_uncertain'
+        && (tokenChanged || this.pendingReconnectOnResume)
+        && options?.allowReconnect !== false
+      ) {
+        this.authBlockReason = null
         this.pendingReconnectOnResume = false
         this.enterConnecting()
       }
@@ -182,7 +196,7 @@ export class NotificationStream {
     this.stopped = true
     this.paused = false
     this.pendingReconnectOnResume = false
-    this.blockedByRefreshUncertain = false
+    this.authBlockReason = null
     this.userId = null
     this.token = null
     this.authContext = null
@@ -200,6 +214,7 @@ export class NotificationStream {
 
   private enterConnecting(): void {
     const preserveFallback = this.state === 'degraded'
+    this.authBlockReason = null
     this.clearBackoff()
     this.clearCalibration()
     if (!preserveFallback) this.clearFallback()
@@ -326,7 +341,8 @@ export class NotificationStream {
       return
     }
     if (res.status === 403) {
-      this.blockedByRefreshUncertain = false
+      this.authBlockReason = 'forbidden'
+      this.pendingReconnectOnResume = false
       this.invalidateConnection()
       this.clearTimers()
       this.setState('auth_blocked')

@@ -22,10 +22,35 @@ const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
   /chunkloaderror/i,
 ]
 
+export type SafeReloadStatus = 'idle' | 'waiting' | 'timed_out'
+
 const LAZY_IMPORT_ERRORS = new WeakSet<object>()
 let reloadTriggeredInThisDocument = false
 let reloadWaitingInThisDocument = false
 let pendingSafeReloadPromise: Promise<boolean> | null = null
+let currentSafeReloadStatus: SafeReloadStatus = 'idle'
+const safeReloadStatusListeners = new Set<(status: SafeReloadStatus) => void>()
+
+function setSafeReloadStatus(next: SafeReloadStatus): void {
+  if (currentSafeReloadStatus === next) return
+  currentSafeReloadStatus = next
+  for (const listener of safeReloadStatusListeners) {
+    listener(next)
+  }
+}
+
+export function getSafeReloadStatus(): SafeReloadStatus {
+  return currentSafeReloadStatus
+}
+
+export function subscribeSafeReloadStatus(
+  listener: (status: SafeReloadStatus) => void,
+): () => void {
+  safeReloadStatusListeners.add(listener)
+  return () => {
+    safeReloadStatusListeners.delete(listener)
+  }
+}
 
 export class LazyImportError extends Error {
   readonly cause: unknown
@@ -171,19 +196,28 @@ export function safeReloadPage(
   options?: { timeoutMs?: number; onTimeout?: () => void },
 ): Promise<boolean> {
   if (!isAuthCookieMutationInProgress()) {
+    setSafeReloadStatus('idle')
     reload()
     return Promise.resolve(true)
   }
 
   if (pendingSafeReloadPromise) {
+    if (options?.onTimeout) {
+      return pendingSafeReloadPromise.then((reloaded) => {
+        if (!reloaded) options.onTimeout?.()
+        return reloaded
+      })
+    }
     return pendingSafeReloadPromise
   }
 
   const timeoutMs = options?.timeoutMs ?? SAFE_RELOAD_WAIT_TIMEOUT_MS
+  setSafeReloadStatus('waiting')
   setAutoRefreshBlockedForReload(true)
   const waitPromise = waitForAuthCookieMutationIdle(timeoutMs)
     .then((outcome) => {
       if (outcome === 'idle') {
+        setSafeReloadStatus('idle')
         reload()
         return true
       }
@@ -196,6 +230,7 @@ export function safeReloadPage(
         markAuthRefreshUncertain(localRefreshAttempt)
       }
       setAutoRefreshBlockedForReload(false)
+      setSafeReloadStatus('timed_out')
       options?.onTimeout?.()
       return false
     })
@@ -256,15 +291,25 @@ export function recoverFromPreloadError(
   return true
 }
 
-export function installChunkRecovery() {
-  window.addEventListener('vite:preloadError', (event) => {
-    recoverFromPreloadError(event)
-  })
+export function installChunkRecovery(
+  options?: { reload?: () => void; timeoutMs?: number },
+): () => void {
+  const onPreloadError = (event: Event) => {
+    recoverFromPreloadError(event, options?.reload, Date.now(), {
+      timeoutMs: options?.timeoutMs,
+    })
+  }
+  window.addEventListener('vite:preloadError', onPreloadError)
+  return () => {
+    window.removeEventListener('vite:preloadError', onPreloadError)
+  }
 }
 
 export function _resetChunkRecoveryTestState(): void {
   reloadTriggeredInThisDocument = false
   reloadWaitingInThisDocument = false
   pendingSafeReloadPromise = null
+  currentSafeReloadStatus = 'idle'
+  safeReloadStatusListeners.clear()
   setAutoRefreshBlockedForReload(false)
 }

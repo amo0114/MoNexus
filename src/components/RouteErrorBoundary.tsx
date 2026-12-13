@@ -1,12 +1,15 @@
-import React, { Component, useState, type ReactNode } from 'react'
+import React, { Component, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, WifiOff } from 'lucide-react'
 import { captureException } from '../lib/errorReporter'
 import {
+  getSafeReloadStatus,
   isChunkLoadError,
   isLazyImportError,
   SAFE_RELOAD_TIMEOUT_MESSAGE,
   safeReloadPage,
+  subscribeSafeReloadStatus,
+  type SafeReloadStatus,
 } from '../lib/chunkRecovery'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import StatusPage from './ui/StatusPage'
@@ -32,7 +35,12 @@ function RouteErrorFallback({
   const isOnline = useOnlineStatus()
   const chunkError = isChunkLoadError(error)
   const importError = isLazyImportError(error)
-  const [reloadStatus, setReloadStatus] = useState<'idle' | 'waiting' | 'timed_out'>('idle')
+  const [reloadStatus, setReloadStatus] = useState<SafeReloadStatus>(() => getSafeReloadStatus())
+
+  useEffect(() => {
+    setReloadStatus(getSafeReloadStatus())
+    return subscribeSafeReloadStatus(setReloadStatus)
+  }, [])
 
   const handleSafeReload = async () => {
     setReloadStatus('waiting')

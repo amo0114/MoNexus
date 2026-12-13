@@ -105,4 +105,66 @@ describe('AuthRefreshUncertainBanner', () => {
       returnToUserId: 808,
     })
   })
+
+  it('does not auto-dismiss a null-attemptId uncertain banner using a historical lastCompletedRefreshAttemptId, and never downgrades an exact attemptId to null', () => {
+    const token0 = createToken(909, 'sess-hist', 't0')
+    const token1 = createToken(909, 'sess-hist', 't1')
+    const token2 = createToken(909, 'sess-hist', 't2')
+    const epoch = useAuthStore.getState().beginIdentityTransition()
+    useAuthStore.getState().login(
+      { id: 909, email: 'hist@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+      token0,
+      epoch,
+      beginPendingAuthSessionCommit(token0),
+    )
+    const ctx = getAuthSessionContext(useAuthStore.getState())!
+
+    // Session already completed an earlier refresh (`attempt-historical-1`).
+    useAuthStore.getState().setAccessTokenForSession(token1, ctx, 'attempt-historical-1')
+    expect(useAuthStore.getState().lastCompletedRefreshAttemptId).toBe('attempt-historical-1')
+
+    render(
+      <MemoryRouter initialEntries={['/orders']}>
+        <AuthRefreshUncertainBanner />
+      </MemoryRouter>,
+    )
+
+    // A later storage/IndexedDB error raises a null-attemptId uncertain notice (with no pending marker in localStorage).
+    act(() => {
+      notifyAuthRefreshUncertain({ userId: 909, sessionId: 'sess-hist' }, null)
+    })
+    // Historical completion ID MUST NOT dismiss the newly raised banner!
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    // Replaying a recovery event with the old historical attemptId also MUST NOT dismiss it.
+    act(() => {
+      notifyAuthRefreshRecovered({ userId: 909, sessionId: 'sess-hist' }, 'attempt-historical-1')
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    // Only a strictly newer completed refresh attempt dismisses the null-attemptId banner.
+    act(() => {
+      useAuthStore.getState().syncAccessTokenFromStorage(token2, ctx, 'attempt-newer-2')
+    })
+    expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
+
+    // Now verify a null-attemptId event cannot downgrade an existing exact attemptId notice.
+    act(() => {
+      notifyAuthRefreshUncertain({ userId: 909, sessionId: 'sess-hist' }, 'attempt-exact-3')
+      notifyAuthRefreshUncertain({ userId: 909, sessionId: 'sess-hist' }, null)
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    // A different completion attemptId must NOT dismiss the exact-attempt notice.
+    act(() => {
+      notifyAuthRefreshRecovered({ userId: 909, sessionId: 'sess-hist' }, 'attempt-unrelated-99')
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    // Completing the exact matching attemptId dismisses it cleanly.
+    act(() => {
+      notifyAuthRefreshRecovered({ userId: 909, sessionId: 'sess-hist' }, 'attempt-exact-3')
+    })
+    expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
+  })
 })

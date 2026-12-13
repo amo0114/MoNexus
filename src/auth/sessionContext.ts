@@ -27,6 +27,58 @@ export class AuthSessionChangedError extends Error {
   }
 }
 
+const BASE64URL_SEGMENT_PATTERN = /^[A-Za-z0-9_-]+$/
+
+function decodeBase64UrlJsonObject(segment: string): Record<string, unknown> | null {
+  if (!BASE64URL_SEGMENT_PATTERN.test(segment) || segment.length % 4 === 1) {
+    return null
+  }
+  try {
+    const normalized = segment.replace(/-/g, '+').replace(/_/g, '/')
+    const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=')
+    const binary = atob(padded)
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(
+      Uint8Array.from(binary, (character) => character.charCodeAt(0)),
+    )
+    const parsed: unknown = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
+    }
+    return parsed as Record<string, unknown>
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Validates that a refresh-response JWT has three non-empty, structurally valid
+ * base64url segments, a JSON-object header (rejecting `alg: "none"` or empty
+ * `alg` when present), and a JSON-object payload. Does not require the server
+ * signing key in the browser.
+ */
+export function isStructurallyValidJwt(token: string | null | undefined): boolean {
+  if (typeof token !== 'string') return false
+  const parts = token.split('.')
+  if (parts.length !== 3) return false
+  const [headerSeg, payloadSeg, signatureSeg] = parts
+  if (!headerSeg || !payloadSeg || !signatureSeg) return false
+  if (!BASE64URL_SEGMENT_PATTERN.test(signatureSeg) || signatureSeg.length % 4 === 1) {
+    return false
+  }
+  const header = decodeBase64UrlJsonObject(headerSeg)
+  if (!header) return false
+  if ('alg' in header) {
+    if (
+      typeof header.alg !== 'string'
+      || header.alg.trim().length === 0
+      || header.alg.toLowerCase() === 'none'
+    ) {
+      return false
+    }
+  }
+  return decodeBase64UrlJsonObject(payloadSeg) !== null
+}
+
 export function readAccessTokenIdentity(token: string | null | undefined): AccessTokenIdentity | null {
   if (!token) return null
 

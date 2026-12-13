@@ -20,7 +20,7 @@ function createAccessToken(userId: number, sessionId: string, expirationOffsetSe
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/g, '')
-  return `header.${encodedPayload}.signature`
+  return `eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.${encodedPayload}.c2lnbmF0dXJl`
 }
 
 const userA = {

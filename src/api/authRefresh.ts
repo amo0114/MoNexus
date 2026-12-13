@@ -25,6 +25,7 @@ import {
   AuthSessionChangedError,
   getAuthSessionContext,
   hasUnexpiredAccessToken,
+  isStructurallyValidJwt,
   matchesAuthSessionContext,
   readAccessTokenIdentity,
   readPersistedAuthIdentity,
@@ -163,7 +164,116 @@ function isRateLimitRefreshError(error: unknown): boolean {
 
 function isServerSessionChangedError(error: unknown): boolean {
   if (!axios.isAxiosError(error)) return false
-  return error.response?.data?.error?.code === 'SESSION_CHANGED'
+  return error.response?.status === 409 && error.response?.data?.error?.code === 'SESSION_CHANGED'
+}
+
+type AuthoritativeRefreshPrecheck =
+  | { status: 'proceed'; persistedAuth: PersistedAuthSnapshot }
+  | {
+      status: 'adopt_token'
+      token: string
+      lastCompletedRefreshAttemptId: string | null
+      alreadyInStore: boolean
+    }
+  | { status: 'session_changed'; invalidateLocalTab: boolean }
+  | { status: 'storage_unreadable' }
+  | { status: 'reload_blocked' }
+
+function inspectAuthoritativeStateBeforePost(
+  staleToken: string,
+  context: AuthSessionContext,
+  crossTabLockActive: boolean,
+): AuthoritativeRefreshPrecheck {
+  if (!isCurrentAuthSession(context)) {
+    return { status: 'session_changed', invalidateLocalTab: false }
+  }
+  if (hasConflictingPendingSessionCommit(context)) {
+    return { status: 'session_changed', invalidateLocalTab: true }
+  }
+
+  const persistedAuth = readPersistedAuthSnapshot()
+  if (!persistedAuth.available) {
+    return { status: 'storage_unreadable' }
+  }
+  if (!persistedIdentityMatches(persistedAuth, context)) {
+    return { status: 'session_changed', invalidateLocalTab: true }
+  }
+
+  const newerSameSessionToken = persistedAuth.accessToken
+  if (
+    newerSameSessionToken
+    && newerSameSessionToken !== staleToken
+    && accessTokenMatchesSession(newerSameSessionToken, context)
+    && hasUnexpiredAccessToken(newerSameSessionToken)
+  ) {
+    if (useAuthStore.getState().accessToken === newerSameSessionToken) {
+      return {
+        status: 'adopt_token',
+        token: newerSameSessionToken,
+        lastCompletedRefreshAttemptId: persistedAuth.lastCompletedRefreshAttemptId,
+        alreadyInStore: true,
+      }
+    }
+
+    const hasVerifiableCompletionProof =
+      persistedAuth.lastCompletedRefreshAttemptId !== null
+      && persistedAuth.lastCompletedRefreshAttemptId !== useAuthStore.getState().lastCompletedRefreshAttemptId
+
+    if (!crossTabLockActive && !hasVerifiableCompletionProof) {
+      // Without a browser-wide lock or verifiable completion proof, do not
+      // adopt an unverified token or race its single-use refresh cookie.
+      return { status: 'session_changed', invalidateLocalTab: true }
+    }
+
+    return {
+      status: 'adopt_token',
+      token: newerSameSessionToken,
+      lastCompletedRefreshAttemptId: persistedAuth.lastCompletedRefreshAttemptId,
+      alreadyInStore: false,
+    }
+  }
+
+  if (isAutoRefreshBlockedForReload()) {
+    return { status: 'reload_blocked' }
+  }
+
+  return { status: 'proceed', persistedAuth }
+}
+
+function finalizeNonProceedPrecheck(
+  check: Exclude<AuthoritativeRefreshPrecheck, { status: 'proceed' }>,
+  context: AuthSessionContext,
+  identity: { userId: number; sessionId: string },
+): string {
+  if (check.status === 'adopt_token') {
+    if (check.alreadyInStore) {
+      return check.token
+    }
+    if (
+      !useAuthStore.getState().syncAccessTokenFromStorage(
+        check.token,
+        context,
+        check.lastCompletedRefreshAttemptId,
+      )
+    ) {
+      throw new AuthSessionChangedError()
+    }
+    if (check.lastCompletedRefreshAttemptId) {
+      notifyAuthRefreshRecovered(identity, check.lastCompletedRefreshAttemptId)
+    }
+    return check.token
+  }
+  if (check.status === 'session_changed') {
+    if (check.invalidateLocalTab) {
+      useAuthStore.getState().invalidateLocalSessionFromAnotherTab()
+    }
+    throw new AuthSessionChangedError()
+  }
+  if (check.status === 'storage_unreadable') {
+    notifyAuthRefreshUncertain(identity)
+    throw new AuthRefreshUncertainError(identity)
+  }
+  throw new Error('Page reload in progress')
 }
 
 function verifyTokenPersisted(
@@ -185,7 +295,7 @@ async function refreshWithinCookieLock(
   return withAuthCookieMutationLock(async () => {
     if (!isCurrentAuthSession(context)) throw new AuthSessionChangedError()
 
-    const persistedAuth = assertPersistedIdentityMatches(context)
+    let persistedAuth = assertPersistedIdentityMatches(context)
     const identity = { userId: context.userId, sessionId: context.sessionId }
 
     const crossTabLockActive = supportsCrossTabAuthLock()
@@ -198,53 +308,48 @@ async function refreshWithinCookieLock(
       })
     }
 
-    const newerSameSessionToken = persistedAuth.accessToken
-    if (
-      newerSameSessionToken
-      && newerSameSessionToken !== staleToken
-      && accessTokenMatchesSession(newerSameSessionToken, context)
-      && hasUnexpiredAccessToken(newerSameSessionToken)
-    ) {
-      if (useAuthStore.getState().accessToken === newerSameSessionToken) {
-        // Another request in this tab already rotated this same session.
-        return newerSameSessionToken
-      }
-
-      const hasVerifiableCompletionProof =
-        persistedAuth.lastCompletedRefreshAttemptId !== null
-        && persistedAuth.lastCompletedRefreshAttemptId !== useAuthStore.getState().lastCompletedRefreshAttemptId
-
-      if (!crossTabLockActive && !hasVerifiableCompletionProof) {
-        // Without a browser-wide lock or verifiable completion proof, do not
-        // adopt an unverified token or race its single-use refresh cookie.
-        useAuthStore.getState().invalidateLocalSessionFromAnotherTab()
-        throw new AuthSessionChangedError()
-      }
-
-      if (
-        !useAuthStore.getState().syncAccessTokenFromStorage(
-          newerSameSessionToken,
-          context,
-          persistedAuth.lastCompletedRefreshAttemptId,
-        )
-      ) {
-        throw new AuthSessionChangedError()
-      }
-      if (persistedAuth.lastCompletedRefreshAttemptId) {
-        notifyAuthRefreshRecovered(identity, persistedAuth.lastCompletedRefreshAttemptId)
-      }
-      return newerSameSessionToken
+    // Re-read authoritative shared state AFTER any async IndexedDB reconciliation.
+    const preClaimCheck = inspectAuthoritativeStateBeforePost(staleToken, context, crossTabLockActive)
+    if (preClaimCheck.status !== 'proceed') {
+      return finalizeNonProceedPrecheck(preClaimCheck, context, identity)
     }
+    persistedAuth = preClaimCheck.persistedAuth
 
-    if (isAutoRefreshBlockedForReload()) {
-      throw new Error('Page reload in progress')
-    }
-
+    let postClaimCheck: AuthoritativeRefreshPrecheck = preClaimCheck
     const claim = await claimPendingAuthRefresh(identity, {
       crossTabLockActive,
       lastCompletedAttemptId: persistedAuth.lastCompletedRefreshAttemptId,
+      beforeCommitMirror: () => {
+        postClaimCheck = inspectAuthoritativeStateBeforePost(staleToken, context, crossTabLockActive)
+        return postClaimCheck.status === 'proceed'
+      },
     })
     if (!claim.ok) {
+      if (claim.reason === 'aborted_before_commit' && postClaimCheck.status !== 'proceed') {
+        return finalizeNonProceedPrecheck(postClaimCheck, context, identity)
+      }
+      // If async IndexedDB coordination returned an existing claim while a
+      // sibling tab already replaced identity or completed this same-session
+      // refresh, reconcile/adopt the fresh authoritative state instead of
+      // falsely surfacing an uncertain prompt for a stale snapshot.
+      if (!crossTabLockActive) {
+        const afterFailedClaim = inspectAuthoritativeStateBeforePost(staleToken, context, crossTabLockActive)
+        if (afterFailedClaim.status === 'adopt_token') {
+          if (afterFailedClaim.lastCompletedRefreshAttemptId) {
+            await reconcileCompletedPendingAuthRefresh(identity, afterFailedClaim.lastCompletedRefreshAttemptId, {
+              crossTabLockActive,
+            })
+            const rechecked = inspectAuthoritativeStateBeforePost(staleToken, context, crossTabLockActive)
+            if (rechecked.status !== 'proceed') {
+              return finalizeNonProceedPrecheck(rechecked, context, identity)
+            }
+          }
+          return finalizeNonProceedPrecheck(afterFailedClaim, context, identity)
+        }
+        if (afterFailedClaim.status === 'session_changed') {
+          return finalizeNonProceedPrecheck(afterFailedClaim, context, identity)
+        }
+      }
       const existingAttemptId = claim.existing?.attemptId ?? null
       notifyAuthRefreshUncertain(identity, existingAttemptId)
       throw new AuthRefreshUncertainError(identity, undefined, existingAttemptId)
@@ -312,6 +417,7 @@ async function refreshWithinCookieLock(
     const parsedIdentity = readAccessTokenIdentity(nextAccessToken)
     if (
       !nextAccessToken
+      || !isStructurallyValidJwt(nextAccessToken)
       || !parsedIdentity
       || parsedIdentity.userId !== context.userId
       || parsedIdentity.sessionId !== context.sessionId
@@ -319,8 +425,8 @@ async function refreshWithinCookieLock(
       || !Number.isFinite(parsedIdentity.expiresAt)
       || !hasUnexpiredAccessToken(nextAccessToken)
     ) {
-      // HTTP 200 with missing, malformed, mismatched, missing-exp, or already-expired
-      // token: server may have rotated the cookie. Never clear the pending guard.
+      // HTTP 200 with missing, structurally malformed, mismatched, missing-exp,
+      // or already-expired token: server may have rotated the cookie. Never clear the pending guard.
       markAuthRefreshUncertain(attempt, { skipIndexedDb })
       notifyAuthRefreshUncertain(identity, attempt.attemptId)
       throw new AuthRefreshUncertainError(identity, undefined, attempt.attemptId)

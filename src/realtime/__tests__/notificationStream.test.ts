@@ -744,4 +744,59 @@ describe('NotificationStream (SPEC-NOTIFY-RT-001 / CHK-FE-004/014)', () => {
     expect(stream.getState()).toBe('healthy')
     stream.stop()
   })
+
+  it('keeps genuine HTTP 403 permanently blocked even if markRefreshUncertain runs afterward, and preserves deferred reconnect across hidden uncertain recovery', async () => {
+    // 1) Genuine 403 -> markRefreshUncertain -> onAccessTokenChanged / setVisible must stay permanently blocked.
+    const log403 = makeLog()
+    const stream403 = makeStream(log403)
+    const fetch403 = vi.fn(async () => jsonResponse(403))
+    vi.stubGlobal('fetch', fetch403)
+
+    stream403.start(1, 'forbidden-token')
+    await new Promise((r) => setTimeout(r, 60))
+    expect(stream403.getState()).toBe('auth_blocked')
+
+    stream403.markRefreshUncertain({ visible: true })
+    stream403.onAccessTokenChanged('fresh-token-after-403')
+    stream403.setVisible(true, 'fresh-token-after-403')
+    await flushMicrotasks()
+    expect(fetch403).toHaveBeenCalledTimes(1)
+    expect(stream403.getState()).toBe('auth_blocked')
+    stream403.stop()
+
+    // 2) Hidden -> uncertain -> sibling syncs fresh token while STILL hidden -> later setVisible(true, sameToken) reconnects!
+    const logHidden = makeLog()
+    const streamHidden = makeStream(logHidden)
+    const liveConn = controlledReaderResponse()
+    let calls = 0
+    const fetchHidden = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1
+      if (calls === 1) return jsonResponse(401)
+      const headers = (init?.headers as Record<string, string>) ?? {}
+      expect(headers.Authorization).toBe('Bearer hidden-recovered-token')
+      return liveConn.response
+    })
+    vi.stubGlobal('fetch', fetchHidden)
+
+    streamHidden.setVisible(false)
+    streamHidden.start(1, 'stale-token')
+    await flushMicrotasks()
+    streamHidden.markRefreshUncertain()
+    expect(streamHidden.getState()).toBe('auth_blocked')
+
+    // Sibling tab finishes while this tab is still hidden: defer reconnect until visible.
+    streamHidden.onAccessTokenChanged('hidden-recovered-token')
+    await flushMicrotasks()
+    expect(fetchHidden).toHaveBeenCalledTimes(1)
+    expect(streamHidden.getState()).toBe('auth_blocked')
+
+    // Now tab returns to foreground with the already-synced token -> MUST reconnect!
+    streamHidden.setVisible(true, 'hidden-recovered-token')
+    await flushMicrotasks()
+    liveConn.enqueue('event: stream.ready\ndata: {}\n\n')
+    await flushMicrotasks()
+    expect(fetchHidden).toHaveBeenCalledTimes(2)
+    expect(streamHidden.getState()).toBe('healthy')
+    streamHidden.stop()
+  })
 })

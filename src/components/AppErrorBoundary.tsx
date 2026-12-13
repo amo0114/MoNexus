@@ -2,7 +2,13 @@ import React, { Component, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { captureException } from '../lib/errorReporter'
 import { dismissBootLoader } from '../lib/bootLoader'
-import { SAFE_RELOAD_TIMEOUT_MESSAGE, safeReloadPage } from '../lib/chunkRecovery'
+import {
+  getSafeReloadStatus,
+  SAFE_RELOAD_TIMEOUT_MESSAGE,
+  safeReloadPage,
+  subscribeSafeReloadStatus,
+  type SafeReloadStatus,
+} from '../lib/chunkRecovery'
 import StatusPage from './ui/StatusPage'
 
 interface Props {
@@ -11,17 +17,34 @@ interface Props {
 
 interface State {
   hasError: boolean
-  reloadStatus: 'idle' | 'waiting' | 'timed_out'
+  reloadStatus: SafeReloadStatus
 }
 
 export class AppErrorBoundary extends Component<Props, State> {
+  private unsubscribeReloadStatus: (() => void) | null = null
+
   constructor(props: Props) {
     super(props)
-    this.state = { hasError: false, reloadStatus: 'idle' }
+    this.state = { hasError: false, reloadStatus: getSafeReloadStatus() }
   }
 
   static getDerivedStateFromError(_: Error): Partial<State> {
-    return { hasError: true }
+    return { hasError: true, reloadStatus: getSafeReloadStatus() }
+  }
+
+  componentDidMount() {
+    this.unsubscribeReloadStatus = subscribeSafeReloadStatus((reloadStatus) => {
+      this.setState({ reloadStatus })
+    })
+    const currentStatus = getSafeReloadStatus()
+    if (currentStatus !== this.state.reloadStatus) {
+      this.setState({ reloadStatus: currentStatus })
+    }
+  }
+
+  componentWillUnmount() {
+    this.unsubscribeReloadStatus?.()
+    this.unsubscribeReloadStatus = null
   }
 
   componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {

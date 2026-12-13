@@ -38,19 +38,30 @@
    - `AuthRefreshUncertainBanner` 绑定 `returnToUserId`，`LoginPage` 仅在同账号登录成功时回跳受保护地址，换号回到 `/`（P2-5）；
    - `authStore.test.ts` 构造明确不同的 JWT 载荷并先断言 `tokenA0 !== tokenA1`。
 
+## 独立审查第二轮修复（针对 `af995694` 的 4 P1 + 3 P2）
+
+1. **身份替换严格尝试级 CAS 清理（F1 / P1）**：`src/auth/pendingAuthRefresh.ts` 与 `src/stores/authStore.ts` 移除空捕获清理分支与基于时间戳的 IndexedDB 兜底删除；仅在持有替换前精确捕获的 `{ userId, sessionId, attemptId }` 三元组且 `monexus-auth` 仍属于新身份时清理旧标记。补充 A→B→C 空捕获及同毫秒不同尝试回归测试，断言 `localStorage` 与 `IndexedDB` 均保留新会话认领。
+2. **无 Web Locks 异步 IndexedDB 对账/认领后重新核验权威状态（F2 / P1）**：`src/auth/pendingAuthRefresh.ts` 为 `claimPendingAuthRefresh` / `claimInIndexedDb` 增加同步 `beforeCommitMirror` 守卫（在写入 IndexedDB 前与写入单一共享 `localStorage` 镜像前均复核），`src/api/authRefresh.ts` 抽出 `inspectAuthoritativeStateBeforePost` 在对账后、认领前、落盘镜像前复核当前会话、pending session commit、重载阻断、持久化身份与同会话新凭证——若他签已完成同会话刷新则释放未发送认领并复用新凭证，若身份已切换则中止且不覆盖新会话 `localStorage` 标记。补充可控延迟 IndexedDB 并发回归测试。
+3. **refresh 200 响应独立三段 JWT 结构校验（F3 / P1）**：`src/auth/sessionContext.ts` 新增 `isStructurallyValidJwt()`（校验三段非空、合法 base64url 语法、可解码 JSON 对象头部且拒绝 `alg: "none"`/空 `alg`、合法 JSON 对象载荷），`src/api/authRefresh.ts` 在接受 refresh 200 前强制校验；补充空头、空签名、非 JSON 头、数组头、`alg: "none"`、非法字符签名回归测试，均保留 `uncertain` 且后续 POST 总数保持为 1。
+4. **`SESSION_CHANGED` 限定 HTTP 409（F4 / P1）**：`src/api/authRefresh.ts` 收紧 `isServerSessionChangedError()` 必须同时满足 `status === 409` 与 `error.code === 'SESSION_CHANGED'`；补充 503 携带 `SESSION_CHANGED` 时保留登录态、标记 `uncertain` 并阻断重试的回归测试。
+5. **通知流 403 终局与刷新不确定互斥及回前台恢复（F5 / P2）**：`src/realtime/notificationStream.ts` 将阻塞原因建模为互斥的 `authBlockReason: 'forbidden' | 'refresh_uncertain' | null`，`markRefreshUncertain({ visible: true })` 绝不覆盖已有 403 终局拦截并在前台场景解除 `paused`，隐藏态收到新凭证时保留 `refresh_uncertain` 与 `pendingReconnectOnResume` 直至真正进入 `enterConnecting()`；`src/components/NotificationRealtimeBridge.tsx` 回前台不确定分支传 `{ visible: true }`。补充隐藏→回前台→他签认领→他签完成及 403→uncertain→新凭证两条组合回归。
+6. **自动 `vite:preloadError` 等锁与超时状态共享至错误边界（F6 / P2）**：`src/lib/chunkRecovery.ts` 新增可订阅的 `getSafeReloadStatus()` / `subscribeSafeReloadStatus()`，`installChunkRecovery()` 返回卸载函数并共享自动恢复状态；`RouteErrorBoundary.tsx` 与 `AppErrorBoundary.tsx` 订阅共享状态，在自动预加载恢复等待与超时后无需点击即可即时展示提示与按钮状态。补充真实 `vite:preloadError` 事件驱动组件测试。
+7. **重登提示横幅历史完成编号防误消隐与 `attemptId` 透传（F7 / P2）**：`src/App.tsx` 透传 `err.attemptId`；`src/components/AuthRefreshUncertainBanner.tsx` 记录提示触发时的 `baselineCompletedAttemptId`，无 `attemptId` 的提示仅在出现严格更新的完成编号（或切号/退出）时消隐，且禁止空 `attemptId` 覆盖已有精确 `attemptId` 提示。补充已有历史完成编号后的存储异常组件测试。
+
 ## 已执行验证
 
-均在 Node `v22.23.1` / npm `10.9.8`（`node scripts/check-runtime.mjs` 退出码 `0`）下执行：
+均在 Node `v22.23.1` / npm `10.9.8`（`node scripts/check-runtime.mjs` 退出码 `0`）下针对本分支最终代码执行：
 
 | 命令 | 结果 |
 |---|---|
 | `npm run test:architecture` | 退出码 `0`（22/22） |
 | `npm run check:architecture` | 退出码 `0` |
-| `npm test` | 退出码 `0`（290/290 文件，含新增 `AuthRefreshUncertainBanner.test.tsx` 及全部 R1 回归用例） |
+| `npm test` | 退出码 `0`（290/290 文件，2437/2437 用例，含全部 R1 与 R2 新增回归用例） |
 | `npm run build` | 退出码 `0` |
 | `git diff --check` | 退出码 `0` |
+| `git diff --exit-code develop -- server/ nginx.conf Dockerfile docker-compose.yml docker-compose.prod.yml .github/ package.json package-lock.json` | 退出码 `0`（零差异） |
 | `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/__tests__/auth-sessions.test.ts` | 退出码 `0`（22/22，D4 回归全绿，后端零改动） |
-| `npm run e2e -- --workers=1 e2e/auth-session.spec.ts e2e/m3-identity-security-hardening.spec.ts e2e/announcements.spec.ts` | 退出码 `0`（13/13，含升级后的隔离 Cookie 双设备故障复现与实际重登按钮恢复） |
+| `npm run e2e -- --workers=1 e2e/auth-session.spec.ts e2e/m3-identity-security-hardening.spec.ts e2e/announcements.spec.ts` | 退出码 `0`（13/13，含隔离 Cookie 双设备故障复现与实际重登按钮恢复） |
 | `npm run e2e -- --config playwright.auth-session-completion.config.ts` | 退出码 `0`（2/2） |
 
 ## 未执行项与后续建议
