@@ -9,13 +9,24 @@ import {
   markAsLazyImportError,
   markChunkLoadSucceeded,
   recoverFromPreloadError,
+  safeReloadPage,
 } from './chunkRecovery'
+import {
+  isAutoRefreshBlockedForReload,
+  withAuthCookieMutationLock,
+} from '../api/authCookieLock'
+import {
+  beginPendingAuthRefresh,
+  readPendingAuthRefresh,
+} from '../auth/pendingAuthRefresh'
 
 beforeEach(() => {
   window.sessionStorage.clear()
+  window.localStorage.clear()
   _resetChunkRecoveryTestState()
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   _resetChunkRecoveryTestState()
 })
@@ -136,4 +147,50 @@ it('lazyRoute clears recovery marker on valid resolved module and wraps primitiv
   }
   expect(captured).toBeInstanceOf(LazyImportError)
   expect(isLazyImportError(captured)).toBe(true)
+})
+
+it('delays reload while an auth cookie mutation is in flight, blocks new auto-refresh, and deduplicates repeat preload errors', async () => {
+  let finishRefresh!: () => void
+  const refreshGate = new Promise<void>((resolve) => { finishRefresh = resolve })
+  const inFlightRefresh = withAuthCookieMutationLock(
+    () => refreshGate,
+    { kind: 'refresh' },
+  )
+
+  const reload = vi.fn()
+  expect(recoverFromPreloadError(preloadEvent(MISSING_CHUNK()), reload, 1_000_000, { online: true })).toBe(true)
+  // Duplicate preload error while waiting must be ignored.
+  expect(recoverFromPreloadError(preloadEvent(MISSING_CHUNK()), reload, 1_000_050, { online: true })).toBe(false)
+  expect(reload).not.toHaveBeenCalled()
+  expect(isAutoRefreshBlockedForReload()).toBe(true)
+
+  finishRefresh()
+  await inFlightRefresh
+  await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+})
+
+it('persists uncertain protection and skips forced reload if waiting for cookie mutation times out', async () => {
+  vi.useFakeTimers()
+  let finishRefresh!: () => void
+  const refreshGate = new Promise<void>((resolve) => { finishRefresh = resolve })
+  const inFlightRefresh = withAuthCookieMutationLock(
+    () => refreshGate,
+    { kind: 'refresh' },
+  )
+
+  beginPendingAuthRefresh({ userId: 701, sessionId: 'session-stuck-reload' })
+  const reload = vi.fn()
+  const onTimeout = vi.fn()
+
+  const waitResult = safeReloadPage(reload, { timeoutMs: 2_000, onTimeout })
+  await vi.advanceTimersByTimeAsync(2_000)
+  await expect(waitResult).resolves.toBe(false)
+
+  expect(reload).not.toHaveBeenCalled()
+  expect(onTimeout).toHaveBeenCalledTimes(1)
+  expect(readPendingAuthRefresh()?.phase).toBe('uncertain')
+  expect(isAutoRefreshBlockedForReload()).toBe(false)
+
+  finishRefresh()
+  await inFlightRefresh
 })

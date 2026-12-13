@@ -6,6 +6,7 @@ import { getOrderAttentionCount } from '../api/orders'
 import { getUnreadCount as fetchNotificationUnreadCount } from '../api/notifications'
 import { registerIdentityScopedMetadataCleanup, useAuthStore } from './authStore'
 import { getAuthSessionScopeKey, readAccessTokenIdentity } from '../auth/sessionContext'
+import { isAuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning'
 
@@ -217,8 +218,10 @@ let orderAttentionInFlight = false
 let orderAttentionTrailing = false
 let orderAttentionRequestSeq = 0
 let orderAttentionLastFetchAt = 0
-/** 通知未读刷新的请求代次：A 的慢响应不得写入 B 的界面（PR-3 复审）。 */
+/** 通知未读刷新的单飞/代际状态：按会话作用域单飞，A 的在途请求不阻塞 B。 */
 let notificationUnreadRequestSeq = 0
+let notificationUnreadInFlightScope: string | null = null
+let notificationUnreadTrailingScope: string | null = null
 
 /**
  * SPEC-CATALOG-VIS-001 §3.5（P1-B 复审阻塞项）：registry 请求的代数哨兵。
@@ -324,6 +327,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     orderAttentionInFlight = true
     const seq = ++orderAttentionRequestSeq
     const userId = useAuthStore.getState().user!.id
+    let skipTrailingForAuthFailure = false
     try {
       const count = await getOrderAttentionCount()
       orderAttentionLastFetchAt = Date.now()
@@ -332,10 +336,20 @@ export const useAppStore = create<AppState>()((set, get) => ({
       if (seq === orderAttentionRequestSeq && useAuthStore.getState().user?.id === userId) {
         set({ orderAttentionCount: Math.max(0, count) })
       }
-    } catch {
+    } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (
+        (status === 401 || isAuthRefreshUncertainError(err))
+        && useAuthStore.getState().user?.id === userId
+      ) {
+        skipTrailingForAuthFailure = true
+      }
       // 静默：角标失败不打扰主流程
     } finally {
       orderAttentionInFlight = false
+      if (skipTrailingForAuthFailure && useAuthStore.getState().user?.id === userId) {
+        orderAttentionTrailing = false
+      }
       if (orderAttentionTrailing) {
         orderAttentionTrailing = false
         // 在途期间的失效事件合并成一次补拉，保证不漏最新状态。
@@ -519,20 +533,32 @@ export const useAppStore = create<AppState>()((set, get) => ({
       if (isCurrentRequest()) {
         set({ registryStatus: 'error' })
       }
-      console.error('Failed to load config registry:', err)
+      const message = err instanceof Error ? err.message : 'unknown error'
+      console.error('Failed to load config registry:', message)
     }
   },
 
   refreshNotificationUnread: async () => {
-    // PR-3 复审：与订单角标同等级的「用户 ID + 请求序号」代际保护——
-    // A 的慢响应绝不写入 B 的界面；登出立即清零并作废在途响应。
-    if (!useAuthStore.getState().user) {
+    // PR-3 复审 + 会话作用域单飞：同一会话并发合并为单飞+最多一次 trailing，
+    // 切换用户时允许新用户立即发出请求，A 的慢响应绝不写入 B 的界面。
+    const authState = useAuthStore.getState()
+    if (!authState.user) {
       notificationUnreadRequestSeq++
+      notificationUnreadInFlightScope = null
+      notificationUnreadTrailingScope = null
       set({ notificationUnreadCount: 0, notificationUnreadStatus: 'unknown' })
       return
     }
+    const scope = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
+    if (notificationUnreadInFlightScope === scope) {
+      notificationUnreadTrailingScope = scope
+      return
+    }
+
+    notificationUnreadInFlightScope = scope
     const seq = ++notificationUnreadRequestSeq
-    const userId = useAuthStore.getState().user!.id
+    const userId = authState.user.id
+    let skipTrailingForAuthFailure = false
     try {
       const count = await fetchNotificationUnreadCount()
       if (seq === notificationUnreadRequestSeq && useAuthStore.getState().user?.id === userId) {
@@ -541,12 +567,32 @@ export const useAppStore = create<AppState>()((set, get) => ({
     } catch (err) {
       // Feature flag off (404) or network: keep last known count quietly.
       const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 401 || isAuthRefreshUncertainError(err)) {
+        skipTrailingForAuthFailure = true
+      }
       if (
         (status === 404 || status === 401)
         && seq === notificationUnreadRequestSeq
         && useAuthStore.getState().user?.id === userId
       ) {
         set({ notificationUnreadCount: 0, notificationUnreadStatus: 'known' })
+      }
+    } finally {
+      if (notificationUnreadInFlightScope === scope) {
+        notificationUnreadInFlightScope = null
+      }
+      if (skipTrailingForAuthFailure && notificationUnreadTrailingScope === scope) {
+        notificationUnreadTrailingScope = null
+      }
+      if (notificationUnreadTrailingScope === scope) {
+        notificationUnreadTrailingScope = null
+        const latestAuth = useAuthStore.getState()
+        const latestScope = latestAuth.user
+          ? (getAuthSessionScopeKey(latestAuth) ?? `user:${latestAuth.user.id}`)
+          : null
+        if (latestScope === scope) {
+          void get().refreshNotificationUnread()
+        }
       }
     }
   },
@@ -571,6 +617,8 @@ useAuthStore.subscribe((authState) => {
   orderAttentionTrailing = false
   orderAttentionLastFetchAt = 0
   notificationUnreadRequestSeq++
+  notificationUnreadInFlightScope = null
+  notificationUnreadTrailingScope = null
   useAppStore.setState((state) => ({
     orderAttentionCount: authState.user ? -1 : 0,
     notificationUnreadCount: 0,

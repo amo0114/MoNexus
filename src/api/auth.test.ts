@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import api from './client'
-import { changePassword, loginWithPassword, logoutCurrentSession } from './auth'
+import { changePassword, confirmMfaEnrollment, finalizePendingAuthSession, loginWithPassword, logoutCurrentSession } from './auth'
 import { AuthSessionChangedError, getAuthSessionContext } from '../auth/sessionContext'
 import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
+import {
+  beginPendingAuthRefresh,
+  markAuthRefreshUncertain,
+  readPendingAuthRefresh,
+} from '../auth/pendingAuthRefresh'
 import { useAuthStore } from '../stores/authStore'
 
 function createAccessToken(userId: number, sessionId: string): string {
@@ -188,5 +193,73 @@ describe('changePassword & logoutCurrentSession cross-tab safety', () => {
     await expect(logoutCurrentSession(ctxA)).rejects.toBeInstanceOf(AuthSessionChangedError)
     expect(post).not.toHaveBeenCalled()
     expect(useAuthStore.getState().user).toMatchObject(userB)
+  })
+
+  it('preserves old uncertain refresh guard during failed login, 202 MFA challenge, and unfinalized MFA enrollment, clearing only on final commit', async () => {
+    establishSession(userA, 'session-old-uncertain')
+    const uncertain = markAuthRefreshUncertain(
+      beginPendingAuthRefresh({ userId: userA.id, sessionId: 'session-old-uncertain' })!,
+    )!
+    expect(readPendingAuthRefresh()?.attemptId).toBe(uncertain.attemptId)
+
+    // 1. Failed login does not clear the guard.
+    vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('wrong password'))
+    await expect(loginWithPassword(
+      { email: userA.email, password: 'bad' },
+      useAuthStore.getState().authEpoch,
+      async () => {},
+    )).rejects.toThrow('wrong password')
+    expect(readPendingAuthRefresh()?.attemptId).toBe(uncertain.attemptId)
+
+    // 2. 202 MFA challenge does not clear the guard.
+    vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: { status: 'mfa_required', challengeId: 'ch-1', expiresAt: new Date(Date.now() + 60_000).toISOString() },
+    } as never)
+    await loginWithPassword(
+      { email: userA.email, password: 'ok' },
+      useAuthStore.getState().authEpoch,
+      async () => {},
+    )
+    expect(readPendingAuthRefresh()?.attemptId).toBe(uncertain.attemptId)
+
+    // 3. confirmMfaEnrollment waiting for recovery-code confirmation does not clear the guard yet.
+    const newToken = createAccessToken(userA.id, 'session-new-mfa')
+    vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: { user: userA, accessToken: newToken, recoveryCodes: ['rc-1'] },
+    } as never)
+    let commitProof: ReturnType<typeof beginPendingAuthSessionCommit> | null = null
+    await confirmMfaEnrollment(
+      { challengeId: 'ch-1', code: '123456' },
+      useAuthStore.getState().authEpoch,
+      (_result, proof) => { commitProof = proof },
+    )
+    expect(readPendingAuthRefresh()?.attemptId).toBe(uncertain.attemptId)
+
+    // 4. Finalizing the MFA session clears the replaced session's uncertain guard.
+    await finalizePendingAuthSession(
+      newToken,
+      useAuthStore.getState().authEpoch,
+      commitProof!,
+      async () => {},
+    )
+    expect(readPendingAuthRefresh()).toBeNull()
+  })
+
+  it('clears the current session refresh guard on successful logout and changePassword', async () => {
+    establishSession(userA, 'session-logout-clear')
+    const ctx = getAuthSessionContext(useAuthStore.getState())!
+    markAuthRefreshUncertain(beginPendingAuthRefresh({ userId: userA.id, sessionId: 'session-logout-clear' })!)
+    vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { ok: true } } as never)
+
+    await logoutCurrentSession(ctx)
+    expect(readPendingAuthRefresh()).toBeNull()
+
+    establishSession(userA, 'session-pwd-clear')
+    const pwdCtx = getAuthSessionContext(useAuthStore.getState())!
+    markAuthRefreshUncertain(beginPendingAuthRefresh({ userId: userA.id, sessionId: 'session-pwd-clear' })!)
+    vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { message: 'ok' } } as never)
+
+    await changePassword({ currentPassword: 'old', newPassword: 'Fresh#Password-2026' }, pwdCtx)
+    expect(readPendingAuthRefresh()).toBeNull()
   })
 })

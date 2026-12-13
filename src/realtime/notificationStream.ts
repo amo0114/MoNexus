@@ -11,6 +11,7 @@
 import { SseParser, type SseFrame } from './sseParser.js'
 import type { RealtimeNotificationData } from './notificationInvalidation.js'
 import type { AuthSessionContext } from '../auth/sessionContext.js'
+import { isAuthRefreshUncertainError } from '../auth/pendingAuthRefresh.js'
 
 export type NotificationStreamState = 'idle' | 'connecting' | 'healthy' | 'degraded' | 'polling_only' | 'auth_blocked' | 'logged_out'
 
@@ -36,6 +37,7 @@ export interface NotificationStreamEvents {
 interface RefreshOutcome {
   ok: boolean
   terminal: boolean
+  uncertain: boolean
   token: string | null
 }
 
@@ -52,6 +54,8 @@ export class NotificationStream {
   private token: string | null = null
   private authContext: AuthSessionContext | null = null
   private stopped = false
+  private paused = false
+  private pendingReconnectOnResume = false
   private generation = 0
   private readyGeneration = 0
 
@@ -80,8 +84,53 @@ export class NotificationStream {
 
   /** Abort + reconnect when the access token changes but the user is stable. */
   onAccessTokenChanged(token: string): void {
+    if (
+      token === this.token
+      && !this.pendingReconnectOnResume
+      && (this.state === 'healthy' || this.state === 'connecting')
+    ) {
+      return
+    }
     this.token = token
+    this.authRetryCount = 0
+    if (this.isHidden()) {
+      this.pendingReconnectOnResume = true
+      return
+    }
     if (this.state === 'healthy' || this.state === 'connecting' || this.state === 'degraded') {
+      this.pendingReconnectOnResume = false
+      this.enterConnecting()
+    }
+  }
+
+  /** Pause auth-refresh reconnects while hidden; resume with latest token when visible. */
+  setVisible(visible: boolean, latestToken?: string | null): void {
+    if (!visible) {
+      this.paused = true
+      return
+    }
+
+    this.paused = false
+    if (this.stopped || this.userId === null) return
+
+    const tokenChanged = Boolean(latestToken && latestToken !== this.token)
+    if (tokenChanged && latestToken) {
+      this.token = latestToken
+      this.authRetryCount = 0
+    }
+
+    if (
+      this.state === 'logged_out'
+      || this.state === 'auth_blocked'
+      || this.state === 'polling_only'
+      || this.state === 'idle'
+    ) {
+      this.pendingReconnectOnResume = false
+      return
+    }
+
+    if (tokenChanged || this.pendingReconnectOnResume) {
+      this.pendingReconnectOnResume = false
       this.enterConnecting()
     }
   }
@@ -90,6 +139,8 @@ export class NotificationStream {
   stop(): void {
     this.generation++
     this.stopped = true
+    this.paused = false
+    this.pendingReconnectOnResume = false
     this.userId = null
     this.token = null
     this.authContext = null
@@ -99,6 +150,10 @@ export class NotificationStream {
     this.clearTimers()
     this.abortFetch()
     this.setState('idle')
+  }
+
+  private isHidden(): boolean {
+    return this.paused || (typeof document !== 'undefined' && document.visibilityState === 'hidden')
   }
 
   private enterConnecting(): void {
@@ -195,6 +250,15 @@ export class NotificationStream {
 
     // Non-200: all decisions happen before any SSE bytes.
     if (res.status === 401) {
+      if (this.isHidden()) {
+        this.pendingReconnectOnResume = true
+        this.invalidateConnection()
+        this.clearCalibration()
+        this.clearBackoff()
+        this.setState('degraded')
+        this.startFallback()
+        return
+      }
       const outcome = await this.refreshOnce(token)
       if (!this.isCurrent(generation, controller, token)) return
       if (outcome.ok) {
@@ -207,6 +271,10 @@ export class NotificationStream {
         } else {
           this.enterConnecting()
         }
+      } else if (outcome.uncertain) {
+        this.invalidateConnection()
+        this.clearTimers()
+        this.setState('auth_blocked')
       } else if (outcome.terminal) {
         this.invalidateConnection()
         this.clearTimers()
@@ -339,15 +407,18 @@ export class NotificationStream {
       const token = this.authContext
         ? await refreshAccessToken(staleToken, this.authContext)
         : await refreshAccessToken(staleToken)
-      return { ok: true, terminal: false, token }
-    } catch {
+      return { ok: true, terminal: false, uncertain: false, token }
+    } catch (error) {
+      if (isAuthRefreshUncertainError(error)) {
+        return { ok: false, terminal: false, uncertain: true, token: null }
+      }
       // refreshAccessToken already logs out on terminal errors.
       const { useAuthStore } = await import('../stores/authStore.js')
       const authState = useAuthStore.getState()
       const stillOwnsConnection = authState.isLoggedIn
         && (!this.authContext || (authState.user?.id === this.authContext.userId
           && authState.authEpoch === this.authContext.authEpoch))
-      return { ok: false, terminal: !stillOwnsConnection, token: null }
+      return { ok: false, terminal: !stillOwnsConnection, uncertain: false, token: null }
     }
   }
 
@@ -365,7 +436,7 @@ export class NotificationStream {
     if (this.fallbackTimer) return
     this.fallbackTimer = setTimeout(() => {
       this.fallbackTimer = null
-      if (!this.stopped) this.events.onFallbackTick?.()
+      if (!this.stopped && !this.isHidden()) this.events.onFallbackTick?.()
       this.startFallback()
     }, STREAM_FALLBACK_MS)
   }
@@ -374,7 +445,7 @@ export class NotificationStream {
     if (this.calibrationTimer) return
     this.calibrationTimer = setTimeout(() => {
       this.calibrationTimer = null
-      if (!this.stopped) this.events.onCalibrationTick?.()
+      if (!this.stopped && !this.isHidden()) this.events.onCalibrationTick?.()
       this.startCalibration()
     }, STREAM_CALIBRATION_MS)
   }
@@ -387,7 +458,11 @@ export class NotificationStream {
     this.backoffIndex = Math.min(this.backoffIndex + 1, STREAM_BACKOFF_MS.length - 1)
     this.backoffTimer = setTimeout(() => {
       this.backoffTimer = null
-      if (!this.stopped && (this.state === 'degraded')) {
+      if (!this.stopped && this.state === 'degraded') {
+        if (this.isHidden()) {
+          this.pendingReconnectOnResume = true
+          return
+        }
         this.enterConnecting()
       }
     }, delay)

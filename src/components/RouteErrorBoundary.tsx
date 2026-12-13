@@ -2,7 +2,7 @@ import React, { Component, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, WifiOff } from 'lucide-react'
 import { captureException } from '../lib/errorReporter'
-import { isChunkLoadError, isLazyImportError } from '../lib/chunkRecovery'
+import { isChunkLoadError, isLazyImportError, safeReloadPage } from '../lib/chunkRecovery'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import StatusPage from './ui/StatusPage'
 
@@ -41,7 +41,7 @@ function RouteErrorFallback({
         primaryAction={
           <button
             type="button"
-            onClick={() => window.location.reload()}
+            onClick={() => { void safeReloadPage() }}
             className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
           >
             刷新页面
@@ -76,7 +76,7 @@ function RouteErrorFallback({
         primaryAction={
           <button
             type="button"
-            onClick={() => window.location.reload()}
+            onClick={() => { void safeReloadPage() }}
             className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
           >
             刷新页面

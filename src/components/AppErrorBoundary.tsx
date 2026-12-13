@@ -2,6 +2,7 @@ import React, { Component, type ReactNode } from 'react'
 import { AlertTriangle } from 'lucide-react'
 import { captureException } from '../lib/errorReporter'
 import { dismissBootLoader } from '../lib/bootLoader'
+import { safeReloadPage } from '../lib/chunkRecovery'
 import StatusPage from './ui/StatusPage'
 
 interface Props {
@@ -44,7 +45,7 @@ export class AppErrorBoundary extends Component<Props, State> {
               primaryAction={
                 <button
                   type="button"
-                  onClick={() => window.location.reload()}
+                  onClick={() => { void safeReloadPage() }}
                   className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
                 >
                   刷新页面

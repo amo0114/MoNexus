@@ -130,4 +130,42 @@ describe('authStore identity generations', () => {
     expect(useAuthStore.getState()).toMatchObject({ user: null, accessToken: null, isLoggedIn: false })
     expect(localStorage.getItem('monexus-auth')).toBe(persistedUserB)
   })
+
+  it('prevents stale-tab setUser and updatePoints from downgrading a newer persisted refresh token and resets attemptId on identity switch', () => {
+    const epochA = useAuthStore.getState().beginIdentityTransition()
+    const tokenA0 = createAccessToken(userA.id, 'session-a', 60)
+    const tokenA1 = createAccessToken(userA.id, 'session-a', 60) // same exp to prove attemptId, not exp, guards it
+    expect(commitTestSession(userA, tokenA0, epochA)).toBe(true)
+    const contextA = getAuthSessionContext(useAuthStore.getState())!
+
+    // Another tab rotated the same session and persisted tokenA1 + attemptId.
+    localStorage.setItem('monexus-auth', JSON.stringify({
+      state: {
+        user: userA,
+        isLoggedIn: true,
+        accessToken: tokenA1,
+        sessionId: 'session-a',
+        lastCompletedRefreshAttemptId: 'attempt-from-tab-b',
+      },
+      version: 0,
+    }))
+
+    // Stale tab updates profile and points while still holding tokenA0 in memory.
+    expect(useAuthStore.getState().setUser({ ...userA, nickname: 'Updated' } as never, contextA)).toBe(true)
+    expect(useAuthStore.getState().updatePoints(250, contextA)).toBe(true)
+
+    const persistedAfterProfileUpdates = JSON.parse(localStorage.getItem('monexus-auth')!)
+    expect(persistedAfterProfileUpdates.state.accessToken).toBe(tokenA1)
+    expect(persistedAfterProfileUpdates.state.lastCompletedRefreshAttemptId).toBe('attempt-from-tab-b')
+    expect(persistedAfterProfileUpdates.state.user.points).toBe(250)
+
+    // Explicit refresh commit updates both token and attemptId; identity switch resets attemptId.
+    expect(useAuthStore.getState().setAccessTokenForSession(tokenA1, contextA, 'attempt-local-2')).toBe(true)
+    expect(useAuthStore.getState().lastCompletedRefreshAttemptId).toBe('attempt-local-2')
+
+    const epochB = useAuthStore.getState().beginIdentityTransition()
+    expect(useAuthStore.getState().lastCompletedRefreshAttemptId).toBeNull()
+    expect(commitTestSession(userB, createAccessToken(userB.id, 'session-b'), epochB)).toBe(true)
+    expect(useAuthStore.getState().lastCompletedRefreshAttemptId).toBeNull()
+  })
 })

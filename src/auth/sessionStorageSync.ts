@@ -1,11 +1,18 @@
-import { getAuthSessionContext, readPersistedAuthIdentity } from './sessionContext'
+import {
+  accessTokenMatchesSession,
+  getAuthSessionContext,
+  hasUnexpiredAccessToken,
+  readPersistedAuthIdentity,
+} from './sessionContext'
 import { useAuthStore } from '../stores/authStore'
 import {
   PENDING_AUTH_SESSION_STORAGE_KEY,
   readPendingAuthSessionCommit,
 } from './pendingAuthSession'
+import { PENDING_AUTH_REFRESH_KEY } from './pendingAuthRefresh'
 import {
   isAuthCookieMutationInProgress,
+  supportsCrossTabAuthLock,
   subscribeToAuthCookieMutationCompletion,
 } from '../api/authCookieLock'
 
@@ -40,6 +47,75 @@ function getCurrentPersistedIdentity(): AuthSessionEvent['identity'] {
   }
 }
 
+function readPersistedSameSessionRefreshUpdate(
+  localContext: { userId: number; sessionId: string; authEpoch: number },
+): { accessToken: string; lastCompletedRefreshAttemptId: string | null } | null {
+  try {
+    const rawValue = localStorage.getItem(AUTH_STORAGE_KEY)
+    if (!rawValue) return null
+    const persistedIdentity = readPersistedAuthIdentity(rawValue)
+    if (
+      !persistedIdentity
+      || persistedIdentity.userId !== localContext.userId
+      || persistedIdentity.sessionId !== localContext.sessionId
+    ) {
+      return null
+    }
+    const parsed = JSON.parse(rawValue) as {
+      state?: {
+        accessToken?: unknown
+        lastCompletedRefreshAttemptId?: unknown
+      }
+    }
+    const accessToken = typeof parsed.state?.accessToken === 'string'
+      ? parsed.state.accessToken
+      : null
+    if (
+      !accessToken
+      || !accessTokenMatchesSession(accessToken, localContext)
+      || !hasUnexpiredAccessToken(accessToken)
+    ) {
+      return null
+    }
+    const attemptId = typeof parsed.state?.lastCompletedRefreshAttemptId === 'string'
+      && parsed.state.lastCompletedRefreshAttemptId.length > 0
+      ? parsed.state.lastCompletedRefreshAttemptId
+      : null
+    return { accessToken, lastCompletedRefreshAttemptId: attemptId }
+  } catch {
+    return null
+  }
+}
+
+export function syncSameSessionAccessTokenFromStorage(): boolean {
+  const authState = useAuthStore.getState()
+  const localContext = getAuthSessionContext(authState)
+  if (!localContext) return false
+
+  const pendingCommit = readPendingAuthSessionCommit()
+  if (
+    pendingCommit
+    && (pendingCommit.userId !== localContext.userId || pendingCommit.sessionId !== localContext.sessionId)
+  ) {
+    return false
+  }
+
+  const persistedUpdate = readPersistedSameSessionRefreshUpdate(localContext)
+  if (!persistedUpdate) return false
+
+  const attemptChanged = persistedUpdate.lastCompletedRefreshAttemptId !== null
+    && persistedUpdate.lastCompletedRefreshAttemptId !== authState.lastCompletedRefreshAttemptId
+  const tokenChanged = persistedUpdate.accessToken !== authState.accessToken
+  if (!tokenChanged && !attemptChanged) return false
+  if (!attemptChanged && !supportsCrossTabAuthLock()) return false
+
+  return authState.syncAccessTokenFromStorage(
+    persistedUpdate.accessToken,
+    localContext,
+    persistedUpdate.lastCompletedRefreshAttemptId,
+  )
+}
+
 function invalidateIfIdentityChanged(): void {
   const authState = useAuthStore.getState()
   const localContext = getAuthSessionContext(authState)
@@ -53,6 +129,9 @@ function invalidateIfIdentityChanged(): void {
   if (sameSession) {
     lastInvalidatedIdentityKey = null
     lastInvalidatedAuthEpoch = null
+    if (localContext) {
+      syncSameSessionAccessTokenFromStorage()
+    }
     return
   }
 
@@ -198,6 +277,15 @@ export function subscribeToAuthSessionChanges(): () => void {
 
     if (event.key === PENDING_AUTH_SESSION_STORAGE_KEY) {
       recheckCurrentIdentity()
+      return
+    }
+
+    if (event.key === PENDING_AUTH_REFRESH_KEY) {
+      // Refresh marker tracks rotation state only and must never alter login
+      // identity; only pull a verified newer same-session token if present.
+      if (!isAuthCookieMutationInProgress()) {
+        syncSameSessionAccessTokenFromStorage()
+      }
       return
     }
 

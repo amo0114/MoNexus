@@ -14,15 +14,26 @@ import {
   readPendingAuthSessionCommit,
   type PendingAuthSessionCommit,
 } from '../auth/pendingAuthSession'
+import { clearPendingAuthRefreshForReplacedIdentity } from '../auth/pendingAuthRefresh'
 
 interface AuthState {
   user: AuthUser | null
   accessToken: string | null
   sessionId: string | null
+  lastCompletedRefreshAttemptId: string | null
   isLoggedIn: boolean
   authEpoch: number
   setUser: (user: AuthUser, context: AuthSessionContext) => boolean
-  setAccessTokenForSession: (access: string, context: AuthSessionContext) => boolean
+  setAccessTokenForSession: (
+    access: string,
+    context: AuthSessionContext,
+    refreshAttemptId?: string | null,
+  ) => boolean
+  syncAccessTokenFromStorage: (
+    access: string,
+    context: AuthSessionContext,
+    refreshAttemptId?: string | null,
+  ) => boolean
   beginIdentityTransition: () => number
   beginUnpersistedIdentityTransition: () => number
   login: (
@@ -38,12 +49,92 @@ interface AuthState {
 
 let remotePersistenceFence = false
 let allowIdentityReplacementPersistence = false
+let allowRefreshTokenCommitPersistence = false
+let isProfileOnlyPersistence = false
+let suppressStorageWrite = false
+
+type PersistedAuthEnvelope = {
+  state?: {
+    user?: AuthUser | null
+    accessToken?: string | null
+    sessionId?: string | null
+    lastCompletedRefreshAttemptId?: string | null
+    isLoggedIn?: boolean
+  }
+  version?: number
+}
+
+function mergePreservingNewerRefreshToken(name: string, nextRawValue: string): string | null {
+  try {
+    const existingRawValue = localStorage.getItem(name)
+    if (!existingRawValue) return nextRawValue
+
+    const existingIdentity = readPersistedAuthIdentity(existingRawValue)
+    const nextIdentity = readPersistedAuthIdentity(nextRawValue)
+    if (!existingIdentity || !nextIdentity) return nextRawValue
+
+    // Never let an ordinary stale-tab write clobber a different persisted login.
+    if (
+      existingIdentity.userId !== nextIdentity.userId
+      || existingIdentity.sessionId !== nextIdentity.sessionId
+    ) {
+      return null
+    }
+
+    const existingParsed = JSON.parse(existingRawValue) as PersistedAuthEnvelope
+    const nextParsed = JSON.parse(nextRawValue) as PersistedAuthEnvelope
+    const existingToken = typeof existingParsed.state?.accessToken === 'string'
+      ? existingParsed.state.accessToken
+      : null
+    const existingAttemptId = typeof existingParsed.state?.lastCompletedRefreshAttemptId === 'string'
+      && existingParsed.state.lastCompletedRefreshAttemptId.length > 0
+      ? existingParsed.state.lastCompletedRefreshAttemptId
+      : null
+    const nextAttemptId = typeof nextParsed.state?.lastCompletedRefreshAttemptId === 'string'
+      && nextParsed.state.lastCompletedRefreshAttemptId.length > 0
+      ? nextParsed.state.lastCompletedRefreshAttemptId
+      : null
+
+    const shouldPreserveExistingToken = existingToken !== null && (
+      isProfileOnlyPersistence
+      || (existingAttemptId !== null && nextAttemptId !== existingAttemptId)
+    )
+    if (!shouldPreserveExistingToken || !nextParsed.state) {
+      return nextRawValue
+    }
+
+    return JSON.stringify({
+      ...nextParsed,
+      state: {
+        ...nextParsed.state,
+        accessToken: existingToken,
+        lastCompletedRefreshAttemptId: existingAttemptId,
+      },
+    })
+  } catch {
+    return nextRawValue
+  }
+}
 
 const authStorage: StateStorage = {
   getItem: (name) => localStorage.getItem(name),
   setItem: (name, value) => {
+    if (suppressStorageWrite) return
     if (remotePersistenceFence && !allowIdentityReplacementPersistence) return
-    localStorage.setItem(name, value)
+
+    let valueToPersist = value
+    if (!allowIdentityReplacementPersistence && !allowRefreshTokenCommitPersistence) {
+      const merged = mergePreservingNewerRefreshToken(name, value)
+      if (merged === null) return
+      valueToPersist = merged
+    }
+
+    try {
+      localStorage.setItem(name, valueToPersist)
+    } catch {
+      // Persistence read-back in authRefresh detects failed token commits and
+      // promotes the refresh attempt to uncertain without crashing callers.
+    }
   },
   removeItem: (name) => localStorage.removeItem(name),
 }
@@ -58,6 +149,7 @@ function clearLocalAuthState(state: AuthState) {
     user: null,
     accessToken: null,
     sessionId: null,
+    lastCompletedRefreshAttemptId: null,
     isLoggedIn: false,
     authEpoch: state.authEpoch + 1,
   }
@@ -91,6 +183,7 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       accessToken: null,
       sessionId: null,
+      lastCompletedRefreshAttemptId: null,
       isLoggedIn: false,
       authEpoch: 0,
 
@@ -103,11 +196,16 @@ export const useAuthStore = create<AuthState>()(
           return false
         }
 
-        set({ user })
+        isProfileOnlyPersistence = true
+        try {
+          set({ user })
+        } finally {
+          isProfileOnlyPersistence = false
+        }
         return true
       },
 
-      setAccessTokenForSession: (access, context) => {
+      setAccessTokenForSession: (access, context, refreshAttemptId) => {
         const currentState = get()
         const identity = readAccessTokenIdentity(access)
         if (
@@ -116,7 +214,42 @@ export const useAuthStore = create<AuthState>()(
           || identity.sessionId !== context.sessionId
         ) return false
 
-        set({ accessToken: access, sessionId: identity.sessionId })
+        allowRefreshTokenCommitPersistence = true
+        try {
+          set({
+            accessToken: access,
+            sessionId: identity.sessionId,
+            ...(refreshAttemptId !== undefined
+              ? { lastCompletedRefreshAttemptId: refreshAttemptId }
+              : {}),
+          })
+        } finally {
+          allowRefreshTokenCommitPersistence = false
+        }
+        return true
+      },
+
+      syncAccessTokenFromStorage: (access, context, refreshAttemptId) => {
+        const currentState = get()
+        const identity = readAccessTokenIdentity(access)
+        if (
+          !matchesAuthSessionContext(context, getAuthSessionContext(currentState))
+          || identity?.userId !== context.userId
+          || identity.sessionId !== context.sessionId
+        ) return false
+
+        suppressStorageWrite = true
+        try {
+          set({
+            accessToken: access,
+            sessionId: identity.sessionId,
+            ...(refreshAttemptId !== undefined
+              ? { lastCompletedRefreshAttemptId: refreshAttemptId }
+              : {}),
+          })
+        } finally {
+          suppressStorageWrite = false
+        }
         return true
       },
 
@@ -156,6 +289,7 @@ export const useAuthStore = create<AuthState>()(
             user,
             accessToken: access,
             sessionId,
+            lastCompletedRefreshAttemptId: null,
             isLoggedIn: true,
             authEpoch: expectedAuthEpoch,
           })
@@ -163,6 +297,7 @@ export const useAuthStore = create<AuthState>()(
           allowIdentityReplacementPersistence = false
         }
         clearPendingAuthSessionCommit(commitProof)
+        clearPendingAuthRefreshForReplacedIdentity({ userId: user.id, sessionId })
         remotePersistenceFence = false
         return true
       },
@@ -210,9 +345,14 @@ export const useAuthStore = create<AuthState>()(
         const currentState = get()
         if (!matchesAuthSessionContext(context, getAuthSessionContext(currentState))) return false
 
-        set((state) => ({
-          user: state.user ? { ...state.user, points } : null,
-        }))
+        isProfileOnlyPersistence = true
+        try {
+          set((state) => ({
+            user: state.user ? { ...state.user, points } : null,
+          }))
+        } finally {
+          isProfileOnlyPersistence = false
+        }
         return true
       },
     }),
@@ -224,6 +364,7 @@ export const useAuthStore = create<AuthState>()(
         isLoggedIn: state.isLoggedIn,
         accessToken: state.accessToken,
         sessionId: state.sessionId,
+        lastCompletedRefreshAttemptId: state.lastCompletedRefreshAttemptId,
       }),
     }
   )

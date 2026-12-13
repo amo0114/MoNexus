@@ -3,6 +3,7 @@ import { createRecommendationTracker, sendRecommendationEvents } from './recomme
 import axios from 'axios'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext } from '../auth/sessionContext'
+import { beginPendingAuthRefresh, markAuthRefreshUncertain } from '../auth/pendingAuthRefresh'
 let callback: IntersectionObserverCallback
 let visibility = 'visible'
 class Observer {
@@ -15,6 +16,7 @@ function visible(root: Element, ratio: number) {
 }
 beforeEach(() => {
   vi.useFakeTimers()
+  localStorage.clear()
   vi.stubGlobal('IntersectionObserver', Observer)
   visibility = 'visible'
   vi.spyOn(document, 'visibilityState', 'get').mockImplementation(() => visibility as DocumentVisibilityState)
@@ -78,18 +80,14 @@ describe('recommendation tracking', () => {
     expect(fetcher.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${newer}`)
     expect(refresh).not.toHaveBeenCalled()
   })
-  it('refreshes an expired access token through the existing session refresh before sending', async () => {
+  it('drops an expired access token batch without ever refreshing or sending', async () => {
     const original = session(7, -1)
-    const fresh = token()
-    const fetcher = vi.fn().mockResolvedValue({ ok: true }); vi.stubGlobal('fetch', fetcher)
-    const refresh = vi.spyOn(axios, 'post').mockImplementation(async () => {
-      expect(fetcher).not.toHaveBeenCalled()
-      return { data: { accessToken: fresh } }
-    })
+    const fetcher = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', fetcher)
+    const refresh = vi.spyOn(axios, 'post')
     await sendRecommendationEvents('signed-list', events, original.context)
-    expect(refresh).toHaveBeenCalledWith('/api/auth/refresh', { expectedSessionId: 'session-7' }, expect.anything())
-    expect(fetcher.mock.calls[0][1].headers.Authorization).toBe(`Bearer ${fresh}`)
-    expect(useAuthStore.getState().accessToken).toBe(fresh)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(fetcher).not.toHaveBeenCalled()
   })
   it('drops the batch after an account switch without refreshing or sending as a guest', async () => {
     const original = session()
@@ -99,15 +97,44 @@ describe('recommendation tracking', () => {
     await sendRecommendationEvents('signed-list', events, original.context)
     expect(refresh).not.toHaveBeenCalled(); expect(fetcher).not.toHaveBeenCalled()
   })
-  it('drops a batch if the account switches while the refresh is pending', async () => {
-    const original = session(7, -1)
-    const fetcher = vi.fn(); vi.stubGlobal('fetch', fetcher)
-    vi.spyOn(axios, 'post').mockImplementation(async () => {
-      session(8)
-      return { data: { accessToken: token(7) } }
-    })
+  it('drops the retry if the account switches while waiting to retry', async () => {
+    const original = session(7, 900)
+    const fetcher = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', fetcher)
+    const refresh = vi.spyOn(axios, 'post')
+
+    const promise = sendRecommendationEvents('signed-list', events, original.context)
+    await Promise.resolve()
+    session(8, 900)
+    await vi.advanceTimersByTimeAsync(1000)
+    await promise
+
+    expect(refresh).not.toHaveBeenCalled()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(useAuthStore.getState().user?.id).toBe(8)
+  })
+  it('drops the batch when refresh state is uncertain, stops on 401/403, and skips delayed retry when hidden or unloading', async () => {
+    const original = session(7, 900)
+    markAuthRefreshUncertain(beginPendingAuthRefresh({ userId: 7, sessionId: 'session-7' })!)
+    const fetcher = vi.fn().mockResolvedValue({ ok: true })
+    vi.stubGlobal('fetch', fetcher)
     await sendRecommendationEvents('signed-list', events, original.context)
     expect(fetcher).not.toHaveBeenCalled()
-    expect(useAuthStore.getState().user?.id).toBe(8)
+
+    // Clear uncertain marker; 401 stops immediately without retrying.
+    localStorage.clear()
+    fetcher.mockResolvedValueOnce({ ok: false, status: 401 })
+    await sendRecommendationEvents('signed-list', events, original.context)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+
+    // Hidden / pagehide during network failure cancels the 1s delayed retry.
+    fetcher.mockReset().mockRejectedValue(new Error('network'))
+    const hiddenPromise = sendRecommendationEvents('signed-list', events, original.context)
+    await Promise.resolve()
+    visibility = 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+    await vi.advanceTimersByTimeAsync(2000)
+    await hiddenPromise
+    expect(fetcher).toHaveBeenCalledTimes(1)
   })
 })

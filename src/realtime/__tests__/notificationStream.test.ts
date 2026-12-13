@@ -5,6 +5,7 @@ import {
   STREAM_BACKOFF_MS,
   type NotificationStreamEvents,
 } from '../notificationStream.js'
+import { AuthRefreshUncertainError } from '../../auth/pendingAuthRefresh'
 import type { RealtimeNotificationData } from '../notificationInvalidation.js'
 
 /**
@@ -614,6 +615,68 @@ describe('NotificationStream (SPEC-NOTIFY-RT-001 / CHK-FE-004/014)', () => {
     stream.start(1, 'token')
     await new Promise(r => setTimeout(r, 80))
     expect(log.degraded).toEqual([reason])
+    stream.stop()
+  })
+
+  it('pauses 401 refresh while hidden and resumes with the latest token when visible', async () => {
+    const log = makeLog()
+    const stream = makeStream(log)
+    let callCount = 0
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      callCount += 1
+      if (callCount === 1) return jsonResponse(401)
+      const headers = (init?.headers as Record<string, string>) ?? {}
+      expect(headers.Authorization).toBe('Bearer resumed-token')
+      return streamResponse(['event: stream.ready\ndata: {}\n\n'])
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    stream.setVisible(false)
+    stream.start(1, 'stale-hidden-token')
+    await flushMicrotasks()
+
+    expect(mockRefresh).not.toHaveBeenCalled()
+    expect(stream.getState()).toBe('degraded')
+
+    stream.setVisible(true, 'resumed-token')
+    await new Promise((r) => setTimeout(r, 60))
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(log.ready).toBeGreaterThanOrEqual(1)
+    stream.stop()
+  })
+
+  it('skips duplicate reconnect when onAccessTokenChanged receives the identical active token', async () => {
+    const log = makeLog()
+    const stream = makeStream(log)
+    const conn = controlledReaderResponse()
+    const fetchMock = vi.fn(async () => conn.response)
+    vi.stubGlobal('fetch', fetchMock)
+
+    stream.start(1, 'same-token')
+    await flushMicrotasks()
+    conn.enqueue('event: stream.ready\ndata: {}\n\n')
+    await flushMicrotasks()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    stream.onAccessTokenChanged('same-token')
+    await flushMicrotasks()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    stream.stop()
+  })
+
+  it('stops 401 reconnect loop cleanly on AuthRefreshUncertainError', async () => {
+    const log = makeLog()
+    const stream = makeStream(log)
+    mockRefresh.mockRejectedValueOnce(new AuthRefreshUncertainError({ userId: 1, sessionId: 's1' }))
+    const fetchMock = vi.fn(async () => jsonResponse(401))
+    vi.stubGlobal('fetch', fetchMock)
+
+    stream.start(1, 'expired-token')
+    await new Promise((r) => setTimeout(r, 60))
+
+    expect(mockRefresh).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(stream.getState()).toBe('auth_blocked')
     stream.stop()
   })
 })

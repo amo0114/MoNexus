@@ -4,6 +4,10 @@ import { useAuthStore } from './stores/authStore'
 import { useAppStore } from './stores/appStore'
 import { fetchMeWithRoleHealing } from './api/auth'
 import { subscribeToAuthSessionChanges } from './auth/sessionStorageSync'
+import {
+  isAuthRefreshUncertainError,
+  notifyAuthRefreshUncertain,
+} from './auth/pendingAuthRefresh'
 import { getAuthSessionContext, matchesAuthSessionContext } from './auth/sessionContext'
 import Layout from './components/Layout'
 import Toast from './components/Toast'
@@ -71,6 +75,15 @@ function SessionShell() {
         setUser(profile, requestContext)
       })
       .catch((err) => {
+        if (isAuthRefreshUncertainError(err)) {
+          if (matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) {
+            notifyAuthRefreshUncertain({
+              userId: requestContext.userId,
+              sessionId: requestContext.sessionId,
+            })
+          }
+          return
+        }
         // role-skew healing failed (refresh rejected) — only logout on hard auth errors.
         // Transient network failures should not boot the user.
         if (

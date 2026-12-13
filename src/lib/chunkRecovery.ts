@@ -1,6 +1,14 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
+import {
+  isAuthCookieMutationInProgress,
+  setAutoRefreshBlockedForReload,
+  waitForAuthCookieMutationIdle,
+} from '../api/authCookieLock'
+import { AUTH_REFRESH_TIMEOUT_MS } from '../api/authRefresh'
+import { markAuthRefreshUncertain, readPendingAuthRefresh } from '../auth/pendingAuthRefresh'
 
 const RECOVERY_STATE_KEY = 'monexus:chunk-reload-state'
+export const SAFE_RELOAD_WAIT_TIMEOUT_MS = AUTH_REFRESH_TIMEOUT_MS + 2_000
 
 const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
   /failed to fetch dynamically imported module/i,
@@ -13,6 +21,8 @@ const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
 
 const LAZY_IMPORT_ERRORS = new WeakSet<object>()
 let reloadTriggeredInThisDocument = false
+let reloadWaitingInThisDocument = false
+let pendingSafeReloadPromise: Promise<boolean> | null = null
 
 export class LazyImportError extends Error {
   readonly cause: unknown
@@ -146,6 +156,54 @@ export function lazyRoute<T extends ComponentType<any>>(
 }
 
 /**
+ * Safely reloads the page without interrupting an in-flight auth cookie
+ * mutation (e.g. POST /api/auth/refresh). When no cookie mutation is running,
+ * invokes `reload` synchronously. When a mutation is running, blocks any new
+ * automatic refresh from entering, waits up to `timeoutMs` for the mutation to
+ * finish, and reloads only after completion. If waiting times out, persists
+ * uncertain-refresh protection and skips forced reload so manual UI takes over.
+ */
+export function safeReloadPage(
+  reload: () => void = () => window.location.reload(),
+  options?: { timeoutMs?: number; onTimeout?: () => void },
+): Promise<boolean> {
+  if (!isAuthCookieMutationInProgress()) {
+    reload()
+    return Promise.resolve(true)
+  }
+
+  if (pendingSafeReloadPromise) {
+    return pendingSafeReloadPromise
+  }
+
+  const timeoutMs = options?.timeoutMs ?? SAFE_RELOAD_WAIT_TIMEOUT_MS
+  setAutoRefreshBlockedForReload(true)
+  const waitPromise = waitForAuthCookieMutationIdle(timeoutMs)
+    .then((outcome) => {
+      if (outcome === 'idle') {
+        reload()
+        return true
+      }
+
+      const pendingRefresh = readPendingAuthRefresh()
+      if (pendingRefresh) {
+        markAuthRefreshUncertain(pendingRefresh)
+      }
+      setAutoRefreshBlockedForReload(false)
+      options?.onTimeout?.()
+      return false
+    })
+    .finally(() => {
+      if (pendingSafeReloadPromise === waitPromise) {
+        pendingSafeReloadPromise = null
+      }
+    })
+
+  pendingSafeReloadPromise = waitPromise
+  return waitPromise
+}
+
+/**
  * After a release the old hashed chunks are gone, so lazy routes in an open tab
  * fail to import. Reload at most once per recovery chain when online and the
  * failure is confirmed to be a missing static asset (never on offline or module
@@ -159,10 +217,11 @@ export function recoverFromPreloadError(
   event: Event,
   reload: () => void = () => window.location.reload(),
   now: number = Date.now(),
-  options?: { online?: boolean },
+  options?: { online?: boolean; timeoutMs?: number; onTimeout?: () => void },
 ): boolean {
   const kind = classifyPreloadError(event, options?.online)
   if (kind !== 'asset_missing') return false
+  if (reloadTriggeredInThisDocument || reloadWaitingInThisDocument) return false
 
   try {
     const existing = readRecoveryMarker()
@@ -176,7 +235,18 @@ export function recoverFromPreloadError(
     return false
   }
   reloadTriggeredInThisDocument = true
-  reload()
+  if (!isAuthCookieMutationInProgress()) {
+    reload()
+    return true
+  }
+
+  reloadWaitingInThisDocument = true
+  void safeReloadPage(reload, {
+    timeoutMs: options?.timeoutMs,
+    onTimeout: options?.onTimeout,
+  }).finally(() => {
+    reloadWaitingInThisDocument = false
+  })
   return true
 }
 
@@ -188,4 +258,7 @@ export function installChunkRecovery() {
 
 export function _resetChunkRecoveryTestState(): void {
   reloadTriggeredInThisDocument = false
+  reloadWaitingInThisDocument = false
+  pendingSafeReloadPromise = null
+  setAutoRefreshBlockedForReload(false)
 }

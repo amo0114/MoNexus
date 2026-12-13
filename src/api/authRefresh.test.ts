@@ -5,6 +5,12 @@ import {
   beginPendingAuthSessionCommit,
   clearPendingAuthSessionCommit,
 } from '../auth/pendingAuthSession'
+import {
+  AuthRefreshUncertainError,
+  beginPendingAuthRefresh,
+  PENDING_AUTH_REFRESH_KEY,
+  readPendingAuthRefresh,
+} from '../auth/pendingAuthRefresh'
 import { useAuthStore } from '../stores/authStore'
 import api from './client'
 import {
@@ -79,12 +85,21 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+
 beforeEach(() => {
   vi.restoreAllMocks()
+  Object.defineProperty(navigator, 'locks', {
+    configurable: true,
+    value: {
+      request: (_name: string, _opts: unknown, cb: () => Promise<unknown>) => cb(),
+    },
+  })
   useAuthStore.setState({
     user: null,
     accessToken: null,
     sessionId: null,
+    lastCompletedRefreshAttemptId: null,
     isLoggedIn: false,
     authEpoch: 0,
   })
@@ -94,6 +109,11 @@ beforeEach(() => {
 afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
+  if (originalLocks) {
+    Object.defineProperty(navigator, 'locks', originalLocks)
+  } else {
+    Reflect.deleteProperty(navigator, 'locks')
+  }
 })
 
 describe('refreshAccessToken session ownership', () => {
@@ -321,6 +341,40 @@ describe('refreshAccessToken session ownership', () => {
     expect(useAuthStore.getState()).toMatchObject({ user: userA, accessToken: originalToken, isLoggedIn: true })
   })
 
+  it('blocks a second refresh attempt after a refresh timeout leaves an uncertain marker', async () => {
+    vi.useFakeTimers()
+    const originalToken = createAccessToken(userA.id, 'session-timeout-uncertain')
+    establishSession(userA, originalToken)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+    const post = vi.spyOn(axios, 'post').mockImplementation((_url, _body, config) => (
+      new Promise((_resolve, reject) => {
+        config?.signal?.addEventListener('abort', () => {
+          reject(new Error('refresh transport aborted'))
+        }, { once: true })
+      }) as never
+    ))
+
+    const firstAttempt = refreshAccessToken(originalToken, context)
+    for (let i = 0; i < 8; i += 1) await Promise.resolve()
+    expect(readPendingAuthRefresh()).toMatchObject({
+      userId: userA.id,
+      sessionId: 'session-timeout-uncertain',
+      phase: 'pending',
+    })
+
+    const firstRejection = expect(firstAttempt).rejects.toThrow('refresh transport aborted')
+    await vi.advanceTimersByTimeAsync(AUTH_REFRESH_TIMEOUT_MS)
+    await firstRejection
+
+    expect(readPendingAuthRefresh()?.phase).toBe('uncertain')
+    expect(useAuthStore.getState().isLoggedIn).toBe(true)
+
+    // Subsequent refresh attempt must NOT issue a second HTTP POST.
+    await expect(refreshAccessToken(originalToken, context)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(useAuthStore.getState().isLoggedIn).toBe(true)
+  })
+
   it('allows a queued login to complete after a pending refresh is aborted', async () => {
     vi.useFakeTimers()
     const originalToken = createAccessToken(userA.id, 'session-login-after-timeout')
@@ -367,5 +421,145 @@ describe('refreshAccessToken session ownership', () => {
       sessionId: 'session-b-after-timeout',
       isLoggedIn: true,
     })
+    expect(readPendingAuthRefresh()).toBeNull()
+  })
+
+  it('writes pending marker before HTTP and removes it only after committing token + attemptId', async () => {
+    const originalToken = createAccessToken(userA.id, 'session-order-check')
+    const rotatedToken = createAccessToken(userA.id, 'session-order-check', 180)
+    establishSession(userA, originalToken)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+
+    let markerDuringHttp: ReturnType<typeof readPendingAuthRefresh> = null
+    vi.spyOn(axios, 'post').mockImplementation(async () => {
+      markerDuringHttp = readPendingAuthRefresh()
+      return { data: { accessToken: rotatedToken } } as never
+    })
+
+    const next = await refreshAccessToken(originalToken, context)
+    expect(next).toBe(rotatedToken)
+    expect(markerDuringHttp).toMatchObject({
+      userId: userA.id,
+      sessionId: 'session-order-check',
+      phase: 'pending',
+    })
+    expect(readPendingAuthRefresh()).toBeNull()
+    expect(useAuthStore.getState().lastCompletedRefreshAttemptId).toBe(markerDuringHttp!.attemptId)
+  })
+
+  it('clears pending marker on 429 RATE_LIMITED while keeping the session intact', async () => {
+    const originalToken = createAccessToken(userA.id, 'session-429')
+    establishSession(userA, originalToken)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+    const rateLimited = Object.assign(new Error('rate limited'), {
+      isAxiosError: true,
+      response: { status: 429, data: { error: { code: 'RATE_LIMITED' } } },
+    })
+    vi.spyOn(axios, 'post').mockRejectedValueOnce(rateLimited)
+
+    await expect(refreshAccessToken(originalToken, context)).rejects.toBe(rateLimited)
+    expect(readPendingAuthRefresh()).toBeNull()
+    expect(useAuthStore.getState().isLoggedIn).toBe(true)
+  })
+
+  it('clears pending marker and terminates local session on 401 or 409 SESSION_CHANGED', async () => {
+    const originalToken = createAccessToken(userA.id, 'session-409')
+    establishSession(userA, originalToken)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+    const sessionChanged = Object.assign(new Error('session changed'), {
+      isAxiosError: true,
+      response: { status: 409, data: { error: { code: 'SESSION_CHANGED' } } },
+    })
+    vi.spyOn(axios, 'post').mockRejectedValueOnce(sessionChanged)
+
+    await expect(refreshAccessToken(originalToken, context)).rejects.toBe(sessionChanged)
+    expect(readPendingAuthRefresh()).toBeNull()
+    expect(useAuthStore.getState().isLoggedIn).toBe(false)
+  })
+
+  it('marks refresh uncertain on 503 or network drop and blocks blind retry', async () => {
+    const originalToken = createAccessToken(userA.id, 'session-503')
+    establishSession(userA, originalToken)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+    const outage = Object.assign(new Error('503'), {
+      isAxiosError: true,
+      response: { status: 503 },
+    })
+    const post = vi.spyOn(axios, 'post').mockRejectedValueOnce(outage)
+
+    await expect(refreshAccessToken(originalToken, context)).rejects.toBe(outage)
+    expect(readPendingAuthRefresh()?.phase).toBe('uncertain')
+    expect(useAuthStore.getState().isLoggedIn).toBe(true)
+
+    await expect(refreshAccessToken(originalToken, context)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
+  it('treats malformed 200 response or failed monexus-auth persistence as uncertain', async () => {
+    const originalToken = createAccessToken(userA.id, 'session-malformed')
+    establishSession(userA, originalToken)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+    vi.spyOn(axios, 'post').mockResolvedValueOnce({ data: { accessToken: 'not-a-jwt' } } as never)
+
+    await expect(refreshAccessToken(originalToken, context)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    expect(readPendingAuthRefresh()?.phase).toBe('uncertain')
+
+    // Persistence failure scenario on a fresh session:
+    localStorage.clear()
+    const token2 = createAccessToken(userA.id, 'session-persist-fail')
+    const rotated2 = createAccessToken(userA.id, 'session-persist-fail', 180)
+    establishSession(userA, token2)
+    const context2 = getAuthSessionContext(useAuthStore.getState())!
+
+    const realSetItem = Storage.prototype.setItem
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, val: string) {
+      if (key === 'monexus-auth') throw new Error('QuotaExceeded')
+      return realSetItem.call(this, key, val)
+    })
+    vi.spyOn(axios, 'post').mockResolvedValueOnce({ data: { accessToken: rotated2 } } as never)
+
+    await expect(refreshAccessToken(token2, context2)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    expect(readPendingAuthRefresh()?.phase).toBe('uncertain')
+  })
+
+  it('blocks refresh on leftover pending marker after reload, but reconciles when attemptId matches lastCompletedRefreshAttemptId', async () => {
+    const token1 = createAccessToken(userA.id, 'session-reload-leftover')
+    establishSession(userA, token1)
+    const context1 = getAuthSessionContext(useAuthStore.getState())!
+    const leftover = beginPendingAuthRefresh({ userId: userA.id, sessionId: 'session-reload-leftover' })!
+    const post = vi.spyOn(axios, 'post')
+
+    await expect(refreshAccessToken(token1, context1)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    expect(post).not.toHaveBeenCalled()
+    expect(readPendingAuthRefresh()?.phase).toBe('uncertain')
+
+    // Now simulate crash between committing `monexus-auth` (with matching attemptId)
+    // and clearing the pending marker: reconciliation clears it safely.
+    const committedToken = createAccessToken(userA.id, 'session-reload-leftover', -1)
+    const nextToken = createAccessToken(userA.id, 'session-reload-leftover', 200)
+    useAuthStore.getState().setAccessTokenForSession(committedToken, context1, leftover.attemptId)
+    post.mockResolvedValueOnce({ data: { accessToken: nextToken } } as never)
+
+    const result = await refreshAccessToken(committedToken, context1)
+    expect(result).toBe(nextToken)
+    expect(post).toHaveBeenCalledTimes(1)
+    expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY)).toBeNull()
+  })
+
+  it('refuses automatic rotation when neither Web Locks nor IndexedDB is available', async () => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+    vi.stubGlobal('indexedDB', undefined)
+
+    const originalToken = createAccessToken(userA.id, 'session-no-facilities')
+    establishSession(userA, originalToken)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+    const post = vi.spyOn(axios, 'post')
+
+    try {
+      await expect(refreshAccessToken(originalToken, context)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+      expect(post).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })
