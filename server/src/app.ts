@@ -135,19 +135,21 @@ app.use('/api/payment/webhooks', paymentWebhookLimiter, paymentWebhookRoutes)
 export const externalBotWebhook = optionalFulfillmentHandler('rawBotRoutes')
 app.use('/api/bot/v2/xboard', externalBotWebhook)
 
+const ADMIN_NETWORK_DETAIL_PATH_PATTERN =
+  /^\/api\/admin\/users\/[^/]+\/(?:sessions|security-events)\/[^/]+\/network\/?$/i
+
 // Sensitive admin network-detail paths must emit non-cacheable headers on every
-// outcome, including early JSON parse failures (400/413), global rate-limit
-// rejections (429), and 401/403 rejections in the earliest `/api/admin` routers.
-app.use(
-  [
-    '/api/admin/users/:id/sessions/:sessionId/network',
-    '/api/admin/users/:id/security-events/:eventId/network',
-  ],
-  (_req, res, next) => {
+// outcome, including malformed percent-encoding, early JSON parse failures
+// (400/413), global rate-limit rejections (429), and 401/403 rejections in the
+// earliest `/api/admin` routers. Matching the raw path avoids Express dynamic
+// parameter decoding before `apiLimiter` runs.
+app.use((req, res, next) => {
+  const rawPath = (req.originalUrl || req.url || '').split('?')[0] ?? ''
+  if (ADMIN_NETWORK_DETAIL_PATH_PATTERN.test(rawPath)) {
     res.set({ 'Cache-Control': 'private, no-store', Pragma: 'no-cache' })
-    next()
-  },
-)
+  }
+  next()
+})
 
 app.use(express.json({ limit: '1mb' }))
 app.use(metricsMiddleware)

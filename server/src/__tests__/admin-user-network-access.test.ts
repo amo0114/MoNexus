@@ -371,22 +371,38 @@ describe('admin user sessions & security-events summaries and gated network acce
       expect(badJsonRes.headers['pragma']).toBe('no-cache')
     }
 
-    // Global API rate-limit rejection (429) -> still emits no-store headers.
+    // Global API rate-limit rejection (429) -> still emits no-store headers, even
+    // when dynamic path segments contain malformed URI percent-encoding (%ZZ).
+    const malformedSessionPath = `/api/admin/users/%ZZ/sessions/${sessionId}/network`
+    const malformedEventPath = `/api/admin/users/${userA.id}/security-events/%ZZ/network`
     const originalRateLimitMax = config.apiRateLimitMax
     try {
       ;(config as { apiRateLimitMax: number }).apiRateLimitMax = 1
-      for (const p of [sessionPath, eventPath]) {
+      for (const p of [sessionPath, eventPath, malformedSessionPath, malformedEventPath]) {
         let rateLimitedRes = await api.get(p).set(authHeader(sup.accessToken))
         if (rateLimitedRes.status !== 429) {
           rateLimitedRes = await api.get(p).set(authHeader(sup.accessToken))
         }
-        expect(rateLimitedRes.status).toBe(429)
-        expect(rateLimitedRes.body.error.code).toBe('RATE_LIMITED')
-        expect(rateLimitedRes.headers['cache-control']).toBe('private, no-store')
-        expect(rateLimitedRes.headers['pragma']).toBe('no-cache')
+        expect(rateLimitedRes.status, p).toBe(429)
+        expect(rateLimitedRes.body.error.code, p).toBe('RATE_LIMITED')
+        expect(rateLimitedRes.headers['cache-control'], p).toBe('private, no-store')
+        expect(rateLimitedRes.headers['pragma'], p).toBe('no-cache')
       }
     } finally {
       ;(config as { apiRateLimitMax: number }).apiRateLimitMax = originalRateLimitMax
+    }
+
+    // Even outside rate-limit exhaustion, malformed percent-encoding still goes
+    // through auth and emits non-cacheable headers on every outcome.
+    for (const p of [malformedSessionPath, malformedEventPath]) {
+      const unauthMalformed = await api.get(p).expect(401)
+      expect(unauthMalformed.headers['cache-control'], p).toBe('private, no-store')
+      expect(unauthMalformed.headers['pragma'], p).toBe('no-cache')
+
+      const authMalformed = await api.get(p).set(authHeader(sup.accessToken))
+      expect(authMalformed.status, p).toBeGreaterThanOrEqual(400)
+      expect(authMalformed.headers['cache-control'], p).toBe('private, no-store')
+      expect(authMalformed.headers['pragma'], p).toBe('no-cache')
     }
 
     // opSessionNet: allowed on session network, forbidden on security-event network (lacks audit.details.read).

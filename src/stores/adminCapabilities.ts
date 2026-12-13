@@ -40,11 +40,36 @@ export type CapabilitiesState =
   | { status: 'unavailable' }
   | { status: 'error'; message: string }
 
+export interface RevalidateCapabilitiesOptions {
+  /**
+   * Require a brand-new capability fetch rather than coalescing onto an older
+   * in-flight revalidation promise (e.g. after returning from hidden or after
+   * an explicit permission-change signal).
+   */
+  fresh?: boolean
+  /**
+   * Caller-owned cancellation signal (e.g. aborted on tab hide or panel unmount).
+   * Runs as an isolated request so cancelling one panel never aborts unrelated callers.
+   */
+  signal?: AbortSignal
+  /**
+   * Opt out of Axios automatic 401 refresh/retry so background-sensitive guards
+   * never trigger a hidden-tab token refresh.
+   */
+  skipAuthRefresh?: boolean
+}
+
+function isCanceledRequestError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const candidate = error as { code?: unknown; name?: unknown }
+  return candidate.code === 'ERR_CANCELED' || candidate.name === 'CanceledError' || candidate.name === 'AbortError'
+}
+
 interface CapabilitiesStore {
   identity: string | null
   state: CapabilitiesState
   load: (identity: string, force?: boolean) => Promise<void>
-  revalidate: (identity: string) => Promise<CapabilitiesState>
+  revalidate: (identity: string, options?: RevalidateCapabilitiesOptions) => Promise<CapabilitiesState>
 }
 
 let inflight: { identity: string; seq: number; promise: Promise<void> } | null = null
@@ -82,19 +107,40 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
       if (inflight?.promise === promise) inflight = null
     }
   },
-  revalidate: async (identity) => {
-    if (revalidating?.identity === identity) return revalidating.promise
+  revalidate: async (identity, options) => {
+    const isolated = Boolean(options?.fresh || options?.signal || options?.skipAuthRefresh)
+    if (!isolated && revalidating?.identity === identity) return revalidating.promise
+    if (options?.fresh && revalidating?.identity === identity) {
+      revalidating = null
+    }
     const seq = ++activeSeq
+    const requestOptions = options && (options.signal || options.skipAuthRefresh)
+      ? {
+          ...(options.signal ? { signal: options.signal } : {}),
+          ...(options.skipAuthRefresh ? { skipAuthRefresh: options.skipAuthRefresh } : {}),
+        }
+      : undefined
     const promise = (async (): Promise<CapabilitiesState> => {
       let next: CapabilitiesState
       let updateOnError = false
+      let canceled = false
       try {
-        const capabilities = await getAdminCapabilities()
-        next = capabilities?.contractVersion === GOVERNANCE_CONTRACT_VERSION
-          ? { status: 'ready', capabilities }
-          : { status: 'unavailable' }
+        const capabilities = requestOptions
+          ? await getAdminCapabilities(requestOptions)
+          : await getAdminCapabilities()
+        if (options?.signal?.aborted) {
+          canceled = true
+          next = { status: 'error', message: '请求已取消' }
+        } else {
+          next = capabilities?.contractVersion === GOVERNANCE_CONTRACT_VERSION
+            ? { status: 'ready', capabilities }
+            : { status: 'unavailable' }
+        }
       } catch (error) {
-        if (isNotFoundError(error)) {
+        if (options?.signal?.aborted || isCanceledRequestError(error)) {
+          canceled = true
+          next = { status: 'error', message: '请求已取消' }
+        } else if (isNotFoundError(error)) {
           next = { status: 'unavailable' }
         } else {
           const status = (error as { response?: { status?: number } })?.response?.status
@@ -104,7 +150,8 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
       }
       const currentIdentity = get().identity
       if (
-        (currentIdentity === identity || currentIdentity === null)
+        !canceled
+        && (currentIdentity === identity || currentIdentity === null)
         && activeSeq === seq
         && (next.status !== 'error' || updateOnError)
       ) {
@@ -112,7 +159,9 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
       }
       return next
     })()
-    revalidating = { identity, seq, promise }
+    if (!isolated) {
+      revalidating = { identity, seq, promise }
+    }
     try {
       return await promise
     } finally {

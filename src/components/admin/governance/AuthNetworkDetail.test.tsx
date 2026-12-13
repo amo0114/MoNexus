@@ -532,4 +532,81 @@ describe('AuthNetworkDetail', () => {
     expect(onCloseSecond).not.toHaveBeenCalled()
     second.unmount()
   })
+
+  it('aborts pre-hide capability revalidation with skipAuthRefresh and requires a fresh generation on rapid resume (R3-P2-1 / R3-P2-2)', async () => {
+    const detail = fx.sessionNetworkDetail()
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(detail)
+    const onClose = vi.fn()
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={0}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+
+    // Start a pre-hide capability revalidation via window focus and hold it pending.
+    let resolvePreHide!: (value: ReturnType<typeof capsWith>) => void
+    let capturedPreHideOpts: { signal?: AbortSignal; skipAuthRefresh?: boolean } | undefined
+    api.getAdminCapabilities.mockImplementationOnce((opts) => {
+      capturedPreHideOpts = opts as { signal?: AbortSignal; skipAuthRefresh?: boolean } | undefined
+      return new Promise((resolve) => { resolvePreHide = resolve })
+    })
+
+    fireEvent(window, new Event('focus'))
+    expect(api.getAdminCapabilities).toHaveBeenCalledTimes(1)
+    expect(capturedPreHideOpts?.signal).toBeInstanceOf(AbortSignal)
+    expect(capturedPreHideOpts?.signal?.aborted).toBe(false)
+    expect(capturedPreHideOpts?.skipAuthRefresh).toBe(true)
+
+    // Hide the tab while pre-hide revalidation is still in flight -> signal MUST abort immediately.
+    act(() => {
+      setDocumentVisibility('hidden')
+    })
+    expect(capturedPreHideOpts?.signal?.aborted).toBe(true)
+    expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
+    expect(screen.getByTestId('network-hidden-paused-notice')).toBeInTheDocument()
+
+    // Rapidly return to foreground BEFORE the pre-hide promise settles -> MUST issue a brand-new 2nd request!
+    let resolveResume!: (value: ReturnType<typeof capsWith>) => void
+    let capturedResumeOpts: { signal?: AbortSignal; skipAuthRefresh?: boolean } | undefined
+    api.getAdminCapabilities.mockImplementationOnce((opts) => {
+      capturedResumeOpts = opts as { signal?: AbortSignal; skipAuthRefresh?: boolean } | undefined
+      return new Promise((resolve) => { resolveResume = resolve })
+    })
+
+    act(() => {
+      setDocumentVisibility('visible')
+    })
+    expect(api.getAdminCapabilities).toHaveBeenCalledTimes(2)
+    expect(capturedResumeOpts?.signal).toBeInstanceOf(AbortSignal)
+    expect(capturedResumeOpts?.signal?.aborted).toBe(false)
+    expect(capturedResumeOpts?.skipAuthRefresh).toBe(true)
+    expect(screen.getByRole('button', { name: '正在校验权限…' })).toBeDisabled()
+
+    // Even if the stale pre-hide promise ignores abort and resolves with old full permissions,
+    // it MUST NOT unlock the button or overwrite newer store state.
+    await act(async () => {
+      resolvePreHide(capsWith(['users.read', 'audit.details.read', 'users.network.read']))
+      await Promise.resolve()
+    })
+    expect(screen.getByRole('button', { name: '正在校验权限…' })).toBeDisabled()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // Now the fresh foreground resume request resolves with revoked permission -> collapses immediately!
+    await act(async () => {
+      resolveResume(capsWith(['users.read']))
+    })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    const finalState = useCapabilitiesStore.getState().state
+    expect(finalState.status).toBe('ready')
+    if (finalState.status === 'ready') {
+      expect(finalState.capabilities.permissions).toEqual(['users.read'])
+    }
+  })
 })

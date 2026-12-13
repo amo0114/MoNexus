@@ -53,8 +53,11 @@ function withKey(idempotencyKey: string) {
   return { headers: { 'Idempotency-Key': idempotencyKey } }
 }
 
-export async function getAdminCapabilities(): Promise<GVCapabilities> {
-  const { data } = await api.get<GVCapabilities>('/admin/capabilities')
+export async function getAdminCapabilities(options?: {
+  signal?: GenericAbortSignal
+  skipAuthRefresh?: boolean
+}): Promise<GVCapabilities> {
+  const { data } = await api.get<GVCapabilities>('/admin/capabilities', options)
   return data
 }
 

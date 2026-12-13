@@ -42,7 +42,14 @@
 4. **早期请求解析与全局限流禁缓存头覆盖（R2-P2-2）**：`server/src/app.ts` 将两个敏感网络明细路径的 `Cache-Control: private, no-store` / `Pragma: no-cache` 中间件提前至 `express.json()` 与 `apiLimiter` 之前（严格保持支付/外部 bot webhook、商品公共货架与交付文件路由既有相对顺序），补充畸形 JSON `400 INVALID_JSON` 与全局限流 `429 RATE_LIMITED` 禁缓存头回归断言。
 5. **真实 D4 重放路径非 UTC 时区回归测试（R2-P3-1）**：`server/src/__tests__/auth-network-snapshots.test.ts` 在真实 `POST /api/auth/refresh` 重放事务内注入 `SET LOCAL TIME ZONE 'Asia/Shanghai'`，端到端验证 `handleRefreshReplay` 提交后快照 `capturedAt`/`expiresAt` 严格对齐 Node UTC 时间，不受会话时区偏移影响。
 
-## 4. 已执行的验证（Node `v22.23.1` / npm `10.9.8`）
+## 4. 独立审查第三轮修复（针对 `1c435f5f` 的 3 P2 及低风险归一化一致性，经 Owner 授权第 4 轮收口）
+
+1. **隐藏前在途权限请求可取消且禁止触发后台续签（R3-P2-1）**：`src/api/governance.ts` 为 `getAdminCapabilities` 增加可选 `{ signal, skipAuthRefresh }`；`src/stores/adminCapabilities.ts` 为 `revalidate` 增加 `{ fresh, signal, skipAuthRefresh }` 隔离请求与取消错误处理；`src/components/admin/governance/AuthNetworkDetail.tsx` 为每次权限重验绑定独立 `AbortController` 并传 `{ fresh: true, signal, skipAuthRefresh: true }`，切入 `hidden` 或组件卸载时立即中止，确保隐藏后绝不进入 Axios 401 自动续签或重试。
+2. **回前台强制新一代权限校验、禁止复用隐藏前 Promise（R3-P2-2）**：`src/stores/adminCapabilities.ts` 在 `fresh: true` / 传入 `signal` 时不复用已有 `revalidating.promise`、清空同身份旧槽并推进 `activeSeq`，使隐藏前未结算的旧 Promise 既无法解锁前端按钮、也无法覆盖新版 Store 状态；补充 `AuthNetworkDetail.test.tsx` 快速隐藏→回前台双请求与旧成功结果不解锁回归测试。
+3. **无参数解码原始路径正则禁缓存中间件（R3-P2-3）**：`server/src/app.ts` 将早期禁缓存中间件改为匹配原始路径正则 `ADMIN_NETWORK_DETAIL_PATH_PATTERN`（不经 Express `:param` `decodeURIComponent`），确保含非法百分号编码（如 `%ZZ`）的网络明细路径仍先走 `apiLimiter`（返回 429 + 禁缓存头）与鉴权链，任何响应均携带 `Cache-Control: private, no-store` 与 `Pragma: no-cache`；保持三组承重路由顺序不变并补充 `%ZZ` 限流与鉴权回归断言。
+4. **`0.1.2.3` 脱敏与白名单自洽（低风险提示）**：`server/src/lib/clientIp.ts` 在 `redactIpHint` 中将 `0.0.0.0/8` 统一归一化为 `'未知 IP'`，确保 `isValidRedactedIpHint(normalizeStoredIpHint(null, ip))` 恒成立，并补充 `clientIp.test.ts` 断言。
+
+## 5. 已执行的验证（Node `v22.23.1` / npm `10.9.8`）
 
 所有命令均在本地分支最终代码状态下执行（退出码均为 `0`）：
 
@@ -55,17 +62,17 @@
 | `npm run check:migrations` | 退出码 0（2/2 + 迁移安全 + 历史迁移未修改） |
 | `npm run build` | 退出码 0（`tsc -b && vite build`） |
 | `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 退出码 0（`tsc && check:build`） |
-| `npm test` | 退出码 0（288/288 文件，2395/2395 用例全部通过，含新增隐藏态/无快照/回前台重验/重复挂载回归用例） |
-| 后端定向集成/单元测试（R3 最终复验 4 个直接受影响文件：`auth-session-retention-and-backup` 9/9、`admin-user-network-access` 6/6、`auth-network-snapshots` 9/9、`auth-sessions` 22/22；R2 与 R1 累计已验证全部 32 个相关测试文件） | 退出码 0（含流打开/前缀/正文失败零 `uncaughtException`、用户端历史脏字段归一化、400 JSON 解析/429 限流禁缓存头、真实重放非 UTC PG 会话、真实迁移前旧归档双路径恢复与原子回滚、原始 Ajv 双规格校验） |
+| `npm test` | 退出码 0（288/288 文件，2396/2396 用例全部通过，含新增预隐藏取消/新一代前景重验回归用例） |
+| 后端定向集成/单元测试（R4 最终复验 4 个直接受影响文件：`clientIp`、`admin-user-network-access` 6/6、`auth-network-snapshots` 9/9、`auth-sessions` 22/22；R3/R2/R1 累计已验证全部 32 个相关测试文件含 `auth-session-retention-and-backup` 9/9） | 退出码 0（含 `%ZZ` 畸形编码 429/401/鉴权后禁缓存头、`0.1.2.3` 归一化自洽、流失败零 `uncaughtException`、用户端历史脏字段归一化、真实重放非 UTC PG 会话、真实迁移前旧归档双路径恢复与原子回滚、原始 Ajv 双规格校验） |
 | `git diff --check` | 退出码 0（无空白/冲突标记） |
 
 ### 未执行的检查与原因
 
-- **全量 `npm --prefix server test`**：未执行。原因：本地已覆盖受影响核心文件（R3 4 文件 + R2 10 文件 + R1 32 文件）；全量后端 6-shard 与 `CI OK` 门禁待推分支后由 GitHub Actions 执行。
+- **全量 `npm --prefix server test`**：未执行。原因：本地已覆盖受影响核心文件（R4 4 文件 + R3 4 文件 + R2 10 文件 + R1 32 文件）；全量后端 6-shard 与 `CI OK` 门禁待推分支后由 GitHub Actions 执行。
 - **独立 Playwright E2E（主套件、`monexus_m3_ish_test`、`monexus_test_notification_realtime`）**：Track 2 未重复运行浏览器 E2E；合并前创建 PR 应携带 `run-e2e` 标签由 CI 全量执行。
 - **生产运维与隐私政策启用步骤**：未修改 `docker-compose.prod.yml`、`nginx.conf`、CI 工作流或线上机配置（受 `AGENTS.md` §4/§5 边界约束）。
 
-## 5. 生产启用前的运维待办（需 Owner 单独确认/授权）
+## 6. 生产启用前的运维待办（需 Owner 单独确认/授权）
 
 1. **独立加密密钥挂载**：在生产 API 实例通过只读文件挂载独立 32 字节密钥至 `/run/secrets/monexus_auth_network_key_v1`（64 hex、44 字符标准 base64 或 JSON keyring `{ "activeKeyVersion": 1, "keys": { "1": "..." } }`，不得复用任何既有密钥）；未挂载前应用默认关闭原始采集，认证与摘要升级可独立安全上线。
 2. **隐私政策核对**：启用生产原始 IP/UA 采集前，由 Owner 核对正式隐私政策是否已覆盖风控采集目的与 30 天保留期。

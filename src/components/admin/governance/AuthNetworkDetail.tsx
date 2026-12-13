@@ -258,6 +258,7 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
   const [eventDetail, setEventDetail] = useState<GVSecurityEventNetworkDetail | null>(null)
 
   const controllerRef = useRef<AbortController | null>(null)
+  const revalidateControllerRef = useRef<AbortController | null>(null)
   const generationRef = useRef(0)
   const revalidateGenerationRef = useRef(0)
   const pendingResumeRevalidateRef = useRef(isDocumentHidden())
@@ -331,7 +332,14 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
         if (failure.kind === 'forbidden') {
           setForbidden(true)
           if (!isDocumentHidden()) {
-            void useCapabilitiesStore.getState().revalidate(authIdentity)
+            revalidateControllerRef.current?.abort()
+            const capController = new AbortController()
+            revalidateControllerRef.current = capController
+            void useCapabilitiesStore.getState().revalidate(authIdentity, {
+              fresh: true,
+              signal: capController.signal,
+              skipAuthRefresh: true,
+            })
           } else {
             pendingResumeRevalidateRef.current = true
           }
@@ -363,12 +371,28 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
       const requiredPermissions: readonly AdminPermission[] = kind === 'session'
         ? ['users.read', 'users.network.read']
         : ['users.read', 'audit.details.read', 'users.network.read']
+      revalidateControllerRef.current?.abort()
+      const capController = new AbortController()
+      revalidateControllerRef.current = capController
       const revGen = ++revalidateGenerationRef.current
       if (options?.forResume) {
         setRevalidatingResume(true)
       }
-      void useCapabilitiesStore.getState().revalidate(authIdentity).then((next) => {
-        if (revalidateGenerationRef.current !== revGen) return
+      void useCapabilitiesStore.getState().revalidate(authIdentity, {
+        fresh: true,
+        signal: capController.signal,
+        skipAuthRefresh: true,
+      }).then((next) => {
+        if (revalidateControllerRef.current === capController) {
+          revalidateControllerRef.current = null
+        }
+        if (
+          capController.signal.aborted
+          || revalidateGenerationRef.current !== revGen
+          || isDocumentHidden()
+        ) {
+          return
+        }
         const stillAllowed =
           next.status === 'ready'
           && requiredPermissions.every((permission) => next.capabilities.permissions.includes(permission))
@@ -417,6 +441,8 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
     const handleVisibility = () => {
       if (isDocumentHidden()) {
         setIsVisible(false)
+        revalidateControllerRef.current?.abort()
+        revalidateControllerRef.current = null
         revalidateGenerationRef.current += 1
         setRevalidatingResume(false)
         if (hasActiveSensitiveStateRef.current) {
@@ -452,6 +478,8 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
     }
 
     return () => {
+      revalidateControllerRef.current?.abort()
+      revalidateControllerRef.current = null
       revalidateGenerationRef.current += 1
       window.removeEventListener('focus', handleFocus)
       window.removeEventListener(ADMIN_CAPABILITIES_CHANGED_EVENT, handleCapabilitiesChanged)

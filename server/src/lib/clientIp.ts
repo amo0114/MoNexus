@@ -202,6 +202,7 @@ export function redactIpHint(ip: string | null | undefined): string {
   if (classifyClientIp(parsed.address) !== 'public') return '未知 IP'
   if (parsed.version === 4) {
     const [first, second, third] = parsed.address.split('.')
+    if (first === '0') return '未知 IP'
     return `${first}.${second}.${third}.*`
   }
   return 'IPv6 地址'
