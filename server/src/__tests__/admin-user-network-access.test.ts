@@ -1,6 +1,7 @@
 import crypto from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import path from 'node:path'
+import Ajv from 'ajv'
 import jwt from 'jsonwebtoken'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -10,6 +11,10 @@ import {
 import { prisma } from '../lib/prisma.js'
 import { hashRefreshToken } from '../modules/auth/sessionIssuance.js'
 import { PERMISSIONS, setAuthorization } from '../modules/adminAuthorization/service.js'
+import {
+  getAdminUserSecurityEventNetwork,
+  getAdminUserSessionNetwork,
+} from '../modules/admin/userQueries.js'
 import { api, authHeader, createTestUser, loginAs } from './helpers.js'
 
 const TEST_KEY = Buffer.alloc(32, 0x55)
@@ -320,13 +325,38 @@ describe('admin user sessions & security-events summaries and gated network acce
     const sessionPath = `/api/admin/users/${userA.id}/sessions/${sessionId}/network`
     const eventPath = `/api/admin/users/${userA.id}/security-events/${event.id}/network`
 
+    // Unauthenticated (401) and non-admin (403) denials must still emit non-cacheable headers.
+    const unauthSession = await api.get(sessionPath).expect(401)
+    expect(unauthSession.headers['cache-control']).toBe('private, no-store')
+    expect(unauthSession.headers['pragma']).toBe('no-cache')
+    const unauthEvent = await api.get(eventPath).expect(401)
+    expect(unauthEvent.headers['cache-control']).toBe('private, no-store')
+    expect(unauthEvent.headers['pragma']).toBe('no-cache')
+
+    const userLogin = await loginAs(userA.email, passA)
+    const nonAdminRes = await api.get(sessionPath).set(authHeader(userLogin.accessToken)).expect(403)
+    expect(nonAdminRes.headers['cache-control']).toBe('private, no-store')
+    expect(nonAdminRes.headers['pragma']).toBe('no-cache')
+
     // Permission denials -> 403 PERMISSION_DENIED with no-store headers and no audit row written.
     for (const token of [opReadOnly.accessToken, opAudit.accessToken, opNetOnly.accessToken]) {
       const sRes = await api.get(sessionPath).set(authHeader(token)).expect(403)
       expect(sRes.body.error.code).toBe('PERMISSION_DENIED')
+      expect(sRes.headers['cache-control']).toBe('private, no-store')
+      expect(sRes.headers['pragma']).toBe('no-cache')
       const eRes = await api.get(eventPath).set(authHeader(token)).expect(403)
       expect(eRes.body.error.code).toBe('PERMISSION_DENIED')
+      expect(eRes.headers['cache-control']).toBe('private, no-store')
+      expect(eRes.headers['pragma']).toBe('no-cache')
     }
+
+    // Invalid params -> 400 with no-store headers.
+    const badParamRes = await api
+      .get(`/api/admin/users/${userA.id}/sessions/not-a-uuid/network`)
+      .set(authHeader(sup.accessToken))
+      .expect(400)
+    expect(badParamRes.headers['cache-control']).toBe('private, no-store')
+    expect(badParamRes.headers['pragma']).toBe('no-cache')
 
     // opSessionNet: allowed on session network, forbidden on security-event network (lacks audit.details.read).
     const allowedSession = await api.get(sessionPath).set(authHeader(opSessionNet.accessToken)).expect(200)
@@ -350,14 +380,18 @@ describe('admin user sessions & security-events summaries and gated network acce
     const auditBefore404 = await prisma.adminLog.count({
       where: { actionCode: { in: ['user.session.network.viewed', 'user.security_event.network.viewed'] } },
     })
-    await api
+    const notFoundSession = await api
       .get(`/api/admin/users/${userB.id}/sessions/${sessionId}/network`)
       .set(authHeader(sup.accessToken))
       .expect(404)
-    await api
+    expect(notFoundSession.headers['cache-control']).toBe('private, no-store')
+    expect(notFoundSession.headers['pragma']).toBe('no-cache')
+    const notFoundEvent = await api
       .get(`/api/admin/users/${userB.id}/security-events/${event.id}/network`)
       .set(authHeader(sup.accessToken))
       .expect(404)
+    expect(notFoundEvent.headers['cache-control']).toBe('private, no-store')
+    expect(notFoundEvent.headers['pragma']).toBe('no-cache')
     expect(
       await prisma.adminLog.count({
         where: { actionCode: { in: ['user.session.network.viewed', 'user.security_event.network.viewed'] } },
@@ -400,8 +434,77 @@ describe('admin user sessions & security-events summaries and gated network acce
       }, opts)
     })
     const auditFailRes = await api.get(sessionPath).set(authHeader(sup.accessToken)).expect(500)
+    expect(auditFailRes.headers['cache-control']).toBe('private, no-store')
+    expect(auditFailRes.headers['pragma']).toBe('no-cache')
     expect(JSON.stringify(auditFailRes.body)).not.toContain('Chrome/131.0.0.0')
     expect(JSON.stringify(auditFailRes.body)).not.toContain('127.0.0.1')
+
+    // Tampering one row in a 2-row session snapshot pair must fail closed for the whole group (no partial plaintext)
+    // while still recording the mandatory viewing audit row with count=0.
+    const loginSnap = await prisma.authNetworkSnapshot.findFirstOrThrow({
+      where: { userId: userA.id, sessionId, source: 'session_login' },
+    })
+    const tamperedTag = Buffer.from(loginSnap.authTag)
+    tamperedTag[0] ^= 0xff
+    await prisma.authNetworkSnapshot.update({
+      where: { id: loginSnap.id },
+      data: { authTag: new Uint8Array(tamperedTag) },
+    })
+    const auditBeforeTamper = await prisma.adminLog.count({
+      where: { actionCode: 'user.session.network.viewed', targetId: userA.id },
+    })
+    const tamperedRes = await api.get(sessionPath).set(authHeader(sup.accessToken)).expect(200)
+    expect(tamperedRes.body).toEqual({
+      sessionId,
+      login: null,
+      latest: null,
+      availability: 'unavailable',
+    })
+    expect(
+      await prisma.adminLog.count({
+        where: { actionCode: 'user.session.network.viewed', targetId: userA.id },
+      }),
+    ).toBe(auditBeforeTamper + 1)
+
+    // Restore original authTag before testing advancing-clock expiration and missing key version.
+    await prisma.authNetworkSnapshot.update({
+      where: { id: loginSnap.id },
+      data: { authTag: new Uint8Array(loginSnap.authTag) },
+    })
+    const latestSnap = await prisma.authNetworkSnapshot.findFirstOrThrow({
+      where: { userId: userA.id, sessionId, source: 'session_latest' },
+    })
+    const queryBeforeMs = Math.min(loginSnap.expiresAt.getTime(), latestSnap.expiresAt.getTime()) - 10
+    const decryptAfterMs = Math.max(loginSnap.expiresAt.getTime(), latestSnap.expiresAt.getTime()) + 10
+    let sessionNowCalls = 0
+    const expiredSessionMidTx = await getAdminUserSessionNetwork(
+      sup.user.id,
+      userA.id,
+      sessionId,
+      () => new Date(sessionNowCalls++ === 0 ? queryBeforeMs : decryptAfterMs),
+    )
+    expect(expiredSessionMidTx).toEqual({
+      sessionId,
+      login: null,
+      latest: null,
+      availability: 'unavailable',
+    })
+
+    const eventSnap = await prisma.authNetworkSnapshot.findUniqueOrThrow({
+      where: { securityEventId: event.id },
+    })
+    let eventNowCalls = 0
+    const expiredEventMidTx = await getAdminUserSecurityEventNetwork(
+      sup.user.id,
+      userA.id,
+      event.id,
+      () => new Date(eventNowCalls++ === 0 ? eventSnap.expiresAt.getTime() - 10 : eventSnap.expiresAt.getTime() + 10),
+    )
+    expect(expiredEventMidTx).toEqual({
+      eventId: event.id,
+      network: null,
+      availability: 'unavailable',
+    })
 
     // Missing decryption key version returns unavailable cleanly without leaking ciphertext or error details.
     setAuthNetworkRuntimeConfigForTests({
@@ -419,10 +522,113 @@ describe('admin user sessions & security-events summaries and gated network acce
       availability: 'unavailable',
     })
   })
+
+  it('redacts dirty legacy ipHint and non-allowlisted revokeReason in admin session summaries for users.read operators', async () => {
+    const sup = await createSuperAdmin('net-dirty-super@test.local')
+    const opReadOnly = await createOperator(sup.user.id, 'net-dirty-op@test.local', ['users.read'])
+    const { user } = await createTestUser('net-dirty-user@test.local', 'Dirty#Pass-2026')
+    const now = Date.now()
+    const dirtyRawIpv4Family = crypto.randomUUID()
+    const dirtyPrivateMaskFamily = crypto.randomUUID()
+    const dirtyReasonShadowFamily = crypto.randomUUID()
+
+    await prisma.refreshToken.createMany({
+      data: [
+        {
+          userId: user.id,
+          sessionId: dirtyRawIpv4Family,
+          tokenHash: hashRefreshToken('dirty-raw-ipv4'),
+          sessionStartedAt: new Date(now - 30_000),
+          lastUsedAt: new Date(now - 20_000),
+          expiresAt: new Date(now + 86_400_000),
+          deviceLabel: 'Arbitrary Raw UA / SecretToken=123',
+          ipHint: '203.0.113.50',
+          revoked: true,
+          revokedAt: new Date(now - 10_000),
+          revokeReason: 'freeform_secret_note',
+        },
+        {
+          userId: user.id,
+          sessionId: dirtyPrivateMaskFamily,
+          tokenHash: hashRefreshToken('dirty-private-mask'),
+          sessionStartedAt: new Date(now - 25_000),
+          lastUsedAt: new Date(now - 15_000),
+          expiresAt: new Date(now + 86_400_000),
+          deviceLabel: 'Chrome · Windows',
+          ipHint: '192.168.1.*',
+          revoked: false,
+        },
+        // Family with an older valid terminal `logout` row and a newer dirty non-allowlisted row plus rotated latest row:
+        // dirty text must never leak AND must never shadow the real allowlisted `logout` reason.
+        {
+          userId: user.id,
+          sessionId: dirtyReasonShadowFamily,
+          tokenHash: hashRefreshToken('dirty-shadow-1'),
+          sessionStartedAt: new Date(now - 20_000),
+          lastUsedAt: new Date(now - 12_000),
+          expiresAt: new Date(now + 86_400_000),
+          deviceLabel: 'Firefox · Linux',
+          ipHint: '198.51.100.*',
+          revoked: true,
+          revokedAt: new Date(now - 11_000),
+          revokeReason: 'logout',
+        },
+        {
+          userId: user.id,
+          sessionId: dirtyReasonShadowFamily,
+          tokenHash: hashRefreshToken('dirty-shadow-2'),
+          sessionStartedAt: new Date(now - 20_000),
+          lastUsedAt: new Date(now - 10_000),
+          expiresAt: new Date(now + 86_400_000),
+          deviceLabel: 'Firefox · Linux',
+          ipHint: '198.51.100.*',
+          revoked: true,
+          revokedAt: new Date(now - 9_000),
+          revokeReason: 'untrusted_freeform_reason',
+        },
+        {
+          userId: user.id,
+          sessionId: dirtyReasonShadowFamily,
+          tokenHash: hashRefreshToken('dirty-shadow-3'),
+          sessionStartedAt: new Date(now - 20_000),
+          lastUsedAt: new Date(now - 8_000),
+          expiresAt: new Date(now + 86_400_000),
+          deviceLabel: 'Firefox · Linux',
+          ipHint: '198.51.100.*',
+          revoked: true,
+          revokedAt: new Date(now - 7_000),
+          revokeReason: 'refresh_rotation',
+        },
+      ],
+    })
+
+    const res = await api
+      .get(`/api/admin/users/${user.id}/sessions`)
+      .set(authHeader(opReadOnly.accessToken))
+      .expect(200)
+
+    const byId = new Map<string, Record<string, unknown>>(
+      (res.body.items as Array<Record<string, unknown>>).map((row) => [String(row.id), row]),
+    )
+    const f1 = byId.get(dirtyRawIpv4Family)!
+    expect(f1.ipHint).toBe('未知 IP')
+    expect(f1.deviceLabel).toBe('浏览器会话')
+    expect(f1.revokeReason).toBeNull()
+    expect(JSON.stringify(f1)).not.toContain('203.0.113.50')
+    expect(JSON.stringify(f1)).not.toContain('SecretToken')
+    expect(JSON.stringify(f1)).not.toContain('freeform_secret_note')
+
+    const f2 = byId.get(dirtyPrivateMaskFamily)!
+    expect(f2.ipHint).toBe('未知 IP')
+
+    const f3 = byId.get(dirtyReasonShadowFamily)!
+    expect(f3.ipHint).toBe('198.51.100.*')
+    expect(f3.revokeReason).toBe('logout')
+  })
 })
 
-describe('OpenAPI dual-spec parity and permission contract sync', () => {
-  it('keeps governance-v1/openapi.json, monexus-api-openapi.json, permissions.json, and user /api/auth/sessions in strict sync', () => {
+describe('OpenAPI dual-spec parity, raw Ajv validation, and permission contract sync', () => {
+  it('keeps governance-v1/openapi.json, monexus-api-openapi.json, permissions.json, fixtures, and user /api/auth/sessions in strict sync', () => {
     const repoRoot = path.resolve(import.meta.dirname, '../../..')
     const govSpec = JSON.parse(readFileSync(path.join(repoRoot, 'docs/api/governance-v1/openapi.json'), 'utf8'))
     const fullSpec = JSON.parse(readFileSync(path.join(repoRoot, 'docs/superpowers/specs/monexus-api-openapi.json'), 'utf8'))
@@ -446,8 +652,15 @@ describe('OpenAPI dual-spec parity and permission contract sync', () => {
     }
 
     for (const permSchema of ['GVCapabilities', 'GVAuthorization', 'GVAuthorizationInput']) {
-      expect(govSpec.components.schemas[permSchema].properties.permissions.items.enum).toEqual([...PERMISSIONS])
-      expect(fullSpec.components.schemas[permSchema].properties.permissions.items.enum).toContain('users.network.read')
+      const govEnum = govSpec.components.schemas[permSchema].properties.permissions.items.enum as string[]
+      const fullEnum = fullSpec.components.schemas[permSchema].properties.permissions.items.enum as string[]
+      expect(govEnum).toEqual([...PERMISSIONS])
+      expect(fullEnum).toContain('users.network.read')
+      // Document exact known pre-existing baseline gap (support.read / support.handle) so no new drift can hide.
+      const missingInFull = govEnum.filter((p) => !fullEnum.includes(p)).sort()
+      expect(missingInFull).toEqual(['support.handle', 'support.read'])
+      const extraInFull = fullEnum.filter((p) => !govEnum.includes(p))
+      expect(extraInFull).toEqual([])
     }
 
     const networkPaths = [
@@ -459,17 +672,88 @@ describe('OpenAPI dual-spec parity and permission contract sync', () => {
       expect(fullSpec.paths[p], p).toEqual(govSpec.paths[p])
     }
 
-    // User-facing /api/auth/sessions schema remains strictly minimized (6 fields only).
-    const userSessionSchema = fullSpec.components.schemas.AuthSessionSummary ?? fullSpec.components.schemas.SessionSummary
-    if (userSessionSchema?.properties) {
-      expect(Object.keys(userSessionSchema.properties).sort()).toEqual([
-        'current',
-        'deviceLabel',
-        'ipHint',
-        'lastUsedAt',
-        'sessionId',
-        'sessionStartedAt',
-      ])
+    // Resolve the REAL user-facing /api/auth/sessions response schema via $ref (fail if missing).
+    const sessions200Ref: string | undefined =
+      fullSpec.paths['/api/auth/sessions']?.get?.responses?.['200']?.content?.['application/json']?.schema?.$ref
+    expect(sessions200Ref).toBe('#/components/schemas/SessionListResponse')
+    const sessionListSchema = fullSpec.components.schemas.SessionListResponse
+    const itemRef: string | undefined = sessionListSchema?.properties?.items?.items?.$ref
+    expect(itemRef).toBe('#/components/schemas/ActiveSessionSummary')
+    const userSessionSchema = fullSpec.components.schemas.ActiveSessionSummary
+    expect(userSessionSchema?.properties).toBeDefined()
+    expect(Object.keys(userSessionSchema.properties).sort()).toEqual([
+      'current',
+      'deviceLabel',
+      'ipHint',
+      'lastUsedAt',
+      'sessionId',
+      'sessionStartedAt',
+    ])
+
+    // Compile the RAW published OpenAPI specs directly in Ajv (NO `nullable()` rewrite)
+    // and validate all 3 published fixtures, partial/null payloads, and negative cases.
+    const sessionDetailFixture = JSON.parse(
+      readFileSync(path.join(repoRoot, 'docs/api/governance-v1/session-network-detail.json'), 'utf8'),
+    ).response
+    const sessionUnavailableFixture = JSON.parse(
+      readFileSync(path.join(repoRoot, 'docs/api/governance-v1/session-network-unavailable.json'), 'utf8'),
+    ).response
+    const eventDetailFixture = JSON.parse(
+      readFileSync(path.join(repoRoot, 'docs/api/governance-v1/security-event-network-detail.json'), 'utf8'),
+    ).response
+    const partialSessionPayload = {
+      sessionId: sessionDetailFixture.sessionId,
+      login: null,
+      latest: {
+        ...sessionDetailFixture.latest,
+        ip: null,
+        ipVersion: null,
+        ipv6Prefix56: null,
+        geoSource: null,
+      },
+      availability: 'partial',
+    }
+
+    for (const [label, rawSpec] of [
+      ['governance-v1', govSpec],
+      ['monexus-api', fullSpec],
+    ] as const) {
+      const ajv = new Ajv({ strict: false })
+      ajv.addFormat(
+        'date-time',
+        (v: string) =>
+          /^\d{4}-\d{2}-\d{2}T.*(?:Z|[+-]\d{2}:\d{2})$/.test(v) && Number.isFinite(Date.parse(v)),
+      )
+      ajv.addFormat('uuid', /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+      ajv.addSchema({ ...rawSpec, $id: label })
+
+      const validateSessionNet = ajv.compile({ $ref: `${label}#/components/schemas/GVSessionNetworkDetail` })
+      const validateEventNet = ajv.compile({ $ref: `${label}#/components/schemas/GVSecurityEventNetworkDetail` })
+      const validateSecEvent = ajv.compile({ $ref: `${label}#/components/schemas/GVSecurityEvent` })
+
+      expect(validateSessionNet(sessionDetailFixture), `${label}: detail ${JSON.stringify(validateSessionNet.errors)}`).toBe(true)
+      expect(validateSessionNet(sessionUnavailableFixture), `${label}: unavail ${JSON.stringify(validateSessionNet.errors)}`).toBe(true)
+      expect(validateSessionNet(partialSessionPayload), `${label}: partial ${JSON.stringify(validateSessionNet.errors)}`).toBe(true)
+      expect(validateSessionNet({ ...sessionUnavailableFixture, login: {} }), `${label}: empty object rejected`).toBe(false)
+      expect(validateEventNet(eventDetailFixture), `${label}: event ${JSON.stringify(validateEventNet.errors)}`).toBe(true)
+      expect(
+        validateEventNet({ eventId: 901, network: null, availability: 'unavailable' }),
+        `${label}: event unavail ${JSON.stringify(validateEventNet.errors)}`,
+      ).toBe(true)
+      expect(
+        validateSecEvent({
+          id: 1,
+          type: 'session_replay_detected',
+          sessionId: null,
+          deviceHint: null,
+          createdAt: '2026-12-13T00:00:00.000Z',
+          reason: null,
+          action: 'revoke_all_user_sessions',
+          revokedCount: 2,
+          method: null,
+        }),
+        `${label}: sec event null method ${JSON.stringify(validateSecEvent.errors)}`,
+      ).toBe(true)
     }
   })
 })

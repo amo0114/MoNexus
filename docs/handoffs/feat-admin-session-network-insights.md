@@ -23,30 +23,41 @@
    - 新增 `src/components/admin/governance/AuthNetworkDetail.tsx`，更新 `UserDetailSheet.tsx`、`AuditDetail.tsx`、`AdminAuthorizationEditor.tsx`、`src/utils/governance.ts`、`src/types/governance.ts`、`src/api/governance.ts`、`src/auth/adminAccess.ts`。
    - 同步 `docs/api/governance-v1/openapi.json`（`1.1.0`）、`docs/superpowers/specs/monexus-api-openapi.json`（`1.11.0`）、`permissions.json`、`admin-navigation.json`、`admin-permissions.md`、`manifest.json`、3 份合成夹具、`src/test/governanceFixtures.ts`、模块 README 及运维文档。
 
-## 2. 已执行的验证（Node `v22.23.1` / npm `10.9.8`）
+## 2. 独立审查第一轮修复（针对 `ea013f2b` 的 5 P1 + 6 P2 + 1 P3）
+
+1. **独立密钥与 32 位版本边界（P1-1 / P2-2）**：`server/src/config/index.ts` 在 `hmacKeyReusesOtherSecret` 中增加严格 64-hex（含大小写与 hex/base64 跨编码）及 keyring 全历史版本校验；`activeKeyVersion` 与版本键统一限定 PostgreSQL 32-bit `INTEGER` 范围 `1..2147483647`。
+2. **组解密失败整体关闭与逐行过期终检（P1-2 / P1-4）**：`server/src/modules/auth/networkSnapshot.ts` 区分 `ok` / `expired` / `failed`，任意未过期行认证解密或密钥解析失败时整组返回 `unavailable`（清空全部明文，保留 `AdminLog` 查看审计）；`userQueries.ts` 在事务内传入 `nowProvider`，查询前与逐行解密前均重新校验 `expiresAt`。
+3. **后台会话摘要历史脏数据白名单过滤（P1-3）**：`server/src/lib/clientIp.ts` 新增 `isValidRedactedIpHint` / `normalizeStoredIpHint`，`userQueries.ts` 对 `ipHint`（仅合法公网 IPv4 `/24`、`'IPv6 地址'`、`'未知 IP'`）与 `revokeReason`（SQL 与 JS 双层限制在 `SESSION_REVOCATION_REASONS`）重新校验。
+4. **迁移前旧版本可移植备份恢复兼容（P1-5）**：`server/src/modules/portable-backups/service.ts` 在 `restoreDatabase()` 中识别不含 `AuthNetworkSnapshot` DDL 的旧归档，在同一个 `psql --single-transaction` 内先 `DROP TABLE IF EXISTS public."AuthNetworkSnapshot"` 再执行 `pg_restore` 清理与恢复（两条恢复路径均保留敏感表数据排除且失败自动原子回滚，随后 `prisma migrate deploy` 重建新表）。
+5. **边缘重复地理头拒绝（P2-1）**：`server/src/lib/authNetworkMetadata.ts` 优先检查 `req.headersDistinct` 与 `req.rawHeaders`，拒绝被 Node `IncomingMessage` 合并成逗号字符串的重复 `X-Monexus-Geo-*` 头。
+6. **全路径禁缓存头（P2-3）**：`server/src/app.ts` 在最早的 `/api/admin` 路由之前挂载针对两个网络明细路径的 `Cache-Control: private, no-store` / `Pragma: no-cache` 中间件，覆盖 401/403/400/404/500/200 全部响应。
+7. **前端主动感知远程撤权与展示期限（P2-4）**：`src/stores/adminCapabilities.ts` 新增无闪烁 `revalidate()` 与跨标签/窗口变更通知；`src/components/admin/governance/AuthNetworkDetail.tsx` 在窗口聚焦、回前台、权限变更通知及周期轮询时重验权限，权限丢失或重验失败立即销毁明文并收起，同时施加 5 分钟展示 TTL 上限。
+8. **OpenAPI 3.0.3 原生可空兼容与非 UTC 安全事件时间（P2-5 / P2-6 / P3-1）**：两份 OpenAPI 改为 OAS 3.0.3 + 原始 Ajv 均直接通过的 `oneOf` 可空引用与含 `null` 枚举；`securityEvents.ts` 与 `service.ts` 改用显式 Node UTC 时间作为事件/重放快照 `capturedAt`；`admin-user-network-access.test.ts` 修复 `SessionListResponse.items` → `ActiveSessionSummary` 解析、补充原始 Ajv（无 `nullable()` 改写）全夹具校验并显式锁定既有基线 `support.read`/`support.handle` 差异。
+
+## 3. 已执行的验证（Node `v22.23.1` / npm `10.9.8`）
 
 所有命令均在本地分支最终代码状态下执行（退出码均为 `0`）：
 
 | 命令 | 结果 |
 | --- | --- |
 | `npm --prefix server run db:generate` | 退出码 0（Prisma Client v6.19.3） |
-| `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy`（空库 `monexus_test` 从零全量迁移） | 退出码 0（138 个迁移含 `20261213090000_auth_network_snapshot` 全部成功） |
+| `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy`（`monexus_test` 138 个迁移） | 退出码 0 |
 | `npm run test:architecture` | 退出码 0（22/22） |
 | `npm run check:architecture` | 退出码 0（Compose env 覆盖 + 架构边界 + OpenAPI 引用全部通过） |
 | `npm run check:migrations` | 退出码 0（2/2 + 迁移安全 + 历史迁移未修改） |
 | `npm run build` | 退出码 0（`tsc -b && vite build`） |
-| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 退出码 0（`tsc && check:build`；注：默认 2GB 堆触发 V8 OOM，已显式扩大堆验证通过） |
-| `npm test` | 退出码 0（288/288 文件，2389/2389 用例全部通过） |
-| 后端定向集成/单元测试（共 32 个文件，分主批 28 个 + 修正后重跑 5 个核心文件 + `auth-session-retention-and-backup.test.ts` + `config-production-guards.test.ts`） | 退出码 0（涵盖 `authNetworkMetadata` 6/6、`auth-network-snapshots` 6/6、`admin-user-network-access` 4/4、`governance-v1` 15/15、`security-gaps` 6/6、`auth-session-retention-and-backup` 7/7、`config-production-guards` 57/57、`auth-sessions`、`auth-security-events`、`auth-mfa`、`registration-auth-flow`、`trust-proxy-hops`、`config-trust-proxy`、`abuse-events`、`rap-admin-abuse`、`legal-pages`、`file-delivery-chain`、`admin-audit`、`admin-file-governance`、`clientIp`、`deviceHint`、`portable-backups/*`） |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 退出码 0（`tsc && check:build`） |
+| `npm test` | 退出码 0（288/288 文件，2392/2392 用例全部通过，含新增远程撤权/TTL 回归用例） |
+| 后端定向集成/单元测试（R2 最终复验 10 个核心文件：`authNetworkMetadata` 7/7、`config-production-guards` 57/57、`auth-network-snapshots` 9/9、`admin-user-network-access` 5/5、`auth-session-retention-and-backup` 8/8、`governance-v1` 15/15、`auth-sessions` 22/22、`auth-security-events` 4/4、`clientIp`、`security-gaps` 6/6；首轮基线另已覆盖其余 22 个相关测试文件） | 退出码 0（含真实迁移前旧归档双路径恢复与原子回滚、非 UTC PG 会话、原始 Ajv 双规格校验、401/403/400/404/500/200 禁缓存头、历史脏数据脱敏与组解密 fail-closed） |
 | `git diff --check` | 退出码 0（无空白/冲突标记） |
 
 ### 未执行的检查与原因
 
-- **全量 `npm --prefix server test`**：未执行。原因：本地顺序跑 32 个后端测试文件耗时近 30 分钟，已覆盖全部认证/会话/治理/权限/备份/代理/配置/安全静态回归测试；全量后端套件与 `CI OK` 门禁待推分支后由 GitHub Actions 执行。
-- **独立 Playwright E2E（主套件、`monexus_m3_ish_test`、`monexus_test_notification_realtime`）**：Track 2 未重复运行浏览器 E2E（Track 1 已在 `fix/auth-refresh-replay-prevention` 上运行 15/15 认证/M3/公告 E2E 通过）；合并前创建 PR 应携带 `run-e2e` 标签由 CI 全量执行。
+- **全量 `npm --prefix server test`**：未执行。原因：本地受影响核心 10 文件（加上首轮共 32 文件）已覆盖全部认证/会话/治理/权限/备份/代理/配置/安全回归测试；全量后端 6-shard 与 `CI OK` 门禁待推分支后由 GitHub Actions 执行。
+- **独立 Playwright E2E（主套件、`monexus_m3_ish_test`、`monexus_test_notification_realtime`）**：Track 2 未重复运行浏览器 E2E；合并前创建 PR 应携带 `run-e2e` 标签由 CI 全量执行。
 - **生产运维与隐私政策启用步骤**：未修改 `docker-compose.prod.yml`、`nginx.conf`、CI 工作流或线上机配置（受 `AGENTS.md` §4/§5 边界约束）。
 
-## 3. 生产启用前的运维待办（需 Owner 单独确认/授权）
+## 4. 生产启用前的运维待办（需 Owner 单独确认/授权）
 
 1. **独立加密密钥挂载**：在生产 API 实例通过只读文件挂载独立 32 字节密钥至 `/run/secrets/monexus_auth_network_key_v1`（64 hex、44 字符标准 base64 或 JSON keyring `{ "activeKeyVersion": 1, "keys": { "1": "..." } }`，不得复用任何既有密钥）；未挂载前应用默认关闭原始采集，认证与摘要升级可独立安全上线。
 2. **隐私政策核对**：启用生产原始 IP/UA 采集前，由 Owner 核对正式隐私政策是否已覆盖风控采集目的与 30 天保留期。

@@ -210,6 +210,18 @@ app.use('/api/faka-bridge', optionalFulfillmentHandler('buyerRoutes'))
 // SPEC-CHAT-BOT-001: bot channel authenticates with HMAC, not user JWT, so it
 // mounts outside the authenticated user chain.
 app.use('/api/bot', chatBotRoutes)
+// Sensitive admin network-detail paths must emit non-cacheable headers on every
+// outcome, including 401/403 rejections in the earliest `/api/admin` routers.
+app.use(
+  [
+    '/api/admin/users/:id/sessions/:sessionId/network',
+    '/api/admin/users/:id/security-events/:eventId/network',
+  ],
+  (_req, res, next) => {
+    res.set({ 'Cache-Control': 'private, no-store', Pragma: 'no-cache' })
+    next()
+  },
+)
 app.use('/api/admin', adminPromotionRouter)
 app.use('/api/admin', adminEditorialRouter)
 app.use('/api/admin', adminEntitlementRouter)

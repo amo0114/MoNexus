@@ -283,19 +283,30 @@ type StoredSnapshotRow = {
   keyVersion: number
 }
 
+type DecryptRowResult =
+  | { kind: 'ok'; dto: DecryptedNetworkSnapshotDto }
+  | { kind: 'expired' }
+  | { kind: 'failed' }
+
 function decryptStoredSnapshotRow(
   row: StoredSnapshotRow,
   expectedSource: AuthNetworkSnapshotSource,
-): DecryptedNetworkSnapshotDto | null {
+  getNow: () => Date,
+): DecryptRowResult {
+  // Re-check expiration right before decryption so a row that crossed its TTL
+  // while waiting on the transaction or DB read is never decrypted.
+  if (normalizeSnapshotTimestamp(row.expiresAt).getTime() <= getNow().getTime()) {
+    return { kind: 'expired' }
+  }
   if (row.source !== expectedSource) {
     authNetworkDecryptFailuresTotal.inc({ reason: 'source_mismatch' })
-    return null
+    return { kind: 'failed' }
   }
   const key = config.authNetwork.keysByVersion.get(row.keyVersion)
   if (!key) {
     authNetworkDecryptFailuresTotal.inc({ reason: 'missing_key_version' })
     logger.warn({ code: 'AUTH_NETWORK_KEY_UNAVAILABLE' }, 'auth network snapshot key version unavailable')
-    return null
+    return { kind: 'failed' }
   }
 
   try {
@@ -319,25 +330,28 @@ function decryptStoredSnapshotRow(
 
     const ipVersion: 4 | 6 | null = row.ipVersion === 4 ? 4 : row.ipVersion === 6 ? 6 : null
     return {
-      capturedAt: normalizeSnapshotTimestamp(row.capturedAt).toISOString(),
-      expiresAt: normalizeSnapshotTimestamp(row.expiresAt).toISOString(),
-      ip: payload.ip,
-      ipVersion,
-      ipv6Prefix56: payload.ipv6Prefix56,
-      userAgent: payload.userAgent,
-      userAgentTruncated: payload.userAgentTruncated,
-      countryCode: payload.countryCode,
-      region: payload.region,
-      city: payload.city,
-      asn: payload.asn,
-      asOrganization: payload.asOrganization,
-      geoSource: payload.geoSource,
+      kind: 'ok',
+      dto: {
+        capturedAt: normalizeSnapshotTimestamp(row.capturedAt).toISOString(),
+        expiresAt: normalizeSnapshotTimestamp(row.expiresAt).toISOString(),
+        ip: payload.ip,
+        ipVersion,
+        ipv6Prefix56: payload.ipv6Prefix56,
+        userAgent: payload.userAgent,
+        userAgentTruncated: payload.userAgentTruncated,
+        countryCode: payload.countryCode,
+        region: payload.region,
+        city: payload.city,
+        asn: payload.asn,
+        asOrganization: payload.asOrganization,
+        geoSource: payload.geoSource,
+      },
     }
   } catch (error) {
     const reason = error instanceof AuthNetworkDecryptError ? error.reason : 'unexpected'
     authNetworkDecryptFailuresTotal.inc({ reason })
     logger.warn({ code: 'AUTH_NETWORK_DECRYPT_FAILED', reason }, 'auth network snapshot decryption failed')
-    return null
+    return { kind: 'failed' }
   }
 }
 
@@ -345,20 +359,22 @@ export async function readSessionNetworkSnapshots(
   db: Pick<Prisma.TransactionClient, 'authNetworkSnapshot'>,
   userId: number,
   sessionId: string,
-  now: Date = new Date(),
+  now: Date | (() => Date) = () => new Date(),
 ): Promise<{
   login: DecryptedNetworkSnapshotDto | null
   latest: DecryptedNetworkSnapshotDto | null
   availability: 'available' | 'partial' | 'unavailable'
   count: number
 }> {
+  const getNow = typeof now === 'function' ? now : () => now
   // Never select or decrypt expired rows even before the retention cron purges them.
+  const queryNow = getNow()
   const rows = await db.authNetworkSnapshot.findMany({
     where: {
       userId,
       sessionId,
       source: { in: ['session_login', 'session_latest'] },
-      expiresAt: { gt: now },
+      expiresAt: { gt: queryNow },
     },
     select: {
       userId: true,
@@ -377,12 +393,23 @@ export async function readSessionNetworkSnapshots(
 
   let login: DecryptedNetworkSnapshotDto | null = null
   let latest: DecryptedNetworkSnapshotDto | null = null
+  let anyDecryptFailed = false
   for (const row of rows) {
     if (row.source === 'session_login') {
-      login = decryptStoredSnapshotRow(row, 'session_login')
+      const result = decryptStoredSnapshotRow(row, 'session_login', getNow)
+      if (result.kind === 'ok') login = result.dto
+      else if (result.kind === 'failed') anyDecryptFailed = true
     } else if (row.source === 'session_latest') {
-      latest = decryptStoredSnapshotRow(row, 'session_latest')
+      const result = decryptStoredSnapshotRow(row, 'session_latest', getNow)
+      if (result.kind === 'ok') latest = result.dto
+      else if (result.kind === 'failed') anyDecryptFailed = true
     }
+  }
+
+  // Fail closed for the entire group if any unexpired snapshot row fails
+  // authenticated decryption or key resolution (never leak partial plaintext).
+  if (anyDecryptFailed) {
+    return { login: null, latest: null, availability: 'unavailable', count: 0 }
   }
 
   const count = (login ? 1 : 0) + (latest ? 1 : 0)
@@ -394,18 +421,20 @@ export async function readSecurityEventNetworkSnapshot(
   db: Pick<Prisma.TransactionClient, 'authNetworkSnapshot'>,
   userId: number,
   securityEventId: number,
-  now: Date = new Date(),
+  now: Date | (() => Date) = () => new Date(),
 ): Promise<{
   network: DecryptedNetworkSnapshotDto | null
   availability: 'available' | 'unavailable'
   count: number
 }> {
+  const getNow = typeof now === 'function' ? now : () => now
+  const queryNow = getNow()
   const row = await db.authNetworkSnapshot.findFirst({
     where: {
       userId,
       securityEventId,
       source: 'security_event',
-      expiresAt: { gt: now },
+      expiresAt: { gt: queryNow },
     },
     select: {
       userId: true,
@@ -425,7 +454,8 @@ export async function readSecurityEventNetworkSnapshot(
   if (!row) {
     return { network: null, availability: 'unavailable', count: 0 }
   }
-  const network = decryptStoredSnapshotRow(row, 'security_event')
+  const result = decryptStoredSnapshotRow(row, 'security_event', getNow)
+  const network = result.kind === 'ok' ? result.dto : null
   return {
     network,
     availability: network ? 'available' : 'unavailable',

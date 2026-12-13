@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { getAdminAuthorization, updateAdminAuthorization } from '../../../api/governance'
+import { notifyAdminCapabilitiesChanged } from '../../../stores/adminCapabilities'
 import { useAppStore } from '../../../stores/appStore'
 import type { AdminPermission, AdminTier, GVAuthorization } from '../../../types/governance'
 import { IntentKey, classifyGovernanceError, formatDateTime, type GovernanceFailure } from '../../../utils/governance'
@@ -75,6 +76,7 @@ export default function AdminAuthorizationEditor({ userId }: { userId: number })
       setTier(next.tier)
       setSelected(new Set(next.permissions))
       setReason('')
+      notifyAdminCapabilitiesChanged()
       showToast('后台权限已更新')
     } catch (err) {
       const f = classifyGovernanceError(err, '保存后台权限失败')

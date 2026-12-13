@@ -207,6 +207,40 @@ export function redactIpHint(ip: string | null | undefined): string {
   return 'IPv6 地址'
 }
 
+const REDACTED_IPV4_HINT_PATTERN = /^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.\*$/
+
+/**
+ * Validates that a persisted `ipHint` strictly conforms to the closed redacted
+ * summary grammar (`a.b.c.*` for a public IPv4 /24, `'IPv6 地址'`, or `'未知 IP'`).
+ * Rejects raw full IPv4/IPv6 addresses, private/loopback prefixes, and free-form text.
+ */
+export function isValidRedactedIpHint(value: string | null | undefined): boolean {
+  if (typeof value !== 'string') return false
+  if (value === 'IPv6 地址' || value === '未知 IP') return true
+  const match = REDACTED_IPV4_HINT_PATTERN.exec(value)
+  if (!match) return false
+  const octets = [Number(match[1]), Number(match[2]), Number(match[3])]
+  if (octets.some(octet => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
+    return false
+  }
+  if (octets[0] === 0) return false
+  return classifyClientIp(`${octets[0]}.${octets[1]}.${octets[2]}.1`) === 'public'
+}
+
+/**
+ * Normalizes a persisted `ipHint` (or legacy raw `ip` when `ipHint` is null)
+ * to a guaranteed allowlisted summary string.
+ */
+export function normalizeStoredIpHint(
+  ipHint: string | null | undefined,
+  legacyIp?: string | null,
+): string {
+  if (ipHint === null || ipHint === undefined) {
+    return redactIpHint(legacyIp)
+  }
+  return isValidRedactedIpHint(ipHint) ? ipHint : '未知 IP'
+}
+
 export function routeGroupOf(path: string | undefined): string {
   const raw = (path ?? '').split('?')[0] ?? ''
   const parts = raw.split('/').filter(Boolean)

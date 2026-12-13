@@ -8094,7 +8094,8 @@
             "type": "string",
             "enum": [
               "totp",
-              "recovery_code"
+              "recovery_code",
+              null
             ],
             "nullable": true
           }
@@ -12727,7 +12728,8 @@
             "type": "integer",
             "enum": [
               4,
-              6
+              6,
+              null
             ],
             "nullable": true
           },
@@ -12768,7 +12770,8 @@
             "type": "string",
             "enum": [
               "trusted_edge",
-              "offline_mmdb"
+              "offline_mmdb",
+              null
             ],
             "nullable": true
           }
@@ -12798,12 +12801,32 @@
             "format": "uuid"
           },
           "login": {
-            "$ref": "#/components/schemas/GVNetworkSnapshot",
-            "nullable": true
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GVNetworkSnapshot"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
           },
           "latest": {
-            "$ref": "#/components/schemas/GVNetworkSnapshot",
-            "nullable": true
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GVNetworkSnapshot"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
           },
           "availability": {
             "type": "string",
@@ -12830,8 +12853,18 @@
             "minimum": 1
           },
           "network": {
-            "$ref": "#/components/schemas/GVNetworkSnapshot",
-            "nullable": true
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GVNetworkSnapshot"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
           },
           "availability": {
             "type": "string",

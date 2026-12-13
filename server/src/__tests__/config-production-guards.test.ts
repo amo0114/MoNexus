@@ -880,6 +880,102 @@ describe('auth network runtime key loader guards', () => {
           mfaEncryptionKey: Buffer.from(VALID_MFA_ENCRYPTION_KEY, 'base64'),
         }),
       ).toThrow(/independent/)
+
+      // Key reusing JWT_SECRET in hex (lowercase, uppercase, or cross-encoded hex<->base64),
+      // including historical keyring entries, must be rejected.
+      const syntheticJwtBytes = Buffer.alloc(32, 0x5a)
+      const jwtHexLower = syntheticJwtBytes.toString('hex')
+      const jwtHexUpper = jwtHexLower.toUpperCase()
+      const jwtBase64 = syntheticJwtBytes.toString('base64')
+
+      const hexReusedPath = path.join(dir, 'hex_reused_jwt')
+      writeFileSync(hexReusedPath, jwtHexLower)
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: hexReusedPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtHexLower,
+        }),
+      ).toThrow(/independent/)
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: hexReusedPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtHexUpper,
+        }),
+      ).toThrow(/independent/)
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: hexReusedPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtBase64,
+        }),
+      ).toThrow(/independent/)
+
+      const b64ReusedPath = path.join(dir, 'b64_reused_jwt')
+      writeFileSync(b64ReusedPath, jwtBase64)
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: b64ReusedPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtHexUpper,
+        }),
+      ).toThrow(/independent/)
+
+      const ringWithHistoricalReusedJwt = path.join(dir, 'ring_reused_jwt.json')
+      writeFileSync(
+        ringWithHistoricalReusedJwt,
+        JSON.stringify({
+          activeKeyVersion: 2,
+          keys: {
+            '1': jwtHexLower,
+            '2': Buffer.alloc(32, 0x6b).toString('base64'),
+          },
+        }),
+      )
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: ringWithHistoricalReusedJwt,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtHexUpper,
+        }),
+      ).toThrow(/independent/)
+
+      // Keyring versions exceeding PostgreSQL 32-bit signed INTEGER max (2147483647) must fail fast.
+      const overflowActiveRingPath = path.join(dir, 'overflow_active.json')
+      writeFileSync(
+        overflowActiveRingPath,
+        JSON.stringify({
+          activeKeyVersion: 2_147_483_648,
+          keys: {
+            '2147483648': Buffer.alloc(32, 0x71).toString('base64'),
+          },
+        }),
+      )
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: overflowActiveRingPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+        }),
+      ).toThrow(/32-bit integer/)
+
+      const overflowHistoricalRingPath = path.join(dir, 'overflow_hist.json')
+      writeFileSync(
+        overflowHistoricalRingPath,
+        JSON.stringify({
+          activeKeyVersion: 1,
+          keys: {
+            '1': Buffer.alloc(32, 0x72).toString('base64'),
+            '2147483648': Buffer.alloc(32, 0x73).toString('base64'),
+          },
+        }),
+      )
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: overflowHistoricalRingPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+        }),
+      ).toThrow(/32-bit integer/)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

@@ -361,4 +361,233 @@ describe('auth network snapshots capture, retention, and D4 isolation', () => {
     expect(remaining).toHaveLength(1)
     expect(remaining[0].source).toBe('session_latest')
   })
+
+  it('fails closed for the entire session group when either unexpired snapshot fails auth-tag decryption or lacks its key version', async () => {
+    const keyV1 = Buffer.alloc(32, 0x31)
+    const keyV2 = Buffer.alloc(32, 0x32)
+    setAuthNetworkRuntimeConfigForTests({
+      enabled: true,
+      activeKeyVersion: 1,
+      keysByVersion: new Map([[1, keyV1], [2, keyV2]]),
+      retentionDays: 30,
+      trustedEdgeGeoEnabled: false,
+    })
+
+    const { user } = await createTestUser('net-fail-closed@test.local', 'Fail#Pass-2026')
+    const sessionId = crypto.randomUUID()
+    const now = new Date()
+
+    await recordSessionNetworkSnapshots(prisma, {
+      userId: user.id,
+      sessionId,
+      mode: 'login',
+      now,
+      network: {
+        ip: '203.0.113.20',
+        ipVersion: 4,
+        ipv6Prefix56: null,
+        ipClass: 'public',
+        userAgent: 'LoginAgent/1.0',
+        userAgentTruncated: false,
+        geo: EMPTY_GEO_RESULT,
+      },
+    })
+
+    // Rotate active key to v2 for session_latest so login uses v1 and latest uses v2.
+    setAuthNetworkRuntimeConfigForTests({
+      enabled: true,
+      activeKeyVersion: 2,
+      keysByVersion: new Map([[1, keyV1], [2, keyV2]]),
+      retentionDays: 30,
+      trustedEdgeGeoEnabled: false,
+    })
+    await recordSessionNetworkSnapshots(prisma, {
+      userId: user.id,
+      sessionId,
+      mode: 'refresh',
+      now: new Date(now.getTime() + 1000),
+      network: {
+        ip: '203.0.113.21',
+        ipVersion: 4,
+        ipv6Prefix56: null,
+        ipClass: 'public',
+        userAgent: 'LatestAgent/2.0',
+        userAgentTruncated: false,
+        geo: EMPTY_GEO_RESULT,
+      },
+    })
+
+    const healthy = await readSessionNetworkSnapshots(prisma, user.id, sessionId, new Date(now.getTime() + 2000))
+    expect(healthy.availability).toBe('available')
+    expect(healthy.login?.userAgent).toBe('LoginAgent/1.0')
+    expect(healthy.latest?.userAgent).toBe('LatestAgent/2.0')
+
+    // Case 1: drop key v1 -> login cannot decrypt; entire group must fail closed (no latest plaintext leaked).
+    setAuthNetworkRuntimeConfigForTests({
+      enabled: true,
+      activeKeyVersion: 2,
+      keysByVersion: new Map([[2, keyV2]]),
+      retentionDays: 30,
+      trustedEdgeGeoEnabled: false,
+    })
+    const missingKeyRes = await readSessionNetworkSnapshots(prisma, user.id, sessionId, new Date(now.getTime() + 2000))
+    expect(missingKeyRes).toEqual({
+      login: null,
+      latest: null,
+      availability: 'unavailable',
+      count: 0,
+    })
+
+    // Case 2: restore key v1, tamper login authTag -> entire group must fail closed.
+    setAuthNetworkRuntimeConfigForTests({
+      enabled: true,
+      activeKeyVersion: 2,
+      keysByVersion: new Map([[1, keyV1], [2, keyV2]]),
+      retentionDays: 30,
+      trustedEdgeGeoEnabled: false,
+    })
+    const loginRow = await prisma.authNetworkSnapshot.findFirstOrThrow({
+      where: { userId: user.id, sessionId, source: 'session_login' },
+    })
+    const tamperedTag = Buffer.from(loginRow.authTag)
+    tamperedTag[0] ^= 0xff
+    await prisma.authNetworkSnapshot.update({
+      where: { id: loginRow.id },
+      data: { authTag: new Uint8Array(tamperedTag) },
+    })
+
+    const tamperedRes = await readSessionNetworkSnapshots(prisma, user.id, sessionId, new Date(now.getTime() + 2000))
+    expect(tamperedRes).toEqual({
+      login: null,
+      latest: null,
+      availability: 'unavailable',
+      count: 0,
+    })
+  })
+
+  it('re-checks snapshot expiresAt right before decrypting so rows expiring mid-request are never decrypted', async () => {
+    enableTestNetworkCapture()
+    const { user } = await createTestUser('net-clock-race@test.local', 'Race#Pass-2026')
+    const sessionId = crypto.randomUUID()
+    const capturedAt = new Date('2026-12-01T00:00:00.000Z')
+    const expiresAtMs = capturedAt.getTime() + 30 * 24 * 60 * 60 * 1000
+
+    await recordSessionNetworkSnapshots(prisma, {
+      userId: user.id,
+      sessionId,
+      mode: 'login',
+      now: capturedAt,
+      network: {
+        ip: '203.0.113.30',
+        ipVersion: 4,
+        ipv6Prefix56: null,
+        ipClass: 'public',
+        userAgent: 'ClockRaceAgent/1.0',
+        userAgentTruncated: false,
+        geo: EMPTY_GEO_RESULT,
+      },
+    })
+
+    const event = await prisma.securityEvent.create({
+      data: {
+        userId: user.id,
+        sessionId,
+        type: 'session_revoked',
+      },
+    })
+    const { recordSecurityEventNetworkSnapshot, readSecurityEventNetworkSnapshot } = await import(
+      '../modules/auth/networkSnapshot.js'
+    )
+    await recordSecurityEventNetworkSnapshot(prisma, {
+      userId: user.id,
+      securityEventId: event.id,
+      now: capturedAt,
+      network: {
+        ip: '203.0.113.31',
+        ipVersion: 4,
+        ipv6Prefix56: null,
+        ipClass: 'public',
+        userAgent: 'EventClockRace/1.0',
+        userAgentTruncated: false,
+        geo: EMPTY_GEO_RESULT,
+      },
+    })
+
+    // First call (SQL query) sees 50ms BEFORE expiry; subsequent per-row decrypt checks see 50ms AFTER expiry.
+    let sessionTick = 0
+    const advancingSessionClock = () =>
+      new Date(sessionTick++ === 0 ? expiresAtMs - 50 : expiresAtMs + 50)
+    const sessionRaceRes = await readSessionNetworkSnapshots(
+      prisma,
+      user.id,
+      sessionId,
+      advancingSessionClock,
+    )
+    expect(sessionRaceRes).toEqual({
+      login: null,
+      latest: null,
+      availability: 'unavailable',
+      count: 0,
+    })
+
+    let eventTick = 0
+    const advancingEventClock = () =>
+      new Date(eventTick++ === 0 ? expiresAtMs - 50 : expiresAtMs + 50)
+    const eventRaceRes = await readSecurityEventNetworkSnapshot(
+      prisma,
+      user.id,
+      event.id,
+      advancingEventClock,
+    )
+    expect(eventRaceRes).toEqual({
+      network: null,
+      availability: 'unavailable',
+      count: 0,
+    })
+  })
+
+  it('uses explicit UTC capturedAt for security event and replay snapshots even under a non-UTC PostgreSQL session timezone', async () => {
+    enableTestNetworkCapture()
+    const { recordSecurityEvent } = await import('../modules/auth/securityEvents.js')
+    const { readSecurityEventNetworkSnapshot } = await import('../modules/auth/networkSnapshot.js')
+    const { user } = await createTestUser('net-nonutc@test.local', 'Tz#Pass-2026')
+    const beforeMs = Date.now()
+
+    const createdEvent = await prisma.$transaction(async (tx) => {
+      await tx.$executeRawUnsafe(`SET LOCAL TIME ZONE 'Asia/Shanghai'`)
+      return recordSecurityEvent(
+        {
+          type: 'session_revoked',
+          userId: user.id,
+          ip: '203.0.113.88',
+          userAgent: 'NonUtcSessionAgent/1.0',
+          detail: { reason: 'logout', revokedCount: 1 },
+          network: {
+            ip: '203.0.113.88',
+            ipVersion: 4,
+            ipv6Prefix56: null,
+            ipClass: 'public',
+            userAgent: 'NonUtcSessionAgent/1.0',
+            userAgentTruncated: false,
+            geo: EMPTY_GEO_RESULT,
+          },
+        },
+        tx,
+      )
+    })
+    const afterMs = Date.now()
+
+    const stored = await prisma.authNetworkSnapshot.findUniqueOrThrow({
+      where: { securityEventId: createdEvent.id },
+    })
+    // Must match real UTC wall clock (NOT +8 hours skewed by Asia/Shanghai DEFAULT CURRENT_TIMESTAMP).
+    expect(stored.capturedAt.getTime()).toBeGreaterThanOrEqual(beforeMs - 1_000)
+    expect(stored.capturedAt.getTime()).toBeLessThanOrEqual(afterMs + 1_000)
+    expect(stored.expiresAt.getTime() - stored.capturedAt.getTime()).toBe(30 * 24 * 60 * 60 * 1000)
+
+    const decrypted = await readSecurityEventNetworkSnapshot(prisma, user.id, createdEvent.id)
+    expect(decrypted.availability).toBe('available')
+    expect(decrypted.network?.ip).toBe('203.0.113.88')
+    expect(decrypted.network?.userAgent).toBe('NonUtcSessionAgent/1.0')
+  })
 })

@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { badRequest, notFound } from '../../lib/httpError.js'
-import { redactIpHint } from '../../lib/clientIp.js'
+import { normalizeStoredIpHint } from '../../lib/clientIp.js'
 import { isKnownDeviceLabel, normalizeStoredDeviceLabel, sessionDeviceLabel } from '../../lib/deviceHint.js'
 import { adminNetworkAccessTotal } from '../../lib/metrics.js'
 import { accountStatus, effectiveBanWhere, legacyStatus } from '../accountGovernance/status.js'
@@ -25,6 +25,12 @@ const SESSION_REVOCATION_REASON_SET = new Set<string>(SESSION_REVOCATION_REASONS
 const MFA_VERIFICATION_METHOD_SET = new Set<string>(MFA_VERIFICATION_METHODS)
 const MFA_LOGIN_FAILURE_REASON_SET = new Set<string>(MFA_LOGIN_FAILURE_REASONS)
 const MAX_SAFE_SECURITY_EVENT_COUNT = 100_000
+
+function sanitizeSessionRevokeReason(value: string | null | undefined): string | null {
+  if (typeof value !== 'string') return null
+  if (value === 'refresh_rotation') return null
+  return SESSION_REVOCATION_REASON_SET.has(value) ? value : null
+}
 
 type SessionFamilySqlRow = {
   id: string
@@ -469,7 +475,7 @@ export async function userSection(
             PARTITION BY rt."userId", rt."sessionId"
             ORDER BY
               CASE
-                WHEN rt."revokeReason" IS NOT NULL AND rt."revokeReason" <> 'refresh_rotation'
+                WHEN rt."revokeReason" IN (${Prisma.join(SESSION_REVOCATION_REASONS)})
                   THEN 0
                 ELSE 1
               END ASC,
@@ -545,15 +551,16 @@ export async function userSection(
       const deviceLabel = row.deviceLabel
         ? normalizeStoredDeviceLabel(row.deviceLabel)
         : sessionDeviceLabel(row.userAgent)
-      const ipHint = row.ipHint ?? redactIpHint(row.ip)
+      const ipHint = normalizeStoredIpHint(row.ipHint, row.ip)
       const rawReason = row.revokeReason === 'refresh_rotation'
         ? row.familyTerminalReason
         : row.revokeReason
+      const safeReason = sanitizeSessionRevokeReason(rawReason)
       const revokeReason = row.status === 'active'
         ? null
         : row.status === 'expired'
-          ? (rawReason === 'expired' ? 'expired' : null)
-          : (rawReason && rawReason !== 'refresh_rotation' ? rawReason : null)
+          ? (safeReason === 'expired' ? 'expired' : null)
+          : safeReason
       return {
         id: row.id,
         deviceName: deviceLabel,
@@ -634,6 +641,7 @@ export async function getAdminUserSessionNetwork(
   actor: number,
   userId: number,
   sessionId: string,
+  nowProvider: () => Date = () => new Date(),
 ) {
   try {
     await assertPermission(actor, 'users.read')
@@ -643,7 +651,6 @@ export async function getAdminUserSessionNetwork(
     throw err
   }
 
-  const now = new Date()
   const detail = await prisma.$transaction(async (tx) => {
     await assertPermission(actor, 'users.read', tx)
     await assertPermission(actor, 'users.network.read', tx)
@@ -661,7 +668,7 @@ export async function getAdminUserSessionNetwork(
       tx,
       userId,
       sessionId,
-      now,
+      nowProvider,
     )
     try {
       await writeGovernanceAudit(tx, actor, 'user.session.network.viewed', 'user', userId, {
@@ -696,6 +703,7 @@ export async function getAdminUserSecurityEventNetwork(
   actor: number,
   userId: number,
   eventId: number,
+  nowProvider: () => Date = () => new Date(),
 ) {
   try {
     await assertPermission(actor, 'users.read')
@@ -706,7 +714,6 @@ export async function getAdminUserSecurityEventNetwork(
     throw err
   }
 
-  const now = new Date()
   const detail = await prisma.$transaction(async (tx) => {
     await assertPermission(actor, 'users.read', tx)
     await assertPermission(actor, 'audit.details.read', tx)
@@ -725,7 +732,7 @@ export async function getAdminUserSecurityEventNetwork(
       tx,
       userId,
       eventId,
-      now,
+      nowProvider,
     )
     try {
       await writeGovernanceAudit(tx, actor, 'user.security_event.network.viewed', 'user', userId, {

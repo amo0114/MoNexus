@@ -2,12 +2,17 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthNetworkDetail } from './AuthNetworkDetail'
 import * as governanceApi from '../../../api/governance'
+import {
+  ADMIN_CAPABILITIES_CHANGED_EVENT,
+  useCapabilitiesStore,
+} from '../../../stores/adminCapabilities'
 import { useAppStore } from '../../../stores/appStore'
 import { useAuthStore } from '../../../stores/authStore'
 import { forbiddenError, fx, httpError } from '../../../test/governanceFixtures'
 import type { GVSessionNetworkDetail } from '../../../types/governance'
 
 vi.mock('../../../api/governance', () => ({
+  getAdminCapabilities: vi.fn(),
   getAdminUserSessionNetwork: vi.fn(),
   getAdminUserSecurityEventNetwork: vi.fn(),
 }))
@@ -23,11 +28,19 @@ function signInAdmin(id = 1, sessionId = 'admin-s1', authEpoch = 1) {
   })
 }
 
+function capsWith(permissions: Array<'users.read' | 'audit.details.read' | 'users.network.read'>) {
+  return { ...fx.capabilitiesOperator(), permissions }
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear()
   sessionStorage.clear()
   useAppStore.setState({ toasts: [] })
+  useCapabilitiesStore.setState({ identity: null, state: { status: 'idle' } })
+  api.getAdminCapabilities.mockResolvedValue(
+    capsWith(['users.read', 'audit.details.read', 'users.network.read']),
+  )
   signInAdmin()
 })
 
@@ -250,5 +263,79 @@ describe('AuthNetworkDetail', () => {
       />,
     )
     expect(await screen.findByText('记录不存在')).toBeInTheDocument()
+  })
+
+  it('revalidates on window focus and collapses immediately when remote admin revokes users.network.read', async () => {
+    const detail = fx.sessionNetworkDetail()
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(detail)
+    const onClose = vi.fn()
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+
+    // Another super admin remotely revokes `users.network.read` while local identity & props stay unchanged.
+    api.getAdminCapabilities.mockResolvedValueOnce(capsWith(['users.read']))
+    fireEvent(window, new Event('focus'))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
+    const capState = useCapabilitiesStore.getState().state
+    expect(capState.status).toBe('ready')
+    if (capState.status === 'ready') {
+      expect(capState.capabilities.permissions).not.toContain('users.network.read')
+    }
+  })
+
+  it('fails closed and collapses expanded plaintext when capability revalidation fails or permission-change signal fires', async () => {
+    const detail = fx.securityEventNetworkDetail()
+    api.getAdminUserSecurityEventNetwork.mockResolvedValueOnce(detail)
+    const onClose = vi.fn()
+
+    render(
+      <AuthNetworkDetail
+        kind="securityEvent"
+        userId={42}
+        eventId={detail.eventId}
+        allowed={true}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-event')).toHaveTextContent('198.51.100.77')
+
+    api.getAdminCapabilities.mockRejectedValueOnce(forbiddenError())
+    fireEvent(window, new Event(ADMIN_CAPABILITIES_CHANGED_EVENT))
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(screen.queryByText('198.51.100.77')).not.toBeInTheDocument()
+  })
+
+  it('auto-collapses and wipes visible plaintext once the bounded display TTL elapses', async () => {
+    const detail = fx.sessionNetworkDetail()
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(detail)
+    const onClose = vi.fn()
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        displayTtlMs={40}
+        revalidateIntervalMs={0}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 1000 })
+    expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
   })
 })

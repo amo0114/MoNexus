@@ -4,9 +4,15 @@ import {
   getAdminUserSecurityEventNetwork,
   getAdminUserSessionNetwork,
 } from '../../../api/governance'
+import {
+  ADMIN_CAPABILITIES_BROADCAST_CHANNEL,
+  ADMIN_CAPABILITIES_CHANGED_EVENT,
+  useCapabilitiesStore,
+} from '../../../stores/adminCapabilities'
 import { useAppStore } from '../../../stores/appStore'
 import { useAuthStore } from '../../../stores/authStore'
 import type {
+  AdminPermission,
   GVNetworkSnapshot,
   GVSecurityEventNetworkDetail,
   GVSessionNetworkDetail,
@@ -18,6 +24,11 @@ import {
 } from '../../../utils/governance'
 import { ForbiddenNotice, Notice } from './GovernanceKit'
 
+/** Maximum duration decrypted network plaintext stays mounted before auto-collapsing. */
+export const NETWORK_DETAIL_DISPLAY_TTL_MS = 5 * 60 * 1000
+/** Periodic capability revalidation cadence while sensitive plaintext is expanded. */
+export const NETWORK_DETAIL_REVALIDATE_INTERVAL_MS = 60 * 1000
+
 export type AuthNetworkDetailProps =
   | {
       kind: 'session'
@@ -25,6 +36,8 @@ export type AuthNetworkDetailProps =
       sessionId: string
       allowed: boolean
       onClose: () => void
+      displayTtlMs?: number
+      revalidateIntervalMs?: number
     }
   | {
       kind: 'securityEvent'
@@ -32,6 +45,8 @@ export type AuthNetworkDetailProps =
       eventId: number
       allowed: boolean
       onClose: () => void
+      displayTtlMs?: number
+      revalidateIntervalMs?: number
     }
 
 function formatLocation(snapshot: GVNetworkSnapshot): string {
@@ -214,7 +229,14 @@ function SnapshotCard({
  * on close, target change, logout, or permission loss.
  */
 export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
-  const { kind, userId, allowed, onClose } = props
+  const {
+    kind,
+    userId,
+    allowed,
+    onClose,
+    displayTtlMs = NETWORK_DETAIL_DISPLAY_TTL_MS,
+    revalidateIntervalMs = NETWORK_DETAIL_REVALIDATE_INTERVAL_MS,
+  } = props
   const targetId = kind === 'session' ? props.sessionId : props.eventId
   const authIdentity = useAuthStore((s) =>
     s.user?.role === 'admin' ? `${s.user.id}:${s.sessionId ?? ''}:${s.authEpoch}` : null,
@@ -230,6 +252,8 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
 
   const controllerRef = useRef<AbortController | null>(null)
   const generationRef = useRef(0)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
 
   const clearState = useCallback(() => {
     controllerRef.current?.abort()
@@ -275,6 +299,7 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
         const failure = classifyGovernanceError(err, '加载完整网络信息失败')
         if (failure.kind === 'forbidden') {
           setForbidden(true)
+          void useCapabilitiesStore.getState().revalidate(authIdentity)
           return
         }
         setError(failure.message)
@@ -294,6 +319,84 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
       generationRef.current += 1
     }
   }, [fetchDetail])
+
+  // Actively perceive remote permission revocation (on window focus, tab
+  // visibility return, permission-change notification, or periodic recheck)
+  // and collapse/wipe sensitive plaintext immediately if permission is lost
+  // or revalidation fails.
+  useEffect(() => {
+    if (!allowed || !authIdentity) return
+    const requiredPermissions: readonly AdminPermission[] = kind === 'session'
+      ? ['users.read', 'users.network.read']
+      : ['users.read', 'audit.details.read', 'users.network.read']
+    let active = true
+
+    const revalidateAccess = () => {
+      if (!active) return
+      void useCapabilitiesStore.getState().revalidate(authIdentity).then((next) => {
+        if (!active) return
+        const stillAllowed =
+          next.status === 'ready'
+          && requiredPermissions.every((permission) => next.capabilities.permissions.includes(permission))
+        if (!stillAllowed) {
+          clearState()
+          onCloseRef.current()
+        }
+      })
+    }
+
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        revalidateAccess()
+      }
+    }
+
+    window.addEventListener('focus', revalidateAccess)
+    window.addEventListener(ADMIN_CAPABILITIES_CHANGED_EVENT, revalidateAccess)
+    document.addEventListener('visibilitychange', handleVisibility)
+
+    let channel: BroadcastChannel | null = null
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        channel = new BroadcastChannel(ADMIN_CAPABILITIES_BROADCAST_CHANNEL)
+        channel.onmessage = () => revalidateAccess()
+      } catch {
+        channel = null
+      }
+    }
+
+    const intervalId = revalidateIntervalMs > 0
+      ? window.setInterval(revalidateAccess, revalidateIntervalMs)
+      : null
+
+    return () => {
+      active = false
+      window.removeEventListener('focus', revalidateAccess)
+      window.removeEventListener(ADMIN_CAPABILITIES_CHANGED_EVENT, revalidateAccess)
+      document.removeEventListener('visibilitychange', handleVisibility)
+      if (channel) {
+        channel.onmessage = null
+        channel.close()
+      }
+      if (intervalId !== null) {
+        window.clearInterval(intervalId)
+      }
+    }
+  }, [allowed, authIdentity, clearState, kind, revalidateIntervalMs])
+
+  // Enforce a bounded display lifetime whenever sensitive plaintext is visible.
+  const hasVisiblePlaintext = Boolean(
+    (sessionDetail && sessionDetail.availability !== 'unavailable')
+    || (eventDetail && eventDetail.availability !== 'unavailable' && eventDetail.network),
+  )
+  useEffect(() => {
+    if (!hasVisiblePlaintext || displayTtlMs <= 0) return
+    const timer = window.setTimeout(() => {
+      clearState()
+      onCloseRef.current()
+    }, displayTtlMs)
+    return () => window.clearTimeout(timer)
+  }, [clearState, displayTtlMs, hasVisiblePlaintext])
 
   const handleCopy = useCallback(
     async (value: string, label: string) => {

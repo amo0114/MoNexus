@@ -3,13 +3,31 @@ import { create } from 'zustand'
 import { getAdminCapabilities } from '../api/governance'
 import { getApiErrorMessage } from '../api/error'
 import { useAuthStore } from './authStore'
-import { isNotFoundError } from '../utils/governance'
+import { isForbiddenError, isNotFoundError } from '../utils/governance'
 import {
   GOVERNANCE_CONTRACT_VERSION,
   type AdminPermission,
   type GVCapabilities,
   type GovernanceFeature,
 } from '../types/governance'
+
+export const ADMIN_CAPABILITIES_CHANGED_EVENT = 'monexus:admin-capabilities-changed'
+export const ADMIN_CAPABILITIES_BROADCAST_CHANNEL = 'monexus-admin-capabilities'
+
+export function notifyAdminCapabilitiesChanged(): void {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new Event(ADMIN_CAPABILITIES_CHANGED_EVENT))
+  }
+  if (typeof BroadcastChannel !== 'undefined') {
+    try {
+      const channel = new BroadcastChannel(ADMIN_CAPABILITIES_BROADCAST_CHANNEL)
+      channel.postMessage({ type: 'capabilities_changed' })
+      channel.close()
+    } catch {
+      // BroadcastChannel may be unavailable in restricted contexts.
+    }
+  }
+}
 
 /**
  * - unavailable: the backend predates governance-v1 (no endpoint / other contract).
@@ -26,9 +44,11 @@ interface CapabilitiesStore {
   identity: string | null
   state: CapabilitiesState
   load: (identity: string, force?: boolean) => Promise<void>
+  revalidate: (identity: string) => Promise<CapabilitiesState>
 }
 
 let inflight: { identity: string; seq: number; promise: Promise<void> } | null = null
+let revalidating: { identity: string; seq: number; promise: Promise<CapabilitiesState> } | null = null
 let activeSeq = 0
 
 export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
@@ -60,6 +80,43 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
       await promise
     } finally {
       if (inflight?.promise === promise) inflight = null
+    }
+  },
+  revalidate: async (identity) => {
+    if (revalidating?.identity === identity) return revalidating.promise
+    const seq = ++activeSeq
+    const promise = (async (): Promise<CapabilitiesState> => {
+      let next: CapabilitiesState
+      let updateOnError = false
+      try {
+        const capabilities = await getAdminCapabilities()
+        next = capabilities?.contractVersion === GOVERNANCE_CONTRACT_VERSION
+          ? { status: 'ready', capabilities }
+          : { status: 'unavailable' }
+      } catch (error) {
+        if (isNotFoundError(error)) {
+          next = { status: 'unavailable' }
+        } else {
+          const status = (error as { response?: { status?: number } })?.response?.status
+          updateOnError = isForbiddenError(error) || status === 401
+          next = { status: 'error', message: getApiErrorMessage(error, '无法验证后台权限') }
+        }
+      }
+      const currentIdentity = get().identity
+      if (
+        (currentIdentity === identity || currentIdentity === null)
+        && activeSeq === seq
+        && (next.status !== 'error' || updateOnError)
+      ) {
+        set({ identity, state: next })
+      }
+      return next
+    })()
+    revalidating = { identity, seq, promise }
+    try {
+      return await promise
+    } finally {
+      if (revalidating?.promise === promise) revalidating = null
     }
   },
 }))

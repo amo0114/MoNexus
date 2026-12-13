@@ -96,6 +96,8 @@ export type RecordSecurityEventInput<T extends SecurityEventType = SecurityEvent
   detail?: SecurityEventDetails[T] | null
   /** Optional user-originated request network metadata for gated encrypted snapshots. */
   network?: NetworkRequestMetadata | null
+  /** Optional explicit UTC capture timestamp for the encrypted network snapshot. */
+  capturedAt?: Date
   /** Allows replay revocation to write its optional network snapshot post-commit. */
   skipNetworkSnapshot?: boolean
 }
@@ -285,6 +287,10 @@ export async function recordSecurityEvent<T extends SecurityEventType>(
   input: RecordSecurityEventInput<T>,
   client: SecurityEventWriter = prisma,
 ) {
+  // Capture an explicit UTC timestamp in Node rather than inheriting
+  // `SecurityEvent.createdAt` (which comes from PostgreSQL `TIMESTAMP(3)`
+  // `DEFAULT CURRENT_TIMESTAMP` and can be skewed on non-UTC DB sessions).
+  const capturedAt = input.capturedAt ?? new Date()
   const created = await client.securityEvent.create({ data: serializeSecurityEvent(input) })
   if (
     input.network
@@ -300,7 +306,7 @@ export async function recordSecurityEvent<T extends SecurityEventType>(
         userId: input.userId,
         securityEventId: created.id,
         network: input.network,
-        now: created.createdAt,
+        now: capturedAt,
       },
     )
   }

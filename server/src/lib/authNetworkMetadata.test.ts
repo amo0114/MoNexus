@@ -186,5 +186,59 @@ describe('authNetworkMetadata', () => {
       expect(maxAsn.geo.asn).toBe(4294967295)
       expect(maxAsn.geo.geoSource).toBe('trusted_edge')
     })
+
+    it('rejects duplicate geo headers that Node IncomingMessage merges into comma-joined strings via headersDistinct and rawHeaders', async () => {
+      const { IncomingMessage } = await import('node:http')
+      const { Socket } = await import('node:net')
+      const trustedOpts = {
+        deployTopology: 'cloudflare_openresty_nginx' as const,
+        trustProxy: 2,
+        trustedEdgeGeoEnabled: true,
+      }
+
+      // Simulate Node 22 IncomingMessage merging two X-Monexus-Geo-City headers into one string.
+      const msg = new IncomingMessage(new Socket())
+      ;(msg as unknown as { _addHeaderLines: (lines: string[], n: number) => void })._addHeaderLines(
+        [
+          'X-Monexus-Geo-Country', 'SG',
+          'X-Monexus-Geo-City', 'Singapore',
+          'X-Monexus-Geo-City', 'Tokyo',
+          'User-Agent', 'Mozilla/5.0 Chrome/131.0',
+        ],
+        8,
+      )
+      // Confirm Node merged req.headers into a comma-joined string while headersDistinct preserved both.
+      expect(msg.headers['x-monexus-geo-city']).toBe('Singapore, Tokyo')
+      expect(msg.headersDistinct['x-monexus-geo-city']).toEqual(['Singapore', 'Tokyo'])
+
+      const extractedFromIncoming = extractRequestNetworkMetadata(
+        {
+          ip: '203.0.113.42',
+          headers: msg.headers,
+          headersDistinct: msg.headersDistinct,
+          rawHeaders: msg.rawHeaders,
+        },
+        { trustedEdgeOptions: trustedOpts },
+      )
+      expect(extractedFromIncoming.geo).toEqual(EMPTY_GEO_RESULT)
+
+      // Also verify rawHeaders fallback when headersDistinct is absent (duplicate region / as-org).
+      const extractedFromRawHeaders = extractRequestNetworkMetadata(
+        {
+          ip: '203.0.113.42',
+          headers: {
+            'x-monexus-geo-country': 'SG',
+            'x-monexus-geo-as-org': 'Cloudflare, SpoofedNet',
+          },
+          rawHeaders: [
+            'X-Monexus-Geo-Country', 'SG',
+            'X-Monexus-Geo-AS-Org', 'Cloudflare',
+            'X-Monexus-Geo-AS-Org', 'SpoofedNet',
+          ],
+        },
+        { trustedEdgeOptions: trustedOpts },
+      )
+      expect(extractedFromRawHeaders.geo).toEqual(EMPTY_GEO_RESULT)
+    })
   })
 })

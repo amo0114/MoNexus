@@ -79,15 +79,75 @@ function truncateUtf8OnUnicodeBoundary(
   return { text: buf.subarray(0, end).toString('utf8'), truncated: true }
 }
 
+export interface HeaderLookupSource {
+  headers?: Record<string, string | string[] | undefined>
+  headersDistinct?: Record<string, string[] | undefined>
+  rawHeaders?: readonly string[]
+}
+
+const TRUSTED_EDGE_GEO_HEADERS = [
+  'x-monexus-geo-country',
+  'x-monexus-geo-region',
+  'x-monexus-geo-city',
+  'x-monexus-geo-asn',
+  'x-monexus-geo-as-org',
+] as const
+
+type HeaderReadResult =
+  | { kind: 'missing' }
+  | { kind: 'single'; value: string }
+  | { kind: 'duplicate' }
+
+function readHeaderStrictly(
+  source: HeaderLookupSource | undefined,
+  name: string,
+): HeaderReadResult {
+  if (!source) return { kind: 'missing' }
+  const lower = name.toLowerCase()
+
+  if (source.headersDistinct) {
+    const distinct = source.headersDistinct[lower] ?? source.headersDistinct[name]
+    if (Array.isArray(distinct)) {
+      if (distinct.length > 1) return { kind: 'duplicate' }
+      if (distinct.length === 1 && typeof distinct[0] === 'string') {
+        return { kind: 'single', value: distinct[0] }
+      }
+      return { kind: 'missing' }
+    }
+  }
+
+  if (Array.isArray(source.rawHeaders)) {
+    const matches: string[] = []
+    for (let i = 0; i + 1 < source.rawHeaders.length; i += 2) {
+      if (source.rawHeaders[i]?.toLowerCase() === lower) {
+        matches.push(source.rawHeaders[i + 1]!)
+      }
+    }
+    if (matches.length > 1) return { kind: 'duplicate' }
+    if (matches.length === 1) return { kind: 'single', value: matches[0]! }
+  }
+
+  if (!source.headers) return { kind: 'missing' }
+  const value = source.headers[name] ?? source.headers[lower]
+  if (Array.isArray(value)) {
+    if (value.length > 1) return { kind: 'duplicate' }
+    if (value.length === 1 && typeof value[0] === 'string') {
+      return { kind: 'single', value: value[0] }
+    }
+    return { kind: 'missing' }
+  }
+  if (typeof value === 'string') {
+    return { kind: 'single', value }
+  }
+  return { kind: 'missing' }
+}
+
 function singleHeaderValue(
-  headers: Record<string, string | string[] | undefined> | undefined,
+  source: HeaderLookupSource | undefined,
   name: string,
 ): string | null {
-  if (!headers) return null
-  const value = headers[name] ?? headers[name.toLowerCase()]
-  // Duplicated headers (array) are rejected rather than concatenated or guessed.
-  if (typeof value !== 'string') return null
-  return value
+  const result = readHeaderStrictly(source, name)
+  return result.kind === 'single' ? result.value : null
 }
 
 function sanitizeBoundedText(raw: string | null, maxBytes: number): string | null {
@@ -141,10 +201,23 @@ export interface TrustedEdgeGeoOptions {
  * explicit server-side opt-in enabled, and a public normalized client IP.
  */
 export class TrustedEdgeGeoProvider implements NetworkGeoProvider {
+  private readonly headerSource: HeaderLookupSource | undefined
+
   constructor(
-    private readonly headers: Record<string, string | string[] | undefined> | undefined,
+    headersOrSource: Record<string, string | string[] | undefined> | HeaderLookupSource | undefined,
     private readonly options: TrustedEdgeGeoOptions = {},
-  ) {}
+  ) {
+    if (
+      headersOrSource
+      && ('headers' in headersOrSource || 'headersDistinct' in headersOrSource || 'rawHeaders' in headersOrSource)
+    ) {
+      this.headerSource = headersOrSource as HeaderLookupSource
+    } else {
+      this.headerSource = headersOrSource
+        ? { headers: headersOrSource as Record<string, string | string[] | undefined> }
+        : undefined
+    }
+  }
 
   lookup(ip: string): NetworkGeoResult | null {
     const deployTopology = this.options.deployTopology ?? config.deployTopology
@@ -163,7 +236,15 @@ export class TrustedEdgeGeoProvider implements NetworkGeoProvider {
       return null
     }
 
-    const rawCountry = singleHeaderValue(this.headers, 'x-monexus-geo-country')?.trim() ?? null
+    // Fail closed if any internal geo header appeared more than once on the wire
+    // (including duplicates that Node's IncomingMessage merges into comma-joined strings).
+    for (const headerName of TRUSTED_EDGE_GEO_HEADERS) {
+      if (readHeaderStrictly(this.headerSource, headerName).kind === 'duplicate') {
+        return null
+      }
+    }
+
+    const rawCountry = singleHeaderValue(this.headerSource, 'x-monexus-geo-country')?.trim() ?? null
     const countryCode = rawCountry
       && ISO_COUNTRY_CODE_PATTERN.test(rawCountry)
       && !DISALLOWED_COUNTRY_CODES.has(rawCountry)
@@ -171,15 +252,15 @@ export class TrustedEdgeGeoProvider implements NetworkGeoProvider {
       : null
 
     const region = sanitizeBoundedText(
-      singleHeaderValue(this.headers, 'x-monexus-geo-region'),
+      singleHeaderValue(this.headerSource, 'x-monexus-geo-region'),
       MAX_GEO_REGION_BYTES,
     )
     const city = sanitizeBoundedText(
-      singleHeaderValue(this.headers, 'x-monexus-geo-city'),
+      singleHeaderValue(this.headerSource, 'x-monexus-geo-city'),
       MAX_GEO_CITY_BYTES,
     )
 
-    const rawAsn = singleHeaderValue(this.headers, 'x-monexus-geo-asn')?.trim() ?? null
+    const rawAsn = singleHeaderValue(this.headerSource, 'x-monexus-geo-asn')?.trim() ?? null
     let asn: number | null = null
     if (rawAsn && DECIMAL_ASN_PATTERN.test(rawAsn)) {
       const parsed = Number(rawAsn)
@@ -189,7 +270,7 @@ export class TrustedEdgeGeoProvider implements NetworkGeoProvider {
     }
 
     const asOrganization = sanitizeBoundedText(
-      singleHeaderValue(this.headers, 'x-monexus-geo-as-org'),
+      singleHeaderValue(this.headerSource, 'x-monexus-geo-as-org'),
       MAX_GEO_AS_ORG_BYTES,
     )
 
@@ -217,6 +298,8 @@ export function extractRequestNetworkMetadata(
   req: {
     ip?: string
     headers?: Record<string, string | string[] | undefined>
+    headersDistinct?: Record<string, string[] | undefined>
+    rawHeaders?: readonly string[]
   },
   options: {
     geoProvider?: NetworkGeoProvider
@@ -229,14 +312,20 @@ export function extractRequestNetworkMetadata(
   const ipv6Prefix56 = ipVersion === 6 && ip ? clientIpRateLimitKey(ip, 56) : null
   const ipClass = classifyClientIp(ip)
 
+  const headerSource: HeaderLookupSource = {
+    headers: req.headers,
+    headersDistinct: req.headersDistinct,
+    rawHeaders: req.rawHeaders,
+  }
+
   const { userAgent, userAgentTruncated } = sanitizeFullUserAgent(
-    singleHeaderValue(req.headers, 'user-agent'),
+    singleHeaderValue(headerSource, 'user-agent'),
   )
 
   let geo: NetworkGeoResult = EMPTY_GEO_RESULT
   if (ip && ipClass === 'public') {
     const provider = options.geoProvider
-      ?? new TrustedEdgeGeoProvider(req.headers, options.trustedEdgeOptions)
+      ?? new TrustedEdgeGeoProvider(headerSource, options.trustedEdgeOptions)
     geo = provider.lookup(ip) ?? EMPTY_GEO_RESULT
   }
 

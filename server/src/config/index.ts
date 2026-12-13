@@ -173,6 +173,8 @@ function isErrnoNotFound(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'ENOENT')
 }
 
+const MAX_PG_INTEGER = 2_147_483_647
+
 function parse32ByteKey(value: string): Buffer | undefined {
   const trimmed = value.trim()
   if (/^[a-fA-F0-9]{64}$/.test(trimmed)) {
@@ -212,8 +214,9 @@ function parseAuthNetworkKeyMaterial(
       typeof record.activeKeyVersion !== 'number'
       || !Number.isSafeInteger(record.activeKeyVersion)
       || record.activeKeyVersion < 1
+      || record.activeKeyVersion > MAX_PG_INTEGER
     ) {
-      throw new Error('Auth network encryption key ring activeKeyVersion must be a positive integer')
+      throw new Error('Auth network encryption key ring activeKeyVersion must be a positive 32-bit integer')
     }
     if (!record.keys || typeof record.keys !== 'object' || Array.isArray(record.keys)) {
       throw new Error('Auth network encryption key ring keys must be a version map')
@@ -224,6 +227,9 @@ function parseAuthNetworkKeyMaterial(
         throw new Error('Auth network encryption key ring contains an invalid version or key format')
       }
       const keyVersion = Number(versionKey)
+      if (!Number.isSafeInteger(keyVersion) || keyVersion < 1 || keyVersion > MAX_PG_INTEGER || String(keyVersion) !== versionKey) {
+        throw new Error('Auth network encryption key ring version must be a positive 32-bit integer')
+      }
       const decoded = parse32ByteKey(rawKey)
       if (!decoded) {
         throw new Error('Auth network encryption key must be 64 hex chars or canonical base64 for exactly 32 bytes')
@@ -327,8 +333,17 @@ function hmacKeyReusesOtherSecret(
   if (mfaKey && key.equals(mfaKey)) return true
   if (abuseKey && key.equals(abuseKey)) return true
   if (!jwtSecret) return false
-  if (key.toString('base64') === jwtSecret || key.toString('utf8') === jwtSecret) return true
-  const jwtAsKey = parseCanonicalBase64Key(jwtSecret)
+  const trimmedJwt = jwtSecret.trim()
+  if (
+    Buffer.from(jwtSecret, 'utf8').equals(key)
+    || Buffer.from(trimmedJwt, 'utf8').equals(key)
+    || key.toString('base64') === trimmedJwt
+    || key.toString('base64url') === trimmedJwt
+    || key.toString('hex') === trimmedJwt.toLowerCase()
+  ) {
+    return true
+  }
+  const jwtAsKey = parse32ByteKey(trimmedJwt)
   return Boolean(jwtAsKey && key.equals(jwtAsKey))
 }
 

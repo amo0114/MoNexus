@@ -235,7 +235,9 @@ async function handleRefreshReplay(
     replaySnapshotTarget: {
       userId: token.userId,
       securityEventId: replayEvent.id,
-      capturedAt: replayEvent.createdAt,
+      // Use the explicit Node UTC timestamp rather than DB DEFAULT CURRENT_TIMESTAMP
+      // so non-UTC PostgreSQL sessions cannot skew capturedAt or 30-day TTL.
+      capturedAt: now,
     },
   }
 }
