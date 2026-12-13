@@ -503,6 +503,7 @@ describe('StorePage error states and retry', () => {
     await screen.findByTestId('store-load-error', {}, { timeout: 3000 })
     expect(screen.getByText('商品加载失败')).toBeInTheDocument()
     expect(screen.queryByText('暂无商品')).not.toBeInTheDocument()
+    expect(useAppStore.getState().toasts).toHaveLength(0)
 
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
     await screen.findByTestId('store-product-card-201', {}, { timeout: 3000 })
