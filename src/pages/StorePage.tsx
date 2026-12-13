@@ -15,7 +15,6 @@ import {
 import { Skeleton } from '../components/ui/Skeleton'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
-import UiSpotIcon from '../components/ui/UiSpotIcon'
 import StoreProductCard from '../components/store/StoreProductCard'
 import StoreSortMenu, { type StoreSortKey } from '../components/store/StoreSortMenu'
 import type { FeedDisclosure, Product } from '../components/store/types'
@@ -534,7 +533,6 @@ export default function StorePage() {
         return
       }
       const message = getApiErrorMessage(error, '商品加载失败，请稍后重试')
-      showToast('商品加载失败', 'error')
       if (!append) {
         hydratedQueryKeyRef.current = null
         cursorQueryKeyRef.current = null
@@ -546,6 +544,7 @@ export default function StorePage() {
         setHasMore(false)
         setInitialLoadError(message)
       } else {
+        showToast('商品加载失败', 'error')
         setAppendError(message)
       }
       // Pause auto-loading for this exact cursor. The prefetch effect re-runs
@@ -1171,8 +1170,8 @@ export default function StorePage() {
 
         </div>
 
-        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5">
-          <div className="min-w-0 lg:flex-1">
+        <div className="flex flex-col gap-2.5">
+          <div className="min-w-0 w-full">
             <CategorySlidingNav
               categories={categories}
               activeCategory={category}
@@ -1185,21 +1184,22 @@ export default function StorePage() {
 
           <div
             ref={toolbarRef}
-            className="flex items-center gap-2 max-md:w-full max-md:flex-nowrap max-md:justify-between md:flex-wrap md:justify-center lg:justify-end shrink-0"
+            className="flex items-center gap-2 w-full max-lg:flex-nowrap max-lg:justify-between lg:flex-wrap lg:justify-end shrink-0"
             data-testid="storefront-filter-toolbar"
           >
             <div
               data-testid="storefront-filter-chips"
-              className="flex items-center gap-2 hide-scrollbar scroll-fade-x max-md:flex-1 max-md:min-w-0 max-md:overflow-x-auto max-md:flex-nowrap max-md:py-0.5 md:contents"
+              className="flex items-center gap-2 hide-scrollbar scroll-fade-x max-lg:flex-1 max-lg:min-w-0 max-lg:overflow-x-auto max-lg:flex-nowrap max-lg:py-0.5 lg:contents"
             >
               <div
                 role="group"
                 aria-label="按卖家范围筛选"
                 data-testid="store-seller-scope-group"
-                className="inline-flex items-center gap-1.5 shrink-0"
+                className="inline-flex items-center gap-1.5 shrink-0 lg:mr-auto"
               >
                 {SELLER_SCOPE_OPTIONS.map((option) => {
                   const active = effectiveListOptions.sellerScope === option.key
+                  const Icon = option.fallbackIcon
                   return (
                     <button
                       key={option.key}
@@ -1213,14 +1213,7 @@ export default function StorePage() {
                           : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
                       }`}
                     >
-                      {option.spotIcon && option.fallbackIcon && (
-                        <UiSpotIcon
-                          name={option.spotIcon}
-                          size={18}
-                          fallbackIcon={option.fallbackIcon}
-                          fallbackClassName="rounded-full bg-transparent text-current"
-                        />
-                      )}
+                      {Icon && <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
                       {option.label}
                     </button>
                   )
@@ -1269,7 +1262,7 @@ export default function StorePage() {
                 </button>
               )}
             </div>
-            <div className="shrink-0 flex items-center gap-1.5 md:contents">
+            <div className="shrink-0 flex items-center gap-1.5 lg:contents">
               <StoreSortMenu value={effectiveListOptions.sort} onChange={(sort) => setListOptions(prev => ({ ...prev, sort }))} />
               {listFiltered && (
                 <button
