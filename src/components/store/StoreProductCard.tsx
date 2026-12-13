@@ -175,7 +175,10 @@ export default function StoreProductCard({
   const formattedOriginalPrice = hasOriginalPrice ? product.originalPrice!.toLocaleString('zh-CN') : ''
   const isVeryLongPrice = formattedPrice.length >= 10
   const isLongPrice = !isVeryLongPrice && formattedPrice.length >= 7
-  const hideLongOriginalOnMobile = formattedOriginalPrice.length >= 7
+  const hideOriginalOnMobile =
+    formattedOriginalPrice.length >= 5
+    || formattedPrice.length >= 6
+    || (Boolean(product.hasPriceRange) && formattedPrice.length >= 4)
   const priceNumberClass = isVeryLongPrice
     ? 'text-[12.5px] max-[359px]:text-[10.5px] leading-[18px] md:text-[15.5px] md:leading-[22px]'
     : isLongPrice
@@ -434,51 +437,51 @@ export default function StoreProductCard({
 
           {/* 2nd visual hierarchy — Deep green price anchor + restrained urgency pill (strictly <= 2 rows, never truncates price digits) */}
           <div className="mt-3 md:mt-3.5 shrink-0 flex flex-wrap items-center justify-between gap-x-2 gap-y-1 min-w-0">
-            <div
-              data-testid={`store-price-${product.id}`}
-              className="flex items-baseline gap-0.5 md:gap-1 min-w-0 max-w-full whitespace-nowrap text-[var(--color-points)]"
-            >
-              <span
-                className={`${priceNumberClass} font-bold tracking-tight tabular-nums`}
-                style={{ fontFeatureSettings: '"tnum" 1' }}
+            <div className="flex flex-nowrap items-baseline gap-x-1.5 min-w-0 max-w-full">
+              <div
+                data-testid={`store-price-${product.id}`}
+                className="inline-flex items-baseline gap-0.5 md:gap-1 shrink-0 whitespace-nowrap text-[var(--color-points)]"
               >
-                {formattedPrice}
-              </span>
-              <span className={`shrink-0 product-text-readable ${priceUnitClass} font-medium`}>
-                积分{product.hasPriceRange ? '起' : ''}
-              </span>
-            </div>
-            <div className="flex items-center gap-1.5 min-w-0 max-w-full shrink-0 whitespace-nowrap">
+                <span
+                  className={`${priceNumberClass} font-bold tracking-tight tabular-nums`}
+                  style={{ fontFeatureSettings: '"tnum" 1' }}
+                >
+                  {formattedPrice}
+                </span>
+                <span className={`shrink-0 product-text-readable ${priceUnitClass} font-medium`}>
+                  积分{product.hasPriceRange ? '起' : ''}
+                </span>
+              </div>
               {hasOriginalPrice && (
                 <span
                   data-testid={`store-original-price-${product.id}`}
                   className={`${
-                    hideLongOriginalOnMobile ? 'hidden md:inline ' : ''
-                  }text-[10.5px] max-[359px]:text-[9.5px] md:text-[11.5px] leading-tight store-card-muted line-through tabular-nums shrink-0`}
+                    hideOriginalOnMobile ? 'hidden md:inline ' : 'max-[359px]:hidden '
+                  }text-[10.5px] md:text-[11.5px] leading-tight store-card-muted line-through tabular-nums shrink-0 whitespace-nowrap`}
                 >
                   {formattedOriginalPrice}
                 </span>
               )}
-              <span
-                data-testid={`store-stock-${product.id}`}
-                data-stock-urgency={isCriticalStock ? 'critical' : isLowStock ? 'low' : 'normal'}
-                className={
-                  isLowStock
-                    ? `inline-flex items-center gap-1 rounded-full px-2 py-[2px] md:px-2.5 md:py-[2px] text-[10.5px] md:text-[11.5px] leading-tight font-semibold shrink-0 whitespace-nowrap tabular-nums store-stock-pill ${
-                        isCriticalStock ? 'store-stock-pill--critical' : ''
-                      }`
-                    : 'text-[11px] md:text-[12px] leading-tight shrink-0 whitespace-nowrap tabular-nums store-card-muted'
-                }
-              >
-                {isLowStock && (
-                  <span
-                    aria-hidden="true"
-                    className="w-1.5 h-1.5 rounded-full bg-[var(--color-danger)] shrink-0"
-                  />
-                )}
-                {stockText}
-              </span>
             </div>
+            <span
+              data-testid={`store-stock-${product.id}`}
+              data-stock-urgency={isCriticalStock ? 'critical' : isLowStock ? 'low' : 'normal'}
+              className={
+                isLowStock
+                  ? `ml-auto inline-flex items-center gap-1 rounded-full px-2 py-[2px] md:px-2.5 md:py-[2px] text-[10.5px] md:text-[11.5px] leading-tight font-semibold shrink-0 whitespace-nowrap tabular-nums store-stock-pill ${
+                      isCriticalStock ? 'store-stock-pill--critical' : ''
+                    }`
+                  : 'ml-auto text-[11px] md:text-[12px] leading-tight shrink-0 whitespace-nowrap tabular-nums store-card-muted'
+              }
+            >
+              {isLowStock && (
+                <span
+                  aria-hidden="true"
+                  className="w-1.5 h-1.5 rounded-full bg-[var(--color-danger)] shrink-0"
+                />
+              )}
+              {stockText}
+            </span>
           </div>
         </div>
       )}

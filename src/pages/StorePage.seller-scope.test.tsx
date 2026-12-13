@@ -1258,8 +1258,11 @@ describe('StorePage guest empty states & reset semantics (P2-4, G01-G10)', () =>
       expect(screen.getByText('你可以调整筛选条件，或登录后继续浏览。')).toBeInTheDocument()
       expect(screen.getByRole('button', { name: '登录查看' })).toBeInTheDocument()
       expect(screen.getByRole('button', { name: '清除全部条件' })).toBeInTheDocument()
-      // Toolbar icon + empty-state icon
-      expect(screen.getAllByTestId(spotTestId).length).toBeGreaterThanOrEqual(2)
+      // Toolbar uses crisp Lucide line icon; empty state keeps 3D spot icon
+      const filterBtn = screen.getByTestId(`store-filter-seller-${scope}`)
+      expect(filterBtn.querySelector('svg')).not.toBeNull()
+      expect(filterBtn.querySelector(`[data-testid="${spotTestId}"]`)).toBeNull()
+      expect(screen.getAllByTestId(spotTestId)).toHaveLength(1)
       // Anti-enumeration: never mention member-only counts or restricted existence.
       const bodyText = document.body.textContent ?? ''
       expect(bodyText).not.toContain('会员专属')

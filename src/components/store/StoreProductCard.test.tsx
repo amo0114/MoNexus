@@ -455,6 +455,52 @@ describe('StoreProductCard', () => {
     expect(origPrice).not.toHaveClass('truncate')
     expect(origPrice).toHaveClass('hidden', 'md:inline')
   })
+
+  it('groups short originalPrice beside current price in a non-wrapping price group and hides it below 360px', () => {
+    render(
+      <StoreProductCard
+        product={makeProduct({
+          id: 97,
+          name: '常规折扣商品',
+          price: 520,
+          originalPrice: 640,
+          stock: 29,
+          availability: { status: 'available' },
+        })}
+        onOpen={vi.fn()}
+      />,
+    )
+
+    const priceBlock = screen.getByTestId('store-price-97')
+    const origPrice = screen.getByTestId('store-original-price-97')
+    const stockBlock = screen.getByTestId('store-stock-97')
+
+    expect(origPrice.parentElement).toBe(priceBlock.parentElement)
+    expect(priceBlock.parentElement).toHaveClass('flex-nowrap')
+    expect(origPrice).toHaveClass('max-[359px]:hidden')
+    expect(stockBlock.parentElement).not.toBe(origPrice.parentElement)
+    expect(stockBlock).toHaveClass('ml-auto')
+  })
+
+  it('hides originalPrice on mobile when price with range is long enough to risk 3-row overflow', () => {
+    render(
+      <StoreProductCard
+        product={makeProduct({
+          id: 98,
+          name: '长价带起字商品',
+          price: 99_998,
+          originalPrice: 99_999,
+          hasPriceRange: true,
+          stock: 1,
+          availability: { status: 'available' },
+        })}
+        onOpen={vi.fn()}
+      />,
+    )
+
+    const origPrice = screen.getByTestId('store-original-price-98')
+    expect(origPrice).toHaveClass('hidden', 'md:inline')
+  })
 })
 
 afterEach(() => {
