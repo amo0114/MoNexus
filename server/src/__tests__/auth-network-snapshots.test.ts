@@ -589,5 +589,67 @@ describe('auth network snapshots capture, retention, and D4 isolation', () => {
     expect(decrypted.availability).toBe('available')
     expect(decrypted.network?.ip).toBe('203.0.113.88')
     expect(decrypted.network?.userAgent).toBe('NonUtcSessionAgent/1.0')
+
+    // Now exercise the real D4 refresh-replay path (`handleRefreshReplay`) while
+    // every Prisma interactive transaction runs under `Asia/Shanghai`, ensuring
+    // the post-commit replay snapshot uses Node's explicit UTC timestamp rather
+    // than PostgreSQL's session-local `DEFAULT CURRENT_TIMESTAMP` (+8h skew).
+    const { user: replayUser, password: replayPassword } = await createTestUser(
+      'net-replay-nonutc@test.local',
+      'TzReplay#2026',
+    )
+    const loginRes = await api
+      .post('/api/auth/login')
+      .set('User-Agent', 'LoginReplayTz/1.0')
+      .send({ email: replayUser.email, password: replayPassword })
+      .expect(200)
+    const cookieHeader = refreshCookieFrom(loginRes)
+
+    // Rotate once normally so `cookieHeader` becomes a revoked predecessor.
+    await api
+      .post('/api/auth/refresh')
+      .set('Cookie', cookieHeader!)
+      .set('User-Agent', 'RotateReplayTz/1.0')
+      .expect(200)
+
+    const realTransaction = prisma.$transaction.bind(prisma)
+    const txSpy = vi.spyOn(prisma, '$transaction').mockImplementation(((arg: unknown, options?: unknown) => {
+      if (typeof arg === 'function') {
+        return realTransaction(async (tx) => {
+          await tx.$executeRawUnsafe(`SET LOCAL TIME ZONE 'Asia/Shanghai'`)
+          return (arg as (client: typeof tx) => Promise<unknown>)(tx)
+        }, options as Parameters<typeof prisma.$transaction>[1])
+      }
+      return realTransaction(arg as Parameters<typeof prisma.$transaction>[0], options as Parameters<typeof prisma.$transaction>[1])
+    }) as typeof prisma.$transaction)
+
+    const beforeReplayMs = Date.now()
+    try {
+      await api
+        .post('/api/auth/refresh')
+        .set('Cookie', cookieHeader!)
+        .set('User-Agent', 'NonUtcReplayAttacker/2.0')
+        .expect(401)
+    } finally {
+      txSpy.mockRestore()
+    }
+    const afterReplayMs = Date.now()
+
+    const replayEvent = await prisma.securityEvent.findFirstOrThrow({
+      where: { userId: replayUser.id, type: 'session_replay_detected' },
+      orderBy: { id: 'desc' },
+    })
+    const replaySnapshot = await prisma.authNetworkSnapshot.findUniqueOrThrow({
+      where: { securityEventId: replayEvent.id },
+    })
+    expect(replaySnapshot.capturedAt.getTime()).toBeGreaterThanOrEqual(beforeReplayMs - 1_000)
+    expect(replaySnapshot.capturedAt.getTime()).toBeLessThanOrEqual(afterReplayMs + 1_000)
+    expect(replaySnapshot.expiresAt.getTime() - replaySnapshot.capturedAt.getTime()).toBe(
+      30 * 24 * 60 * 60 * 1000,
+    )
+
+    const decryptedReplay = await readSecurityEventNetworkSnapshot(prisma, replayUser.id, replayEvent.id)
+    expect(decryptedReplay.availability).toBe('available')
+    expect(decryptedReplay.network?.userAgent).toBe('NonUtcReplayAttacker/2.0')
   })
 })

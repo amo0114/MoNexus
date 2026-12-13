@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AuthNetworkDetail } from './AuthNetworkDetail'
 import * as governanceApi from '../../../api/governance'
 import {
+  ADMIN_CAPABILITIES_BROADCAST_CHANNEL,
   ADMIN_CAPABILITIES_CHANGED_EVENT,
   useCapabilitiesStore,
 } from '../../../stores/adminCapabilities'
@@ -32,10 +33,22 @@ function capsWith(permissions: Array<'users.read' | 'audit.details.read' | 'user
   return { ...fx.capabilitiesOperator(), permissions }
 }
 
+function setDocumentVisibility(state: 'visible' | 'hidden') {
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: state,
+  })
+  document.dispatchEvent(new Event('visibilitychange'))
+}
+
 beforeEach(() => {
   vi.resetAllMocks()
   localStorage.clear()
   sessionStorage.clear()
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: 'visible',
+  })
   useAppStore.setState({ toasts: [] })
   useCapabilitiesStore.setState({ identity: null, state: { status: 'idle' } })
   api.getAdminCapabilities.mockResolvedValue(
@@ -45,6 +58,11 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  vi.useRealTimers()
+  Object.defineProperty(document, 'visibilityState', {
+    configurable: true,
+    value: 'visible',
+  })
   vi.restoreAllMocks()
 })
 
@@ -337,5 +355,181 @@ describe('AuthNetworkDetail', () => {
 
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1), { timeout: 1000 })
     expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
+  })
+
+  it('stops periodic polling when snapshot is unavailable and performs zero capability requests while hidden', async () => {
+    const channels: Array<{ onmessage: ((ev: MessageEvent) => void) | null; closed: boolean }> = []
+    class MockBroadcastChannel {
+      onmessage: ((ev: MessageEvent) => void) | null = null
+      closed = false
+      constructor(public readonly name: string) {
+        channels.push(this)
+      }
+      postMessage() {}
+      close() {
+        this.closed = true
+      }
+    }
+    vi.stubGlobal('BroadcastChannel', MockBroadcastChannel)
+
+    const unavailable = fx.sessionNetworkUnavailable()
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(unavailable)
+
+    const { unmount } = render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={unavailable.sessionId}
+        allowed={true}
+        revalidateIntervalMs={100}
+        onClose={() => {}}
+      />,
+    )
+    expect(await screen.findByTestId('network-unavailable-notice')).toBeInTheDocument()
+
+    vi.useFakeTimers()
+    // Even while visible, `unavailable` has no sensitive plaintext and no in-flight detail fetch -> zero periodic polling.
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+    })
+    expect(api.getAdminCapabilities).not.toHaveBeenCalled()
+
+    // While hidden, timers, focus, custom events, and BroadcastChannel must all produce ZERO requests.
+    act(() => {
+      setDocumentVisibility('hidden')
+    })
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+      fireEvent(window, new Event('focus'))
+      fireEvent(window, new Event(ADMIN_CAPABILITIES_CHANGED_EVENT))
+      for (const ch of channels) {
+        if (ch.name === ADMIN_CAPABILITIES_BROADCAST_CHANNEL && !ch.closed) {
+          ch.onmessage?.(new MessageEvent('message', { data: { at: Date.now() } }))
+        }
+      }
+    })
+    expect(api.getAdminCapabilities).not.toHaveBeenCalled()
+
+    unmount()
+    expect(channels.every((ch) => ch.closed)).toBe(true)
+    vi.unstubAllGlobals()
+  })
+
+  it('wipes plaintext immediately on tab hide and revalidates in foreground before allowing re-view', async () => {
+    const detail = fx.sessionNetworkDetail()
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(detail)
+    const onClose = vi.fn()
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={100}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+
+    // Hide the tab: plaintext must vanish immediately and zero background revalidations may occur.
+    vi.useFakeTimers()
+    act(() => {
+      setDocumentVisibility('hidden')
+    })
+    expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
+    expect(screen.getByTestId('network-hidden-paused-notice')).toBeInTheDocument()
+
+    await act(async () => {
+      vi.advanceTimersByTime(500)
+      fireEvent(window, new Event(ADMIN_CAPABILITIES_CHANGED_EVENT))
+    })
+    expect(api.getAdminCapabilities).not.toHaveBeenCalled()
+    vi.useRealTimers()
+
+    // Return to foreground: hold capability revalidation pending first so button stays disabled until verified.
+    let resolveCaps!: (value: ReturnType<typeof capsWith>) => void
+    api.getAdminCapabilities.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveCaps = resolve }),
+    )
+    act(() => {
+      setDocumentVisibility('visible')
+    })
+
+    expect(api.getAdminCapabilities).toHaveBeenCalledTimes(1)
+    const resumeBtn = screen.getByRole('button', { name: '正在校验权限…' })
+    expect(resumeBtn).toBeDisabled()
+
+    await act(async () => {
+      resolveCaps(capsWith(['users.read', 'audit.details.read', 'users.network.read']))
+    })
+
+    const reloadBtn = await screen.findByRole('button', { name: '重新查看' })
+    expect(reloadBtn).toBeEnabled()
+    expect(onClose).not.toHaveBeenCalled()
+
+    // Explicit click re-fetches plaintext cleanly.
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(detail)
+    fireEvent.click(reloadBtn)
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+  })
+
+  it('collapses on foreground return when permission was revoked while hidden, and cleans up across repeat mounts', async () => {
+    const detail = fx.sessionNetworkDetail()
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(detail)
+    const onClose = vi.fn()
+
+    const first = render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={0}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+
+    act(() => {
+      setDocumentVisibility('hidden')
+    })
+    expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
+
+    api.getAdminCapabilities.mockResolvedValueOnce(capsWith(['users.read']))
+    act(() => {
+      setDocumentVisibility('visible')
+    })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    first.unmount()
+
+    // After unmount, events must not trigger stale revalidations.
+    api.getAdminCapabilities.mockClear()
+    fireEvent(window, new Event('focus'))
+    fireEvent(window, new Event(ADMIN_CAPABILITIES_CHANGED_EVENT))
+    expect(api.getAdminCapabilities).not.toHaveBeenCalled()
+
+    // Remounting attaches exactly one fresh listener set (no duplicate calls).
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(detail)
+    const onCloseSecond = vi.fn()
+    const second = render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={0}
+        onClose={onCloseSecond}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+
+    api.getAdminCapabilities.mockResolvedValueOnce(
+      capsWith(['users.read', 'audit.details.read', 'users.network.read']),
+    )
+    fireEvent(window, new Event('focus'))
+    await waitFor(() => expect(api.getAdminCapabilities).toHaveBeenCalledTimes(1))
+    expect(onCloseSecond).not.toHaveBeenCalled()
+    second.unmount()
   })
 })

@@ -2,7 +2,7 @@
 
 - 分支：`feat/admin-session-network-insights`（基于 `develop@416d751b929646b1211dff056cf2fb5067a72eb3`）
 - 关联契约：`docs/handoffs/feat-admin-session-network-insights.contract.md`
-- 关联 Track 1 分支：`fix/auth-refresh-replay-prevention@886affa48b7bced13f861ec2809d83d91bf462d1`
+- 关联 Track 1 分支：`fix/auth-refresh-replay-prevention`（零文件交集）
 - 目标合并分支：`develop`（待 Owner 授权推送与 PR 创建，创建 PR 时需带 `run-e2e` 标签并完成独立审查）
 
 ## 1. 实施范围与核心变更
@@ -34,7 +34,15 @@
 7. **前端主动感知远程撤权与展示期限（P2-4）**：`src/stores/adminCapabilities.ts` 新增无闪烁 `revalidate()` 与跨标签/窗口变更通知；`src/components/admin/governance/AuthNetworkDetail.tsx` 在窗口聚焦、回前台、权限变更通知及周期轮询时重验权限，权限丢失或重验失败立即销毁明文并收起，同时施加 5 分钟展示 TTL 上限。
 8. **OpenAPI 3.0.3 原生可空兼容与非 UTC 安全事件时间（P2-5 / P2-6 / P3-1）**：两份 OpenAPI 改为 OAS 3.0.3 + 原始 Ajv 均直接通过的 `oneOf` 可空引用与含 `null` 枚举；`securityEvents.ts` 与 `service.ts` 改用显式 Node UTC 时间作为事件/重放快照 `capturedAt`；`admin-user-network-access.test.ts` 修复 `SessionListResponse.items` → `ActiveSessionSummary` 解析、补充原始 Ajv（无 `nullable()` 改写）全夹具校验并显式锁定既有基线 `support.read`/`support.handle` 差异。
 
-## 3. 已执行的验证（Node `v22.23.1` / npm `10.9.8`）
+## 3. 独立审查第二轮修复（针对 `05b427ef` 的 2 P1 + 2 P2 + 1 P3）
+
+1. **旧归档组合恢复 SQL 输出流单次 `pipeline` 接管（R2-P1-1）**：`server/src/modules/portable-backups/service.ts` 将 `writeCombinedRestoreSql` 重构为异步生成器 + 单次 `pipeline(Readable.from(..., { objectMode: false }), createWriteStream(...))`，覆盖打开失败（`ENOSPC`/`EACCES`/`ENOENT`）、前缀首块写入失败与正文写入失败，确保 Promise 正常拒绝且不触发未处理 `error` 事件导致进程退出；新增流失败回归测试（验证零 `uncaughtException` 且读流正常关闭）。
+2. **用户端 `GET /api/auth/sessions` 历史脏字段白名单归一化（R2-P1-2）**：`server/src/modules/auth/sessionService.ts` 在 `listActiveSessions`（及防御性在 `createRefreshTokenRecord`）复用 `normalizeStoredIpHint` 与 `normalizeStoredDeviceLabel`，确保活跃行若含历史原始 IP、私网掩码或原始 UA/自由文本，永不透传到用户端响应，同时保持精确 6 字段与 `RefreshToken.ip`/`userAgent` 写 `null` 约束。
+3. **隐藏态零轮询与明文即时销毁（R2-P2-1）**：`src/components/admin/governance/AuthNetworkDetail.tsx` 在标签页切入 `hidden` 时立即销毁内存与 DOM 明文、中止在途请求并停止周期轮询（隐藏态下定时/focus/BroadcastChannel/自定义事件零请求）；无明文且无在途明细请求（含 `unavailable`）时不启动周期定时器；回前台时先锁定重新查看按钮并完成前景权限重验（撤权则立即收起，允许后由管理员显式点击重新查看）。补充隐藏态、无快照、回前台重验/撤权及重复挂载卸载回归测试。
+4. **早期请求解析与全局限流禁缓存头覆盖（R2-P2-2）**：`server/src/app.ts` 将两个敏感网络明细路径的 `Cache-Control: private, no-store` / `Pragma: no-cache` 中间件提前至 `express.json()` 与 `apiLimiter` 之前（严格保持支付/外部 bot webhook、商品公共货架与交付文件路由既有相对顺序），补充畸形 JSON `400 INVALID_JSON` 与全局限流 `429 RATE_LIMITED` 禁缓存头回归断言。
+5. **真实 D4 重放路径非 UTC 时区回归测试（R2-P3-1）**：`server/src/__tests__/auth-network-snapshots.test.ts` 在真实 `POST /api/auth/refresh` 重放事务内注入 `SET LOCAL TIME ZONE 'Asia/Shanghai'`，端到端验证 `handleRefreshReplay` 提交后快照 `capturedAt`/`expiresAt` 严格对齐 Node UTC 时间，不受会话时区偏移影响。
+
+## 4. 已执行的验证（Node `v22.23.1` / npm `10.9.8`）
 
 所有命令均在本地分支最终代码状态下执行（退出码均为 `0`）：
 
@@ -47,17 +55,17 @@
 | `npm run check:migrations` | 退出码 0（2/2 + 迁移安全 + 历史迁移未修改） |
 | `npm run build` | 退出码 0（`tsc -b && vite build`） |
 | `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 退出码 0（`tsc && check:build`） |
-| `npm test` | 退出码 0（288/288 文件，2392/2392 用例全部通过，含新增远程撤权/TTL 回归用例） |
-| 后端定向集成/单元测试（R2 最终复验 10 个核心文件：`authNetworkMetadata` 7/7、`config-production-guards` 57/57、`auth-network-snapshots` 9/9、`admin-user-network-access` 5/5、`auth-session-retention-and-backup` 8/8、`governance-v1` 15/15、`auth-sessions` 22/22、`auth-security-events` 4/4、`clientIp`、`security-gaps` 6/6；首轮基线另已覆盖其余 22 个相关测试文件） | 退出码 0（含真实迁移前旧归档双路径恢复与原子回滚、非 UTC PG 会话、原始 Ajv 双规格校验、401/403/400/404/500/200 禁缓存头、历史脏数据脱敏与组解密 fail-closed） |
+| `npm test` | 退出码 0（288/288 文件，2395/2395 用例全部通过，含新增隐藏态/无快照/回前台重验/重复挂载回归用例） |
+| 后端定向集成/单元测试（R3 最终复验 4 个直接受影响文件：`auth-session-retention-and-backup` 9/9、`admin-user-network-access` 6/6、`auth-network-snapshots` 9/9、`auth-sessions` 22/22；R2 与 R1 累计已验证全部 32 个相关测试文件） | 退出码 0（含流打开/前缀/正文失败零 `uncaughtException`、用户端历史脏字段归一化、400 JSON 解析/429 限流禁缓存头、真实重放非 UTC PG 会话、真实迁移前旧归档双路径恢复与原子回滚、原始 Ajv 双规格校验） |
 | `git diff --check` | 退出码 0（无空白/冲突标记） |
 
 ### 未执行的检查与原因
 
-- **全量 `npm --prefix server test`**：未执行。原因：本地受影响核心 10 文件（加上首轮共 32 文件）已覆盖全部认证/会话/治理/权限/备份/代理/配置/安全回归测试；全量后端 6-shard 与 `CI OK` 门禁待推分支后由 GitHub Actions 执行。
+- **全量 `npm --prefix server test`**：未执行。原因：本地已覆盖受影响核心文件（R3 4 文件 + R2 10 文件 + R1 32 文件）；全量后端 6-shard 与 `CI OK` 门禁待推分支后由 GitHub Actions 执行。
 - **独立 Playwright E2E（主套件、`monexus_m3_ish_test`、`monexus_test_notification_realtime`）**：Track 2 未重复运行浏览器 E2E；合并前创建 PR 应携带 `run-e2e` 标签由 CI 全量执行。
 - **生产运维与隐私政策启用步骤**：未修改 `docker-compose.prod.yml`、`nginx.conf`、CI 工作流或线上机配置（受 `AGENTS.md` §4/§5 边界约束）。
 
-## 4. 生产启用前的运维待办（需 Owner 单独确认/授权）
+## 5. 生产启用前的运维待办（需 Owner 单独确认/授权）
 
 1. **独立加密密钥挂载**：在生产 API 实例通过只读文件挂载独立 32 字节密钥至 `/run/secrets/monexus_auth_network_key_v1`（64 hex、44 字符标准 base64 或 JSON keyring `{ "activeKeyVersion": 1, "keys": { "1": "..." } }`，不得复用任何既有密钥）；未挂载前应用默认关闭原始采集，认证与摘要升级可独立安全上线。
 2. **隐私政策核对**：启用生产原始 IP/UA 采集前，由 Owner 核对正式隐私政策是否已覆盖风控采集目的与 30 天保留期。

@@ -1,7 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
-import { redactIpHint } from '../../lib/clientIp.js'
-import { sessionDeviceLabel } from '../../lib/deviceHint.js'
+import { normalizeStoredIpHint } from '../../lib/clientIp.js'
+import { normalizeStoredDeviceLabel, sessionDeviceLabel } from '../../lib/deviceHint.js'
 import { badRequest, notFound, sessionChanged, unauthenticated } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import {
@@ -269,8 +269,10 @@ export async function enforceUserActiveSessionLimit(
  * written as `null` by new code while remaining nullable for deploy compatibility.
  */
 export async function createRefreshTokenRecord(input: CreateRefreshTokenInput, tx: Prisma.TransactionClient) {
-  const deviceLabel = input.deviceLabel ?? sessionDeviceLabel(input.userAgent ?? null)
-  const ipHint = input.ipHint ?? redactIpHint(input.ip ?? null)
+  const deviceLabel = input.deviceLabel
+    ? normalizeStoredDeviceLabel(input.deviceLabel)
+    : sessionDeviceLabel(input.userAgent ?? null)
+  const ipHint = normalizeStoredIpHint(input.ipHint, input.ip ?? null)
 
   return tx.refreshToken.create({
     data: {
@@ -337,8 +339,10 @@ export async function listActiveSessions(userId: number, currentSessionId: strin
   return [...bySessionId.values()]
     .map(row => ({
       sessionId: row.sessionId,
-      deviceLabel: row.deviceLabel ?? sessionDeviceLabel(row.userAgent),
-      ipHint: row.ipHint ?? redactIpHint(row.ip),
+      deviceLabel: row.deviceLabel
+        ? normalizeStoredDeviceLabel(row.deviceLabel)
+        : sessionDeviceLabel(row.userAgent),
+      ipHint: normalizeStoredIpHint(row.ipHint, row.ip),
       sessionStartedAt: row.sessionStartedAt,
       lastUsedAt: row.lastUsedAt,
       current: row.sessionId === currentSessionId,

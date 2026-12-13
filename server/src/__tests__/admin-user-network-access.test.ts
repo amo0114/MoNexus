@@ -5,6 +5,7 @@ import Ajv from 'ajv'
 import jwt from 'jsonwebtoken'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  config,
   resetAuthNetworkRuntimeConfigForTests,
   setAuthNetworkRuntimeConfigForTests,
 } from '../config/index.js'
@@ -358,6 +359,36 @@ describe('admin user sessions & security-events summaries and gated network acce
     expect(badParamRes.headers['cache-control']).toBe('private, no-store')
     expect(badParamRes.headers['pragma']).toBe('no-cache')
 
+    // Malformed JSON request bodies (body-parser 400) -> still emit no-store headers.
+    for (const p of [sessionPath, eventPath]) {
+      const badJsonRes = await api
+        .get(p)
+        .set('Content-Type', 'application/json')
+        .send('{malformed-json')
+        .expect(400)
+      expect(badJsonRes.body.error.code).toBe('INVALID_JSON')
+      expect(badJsonRes.headers['cache-control']).toBe('private, no-store')
+      expect(badJsonRes.headers['pragma']).toBe('no-cache')
+    }
+
+    // Global API rate-limit rejection (429) -> still emits no-store headers.
+    const originalRateLimitMax = config.apiRateLimitMax
+    try {
+      ;(config as { apiRateLimitMax: number }).apiRateLimitMax = 1
+      for (const p of [sessionPath, eventPath]) {
+        let rateLimitedRes = await api.get(p).set(authHeader(sup.accessToken))
+        if (rateLimitedRes.status !== 429) {
+          rateLimitedRes = await api.get(p).set(authHeader(sup.accessToken))
+        }
+        expect(rateLimitedRes.status).toBe(429)
+        expect(rateLimitedRes.body.error.code).toBe('RATE_LIMITED')
+        expect(rateLimitedRes.headers['cache-control']).toBe('private, no-store')
+        expect(rateLimitedRes.headers['pragma']).toBe('no-cache')
+      }
+    } finally {
+      ;(config as { apiRateLimitMax: number }).apiRateLimitMax = originalRateLimitMax
+    }
+
     // opSessionNet: allowed on session network, forbidden on security-event network (lacks audit.details.read).
     const allowedSession = await api.get(sessionPath).set(authHeader(opSessionNet.accessToken)).expect(200)
     expect(allowedSession.headers['cache-control']).toBe('private, no-store')
@@ -624,6 +655,85 @@ describe('admin user sessions & security-events summaries and gated network acce
     const f3 = byId.get(dirtyReasonShadowFamily)!
     expect(f3.ipHint).toBe('198.51.100.*')
     expect(f3.revokeReason).toBe('logout')
+  })
+
+  it('normalizes historical dirty ipHint and deviceLabel on user GET /api/auth/sessions while preserving its 6-field contract', async () => {
+    const { user, password } = await createTestUser('user-dirty-sessions@test.local', 'UserDirty#2026')
+    const login = await loginAs(user.email, password)
+    const now = Date.now()
+    const dirtyRawIpv4Session = crypto.randomUUID()
+    const dirtyRawIpv6AndUaSession = crypto.randomUUID()
+    const dirtyPrivateMaskSession = crypto.randomUUID()
+
+    await prisma.refreshToken.createMany({
+      data: [
+        {
+          userId: user.id,
+          sessionId: dirtyRawIpv4Session,
+          tokenHash: hashRefreshToken('user-dirty-raw-ipv4'),
+          sessionStartedAt: new Date(now - 30_000),
+          lastUsedAt: new Date(now - 20_000),
+          expiresAt: new Date(now + 86_400_000),
+          deviceLabel: 'SecretFreeformClient/9.9 (internal-build)',
+          ipHint: '203.0.113.99',
+          revoked: false,
+        },
+        {
+          userId: user.id,
+          sessionId: dirtyRawIpv6AndUaSession,
+          tokenHash: hashRefreshToken('user-dirty-raw-ipv6'),
+          sessionStartedAt: new Date(now - 25_000),
+          lastUsedAt: new Date(now - 15_000),
+          expiresAt: new Date(now + 86_400_000),
+          deviceLabel: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+          ipHint: '2001:db8:abcd::99',
+          revoked: false,
+        },
+        {
+          userId: user.id,
+          sessionId: dirtyPrivateMaskSession,
+          tokenHash: hashRefreshToken('user-dirty-private-mask'),
+          sessionStartedAt: new Date(now - 20_000),
+          lastUsedAt: new Date(now - 10_000),
+          expiresAt: new Date(now + 86_400_000),
+          deviceLabel: 'Chrome · macOS',
+          ipHint: '10.0.0.*',
+          revoked: false,
+        },
+      ],
+    })
+
+    const res = await api
+      .get('/api/auth/sessions')
+      .set(authHeader(login.accessToken))
+      .expect(200)
+
+    const sessions = res.body.items as Array<Record<string, unknown>>
+    for (const s of sessions) {
+      expect(Object.keys(s).sort()).toEqual([
+        'current',
+        'deviceLabel',
+        'ipHint',
+        'lastUsedAt',
+        'sessionId',
+        'sessionStartedAt',
+      ])
+    }
+
+    const byId = new Map(sessions.map((s) => [String(s.sessionId), s]))
+    expect(byId.get(dirtyRawIpv4Session)?.ipHint).toBe('未知 IP')
+    expect(byId.get(dirtyRawIpv4Session)?.deviceLabel).toBe('浏览器会话')
+    expect(byId.get(dirtyRawIpv6AndUaSession)?.ipHint).toBe('未知 IP')
+    expect(byId.get(dirtyRawIpv6AndUaSession)?.deviceLabel).toBe('Chrome · Windows')
+    expect(byId.get(dirtyPrivateMaskSession)?.ipHint).toBe('未知 IP')
+    expect(byId.get(dirtyPrivateMaskSession)?.deviceLabel).toBe('Chrome · macOS')
+
+    const serialized = JSON.stringify(res.body)
+    expect(serialized).not.toContain('203.0.113.99')
+    expect(serialized).not.toContain('2001:db8:abcd::99')
+    expect(serialized).not.toContain('10.0.0.*')
+    expect(serialized).not.toContain('SecretFreeformClient')
+    expect(serialized).not.toContain('AppleWebKit/537.36')
   })
 })
 

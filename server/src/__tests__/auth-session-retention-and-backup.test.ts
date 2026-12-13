@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable, Writable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { prisma } from '../lib/prisma.js'
 import { api, createTestMerchant, createTestProduct, createTestUser } from './helpers.js'
@@ -22,6 +23,7 @@ import {
   dumpDatabase,
   filterRestoreTocList,
   restoreDatabase,
+  writeCombinedRestoreSql,
 } from '../modules/portable-backups/service.js'
 import { runProgram } from '../modules/portable-backups/archive.js'
 import { config } from '../config/index.js'
@@ -638,6 +640,122 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
       await fsp.rm(tmpDir, { recursive: true, force: true })
     }
   }, 120_000)
+
+  it('rejects cleanly without unhandled stream errors when combined restore SQL output fails on open, prefix, or body writes', async () => {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'monexus-sql-stream-'))
+    const bodyFile = path.join(tmpDir, 'restore.body.sql')
+    const outFile = path.join(tmpDir, 'restore.sql')
+    const uncaught: Error[] = []
+    const onUncaught = (err: Error) => {
+      uncaught.push(err)
+    }
+    process.on('uncaughtException', onUncaught)
+
+    try {
+      await fsp.writeFile(bodyFile, '-- body line 1\nSELECT 1;\n', 'utf8')
+
+      // Success path preserves exact prefix + body + suffix byte ordering.
+      await writeCombinedRestoreSql(
+        outFile,
+        'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+        bodyFile,
+        '\n-- video suffix\n',
+      )
+      expect(await fsp.readFile(outFile, 'utf8')).toBe(
+        'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n-- body line 1\nSELECT 1;\n\n-- video suffix\n',
+      )
+
+      // 1) Async write-stream open failure (e.g. ENOSPC / EACCES) must reject without crashing Node.
+      await expect(
+        writeCombinedRestoreSql(
+          outFile,
+          'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+          bodyFile,
+          '-- suffix\n',
+          {
+            createWriteStream: () => {
+              const failingOpen = new Writable({
+                write(_chunk, _enc, cb) {
+                  cb()
+                },
+              })
+              process.nextTick(() => {
+                const err = Object.assign(new Error('No space left on device'), { code: 'ENOSPC' })
+                failingOpen.destroy(err)
+              })
+              return failingOpen
+            },
+          },
+        ),
+      ).rejects.toThrow(/No space left on device/)
+
+      // 2) First-chunk (prefix) write failure must reject cleanly.
+      await expect(
+        writeCombinedRestoreSql(
+          outFile,
+          'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+          bodyFile,
+          '-- suffix\n',
+          {
+            createWriteStream: () =>
+              new Writable({
+                write(_chunk, _enc, cb) {
+                  cb(Object.assign(new Error('Prefix write ENOSPC'), { code: 'ENOSPC' }))
+                },
+              }),
+          },
+        ),
+      ).rejects.toThrow(/Prefix write ENOSPC/)
+
+      // 3) Body-chunk write failure after prefix succeeds must reject cleanly and close the body reader.
+      let bodyStreamClosed = false
+      let writeCount = 0
+      await expect(
+        writeCombinedRestoreSql(
+          outFile,
+          'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+          bodyFile,
+          '-- suffix\n',
+          {
+            createReadStream: () => {
+              const r = Readable.from([Buffer.from('body-chunk-1\n'), Buffer.from('body-chunk-2\n')])
+              r.on('close', () => {
+                bodyStreamClosed = true
+              })
+              return r
+            },
+            createWriteStream: () =>
+              new Writable({
+                write(_chunk, _enc, cb) {
+                  writeCount += 1
+                  if (writeCount >= 2) {
+                    cb(Object.assign(new Error('Body write ENOSPC'), { code: 'ENOSPC' }))
+                    return
+                  }
+                  cb()
+                },
+              }),
+          },
+        ),
+      ).rejects.toThrow(/Body write ENOSPC/)
+      expect(bodyStreamClosed).toBe(true)
+
+      // 4) Real filesystem open failure (non-existent parent directory) must reject cleanly.
+      await expect(
+        writeCombinedRestoreSql(
+          path.join(tmpDir, 'does-not-exist', 'restore.sql'),
+          'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+          bodyFile,
+          '',
+        ),
+      ).rejects.toThrow(/ENOENT/)
+
+      expect(uncaught).toEqual([])
+    } finally {
+      process.off('uncaughtException', onUncaught)
+      await fsp.rm(tmpDir, { recursive: true, force: true })
+    }
+  })
 
   it('keeps DDL migration free of table-locking UPDATEs and backfills legacy active rows online in PK batches', async () => {
     const migrationSqlPath = path.resolve(

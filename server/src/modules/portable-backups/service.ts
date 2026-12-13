@@ -6,6 +6,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { config } from '../../config/index.js'
 import { badRequest, conflict, HttpError, notFound } from '../../lib/httpError.js'
@@ -416,33 +417,40 @@ export function archiveIncludesAuthNetworkSnapshotTable(toc: string): boolean {
   return AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN.test(toc)
 }
 
-async function writeCombinedRestoreSql(
+export async function writeCombinedRestoreSql(
   destination: string,
   prefix: string,
   bodySqlFile: string,
   suffix: string,
+  io?: {
+    createReadStream?: (filePath: string) => NodeJS.ReadableStream
+    createWriteStream?: (filePath: string, options: { mode: number }) => NodeJS.WritableStream
+  },
 ): Promise<void> {
-  const out = fs.createWriteStream(destination, { mode: 0o600 })
-  try {
+  const makeReadStream = io?.createReadStream ?? ((filePath: string) => fs.createReadStream(filePath))
+  const makeWriteStream = io?.createWriteStream ?? ((filePath: string, options: { mode: number }) => fs.createWriteStream(filePath, options))
+
+  async function* combinedChunks(): AsyncGenerator<Buffer | string> {
     if (prefix) {
-      await new Promise<void>((resolve, reject) => {
-        out.write(prefix, err => (err ? reject(err) : resolve()))
-      })
+      yield Buffer.from(prefix, 'utf8')
     }
-    await pipeline(fs.createReadStream(bodySqlFile), out, { end: false })
+    const bodyStream = makeReadStream(bodySqlFile)
+    for await (const chunk of bodyStream) {
+      yield typeof chunk === 'string' || Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    }
     if (suffix) {
-      await new Promise<void>((resolve, reject) => {
-        out.write(suffix, err => (err ? reject(err) : resolve()))
-      })
+      yield Buffer.from(suffix, 'utf8')
     }
-    await new Promise<void>((resolve, reject) => {
-      out.end(() => resolve())
-      out.once('error', reject)
-    })
-  } catch (err) {
-    out.destroy()
-    throw err
   }
+
+  // Single pipeline owns the entire destination stream lifecycle from open
+  // through final flush, ensuring async open/write errors (e.g. ENOSPC,
+  // EACCES, ENOENT) reject the promise instead of crashing Node with an
+  // unhandled 'error' event.
+  await pipeline(
+    Readable.from(combinedChunks(), { objectMode: false }),
+    makeWriteStream(destination, { mode: 0o600 }),
+  )
 }
 
 export async function restoreDatabase(

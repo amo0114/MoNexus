@@ -222,11 +222,15 @@ function SnapshotCard({
   )
 }
 
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && document.visibilityState === 'hidden'
+}
+
 /**
  * On-demand viewer for gated encrypted auth network snapshots.
  * State lives strictly in ephemeral component memory: it is never written to
  * storage, URL, global stores, or exports, and is immediately aborted & cleared
- * on close, target change, logout, or permission loss.
+ * on close, target change, logout, tab hide, or permission loss.
  */
 export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
   const {
@@ -243,6 +247,9 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
   )
   const showToast = useAppStore((s) => s.showToast)
 
+  const [isVisible, setIsVisible] = useState(() => !isDocumentHidden())
+  const [hiddenPaused, setHiddenPaused] = useState(() => isDocumentHidden())
+  const [revalidatingResume, setRevalidatingResume] = useState(false)
   const [loading, setLoading] = useState(false)
   const [forbidden, setForbidden] = useState(false)
   const [notFound, setNotFound] = useState(false)
@@ -252,8 +259,21 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
 
   const controllerRef = useRef<AbortController | null>(null)
   const generationRef = useRef(0)
+  const revalidateGenerationRef = useRef(0)
+  const pendingResumeRevalidateRef = useRef(isDocumentHidden())
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
+
+  // Enforce a bounded display lifetime whenever sensitive plaintext is visible.
+  const hasVisiblePlaintext = Boolean(
+    (sessionDetail && sessionDetail.availability !== 'unavailable' && (sessionDetail.login || sessionDetail.latest))
+    || (eventDetail && eventDetail.availability !== 'unavailable' && eventDetail.network),
+  )
+  const hasActiveSensitiveState = loading || hasVisiblePlaintext
+  const hasActiveSensitiveStateRef = useRef(hasActiveSensitiveState)
+  hasActiveSensitiveStateRef.current = hasActiveSensitiveState
+  const hiddenPausedRef = useRef(hiddenPaused)
+  hiddenPausedRef.current = hiddenPaused
 
   const clearState = useCallback(() => {
     controllerRef.current?.abort()
@@ -270,9 +290,20 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
   const fetchDetail = useCallback(() => {
     clearState()
     if (!allowed || !authIdentity) {
+      setHiddenPaused(false)
+      setRevalidatingResume(false)
       if (!allowed) setForbidden(true)
       return
     }
+    if (isDocumentHidden()) {
+      setIsVisible(false)
+      setHiddenPaused(true)
+      setRevalidatingResume(false)
+      pendingResumeRevalidateRef.current = true
+      return
+    }
+    setHiddenPaused(false)
+    setRevalidatingResume(false)
     const controller = new AbortController()
     controllerRef.current = controller
     const generation = ++generationRef.current
@@ -299,7 +330,11 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
         const failure = classifyGovernanceError(err, '加载完整网络信息失败')
         if (failure.kind === 'forbidden') {
           setForbidden(true)
-          void useCapabilitiesStore.getState().revalidate(authIdentity)
+          if (!isDocumentHidden()) {
+            void useCapabilitiesStore.getState().revalidate(authIdentity)
+          } else {
+            pendingResumeRevalidateRef.current = true
+          }
           return
         }
         setError(failure.message)
@@ -320,75 +355,128 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
     }
   }, [fetchDetail])
 
-  // Actively perceive remote permission revocation (on window focus, tab
-  // visibility return, permission-change notification, or periodic recheck)
-  // and collapse/wipe sensitive plaintext immediately if permission is lost
-  // or revalidation fails.
-  useEffect(() => {
-    if (!allowed || !authIdentity) return
-    const requiredPermissions: readonly AdminPermission[] = kind === 'session'
-      ? ['users.read', 'users.network.read']
-      : ['users.read', 'audit.details.read', 'users.network.read']
-    let active = true
-
-    const revalidateAccess = () => {
-      if (!active) return
+  const revalidateAccess = useCallback(
+    (options?: { forResume?: boolean }) => {
+      if (!allowed || !authIdentity || isDocumentHidden()) {
+        return
+      }
+      const requiredPermissions: readonly AdminPermission[] = kind === 'session'
+        ? ['users.read', 'users.network.read']
+        : ['users.read', 'audit.details.read', 'users.network.read']
+      const revGen = ++revalidateGenerationRef.current
+      if (options?.forResume) {
+        setRevalidatingResume(true)
+      }
       void useCapabilitiesStore.getState().revalidate(authIdentity).then((next) => {
-        if (!active) return
+        if (revalidateGenerationRef.current !== revGen) return
         const stillAllowed =
           next.status === 'ready'
           && requiredPermissions.every((permission) => next.capabilities.permissions.includes(permission))
         if (!stillAllowed) {
+          setRevalidatingResume(false)
+          setHiddenPaused(false)
           clearState()
           onCloseRef.current()
+          return
+        }
+        if (options?.forResume) {
+          setRevalidatingResume(false)
         }
       })
+    },
+    [allowed, authIdentity, clearState, kind],
+  )
+
+  // Actively perceive remote permission revocation (on window focus, tab
+  // visibility return, or permission-change notification), while strictly
+  // avoiding any background network requests while the tab is hidden: hiding
+  // wipes sensitive plaintext immediately, and foreground return revalidates
+  // permissions before allowing the operator to reveal plaintext again.
+  useEffect(() => {
+    if (!allowed || !authIdentity) return
+
+    const handlePermissionSignal = (explicitChange: boolean) => {
+      if (isDocumentHidden()) {
+        if (hasActiveSensitiveStateRef.current) {
+          clearState()
+          setHiddenPaused(true)
+        }
+        pendingResumeRevalidateRef.current = true
+        return
+      }
+      setIsVisible(true)
+      if (!explicitChange && !hasActiveSensitiveStateRef.current && !hiddenPausedRef.current) {
+        return
+      }
+      revalidateAccess({ forResume: hiddenPausedRef.current })
     }
 
+    const handleFocus = () => handlePermissionSignal(false)
+    const handleCapabilitiesChanged = () => handlePermissionSignal(true)
+
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        revalidateAccess()
+      if (isDocumentHidden()) {
+        setIsVisible(false)
+        revalidateGenerationRef.current += 1
+        setRevalidatingResume(false)
+        if (hasActiveSensitiveStateRef.current) {
+          clearState()
+          setHiddenPaused(true)
+        }
+        pendingResumeRevalidateRef.current = true
+        return
+      }
+      setIsVisible(true)
+      const needsResumeRevalidate =
+        pendingResumeRevalidateRef.current
+        || hiddenPausedRef.current
+        || hasActiveSensitiveStateRef.current
+      pendingResumeRevalidateRef.current = false
+      if (needsResumeRevalidate) {
+        revalidateAccess({ forResume: hiddenPausedRef.current })
       }
     }
 
-    window.addEventListener('focus', revalidateAccess)
-    window.addEventListener(ADMIN_CAPABILITIES_CHANGED_EVENT, revalidateAccess)
+    window.addEventListener('focus', handleFocus)
+    window.addEventListener(ADMIN_CAPABILITIES_CHANGED_EVENT, handleCapabilitiesChanged)
     document.addEventListener('visibilitychange', handleVisibility)
 
     let channel: BroadcastChannel | null = null
     if (typeof BroadcastChannel !== 'undefined') {
       try {
         channel = new BroadcastChannel(ADMIN_CAPABILITIES_BROADCAST_CHANNEL)
-        channel.onmessage = () => revalidateAccess()
+        channel.onmessage = () => handlePermissionSignal(true)
       } catch {
         channel = null
       }
     }
 
-    const intervalId = revalidateIntervalMs > 0
-      ? window.setInterval(revalidateAccess, revalidateIntervalMs)
-      : null
-
     return () => {
-      active = false
-      window.removeEventListener('focus', revalidateAccess)
-      window.removeEventListener(ADMIN_CAPABILITIES_CHANGED_EVENT, revalidateAccess)
+      revalidateGenerationRef.current += 1
+      window.removeEventListener('focus', handleFocus)
+      window.removeEventListener(ADMIN_CAPABILITIES_CHANGED_EVENT, handleCapabilitiesChanged)
       document.removeEventListener('visibilitychange', handleVisibility)
       if (channel) {
         channel.onmessage = null
         channel.close()
       }
-      if (intervalId !== null) {
-        window.clearInterval(intervalId)
-      }
     }
-  }, [allowed, authIdentity, clearState, kind, revalidateIntervalMs])
+  }, [allowed, authIdentity, clearState, revalidateAccess])
 
-  // Enforce a bounded display lifetime whenever sensitive plaintext is visible.
-  const hasVisiblePlaintext = Boolean(
-    (sessionDetail && sessionDetail.availability !== 'unavailable')
-    || (eventDetail && eventDetail.availability !== 'unavailable' && eventDetail.network),
-  )
+  // Periodic capability revalidation runs ONLY while the tab is visible and
+  // sensitive plaintext (or an in-flight detail fetch) is active, so hidden
+  // tabs and `unavailable` panels never poll in the background.
+  useEffect(() => {
+    if (!allowed || !authIdentity || !isVisible || !hasActiveSensitiveState || revalidateIntervalMs <= 0) {
+      return
+    }
+    const intervalId = window.setInterval(() => {
+      if (isDocumentHidden() || !hasActiveSensitiveStateRef.current) return
+      revalidateAccess()
+    }, revalidateIntervalMs)
+    return () => window.clearInterval(intervalId)
+  }, [allowed, authIdentity, hasActiveSensitiveState, isVisible, revalidateAccess, revalidateIntervalMs])
+
   useEffect(() => {
     if (!hasVisiblePlaintext || displayTtlMs <= 0) return
     const timer = window.setTimeout(() => {
@@ -444,6 +532,24 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
         <p className="text-[var(--color-text-muted)]">登录状态已失效，已清除敏感信息。</p>
       ) : forbidden ? (
         <ForbiddenNotice what="完整网络信息" />
+      ) : hiddenPaused ? (
+        <Notice
+          tone="info"
+          title="页面切到后台已隐藏敏感网络信息"
+          testId="network-hidden-paused-notice"
+          action={
+            <button
+              type="button"
+              className="btn-tonal"
+              disabled={!isVisible || revalidatingResume}
+              onClick={fetchDetail}
+            >
+              {revalidatingResume ? '正在校验权限…' : '重新查看'}
+            </button>
+          }
+        >
+          为避免后台滞留敏感明文与后台续签，标签页隐藏时已自动清除内容；返回前台完成权限校验后可重新查看。
+        </Notice>
       ) : loading ? (
         <div className="flex items-center gap-2 text-[var(--color-text-muted)]">
           <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
