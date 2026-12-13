@@ -664,11 +664,19 @@ describe('NotificationStream (SPEC-NOTIFY-RT-001 / CHK-FE-004/014)', () => {
     stream.stop()
   })
 
-  it('stops 401 reconnect loop cleanly on AuthRefreshUncertainError', async () => {
+  it('stops 401 reconnect loop cleanly on AuthRefreshUncertainError, recovers on newer verified token, while keeping 403 permanently blocked', async () => {
     const log = makeLog()
     const stream = makeStream(log)
-    mockRefresh.mockRejectedValueOnce(new AuthRefreshUncertainError({ userId: 1, sessionId: 's1' }))
-    const fetchMock = vi.fn(async () => jsonResponse(401))
+    mockRefresh.mockRejectedValueOnce(new AuthRefreshUncertainError({ userId: 1, sessionId: 's1' }, undefined, 'att-1'))
+    const liveConn = controlledReaderResponse()
+    let fetchCount = 0
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCount += 1
+      if (fetchCount === 1) return jsonResponse(401)
+      const headers = (init?.headers as Record<string, string>) ?? {}
+      expect(headers.Authorization).toBe('Bearer sibling-refreshed-token')
+      return liveConn.response
+    })
     vi.stubGlobal('fetch', fetchMock)
 
     stream.start(1, 'expired-token')
@@ -677,6 +685,63 @@ describe('NotificationStream (SPEC-NOTIFY-RT-001 / CHK-FE-004/014)', () => {
     expect(mockRefresh).toHaveBeenCalledTimes(1)
     expect(fetchMock).toHaveBeenCalledTimes(1)
     expect(stream.getState()).toBe('auth_blocked')
+
+    // When a sibling tab finishes refreshing and syncs a newer token, uncertain block recovers cleanly.
+    stream.onAccessTokenChanged('sibling-refreshed-token')
+    await flushMicrotasks()
+    liveConn.enqueue('event: stream.ready\ndata: {}\n\n')
+    await flushMicrotasks()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(stream.getState()).toBe('healthy')
+    stream.stop()
+
+    // Genuine HTTP 403 auth_blocked must NEVER auto-recover on token change.
+    const log403 = makeLog()
+    const stream403 = makeStream(log403)
+    const fetch403 = vi.fn(async () => jsonResponse(403))
+    vi.stubGlobal('fetch', fetch403)
+    stream403.start(1, 'forbidden-token')
+    await new Promise((r) => setTimeout(r, 60))
+    expect(stream403.getState()).toBe('auth_blocked')
+    stream403.onAccessTokenChanged('another-token')
+    await new Promise((r) => setTimeout(r, 40))
+    expect(fetch403).toHaveBeenCalledTimes(1)
+    expect(stream403.getState()).toBe('auth_blocked')
+    stream403.stop()
+  })
+
+  it('allows setVisible(true, undefined, { allowReconnect: false }) to unpause after transient 429 so a later token refresh reconnects', async () => {
+    const log = makeLog()
+    const stream = makeStream(log)
+    const liveConn = controlledReaderResponse()
+    let calls = 0
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1
+      if (calls === 1) return jsonResponse(401)
+      const headers = (init?.headers as Record<string, string>) ?? {}
+      expect(headers.Authorization).toBe('Bearer later-rest-token')
+      return liveConn.response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    stream.setVisible(false)
+    stream.start(1, 'stale-token')
+    await flushMicrotasks()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(stream.getState()).toBe('degraded')
+
+    // Foreground resume hit 429: unpause visibility without firing an immediate reconnect.
+    stream.setVisible(true, undefined, { allowReconnect: false })
+    await flushMicrotasks()
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Subsequent REST request succeeds and updates token -> stream reconnects immediately.
+    stream.onAccessTokenChanged('later-rest-token')
+    await flushMicrotasks()
+    liveConn.enqueue('event: stream.ready\ndata: {}\n\n')
+    await flushMicrotasks()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(stream.getState()).toBe('healthy')
     stream.stop()
   })
 })

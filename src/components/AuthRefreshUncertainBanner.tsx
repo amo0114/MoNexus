@@ -4,17 +4,26 @@ import { ShieldAlert } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext } from '../auth/sessionContext'
 import {
+  AUTH_REFRESH_RECOVERED_EVENT,
   AUTH_REFRESH_UNCERTAIN_EVENT,
   AUTH_REFRESH_UNCERTAIN_MESSAGE,
+  isPendingAuthRefreshFor,
   type AuthRefreshIdentity,
 } from '../auth/pendingAuthRefresh'
 import { buildProtectedReturnTo } from '../utils/returnTo'
+
+interface UncertainNoticeState {
+  sessionKey: string
+  attemptId: string | null
+}
 
 /**
  * Identity-scoped prompt shown once when a previous refresh rotation could not
  * be confirmed. Keeps the current tab from blindly replaying a possibly rotated
  * refresh cookie while giving the user a direct path into normal re-login
  * (which safely replaces only this device's old family via login_replaced).
+ * Automatically dismisses if a verified completed refresh for the same session
+ * and attemptId later arrives from a sibling tab.
  */
 export default function AuthRefreshUncertainBanner() {
   const navigate = useNavigate()
@@ -22,24 +31,39 @@ export default function AuthRefreshUncertainBanner() {
   const user = useAuthStore((s) => s.user)
   const accessToken = useAuthStore((s) => s.accessToken)
   const authEpoch = useAuthStore((s) => s.authEpoch)
+  const lastCompletedRefreshAttemptId = useAuthStore((s) => s.lastCompletedRefreshAttemptId)
   const sessionContext = getAuthSessionContext({ userId: user?.id ?? null, accessToken, authEpoch })
   const currentSessionKey = sessionContext
     ? `${sessionContext.userId}:${sessionContext.sessionId}:${sessionContext.authEpoch}`
     : null
 
-  const [uncertainSessionKey, setUncertainSessionKey] = useState<string | null>(null)
+  const [uncertainNotice, setUncertainNotice] = useState<UncertainNoticeState | null>(null)
 
   useEffect(() => {
-    if (!currentSessionKey) {
-      setUncertainSessionKey(null)
-    } else if (uncertainSessionKey && uncertainSessionKey !== currentSessionKey) {
-      setUncertainSessionKey(null)
+    if (!currentSessionKey || !sessionContext) {
+      setUncertainNotice(null)
+      return
     }
-  }, [currentSessionKey, uncertainSessionKey])
+    if (!uncertainNotice) return
+    if (uncertainNotice.sessionKey !== currentSessionKey) {
+      setUncertainNotice(null)
+      return
+    }
+    const completedSameAttempt = Boolean(
+      lastCompletedRefreshAttemptId
+      && (!uncertainNotice.attemptId || uncertainNotice.attemptId === lastCompletedRefreshAttemptId),
+    )
+    if (completedSameAttempt && !isPendingAuthRefreshFor({ userId: sessionContext.userId, sessionId: sessionContext.sessionId })) {
+      setUncertainNotice(null)
+    }
+  }, [currentSessionKey, lastCompletedRefreshAttemptId, sessionContext, uncertainNotice])
 
   useEffect(() => {
     const onUncertain = (event: Event) => {
-      const detail = (event as CustomEvent<{ identity?: AuthRefreshIdentity | null }>).detail
+      const detail = (event as CustomEvent<{
+        identity?: AuthRefreshIdentity | null
+        attemptId?: string | null
+      }>).detail
       const active = getAuthSessionContext(useAuthStore.getState())
       if (!active) return
       if (
@@ -48,20 +72,52 @@ export default function AuthRefreshUncertainBanner() {
       ) {
         return
       }
-      const key = `${active.userId}:${active.sessionId}:${active.authEpoch}`
-      setUncertainSessionKey((prev) => (prev === key ? prev : key))
+      const sessionKey = `${active.userId}:${active.sessionId}:${active.authEpoch}`
+      const attemptId = typeof detail?.attemptId === 'string' && detail.attemptId.length > 0
+        ? detail.attemptId
+        : null
+      setUncertainNotice((prev) =>
+        prev?.sessionKey === sessionKey && prev.attemptId === attemptId
+          ? prev
+          : { sessionKey, attemptId },
+      )
+    }
+
+    const onRecovered = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        identity?: AuthRefreshIdentity | null
+        attemptId?: string | null
+      }>).detail
+      const active = getAuthSessionContext(useAuthStore.getState())
+      if (!active || !detail?.identity) return
+      if (detail.identity.userId !== active.userId || detail.identity.sessionId !== active.sessionId) {
+        return
+      }
+      const sessionKey = `${active.userId}:${active.sessionId}:${active.authEpoch}`
+      setUncertainNotice((prev) => {
+        if (!prev || prev.sessionKey !== sessionKey) return prev
+        if (prev.attemptId && detail.attemptId && prev.attemptId !== detail.attemptId) return prev
+        if (isPendingAuthRefreshFor({ userId: active.userId, sessionId: active.sessionId })) return prev
+        return null
+      })
     }
 
     window.addEventListener(AUTH_REFRESH_UNCERTAIN_EVENT, onUncertain)
-    return () => window.removeEventListener(AUTH_REFRESH_UNCERTAIN_EVENT, onUncertain)
+    window.addEventListener(AUTH_REFRESH_RECOVERED_EVENT, onRecovered)
+    return () => {
+      window.removeEventListener(AUTH_REFRESH_UNCERTAIN_EVENT, onUncertain)
+      window.removeEventListener(AUTH_REFRESH_RECOVERED_EVENT, onRecovered)
+    }
   }, [])
 
-  if (!currentSessionKey || uncertainSessionKey !== currentSessionKey) return null
+  if (!currentSessionKey || uncertainNotice?.sessionKey !== currentSessionKey) return null
 
   const handleRelogin = () => {
     const returnTo = buildProtectedReturnTo(location)
     navigate('/login', {
-      state: returnTo ? { returnTo } : undefined,
+      state: returnTo && sessionContext
+        ? { returnTo, returnToUserId: sessionContext.userId }
+        : undefined,
     })
   }
 

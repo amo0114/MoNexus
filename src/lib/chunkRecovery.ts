@@ -1,14 +1,17 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
 import {
+  getActiveLocalRefreshAttempt,
   isAuthCookieMutationInProgress,
   setAutoRefreshBlockedForReload,
   waitForAuthCookieMutationIdle,
 } from '../api/authCookieLock'
 import { AUTH_REFRESH_TIMEOUT_MS } from '../api/authRefresh'
-import { markAuthRefreshUncertain, readPendingAuthRefresh } from '../auth/pendingAuthRefresh'
+import { markAuthRefreshUncertain } from '../auth/pendingAuthRefresh'
 
 const RECOVERY_STATE_KEY = 'monexus:chunk-reload-state'
 export const SAFE_RELOAD_WAIT_TIMEOUT_MS = AUTH_REFRESH_TIMEOUT_MS + 2_000
+export const SAFE_RELOAD_TIMEOUT_MESSAGE =
+  '登录状态正在同步，已暂缓自动刷新以保护其他设备。请稍后再试，或完成当前登录操作后手动刷新页面。'
 
 const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
   /failed to fetch dynamically imported module/i,
@@ -185,9 +188,12 @@ export function safeReloadPage(
         return true
       }
 
-      const pendingRefresh = readPendingAuthRefresh()
-      if (pendingRefresh) {
-        markAuthRefreshUncertain(pendingRefresh)
+      // Only promote THIS tab's own in-flight refresh attempt (if any).
+      // Never mutate another tab's pending marker or mark a refresh uncertain
+      // when this tab was only waiting on a session-kind mutation (login/MFA).
+      const localRefreshAttempt = getActiveLocalRefreshAttempt()
+      if (localRefreshAttempt) {
+        markAuthRefreshUncertain(localRefreshAttempt)
       }
       setAutoRefreshBlockedForReload(false)
       options?.onTimeout?.()

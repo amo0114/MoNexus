@@ -1,8 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import api from './client'
-import { changePassword, confirmMfaEnrollment, finalizePendingAuthSession, loginWithPassword, logoutCurrentSession } from './auth'
+import {
+  changePassword,
+  confirmMfaEnrollment,
+  finalizePendingAuthSession,
+  loginWithPassword,
+  logoutCurrentSession,
+  registerAccount,
+} from './auth'
 import { AuthSessionChangedError, getAuthSessionContext } from '../auth/sessionContext'
-import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
+import { beginPendingAuthSessionCommit, readPendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import {
   beginPendingAuthRefresh,
   markAuthRefreshUncertain,
@@ -235,14 +242,74 @@ describe('changePassword & logoutCurrentSession cross-tab safety', () => {
     )
     expect(readPendingAuthRefresh()?.attemptId).toBe(uncertain.attemptId)
 
-    // 4. Finalizing the MFA session clears the replaced session's uncertain guard.
+    // 4. Finalizing the MFA session via authStore.login clears the replaced session's uncertain guard.
+    const finalizeEpoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
     await finalizePendingAuthSession(
       newToken,
-      useAuthStore.getState().authEpoch,
+      finalizeEpoch,
       commitProof!,
-      async () => {},
+      async (accessToken, proof) => {
+        expect(useAuthStore.getState().login(userA, accessToken, finalizeEpoch, proof)).toBe(true)
+      },
     )
     expect(readPendingAuthRefresh()).toBeNull()
+  })
+
+  it('preserves old refresh guard and pending session commit if login, registration, or MFA finalization fails to persist monexus-auth', async () => {
+    const scenarios = ['login', 'register', 'mfa'] as const
+    for (const scenario of scenarios) {
+      localStorage.clear()
+      establishSession(userA, `session-old-${scenario}`)
+      const oldGuard = markAuthRefreshUncertain(
+        beginPendingAuthRefresh({ userId: userA.id, sessionId: `session-old-${scenario}` })!,
+      )!
+      const nextToken = createAccessToken(userB.id, `session-new-${scenario}`)
+      const realSetItem = Storage.prototype.setItem
+      const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, val: string) {
+        if (key === 'monexus-auth') throw new Error('QuotaExceededError')
+        return realSetItem.call(this, key, val)
+      })
+
+      try {
+        if (scenario === 'login') {
+          const epoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
+          vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { user: userB, accessToken: nextToken } } as never)
+          await loginWithPassword(
+            { email: userB.email, password: 'ok' },
+            epoch,
+            async (token, proof) => {
+              expect(useAuthStore.getState().login(userB, token, epoch, proof)).toBe(false)
+            },
+          )
+        } else if (scenario === 'register') {
+          const epoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
+          vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { user: userB, accessToken: nextToken } } as never)
+          await registerAccount(
+            { email: userB.email, password: 'ok' },
+            epoch,
+            async (token, proof) => {
+              expect(useAuthStore.getState().login(userB, token, epoch, proof)).toBe(false)
+            },
+          )
+        } else {
+          const epoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
+          const proof = beginPendingAuthSessionCommit(nextToken)
+          await finalizePendingAuthSession(
+            nextToken,
+            epoch,
+            proof,
+            async (token, commitProof) => {
+              expect(useAuthStore.getState().login(userB, token, epoch, commitProof)).toBe(false)
+            },
+          )
+        }
+
+        expect(readPendingAuthRefresh()?.attemptId, scenario).toBe(oldGuard.attemptId)
+        expect(readPendingAuthSessionCommit()?.sessionId, scenario).toBe(`session-new-${scenario}`)
+      } finally {
+        spy.mockRestore()
+      }
+    }
   })
 
   it('clears the current session refresh guard on successful logout and changePassword', async () => {

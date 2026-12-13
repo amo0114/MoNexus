@@ -14,7 +14,10 @@ import {
   readPendingAuthSessionCommit,
   type PendingAuthSessionCommit,
 } from '../auth/pendingAuthSession'
-import { clearPendingAuthRefreshForReplacedIdentity } from '../auth/pendingAuthRefresh'
+import {
+  capturePendingAuthRefreshForReplacement,
+  clearPendingAuthRefreshForReplacedIdentity,
+} from '../auth/pendingAuthRefresh'
 
 interface AuthState {
   user: AuthUser | null
@@ -52,6 +55,7 @@ let allowIdentityReplacementPersistence = false
 let allowRefreshTokenCommitPersistence = false
 let isProfileOnlyPersistence = false
 let suppressStorageWrite = false
+let lastStorageWriteSucceeded = true
 
 type PersistedAuthEnvelope = {
   state?: {
@@ -67,10 +71,18 @@ type PersistedAuthEnvelope = {
 function mergePreservingNewerRefreshToken(name: string, nextRawValue: string): string | null {
   try {
     const existingRawValue = localStorage.getItem(name)
+    if (isProfileOnlyPersistence) {
+      // Profile/points updates from an old tab must NEVER resurrect a logged-out,
+      // cleared, corrupted, or different persisted identity.
+      if (!existingRawValue) return null
+    }
     if (!existingRawValue) return nextRawValue
 
     const existingIdentity = readPersistedAuthIdentity(existingRawValue)
     const nextIdentity = readPersistedAuthIdentity(nextRawValue)
+    if (isProfileOnlyPersistence && (!existingIdentity || !nextIdentity)) {
+      return null
+    }
     if (!existingIdentity || !nextIdentity) return nextRawValue
 
     // Never let an ordinary stale-tab write clobber a different persisted login.
@@ -112,7 +124,7 @@ function mergePreservingNewerRefreshToken(name: string, nextRawValue: string): s
       },
     })
   } catch {
-    return nextRawValue
+    return isProfileOnlyPersistence ? null : nextRawValue
   }
 }
 
@@ -129,14 +141,37 @@ const authStorage: StateStorage = {
       valueToPersist = merged
     }
 
+    lastStorageWriteSucceeded = false
     try {
       localStorage.setItem(name, valueToPersist)
+      lastStorageWriteSucceeded = true
     } catch {
-      // Persistence read-back in authRefresh detects failed token commits and
-      // promotes the refresh attempt to uncertain without crashing callers.
+      lastStorageWriteSucceeded = false
+      // Persistence read-back in login() and authRefresh detects failed commits
+      // so callers preserve coordination guards instead of reporting false success.
     }
   },
   removeItem: (name) => localStorage.removeItem(name),
+}
+
+function verifyPersistedLoginCommit(
+  userId: number,
+  sessionId: string,
+  accessToken: string,
+): boolean {
+  if (!lastStorageWriteSucceeded) return false
+  try {
+    const raw = localStorage.getItem('monexus-auth')
+    if (!raw) return false
+    const persistedIdentity = readPersistedAuthIdentity(raw)
+    if (!persistedIdentity || persistedIdentity.userId !== userId || persistedIdentity.sessionId !== sessionId) {
+      return false
+    }
+    const parsed = JSON.parse(raw) as PersistedAuthEnvelope
+    return parsed.state?.accessToken === accessToken && parsed.state?.isLoggedIn === true
+  } catch {
+    return false
+  }
 }
 
 function getSessionIdForUser(accessToken: string, userId: number): string | null {
@@ -283,6 +318,17 @@ export const useAuthStore = create<AuthState>()(
           || commitProof.sessionId !== sessionId
         ) return false
 
+        const replacementIdentity = { userId: user.id, sessionId }
+        const previousPersistedIdentity = (() => {
+          try {
+            return readPersistedAuthIdentity(localStorage.getItem('monexus-auth'))
+          } catch {
+            return null
+          }
+        })()
+        const capturedOldRefresh = capturePendingAuthRefreshForReplacement(replacementIdentity)
+        const replacementStartedAt = Date.now()
+
         allowIdentityReplacementPersistence = true
         try {
           set({
@@ -296,8 +342,33 @@ export const useAuthStore = create<AuthState>()(
         } finally {
           allowIdentityReplacementPersistence = false
         }
+
+        if (!verifyPersistedLoginCommit(user.id, sessionId, access)) {
+          // Storage write or read-back failed: roll back in-memory state cleanly
+          // without modifying shared storage or clearing coordination guards.
+          suppressStorageWrite = true
+          try {
+            set({
+              user: currentState.user,
+              accessToken: currentState.accessToken,
+              sessionId: currentState.sessionId,
+              lastCompletedRefreshAttemptId: currentState.lastCompletedRefreshAttemptId,
+              isLoggedIn: currentState.isLoggedIn,
+              authEpoch: currentState.authEpoch,
+            })
+          } finally {
+            suppressStorageWrite = false
+          }
+          return false
+        }
+
         clearPendingAuthSessionCommit(commitProof)
-        clearPendingAuthRefreshForReplacedIdentity({ userId: user.id, sessionId })
+        clearPendingAuthRefreshForReplacedIdentity(replacementIdentity, {
+          capturedAttempt: capturedOldRefresh,
+          previousIdentity: previousPersistedIdentity,
+          replacementStartedAt,
+          verifiedPersistedReplacement: true,
+        })
         remotePersistenceFence = false
         return true
       },

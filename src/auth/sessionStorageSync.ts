@@ -9,7 +9,10 @@ import {
   PENDING_AUTH_SESSION_STORAGE_KEY,
   readPendingAuthSessionCommit,
 } from './pendingAuthSession'
-import { PENDING_AUTH_REFRESH_KEY } from './pendingAuthRefresh'
+import {
+  notifyAuthRefreshRecovered,
+  PENDING_AUTH_REFRESH_KEY,
+} from './pendingAuthRefresh'
 import {
   isAuthCookieMutationInProgress,
   supportsCrossTabAuthLock,
@@ -109,11 +112,18 @@ export function syncSameSessionAccessTokenFromStorage(): boolean {
   if (!tokenChanged && !attemptChanged) return false
   if (!attemptChanged && !supportsCrossTabAuthLock()) return false
 
-  return authState.syncAccessTokenFromStorage(
+  const synced = authState.syncAccessTokenFromStorage(
     persistedUpdate.accessToken,
     localContext,
     persistedUpdate.lastCompletedRefreshAttemptId,
   )
+  if (synced && persistedUpdate.lastCompletedRefreshAttemptId) {
+    notifyAuthRefreshRecovered(
+      { userId: localContext.userId, sessionId: localContext.sessionId },
+      persistedUpdate.lastCompletedRefreshAttemptId,
+    )
+  }
+  return synced
 }
 
 function invalidateIfIdentityChanged(): void {

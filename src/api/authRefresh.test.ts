@@ -562,4 +562,90 @@ describe('refreshAccessToken session ownership', () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it('refuses auto-rotation when monexus-auth is corrupted, empty string, or unreadable', async () => {
+    const token = createAccessToken(userA.id, 'session-corrupt-auth')
+    establishSession(userA, token)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+    const post = vi.spyOn(axios, 'post')
+
+    localStorage.setItem('monexus-auth', '{not-valid-json')
+    await expect(refreshAccessToken(token, context)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    expect(post).not.toHaveBeenCalled()
+
+    localStorage.setItem('monexus-auth', '')
+    await expect(refreshAccessToken(token, context)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    expect(post).not.toHaveBeenCalled()
+
+    // Selective getItem failure on monexus-auth also fails closed.
+    const realGetItem = Storage.prototype.getItem
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(function (this: Storage, key: string) {
+      if (key === 'monexus-auth') throw new Error('StorageReadDenied')
+      return realGetItem.call(this, key)
+    })
+    await expect(refreshAccessToken(token, context)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+    expect(post).not.toHaveBeenCalled()
+  })
+
+  it('rejects same-identity 200 refresh tokens that are missing exp, have invalid exp, or are already expired and blocks follow-up POSTs', async () => {
+    const encodeRawJwt = (payload: Record<string, unknown>) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(payload))
+      const bin = Array.from(bytes, (v) => String.fromCharCode(v)).join('')
+      return `header.${btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')}.sig`
+    }
+
+    const cases: Array<[string, Record<string, unknown>]> = [
+      ['missing exp', { userId: userA.id, sid: 's-no-exp' }],
+      ['non-numeric exp', { userId: userA.id, sid: 's-bad-exp', exp: 'never' }],
+      ['already expired', { userId: userA.id, sid: 's-expired-exp', exp: Math.floor(Date.now() / 1000) - 30 }],
+      ['mismatched session', { userId: userA.id, sid: 's-wrong', exp: Math.floor(Date.now() / 1000) + 120 }],
+    ]
+
+    for (const [label, payload] of cases) {
+      localStorage.clear()
+      const sid = label === 'mismatched session' ? 's-expected' : String(payload.sid)
+      const originalToken = createAccessToken(userA.id, sid)
+      establishSession(userA, originalToken)
+      const context = getAuthSessionContext(useAuthStore.getState())!
+      const badToken = encodeRawJwt(payload)
+      const post = vi.spyOn(axios, 'post').mockResolvedValueOnce({ data: { accessToken: badToken } } as never)
+
+      await expect(refreshAccessToken(originalToken, context), label).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+      expect(readPendingAuthRefresh()?.phase, label).toBe('uncertain')
+      expect(useAuthStore.getState().accessToken, label).toBe(originalToken)
+
+      // Subsequent attempt must NOT issue a second POST.
+      await expect(refreshAccessToken(originalToken, context), `${label}: retry blocked`).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+      expect(post, label).toHaveBeenCalledTimes(1)
+      post.mockRestore()
+    }
+  })
+
+  it('adopts a sibling tab completed refresh token without Web Locks when lastCompletedRefreshAttemptId proves completion before storage event arrives', async () => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+    const oldToken = createAccessToken(userA.id, 'session-nolock-adopt', 60)
+    const freshToken = createAccessToken(userA.id, 'session-nolock-adopt', 300)
+    establishSession(userA, oldToken)
+    const context = getAuthSessionContext(useAuthStore.getState())!
+
+    // Tab A already finished refreshing and persisted freshToken + attemptId before Tab B received storage event.
+    localStorage.setItem('monexus-auth', JSON.stringify({
+      state: {
+        user: userA,
+        isLoggedIn: true,
+        accessToken: freshToken,
+        sessionId: 'session-nolock-adopt',
+        lastCompletedRefreshAttemptId: 'attempt-tab-a-done',
+      },
+      version: 0,
+    }))
+
+    const post = vi.spyOn(axios, 'post')
+    const adopted = await refreshAccessToken(oldToken, context)
+    expect(adopted).toBe(freshToken)
+    expect(post).not.toHaveBeenCalled()
+    expect(useAuthStore.getState().isLoggedIn).toBe(true)
+    expect(useAuthStore.getState().accessToken).toBe(freshToken)
+    expect(useAuthStore.getState().lastCompletedRefreshAttemptId).toBe('attempt-tab-a-done')
+  })
 })

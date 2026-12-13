@@ -2,7 +2,9 @@ import axios from 'axios'
 import { useAuthStore } from '../stores/authStore'
 import {
   isAutoRefreshBlockedForReload,
+  registerActiveLocalRefreshAttempt,
   supportsCrossTabAuthLock,
+  unregisterActiveLocalRefreshAttempt,
   withAuthCookieMutationLock,
 } from './authCookieLock'
 import { broadcastAuthSessionChange } from '../auth/sessionStorageSync'
@@ -13,6 +15,7 @@ import {
   clearPendingAuthRefreshIfOwned,
   isOwnedPendingAuthRefresh,
   markAuthRefreshUncertain,
+  notifyAuthRefreshRecovered,
   notifyAuthRefreshUncertain,
   reconcileCompletedPendingAuthRefresh,
   type PendingAuthRefresh,
@@ -37,6 +40,7 @@ type PersistedAuthState = {
 }
 
 export type PersistedAuthSnapshot = {
+  status: 'empty' | 'valid' | 'corrupted' | 'unavailable'
   available: boolean
   identity: { userId: number; sessionId: string } | null
   accessToken: string | null
@@ -48,18 +52,25 @@ export const AUTH_REFRESH_TIMEOUT_MS = 15_000
 
 export function readPersistedAuthSnapshot(): PersistedAuthSnapshot {
   if (typeof window === 'undefined') {
-    return { available: false, identity: null, accessToken: null, lastCompletedRefreshAttemptId: null }
+    return { status: 'unavailable', available: false, identity: null, accessToken: null, lastCompletedRefreshAttemptId: null }
   }
 
   try {
     const rawValue = window.localStorage.getItem('monexus-auth')
-    if (!rawValue) {
-      return { available: true, identity: null, accessToken: null, lastCompletedRefreshAttemptId: null }
+    if (rawValue === null) {
+      return { status: 'empty', available: true, identity: null, accessToken: null, lastCompletedRefreshAttemptId: null }
+    }
+    if (rawValue === '') {
+      return { status: 'corrupted', available: false, identity: null, accessToken: null, lastCompletedRefreshAttemptId: null }
     }
 
     const persisted = JSON.parse(rawValue) as PersistedAuthState
+    if (!persisted || typeof persisted !== 'object' || Array.isArray(persisted)) {
+      return { status: 'corrupted', available: false, identity: null, accessToken: null, lastCompletedRefreshAttemptId: null }
+    }
     const attemptId = persisted.state?.lastCompletedRefreshAttemptId
     return {
+      status: 'valid',
       available: true,
       identity: readPersistedAuthIdentity(rawValue),
       accessToken: typeof persisted.state?.accessToken === 'string'
@@ -70,7 +81,7 @@ export function readPersistedAuthSnapshot(): PersistedAuthSnapshot {
         : null,
     }
   } catch {
-    return { available: false, identity: null, accessToken: null, lastCompletedRefreshAttemptId: null }
+    return { status: 'corrupted', available: false, identity: null, accessToken: null, lastCompletedRefreshAttemptId: null }
   }
 }
 
@@ -125,10 +136,14 @@ function assertPersistedIdentityMatches(context: AuthSessionContext): PersistedA
   }
 
   const snapshot = readPersistedAuthSnapshot()
-  if (
-    snapshot.available
-    && !persistedIdentityMatches(snapshot, context)
-  ) {
+  if (!snapshot.available) {
+    // Shared auth storage is corrupted or unreadable: fail closed and refuse
+    // auto-rotation rather than risking a replay on an unverified session.
+    const identity = { userId: context.userId, sessionId: context.sessionId }
+    notifyAuthRefreshUncertain(identity)
+    throw new AuthRefreshUncertainError(identity)
+  }
+  if (!persistedIdentityMatches(snapshot, context)) {
     useAuthStore.getState().invalidateLocalSessionFromAnotherTab()
     throw new AuthSessionChangedError()
   }
@@ -173,10 +188,14 @@ async function refreshWithinCookieLock(
     const persistedAuth = assertPersistedIdentityMatches(context)
     const identity = { userId: context.userId, sessionId: context.sessionId }
 
+    const crossTabLockActive = supportsCrossTabAuthLock()
+
     // Close the narrow window where a previous refresh committed its token +
     // attemptId to `monexus-auth` right before removing the pending marker.
     if (persistedAuth.lastCompletedRefreshAttemptId) {
-      await reconcileCompletedPendingAuthRefresh(identity, persistedAuth.lastCompletedRefreshAttemptId)
+      await reconcileCompletedPendingAuthRefresh(identity, persistedAuth.lastCompletedRefreshAttemptId, {
+        crossTabLockActive,
+      })
     }
 
     const newerSameSessionToken = persistedAuth.accessToken
@@ -191,9 +210,13 @@ async function refreshWithinCookieLock(
         return newerSameSessionToken
       }
 
-      if (!supportsCrossTabAuthLock()) {
-        // Without a browser-wide lock, do not adopt another tab's token or
-        // race its single-use refresh cookie. Require this tab to re-authenticate.
+      const hasVerifiableCompletionProof =
+        persistedAuth.lastCompletedRefreshAttemptId !== null
+        && persistedAuth.lastCompletedRefreshAttemptId !== useAuthStore.getState().lastCompletedRefreshAttemptId
+
+      if (!crossTabLockActive && !hasVerifiableCompletionProof) {
+        // Without a browser-wide lock or verifiable completion proof, do not
+        // adopt an unverified token or race its single-use refresh cookie.
         useAuthStore.getState().invalidateLocalSessionFromAnotherTab()
         throw new AuthSessionChangedError()
       }
@@ -207,6 +230,9 @@ async function refreshWithinCookieLock(
       ) {
         throw new AuthSessionChangedError()
       }
+      if (persistedAuth.lastCompletedRefreshAttemptId) {
+        notifyAuthRefreshRecovered(identity, persistedAuth.lastCompletedRefreshAttemptId)
+      }
       return newerSameSessionToken
     }
 
@@ -215,15 +241,17 @@ async function refreshWithinCookieLock(
     }
 
     const claim = await claimPendingAuthRefresh(identity, {
-      crossTabLockActive: supportsCrossTabAuthLock(),
+      crossTabLockActive,
       lastCompletedAttemptId: persistedAuth.lastCompletedRefreshAttemptId,
     })
     if (!claim.ok) {
-      notifyAuthRefreshUncertain(identity)
-      throw new AuthRefreshUncertainError(identity)
+      const existingAttemptId = claim.existing?.attemptId ?? null
+      notifyAuthRefreshUncertain(identity, existingAttemptId)
+      throw new AuthRefreshUncertainError(identity, undefined, existingAttemptId)
     }
 
     const attempt: PendingAuthRefresh = claim.attempt
+    const skipIndexedDb = !claim.viaIndexedDb
 
     const refreshController = new AbortController()
     const refreshTimeout = setTimeout(
@@ -231,6 +259,7 @@ async function refreshWithinCookieLock(
       AUTH_REFRESH_TIMEOUT_MS,
     )
     let data: { accessToken?: unknown } | undefined
+    registerActiveLocalRefreshAttempt(attempt)
     try {
       const response = await axios.post<{ accessToken: string }>(
         '/api/auth/refresh',
@@ -246,29 +275,35 @@ async function refreshWithinCookieLock(
       if (isRateLimitRefreshError(error)) {
         // Rate-limited before server rotation: clear our own pending marker
         // and preserve the session without retrying immediately.
-        clearPendingAuthRefreshIfOwned(attempt)
+        clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
       } else if (isTerminalRefreshError(error) || isServerSessionChangedError(error)) {
         // Definite server rejection: clear our own pending marker only.
-        clearPendingAuthRefreshIfOwned(attempt)
+        clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
       } else {
         // Timeout, abort, network drop, or 5xx: server may have committed the
         // rotation. Persist uncertain protection so we never replay the old cookie.
-        markAuthRefreshUncertain(attempt)
+        markAuthRefreshUncertain(attempt, { skipIndexedDb })
       }
       throw error
     } finally {
       clearTimeout(refreshTimeout)
+      unregisterActiveLocalRefreshAttempt(attempt)
     }
 
     // Re-check session ownership after network I/O before mutating local or shared state.
     if (!isCurrentAuthSession(context) || hasConflictingPendingSessionCommit(context)) {
-      clearPendingAuthRefreshIfOwned(attempt)
+      clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
       throw new AuthSessionChangedError()
     }
 
     const persistedAfterResponse = readPersistedAuthSnapshot()
-    if (persistedAfterResponse.available && !persistedIdentityMatches(persistedAfterResponse, context)) {
-      clearPendingAuthRefreshIfOwned(attempt)
+    if (!persistedAfterResponse.available) {
+      markAuthRefreshUncertain(attempt, { skipIndexedDb })
+      notifyAuthRefreshUncertain(identity, attempt.attemptId)
+      throw new AuthRefreshUncertainError(identity, undefined, attempt.attemptId)
+    }
+    if (!persistedIdentityMatches(persistedAfterResponse, context)) {
+      clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
       useAuthStore.getState().invalidateLocalSessionFromAnotherTab()
       throw new AuthSessionChangedError()
     }
@@ -280,12 +315,15 @@ async function refreshWithinCookieLock(
       || !parsedIdentity
       || parsedIdentity.userId !== context.userId
       || parsedIdentity.sessionId !== context.sessionId
+      || parsedIdentity.expiresAt === null
+      || !Number.isFinite(parsedIdentity.expiresAt)
+      || !hasUnexpiredAccessToken(nextAccessToken)
     ) {
-      // HTTP 200 with missing/malformed/mismatched token: server may have
-      // already rotated the cookie. Never clear the pending guard.
-      markAuthRefreshUncertain(attempt)
-      notifyAuthRefreshUncertain(identity)
-      throw new AuthRefreshUncertainError(identity)
+      // HTTP 200 with missing, malformed, mismatched, missing-exp, or already-expired
+      // token: server may have rotated the cookie. Never clear the pending guard.
+      markAuthRefreshUncertain(attempt, { skipIndexedDb })
+      notifyAuthRefreshUncertain(identity, attempt.attemptId)
+      throw new AuthRefreshUncertainError(identity, undefined, attempt.attemptId)
     }
 
     if (!isOwnedPendingAuthRefresh(attempt)) {
@@ -298,12 +336,13 @@ async function refreshWithinCookieLock(
       attempt.attemptId,
     )
     if (!committed || !verifyTokenPersisted(context, nextAccessToken, attempt.attemptId)) {
-      markAuthRefreshUncertain(attempt)
-      notifyAuthRefreshUncertain(identity)
-      throw new AuthRefreshUncertainError(identity)
+      markAuthRefreshUncertain(attempt, { skipIndexedDb })
+      notifyAuthRefreshUncertain(identity, attempt.attemptId)
+      throw new AuthRefreshUncertainError(identity, undefined, attempt.attemptId)
     }
 
-    clearPendingAuthRefreshIfOwned(attempt)
+    clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
+    notifyAuthRefreshRecovered(identity, attempt.attemptId)
     broadcastAuthSessionChange({ userId: context.userId, sessionId: context.sessionId })
     return nextAccessToken
   }, { kind: 'refresh' })

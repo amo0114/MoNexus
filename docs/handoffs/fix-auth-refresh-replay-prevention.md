@@ -21,6 +21,23 @@
    - 更新 `src/hooks/useAnnouncements.ts`（已登录交由 `all.visible` 驱动、游客保留独立监听，增加 `inFlightGenerationRef` 兼容 StrictMode 双挂载并消除失败读触发的立即补跑）、`src/stores/appStore.ts`（`refreshNotificationUnread` 会话作用域单飞与单次 trailing，不打印原始 Axios 错误对象）。
    - 更新 `src/lib/recommendationTracking.ts`（永不调用 `refreshAccessToken`，过期/身份变更/不确定状态静默丢弃，隐藏或 `pagehide` 后取消延迟补发）。
 
+## 独立审查第一轮修复（针对 `886affa4` 的 7 P1 + 5 P2 + 测试断言加固）
+
+1. **损坏持久化严格 fail-closed（P1-1）**：`pendingAuthRefresh.ts` 仅把 `rawValue === null` 视为空，空字符串 `''` 判定为 `corrupted`；`authRefresh.ts` 的 `readPersistedAuthSnapshot()` 区分 `empty` / `valid` / `corrupted` / `unavailable`，共享身份存储损坏或不可读时拒绝自动轮换并抛出 `AuthRefreshUncertainError`。
+2. **畸形 200 响应有效期校验（P1-2）**：`authRefresh.ts` 提交前强制校验有效有限 `expiresAt` 与 `hasUnexpiredAccessToken(nextAccessToken)`，缺失 `exp`、非法 `exp`、已过期或会话不匹配的 200 均保留 `uncertain` 阻断后续 POST。
+3. **身份替换清理的尝试级 CAS（P1-3）**：`pendingAuthRefresh.ts` 新增 `capturePendingAuthRefreshForReplacement()`，移除 IndexedDB `getAll()` 全表扫描清理，改为只按捕获的 `{ userId, sessionId, attemptId }` 或已替换旧会话键（结合 `startedAt <= replacementStartedAt` 与当前 `monexus-auth` 身份复核）定向清理；损坏标记仅允许在 `authStore.login()` 完成持久化回读验证后带 `verifiedPersistedReplacement: true` 清理。
+4. **无 Web Locks 同会话完成刷新复用统一（P1-4）**：`authRefresh.ts` 与 `sessionStorageSync.ts` 统一规则，无 Web Locks 时只要持久化 `monexus-auth` 包含可验证的 `lastCompletedRefreshAttemptId` 与同会话有效新凭证，迟到 401 直接复用而不误登出且不消费 Refresh Cookie。
+5. **旧标签资料写入禁止复活已登出身份（P1-5）**：`authStore.ts` 的 `mergePreservingNewerRefreshToken` 对 `isProfileOnlyPersistence`（`setUser`/`updatePoints`）要求持久化身份存在、可解析且与当前身份匹配，缺失/已登出/损坏/读取异常一律跳过写入。
+6. **登录持久化回读确认与失败回滚（P1-6）**：`authStore.ts` 的 `login()` 显式检测 `localStorage.setItem` 成功并回读校验 `monexus-auth`；持久化失败时回滚内存登录态、保留 `pendingAuthSessionCommit` 与旧刷新保护并返回 `false`；移除 `auth.ts` 中冗余盲清，并在 `LoginPage.tsx` 给出可恢复错误提示。
+7. **双设备 E2E 隔离转发与真故障前提验证（P1-7）**：`e2e/auth-session.spec.ts` 改用独立 `playwrightRequest.newContext()` 携带设备 A Cookie 转发至真实后端旋转 `R0 -> R1` 并中断浏览器响应，通过 Cookie SHA-256 哈希证明故障前后设备 A 仍持有旧 Cookie `R0`、持续监控设备 A 请求次数直至设备 B 完成真刷新、并点击实际横幅“重新登录”按钮完成恢复与旧标记清理验证。
+8. **5 项 P2 与测试断言加固**：
+   - IndexedDB 打开/事务增加有限超时（`INDEXEDDB_OPERATION_TIMEOUT_MS = 3000ms`）、迟到 `onsuccess` 关闭泄漏句柄、Web Locks 路径对账跳过不必要的 IndexedDB 阻塞（P2-1）；
+   - `NotificationRealtimeBridge` / `notificationStream` 拆分页面可见状态与重连状态，429 后解除 `paused` 便于后续 REST 刷新自动恢复连接（P2-2）；
+   - 无 Web Locks 并发认领保留他签 `pending` 态，新增 `AUTH_REFRESH_RECOVERED_EVENT` 与 `blockedByRefreshUncertain`（区别于终局 403），他签完成同一 `attemptId` 后自动收起横幅并恢复通知流（P2-3）；
+   - `chunkRecovery.ts` 超时仅标记本标签 `getActiveLocalRefreshAttempt()`，不误标他签或 `session` 等待，并将超时反馈接通至 `RouteErrorBoundary` / `AppErrorBoundary`（P2-4）；
+   - `AuthRefreshUncertainBanner` 绑定 `returnToUserId`，`LoginPage` 仅在同账号登录成功时回跳受保护地址，换号回到 `/`（P2-5）；
+   - `authStore.test.ts` 构造明确不同的 JWT 载荷并先断言 `tokenA0 !== tokenA1`。
+
 ## 已执行验证
 
 均在 Node `v22.23.1` / npm `10.9.8`（`node scripts/check-runtime.mjs` 退出码 `0`）下执行：
@@ -29,11 +46,11 @@
 |---|---|
 | `npm run test:architecture` | 退出码 `0`（22/22） |
 | `npm run check:architecture` | 退出码 `0` |
-| `npm test` | 退出码 `0`（289/289 文件，含新增 `pendingAuthRefresh.test.ts`、`client.test.ts` 及全部 Track 1 扩展单测） |
+| `npm test` | 退出码 `0`（290/290 文件，含新增 `AuthRefreshUncertainBanner.test.tsx` 及全部 R1 回归用例） |
 | `npm run build` | 退出码 `0` |
 | `git diff --check` | 退出码 `0` |
-| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/__tests__/auth-sessions.test.ts` | 退出码 `0`（22/22，D4 回归全绿） |
-| `npm run e2e -- --workers=1 e2e/auth-session.spec.ts e2e/m3-identity-security-hardening.spec.ts e2e/announcements.spec.ts` | 退出码 `0`（13/13，含新增双设备丢响应防重放复现用例） |
+| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/__tests__/auth-sessions.test.ts` | 退出码 `0`（22/22，D4 回归全绿，后端零改动） |
+| `npm run e2e -- --workers=1 e2e/auth-session.spec.ts e2e/m3-identity-security-hardening.spec.ts e2e/announcements.spec.ts` | 退出码 `0`（13/13，含升级后的隔离 Cookie 双设备故障复现与实际重登按钮恢复） |
 | `npm run e2e -- --config playwright.auth-session-completion.config.ts` | 退出码 `0`（2/2） |
 
 ## 未执行项与后续建议

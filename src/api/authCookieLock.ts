@@ -1,3 +1,5 @@
+import type { PendingAuthRefresh } from '../auth/pendingAuthRefresh'
+
 export type AuthCookieMutationKind = 'refresh' | 'session'
 
 const AUTH_COOKIE_LOCK_NAME = 'monexus-auth-cookie-mutation'
@@ -6,8 +8,23 @@ let inTabMutationQueue: Promise<void> = Promise.resolve()
 let pendingCookieMutationRequestCount = 0
 let pendingRefreshMutationRequestCount = 0
 let autoRefreshBlockedForReload = false
+let activeLocalRefreshAttempt: PendingAuthRefresh | null = null
 const mutationCompletionListeners = new Set<() => void>()
 const refreshCompletionListeners = new Set<() => void>()
+
+export function registerActiveLocalRefreshAttempt(attempt: PendingAuthRefresh): void {
+  activeLocalRefreshAttempt = attempt
+}
+
+export function unregisterActiveLocalRefreshAttempt(attempt: PendingAuthRefresh): void {
+  if (activeLocalRefreshAttempt?.attemptId === attempt.attemptId) {
+    activeLocalRefreshAttempt = null
+  }
+}
+
+export function getActiveLocalRefreshAttempt(): PendingAuthRefresh | null {
+  return activeLocalRefreshAttempt
+}
 
 function trackCookieMutationRequest<T>(
   operation: () => Promise<T>,

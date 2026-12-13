@@ -56,6 +56,7 @@ export class NotificationStream {
   private stopped = false
   private paused = false
   private pendingReconnectOnResume = false
+  private blockedByRefreshUncertain = false
   private generation = 0
   private readyGeneration = 0
 
@@ -72,6 +73,7 @@ export class NotificationStream {
     this.token = token
     this.authContext = authContext
     this.stopped = false
+    this.blockedByRefreshUncertain = false
     if (userChanged) {
       this.backoffIndex = 0
       this.authRetryCount = 0
@@ -84,8 +86,9 @@ export class NotificationStream {
 
   /** Abort + reconnect when the access token changes but the user is stable. */
   onAccessTokenChanged(token: string): void {
+    const tokenChanged = token !== this.token
     if (
-      token === this.token
+      !tokenChanged
       && !this.pendingReconnectOnResume
       && (this.state === 'healthy' || this.state === 'connecting')
     ) {
@@ -93,6 +96,19 @@ export class NotificationStream {
     }
     this.token = token
     this.authRetryCount = 0
+    if (this.state === 'auth_blocked') {
+      if (!this.blockedByRefreshUncertain || !tokenChanged) {
+        return
+      }
+      this.blockedByRefreshUncertain = false
+      if (this.isHidden()) {
+        this.pendingReconnectOnResume = true
+        return
+      }
+      this.pendingReconnectOnResume = false
+      this.enterConnecting()
+      return
+    }
     if (this.isHidden()) {
       this.pendingReconnectOnResume = true
       return
@@ -103,8 +119,21 @@ export class NotificationStream {
     }
   }
 
+  /** Pause stream reconnects while refresh confirmation is uncertain (distinct from terminal 403). */
+  markRefreshUncertain(): void {
+    if (this.stopped) return
+    this.blockedByRefreshUncertain = true
+    this.invalidateConnection()
+    this.clearTimers()
+    this.setState('auth_blocked')
+  }
+
   /** Pause auth-refresh reconnects while hidden; resume with latest token when visible. */
-  setVisible(visible: boolean, latestToken?: string | null): void {
+  setVisible(
+    visible: boolean,
+    latestToken?: string | null,
+    options?: { allowReconnect?: boolean },
+  ): void {
     if (!visible) {
       this.paused = true
       return
@@ -119,13 +148,25 @@ export class NotificationStream {
       this.authRetryCount = 0
     }
 
+    if (this.state === 'auth_blocked') {
+      if (this.blockedByRefreshUncertain && tokenChanged && options?.allowReconnect !== false) {
+        this.blockedByRefreshUncertain = false
+        this.pendingReconnectOnResume = false
+        this.enterConnecting()
+      }
+      return
+    }
+
     if (
       this.state === 'logged_out'
-      || this.state === 'auth_blocked'
       || this.state === 'polling_only'
       || this.state === 'idle'
     ) {
       this.pendingReconnectOnResume = false
+      return
+    }
+
+    if (options?.allowReconnect === false) {
       return
     }
 
@@ -141,6 +182,7 @@ export class NotificationStream {
     this.stopped = true
     this.paused = false
     this.pendingReconnectOnResume = false
+    this.blockedByRefreshUncertain = false
     this.userId = null
     this.token = null
     this.authContext = null
@@ -272,9 +314,7 @@ export class NotificationStream {
           this.enterConnecting()
         }
       } else if (outcome.uncertain) {
-        this.invalidateConnection()
-        this.clearTimers()
-        this.setState('auth_blocked')
+        this.markRefreshUncertain()
       } else if (outcome.terminal) {
         this.invalidateConnection()
         this.clearTimers()
@@ -286,6 +326,7 @@ export class NotificationStream {
       return
     }
     if (res.status === 403) {
+      this.blockedByRefreshUncertain = false
       this.invalidateConnection()
       this.clearTimers()
       this.setState('auth_blocked')

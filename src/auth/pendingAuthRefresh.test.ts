@@ -147,10 +147,16 @@ describe('pendingAuthRefresh non-secret guard', () => {
     expect(readPendingAuthRefresh()).toBeNull()
   })
 
-  it('fails closed on corrupted storage until replaced by a new login identity', async () => {
+  it('fails closed on corrupted or empty-string storage until replaced by a verified persisted login', async () => {
     const identityA = { userId: 101, sessionId: 'session-a' }
-    localStorage.setItem(PENDING_AUTH_REFRESH_KEY, '{corrupted-json')
+    localStorage.setItem(PENDING_AUTH_REFRESH_KEY, '')
+    expect(readPendingAuthRefreshStorageState()).toEqual({ status: 'corrupted' })
+    expect(await claimPendingAuthRefresh(identityA, { crossTabLockActive: true })).toEqual({
+      ok: false,
+      reason: 'corrupted',
+    })
 
+    localStorage.setItem(PENDING_AUTH_REFRESH_KEY, '{corrupted-json')
     expect(readPendingAuthRefreshStorageState()).toEqual({ status: 'corrupted' })
     expect(readPendingAuthRefresh()).toBeNull()
     expect(isPendingAuthRefreshFor(identityA)).toBe(true)
@@ -159,8 +165,20 @@ describe('pendingAuthRefresh non-secret guard', () => {
     const claim = await claimPendingAuthRefresh(identityA, { crossTabLockActive: true })
     expect(claim).toEqual({ ok: false, reason: 'corrupted' })
 
-    // A newly committed login clears the corrupted marker safely.
-    expect(clearPendingAuthRefreshForReplacedIdentity({ userId: 101, sessionId: 'session-new' })).toBe(true)
+    // Generic replacement call without a verified persisted replacement must NOT clear corrupted storage.
+    expect(clearPendingAuthRefreshForReplacedIdentity({ userId: 101, sessionId: 'session-new' })).toBe(false)
+    expect(readPendingAuthRefreshStorageState()).toEqual({ status: 'corrupted' })
+
+    // Only after `monexus-auth` actually persists the new identity with verifiedPersistedReplacement=true
+    // may corrupted storage be cleared.
+    localStorage.setItem('monexus-auth', JSON.stringify({
+      state: { user: { id: 101 }, sessionId: 'session-new', isLoggedIn: true },
+      version: 0,
+    }))
+    expect(clearPendingAuthRefreshForReplacedIdentity(
+      { userId: 101, sessionId: 'session-new' },
+      { verifiedPersistedReplacement: true },
+    )).toBe(true)
     expect(readPendingAuthRefreshStorageState()).toEqual({ status: 'empty' })
   })
 
@@ -207,19 +225,109 @@ describe('pendingAuthRefresh non-secret guard', () => {
     })
 
     // A second tab (even if localStorage read was stale/cleared) cannot reclaim
-    // the same session in IndexedDB; the existing claim transitions to uncertain.
+    // the same session in IndexedDB, and preserves the live `pending` phase so
+    // Tab A's in-flight refresh can still complete cleanly.
     localStorage.removeItem(PENDING_AUTH_REFRESH_KEY)
     const secondClaim = await claimPendingAuthRefresh(identity, { crossTabLockActive: false })
     expect(secondClaim.ok).toBe(false)
     if (secondClaim.ok) throw new Error('expected blocked claim')
-    expect(secondClaim.reason).toBe('uncertain')
-    expect(hasUncertainAuthRefreshFor(identity)).toBe(true)
+    expect(secondClaim.reason).toBe('already_pending')
+    expect(secondClaim.existing?.attemptId).toBe(firstClaim.attempt.attemptId)
+    expect(readPendingAuthRefresh()?.phase).toBe('pending')
 
     // Reconciling with the matching completed attemptId clears both localStorage & IDB.
     const reconciled = await reconcileCompletedPendingAuthRefresh(identity, firstClaim.attempt.attemptId)
     expect(reconciled).toBe(true)
     expect(readPendingAuthRefresh()).toBeNull()
     expect(stores.get('claims')?.get('401:session-idb')).toBeUndefined()
+  })
+
+  it('prevents delayed identity-replacement IndexedDB cleanup from deleting a newer session claim after rapid switching', async () => {
+    const { stores } = installMockIndexedDb()
+    const { capturePendingAuthRefreshForReplacement } = await import('./pendingAuthRefresh')
+    const identityA = { userId: 601, sessionId: 'session-a' }
+    const identityB = { userId: 602, sessionId: 'session-b' }
+    const identityC = { userId: 603, sessionId: 'session-c' }
+
+    const claimA = await claimPendingAuthRefresh(identityA, { crossTabLockActive: false })
+    expect(claimA.ok).toBe(true)
+    if (!claimA.ok) throw new Error('expected claimA')
+
+    // Login B captures A's exact attempt before switching to B.
+    const capturedForB = capturePendingAuthRefreshForReplacement(identityB)
+    expect(capturedForB?.attemptId).toBe(claimA.attempt.attemptId)
+
+    // Before B's replacement cleanup runs, rapid switch to C occurs and C claims its own refresh!
+    localStorage.setItem('monexus-auth', JSON.stringify({
+      state: { user: { id: identityC.userId }, sessionId: identityC.sessionId, isLoggedIn: true },
+      version: 0,
+    }))
+    localStorage.removeItem(PENDING_AUTH_REFRESH_KEY)
+    const claimC = await claimPendingAuthRefresh(identityC, { crossTabLockActive: false })
+    expect(claimC.ok).toBe(true)
+    if (!claimC.ok) throw new Error('expected claimC')
+
+    // Now B's stale cleanup executes: must NOT delete C's claim (or even touch unrelated session keys).
+    clearPendingAuthRefreshForReplacedIdentity(identityB, {
+      capturedAttempt: capturedForB,
+      previousIdentity: identityA,
+      replacementStartedAt: Date.now() - 1000,
+      verifiedPersistedReplacement: true,
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(stores.get('claims')?.get('603:session-c')).toMatchObject({
+      attemptId: claimC.attempt.attemptId,
+      userId: 603,
+      sessionId: 'session-c',
+    })
+  })
+
+  it('times out hung IndexedDB open/blocked requests and closes late handles without blocking Web Locks reconciliation', async () => {
+    const { setIndexedDbOperationTimeoutForTests } = await import('./pendingAuthRefresh')
+    setIndexedDbOperationTimeoutForTests(25)
+    const lateClose = vi.fn()
+    let openRequest!: {
+      result: { close: () => void; objectStoreNames: { contains: () => boolean } }
+      onsuccess?: () => void
+      onerror?: () => void
+      onblocked?: () => void
+      onupgradeneeded?: () => void
+    }
+    vi.stubGlobal('indexedDB', {
+      open: vi.fn(() => {
+        openRequest = {
+          result: {
+            close: lateClose,
+            objectStoreNames: { contains: () => true },
+          },
+        }
+        queueMicrotask(() => openRequest.onblocked?.())
+        return openRequest
+      }),
+    })
+
+    try {
+      const identity = { userId: 701, sessionId: 'session-idb-timeout' }
+      const claim = await claimPendingAuthRefresh(identity, { crossTabLockActive: false })
+      expect(claim).toEqual({ ok: false, reason: 'no_cross_tab_facility' })
+
+      // Late onsuccess after onblocked/timeout must immediately close the leaked handle.
+      openRequest.onsuccess?.()
+      expect(lateClose).toHaveBeenCalledTimes(1)
+
+      // With Web Locks active, reconcileCompletedPendingAuthRefresh skips IndexedDB completely.
+      const openMock = (globalThis.indexedDB as { open: ReturnType<typeof vi.fn> }).open
+      openMock.mockClear()
+      const localAttempt = beginPendingAuthRefresh(identity)!
+      const reconciled = await reconcileCompletedPendingAuthRefresh(identity, localAttempt.attemptId, {
+        crossTabLockActive: true,
+      })
+      expect(reconciled).toBe(true)
+      expect(openMock).not.toHaveBeenCalled()
+    } finally {
+      setIndexedDbOperationTimeoutForTests(null)
+      vi.unstubAllGlobals()
+    }
   })
 
   it('refuses rotation when localStorage write/read-back fails', async () => {

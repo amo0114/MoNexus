@@ -1,7 +1,10 @@
 export const PENDING_AUTH_REFRESH_KEY = 'monexus-auth-pending-refresh-v1'
 export const AUTH_REFRESH_UNCERTAIN_EVENT = 'monexus:auth-refresh-uncertain'
+export const AUTH_REFRESH_RECOVERED_EVENT = 'monexus:auth-refresh-recovered'
 export const AUTH_REFRESH_UNCERTAIN_MESSAGE =
   '上次登录续签未能确认。为保护其他设备的登录状态，请在此设备重新登录。'
+
+export const INDEXEDDB_OPERATION_TIMEOUT_MS = 3_000
 
 const IDB_DATABASE_NAME = 'monexus-auth-refresh-claims-v1'
 const IDB_DATABASE_VERSION = 1
@@ -10,6 +13,12 @@ const IDB_STORE_NAME = 'claims'
 export interface AuthRefreshIdentity {
   userId: number
   sessionId: string
+}
+
+export interface CapturedPendingAuthRefreshTarget {
+  userId: number
+  sessionId: string
+  attemptId: string
 }
 
 export interface PendingAuthRefresh {
@@ -42,14 +51,17 @@ export type ClaimPendingAuthRefreshResult =
 export class AuthRefreshUncertainError extends Error {
   readonly code = 'AUTH_REFRESH_UNCERTAIN'
   readonly identity: AuthRefreshIdentity | null
+  readonly attemptId: string | null
 
   constructor(
     identity: AuthRefreshIdentity | null = null,
     message: string = AUTH_REFRESH_UNCERTAIN_MESSAGE,
+    attemptId: string | null = null,
   ) {
     super(message)
     this.name = 'AuthRefreshUncertainError'
     this.identity = identity
+    this.attemptId = attemptId
   }
 }
 
@@ -62,10 +74,23 @@ export function isAuthRefreshUncertainError(error: unknown): error is AuthRefres
     )
 }
 
-export function notifyAuthRefreshUncertain(identity: AuthRefreshIdentity | null): void {
+export function notifyAuthRefreshUncertain(
+  identity: AuthRefreshIdentity | null,
+  attemptId: string | null = null,
+): void {
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent(AUTH_REFRESH_UNCERTAIN_EVENT, {
-    detail: { identity },
+    detail: { identity, attemptId },
+  }))
+}
+
+export function notifyAuthRefreshRecovered(
+  identity: AuthRefreshIdentity,
+  attemptId: string,
+): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new CustomEvent(AUTH_REFRESH_RECOVERED_EVENT, {
+    detail: { identity, attemptId },
   }))
 }
 
@@ -134,7 +159,10 @@ export function readPendingAuthRefreshStorageState(): PendingAuthRefreshStorageS
 
   try {
     const rawValue = window.localStorage.getItem(PENDING_AUTH_REFRESH_KEY)
-    if (rawValue === null || rawValue === '') return { status: 'empty' }
+    // Only strict key absence (`null`) is empty; an empty string `''` indicates
+    // corrupted or truncated persistence and must fail closed.
+    if (rawValue === null) return { status: 'empty' }
+    if (rawValue === '') return { status: 'corrupted' }
 
     const marker = parsePendingAuthRefresh(rawValue)
     if (!marker) return { status: 'corrupted' }
@@ -225,10 +253,61 @@ function supportsIndexedDb(): boolean {
   return typeof indexedDB !== 'undefined' && indexedDB !== null && typeof indexedDB.open === 'function'
 }
 
-function openClaimsDatabase(): Promise<IDBDatabase | null> {
+function readCurrentPersistedAuthIdentitySafe(): AuthRefreshIdentity | null {
+  if (typeof window === 'undefined') return null
+  try {
+    const raw = window.localStorage.getItem('monexus-auth')
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as {
+      state?: {
+        user?: { id?: unknown } | null
+        sessionId?: unknown
+      }
+    } | null
+    const userId = parsed?.state?.user?.id
+    const sessionId = parsed?.state?.sessionId
+    if (typeof userId === 'number' && Number.isSafeInteger(userId) && typeof sessionId === 'string' && sessionId.length > 0) {
+      return { userId, sessionId }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+let indexedDbTimeoutOverrideMs: number | null = null
+
+export function setIndexedDbOperationTimeoutForTests(timeoutMs: number | null): void {
+  indexedDbTimeoutOverrideMs = timeoutMs
+}
+
+function getIndexedDbTimeoutMs(): number {
+  return indexedDbTimeoutOverrideMs ?? INDEXEDDB_OPERATION_TIMEOUT_MS
+}
+
+function openClaimsDatabase(timeoutMs: number = getIndexedDbTimeoutMs()): Promise<IDBDatabase | null> {
   if (!supportsIndexedDb()) return Promise.resolve(null)
 
   return new Promise((resolve) => {
+    let settled = false
+    const finish = (db: IDBDatabase | null) => {
+      if (settled) {
+        if (db) {
+          try {
+            db.close()
+          } catch {
+            // Ignore late-open close errors.
+          }
+        }
+        return
+      }
+      settled = true
+      clearTimeout(timer)
+      resolve(db)
+    }
+
+    const timer = setTimeout(() => finish(null), Math.max(1, timeoutMs))
+
     try {
       const request = indexedDB.open(IDB_DATABASE_NAME, IDB_DATABASE_VERSION)
       request.onupgradeneeded = () => {
@@ -237,11 +316,11 @@ function openClaimsDatabase(): Promise<IDBDatabase | null> {
           db.createObjectStore(IDB_STORE_NAME, { keyPath: 'sessionKey' })
         }
       }
-      request.onsuccess = () => resolve(request.result)
-      request.onerror = () => resolve(null)
-      request.onblocked = () => resolve(null)
+      request.onsuccess = () => finish(request.result)
+      request.onerror = () => finish(null)
+      request.onblocked = () => finish(null)
     } catch {
-      resolve(null)
+      finish(null)
     }
   })
 }
@@ -249,16 +328,19 @@ function openClaimsDatabase(): Promise<IDBDatabase | null> {
 async function runIndexedDbTransaction<T>(
   operation: (store: IDBObjectStore, setResult: (value: T) => void) => void,
   fallback: T,
+  timeoutMs: number = getIndexedDbTimeoutMs(),
 ): Promise<T> {
-  const db = await openClaimsDatabase()
+  const db = await openClaimsDatabase(timeoutMs)
   if (!db) return fallback
 
   return new Promise<T>((resolve) => {
     let result: T = fallback
     let settled = false
+    let tx: IDBTransaction | null = null
     const finish = (value: T) => {
       if (settled) return
       settled = true
+      clearTimeout(timer)
       try {
         db.close()
       } catch {
@@ -267,8 +349,19 @@ async function runIndexedDbTransaction<T>(
       resolve(value)
     }
 
+    const timer = setTimeout(() => {
+      if (tx) {
+        try {
+          tx.abort()
+        } catch {
+          // Ignore abort errors on already-finished transactions.
+        }
+      }
+      finish(fallback)
+    }, Math.max(1, timeoutMs))
+
     try {
-      const tx = db.transaction(IDB_STORE_NAME, 'readwrite')
+      tx = db.transaction(IDB_STORE_NAME, 'readwrite')
       const store = tx.objectStore(IDB_STORE_NAME)
       tx.oncomplete = () => finish(result)
       tx.onerror = () => finish(fallback)
@@ -307,10 +400,9 @@ async function claimInIndexedDb(
           matchesIdentity(existing, identity)
           && (!lastCompletedAttemptId || existing.attemptId !== lastCompletedAttemptId)
         ) {
-          if (existing.phase !== 'uncertain') {
-            store.put({ sessionKey, ...existing, phase: 'uncertain' })
-          }
-          setResult({ claimed: false, existing: { ...existing, phase: 'uncertain' } })
+          // Without Web Locks, another tab may legitimately still be running this
+          // attempt. Keep its existing phase intact while refusing a second claim.
+          setResult({ claimed: false, existing })
           return
         }
       }
@@ -360,35 +452,105 @@ async function clearIndexedDbClaimIfOwned(attempt: PendingAuthRefresh): Promise<
   }, undefined)
 }
 
-async function clearIndexedDbClaimsForReplacedIdentity(replacementIdentity: AuthRefreshIdentity): Promise<void> {
+/**
+ * Captures the currently stored pending/uncertain refresh attempt belonging to
+ * a different session right before identity replacement persists, so cleanup
+ * performs strict attempt-level CAS and can never delete a newer session's claim.
+ */
+export function capturePendingAuthRefreshForReplacement(
+  replacementIdentity: AuthRefreshIdentity,
+): CapturedPendingAuthRefreshTarget | null {
+  const state = readPendingAuthRefreshStorageState()
+  if (state.status !== 'valid' || matchesIdentity(state.marker, replacementIdentity)) {
+    return null
+  }
+  return {
+    userId: state.marker.userId,
+    sessionId: state.marker.sessionId,
+    attemptId: state.marker.attemptId,
+  }
+}
+
+async function clearIndexedDbClaimForCapturedReplacement(
+  replacementIdentity: AuthRefreshIdentity,
+  options: {
+    capturedAttempt?: CapturedPendingAuthRefreshTarget | null
+    previousIdentity?: AuthRefreshIdentity | null
+    replacementStartedAt: number
+  },
+): Promise<void> {
   if (!supportsIndexedDb()) return
-  const replacementKey = getSessionKey(replacementIdentity)
+
+  const target = options.capturedAttempt ?? null
+  const previousIdentity =
+    options.previousIdentity && !matchesIdentity(options.previousIdentity, replacementIdentity)
+      ? options.previousIdentity
+      : null
+  if (!target && !previousIdentity) return
+
+  const targetKey = target ? getSessionKey(target) : getSessionKey(previousIdentity!)
   await runIndexedDbTransaction<void>((store) => {
-    if (typeof store.getAll === 'function') {
-      const req = store.getAll()
-      req.onsuccess = () => {
-        const records = Array.isArray(req.result) ? req.result as Partial<IndexedDbPendingAuthRefreshRecord>[] : []
-        for (const record of records) {
-          if (typeof record.sessionKey === 'string' && record.sessionKey !== replacementKey) {
-            store.delete(record.sessionKey)
-          }
+    // Re-check that replacementIdentity is still the active persisted identity
+    // before mutating IndexedDB so a delayed cleanup after rapid A -> B -> C
+    // switching can never remove a newer session's claim.
+    const currentPersisted = readCurrentPersistedAuthIdentitySafe()
+    if (currentPersisted && !matchesIdentity(currentPersisted, replacementIdentity)) {
+      return
+    }
+    const getReq = store.get(targetKey)
+    getReq.onsuccess = () => {
+      const existing = getReq.result as Partial<IndexedDbPendingAuthRefreshRecord> | undefined
+      if (!existing) return
+      if (target) {
+        if (
+          existing.attemptId === target.attemptId
+          && existing.userId === target.userId
+          && existing.sessionId === target.sessionId
+        ) {
+          store.delete(targetKey)
         }
+        return
+      }
+      if (
+        previousIdentity
+        && existing.userId === previousIdentity.userId
+        && existing.sessionId === previousIdentity.sessionId
+        && typeof existing.startedAt === 'number'
+        && existing.startedAt <= options.replacementStartedAt
+      ) {
+        store.delete(targetKey)
       }
     }
   }, undefined)
 }
 
-async function clearIndexedDbClaimForSession(identity: AuthRefreshIdentity): Promise<void> {
+async function clearIndexedDbClaimForTerminatedSession(
+  identity: AuthRefreshIdentity,
+  capturedAttempt: CapturedPendingAuthRefreshTarget | null,
+  terminatedAt: number,
+): Promise<void> {
   if (!supportsIndexedDb()) return
   const sessionKey = getSessionKey(identity)
   await runIndexedDbTransaction<void>((store) => {
     const getReq = store.get(sessionKey)
     getReq.onsuccess = () => {
       const existing = getReq.result as Partial<IndexedDbPendingAuthRefreshRecord> | undefined
+      if (!existing) return
+      if (capturedAttempt) {
+        if (
+          existing.attemptId === capturedAttempt.attemptId
+          && existing.userId === capturedAttempt.userId
+          && existing.sessionId === capturedAttempt.sessionId
+        ) {
+          store.delete(sessionKey)
+        }
+        return
+      }
       if (
-        existing
-        && existing.userId === identity.userId
+        existing.userId === identity.userId
         && existing.sessionId === identity.sessionId
+        && typeof existing.startedAt === 'number'
+        && existing.startedAt <= terminatedAt
       ) {
         store.delete(sessionKey)
       }
@@ -422,10 +584,12 @@ async function reconcileIndexedDbCompletedClaim(
  * Reconciles the narrow crash window where `monexus-auth` already persisted a
  * rotated token + `lastCompletedRefreshAttemptId` before the pending refresh
  * marker was removed. Never clears a marker whose `attemptId` does not match.
+ * When Web Locks are active, skips blocking on IndexedDB inside the exclusive lock.
  */
 export async function reconcileCompletedPendingAuthRefresh(
   identity: AuthRefreshIdentity,
   lastCompletedAttemptId: string | null | undefined,
+  options?: { crossTabLockActive?: boolean },
 ): Promise<boolean> {
   if (!lastCompletedAttemptId) return false
 
@@ -436,11 +600,13 @@ export async function reconcileCompletedPendingAuthRefresh(
     && matchesIdentity(state.marker, identity)
     && state.marker.attemptId === lastCompletedAttemptId
   ) {
-    clearPendingAuthRefreshIfOwned(state.marker)
+    clearPendingAuthRefreshIfOwned(state.marker, { skipIndexedDb: options?.crossTabLockActive })
     reconciled = true
   }
 
-  await reconcileIndexedDbCompletedClaim(identity, lastCompletedAttemptId)
+  if (!options?.crossTabLockActive) {
+    await reconcileIndexedDbCompletedClaim(identity, lastCompletedAttemptId)
+  }
   return reconciled
 }
 
@@ -470,16 +636,24 @@ export async function claimPendingAuthRefresh(
 
   if (localState.status === 'valid' && matchesIdentity(localState.marker, identity)) {
     if (options.lastCompletedAttemptId && localState.marker.attemptId === options.lastCompletedAttemptId) {
-      await reconcileCompletedPendingAuthRefresh(identity, options.lastCompletedAttemptId)
+      await reconcileCompletedPendingAuthRefresh(identity, options.lastCompletedAttemptId, {
+        crossTabLockActive: options.crossTabLockActive,
+      })
     } else {
-      const uncertain = markAuthRefreshUncertain(localState.marker) ?? {
-        ...localState.marker,
-        phase: 'uncertain' as const,
-      }
+      // With Web Locks active, no other tab can be inside the lock right now,
+      // so any surviving `pending` marker is orphaned and must become `uncertain`.
+      // Without Web Locks, another tab may legitimately still be in flight, so
+      // refuse without overwriting its `pending` phase.
+      const existing = options.crossTabLockActive
+        ? (markAuthRefreshUncertain(localState.marker, { skipIndexedDb: true }) ?? {
+            ...localState.marker,
+            phase: 'uncertain' as const,
+          })
+        : localState.marker
       return {
         ok: false,
-        reason: localState.marker.phase === 'uncertain' ? 'uncertain' : 'already_pending',
-        existing: uncertain,
+        reason: existing.phase === 'uncertain' ? 'uncertain' : 'already_pending',
+        existing,
       }
     }
   }
@@ -503,7 +677,7 @@ export async function claimPendingAuthRefresh(
   }
   if (!idbOutcome.claimed) {
     if (idbOutcome.existing) {
-      // Mirror uncertain state to localStorage for synchronous visibility.
+      // Mirror existing claim into localStorage for synchronous visibility.
       writeAndVerifyLocalPendingMarker(idbOutcome.existing)
     }
     return {
@@ -525,7 +699,10 @@ export async function claimPendingAuthRefresh(
  * Promotes an owned pending attempt to `uncertain` (compare-and-swap on
  * `attemptId`, `userId`, and `sessionId`). Never auto-clears on a timer.
  */
-export function markAuthRefreshUncertain(attempt: PendingAuthRefresh): PendingAuthRefresh | null {
+export function markAuthRefreshUncertain(
+  attempt: PendingAuthRefresh,
+  options?: { skipIndexedDb?: boolean },
+): PendingAuthRefresh | null {
   let updated: PendingAuthRefresh | null = null
   const state = readPendingAuthRefreshStorageState()
   if (
@@ -542,7 +719,9 @@ export function markAuthRefreshUncertain(attempt: PendingAuthRefresh): PendingAu
     }
   }
 
-  void markIndexedDbClaimUncertain(attempt)
+  if (!options?.skipIndexedDb) {
+    void markIndexedDbClaimUncertain(attempt)
+  }
   return updated
 }
 
@@ -550,7 +729,10 @@ export function markAuthRefreshUncertain(attempt: PendingAuthRefresh): PendingAu
  * Removes the pending refresh marker ONLY when the stored marker matches the
  * exact `attemptId`, `userId`, and `sessionId`. Never performs unconditional removal.
  */
-export function clearPendingAuthRefreshIfOwned(attempt: PendingAuthRefresh): boolean {
+export function clearPendingAuthRefreshIfOwned(
+  attempt: PendingAuthRefresh,
+  options?: { skipIndexedDb?: boolean },
+): boolean {
   let cleared = false
   const state = readPendingAuthRefreshStorageState()
   if (
@@ -566,50 +748,92 @@ export function clearPendingAuthRefreshIfOwned(attempt: PendingAuthRefresh): boo
     }
   }
 
-  void clearIndexedDbClaimIfOwned(attempt)
+  if (!options?.skipIndexedDb) {
+    void clearIndexedDbClaimIfOwned(attempt)
+  }
   return cleared
 }
 
 /**
- * Clears any pending/uncertain refresh marker belonging to a session that has
- * been replaced by a newly committed login/register/MFA session. Never clears a
- * marker belonging to `replacementIdentity` itself.
+ * Clears ONLY the captured pending/uncertain refresh attempt belonging to a
+ * replaced session after a newly committed login/register/MFA session persists.
+ * Corrupted localStorage markers are cleared ONLY when the caller proves a
+ * verified replacement identity has been persisted to `monexus-auth`.
  */
 export function clearPendingAuthRefreshForReplacedIdentity(
   replacementIdentity: AuthRefreshIdentity,
+  options?: {
+    capturedAttempt?: CapturedPendingAuthRefreshTarget | null
+    previousIdentity?: AuthRefreshIdentity | null
+    replacementStartedAt?: number
+    verifiedPersistedReplacement?: boolean
+  },
 ): boolean {
   let cleared = false
   const state = readPendingAuthRefreshStorageState()
+  const replacementStartedAt = options?.replacementStartedAt ?? Date.now()
+  let capturedAttempt = options?.capturedAttempt ?? null
+
   if (state.status === 'corrupted') {
-    try {
-      window.localStorage.removeItem(PENDING_AUTH_REFRESH_KEY)
-      cleared = true
-    } catch {
-      cleared = false
+    const currentPersisted = readCurrentPersistedAuthIdentitySafe()
+    if (
+      options?.verifiedPersistedReplacement
+      && currentPersisted
+      && matchesIdentity(currentPersisted, replacementIdentity)
+    ) {
+      try {
+        window.localStorage.removeItem(PENDING_AUTH_REFRESH_KEY)
+        cleared = true
+      } catch {
+        cleared = false
+      }
     }
   } else if (state.status === 'valid' && !matchesIdentity(state.marker, replacementIdentity)) {
-    cleared = clearPendingAuthRefreshIfOwned(state.marker)
+    const matchesCaptured = !capturedAttempt || (
+      capturedAttempt.attemptId === state.marker.attemptId
+      && capturedAttempt.userId === state.marker.userId
+      && capturedAttempt.sessionId === state.marker.sessionId
+    )
+    if (matchesCaptured) {
+      capturedAttempt = {
+        userId: state.marker.userId,
+        sessionId: state.marker.sessionId,
+        attemptId: state.marker.attemptId,
+      }
+      cleared = clearPendingAuthRefreshIfOwned(state.marker, { skipIndexedDb: true })
+    }
   }
 
-  void clearIndexedDbClaimsForReplacedIdentity(replacementIdentity)
+  void clearIndexedDbClaimForCapturedReplacement(replacementIdentity, {
+    capturedAttempt,
+    previousIdentity: options?.previousIdentity ?? null,
+    replacementStartedAt,
+  })
   return cleared
 }
 
 /**
  * Clears the pending/uncertain refresh marker belonging to a session that was
- * explicitly terminated on the server (logout or password change). Never clears
- * a marker belonging to a different session.
+ * explicitly terminated on the server (logout or password change). Uses exact
+ * attempt-level CAS when a local marker exists and never clears another session.
  */
 export function clearPendingAuthRefreshForSession(
   terminatedIdentity: AuthRefreshIdentity,
 ): boolean {
   let cleared = false
+  const terminatedAt = Date.now()
+  let capturedAttempt: CapturedPendingAuthRefreshTarget | null = null
   const state = readPendingAuthRefreshStorageState()
   if (state.status === 'valid' && matchesIdentity(state.marker, terminatedIdentity)) {
-    cleared = clearPendingAuthRefreshIfOwned(state.marker)
+    capturedAttempt = {
+      userId: state.marker.userId,
+      sessionId: state.marker.sessionId,
+      attemptId: state.marker.attemptId,
+    }
+    cleared = clearPendingAuthRefreshIfOwned(state.marker, { skipIndexedDb: true })
   }
 
-  void clearIndexedDbClaimForSession(terminatedIdentity)
+  void clearIndexedDbClaimForTerminatedSession(terminatedIdentity, capturedAttempt, terminatedAt)
   return cleared
 }
 

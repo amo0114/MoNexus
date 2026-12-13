@@ -170,4 +170,68 @@ describe('NotificationRealtimeBridge exact-ID boundary & foreground resume', () 
     unsub()
     unmount()
   })
+
+  it('unpauses stream visibility after a transient 429 on foreground resume so a subsequent token update reconnects', async () => {
+    const expiredToken = createToken(101, 'session-429-wake', -10)
+    const recoveredToken = createToken(101, 'session-429-wake', 300)
+    const epoch = useAuthStore.getState().beginIdentityTransition()
+    useAuthStore.getState().login(
+      { id: 101, email: 'bridge429@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+      expiredToken,
+      epoch,
+      beginPendingAuthSessionCommit(expiredToken),
+    )
+    const ctx = getAuthSessionContext(useAuthStore.getState())!
+
+    useAppStore.setState({
+      registry: {
+        capabilities: { notificationRealtime: true },
+      } as never,
+    })
+
+    let fetchCount = 0
+    const fetchMock = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      fetchCount += 1
+      if (fetchCount === 1) return new Response(null, { status: 401 })
+      const headers = (init?.headers as Record<string, string>) ?? {}
+      expect(headers.Authorization).toBe(`Bearer ${recoveredToken}`)
+      return new Response('event: stream.ready\ndata: {}\n\n', {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      })
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const rateLimited = Object.assign(new Error('429'), { isAxiosError: true, response: { status: 429 } })
+    mockRefreshAccessToken.mockRejectedValueOnce(rateLimited)
+
+    visibility = 'hidden'
+    const { unmount } = render(
+      createElement(MemoryRouter, null, createElement(NotificationRealtimeBridge)),
+    )
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Return to foreground: refresh hits transient 429 -> bridge unpauses stream without blind reconnect.
+    visibility = 'visible'
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mockRefreshAccessToken).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Later REST request succeeds and updates authStore token -> stream reconnects immediately!
+    await act(async () => {
+      useAuthStore.getState().setAccessTokenForSession(recoveredToken, ctx, 'attempt-after-429')
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    unmount()
+  })
 })

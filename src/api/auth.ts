@@ -12,7 +12,6 @@ import {
   type PendingAuthSessionCommit,
 } from '../auth/pendingAuthSession'
 import {
-  clearPendingAuthRefreshForReplacedIdentity,
   clearPendingAuthRefreshForSession,
 } from '../auth/pendingAuthRefresh'
 import {
@@ -129,7 +128,6 @@ export async function loginWithPassword(
       const commitProof = beginPendingAuthSessionCommit(data.accessToken)
       broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
       await onAuthenticated(data.accessToken, commitProof)
-      clearPendingAuthRefreshForReplacedIdentity({ userId: identity.userId, sessionId: identity.sessionId })
     }
     return data
   })
@@ -171,7 +169,6 @@ export async function registerAccount(payload: {
     const commitProof = beginPendingAuthSessionCommit(data.accessToken)
     broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
     await onAuthenticated(data.accessToken, commitProof)
-    clearPendingAuthRefreshForReplacedIdentity({ userId: identity.userId, sessionId: identity.sessionId })
     return data
   })
 }
@@ -229,7 +226,6 @@ export async function verifyMfaLogin(payload: {
     const commitProof = beginPendingAuthSessionCommit(data.accessToken)
     broadcastAuthSessionChange({ userId: identity.userId, sessionId: identity.sessionId })
     await onAuthenticated(data, commitProof)
-    clearPendingAuthRefreshForReplacedIdentity({ userId: identity.userId, sessionId: identity.sessionId })
     return data
   })
 }
@@ -246,7 +242,6 @@ export async function finalizePendingAuthSession(
       throw new AuthSessionChangedError()
     }
     await onAuthenticated(accessToken, commitProof)
-    clearPendingAuthRefreshForReplacedIdentity({ userId: commitProof.userId, sessionId: commitProof.sessionId })
   })
 }
 

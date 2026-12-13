@@ -27,6 +27,7 @@ import {
   type RealtimeNotificationData,
 } from '../realtime/notificationInvalidation.js'
 import { getExactIdLru, getInvalidationScheduler, resetRealtimeRuntime } from '../realtime/runtime.js'
+import { isAuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 import {
   getAuthSessionContext,
   hasUnexpiredAccessToken,
@@ -178,9 +179,22 @@ export function NotificationRealtimeBridge(): null {
         if (!hasUnexpiredAccessToken(activeToken)) {
           try {
             activeToken = await refreshAccessToken(activeToken, requestContext)
-          } catch {
-            // Do not fan out expired-token REST calls when refresh is uncertain,
-            // terminal, or failed; keep existing session semantics intact.
+          } catch (error) {
+            // Keep stream visibility accurate after transient failures (e.g. 429)
+            // so a subsequent REST refresh can reconnect the stream without
+            // fanning out expired-token calls right now.
+            if (
+              mountedRef.current
+              && isDocumentVisible()
+              && realtimeEnabledRef.current === true
+              && matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
+            ) {
+              if (isAuthRefreshUncertainError(error)) {
+                streamRef.current?.markRefreshUncertain()
+              } else {
+                streamRef.current?.setVisible(true, undefined, { allowReconnect: false })
+              }
+            }
             return
           }
           if (
