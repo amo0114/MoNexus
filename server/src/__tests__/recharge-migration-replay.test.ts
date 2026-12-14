@@ -38,6 +38,12 @@ const BAN_APPEAL_MIGRATIONS = [
   '20261201120000_support_ban_appeals',
   '20261201120100_support_ticket_account_ban_unique',
 ] as const
+// Dual-bucket check-in migrations alter PointLot/WalletOperation/WalletAllocation from WALLET_FINANCE_MIGRATION.
+const CHECKIN_BUCKET_MIGRATIONS = [
+  '20261214180000_checkin_points_bucket',
+  '20261214180100_point_lot_user_bucket_expiry_idx',
+  '20261214180200_point_lot_checkin_expiry_scan_idx',
+] as const
 const NEW_MIGRATIONS = [
   FOUNDATION_MIGRATION,
   ADMIN_SANDBOX_MIGRATION,
@@ -50,6 +56,7 @@ const NEW_MIGRATIONS = [
   GOVERNANCE_MIGRATION,
   ...RUNTIME_MIGRATIONS,
   ...BAN_APPEAL_MIGRATIONS,
+  ...CHECKIN_BUCKET_MIGRATIONS,
 ] as const
 const SERVER_ROOT = path.resolve(__dirname, '../..')
 const created: string[] = []
@@ -182,6 +189,9 @@ describe('recharge foundation migration replay', () => {
     expect(upgraded.stdout + upgraded.stderr).toMatch(new RegExp(RECOVERY_CREDIT_INDEX_MIGRATION))
     expect(upgraded.stdout + upgraded.stderr).toMatch(new RegExp(WALLET_FINANCE_MIGRATION))
     expect(upgraded.stdout + upgraded.stderr).toMatch(new RegExp(GOVERNANCE_MIGRATION))
+    for (const migration of CHECKIN_BUCKET_MIGRATIONS) {
+      expect(upgraded.stdout + upgraded.stderr).toMatch(new RegExp(migration))
+    }
 
     const client = new Client({ connectionString: dbUrl(UPGRADE_DB) })
     await client.connect()
