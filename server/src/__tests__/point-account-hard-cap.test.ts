@@ -309,8 +309,18 @@ describe('PointAccount hard-cap mutations', () => {
     })
     expect(await snapshot(poor.id)).toMatchObject({ balance: 5, frozenBalance: 0 })
 
-    await expect(adjustUserPoints(admin.id, poor.id, 'add', 3, 'ok add', 'k3')).resolves.toEqual({ newBalance: 8 })
-    await expect(adjustUserPoints(admin.id, poor.id, 'deduct', 2, 'ok deduct', 'k4')).resolves.toEqual({ newBalance: 6 })
+    await expect(adjustUserPoints(admin.id, poor.id, 'add', 3, 'ok add', 'k3')).resolves.toEqual({
+      newBalance: 8,
+      generalBalance: 8,
+      checkinBalance: 0,
+      bucket: 'general',
+    })
+    await expect(adjustUserPoints(admin.id, poor.id, 'deduct', 2, 'ok deduct', 'k4')).resolves.toEqual({
+      newBalance: 6,
+      generalBalance: 6,
+      checkinBalance: 0,
+      bucket: 'general',
+    })
   })
 
   it('fails promotion refund at the cap and still charges a normal debit', async () => {
