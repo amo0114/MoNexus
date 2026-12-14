@@ -4,7 +4,8 @@
 - 方案评审线程: `mcp:launch:03a6d27e689f1c14814cf315e718daadcc9715950f223cc388e9fe30fc9caf27`（Astra 已认可修订后实施方案）
 - 审查记录: 独立 Astra Review 线程 `thread:delegated-task:command%3Amcp%3Aebd2e228-854e-41da-962b-2c18d8dfc2af%3Adelegate-task%3Acheckin-points-bucket-review-r1-d118a69f`
   - Round 1 @ `d118a69f`：`REQUEST_CHANGES`（2 P0 / 7 P1 / 5 P2 / 1 P3）→ 修复于 `83c1b647`
-  - Round 2 @ `83c1b647`：关闭 13/15，返回 `REQUEST_CHANGES`（2 P0 / 2 P1 / 4 P2）→ 全部 8 项修复于本提交，进入 Round 3 终审
+  - Round 2 @ `83c1b647`：关闭 13/15，返回 `REQUEST_CHANGES`（2 P0 / 2 P1 / 4 P2）→ 修复于 `1697732c`
+  - Round 3 @ `1697732c`：**`APPROVE`**（0 P0 / 0 P1 / 0 P2 / 0 P3；全部 Round 1/2 发现关闭，独立复核通过）
 - 写入负责人: Antigravity (gemini-4-neon, qiuqiuren 接续)（更新时间 2026-12-14）
 - 分支 / worktree: `feat/checkin-points-bucket` / `/root/projects/MoNexus-new`
 - Base: `origin/develop@84185493`；待审查提交基线：本提交（Stage 1–7 全部已提交）
@@ -49,7 +50,7 @@
   - **P2-04**: 对齐 `GET /api/points/wallet` 前后端 `WalletBreakdown` DTO（含 `totalBalance`、`expiringSoonCheckinPoints`、`nextCheckinExpiresAt`、`checkinLots[].frozenPoints`）并补真实 HTTP 契约测试。
   - **P2-05**: `admin/service.ts` 看板 `checkinSubsidy` 关联 `Order.checkinPointsUsed > 0`，与规格报表口径 100% 一致，不受存量迁移影响。
   - **P3-01**: 修订《积分规则》v2.0 封禁措辞与当前封禁实现对齐（保留 v1.0 原文哈希不变），并在最终汇报中请 Owner 确认永久封禁政策。
-- **Stage 8 Round 2 审查修复（本提交）**: 完整关闭 Astra Round 2 全部 2 项 P0、2 项 P1、4 项 P2：
+- **Stage 8 Round 2 审查修复 (`1697732c`)**: 完整关闭 Astra Round 2 全部 2 项 P0、2 项 P1、4 项 P2：
   - **P0-R2-01**: `auditCheckinPointsSplit.ts` 将所有关联 `RechargeCredit.pointLogId` 的日志（含已冲正、沙箱充值）优先归类为 `recharge_linked` 去重并从 `KNOWN_GENERAL_PREFIXES` 移除 `'充值'`，杜绝真实充值双计与已退款充值被错误重计；补实库 `RechargeCredit` / `RechargeReversal` / `adminSandbox` 回归测试。
   - **P0-R2-02**: `20261214180000_checkin_points_bucket` 的 `"PointAccount"` 投影保护触发器在 `balance` 与 `frozenBalance` 两条回退分支均强制要求 `OLD."checkinBalance" = 0 AND OLD."checkinFrozen" = 0 AND NOT EXISTS (SELECT 1 FROM "PointLot" WHERE "userId" = NEW."userId" AND "bucket" = 'checkin')`，阻断冻结全额签到分或已花光签到分账户被旧写入者静默改写；同步更新契约 §4 并补全 4 场景触发器测试。
   - **P1-R2-01**: `reclassifyCheckinLotInTx` 新增 `expectedReclassifiedPoints` 校验并纳入摘要；`migrateCheckinPointsSplit.ts` 精确迁桶使用单调代际幂等键 `checkin-lot-bucket:${lotId}:r${priorReclassifiedPoints}`，历史退款回流至已迁移签到批次时不再被旧 key 吞成 replay 或阻塞 `--limit`；补全回流 + `--limit=1` 推进回归测试。
@@ -79,8 +80,8 @@
 | `npm run check:migrations && npm run check:architecture && npm run test:architecture && npm run build` | 0 (2 + 22 tests) | 含新增 `PointAccount` 投影保护触发器与 `WalletOperation` 快照列迁移 | Round 1 fixes |
 | 前端定向单测（7 文件，含 `SuccessModal.test.tsx` / `SuccessModal.session.test.tsx` / `PurchaseModal.test.tsx` / `AdminConfigPanel.test.tsx` / `AdminPointLogPanel.test.tsx` / `pointBuckets.test.ts` / `tailwindVarOpacity.test.ts`） | 0 (67/67) | 验证 P2-03 与全量前端双桶交互 | Round 1 fixes |
 | 后端 Round 1 修复回归套件（7 文件：`wallet-dual-bucket` 11/11、`checkin-bucket-flows` 9/9、`checkin-points-migration` 3/3、`legal-pages` 24/24、`governance-v1` 15/15、`point-account-hard-cap` 17/17、`migration-safety` 1/1） | 0 (80/80) | 覆盖全部 P0-01..P0-02、P1-01..P1-07、P2-01..P2-05 回归用例 | `83c1b647` |
-| `NODE_OPTIONS=--max-old-space-size=4096 npm --prefix server run build && npm run check:migrations && npm run check:architecture && npm run test:architecture` | 0 (2 + 22 tests) | 后端构建、迁移安全（含收紧触发器）、架构边界与唯一写者校验 | Round 2 fixes |
-| 后端 Round 2 修复回归套件（7 文件：`wallet-dual-bucket` 12/12、`checkin-bucket-flows` 10/10、`checkin-points-migration` 6/6、`legal-pages` 24/24、`governance-v1` 15/15、`point-account-hard-cap` 17/17、`migration-safety` 1/1） | 0 (85/85) | 覆盖全部 Round 2 发现（P0-R2-01..02、P1-R2-01..02、P2-R2-01..04）及 T04 首次并发宽限退款竞态 | Round 2 fixes |
+| `NODE_OPTIONS=--max-old-space-size=4096 npm --prefix server run build && npm run check:migrations && npm run check:architecture && npm run test:architecture` | 0 (2 + 22 tests) | 后端构建、迁移安全（含收紧触发器）、架构边界与唯一写者校验 | `1697732c` |
+| 后端 Round 2 修复回归套件（7 文件：`wallet-dual-bucket` 12/12、`checkin-bucket-flows` 10/10、`checkin-points-migration` 6/6、`legal-pages` 24/24、`governance-v1` 15/15、`point-account-hard-cap` 17/17、`migration-safety` 1/1） | 0 (85/85) | 覆盖全部 Round 2 发现（P0-R2-01..02、P1-R2-01..02、P2-R2-01..04）及 T04 首次并发宽限退款竞态 | `1697732c` |
 | 全量前端单测 (`npm test`) 与 25 组后端核心回归套件（见上一提交 `d118a69f` 记录） | 0 (2473 FE + 299 BE) | 全量前端与 25 组后端基线回归 | `76119ddb` / `d118a69f` |
 
 ## 未运行 / 无法验证
@@ -89,4 +90,8 @@
 - 生产环境存量数据盘点与迁移：按任务要求不执行生产操作。
 
 ## 下一步
-- 提交 Round 2 审查修复并复用同一独立 Astra Review 线程完成 Round 3 终审，确认 `APPROVE` 后推送分支并开 PR 到 `develop`（带 `run-e2e` 标签）。
+- 已完成独立审查 `APPROVE`（`1697732c`），推送 `feat/checkin-points-bucket` 并创建指向 `develop` 的 PR（附 `run-e2e` 标签），等待 `CI OK` 与 Owner 最终合并审批。
+- 审查残余非阻断建议（供后续运维/迭代参考）：
+  1. 过期扫描游标当前为进程内状态，上线后建议关注过期积压指标，必要时持久化游标。
+  2. 存量迁移报告仍建议在维护窗口/写隔离下执行，并可在后续迭代补充 `windowTotalsQuiet=false` 自动回归用例。
+  3. 《积分规则》v2.0 永久封禁积分处置口径待 Owner 最终确认后定稿发布。
