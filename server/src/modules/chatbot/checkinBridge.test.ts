@@ -54,8 +54,11 @@ describe('checkinForBot', () => {
       newRewards: [
         { id: 1, kind: 'streak', milestone: 7, amount: 20, expiresAt: '2027-01-07T15:59:59.999Z' },
       ],
-      message: '今日签到成功，获得 12 纽粒（基础 10 + 会员加成 2），解锁 20 纽粒里程碑奖励（请前往网站领取）；当前通用积分 100 · 纽粒 50',
+      message: '今日签到成功，获得 12 纽粒（基础 10 + 会员加成 2） · 连签 7 天，解锁 20 纽粒里程碑奖励（请前往网站领取）',
     })
+    expect(res.message).not.toContain('通用积分')
+    expect(res.message).not.toContain('100')
+    expect(res.message).not.toContain('50')
   })
 
   it('returns real dual balances, tier, and streak on duplicate check-in instead of zeros', async () => {

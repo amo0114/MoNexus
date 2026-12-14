@@ -64,7 +64,7 @@ export async function checkinForBot(
       expiresAt: r.totalReward > 0 ? r.expiresAt : null,
       streak: r.streak,
       newRewards: r.newRewards,
-      message: `今日签到成功，${rewardPart}${milestonePart}；当前通用积分 ${r.generalBalance} · 纽粒 ${r.checkinBalance}`,
+      message: `今日签到成功，${rewardPart} · 连签 ${r.streak} 天${milestonePart}`,
     }
   } catch (error) {
     if (isAlreadyCheckedInError(error)) {
