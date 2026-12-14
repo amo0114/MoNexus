@@ -83,6 +83,12 @@
 - **独立 Playwright E2E（主套件、`monexus_m3_ish_test`、`monexus_test_notification_realtime`）**：Track 2 未重复运行浏览器 E2E；合并前创建 PR 应携带 `run-e2e` 标签由 CI 全量执行。
 - **生产运维与隐私政策启用步骤**：未修改 `docker-compose.prod.yml`、`nginx.conf`、CI 工作流或线上机配置（受 `AGENTS.md` §4/§5 边界约束）。
 
+### 第六轮独立复核结论与 Owner 书面接受的后续项（`9ff95476`）
+
+- **第六轮独立复核**（`gpt-6.3-astra`，`high` + `priority`）：**0 P0 / 0 P1 / 1 P2 / 0 P3**，第五轮 4 项 P2（`R5-1` ~ `R5-4`）及前序全部 P0/P1/P2 均已关闭，跨轨基础联测与 `server/` 零增量核验通过。
+- **Owner 于 2026-12-14 依据 `docs/agent-workflow.md` §5 书面接受并登记为后续项**：
+  - `[P2] R6-1`（`src/stores/adminCapabilities.ts:190` / `:283` / `:311`）：同身份存在两条旧令牌 A 的并发权限请求，续签至 B 且 B 首次延迟重验遇瞬时失败（429/网络错/401）后，第二条旧 A 请求迟到返回 401 会额外触发一次 B 的 `GET /admin/capabilities`（无明文泄露、无越权、无重复刷新 Cookie）。后续将延迟重验请求序号与有效权限提交序号分离后单独收口。
+
 ## 8. 生产启用前的运维待办（需 Owner 单独确认/授权）
 
 1. **独立加密密钥挂载**：在生产 API 实例通过只读文件挂载独立 32 字节密钥至 `/run/secrets/monexus_auth_network_key_v1`（64 hex、44 字符标准 base64 或 JSON keyring `{ "activeKeyVersion": 1, "keys": { "1": "..." } }`，不得复用任何既有密钥）；未挂载前应用默认关闭原始采集，认证与摘要升级可独立安全上线。
