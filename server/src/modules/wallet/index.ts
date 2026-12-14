@@ -23,8 +23,10 @@ export {
 } from './commands.js'
 export {
   getCheckinExpiryBacklog,
+  resetCheckinExpirySweepCursorForTests,
   runCheckinExpiryBatch,
   type CheckinExpiryBatchResult,
+  type CheckinExpiryFailedUser,
 } from './expiry.js'
 export {
   accountSources,

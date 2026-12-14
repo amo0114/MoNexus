@@ -12,6 +12,7 @@ import {
   refundInTx,
   releaseInTx,
   reserveInTx,
+  resetCheckinExpirySweepCursorForTests,
   runCheckinExpiryBatch,
   spendInTx,
   type WalletContext,
@@ -434,34 +435,71 @@ describe('Wallet dual-bucket accounting, FEFO, expiry & grace invariants', () =>
     ).rejects.toSatisfy((err: unknown) => err instanceof HttpError && err.code === 'IDEMPOTENCY_KEY_REUSED')
   })
 
-  it('P0-02: DB trigger mirrors legacy single-bucket writes when checkin=0 and blocks legacy writes on dual-bucket accounts', async () => {
+  it('P0-02 & P0-R2-02: DB trigger mirrors legacy writes only on never-checkin accounts and blocks legacy writes whenever checkin balance/frozen/lot exists', async () => {
     const user = await createZeroUser('p002-trig')
     await prisma.$transaction(tx =>
       creditInTx(tx, ctx(user.id, 'p002-gen', 'recharge', '1'), { amount: 100, origin: 'recharge', bucket: 'general' }),
     )
 
-    // Simulated old writer updating ONLY `balance` on a general-only account (checkinBalance = 0)
+    // 1. Pure general account (no checkinBalance, no checkinFrozen, no checkin PointLot):
+    //    legacy single-bucket balance & frozenBalance writes mirror cleanly into general*.
     await prisma.$executeRaw`UPDATE "PointAccount" SET "balance" = "balance" + 50 WHERE "userId" = ${user.id}`
     const afterGeneralWrite = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } })
     expect(afterGeneralWrite).toMatchObject({ balance: 150, generalBalance: 150, checkinBalance: 0 })
 
-    // Re-align balance back to 100 before adding check-in points
-    await prisma.$executeRaw`UPDATE "PointAccount" SET "balance" = 100 WHERE "userId" = ${user.id}`
+    await prisma.$executeRaw`UPDATE "PointAccount" SET "frozenBalance" = 20 WHERE "userId" = ${user.id}`
+    const afterGeneralFreeze = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } })
+    expect(afterGeneralFreeze).toMatchObject({ frozenBalance: 20, generalFrozen: 20, checkinFrozen: 0 })
+
+    // Re-align back to 100 / 0 before adding check-in points
+    await prisma.$executeRaw`UPDATE "PointAccount" SET "balance" = 100, "frozenBalance" = 0 WHERE "userId" = ${user.id}`
     await prisma.$transaction(tx =>
       creditInTx(tx, ctx(user.id, 'p002-ck', 'checkin', '1'), { amount: 40, origin: 'reward', bucket: 'checkin' }),
     )
 
-    // Now account is dual-bucket (general=100, checkin=40): legacy write mutating ONLY `balance` MUST fail closed!
+    // 2. Account has checkinBalance > 0: legacy balance & frozenBalance writes MUST fail closed
     await expect(
       prisma.$executeRaw`UPDATE "PointAccount" SET "balance" = "balance" - 10 WHERE "userId" = ${user.id}`,
     ).rejects.toThrow(/bucket balance mismatch|legacy writer/i)
+    await expect(
+      prisma.$executeRaw`UPDATE "PointAccount" SET "frozenBalance" = "frozenBalance" + 10 WHERE "userId" = ${user.id}`,
+    ).rejects.toThrow(/bucket frozen mismatch|legacy writer/i)
+
+    // 3. P0-R2-02: Freeze ALL 40 check-in points (checkinBalance = 0, checkinFrozen = 40):
+    //    legacy write mutating ONLY `balance` MUST STILL fail closed!
+    await prisma.$transaction(tx =>
+      reserveInTx(tx, ctx(user.id, 'p002-ck-res', 'order', 'p002'), {
+        amount: 40,
+        split: { checkin: 40, general: 0 },
+      }),
+    )
+    const frozenState = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } })
+    expect(frozenState).toMatchObject({ balance: 100, generalBalance: 100, checkinBalance: 0, frozenBalance: 40, checkinFrozen: 40 })
+    await expect(
+      prisma.$executeRaw`UPDATE "PointAccount" SET "balance" = "balance" + 10 WHERE "userId" = ${user.id}`,
+    ).rejects.toThrow(/bucket balance mismatch|legacy writer/i)
+
+    // 4. P0-R2-02: Capture all 40 check-in points (checkinBalance = 0, checkinFrozen = 0,
+    //    yet historical checkin PointLot exists — old-writer refund scenario):
+    //    legacy write mutating ONLY `balance` or `frozenBalance` MUST STILL fail closed!
+    await prisma.$transaction(tx =>
+      captureInTx(tx, ctx(user.id, 'p002-ck-cap', 'order', 'p002'), { reserveKey: 'p002-ck-res' }),
+    )
+    const zeroCheckinState = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } })
+    expect(zeroCheckinState).toMatchObject({ balance: 100, generalBalance: 100, checkinBalance: 0, frozenBalance: 0, checkinFrozen: 0 })
+    await expect(
+      prisma.$executeRaw`UPDATE "PointAccount" SET "balance" = "balance" + 20 WHERE "userId" = ${user.id}`,
+    ).rejects.toThrow(/bucket balance mismatch|legacy writer/i)
+    await expect(
+      prisma.$executeRaw`UPDATE "PointAccount" SET "frozenBalance" = "frozenBalance" + 10 WHERE "userId" = ${user.id}`,
+    ).rejects.toThrow(/bucket frozen mismatch|legacy writer/i)
 
     const unchanged = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } })
-    expect(unchanged).toMatchObject({ balance: 140, generalBalance: 100, checkinBalance: 40 })
+    expect(unchanged).toMatchObject({ balance: 100, generalBalance: 100, checkinBalance: 0, frozenBalance: 0, checkinFrozen: 0 })
     expect(await findWalletInvariantViolations()).toEqual([])
   })
 
-  it('P1-01 & T04: first-time grace refund replay and mixed concurrent replay return exact bucket totals and snapshots without double-counting', async () => {
+  it('P1-01 & T04: concurrent first-time grace refund AND post-commit replay return exact bucket totals and snapshots without double-counting', async () => {
     const user = await createZeroUser('p101-replay')
     const future = new Date(Date.now() + 60 * 60_000)
 
@@ -484,21 +522,38 @@ describe('Wallet dual-bucket accounting, FEFO, expiry & grace invariants', () =>
       data: { expiresAt: new Date(Date.now() - 10_000) },
     })
 
-    // First-time grace refund of 100 (80 general + 20 expired checkin -> 20 grace lot issued)
-    const first = await prisma.$transaction(tx =>
-      refundInTx(tx, ctx(user.id, 'p101-ord:refund', 'order', '101', '全额退款'), {
-        originalKey: 'p101-ord:spend',
-      }),
-    )
-    expect(first).toMatchObject({
-      amount: 100,
-      generalPoints: 80,
-      checkinPoints: 20,
-      expiredPoints: 0,
-      generalBalance: 100,
-      checkinBalance: 20,
-      replayed: false,
-    })
+    // True concurrent first-time grace refund race on the same key (before any refund has committed!)
+    const firstRace = await Promise.all([
+      prisma.$transaction(tx =>
+        refundInTx(tx, ctx(user.id, 'p101-ord:refund', 'order', '101', '全额退款'), {
+          originalKey: 'p101-ord:spend',
+        }),
+      ),
+      prisma.$transaction(tx =>
+        refundInTx(tx, ctx(user.id, 'p101-ord:refund', 'order', '101', '全额退款'), {
+          originalKey: 'p101-ord:spend',
+        }),
+      ),
+    ])
+    const nonReplayed = firstRace.filter(r => !r.replayed)
+    const replayedInRace = firstRace.filter(r => r.replayed)
+    expect(nonReplayed).toHaveLength(1)
+    expect(replayedInRace).toHaveLength(1)
+    const first = nonReplayed[0]
+    for (const res of firstRace) {
+      expect(res).toMatchObject({
+        operationId: first.operationId,
+        amount: 100,
+        generalPoints: 80,
+        checkinPoints: 20,
+        expiredPoints: 0,
+        generalBalance: 100,
+        checkinBalance: 20,
+      })
+    }
+    const graceLots = await prisma.pointLot.findMany({ where: { userId: user.id, graceApplied: true } })
+    expect(graceLots).toHaveLength(1)
+    expect(graceLots[0].availablePoints).toBe(20)
 
     // Spend 15 general later so live balances diverge from refund-time snapshot
     await prisma.$transaction(tx =>
@@ -536,7 +591,8 @@ describe('Wallet dual-bucket accounting, FEFO, expiry & grace invariants', () =>
     expect(await findWalletInvariantViolations()).toEqual([])
   })
 
-  it('P1-07: poison account failing inside runCheckinExpiryBatch is isolated and never blocks higher userIds', async () => {
+  it('P1-07 & P2-R2-04: poison account is isolated with sanitized errorCode/incidentId (no raw error text) and never blocks higher userIds', async () => {
+    resetCheckinExpirySweepCursorForTests()
     const poison = await createZeroUser('p107-poison')
     const healthy = await createZeroUser('p107-healthy')
     expect(poison.id).toBeLessThan(healthy.id)
@@ -559,12 +615,65 @@ describe('Wallet dual-bucket accounting, FEFO, expiry & grace invariants', () =>
 
     const batch = await runCheckinExpiryBatch({ batchSize: 10 })
     expect(batch.failedUsers).toHaveLength(1)
-    expect(batch.failedUsers[0].userId).toBe(poison.id)
+    expect(batch.failedUsers[0]).toEqual({
+      userId: poison.id,
+      errorCode: expect.stringMatching(/^[A-Z0-9_]+$/),
+      incidentId: expect.any(String),
+    })
+    // P2-R2-04: never expose raw Error.message / SQL text in failedUsers
+    expect('error' in batch.failedUsers[0]).toBe(false)
     expect(batch.usersProcessed).toBe(1)
     expect(batch.lotsExpired).toBe(1)
     expect(batch.pointsExpired).toBe(30)
 
     const healthyAcct = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: healthy.id } })
     expect(healthyAcct).toMatchObject({ balance: 0, checkinBalance: 0 })
+  })
+
+  it('P2-R2-01: resumable cross-tick cursor advances past >maxScanned persistent poison accounts without starving healthy users', async () => {
+    resetCheckinExpirySweepCursorForTests()
+    const u1 = await createZeroUser('p2r2-poison-1')
+    const u2 = await createZeroUser('p2r2-poison-2')
+    const u3 = await createZeroUser('p2r2-poison-3')
+    const u4 = await createZeroUser('p2r2-healthy-4')
+    expect(u1.id).toBeLessThan(u2.id)
+    expect(u2.id).toBeLessThan(u3.id)
+    expect(u3.id).toBeLessThan(u4.id)
+
+    const future = new Date(Date.now() + 60 * 60_000)
+    await prisma.$transaction(async tx => {
+      for (const [idx, u] of [u1, u2, u3].entries()) {
+        await creditInTx(tx, ctx(u.id, `p2r2-p-${idx}`, 'checkin', idx), { amount: 50, origin: 'reward', bucket: 'checkin', expiresAt: future })
+      }
+      await creditInTx(tx, ctx(u4.id, 'p2r2-h-4', 'checkin', '4'), { amount: 35, origin: 'reward', bucket: 'checkin', expiresAt: future })
+    })
+
+    // Corrupt u1..u3 so they fail persistently; expire all 4 users
+    await prisma.pointLot.updateMany({
+      where: { userId: { in: [u1.id, u2.id, u3.id] }, bucket: 'checkin' },
+      data: { issuedPoints: 100, availablePoints: 100, expiresAt: new Date(Date.now() - 10_000) },
+    })
+    await prisma.pointLot.updateMany({
+      where: { userId: u4.id, bucket: 'checkin' },
+      data: { expiresAt: new Date(Date.now() - 10_000) },
+    })
+
+    // Tick 1 with batchSize=1 (maxScanned=3): hits u1..u3 poisons and persists cursor at u3.id
+    const tick1 = await runCheckinExpiryBatch({ batchSize: 1 })
+    expect(tick1.usersProcessed).toBe(0)
+    expect(tick1.failedUsers.map(f => f.userId)).toEqual([u1.id, u2.id, u3.id])
+    expect(tick1.nextCursorUserId).toBe(u3.id)
+    expect(tick1.hasMore).toBe(true)
+
+    // Tick 2 resumes after u3.id and settles u4 immediately (no starvation!)
+    const tick2 = await runCheckinExpiryBatch({ batchSize: 1 })
+    expect(tick2.usersProcessed).toBe(1)
+    expect(tick2.lotsExpired).toBe(1)
+    expect(tick2.pointsExpired).toBe(35)
+    expect(tick2.failedUsers).toEqual([])
+    expect(tick2.nextCursorUserId).toBe(0) // wrapped cleanly at tail
+
+    const u4Acct = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: u4.id } })
+    expect(u4Acct).toMatchObject({ balance: 0, checkinBalance: 0 })
   })
 })

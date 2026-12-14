@@ -473,9 +473,10 @@ export async function getAccountSummary(userId: number) {
 }
 
 export async function getWalletBreakdown(userId: number) {
+  const now = new Date()
   const [summary, checkinLots, checkinDeductMaxBps, checkinPointsTtlDays] = await Promise.all([
-    getEffectiveWalletSummary(prisma, userId),
-    listActiveCheckinLots(prisma, userId),
+    getEffectiveWalletSummary(prisma, userId, now),
+    listActiveCheckinLots(prisma, userId, now),
     resolveCheckinDeductCapBps(prisma),
     getSystemConfigValue('checkinPointsTtlDays'),
   ])

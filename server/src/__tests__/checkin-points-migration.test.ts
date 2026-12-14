@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { randomUUID } from 'node:crypto'
 import { prisma } from '../lib/prisma.js'
+import { businessDateString } from '../lib/businessTime.js'
 import {
   captureInTx,
   creditInTx,
@@ -11,8 +13,9 @@ import {
 } from '../modules/wallet/index.js'
 import {
   buildCheckinPointsSplitAudit,
-  classifyPreWalletInLogReason,
+  classifyPreWalletInLog,
   formatAuditReportMarkdown,
+  type PreWalletLogEvidence,
 } from '../scripts/auditCheckinPointsSplit.js'
 import {
   parseMigrationCliArgs,
@@ -24,6 +27,202 @@ let seq = 0
 function nextEmail(tag: string) {
   seq += 1
   return `${tag}-${seq}@migration.test`
+}
+
+function emptyEvidence(overrides: Partial<PreWalletLogEvidence> = {}): PreWalletLogEvidence {
+  return {
+    rechargePointLogIds: overrides.rechargePointLogIds ?? new Set<number>(),
+    preInitDailyDates: overrides.preInitDailyDates ?? new Set<string>(),
+    preInitClaimedRewardsByLogId: overrides.preInitClaimedRewardsByLogId ?? new Map(),
+    preInitUnlinkedClaimedRewards: overrides.preInitUnlinkedClaimedRewards ?? [],
+  }
+}
+
+async function seedPricePolicy() {
+  return prisma.rechargePricePolicy.create({
+    data: {
+      code: `rp-mig-${randomUUID()}`,
+      version: 1,
+      currency: 'CNY',
+      currencyScale: 2,
+      pointsNumerator: 1n,
+      pointsDenominator: 1n,
+      roundingMode: 'HALF_EVEN',
+      minAmountMinor: 100n,
+      maxAmountMinor: 100_000n,
+      amountStepMinor: 100n,
+      dailyLimitMinor: 200_000n,
+      monthlyLimitMinor: 1_000_000n,
+      limitTimeZone: 'Asia/Shanghai',
+      status: 'active',
+      effectiveAt: new Date(),
+    },
+  })
+}
+
+async function seedLegacyRechargeCredit(opts: {
+  userId: number
+  policyId: string
+  points: number
+  createdAt: Date
+  adminSandbox?: boolean
+  withReversal?: boolean
+}) {
+  const orderId = randomUUID()
+  const quoteId = randomUUID()
+  const intentId = randomUUID()
+  const attemptId = randomUUID()
+  const creditId = randomUUID()
+  const pts = BigInt(opts.points)
+
+  await prisma.rechargeQuote.create({
+    data: {
+      id: quoteId,
+      userId: opts.userId,
+      pricePolicyId: opts.policyId,
+      currency: 'CNY',
+      amountMinor: pts,
+      basePoints: pts,
+      bonusPoints: 0n,
+      totalPoints: pts,
+      amountSource: 'custom',
+      provider: 'simulator',
+      paymentMethod: 'redirect',
+      providerAccountKey: 'default',
+      capabilityVersion: 'v1',
+      capabilityDigest: 'test',
+      effectiveMinAmountMinor: 100n,
+      effectiveMaxAmountMinor: 100_000n,
+      expiresAt: new Date(Date.now() + 3600_000),
+    },
+  })
+
+  await prisma.rechargeOrder.create({
+    data: {
+      id: orderId,
+      userId: opts.userId,
+      quoteId,
+      pricePolicyId: opts.policyId,
+      pricePolicyCode: 'rp-mig-test',
+      pricePolicyVersion: 1,
+      currency: 'CNY',
+      currencyScale: 2,
+      amountMinor: pts,
+      basePoints: pts,
+      bonusPoints: 0n,
+      totalPoints: pts,
+      amountSource: 'custom',
+      adminSandbox: opts.adminSandbox ?? false,
+      provider: 'simulator',
+      paymentMethod: 'redirect',
+      providerAccountKey: 'default',
+      capabilityVersion: 'v1',
+      capabilityDigest: 'test',
+      effectiveMinAmountMinor: 100n,
+      effectiveMaxAmountMinor: 100_000n,
+      disclosureVersion: 'v1',
+      pointsNumerator: 1n,
+      pointsDenominator: 1n,
+      roundingMode: 'HALF_EVEN',
+      status: opts.withReversal ? 'refunded' : 'credited',
+      creditedAt: opts.createdAt,
+      expiresAt: new Date(Date.now() + 3600_000),
+    },
+  })
+
+  await prisma.paymentIntent.create({
+    data: {
+      id: intentId,
+      rechargeOrderId: orderId,
+      status: 'succeeded',
+      currency: 'CNY',
+      amountMinor: pts,
+      expiresAt: new Date(Date.now() + 3600_000),
+    },
+  })
+
+  const creditLog = await prisma.pointLog.create({
+    data: {
+      userId: opts.userId,
+      type: 'in',
+      amount: opts.points,
+      balanceAfter: opts.points,
+      reason: opts.adminSandbox ? '管理员沙箱充值入账' : '充值入账',
+      createdAt: opts.createdAt,
+    },
+  })
+
+  await prisma.rechargeCredit.create({
+    data: {
+      id: creditId,
+      rechargeOrderId: orderId,
+      paymentIntentId: intentId,
+      userId: opts.userId,
+      points: pts,
+      adminSandbox: opts.adminSandbox ?? false,
+      balanceBefore: 0,
+      balanceAfter: opts.points,
+      businessEventKey: `mig-test:credit:${randomUUID()}`,
+      pointLogId: creditLog.id,
+      createdAt: opts.createdAt,
+      reversedAt: opts.withReversal ? opts.createdAt : null,
+    },
+  })
+
+  if (opts.withReversal) {
+    await prisma.paymentAttempt.create({
+      data: {
+        id: attemptId,
+        paymentIntentId: intentId,
+        provider: 'simulator',
+        providerAccountKey: 'default',
+        method: 'redirect',
+        status: 'succeeded',
+        requestIdempotencyKey: randomUUID(),
+        actionType: 'redirect',
+        expectedProviderAmountMinor: pts,
+      },
+    })
+    const refundId = randomUUID()
+    await prisma.rechargeRefund.create({
+      data: {
+        id: refundId,
+        rechargeOrderId: orderId,
+        paymentAttemptId: attemptId,
+        requestIdempotencyKey: randomUUID(),
+        amountMinor: pts,
+        pointsToReverse: pts,
+        status: 'succeeded',
+        reasonCode: 'user_requested',
+        createdByUserId: opts.userId,
+        createdAt: opts.createdAt,
+        updatedAt: opts.createdAt,
+      },
+    })
+    const revLog = await prisma.pointLog.create({
+      data: {
+        userId: opts.userId,
+        type: 'out',
+        amount: -opts.points,
+        balanceAfter: 0,
+        reason: '充值退款',
+        createdAt: opts.createdAt,
+      },
+    })
+    await prisma.rechargeReversal.create({
+      data: {
+        rechargeRefundId: refundId,
+        rechargeCreditId: creditId,
+        userId: opts.userId,
+        points: pts,
+        balanceBefore: opts.points,
+        balanceAfter: 0,
+        businessEventKey: `mig-test:reversal:${randomUUID()}`,
+        pointLogId: revLog.id,
+        createdAt: opts.createdAt,
+      },
+    })
+  }
 }
 
 async function initLegacyUser(tag: string, balance: number, frozenBalance = 0) {
@@ -60,23 +259,93 @@ async function triggerLegacyInit(userId: number) {
   )
 }
 
-describe('Stock check-in points audit & idempotent migration (T10, T11, P0-01, P1-02, P1-06, P2-02)', () => {
-  it('P0-01 & P2-02: classifies admin free-text with check-in keywords as general and validates CLI args strictly', () => {
-    // Admin adjustment mentioning check-in keywords MUST stay general even when user has checkin records
-    expect(classifyPreWalletInLogReason('后台调整: 签到活动补偿', { checkinRecordCount: 0, claimedCheckinRewardCount: 0 })).toBe('general')
-    expect(classifyPreWalletInLogReason('后台调整: 连签 7 天补发', { checkinRecordCount: 10, claimedCheckinRewardCount: 2 })).toBe('general')
-    expect(classifyPreWalletInLogReason('邀请签到活动奖励', { checkinRecordCount: 5, claimedCheckinRewardCount: 0 })).toBe('general')
-    expect(classifyPreWalletInLogReason('新用户注册奖励', { checkinRecordCount: 5, claimedCheckinRewardCount: 0 })).toBe('general')
+describe('Stock check-in points audit & idempotent migration (T10, T11, P0-01, P0-R2-01, P1-02, P1-06, P1-R2-01..02, P2-02, P2-R2-03)', () => {
+  it('P0-01, P0-R2-01, P1-R2-02 & P2-02: classifies recharge-linked, admin-keyword, exact-day daily, and reward-backed logs strictly and validates CLI args', () => {
+    const dayDate = new Date('2026-10-15T04:00:00.000Z') // 2026-10-15 12:00 Asia/Shanghai
+    const dayStr = businessDateString(dayDate)
 
-    // Exact system templates require DB check-in evidence
-    expect(classifyPreWalletInLogReason('每日打卡签到', { checkinRecordCount: 0, claimedCheckinRewardCount: 0 })).toBe('unknown')
-    expect(classifyPreWalletInLogReason('每日打卡签到', { checkinRecordCount: 1, claimedCheckinRewardCount: 0 })).toBe('checkin')
-    expect(classifyPreWalletInLogReason('每日打卡签到 (tier:gold +5)', { checkinRecordCount: 3, claimedCheckinRewardCount: 0 })).toBe('checkin')
-    expect(classifyPreWalletInLogReason('连签 7 天奖励', { checkinRecordCount: 7, claimedCheckinRewardCount: 1 })).toBe('checkin')
-    expect(classifyPreWalletInLogReason('2026-10 月度全勤奖励', { checkinRecordCount: 31, claimedCheckinRewardCount: 1 })).toBe('checkin')
+    // P0-R2-01: Any RechargeCredit-linked PointLog (including sandbox/admin-prefixed) is deduplicated as recharge_linked
+    expect(
+      classifyPreWalletInLog(
+        { id: 10, amount: 100, reason: '充值入账', createdAt: dayDate },
+        emptyEvidence({ rechargePointLogIds: new Set([10]) }),
+      ),
+    ).toBe('recharge_linked')
+    expect(
+      classifyPreWalletInLog(
+        { id: 11, amount: 100, reason: '管理员沙箱充值入账', createdAt: dayDate },
+        emptyEvidence({ rechargePointLogIds: new Set([11]) }),
+      ),
+    ).toBe('recharge_linked')
+
+    // Admin adjustment mentioning check-in keywords MUST stay general even with matching check-in evidence
+    expect(
+      classifyPreWalletInLog(
+        { id: 1, amount: 100, reason: '后台调整: 签到活动补偿', createdAt: dayDate },
+        emptyEvidence({ preInitDailyDates: new Set([dayStr]) }),
+      ),
+    ).toBe('general')
+    expect(
+      classifyPreWalletInLog(
+        { id: 2, amount: 50, reason: '后台调整: 连签 7 天补发', createdAt: dayDate },
+        emptyEvidence({ preInitDailyDates: new Set([dayStr]) }),
+      ),
+    ).toBe('general')
+    expect(
+      classifyPreWalletInLog(
+        { id: 3, amount: 30, reason: '邀请签到活动奖励', createdAt: dayDate },
+        emptyEvidence({ preInitDailyDates: new Set([dayStr]) }),
+      ),
+    ).toBe('general')
+    expect(
+      classifyPreWalletInLog(
+        { id: 4, amount: 20, reason: '新用户注册奖励', createdAt: dayDate },
+        emptyEvidence({ preInitDailyDates: new Set([dayStr]) }),
+      ),
+    ).toBe('general')
+
+    // Exact daily templates require matching pre-init Shanghai day and consume it once
+    const dailyEv = emptyEvidence({ preInitDailyDates: new Set([dayStr]) })
+    expect(classifyPreWalletInLog({ id: 20, amount: 10, reason: '每日打卡签到', createdAt: dayDate }, emptyEvidence())).toBe('unknown')
+    expect(classifyPreWalletInLog({ id: 21, amount: 10, reason: '每日打卡签到', createdAt: dayDate }, dailyEv)).toBe('checkin')
+    // Second daily log on the SAME day cannot reuse the already-consumed CheckinRecord
+    expect(classifyPreWalletInLog({ id: 22, amount: 10, reason: '每日打卡签到 (tier:gold +5)', createdAt: dayDate }, dailyEv)).toBe('unknown')
+
+    // P1-R2-02: Bare CheckinRecord NEVER corroborates streak/monthly reward logs
+    expect(
+      classifyPreWalletInLog(
+        { id: 30, amount: 50, reason: '连签 7 天奖励', createdAt: dayDate },
+        emptyEvidence({ preInitDailyDates: new Set([dayStr]) }),
+      ),
+    ).toBe('unknown')
+    expect(
+      classifyPreWalletInLog(
+        { id: 31, amount: 100, reason: '2026-10 月度全勤奖励', createdAt: dayDate },
+        emptyEvidence({ preInitDailyDates: new Set([dayStr]) }),
+      ),
+    ).toBe('unknown')
+
+    // Linked or unlinked pre-init claimed CheckinReward corroborates exact streak/monthly reward once
+    const linkedEv = emptyEvidence({
+      preInitClaimedRewardsByLogId: new Map([
+        [32, { id: 1, kind: 'streak', milestone: 7, periodKey: '2026-10-09', amount: 50, pointLogId: 32 }],
+      ]),
+      preInitUnlinkedClaimedRewards: [
+        { id: 2, kind: 'monthly', milestone: 31, periodKey: '2026-10', amount: 100, pointLogId: null },
+      ],
+    })
+    expect(classifyPreWalletInLog({ id: 32, amount: 50, reason: '连签 7 天奖励', createdAt: dayDate }, linkedEv)).toBe('checkin')
+    expect(classifyPreWalletInLog({ id: 33, amount: 100, reason: '2026-10 月度全勤奖励', createdAt: dayDate }, linkedEv)).toBe('checkin')
+    // Duplicate unlinked monthly log has no remaining reward evidence -> unknown
+    expect(classifyPreWalletInLog({ id: 34, amount: 100, reason: '2026-10 月度全勤奖励', createdAt: dayDate }, linkedEv)).toBe('unknown')
 
     // Free text without known prefix is unknown -> conservatively retained in general
-    expect(classifyPreWalletInLogReason('运营活动赠送签到券', { checkinRecordCount: 5, claimedCheckinRewardCount: 1 })).toBe('unknown')
+    expect(
+      classifyPreWalletInLog(
+        { id: 40, amount: 25, reason: '运营活动赠送签到券', createdAt: dayDate },
+        emptyEvidence({ preInitDailyDates: new Set([dayStr]) }),
+      ),
+    ).toBe('unknown')
 
     // P2-02 CLI parser rejects mutually exclusive or malformed arguments
     expect(parseMigrationCliArgs([])).toEqual({ dryRun: true })
@@ -94,6 +363,7 @@ describe('Stock check-in points audit & idempotent migration (T10, T11, P0-01, P
 
   it('audits exact, estimated, admin-keyword, frozen-checkin, unproven, and legacy_refund accounts accurately and executes idempotently (T10, T11, P0-01, P1-02, P2-02)', async () => {
     const past = new Date(Date.now() - 60_000)
+    const pastDay = businessDateString(past)
 
     // User 1: Post-2026-11-10 unfrozen check-in lot that defaulted to bucket='general'
     const { user: uExact } = await createTestUser(nextEmail('exact'), 'pass123', 'user', 0)
@@ -124,7 +394,7 @@ describe('Stock check-in points audit & idempotent migration (T10, T11, P0-01, P
     // User 3 (T10): Legacy account with available=400, frozen=100; settlement_in=100, corroborated checkin_in=180, unproven=120
     const uMixedLegacy = await initLegacyUser('mixed-legacy', 400, 100)
     await prisma.checkinRecord.create({
-      data: { userId: uMixedLegacy.id, date: '2026-10-15' },
+      data: { userId: uMixedLegacy.id, date: pastDay, source: 'web', createdAt: past },
     })
     await prisma.pointLog.createMany({
       data: [
@@ -322,10 +592,230 @@ describe('Stock check-in points audit & idempotent migration (T10, T11, P0-01, P
     expect(await findWalletInvariantViolations()).toEqual([])
   })
 
+  it('P0-R2-01: deduplicates RechargeCredit PointLogs (no double-count of real/reversed/sandbox recharges)', async () => {
+    const past = new Date(Date.now() - 60_000)
+    const pastDay = businessDateString(past)
+    const policy = await seedPricePolicy()
+
+    // Case 1: Real RechargeCredit(100) + linked '充值入账' PointLog(100) + corroborated checkin(50), balance=150
+    // MUST yield netRecharge=100, knownGeneralGrants=0, estimatedGeneral=100, checkinSplitAmount=50 (NOT 200 general / 0 split!)
+    const uPaid = await initLegacyUser('p0r2-paid', 150, 0)
+    await seedLegacyRechargeCredit({ userId: uPaid.id, policyId: policy.id, points: 100, createdAt: past })
+    await prisma.checkinRecord.create({ data: { userId: uPaid.id, date: pastDay, source: 'web', createdAt: past } })
+    await prisma.pointLog.create({
+      data: { userId: uPaid.id, type: 'in', amount: 50, balanceAfter: 150, reason: '每日打卡签到', createdAt: past },
+    })
+    await triggerLegacyInit(uPaid.id)
+
+    // Case 2: Reversed RechargeCredit(100) + RechargeReversal(100) + corroborated checkin(50), balance=100
+    // MUST yield netRecharge=0, knownGeneralGrants=0, estimatedGeneral=0, checkinSplitAmount=50, unprovenRetainedGeneral=50
+    const uReversed = await initLegacyUser('p0r2-reversed', 100, 0)
+    await seedLegacyRechargeCredit({
+      userId: uReversed.id,
+      policyId: policy.id,
+      points: 100,
+      createdAt: past,
+      withReversal: true,
+    })
+    await prisma.checkinRecord.create({ data: { userId: uReversed.id, date: pastDay, source: 'web', createdAt: past } })
+    await prisma.pointLog.create({
+      data: { userId: uReversed.id, type: 'in', amount: 50, balanceAfter: 100, reason: '每日打卡签到', createdAt: past },
+    })
+    await triggerLegacyInit(uReversed.id)
+
+    // Case 3: Admin sandbox RechargeCredit(100) + corroborated checkin(40), balance=140
+    // Sandbox credit is excluded from BOTH netRecharge AND knownGeneralGrants!
+    const uSandbox = await initLegacyUser('p0r2-sandbox', 140, 0)
+    await seedLegacyRechargeCredit({
+      userId: uSandbox.id,
+      policyId: policy.id,
+      points: 100,
+      createdAt: past,
+      adminSandbox: true,
+    })
+    await prisma.checkinRecord.create({ data: { userId: uSandbox.id, date: pastDay, source: 'web', createdAt: past } })
+    await prisma.pointLog.create({
+      data: { userId: uSandbox.id, type: 'in', amount: 40, balanceAfter: 140, reason: '每日打卡签到', createdAt: past },
+    })
+    await triggerLegacyInit(uSandbox.id)
+
+    const audit = await buildCheckinPointsSplitAudit(prisma)
+    expect(audit.legacyPlans.find(p => p.userId === uPaid.id)).toMatchObject({
+      netRecharge: 100,
+      knownGeneralGrants: 0,
+      estimatedGeneral: 100,
+      provableCheckinEarned: 50,
+      checkinSplitAmount: 50,
+      unprovenRetainedGeneral: 0,
+    })
+    expect(audit.legacyPlans.find(p => p.userId === uReversed.id)).toMatchObject({
+      netRecharge: 0,
+      knownGeneralGrants: 0,
+      estimatedGeneral: 0,
+      provableCheckinEarned: 50,
+      checkinSplitAmount: 50,
+      unprovenRetainedGeneral: 50,
+    })
+    expect(audit.legacyPlans.find(p => p.userId === uSandbox.id)).toMatchObject({
+      netRecharge: 0,
+      knownGeneralGrants: 0,
+      estimatedGeneral: 0,
+      provableCheckinEarned: 40,
+      checkinSplitAmount: 40,
+      unprovenRetainedGeneral: 100,
+    })
+  })
+
+  it('P1-R2-02: post-init check-ins, makeup records, and missing CheckinReward rows never corroborate pre-init legacy logs', async () => {
+    const past = new Date(Date.now() - 120_000)
+    const pastDay = businessDateString(past)
+
+    // User A: pre-init daily & streak logs, ONLY a pre-init makeup record + a post-init web check-in, NO CheckinReward -> 0 provable!
+    const uNoProof = await initLegacyUser('p1r2-noproof', 200, 0)
+    await prisma.checkinRecord.create({
+      data: { userId: uNoProof.id, date: pastDay, source: 'makeup', createdAt: past },
+    })
+    await prisma.pointLog.createMany({
+      data: [
+        { userId: uNoProof.id, type: 'in', amount: 50, balanceAfter: 50, reason: '每日打卡签到', createdAt: past },
+        { userId: uNoProof.id, type: 'in', amount: 80, balanceAfter: 130, reason: '连签 7 天奖励', createdAt: past },
+      ],
+    })
+    await triggerLegacyInit(uNoProof.id)
+    // Post-init web check-in on a different date (createdAt > walletInitializedAt) MUST NOT retroactively corroborate!
+    await prisma.checkinRecord.create({
+      data: { userId: uNoProof.id, date: '2026-12-10', source: 'web' },
+    })
+
+    // User B: pre-init streak reward log backed by a pre-init claimed CheckinReward -> corroborated & split accurately!
+    const uRewardOk = await initLegacyUser('p1r2-rewardok', 80, 0)
+    const rewardLog = await prisma.pointLog.create({
+      data: { userId: uRewardOk.id, type: 'in', amount: 80, balanceAfter: 80, reason: '连签 7 天奖励', createdAt: past },
+    })
+    await prisma.checkinReward.create({
+      data: {
+        userId: uRewardOk.id,
+        kind: 'streak',
+        milestone: 7,
+        periodKey: '2026-10-01',
+        amount: 80,
+        state: 'claimed',
+        expiresAt: new Date(past.getTime() + 7 * 86400_000),
+        claimedAt: past,
+        createdAt: past,
+        pointLogId: rewardLog.id,
+      },
+    })
+    await triggerLegacyInit(uRewardOk.id)
+
+    const audit = await buildCheckinPointsSplitAudit(prisma)
+    expect(audit.legacyPlans.find(p => p.userId === uNoProof.id)).toMatchObject({
+      checkinRecordCount: 0,
+      claimedCheckinRewardCount: 0,
+      provableCheckinEarned: 0,
+      checkinSplitAmount: 0,
+      unprovenRetainedGeneral: 200,
+    })
+    expect(audit.legacyPlans.find(p => p.userId === uRewardOk.id)).toMatchObject({
+      claimedCheckinRewardCount: 1,
+      provableCheckinEarned: 80,
+      checkinSplitAmount: 80,
+      unprovenRetainedGeneral: 0,
+    })
+  })
+
+  it('P1-R2-01 & P2-R2-03: historical refund back to an already-reclassified check-in lot converges via monotonic key without blocking --limit', async () => {
+    const { user: uRefund } = await createTestUser(nextEmail('p1r2-ref'), 'pass123', 'user', 0)
+    const { user: uNext } = await createTestUser(nextEmail('p1r2-next'), 'pass123', 'user', 0)
+    expect(uRefund.id).toBeLessThan(uNext.id)
+
+    // Pre-upgrade check-in lot of 150 in general; 50 spent on an order -> 100 available
+    const lotId = await prisma.$transaction(async tx => {
+      const ck = await creditInTx(
+        tx,
+        {
+          operationKey: `checkin:${uRefund.id}:2026-12-01`,
+          userId: uRefund.id,
+          source: { kind: 'checkin', id: `${uRefund.id}:2026-12-01` },
+          reasonCode: 'checkin_daily',
+          log: { reason: '每日打卡签到' },
+        },
+        { amount: 150, origin: 'reward', bucket: 'general' },
+      )
+      await spendInTx(
+        tx,
+        {
+          operationKey: `p1r2-ord:spend`,
+          userId: uRefund.id,
+          source: { kind: 'order', id: 'p1r2-ord' },
+          reasonCode: 'order_spend',
+          log: { reason: '历史订单' },
+        },
+        { amount: 50, buckets: ['general'] },
+      )
+      return (await tx.pointLot.findFirstOrThrow({ where: { sourceOperationId: ck.operationId } })).id
+    })
+
+    // First migration pass shifts the 100 available points (reclassifiedPoints: 0 -> 100)
+    const pass1 = await runCheckinPointsSplitMigration(prisma, { dryRun: false })
+    expect(pass1.conservation).toMatchObject({ ok: true, perOpConserved: true, windowTotalsQuiet: true })
+    expect(pass1.applied).toMatchObject({ exactCheckinUsers: 1, exactCheckinAvailableShifted: 100, replayedCount: 0 })
+
+    // Historical order refunds 50 back to the original general lot (availablePoints=50, reclassifiedPoints=100)
+    await prisma.$transaction(tx =>
+      refundInTx(
+        tx,
+        {
+          operationKey: `p1r2-ord:refund`,
+          userId: uRefund.id,
+          source: { kind: 'order', id: 'p1r2-ord' },
+          reasonCode: 'order_refund',
+          log: { reason: '历史订单退款' },
+        },
+        { originalKey: `p1r2-ord:spend` },
+      ),
+    )
+
+    // Add a second user needing exact migration (higher userId)
+    await prisma.$transaction(tx =>
+      creditInTx(
+        tx,
+        {
+          operationKey: `checkin:${uNext.id}:2026-12-02`,
+          userId: uNext.id,
+          source: { kind: 'checkin', id: `${uNext.id}:2026-12-02` },
+          reasonCode: 'checkin_daily',
+          log: { reason: '每日打卡签到' },
+        },
+        { amount: 60, origin: 'reward', bucket: 'general' },
+      ),
+    )
+
+    // Pass 2 with limitUsers=1 MUST migrate uRefund's refunded 50 using generation key :r100 (NOT replay :r0!)
+    const pass2 = await runCheckinPointsSplitMigration(prisma, { dryRun: false, limitUsers: 1 })
+    expect(pass2.conservation).toMatchObject({ ok: true, perOpConserved: true, windowTotalsQuiet: true })
+    expect(pass2.applied).toMatchObject({ exactCheckinUsers: 1, exactCheckinAvailableShifted: 50, replayedCount: 0 })
+
+    const origLotAfter = await prisma.pointLot.findUniqueOrThrow({ where: { id: lotId } })
+    expect(origLotAfter).toMatchObject({ availablePoints: 0, reclassifiedPoints: 150 })
+    const uRefundAcct = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: uRefund.id } })
+    expect(uRefundAcct).toMatchObject({ balance: 150, generalBalance: 0, checkinBalance: 150 })
+
+    // Pass 3 with limitUsers=1 MUST advance cleanly to uNext (zero starvation/loop!)
+    const pass3 = await runCheckinPointsSplitMigration(prisma, { dryRun: false, limitUsers: 1 })
+    expect(pass3.conservation).toMatchObject({ ok: true, perOpConserved: true, windowTotalsQuiet: true })
+    expect(pass3.applied).toMatchObject({ exactCheckinUsers: 1, exactCheckinAvailableShifted: 60, replayedCount: 0 })
+
+    const uNextAcct = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: uNext.id } })
+    expect(uNextAcct).toMatchObject({ balance: 60, generalBalance: 0, checkinBalance: 60 })
+    expect(await findWalletInvariantViolations()).toEqual([])
+  })
+
   it('P1-06: skips legacy split cleanly instead of compressing general balance when balance changes after audit', async () => {
     const past = new Date(Date.now() - 60_000)
+    const pastDay = businessDateString(past)
     const user = await initLegacyUser('stale-audit', 400, 0)
-    await prisma.checkinRecord.create({ data: { userId: user.id, date: '2026-10-18' } })
+    await prisma.checkinRecord.create({ data: { userId: user.id, date: pastDay, source: 'web', createdAt: past } })
     await prisma.pointLog.createMany({
       data: [
         { userId: user.id, type: 'settlement_in', amount: 200, balanceAfter: 200, reason: '商家结算', createdAt: past },

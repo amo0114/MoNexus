@@ -187,13 +187,19 @@ export async function listActiveCheckinLots(
     orderBy: [{ expiresAt: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
     take: limit,
   })
-  return lots.map(lot => ({
-    id: lot.id,
-    origin: lot.originKind,
-    availablePoints: lot.availablePoints,
-    frozenPoints: lot.frozenPoints,
-    expiresAt: lot.expiresAt ? lot.expiresAt.toISOString() : null,
-    graceApplied: lot.graceApplied,
-    createdAt: lot.createdAt.toISOString(),
-  }))
+  const nowMs = now.getTime()
+  return lots.map(lot => {
+    // Expired-but-partially-frozen lots remain visible for their frozenPoints, while
+    // their pending-expired availablePoints MUST display as 0 so lot details agree with summary (P2-R2-02).
+    const isExpired = lot.expiresAt != null && lot.expiresAt.getTime() <= nowMs
+    return {
+      id: lot.id,
+      origin: lot.originKind,
+      availablePoints: isExpired ? 0 : lot.availablePoints,
+      frozenPoints: lot.frozenPoints,
+      expiresAt: lot.expiresAt ? lot.expiresAt.toISOString() : null,
+      graceApplied: lot.graceApplied,
+      createdAt: lot.createdAt.toISOString(),
+    }
+  })
 }

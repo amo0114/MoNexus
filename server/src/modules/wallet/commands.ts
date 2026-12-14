@@ -1309,10 +1309,17 @@ export async function reclassifyCheckinLotInTx(
   input: {
     lotId: number
     expectedAvailablePoints?: number
+    expectedReclassifiedPoints?: number
   },
 ): Promise<WalletResult> {
   const account = await lockAccount(tx, ctx.userId)
-  const hash = requestHash('bucket_reclassify', ctx, { mode: 'checkin_lot', lotId: input.lotId })
+  const hash = requestHash('bucket_reclassify', ctx, {
+    mode: 'checkin_lot',
+    lotId: input.lotId,
+    ...(input.expectedReclassifiedPoints !== undefined
+      ? { priorReclassifiedPoints: input.expectedReclassifiedPoints }
+      : {}),
+  })
   const replay = await findReplay(tx, ctx.operationKey, hash)
   if (replay) return replay
 
@@ -1361,7 +1368,10 @@ export async function reclassifyCheckinLotInTx(
       skipReason: 'lot_no_available_points',
     }
   }
-  if (input.expectedAvailablePoints !== undefined && lot.availablePoints !== input.expectedAvailablePoints) {
+  if (
+    (input.expectedAvailablePoints !== undefined && lot.availablePoints !== input.expectedAvailablePoints)
+    || (input.expectedReclassifiedPoints !== undefined && lot.reclassifiedPoints !== input.expectedReclassifiedPoints)
+  ) {
     return {
       operationId: 0,
       pointLogId: null,

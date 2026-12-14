@@ -15,6 +15,7 @@ import {
   creditInTx,
   findWalletInvariantViolations,
   reclassifyLegacyLotInTx,
+  reserveInTx,
   spendInTx,
 } from '../modules/wallet/index.js'
 import { adjustUserPoints, getUserPointSources } from '../modules/admin/userAdmin.js'
@@ -700,5 +701,58 @@ describe('Dual-bucket end-to-end business flows (T08, T13, checkout, makeup, pro
       }),
     ).rejects.toSatisfy((e: unknown) => e instanceof HttpError && e.status === 409 && e.code === 'CHECKOUT_CHANGED')
     expect(await findWalletInvariantViolations()).toEqual([])
+  })
+
+  it('P2-R2-02: GET /api/points/wallet masks un-swept expired availablePoints to 0 on partially-frozen check-in lots', async () => {
+    const email = nextEmail('p2r2-wallet')
+    const { user } = await createTestUser(email, 'pass123', 'user', 0)
+    const { accessToken } = await loginAs(email, 'pass123')
+    const future = new Date(Date.now() + 60 * 60_000)
+
+    await prisma.$transaction(async tx => {
+      await creditInTx(
+        tx,
+        {
+          operationKey: `p2r2-ck:${user.id}`,
+          userId: user.id,
+          source: { kind: 'checkin', id: user.id },
+          reasonCode: 'checkin_daily',
+          log: { reason: '每日打卡签到' },
+        },
+        { amount: 100, origin: 'reward', bucket: 'checkin', expiresAt: future },
+      )
+      await reserveInTx(
+        tx,
+        {
+          operationKey: `p2r2-res:${user.id}`,
+          userId: user.id,
+          source: { kind: 'order', id: 'p2r2' },
+          reasonCode: 'order_reserve',
+          log: { reason: '人工订单冻结' },
+        },
+        { amount: 40, split: { checkin: 40, general: 0 } },
+      )
+    })
+
+    // Expire the lot without running background sweep yet (availablePoints=60 in DB, frozenPoints=40)
+    await prisma.pointLot.updateMany({
+      where: { userId: user.id, bucket: 'checkin' },
+      data: { expiresAt: new Date(Date.now() - 10_000) },
+    })
+
+    const walletRes = await api.get('/api/points/wallet').set(authHeader(accessToken)).expect(200)
+    expect(walletRes.body).toMatchObject({
+      totalBalance: 0,
+      generalBalance: 0,
+      checkinBalance: 0,
+      frozenBalance: 40,
+      generalFrozen: 0,
+      checkinFrozen: 40,
+    })
+    expect(walletRes.body.checkinLots).toHaveLength(1)
+    expect(walletRes.body.checkinLots[0]).toMatchObject({
+      availablePoints: 0,
+      frozenPoints: 40,
+    })
   })
 })

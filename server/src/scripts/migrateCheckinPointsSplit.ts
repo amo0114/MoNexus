@@ -6,6 +6,7 @@ import {
   findWalletInvariantViolations,
   reclassifyCheckinLotInTx,
   reclassifyLegacyLotInTx,
+  type WalletResult,
 } from '../modules/wallet/index.js'
 import { buildCheckinPointsSplitAudit, type CheckinPointsSplitAuditReport } from './auditCheckinPointsSplit.js'
 
@@ -42,13 +43,19 @@ export interface MigrationResult {
   }
   skippedLots: MigrationSkippedLot[]
   conservation: {
+    /** Strict per-operation bucket conservation verified on every committed migration op. */
+    perOpConserved: boolean
+    /** Platform-wide ledger invariant scan after migration (must be 0). */
+    postInvariantViolations: number
+    /** True when no external concurrent writes altered global platform totals during the window (P2-R2-03). */
+    windowTotalsQuiet: boolean
     totalBalanceConserved: boolean
     totalFrozenConserved: boolean
     generalAvailableDeltaExact: boolean
     checkinAvailableDeltaExact: boolean
     generalFrozenDeltaExact: boolean
     checkinFrozenDeltaExact: boolean
-    postInvariantViolations: number
+    /** True iff every applied migration op conserved balances and postInvariantViolations === 0. */
     ok: boolean
   }
   audit: CheckinPointsSplitAuditReport
@@ -128,16 +135,29 @@ async function readTotalsSnapshot(db: typeof prisma): Promise<BalanceTotalsSnaps
   }
 }
 
+function isReclassifyOpConserved(res: WalletResult): boolean {
+  if (res.generalBalance === undefined || res.checkinBalance === undefined) return false
+  if (res.generalFrozen === undefined || res.checkinFrozen === undefined) return false
+  return (
+    res.balance === res.generalBalance + res.checkinBalance
+    && res.frozenBalance === res.generalFrozen + res.checkinFrozen
+    && res.generalPoints === 0
+    && res.checkinPoints === res.amount
+  )
+}
+
 /**
  * Idempotent, ledger-audited stock check-in points migration.
  * - Defaults to `dryRun: true` (no writes).
  * - Recommended to run with business write-fence / maintenance window; if any lot's
- *   available/frozen balance changed since the audit snapshot, that lot is skipped
- *   under row lock (P1-06) and reported in `skippedLots` for safe re-audit.
- * - `limitUsers` applies to the unified distinct set of target users across both
- *   exact check-in reclassification and legacy splits (P2-02).
- * - All mutations flow strictly through `wallet` commands (`reclassifyCheckinLotInTx`
- *   and `reclassifyLegacyLotInTx`), one transaction at a time, never altering frozen lots.
+ *   available/frozen/reclassified state changed since the audit snapshot, that lot is
+ *   skipped under row lock (P1-06) and reported in `skippedLots` for safe re-audit.
+ * - Exact check-in lots use monotonic generation key `checkin-lot-bucket:${lotId}:r${priorReclassifiedPoints}`
+ *   so historical refunds returning to an already-migrated lot can be migrated on re-run without
+ *   blocking `--limit` (P1-R2-01).
+ * - `limitUsers` applies to the unified distinct set of target users across both phases (P2-02).
+ * - Always returns the full report (including `applied` and `skippedLots`) without dropping
+ *   context on concurrent online traffic (P2-R2-03).
  */
 export async function runCheckinPointsSplitMigration(
   db: typeof prisma = prisma,
@@ -171,6 +191,7 @@ export async function runCheckinPointsSplitMigration(
   let legacySplitUsers = 0
   let legacySplitPointsShifted = 0
   let replayedCount = 0
+  let perOpConserved = true
   const skippedLots: MigrationSkippedLot[] = []
 
   if (!dryRun) {
@@ -193,13 +214,17 @@ export async function runCheckinPointsSplitMigration(
           reclassifyCheckinLotInTx(
             tx,
             {
-              operationKey: `checkin-lot-bucket:${target.lotId}`,
+              operationKey: `checkin-lot-bucket:${target.lotId}:r${target.priorReclassifiedPoints}`,
               userId: plan.userId,
-              source: { kind: 'migration', id: `checkin-lot:${target.lotId}` },
+              source: { kind: 'migration', id: `checkin-lot:${target.lotId}:r${target.priorReclassifiedPoints}` },
               reasonCode: 'stock_checkin_bucket_upgrade',
               log: { reason: '存量签到批次归桶' },
             },
-            { lotId: target.lotId, expectedAvailablePoints: target.availablePoints },
+            {
+              lotId: target.lotId,
+              expectedAvailablePoints: target.availablePoints,
+              expectedReclassifiedPoints: target.priorReclassifiedPoints,
+            },
           ),
         )
         if (res.skipped) {
@@ -212,6 +237,7 @@ export async function runCheckinPointsSplitMigration(
         } else if (res.replayed) {
           replayedCount += 1
         } else {
+          if (!isReclassifyOpConserved(res)) perOpConserved = false
           exactUsersTouched.add(plan.userId)
           exactCheckinLots += 1
           exactCheckinAvailableShifted += res.amount
@@ -249,6 +275,7 @@ export async function runCheckinPointsSplitMigration(
       } else if (res.replayed) {
         replayedCount += 1
       } else {
+        if (!isReclassifyOpConserved(res)) perOpConserved = false
         legacySplitUsers += 1
         legacySplitPointsShifted += res.amount
       }
@@ -266,27 +293,25 @@ export async function runCheckinPointsSplitMigration(
   const checkinAvailableDeltaExact = after.checkinBalance === before.checkinBalance + totalAvailShifted
   const generalFrozenDeltaExact = after.generalFrozen === before.generalFrozen
   const checkinFrozenDeltaExact = after.checkinFrozen === before.checkinFrozen
+  const windowTotalsQuiet =
+    totalBalanceConserved
+    && totalFrozenConserved
+    && generalAvailableDeltaExact
+    && checkinAvailableDeltaExact
+    && generalFrozenDeltaExact
+    && checkinFrozenDeltaExact
 
   const conservation = {
+    perOpConserved,
+    postInvariantViolations: postViolations.length,
+    windowTotalsQuiet,
     totalBalanceConserved,
     totalFrozenConserved,
     generalAvailableDeltaExact,
     checkinAvailableDeltaExact,
     generalFrozenDeltaExact,
     checkinFrozenDeltaExact,
-    postInvariantViolations: postViolations.length,
-    ok:
-      totalBalanceConserved
-      && totalFrozenConserved
-      && generalAvailableDeltaExact
-      && checkinAvailableDeltaExact
-      && generalFrozenDeltaExact
-      && checkinFrozenDeltaExact
-      && postViolations.length === 0,
-  }
-
-  if (!dryRun && !conservation.ok) {
-    throw new Error(`Migration conservation check failed: ${JSON.stringify({ before, after, conservation })}`)
+    ok: perOpConserved && postViolations.length === 0,
   }
 
   return {
@@ -317,11 +342,16 @@ async function main() {
     ...(parsed.limitUsers !== undefined ? { limitUsers: parsed.limitUsers } : {}),
   })
   const payload = JSON.stringify(result, null, 2)
+  // Always persist/output the full report (including applied counts and skippedLots) before exiting (P2-R2-03).
   if (parsed.outputPath) {
     await writeFile(parsed.outputPath, payload, 'utf8')
     console.log(`Migration (${result.mode}) report written to ${parsed.outputPath}`)
   } else {
     console.log(payload)
+  }
+  if (!result.conservation.ok) {
+    console.error('Migration conservation check failed — inspect postInvariantViolations and skippedLots in the report.')
+    process.exitCode = 1
   }
 }
 

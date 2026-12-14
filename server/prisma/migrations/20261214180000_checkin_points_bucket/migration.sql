@@ -18,13 +18,17 @@ ALTER TABLE "PointAccount"
     ADD CONSTRAINT "PointAccount_bucket_nonneg_check"
     CHECK ("generalBalance" >= 0 AND "generalFrozen" >= 0 AND "checkinBalance" >= 0 AND "checkinFrozen" >= 0);
 
--- Projection consistency guard for mixed-version safety (P0-02):
--- 1. Legacy single-bucket INSERTs / UPDATEs on accounts with zero check-in balance
---    automatically mirror total balance/frozen into generalBalance/generalFrozen.
--- 2. Any attempt by a legacy writer to mutate balance/frozenBalance on an account
---    with non-zero check-in balance without updating bucket columns fails closed,
---    preventing silent projection drift or uncapped check-in spending on rollback.
--- 3. Any explicit write where balance != general + checkin fails closed.
+-- Projection consistency guard for mixed-version safety (P0-02 / P0-R2-02):
+-- 1. Legacy single-bucket INSERTs / UPDATEs on accounts that have NEVER entered the
+--    dual-bucket lifecycle (OLD.checkinBalance = 0, OLD.checkinFrozen = 0, AND no
+--    historical/active check-in PointLot rows) automatically mirror total balance/frozen
+--    into generalBalance/generalFrozen.
+-- 2. Once an account has ANY check-in balance, check-in freeze, OR historical check-in
+--    lot (including fully spent lots that could be refunded), any legacy single-bucket
+--    UPDATE mutating balance/frozenBalance without updating bucket columns fails closed,
+--    blocking silent projection drift and old-writer check-in refund/spend corruption.
+-- 3. Any explicit write where balance != general + checkin or frozen != general + checkin
+--    fails closed.
 CREATE OR REPLACE FUNCTION sync_point_account_bucket_projections()
 RETURNS TRIGGER
 LANGUAGE plpgsql
@@ -50,11 +54,16 @@ BEGIN
         RETURN NEW;
     END IF;
 
-    -- UPDATE path
+    -- UPDATE path: require BOTH checkin projections = 0 AND no check-in PointLot history
     IF NEW."balance" <> NEW."generalBalance" + NEW."checkinBalance" THEN
         IF NEW."generalBalance" = OLD."generalBalance"
            AND NEW."checkinBalance" = OLD."checkinBalance"
-           AND OLD."checkinBalance" = 0 THEN
+           AND OLD."checkinBalance" = 0
+           AND OLD."checkinFrozen" = 0
+           AND NOT EXISTS (
+               SELECT 1 FROM "PointLot"
+               WHERE "userId" = NEW."userId" AND "bucket" = 'checkin'
+           ) THEN
             NEW."generalBalance" := NEW."balance";
         ELSE
             RAISE EXCEPTION 'PointAccount bucket balance mismatch (or legacy writer on dual-bucket account): balance=% != general=% + checkin=%',
@@ -65,7 +74,12 @@ BEGIN
     IF NEW."frozenBalance" <> NEW."generalFrozen" + NEW."checkinFrozen" THEN
         IF NEW."generalFrozen" = OLD."generalFrozen"
            AND NEW."checkinFrozen" = OLD."checkinFrozen"
-           AND OLD."checkinFrozen" = 0 THEN
+           AND OLD."checkinBalance" = 0
+           AND OLD."checkinFrozen" = 0
+           AND NOT EXISTS (
+               SELECT 1 FROM "PointLot"
+               WHERE "userId" = NEW."userId" AND "bucket" = 'checkin'
+           ) THEN
             NEW."generalFrozen" := NEW."frozenBalance";
         ELSE
             RAISE EXCEPTION 'PointAccount bucket frozen mismatch (or legacy writer on dual-bucket account): frozen=% != general=% + checkin=%',
