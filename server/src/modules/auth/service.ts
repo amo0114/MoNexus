@@ -32,6 +32,8 @@ import { clearLoginFailures, enforceLoginVerification, recordLoginFailure } from
 import { issueBanAppealToken } from './banAppealToken.js'
 import type { HumanVerificationRequest } from './humanVerification.js'
 import { resolveUserNickname } from '../../lib/defaultNickname.js'
+import { resolveCheckinDeductCapBps } from '../../lib/checkinPolicy.js'
+import { getEffectiveWalletSummary } from '../wallet/index.js'
 
 type AuthenticatedLoginResult = {
   kind: 'authenticated'
@@ -162,12 +164,20 @@ export async function loginUser(
     issued.session.expiresAt,
   )
 
+  const [walletSummary, checkinDeductMaxBps] = await Promise.all([
+    getEffectiveWalletSummary(prisma, issued.user.id),
+    resolveCheckinDeductCapBps(prisma),
+  ])
+
   return {
     kind: 'authenticated',
     accessToken,
     refreshToken: issued.session.refreshToken,
     refreshTokenExpiresAt: issued.session.expiresAt,
-    user: buildAuthUser({ ...issued.user, status: 'active' }, issued.user.pointAccount?.balance ?? 0),
+    user: buildAuthUser(
+      { ...issued.user, status: 'active' },
+      { ...walletSummary, checkinDeductMaxBps },
+    ),
   }
 }
 
@@ -427,10 +437,14 @@ export async function revokeRefreshToken(
 }
 
 export async function getUserProfile(userId: number) {
-  const user = await prisma.user.findUnique({
-    where: { id: userId },
-    include: { pointAccount: true, merchant: true },
-  })
+  const [user, walletSummary, checkinDeductMaxBps] = await Promise.all([
+    prisma.user.findUnique({
+      where: { id: userId },
+      include: { pointAccount: true, merchant: true },
+    }),
+    getEffectiveWalletSummary(prisma, userId),
+    resolveCheckinDeductCapBps(prisma),
+  ])
   if (!user) throw notFound('用户不存在')
 
   return {
@@ -442,7 +456,15 @@ export async function getUserProfile(userId: number) {
     ...await merchantContext(userId),
     nickname: resolveUserNickname(user),
     avatarUrl: user.avatarUrl ?? null,
-    points: user.pointAccount?.balance ?? 0,
+    points: walletSummary.balance,
+    generalPoints: walletSummary.generalBalance,
+    checkinPoints: walletSummary.checkinBalance,
+    frozenPoints: walletSummary.frozenBalance,
+    generalFrozenPoints: walletSummary.generalFrozen,
+    checkinFrozenPoints: walletSummary.checkinFrozen,
+    expiringSoonCheckinPoints: walletSummary.expiringSoonPoints,
+    nextCheckinExpiresAt: walletSummary.nextExpiresAt,
+    checkinDeductMaxBps,
     emailVerified: user.emailVerified,
     createdAt: user.createdAt,
     merchant: user.merchant

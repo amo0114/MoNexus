@@ -69,8 +69,8 @@ async function main() {
   }
   await prisma.pointAccount.upsert({
     where: { userId: admin.id },
-    update: { balance: 99999 },
-    create: { userId: admin.id, balance: 99999 },
+    update: { balance: 99999, generalBalance: 99999, checkinBalance: 0 },
+    create: { userId: admin.id, balance: 99999, generalBalance: 99999, checkinBalance: 0 },
   })
 
   // B_CAT（SPEC-CATALOG-OPS-001 §11.2）：确保五个冻结 seed 分类存在
@@ -85,8 +85,8 @@ async function main() {
   })
   await prisma.pointAccount.upsert({
     where: { userId: testUser.id },
-    update: { balance: 5000 },
-    create: { userId: testUser.id, balance: 5000 },
+    update: { balance: 5000, generalBalance: 5000, checkinBalance: 0 },
+    create: { userId: testUser.id, balance: 5000, generalBalance: 5000, checkinBalance: 0 },
   })
 
   // 创建示例商家
@@ -98,8 +98,8 @@ async function main() {
   })
   await prisma.pointAccount.upsert({
     where: { userId: merchantUser.id },
-    update: { balance: 5000 },
-    create: { userId: merchantUser.id, balance: 5000 },
+    update: { balance: 5000, generalBalance: 5000, checkinBalance: 0 },
+    create: { userId: merchantUser.id, balance: 5000, generalBalance: 5000, checkinBalance: 0 },
   })
   const merchant = await prisma.merchant.upsert({
     where: { userId: merchantUser.id },

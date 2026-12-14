@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Coins,
   Wallet,
@@ -41,7 +41,9 @@ import UserAvatar from '../components/ui/UserAvatar'
 import { ExperienceProgressBar } from '../components/profile/ExperienceProgressBar'
 import { FluidSegmentedControl, type FluidSegmentOption } from '../components/ui/FluidSegmentedControl'
 import PointCoin from '../components/ui/PointCoin'
+import NexuDotIcon from '../components/ui/NexuDotIcon'
 import { TIER_SEALS } from '../lib/tierSeal'
+import { formatCapBpsPercent, formatCheckinLastValidDate } from '../lib/pointBuckets'
 import '../styles/tierCraft.css'
 
 type PointsHistoryState = { sessionKey: string } & (
@@ -423,24 +425,67 @@ export default function ProfilePage() {
             </div>
           </div>
 
-          {/* 右侧：可用积分 + 核心操作栏（打卡 / 充值 / 流水） */}
+          {/* 右侧：通用积分 + 纽粒 双独立资产 + 核心操作栏（打卡 / 充值 / 流水） */}
           <div
-            className="lg:col-span-6 flex flex-col sm:flex-row items-stretch sm:items-center justify-end gap-5 lg:border-l lg:pl-6 pt-4 lg:pt-0 border-t lg:border-t-0"
+            className="lg:col-span-6 flex flex-col gap-4 lg:border-l lg:pl-6 pt-4 lg:pt-0 border-t lg:border-t-0"
             style={{ borderColor: 'var(--tc-divider)' }}
           >
-            <div className="text-left sm:text-right shrink-0">
-              <span
-                className="text-xs font-medium flex items-center sm:justify-end gap-1.5"
-                style={{ color: 'var(--tc-muted)' }}
-              >
-                <PointCoin className="w-3.5 h-3.5" /> 我的可用积分
-              </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3" data-testid="profile-bucket-breakdown">
               <div
-                className="font-heading text-3xl sm:text-4xl font-extrabold tracking-tight mt-0.5 flex items-center sm:justify-end gap-2 tabular-nums"
-                style={{ color: 'var(--tc-text)' }}
+                className="rounded-xl border px-3.5 py-2.5 flex flex-col justify-between"
+                style={{ backgroundColor: 'var(--tc-inset-bg)', borderColor: 'var(--tc-inset-border)' }}
               >
-                <PointCoin size={28} className="w-7 h-7 sm:w-8 sm:h-8 drop-shadow-sm shrink-0" />
-                <span>{user?.points?.toLocaleString() ?? '--'}</span>
+                <span
+                  className="text-xs font-medium flex items-center gap-1.5"
+                  style={{ color: 'var(--tc-muted)' }}
+                >
+                  <PointCoin className="w-3.5 h-3.5 shrink-0" /> 我的可用积分
+                </span>
+                <div
+                  className="font-heading text-2xl sm:text-3xl font-extrabold tracking-tight mt-1 flex items-center gap-2 tabular-nums"
+                  style={{ color: 'var(--tc-text)' }}
+                >
+                  <span>
+                    {(user?.generalPoints ?? user?.points) != null
+                      ? (user?.generalPoints ?? user?.points)!.toLocaleString('zh-CN')
+                      : '--'}
+                  </span>
+                </div>
+                <span className="mt-1 text-[11px]" style={{ color: 'var(--tc-muted)' }}>
+                  通用积分 · 全额可用、长期有效
+                </span>
+              </div>
+
+              <div
+                className="rounded-xl border px-3.5 py-2.5 flex flex-col justify-between"
+                style={{ backgroundColor: 'var(--tc-inset-bg)', borderColor: 'var(--tc-inset-border)' }}
+                data-testid="profile-nexudot-card"
+              >
+                <span
+                  className="text-xs font-medium flex items-center gap-1.5 text-[var(--color-primary)]"
+                >
+                  <NexuDotIcon size={18} /> 纽粒
+                  <span className="text-[10px] font-mono opacity-75">NexuDot</span>
+                </span>
+                <div
+                  className="font-heading text-2xl sm:text-3xl font-extrabold tracking-tight mt-1 flex items-center gap-2 tabular-nums"
+                  style={{ color: 'var(--tc-text)' }}
+                >
+                  <span>{user?.checkinPoints != null ? user.checkinPoints.toLocaleString('zh-CN') : '0'}</span>
+                </div>
+                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                  <span style={{ color: 'var(--tc-muted)' }}>
+                    签到获得，下单最高抵 {formatCapBpsPercent(user?.checkinDeductMaxBps ?? 2000)}
+                  </span>
+                  {(user?.expiringSoonCheckinPoints ?? 0) > 0 && (
+                    <span className="text-[var(--color-warning)] font-medium">
+                      近期到期 {user!.expiringSoonCheckinPoints!.toLocaleString('zh-CN')}
+                      {formatCheckinLastValidDate(user!.nextCheckinExpiresAt)
+                        ? `（${formatCheckinLastValidDate(user!.nextCheckinExpiresAt)} 止）`
+                        : ''}
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
 
@@ -558,15 +603,50 @@ export default function ProfilePage() {
                 </span>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--color-background)] border border-[color-mix(in_srgb,var(--color-border)_50%,transparent)] text-xs text-[var(--color-text-muted)] flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <PointCoin className="w-4 h-4" />
-                  <span>可用积分余额</span>
+              <div className="space-y-3 text-xs text-[var(--color-text-muted)]">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 tabular-nums">
+                  <div className="p-3 rounded-xl bg-[var(--color-background)] border border-[color-mix(in_srgb,var(--color-border)_60%,transparent)] space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-text)]">
+                        <PointCoin className="w-4 h-4 shrink-0" />
+                        通用积分
+                      </span>
+                      <span className="font-heading font-extrabold text-lg text-[var(--color-text)]">
+                        {(user?.generalPoints ?? user?.points ?? 0).toLocaleString('zh-CN')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--color-text-muted)]">
+                      全额可用 · 长期有效（充值、注册与邀请奖励）
+                    </p>
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-[var(--color-primary-tint)] border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-primary)]">
+                        <NexuDotIcon size={20} />
+                        纽粒 <span className="text-[10px] font-mono opacity-75">NexuDot</span>
+                      </span>
+                      <span className="font-heading font-extrabold text-lg text-[var(--color-text)]">
+                        {(user?.checkinPoints ?? 0).toLocaleString('zh-CN')}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[var(--color-text-muted)]">
+                      纽粒 · 签到获得，下单最高抵 {formatCapBpsPercent(user?.checkinDeductMaxBps ?? 2000)}
+                      {(user?.expiringSoonCheckinPoints ?? 0) > 0 && (
+                        <span className="ml-1.5 text-[var(--color-warning)] font-medium">
+                          · 近期到期 {user!.expiringSoonCheckinPoints!.toLocaleString('zh-CN')}
+                        </span>
+                      )}
+                    </p>
+                  </div>
                 </div>
-                <span className="font-heading font-extrabold text-base text-[var(--color-text)] flex items-center gap-1.5">
-                  <PointCoin className="w-4 h-4" />
-                  {user?.points?.toLocaleString() ?? 0}
-                </span>
+
+                <div className="px-1 text-[11px] flex items-center justify-between text-[var(--color-text-muted)]">
+                  <span>1 纽粒 = 1 积分；当前可用资产合计 {(user?.points ?? 0).toLocaleString('zh-CN')}。</span>
+                  <Link to="/points-rules" className="text-[var(--color-primary)] hover:underline shrink-0 ml-2">
+                    积分规则
+                  </Link>
+                </div>
               </div>
             </div>
 

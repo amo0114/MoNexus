@@ -57,7 +57,7 @@ export async function createTestUser(
   // 用本测试用户作 actor 惰性补齐（create-if-missing），不引入额外 fixture 用户。
   await timeTestOperation('fixture.seedCategories', () => ensureSeedCategories(user.id))
   await timeTestOperation('fixture.pointAccount', () => prisma.pointAccount.create({
-    data: { userId: user.id, balance },
+    data: { userId: user.id, balance, generalBalance: balance, checkinBalance: 0 },
   }))
   await timeTestOperation('fixture.pointLog', () => prisma.pointLog.create({
     data: {

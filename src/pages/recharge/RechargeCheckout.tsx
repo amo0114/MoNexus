@@ -1,6 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Coins, Loader2, Wallet } from 'lucide-react'
+import { formatCapBpsPercent } from '../../lib/pointBuckets'
+import NexuDotIcon from '../../components/ui/NexuDotIcon'
 import {
   createRechargeOrder,
   createRechargeQuote,
@@ -422,10 +424,34 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
         className="relative overflow-hidden rounded-xl p-6 sm:p-8 text-white shadow-md"
         style={{ background: 'linear-gradient(135deg, var(--color-primary) 0%, var(--color-primary-hover) 100%)' }}
       >
-        <p className="text-white/85 font-medium mb-1 text-sm flex items-center gap-1.5">
-          <Wallet className="w-4 h-4" /> 当前可用积分
-        </p>
-        <h2 className="font-heading text-4xl sm:text-5xl font-bold tracking-tight">{user?.points != null ? user.points.toLocaleString('zh-CN') : '--'}</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-5 items-end">
+          <div>
+            <p className="text-white/85 font-medium mb-1 text-sm flex items-center gap-1.5">
+              <Wallet className="w-4 h-4" /> 当前通用积分
+            </p>
+            <h2 className="font-heading text-4xl sm:text-5xl font-bold tracking-tight tabular-nums">
+              {(user?.generalPoints ?? user?.points) != null
+                ? (user?.generalPoints ?? user?.points)!.toLocaleString('zh-CN')
+                : '--'}
+            </h2>
+            <p className="mt-2 text-xs text-white/85">
+              充值到账为通用积分，长期有效且支持全额消费
+            </p>
+          </div>
+          {user?.checkinPoints != null && (
+            <div className="rounded-xl bg-white/10 border border-white/15 px-4 py-3 backdrop-blur-xs">
+              <p className="text-white/90 text-xs font-medium flex items-center gap-1.5">
+                <NexuDotIcon size={18} /> 纽粒 <span className="font-mono text-[10px] opacity-80">NexuDot</span>
+              </p>
+              <p className="mt-1 font-heading text-2xl font-bold tabular-nums">
+                {user.checkinPoints.toLocaleString('zh-CN')}
+              </p>
+              <p className="mt-0.5 text-[11px] text-white/80">
+                签到获得，下单最高抵 {formatCapBpsPercent(user.checkinDeductMaxBps ?? 2000)}
+              </p>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="card space-y-5">

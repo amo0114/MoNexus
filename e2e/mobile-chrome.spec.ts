@@ -247,7 +247,7 @@ test('mobile chrome morphs into an island and keeps banners attached', async ({ 
   // second top banner. The request is mocked solely to keep the E2E fixture
   // independent from the shared local check-in state.
   await page.getByRole('button', { name: '签到打卡' }).click()
-  await expect(shell.getByTestId('action-island-notice')).toContainText('签到成功 +50 积分')
+  await expect(shell.getByTestId('action-island-notice')).toContainText('签到成功 +50 纽粒')
   await expect(shell.getByTestId('action-island-notice')).toContainText('基础 +40 · 等级加成 +10')
   await expect(shell.getByRole('button', { name: '查看积分流水' })).toBeVisible()
   await expect(page.locator('[data-toast-card]')).toHaveCount(0)

@@ -114,9 +114,16 @@ describe('registry & public API', () => {
     expect(summaries.map(s => s.slug).sort()).toEqual(
       ['about', 'points-rules', 'privacy', 'refund', 'terms'].sort(),
     )
+    const expectedVersions: Record<string, string> = {
+      about: '1.0',
+      'points-rules': '2.0',
+      privacy: '1.1',
+      refund: '1.0',
+      terms: '1.0',
+    }
     for (const summary of summaries) {
       expect(summary.contentHash).toMatch(/^[0-9a-f]{64}$/)
-      expect(summary.version).toBe(summary.slug === 'privacy' ? '1.1' : '1.0')
+      expect(summary.version).toBe(expectedVersions[summary.slug])
     }
     // 历史隐私政策 v1.0 必须继续可查询、原文哈希不可漂移且与 v1.1 哈希不同，保障既有同意记录可审计。
     const privacyV1 = resolveLegalDocument('privacy', '1.0')
@@ -127,6 +134,22 @@ describe('registry & public API', () => {
       '75ce5f00520a10cfa706b0280f725dff884e33ccf1a8b618195fc318e9ba034e',
     )
     expect(privacyV1!.contentHash).not.toBe(privacyV11!.contentHash)
+
+    // 历史积分规则 v1.0 必须继续可查询且哈希不变，v2.0 草案覆盖双积分隔离、滚动有效期与 7 天一次性宽限规则。
+    const pointsV1 = resolveLegalDocument('points-rules', '1.0')
+    const pointsV2 = resolveLegalDocument('points-rules', '2.0')
+    expect(pointsV1).not.toBeNull()
+    expect(pointsV2).not.toBeNull()
+    expect(pointsV1!.contentHash).toBe(
+      'e2681ba1277a4df2a332c84ccb7ae4e756137b43fb47d1d1dcd03126d8ce8b0b',
+    )
+    expect(pointsV1!.contentHash).not.toBe(pointsV2!.contentHash)
+    const v2Text = pointsV2!.sections.flatMap(s => [s.heading, ...s.paragraphs]).join('\n')
+    expect(v2Text).toContain('通用积分')
+    expect(v2Text).toContain('纽粒')
+    expect(v2Text).toContain('NexuDot')
+    expect(v2Text).toContain('180 天')
+    expect(v2Text).toContain('7 个自然日')
   })
 
   it('returns 404 for unknown slug or version', () => {

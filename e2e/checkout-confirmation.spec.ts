@@ -49,12 +49,15 @@ test.describe('M-P1 checkout confirmation', () => {
     await page.goto(`/product/${product.id}`)
     await page.getByRole('button', { name: '立即兑换' }).click()
 
-    // 服务端结算预览：本次扣除 + 余额前后值自洽
+    // 服务端结算预览：本次扣除 + 双资产（通用积分 + 纽粒）前后值自洽
     const modal = page.getByTestId('purchase-modal')
     await expect(modal.getByText('本次支付积分')).toBeVisible({ timeout: 10_000 })
-    const before = Number(await modal.getByTestId('balance-before').locator('span').last().innerText())
-    const after = Number(await modal.getByTestId('balance-after').locator('span').last().innerText())
-    expect(before - after).toBe(3)
+    const parseAmount = (raw: string) => Number(raw.replace(/,/g, '').trim())
+    const generalBefore = parseAmount(await modal.getByTestId('general-balance-before').innerText())
+    const checkinBefore = parseAmount(await modal.getByTestId('checkin-balance-before').innerText())
+    const generalAfter = parseAmount(await modal.getByTestId('general-balance-after').innerText())
+    const checkinAfter = parseAmount(await modal.getByTestId('checkin-balance-after').innerText())
+    expect((generalBefore + checkinBefore) - (generalAfter + checkinAfter)).toBe(3)
 
     // 弹窗打开期间商家改价 → 确认支付必须被拒并重新报价
     const update = await request.put(`${API_BASE}/api/merchant/products/${product.id}`, {

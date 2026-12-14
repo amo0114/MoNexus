@@ -160,14 +160,17 @@ export function useCheckin(options: UseCheckinOptions = {}) {
   }
 
   const checkin = () => run('checkin', postCheckin, (data, context, isCurrent) => {
-    useAuthStore.getState().updatePoints(data.balanceAfter, context)
+    useAuthStore.getState().updatePoints(data.balanceAfter, context, {
+      generalPoints: data.generalBalance,
+      checkinPoints: data.checkinBalance,
+    })
     // 旧版后端不返回 streak / newRewards（滚动发布窗口期）。
     const pending = data.newRewards?.length ? ` · ${data.newRewards.length} 个奖励待领取` : ''
     useAppStore.getState().triggerIslandActivity({
       kind: 'points',
       groupKey: 'points:checkin',
-      title: `签到成功 +${data.totalReward} 积分`,
-      message: `打卡成功！积分 +${data.totalReward}${data.streak ? `，已连签 ${data.streak} 天` : ''}`,
+      title: `签到成功 +${data.totalReward} 纽粒`,
+      message: `打卡成功！纽粒 +${data.totalReward}${data.streak ? `，已连签 ${data.streak} 天` : ''}`,
       subtitle: `基础 +${data.baseReward}${data.bonusReward > 0 ? ` · 等级加成 +${data.bonusReward}` : ''}${pending}`,
       type: 'success',
       actionLabel: '查看积分流水',
@@ -185,18 +188,24 @@ export function useCheckin(options: UseCheckinOptions = {}) {
     if (!current) return Promise.resolve()
     const price = current.makeup.price
     return run(`makeup:${date}`, () => postMakeup(date, price), (data, context) => {
-      useAuthStore.getState().updatePoints(data.balanceAfter, context)
+      useAuthStore.getState().updatePoints(data.balanceAfter, context, {
+        generalPoints: data.generalBalance,
+        checkinPoints: data.checkinBalance,
+      })
       showToast(`补签成功，当前连签 ${data.streak} 天`)
     }, '补签失败')
   }
 
   const claim = (rewardId: number) => run(`claim:${rewardId}`, () => claimCheckinReward(rewardId), (data, context) => {
-    useAuthStore.getState().updatePoints(data.balanceAfter, context)
+    useAuthStore.getState().updatePoints(data.balanceAfter, context, {
+      generalPoints: data.generalBalance,
+      checkinPoints: data.checkinBalance,
+    })
     useAppStore.getState().triggerIslandActivity({
       kind: 'points',
       groupKey: 'points:checkin-reward',
-      title: `领取成功 +${data.amount} 积分`,
-      message: `奖励已到账 +${data.amount} 积分`,
+      title: `领取成功 +${data.amount} 纽粒`,
+      message: `奖励已到账 +${data.amount} 纽粒`,
       type: 'success',
     })
     if (!data.alreadyClaimed) void celebrate()

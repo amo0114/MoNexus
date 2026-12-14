@@ -11,6 +11,9 @@ import type { ExtensionInput } from '../../extension-contracts/fulfillment.js'
 import { getLegalRequirement, type LegalRequirement } from '../legal/service.js'
 import { quoteOfferPricing, type OrderPricingDto } from '../valuePolicy/service.js'
 import { hasActiveSpendingRestriction } from '../points/spendingPolicy.js'
+import { computeCheckoutPointSplit } from '../../lib/pointBuckets.js'
+import { resolveCheckinDeductCapBps } from '../../lib/checkinPolicy.js'
+import { getEffectiveWalletSummary } from '../../lib/walletRead.js'
 import {
   buildProductContentSnapshot,
   loadEffectiveAssuranceGrant,
@@ -35,6 +38,19 @@ export type CheckoutPreview = {
   balanceBefore: number
   balanceAfter: number
   sufficient: boolean
+  // 双余额拆分明细：签到积分上限（bps）、可抵扣额、本单拆分扣减与通用积分缺口。
+  checkinCapBps: number
+  maxCheckinDeductible: number
+  useCheckinPoints: boolean
+  checkinPointsUsed: number
+  generalPointsUsed: number
+  generalBalanceBefore: number
+  generalBalanceAfter: number
+  checkinBalanceBefore: number
+  checkinBalanceAfter: number
+  generalShortfall: number
+  expiringSoonCheckinPoints: number
+  nextCheckinExpiresAt: string | null
   // 与下单事务同一套前置校验的只读镜像：售罄、商家不可用、固定内容缺失
   // 在预览阶段就暴露出来，避免用户看到"可支付"后才在确认时失败。
   purchasable: boolean
@@ -82,13 +98,15 @@ export async function getCheckoutPreview(
   userId: number,
   productId: number,
   offerId?: number,
-  extensionInput: ExtensionInput = {}
+  extensionInput: ExtensionInput = {},
+  useCheckinPoints = true,
 ): Promise<CheckoutPreview> {
   const product = await prisma.product.findUnique({
     where: { id: productId },
     select: {
       id: true,
       name: true,
+      categoryId: true,
       status: true,
       archivedAt: true,
       purchaseForm: true,
@@ -111,8 +129,23 @@ export async function getCheckoutPreview(
     throw badRequest(extensionInput.xboardAccountLinkId ? '此规格不支持绑定账号重置' : '此规格不支持该购买参数')
   }
 
-  const account = await prisma.pointAccount.findUnique({ where: { userId } })
-  if (!account) throw notFound('积分账户不存在')
+  const accountExists = await prisma.pointAccount.findUnique({ where: { userId }, select: { id: true } })
+  if (!accountExists) throw notFound('积分账户不存在')
+  const [walletSummary, capBps] = await Promise.all([
+    getEffectiveWalletSummary(prisma, userId),
+    resolveCheckinDeductCapBps(prisma, {
+      productId: product.id,
+      categoryId: product.categoryId,
+      offerId: offer.id,
+    }),
+  ])
+  const split = computeCheckoutPointSplit({
+    price: offer.price,
+    generalBalance: walletSummary.generalBalance,
+    checkinBalance: walletSummary.checkinBalance,
+    capBps,
+    useCheckinPoints,
+  })
 
   const deliveryMode = getProductFulfillmentMode(offer.deliveryMode)
 
@@ -186,10 +219,24 @@ export async function getCheckoutPreview(
     /** Provider id the frontend uses to pick its purchase extension; null = none. */
     fulfillmentProvider: provider?.id ?? null,
     chargeType: deliveryMode === 'manual_service' ? 'hold' : 'debit',
-    balanceBefore: account.balance,
-    // 余额不足时仍返回预览（差额为负），前端据此禁用按钮并提示缺口。
-    balanceAfter: account.balance - offer.price,
-    sufficient: account.balance >= offer.price,
+    balanceBefore: split.totalBalanceBefore,
+    // 余额不足时 generalShortfall > 0，generalBalanceAfter 为负便于前端提示通用积分缺口。
+    balanceAfter: split.sufficient ? split.totalBalanceAfter : split.totalBalanceBefore - offer.price,
+    sufficient: split.sufficient,
+    checkinCapBps: split.checkinCapBps,
+    maxCheckinDeductible: split.maxCheckinDeductible,
+    useCheckinPoints: split.useCheckinPoints,
+    checkinPointsUsed: split.checkinPointsUsed,
+    generalPointsUsed: split.generalPointsUsed,
+    generalBalanceBefore: split.generalBalanceBefore,
+    generalBalanceAfter: split.sufficient
+      ? split.generalBalanceAfter
+      : split.generalBalanceBefore - split.generalPointsUsed,
+    checkinBalanceBefore: split.checkinBalanceBefore,
+    checkinBalanceAfter: split.checkinBalanceAfter,
+    generalShortfall: split.generalShortfall,
+    expiringSoonCheckinPoints: walletSummary.expiringSoonPoints,
+    nextCheckinExpiresAt: walletSummary.nextExpiresAt,
     purchasable: unpurchasableReason == null,
     unpurchasableReason,
     purchaseForm: provider?.checkout.formFields?.(offer, purchaseForm) ?? purchaseForm,

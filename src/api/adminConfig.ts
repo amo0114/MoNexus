@@ -28,6 +28,8 @@ export type AdminSystemConfigKey =
   | 'checkinMakeupPrice'
   | 'checkinMakeupMonthlyLimit'
   | 'checkinRewardClaimDays'
+  | 'checkinDeductMaxBps'
+  | 'checkinPointsTtlDays'
   // 会员等级 (6)
   | 'memberTierSilverThreshold'
   | 'memberTierGoldThreshold'

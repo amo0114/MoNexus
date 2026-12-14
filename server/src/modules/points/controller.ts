@@ -63,3 +63,11 @@ export async function tier(req: Request, res: Response, next: NextFunction) {
     next(err)
   }
 }
+
+export async function wallet(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await pointService.getWalletBreakdown(req.user!.userId))
+  } catch (err) {
+    next(err)
+  }
+}

@@ -9,8 +9,11 @@ import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { hasStreakDetails } from '../api/checkin'
 import { useCheckin } from '../hooks/useCheckin'
+import { formatCapBpsPercent } from '../lib/pointBuckets'
 import ThemeToggle from './ThemeToggle'
 import { DialogFeedbackContent, DialogOverlay, DialogPortal } from './ui/Dialog'
+import PointCoin from './ui/PointCoin'
+import NexuDotIcon from './ui/NexuDotIcon'
 import UserAvatar from './ui/UserAvatar'
 import { hasMerchantCapability } from '../auth/merchantAccess'
 
@@ -105,18 +108,39 @@ export default function MobileNavDrawer() {
             </button>
 
             {user && (
-            <button
-              onClick={() => go('/profile')}
-              className={`${ROW} mt-2 text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] active:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)]`}
-            >
-              <span className="bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)] p-1.5 rounded-full">
-                <Coins className="w-4 h-4 text-[var(--color-cta)]" />
-              </span>
-              积分余额
-              <span className="ml-auto font-bold font-mono text-[var(--color-text)]">
-                {user.points ?? '--'}
-              </span>
-            </button>
+              <div className="mt-2 grid grid-cols-2 gap-2" data-testid="drawer-dual-assets">
+                <button
+                  type="button"
+                  onClick={() => go('/profile')}
+                  className="flex flex-col items-start rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-2.5 text-left transition-colors hover:border-[color-mix(in_srgb,var(--color-primary)_35%,transparent)] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-text-muted)]">
+                    <PointCoin className="w-3.5 h-3.5 shrink-0" />
+                    通用积分
+                  </span>
+                  <span className="mt-1 font-heading text-base font-bold tabular-nums text-[var(--color-text)]">
+                    {(user.generalPoints ?? user.points) != null
+                      ? (user.generalPoints ?? user.points)!.toLocaleString('zh-CN')
+                      : '--'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => go('/profile')}
+                  className="flex flex-col items-start rounded-xl border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[var(--color-primary-tint)] p-2.5 text-left transition-colors hover:border-[var(--color-primary-tint-strong)] cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-primary)]">
+                    <NexuDotIcon size={15} />
+                    纽粒
+                  </span>
+                  <span className="mt-1 font-heading text-base font-bold tabular-nums text-[var(--color-text)]">
+                    {user.checkinPoints != null ? user.checkinPoints.toLocaleString('zh-CN') : '--'}
+                  </span>
+                  <span className="mt-0.5 text-[10px] leading-tight text-[var(--color-text-muted)]">
+                    下单最高抵 {formatCapBpsPercent(user.checkinDeductMaxBps ?? 2000)}
+                  </span>
+                </button>
+              </div>
             )}
             {showCheckinEntry && (
             <button

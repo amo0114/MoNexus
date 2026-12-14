@@ -20,6 +20,14 @@ interface DashboardStats {
   users: number
   orders: number
   totalPoints: number
+  generalPoints?: number | null
+  checkinPoints?: number | null
+  checkinSubsidy?: {
+    held: number
+    consumed: number
+    refunded: number
+    net: number
+  } | null
   todayOrders?: number | null
   todayCheckins?: number | null
   productCount?: number | null
@@ -162,7 +170,11 @@ export default function AdminDashboardPanel({ active = true }: Props) {
             icon={Coins}
             label="账户可用积分合计"
             value={stats.totalPoints}
-            hint="不含冻结积分及沙箱积分"
+            hint={
+              stats.generalPoints != null && stats.checkinPoints != null
+                ? `通用积分 ${stats.generalPoints.toLocaleString('zh-CN')} · 纽粒 ${stats.checkinPoints.toLocaleString('zh-CN')}（不含冻结及沙箱）`
+                : '不含冻结积分及沙箱积分'
+            }
             tone="cta"
           />
           {stats.productCount != null && (
@@ -183,6 +195,17 @@ export default function AdminDashboardPanel({ active = true }: Props) {
           )}
         </div>
       </section>
+      {stats.checkinSubsidy && (
+        <section aria-labelledby="admin-dash-subsidy" className="space-y-3" data-testid="admin-dashboard-checkin-subsidy">
+          <h3 id="admin-dash-subsidy" className="text-xs font-semibold text-[var(--color-text-muted)]">纽粒抵扣补贴成本（平台承担，商家仍按原价结算）</h3>
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+            <DashStat icon={Coins} label="净补贴成本" value={stats.checkinSubsidy.net} hint="累计扣款 − 累计退款退回" />
+            <DashStat icon={Activity} label="累计抵扣消耗" value={stats.checkinSubsidy.consumed} />
+            <DashStat icon={ShoppingBag} label="退款原路退回" value={stats.checkinSubsidy.refunded} />
+            <DashStat icon={Layers} label="履约冻结中" value={stats.checkinSubsidy.held} />
+          </div>
+        </section>
+      )}
       <AdminOfferReport />
       <TrafficPanel audience="platform" active={active} />
     </div>

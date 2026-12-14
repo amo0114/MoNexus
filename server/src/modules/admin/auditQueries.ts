@@ -31,6 +31,10 @@ export async function listPointLogs(query: ListPointLogsQuery) {
     where.type = query.type
   }
 
+  if (query.bucket) {
+    where.bucket = query.bucket
+  }
+
   const createdAtFilter: Prisma.DateTimeFilter = {}
   if (query.from) {
     const parsedFrom = parseAndValidateStrictRefundDate(query.from)
@@ -172,6 +176,7 @@ interface AdminOfferReportRow {
   merchantName: string | null
   soldCount: number | bigint
   pointsRevenue: number | bigint | null
+  checkinSubsidyPoints: number | bigint | null
 }
 
 /**
@@ -199,7 +204,8 @@ export async function getOfferReport(range: keyof typeof OFFER_REPORT_RANGE_DAYS
       MAX(p."name") AS "productName",
       MAX(m."name") AS "merchantName",
       COUNT(*)::int AS "soldCount",
-      COALESCE(SUM(o."price"), 0)::int AS "pointsRevenue"
+      COALESCE(SUM(o."price"), 0)::int AS "pointsRevenue",
+      COALESCE(SUM(o."checkinPointsUsed"), 0)::int AS "checkinSubsidyPoints"
     FROM "Order" o
     INNER JOIN "Product" p ON p."id" = o."productId"
     LEFT JOIN "Offer" ofr ON ofr."id" = o."offerId"
@@ -221,6 +227,7 @@ export async function getOfferReport(range: keyof typeof OFFER_REPORT_RANGE_DAYS
       merchantName: row.merchantName,
       soldCount: Number(row.soldCount ?? 0),
       pointsRevenue: Number(row.pointsRevenue ?? 0),
+      checkinSubsidyPoints: Number(row.checkinSubsidyPoints ?? 0),
     })),
   }
 }

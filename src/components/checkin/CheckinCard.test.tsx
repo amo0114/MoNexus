@@ -71,7 +71,7 @@ describe('CheckinCard', () => {
     renderCard()
 
     expect((await screen.findAllByText('已连签 2 天，今天签到不断签')).length).toBe(2)
-    expect(screen.getAllByText('再签 1 天，连签 3 天可领 5 积分').length).toBeGreaterThan(0)
+    expect(screen.getAllByText('再签 1 天，连签 3 天可领 5 纽粒').length).toBeGreaterThan(0)
     expect(screen.getByTestId('checkin-makeup-2026-11-06')).toBeInTheDocument()
     expect(screen.getByText(/本月剩余 2 次/)).toBeInTheDocument()
   })

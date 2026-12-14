@@ -52,7 +52,44 @@ export function hashRefreshToken(refreshToken: string) {
   return crypto.createHash('sha256').update(refreshToken).digest('hex')
 }
 
-export function buildAuthUser(user: { id: number; email: string; role: string; status: string; nickname: string | null; avatarUrl?: string | null; merchant?: { status: string; lifecycleVersion: number } | null }, points = 0) {
+export interface AuthUserWalletSnapshot {
+  balance: number
+  generalBalance: number
+  checkinBalance: number
+  frozenBalance?: number
+  generalFrozen?: number
+  checkinFrozen?: number
+  expiringSoonPoints?: number
+  nextExpiresAt?: string | null
+  checkinDeductMaxBps?: number
+}
+
+export function buildAuthUser(
+  user: {
+    id: number
+    email: string
+    role: string
+    status: string
+    nickname: string | null
+    avatarUrl?: string | null
+    merchant?: { status: string; lifecycleVersion: number } | null
+  },
+  pointsOrWallet: number | AuthUserWalletSnapshot = 0,
+) {
+  const wallet = typeof pointsOrWallet === 'number'
+    ? {
+        balance: pointsOrWallet,
+        generalBalance: pointsOrWallet,
+        checkinBalance: 0,
+        frozenBalance: 0,
+        generalFrozen: 0,
+        checkinFrozen: 0,
+        expiringSoonPoints: 0,
+        nextExpiresAt: null as string | null,
+        checkinDeductMaxBps: undefined as number | undefined,
+      }
+    : pointsOrWallet
+
   return {
     id: user.id,
     email: user.email,
@@ -64,7 +101,15 @@ export function buildAuthUser(user: { id: number; email: string; role: string; s
     merchantCapabilities: merchantCapabilities(user.merchant?.status ?? null, !['active','正常'].includes(user.status)),
     nickname: resolveUserNickname(user),
     avatarUrl: user.avatarUrl ?? null,
-    points,
+    points: wallet.balance,
+    generalPoints: wallet.generalBalance,
+    checkinPoints: wallet.checkinBalance,
+    frozenPoints: wallet.frozenBalance ?? 0,
+    generalFrozenPoints: wallet.generalFrozen ?? 0,
+    checkinFrozenPoints: wallet.checkinFrozen ?? 0,
+    expiringSoonCheckinPoints: wallet.expiringSoonPoints ?? 0,
+    nextCheckinExpiresAt: wallet.nextExpiresAt ?? null,
+    ...(wallet.checkinDeductMaxBps !== undefined ? { checkinDeductMaxBps: wallet.checkinDeductMaxBps } : {}),
   }
 }
 

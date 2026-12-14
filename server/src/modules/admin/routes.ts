@@ -181,6 +181,7 @@ router.post(
 router.get('/users', validate({ query: listUsersQuerySchema }), controller.users)
 router.get('/users/:id/point-sources', validate({ params: idParamSchema }), controller.userPointSources)
 router.post('/users/:id/adjust', validate({ params: idParamSchema, body: adjustPointsSchema }), controller.adjustPoints)
+router.post('/wallet-integrity/expire-checkin', controller.triggerCheckinExpiry)
 router.put('/users/:id/ban', validate({ params: idParamSchema, body: banUserSchema }), controller.banUser)
 router.put('/users/:id/unban', validate({ params: idParamSchema }), controller.unbanUser)
 router.get('/products/fulfillment-providers', controller.listBindableFulfillmentProviders)

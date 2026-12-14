@@ -13,6 +13,7 @@ export interface AdminOfferReportItem {
   merchantName: string | null
   soldCount: number
   pointsRevenue: number
+  checkinSubsidyPoints?: number
 }
 
 export async function fetchAdminOfferReport(range: ReportRange): Promise<{ items: AdminOfferReportItem[] }> {

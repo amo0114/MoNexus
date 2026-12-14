@@ -205,7 +205,14 @@ export default function SuccessModal({
                 unsubscribe()
               }
             })
-            let meRequest: Promise<{ points: number }>
+            let meRequest: Promise<{
+              points: number
+              generalPoints?: number
+              checkinPoints?: number
+              expiringSoonCheckinPoints?: number
+              nextCheckinExpiresAt?: string | null
+              checkinDeductMaxBps?: number
+            }>
             try {
               meRequest = getMe()
             } catch {
@@ -219,7 +226,13 @@ export default function SuccessModal({
                   && isSameSession()
                   && typeof me?.points === 'number'
                 ) {
-                  useAuthStore.getState().updatePoints(me.points, authContext)
+                  useAuthStore.getState().updatePoints(me.points, authContext, {
+                    generalPoints: me.generalPoints,
+                    checkinPoints: me.checkinPoints,
+                    expiringSoonCheckinPoints: me.expiringSoonCheckinPoints,
+                    nextCheckinExpiresAt: me.nextCheckinExpiresAt,
+                    checkinDeductMaxBps: me.checkinDeductMaxBps,
+                  })
                 }
               })
               .catch(() => {})
