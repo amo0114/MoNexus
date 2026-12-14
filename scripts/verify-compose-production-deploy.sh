@@ -253,6 +253,15 @@ if command -v ruby >/dev/null 2>&1; then
     require "yaml"
     root = ARGV.fetch(0)
 
+    load_yaml = lambda do |file_path|
+      content = File.read(file_path)
+      begin
+        YAML.safe_load(content, aliases: true)
+      rescue ArgumentError
+        YAML.load(content)
+      end
+    end
+
     expected_overlays = {
       "docker-compose.auth-network.yml" => {
         secret_key: "monexus-auth-network-key-v1",
@@ -269,7 +278,7 @@ if command -v ruby >/dev/null 2>&1; then
     expected_overlays.each do |filename, spec|
       path = File.join(root, filename)
       abort("Optional Compose overlay is missing: #{filename}") unless File.file?(path)
-      doc = YAML.load_file(path)
+      doc = load_yaml.call(path)
       services = doc["services"]
       abort("#{filename}: services must strictly equal [\"server\"], got #{services.is_a?(Hash) ? services.keys.inspect : services.inspect}") unless services.is_a?(Hash) && services.keys == ["server"]
       server_secrets = services.fetch("server")["secrets"]
@@ -280,7 +289,7 @@ if command -v ruby >/dev/null 2>&1; then
       abort("#{filename}: top-level secrets mismatch: #{top_secrets.inspect}") unless top_secrets == expected_top
     end
 
-    prod_doc = YAML.load_file(File.join(root, "docker-compose.prod.yml"))
+    prod_doc = load_yaml.call(File.join(root, "docker-compose.prod.yml"))
     prod_services = prod_doc.fetch("services")
     parse_seconds = lambda do |val|
       m = /\A(\d+)s\z/.match(val.to_s)
