@@ -8,7 +8,17 @@ import { badRequest, notFound, HttpError } from '../../lib/httpError.js'
 import { invalidate as invalidateUserStatusCache } from '../../lib/userStatusCache.js'
 import { revokeAllUserRefreshTokens } from '../auth/service.js'
 import { lockUserRefreshSessionMutations, type SessionRequestMetadata } from '../auth/sessionService.js'
-import { accountSources, creditInTx, spendInTx, type WalletContext, type WalletResult } from '../wallet/index.js'
+import {
+  accountSources,
+  creditInTx,
+  getEffectiveWalletSummary,
+  listActiveCheckinLots,
+  spendInTx,
+  type PointBucket,
+  type WalletContext,
+  type WalletResult,
+} from '../wallet/index.js'
+import { resolveCheckinPointsExpiry } from '../../lib/checkinPolicy.js'
 import type { ListUsersQuery } from './schema.js'
 
 export async function listUsers(query: ListUsersQuery = {}) {
@@ -42,11 +52,27 @@ export async function listUsers(query: ListUsersQuery = {}) {
   return { items, total, page, pageSize }
 }
 
-/** Current balance by origin; points are not cash and legacy_unknown stays unknown. */
+/** Current balance by bucket & origin; points are not cash and legacy_unknown stays unknown. */
 export async function getUserPointSources(userId: number) {
-  const account = await prisma.pointAccount.findUnique({ where: { userId }, select: { balance: true, frozenBalance: true } })
+  const account = await prisma.pointAccount.findUnique({ where: { userId }, select: { id: true } })
   if (!account) throw notFound('积分账户不存在')
-  return { ...account, sources: await accountSources(prisma, userId) }
+  const [summary, sources, checkinLots] = await Promise.all([
+    getEffectiveWalletSummary(prisma, userId),
+    accountSources(prisma, userId),
+    listActiveCheckinLots(prisma, userId),
+  ])
+  return {
+    balance: summary.balance,
+    frozenBalance: summary.frozenBalance,
+    generalBalance: summary.generalBalance,
+    generalFrozen: summary.generalFrozen,
+    checkinBalance: summary.checkinBalance,
+    checkinFrozen: summary.checkinFrozen,
+    expiringSoonPoints: summary.expiringSoonPoints,
+    nextExpiresAt: summary.nextExpiresAt,
+    sources,
+    checkinLots,
+  }
 }
 
 export async function adjustUserPoints(
@@ -56,13 +82,16 @@ export async function adjustUserPoints(
   amount: number,
   reason: string,
   idempotencyKey: string,
+  options?: { bucket?: PointBucket; noExpiry?: boolean },
 ) {
   // An operator must not mint or move points for their own account.
   if (adminUserId === targetUserId) throw badRequest('不能调整自己的积分')
+  const bucket: PointBucket = options?.bucket ?? 'general'
   return prisma.$transaction(async tx => {
     const account = await tx.pointAccount.findUnique({ where: { userId: targetUserId } })
     if (!account) throw notFound('目标用户积分账户不存在')
 
+    const bucketLabel = bucket === 'checkin' ? '签到积分' : '通用积分'
     const ctx: WalletContext = {
       // Scoped per operator+target so a timed-out retry replays instead of granting twice.
       operationKey: `admin-adjust:${adminUserId}:${targetUserId}:${idempotencyKey}`,
@@ -71,23 +100,37 @@ export async function adjustUserPoints(
       reasonCode: type === 'add' ? 'admin_credit' : 'admin_debit',
       actorUserId: adminUserId,
       // Admin grants keep counting toward growth as before; they are not recharge.
-      log: { reason: `后台调整: ${reason}`, growthEligible: type === 'add' },
+      log: { reason: `后台调整(${bucketLabel}): ${reason}`, growthEligible: type === 'add', bucket },
     }
     let result: WalletResult
     if (type === 'add') {
-      result = await creditInTx(tx, ctx, { amount, origin: 'admin_adjustment' })
+      const expiresAt =
+        bucket === 'checkin' && !options?.noExpiry
+          ? await resolveCheckinPointsExpiry(tx, new Date())
+          : null
+      result = await creditInTx(tx, ctx, { amount, origin: 'admin_adjustment', bucket, expiresAt })
     } else {
       try {
-        result = (await spendInTx(tx, ctx, { amount }))!
+        result = (await spendInTx(tx, ctx, { amount, buckets: [bucket] }))!
       } catch (error) {
         if (error instanceof HttpError && error.code === 'POINT_INSUFFICIENT') {
-          throw badRequest('扣除数量不能大于用户当前余额', 'POINT_INSUFFICIENT')
+          throw badRequest(
+            bucket === 'checkin' ? '扣除数量不能大于用户当前签到积分余额' : '扣除数量不能大于用户当前通用积分余额',
+            'POINT_INSUFFICIENT',
+          )
         }
         throw error
       }
     }
 
-    if (result.replayed) return { newBalance: result.balance }
+    if (result.replayed) {
+      return {
+        newBalance: result.balance,
+        generalBalance: result.generalBalance,
+        checkinBalance: result.checkinBalance,
+        bucket,
+      }
+    }
 
     await tx.adminLog.create({
       data: {
@@ -95,11 +138,16 @@ export async function adjustUserPoints(
         action: `${type === 'add' ? '增加' : '扣除'}积分`,
         targetType: 'user',
         targetId: targetUserId,
-        detail: `${type === 'add' ? '+' : '-'}${amount}, 原因: ${reason}`,
+        detail: `[${bucketLabel}] ${type === 'add' ? '+' : '-'}${amount}, 原因: ${reason}`,
       },
     })
 
-    return { newBalance: result.balance }
+    return {
+      newBalance: result.balance,
+      generalBalance: result.generalBalance,
+      checkinBalance: result.checkinBalance,
+      bucket,
+    }
   })
 }
 

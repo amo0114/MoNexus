@@ -38,6 +38,7 @@ export {
   type BucketOrderComposition,
   type EffectiveWalletSummary,
   type SourceComposition,
+  type WalletInvariantViolation,
 } from './queries.js'
 export { POINT_ACCOUNT_HARD_CAP, type PointAccountBalances } from './balance.js'
 export type {

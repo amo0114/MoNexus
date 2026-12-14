@@ -3,7 +3,13 @@ import { prisma } from '../../lib/prisma.js'
 import { badRequest, HttpError, notFound } from '../../lib/httpError.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { applyTierBonus, GROWTH_LOG_WHERE } from '../../lib/memberTier.js'
-import { creditInTx, spendInTx } from '../wallet/index.js'
+import {
+  creditInTx,
+  getEffectiveWalletSummary,
+  listActiveCheckinLots,
+  spendInTx,
+} from '../wallet/index.js'
+import { resolveCheckinDeductCapBps, resolveCheckinPointsExpiry } from '../../lib/checkinPolicy.js'
 import { assertSpendingNotRestricted } from './spendingPolicy.js'
 import { sendPushToUser } from '../../lib/webPush.js'
 import {
@@ -65,13 +71,15 @@ export async function checkin(userId: number, source: CheckinSource = 'web') {
       const tier = resolveTier(lifetimeBefore, tierConfig.thresholds)
       const { base, bonus, total } = applyTierBonus(baseReward, tier, tierConfig.bonusBps)
 
-      const { balance: balanceAfter } = await creditInTx(tx, {
+      const expiresAt = await resolveCheckinPointsExpiry(tx, new Date())
+      const creditRes = await creditInTx(tx, {
         operationKey: `checkin:${userId}:${dateStr}`,
         userId,
         source: { kind: 'checkin', id: `${userId}:${dateStr}` },
         reasonCode: 'checkin_daily',
         log: { reason: bonus > 0 ? `每日打卡签到 (tier:${tier} +${bonus})` : '每日打卡签到', growthEligible: true },
-      }, { amount: total, origin: 'reward' })
+      }, { amount: total, origin: 'reward', bucket: 'checkin', expiresAt })
+      const balanceAfter = creditRes.balance
 
       const newRewards = await grantCheckinRewards(tx, userId, {
         runEndDate: dateStr,
@@ -86,6 +94,9 @@ export async function checkin(userId: number, source: CheckinSource = 'web') {
         totalReward: total,
         tier,
         balanceAfter,
+        generalBalance: creditRes.generalBalance ?? 0,
+        checkinBalance: creditRes.checkinBalance ?? 0,
+        expiresAt: expiresAt ? expiresAt.toISOString() : null,
         streak,
         newRewards: newRewards.map(formatReward),
       }
@@ -145,14 +156,17 @@ export async function makeupCheckin(userId: number, date: string, expectedPrice:
     if (existing) throw badRequest('该日已签到')
 
     await assertSpendingNotRestricted(userId, tx)
-    const { balance: balanceAfter } = (await spendInTx(tx, {
+    // User decision #5: makeup check-in may use check-in points first (FEFO, up to 100%),
+    // falling back to general points for any remainder.
+    const spent = (await spendInTx(tx, {
       operationKey: `checkin-makeup:${userId}:${date}`,
       userId,
       source: { kind: 'checkin_makeup', id: `${userId}:${date}` },
       reasonCode: 'checkin_makeup',
       actorUserId: userId,
       log: { reason: `补签 ${date}` },
-    }, { amount: price }))!
+    }, { amount: price, bucketOrder: ['checkin', 'general'] }))!
+    const balanceAfter = spent.balance
 
     const prefix = await previousStreak(tx, userId, date)
     await tx.checkinRecord.create({ data: { userId, date, source: 'makeup', streak: prefix + 1 } })
@@ -164,7 +178,16 @@ export async function makeupCheckin(userId: number, date: string, expectedPrice:
       touchedDate: date,
     })
     const current = await currentStreak(tx, userId, today)
-    return { date, streak: current, balanceAfter, newRewards: newRewards.map(formatReward) }
+    return {
+      date,
+      streak: current,
+      balanceAfter,
+      generalBalance: spent.generalBalance ?? 0,
+      checkinBalance: spent.checkinBalance ?? 0,
+      checkinPointsUsed: spent.checkinPoints ?? 0,
+      generalPointsUsed: spent.generalPoints ?? 0,
+      newRewards: newRewards.map(formatReward),
+    }
   })
   notifyRewardsClaimable(userId, result.newRewards)
   return result
@@ -177,12 +200,20 @@ export async function claimCheckinReward(userId: number, rewardId: number) {
     const reward = await tx.checkinReward.findFirst({ where: { id: rewardId, userId } })
     if (!reward) throw notFound('奖励不存在')
     if (reward.state === 'claimed') {
-      const account = await tx.pointAccount.findUnique({ where: { userId }, select: { balance: true } })
-      return { id: reward.id, amount: reward.amount, balanceAfter: account?.balance ?? 0, alreadyClaimed: true }
+      const summary = await getEffectiveWalletSummary(tx, userId)
+      return {
+        id: reward.id,
+        amount: reward.amount,
+        balanceAfter: summary.balance,
+        generalBalance: summary.generalBalance,
+        checkinBalance: summary.checkinBalance,
+        alreadyClaimed: true,
+      }
     }
     if (reward.expiresAt.getTime() <= Date.now()) throw badRequest('奖励已过期', 'REWARD_EXPIRED')
 
-    const { balance: balanceAfter, pointLogId } = await creditInTx(tx, {
+    const expiresAt = await resolveCheckinPointsExpiry(tx, new Date())
+    const creditRes = await creditInTx(tx, {
       operationKey: `checkin-reward:${reward.id}`,
       userId,
       source: { kind: 'checkin_reward', id: reward.id },
@@ -193,12 +224,21 @@ export async function claimCheckinReward(userId: number, rewardId: number) {
           : `连签 ${reward.milestone} 天奖励`,
         growthEligible: true,
       },
-    }, { amount: reward.amount, origin: 'reward' })
+    }, { amount: reward.amount, origin: 'reward', bucket: 'checkin', expiresAt })
+    const { balance: balanceAfter, pointLogId } = creditRes
     await tx.checkinReward.update({
       where: { id: reward.id },
       data: { state: 'claimed', claimedAt: new Date(), pointLogId },
     })
-    return { id: reward.id, amount: reward.amount, balanceAfter, alreadyClaimed: false }
+    return {
+      id: reward.id,
+      amount: reward.amount,
+      balanceAfter,
+      generalBalance: creditRes.generalBalance ?? 0,
+      checkinBalance: creditRes.checkinBalance ?? 0,
+      expiresAt: expiresAt ? expiresAt.toISOString() : null,
+      alreadyClaimed: false,
+    }
   })
 }
 
@@ -411,13 +451,38 @@ export async function getTier(userId: number) {
  * 「我的积分」 query is a single HTTP call, not three.
  */
 export async function getAccountSummary(userId: number) {
-  const [account, tierInfo] = await Promise.all([
-    prisma.pointAccount.findUnique({ where: { userId } }),
+  const [summary, tierInfo, checkinDeductMaxBps, checkinPointsTtlDays] = await Promise.all([
+    getEffectiveWalletSummary(prisma, userId),
     getTier(userId),
+    resolveCheckinDeductCapBps(prisma),
+    getSystemConfigValue('checkinPointsTtlDays'),
   ])
   return {
-    balance: account?.balance ?? 0,
-    frozenBalance: account?.frozenBalance ?? 0,
+    balance: summary.balance,
+    frozenBalance: summary.frozenBalance,
+    generalBalance: summary.generalBalance,
+    generalFrozen: summary.generalFrozen,
+    checkinBalance: summary.checkinBalance,
+    checkinFrozen: summary.checkinFrozen,
+    expiringSoonPoints: summary.expiringSoonPoints,
+    nextExpiresAt: summary.nextExpiresAt,
+    checkinDeductMaxBps,
+    checkinPointsTtlDays,
     tier: tierInfo,
+  }
+}
+
+export async function getWalletBreakdown(userId: number) {
+  const [summary, checkinLots, checkinDeductMaxBps, checkinPointsTtlDays] = await Promise.all([
+    getEffectiveWalletSummary(prisma, userId),
+    listActiveCheckinLots(prisma, userId),
+    resolveCheckinDeductCapBps(prisma),
+    getSystemConfigValue('checkinPointsTtlDays'),
+  ])
+  return {
+    ...summary,
+    checkinDeductMaxBps,
+    checkinPointsTtlDays,
+    checkinLots,
   }
 }

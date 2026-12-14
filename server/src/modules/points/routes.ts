@@ -19,5 +19,6 @@ router.post(
   controller.claimReward,
 )
 router.get('/tier', controller.tier)
+router.get('/wallet', controller.wallet)
 
 export { router as pointRoutes }

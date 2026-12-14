@@ -1,6 +1,11 @@
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
-import { computeExpiringSoonCutoffUtc, type PointBucket } from '../../lib/pointBuckets.js'
+import type { PointBucket } from '../../lib/pointBuckets.js'
+export {
+  getEffectiveWalletSummary,
+  listActiveCheckinLots,
+  type EffectiveWalletSummary,
+} from '../../lib/walletRead.js'
 import { availableInLots } from './allocation.js'
 import type { LotFilter, WalletOriginKind } from './types.js'
 
@@ -91,155 +96,6 @@ export async function accountSources(db: Db, userId: number, now: Date = new Dat
     byOrigin.set(origin, entry)
   }
   return [...byOrigin.values()]
-}
-
-export type EffectiveWalletSummary = {
-  /** Spendable total = generalBalance + checkinBalance (lazy-excluding expired check-in lots). */
-  balance: number
-  frozenBalance: number
-  generalBalance: number
-  generalFrozen: number
-  checkinBalance: number
-  checkinFrozen: number
-  /** Valid check-in points expiring within the next 30 Shanghai calendar days. */
-  expiringSoonPoints: number
-  /** Earliest upcoming expiry timestamp among currently valid check-in lots. */
-  nextExpiresAt: string | null
-  /** Expired-but-not-yet-swept check-in points excluded on read. */
-  pendingExpiredPoints: number
-  sandboxBalance: number
-}
-
-/**
- * Read-side effective dual-bucket summary with lazy expiry deduction.
- * - Uninitialized accounts (`walletInitializedAt === null`, e.g. legacy rows / test fixtures)
- *   treat their entire balance/frozenBalance as `general`.
- * - Accounts with `checkinBalance === 0` skip the PointLot scan entirely.
- */
-export async function getEffectiveWalletSummary(
-  db: Db,
-  userId: number,
-  now: Date = new Date(),
-): Promise<EffectiveWalletSummary> {
-  const account = await db.pointAccount.findUnique({
-    where: { userId },
-    select: {
-      balance: true,
-      frozenBalance: true,
-      generalBalance: true,
-      generalFrozen: true,
-      checkinBalance: true,
-      checkinFrozen: true,
-      sandboxBalance: true,
-      walletInitializedAt: true,
-    },
-  })
-  if (!account) {
-    return {
-      balance: 0,
-      frozenBalance: 0,
-      generalBalance: 0,
-      generalFrozen: 0,
-      checkinBalance: 0,
-      checkinFrozen: 0,
-      expiringSoonPoints: 0,
-      nextExpiresAt: null,
-      pendingExpiredPoints: 0,
-      sandboxBalance: 0,
-    }
-  }
-  if (!account.walletInitializedAt) {
-    return {
-      balance: account.balance,
-      frozenBalance: account.frozenBalance,
-      generalBalance: account.balance,
-      generalFrozen: account.frozenBalance,
-      checkinBalance: 0,
-      checkinFrozen: 0,
-      expiringSoonPoints: 0,
-      nextExpiresAt: null,
-      pendingExpiredPoints: 0,
-      sandboxBalance: account.sandboxBalance,
-    }
-  }
-  if (account.checkinBalance <= 0) {
-    return {
-      balance: account.generalBalance,
-      frozenBalance: account.frozenBalance,
-      generalBalance: account.generalBalance,
-      generalFrozen: account.generalFrozen,
-      checkinBalance: 0,
-      checkinFrozen: account.checkinFrozen,
-      expiringSoonPoints: 0,
-      nextExpiresAt: null,
-      pendingExpiredPoints: 0,
-      sandboxBalance: account.sandboxBalance,
-    }
-  }
-
-  const soonCutoff = computeExpiringSoonCutoffUtc(now)
-  const rows = await db.$queryRaw<
-    Array<{ expired: bigint; expiringSoon: bigint; nextExpiresAt: Date | null }>
-  >`
-    SELECT
-      COALESCE(SUM(CASE WHEN "expiresAt" IS NOT NULL AND "expiresAt" <= ${now} THEN "availablePoints" ELSE 0 END), 0)::bigint AS "expired",
-      COALESCE(SUM(CASE WHEN "expiresAt" IS NOT NULL AND "expiresAt" > ${now} AND "expiresAt" <= ${soonCutoff} THEN "availablePoints" ELSE 0 END), 0)::bigint AS "expiringSoon",
-      MIN(CASE WHEN "expiresAt" IS NOT NULL AND "expiresAt" > ${now} THEN "expiresAt" ELSE NULL END) AS "nextExpiresAt"
-    FROM "PointLot"
-    WHERE "userId" = ${userId}
-      AND "bucket" = 'checkin'
-      AND "availablePoints" > 0`
-
-  const row = rows[0]
-  const pendingExpiredPoints = Math.min(account.checkinBalance, Number(row?.expired ?? 0n))
-  const checkinBalance = Math.max(0, account.checkinBalance - pendingExpiredPoints)
-  return {
-    balance: account.generalBalance + checkinBalance,
-    frozenBalance: account.frozenBalance,
-    generalBalance: account.generalBalance,
-    generalFrozen: account.generalFrozen,
-    checkinBalance,
-    checkinFrozen: account.checkinFrozen,
-    expiringSoonPoints: Number(row?.expiringSoon ?? 0n),
-    nextExpiresAt: row?.nextExpiresAt ? row.nextExpiresAt.toISOString() : null,
-    pendingExpiredPoints,
-    sandboxBalance: account.sandboxBalance,
-  }
-}
-
-/** Expiring check-in lots breakdown for a user's profile / wallet panel. */
-export async function listActiveCheckinLots(
-  db: Db,
-  userId: number,
-  now: Date = new Date(),
-  limit = 20,
-) {
-  const lots = await db.pointLot.findMany({
-    where: {
-      userId,
-      bucket: 'checkin',
-      availablePoints: { gt: 0 },
-      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
-    },
-    select: {
-      id: true,
-      originKind: true,
-      availablePoints: true,
-      expiresAt: true,
-      graceApplied: true,
-      createdAt: true,
-    },
-    orderBy: [{ expiresAt: { sort: 'asc', nulls: 'last' } }, { id: 'asc' }],
-    take: limit,
-  })
-  return lots.map(lot => ({
-    id: lot.id,
-    origin: lot.originKind as WalletOriginKind,
-    availablePoints: lot.availablePoints,
-    expiresAt: lot.expiresAt ? lot.expiresAt.toISOString() : null,
-    graceApplied: lot.graceApplied,
-    createdAt: lot.createdAt.toISOString(),
-  }))
 }
 
 export type WalletInvariantViolation = {

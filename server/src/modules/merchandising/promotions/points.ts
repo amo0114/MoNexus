@@ -25,7 +25,7 @@
 import { Prisma } from '@prisma/client'
 import { HttpError, notFound } from '../../../lib/httpError.js'
 import { prisma } from '../../../lib/prisma.js'
-import { refundInTx, spendInTx, type WalletContext } from '../../wallet/index.js'
+import { getEffectiveWalletSummary, refundInTx, spendInTx, type WalletContext } from '../../wallet/index.js'
 import { assertSpendingNotRestricted } from '../../points/spendingPolicy.js'
 
 /** 稳定 PointLog reason 模板（§7.3 / §7.4：charge 与 refund 均用固定文案，
@@ -73,12 +73,17 @@ export async function debitPointsForPromotionCharge(
   await assertSpendingNotRestricted(userId, tx)
   let charged
   try {
-    charged = await spendInTx(tx, promotionCtx(campaignId, userId, 'charge', PROMOTION_CHARGE_POINT_LOG_REASON), { amount })
+    // User decision #5: merchant promotion fees may only be paid with general points.
+    charged = await spendInTx(tx, promotionCtx(campaignId, userId, 'charge', PROMOTION_CHARGE_POINT_LOG_REASON), {
+      amount,
+      buckets: ['general'],
+    })
   } catch (error) {
     if (error instanceof HttpError && error.code === 'POINT_INSUFFICIENT') {
-      const account = await tx.pointAccount.findUnique({ where: { userId }, select: { balance: true } })
+      const account = await tx.pointAccount.findUnique({ where: { userId }, select: { id: true } })
       if (!account) throw notFound('积分账户不存在')
-      return { ok: false, balance: account.balance }
+      const summary = await getEffectiveWalletSummary(tx, userId)
+      return { ok: false, balance: summary.generalBalance }
     }
     throw error
   }

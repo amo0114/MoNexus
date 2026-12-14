@@ -11,6 +11,8 @@ export const previewQuerySchema = z.object({
   offerId: z.coerce.number().int().positive().optional(),
   xboardAccountLinkId: z.guid().optional(),
   extensionInput: extensionQueryInputSchema.optional(),
+  // 是否启用签到积分抵扣（默认 true；false 时全额走通用积分）。
+  useCheckinPoints: z.enum(['true', 'false']).transform(v => v === 'true').optional(),
 })
 
 const router = Router()

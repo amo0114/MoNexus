@@ -50,15 +50,17 @@ export async function runCheckinExpiryBatch(options?: {
   const scanNow = options?.now ?? new Date()
 
   try {
-    const candidates = await prisma.$queryRaw<Array<{ userId: number }>>`
-      SELECT DISTINCT "userId"
-      FROM "PointLot"
-      WHERE "bucket" = 'checkin'
-        AND "availablePoints" > 0
-        AND "expiresAt" IS NOT NULL
-        AND "expiresAt" <= ${scanNow}
-      ORDER BY "userId" ASC
-      LIMIT ${batchSize + 1}`
+    const candidates = await prisma.pointLot.findMany({
+      where: {
+        bucket: 'checkin',
+        availablePoints: { gt: 0 },
+        expiresAt: { lte: scanNow },
+      },
+      distinct: ['userId'],
+      select: { userId: true },
+      orderBy: { userId: 'asc' },
+      take: batchSize + 1,
+    })
 
     const hasMore = candidates.length > batchSize
     const userIds = candidates.slice(0, batchSize).map(row => row.userId)

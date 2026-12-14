@@ -42,6 +42,10 @@ export const createOrderSchema = z.object({
   expectedValuePolicyId: z.string().trim().min(1).max(64).optional(),
   expectedProductContentVersion: z.number().int().positive().optional(),
   expectedAssuranceGrantId: z.number().int().positive().nullable().optional(),
+  // 双余额签到抵扣确认：防止配置下调或跨零点过期导致静默多扣通用积分（409 CHECKOUT_CHANGED）。
+  useCheckinPoints: z.boolean().optional(),
+  expectedCheckinCapBps: z.number().int().min(0).max(10_000).optional(),
+  expectedGeneralPointsUsed: z.number().int().min(0).optional(),
 }).superRefine((value, ctx) => {
   if (Boolean(value.xboardAccountLinkId) !== Boolean(value.expectedXboardTargetVersion)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, message: '请选择并确认套餐账号' })

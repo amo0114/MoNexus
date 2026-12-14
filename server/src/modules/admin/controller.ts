@@ -8,6 +8,7 @@ import * as productLifecycle from './productLifecycle.js'
 import * as auditQueries from './auditQueries.js'
 import * as orderAdmin from './orderAdmin.js'
 import * as fulfillmentReview from './fulfillmentReview.js'
+import { runCheckinExpiryBatch } from '../wallet/index.js'
 import * as userAdmin from './userAdmin.js'
 import * as inventoryAdmin from './inventoryAdmin.js'
 import * as productAdmin from './productAdmin.js'
@@ -49,11 +50,20 @@ export async function userPointSources(req: Request, res: Response, next: NextFu
 export async function adjustPoints(req: Request, res: Response, next: NextFunction) {
   try {
     const targetId = req.params.id as unknown as number
-    const { type, amount, reason } = req.body
+    const { type, amount, reason, bucket, noExpiry } = req.body
     const key = adjustPointsIdempotencyKeySchema.safeParse(req.header('Idempotency-Key') ?? '')
     if (!key.success) throw badRequest('缺少或无效的 Idempotency-Key 请求头')
-    const result = await userAdmin.adjustUserPoints(req.user!.userId, targetId, type, amount, reason, key.data)
+    const result = await userAdmin.adjustUserPoints(req.user!.userId, targetId, type, amount, reason, key.data, {
+      bucket,
+      noExpiry,
+    })
     res.json(result)
+  } catch (err) { next(err) }
+}
+
+export async function triggerCheckinExpiry(_req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(await runCheckinExpiryBatch())
   } catch (err) { next(err) }
 }
 

@@ -29,6 +29,8 @@ import {
   type AuthChallengePurpose,
 } from './mfa.js'
 import { buildAuthUser, generateAccessToken, hashRefreshToken, createStoredRefreshToken } from './sessionIssuance.js'
+import { resolveCheckinDeductCapBps } from '../../lib/checkinPolicy.js'
+import { getEffectiveWalletSummary } from '../wallet/index.js'
 
 type MfaFactorMethod = 'totp' | 'recovery_code'
 type MfaVerificationOutcome =
@@ -169,9 +171,13 @@ export async function startAdminMfaEnrollment(challengeId: string) {
   })
 }
 
-function issueMfaLoginResponse(outcome: Extract<MfaVerificationOutcome, { kind: 'issued' }>) {
+async function issueMfaLoginResponse(outcome: Extract<MfaVerificationOutcome, { kind: 'issued' }>) {
+  const [walletSummary, checkinDeductMaxBps] = await Promise.all([
+    getEffectiveWalletSummary(prisma, outcome.user.id),
+    resolveCheckinDeductCapBps(prisma),
+  ])
   return {
-    user: buildAuthUser(outcome.user, outcome.user.pointAccount?.balance ?? 0),
+    user: buildAuthUser(outcome.user, { ...walletSummary, checkinDeductMaxBps }),
     accessToken: generateAccessToken(
       outcome.user.id,
       outcome.user.role,

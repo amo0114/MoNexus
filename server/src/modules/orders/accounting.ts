@@ -7,6 +7,7 @@ import {
   releaseInTx,
   reserveInTx,
   spendInTx,
+  type BucketSplit,
   type WalletContext,
 } from '../wallet/index.js'
 import { markSettlementPayableInTx, voidUnsettledInTx } from '../merchantFinance/index.js'
@@ -46,11 +47,12 @@ export async function chargeOrderInTx(
   order: { id: number; userId: number; price: number },
   mode: 'spend' | 'reserve',
   reason: string,
+  split?: BucketSplit,
 ) {
   const ctx = orderCtx(order, orderWalletKey[mode](order.id), `order_${mode}`, reason, order.userId)
   return mode === 'reserve'
-    ? reserveInTx(tx, ctx, { amount: order.price })
-    : (await spendInTx(tx, ctx, { amount: order.price }))!
+    ? reserveInTx(tx, ctx, { amount: order.price, ...(split ? { split } : {}) })
+    : (await spendInTx(tx, ctx, { amount: order.price, ...(split ? { split } : {}) }))!
 }
 
 /**

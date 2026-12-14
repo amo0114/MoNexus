@@ -6,21 +6,70 @@ import { listSystemConfigs, updateSystemConfig as saveSystemConfig } from '../..
 export async function getStats() {
   const todayRange = businessDayRange()
 
-  const [userCount, orderCount, totalPoints, todayOrders, todayCheckins, productCount, availableInventory] =
-    await Promise.all([
-      prisma.user.count(),
-      prisma.order.count(),
-      prisma.pointAccount.aggregate({ _sum: { balance: true } }),
-      prisma.order.count({ where: { createdAt: todayRange } }),
-      prisma.checkinRecord.count({ where: { createdAt: todayRange } }),
-      prisma.product.count({ where: { status: 'active' } }),
-      prisma.inventoryItem.count({ where: { status: 'available' } }),
-    ])
+  const [
+    userCount,
+    orderCount,
+    pointSums,
+    todayOrders,
+    todayCheckins,
+    productCount,
+    availableInventory,
+    subsidyRows,
+  ] = await Promise.all([
+    prisma.user.count(),
+    prisma.order.count(),
+    prisma.pointAccount.aggregate({
+      _sum: {
+        balance: true,
+        generalBalance: true,
+        checkinBalance: true,
+        frozenBalance: true,
+        generalFrozen: true,
+        checkinFrozen: true,
+      },
+    }),
+    prisma.order.count({ where: { createdAt: todayRange } }),
+    prisma.checkinRecord.count({ where: { createdAt: todayRange } }),
+    prisma.product.count({ where: { status: 'active' } }),
+    prisma.inventoryItem.count({ where: { status: 'available' } }),
+    prisma.$queryRaw<
+      Array<{
+        held: bigint
+        consumed: bigint
+        refunded: bigint
+      }>
+    >`
+      SELECT
+        COALESCE(SUM(CASE WHEN l."bucket" = 'checkin' THEN a."frozenDelta" ELSE 0 END), 0)::bigint AS "held",
+        COALESCE(SUM(CASE WHEN l."bucket" = 'checkin' AND wo."kind" IN ('spend', 'capture') THEN a."consumedDelta" ELSE 0 END), 0)::bigint AS "consumed",
+        COALESCE(SUM(CASE WHEN l."bucket" = 'checkin' AND wo."kind" = 'refund' THEN -a."consumedDelta" ELSE 0 END), 0)::bigint AS "refunded"
+      FROM "WalletAllocation" a
+      INNER JOIN "WalletOperation" wo ON wo."id" = a."operationId"
+      INNER JOIN "PointLot" l ON l."id" = a."lotId"
+      WHERE wo."sourceKind" = 'order'`,
+  ])
+
+  const subsidy = subsidyRows[0]
+  const heldSubsidy = Math.max(0, Number(subsidy?.held ?? 0n))
+  const consumedSubsidy = Math.max(0, Number(subsidy?.consumed ?? 0n))
+  const refundedSubsidy = Math.max(0, Number(subsidy?.refunded ?? 0n))
+  const totalBalance = pointSums._sum.balance ?? 0
+  const checkinPoints = pointSums._sum.checkinBalance ?? 0
+  const generalPoints = Math.max(0, totalBalance - checkinPoints)
 
   return {
     users: userCount,
     orders: orderCount,
-    totalPoints: totalPoints._sum.balance ?? 0,
+    totalPoints: totalBalance,
+    generalPoints,
+    checkinPoints,
+    frozenPoints: pointSums._sum.frozenBalance ?? 0,
+    checkinSubsidy: {
+      held: heldSubsidy,
+      consumed: consumedSubsidy,
+      refunded: refundedSubsidy,
+      net: Math.max(0, consumedSubsidy - refundedSubsidy),
+    },
     todayOrders,
     todayCheckins,
     productCount,

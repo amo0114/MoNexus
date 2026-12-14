@@ -100,6 +100,11 @@ router.post('/profile', async (req, res, next) => {
       userId,
       balance: summary.balance,
       frozenBalance: summary.frozenBalance,
+      generalBalance: summary.generalBalance,
+      checkinBalance: summary.checkinBalance,
+      expiringSoonPoints: summary.expiringSoonPoints,
+      nextExpiresAt: summary.nextExpiresAt,
+      checkinDeductMaxBps: summary.checkinDeductMaxBps,
       checkedInToday: checkedIn,
       tier: summary.tier,
     })
