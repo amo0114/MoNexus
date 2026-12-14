@@ -1,3 +1,4 @@
+import { StrictMode } from 'react'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PublicAnnouncement } from '../types/admin'
@@ -257,6 +258,69 @@ describe('useAnnouncements identity and displayed-version guards', () => {
     })
 
     expect(getPublicAnnouncements).toHaveBeenCalledTimes(1)
+    unmount()
+  })
+
+  it('does not register duplicate visibility listeners for logged-in users while keeping them for guests', async () => {
+    // Guest: visibilitychange triggers reload
+    const guestHook = renderHook(() => useAnnouncements())
+    await waitFor(() => expect(getPublicAnnouncements).toHaveBeenCalledTimes(1))
+
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await waitFor(() => expect(getPublicAnnouncements).toHaveBeenCalledTimes(2))
+    guestHook.unmount()
+
+    // Logged-in user: Bridge all.visible drives foreground reload, not a duplicate visibility listener
+    getPublicAnnouncements.mockClear()
+    establishSession(userA, 'session-a')
+    const authedHook = renderHook(() => useAnnouncements())
+    await waitFor(() => expect(getPublicAnnouncements).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await new Promise((r) => setTimeout(r, 20))
+    expect(getPublicAnnouncements).toHaveBeenCalledTimes(1)
+    authedHook.unmount()
+  })
+
+  it('coalesces duplicate reads and does not trigger an immediate trailing retry after a failed fetch', async () => {
+    establishSession(userA, 'session-a')
+    let rejectSecond!: (err: Error) => void
+    getPublicAnnouncements
+      .mockResolvedValueOnce([createAnnouncement('Initial')])
+      .mockImplementationOnce(() => new Promise<PublicAnnouncement[]>((_resolve, reject) => {
+        rejectSecond = reject
+      }))
+
+    const { result } = renderHook(() => useAnnouncements())
+    await waitFor(() => expect(result.current.items).toHaveLength(1))
+
+    const p1 = result.current.reload()
+    const p2 = result.current.reload()
+    rejectSecond(new Error('network down'))
+    await expect(p1).rejects.toThrow('network down')
+    await p2
+
+    // Only 2 total calls (initial + the single failed reload), no duplicate trailing retry
+    expect(getPublicAnnouncements).toHaveBeenCalledTimes(2)
+  })
+
+  it('loads announcements reliably under React StrictMode double-effect mount', async () => {
+    establishSession(userA, 'session-strict')
+    const first = deferred<PublicAnnouncement[]>()
+    getPublicAnnouncements
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce([createAnnouncement('StrictMode loaded')])
+
+    const { result, unmount } = renderHook(() => useAnnouncements(), { wrapper: StrictMode })
+    await waitFor(() => expect(getPublicAnnouncements).toHaveBeenCalledTimes(1))
+
+    first.resolve([createAnnouncement('Discarded first mount')])
+    await waitFor(() => expect(result.current.items[0]?.title).toBe('StrictMode loaded'))
     unmount()
   })
 })

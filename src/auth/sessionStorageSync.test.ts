@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { beginPendingAuthSessionCommit } from './pendingAuthSession'
+import { beginPendingAuthRefresh, PENDING_AUTH_REFRESH_KEY } from './pendingAuthRefresh'
 import { useAuthStore } from '../stores/authStore'
 import { withAuthCookieMutationLock } from '../api/authCookieLock'
 import { subscribeToAuthSessionChanges } from './sessionStorageSync'
@@ -185,6 +186,52 @@ describe('cross-tab auth session storage synchronization', () => {
       isLoggedIn: true,
     })
     expect(JSON.parse(localStorage.getItem('monexus-auth')!).state.user).toMatchObject(userB)
+    unsubscribe()
+  })
+
+  it('syncs a verified newer same-session refresh token and never lets an old refresh marker invalidate a new login', () => {
+    const authEpoch = useAuthStore.getState().beginIdentityTransition()
+    const tokenA0 = createAccessToken(userA.id, 'session-a')
+    expect(commitTestSession(userA, tokenA0, authEpoch)).toBe(true)
+    const unsubscribe = subscribeToAuthSessionChanges()
+
+    // Another tab rotates the same session and persists a newer token + attemptId.
+    const tokenA1Payload = btoa(JSON.stringify({
+      userId: userA.id,
+      sid: 'session-a',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    })).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '')
+    const tokenA1 = `header.${tokenA1Payload}.signature`
+    localStorage.setItem('monexus-auth', JSON.stringify({
+      state: {
+        user: userA,
+        accessToken: tokenA1,
+        sessionId: 'session-a',
+        isLoggedIn: true,
+        lastCompletedRefreshAttemptId: 'attempt-sync-1',
+      },
+      version: 0,
+    }))
+
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: 'monexus-auth',
+      newValue: localStorage.getItem('monexus-auth'),
+    }))
+
+    expect(useAuthStore.getState().accessToken).toBe(tokenA1)
+    expect(useAuthStore.getState().lastCompletedRefreshAttemptId).toBe('attempt-sync-1')
+
+    // A stale pending refresh marker from another session must NEVER alter or clear current login identity.
+    const staleMarker = beginPendingAuthRefresh({ userId: userB.id, sessionId: 'session-old-b' })!
+    window.dispatchEvent(new StorageEvent('storage', {
+      key: PENDING_AUTH_REFRESH_KEY,
+      newValue: JSON.stringify(staleMarker),
+    }))
+    expect(useAuthStore.getState()).toMatchObject({
+      user: userA,
+      accessToken: tokenA1,
+      isLoggedIn: true,
+    })
     unsubscribe()
   })
 })

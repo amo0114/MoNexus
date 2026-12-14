@@ -1,11 +1,24 @@
-import { getAuthSessionContext, readPersistedAuthIdentity } from './sessionContext'
+import {
+  accessTokenMatchesSession,
+  getAuthSessionContext,
+  hasUnexpiredAccessToken,
+  readPersistedAuthIdentity,
+} from './sessionContext'
 import { useAuthStore } from '../stores/authStore'
 import {
   PENDING_AUTH_SESSION_STORAGE_KEY,
   readPendingAuthSessionCommit,
 } from './pendingAuthSession'
 import {
+  notifyAuthRefreshRecovered,
+  notifyAuthRefreshReleased,
+  parsePendingAuthRefreshMarker,
+  PENDING_AUTH_REFRESH_KEY,
+  readPendingAuthRefreshStorageState,
+} from './pendingAuthRefresh'
+import {
   isAuthCookieMutationInProgress,
+  supportsCrossTabAuthLock,
   subscribeToAuthCookieMutationCompletion,
 } from '../api/authCookieLock'
 
@@ -18,6 +31,13 @@ type AuthSessionEvent = {
   version: 1
   eventId: string
   identity: { userId: number; sessionId: string } | null
+}
+
+type AuthRefreshReleasedBroadcast = {
+  version: 1
+  kind: 'refresh-released'
+  identity: { userId: number; sessionId: string }
+  attemptId: string
 }
 
 const seenAuthEventIds = new Set<string>()
@@ -40,6 +60,82 @@ function getCurrentPersistedIdentity(): AuthSessionEvent['identity'] {
   }
 }
 
+function readPersistedSameSessionRefreshUpdate(
+  localContext: { userId: number; sessionId: string; authEpoch: number },
+): { accessToken: string; lastCompletedRefreshAttemptId: string | null } | null {
+  try {
+    const rawValue = localStorage.getItem(AUTH_STORAGE_KEY)
+    if (!rawValue) return null
+    const persistedIdentity = readPersistedAuthIdentity(rawValue)
+    if (
+      !persistedIdentity
+      || persistedIdentity.userId !== localContext.userId
+      || persistedIdentity.sessionId !== localContext.sessionId
+    ) {
+      return null
+    }
+    const parsed = JSON.parse(rawValue) as {
+      state?: {
+        accessToken?: unknown
+        lastCompletedRefreshAttemptId?: unknown
+      }
+    }
+    const accessToken = typeof parsed.state?.accessToken === 'string'
+      ? parsed.state.accessToken
+      : null
+    if (
+      !accessToken
+      || !accessTokenMatchesSession(accessToken, localContext)
+      || !hasUnexpiredAccessToken(accessToken)
+    ) {
+      return null
+    }
+    const attemptId = typeof parsed.state?.lastCompletedRefreshAttemptId === 'string'
+      && parsed.state.lastCompletedRefreshAttemptId.length > 0
+      ? parsed.state.lastCompletedRefreshAttemptId
+      : null
+    return { accessToken, lastCompletedRefreshAttemptId: attemptId }
+  } catch {
+    return null
+  }
+}
+
+export function syncSameSessionAccessTokenFromStorage(): boolean {
+  const authState = useAuthStore.getState()
+  const localContext = getAuthSessionContext(authState)
+  if (!localContext) return false
+
+  const pendingCommit = readPendingAuthSessionCommit()
+  if (
+    pendingCommit
+    && (pendingCommit.userId !== localContext.userId || pendingCommit.sessionId !== localContext.sessionId)
+  ) {
+    return false
+  }
+
+  const persistedUpdate = readPersistedSameSessionRefreshUpdate(localContext)
+  if (!persistedUpdate) return false
+
+  const attemptChanged = persistedUpdate.lastCompletedRefreshAttemptId !== null
+    && persistedUpdate.lastCompletedRefreshAttemptId !== authState.lastCompletedRefreshAttemptId
+  const tokenChanged = persistedUpdate.accessToken !== authState.accessToken
+  if (!tokenChanged && !attemptChanged) return false
+  if (!attemptChanged && !supportsCrossTabAuthLock()) return false
+
+  const synced = authState.syncAccessTokenFromStorage(
+    persistedUpdate.accessToken,
+    localContext,
+    persistedUpdate.lastCompletedRefreshAttemptId,
+  )
+  if (synced && persistedUpdate.lastCompletedRefreshAttemptId) {
+    notifyAuthRefreshRecovered(
+      { userId: localContext.userId, sessionId: localContext.sessionId },
+      persistedUpdate.lastCompletedRefreshAttemptId,
+    )
+  }
+  return synced
+}
+
 function invalidateIfIdentityChanged(): void {
   const authState = useAuthStore.getState()
   const localContext = getAuthSessionContext(authState)
@@ -53,6 +149,9 @@ function invalidateIfIdentityChanged(): void {
   if (sameSession) {
     lastInvalidatedIdentityKey = null
     lastInvalidatedAuthEpoch = null
+    if (localContext) {
+      syncSameSessionAccessTokenFromStorage()
+    }
     return
   }
 
@@ -152,6 +251,21 @@ export function broadcastAuthSessionChange(identity: AuthSessionEvent['identity'
   }
 }
 
+/** Broadcast a non-secret attemptId released without cookie rotation (e.g. HTTP 429). */
+export function broadcastAuthRefreshReleased(
+  identity: { userId: number; sessionId: string },
+  attemptId: string,
+): void {
+  if (typeof window === 'undefined' || !attemptId) return
+  const payload: AuthRefreshReleasedBroadcast = {
+    version: 1,
+    kind: 'refresh-released',
+    identity,
+    attemptId,
+  }
+  ensureAuthSessionChannel()?.postMessage(payload)
+}
+
 export function subscribeToAuthSessionChanges(): () => void {
   if (typeof window === 'undefined') return () => {}
 
@@ -176,13 +290,31 @@ export function subscribeToAuthSessionChanges(): () => void {
   const channel = ensureAuthSessionChannel()
   if (channel) {
     channel.onmessage = (message: MessageEvent<unknown>) => {
-      const event = message.data as Partial<AuthSessionEvent> | null
+      const data = message.data as
+        | Partial<AuthSessionEvent & AuthRefreshReleasedBroadcast>
+        | null
       if (
-        event?.version !== 1
-        || typeof event.eventId !== 'string'
-        || !('identity' in event)
+        data?.version === 1
+        && data.kind === 'refresh-released'
+        && typeof data.attemptId === 'string'
+        && data.attemptId.length > 0
+        && data.identity
+        && Number.isSafeInteger(data.identity.userId)
+        && typeof data.identity.sessionId === 'string'
+        && data.identity.sessionId.length > 0
+      ) {
+        notifyAuthRefreshReleased(
+          { userId: data.identity.userId, sessionId: data.identity.sessionId },
+          data.attemptId,
+        )
+        return
+      }
+      if (
+        data?.version !== 1
+        || typeof data.eventId !== 'string'
+        || !('identity' in data)
       ) return
-      handleAuthSessionBroadcast(event as AuthSessionEvent)
+      handleAuthSessionBroadcast(data as AuthSessionEvent)
     }
   }
 
@@ -198,6 +330,47 @@ export function subscribeToAuthSessionChanges(): () => void {
 
     if (event.key === PENDING_AUTH_SESSION_STORAGE_KEY) {
       recheckCurrentIdentity()
+      return
+    }
+
+    if (event.key === PENDING_AUTH_REFRESH_KEY) {
+      // Refresh marker tracks rotation state only and must never alter login
+      // identity; first sync any verified newer same-session token if present,
+      // then record release facts when a competing `pending` claim exited
+      // cleanly (IDB is always cleared before localStorage removal, so even if
+      // a subsequent attempt Y already occupies the key we preserve X's release
+      // fact while banner/SSE stay blocked until Y clears — R5-01 / R5-04).
+      if (!isAuthCookieMutationInProgress()) {
+        syncSameSessionAccessTokenFromStorage()
+      }
+      if (event.oldValue) {
+        const previousMarker = parsePendingAuthRefreshMarker(event.oldValue)
+        const nextMarker = event.newValue ? parsePendingAuthRefreshMarker(event.newValue) : null
+        const previousWasRemovedOrReplaced =
+          event.newValue === null
+          || (nextMarker !== null && nextMarker.attemptId !== previousMarker?.attemptId)
+        if (previousMarker?.phase === 'pending' && previousWasRemovedOrReplaced) {
+          const currentState = readPendingAuthRefreshStorageState()
+          const currentDoesNotHoldPrevious =
+            currentState.status === 'empty'
+            || (
+              currentState.status === 'valid'
+              && (
+                currentState.marker.attemptId !== previousMarker.attemptId
+                || currentState.marker.userId !== previousMarker.userId
+                || currentState.marker.sessionId !== previousMarker.sessionId
+              )
+            )
+          const alreadyCompletedInStore =
+            useAuthStore.getState().lastCompletedRefreshAttemptId === previousMarker.attemptId
+          if (currentDoesNotHoldPrevious && !alreadyCompletedInStore) {
+            notifyAuthRefreshReleased(
+              { userId: previousMarker.userId, sessionId: previousMarker.sessionId },
+              previousMarker.attemptId,
+            )
+          }
+        }
+      }
       return
     }
 

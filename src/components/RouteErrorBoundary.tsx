@@ -1,8 +1,16 @@
-import React, { Component, type ReactNode } from 'react'
+import React, { Component, useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { AlertTriangle, WifiOff } from 'lucide-react'
 import { captureException } from '../lib/errorReporter'
-import { isChunkLoadError, isLazyImportError } from '../lib/chunkRecovery'
+import {
+  getSafeReloadStatus,
+  isChunkLoadError,
+  isLazyImportError,
+  SAFE_RELOAD_TIMEOUT_MESSAGE,
+  safeReloadPage,
+  subscribeSafeReloadStatus,
+  type SafeReloadStatus,
+} from '../lib/chunkRecovery'
 import { useOnlineStatus } from '../hooks/useOnlineStatus'
 import StatusPage from './ui/StatusPage'
 
@@ -27,6 +35,22 @@ function RouteErrorFallback({
   const isOnline = useOnlineStatus()
   const chunkError = isChunkLoadError(error)
   const importError = isLazyImportError(error)
+  const [reloadStatus, setReloadStatus] = useState<SafeReloadStatus>(() => getSafeReloadStatus())
+
+  useEffect(() => {
+    setReloadStatus(getSafeReloadStatus())
+    return subscribeSafeReloadStatus(setReloadStatus)
+  }, [])
+
+  const handleSafeReload = async () => {
+    setReloadStatus('waiting')
+    const reloaded = await safeReloadPage(undefined, {
+      onTimeout: () => setReloadStatus('timed_out'),
+    })
+    if (!reloaded) {
+      setReloadStatus('timed_out')
+    }
+  }
 
   if (chunkError && !isOnline) {
     return (
@@ -37,14 +61,19 @@ function RouteErrorFallback({
         role="alert"
         icon={WifiOff}
         title="网络已断开，无法加载此页面"
-        description="请检查网络连接后刷新页面重试，顶部导航仍可浏览已加载的内容。"
+        description={
+          reloadStatus === 'timed_out'
+            ? SAFE_RELOAD_TIMEOUT_MESSAGE
+            : '请检查网络连接后刷新页面重试，顶部导航仍可浏览已加载的内容。'
+        }
         primaryAction={
           <button
             type="button"
-            onClick={() => window.location.reload()}
+            disabled={reloadStatus === 'waiting'}
+            onClick={() => { void handleSafeReload() }}
             className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
           >
-            刷新页面
+            {reloadStatus === 'waiting' ? '正在等待同步…' : '刷新页面'}
           </button>
         }
         secondaryAction={
@@ -69,17 +98,20 @@ function RouteErrorFallback({
         icon={AlertTriangle}
         title={chunkError ? '页面资源加载失败' : '页面模块初始化失败'}
         description={
-          chunkError
-            ? '站点可能刚完成更新，或网络波动导致资源未能加载。刷新页面即可获取最新版本。'
-            : '该页面模块未能正常初始化，刷新页面即可重新加载。'
+          reloadStatus === 'timed_out'
+            ? SAFE_RELOAD_TIMEOUT_MESSAGE
+            : chunkError
+              ? '站点可能刚完成更新，或网络波动导致资源未能加载。刷新页面即可获取最新版本。'
+              : '该页面模块未能正常初始化，刷新页面即可重新加载。'
         }
         primaryAction={
           <button
             type="button"
-            onClick={() => window.location.reload()}
+            disabled={reloadStatus === 'waiting'}
+            onClick={() => { void handleSafeReload() }}
             className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6"
           >
-            刷新页面
+            {reloadStatus === 'waiting' ? '正在等待同步…' : '刷新页面'}
           </button>
         }
         secondaryAction={

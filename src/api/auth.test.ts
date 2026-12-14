@@ -1,8 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import api from './client'
-import { changePassword, loginWithPassword, logoutCurrentSession } from './auth'
+import {
+  changePassword,
+  confirmMfaEnrollment,
+  finalizePendingAuthSession,
+  loginWithPassword,
+  logoutCurrentSession,
+  registerAccount,
+} from './auth'
 import { AuthSessionChangedError, getAuthSessionContext } from '../auth/sessionContext'
-import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
+import { beginPendingAuthSessionCommit, readPendingAuthSessionCommit } from '../auth/pendingAuthSession'
+import {
+  beginPendingAuthRefresh,
+  markAuthRefreshUncertain,
+  readPendingAuthRefresh,
+} from '../auth/pendingAuthRefresh'
 import { useAuthStore } from '../stores/authStore'
 
 function createAccessToken(userId: number, sessionId: string): string {
@@ -188,5 +200,133 @@ describe('changePassword & logoutCurrentSession cross-tab safety', () => {
     await expect(logoutCurrentSession(ctxA)).rejects.toBeInstanceOf(AuthSessionChangedError)
     expect(post).not.toHaveBeenCalled()
     expect(useAuthStore.getState().user).toMatchObject(userB)
+  })
+
+  it('preserves old uncertain refresh guard during failed login, 202 MFA challenge, and unfinalized MFA enrollment, clearing only on final commit', async () => {
+    establishSession(userA, 'session-old-uncertain')
+    const uncertain = markAuthRefreshUncertain(
+      beginPendingAuthRefresh({ userId: userA.id, sessionId: 'session-old-uncertain' })!,
+    )!
+    expect(readPendingAuthRefresh()?.attemptId).toBe(uncertain.attemptId)
+
+    // 1. Failed login does not clear the guard.
+    vi.spyOn(api, 'post').mockRejectedValueOnce(new Error('wrong password'))
+    await expect(loginWithPassword(
+      { email: userA.email, password: 'bad' },
+      useAuthStore.getState().authEpoch,
+      async () => {},
+    )).rejects.toThrow('wrong password')
+    expect(readPendingAuthRefresh()?.attemptId).toBe(uncertain.attemptId)
+
+    // 2. 202 MFA challenge does not clear the guard.
+    vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: { status: 'mfa_required', challengeId: 'ch-1', expiresAt: new Date(Date.now() + 60_000).toISOString() },
+    } as never)
+    await loginWithPassword(
+      { email: userA.email, password: 'ok' },
+      useAuthStore.getState().authEpoch,
+      async () => {},
+    )
+    expect(readPendingAuthRefresh()?.attemptId).toBe(uncertain.attemptId)
+
+    // 3. confirmMfaEnrollment waiting for recovery-code confirmation does not clear the guard yet.
+    const newToken = createAccessToken(userA.id, 'session-new-mfa')
+    vi.spyOn(api, 'post').mockResolvedValueOnce({
+      data: { user: userA, accessToken: newToken, recoveryCodes: ['rc-1'] },
+    } as never)
+    let commitProof: ReturnType<typeof beginPendingAuthSessionCommit> | null = null
+    await confirmMfaEnrollment(
+      { challengeId: 'ch-1', code: '123456' },
+      useAuthStore.getState().authEpoch,
+      (_result, proof) => { commitProof = proof },
+    )
+    expect(readPendingAuthRefresh()?.attemptId).toBe(uncertain.attemptId)
+
+    // 4. Finalizing the MFA session via authStore.login clears the replaced session's uncertain guard.
+    const finalizeEpoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
+    await finalizePendingAuthSession(
+      newToken,
+      finalizeEpoch,
+      commitProof!,
+      async (accessToken, proof) => {
+        expect(useAuthStore.getState().login(userA, accessToken, finalizeEpoch, proof)).toBe(true)
+      },
+    )
+    expect(readPendingAuthRefresh()).toBeNull()
+  })
+
+  it('preserves old refresh guard and pending session commit if login, registration, or MFA finalization fails to persist monexus-auth', async () => {
+    const scenarios = ['login', 'register', 'mfa'] as const
+    for (const scenario of scenarios) {
+      localStorage.clear()
+      establishSession(userA, `session-old-${scenario}`)
+      const oldGuard = markAuthRefreshUncertain(
+        beginPendingAuthRefresh({ userId: userA.id, sessionId: `session-old-${scenario}` })!,
+      )!
+      const nextToken = createAccessToken(userB.id, `session-new-${scenario}`)
+      const realSetItem = Storage.prototype.setItem
+      const spy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, key: string, val: string) {
+        if (key === 'monexus-auth') throw new Error('QuotaExceededError')
+        return realSetItem.call(this, key, val)
+      })
+
+      try {
+        if (scenario === 'login') {
+          const epoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
+          vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { user: userB, accessToken: nextToken } } as never)
+          await loginWithPassword(
+            { email: userB.email, password: 'ok' },
+            epoch,
+            async (token, proof) => {
+              expect(useAuthStore.getState().login(userB, token, epoch, proof)).toBe(false)
+            },
+          )
+        } else if (scenario === 'register') {
+          const epoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
+          vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { user: userB, accessToken: nextToken } } as never)
+          await registerAccount(
+            { email: userB.email, password: 'ok' },
+            epoch,
+            async (token, proof) => {
+              expect(useAuthStore.getState().login(userB, token, epoch, proof)).toBe(false)
+            },
+          )
+        } else {
+          const epoch = useAuthStore.getState().beginUnpersistedIdentityTransition()
+          const proof = beginPendingAuthSessionCommit(nextToken)
+          await finalizePendingAuthSession(
+            nextToken,
+            epoch,
+            proof,
+            async (token, commitProof) => {
+              expect(useAuthStore.getState().login(userB, token, epoch, commitProof)).toBe(false)
+            },
+          )
+        }
+
+        expect(readPendingAuthRefresh()?.attemptId, scenario).toBe(oldGuard.attemptId)
+        expect(readPendingAuthSessionCommit()?.sessionId, scenario).toBe(`session-new-${scenario}`)
+      } finally {
+        spy.mockRestore()
+      }
+    }
+  })
+
+  it('clears the current session refresh guard on successful logout and changePassword', async () => {
+    establishSession(userA, 'session-logout-clear')
+    const ctx = getAuthSessionContext(useAuthStore.getState())!
+    markAuthRefreshUncertain(beginPendingAuthRefresh({ userId: userA.id, sessionId: 'session-logout-clear' })!)
+    vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { ok: true } } as never)
+
+    await logoutCurrentSession(ctx)
+    expect(readPendingAuthRefresh()).toBeNull()
+
+    establishSession(userA, 'session-pwd-clear')
+    const pwdCtx = getAuthSessionContext(useAuthStore.getState())!
+    markAuthRefreshUncertain(beginPendingAuthRefresh({ userId: userA.id, sessionId: 'session-pwd-clear' })!)
+    vi.spyOn(api, 'post').mockResolvedValueOnce({ data: { message: 'ok' } } as never)
+
+    await changePassword({ currentPassword: 'old', newPassword: 'Fresh#Password-2026' }, pwdCtx)
+    expect(readPendingAuthRefresh()).toBeNull()
   })
 })

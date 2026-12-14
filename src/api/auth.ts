@@ -12,6 +12,9 @@ import {
   type PendingAuthSessionCommit,
 } from '../auth/pendingAuthSession'
 import {
+  clearPendingAuthRefreshForSession,
+} from '../auth/pendingAuthRefresh'
+import {
   AuthSessionChangedError,
   getAuthSessionContext,
   matchesAuthSessionContext,
@@ -285,6 +288,7 @@ export async function logoutCurrentSession(expectedContext?: AuthSessionContext)
   await withAuthCookieMutationLock(async () => {
     assertTabOwnsSession(authContext)
     await api.post('/auth/logout', { expectedSessionId: authContext.sessionId }, preAuthRequestConfig())
+    clearPendingAuthRefreshForSession({ userId: authContext.userId, sessionId: authContext.sessionId })
     broadcastAuthSessionChange(null)
   })
 }
@@ -349,6 +353,7 @@ export async function changePassword(
     )
 
     let sessionCleared = false
+    clearPendingAuthRefreshForSession({ userId: authContext.userId, sessionId: authContext.sessionId })
     if (matchesAuthSessionContext(authContext, getAuthSessionContext(useAuthStore.getState()))) {
       useAuthStore.getState().logout(authContext)
       broadcastAuthSessionChange(null)

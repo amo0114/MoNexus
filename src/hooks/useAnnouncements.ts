@@ -83,26 +83,38 @@ export function useAnnouncements() {
   const receiptMutationEpochRef = useRef(0)
   const receiptMutationsInFlightRef = useRef(0)
   const reloadInFlightRef = useRef(false)
+  const inFlightOwnerKeyRef = useRef<string | null>(null)
+  const inFlightGenerationRef = useRef<number | null>(null)
   const reloadDirtyRef = useRef(false)
-  const reloadRef = useRef<() => Promise<void>>(() => Promise.resolve())
+  const reloadRef = useRef<(options?: { forceTrailing?: boolean }) => Promise<void>>(() => Promise.resolve())
   const mountedRef = useRef(true)
   ownerKeyRef.current = sessionOwnerKey
+  const isLoggedIn = userId !== null
 
-  const reload = useCallback(async () => {
+  const reload = useCallback(async (options?: { forceTrailing?: boolean }) => {
     if (receiptMutationsInFlightRef.current > 0) {
       reloadDirtyRef.current = true
       return
     }
     if (reloadInFlightRef.current) {
-      reloadDirtyRef.current = true
+      if (
+        options?.forceTrailing
+        || inFlightOwnerKeyRef.current !== sessionOwnerKey
+        || inFlightGenerationRef.current !== requestGenerationRef.current
+      ) {
+        reloadDirtyRef.current = true
+      }
       return
     }
 
     reloadInFlightRef.current = true
     const requestOwnerKey = sessionOwnerKey
+    inFlightOwnerKeyRef.current = requestOwnerKey
     const requestGeneration = ++requestGenerationRef.current
+    inFlightGenerationRef.current = requestGeneration
     const requestMutationEpoch = receiptMutationEpochRef.current
     setLoadingOwnerKey(requestOwnerKey)
+    let failed = false
     try {
       const nextItems = await getPublicAnnouncements()
       if (
@@ -113,8 +125,13 @@ export function useAnnouncements() {
       ) {
         setSnapshot({ ownerKey: requestOwnerKey, items: nextItems })
       }
+    } catch (error) {
+      failed = true
+      throw error
     } finally {
       reloadInFlightRef.current = false
+      inFlightOwnerKeyRef.current = null
+      inFlightGenerationRef.current = null
       if (
         mountedRef.current
         && ownerKeyRef.current === requestOwnerKey
@@ -123,8 +140,13 @@ export function useAnnouncements() {
         setLoadingOwnerKey('')
       }
       if (reloadDirtyRef.current) {
+        const stateChangedWhileInFlight = ownerKeyRef.current !== requestOwnerKey
+          || requestGenerationRef.current !== requestGeneration
+          || receiptMutationEpochRef.current !== requestMutationEpoch
         reloadDirtyRef.current = false
-        if (mountedRef.current) void reloadRef.current().catch(() => {})
+        if (mountedRef.current && (!failed || stateChangedWhileInFlight)) {
+          void reloadRef.current().catch(() => {})
+        }
       }
     }
   }, [sessionOwnerKey])
@@ -148,10 +170,13 @@ export function useAnnouncements() {
   }, [])
 
   useEffect(() => subscribeAnnouncementReceiptInvalidation(() => {
-    void reload().catch(() => {})
+    void reload({ forceTrailing: true }).catch(() => {})
   }), [reload])
 
+  // Logged-in users rely on NotificationRealtimeBridge's unified `all.visible`
+  // resume and calibration; guests keep their standalone visibility & 5m timer.
   useEffect(() => {
+    if (isLoggedIn) return
     const reloadWhenVisible = () => {
       if (document.visibilityState === 'visible') void reload().catch(() => {})
     }
@@ -161,7 +186,7 @@ export function useAnnouncements() {
       document.removeEventListener('visibilitychange', reloadWhenVisible)
       window.clearInterval(calibrationTimer)
     }
-  }, [reload])
+  }, [isLoggedIn, reload])
 
   useEffect(() => {
     const now = Date.now()

@@ -9,13 +9,26 @@ import {
   markAsLazyImportError,
   markChunkLoadSucceeded,
   recoverFromPreloadError,
+  safeReloadPage,
 } from './chunkRecovery'
+import {
+  isAutoRefreshBlockedForReload,
+  registerActiveLocalRefreshAttempt,
+  unregisterActiveLocalRefreshAttempt,
+  withAuthCookieMutationLock,
+} from '../api/authCookieLock'
+import {
+  beginPendingAuthRefresh,
+  readPendingAuthRefresh,
+} from '../auth/pendingAuthRefresh'
 
 beforeEach(() => {
   window.sessionStorage.clear()
+  window.localStorage.clear()
   _resetChunkRecoveryTestState()
 })
 afterEach(() => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   _resetChunkRecoveryTestState()
 })
@@ -136,4 +149,84 @@ it('lazyRoute clears recovery marker on valid resolved module and wraps primitiv
   }
   expect(captured).toBeInstanceOf(LazyImportError)
   expect(isLazyImportError(captured)).toBe(true)
+})
+
+it('delays reload while an auth cookie mutation is in flight, blocks new auto-refresh, and deduplicates repeat preload errors', async () => {
+  let finishRefresh!: () => void
+  const refreshGate = new Promise<void>((resolve) => { finishRefresh = resolve })
+  const inFlightRefresh = withAuthCookieMutationLock(
+    () => refreshGate,
+    { kind: 'refresh' },
+  )
+
+  const reload = vi.fn()
+  expect(recoverFromPreloadError(preloadEvent(MISSING_CHUNK()), reload, 1_000_000, { online: true })).toBe(true)
+  // Duplicate preload error while waiting must be ignored.
+  expect(recoverFromPreloadError(preloadEvent(MISSING_CHUNK()), reload, 1_000_050, { online: true })).toBe(false)
+  expect(reload).not.toHaveBeenCalled()
+  expect(isAutoRefreshBlockedForReload()).toBe(true)
+
+  finishRefresh()
+  await inFlightRefresh
+  await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1))
+})
+
+it('persists uncertain protection only for this tab active refresh attempt on timeout and never mutates another tab marker during session waits', async () => {
+  vi.useFakeTimers()
+
+  // Case 1: waiting on a `session` mutation while another tab holds a pending refresh marker
+  // must NOT mark the other tab's refresh as uncertain on timeout.
+  let finishSession!: () => void
+  const sessionGate = new Promise<void>((resolve) => { finishSession = resolve })
+  const inFlightSession = withAuthCookieMutationLock(
+    () => sessionGate,
+    { kind: 'session' },
+  )
+  const otherTabMarker = beginPendingAuthRefresh({ userId: 702, sessionId: 'session-other-tab' })!
+  const reload1 = vi.fn()
+  const onTimeout1 = vi.fn()
+
+  const waitSession = safeReloadPage(reload1, { timeoutMs: 1_000, onTimeout: onTimeout1 })
+  await vi.advanceTimersByTimeAsync(1_000)
+  await expect(waitSession).resolves.toBe(false)
+  expect(reload1).not.toHaveBeenCalled()
+  expect(onTimeout1).toHaveBeenCalledTimes(1)
+  expect(readPendingAuthRefresh()?.attemptId).toBe(otherTabMarker.attemptId)
+  expect(readPendingAuthRefresh()?.phase).toBe('pending')
+
+  finishSession()
+  await inFlightSession
+  window.localStorage.clear()
+
+  // Case 2: waiting on THIS tab's active local refresh attempt promotes ONLY that attempt to uncertain.
+  let finishRefresh!: () => void
+  const refreshGate = new Promise<void>((resolve) => { finishRefresh = resolve })
+  const localAttempt = beginPendingAuthRefresh({ userId: 701, sessionId: 'session-stuck-reload' })!
+  const inFlightRefresh = withAuthCookieMutationLock(
+    async () => {
+      registerActiveLocalRefreshAttempt(localAttempt)
+      try {
+        await refreshGate
+      } finally {
+        unregisterActiveLocalRefreshAttempt(localAttempt)
+      }
+    },
+    { kind: 'refresh' },
+  )
+  await Promise.resolve()
+
+  const reload = vi.fn()
+  const onTimeout = vi.fn()
+
+  const waitResult = safeReloadPage(reload, { timeoutMs: 2_000, onTimeout })
+  await vi.advanceTimersByTimeAsync(2_000)
+  await expect(waitResult).resolves.toBe(false)
+
+  expect(reload).not.toHaveBeenCalled()
+  expect(onTimeout).toHaveBeenCalledTimes(1)
+  expect(readPendingAuthRefresh()?.phase).toBe('uncertain')
+  expect(isAutoRefreshBlockedForReload()).toBe(false)
+
+  finishRefresh()
+  await inFlightRefresh
 })
