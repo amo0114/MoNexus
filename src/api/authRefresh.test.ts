@@ -6,6 +6,7 @@ import {
   clearPendingAuthSessionCommit,
 } from '../auth/pendingAuthSession'
 import {
+  AUTH_REFRESH_RELEASED_EVENT,
   AuthRefreshUncertainError,
   beginPendingAuthRefresh,
   PENDING_AUTH_REFRESH_KEY,
@@ -960,6 +961,121 @@ describe('refreshAccessToken session ownership', () => {
     expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY)).toBeNull()
     expect(idb429.claims.get(tabAClaim.sessionKey)).toBeUndefined()
     vi.unstubAllGlobals()
+  })
+
+  it('suppresses release broadcast when 429 IDB cleanup transiently fails and recovers cleanly by exact attemptId once IDB returns (R4-02)', async () => {
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+
+    const claims = new Map<string, unknown>()
+    let failNextOpen = false
+    const mockDb = {
+      objectStoreNames: { contains: (name: string) => name === 'claims' },
+      createObjectStore: () => ({}),
+      close: () => {},
+      transaction: () => {
+        const tx = {
+          oncomplete: null as null | (() => void),
+          onerror: null as null | (() => void),
+          onabort: null as null | (() => void),
+          objectStore: () => ({
+            get: (key: string) => {
+              const req: { result?: unknown; onsuccess: null | (() => void); onerror: null | (() => void) } = {
+                onsuccess: null,
+                onerror: null,
+              }
+              queueMicrotask(() => {
+                req.result = claims.get(key)
+                req.onsuccess?.()
+                queueMicrotask(() => tx.oncomplete?.())
+              })
+              return req
+            },
+            put: (val: { sessionKey: string }) => {
+              claims.set(val.sessionKey, val)
+            },
+            delete: (key: string) => {
+              claims.delete(key)
+            },
+          }),
+        }
+        return tx
+      },
+    }
+    vi.stubGlobal('indexedDB', {
+      open: () => {
+        const req: {
+          result: typeof mockDb
+          onsuccess: null | (() => void)
+          onerror: null | (() => void)
+          onupgradeneeded: null | (() => void)
+          onblocked: null | (() => void)
+        } = {
+          result: mockDb,
+          onsuccess: null,
+          onerror: null,
+          onupgradeneeded: null,
+          onblocked: null,
+        }
+        if (failNextOpen) {
+          failNextOpen = false
+          queueMicrotask(() => req.onerror?.())
+        } else {
+          queueMicrotask(() => req.onsuccess?.())
+        }
+        return req
+      },
+    })
+
+    const releasedEvents: unknown[] = []
+    const onReleased = (e: Event) => { releasedEvents.push((e as CustomEvent).detail) }
+    window.addEventListener(AUTH_REFRESH_RELEASED_EVENT, onReleased)
+
+    try {
+      const sid = 'session-r402-idb-fail'
+      const oldToken = createAccessToken(userA.id, sid, -10)
+      const freshToken = createAccessToken(userA.id, sid, 300)
+      establishSession(userA, oldToken)
+      const ctx = getAuthSessionContext(useAuthStore.getState())!
+
+      const rateLimited = Object.assign(new Error('429'), {
+        isAxiosError: true,
+        response: { status: 429 },
+      })
+      const post = vi.spyOn(axios, 'post').mockImplementationOnce(async () => {
+        // Inject a transient IndexedDB open failure right before 429 cleanup runs.
+        failNextOpen = true
+        throw rateLimited
+      })
+
+      await expect(refreshAccessToken(oldToken, ctx)).rejects.toBe(rateLimited)
+      // Release MUST NOT fire while IDB still retains the claim!
+      expect(releasedEvents).toHaveLength(0)
+      expect(claims.size).toBe(1)
+      expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY)).toBeNull()
+
+      // Once IDB recovers, the next refresh atomically replaces that exact dead
+      // 429 attempt and succeeds cleanly.
+      post.mockResolvedValueOnce({ data: { accessToken: freshToken } } as never)
+      await expect(refreshAccessToken(oldToken, ctx)).resolves.toBe(freshToken)
+      expect(post).toHaveBeenCalledTimes(2)
+      expect(claims.size).toBe(0)
+      expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY)).toBeNull()
+
+      // Control: an unknown 500 failure is NEVER recorded as non-rotated and stays blocked.
+      const sid500 = 'session-r402-500-stays-blocked'
+      const tok500 = createAccessToken(userA.id, sid500, -10)
+      establishSession(userA, tok500)
+      const ctx500 = getAuthSessionContext(useAuthStore.getState())!
+      const serverErr = Object.assign(new Error('500'), { isAxiosError: true, response: { status: 500 } })
+      post.mockRejectedValueOnce(serverErr)
+      await expect(refreshAccessToken(tok500, ctx500)).rejects.toBe(serverErr)
+      localStorage.removeItem(PENDING_AUTH_REFRESH_KEY)
+      await expect(refreshAccessToken(tok500, ctx500)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+      expect(post).toHaveBeenCalledTimes(3)
+    } finally {
+      window.removeEventListener(AUTH_REFRESH_RELEASED_EVENT, onReleased)
+      vi.unstubAllGlobals()
+    }
   })
 
   it('adopts a sibling tab completed refresh token without Web Locks when lastCompletedRefreshAttemptId proves completion before storage event arrives', async () => {

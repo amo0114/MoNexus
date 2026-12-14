@@ -5,7 +5,12 @@ import {
   STREAM_BACKOFF_MS,
   type NotificationStreamEvents,
 } from '../notificationStream.js'
-import { AuthRefreshUncertainError } from '../../auth/pendingAuthRefresh'
+import {
+  AuthRefreshUncertainError,
+  beginPendingAuthRefresh,
+  markAuthRefreshUncertain,
+  notifyAuthRefreshReleased,
+} from '../../auth/pendingAuthRefresh'
 import type { RealtimeNotificationData } from '../notificationInvalidation.js'
 
 /**
@@ -798,5 +803,59 @@ describe('NotificationStream (SPEC-NOTIFY-RT-001 / CHK-FE-004/014)', () => {
     expect(fetchHidden).toHaveBeenCalledTimes(2)
     expect(streamHidden.getState()).toBe('healthy')
     streamHidden.stop()
+  })
+
+  it('recovers from competing-claim refresh_uncertain into degraded backoff+fallback on 429 release while keeping genuine 403 and unconfirmed uncertain blocked (R4-03)', async () => {
+    const identity = { userId: 1, sessionId: 's-r403' }
+    const authCtx = { userId: 1, sessionId: 's-r403', authEpoch: 1 }
+
+    // 1) Competing claim blocked on attempt X -> sibling 429 releases X -> enters degraded with backoff+fallback (no immediate retry).
+    const log = makeLog()
+    const stream = makeStream(log)
+    mockRefresh.mockRejectedValueOnce(new AuthRefreshUncertainError(identity, undefined, 'att-r403-x'))
+    const fetchMock = vi.fn(async () => jsonResponse(401))
+    vi.stubGlobal('fetch', fetchMock)
+
+    stream.start(1, 'stale-token', authCtx)
+    await new Promise((r) => setTimeout(r, 60))
+    expect(stream.getState()).toBe('auth_blocked')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    // Unrelated attemptId release must NOT unblock.
+    notifyAuthRefreshReleased(identity, 'att-unrelated')
+    expect(stream.getState()).toBe('auth_blocked')
+
+    // Matching attemptId release transitions cleanly to `degraded` (controlled backoff + fallback).
+    notifyAuthRefreshReleased(identity, 'att-r403-x')
+    expect(stream.getState()).toBe('degraded')
+    expect(log.degraded).toContain('refresh_released')
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    stream.stop()
+
+    // 2) Genuine HTTP 403 stays permanently auth_blocked even when release events fire.
+    const log403 = makeLog()
+    const stream403 = makeStream(log403)
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(403)))
+    stream403.start(1, 'forbidden-token', authCtx)
+    await new Promise((r) => setTimeout(r, 60))
+    expect(stream403.getState()).toBe('auth_blocked')
+    notifyAuthRefreshReleased(identity, 'att-r403-x')
+    expect(stream403.getState()).toBe('auth_blocked')
+    stream403.stop()
+
+    // 3) Unconfirmed uncertain marker still in localStorage keeps stream in auth_blocked even if a release fires.
+    const logUncertain = makeLog()
+    const streamUncertain = makeStream(logUncertain)
+    const activeUncertain = beginPendingAuthRefresh(identity)!
+    markAuthRefreshUncertain(activeUncertain)
+    mockRefresh.mockRejectedValueOnce(new AuthRefreshUncertainError(identity, undefined, activeUncertain.attemptId))
+    vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(401)))
+    streamUncertain.start(1, 'stale-token-2', authCtx)
+    await new Promise((r) => setTimeout(r, 60))
+    expect(streamUncertain.getState()).toBe('auth_blocked')
+    notifyAuthRefreshReleased(identity, activeUncertain.attemptId)
+    expect(streamUncertain.getState()).toBe('auth_blocked')
+    streamUncertain.stop()
+    localStorage.clear()
   })
 })

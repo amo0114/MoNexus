@@ -391,14 +391,23 @@ async function refreshWithinCookieLock(
     } catch (error) {
       if (isRateLimitRefreshError(error)) {
         // Rate-limited before server rotation: await exact cleanup of both
-        // localStorage and IndexedDB, then notify sibling tabs waiting on this
-        // attemptId that it exited without rotating the cookie.
-        await clearPendingAuthRefreshIfOwnedAsync(attempt, { skipIndexedDb })
-        notifyAuthRefreshReleased(identity, attempt.attemptId)
-        broadcastAuthRefreshReleased(identity, attempt.attemptId)
+        // localStorage and IndexedDB; broadcast release ONLY when cleanup is
+        // confirmed complete (if IDB transiently failed, exact attemptId recovery
+        // is recorded for when IDB returns without falsely claiming released).
+        const cleanup = await clearPendingAuthRefreshIfOwnedAsync(attempt, {
+          skipIndexedDb,
+          recordNonRotatedOnIdbFailure: true,
+        })
+        if (cleanup.confirmedClear) {
+          notifyAuthRefreshReleased(identity, attempt.attemptId)
+          broadcastAuthRefreshReleased(identity, attempt.attemptId)
+        }
       } else if (isTerminalRefreshError(error) || isServerSessionChangedError(error)) {
         // Definite server rejection: await exact cleanup of our own pending marker.
-        await clearPendingAuthRefreshIfOwnedAsync(attempt, { skipIndexedDb })
+        await clearPendingAuthRefreshIfOwnedAsync(attempt, {
+          skipIndexedDb,
+          recordNonRotatedOnIdbFailure: true,
+        })
       } else {
         // Timeout, abort, network drop, or 5xx: server may have committed the
         // rotation. Persist uncertain protection so we never replay the old cookie.

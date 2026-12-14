@@ -6,9 +6,12 @@ import { getAuthSessionContext } from '../auth/sessionContext'
 import {
   AUTH_REFRESH_RECOVERED_EVENT,
   AUTH_REFRESH_RELEASED_EVENT,
+  AUTH_REFRESH_STORAGE_CHANGED_EVENT,
   AUTH_REFRESH_UNCERTAIN_EVENT,
   AUTH_REFRESH_UNCERTAIN_MESSAGE,
+  isObservedReleasedAttempt,
   isPendingAuthRefreshFor,
+  PENDING_AUTH_REFRESH_KEY,
   readPendingAuthRefreshStorageState,
   type AuthRefreshIdentity,
 } from '../auth/pendingAuthRefresh'
@@ -48,6 +51,7 @@ export default function AuthRefreshUncertainBanner() {
     : null
 
   const [uncertainNotice, setUncertainNotice] = useState<UncertainNoticeState | null>(null)
+  const [pendingStorageTick, setPendingStorageTick] = useState(0)
 
   useEffect(() => {
     if (!currentSessionKey || !sessionContext) {
@@ -59,21 +63,34 @@ export default function AuthRefreshUncertainBanner() {
       setUncertainNotice(null)
       return
     }
-    // Auto-dismiss ONLY when no pending/uncertain refresh guard remains for
-    // this session AND `lastCompletedRefreshAttemptId` has genuinely advanced
-    // to a strictly newer completed rotation after this notice was raised
-    // (covers both exact attempt completion AND a competing attempt X that
-    // exited cleanly on 429 followed by a later successful rotation Y).
+    const activeIdentity = { userId: sessionContext.userId, sessionId: sessionContext.sessionId }
+    if (hasBlockingPendingRefresh(activeIdentity)) {
+      return
+    }
+    // Auto-dismiss ONLY when no pending/uncertain/corrupted/unavailable guard
+    // remains for this session AND either:
+    //  1) `lastCompletedRefreshAttemptId` genuinely advanced to a strictly newer
+    //     completed rotation after this notice was raised, OR
+    //  2) the exact competing `attemptId` bound to this notice was confirmed
+    //     released without rotation (e.g. HTTP 429).
     const completedNewerAttempt = Boolean(
       lastCompletedRefreshAttemptId
       && lastCompletedRefreshAttemptId !== uncertainNotice.baselineCompletedAttemptId,
     )
-    if (completedNewerAttempt && !hasBlockingPendingRefresh({ userId: sessionContext.userId, sessionId: sessionContext.sessionId })) {
+    const attemptWasReleased = Boolean(
+      uncertainNotice.attemptId
+      && isObservedReleasedAttempt(activeIdentity, uncertainNotice.attemptId),
+    )
+    if (completedNewerAttempt || attemptWasReleased) {
       setUncertainNotice(null)
     }
-  }, [currentSessionKey, lastCompletedRefreshAttemptId, sessionContext, uncertainNotice])
+  }, [currentSessionKey, lastCompletedRefreshAttemptId, pendingStorageTick, sessionContext, uncertainNotice])
 
   useEffect(() => {
+    const bumpPendingStorage = () => {
+      setPendingStorageTick((tick) => tick + 1)
+    }
+
     const onUncertain = (event: Event) => {
       const detail = (event as CustomEvent<{
         identity?: AuthRefreshIdentity | null
@@ -92,6 +109,17 @@ export default function AuthRefreshUncertainBanner() {
       const incomingAttemptId = typeof detail?.attemptId === 'string' && detail.attemptId.length > 0
         ? detail.attemptId
         : null
+      const activeIdentity = { userId: active.userId, sessionId: active.sessionId }
+      // If a release signal for this exact competing attemptId already arrived
+      // BEFORE this late losing claim reported uncertain and no blocking guard
+      // remains, ignore the stale uncertain notice.
+      if (
+        incomingAttemptId
+        && isObservedReleasedAttempt(activeIdentity, incomingAttemptId)
+        && !hasBlockingPendingRefresh(activeIdentity)
+      ) {
+        return
+      }
       const baselineCompletedAttemptId = authState.lastCompletedRefreshAttemptId ?? null
       setUncertainNotice((prev) => {
         if (prev?.sessionKey === sessionKey) {
@@ -136,6 +164,7 @@ export default function AuthRefreshUncertainBanner() {
         if (hasBlockingPendingRefresh({ userId: active.userId, sessionId: active.sessionId })) return prev
         return null
       })
+      bumpPendingStorage()
     }
 
     const onReleased = (event: Event) => {
@@ -155,15 +184,26 @@ export default function AuthRefreshUncertainBanner() {
         if (hasBlockingPendingRefresh({ userId: active.userId, sessionId: active.sessionId })) return prev
         return null
       })
+      bumpPendingStorage()
+    }
+
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === PENDING_AUTH_REFRESH_KEY || event.key === null) {
+        bumpPendingStorage()
+      }
     }
 
     window.addEventListener(AUTH_REFRESH_UNCERTAIN_EVENT, onUncertain)
     window.addEventListener(AUTH_REFRESH_RECOVERED_EVENT, onRecovered)
     window.addEventListener(AUTH_REFRESH_RELEASED_EVENT, onReleased)
+    window.addEventListener(AUTH_REFRESH_STORAGE_CHANGED_EVENT, bumpPendingStorage)
+    window.addEventListener('storage', onStorage)
     return () => {
       window.removeEventListener(AUTH_REFRESH_UNCERTAIN_EVENT, onUncertain)
       window.removeEventListener(AUTH_REFRESH_RECOVERED_EVENT, onRecovered)
       window.removeEventListener(AUTH_REFRESH_RELEASED_EVENT, onReleased)
+      window.removeEventListener(AUTH_REFRESH_STORAGE_CHANGED_EVENT, bumpPendingStorage)
+      window.removeEventListener('storage', onStorage)
     }
   }, [])
 

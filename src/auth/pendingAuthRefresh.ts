@@ -2,6 +2,7 @@ export const PENDING_AUTH_REFRESH_KEY = 'monexus-auth-pending-refresh-v1'
 export const AUTH_REFRESH_UNCERTAIN_EVENT = 'monexus:auth-refresh-uncertain'
 export const AUTH_REFRESH_RECOVERED_EVENT = 'monexus:auth-refresh-recovered'
 export const AUTH_REFRESH_RELEASED_EVENT = 'monexus:auth-refresh-released'
+export const AUTH_REFRESH_STORAGE_CHANGED_EVENT = 'monexus:auth-refresh-storage-changed'
 export const AUTH_REFRESH_UNCERTAIN_MESSAGE =
   '上次登录续签未能确认。为保护其他设备的登录状态，请在此设备重新登录。'
 
@@ -101,6 +102,60 @@ export function notifyAuthRefreshRecovered(
   }))
 }
 
+export type IndexedDbClearStatus = 'cleared' | 'not_owned' | 'failed'
+
+export interface ClearPendingAuthRefreshResult {
+  localCleared: boolean
+  idbStatus: IndexedDbClearStatus | 'skipped'
+  /**
+   * True only when localStorage no longer holds this attempt AND IndexedDB
+   * (if used) explicitly confirmed deletion or non-ownership.
+   */
+  confirmedClear: boolean
+}
+
+const MAX_TRACKED_ATTEMPTS = 32
+const observedReleasedAttempts = new Set<string>()
+const confirmedNonRotatedIdbAttempts = new Set<string>()
+
+function attemptTupleKey(identity: AuthRefreshIdentity, attemptId: string): string {
+  return `${identity.userId}:${identity.sessionId}:${attemptId}`
+}
+
+function addBoundedKey(set: Set<string>, key: string): void {
+  if (set.has(key)) return
+  set.add(key)
+  if (set.size > MAX_TRACKED_ATTEMPTS) {
+    const oldest = set.values().next().value
+    if (oldest !== undefined) set.delete(oldest)
+  }
+}
+
+export function isObservedReleasedAttempt(
+  identity: AuthRefreshIdentity | null,
+  attemptId: string | null | undefined,
+): boolean {
+  if (!identity || !attemptId) return false
+  return observedReleasedAttempts.has(attemptTupleKey(identity, attemptId))
+}
+
+function recordConfirmedNonRotatedIdbAttempt(attempt: Pick<PendingAuthRefresh, 'userId' | 'sessionId' | 'attemptId'>): void {
+  addBoundedKey(confirmedNonRotatedIdbAttempts, attemptTupleKey(attempt, attempt.attemptId))
+}
+
+function isConfirmedNonRotatedIdbAttempt(attempt: Pick<PendingAuthRefresh, 'userId' | 'sessionId' | 'attemptId'>): boolean {
+  return confirmedNonRotatedIdbAttempts.has(attemptTupleKey(attempt, attempt.attemptId))
+}
+
+function consumeConfirmedNonRotatedIdbAttempt(attempt: Pick<PendingAuthRefresh, 'userId' | 'sessionId' | 'attemptId'>): void {
+  confirmedNonRotatedIdbAttempts.delete(attemptTupleKey(attempt, attempt.attemptId))
+}
+
+function dispatchPendingStorageChanged(): void {
+  if (typeof window === 'undefined') return
+  window.dispatchEvent(new Event(AUTH_REFRESH_STORAGE_CHANGED_EVENT))
+}
+
 /**
  * Emitted when a pending refresh claim exited cleanly WITHOUT rotating the
  * refresh cookie (e.g. HTTP 429 rate limit), allowing sibling tabs bound to
@@ -110,6 +165,9 @@ export function notifyAuthRefreshReleased(
   identity: AuthRefreshIdentity,
   attemptId: string,
 ): void {
+  if (attemptId) {
+    addBoundedKey(observedReleasedAttempts, attemptTupleKey(identity, attemptId))
+  }
   if (typeof window === 'undefined') return
   window.dispatchEvent(new CustomEvent(AUTH_REFRESH_RELEASED_EVENT, {
     detail: { identity, attemptId },
@@ -460,6 +518,7 @@ async function claimInIndexedDb(
     const getReq = store.get(sessionKey)
     getReq.onsuccess = () => {
       const existingRaw = getReq.result as Partial<IndexedDbPendingAuthRefreshRecord> | undefined
+      let replacedConfirmedNonRotated: PendingAuthRefresh | null = null
       if (existingRaw) {
         const existing = parsePendingAuthRefresh(JSON.stringify(existingRaw))
         if (!existing) {
@@ -470,10 +529,17 @@ async function claimInIndexedDb(
           matchesIdentity(existing, identity)
           && (!lastCompletedAttemptId || existing.attemptId !== lastCompletedAttemptId)
         ) {
-          // Without Web Locks, another tab may legitimately still be running this
-          // attempt. Keep its existing phase intact while refusing a second claim.
-          setResult({ claimed: false, existing })
-          return
+          if (isConfirmedNonRotatedIdbAttempt(existing)) {
+            // Exact attemptId previously confirmed as definite non-rotation
+            // rejection (e.g. HTTP 429) whose IDB delete transiently failed.
+            // Safe to replace atomically inside this readwrite transaction.
+            replacedConfirmedNonRotated = existing
+          } else {
+            // Without Web Locks, another tab may legitimately still be running this
+            // attempt. Keep its existing phase intact while refusing a second claim.
+            setResult({ claimed: false, existing })
+            return
+          }
         }
       }
 
@@ -490,6 +556,9 @@ async function claimInIndexedDb(
 
       const record: IndexedDbPendingAuthRefreshRecord = { sessionKey, ...candidate }
       store.put(record)
+      if (replacedConfirmedNonRotated) {
+        consumeConfirmedNonRotatedIdbAttempt(replacedConfirmedNonRotated)
+      }
       setResult({ claimed: true, marker: candidate })
     }
   }, null)
@@ -514,10 +583,12 @@ async function markIndexedDbClaimUncertain(attempt: PendingAuthRefresh): Promise
   }, undefined)
 }
 
-async function clearIndexedDbClaimIfOwned(attempt: PendingAuthRefresh): Promise<void> {
-  if (!supportsIndexedDb()) return
+async function clearIndexedDbClaimIfOwned(
+  attempt: PendingAuthRefresh,
+): Promise<IndexedDbClearStatus> {
+  if (!supportsIndexedDb()) return 'failed'
   const sessionKey = getSessionKey(attempt)
-  await runIndexedDbTransaction<void>((store) => {
+  return runIndexedDbTransaction<IndexedDbClearStatus>((store, setResult) => {
     const getReq = store.get(sessionKey)
     getReq.onsuccess = () => {
       const existing = getReq.result as Partial<IndexedDbPendingAuthRefreshRecord> | undefined
@@ -528,9 +599,12 @@ async function clearIndexedDbClaimIfOwned(attempt: PendingAuthRefresh): Promise<
         && existing.sessionId === attempt.sessionId
       ) {
         store.delete(sessionKey)
+        setResult('cleared')
+        return
       }
+      setResult('not_owned')
     }
-  }, undefined)
+  }, 'failed')
 }
 
 /**
@@ -865,6 +939,7 @@ export function clearPendingAuthRefreshIfOwned(
     try {
       window.localStorage.removeItem(PENDING_AUTH_REFRESH_KEY)
       cleared = true
+      dispatchPendingStorageChanged()
     } catch {
       cleared = false
     }
@@ -878,18 +953,39 @@ export function clearPendingAuthRefreshIfOwned(
 
 /**
  * Awaits exact attempt-level cleanup of both `localStorage` and IndexedDB
- * (when IndexedDB was used) before returning, ensuring deterministic cleanup
- * after definite non-rotation rejections (429/400/401/409) and successful commits.
+ * (when IndexedDB was used) and reports explicit confirmation status.
+ * When `recordNonRotatedOnIdbFailure` is true (ONLY for definite non-rotation
+ * server rejections such as HTTP 429/400/401/409) and IndexedDB cleanup fails
+ * transiently, records the exact attemptId triple so the next refresh after
+ * IndexedDB recovers can atomically replace that exact dead claim without ever
+ * touching unknown/uncertain claims.
  */
 export async function clearPendingAuthRefreshIfOwnedAsync(
   attempt: PendingAuthRefresh,
-  options?: { skipIndexedDb?: boolean },
-): Promise<boolean> {
-  const cleared = clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb: true })
-  if (!options?.skipIndexedDb) {
-    await clearIndexedDbClaimIfOwned(attempt)
+  options?: { skipIndexedDb?: boolean; recordNonRotatedOnIdbFailure?: boolean },
+): Promise<ClearPendingAuthRefreshResult> {
+  const localStateBefore = readPendingAuthRefreshStorageState()
+  const localOwned =
+    localStateBefore.status === 'valid'
+    && localStateBefore.marker.attemptId === attempt.attemptId
+    && matchesIdentity(localStateBefore.marker, attempt)
+  const localCleared = clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb: true })
+  const localNoLongerOwned = !localOwned || localCleared
+
+  if (options?.skipIndexedDb) {
+    return {
+      localCleared,
+      idbStatus: 'skipped',
+      confirmedClear: localNoLongerOwned,
+    }
   }
-  return cleared
+
+  const idbStatus = await clearIndexedDbClaimIfOwned(attempt)
+  if (idbStatus === 'failed' && options?.recordNonRotatedOnIdbFailure) {
+    recordConfirmedNonRotatedIdbAttempt(attempt)
+  }
+  const confirmedClear = localNoLongerOwned && (idbStatus === 'cleared' || idbStatus === 'not_owned')
+  return { localCleared, idbStatus, confirmedClear }
 }
 
 export function parsePendingAuthRefreshMarker(rawValue: string | null): PendingAuthRefresh | null {

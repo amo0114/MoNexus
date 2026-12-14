@@ -190,7 +190,14 @@ export function NotificationRealtimeBridge(): null {
               && matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
             ) {
               if (isAuthRefreshUncertainError(error)) {
-                streamRef.current?.markRefreshUncertain({ visible: true })
+                streamRef.current?.markRefreshUncertain({
+                  visible: true,
+                  identity: error.identity ?? {
+                    userId: requestContext.userId,
+                    sessionId: requestContext.sessionId,
+                  },
+                  attemptId: error.attemptId,
+                })
               } else {
                 streamRef.current?.setVisible(true, undefined, { allowReconnect: false })
               }

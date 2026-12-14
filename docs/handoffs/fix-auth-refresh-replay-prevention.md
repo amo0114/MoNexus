@@ -55,6 +55,12 @@
 3. **F2/R3-01/R3-02 真实异步窗口可控闸门测试（R3-03 / P1）**：`src/api/authRefresh.test.ts` 改用显式 `waitForOpenEntered()`、`waitForPutEntered()` 与 `waitForLosingGetEntered()` 闸门并断言 `openCount === 1` / `putCount === 1` 后再修改共享状态，分别覆盖 `open()` 与 `post-put pre-oncomplete` 两个暂停点的同会话刷新复用、跨身份切换不覆盖他签标记、存储损坏零 POST，以及 429 迟到失败认领不复活标记场景。
 4. **他签 429 清理及后续成功刷新自动消隐旧横幅（R3-04 / P2）**：`src/auth/pendingAuthRefresh.ts` 新增 `AUTH_REFRESH_RELEASED_EVENT` / `notifyAuthRefreshReleased`；`src/auth/sessionStorageSync.ts` 新增 `broadcastAuthRefreshReleased` 并在 `PENDING_AUTH_REFRESH_KEY` 由 `pending` 正常清空的 `storage` 事件中派发；`src/api/authRefresh.ts` 在 429 清理后发出释放通知；`src/components/AuthRefreshUncertainBanner.tsx` 在匹配 `attemptId` 的释放通知或 `lastCompletedRefreshAttemptId` 推进至严格更新编号且无阻塞 pending/corrupted/unavailable 标记时自动消隐，同时保持 `onRecovered` 对无关恢复事件的严格过滤与 F7 历史完成编号保护。
 
+## 独立审查第四轮修复（针对 `f65814f1` 的 3 项 P2，经 Owner 授权第 5 轮全清零收口）
+
+1. **横幅释放与标记清理乱序彻底收敛（R4-01）**：`src/auth/pendingAuthRefresh.ts` 维护有界内存 `observedReleasedAttempts`（在 `notifyAuthRefreshReleased` 记录，不新增额外 `localStorage` 键）并在 `clearPendingAuthRefreshIfOwned` 成功清理后派发 `AUTH_REFRESH_STORAGE_CHANGED_EVENT`；`src/components/AuthRefreshUncertainBanner.tsx` 在 `onUncertain` 丢弃已确认释放且无阻塞保护的迟到尝试，并监听 `storage`（`PENDING_AUTH_REFRESH_KEY`）、`AUTH_REFRESH_STORAGE_CHANGED_EVENT`、`AUTH_REFRESH_RELEASED_EVENT`、`AUTH_REFRESH_RECOVERED_EVENT` 刷新 `pendingStorageTick`，使 Y 标记后于 Y 完成编号删除时立即自动消隐，同时保留历史完成编号保护与无关恢复事件过滤。
+2. **429 IDB 清理显式状态确认与瞬时失败精确编号恢复（R4-02）**：`src/auth/pendingAuthRefresh.ts` 将 `clearIndexedDbClaimIfOwned` 改为显式返回 `'cleared' | 'not_owned' | 'failed'`，`clearPendingAuthRefreshIfOwnedAsync` 返回 `{ localCleared, idbStatus, confirmedClear }`；`src/api/authRefresh.ts` 仅在 `confirmedClear === true` 时派发与广播释放通知；当明确非轮换拒绝（429/400/401/409）遇到瞬时 IDB 失败时，仅在内存登记精确 `{ userId, sessionId, attemptId }` 三元组（绝不记录超时/5xx 等未知结果），待 IDB 恢复后在下一次原子 `readwrite` 认领中精确替代该死记录。
+3. **通知流消费 429 尝试释放信号进入受控退避与可见态 fallback（R4-03）**：`src/realtime/notificationStream.ts` 记录阻塞对应的 `{ identity, attemptId }` 并在 `start()`/`stop()` 生命周期内监听 `AUTH_REFRESH_RELEASED_EVENT` 与 pending 清理事件；当阻塞的竞争尝试确认因 429 释放且无残余保护时，按规格 §7.1 转入 `degraded`（指数退避 + 可见态 fallback，不立即狂刷），同时严格保持真实 HTTP 403 与未确认 `uncertain` 的阻断；`src/components/NotificationRealtimeBridge.tsx` 同步透传 `error.identity` 与 `error.attemptId`。
+
 ## 已执行验证
 
 均在 Node `v22.23.1` / npm `10.9.8`（`node scripts/check-runtime.mjs` 退出码 `0`）下针对本分支最终代码执行：
@@ -63,7 +69,7 @@
 |---|---|
 | `npm run test:architecture` | 退出码 `0`（22/22） |
 | `npm run check:architecture` | 退出码 `0` |
-| `npm test` | 退出码 `0`（290/290 文件，2438/2438 用例，含 R1/R2/R3 全部回归用例） |
+| `npm test` | 退出码 `0`（290/290 文件，2441/2441 用例，含 R1–R4 全部回归用例） |
 | `npm run build` | 退出码 `0` |
 | `git diff --check` | 退出码 `0` |
 | `git diff --exit-code develop -- server/ nginx.conf Dockerfile docker-compose.yml docker-compose.prod.yml .github/ package.json package-lock.json` | 退出码 `0`（零差异） |

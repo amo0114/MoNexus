@@ -226,4 +226,67 @@ describe('AuthRefreshUncertainBanner', () => {
     })
     expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
   })
+
+  it('handles release arriving before late losing claim and step-by-step Y completion before Y pending-marker removal (R4-01)', () => {
+    const identity = { userId: 911, sessionId: 'sess-r401' }
+    const token0 = createToken(911, 'sess-r401', 't0')
+    const tokenY = createToken(911, 'sess-r401', 'tY')
+    const epoch = useAuthStore.getState().beginIdentityTransition()
+    useAuthStore.getState().login(
+      { id: 911, email: 'r401@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+      token0,
+      epoch,
+      beginPendingAuthSessionCommit(token0),
+    )
+    const ctx = getAuthSessionContext(useAuthStore.getState())!
+
+    render(
+      <MemoryRouter initialEntries={['/orders']}>
+        <AuthRefreshUncertainBanner />
+      </MemoryRouter>,
+    )
+
+    // Ordering 1: Release for attempt X arrives BEFORE late losing claim emits uncertain for X while storage is empty.
+    act(() => {
+      notifyAuthRefreshReleased(identity, 'attempt-early-released-x')
+    })
+    act(() => {
+      notifyAuthRefreshUncertain(identity, 'attempt-early-released-x')
+    })
+    expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
+
+    // Ordering 2: Banner bound to X; Y occupies pending key when X releases; Y commits token + attemptId BEFORE Y deletes pending marker.
+    const attemptX = beginPendingAuthRefresh(identity)!
+    act(() => {
+      notifyAuthRefreshUncertain(identity, attemptX.attemptId)
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    // Replace pending key with Y (simulating A clearing X on 429 and starting Y before B sees X release).
+    let attemptY!: NonNullable<ReturnType<typeof beginPendingAuthRefresh>>
+    act(() => {
+      clearPendingAuthRefreshIfOwned(attemptX)
+      attemptY = beginPendingAuthRefresh(identity)!
+      notifyAuthRefreshReleased(identity, attemptX.attemptId)
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    // Step 2a: B syncs Y's completed attemptId while Y's pending marker is STILL present.
+    act(() => {
+      useAuthStore.getState().syncAccessTokenFromStorage(tokenY, ctx, attemptY.attemptId)
+    })
+    expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+    // Step 2b: Y's pending marker is later removed from localStorage (separate event/act, no store change).
+    act(() => {
+      localStorage.removeItem('monexus-auth-pending-refresh-v1')
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'monexus-auth-pending-refresh-v1',
+        oldValue: JSON.stringify(attemptY),
+        newValue: null,
+      }))
+    })
+    // Banner MUST dismiss immediately without needing any unrelated re-render!
+    expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
+  })
 })
