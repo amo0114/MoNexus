@@ -170,7 +170,10 @@ export class NotificationStream {
     ) {
       this.authBlockReason = null
       this.blockedRefreshAttempt = null
-      this.enterDegraded(0, 'refresh_released')
+      // Match direct 401→429 degraded handling: schedule backoff + visible-only
+      // fallback without synchronously firing `onDegraded` (which would fan out
+      // protected REST refreshes before backoff and even while hidden — R5-05).
+      this.enterDegraded(0)
       return
     }
 
@@ -214,7 +217,9 @@ export class NotificationStream {
     }
     this.authBlockReason = null
     this.blockedRefreshAttempt = null
-    this.enterDegraded(0, 'refresh_released')
+    // Enter controlled degraded backoff + visible-only fallback without
+    // synchronously firing `onDegraded` / `all.visible` before backoff (R5-05).
+    this.enterDegraded(0)
   }
 
   /** Pause auth-refresh reconnects while hidden; resume with latest token when visible. */

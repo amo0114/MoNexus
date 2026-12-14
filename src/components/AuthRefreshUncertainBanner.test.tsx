@@ -5,10 +5,13 @@ import AuthRefreshUncertainBanner from './AuthRefreshUncertainBanner'
 import {
   beginPendingAuthRefresh,
   clearPendingAuthRefreshIfOwned,
+  markAuthRefreshUncertain,
   notifyAuthRefreshRecovered,
   notifyAuthRefreshReleased,
   notifyAuthRefreshUncertain,
+  PENDING_AUTH_REFRESH_KEY,
 } from '../auth/pendingAuthRefresh'
+import { subscribeToAuthSessionChanges } from '../auth/sessionStorageSync'
 import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext } from '../auth/sessionContext'
@@ -288,5 +291,95 @@ describe('AuthRefreshUncertainBanner', () => {
     })
     // Banner MUST dismiss immediately without needing any unrelated re-render!
     expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
+  })
+
+  it('recovers without BroadcastChannel when consecutive 429s overlap in storage events, while keeping banner if second attempt turns uncertain (R5-04)', () => {
+    const originalBroadcastChannel = globalThis.BroadcastChannel
+    Object.defineProperty(globalThis, 'BroadcastChannel', { configurable: true, value: undefined })
+    const unsubscribe = subscribeToAuthSessionChanges()
+
+    try {
+      const identity = { userId: 912, sessionId: 'sess-r504' }
+      const token0 = createToken(912, 'sess-r504', 't0')
+      const epoch = useAuthStore.getState().beginIdentityTransition()
+      useAuthStore.getState().login(
+        { id: 912, email: 'r504@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+        token0,
+        epoch,
+        beginPendingAuthSessionCommit(token0),
+      )
+
+      render(
+        <MemoryRouter initialEntries={['/orders']}>
+          <AuthRefreshUncertainBanner />
+        </MemoryRouter>,
+      )
+
+      // 1) Tab B is bound to X. Tab A clears X on 429 and immediately writes Y BEFORE Tab B processes X's storage event.
+      const attemptX = beginPendingAuthRefresh(identity)!
+      act(() => {
+        notifyAuthRefreshUncertain(identity, attemptX.attemptId)
+      })
+      expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+      const attemptY = {
+        ...attemptX,
+        attemptId: 'attempt-r504-y',
+        startedAt: Date.now() + 1,
+      }
+      localStorage.setItem(PENDING_AUTH_REFRESH_KEY, JSON.stringify(attemptY))
+      // Deliver X's deletion storage event while Y already occupies the key.
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', {
+          key: PENDING_AUTH_REFRESH_KEY,
+          oldValue: JSON.stringify(attemptX),
+          newValue: null,
+        }))
+      })
+      // While Y is still pending, banner MUST remain visible.
+      expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+
+      // Now Y ALSO hits 429 and clears storage (no token rotation / no BroadcastChannel).
+      localStorage.removeItem(PENDING_AUTH_REFRESH_KEY)
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', {
+          key: PENDING_AUTH_REFRESH_KEY,
+          oldValue: JSON.stringify(attemptY),
+          newValue: null,
+        }))
+      })
+      expect(screen.queryByTestId('auth-refresh-uncertain-banner')).not.toBeInTheDocument()
+
+      // 2) Negative control: if Y transitions to `uncertain` instead of clearing, banner MUST stay visible.
+      const attemptX2 = beginPendingAuthRefresh(identity)!
+      act(() => {
+        notifyAuthRefreshUncertain(identity, attemptX2.attemptId)
+      })
+      const attemptY2 = {
+        ...attemptX2,
+        attemptId: 'attempt-r504-y2',
+        startedAt: Date.now() + 2,
+      }
+      localStorage.setItem(PENDING_AUTH_REFRESH_KEY, JSON.stringify(attemptY2))
+      act(() => {
+        window.dispatchEvent(new StorageEvent('storage', {
+          key: PENDING_AUTH_REFRESH_KEY,
+          oldValue: JSON.stringify(attemptX2),
+          newValue: null,
+        }))
+      })
+      act(() => {
+        markAuthRefreshUncertain(attemptY2, { skipIndexedDb: true })
+        window.dispatchEvent(new StorageEvent('storage', {
+          key: PENDING_AUTH_REFRESH_KEY,
+          oldValue: JSON.stringify(attemptY2),
+          newValue: localStorage.getItem(PENDING_AUTH_REFRESH_KEY),
+        }))
+      })
+      expect(screen.getByTestId('auth-refresh-uncertain-banner')).toBeInTheDocument()
+    } finally {
+      unsubscribe()
+      Object.defineProperty(globalThis, 'BroadcastChannel', { configurable: true, value: originalBroadcastChannel })
+    }
   })
 })

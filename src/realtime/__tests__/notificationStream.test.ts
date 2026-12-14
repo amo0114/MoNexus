@@ -25,7 +25,16 @@ vi.mock('../../api/authRefresh.js', () => ({
 const mockLogout = vi.fn()
 vi.mock('../../stores/authStore.js', () => ({
   useAuthStore: {
-    getState: () => ({ isLoggedIn: true, logout: mockLogout }),
+    getState: () => ({
+      isLoggedIn: true,
+      logout: mockLogout,
+      invalidateLocalSessionFromAnotherTab: vi.fn(),
+      syncAccessTokenFromStorage: vi.fn(),
+      lastCompletedRefreshAttemptId: null,
+      user: null,
+      accessToken: null,
+      authEpoch: 1,
+    }),
   },
 }))
 
@@ -825,12 +834,53 @@ describe('NotificationStream (SPEC-NOTIFY-RT-001 / CHK-FE-004/014)', () => {
     notifyAuthRefreshReleased(identity, 'att-unrelated')
     expect(stream.getState()).toBe('auth_blocked')
 
-    // Matching attemptId release transitions cleanly to `degraded` (controlled backoff + fallback).
+    // Matching attemptId release transitions cleanly to `degraded` (controlled backoff + fallback)
+    // WITHOUT synchronously firing `onDegraded` (which would trigger immediate REST refreshes — R5-05).
     notifyAuthRefreshReleased(identity, 'att-r403-x')
     expect(stream.getState()).toBe('degraded')
-    expect(log.degraded).toContain('refresh_released')
+    expect(log.degraded).toEqual([])
     expect(fetchMock).toHaveBeenCalledTimes(1)
     stream.stop()
+
+    // 1b) R5-04: Consecutive 429s without BroadcastChannel where X's storage removal arrives after Y occupied key.
+    const origBC = globalThis.BroadcastChannel
+    Object.defineProperty(globalThis, 'BroadcastChannel', { configurable: true, value: undefined })
+    const { subscribeToAuthSessionChanges } = await import('../../auth/sessionStorageSync.js')
+    const unsubSync = subscribeToAuthSessionChanges()
+    try {
+      const logSeq = makeLog()
+      const streamSeq = makeStream(logSeq)
+      const attemptX = beginPendingAuthRefresh(identity)!
+      mockRefresh.mockRejectedValueOnce(new AuthRefreshUncertainError(identity, undefined, attemptX.attemptId))
+      vi.stubGlobal('fetch', vi.fn(async () => jsonResponse(401)))
+      streamSeq.start(1, 'stale-token-seq', authCtx)
+      await new Promise((r) => setTimeout(r, 60))
+      expect(streamSeq.getState()).toBe('auth_blocked')
+
+      const attemptY = { ...attemptX, attemptId: 'att-r504-y', startedAt: Date.now() + 1 }
+      localStorage.setItem('monexus-auth-pending-refresh-v1', JSON.stringify(attemptY))
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'monexus-auth-pending-refresh-v1',
+        oldValue: JSON.stringify(attemptX),
+        newValue: null,
+      }))
+      // Still blocked while Y is active.
+      expect(streamSeq.getState()).toBe('auth_blocked')
+
+      // Y also gets 429 and clears storage -> stream recovers cleanly to degraded without immediate onDegraded.
+      localStorage.removeItem('monexus-auth-pending-refresh-v1')
+      window.dispatchEvent(new StorageEvent('storage', {
+        key: 'monexus-auth-pending-refresh-v1',
+        oldValue: JSON.stringify(attemptY),
+        newValue: null,
+      }))
+      expect(streamSeq.getState()).toBe('degraded')
+      expect(logSeq.degraded).toEqual([])
+      streamSeq.stop()
+    } finally {
+      unsubSync()
+      Object.defineProperty(globalThis, 'BroadcastChannel', { configurable: true, value: origBC })
+    }
 
     // 2) Genuine HTTP 403 stays permanently auth_blocked even when release events fire.
     const log403 = makeLog()

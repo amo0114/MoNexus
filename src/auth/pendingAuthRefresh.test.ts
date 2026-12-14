@@ -7,6 +7,7 @@ import {
   clearPendingAuthRefreshForReplacedIdentity,
   clearPendingAuthRefreshForSession,
   clearPendingAuthRefreshIfOwned,
+  clearPendingAuthRefreshIfOwnedAsync,
   hasUncertainAuthRefreshFor,
   isOwnedPendingAuthRefresh,
   isPendingAuthRefreshFor,
@@ -414,5 +415,42 @@ describe('pendingAuthRefresh non-secret guard', () => {
       { crossTabLockActive: true },
     )
     expect(claim).toEqual({ ok: false, reason: 'storage_unavailable' })
+  })
+
+  it('never reports confirmedClear when localStorage is unreadable or corrupted during cleanup (R5-03)', async () => {
+    const identity = { userId: 502, sessionId: 'session-r503' }
+    const attempt = beginPendingAuthRefresh(identity)!
+    expect(attempt).not.toBeNull()
+
+    // 1) localStorage.getItem throws -> unavailable -> confirmedClear MUST be false (Web Locks path).
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('SecurityError')
+    })
+    const unavailableResult = await clearPendingAuthRefreshIfOwnedAsync(attempt, {
+      skipIndexedDb: true,
+      recordNonRotatedOnIdbFailure: true,
+    })
+    expect(unavailableResult).toEqual({
+      localCleared: false,
+      idbStatus: 'skipped',
+      confirmedClear: false,
+    })
+    getSpy.mockRestore()
+    expect(readPendingAuthRefresh()).toMatchObject({ attemptId: attempt.attemptId })
+
+    // 2) Corrupted localStorage marker -> confirmedClear MUST be false even when IDB cleanup succeeds.
+    const { stores } = installMockIndexedDb()
+    stores.set('claims', new Map([[`${identity.userId}:${identity.sessionId}`, { sessionKey: `${identity.userId}:${identity.sessionId}`, ...attempt }]]))
+    localStorage.setItem(PENDING_AUTH_REFRESH_KEY, '')
+    const corruptedResult = await clearPendingAuthRefreshIfOwnedAsync(attempt, {
+      skipIndexedDb: false,
+      recordNonRotatedOnIdbFailure: true,
+    })
+    expect(corruptedResult).toEqual({
+      localCleared: false,
+      idbStatus: 'cleared',
+      confirmedClear: false,
+    })
+    expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY)).toBe('')
   })
 })

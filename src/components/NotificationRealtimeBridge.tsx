@@ -76,7 +76,10 @@ export function NotificationRealtimeBridge(): null {
       onAuthExpiring: (context, token) => {
         void handleAuthExpiring(streamRef, lastTokenRef, context, token)
       },
-      onDegraded: () => publishAllVisible(),
+      onDegraded: (reason) => {
+        if (reason === 'refresh_released' || !isDocumentVisible()) return
+        publishAllVisible()
+      },
       onFallbackTick: () => publishAllVisible(),
       onCalibrationTick: () => publishAllVisible(),
       onTerminalLogout: () => {

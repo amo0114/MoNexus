@@ -43,7 +43,12 @@ export type PendingAuthRefreshStorageState =
   | { status: 'unavailable' }
 
 export type ClaimPendingAuthRefreshResult =
-  | { ok: true; attempt: PendingAuthRefresh; viaIndexedDb: boolean }
+  | {
+      ok: true
+      attempt: PendingAuthRefresh
+      viaIndexedDb: boolean
+      replacedConfirmedNonRotated?: PendingAuthRefresh | null
+    }
   | {
       ok: false
       reason:
@@ -466,6 +471,10 @@ type PendingStorageClaimIntegrity =
 function checkPendingStorageIntegrityForClaim(
   identity: AuthRefreshIdentity,
   lastCompletedAttemptId?: string | null,
+  options?: {
+    allowConfirmedNonRotated?: boolean
+    allowedReplacedAttempt?: PendingAuthRefresh | null
+  },
 ): PendingStorageClaimIntegrity {
   const state = readPendingAuthRefreshStorageState()
   if (state.status === 'corrupted') {
@@ -475,7 +484,18 @@ function checkPendingStorageIntegrityForClaim(
     return { ok: false, reason: 'storage_unavailable' }
   }
   if (state.status === 'valid' && matchesIdentity(state.marker, identity)) {
-    if (!lastCompletedAttemptId || state.marker.attemptId !== lastCompletedAttemptId) {
+    const matchesCompleted = Boolean(
+      lastCompletedAttemptId && state.marker.attemptId === lastCompletedAttemptId,
+    )
+    const matchesConfirmedNonRotated = Boolean(
+      options?.allowConfirmedNonRotated && isConfirmedNonRotatedIdbAttempt(state.marker),
+    )
+    const matchesReplaced = Boolean(
+      options?.allowedReplacedAttempt
+      && state.marker.attemptId === options.allowedReplacedAttempt.attemptId
+      && matchesIdentity(state.marker, options.allowedReplacedAttempt),
+    )
+    if (!matchesCompleted && !matchesConfirmedNonRotated && !matchesReplaced) {
       return {
         ok: false,
         reason: state.marker.phase === 'uncertain' ? 'uncertain' : 'already_pending',
@@ -491,7 +511,7 @@ async function claimInIndexedDb(
   lastCompletedAttemptId?: string | null,
   beforeCommit?: () => boolean,
 ): Promise<
-  | { claimed: true; marker: PendingAuthRefresh }
+  | { claimed: true; marker: PendingAuthRefresh; replacedConfirmedNonRotated: PendingAuthRefresh | null }
   | {
       claimed: false
       existing?: PendingAuthRefresh
@@ -506,7 +526,7 @@ async function claimInIndexedDb(
   const candidate = createPendingMarker(identity)
 
   return runIndexedDbTransaction<
-    | { claimed: true; marker: PendingAuthRefresh }
+    | { claimed: true; marker: PendingAuthRefresh; replacedConfirmedNonRotated: PendingAuthRefresh | null }
     | {
         claimed: false
         existing?: PendingAuthRefresh
@@ -543,7 +563,9 @@ async function claimInIndexedDb(
         }
       }
 
-      const integrity = checkPendingStorageIntegrityForClaim(identity, lastCompletedAttemptId)
+      const integrity = checkPendingStorageIntegrityForClaim(identity, lastCompletedAttemptId, {
+        allowConfirmedNonRotated: true,
+      })
       if (!integrity.ok) {
         setResult({ claimed: false, integrityFailure: integrity })
         return
@@ -556,10 +578,10 @@ async function claimInIndexedDb(
 
       const record: IndexedDbPendingAuthRefreshRecord = { sessionKey, ...candidate }
       store.put(record)
-      if (replacedConfirmedNonRotated) {
-        consumeConfirmedNonRotatedIdbAttempt(replacedConfirmedNonRotated)
-      }
-      setResult({ claimed: true, marker: candidate })
+      // Do NOT consume `replacedConfirmedNonRotated` here: `runIndexedDbTransaction`
+      // only resolves this result inside `tx.oncomplete`. If the transaction aborts,
+      // errors, or times out before committing, recovery eligibility MUST stay intact.
+      setResult({ claimed: true, marker: candidate, replacedConfirmedNonRotated })
     }
   }, null)
 }
@@ -737,6 +759,10 @@ export async function reconcileCompletedPendingAuthRefresh(
 ): Promise<boolean> {
   if (!lastCompletedAttemptId) return false
 
+  if (!options?.crossTabLockActive) {
+    await reconcileIndexedDbCompletedClaim(identity, lastCompletedAttemptId)
+  }
+
   let reconciled = false
   const state = readPendingAuthRefreshStorageState()
   if (
@@ -744,12 +770,8 @@ export async function reconcileCompletedPendingAuthRefresh(
     && matchesIdentity(state.marker, identity)
     && state.marker.attemptId === lastCompletedAttemptId
   ) {
-    clearPendingAuthRefreshIfOwned(state.marker, { skipIndexedDb: options?.crossTabLockActive })
+    clearPendingAuthRefreshIfOwned(state.marker, { skipIndexedDb: true })
     reconciled = true
-  }
-
-  if (!options?.crossTabLockActive) {
-    await reconcileIndexedDbCompletedClaim(identity, lastCompletedAttemptId)
   }
   return reconciled
 }
@@ -793,6 +815,10 @@ export async function claimPendingAuthRefresh(
       if (options.beforeCommitMirror && !options.beforeCommitMirror()) {
         return { ok: false, reason: 'aborted_before_commit' }
       }
+    } else if (!options.crossTabLockActive && isConfirmedNonRotatedIdbAttempt(localState.marker)) {
+      // Exact non-rotated attempt (e.g. HTTP 429) retained in localStorage while
+      // its IndexedDB delete transiently failed: allow IndexedDB atomic replacement
+      // below once IndexedDB recovers without exposing premature release events.
     } else {
       // With Web Locks active, no other tab can be inside the lock right now,
       // so any surviving `pending` marker is orphaned and must become `uncertain`.
@@ -860,15 +886,41 @@ export async function claimPendingAuthRefresh(
     }
   }
 
+  // The IndexedDB transaction committed (`tx.oncomplete` resolved with `claimed: true`).
+  // Only now is it safe to consume any replaced non-rotated attempt's recovery token.
+  const replacedConfirmedNonRotated = idbOutcome.replacedConfirmedNonRotated
+  if (replacedConfirmedNonRotated) {
+    consumeConfirmedNonRotatedIdbAttempt(replacedConfirmedNonRotated)
+  }
+
+  const releaseUnusedIndexedDbClaim = async (): Promise<IndexedDbClearStatus> => {
+    const status = await clearIndexedDbClaimIfOwned(idbOutcome.marker)
+    if (status === 'failed') {
+      // This claim was never sent over HTTP; allow exact recovery once IDB returns.
+      recordConfirmedNonRotatedIdbAttempt(idbOutcome.marker)
+    }
+    return status
+  }
+
   // Re-verify pending-key storage integrity synchronously right before writing
   // the localStorage mirror so a `corrupted` / `unavailable` state introduced
   // during async IndexedDB open or commit is NEVER overwritten.
   const postIdbIntegrity = checkPendingStorageIntegrityForClaim(
     identity,
     options.lastCompletedAttemptId,
+    { allowedReplacedAttempt: replacedConfirmedNonRotated },
   )
   if (!postIdbIntegrity.ok) {
-    await clearIndexedDbClaimIfOwned(idbOutcome.marker)
+    const releaseStatus = await releaseUnusedIndexedDbClaim()
+    if (
+      replacedConfirmedNonRotated
+      && releaseStatus !== 'failed'
+      && postIdbIntegrity.reason === 'storage_unavailable'
+    ) {
+      // Storage was transiently unreadable while X remained in localStorage;
+      // preserve exact recovery eligibility once localStorage becomes readable.
+      recordConfirmedNonRotatedIdbAttempt(replacedConfirmedNonRotated)
+    }
     return {
       ok: false,
       reason: postIdbIntegrity.reason,
@@ -878,17 +930,33 @@ export async function claimPendingAuthRefresh(
 
   if (options.beforeCommitMirror && !options.beforeCommitMirror()) {
     // Authoritative state changed between IndexedDB put and commit completion:
-    // release our un-sent IndexedDB claim without touching localStorage.
-    await clearIndexedDbClaimIfOwned(idbOutcome.marker)
+    // release our un-sent IndexedDB claim without touching localStorage unless
+    // we also evicted an already-confirmed non-rotated attempt from IndexedDB.
+    const releaseStatus = await releaseUnusedIndexedDbClaim()
+    if (replacedConfirmedNonRotated && releaseStatus !== 'failed') {
+      if (!clearPendingAuthRefreshIfOwned(replacedConfirmedNonRotated, { skipIndexedDb: true })) {
+        recordConfirmedNonRotatedIdbAttempt(replacedConfirmedNonRotated)
+      }
+    }
     return { ok: false, reason: 'aborted_before_commit' }
   }
 
   if (!writeAndVerifyLocalPendingMarker(idbOutcome.marker)) {
-    await clearIndexedDbClaimIfOwned(idbOutcome.marker)
+    const releaseStatus = await releaseUnusedIndexedDbClaim()
+    if (replacedConfirmedNonRotated && releaseStatus !== 'failed') {
+      if (!clearPendingAuthRefreshIfOwned(replacedConfirmedNonRotated, { skipIndexedDb: true })) {
+        recordConfirmedNonRotatedIdbAttempt(replacedConfirmedNonRotated)
+      }
+    }
     return { ok: false, reason: 'storage_unavailable' }
   }
 
-  return { ok: true, attempt: idbOutcome.marker, viaIndexedDb: true }
+  return {
+    ok: true,
+    attempt: idbOutcome.marker,
+    viaIndexedDb: true,
+    replacedConfirmedNonRotated,
+  }
 }
 
 /**
@@ -964,28 +1032,63 @@ export async function clearPendingAuthRefreshIfOwnedAsync(
   attempt: PendingAuthRefresh,
   options?: { skipIndexedDb?: boolean; recordNonRotatedOnIdbFailure?: boolean },
 ): Promise<ClearPendingAuthRefreshResult> {
-  const localStateBefore = readPendingAuthRefreshStorageState()
-  const localOwned =
-    localStateBefore.status === 'valid'
-    && localStateBefore.marker.attemptId === attempt.attemptId
-    && matchesIdentity(localStateBefore.marker, attempt)
-  const localCleared = clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb: true })
-  const localNoLongerOwned = !localOwned || localCleared
-
-  if (options?.skipIndexedDb) {
-    return {
-      localCleared,
-      idbStatus: 'skipped',
-      confirmedClear: localNoLongerOwned,
+  // Always clear IndexedDB BEFORE removing the localStorage mirror so sibling
+  // tabs observing a `storage` deletion event never race ahead of IndexedDB or
+  // misinterpret a failed IDB cleanup as a confirmed release (R5-01).
+  let idbStatus: IndexedDbClearStatus | 'skipped' = 'skipped'
+  if (!options?.skipIndexedDb) {
+    idbStatus = await clearIndexedDbClaimIfOwned(attempt)
+    if (idbStatus === 'failed' && options?.recordNonRotatedOnIdbFailure) {
+      recordConfirmedNonRotatedIdbAttempt(attempt)
+      return {
+        localCleared: false,
+        idbStatus,
+        confirmedClear: false,
+      }
     }
   }
 
-  const idbStatus = await clearIndexedDbClaimIfOwned(attempt)
-  if (idbStatus === 'failed' && options?.recordNonRotatedOnIdbFailure) {
-    recordConfirmedNonRotatedIdbAttempt(attempt)
+  const localStateBefore = readPendingAuthRefreshStorageState()
+  if (localStateBefore.status === 'unavailable' || localStateBefore.status === 'corrupted') {
+    // Fail closed: unreadable or corrupted localStorage must NEVER report confirmedClear (R5-03).
+    return {
+      localCleared: false,
+      idbStatus,
+      confirmedClear: false,
+    }
   }
-  const confirmedClear = localNoLongerOwned && (idbStatus === 'cleared' || idbStatus === 'not_owned')
-  return { localCleared, idbStatus, confirmedClear }
+
+  let localCleared = false
+  let localNoLongerOwned = true
+  if (
+    localStateBefore.status === 'valid'
+    && localStateBefore.marker.attemptId === attempt.attemptId
+    && matchesIdentity(localStateBefore.marker, attempt)
+  ) {
+    localCleared = clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb: true })
+    if (!localCleared) {
+      localNoLongerOwned = false
+    } else {
+      const localStateAfter = readPendingAuthRefreshStorageState()
+      localNoLongerOwned =
+        localStateAfter.status === 'empty'
+        || (
+          localStateAfter.status === 'valid'
+          && (
+            localStateAfter.marker.attemptId !== attempt.attemptId
+            || !matchesIdentity(localStateAfter.marker, attempt)
+          )
+        )
+    }
+  }
+
+  const idbConfirmed =
+    options?.skipIndexedDb === true || idbStatus === 'cleared' || idbStatus === 'not_owned'
+  return {
+    localCleared,
+    idbStatus,
+    confirmedClear: localNoLongerOwned && idbConfirmed,
+  }
 }
 
 export function parsePendingAuthRefreshMarker(rawValue: string | null): PendingAuthRefresh | null {

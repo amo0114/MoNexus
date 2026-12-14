@@ -11,7 +11,7 @@ import { getInvalidationScheduler, resetRealtimeRuntime } from '../runtime.js'
 import type { RealtimeNotificationData } from '../notificationInvalidation.js'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
-import { AuthRefreshUncertainError } from '../../auth/pendingAuthRefresh'
+import { AuthRefreshUncertainError, notifyAuthRefreshReleased } from '../../auth/pendingAuthRefresh'
 import { beginPendingAuthSessionCommit } from '../../auth/pendingAuthSession'
 import { getAuthSessionContext } from '../../auth/sessionContext'
 
@@ -299,5 +299,90 @@ describe('NotificationRealtimeBridge exact-ID boundary & foreground resume', () 
     })
     expect(fetchMock).toHaveBeenCalledTimes(2)
     unmount()
+  })
+
+  it('does not publish all.visible or trigger REST refreshes before backoff when 429 release unblocks stream in visible or hidden tabs (R5-05)', async () => {
+    for (const tabVisibility of ['visible', 'hidden'] as const) {
+      vi.clearAllMocks()
+      localStorage.clear()
+      resetRealtimeRuntime()
+
+      const expiredToken = createToken(101, `session-r505-${tabVisibility}`, -10)
+      const epoch = useAuthStore.getState().beginIdentityTransition()
+      useAuthStore.getState().login(
+        { id: 101, email: 'r505@test.local', role: 'user', status: '正常', points: 0, merchant: null },
+        expiredToken,
+        epoch,
+        beginPendingAuthSessionCommit(expiredToken),
+      )
+
+      useAppStore.setState({
+        registry: {
+          capabilities: { notificationRealtime: true },
+        } as never,
+      })
+
+      const identity = { userId: 101, sessionId: `session-r505-${tabVisibility}` }
+      const attemptId = `att-r505-${tabVisibility}`
+
+      const fetchMock = vi.fn(async () => new Response(null, { status: 401 }))
+      vi.stubGlobal('fetch', fetchMock)
+      mockRefreshAccessToken.mockRejectedValueOnce(
+        new AuthRefreshUncertainError(identity, undefined, attemptId),
+      )
+
+      // Simulate NotificationsPage subscribing to `all.visible` and invoking a protected REST call that refreshes on 401.
+      let allVisiblePublishes = 0
+      const unsub = getInvalidationScheduler().subscribe('all.visible', () => {
+        allVisiblePublishes += 1
+        void mockRefreshAccessToken(expiredToken)
+      })
+
+      visibility = 'visible'
+      const { unmount } = render(
+        createElement(MemoryRouter, null, createElement(NotificationRealtimeBridge)),
+      )
+      await act(async () => {
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+      expect(useAppStore.getState().notificationStreamState).toBe('auth_blocked')
+      expect(mockRefreshAccessToken).toHaveBeenCalledTimes(1)
+      expect(allVisiblePublishes).toBe(0)
+
+      if (tabVisibility === 'hidden') {
+        visibility = 'hidden'
+        act(() => {
+          document.dispatchEvent(new Event('visibilitychange'))
+        })
+      }
+
+      // Sibling tab receives HTTP 429 and releases the competing attempt.
+      await act(async () => {
+        notifyAuthRefreshReleased(identity, attemptId)
+        await Promise.resolve()
+        await Promise.resolve()
+      })
+
+      // Stream transitions to `degraded` (backoff + visible-only fallback), but MUST NOT
+      // synchronously publish `all.visible` or trigger protected REST refreshes before backoff!
+      expect(useAppStore.getState().notificationStreamState).toBe('degraded')
+      expect(allVisiblePublishes).toBe(0)
+      expect(mockRefreshAccessToken).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+
+      if (tabVisibility === 'hidden') {
+        // Even after backoff elapses while hidden, hidden tab MUST NOT fetch or refresh!
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(2_000)
+        })
+        expect(allVisiblePublishes).toBe(0)
+        expect(mockRefreshAccessToken).toHaveBeenCalledTimes(1)
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+      }
+
+      unsub()
+      unmount()
+    }
   })
 })

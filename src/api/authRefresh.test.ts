@@ -963,20 +963,28 @@ describe('refreshAccessToken session ownership', () => {
     vi.unstubAllGlobals()
   })
 
-  it('suppresses release broadcast when 429 IDB cleanup transiently fails and recovers cleanly by exact attemptId once IDB returns (R4-02)', async () => {
+  it('suppresses release & keeps localStorage intact when 429 IDB cleanup fails, retains recovery across aborted replacement tx, and recovers on healthy commit (R4-02 / R5-01 / R5-02)', async () => {
     Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
 
     const claims = new Map<string, unknown>()
     let failNextOpen = false
+    let abortNextPut = false
     const mockDb = {
       objectStoreNames: { contains: (name: string) => name === 'claims' },
       createObjectStore: () => ({}),
       close: () => {},
       transaction: () => {
+        const snapshot = new Map(claims)
+        let aborted = false
         const tx = {
           oncomplete: null as null | (() => void),
           onerror: null as null | (() => void),
           onabort: null as null | (() => void),
+          abort: () => {
+            aborted = true
+            claims.clear()
+            for (const [k, v] of snapshot.entries()) claims.set(k, v)
+          },
           objectStore: () => ({
             get: (key: string) => {
               const req: { result?: unknown; onsuccess: null | (() => void); onerror: null | (() => void) } = {
@@ -986,11 +994,25 @@ describe('refreshAccessToken session ownership', () => {
               queueMicrotask(() => {
                 req.result = claims.get(key)
                 req.onsuccess?.()
-                queueMicrotask(() => tx.oncomplete?.())
+                queueMicrotask(() => {
+                  if (aborted) {
+                    tx.onabort?.()
+                  } else {
+                    tx.oncomplete?.()
+                  }
+                })
               })
               return req
             },
             put: (val: { sessionKey: string }) => {
+              if (abortNextPut) {
+                abortNextPut = false
+                aborted = true
+                // Simulate IDB transaction rollback after put() and before oncomplete().
+                claims.clear()
+                for (const [k, v] of snapshot.entries()) claims.set(k, v)
+                return
+              }
               claims.set(val.sessionKey, val)
             },
             delete: (key: string) => {
@@ -1048,16 +1070,28 @@ describe('refreshAccessToken session ownership', () => {
       })
 
       await expect(refreshAccessToken(oldToken, ctx)).rejects.toBe(rateLimited)
-      // Release MUST NOT fire while IDB still retains the claim!
+      // R5-01: Neither explicit release NOR localStorage removal may occur while IDB still holds X.
       expect(releasedEvents).toHaveLength(0)
       expect(claims.size).toBe(1)
-      expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY)).toBeNull()
+      const persistedAfterFail = localStorage.getItem(PENDING_AUTH_REFRESH_KEY)
+      expect(persistedAfterFail).not.toBeNull()
+      const deadAttemptId = (JSON.parse(persistedAfterFail!) as { attemptId: string }).attemptId
 
-      // Once IDB recovers, the next refresh atomically replaces that exact dead
-      // 429 attempt and succeeds cleanly.
+      // R5-02: Replacement transaction aborts after put() and before oncomplete() ->
+      // IDB rolls back to X, recovery eligibility MUST NOT be consumed, 0 extra POSTs.
+      abortNextPut = true
+      await expect(refreshAccessToken(oldToken, ctx)).rejects.toBeInstanceOf(AuthRefreshUncertainError)
+      expect(post).toHaveBeenCalledTimes(1)
+      expect(releasedEvents).toHaveLength(0)
+      expect(claims.size).toBe(1)
+      expect((claims.get(`${userA.id}:${sid}`) as { attemptId: string }).attemptId).toBe(deadAttemptId)
+
+      // Third attempt with healthy IDB atomically replaces dead X, publishes X's release
+      // only after commit, and completes cleanly.
       post.mockResolvedValueOnce({ data: { accessToken: freshToken } } as never)
       await expect(refreshAccessToken(oldToken, ctx)).resolves.toBe(freshToken)
       expect(post).toHaveBeenCalledTimes(2)
+      expect(releasedEvents).toEqual([{ identity: { userId: userA.id, sessionId: sid }, attemptId: deadAttemptId }])
       expect(claims.size).toBe(0)
       expect(localStorage.getItem(PENDING_AUTH_REFRESH_KEY)).toBeNull()
 

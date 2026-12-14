@@ -335,22 +335,41 @@ export function subscribeToAuthSessionChanges(): () => void {
 
     if (event.key === PENDING_AUTH_REFRESH_KEY) {
       // Refresh marker tracks rotation state only and must never alter login
-      // identity; only pull a verified newer same-session token if present,
-      // and notify when a competing `pending` claim exited cleanly (e.g. 429).
-      if (event.newValue === null && event.oldValue) {
-        const previousMarker = parsePendingAuthRefreshMarker(event.oldValue)
-        if (
-          previousMarker?.phase === 'pending'
-          && readPendingAuthRefreshStorageState().status === 'empty'
-        ) {
-          notifyAuthRefreshReleased(
-            { userId: previousMarker.userId, sessionId: previousMarker.sessionId },
-            previousMarker.attemptId,
-          )
-        }
-      }
+      // identity; first sync any verified newer same-session token if present,
+      // then record release facts when a competing `pending` claim exited
+      // cleanly (IDB is always cleared before localStorage removal, so even if
+      // a subsequent attempt Y already occupies the key we preserve X's release
+      // fact while banner/SSE stay blocked until Y clears — R5-01 / R5-04).
       if (!isAuthCookieMutationInProgress()) {
         syncSameSessionAccessTokenFromStorage()
+      }
+      if (event.oldValue) {
+        const previousMarker = parsePendingAuthRefreshMarker(event.oldValue)
+        const nextMarker = event.newValue ? parsePendingAuthRefreshMarker(event.newValue) : null
+        const previousWasRemovedOrReplaced =
+          event.newValue === null
+          || (nextMarker !== null && nextMarker.attemptId !== previousMarker?.attemptId)
+        if (previousMarker?.phase === 'pending' && previousWasRemovedOrReplaced) {
+          const currentState = readPendingAuthRefreshStorageState()
+          const currentDoesNotHoldPrevious =
+            currentState.status === 'empty'
+            || (
+              currentState.status === 'valid'
+              && (
+                currentState.marker.attemptId !== previousMarker.attemptId
+                || currentState.marker.userId !== previousMarker.userId
+                || currentState.marker.sessionId !== previousMarker.sessionId
+              )
+            )
+          const alreadyCompletedInStore =
+            useAuthStore.getState().lastCompletedRefreshAttemptId === previousMarker.attemptId
+          if (currentDoesNotHoldPrevious && !alreadyCompletedInStore) {
+            notifyAuthRefreshReleased(
+              { userId: previousMarker.userId, sessionId: previousMarker.sessionId },
+              previousMarker.attemptId,
+            )
+          }
+        }
       }
       return
     }

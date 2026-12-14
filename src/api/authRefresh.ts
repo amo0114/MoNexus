@@ -15,7 +15,6 @@ import { readPendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import {
   AuthRefreshUncertainError,
   claimPendingAuthRefresh,
-  clearPendingAuthRefreshIfOwned,
   clearPendingAuthRefreshIfOwnedAsync,
   isOwnedPendingAuthRefresh,
   markAuthRefreshUncertain,
@@ -369,6 +368,14 @@ async function refreshWithinCookieLock(
 
     const attempt: PendingAuthRefresh = claim.attempt
     const skipIndexedDb = !claim.viaIndexedDb
+    if (claim.replacedConfirmedNonRotated) {
+      // The previous non-rotated attempt (e.g. 429 whose IDB cleanup transiently
+      // failed) is now confirmed evicted from IndexedDB and overwritten in
+      // localStorage by `attempt`; publish its release fact while `attempt`
+      // keeps blocking guards active until `attempt` itself finishes.
+      notifyAuthRefreshReleased(identity, claim.replacedConfirmedNonRotated.attemptId)
+      broadcastAuthRefreshReleased(identity, claim.replacedConfirmedNonRotated.attemptId)
+    }
 
     const refreshController = new AbortController()
     const refreshTimeout = setTimeout(
@@ -421,7 +428,7 @@ async function refreshWithinCookieLock(
 
     // Re-check session ownership after network I/O before mutating local or shared state.
     if (!isCurrentAuthSession(context) || hasConflictingPendingSessionCommit(context)) {
-      clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
+      await clearPendingAuthRefreshIfOwnedAsync(attempt, { skipIndexedDb })
       throw new AuthSessionChangedError()
     }
 
@@ -432,7 +439,7 @@ async function refreshWithinCookieLock(
       throw new AuthRefreshUncertainError(identity, undefined, attempt.attemptId)
     }
     if (!persistedIdentityMatches(persistedAfterResponse, context)) {
-      clearPendingAuthRefreshIfOwned(attempt, { skipIndexedDb })
+      await clearPendingAuthRefreshIfOwnedAsync(attempt, { skipIndexedDb })
       useAuthStore.getState().invalidateLocalSessionFromAnotherTab()
       throw new AuthSessionChangedError()
     }

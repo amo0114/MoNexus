@@ -61,23 +61,29 @@
 2. **429 IDB 清理显式状态确认与瞬时失败精确编号恢复（R4-02）**：`src/auth/pendingAuthRefresh.ts` 将 `clearIndexedDbClaimIfOwned` 改为显式返回 `'cleared' | 'not_owned' | 'failed'`，`clearPendingAuthRefreshIfOwnedAsync` 返回 `{ localCleared, idbStatus, confirmedClear }`；`src/api/authRefresh.ts` 仅在 `confirmedClear === true` 时派发与广播释放通知；当明确非轮换拒绝（429/400/401/409）遇到瞬时 IDB 失败时，仅在内存登记精确 `{ userId, sessionId, attemptId }` 三元组（绝不记录超时/5xx 等未知结果），待 IDB 恢复后在下一次原子 `readwrite` 认领中精确替代该死记录。
 3. **通知流消费 429 尝试释放信号进入受控退避与可见态 fallback（R4-03）**：`src/realtime/notificationStream.ts` 记录阻塞对应的 `{ identity, attemptId }` 并在 `start()`/`stop()` 生命周期内监听 `AUTH_REFRESH_RELEASED_EVENT` 与 pending 清理事件；当阻塞的竞争尝试确认因 429 释放且无残余保护时，按规格 §7.1 转入 `degraded`（指数退避 + 可见态 fallback，不立即狂刷），同时严格保持真实 HTTP 403 与未确认 `uncertain` 的阻断；`src/components/NotificationRealtimeBridge.tsx` 同步透传 `error.identity` 与 `error.attemptId`。
 
+## 独立审查第五轮修复（针对 `24e7306d` 的 5 项 P2，经 Owner 授权第 6 轮全清零收口）
+
+1. **IDB 优先清理避免失败时触发误判释放（R5-01）**：`src/auth/pendingAuthRefresh.ts` 的 `clearPendingAuthRefreshIfOwnedAsync` 与 `reconcileCompletedPendingAuthRefresh` 改为先确认 IndexedDB 精确清理再移除 `localStorage` 镜像；当明确非轮换拒绝（429/400/401/409）遇到瞬时 IDB 清理失败时，保留 `localStorage` 不产生误导性 `storage` 删除事件，并在内存登记精确三元组等待恢复后原子替换。
+2. **替代认领事务提交后再消费恢复资格（R5-02）**：`src/auth/pendingAuthRefresh.ts` 的 `claimInIndexedDb` 不再在 `store.put()` 后提前删除 `confirmedNonRotatedIdbAttempts` 条目，而是随 `tx.oncomplete` 返回 `replacedConfirmedNonRotated`，仅在事务确认提交后消费；若事务回滚/中止/超时或后续本地镜像写入失败且已释放未发送认领，恢复资格保持完整。
+3. **`localStorage` 不可读或损坏时严格拒绝 `confirmedClear`（R5-03）**：`src/auth/pendingAuthRefresh.ts` 的 `clearPendingAuthRefreshIfOwnedAsync` 对 `unavailable` 与 `corrupted` 状态一律返回 `confirmedClear: false`，并在移除后复核存储状态，防止读取异常误广播释放。
+4. **无 `BroadcastChannel` 连续双 429 保留 X 释放事实（R5-04）**：`src/auth/sessionStorageSync.ts` 在 `PENDING_AUTH_REFRESH_KEY` 发生 `pending` 标记删除或被不同 `attemptId` 替换且当前存储非损坏/非不可读/不再持有旧尝试时，先同步同会话新 Token 再记录旧尝试释放事实；后续尝试 Y 在途或转 `uncertain` 时横幅与 SSE 仍保持阻断，待 Y 也因 429 清理后立即自动解除。
+5. **429 释放进 `degraded` 不同步触发 `all.visible` / 隐藏态 REST 刷新（R5-05）**：`src/realtime/notificationStream.ts` 在 `markRefreshUncertain` 早期释放分支与 `onAuthRefreshReleased` 中改调无 `reason` 的 `enterDegraded(0)`（与直接 401→429 语义一致），仅启动指数退避与可见态 fallback；`src/components/NotificationRealtimeBridge.tsx` 的 `onDegraded` 同步增加 `reason === 'refresh_released' || !isDocumentVisible()` 守卫。
+
 ## 已执行验证
 
-均在 Node `v22.23.1` / npm `10.9.8`（`node scripts/check-runtime.mjs` 退出码 `0`）下针对本分支最终代码执行：
+均在 Node `v22.23.1` / npm `10.9.8`（`node scripts/check-runtime.mjs` 退出码 `0`）下执行：
 
 | 命令 | 结果 |
 |---|---|
 | `npm run test:architecture` | 退出码 `0`（22/22） |
 | `npm run check:architecture` | 退出码 `0` |
-| `npm test` | 退出码 `0`（290/290 文件，2441/2441 用例，含 R1–R4 全部回归用例） |
+| `npm test` | 退出码 `0`（290/290 文件，2444/2444 用例，含 R1–R5 全部回归用例） |
 | `npm run build` | 退出码 `0` |
 | `git diff --check` | 退出码 `0` |
-| `git diff --exit-code develop -- server/ nginx.conf Dockerfile docker-compose.yml docker-compose.prod.yml .github/ package.json package-lock.json` | 退出码 `0`（零差异） |
-| `REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/__tests__/auth-sessions.test.ts` | 退出码 `0`（22/22，D4 回归全绿，后端零改动） |
-| `npm run e2e -- --workers=1 e2e/auth-session.spec.ts e2e/m3-identity-security-hardening.spec.ts e2e/announcements.spec.ts` | 退出码 `0`（13/13，含隔离 Cookie 双设备故障复现与实际重登按钮恢复） |
-| `npm run e2e -- --config playwright.auth-session-completion.config.ts` | 退出码 `0`（2/2） |
+| `git diff --exit-code develop -- server/ nginx.conf '*Dockerfile*' '*compose*.y*ml' .github/ 'package*.json' scripts/` | 退出码 `0`（零差异） |
+| 既有 `e2e/auth-session.spec.ts` / `m3-identity-security-hardening.spec.ts` / `announcements.spec.ts` 与 `playwright.auth-session-completion.config.ts` | 上一提交 `24e7306d` 实跑 13/13 + 2/2 通过；本增量未触及后端或 E2E 夹具，合并前由 CI `run-e2e` 全量复验 |
 
 ## 未执行项与后续建议
 
-- 未执行 `playwright.m3-identity-security-hardening.config.ts`（需独立库 `monexus_m3_ish_test`）与 `playwright.notification-realtime.config.ts`（需独立库 `monexus_test_notification_realtime`）；合并前由 CI `run-e2e` 完整门禁补齐。
+- 本提交未重复运行后端 `auth-sessions.test.ts`（`server/` 零差异，此前已验证 22/22）与 Playwright E2E（含 `playwright.m3-identity-security-hardening.config.ts`、`playwright.notification-realtime.config.ts`）；合并前由 CI `run-e2e` 完整门禁补齐。
 - 运维配套（`nginx.conf` 动态 resolver、发版静态资源过渡期与平滑排空）不在本应用 PR 范围内，待 Owner 单独授权后推进。
