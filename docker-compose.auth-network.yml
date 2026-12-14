@@ -1,0 +1,21 @@
+# Optional read-only encryption key overlay for AuthNetworkSnapshot.
+#
+# Activated automatically by `deploy/vps/monexus-compose-deploy` ONLY when
+# `/opt/monexus-auth-network/secrets/monexus_auth_network_key_v1` exists on the
+# host. Keep `/opt/monexus-auth-network/secrets` root-owned `0700` and the key
+# file `0444` (matching `/opt/monexus-monitoring/secrets`), so host non-root
+# accounts cannot traverse the directory while the non-root `app` user inside
+# `monexus-server-prod` can read the mounted file read-only.
+#
+# Intentionally NOT mounted into `server-worker`: retention cleanup only deletes
+# expired rows by `expiresAt` and never decrypts network snapshots.
+
+services:
+  server:
+    secrets:
+      - source: monexus-auth-network-key-v1
+        target: monexus_auth_network_key_v1
+
+secrets:
+  monexus-auth-network-key-v1:
+    file: /opt/monexus-auth-network/secrets/monexus_auth_network_key_v1

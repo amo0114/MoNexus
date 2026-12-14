@@ -1,0 +1,17 @@
+# Optional read-only trusted-edge geo opt-in overlay for AuthNetworkSnapshot.
+#
+# Activated automatically by `deploy/vps/monexus-compose-deploy` ONLY when BOTH
+# the encryption key file AND
+# `/opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo`
+# exist on the host (after verifying Cloudflare CIDR + OpenResty header strip +
+# DEPLOY_TOPOLOGY=cloudflare_openresty_nginx + TRUST_PROXY=2).
+
+services:
+  server:
+    secrets:
+      - source: monexus-auth-network-trusted-edge-geo
+        target: monexus_auth_network_trusted_edge_geo
+
+secrets:
+  monexus-auth-network-trusted-edge-geo:
+    file: /opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo

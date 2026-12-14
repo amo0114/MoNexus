@@ -239,10 +239,30 @@ for required_fragment in \
   'wait_for_healthy monexus-server-worker-prod' \
   'assert_running_target monexus-server-worker-prod' \
   'assert_monitoring_contract' \
-  'run_alert_rehearsal'; do
+  'run_alert_rehearsal' \
+  "readonly AUTH_NETWORK_SECRET_DIR='/opt/monexus-auth-network/secrets'" \
+  'assert_auth_network_secret_permissions' \
+  'docker-compose.auth-network.yml' \
+  'docker-compose.auth-network-geo.yml'; do
   grep -Fq "$required_fragment" "$entrypoint" || \
     fail "Deployment entry point is missing a required deployment safeguard: ${required_fragment}"
 done
+
+for overlay in docker-compose.auth-network.yml docker-compose.auth-network-geo.yml; do
+  overlay_path="${ROOT_DIR}/${overlay}"
+  [[ -f "$overlay_path" ]] || fail "Optional Compose overlay is missing: ${overlay}"
+  if command -v ruby >/dev/null 2>&1; then
+    ruby -e 'require "yaml"; YAML.load_file(ARGV.fetch(0))' "$overlay_path" >/dev/null
+  fi
+  if grep -Fq 'server-worker:' "$overlay_path"; then
+    fail "Auth-network secret overlay must never mount secrets into server-worker: ${overlay}"
+  fi
+done
+
+grep -Fq 'exec node dist/main.js' "${ROOT_DIR}/server/Dockerfile" || \
+  fail 'server/Dockerfile must exec node so tini forwards SIGTERM for graceful shutdown.'
+grep -Fq 'exec node dist/main.js' "${ROOT_DIR}/docker-compose.prod.yml" || \
+  fail 'docker-compose.prod.yml server-worker must exec node for graceful shutdown.'
 
 installer="${ROOT_DIR}/deploy/vps/install-compose-production-deploy.sh"
 for required_fragment in \

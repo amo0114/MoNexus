@@ -641,3 +641,79 @@ SPA 入口 `/` 的 `cache-control: no-cache` 目前出现两次：bundled Nginx 
    不再回源。
 4. 验收：公网 9 KB、15 KB、20 KB 的 URL 都返回 414（或规则配置的 4xx），不再出现 520；
    正常长度的游标分页查询不受影响。
+
+## 13. 后台登录网络风控快照：密钥挂载与 Cloudflare/OpenResty 地理头透传
+
+`AuthNetworkSnapshot` 默认处于安全关闭态（未挂载密钥文件时认证正常，后台“查看完整网络”返回暂无可用快照）。如需在生产机开启完整原始 IPv4/IPv6、IPv6 `/56`、完整 User-Agent 加密采集及可信边缘归属地/ASN，请按以下步骤一次性配置；配置完成后后续每次 `Compose Production Deploy` 都会由 `monexus-compose-deploy` 自动挂载，不会因发版丢失。
+
+### 13.1 在 VPS 准备独立加密密钥与地理开关
+
+> 先通过 `install-compose-production-deploy.sh` 将 `/usr/local/sbin/monexus-compose-deploy` 更新至包含 `docker-compose.auth-network.yml` 支持的版本。
+
+```bash
+# 1. 创建 root-only 0700 目录（非 root 宿主机账号无法穿越读取）
+sudo install -d -m 0700 -o root -g root /opt/monexus-auth-network/secrets
+
+# 2. 在生产机本机生成独立 32 字节密钥（切勿复用 JWT_SECRET/MFA_ENCRYPTION_KEY/ABUSE_HASH_KEY）
+#    目录为 0700、文件为 0444（与 /opt/monexus-monitoring/secrets 相同模式），
+#    以便容器内非 root 的 app 用户以只读方式读取该挂载文件。
+umask 077
+openssl rand -hex 32 | sudo tee /opt/monexus-auth-network/secrets/monexus_auth_network_key_v1 >/dev/null
+sudo chown root:root /opt/monexus-auth-network/secrets/monexus_auth_network_key_v1
+sudo chmod 0444 /opt/monexus-auth-network/secrets/monexus_auth_network_key_v1
+
+# 3. 可选：完成下方 Cloudflare 与 OpenResty 配置后，再启用可信边缘地理/ASN 开关
+printf 'true\n' | sudo tee /opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo >/dev/null
+sudo chown root:root /opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo
+sudo chmod 0444 /opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo
+```
+
+### 13.2 1Panel OpenResty 可信地理头转发配置（防绕过 Cloudflare 伪造）
+
+1. 在 OpenResty 的 `http {}` 层配置（如 1Panel OpenResty 主配置或 `conf.d/monexus-cf-geo.conf`）中，基于与 `set_real_ip_from` 相同的官方 [Cloudflare IP ranges](https://www.cloudflare.com/ips/) 定义 `$monexus_from_cf` 与映射（关键是使用 `$realip_remote_addr` 判断真实 TCP 对端是否属于 Cloudflare）：
+
+```nginx
+geo $realip_remote_addr $monexus_from_cf {
+  default 0;
+  # 与 set_real_ip_from 保持一致，定期同步 https://www.cloudflare.com/ips-v4 与 ips-v6
+  173.245.48.0/20 1;
+  103.21.244.0/22 1;
+  103.22.200.0/22 1;
+  103.31.4.0/22 1;
+  141.101.64.0/18 1;
+  108.162.192.0/18 1;
+  190.93.240.0/20 1;
+  188.114.96.0/20 1;
+  197.234.240.0/22 1;
+  198.41.128.0/17 1;
+  162.158.0.0/15 1;
+  104.16.0.0/13 1;
+  104.24.0.0/14 1;
+  172.64.0.0/13 1;
+  131.0.72.0/22 1;
+  2400:cb00::/32 1;
+  2606:4700::/32 1;
+  2803:f800::/32 1;
+  2405:b500::/32 1;
+  2405:8100::/32 1;
+  2a06:98c0::/29 1;
+  2c0f:f248::/32 1;
+}
+
+map $monexus_from_cf $monexus_geo_country { 1 $http_cf_ipcountry;    default ""; }
+map $monexus_from_cf $monexus_geo_region  { 1 $http_cf_region;       default ""; }
+map $monexus_from_cf $monexus_geo_city    { 1 $http_cf_ipcity;       default ""; }
+map $monexus_from_cf $monexus_geo_asn     { 1 $http_x_visitor_asn;   default ""; }
+```
+
+2. 在 MoNexus 站点的反代 `location`（转发至 `http://127.0.0.1:18089` 处）加入以下 5 行；直连绕过 Cloudflare 时全部设为空串（Nginx 自动剥离外部伪造头）：
+
+```nginx
+proxy_set_header X-Monexus-Geo-Country $monexus_geo_country;
+proxy_set_header X-Monexus-Geo-Region  $monexus_geo_region;
+proxy_set_header X-Monexus-Geo-City    $monexus_geo_city;
+proxy_set_header X-Monexus-Geo-ASN     $monexus_geo_asn;
+proxy_set_header X-Monexus-Geo-AS-Org  "";
+```
+
+3. 执行 `openresty -t`（或在 1Panel 重载 OpenResty）验证配置无误，并确认生产 `.env` 为 `DEPLOY_TOPOLOGY=cloudflare_openresty_nginx`、`TRUST_PROXY=2`，且 Cloudflare `Network → Pseudo IPv4` 为 `Off`。
