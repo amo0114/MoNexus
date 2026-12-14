@@ -13,21 +13,48 @@ type Snapshot = {
   userId: number
   balance: number
   frozenBalance: number
+  generalBalance: number
+  generalFrozen: number
+  checkinBalance: number
+  checkinFrozen: number
   lotAvailable: bigint
   lotFrozen: bigint
+  lotGeneralAvailable: bigint
+  lotGeneralFrozen: bigint
+  lotCheckinAvailable: bigint
+  lotCheckinFrozen: bigint
 }
 function snapshotQuery(lower: number, upper: number, onlyUser?: number) {
-  return Prisma.sql`WITH selected AS (SELECT "userId",balance,"frozenBalance" FROM "PointAccount" WHERE "walletInitializedAt" IS NOT NULL AND "userId">${lower} AND "userId"<=${upper} ${onlyUser ? Prisma.sql`AND "userId"=${onlyUser}` : Prisma.empty} ORDER BY "userId" LIMIT 500)
-    SELECT a."userId",a.balance,a."frozenBalance",COALESCE(SUM(l."availablePoints"),0)::bigint "lotAvailable",COALESCE(SUM(l."frozenPoints"),0)::bigint "lotFrozen"
-    FROM selected a LEFT JOIN "PointLot" l ON l."userId"=a."userId" GROUP BY a."userId",a.balance,a."frozenBalance" ORDER BY a."userId"`
+  return Prisma.sql`WITH selected AS (SELECT "userId",balance,"frozenBalance","generalBalance","generalFrozen","checkinBalance","checkinFrozen" FROM "PointAccount" WHERE "walletInitializedAt" IS NOT NULL AND "userId">${lower} AND "userId"<=${upper} ${onlyUser ? Prisma.sql`AND "userId"=${onlyUser}` : Prisma.empty} ORDER BY "userId" LIMIT 500)
+    SELECT a."userId",a.balance,a."frozenBalance",a."generalBalance",a."generalFrozen",a."checkinBalance",a."checkinFrozen",
+      COALESCE(SUM(l."availablePoints"),0)::bigint "lotAvailable",
+      COALESCE(SUM(l."frozenPoints"),0)::bigint "lotFrozen",
+      COALESCE(SUM(CASE WHEN l."bucket"='general' THEN l."availablePoints" ELSE 0 END),0)::bigint "lotGeneralAvailable",
+      COALESCE(SUM(CASE WHEN l."bucket"='general' THEN l."frozenPoints" ELSE 0 END),0)::bigint "lotGeneralFrozen",
+      COALESCE(SUM(CASE WHEN l."bucket"='checkin' THEN l."availablePoints" ELSE 0 END),0)::bigint "lotCheckinAvailable",
+      COALESCE(SUM(CASE WHEN l."bucket"='checkin' THEN l."frozenPoints" ELSE 0 END),0)::bigint "lotCheckinFrozen"
+    FROM selected a LEFT JOIN "PointLot" l ON l."userId"=a."userId"
+    GROUP BY a."userId",a.balance,a."frozenBalance",a."generalBalance",a."generalFrozen",a."checkinBalance",a."checkinFrozen"
+    ORDER BY a."userId"`
 }
 async function recordSnapshot(tx: Prisma.TransactionClient, row: Snapshot) {
   const now = new Date()
-  for (const [type, accountValue, sourceValue] of [
-    ['balance_source_mismatch', row.balance, row.lotAvailable],
-    ['frozen_source_mismatch', row.frozenBalance, row.lotFrozen],
+  const balanceMismatch =
+    BigInt(row.balance) !== row.lotAvailable
+    || row.balance !== row.generalBalance + row.checkinBalance
+    || BigInt(row.generalBalance) !== row.lotGeneralAvailable
+    || BigInt(row.checkinBalance) !== row.lotCheckinAvailable
+  const frozenMismatch =
+    BigInt(row.frozenBalance) !== row.lotFrozen
+    || row.frozenBalance !== row.generalFrozen + row.checkinFrozen
+    || BigInt(row.generalFrozen) !== row.lotGeneralFrozen
+    || BigInt(row.checkinFrozen) !== row.lotCheckinFrozen
+
+  for (const [type, mismatch, accountValue, sourceValue] of [
+    ['balance_source_mismatch', balanceMismatch, row.balance, row.lotAvailable],
+    ['frozen_source_mismatch', frozenMismatch, row.frozenBalance, row.lotFrozen],
   ] as const) {
-    if (BigInt(accountValue) !== sourceValue) {
+    if (mismatch) {
       await tx.walletIntegrityIssue.upsert({
         where: { userId_type: { userId: row.userId, type } },
         create: {

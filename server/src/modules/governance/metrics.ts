@@ -1,6 +1,7 @@
 import client from 'prom-client'
 import { registry } from '../../lib/metrics.js'
 import { prisma } from '../../lib/prisma.js'
+import { getCheckinExpiryBacklog } from '../wallet/expiry.js'
 let collectedAt = 0
 let pending: Promise<void> | undefined
 const startedAt = Date.now() / 1000
@@ -9,7 +10,7 @@ export async function refreshGovernanceMetrics(force = false) {
   if (!force && Date.now() - collectedAt < 15000) return
   pending = (async () => {
     const now = Date.now()
-    const [refunds, exportQueued, exportFailed, issues, last, first] = await Promise.all([
+    const [refunds, exportQueued, exportFailed, issues, last, first, checkinExpiry] = await Promise.all([
       prisma.rechargeRefund.aggregate({
         where: { status: 'manual_review' },
         _count: { id: true },
@@ -27,12 +28,14 @@ export async function refreshGovernanceMetrics(force = false) {
         _max: { completedAt: true },
       }),
       prisma.walletIntegrityScanRun.aggregate({ _min: { startedAt: true } }),
+      getCheckinExpiryBacklog(new Date(now)),
     ])
     for (const [state, count, date] of [
       ['refund_manual', refunds._count.id, refunds._min.createdAt],
       ['export_pending', exportQueued._count.id, exportQueued._min.createdAt],
       ['export_failed', exportFailed, null],
       ['wallet_issue', issues, null],
+      ['checkin_expiry', checkinExpiry.lots, checkinExpiry.oldestExpiresAt],
     ] as const) {
       governanceBacklog.set({ state }, count)
       governanceOldestAge.set({ state }, date ? Math.max(0, (now - date.getTime()) / 1000) : 0)

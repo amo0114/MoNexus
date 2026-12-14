@@ -4,6 +4,7 @@ import { logger } from '../../lib/logger.js'
 import { acquireCronLeaseWithHeartbeat } from '../../lib/cronLease.js'
 import { claimExport, executeExport, cleanupExports } from '../adminExports/service.js'
 import { runIntegrityBatch } from '../wallet/integrity.js'
+import { runCheckinExpiryBatch } from '../wallet/expiry.js'
 import { releaseExpiredBans } from '../accountGovernance/service.js'
 
 let timer: NodeJS.Timeout | null = null
@@ -19,6 +20,7 @@ export async function runGovernanceTick() {
   if (!lease) return
   try {
     await releaseExpiredBans()
+    await runCheckinExpiryBatch()
     await runIntegrityBatch()
     await cleanupExports()
   } catch (err) {
