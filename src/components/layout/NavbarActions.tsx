@@ -1,6 +1,6 @@
 import type { RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid, Sparkles } from 'lucide-react'
+import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
 import { hasMerchantCapability } from '../../auth/merchantAccess'
@@ -10,6 +10,7 @@ import { formatCapBpsPercent } from '../../lib/pointBuckets'
 import { formatBadgeCount } from '../../utils/orderAttention'
 import CountBadge from '../ui/CountBadge'
 import PointCoin from '../ui/PointCoin'
+import NexuDotIcon from '../ui/NexuDotIcon'
 import UserAvatarHoverCard from '../UserAvatarHoverCard'
 import { AnnouncementBellButton } from '../AnnouncementCenter'
 import { ThemeMenu } from '../ThemeToggle'
@@ -306,7 +307,7 @@ export default function NavbarActions({
               <>
                 <span aria-hidden="true" className="h-3.5 w-px bg-[var(--color-border)]" />
                 <span className="inline-flex items-center gap-1 text-[var(--color-primary)]">
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <NexuDotIcon size={16} />
                   <span className="font-bold text-sm tabular-nums">
                     {user.checkinPoints.toLocaleString('zh-CN')}
                   </span>

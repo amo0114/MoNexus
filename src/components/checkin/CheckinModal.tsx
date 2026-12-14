@@ -1,5 +1,5 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { ChevronRight, Flame, Sparkles, X } from 'lucide-react'
+import { ChevronRight, Flame, X } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { hasStreakDetails } from '../../api/checkin'
 import type { useCheckin } from '../../hooks/useCheckin'
@@ -8,6 +8,7 @@ import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { DialogFeedbackContent, DialogOverlay, DialogPortal } from '../ui/Dialog'
 import PointCoin from '../ui/PointCoin'
+import NexuDotIcon from '../ui/NexuDotIcon'
 import UiSpotIcon from '../ui/UiSpotIcon'
 import CheckinCard, { CheckinButton, streakHint } from './CheckinCard'
 
@@ -90,7 +91,7 @@ export default function CheckinModal({
                 <div className="flex items-center gap-4">
                   <div>
                     <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-primary)]">
-                      <Sparkles className="h-3 w-3 shrink-0" />
+                      <NexuDotIcon size={15} />
                       纽粒
                     </span>
                     <span className="mt-0.5 block font-heading text-lg font-bold text-[var(--color-text)] tabular-nums">

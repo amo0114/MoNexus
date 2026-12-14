@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Coins, Loader2, Sparkles, Wallet } from 'lucide-react'
+import { Coins, Loader2, Wallet } from 'lucide-react'
 import { formatCapBpsPercent } from '../../lib/pointBuckets'
+import NexuDotIcon from '../../components/ui/NexuDotIcon'
 import {
   createRechargeOrder,
   createRechargeQuote,
@@ -440,7 +441,7 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
           {user?.checkinPoints != null && (
             <div className="rounded-xl bg-white/10 border border-white/15 px-4 py-3 backdrop-blur-xs">
               <p className="text-white/90 text-xs font-medium flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5" /> 纽粒 <span className="font-mono text-[10px] opacity-80">NexuDot</span>
+                <NexuDotIcon size={18} /> 纽粒 <span className="font-mono text-[10px] opacity-80">NexuDot</span>
               </p>
               <p className="mt-1 font-heading text-2xl font-bold tabular-nums">
                 {user.checkinPoints.toLocaleString('zh-CN')}

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Loader2, ShieldCheck, Info, Sparkles } from 'lucide-react'
+import { AlertTriangle, Loader2, ShieldCheck, Info } from 'lucide-react'
+import NexuDotIcon from './ui/NexuDotIcon'
 import PointCoin from './ui/PointCoin'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/Dialog'
 import { getCheckoutPreview, type CheckoutPreview } from '../api/orders'
@@ -434,7 +435,7 @@ export default function PurchaseModal({
                 </div>
                 <div className="rounded-lg border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[var(--color-primary-tint)] px-2.5 py-1.5">
                   <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-primary)]">
-                    <Sparkles className="w-3.5 h-3.5 shrink-0" /> 纽粒
+                    <NexuDotIcon size={14} /> 纽粒
                   </span>
                   <div className="mt-0.5 font-semibold text-sm text-[var(--color-text)]" data-testid="checkin-balance-before">
                     <AnimatedNumber value={preview.checkinBalanceBefore} />

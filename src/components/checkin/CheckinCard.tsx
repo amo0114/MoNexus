@@ -1,9 +1,10 @@
 import { useRef, useState } from 'react'
-import { CalendarCheck, CalendarDays, Check, ChevronDown, Flame, Gift, Plus, Sparkles } from 'lucide-react'
+import { CalendarCheck, CalendarDays, Check, ChevronDown, Flame, Gift, Plus } from 'lucide-react'
 import { hasStreakDetails, type CheckinStatus } from '../../api/checkin'
 import { formatCapBpsPercent } from '../../lib/pointBuckets'
 import { useAuthStore } from '../../stores/authStore'
 import ConfirmDialog from '../ui/ConfirmDialog'
+import NexuDotIcon from '../ui/NexuDotIcon'
 import UiSpotIcon from '../ui/UiSpotIcon'
 import type { useCheckin } from '../../hooks/useCheckin'
 import CheckinHeatmapWall from './CheckinHeatmap'
@@ -62,8 +63,8 @@ function ClaimList({ state }: { state: CheckinState }) {
           <span className="flex items-center gap-2 text-sm min-w-0">
             <Gift className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
             <span className="truncate font-medium text-[var(--color-text)]">{rewardLabel(reward.kind, reward.milestone)}</span>
-            <span className="inline-flex items-center gap-0.5 font-bold text-[var(--color-primary)] tabular-nums shrink-0">
-              <Sparkles className="w-3.5 h-3.5" />+{reward.amount} 纽粒
+            <span className="inline-flex items-center gap-1 font-bold text-[var(--color-primary)] tabular-nums shrink-0">
+              <NexuDotIcon size={16} />+{reward.amount} 纽粒
             </span>
           </span>
           <button

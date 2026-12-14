@@ -41,6 +41,7 @@ import UserAvatar from '../components/ui/UserAvatar'
 import { ExperienceProgressBar } from '../components/profile/ExperienceProgressBar'
 import { FluidSegmentedControl, type FluidSegmentOption } from '../components/ui/FluidSegmentedControl'
 import PointCoin from '../components/ui/PointCoin'
+import NexuDotIcon from '../components/ui/NexuDotIcon'
 import { TIER_SEALS } from '../lib/tierSeal'
 import { formatCapBpsPercent, formatCheckinLastValidDate } from '../lib/pointBuckets'
 import '../styles/tierCraft.css'
@@ -463,7 +464,7 @@ export default function ProfilePage() {
                 <span
                   className="text-xs font-medium flex items-center gap-1.5 text-[var(--color-primary)]"
                 >
-                  <Sparkles className="w-3.5 h-3.5 shrink-0" /> 纽粒
+                  <NexuDotIcon size={18} /> 纽粒
                   <span className="text-[10px] font-mono opacity-75">NexuDot</span>
                 </span>
                 <div
@@ -622,7 +623,7 @@ export default function ProfilePage() {
                   <div className="p-3 rounded-xl bg-[var(--color-primary-tint)] border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] space-y-1">
                     <div className="flex items-center justify-between">
                       <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-primary)]">
-                        <Sparkles className="w-4 h-4 shrink-0" />
+                        <NexuDotIcon size={20} />
                         纽粒 <span className="text-[10px] font-mono opacity-75">NexuDot</span>
                       </span>
                       <span className="font-heading font-extrabold text-lg text-[var(--color-text)]">

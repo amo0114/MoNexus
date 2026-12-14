@@ -7,7 +7,7 @@ import UiSpotIcon from './UiSpotIcon'
 import { UI_ICON_MANIFEST } from '../../data/uiIcons'
 
 describe('UiSpotIcon & uiIcons manifest', () => {
-  it('exports the twenty UI spot icons with versioned WebP sizes and animated hourglass assets', () => {
+  it('exports the twenty-one UI spot icons with versioned WebP sizes and animated hourglass assets', () => {
     const keys = UI_ICON_MANIFEST.icons.map((i) => i.key)
     expect(keys).toEqual([
       'checkin-calendar',
@@ -30,6 +30,7 @@ describe('UiSpotIcon & uiIcons manifest', () => {
       'recharge-success',
       'seller-platform',
       'seller-partner',
+      'nexudot',
     ])
     for (const item of UI_ICON_MANIFEST.icons) {
       expect(item.src192).toMatch(/^\/assets\/ui-icons\/v\d+(?:\.\d+)*\/192\/[a-z0-9-]+\.webp$/)
@@ -72,6 +73,7 @@ describe('UiSpotIcon & uiIcons manifest', () => {
     { name: 'recharge-success', fallback: Wallet },
     { name: 'seller-platform', fallback: Building2 },
     { name: 'seller-partner', fallback: Handshake },
+    { name: 'nexudot', fallback: Sparkles },
   ] as const)('renders responsive sources and fallback for $name', ({ name, fallback }) => {
     render(<UiSpotIcon name={name} size={36} fallbackIcon={fallback} />)
 

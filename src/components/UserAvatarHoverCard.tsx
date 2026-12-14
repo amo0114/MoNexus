@@ -9,12 +9,12 @@ import {
   LogOut,
   MessagesSquare,
   RefreshCw,
-  Sparkles,
   User,
 } from 'lucide-react'
 import UserAvatar from './ui/UserAvatar'
 import RegistryPill from './ui/RegistryPill'
 import PointCoin from './ui/PointCoin'
+import NexuDotIcon from './ui/NexuDotIcon'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { useCheckin } from '../hooks/useCheckin'
@@ -963,7 +963,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                     <div className="avatar-card-stat rounded-xl px-2.5 py-2 flex flex-col">
                       <span className="inline-flex items-center justify-between text-[10px]" style={{ color: 'var(--ac-action)' }}>
                         <span className="inline-flex items-center gap-1">
-                          <Sparkles className="w-3 h-3 shrink-0" />
+                          <NexuDotIcon size={14} />
                           <span>纽粒</span>
                         </span>
                         <ChevronDown

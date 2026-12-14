@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Menu, X, Coins, User, ShieldCheck, Store, Clock, XCircle,
-  AlertTriangle, Plus, Home, Trophy, Package, Wallet, CalendarCheck, Headset, MessagesSquare, Sparkles,
+  AlertTriangle, Plus, Home, Trophy, Package, Wallet, CalendarCheck, Headset, MessagesSquare,
 } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
@@ -13,6 +13,7 @@ import { formatCapBpsPercent } from '../lib/pointBuckets'
 import ThemeToggle from './ThemeToggle'
 import { DialogFeedbackContent, DialogOverlay, DialogPortal } from './ui/Dialog'
 import PointCoin from './ui/PointCoin'
+import NexuDotIcon from './ui/NexuDotIcon'
 import UserAvatar from './ui/UserAvatar'
 import { hasMerchantCapability } from '../auth/merchantAccess'
 
@@ -129,7 +130,7 @@ export default function MobileNavDrawer() {
                   className="flex flex-col items-start rounded-xl border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[var(--color-primary-tint)] p-2.5 text-left transition-colors hover:border-[var(--color-primary-tint-strong)] cursor-pointer"
                 >
                   <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-primary)]">
-                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <NexuDotIcon size={15} />
                     纽粒
                   </span>
                   <span className="mt-1 font-heading text-base font-bold tabular-nums text-[var(--color-text)]">
