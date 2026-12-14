@@ -1,6 +1,8 @@
 import { useRef, useState } from 'react'
 import { CalendarCheck, CalendarDays, Check, ChevronDown, Flame, Gift, Plus } from 'lucide-react'
 import { hasStreakDetails, type CheckinStatus } from '../../api/checkin'
+import { formatCapBpsPercent } from '../../lib/pointBuckets'
+import { useAuthStore } from '../../stores/authStore'
 import ConfirmDialog from '../ui/ConfirmDialog'
 import PointCoin from '../ui/PointCoin'
 import UiSpotIcon from '../ui/UiSpotIcon'
@@ -21,7 +23,7 @@ function nextMilestoneHint(status: CheckinStatus) {
   const next = status.nextMilestone
   if (!next) return null
   const remaining = next.days - status.streak
-  return `再签 ${remaining} 天，连签 ${next.days} 天可领 ${next.reward} 积分`
+  return `再签 ${remaining} 天，连签 ${next.days} 天可领 ${next.reward} 纽粒`
 }
 
 function rewardLabel(kind: string, milestone: number) {
@@ -352,6 +354,7 @@ function MilestoneLadder({ status }: { status: CheckinStatus }) {
 
 /** Profile 页完整签到卡与弹窗内嵌签到面板。 */
 export default function CheckinCard({ state, embedded = false }: { state: CheckinState; embedded?: boolean }) {
+  const checkinCapBps = useAuthStore((s) => s.user?.checkinDeductMaxBps ?? 2000)
   const [makeupDate, setMakeupDate] = useState<string | null>(null)
   const [monthOpen, setMonthOpen] = useState(false)
   // 只有在本次会话里亲眼见过「未签」再变成「已签」，才给今天的勾播放弹出动效。
@@ -386,7 +389,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
               <span className="truncate">{streakHint(status)}</span>
             </h3>
             <p className="text-xs text-[var(--color-text-muted)] mt-1">
-              签到与里程碑领奖记入签到积分（滚动有效期，下单可按比例抵扣）；QQ 签到同步计入连签
+              纽粒 · 签到与里程碑领奖获得，下单最高抵 {formatCapBpsPercent(checkinCapBps)}（滚动有效期）；QQ 签到同步计入连签
             </p>
           </div>
           <button
@@ -460,7 +463,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
         open={makeupDate !== null}
         onOpenChange={open => { if (!open) setMakeupDate(null) }}
         title="使用补签卡"
-        description={makeupDate ? `补签 ${makeupDate}，消耗 ${makeup.price} 积分（优先使用签到积分，不足部分由通用积分补足）。补签不发当日签到奖励。` : undefined}
+        description={makeupDate ? `补签 ${makeupDate}，消耗 ${makeup.price} 积分（优先使用纽粒，不足部分由通用积分补足）。补签不发当日签到奖励。` : undefined}
         confirmLabel={`消耗 ${makeup.price} 积分补签`}
         tone="primary"
         loading={makeupDate !== null && state.busy === `makeup:${makeupDate}`}

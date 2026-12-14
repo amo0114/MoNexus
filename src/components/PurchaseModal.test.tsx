@@ -695,9 +695,12 @@ it('renders dual-bucket checkout split, toggles useCheckinPoints, and shows gene
   })
   render(<PurchaseModal productId={42} onClose={vi.fn()} onConfirm={vi.fn()} />)
   expect(await screen.findByTestId('preview-bucket-split')).toBeInTheDocument()
+  expect(screen.getByTestId('preview-bucket-balances')).toHaveTextContent('纽粒')
+  expect(screen.getByTestId('preview-bucket-split')).toHaveTextContent('使用纽粒抵扣（签到获得，最高抵 20%）')
   expect(screen.getByTestId('preview-checkin-used')).toHaveTextContent('−20')
   expect(screen.getByTestId('preview-general-used')).toHaveTextContent('80')
   expect(screen.getByTestId('insufficient-notice')).toHaveTextContent('还差 30 通用积分')
+  expect(screen.getByTestId('insufficient-notice')).toHaveTextContent('纽粒抵扣')
   expect(screen.getByRole('button', { name: '确认支付' })).toBeDisabled()
 
   fireEvent.click(screen.getByTestId('toggle-use-checkin-points'))

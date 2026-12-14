@@ -243,7 +243,7 @@ export default function AdminUserTable() {
         },
         adjustKeyRef.current,
       )
-      const bucketLabel = adjustBucket === 'checkin' ? '签到积分' : '通用积分'
+      const bucketLabel = adjustBucket === 'checkin' ? '纽粒' : '通用积分'
       showToast(`已成功${adjustType === 'add' ? '发放' : '扣除'} ${amount} ${bucketLabel}`)
       setShowAdjust(false)
       refresh()
@@ -645,7 +645,7 @@ export default function AdminUserTable() {
                   <div className="text-xs text-[var(--color-text-muted)]">
                     当前可用积分：<span className="font-bold text-[var(--color-cta)]">{adjustTarget?.pointAccount?.balance ?? 0}</span> 积分
                     {adjustTarget?.pointAccount?.generalBalance != null && adjustTarget?.pointAccount?.checkinBalance != null && (
-                      <span>（通用 {adjustTarget.pointAccount.generalBalance} · 签到 {adjustTarget.pointAccount.checkinBalance}）</span>
+                      <span>（通用积分 {adjustTarget.pointAccount.generalBalance} · 纽粒 {adjustTarget.pointAccount.checkinBalance}）</span>
                     )}
                   </div>
                 </div>
@@ -656,7 +656,7 @@ export default function AdminUserTable() {
                   目标积分账户
                 </span>
                 <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="目标积分账户">
-                  {([['general', '通用积分'], ['checkin', '签到积分']] as const).map(([bucketKey, label]) => (
+                  {([['general', '通用积分'], ['checkin', '纽粒']] as const).map(([bucketKey, label]) => (
                     <label
                       key={bucketKey}
                       className={`flex items-center gap-2 p-2.5 border rounded-lg cursor-pointer transition-colors hover:bg-[var(--color-background)] ${

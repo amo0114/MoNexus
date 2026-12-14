@@ -51,7 +51,7 @@ export default function AdminOfferReport() {
               <th>商家</th>
               <th className="text-right">销量</th>
               <th className="text-right">积分收入</th>
-              <th className="text-right">签到补贴</th>
+              <th className="text-right">纽粒补贴</th>
             </tr>
           </thead>
           <tbody>
@@ -62,7 +62,7 @@ export default function AdminOfferReport() {
                 <td className="text-sm text-[var(--color-text-muted)]" data-label="商家">{item.merchantName ?? '平台自营'}</td>
                 <td className="text-right text-sm text-[var(--color-text)]" data-label="销量">{item.soldCount}</td>
                 <td className="text-right font-bold text-[var(--color-cta)]" data-label="积分收入">{item.pointsRevenue}</td>
-                <td className="text-right text-sm text-[var(--color-text-muted)] tabular-nums" data-label="签到补贴">{item.checkinSubsidyPoints ?? 0}</td>
+                <td className="text-right text-sm text-[var(--color-text-muted)] tabular-nums" data-label="纽粒补贴">{item.checkinSubsidyPoints ?? 0}</td>
               </tr>
             ))}
             {!loading && items.length === 0 && (

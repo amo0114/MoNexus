@@ -169,8 +169,8 @@ export function useCheckin(options: UseCheckinOptions = {}) {
     useAppStore.getState().triggerIslandActivity({
       kind: 'points',
       groupKey: 'points:checkin',
-      title: `签到成功 +${data.totalReward} 签到积分`,
-      message: `打卡成功！签到积分 +${data.totalReward}${data.streak ? `，已连签 ${data.streak} 天` : ''}`,
+      title: `签到成功 +${data.totalReward} 纽粒`,
+      message: `打卡成功！纽粒 +${data.totalReward}${data.streak ? `，已连签 ${data.streak} 天` : ''}`,
       subtitle: `基础 +${data.baseReward}${data.bonusReward > 0 ? ` · 等级加成 +${data.bonusReward}` : ''}${pending}`,
       type: 'success',
       actionLabel: '查看积分流水',
@@ -204,8 +204,8 @@ export function useCheckin(options: UseCheckinOptions = {}) {
     useAppStore.getState().triggerIslandActivity({
       kind: 'points',
       groupKey: 'points:checkin-reward',
-      title: `领取成功 +${data.amount} 签到积分`,
-      message: `奖励已到账 +${data.amount} 签到积分`,
+      title: `领取成功 +${data.amount} 纽粒`,
+      message: `奖励已到账 +${data.amount} 纽粒`,
       type: 'success',
     })
     if (!data.alreadyClaimed) void celebrate()

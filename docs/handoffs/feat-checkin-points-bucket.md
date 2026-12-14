@@ -90,7 +90,10 @@
 - 生产环境存量数据盘点与迁移：按任务要求不执行生产操作。
 
 ## 下一步
-- 已完成独立审查 `APPROVE`（`1697732c`），推送 `feat/checkin-points-bucket` 并创建指向 `develop` 的 PR（附 `run-e2e` 标签），等待 `CI OK` 与 Owner 最终合并审批。
+- 已完成独立审查 `APPROVE`（`1697732c`）并创建 PR #473（`feat/checkin-points-bucket` → `develop`，带 `run-e2e` 标签）。
+- **追加变更（纽粒 NexuDot 展示层升级 + PR #473 CI 修复）**：
+  - 展示层全面改名为独立币种「纽粒」（NexuDot），底层 `checkin` / `general` 账本字段与枚举保持不变以不破坏已审查通过的账本代码；个人中心、钱包、顶栏、移动抽屉、头像悬浮卡、签到弹窗、充值页与结算弹窗升级为通用积分与纽粒双独立资产展示，附动态抵扣上限锚点（如 `纽粒 · 签到获得，下单最高抵 20%`）；《积分规则》v2.0 草案同步更新（v1.0 原文哈希保持不变）；图标在用户选定前暂不写死任何候选素材，4 款 `gpt-image-2.6` 透明 PNG 候选已生成于 scratch 目录待用户挑选。
+  - 修复 PR #473 两项 CI 失败：① `recharge-migration-replay.test.ts` 的 `NEW_MIGRATIONS` 补齐 3 个依赖 `WALLET_FINANCE_MIGRATION` 的 `20261214*` 迁移（本地 3/3 通过）；② `e2e/mobile-chrome.spec.ts:250` 同步签到岛通知文案为 `签到成功 +50 纽粒`。
 - 审查残余非阻断建议（供后续运维/迭代参考）：
   1. 过期扫描游标当前为进程内状态，上线后建议关注过期积压指标，必要时持久化游标。
   2. 存量迁移报告仍建议在维护窗口/写隔离下执行，并可在后续迭代补充 `windowTotalsQuiet=false` 自动回归用例。

@@ -1,11 +1,12 @@
 import type { RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid } from 'lucide-react'
+import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid, Sparkles } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
 import { hasMerchantCapability } from '../../auth/merchantAccess'
 import { hasStreakDetails } from '../../api/checkin'
 import type { useCheckin } from '../../hooks/useCheckin'
+import { formatCapBpsPercent } from '../../lib/pointBuckets'
 import { formatBadgeCount } from '../../utils/orderAttention'
 import CountBadge from '../ui/CountBadge'
 import PointCoin from '../ui/PointCoin'
@@ -274,24 +275,45 @@ export default function NavbarActions({
             <span className="hidden lg:inline font-bold text-xs">充值</span>
           </button>
 
-          {/* Points Badge — Coins icon in CTA green to match the buy-currency story */}
+          {/* Dual-asset badge: 通用积分 + 纽粒 (NexuDot) */}
           <button
             type="button"
             title={
               user.generalPoints != null && user.checkinPoints != null
-                ? `通用积分 ${user.generalPoints.toLocaleString('zh-CN')} · 签到积分 ${user.checkinPoints.toLocaleString('zh-CN')}${
-                    (user.expiringSoonCheckinPoints ?? 0) > 0 ? `（近期将过期 ${user.expiringSoonCheckinPoints}）` : ''
-                  }`
-                : '查看积分明细'
+                ? `通用积分 ${user.generalPoints.toLocaleString('zh-CN')} · 纽粒 ${user.checkinPoints.toLocaleString('zh-CN')}（签到获得，下单最高抵 ${formatCapBpsPercent(user.checkinDeductMaxBps ?? 2000)}${
+                    (user.expiringSoonCheckinPoints ?? 0) > 0 ? `；近期将过期 ${user.expiringSoonCheckinPoints}` : ''
+                  }）`
+                : '查看积分与纽粒明细'
             }
-            aria-label={`我的积分 ${user.points ?? ''}`}
-            className="hidden md:flex items-center gap-1.5 px-2.5 lg:px-4 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-full cursor-pointer hover:border-[color-mix(in_srgb,var(--color-primary)_35%,transparent)] transition-colors group focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+            aria-label={
+              user.generalPoints != null && user.checkinPoints != null
+                ? `通用积分 ${user.generalPoints}，纽粒 ${user.checkinPoints}`
+                : `我的积分 ${user.points ?? ''}`
+            }
+            data-testid="nav-balance-pill"
+            className="hidden md:flex items-center gap-2 px-2.5 lg:px-3.5 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-full cursor-pointer hover:border-[color-mix(in_srgb,var(--color-primary)_35%,transparent)] transition-colors group focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
             onClick={() => navigate('/profile')}
           >
-            <PointCoin className="w-5 h-5 shrink-0" />
-            <span className="font-bold text-[15px] text-[var(--color-text)]">
-              {user.points != null ? user.points.toLocaleString('zh-CN') : '--'}
+            <span className="inline-flex items-center gap-1.5">
+              <PointCoin className="w-4 h-4 shrink-0" />
+              <span className="font-bold text-sm tabular-nums text-[var(--color-text)]">
+                {(user.generalPoints ?? user.points) != null
+                  ? (user.generalPoints ?? user.points)!.toLocaleString('zh-CN')
+                  : '--'}
+              </span>
             </span>
+            {user.checkinPoints != null && (
+              <>
+                <span aria-hidden="true" className="h-3.5 w-px bg-[var(--color-border)]" />
+                <span className="inline-flex items-center gap-1 text-[var(--color-primary)]">
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span className="font-bold text-sm tabular-nums">
+                    {user.checkinPoints.toLocaleString('zh-CN')}
+                  </span>
+                  <span className="hidden xl:inline text-[11px] font-semibold">纽粒</span>
+                </span>
+              </>
+            )}
           </button>
           </>
           ) : (

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Loader2, ShieldCheck, Info } from 'lucide-react'
+import { AlertTriangle, Loader2, ShieldCheck, Info, Sparkles } from 'lucide-react'
 import PointCoin from './ui/PointCoin'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/Dialog'
 import { getCheckoutPreview, type CheckoutPreview } from '../api/orders'
@@ -422,15 +422,31 @@ export default function PurchaseModal({
                 <AnimatedNumber value={preview.price} />
               </span>
             </div>
-            <div className="flex justify-between items-center text-sm mt-2" data-testid="balance-before">
-              <span className="text-[var(--color-text-muted)]">当前可用余额</span>
-              <span className="text-[var(--color-text)]">
-                <AnimatedNumber value={preview.balanceBefore} />
-              </span>
-            </div>
-            {preview.generalBalanceBefore !== undefined && preview.checkinBalanceBefore !== undefined && (
-              <div className="text-[11px] text-[var(--color-text-muted)] text-right tabular-nums mt-0.5" data-testid="preview-bucket-balances">
-                通用 {preview.generalBalanceBefore.toLocaleString('zh-CN')} · 签到 {preview.checkinBalanceBefore.toLocaleString('zh-CN')}
+            {preview.generalBalanceBefore !== undefined && preview.checkinBalanceBefore !== undefined ? (
+              <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs tabular-nums" data-testid="preview-bucket-balances">
+                <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1.5" data-testid="balance-before">
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-text-muted)]">
+                    <PointCoin className="w-3.5 h-3.5 shrink-0" /> 通用积分
+                  </span>
+                  <div className="mt-0.5 font-semibold text-sm text-[var(--color-text)]">
+                    <AnimatedNumber value={preview.generalBalanceBefore} />
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[var(--color-primary-tint)] px-2.5 py-1.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-primary)]">
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" /> 纽粒
+                  </span>
+                  <div className="mt-0.5 font-semibold text-sm text-[var(--color-text)]">
+                    <AnimatedNumber value={preview.checkinBalanceBefore} />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex justify-between items-center text-sm mt-2" data-testid="balance-before">
+                <span className="text-[var(--color-text-muted)]">当前可用余额</span>
+                <span className="text-[var(--color-text)]">
+                  <AnimatedNumber value={preview.balanceBefore} />
+                </span>
               </div>
             )}
             {preview.checkinCapBps !== undefined && (
@@ -448,16 +464,16 @@ export default function PurchaseModal({
                         data-testid="toggle-use-checkin-points"
                         className="accent-[var(--color-primary)]"
                       />
-                      <span>使用签到积分抵扣（上限 {formatCapBpsPercent(preview.checkinCapBps)}）</span>
+                      <span>使用纽粒抵扣（签到获得，最高抵 {formatCapBpsPercent(preview.checkinCapBps)}）</span>
                     </span>
-                    <span className="font-semibold text-[var(--color-primary)] tabular-nums">
+                    <span className="font-semibold text-[var(--color-primary)] tabular-nums shrink-0">
                       最多 {preview.maxCheckinDeductible}
                     </span>
                   </label>
                 )}
                 <div className="flex justify-between items-center">
                   <span className="text-[var(--color-text-muted)]">
-                    签到积分抵扣{preview.checkinCapBps > 0 ? `（上限 ${formatCapBpsPercent(preview.checkinCapBps)}）` : '（当前已暂停）'}
+                    纽粒抵扣{preview.checkinCapBps > 0 ? `（上限 ${formatCapBpsPercent(preview.checkinCapBps)}）` : '（当前已暂停）'}
                   </span>
                   <span className="font-medium text-[var(--color-text)] tabular-nums" data-testid="preview-checkin-used">
                     {(preview.checkinPointsUsed ?? 0) > 0 ? `−${preview.checkinPointsUsed}` : '0'}
@@ -473,15 +489,16 @@ export default function PurchaseModal({
             )}
             <div className="flex justify-between items-center text-sm mt-2" data-testid="balance-after">
               <span className="text-[var(--color-text-muted)]">{isHold ? '冻结后可用余额' : '支付后可用余额'}</span>
-              <span className={preview.sufficient ? 'text-[var(--color-text)]' : 'text-[var(--color-danger-text)] font-medium'}>
-                <AnimatedNumber value={preview.balanceAfter} />
-              </span>
+              {preview.generalBalanceAfter !== undefined && preview.checkinBalanceAfter !== undefined && preview.sufficient ? (
+                <span className="text-xs font-medium text-[var(--color-text)] tabular-nums">
+                  通用积分 {preview.generalBalanceAfter.toLocaleString('zh-CN')} · 纽粒 {preview.checkinBalanceAfter.toLocaleString('zh-CN')}
+                </span>
+              ) : (
+                <span className={preview.sufficient ? 'text-[var(--color-text)]' : 'text-[var(--color-danger-text)] font-medium'}>
+                  <AnimatedNumber value={preview.balanceAfter} />
+                </span>
+              )}
             </div>
-            {preview.generalBalanceAfter !== undefined && preview.checkinBalanceAfter !== undefined && preview.sufficient && (
-              <div className="text-[11px] text-[var(--color-text-muted)] text-right tabular-nums mt-0.5">
-                通用 {preview.generalBalanceAfter.toLocaleString('zh-CN')} · 签到 {preview.checkinBalanceAfter.toLocaleString('zh-CN')}
-              </div>
-            )}
             {isHold && (
               <p className="text-xs text-[var(--color-text-muted)] mt-3 pt-3 border-t border-[var(--color-border)] border-dashed" data-testid="hold-explain">
                 下单时先冻结积分；外部开通确认成功后转为支付扣款，人工服务在确认完成后扣款。失败或退款按订单结果返还，冻结与扣款不会重复扣减可用余额。
@@ -500,7 +517,7 @@ export default function PurchaseModal({
             {!preview.sufficient && (
               <p className="text-xs text-[var(--color-danger-text)] mt-2" data-testid="insufficient-notice">
                 {preview.generalShortfall != null && preview.generalShortfall > 0 && preview.balanceBefore >= preview.price
-                  ? `通用积分不足，还差 ${preview.generalShortfall} 通用积分（本单最多可用 ${preview.maxCheckinDeductible ?? 0} 签到积分抵扣）。`
+                  ? `通用积分不足，还差 ${preview.generalShortfall} 通用积分（本单最多可用 ${preview.maxCheckinDeductible ?? 0} 纽粒抵扣）。`
                   : `积分不足，还差 ${preview.generalShortfall ?? (preview.price - preview.balanceBefore)} 积分。`}
               </p>
             )}

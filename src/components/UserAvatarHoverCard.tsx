@@ -9,10 +9,12 @@ import {
   LogOut,
   MessagesSquare,
   RefreshCw,
+  Sparkles,
   User,
 } from 'lucide-react'
 import UserAvatar from './ui/UserAvatar'
 import RegistryPill from './ui/RegistryPill'
+import PointCoin from './ui/PointCoin'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { useCheckin } from '../hooks/useCheckin'
@@ -32,6 +34,7 @@ import {
   matchesAuthSessionContext,
 } from '../auth/sessionContext'
 import { computeTierProgress } from '../lib/tierProgress'
+import { formatCapBpsPercent } from '../lib/pointBuckets'
 import { formatPointLogAmount, pointLogVisual } from '../utils/pointLogDisplay'
 import { formatDateTime } from '../utils/datetime'
 import type { PointsHistoryItem } from './PointsHistorySheet'
@@ -936,10 +939,58 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                 </div>
               </div>
 
-              {/* Live 3-column stats overview (click toggles in-card preview; zero flyout hijacking) */}
+              {/* Dual-asset summary strip when split balances are present */}
+              {user.generalPoints != null && user.checkinPoints != null && (
+                <div className="px-2.5 pt-2">
+                  <button
+                    type="button"
+                    data-active={activePreview === 'points'}
+                    aria-expanded={activePreview === 'points'}
+                    aria-controls={activePreview === 'points' ? pointsPreviewId : undefined}
+                    onClick={() => togglePreview('points')}
+                    data-testid="hover-card-stat-points"
+                    className="w-full grid grid-cols-2 gap-1.5 text-left cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] rounded-xl"
+                  >
+                    <div className="avatar-card-stat rounded-xl px-2.5 py-2 flex flex-col">
+                      <span className="inline-flex items-center gap-1 text-[10px]" style={{ color: 'var(--ac-muted)' }}>
+                        <PointCoin className="w-3 h-3 shrink-0" />
+                        <span>通用积分</span>
+                      </span>
+                      <span className="mt-0.5 font-heading text-[15px] font-bold tabular-nums" style={{ color: 'var(--ac-points)' }}>
+                        {user.generalPoints.toLocaleString('zh-CN')}
+                      </span>
+                    </div>
+                    <div className="avatar-card-stat rounded-xl px-2.5 py-2 flex flex-col">
+                      <span className="inline-flex items-center justify-between text-[10px]" style={{ color: 'var(--ac-action)' }}>
+                        <span className="inline-flex items-center gap-1">
+                          <Sparkles className="w-3 h-3 shrink-0" />
+                          <span>纽粒</span>
+                        </span>
+                        <ChevronDown
+                          aria-hidden="true"
+                          className={`w-3 h-3 transition-transform duration-150 ${activePreview === 'points' ? 'rotate-180' : ''}`}
+                        />
+                      </span>
+                      <span className="mt-0.5 font-heading text-[15px] font-bold tabular-nums" style={{ color: 'var(--ac-text)' }}>
+                        {user.checkinPoints.toLocaleString('zh-CN')}
+                      </span>
+                      <span className="text-[10px] leading-tight truncate" style={{ color: 'var(--ac-muted)' }}>
+                        下单最高抵 {formatCapBpsPercent(user.checkinDeductMaxBps ?? 2000)}
+                      </span>
+                    </div>
+                  </button>
+                </div>
+              )}
+
+              {/* Live stats overview (click toggles in-card preview; zero flyout hijacking) */}
               <div
-                className={`grid ${showCheckin ? 'grid-cols-3' : 'grid-cols-2'} gap-1 px-2.5 py-2`}
+                className={`grid ${
+                  user.generalPoints != null && user.checkinPoints != null
+                    ? (showCheckin ? 'grid-cols-2' : 'grid-cols-1')
+                    : (showCheckin ? 'grid-cols-3' : 'grid-cols-2')
+                } gap-1 px-2.5 py-2`}
               >
+                {(user.generalPoints == null || user.checkinPoints == null) && (
                 <button
                   type="button"
                   data-active={activePreview === 'points'}
@@ -952,11 +1003,6 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                   <span className="font-heading text-[15px] font-bold tabular-nums" style={{ color: 'var(--ac-points)' }}>
                     {user.points != null ? user.points.toLocaleString('zh-CN') : '--'}
                   </span>
-                  {user.generalPoints != null && user.checkinPoints != null && (
-                    <span className="text-[10px] leading-tight tabular-nums" style={{ color: 'var(--ac-muted)' }}>
-                      通用 {user.generalPoints.toLocaleString('zh-CN')} · 签到 {user.checkinPoints.toLocaleString('zh-CN')}
-                    </span>
-                  )}
                   <span className="mt-0.5 inline-flex items-center gap-0.5 text-[11px]" style={{ color: 'var(--ac-muted)' }}>
                     <span>积分</span>
                     <ChevronDown
@@ -965,6 +1011,7 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                     />
                   </span>
                 </button>
+                )}
 
                 <button
                   type="button"

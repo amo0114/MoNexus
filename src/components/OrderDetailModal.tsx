@@ -751,7 +751,7 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
                       {order.price} 积分
                       {order.checkinPointsUsed != null && order.checkinPointsUsed > 0 && order.generalPointsUsed != null ? (
                         <span className="text-[var(--color-text-muted)]" data-testid="order-bucket-split">
-                          （通用积分 {order.generalPointsUsed} + 签到积分抵扣 {order.checkinPointsUsed}
+                          （通用积分 {order.generalPointsUsed} + 纽粒抵扣 {order.checkinPointsUsed}
                           {order.checkinCapBpsSnapshot != null ? `，抵扣上限 ${formatCapBpsPercent(order.checkinCapBpsSnapshot)}` : ''}）
                         </span>
                       ) : (

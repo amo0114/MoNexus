@@ -233,7 +233,7 @@ export default function PointsHistorySheet({ open, onOpenChange, items, loading,
                   </div>
                   {pointLogBucketLabel(selected.bucket) && (
                     <div className="flex justify-between gap-3">
-                      <dt className="text-[var(--color-text-muted)] shrink-0">积分账户</dt>
+                      <dt className="text-[var(--color-text-muted)] shrink-0">资产类型</dt>
                       <dd className="font-medium text-[var(--color-text)]">{pointLogBucketLabel(selected.bucket)}</dd>
                     </div>
                   )}

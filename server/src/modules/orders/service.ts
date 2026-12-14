@@ -240,7 +240,7 @@ export async function createOrder(
       if (expectedCheckinCapBps != null) {
         const currentCapBps = await resolveCheckinDeductCapBps(prisma, { productId, offerId: offer.id })
         if (expectedCheckinCapBps !== currentCapBps) {
-          throw new HttpError(409, 'CHECKOUT_CHANGED', '签到积分抵扣比例已变化，请重新确认')
+          throw new HttpError(409, 'CHECKOUT_CHANGED', '纽粒抵扣比例已变化，请重新确认')
         }
       }
       // 服务端按当前价重算触发条件，不信任 preview 的 requiresVerification 声明。
@@ -645,10 +645,10 @@ async function createOrderOnce(
       useCheckinPoints: useCheckinPoints !== false,
     })
     if (expectedCheckinCapBps != null && expectedCheckinCapBps !== checkinCapBps) {
-      throw new HttpError(409, 'CHECKOUT_CHANGED', '签到积分抵扣比例已变化，请重新确认')
+      throw new HttpError(409, 'CHECKOUT_CHANGED', '纽粒抵扣比例已变化，请重新确认')
     }
     if (expectedGeneralPointsUsed != null && pointSplit.generalPointsUsed > expectedGeneralPointsUsed) {
-      throw new HttpError(409, 'CHECKOUT_CHANGED', '可用签到积分已变化，需使用更多通用积分，请重新确认')
+      throw new HttpError(409, 'CHECKOUT_CHANGED', '可用纽粒已变化，需使用更多通用积分，请重新确认')
     }
     if (!pointSplit.sufficient) {
       throw pointInsufficient('通用积分不足，请充值后重试')

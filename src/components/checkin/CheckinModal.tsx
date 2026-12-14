@@ -1,8 +1,9 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { ChevronRight, Flame, X } from 'lucide-react'
+import { ChevronRight, Flame, Sparkles, X } from 'lucide-react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { hasStreakDetails } from '../../api/checkin'
 import type { useCheckin } from '../../hooks/useCheckin'
+import { formatCapBpsPercent } from '../../lib/pointBuckets'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { DialogFeedbackContent, DialogOverlay, DialogPortal } from '../ui/Dialog'
@@ -61,7 +62,7 @@ export default function CheckinModal({
                   {titleText}
                 </DialogPrimitive.Title>
                 <DialogPrimitive.Description className="sr-only">
-                  每日签到领积分、查看连签里程碑与补签记录
+                  每日签到领纽粒、查看连签里程碑与补签记录
                 </DialogPrimitive.Description>
               </div>
             </div>
@@ -84,19 +85,33 @@ export default function CheckinModal({
                   navigate('/profile')
                   setPointsHistoryOpen(true)
                 }}
-                className="flex items-center justify-between gap-2 text-left cursor-pointer group sm:justify-start"
+                className="flex items-center justify-between gap-3 text-left cursor-pointer group sm:justify-start"
               >
-                <div>
-                  <span className="block text-[11px] text-[var(--color-text-muted)]">可用积分</span>
-                  <span className="mt-0.5 flex items-center gap-1.5 font-heading text-lg font-bold text-[var(--color-text)]">
-                    <PointCoin className="h-4 w-4 shrink-0" />
-                    <span className="tabular-nums">{points != null ? points.toLocaleString('zh-CN') : '--'}</span>
-                  </span>
-                  {user?.generalPoints != null && user?.checkinPoints != null && (
-                    <span className="block text-[11px] text-[var(--color-text-muted)] tabular-nums mt-0.5">
-                      通用 {user.generalPoints.toLocaleString('zh-CN')} · 签到 {user.checkinPoints.toLocaleString('zh-CN')}
+                <div className="flex items-center gap-4">
+                  <div>
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--color-primary)]">
+                      <Sparkles className="h-3 w-3 shrink-0" />
+                      纽粒
                     </span>
-                  )}
+                    <span className="mt-0.5 block font-heading text-lg font-bold text-[var(--color-text)] tabular-nums">
+                      {user?.checkinPoints != null ? user.checkinPoints.toLocaleString('zh-CN') : '0'}
+                    </span>
+                    <span className="block text-[10px] text-[var(--color-text-muted)]">
+                      下单最高抵 {formatCapBpsPercent(user?.checkinDeductMaxBps ?? 2000)}
+                    </span>
+                  </div>
+                  <span aria-hidden="true" className="h-8 w-px bg-[var(--color-border)]" />
+                  <div>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-text-muted)]">
+                      <PointCoin className="h-3.5 w-3.5 shrink-0" />
+                      通用积分
+                    </span>
+                    <span className="mt-0.5 block font-heading text-lg font-bold text-[var(--color-text)] tabular-nums">
+                      {(user?.generalPoints ?? points) != null
+                        ? (user?.generalPoints ?? points)!.toLocaleString('zh-CN')
+                        : '--'}
+                    </span>
+                  </div>
                 </div>
                 <ChevronRight className="h-4 w-4 text-[var(--color-text-muted)] transition-colors group-hover:text-[var(--color-primary)]" />
               </button>

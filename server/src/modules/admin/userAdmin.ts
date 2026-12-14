@@ -91,7 +91,7 @@ export async function adjustUserPoints(
     const account = await tx.pointAccount.findUnique({ where: { userId: targetUserId } })
     if (!account) throw notFound('目标用户积分账户不存在')
 
-    const bucketLabel = bucket === 'checkin' ? '签到积分' : '通用积分'
+    const bucketLabel = bucket === 'checkin' ? '纽粒' : '通用积分'
     const ctx: WalletContext = {
       // Scoped per operator+target so a timed-out retry replays instead of granting twice.
       operationKey: `admin-adjust:${adminUserId}:${targetUserId}:${idempotencyKey}`,
@@ -121,7 +121,7 @@ export async function adjustUserPoints(
       } catch (error) {
         if (error instanceof HttpError && error.code === 'POINT_INSUFFICIENT') {
           throw badRequest(
-            bucket === 'checkin' ? '扣除数量不能大于用户当前签到积分余额' : '扣除数量不能大于用户当前通用积分余额',
+            bucket === 'checkin' ? '扣除数量不能大于用户当前纽粒余额' : '扣除数量不能大于用户当前通用积分余额',
             'POINT_INSUFFICIENT',
           )
         }

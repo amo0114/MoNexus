@@ -11,7 +11,7 @@ export function pointLogBucketLabel(bucket?: PointLogBucket | null): string | nu
     case 'general':
       return '通用积分'
     case 'checkin':
-      return '签到积分'
+      return '纽粒'
     case 'mixed':
       return '混合抵扣'
     default:
@@ -85,7 +85,7 @@ export function pointLogVisual(type: PointLogType): PointLogVisual {
         amountClass: 'text-[var(--color-text-muted)]',
         iconWrapClass:
           'bg-[color-mix(in_srgb,var(--color-text-muted)_12%,transparent)] border border-[color-mix(in_srgb,var(--color-text-muted)_25%,transparent)] text-[var(--color-text-muted)]',
-        hint: '签到积分超出滚动有效期后自动失效',
+        hint: '纽粒超出滚动有效期后自动失效',
       }
     case 'settlement_in':
       return { ...pointLogVisual('in'), typeLabel: '结算入账', hint: '商家订单结算收入' }

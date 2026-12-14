@@ -31,7 +31,7 @@ export const POINT_LOG_TYPE_OPTIONS = [
 export const POINT_LOG_BUCKET_OPTIONS = [
   { value: '', label: '全部账户' },
   { value: 'general', label: '通用积分' },
-  { value: 'checkin', label: '签到积分' },
+  { value: 'checkin', label: '纽粒' },
   { value: 'mixed', label: '混合抵扣' },
 ]
 
@@ -237,7 +237,7 @@ export default function AdminPointLogPanel({ active = true }: AdminPointLogPanel
           <span className="font-semibold">可用 {sources.balance} / 冻结 {sources.frozenBalance}</span>
           {sources.generalBalance != null && sources.checkinBalance != null && (
             <span className="text-[var(--color-text-muted)]">
-              通用：{sources.generalBalance}（冻结 {sources.generalFrozen ?? 0}） / 签到：{sources.checkinBalance}（冻结 {sources.checkinFrozen ?? 0}）
+              通用积分：{sources.generalBalance}（冻结 {sources.generalFrozen ?? 0}） / 纽粒：{sources.checkinBalance}（冻结 {sources.checkinFrozen ?? 0}）
             </span>
           )}
           {sources.sources.map(source => (
