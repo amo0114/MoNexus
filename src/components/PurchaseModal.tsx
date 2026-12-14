@@ -428,7 +428,7 @@ export default function PurchaseModal({
                   <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-text-muted)]">
                     <PointCoin className="w-3.5 h-3.5 shrink-0" /> 通用积分
                   </span>
-                  <div className="mt-0.5 font-semibold text-sm text-[var(--color-text)]">
+                  <div className="mt-0.5 font-semibold text-sm text-[var(--color-text)]" data-testid="general-balance-before">
                     <AnimatedNumber value={preview.generalBalanceBefore} />
                   </div>
                 </div>
@@ -436,7 +436,7 @@ export default function PurchaseModal({
                   <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-primary)]">
                     <Sparkles className="w-3.5 h-3.5 shrink-0" /> 纽粒
                   </span>
-                  <div className="mt-0.5 font-semibold text-sm text-[var(--color-text)]">
+                  <div className="mt-0.5 font-semibold text-sm text-[var(--color-text)]" data-testid="checkin-balance-before">
                     <AnimatedNumber value={preview.checkinBalanceBefore} />
                   </div>
                 </div>
@@ -490,8 +490,14 @@ export default function PurchaseModal({
             <div className="flex justify-between items-center text-sm mt-2" data-testid="balance-after">
               <span className="text-[var(--color-text-muted)]">{isHold ? '冻结后可用余额' : '支付后可用余额'}</span>
               {preview.generalBalanceAfter !== undefined && preview.checkinBalanceAfter !== undefined && preview.sufficient ? (
-                <span className="text-xs font-medium text-[var(--color-text)] tabular-nums">
-                  通用积分 {preview.generalBalanceAfter.toLocaleString('zh-CN')} · 纽粒 {preview.checkinBalanceAfter.toLocaleString('zh-CN')}
+                <span className="text-xs font-medium text-[var(--color-text)] tabular-nums inline-flex items-center gap-1.5">
+                  <span>
+                    通用积分 <strong data-testid="general-balance-after">{preview.generalBalanceAfter.toLocaleString('zh-CN')}</strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    纽粒 <strong data-testid="checkin-balance-after">{preview.checkinBalanceAfter.toLocaleString('zh-CN')}</strong>
+                  </span>
                 </span>
               ) : (
                 <span className={preview.sufficient ? 'text-[var(--color-text)]' : 'text-[var(--color-danger-text)] font-medium'}>

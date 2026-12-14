@@ -224,7 +224,7 @@ export async function settleExpiredLotsInTx(
     const operationKey = `expire:lot:${lot.id}`
     const existing = await tx.walletOperation.findUnique({ where: { operationKey }, select: { id: true } })
     if (existing) {
-      throw pointBalanceConflict('签到积分到期记录已存在但批次仍有可用余额，请联系管理员')
+      throw pointBalanceConflict('纽粒到期记录已存在但批次仍有可用余额，请联系管理员')
     }
     const balances = await expireCheckinPoints(tx, userId, amount)
     const log = await tx.pointLog.create({

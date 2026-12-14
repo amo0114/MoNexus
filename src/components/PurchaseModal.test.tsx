@@ -711,3 +711,27 @@ it('renders dual-bucket checkout split, toggles useCheckinPoints, and shows gene
   expect(screen.getByTestId('preview-general-used')).toHaveTextContent('100')
   expect(screen.getByTestId('insufficient-notice')).toHaveTextContent('还差 50 通用积分')
 })
+
+it('exposes exact numeric before/after testids for both general points and NexuDot when sufficient', async () => {
+  getCheckoutPreview.mockReset().mockResolvedValue(preview({
+    price: 100,
+    balanceBefore: 250,
+    balanceAfter: 150,
+    generalBalanceBefore: 200,
+    checkinBalanceBefore: 50,
+    generalBalanceAfter: 120,
+    checkinBalanceAfter: 30,
+    checkinCapBps: 2000,
+    maxCheckinDeductible: 20,
+    useCheckinPoints: true,
+    checkinPointsUsed: 20,
+    generalPointsUsed: 80,
+    generalShortfall: 0,
+    sufficient: true,
+  }))
+  render(<PurchaseModal productId={42} onClose={vi.fn()} onConfirm={vi.fn()} />)
+  expect(await screen.findByTestId('general-balance-before')).toHaveTextContent('200')
+  expect(screen.getByTestId('checkin-balance-before')).toHaveTextContent('50')
+  expect(screen.getByTestId('general-balance-after')).toHaveTextContent('120')
+  expect(screen.getByTestId('checkin-balance-after')).toHaveTextContent('30')
+})

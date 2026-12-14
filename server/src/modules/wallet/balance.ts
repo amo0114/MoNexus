@@ -318,7 +318,7 @@ export async function releaseHeldBucketPoints(
   const { general, checkin, total } = assertBucketSplit(frozenSplit)
   assertPositivePointAmount(total)
   const expired = assertNonNegativePointAmount(expireFromFrozenCheckin)
-  if (expired > checkin) throw badRequest('释放失效积分超过冻结签到积分')
+  if (expired > checkin) throw badRequest('释放失效积分超过冻结纽粒')
   const returnCheckin = checkin - expired
   const returnTotal = general + returnCheckin
 
@@ -363,7 +363,7 @@ export async function expireCheckinPoints(
       RETURNING "balance", "frozenBalance", "generalBalance", "generalFrozen", "checkinBalance", "checkinFrozen"`,
   )
   if (!updated) {
-    throw pointBalanceConflict('签到积分过期扣减异常，请联系管理员')
+    throw pointBalanceConflict('纽粒过期扣减异常，请联系管理员')
   }
   return updated
 }

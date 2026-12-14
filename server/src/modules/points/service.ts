@@ -127,7 +127,7 @@ function notifyRewardsClaimable(userId: number, rewards: ReturnType<typeof forma
   const total = rewards.reduce((sum, r) => sum + r.amount, 0)
   void sendPushToUser(userId, {
     title: '签到奖励待领取',
-    body: `你有 ${total} 积分的签到奖励可以领取`,
+    body: `你有 ${total} 纽粒的签到奖励可以领取`,
     deeplink: '/profile#checkin',
     tag: 'checkin-reward',
   })

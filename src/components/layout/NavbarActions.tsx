@@ -219,7 +219,7 @@ export default function NavbarActions({
                   ? `每日签到（有 ${checkinClaimableCount} 个奖励待领取）`
                   : checkinState.status?.hasCheckedIn
                     ? checkinStreak > 0 ? `今日已签到（已连签 ${checkinStreak} 天）` : '今日已签到'
-                    : '每日签到领积分'
+                    : '每日签到领纽粒'
               }
               aria-label={
                 checkinClaimableCount > 0
