@@ -1,4 +1,4 @@
-import { checkin, type CheckinSource } from '../points/service.js'
+import { checkin, getAccountSummary, getCheckinStatus, type CheckinSource } from '../points/service.js'
 
 /**
  * SPEC-CHAT-BOT-001 — 机器人签到桥接。
@@ -61,13 +61,17 @@ export async function checkinForBot(
       balanceAfter: r.balanceAfter,
       generalBalanceAfter: r.generalBalance,
       checkinBalanceAfter: r.checkinBalance,
-      expiresAt: r.expiresAt,
+      expiresAt: r.totalReward > 0 ? r.expiresAt : null,
       streak: r.streak,
       newRewards: r.newRewards,
       message: `今日签到成功，${rewardPart}${milestonePart}；当前通用积分 ${r.generalBalance} · 纽粒 ${r.checkinBalance}`,
     }
   } catch (error) {
     if (isAlreadyCheckedInError(error)) {
+      const [summary, status] = await Promise.all([
+        getAccountSummary(userId),
+        getCheckinStatus(userId),
+      ])
       return {
         ok: true,
         alreadyCheckedIn: true,
@@ -76,12 +80,12 @@ export async function checkinForBot(
         bonusReward: 0,
         rewardBucket: 'checkin',
         rewardUnit: '纽粒',
-        tier: '',
-        balanceAfter: 0,
-        generalBalanceAfter: 0,
-        checkinBalanceAfter: 0,
+        tier: summary.tier.tier,
+        balanceAfter: summary.balance,
+        generalBalanceAfter: summary.generalBalance,
+        checkinBalanceAfter: summary.checkinBalance,
         expiresAt: null,
-        streak: 0,
+        streak: status.streak,
         newRewards: [],
         message: '今日已签到，明天再来领取纽粒吧',
       }
