@@ -41,6 +41,10 @@ describe('CMI merchandising security evidence', () => {
     expect(adminReadme).toMatch(/PointLog.*not.*AdminLog/i)
     expect(authReadme).toMatch(/Never expose raw IP/i)
     expect(authReadme).toMatch(/complete User-Agent, token, token hash, MFA seed, or recovery code/i)
+    expect(authReadme).toMatch(/users\.network\.read/)
+    expect(authReadme).toMatch(/AdminLog/)
+    expect(authReadme).toMatch(/30-day TTL/)
+    expect(authReadme).toMatch(/AuthNetworkSnapshot/)
   })
 
   it('bounds operator reasons before they enter AdminLog', () => {

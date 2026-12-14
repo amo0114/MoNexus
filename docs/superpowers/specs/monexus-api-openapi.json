@@ -2,7 +2,7 @@
   "openapi": "3.0.3",
   "info": {
     "title": "MoNexus API",
-    "version": "1.10.2",
+    "version": "1.11.0",
     "description": "MoNexus 内部积分制数字商品市场 API。三种角色：user / merchant / admin。无任何法币 / 充值 / 提现。1.1.0 同步 M2 GA：health 含 db 字段、登录密码修改、用户封禁 / 解封、平台系统配置。1.2.0 同步 M3：新增 `GET /api/admin/audit`（操作员可读的 AdminLog 列表，支持分页与过滤），并标注 `refreshTokenMaxAgeDays` 现已对新签发的 refresh token 实际生效。1.3.0 同步 M4：拆分 `/api/health` 为 `/api/health/live`（liveness）和 `/api/health/ready`（readiness），保留老 `/api/health` 作为 `/live` 的兼容别名并标记为 deprecated；新增 `GET /api/metrics`（Prometheus 文本格式，可选 `METRICS_TOKEN` bearer 保护）。1.4.0 同步 M6 履约域重构 + 商家经营闭环：拆分订单 DTO 为按角色（user / merchant / admin）的边界，商家与平台列表不再返回 `delivery.content`；商品引入 `deliveryMode` 履约模式（`instant_inventory` / `manual_service`）；订单状态机扩展为 `pending → processing → delivered → disputed → closed`，旧值 `completed` 在响应中规范化为 `delivered`；新增 `POST /api/orders/{id}/dispute`、`/close`，新增商家履约动作 `start/deliver/respond-dispute`；商家商品列表、订单列表统一为 `{items,total,page,pageSize}` envelope，并支持搜索 / 筛选 / 低库存等参数；商家库存导入拆分 `preview` 与 `import`，请求体接受 `text` 或 `items`，响应携带空行 / 重复行 / 既存重复行统计；商家结算列表新增 `payable` 与 `blockReason`，与履约状态绑定（`disputed` 或未履约不可结算）；新增 `GET /api/config/registry` 暴露前端可消费的产品类型 / 履约模式 / 订单状态 / 结算状态 / 分页 / 低库存阈值的标签 + tone 注册表。1.5.0 同步 M3 identity security hardening：管理员登录为 200/202 MFA pre-auth union，新增 TOTP enrollment/verify 与设备会话管理端点；管理员已吊销 session 对 admin API 立即失效，普通业务 access token 仍受既有 15 分钟 TTL 约束。1.6.0 同步 SPEC-OPS-REGMAIL-001 注册开关与邮件投递运营面：新增公开只读 `GET /api/auth/registration-status`、管理员 `GET /api/admin/mail/status` 与 `POST /api/admin/mail/test`；`POST /api/auth/register` 新增 403 `REGISTRATION_DISABLED`；`SystemConfigKey` 枚举补齐为注册表全量 24 个 key（此前只列了 4 个），并新增布尔语义开关 `registrationEnabled`（值域 0/1）。SMTP 连接参数仍只在部署环境配置，后台不可编辑。1.7.0 同步 SPEC-RAP-001：公开注册使用 fail-closed Turnstile + Redis 防护；邮箱验证改为已登录用户的 fragment-token POST claim；注册与邀请奖励进入延迟发放账本；新增 MFA 保护的管理员反滥用运营 API。1.8.0 同步 SPEC-LEADERBOARD-001 积分排行榜：新增 `GET /api/leaderboard`（总榜 / 本月榜 / 本周榜，每日快照刷新一次，读侧 Top 100 + 请求者自己的名次）；榜单口径与会员等级 lifetime earned 一致（只计 `type=in`），响应只暴露 rank / displayName / points，绝不下发他人 userId 或 email。 1.9.0 同步 SPEC-RECHARGE-PAYMENT-V1.2：新增积分充值用户 API、渠道 webhook 与管理修复面。金额字段为十进制字符串。生产默认关闭 live 充值，Simulator 禁止出现在 production deploy。本版本不部署真实告警接收人。 1.9.1 补齐公开商品模板注册表及其响应契约。 1.10.0 增补治理 v1 契约；1.10.1 对齐治理契约 1.0.2：后端已实现，用户主列表保留可配置分页，部署能力以 capabilities 为准；详见 docs/api/governance-v1。 1.10.2 对齐治理契约 1.0.3：审计记录显式阶段，未标记历史为 unknown；后台入口与动作权限映射见治理协作目录。"
   },
   "servers": [
@@ -6599,6 +6599,7 @@
               "enum": [
                 "users.read",
                 "users.ban",
+                "users.network.read",
                 "points.read",
                 "points.adjust",
                 "merchants.read",
@@ -7961,6 +7962,12 @@
             "type": "string",
             "nullable": true
           },
+          "deviceLabel": {
+            "type": "string"
+          },
+          "ipHint": {
+            "type": "string"
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
@@ -7974,17 +7981,45 @@
             "type": "string",
             "format": "date-time"
           },
+          "absoluteExpiresAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
           "revoked": {
             "type": "boolean"
+          },
+          "revokedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "revokeReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "expired",
+              "revoked"
+            ]
           }
         },
         "required": [
           "id",
           "deviceName",
+          "deviceLabel",
+          "ipHint",
           "createdAt",
           "lastUsedAt",
           "expiresAt",
-          "revoked"
+          "absoluteExpiresAt",
+          "revoked",
+          "revokedAt",
+          "revokeReason",
+          "status"
         ],
         "additionalProperties": false
       },
@@ -8030,15 +8065,51 @@
           "type": {
             "type": "string"
           },
+          "sessionId": {
+            "type": "string",
+            "nullable": true
+          },
+          "deviceHint": {
+            "type": "string",
+            "nullable": true
+          },
           "createdAt": {
             "type": "string",
             "format": "date-time"
+          },
+          "reason": {
+            "type": "string",
+            "nullable": true
+          },
+          "action": {
+            "type": "string",
+            "nullable": true
+          },
+          "revokedCount": {
+            "type": "integer",
+            "minimum": 0,
+            "nullable": true
+          },
+          "method": {
+            "type": "string",
+            "enum": [
+              "totp",
+              "recovery_code",
+              null
+            ],
+            "nullable": true
           }
         },
         "required": [
           "id",
           "type",
-          "createdAt"
+          "sessionId",
+          "deviceHint",
+          "createdAt",
+          "reason",
+          "action",
+          "revokedCount",
+          "method"
         ],
         "additionalProperties": false
       },
@@ -8111,6 +8182,21 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 9007199254740991
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "session",
+              "security_event"
+            ]
+          },
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "eventId": {
+            "type": "integer",
+            "minimum": 1
           }
         },
         "required": [],
@@ -8757,6 +8843,7 @@
               "enum": [
                 "users.read",
                 "users.ban",
+                "users.network.read",
                 "points.read",
                 "points.adjust",
                 "merchants.read",
@@ -8827,6 +8914,7 @@
               "enum": [
                 "users.read",
                 "users.ban",
+                "users.network.read",
                 "points.read",
                 "points.adjust",
                 "merchants.read",
@@ -9648,7 +9736,10 @@
               },
               "chargeCurrency": {
                 "type": "string",
-                "enum": ["CNY", "USD"],
+                "enum": [
+                  "CNY",
+                  "USD"
+                ],
                 "description": "此 Stripe 商户向买家收取的币种。新配置激活前必填。"
               },
               "settlementCurrency": {
@@ -12617,6 +12708,178 @@
             }
           }
         ]
+      },
+      "GVNetworkSnapshot": {
+        "type": "object",
+        "properties": {
+          "capturedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "ip": {
+            "type": "string",
+            "nullable": true
+          },
+          "ipVersion": {
+            "type": "integer",
+            "enum": [
+              4,
+              6,
+              null
+            ],
+            "nullable": true
+          },
+          "ipv6Prefix56": {
+            "type": "string",
+            "nullable": true
+          },
+          "userAgent": {
+            "type": "string",
+            "nullable": true
+          },
+          "userAgentTruncated": {
+            "type": "boolean"
+          },
+          "countryCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "region": {
+            "type": "string",
+            "nullable": true
+          },
+          "city": {
+            "type": "string",
+            "nullable": true
+          },
+          "asn": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967295,
+            "nullable": true
+          },
+          "asOrganization": {
+            "type": "string",
+            "nullable": true
+          },
+          "geoSource": {
+            "type": "string",
+            "enum": [
+              "trusted_edge",
+              "offline_mmdb",
+              null
+            ],
+            "nullable": true
+          }
+        },
+        "required": [
+          "capturedAt",
+          "expiresAt",
+          "ip",
+          "ipVersion",
+          "ipv6Prefix56",
+          "userAgent",
+          "userAgentTruncated",
+          "countryCode",
+          "region",
+          "city",
+          "asn",
+          "asOrganization",
+          "geoSource"
+        ],
+        "additionalProperties": false
+      },
+      "GVSessionNetworkDetail": {
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "login": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GVNetworkSnapshot"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "latest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GVNetworkSnapshot"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "availability": {
+            "type": "string",
+            "enum": [
+              "available",
+              "partial",
+              "unavailable"
+            ]
+          }
+        },
+        "required": [
+          "sessionId",
+          "login",
+          "latest",
+          "availability"
+        ],
+        "additionalProperties": false
+      },
+      "GVSecurityEventNetworkDetail": {
+        "type": "object",
+        "properties": {
+          "eventId": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "network": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GVNetworkSnapshot"
+              },
+              {
+                "type": "object",
+                "nullable": true,
+                "enum": [
+                  null
+                ]
+              }
+            ]
+          },
+          "availability": {
+            "type": "string",
+            "enum": [
+              "available",
+              "unavailable"
+            ]
+          }
+        },
+        "required": [
+          "eventId",
+          "network",
+          "availability"
+        ],
+        "additionalProperties": false
       }
     },
     "responses": {
@@ -12906,9 +13169,6 @@
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
           "403": {
             "description": "HUMAN_VERIFICATION_FAILED：登录证明无效或过期。",
             "content": {
@@ -12918,6 +13178,9 @@
                 }
               }
             }
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
           },
           "503": {
             "description": "人机验证或共享请求保护暂不可用。",
@@ -13812,8 +14075,8 @@
               }
             }
           },
-          "409": {
-            "description": "PRODUCT_CURSOR_EXPIRED：从第一页重新加载。",
+          "400": {
+            "description": "VALIDATION_ERROR / PRODUCT_CURSOR_INVALID",
             "content": {
               "application/json": {
                 "schema": {
@@ -13822,8 +14085,8 @@
               }
             }
           },
-          "400": {
-            "description": "VALIDATION_ERROR / PRODUCT_CURSOR_INVALID",
+          "409": {
+            "description": "PRODUCT_CURSOR_EXPIRED：从第一页重新加载。",
             "content": {
               "application/json": {
                 "schema": {
@@ -18384,6 +18647,16 @@
           }
         },
         "responses": {
+          "202": {
+            "description": "成功；Cache-Control: private, no-store",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductVideoJob"
+                }
+              }
+            }
+          },
           "413": {
             "description": "VIDEO_TOO_LARGE"
           },
@@ -18395,16 +18668,6 @@
           },
           "503": {
             "description": "VIDEO_PROCESSING_UNAVAILABLE / VIDEO_STORAGE_UNAVAILABLE"
-          },
-          "202": {
-            "description": "成功；Cache-Control: private, no-store",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ProductVideoJob"
-                }
-              }
-            }
           }
         }
       }
@@ -18676,6 +18939,9 @@
               }
             }
           },
+          "400": {
+            "description": "不合法状态或缺少拒绝原因"
+          },
           "401": {
             "description": "未登录"
           },
@@ -18684,9 +18950,6 @@
           },
           "404": {
             "description": "商品不存在"
-          },
-          "400": {
-            "description": "不合法状态或缺少拒绝原因"
           },
           "409": {
             "description": "PRODUCT_CONTENT_CHANGED 或 CONFLICT；重新读取并审核当前内容"
@@ -19629,6 +19892,16 @@
               }
             }
           },
+          "202": {
+            "description": "已绑定响应；Cache-Control: private, no-store。",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QqXboardResetAccepted"
+                }
+              }
+            }
+          },
           "400": {
             "description": "严格 DTO / JSON 不合法；确认码错误或累计过多为 TRAFFIC_RESET_CONFIRMATION_INVALID"
           },
@@ -19655,16 +19928,6 @@
           },
           "503": {
             "description": "查询开关/实例/桥接能力/防重放存储不可用 / TRAFFIC_RESET_UNAVAILABLE（新请求开关、确认密钥或插件写能力不满足）"
-          },
-          "202": {
-            "description": "已绑定响应；Cache-Control: private, no-store。",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/QqXboardResetAccepted"
-                }
-              }
-            }
           }
         }
       }
@@ -20236,11 +20499,11 @@
           "400": {
             "description": "请求结构或证据长度不合法"
           },
-          "403": {
-            "description": "管理员权限或 MFA 校验不通过"
-          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "description": "管理员权限或 MFA 校验不通过"
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
@@ -24417,14 +24680,14 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
-          },
-          "400": {
-            "$ref": "#/components/responses/ValidationError"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
@@ -24465,23 +24728,23 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           },
-          "400": {
-            "$ref": "#/components/responses/ValidationError"
-          },
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
-          "502": {
-            "description": "SMTP 测试发送失败，仅返回固定错误分类"
-          },
           "429": {
             "description": "测试发送过于频繁"
+          },
+          "502": {
+            "description": "SMTP 测试发送失败，仅返回固定错误分类"
           }
         },
         "requestBody": {
@@ -24519,14 +24782,14 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
-          },
-          "400": {
-            "$ref": "#/components/responses/ValidationError"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
@@ -24567,14 +24830,14 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
-          },
-          "400": {
-            "$ref": "#/components/responses/ValidationError"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
@@ -25612,14 +25875,14 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
           "401": {
             "$ref": "#/components/responses/Unauthenticated"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
-          },
-          "400": {
-            "$ref": "#/components/responses/ValidationError"
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
@@ -27605,6 +27868,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / BAD_REQUEST",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -27635,6 +27908,16 @@
               }
             }
           },
+          "409": {
+            "description": "CONFLICT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "RATE_LIMITED",
             "content": {
@@ -27656,26 +27939,6 @@
           },
           "503": {
             "description": "ABUSE_PROTECTION_UNAVAILABLE",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / BAD_REQUEST",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "CONFLICT",
             "content": {
               "application/json": {
                 "schema": {
@@ -27728,6 +27991,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / BAD_REQUEST / REVIEW_ANONYMITY_LOCKED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -27779,16 +28052,6 @@
           },
           "503": {
             "description": "ABUSE_PROTECTION_UNAVAILABLE",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / BAD_REQUEST / REVIEW_ANONYMITY_LOCKED",
             "content": {
               "application/json": {
                 "schema": {
@@ -27843,6 +28106,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / BAD_REQUEST / REVIEW_FOLLOW_UP_EXPIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -27873,6 +28146,16 @@
               }
             }
           },
+          "409": {
+            "description": "REVIEW_FOLLOW_UP_EXISTS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "RATE_LIMITED",
             "content": {
@@ -27894,26 +28177,6 @@
           },
           "503": {
             "description": "ABUSE_PROTECTION_UNAVAILABLE",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / BAD_REQUEST / REVIEW_FOLLOW_UP_EXPIRED",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "REVIEW_FOLLOW_UP_EXISTS",
             "content": {
               "application/json": {
                 "schema": {
@@ -28069,6 +28332,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -28120,16 +28393,6 @@
           },
           "503": {
             "description": "ABUSE_PROTECTION_UNAVAILABLE",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR",
             "content": {
               "application/json": {
                 "schema": {
@@ -28197,6 +28460,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -28248,16 +28521,6 @@
           },
           "503": {
             "description": "ABUSE_PROTECTION_UNAVAILABLE",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR",
             "content": {
               "application/json": {
                 "schema": {
@@ -28302,6 +28565,30 @@
           }
         },
         "responses": {
+          "200": {
+            "description": "同一账号重复提交已存在的举报",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "id",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/ReviewReportStatus"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "201": {
             "description": "OK",
             "content": {
@@ -28326,26 +28613,12 @@
               }
             }
           },
-          "200": {
-            "description": "同一账号重复提交已存在的举报",
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "required": [
-                    "id",
-                    "status"
-                  ],
-                  "properties": {
-                    "id": {
-                      "type": "integer",
-                      "minimum": 1
-                    },
-                    "status": {
-                      "$ref": "#/components/schemas/ReviewReportStatus"
-                    }
-                  }
+                  "$ref": "#/components/schemas/ErrorEnvelope"
                 }
               }
             }
@@ -28380,6 +28653,16 @@
               }
             }
           },
+          "409": {
+            "description": "STATE_CONFLICT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "RATE_LIMITED",
             "content": {
@@ -28401,26 +28684,6 @@
           },
           "503": {
             "description": "ABUSE_PROTECTION_UNAVAILABLE",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "STATE_CONFLICT",
             "content": {
               "application/json": {
                 "schema": {
@@ -28836,6 +29099,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -28866,6 +29139,16 @@
               }
             }
           },
+          "409": {
+            "description": "REVIEW_REPLY_EXISTS",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "429": {
             "description": "RATE_LIMITED",
             "content": {
@@ -28887,26 +29170,6 @@
           },
           "503": {
             "description": "ABUSE_PROTECTION_UNAVAILABLE",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "409": {
-            "description": "REVIEW_REPLY_EXISTS",
             "content": {
               "application/json": {
                 "schema": {
@@ -28960,6 +29223,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / REVIEW_REPLY_EDIT_UNAVAILABLE",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -29011,16 +29284,6 @@
           },
           "503": {
             "description": "ABUSE_PROTECTION_UNAVAILABLE",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT / REVIEW_REPLY_EDIT_UNAVAILABLE",
             "content": {
               "application/json": {
                 "schema": {
@@ -29134,6 +29397,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -29146,16 +29419,6 @@
           },
           "403": {
             "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR",
             "content": {
               "application/json": {
                 "schema": {
@@ -29218,6 +29481,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR / BAD_REQUEST",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -29230,16 +29503,6 @@
           },
           "403": {
             "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR / BAD_REQUEST",
             "content": {
               "application/json": {
                 "schema": {
@@ -29328,6 +29591,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -29340,16 +29613,6 @@
           },
           "403": {
             "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR",
             "content": {
               "application/json": {
                 "schema": {
@@ -29451,6 +29714,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -29463,16 +29736,6 @@
           },
           "403": {
             "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR / REVIEW_SENSITIVE_CONTENT",
             "content": {
               "application/json": {
                 "schema": {
@@ -29561,6 +29824,16 @@
               }
             }
           },
+          "400": {
+            "description": "VALIDATION_ERROR",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
           "401": {
             "description": "UNAUTHENTICATED / SESSION_REVOKED",
             "content": {
@@ -29573,16 +29846,6 @@
           },
           "403": {
             "description": "MFA_REQUIRED / PERMISSION_DENIED / FORBIDDEN",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorEnvelope"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "VALIDATION_ERROR",
             "content": {
               "application/json": {
                 "schema": {
@@ -29709,6 +29972,251 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/users/{id}/sessions/{sessionId}/network": {
+      "get": {
+        "tags": [
+          "Governance v1"
+        ],
+        "operationId": "gv_get_api_admin_users_id_sessions_sessionId_network",
+        "summary": "/api/admin/users/{id}/sessions/{sessionId}/network",
+        "description": "按需读取单条登录会话的加密网络快照（首次登录与最近续签）。权限：users.read + users.network.read，且必须通过管理员 MFA；每次查看在同事务内写入 AdminLog（user.session.network.viewed），审计失败不返回明文；响应强制 Cache-Control: private, no-store。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permissions": [
+          "users.read",
+          "users.network.read"
+        ],
+        "x-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "敏感网络明细禁止任何缓存",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              },
+              "Pragma": {
+                "description": "HTTP/1.0 兼容禁缓存头",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-cache"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVSessionNetworkDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "输入错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或会话撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PERMISSION_DENIED / MFA_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/users/{id}/security-events/{eventId}/network": {
+      "get": {
+        "tags": [
+          "Governance v1"
+        ],
+        "operationId": "gv_get_api_admin_users_id_security_events_eventId_network",
+        "summary": "/api/admin/users/{id}/security-events/{eventId}/network",
+        "description": "按需读取单条安全事件的加密请求网络快照。权限：users.read + audit.details.read + users.network.read，且必须通过管理员 MFA；每次查看在同事务内写入 AdminLog（user.security_event.network.viewed），审计失败不返回明文；响应强制 Cache-Control: private, no-store。",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-permissions": [
+          "users.read",
+          "audit.details.read",
+          "users.network.read"
+        ],
+        "x-implementation-status": "implemented",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "eventId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "description": "敏感网络明细禁止任何缓存",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "private, no-store"
+                  ]
+                }
+              },
+              "Pragma": {
+                "description": "HTTP/1.0 兼容禁缓存头",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "no-cache"
+                  ]
+                }
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVSecurityEventNetworkDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "输入错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或会话撤销",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "PERMISSION_DENIED / MFA_REQUIRED",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "资源不存在",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "依赖不可用",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GVError"
                 }
               }
             }

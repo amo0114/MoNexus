@@ -669,3 +669,68 @@ it('requires MFA and enforces catalog permissions for the whole review governanc
   await api.post(moderation).set(reviewer.auth).send(input).expect(200)
   expect((await api.post(resolution).set(reviewer.auth).send(reportInput).expect(409)).body.error.code).toBe('STATE_CONFLICT')
 })
+
+it('validates non-empty sessions, security-events, network detail routes, and synthetic network fixtures against governance-v1 1.1.0 OpenAPI', async () => {
+  const { resetAuthNetworkRuntimeConfigForTests, setAuthNetworkRuntimeConfigForTests } = await import('../config/index.js')
+  setAuthNetworkRuntimeConfigForTests({
+    enabled: true,
+    activeKeyVersion: 1,
+    keysByVersion: new Map([[1, Buffer.alloc(32, 0x61)]]),
+    retentionDays: 30,
+    trustedEdgeGeoEnabled: false,
+  })
+  try {
+    const a = await admin()
+    const { user } = await createTestUser('gov-network-contract@test.local', 'Pass#2026-net')
+    const userLogin = await loginAs(user.email, 'Pass#2026-net')
+    const sessionRow = await prisma.refreshToken.findFirstOrThrow({ where: { userId: user.id, revoked: false } })
+    const eventRow = await prisma.securityEvent.create({
+      data: {
+        userId: user.id,
+        type: 'session_replay_detected',
+        sessionId: sessionRow.sessionId,
+        deviceHint: 'Chrome · macOS',
+        detailSafe: { action: 'revoke_all_user_sessions', revokedCount: 1 },
+      },
+    })
+
+    const sessionsRes = await api
+      .get(`/api/admin/users/${user.id}/sessions`)
+      .set(authHeader(a.accessToken))
+      .expect(200)
+    expect(sessionsRes.body.items.length).toBeGreaterThanOrEqual(1)
+    contract('GVSessionPage', sessionsRes.body)
+
+    const eventsRes = await api
+      .get(`/api/admin/users/${user.id}/security-events`)
+      .set(authHeader(a.accessToken))
+      .expect(200)
+    expect(eventsRes.body.items.length).toBeGreaterThanOrEqual(1)
+    contract('GVSecurityEventPage', eventsRes.body)
+
+    const sessionNetRes = await api
+      .get(`/api/admin/users/${user.id}/sessions/${sessionRow.sessionId}/network`)
+      .set(authHeader(a.accessToken))
+      .expect(200)
+    contract('GVSessionNetworkDetail', sessionNetRes.body)
+
+    const eventNetRes = await api
+      .get(`/api/admin/users/${user.id}/security-events/${eventRow.id}/network`)
+      .set(authHeader(a.accessToken))
+      .expect(200)
+    contract('GVSecurityEventNetworkDetail', eventNetRes.body)
+
+    // Verify published synthetic fixtures match their declared OpenAPI schemas.
+    for (const fixtureFile of [
+      'session-network-detail.json',
+      'session-network-unavailable.json',
+      'security-event-network-detail.json',
+    ]) {
+      const fixture = JSON.parse(readFileSync(`../docs/api/governance-v1/${fixtureFile}`, 'utf8'))
+      contract(fixture.schema, fixture.response)
+    }
+    expect(userLogin.accessToken).toBeTruthy()
+  } finally {
+    resetAuthNetworkRuntimeConfigForTests()
+  }
+})

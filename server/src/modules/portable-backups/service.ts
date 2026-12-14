@@ -6,6 +6,8 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import { Readable } from 'node:stream'
+import { pipeline } from 'node:stream/promises'
 import { config } from '../../config/index.js'
 import { badRequest, conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
@@ -228,6 +230,7 @@ export async function importPortableBackup(
     if (manifest.formatVersion !== 3) await rebindRestoredVideos([])
     const rewrittenProductImages = await rewriteRestoredProductImageUrls(restoredObjectUrls)
     await prisma.$transaction([
+      prisma.authNetworkSnapshot.deleteMany(),
       prisma.refreshToken.deleteMany(),
       prisma.authChallenge.deleteMany(),
       prisma.passwordResetToken.deleteMany(),
@@ -387,12 +390,14 @@ export async function dumpDatabase(destination: string, snapshot?: string) {
     '--no-privileges',
     '--exclude-table-data=public."RefreshToken"',
     '--exclude-table-data=public."AuthChallenge"',
+    '--exclude-table-data=public."AuthNetworkSnapshot"',
     '--file', destination,
     '--dbname', url.toString(),
   ], { env })
 }
 
-const EXCLUDED_RESTORE_TABLE_DATA_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE DATA\s+public\s+"?(?:RefreshToken|AuthChallenge)"?(?:\s|$)/i
+const EXCLUDED_RESTORE_TABLE_DATA_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE DATA\s+public\s+"?(?:RefreshToken|AuthChallenge|AuthNetworkSnapshot)"?(?:\s|$)/i
+const AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?AuthNetworkSnapshot"?(?:\s|$)/im
 
 /**
  * Removes `TABLE DATA` entries for ephemeral authentication tables from a
@@ -408,20 +413,77 @@ export function filterRestoreTocList(toc: string): string {
     .join('\n')
 }
 
-export async function restoreDatabase(source: string, videoObjects?: VideoBackupObject[]) {
-  const { url, env } = databaseProcessOptions()
+export function archiveIncludesAuthNetworkSnapshotTable(toc: string): boolean {
+  return AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN.test(toc)
+}
+
+export async function writeCombinedRestoreSql(
+  destination: string,
+  prefix: string,
+  bodySqlFile: string,
+  suffix: string,
+  io?: {
+    createReadStream?: (filePath: string) => NodeJS.ReadableStream
+    createWriteStream?: (filePath: string, options: { mode: number }) => NodeJS.WritableStream
+  },
+): Promise<void> {
+  const makeReadStream = io?.createReadStream ?? ((filePath: string) => fs.createReadStream(filePath))
+  const makeWriteStream = io?.createWriteStream ?? ((filePath: string, options: { mode: number }) => fs.createWriteStream(filePath, options))
+
+  async function* combinedChunks(): AsyncGenerator<Buffer | string> {
+    if (prefix) {
+      yield Buffer.from(prefix, 'utf8')
+    }
+    const bodyStream = makeReadStream(bodySqlFile)
+    for await (const chunk of bodyStream) {
+      yield typeof chunk === 'string' || Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
+    }
+    if (suffix) {
+      yield Buffer.from(suffix, 'utf8')
+    }
+  }
+
+  // Single pipeline owns the entire destination stream lifecycle from open
+  // through final flush, ensuring async open/write errors (e.g. ENOSPC,
+  // EACCES, ENOENT) reject the promise instead of crashing Node with an
+  // unhandled 'error' event.
+  await pipeline(
+    Readable.from(combinedChunks(), { objectMode: false }),
+    makeWriteStream(destination, { mode: 0o600 }),
+  )
+}
+
+export async function restoreDatabase(
+  source: string,
+  videoObjects?: VideoBackupObject[],
+  options?: { databaseUrl?: string },
+) {
+  const { url, env } = databaseProcessOptions(options?.databaseUrl)
   const rawToc = await runProgram('pg_restore', ['--list', source], { env })
   const filteredTocPath = path.join(path.dirname(source), 'restore.list')
   await fsp.writeFile(filteredTocPath, filterRestoreTocList(rawToc), { mode: 0o600 })
 
-  if (videoObjects !== undefined) {
+  // Pre-migration archives do not include AuthNetworkSnapshot in their TOC,
+  // while a newer target database already has AuthNetworkSnapshot with foreign
+  // keys to User and SecurityEvent. Dropping the target-only table inside the
+  // same `--single-transaction` before pg_restore's `--clean` drops parent
+  // tables prevents FK dependency failures while preserving atomic rollback on
+  // any restore error; subsequent `runDatabaseMigrations()` recreates the table.
+  const legacyArchiveOmitsAuthNetworkSnapshot = !archiveIncludesAuthNetworkSnapshotTable(rawToc)
+
+  if (videoObjects !== undefined || legacyArchiveOmitsAuthNetworkSnapshot) {
+    const bodySqlFile = path.join(path.dirname(source), 'restore.body.sql')
     const sqlFile = path.join(path.dirname(source), 'restore.sql')
     await runProgram(
       'pg_restore',
-      ['--clean', '--if-exists', '--no-owner', '--no-privileges', '--use-list', filteredTocPath, '--file', sqlFile, source],
+      ['--clean', '--if-exists', '--no-owner', '--no-privileges', '--use-list', filteredTocPath, '--file', bodySqlFile, source],
       { env },
     )
-    await fsp.appendFile(sqlFile, videoRestoreSql(videoObjects))
+    const prefix = legacyArchiveOmitsAuthNetworkSnapshot
+      ? 'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n'
+      : ''
+    const suffix = videoObjects !== undefined ? videoRestoreSql(videoObjects) : ''
+    await writeCombinedRestoreSql(sqlFile, prefix, bodySqlFile, suffix)
     await runProgram('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '--dbname', url.toString(), '--file', sqlFile], { env })
     return
   }
@@ -635,8 +697,8 @@ function rewriteStoredObjectUrl(value: string | null, restoredObjectUrls: Map<st
   return key && restoredObjectUrls.get(key) ? restoredObjectUrls.get(key)! : value
 }
 
-function databaseProcessOptions() {
-  const url = new URL(config.databaseUrl)
+function databaseProcessOptions(databaseUrlOverride?: string) {
+  const url = new URL(databaseUrlOverride ?? config.databaseUrl)
   const password = decodeURIComponent(url.password)
   url.password = ''
   url.searchParams.delete('schema')

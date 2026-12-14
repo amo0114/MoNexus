@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fsp from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { Readable, Writable } from 'node:stream'
 import { describe, expect, it } from 'vitest'
 import { prisma } from '../lib/prisma.js'
 import { api, createTestMerchant, createTestProduct, createTestUser } from './helpers.js'
@@ -17,7 +18,13 @@ import {
   scrubLegacyFileGrantUserAgents,
   scrubLegacyRefreshTokenMetadata,
 } from '../modules/auth/sessionRetentionCron.js'
-import { dumpDatabase, filterRestoreTocList } from '../modules/portable-backups/service.js'
+import {
+  archiveIncludesAuthNetworkSnapshotTable,
+  dumpDatabase,
+  filterRestoreTocList,
+  restoreDatabase,
+  writeCombinedRestoreSql,
+} from '../modules/portable-backups/service.js'
 import { runProgram } from '../modules/portable-backups/archive.js'
 import { config } from '../config/index.js'
 
@@ -410,6 +417,22 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
         expiresAt: new Date(Date.now() + 300_000),
       },
     })
+    await prisma.authNetworkSnapshot.create({
+      data: {
+        userId: user.id,
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        securityEventId: null,
+        source: 'session_login',
+        capturedAt: new Date(),
+        expiresAt: new Date(Date.now() + 30 * DAY_MS),
+        ipVersion: 4,
+        ipCorrelationHash: 'a'.repeat(64),
+        ciphertext: Buffer.from('backup-canary-network-snapshot-ciphertext'),
+        nonce: Buffer.alloc(12, 1),
+        authTag: Buffer.alloc(16, 2),
+        keyVersion: 1,
+      },
+    })
 
     const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'monexus-backup-exclude-'))
     const dumpPath = path.join(tmpDir, 'database.dump')
@@ -417,14 +440,16 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
       await dumpDatabase(dumpPath)
       const toc = await runProgram('pg_restore', ['--list', dumpPath])
 
-      // Schema DDL for both tables must remain present so restore creates the tables cleanly.
+      // Schema DDL for all three tables must remain present so restore creates them cleanly.
       expect(toc).toMatch(/TABLE public RefreshToken/)
       expect(toc).toMatch(/TABLE public AuthChallenge/)
+      expect(toc).toMatch(/TABLE public AuthNetworkSnapshot/)
       // Business data like User must still be exported.
       expect(toc).toMatch(/TABLE DATA public User/)
-      // Ephemeral auth credentials must NOT have TABLE DATA entries in the dump.
+      // Ephemeral auth credentials and raw network snapshots must NOT have TABLE DATA entries in the dump.
       expect(toc).not.toMatch(/TABLE DATA public RefreshToken/)
       expect(toc).not.toMatch(/TABLE DATA public AuthChallenge/)
+      expect(toc).not.toMatch(/TABLE DATA public AuthNetworkSnapshot/)
 
       // Also verify legacy-dump restore filtering (`pg_restore --use-list`): take
       // an UNFILTERED dump (simulating a pre-upgrade backup that still holds
@@ -447,13 +472,16 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
       const legacyToc = await runProgram('pg_restore', ['--list', legacyDumpPath], { env: pgEnv })
       expect(legacyToc).toMatch(/TABLE DATA public RefreshToken/)
       expect(legacyToc).toMatch(/TABLE DATA public AuthChallenge/)
+      expect(legacyToc).toMatch(/TABLE DATA public AuthNetworkSnapshot/)
 
       const filteredToc = filterRestoreTocList(legacyToc)
       expect(filteredToc).toMatch(/TABLE public RefreshToken/)
       expect(filteredToc).toMatch(/TABLE public AuthChallenge/)
+      expect(filteredToc).toMatch(/TABLE public AuthNetworkSnapshot/)
       expect(filteredToc).toMatch(/TABLE DATA public User/)
       expect(filteredToc).not.toMatch(/TABLE DATA public RefreshToken/)
       expect(filteredToc).not.toMatch(/TABLE DATA public AuthChallenge/)
+      expect(filteredToc).not.toMatch(/TABLE DATA public AuthNetworkSnapshot/)
 
       const listPath = path.join(tmpDir, 'restore.list')
       const sqlPath = path.join(tmpDir, 'restore.sql')
@@ -470,11 +498,261 @@ describe('session retention, legacy PII scrub, and portable backup exclusion', (
       const restoreSql = await fsp.readFile(sqlPath, 'utf8')
       expect(restoreSql).toMatch(/CREATE TABLE public\."RefreshToken"/)
       expect(restoreSql).toMatch(/CREATE TABLE public\."AuthChallenge"/)
+      expect(restoreSql).toMatch(/CREATE TABLE public\."AuthNetworkSnapshot"/)
       expect(restoreSql).toMatch(/COPY public\."User"/)
       expect(restoreSql).not.toMatch(/COPY public\."RefreshToken"/)
       expect(restoreSql).not.toMatch(/COPY public\."AuthChallenge"/)
+      expect(restoreSql).not.toMatch(/COPY public\."AuthNetworkSnapshot"/)
       expect(restoreSql).not.toContain('backup-canary-secret-ciphertext')
+      expect(restoreSql).not.toContain('backup-canary-network-snapshot-ciphertext')
     } finally {
+      await fsp.rm(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it('restores a genuine pre-migration archive (lacking AuthNetworkSnapshot) onto an upgraded target DB across both restore paths and rolls back atomically on error', async () => {
+    const suffix = crypto.randomBytes(4).toString('hex')
+    const srcDb = `monexus_test_leg_src_${suffix}`
+    const dstDb = `monexus_test_leg_dst_${suffix}`
+    const baseUrl = new URL(config.databaseUrl)
+    const password = decodeURIComponent(baseUrl.password)
+    const pgEnv = { ...process.env, ...(password ? { PGPASSWORD: password } : {}) }
+
+    const makeDbUrl = (dbName: string, keepPassword = true) => {
+      const u = new URL(config.databaseUrl)
+      u.pathname = `/${dbName}`
+      u.searchParams.delete('schema')
+      if (!keepPassword) u.password = ''
+      return u.toString()
+    }
+    const adminUrlNoPass = makeDbUrl('postgres', false)
+    const srcUrl = makeDbUrl(srcDb, true)
+    const srcUrlNoPass = makeDbUrl(srcDb, false)
+    const dstUrl = makeDbUrl(dstDb, true)
+    const dstUrlNoPass = makeDbUrl(dstDb, false)
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'monexus-legacy-restore-'))
+
+    const psqlScalar = async (dbUrlNoPass: string, sql: string) =>
+      (await runProgram('psql', ['-X', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '--dbname', dbUrlNoPass, '-c', sql], { env: pgEnv })).trim()
+
+    try {
+      await runProgram('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', adminUrlNoPass, '-c', `CREATE DATABASE "${srcDb}"`], { env: pgEnv })
+      await runProgram('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', adminUrlNoPass, '-c', `CREATE DATABASE "${dstDb}"`], { env: pgEnv })
+
+      // Clone the current schema + _prisma_migrations from the migrated test DB (fast, ~0.5s)
+      // into both scratch DBs, then roll srcDb back to the exact pre-migration state
+      // (no AuthNetworkSnapshot table, no 20261213090000_auth_network_snapshot in _prisma_migrations).
+      const baseSchemaSql = path.join(tmpDir, 'base-schema.sql')
+      const baseMigrationsSql = path.join(tmpDir, 'base-migrations.sql')
+      const testDbUrlNoPass = makeDbUrl(baseUrl.pathname.replace(/^\//, ''), false)
+      await runProgram('pg_dump', ['--schema-only', '--no-owner', '--no-privileges', '--file', baseSchemaSql, '--dbname', testDbUrlNoPass], { env: pgEnv })
+      await runProgram('pg_dump', ['--data-only', '--no-owner', '--no-privileges', '--table=public."_prisma_migrations"', '--file', baseMigrationsSql, '--dbname', testDbUrlNoPass], { env: pgEnv })
+
+      for (const dbUrlNoPass of [srcUrlNoPass, dstUrlNoPass]) {
+        await runProgram('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', dbUrlNoPass, '--file', baseSchemaSql], { env: pgEnv })
+        await runProgram('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', dbUrlNoPass, '--file', baseMigrationsSql], { env: pgEnv })
+      }
+      const migrateEnv = (url: string) => ({ ...process.env, DATABASE_URL: url })
+
+      await runProgram(
+        'psql',
+        [
+          '-X', '-v', 'ON_ERROR_STOP=1', '--dbname', srcUrlNoPass, '-c',
+          `DROP TABLE public."AuthNetworkSnapshot";
+           DELETE FROM public."_prisma_migrations" WHERE migration_name = '20261213090000_auth_network_snapshot';
+           INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
+           VALUES ('legacy-upgrade@test.local', 'hash-placeholder', 'LegacyUser', 'user', 'active', NOW(), NOW());
+           INSERT INTO public."SecurityEvent" ("userId", type, "createdAt")
+           SELECT id, 'session_revoked', NOW() FROM public."User" WHERE email = 'legacy-upgrade@test.local';
+           INSERT INTO public."RefreshToken" ("userId", "tokenHash", "expiresAt", "lastUsedAt", "sessionStartedAt")
+           SELECT id, 'legacy-rt-hash-should-be-excluded', NOW() + interval '1 day', NOW(), NOW()
+           FROM public."User" WHERE email = 'legacy-upgrade@test.local';
+           INSERT INTO public."AuthChallenge" (id, "userId", purpose, "secretEncrypted", "expiresAt")
+           SELECT '22222222-2222-4222-8222-222222222222', id, 'admin_enroll', 'legacy-challenge-should-be-excluded', NOW() + interval '5 minutes'
+           FROM public."User" WHERE email = 'legacy-upgrade@test.local';`,
+        ],
+        { env: pgEnv },
+      )
+
+      const preMigrationDump = path.join(tmpDir, 'pre-migration.dump')
+      await runProgram(
+        'pg_dump',
+        ['--format=custom', '--no-owner', '--no-privileges', '--file', preMigrationDump, '--dbname', srcUrlNoPass],
+        { env: pgEnv },
+      )
+      const preToc = await runProgram('pg_restore', ['--list', preMigrationDump], { env: pgEnv })
+      expect(archiveIncludesAuthNetworkSnapshotTable(preToc)).toBe(false)
+      expect(preToc).toMatch(/TABLE DATA public RefreshToken/)
+      expect(preToc).toMatch(/TABLE DATA public AuthChallenge/)
+
+      // Path 1: direct restore (`videoObjects = undefined`) onto upgraded target DB containing AuthNetworkSnapshot FKs.
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."AuthNetworkSnapshot"') IS NOT NULL`)).toBe('t')
+      await restoreDatabase(preMigrationDump, undefined, { databaseUrl: dstUrl })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT email FROM public."User" WHERE email = 'legacy-upgrade@test.local'`)).toBe('legacy-upgrade@test.local')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT COUNT(*) FROM public."SecurityEvent"`)).toBe('1')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT COUNT(*) FROM public."RefreshToken"`)).toBe('0')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT COUNT(*) FROM public."AuthChallenge"`)).toBe('0')
+
+      // Post-restore prisma migrate deploy recreates AuthNetworkSnapshot cleanly with its constraints.
+      await runProgram('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: migrateEnv(dstUrl) })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."AuthNetworkSnapshot"') IS NOT NULL`)).toBe('t')
+
+      // Path 2: v3 SQL restore (`videoObjects = []`) onto upgraded target DB containing AuthNetworkSnapshot FKs.
+      await restoreDatabase(preMigrationDump, [], { databaseUrl: dstUrl })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT email FROM public."User" WHERE email = 'legacy-upgrade@test.local'`)).toBe('legacy-upgrade@test.local')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT COUNT(*) FROM public."RefreshToken"`)).toBe('0')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT COUNT(*) FROM public."AuthChallenge"`)).toBe('0')
+      await runProgram('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: migrateEnv(dstUrl) })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."AuthNetworkSnapshot"') IS NOT NULL`)).toBe('t')
+
+      // Atomic rollback: if legacy restore fails mid-transaction (mismatched v3 video manifest),
+      // AuthNetworkSnapshot and its existing canary row in the target DB must survive intact.
+      await runProgram(
+        'psql',
+        [
+          '-X', '-v', 'ON_ERROR_STOP=1', '--dbname', dstUrlNoPass, '-c',
+          `INSERT INTO public."AuthNetworkSnapshot" ("userId", "sessionId", source, "capturedAt", "expiresAt", "ipVersion", ciphertext, nonce, "authTag", "keyVersion")
+           SELECT id, '11111111-1111-4111-8111-111111111111'::uuid, 'session_login', NOW(), NOW() + interval '30 days', 4, E'\\\\x01', E'\\\\x0102030405060708090a0b0c', E'\\\\x0102030405060708090a0b0c0d0e0f10', 1
+           FROM public."User" WHERE email = 'legacy-upgrade@test.local';`,
+        ],
+        { env: pgEnv },
+      )
+      await expect(
+        restoreDatabase(
+          preMigrationDump,
+          [
+            {
+              storedObjectId: 999999,
+              key: 'product-videos/v1/11111111-1111-4111-8111-111111111111/video.mp4',
+              archivePath: `video-objects/${'a'.repeat(64)}`,
+              mimeType: 'video/mp4',
+              size: 123,
+              sha256: 'b'.repeat(64),
+            },
+          ],
+          { databaseUrl: dstUrl },
+        ),
+      ).rejects.toThrow()
+      expect(await psqlScalar(dstUrlNoPass, `SELECT COUNT(*) FROM public."AuthNetworkSnapshot"`)).toBe('1')
+    } finally {
+      await runProgram('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${srcDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
+      await runProgram('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${dstDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
+      await fsp.rm(tmpDir, { recursive: true, force: true })
+    }
+  }, 120_000)
+
+  it('rejects cleanly without unhandled stream errors when combined restore SQL output fails on open, prefix, or body writes', async () => {
+    const tmpDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'monexus-sql-stream-'))
+    const bodyFile = path.join(tmpDir, 'restore.body.sql')
+    const outFile = path.join(tmpDir, 'restore.sql')
+    const uncaught: Error[] = []
+    const onUncaught = (err: Error) => {
+      uncaught.push(err)
+    }
+    process.on('uncaughtException', onUncaught)
+
+    try {
+      await fsp.writeFile(bodyFile, '-- body line 1\nSELECT 1;\n', 'utf8')
+
+      // Success path preserves exact prefix + body + suffix byte ordering.
+      await writeCombinedRestoreSql(
+        outFile,
+        'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+        bodyFile,
+        '\n-- video suffix\n',
+      )
+      expect(await fsp.readFile(outFile, 'utf8')).toBe(
+        'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n-- body line 1\nSELECT 1;\n\n-- video suffix\n',
+      )
+
+      // 1) Async write-stream open failure (e.g. ENOSPC / EACCES) must reject without crashing Node.
+      await expect(
+        writeCombinedRestoreSql(
+          outFile,
+          'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+          bodyFile,
+          '-- suffix\n',
+          {
+            createWriteStream: () => {
+              const failingOpen = new Writable({
+                write(_chunk, _enc, cb) {
+                  cb()
+                },
+              })
+              process.nextTick(() => {
+                const err = Object.assign(new Error('No space left on device'), { code: 'ENOSPC' })
+                failingOpen.destroy(err)
+              })
+              return failingOpen
+            },
+          },
+        ),
+      ).rejects.toThrow(/No space left on device/)
+
+      // 2) First-chunk (prefix) write failure must reject cleanly.
+      await expect(
+        writeCombinedRestoreSql(
+          outFile,
+          'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+          bodyFile,
+          '-- suffix\n',
+          {
+            createWriteStream: () =>
+              new Writable({
+                write(_chunk, _enc, cb) {
+                  cb(Object.assign(new Error('Prefix write ENOSPC'), { code: 'ENOSPC' }))
+                },
+              }),
+          },
+        ),
+      ).rejects.toThrow(/Prefix write ENOSPC/)
+
+      // 3) Body-chunk write failure after prefix succeeds must reject cleanly and close the body reader.
+      let bodyStreamClosed = false
+      let writeCount = 0
+      await expect(
+        writeCombinedRestoreSql(
+          outFile,
+          'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+          bodyFile,
+          '-- suffix\n',
+          {
+            createReadStream: () => {
+              const r = Readable.from([Buffer.from('body-chunk-1\n'), Buffer.from('body-chunk-2\n')])
+              r.on('close', () => {
+                bodyStreamClosed = true
+              })
+              return r
+            },
+            createWriteStream: () =>
+              new Writable({
+                write(_chunk, _enc, cb) {
+                  writeCount += 1
+                  if (writeCount >= 2) {
+                    cb(Object.assign(new Error('Body write ENOSPC'), { code: 'ENOSPC' }))
+                    return
+                  }
+                  cb()
+                },
+              }),
+          },
+        ),
+      ).rejects.toThrow(/Body write ENOSPC/)
+      expect(bodyStreamClosed).toBe(true)
+
+      // 4) Real filesystem open failure (non-existent parent directory) must reject cleanly.
+      await expect(
+        writeCombinedRestoreSql(
+          path.join(tmpDir, 'does-not-exist', 'restore.sql'),
+          'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n',
+          bodyFile,
+          '',
+        ),
+      ).rejects.toThrow(/ENOENT/)
+
+      expect(uncaught).toEqual([])
+    } finally {
+      process.off('uncaughtException', onUncaught)
       await fsp.rm(tmpDir, { recursive: true, force: true })
     }
   })

@@ -1,9 +1,11 @@
 import crypto from 'node:crypto'
 import type { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
+import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
 import { normalizeClientIp } from '../../lib/clientIp.js'
 import { parseDeviceHint } from '../../lib/deviceHint.js'
 import { prisma } from '../../lib/prisma.js'
+import { recordSecurityEventNetworkSnapshot } from './networkSnapshot.js'
 
 /**
  * SecurityEvent is an intentionally closed audit vocabulary. Keeping this
@@ -92,9 +94,17 @@ export type RecordSecurityEventInput<T extends SecurityEventType = SecurityEvent
   /** Raw user-agent; it is reduced to a fixed browser/platform hint. */
   userAgent?: string | null
   detail?: SecurityEventDetails[T] | null
+  /** Optional user-originated request network metadata for gated encrypted snapshots. */
+  network?: NetworkRequestMetadata | null
+  /** Optional explicit UTC capture timestamp for the encrypted network snapshot. */
+  capturedAt?: Date
+  /** Allows replay revocation to write its optional network snapshot post-commit. */
+  skipNetworkSnapshot?: boolean
 }
 
-export type SecurityEventWriter = Pick<typeof prisma, 'securityEvent'>
+export type SecurityEventWriter = Pick<typeof prisma, 'securityEvent'> & {
+  authNetworkSnapshot?: typeof prisma.authNetworkSnapshot
+}
 
 const SECURITY_EVENT_TYPE_SET = new Set<string>(SECURITY_EVENT_TYPES)
 const MFA_VERIFICATION_METHOD_SET = new Set<string>(MFA_VERIFICATION_METHODS)
@@ -269,10 +279,36 @@ export function serializeSecurityEvent<T extends SecurityEventType>(
 /**
  * Persist a closed-vocabulary security audit event. Pass a Prisma transaction
  * client when the event must be atomic with an MFA or session-state change.
+ * When user-originated `network` metadata is supplied (and snapshot capture is
+ * enabled), also writes an encrypted `security_event` network snapshot bound
+ * to the created SecurityEvent ID.
  */
 export async function recordSecurityEvent<T extends SecurityEventType>(
   input: RecordSecurityEventInput<T>,
   client: SecurityEventWriter = prisma,
 ) {
-  return client.securityEvent.create({ data: serializeSecurityEvent(input) })
+  // Capture an explicit UTC timestamp in Node rather than inheriting
+  // `SecurityEvent.createdAt` (which comes from PostgreSQL `TIMESTAMP(3)`
+  // `DEFAULT CURRENT_TIMESTAMP` and can be skewed on non-UTC DB sessions).
+  const capturedAt = input.capturedAt ?? new Date()
+  const created = await client.securityEvent.create({ data: serializeSecurityEvent(input) })
+  if (
+    input.network
+    && !input.skipNetworkSnapshot
+    && typeof input.userId === 'number'
+    && Number.isSafeInteger(input.userId)
+    && created?.id
+    && client.authNetworkSnapshot
+  ) {
+    await recordSecurityEventNetworkSnapshot(
+      { authNetworkSnapshot: client.authNetworkSnapshot },
+      {
+        userId: input.userId,
+        securityEventId: created.id,
+        network: input.network,
+        now: capturedAt,
+      },
+    )
+  }
+  return created
 }

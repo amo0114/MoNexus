@@ -1,0 +1,42 @@
+{
+  "contractVersion": "governance-v1",
+  "synthetic": true,
+  "method": "GET",
+  "path": "/api/admin/users/42/sessions/11111111-1111-4111-8111-111111111111/network",
+  "status": 200,
+  "schema": "GVSessionNetworkDetail",
+  "response": {
+    "sessionId": "11111111-1111-4111-8111-111111111111",
+    "login": {
+      "capturedAt": "2026-12-13T01:12:00.000Z",
+      "expiresAt": "2027-01-12T01:12:00.000Z",
+      "ip": "203.0.113.42",
+      "ipVersion": 4,
+      "ipv6Prefix56": null,
+      "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+      "userAgentTruncated": false,
+      "countryCode": "SG",
+      "region": "Central Singapore",
+      "city": "Singapore",
+      "asn": 13335,
+      "asOrganization": "Example Transit Network",
+      "geoSource": "trusted_edge"
+    },
+    "latest": {
+      "capturedAt": "2026-12-13T02:42:00.000Z",
+      "expiresAt": "2027-01-12T02:42:00.000Z",
+      "ip": "2001:db8:abcd:12::1",
+      "ipVersion": 6,
+      "ipv6Prefix56": "2001:db8:abcd::/56",
+      "userAgent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15",
+      "userAgentTruncated": false,
+      "countryCode": null,
+      "region": null,
+      "city": null,
+      "asn": null,
+      "asOrganization": null,
+      "geoSource": null
+    },
+    "availability": "available"
+  }
+}

@@ -28,7 +28,9 @@ import type {
   GVRefundReviewInput,
   GVRefundReviewResult,
   GVSecurityEvent,
+  GVSecurityEventNetworkDetail,
   GVSession,
+  GVSessionNetworkDetail,
   GVUserDetail,
   GVUserList,
   GVUserListQuery,
@@ -51,8 +53,11 @@ function withKey(idempotencyKey: string) {
   return { headers: { 'Idempotency-Key': idempotencyKey } }
 }
 
-export async function getAdminCapabilities(): Promise<GVCapabilities> {
-  const { data } = await api.get<GVCapabilities>('/admin/capabilities')
+export async function getAdminCapabilities(options?: {
+  signal?: GenericAbortSignal
+  skipAuthRefresh?: boolean
+}): Promise<GVCapabilities> {
+  const { data } = await api.get<GVCapabilities>('/admin/capabilities', options)
   return data
 }
 
@@ -136,6 +141,30 @@ export const listUserSecurityEvents = (userId: number, q: CursorQuery) =>
   getUserSection<GVSecurityEvent>(userId, 'security-events', q)
 export const listUserAudit = (userId: number, q: CursorQuery) => getUserSection<GVAuditSummary>(userId, 'audit', q)
 export const listUserBans = (userId: number, q: CursorQuery) => getUserSection<GVBan>(userId, 'bans', q)
+
+export async function getAdminUserSessionNetwork(
+  userId: number,
+  sessionId: string,
+  signal?: GenericAbortSignal,
+): Promise<GVSessionNetworkDetail> {
+  const { data } = await api.get<GVSessionNetworkDetail>(
+    `/admin/users/${userId}/sessions/${encodeURIComponent(sessionId)}/network`,
+    { signal, skipAuthRefresh: true },
+  )
+  return data
+}
+
+export async function getAdminUserSecurityEventNetwork(
+  userId: number,
+  eventId: number,
+  signal?: GenericAbortSignal,
+): Promise<GVSecurityEventNetworkDetail> {
+  const { data } = await api.get<GVSecurityEventNetworkDetail>(
+    `/admin/users/${userId}/security-events/${eventId}/network`,
+    { signal, skipAuthRefresh: true },
+  )
+  return data
+}
 
 export async function createUserBan(userId: number, input: GVBanInput, idempotencyKey: string): Promise<GVBan> {
   const { data } = await api.post<GVBan>(`/admin/users/${userId}/bans`, input, withKey(idempotencyKey))

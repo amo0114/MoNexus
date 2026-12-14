@@ -8,6 +8,7 @@ import {
 import { buildAuthUser, generateAccessToken, hashRefreshToken, createStoredRefreshToken } from './sessionIssuance.js'
 import bcrypt from 'bcryptjs'
 import { config } from '../../config/index.js'
+import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
 import { prisma } from '../../lib/prisma.js'
 import { badRequest, conflict, notFound, registrationDisabled } from '../../lib/httpError.js'
 import { consumeRegistrationAttempt, consumeRegistrationProviderPreflight } from './abusePolicy.js'
@@ -141,6 +142,7 @@ export async function registerUser(
   agreements?: Record<string, string>,
   nickname?: string,
   existingRefreshToken?: string,
+  network?: NetworkRequestMetadata | null,
 ) {
   // REG-03：必须是第一步——查重、bcrypt、建号事务都在其后，关闭态下不会
   // 产生任何可观测副作用（连"该邮箱已注册"这种探测口子也不给）。
@@ -257,7 +259,7 @@ export async function registerUser(
       userId: currentUser.id,
       tokenHash: existingRefreshToken ? hashRefreshToken(existingRefreshToken) : null,
       now,
-      metadata: { ip, userAgent },
+      metadata: { ip, userAgent, network },
     })
     const session = await createStoredRefreshToken(
       currentUser.id,
@@ -268,6 +270,7 @@ export async function registerUser(
       undefined,
       currentUser.role,
       now,
+      network,
     )
     return { user: currentUser, session }
   })

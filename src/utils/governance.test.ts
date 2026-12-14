@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { IntentKey, classifyGovernanceError, formatOrderRef, refundStatusLabel, shanghaiDayStart } from './governance'
+import {
+  IntentKey,
+  classifyGovernanceError,
+  formatOrderRef,
+  refundStatusLabel,
+  securityEventSummary,
+  sessionRevokeReasonLabel,
+  sessionStatusLabel,
+  shanghaiDayStart,
+} from './governance'
 import { conflictError, forbiddenError, httpError, networkError } from '../test/governanceFixtures'
 
 describe('IntentKey', () => {
@@ -43,5 +52,36 @@ describe('display helpers', () => {
   it('never labels a resumed (points_held) refund as cash returned', () => {
     expect(refundStatusLabel('points_held').label).not.toContain('已退')
     expect(refundStatusLabel('succeeded').label).toBe('现金已退回')
+  })
+
+  it('maps session statuses, revoke reasons, and security events to controlled Chinese labels', () => {
+    expect(sessionStatusLabel('active')).toEqual({ label: '有效', tone: 'success' })
+    expect(sessionStatusLabel('expired')).toEqual({ label: '已过期', tone: 'neutral' })
+    expect(sessionStatusLabel('revoked')).toEqual({ label: '已撤销', tone: 'neutral' })
+
+    expect(sessionRevokeReasonLabel('logout')).toBe('主动退出')
+    expect(sessionRevokeReasonLabel('refresh_replay')).toBe('检测到续签凭据重放')
+    expect(sessionRevokeReasonLabel('login_replaced')).toBe('同账号重新登录')
+    expect(sessionRevokeReasonLabel('mfa_break_glass_reset')).toBe('管理员紧急验证重置')
+    expect(sessionRevokeReasonLabel('unknown_legacy_code')).toBe('历史原因未知')
+    expect(sessionRevokeReasonLabel(null)).toBe('历史原因未知')
+
+    const replayText = securityEventSummary({
+      type: 'session_replay_detected',
+      reason: null,
+      revokedCount: 4,
+      method: null,
+    })
+    expect(replayText).toBe('检测到续签凭据重放，已撤销 4 个会话')
+    expect(replayText).not.toContain('确认账号被盗')
+
+    expect(
+      securityEventSummary({
+        type: 'mfa_login_failed',
+        reason: 'invalid_code',
+        revokedCount: null,
+        method: 'totp',
+      }),
+    ).toBe('两步验证登录失败（动态验证码） · 验证码错误')
   })
 })

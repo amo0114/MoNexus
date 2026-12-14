@@ -14,7 +14,12 @@ import {
 import { getRefundReview, reviewRefund, reviewInput } from '../recharge/refundReview.js'
 import { merchantApplication, decideMerchant } from '../merchantGovernance/lifecycle.js'
 import { createBan, releaseBan } from '../accountGovernance/service.js'
-import { userDetail, userSection } from './userQueries.js'
+import {
+  getAdminUserSecurityEventNetwork,
+  getAdminUserSessionNetwork,
+  userDetail,
+  userSection,
+} from './userQueries.js'
 import { auditDetail } from './auditDetail.js'
 import { mountTraceRoutes } from '../catalog/traceRoutes.js'
 import {
@@ -130,6 +135,38 @@ for (const action of ['approve', 'reject', 'suspend', 'restore'] as const) {
 router.get(
   '/users/:id',
   handler((r) => userDetail(r.user!.userId, id.parse(r.params.id))),
+)
+router.get(
+  '/users/:id/sessions/:sessionId/network',
+  async (r, s, n) => {
+    s.set({ 'Cache-Control': 'private, no-store', Pragma: 'no-cache' })
+    try {
+      const value = await getAdminUserSessionNetwork(
+        r.user!.userId,
+        id.parse(r.params.id),
+        uuid.parse(r.params.sessionId),
+      )
+      s.status(200).json(value)
+    } catch (err) {
+      n(err)
+    }
+  },
+)
+router.get(
+  '/users/:id/security-events/:eventId/network',
+  async (r, s, n) => {
+    s.set({ 'Cache-Control': 'private, no-store', Pragma: 'no-cache' })
+    try {
+      const value = await getAdminUserSecurityEventNetwork(
+        r.user!.userId,
+        id.parse(r.params.id),
+        id.parse(r.params.eventId),
+      )
+      s.status(200).json(value)
+    } catch (err) {
+      n(err)
+    }
+  },
 )
 for (const section of [
   'orders',

@@ -1,0 +1,27 @@
+{
+  "contractVersion": "governance-v1",
+  "synthetic": true,
+  "method": "GET",
+  "path": "/api/admin/users/42/security-events/901/network",
+  "status": 200,
+  "schema": "GVSecurityEventNetworkDetail",
+  "response": {
+    "eventId": 901,
+    "network": {
+      "capturedAt": "2026-12-13T03:15:00.000Z",
+      "expiresAt": "2027-01-12T03:15:00.000Z",
+      "ip": "198.51.100.77",
+      "ipVersion": 4,
+      "ipv6Prefix56": null,
+      "userAgent": "SyntheticReplayClient/1.0",
+      "userAgentTruncated": false,
+      "countryCode": "JP",
+      "region": "Tokyo",
+      "city": "Tokyo",
+      "asn": 64496,
+      "asOrganization": "Documentation ISP",
+      "geoSource": "trusted_edge"
+    },
+    "availability": "available"
+  }
+}

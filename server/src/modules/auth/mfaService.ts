@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
 import { prisma } from '../../lib/prisma.js'
 import {
   mfaChallengeInvalid,
@@ -70,6 +71,7 @@ async function recordMfaFactorFailure(input: {
   method: MfaFactorMethod
   ip?: string
   userAgent?: string
+  network?: NetworkRequestMetadata | null
 }): Promise<'verification_failed' | 'too_many_attempts'> {
   const failure = await recordAuthChallengeFailure({
     challengeId: input.challengeId,
@@ -86,6 +88,7 @@ async function recordMfaFactorFailure(input: {
     userId: input.userId,
     ip: input.ip,
     userAgent: input.userAgent,
+    network: input.network,
     detail: {
       method: input.method,
       reason: failure.kind === 'locked' ? 'challenge_attempt_limit' : 'invalid_code',
@@ -188,6 +191,7 @@ export async function confirmAdminMfaEnrollment(input: {
   code: string
   ip?: string
   userAgent?: string
+  network?: NetworkRequestMetadata | null
 }) {
   const pointer = await findMfaChallengeOwner(input.challengeId, 'admin_enroll')
   const maxAgeMs = await getRefreshTokenMaxAgeMs()
@@ -229,6 +233,7 @@ export async function confirmAdminMfaEnrollment(input: {
           method: 'totp',
           ip: input.ip,
           userAgent: input.userAgent,
+          network: input.network,
         }) }
       }
 
@@ -269,7 +274,11 @@ export async function confirmAdminMfaEnrollment(input: {
       })
 
       const recoveryCodes = await replaceMfaRecoveryCodes(user.id, { tx })
-      await revokeAllUserRefreshTokens(user.id, tx, 'mfa_migration', { ip: input.ip, userAgent: input.userAgent })
+      await revokeAllUserRefreshTokens(user.id, tx, 'mfa_migration', {
+        ip: input.ip,
+        userAgent: input.userAgent,
+        network: input.network,
+      })
       await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: now } })
       const session = await createStoredRefreshToken(
         user.id,
@@ -280,6 +289,7 @@ export async function confirmAdminMfaEnrollment(input: {
         undefined,
         user.role,
         now,
+        input.network,
       )
       const enrolled = await tx.user.findUniqueOrThrow({
         where: { id: user.id },
@@ -292,6 +302,7 @@ export async function confirmAdminMfaEnrollment(input: {
         sessionId: session.sessionId,
         ip: input.ip,
         userAgent: input.userAgent,
+        network: input.network,
         detail: { method: 'totp', recoveryCodeCount: recoveryCodes.length },
       }, tx)
       await recordSecurityEvent({
@@ -300,6 +311,7 @@ export async function confirmAdminMfaEnrollment(input: {
         sessionId: session.sessionId,
         ip: input.ip,
         userAgent: input.userAgent,
+        network: input.network,
         detail: { method: 'totp' },
       }, tx)
 
@@ -321,6 +333,7 @@ export async function verifyAdminMfaLogin(input: {
   ip?: string
   userAgent?: string
   existingRefreshToken?: string
+  network?: NetworkRequestMetadata | null
 }) {
   const pointer = await findMfaChallengeOwner(input.challengeId, 'admin_login')
   const maxAgeMs = await getRefreshTokenMaxAgeMs()
@@ -368,6 +381,7 @@ export async function verifyAdminMfaLogin(input: {
           method,
           ip: input.ip,
           userAgent: input.userAgent,
+          network: input.network,
         }) }
       }
 
@@ -387,7 +401,7 @@ export async function verifyAdminMfaLogin(input: {
         userId: user.id,
         tokenHash: input.existingRefreshToken ? hashRefreshToken(input.existingRefreshToken) : null,
         now,
-        metadata: { ip: input.ip, userAgent: input.userAgent },
+        metadata: { ip: input.ip, userAgent: input.userAgent, network: input.network },
       })
       await tx.user.update({ where: { id: user.id }, data: { lastLoginAt: now } })
       const session = await createStoredRefreshToken(
@@ -399,6 +413,7 @@ export async function verifyAdminMfaLogin(input: {
         undefined,
         user.role,
         now,
+        input.network,
       )
       const recoveryCodeRemaining = input.method === 'recovery'
         ? await countUnusedMfaRecoveryCodes(user.id, tx)
@@ -411,6 +426,7 @@ export async function verifyAdminMfaLogin(input: {
           sessionId: session.sessionId,
           ip: input.ip,
           userAgent: input.userAgent,
+          network: input.network,
           detail: { remainingRecoveryCodes: recoveryCodeRemaining },
         }, tx)
       }
@@ -420,6 +436,7 @@ export async function verifyAdminMfaLogin(input: {
         sessionId: session.sessionId,
         ip: input.ip,
         userAgent: input.userAgent,
+        network: input.network,
         detail: { method },
       }, tx)
 

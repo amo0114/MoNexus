@@ -67,6 +67,19 @@ import { supportAdminRoutes } from '../support/routes.js'
 
 const router = Router()
 
+// Sensitive admin network-detail endpoints must emit non-cacheable headers even
+// when authentication, MFA, or route-level authorization rejects the request.
+router.use(
+  [
+    '/users/:id/sessions/:sessionId/network',
+    '/users/:id/security-events/:eventId/network',
+  ],
+  (_req, res, next) => {
+    res.set({ 'Cache-Control': 'private, no-store', Pragma: 'no-cache' })
+    next()
+  },
+)
+
 router.use(authenticate, requireActiveUser, requireAdmin, requireAdminMfa)
 router.use(governanceAdminRoutes)
 router.use('/support-tickets', supportAdminRoutes)

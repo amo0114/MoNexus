@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   classifyClientIp,
   clientIpRateLimitKey,
+  isValidRedactedIpHint,
   normalizeClientIp,
+  normalizeStoredIpHint,
   redactIpHint,
   routeGroupOf,
 } from './clientIp.js'
@@ -121,11 +123,15 @@ describe('redactIpHint', () => {
       'fd00::1',
       'fe80::abcd',
       '0.0.0.0',
+      '0.1.2.3',
       'not-an-ip',
       '',
       null,
     ]) {
-      expect(redactIpHint(ip), String(ip)).toBe('未知 IP')
+      const redacted = redactIpHint(ip)
+      expect(redacted, String(ip)).toBe('未知 IP')
+      expect(isValidRedactedIpHint(redacted), String(ip)).toBe(true)
+      expect(isValidRedactedIpHint(normalizeStoredIpHint(null, ip)), String(ip)).toBe(true)
     }
   })
 })

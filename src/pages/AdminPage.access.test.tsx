@@ -66,6 +66,20 @@ describe('admin tab access map', () => {
     expect(result.current.canEnter('orders')).toBe(true)
     expect(result.current.can('orders', 'detail')).toBe(false)
     expect(result.current.canEnter('dashboard')).toBe(false)
+
+    act(() => governed(['users.read']))
+    rerender()
+    expect(result.current.can('users', 'sessionNetwork')).toBe(false)
+    expect(result.current.can('users', 'securityEventNetwork')).toBe(false)
+
+    act(() => governed(['users.read', 'users.network.read']))
+    rerender()
+    expect(result.current.can('users', 'sessionNetwork')).toBe(true)
+    expect(result.current.can('users', 'securityEventNetwork')).toBe(false)
+
+    act(() => governed(['users.read', 'audit.details.read', 'users.network.read']))
+    rerender()
+    expect(result.current.can('users', 'securityEventNetwork')).toBe(true)
   })
 })
 
