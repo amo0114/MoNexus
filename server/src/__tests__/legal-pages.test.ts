@@ -52,9 +52,9 @@ function enableLegal(enforcement: 'off' | 'enforce' = 'enforce') {
   config.legalPages.enforcement = enforcement
 }
 
-/** 当前注册表的内置版本（草案均为 1.0）。 */
+/** 当前注册表的内置版本（privacy 为 1.1，其余为 1.0）。 */
 function currentRegistrationAgreements() {
-  return { terms: '1.0', privacy: '1.0' }
+  return { terms: '1.0', privacy: '1.1' }
 }
 
 function currentOrderAgreements() {
@@ -116,8 +116,17 @@ describe('registry & public API', () => {
     )
     for (const summary of summaries) {
       expect(summary.contentHash).toMatch(/^[0-9a-f]{64}$/)
-      expect(summary.version).toBe('1.0')
+      expect(summary.version).toBe(summary.slug === 'privacy' ? '1.1' : '1.0')
     }
+    // 历史隐私政策 v1.0 必须继续可查询、原文哈希不可漂移且与 v1.1 哈希不同，保障既有同意记录可审计。
+    const privacyV1 = resolveLegalDocument('privacy', '1.0')
+    const privacyV11 = resolveLegalDocument('privacy', '1.1')
+    expect(privacyV1).not.toBeNull()
+    expect(privacyV11).not.toBeNull()
+    expect(privacyV1!.contentHash).toBe(
+      '75ce5f00520a10cfa706b0280f725dff884e33ccf1a8b618195fc318e9ba034e',
+    )
+    expect(privacyV1!.contentHash).not.toBe(privacyV11!.contentHash)
   })
 
   it('returns 404 for unknown slug or version', () => {
@@ -165,7 +174,7 @@ describe('registry & public API', () => {
     const documents = on.body.legalRequirement.required.map((r: { document: string }) => r.document).sort()
     expect(documents).toEqual(['privacy', 'terms'])
     for (const item of on.body.legalRequirement.required) {
-      expect(item.version).toBe('1.0')
+      expect(item.version).toBe(item.document === 'privacy' ? '1.1' : '1.0')
       expect(item.contentHash).toMatch(/^[0-9a-f]{64}$/)
     }
 
@@ -227,7 +236,7 @@ describe('registration consent', () => {
     })
     expect(consents.map(c => c.document)).toEqual(['privacy', 'terms'])
     for (const consent of consents) {
-      expect(consent.version).toBe('1.0')
+      expect(consent.version).toBe(consent.document === 'privacy' ? '1.1' : '1.0')
       const doc = resolveLegalDocument(consent.document, consent.version)
       expect(consent.contentHash).toBe(doc!.contentHash)
       expect(consent.userAgent).toBe('legal-test-agent/1.0')

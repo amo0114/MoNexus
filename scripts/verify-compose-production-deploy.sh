@@ -239,10 +239,183 @@ for required_fragment in \
   'wait_for_healthy monexus-server-worker-prod' \
   'assert_running_target monexus-server-worker-prod' \
   'assert_monitoring_contract' \
-  'run_alert_rehearsal'; do
+  'run_alert_rehearsal' \
+  "readonly AUTH_NETWORK_SECRET_DIR='/opt/monexus-auth-network/secrets'" \
+  'assert_auth_network_secret_permissions' \
+  'docker-compose.auth-network.yml' \
+  'docker-compose.auth-network-geo.yml'; do
   grep -Fq "$required_fragment" "$entrypoint" || \
     fail "Deployment entry point is missing a required deployment safeguard: ${required_fragment}"
 done
+
+if command -v ruby >/dev/null 2>&1; then
+  ruby -e '
+    require "yaml"
+    root = ARGV.fetch(0)
+
+    load_yaml = lambda do |file_path|
+      content = File.read(file_path)
+      begin
+        YAML.safe_load(content, aliases: true)
+      rescue ArgumentError
+        YAML.load(content)
+      end
+    end
+
+    expected_overlays = {
+      "docker-compose.auth-network.yml" => {
+        secret_key: "monexus-auth-network-key-v1",
+        target: "monexus_auth_network_key_v1",
+        host_file: "/opt/monexus-auth-network/secrets/monexus_auth_network_key_v1",
+      },
+      "docker-compose.auth-network-geo.yml" => {
+        secret_key: "monexus-auth-network-trusted-edge-geo",
+        target: "monexus_auth_network_trusted_edge_geo",
+        host_file: "/opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo",
+      },
+    }
+
+    expected_overlays.each do |filename, spec|
+      path = File.join(root, filename)
+      abort("Optional Compose overlay is missing: #{filename}") unless File.file?(path)
+      doc = load_yaml.call(path)
+      services = doc["services"]
+      abort("#{filename}: services must strictly equal [\"server\"], got #{services.is_a?(Hash) ? services.keys.inspect : services.inspect}") unless services.is_a?(Hash) && services.keys == ["server"]
+      server_secrets = services.fetch("server")["secrets"]
+      expected_mount = [{ "source" => spec[:secret_key], "target" => spec[:target] }]
+      abort("#{filename}: server.secrets mismatch: #{server_secrets.inspect}") unless server_secrets == expected_mount
+      top_secrets = doc["secrets"]
+      expected_top = { spec[:secret_key] => { "file" => spec[:host_file] } }
+      abort("#{filename}: top-level secrets mismatch: #{top_secrets.inspect}") unless top_secrets == expected_top
+    end
+
+    prod_doc = load_yaml.call(File.join(root, "docker-compose.prod.yml"))
+    prod_services = prod_doc.fetch("services")
+    parse_seconds = lambda do |val|
+      m = /\A(\d+)s\z/.match(val.to_s)
+      abort("stop_grace_period must be an integer seconds value (got #{val.inspect})") unless m
+      m[1].to_i
+    end
+    api_grace = parse_seconds.call(prod_services.fetch("server")["stop_grace_period"])
+    worker_grace = parse_seconds.call(prod_services.fetch("server-worker")["stop_grace_period"])
+    abort("server stop_grace_period must be >= 15s (got #{api_grace}s)") unless api_grace >= 15
+    abort("server-worker stop_grace_period must be >= 25s (got #{worker_grace}s)") unless worker_grace >= 25
+  ' "$ROOT_DIR"
+elif command -v python3 >/dev/null 2>&1; then
+  python3 - "$ROOT_DIR" <<'PY'
+import os, re, sys, yaml
+
+root = sys.argv[1]
+expected_overlays = {
+    "docker-compose.auth-network.yml": {
+        "secret_key": "monexus-auth-network-key-v1",
+        "target": "monexus_auth_network_key_v1",
+        "host_file": "/opt/monexus-auth-network/secrets/monexus_auth_network_key_v1",
+    },
+    "docker-compose.auth-network-geo.yml": {
+        "secret_key": "monexus-auth-network-trusted-edge-geo",
+        "target": "monexus_auth_network_trusted_edge_geo",
+        "host_file": "/opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo",
+    },
+}
+
+for filename, spec in expected_overlays.items():
+    path = os.path.join(root, filename)
+    if not os.path.isfile(path):
+        sys.exit(f"Optional Compose overlay is missing: {filename}")
+    with open(path, "r", encoding="utf-8") as fh:
+        doc = yaml.safe_load(fh)
+    services = doc.get("services")
+    if not isinstance(services, dict) or list(services.keys()) != ["server"]:
+        sys.exit(f"{filename}: services must strictly equal ['server'], got {services!r}")
+    expected_mount = [{"source": spec["secret_key"], "target": spec["target"]}]
+    if services["server"].get("secrets") != expected_mount:
+        sys.exit(f"{filename}: server.secrets mismatch: {services['server'].get('secrets')!r}")
+    expected_top = {spec["secret_key"]: {"file": spec["host_file"]}}
+    if doc.get("secrets") != expected_top:
+        sys.exit(f"{filename}: top-level secrets mismatch: {doc.get('secrets')!r}")
+
+with open(os.path.join(root, "docker-compose.prod.yml"), "r", encoding="utf-8") as fh:
+    prod_services = yaml.safe_load(fh)["services"]
+
+def parse_seconds(val):
+    m = re.fullmatch(r"(\d+)s", str(val or ""))
+    if not m:
+        sys.exit(f"stop_grace_period must be an integer seconds value (got {val!r})")
+    return int(m.group(1))
+
+if parse_seconds(prod_services["server"].get("stop_grace_period")) < 15:
+    sys.exit("server stop_grace_period must be >= 15s")
+if parse_seconds(prod_services["server-worker"].get("stop_grace_period")) < 25:
+    sys.exit("server-worker stop_grace_period must be >= 25s")
+PY
+else
+  fail 'Either ruby or python3 with PyYAML is required to validate Compose overlays.'
+fi
+
+# Behavioral contract test for assert_auth_network_secret_permissions from monexus-compose-deploy.
+auth_perm_fn="$(awk '/^assert_auth_network_secret_permissions\(\) \{/,/^\}/' "$entrypoint")"
+[[ -n "$auth_perm_fn" ]] || fail 'Could not extract assert_auth_network_secret_permissions from monexus-compose-deploy.'
+
+perm_tmp="$(mktemp -d)"
+trap 'rm -rf "$perm_tmp"' EXIT
+mkdir -p "${perm_tmp}/real_dir"
+printf 'a%.0s' {1..64} > "${perm_tmp}/real_dir/secret"
+: > "${perm_tmp}/real_dir/empty"
+ln -s "${perm_tmp}/real_dir" "${perm_tmp}/link_dir"
+ln -s "${perm_tmp}/real_dir/secret" "${perm_tmp}/real_dir/link_file"
+
+run_perm_case() {
+  local expected="$1"
+  local test_dir="$2"
+  local test_file="$3"
+  local fake_dir_meta="$4"
+  local fake_file_meta="$5"
+  local label="$6"
+  local rc=0
+
+  bash -Eeuo pipefail -c '
+    fail() { echo "$*" >&2; exit 1; }
+    AUTH_NETWORK_SECRET_DIR="$1"
+    FAKE_DIR_META="$2"
+    FAKE_FILE_META="$3"
+    stat() {
+      local target="${@: -1}"
+      if [[ "$target" == "$AUTH_NETWORK_SECRET_DIR" ]]; then
+        printf "%s\n" "$FAKE_DIR_META"
+      else
+        printf "%s\n" "$FAKE_FILE_META"
+      fi
+    }
+    '"$auth_perm_fn"'
+    assert_auth_network_secret_permissions "$4"
+  ' _ "$test_dir" "$fake_dir_meta" "$fake_file_meta" "$test_file" >/dev/null 2>&1 || rc=$?
+
+  if [[ "$expected" == 'pass' && "$rc" != '0' ]]; then
+    fail "assert_auth_network_secret_permissions unexpectedly rejected valid case: ${label}"
+  fi
+  if [[ "$expected" == 'fail' && "$rc" == '0' ]]; then
+    fail "assert_auth_network_secret_permissions unexpectedly accepted invalid case: ${label}"
+  fi
+}
+
+run_perm_case pass "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/secret" '0:0:700'    '0:0:444'       'root:root 0700 dir + root:root 0444 file'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/secret" '0:0:700'    '0:0:400'       'root 0400 unreadable by container app'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/secret" '0:0:700'    '33333:33333:0' 'non-root 0000 unreadable'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/secret" '0:0:700'    '33333:33333:400' 'non-root 0400 exclusive read'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/secret" '0:0:700'    '0:0:644'       'owner-writable 0644 file'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/secret" '0:0:700'    '0:0:666'       'world-writable 0666 file'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/secret" '0:0:700'    '0:1000:444'    'non-root group on secret file'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/secret" '0:0:755'    '0:0:444'       'world-traversable 0755 dir'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/secret" '1000:0:700' '0:0:444'       'non-root dir owner'
+run_perm_case fail "${perm_tmp}/link_dir" "${perm_tmp}/real_dir/secret" '0:0:700'    '0:0:444'       'symlink dir'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/link_file" '0:0:700' '0:0:444'       'symlink file'
+run_perm_case fail "${perm_tmp}/real_dir" "${perm_tmp}/real_dir/empty"  '0:0:700'    '0:0:444'       'empty file'
+
+grep -Fq 'exec node dist/main.js' "${ROOT_DIR}/server/Dockerfile" || \
+  fail 'server/Dockerfile must exec node so tini forwards SIGTERM for graceful shutdown.'
+grep -Fq 'exec node dist/main.js' "${ROOT_DIR}/docker-compose.prod.yml" || \
+  fail 'docker-compose.prod.yml server-worker must exec node for graceful shutdown.'
 
 installer="${ROOT_DIR}/deploy/vps/install-compose-production-deploy.sh"
 for required_fragment in \

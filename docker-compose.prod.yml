@@ -285,6 +285,8 @@ services:
       - monexus
     mem_reservation: 256m
     mem_limit: 1g
+    # Exceeds main.ts API shutdown drain timeout (10s) so tini/Node drains cleanly before SIGKILL.
+    stop_grace_period: 15s
 
   # Background role: every cron/worker (incl. ffmpeg video processing). It skips
   # migrations (server runs them on start) and only starts once server is healthy.
@@ -294,7 +296,7 @@ services:
     pull_policy: ${MONEXUS_PULL_POLICY:-missing}
     container_name: monexus-server-worker-prod
     restart: unless-stopped
-    command: ["sh", "-c", "node dist/scripts/governanceMigrate.js verify && node dist/main.js"]
+    command: ["sh", "-c", "node dist/scripts/governanceMigrate.js verify && exec node dist/main.js"]
     environment:
       <<: *server-env
       PROCESS_ROLE: worker
@@ -315,6 +317,8 @@ services:
       - monexus
     mem_reservation: 256m
     mem_limit: 1536m
+    # Exceeds main.ts worker shutdown drain timeout (20s) so in-flight fulfillment batches complete before SIGKILL.
+    stop_grace_period: 25s
 
   redis:
     image: redis:7-alpine

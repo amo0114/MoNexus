@@ -23,6 +23,9 @@ readonly MONITORING_READY_TIMEOUT_SECONDS=120
 readonly VPS_PROXY_OVERLAY_KEY='MONEXUS_USE_VPS_PROXY_OVERLAY'
 readonly MONITORING_SECRET_DIR='/opt/monexus-monitoring/secrets'
 readonly MONITORING_CONFIG_DIR='/opt/monexus-monitoring/config'
+readonly AUTH_NETWORK_SECRET_DIR='/opt/monexus-auth-network/secrets'
+readonly AUTH_NETWORK_KEY_FILE="${AUTH_NETWORK_SECRET_DIR}/monexus_auth_network_key_v1"
+readonly AUTH_NETWORK_GEO_FILE="${AUTH_NETWORK_SECRET_DIR}/monexus_auth_network_trusted_edge_geo"
 readonly MONITORING_REHEARSAL_ALERT='MoNexusProductionEmailRehearsal'
 readonly ALERTMANAGER_IMAGE='prom/alertmanager:v0.30.0@sha256:abb750ac7b63116761c16dd481ae92496fbe04721686c0920f0fa4d0728cd4a6'
 readonly PROMETHEUS_IMAGE='prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996'
@@ -60,7 +63,7 @@ require_root() {
 
 require_commands() {
   local command_name
-  for command_name in awk curl date docker flock git grep install mktemp; do
+  for command_name in awk curl date docker flock git grep install mktemp stat; do
     command -v "$command_name" >/dev/null 2>&1 || fail "Required command is unavailable: ${command_name}"
   done
 }
@@ -226,6 +229,24 @@ validate_monitoring_runtime() {
     --entrypoint /bin/promtool \
     "$PROMETHEUS_IMAGE" \
     check config /etc/prometheus/prometheus.yml >/dev/null
+}
+
+assert_auth_network_secret_permissions() {
+  local file_path="$1"
+  local dir_meta file_meta
+
+  [[ -d "$AUTH_NETWORK_SECRET_DIR" && ! -L "$AUTH_NETWORK_SECRET_DIR" ]] || \
+    fail "Auth-network secret directory must be a real directory: ${AUTH_NETWORK_SECRET_DIR}"
+  dir_meta="$(stat -c '%u:%g:%a' "$AUTH_NETWORK_SECRET_DIR")"
+  [[ "$dir_meta" == '0:0:700' ]] || \
+    fail "Auth-network secret directory must be root:root 0700 (found ${dir_meta}): ${AUTH_NETWORK_SECRET_DIR}"
+
+  [[ -f "$file_path" && ! -L "$file_path" && -s "$file_path" ]] || \
+    fail "Auth-network secret file must be a non-empty regular file: ${file_path}"
+
+  file_meta="$(stat -c '%u:%g:%a' "$file_path")"
+  [[ "$file_meta" == '0:0:444' ]] || \
+    fail "Auth-network secret file must be root:root 0444 inside the 0700 directory so non-root container user app can read it read-only (found ${file_meta}): ${file_path}"
 }
 
 use_vps_proxy_overlay() {
@@ -575,6 +596,23 @@ run_deploy() {
     notice 'Using the loopback-only VPS proxy overlay (explicitly enabled).'
   else
     notice 'Using the base Compose port mapping; existing direct WEB_PORT exposure is preserved.'
+  fi
+
+  if [[ -f "$AUTH_NETWORK_KEY_FILE" ]]; then
+    if [[ -f "${release_path}/docker-compose.auth-network.yml" ]]; then
+      assert_auth_network_secret_permissions "$AUTH_NETWORK_KEY_FILE"
+      compose+=(-f "${release_path}/docker-compose.auth-network.yml")
+      notice 'Mounting optional read-only auth-network encryption key into server.'
+      if [[ -f "$AUTH_NETWORK_GEO_FILE" && -f "${release_path}/docker-compose.auth-network-geo.yml" ]]; then
+        assert_auth_network_secret_permissions "$AUTH_NETWORK_GEO_FILE"
+        compose+=(-f "${release_path}/docker-compose.auth-network-geo.yml")
+        notice 'Mounting optional read-only auth-network trusted-edge geo flag into server.'
+      fi
+    else
+      notice 'Release predates docker-compose.auth-network.yml; skipping auth-network secret overlay.'
+    fi
+  else
+    notice 'Auth-network encryption key file is absent; raw network snapshot capture stays disabled.'
   fi
 
   compose+=(--profile selfhost-storage --profile production-monitoring)

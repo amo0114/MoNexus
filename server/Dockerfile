@@ -59,7 +59,7 @@ EXPOSE 3000
 # Tini reaps zombies properly (Node.js doesn't by default in PID 1).
 ENTRYPOINT ["/sbin/tini", "--"]
 
-# Run migrations then start the server. If migrations fail, the
-# container exits and Docker's restart policy + healthcheck will surface
-# the issue instead of silently starting against an outdated schema.
-CMD ["sh", "-c", "node scripts/migrate-deploy.mjs && node dist/scripts/governanceMigrate.js verify && node dist/main.js"]
+# Run migrations then replace sh with node via `exec` so tini delivers SIGTERM
+# directly to Node.js for graceful in-flight draining (instead of hanging until
+# Docker sends SIGKILL). If migrations fail, the container exits non-zero.
+CMD ["sh", "-c", "node scripts/migrate-deploy.mjs && node dist/scripts/governanceMigrate.js verify && exec node dist/main.js"]
