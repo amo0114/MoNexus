@@ -16,6 +16,7 @@ vi.mock('../api/registry', () => ({
 
 import { isQuietFeedback, useAppStore } from './appStore'
 import { useAuthStore } from './authStore'
+import { AuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 
 const userA = { id: 101, email: 'a@test.local', nickname: 'A', role: 'user', points: 0 }
@@ -180,6 +181,37 @@ describe('refreshNotificationUnread — 代际保护 (PR-3 复审)', () => {
     await first
     expect(useAppStore.getState().notificationUnreadCount).toBe(7)
     await flush()
+  })
+
+  it('同会话并发刷新未读数合并为单飞+最多一次 trailing，且认证不确定失败后不立即补跑', async () => {
+    const firstDeferred = deferred<number>()
+    getUnreadCount
+      .mockImplementationOnce(() => firstDeferred.promise)
+      .mockResolvedValueOnce(11)
+    useAuthStore.setState({ user: userA as never, isLoggedIn: true })
+
+    const p1 = useAppStore.getState().refreshNotificationUnread()
+    const p2 = useAppStore.getState().refreshNotificationUnread()
+    const p3 = useAppStore.getState().refreshNotificationUnread()
+    expect(getUnreadCount).toHaveBeenCalledTimes(1)
+
+    firstDeferred.resolve(4)
+    await Promise.all([p1, p2, p3])
+    await vi.waitFor(() => {
+      expect(useAppStore.getState().notificationUnreadCount).toBe(11)
+    })
+    expect(getUnreadCount).toHaveBeenCalledTimes(2)
+
+    // AuthRefreshUncertainError during in-flight unread fetch cancels trailing retry.
+    getUnreadCount.mockClear()
+    let rejectUncertain!: (err: unknown) => void
+    getUnreadCount.mockImplementationOnce(() => new Promise<number>((_res, rej) => { rejectUncertain = rej }))
+    const failed = useAppStore.getState().refreshNotificationUnread()
+    const trailingDuringFail = useAppStore.getState().refreshNotificationUnread()
+    rejectUncertain(new AuthRefreshUncertainError({ userId: userA.id, sessionId: 's-a' }))
+    await Promise.all([failed, trailingDuringFail])
+    await flush()
+    expect(getUnreadCount).toHaveBeenCalledTimes(1)
   })
 })
 

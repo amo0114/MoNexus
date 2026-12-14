@@ -1,10 +1,22 @@
 import axios from 'axios'
 import { useAuthStore } from '../stores/authStore'
-import { refreshAccessToken } from './authRefresh'
+import {
+  invalidateLocalSessionSafely,
+  readPersistedAuthSnapshot,
+  refreshAccessToken,
+} from './authRefresh'
 import { showEmailVerificationGuide } from '../lib/emailVerificationGuide'
 import {
+  AuthRefreshUncertainError,
+  clearPendingAuthRefreshForSession,
+  hasUncertainAuthRefreshFor,
+  notifyAuthRefreshUncertain,
+} from '../auth/pendingAuthRefresh'
+import {
+  accessTokenMatchesSession,
   AuthSessionChangedError,
   getAuthSessionContext,
+  hasUnexpiredAccessToken,
   matchesAuthSessionContext,
   type AuthSessionContext,
 } from '../auth/sessionContext'
@@ -96,6 +108,21 @@ api.interceptors.response.use(
     // refresh/replay path.
     const authorization = authorizationHeader(originalRequest.headers)
     const hasBearerAccessToken = typeof authorization === 'string' && authorization.startsWith('Bearer ')
+    if (error.response?.status === 401 && hasBearerAccessToken && errorCode === 'SESSION_REVOKED') {
+      const requestContext = originalRequest._authContext
+      if (
+        requestContext
+        && matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
+      ) {
+        clearPendingAuthRefreshForSession({
+          userId: requestContext.userId,
+          sessionId: requestContext.sessionId,
+        })
+        invalidateLocalSessionSafely(requestContext)
+      }
+      return Promise.reject(error)
+    }
+
     if (error.response?.status === 401 && hasBearerAccessToken && !originalRequest._retry) {
       originalRequest._retry = true
 
@@ -113,6 +140,23 @@ api.interceptors.response.use(
           return Promise.reject(new AuthSessionChangedError())
         }
 
+        const persisted = readPersistedAuthSnapshot()
+        const hasNewerUnexpired = Boolean(
+          persisted.available
+          && persisted.identity !== null
+          && persisted.identity.userId === requestContext.userId
+          && persisted.identity.sessionId === requestContext.sessionId
+          && persisted.accessToken
+          && persisted.accessToken !== staleToken
+          && accessTokenMatchesSession(persisted.accessToken, requestContext)
+          && hasUnexpiredAccessToken(persisted.accessToken),
+        )
+        if (!hasNewerUnexpired && hasUncertainAuthRefreshFor(requestContext)) {
+          const identity = { userId: requestContext.userId, sessionId: requestContext.sessionId }
+          notifyAuthRefreshUncertain(identity)
+          return Promise.reject(new AuthRefreshUncertainError(identity))
+        }
+
         const accessToken = await refreshAccessToken(staleToken, requestContext)
         if (!matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) {
           return Promise.reject(new AuthSessionChangedError())
@@ -120,9 +164,8 @@ api.interceptors.response.use(
         originalRequest.headers.Authorization = `Bearer ${accessToken}`
         return api(originalRequest)
       } catch (refreshError) {
-        // Do not turn a transient refresh failure (429, timeout, 5xx) into a
-        // client-side logout. Returning that actual failure lets callers show
-        // a retryable error while the valid refresh cookie remains available.
+        // Do not turn a transient or uncertain refresh failure (429, timeout,
+        // 5xx, AUTH_REFRESH_UNCERTAIN) into a client-side logout or fake 401.
         return Promise.reject(refreshError)
       }
     }

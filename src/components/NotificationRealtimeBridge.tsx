@@ -7,8 +7,12 @@
  *  - publishes typed invalidation topics on ready / fallback / calibration /
  *    degraded (all.visible, no Toast) and per-event matrix topics (coalesced);
  *  - shows a Toast only for live + visible + first exact ID (instant/unknown
- *    silent); and
- *  - refreshes on auth.expiring (single-flight) then aborts + reconnects.
+ *    silent);
+ *  - pauses proactive auth.expiring refresh and background polling while hidden;
+ *  - coordinates a single-flight foreground resume across visibilitychange and
+ *    pageshow (refreshing an expired token once before publishing all.visible); and
+ *  - refreshes on auth.expiring (single-flight) then aborts + reconnects without
+ *    overlapping store-effect reconnects.
  */
 import { useEffect, useMemo, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -16,17 +20,24 @@ import { showOrderNotificationIsland } from '../realtime/notificationIsland'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { refreshAccessToken } from '../api/authRefresh'
+import { syncSameSessionAccessTokenFromStorage } from '../auth/sessionStorageSync'
 import { NotificationStream, STREAM_FALLBACK_MS, type NotificationStreamState } from '../realtime/notificationStream.js'
 import {
   resolveInvalidation,
   type RealtimeNotificationData,
 } from '../realtime/notificationInvalidation.js'
 import { getExactIdLru, getInvalidationScheduler, resetRealtimeRuntime } from '../realtime/runtime.js'
+import { isAuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 import {
   getAuthSessionContext,
+  hasUnexpiredAccessToken,
   matchesAuthSessionContext,
   type AuthSessionContext,
 } from '../auth/sessionContext'
+
+function isDocumentVisible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState === 'visible'
+}
 
 export function NotificationRealtimeBridge(): null {
   const navigate = useNavigate()
@@ -45,9 +56,13 @@ export function NotificationRealtimeBridge(): null {
   const showToast = useAppStore((s) => s.showToast)
   const setStreamState = useAppStore((s) => s.setNotificationStreamState)
   const realtimeEnabled = useAppStore((s) => s.registry?.capabilities?.notificationRealtime)
+  const realtimeEnabledRef = useRef(realtimeEnabled)
+  realtimeEnabledRef.current = realtimeEnabled
   const streamRef = useRef<NotificationStream | null>(null)
   const lastSessionOwnerKeyRef = useRef<string | null>(null)
   const lastTokenRef = useRef<string | null>(null)
+  const mountedRef = useRef(true)
+  const resumeInFlightRef = useRef<{ ownerKey: string; promise: Promise<void> } | null>(null)
 
   if (!streamRef.current) {
     streamRef.current = new NotificationStream({
@@ -59,9 +74,12 @@ export function NotificationRealtimeBridge(): null {
         getInvalidationScheduler().publishNow('notifications')
       },
       onAuthExpiring: (context, token) => {
-        void handleAuthExpiring(streamRef, context, token)
+        void handleAuthExpiring(streamRef, lastTokenRef, context, token)
       },
-      onDegraded: () => publishAllVisible(),
+      onDegraded: (reason) => {
+        if (reason === 'refresh_released' || !isDocumentVisible()) return
+        publishAllVisible()
+      },
       onFallbackTick: () => publishAllVisible(),
       onCalibrationTick: () => publishAllVisible(),
       onTerminalLogout: () => {
@@ -69,6 +87,18 @@ export function NotificationRealtimeBridge(): null {
       },
     })
   }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      resumeInFlightRef.current = null
+      streamRef.current?.stop()
+      resetRealtimeRuntime()
+      lastSessionOwnerKeyRef.current = null
+      lastTokenRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     // Wait for the public runtime capability before connecting. Disabled
@@ -85,6 +115,7 @@ export function NotificationRealtimeBridge(): null {
       streamRef.current?.stop()
       lastSessionOwnerKeyRef.current = sessionOwnerKey
       lastTokenRef.current = accessToken
+      streamRef.current?.setVisible(isDocumentVisible())
       streamRef.current?.start(user.id, accessToken, sessionContext)
       return
     }
@@ -94,46 +125,132 @@ export function NotificationRealtimeBridge(): null {
     }
   }, [user?.id, accessToken, sessionContext, sessionOwnerKey, realtimeEnabled])
 
-  useEffect(() => () => {
-    streamRef.current?.stop()
-    resetRealtimeRuntime()
-    lastSessionOwnerKeyRef.current = null
-    lastTokenRef.current = null
-  }, [])
-
-  // Realtime off: nothing else refreshes badges on a tab that stays in front,
-  // so poll at the same cadence the stream uses for its degraded fallback.
+  // Realtime off or on: keep capabilities fresh every 30s while visible.
   const loggedIn = Boolean(user)
   useEffect(() => {
     if (!loggedIn) return
-    const refreshCapabilities = () => {
-      if (document.visibilityState === 'visible') void useAppStore.getState().loadRegistry()
-    }
-    const timer = window.setInterval(refreshCapabilities, 30_000)
-    document.addEventListener('visibilitychange', refreshCapabilities)
+    const timer = window.setInterval(() => {
+      if (isDocumentVisible()) void useAppStore.getState().loadRegistry()
+    }, 30_000)
     return () => {
       window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', refreshCapabilities)
     }
   }, [loggedIn])
 
+  // Realtime off: poll visible badges at the degraded fallback cadence while visible.
   useEffect(() => {
     if (!loggedIn || realtimeEnabled === true) return
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible') publishAllVisible()
+      if (isDocumentVisible()) publishAllVisible()
     }, STREAM_FALLBACK_MS)
     return () => window.clearInterval(timer)
   }, [loggedIn, realtimeEnabled])
 
-  // 回前台立即权威同步 (spec 7.2 / D-RT-15): visible -> all.visible, no Toast.
+  // Unified single-flight foreground resume across visibilitychange and pageshow
+  // (spec 7.2 / D-RT-15): refresh an expired token once before publishing all.visible,
+  // and pause background auth reconnects while hidden.
   useEffect(() => {
-    const onVisible = () => {
-      if (document.visibilityState === 'visible' && useAuthStore.getState().isLoggedIn) {
+    const runForegroundResume = () => {
+      if (!isDocumentVisible()) return
+      const authState = useAuthStore.getState()
+      if (!authState.isLoggedIn) return
+
+      const requestContext = getAuthSessionContext(authState)
+      if (!requestContext) {
+        void useAppStore.getState().loadRegistry()
         publishAllVisible()
+        return
+      }
+
+      const ownerKey = `${requestContext.userId}:${requestContext.sessionId}:${requestContext.authEpoch}`
+      if (resumeInFlightRef.current?.ownerKey === ownerKey) {
+        return
+      }
+
+      const resumePromise = (async () => {
+        syncSameSessionAccessTokenFromStorage()
+
+        const latestAuth = useAuthStore.getState()
+        const latestContext = getAuthSessionContext(latestAuth)
+        if (!mountedRef.current || !matchesAuthSessionContext(requestContext, latestContext)) {
+          return
+        }
+
+        let activeToken = latestAuth.accessToken
+        if (!activeToken) return
+
+        if (!hasUnexpiredAccessToken(activeToken)) {
+          try {
+            activeToken = await refreshAccessToken(activeToken, requestContext)
+          } catch (error) {
+            // Keep stream visibility accurate after transient failures (e.g. 429)
+            // so a subsequent REST refresh can reconnect the stream without
+            // fanning out expired-token calls right now.
+            if (
+              mountedRef.current
+              && isDocumentVisible()
+              && realtimeEnabledRef.current === true
+              && matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
+            ) {
+              if (isAuthRefreshUncertainError(error)) {
+                streamRef.current?.markRefreshUncertain({
+                  visible: true,
+                  identity: error.identity ?? {
+                    userId: requestContext.userId,
+                    sessionId: requestContext.sessionId,
+                  },
+                  attemptId: error.attemptId,
+                })
+              } else {
+                streamRef.current?.setVisible(true, undefined, { allowReconnect: false })
+              }
+            }
+            return
+          }
+          if (
+            !mountedRef.current
+            || !isDocumentVisible()
+            || !matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
+          ) {
+            return
+          }
+          lastTokenRef.current = activeToken
+        }
+
+        if (realtimeEnabledRef.current === true) {
+          streamRef.current?.setVisible(true, activeToken)
+        }
+        void useAppStore.getState().loadRegistry()
+        publishAllVisible()
+      })().finally(() => {
+        if (resumeInFlightRef.current?.promise === resumePromise) {
+          resumeInFlightRef.current = null
+        }
+      })
+
+      resumeInFlightRef.current = { ownerKey, promise: resumePromise }
+    }
+
+    const onVisibilityChange = () => {
+      if (!isDocumentVisible()) {
+        streamRef.current?.setVisible(false)
+        return
+      }
+      runForegroundResume()
+    }
+
+    const onPageShow = () => {
+      if (isDocumentVisible()) {
+        runForegroundResume()
       }
     }
-    document.addEventListener('visibilitychange', onVisible)
-    return () => document.removeEventListener('visibilitychange', onVisible)
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('pageshow', onPageShow)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('pageshow', onPageShow)
+    }
   }, [])
 
   return null
@@ -160,11 +277,16 @@ export function handleRealtimeNotification(n: RealtimeNotificationData, showToas
   }
 }
 
-async function handleAuthExpiring(
+export async function handleAuthExpiring(
   streamRef: { current: NotificationStream | null },
+  lastTokenRef: { current: string | null },
   expectedContext: AuthSessionContext | null,
   streamToken: string | null,
 ): Promise<void> {
+  // Never proactively rotate the refresh cookie while the tab is hidden;
+  // foreground resume handles expiry once the user returns.
+  if (!isDocumentVisible()) return
+
   const authState = useAuthStore.getState()
   const currentContext = getAuthSessionContext(authState)
   const requestContext = expectedContext ?? currentContext
@@ -174,11 +296,14 @@ async function handleAuthExpiring(
   try {
     const token = await refreshAccessToken(staleToken, requestContext)
     if (!matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) return
+    // Record the rotated token before notifying the stream so React's effect
+    // does not trigger a duplicate reconnect for the same token.
+    lastTokenRef.current = token
     // Success: abort the old stream and reconnect without overlap (CHK-FE-004).
     streamRef.current?.onAccessTokenChanged(token)
   } catch {
-    // Transient failure: keep the old stream until EOF / expiry; terminal
-    // failure already logged out via refreshAccessToken.
+    // Transient or uncertain failure: keep the old stream until EOF / expiry;
+    // terminal failure already logged out via refreshAccessToken.
   }
 }
 

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
-import { redactIpHint } from '../../lib/clientIp.js'
-import { sessionDeviceLabel } from '../../lib/deviceHint.js'
+import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
+import { normalizeStoredIpHint } from '../../lib/clientIp.js'
+import { normalizeStoredDeviceLabel, sessionDeviceLabel } from '../../lib/deviceHint.js'
 import { badRequest, notFound, sessionChanged, unauthenticated } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import {
@@ -37,6 +38,12 @@ const EXPLICIT_SESSION_TERMINATION_REASONS: readonly SessionRevocationReason[] =
 export type SessionRequestMetadata = {
   ip?: string | null
   userAgent?: string | null
+  /**
+   * Present only for user-originated auth requests; admin-initiated revocations
+   * (bans, merchant actions) omit `network` so admin IPs are never attributed to
+   * the target user's risk-control snapshots.
+   */
+  network?: NetworkRequestMetadata | null
 }
 
 export type CreateRefreshTokenInput = {
@@ -197,6 +204,7 @@ export async function revokeSameUserRefreshCookieSession(
       sessionId: presented.sessionId,
       ip: input.metadata?.ip,
       userAgent: input.metadata?.userAgent,
+      network: input.metadata?.network,
       detail: { reason: 'login_replaced', revokedCount: 1 },
     }, tx)
     return 1
@@ -248,6 +256,7 @@ export async function enforceUserActiveSessionLimit(
     userId,
     ip: metadata?.ip,
     userAgent: metadata?.userAgent,
+    network: metadata?.network,
     detail: { reason: 'session_limit', revokedCount: evictedSessionIds.length },
   }, tx)
 
@@ -260,8 +269,10 @@ export async function enforceUserActiveSessionLimit(
  * written as `null` by new code while remaining nullable for deploy compatibility.
  */
 export async function createRefreshTokenRecord(input: CreateRefreshTokenInput, tx: Prisma.TransactionClient) {
-  const deviceLabel = input.deviceLabel ?? sessionDeviceLabel(input.userAgent ?? null)
-  const ipHint = input.ipHint ?? redactIpHint(input.ip ?? null)
+  const deviceLabel = input.deviceLabel
+    ? normalizeStoredDeviceLabel(input.deviceLabel)
+    : sessionDeviceLabel(input.userAgent ?? null)
+  const ipHint = normalizeStoredIpHint(input.ipHint, input.ip ?? null)
 
   return tx.refreshToken.create({
     data: {
@@ -328,8 +339,10 @@ export async function listActiveSessions(userId: number, currentSessionId: strin
   return [...bySessionId.values()]
     .map(row => ({
       sessionId: row.sessionId,
-      deviceLabel: row.deviceLabel ?? sessionDeviceLabel(row.userAgent),
-      ipHint: row.ipHint ?? redactIpHint(row.ip),
+      deviceLabel: row.deviceLabel
+        ? normalizeStoredDeviceLabel(row.deviceLabel)
+        : sessionDeviceLabel(row.userAgent),
+      ipHint: normalizeStoredIpHint(row.ipHint, row.ip),
       sessionStartedAt: row.sessionStartedAt,
       lastUsedAt: row.lastUsedAt,
       current: row.sessionId === currentSessionId,
@@ -359,6 +372,7 @@ async function revokeFamily(
       sessionId: input.sessionId,
       ip: input.metadata?.ip,
       userAgent: input.metadata?.userAgent,
+      network: input.metadata?.network,
       detail: { reason: input.reason, revokedCount: 1 },
     }, tx)
   }
@@ -434,6 +448,7 @@ export async function revokeOtherSessions(input: {
       userId: input.userId,
       ip: input.metadata?.ip,
       userAgent: input.metadata?.userAgent,
+      network: input.metadata?.network,
       detail: { reason: 'revoke_others', revokedCount: sessionIds.length },
     }, tx)
 
@@ -506,6 +521,7 @@ export async function revokeAllUserRefreshTokens(
         userId,
         ip: metadata.ip,
         userAgent: metadata.userAgent,
+        network: metadata.network,
         detail: { reason: revokeReason, revokedCount: revokedFamilyCount },
       }, transaction)
     }

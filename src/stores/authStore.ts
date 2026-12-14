@@ -14,15 +14,29 @@ import {
   readPendingAuthSessionCommit,
   type PendingAuthSessionCommit,
 } from '../auth/pendingAuthSession'
+import {
+  capturePendingAuthRefreshForReplacement,
+  clearPendingAuthRefreshForReplacedIdentity,
+} from '../auth/pendingAuthRefresh'
 
 interface AuthState {
   user: AuthUser | null
   accessToken: string | null
   sessionId: string | null
+  lastCompletedRefreshAttemptId: string | null
   isLoggedIn: boolean
   authEpoch: number
   setUser: (user: AuthUser, context: AuthSessionContext) => boolean
-  setAccessTokenForSession: (access: string, context: AuthSessionContext) => boolean
+  setAccessTokenForSession: (
+    access: string,
+    context: AuthSessionContext,
+    refreshAttemptId?: string | null,
+  ) => boolean
+  syncAccessTokenFromStorage: (
+    access: string,
+    context: AuthSessionContext,
+    refreshAttemptId?: string | null,
+  ) => boolean
   beginIdentityTransition: () => number
   beginUnpersistedIdentityTransition: () => number
   login: (
@@ -38,14 +52,126 @@ interface AuthState {
 
 let remotePersistenceFence = false
 let allowIdentityReplacementPersistence = false
+let allowRefreshTokenCommitPersistence = false
+let isProfileOnlyPersistence = false
+let suppressStorageWrite = false
+let lastStorageWriteSucceeded = true
+
+type PersistedAuthEnvelope = {
+  state?: {
+    user?: AuthUser | null
+    accessToken?: string | null
+    sessionId?: string | null
+    lastCompletedRefreshAttemptId?: string | null
+    isLoggedIn?: boolean
+  }
+  version?: number
+}
+
+function mergePreservingNewerRefreshToken(name: string, nextRawValue: string): string | null {
+  try {
+    const existingRawValue = localStorage.getItem(name)
+    if (isProfileOnlyPersistence) {
+      // Profile/points updates from an old tab must NEVER resurrect a logged-out,
+      // cleared, corrupted, or different persisted identity.
+      if (!existingRawValue) return null
+    }
+    if (!existingRawValue) return nextRawValue
+
+    const existingIdentity = readPersistedAuthIdentity(existingRawValue)
+    const nextIdentity = readPersistedAuthIdentity(nextRawValue)
+    if (isProfileOnlyPersistence && (!existingIdentity || !nextIdentity)) {
+      return null
+    }
+    if (!existingIdentity || !nextIdentity) return nextRawValue
+
+    // Never let an ordinary stale-tab write clobber a different persisted login.
+    if (
+      existingIdentity.userId !== nextIdentity.userId
+      || existingIdentity.sessionId !== nextIdentity.sessionId
+    ) {
+      return null
+    }
+
+    const existingParsed = JSON.parse(existingRawValue) as PersistedAuthEnvelope
+    const nextParsed = JSON.parse(nextRawValue) as PersistedAuthEnvelope
+    const existingToken = typeof existingParsed.state?.accessToken === 'string'
+      ? existingParsed.state.accessToken
+      : null
+    const existingAttemptId = typeof existingParsed.state?.lastCompletedRefreshAttemptId === 'string'
+      && existingParsed.state.lastCompletedRefreshAttemptId.length > 0
+      ? existingParsed.state.lastCompletedRefreshAttemptId
+      : null
+    const nextAttemptId = typeof nextParsed.state?.lastCompletedRefreshAttemptId === 'string'
+      && nextParsed.state.lastCompletedRefreshAttemptId.length > 0
+      ? nextParsed.state.lastCompletedRefreshAttemptId
+      : null
+
+    const shouldPreserveExistingToken = existingToken !== null && (
+      isProfileOnlyPersistence
+      || (existingAttemptId !== null && nextAttemptId !== existingAttemptId)
+    )
+    if (!shouldPreserveExistingToken || !nextParsed.state) {
+      return nextRawValue
+    }
+
+    return JSON.stringify({
+      ...nextParsed,
+      state: {
+        ...nextParsed.state,
+        accessToken: existingToken,
+        lastCompletedRefreshAttemptId: existingAttemptId,
+      },
+    })
+  } catch {
+    return isProfileOnlyPersistence ? null : nextRawValue
+  }
+}
 
 const authStorage: StateStorage = {
   getItem: (name) => localStorage.getItem(name),
   setItem: (name, value) => {
+    if (suppressStorageWrite) return
     if (remotePersistenceFence && !allowIdentityReplacementPersistence) return
-    localStorage.setItem(name, value)
+
+    let valueToPersist = value
+    if (!allowIdentityReplacementPersistence && !allowRefreshTokenCommitPersistence) {
+      const merged = mergePreservingNewerRefreshToken(name, value)
+      if (merged === null) return
+      valueToPersist = merged
+    }
+
+    lastStorageWriteSucceeded = false
+    try {
+      localStorage.setItem(name, valueToPersist)
+      lastStorageWriteSucceeded = true
+    } catch {
+      lastStorageWriteSucceeded = false
+      // Persistence read-back in login() and authRefresh detects failed commits
+      // so callers preserve coordination guards instead of reporting false success.
+    }
   },
   removeItem: (name) => localStorage.removeItem(name),
+}
+
+function verifyPersistedLoginCommit(
+  userId: number,
+  sessionId: string,
+  accessToken: string,
+): boolean {
+  if (!lastStorageWriteSucceeded) return false
+  try {
+    const raw = localStorage.getItem('monexus-auth')
+    if (!raw) return false
+    const persistedIdentity = readPersistedAuthIdentity(raw)
+    if (!persistedIdentity || persistedIdentity.userId !== userId || persistedIdentity.sessionId !== sessionId) {
+      return false
+    }
+    const parsed = JSON.parse(raw) as PersistedAuthEnvelope
+    return parsed.state?.accessToken === accessToken && parsed.state?.isLoggedIn === true
+  } catch {
+    return false
+  }
 }
 
 function getSessionIdForUser(accessToken: string, userId: number): string | null {
@@ -58,6 +184,7 @@ function clearLocalAuthState(state: AuthState) {
     user: null,
     accessToken: null,
     sessionId: null,
+    lastCompletedRefreshAttemptId: null,
     isLoggedIn: false,
     authEpoch: state.authEpoch + 1,
   }
@@ -91,6 +218,7 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       accessToken: null,
       sessionId: null,
+      lastCompletedRefreshAttemptId: null,
       isLoggedIn: false,
       authEpoch: 0,
 
@@ -103,11 +231,16 @@ export const useAuthStore = create<AuthState>()(
           return false
         }
 
-        set({ user })
+        isProfileOnlyPersistence = true
+        try {
+          set({ user })
+        } finally {
+          isProfileOnlyPersistence = false
+        }
         return true
       },
 
-      setAccessTokenForSession: (access, context) => {
+      setAccessTokenForSession: (access, context, refreshAttemptId) => {
         const currentState = get()
         const identity = readAccessTokenIdentity(access)
         if (
@@ -116,7 +249,42 @@ export const useAuthStore = create<AuthState>()(
           || identity.sessionId !== context.sessionId
         ) return false
 
-        set({ accessToken: access, sessionId: identity.sessionId })
+        allowRefreshTokenCommitPersistence = true
+        try {
+          set({
+            accessToken: access,
+            sessionId: identity.sessionId,
+            ...(refreshAttemptId !== undefined
+              ? { lastCompletedRefreshAttemptId: refreshAttemptId }
+              : {}),
+          })
+        } finally {
+          allowRefreshTokenCommitPersistence = false
+        }
+        return true
+      },
+
+      syncAccessTokenFromStorage: (access, context, refreshAttemptId) => {
+        const currentState = get()
+        const identity = readAccessTokenIdentity(access)
+        if (
+          !matchesAuthSessionContext(context, getAuthSessionContext(currentState))
+          || identity?.userId !== context.userId
+          || identity.sessionId !== context.sessionId
+        ) return false
+
+        suppressStorageWrite = true
+        try {
+          set({
+            accessToken: access,
+            sessionId: identity.sessionId,
+            ...(refreshAttemptId !== undefined
+              ? { lastCompletedRefreshAttemptId: refreshAttemptId }
+              : {}),
+          })
+        } finally {
+          suppressStorageWrite = false
+        }
         return true
       },
 
@@ -150,19 +318,47 @@ export const useAuthStore = create<AuthState>()(
           || commitProof.sessionId !== sessionId
         ) return false
 
+        const replacementIdentity = { userId: user.id, sessionId }
+        const capturedOldRefresh = capturePendingAuthRefreshForReplacement(replacementIdentity)
+
         allowIdentityReplacementPersistence = true
         try {
           set({
             user,
             accessToken: access,
             sessionId,
+            lastCompletedRefreshAttemptId: null,
             isLoggedIn: true,
             authEpoch: expectedAuthEpoch,
           })
         } finally {
           allowIdentityReplacementPersistence = false
         }
+
+        if (!verifyPersistedLoginCommit(user.id, sessionId, access)) {
+          // Storage write or read-back failed: roll back in-memory state cleanly
+          // without modifying shared storage or clearing coordination guards.
+          suppressStorageWrite = true
+          try {
+            set({
+              user: currentState.user,
+              accessToken: currentState.accessToken,
+              sessionId: currentState.sessionId,
+              lastCompletedRefreshAttemptId: currentState.lastCompletedRefreshAttemptId,
+              isLoggedIn: currentState.isLoggedIn,
+              authEpoch: currentState.authEpoch,
+            })
+          } finally {
+            suppressStorageWrite = false
+          }
+          return false
+        }
+
         clearPendingAuthSessionCommit(commitProof)
+        clearPendingAuthRefreshForReplacedIdentity(replacementIdentity, {
+          capturedAttempt: capturedOldRefresh,
+          verifiedPersistedReplacement: true,
+        })
         remotePersistenceFence = false
         return true
       },
@@ -210,9 +406,14 @@ export const useAuthStore = create<AuthState>()(
         const currentState = get()
         if (!matchesAuthSessionContext(context, getAuthSessionContext(currentState))) return false
 
-        set((state) => ({
-          user: state.user ? { ...state.user, points } : null,
-        }))
+        isProfileOnlyPersistence = true
+        try {
+          set((state) => ({
+            user: state.user ? { ...state.user, points } : null,
+          }))
+        } finally {
+          isProfileOnlyPersistence = false
+        }
         return true
       },
     }),
@@ -224,6 +425,7 @@ export const useAuthStore = create<AuthState>()(
         isLoggedIn: state.isLoggedIn,
         accessToken: state.accessToken,
         sessionId: state.sessionId,
+        lastCompletedRefreshAttemptId: state.lastCompletedRefreshAttemptId,
       }),
     }
   )

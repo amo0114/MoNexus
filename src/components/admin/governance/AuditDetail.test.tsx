@@ -31,4 +31,23 @@ describe('AuditDetailInline operationState', () => {
     expect(await screen.findByTestId('audit-operation-state')).toHaveTextContent('结果未知')
     expect(screen.queryByText(/旧版/)).not.toBeInTheDocument()
   })
+
+  it('renders safe metadata for network-viewed audit rows without exposing IP or UA', async () => {
+    vi.mocked(getAdminAuditDetail).mockResolvedValue({
+      ...fx.auditSafe(),
+      id: 19,
+      action: '查看用户会话完整网络信息',
+      actionCode: 'user.session.network.viewed',
+      detailSafe: {
+        source: 'session',
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        count: 2,
+      },
+    })
+    render(<AuditDetailInline id={19} />)
+    const box = await screen.findByTestId('audit-detail')
+    expect(box).toHaveTextContent('登录会话')
+    expect(box).toHaveTextContent('11111111-1111-4111-8111-111111111111')
+    expect(box).toHaveTextContent('2')
+  })
 })

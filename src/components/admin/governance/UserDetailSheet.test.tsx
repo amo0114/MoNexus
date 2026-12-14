@@ -1,11 +1,11 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import UserDetailSheet from './UserDetailSheet'
 import * as governanceApi from '../../../api/governance'
 import { useCapabilitiesStore } from '../../../stores/adminCapabilities'
 import { useAuthStore } from '../../../stores/authStore'
 import { fx } from '../../../test/governanceFixtures'
-import type { AdminPermission, GVUserDetail, GVUserOrder } from '../../../types/governance'
+import type { AdminPermission, GVSecurityEvent, GVSession, GVUserDetail, GVUserOrder } from '../../../types/governance'
 
 vi.mock('../../../api/governance', () => ({
   getAdminCapabilities: vi.fn(),
@@ -17,6 +17,8 @@ vi.mock('../../../api/governance', () => ({
   listUserSecurityEvents: vi.fn(),
   listUserAudit: vi.fn(),
   listUserBans: vi.fn(),
+  getAdminUserSessionNetwork: vi.fn(),
+  getAdminUserSecurityEventNetwork: vi.fn(),
   getAdminAuditDetail: vi.fn(),
   getAdminAuthorization: vi.fn(),
 }))
@@ -110,5 +112,97 @@ describe('UserDetailSheet', () => {
     render(<UserDetailSheet userId={42} onOpenChange={() => {}} />)
     expect(await screen.findByTestId('governance-forbidden')).toBeInTheDocument()
     expect(api.listUserOrders).toHaveBeenCalledTimes(1)
+  })
+
+  it('renders session deviceLabel/ipHint/revokeReason and gates full network detail on users.network.read with single-row expansion', async () => {
+    const sessions: GVSession[] = [
+      {
+        id: '11111111-1111-4111-8111-111111111111',
+        deviceName: 'Chrome · Windows',
+        deviceLabel: 'Chrome · Windows',
+        ipHint: '203.0.113.*',
+        createdAt: '2026-12-13T01:12:00.000Z',
+        lastUsedAt: '2026-12-13T02:42:00.000Z',
+        expiresAt: '2026-12-20T02:42:00.000Z',
+        absoluteExpiresAt: '2027-01-12T01:12:00.000Z',
+        revoked: false,
+        revokedAt: null,
+        revokeReason: null,
+        status: 'active',
+      },
+      {
+        id: '22222222-2222-4222-8222-222222222222',
+        deviceName: 'Safari · iOS',
+        deviceLabel: 'Safari · iOS',
+        ipHint: 'IPv6 地址',
+        createdAt: '2026-12-12T01:00:00.000Z',
+        lastUsedAt: '2026-12-12T02:00:00.000Z',
+        expiresAt: '2026-12-19T02:00:00.000Z',
+        absoluteExpiresAt: '2027-01-11T01:00:00.000Z',
+        revoked: true,
+        revokedAt: '2026-12-12T03:00:00.000Z',
+        revokeReason: 'refresh_replay',
+        status: 'revoked',
+      },
+    ]
+    api.getAdminUserDetail.mockResolvedValue(detailFor(42))
+    api.listUserOrders.mockResolvedValue(emptyPage)
+    api.listUserSessions.mockResolvedValue({ ...emptyPage, items: sessions })
+    api.getAdminUserSessionNetwork.mockResolvedValue(fx.sessionNetworkDetail())
+
+    // Without users.network.read: button must not appear and detail API is never called.
+    grant(['users.read'])
+    const { rerender } = render(<UserDetailSheet userId={42} initialTab="sessions" onOpenChange={() => {}} />)
+    expect(await screen.findByText('Chrome · Windows')).toBeInTheDocument()
+    expect(screen.getByText('203.0.113.*')).toBeInTheDocument()
+    expect(screen.getByText(/撤销原因：检测到续签凭据重放/)).toBeInTheDocument()
+    expect(screen.queryByTestId('session-network-toggle-11111111-1111-4111-8111-111111111111')).not.toBeInTheDocument()
+    expect(api.getAdminUserSessionNetwork).not.toHaveBeenCalled()
+
+    // With users.network.read: clicking opens on-demand and only one row expands at a time.
+    act(() => {
+      grant(['users.read', 'users.network.read'])
+    })
+    rerender(<UserDetailSheet userId={42} initialTab="sessions" onOpenChange={() => {}} />)
+    fireEvent.click(await screen.findByTestId('session-network-toggle-11111111-1111-4111-8111-111111111111'))
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+    expect(screen.getAllByTestId('auth-network-detail')).toHaveLength(1)
+
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(fx.sessionNetworkUnavailable())
+    fireEvent.click(screen.getByTestId('session-network-toggle-22222222-2222-4222-8222-222222222222'))
+    expect(await screen.findByTestId('network-unavailable-notice')).toBeInTheDocument()
+    expect(screen.getAllByTestId('auth-network-detail')).toHaveLength(1)
+  })
+
+  it('renders Chinese security event summaries without "确认账号被盗" and gates event network lookup', async () => {
+    const events: GVSecurityEvent[] = [
+      {
+        id: 901,
+        type: 'session_replay_detected',
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        deviceHint: 'Chrome · Windows',
+        createdAt: '2026-12-13T03:15:00.000Z',
+        reason: null,
+        action: 'revoke_all_user_sessions',
+        revokedCount: 3,
+        method: null,
+      },
+    ]
+    api.getAdminUserDetail.mockResolvedValue(detailFor(42, {
+      sections: { orders: false, pointLogs: false, sessions: true, referrals: true, securityEvents: true, audit: false },
+    }))
+    api.listUserSecurityEvents.mockResolvedValue({ ...emptyPage, items: events })
+    api.getAdminUserSecurityEventNetwork.mockResolvedValue(fx.securityEventNetworkDetail())
+
+    grant(['users.read', 'audit.details.read', 'users.network.read'])
+    render(<UserDetailSheet userId={42} initialTab="securityEvents" onOpenChange={() => {}} />)
+
+    const list = await screen.findByTestId('user-detail-security-events')
+    expect(list).toHaveTextContent('检测到续签凭据重放，已撤销 3 个会话')
+    expect(list).not.toHaveTextContent('确认账号被盗')
+    expect(api.getAdminUserSecurityEventNetwork).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByTestId('security-event-network-toggle-901'))
+    expect(await screen.findByTestId('network-ip-event')).toHaveTextContent('198.51.100.77')
   })
 })

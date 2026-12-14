@@ -7,6 +7,10 @@ import {
 } from '../../lib/deviceHint.js'
 import { defineLeasedCron } from '../../lib/leasedCron.js'
 import { logger } from '../../lib/logger.js'
+import {
+  authNetworkExpiredDeletedTotal,
+  authNetworkOldestExpiredAgeSeconds,
+} from '../../lib/metrics.js'
 import { prisma } from '../../lib/prisma.js'
 import { resolveLegacyAbsoluteExpiresAt } from './sessionPolicy.js'
 import { lockUserRefreshSessionMutations } from './sessionService.js'
@@ -544,17 +548,78 @@ export async function scrubLegacyFileGrantUserAgents(options: {
   return totalScrubbed
 }
 
+/**
+ * Purges expired encrypted AuthNetworkSnapshot rows past their 30-day TTL.
+ * Uses bounded batches with `FOR UPDATE SKIP LOCKED` and re-verifies
+ * `expiresAt <= $1` on DELETE so a concurrent refresh updating `session_latest`
+ * can never be deleted by an in-flight cleanup candidate.
+ */
+export async function cleanupExpiredAuthNetworkSnapshots(options: {
+  now?: Date
+  batchSize?: number
+  maxBatches?: number
+} = {}): Promise<{ deletedCount: number; oldestExpiredAgeSeconds: number }> {
+  const now = options.now ?? new Date()
+  const batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE
+  const maxBatches = options.maxBatches ?? DEFAULT_MAX_SCRUB_BATCHES_PER_RUN
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1) {
+    throw new Error('batchSize must be a positive integer')
+  }
+  if (!Number.isSafeInteger(maxBatches) || maxBatches < 1) {
+    throw new Error('maxBatches must be a positive integer')
+  }
+
+  let deletedCount = 0
+  for (let batchIndex = 0; batchIndex < maxBatches; batchIndex += 1) {
+    const deleted = await prisma.$queryRaw<Array<{ id: string }>>`
+      WITH expired AS (
+        SELECT "id"
+        FROM "AuthNetworkSnapshot"
+        WHERE "expiresAt" <= (${now} AT TIME ZONE 'UTC')
+        ORDER BY "expiresAt", "id"
+        LIMIT ${batchSize}
+        FOR UPDATE SKIP LOCKED
+      )
+      DELETE FROM "AuthNetworkSnapshot" AS s
+      USING expired
+      WHERE s."id" = expired."id"
+        AND s."expiresAt" <= (${now} AT TIME ZONE 'UTC')
+      RETURNING s."id"
+    `
+    deletedCount += deleted.length
+    if (deleted.length < batchSize) break
+  }
+
+  if (deletedCount > 0) {
+    authNetworkExpiredDeletedTotal.inc(deletedCount)
+  }
+
+  const oldestRemaining = await prisma.authNetworkSnapshot.findFirst({
+    where: { expiresAt: { lte: now } },
+    orderBy: { expiresAt: 'asc' },
+    select: { expiresAt: true },
+  })
+  const oldestExpiredAgeSeconds = oldestRemaining
+    ? Math.max(0, Math.floor((now.getTime() - oldestRemaining.expiresAt.getTime()) / 1_000))
+    : 0
+  authNetworkOldestExpiredAgeSeconds.set(oldestExpiredAgeSeconds)
+
+  return { deletedCount, oldestExpiredAgeSeconds }
+}
+
 export async function runAuthSessionRetentionTick(now: Date = new Date()) {
   const absoluteBackfilled = await backfillLegacyRefreshTokenAbsoluteExpiry({ now })
   const cleanup = await cleanupExpiredRefreshTokenFamilies({ now })
   const refreshTokensScrubbed = await scrubLegacyRefreshTokenMetadata()
   const fileGrantLogsScrubbed = await scrubLegacyFileGrantUserAgents()
+  const networkSnapshotsCleanup = await cleanupExpiredAuthNetworkSnapshots({ now })
 
   if (
     absoluteBackfilled > 0
     || cleanup.rowsDeleted > 0
     || refreshTokensScrubbed > 0
     || fileGrantLogsScrubbed > 0
+    || networkSnapshotsCleanup.deletedCount > 0
   ) {
     logger.info(
       {
@@ -564,6 +629,8 @@ export async function runAuthSessionRetentionTick(now: Date = new Date()) {
         rowsDeleted: cleanup.rowsDeleted,
         refreshTokensScrubbed,
         fileGrantLogsScrubbed,
+        networkSnapshotsDeleted: networkSnapshotsCleanup.deletedCount,
+        networkSnapshotsOldestExpiredAgeSeconds: networkSnapshotsCleanup.oldestExpiredAgeSeconds,
       },
       'auth session retention and legacy client-metadata scrub completed',
     )
@@ -574,6 +641,8 @@ export async function runAuthSessionRetentionTick(now: Date = new Date()) {
     ...cleanup,
     refreshTokensScrubbed,
     fileGrantLogsScrubbed,
+    networkSnapshotsDeleted: networkSnapshotsCleanup.deletedCount,
+    networkSnapshotsOldestExpiredAgeSeconds: networkSnapshotsCleanup.oldestExpiredAgeSeconds,
   }
 }
 

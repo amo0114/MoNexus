@@ -80,11 +80,15 @@ export default function LoginPage() {
   const [searchParams] = useSearchParams()
   const navState = location.state as {
     returnTo?: unknown
+    returnToUserId?: unknown
     inviteHandoffId?: unknown
     resumeRechargeOrderId?: unknown
   } | null
   const queryReturnTo = parseSafeProductReturnTo(searchParams.get('returnTo'))
   const stateReturnTo = parseSafeProtectedReturnTo(navState?.returnTo)
+  const returnToUserId = typeof navState?.returnToUserId === 'number' && Number.isSafeInteger(navState.returnToUserId)
+    ? navState.returnToUserId
+    : null
   const returnTo = queryReturnTo ?? stateReturnTo ?? '/'
   const inviteHandoffId = typeof navState?.inviteHandoffId === 'string' ? navState.inviteHandoffId : null
   const resumeRechargeOrderId = typeof navState?.resumeRechargeOrderId === 'string' ? navState.resumeRechargeOrderId : null
@@ -224,22 +228,32 @@ export default function LoginPage() {
       const profile = await getMeWithAccessToken(accessToken)
       if (useAuthStore.getState().authEpoch !== expectedAuthEpoch) return false
       if (!login(profile, accessToken, expectedAuthEpoch, commitProof)) {
+        if (
+          useAuthStore.getState().authEpoch === expectedAuthEpoch
+          && pendingAuthEpochRef.current === expectedAuthEpoch
+        ) {
+          showToast('登录状态保存失败，请检查浏览器存储空间或隐私模式后重试', 'error')
+        }
         return false
       }
       pendingAuthEpochRef.current = null
       clearMfaState()
       setPassword('')
       showToast(successMessage)
+      const effectiveReturnTo =
+        !queryReturnTo && returnToUserId !== null && profile.id !== returnToUserId
+          ? '/'
+          : returnTo
       const forwardState: Record<string, string> = {}
-      if (returnTo === '/merchant-support/join' && inviteHandoffId) {
+      if (effectiveReturnTo === '/merchant-support/join' && inviteHandoffId) {
         const sessionScope = getAuthSessionScopeKey(useAuthStore.getState())
         if (bindMerchantSupportInviteHandoffSession(inviteHandoffId, sessionScope)) {
           forwardState.inviteHandoffId = inviteHandoffId
         }
       }
-      if (resumeRechargeOrderId && returnTo.startsWith('/recharge')) {
+      if (resumeRechargeOrderId && effectiveReturnTo.startsWith('/recharge')) {
         try {
-          const targetOrder = new URL(returnTo, 'https://monexus.invalid').searchParams.get('order')
+          const targetOrder = new URL(effectiveReturnTo, 'https://monexus.invalid').searchParams.get('order')
           if (targetOrder === resumeRechargeOrderId) {
             forwardState.resumeRechargeOrderId = resumeRechargeOrderId
           }
@@ -247,7 +261,7 @@ export default function LoginPage() {
           // Ignore malformed URL
         }
       }
-      navigate(returnTo, {
+      navigate(effectiveReturnTo, {
         replace: true,
         state: Object.keys(forwardState).length > 0 ? forwardState : undefined,
       })

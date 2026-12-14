@@ -424,3 +424,48 @@ export const cronIntervalSeconds = new client.Gauge({
   labelNames: ['job'] as const,
   registers: [registry],
 })
+
+// ===========================================================================
+// Auth network risk-control snapshots: strictly finite enum labels only.
+// Never pass IP, User-Agent, userId, or sessionId into any Prometheus label.
+// ===========================================================================
+
+export const authNetworkSnapshotsTotal = new client.Counter({
+  name: 'monexus_auth_network_snapshots_total',
+  help: 'Auth network snapshot capture attempts by source and outcome',
+  labelNames: ['source', 'outcome'] as const,
+  registers: [registry],
+})
+
+export const authNetworkDecryptFailuresTotal = new client.Counter({
+  name: 'monexus_auth_network_decrypt_failures_total',
+  help: 'Failed auth network snapshot decryptions by bounded reason',
+  labelNames: ['reason'] as const,
+  registers: [registry],
+})
+
+export const authNetworkExpiredDeletedTotal = new client.Counter({
+  name: 'monexus_auth_network_expired_deleted_total',
+  help: 'Total expired auth network snapshots purged by retention cron',
+  registers: [registry],
+})
+
+export const authNetworkOldestExpiredAgeSeconds = new client.Gauge({
+  name: 'monexus_auth_network_oldest_expired_age_seconds',
+  help: 'Age in seconds of the oldest remaining expired auth network snapshot (0 when none)',
+  registers: [registry],
+})
+
+export const authNetworkGeoTotal = new client.Counter({
+  name: 'monexus_auth_network_geo_total',
+  help: 'Auth network snapshot geo/ASN availability on capture',
+  labelNames: ['availability'] as const,
+  registers: [registry],
+})
+
+export const adminNetworkAccessTotal = new client.Counter({
+  name: 'monexus_admin_network_access_total',
+  help: 'Admin on-demand network detail accesses by target type and outcome',
+  labelNames: ['target', 'outcome'] as const,
+  registers: [registry],
+})

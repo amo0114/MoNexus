@@ -1,4 +1,5 @@
 import 'dotenv/config'
+import fs from 'node:fs'
 import { z } from 'zod'
 import { urlSchema } from '../lib/schemaFormats.js'
 import {
@@ -156,6 +157,173 @@ function parseAltchaHmacKey(value: string | undefined): Buffer | undefined {
   return parseCanonicalBase64Key(value)
 }
 
+export const DEFAULT_AUTH_NETWORK_KEY_FILE = '/run/secrets/monexus_auth_network_key_v1'
+export const DEFAULT_AUTH_NETWORK_TRUSTED_EDGE_GEO_FILE = '/run/secrets/monexus_auth_network_trusted_edge_geo'
+export const AUTH_NETWORK_SNAPSHOT_RETENTION_DAYS = 30
+
+export interface AuthNetworkRuntimeConfig {
+  enabled: boolean
+  activeKeyVersion: number
+  keysByVersion: ReadonlyMap<number, Buffer>
+  trustedEdgeGeoEnabled: boolean
+  retentionDays: number
+}
+
+function isErrnoNotFound(error: unknown): boolean {
+  return Boolean(error && typeof error === 'object' && (error as { code?: unknown }).code === 'ENOENT')
+}
+
+const MAX_PG_INTEGER = 2_147_483_647
+
+function parse32ByteKey(value: string): Buffer | undefined {
+  const trimmed = value.trim()
+  if (/^[a-fA-F0-9]{64}$/.test(trimmed)) {
+    return Buffer.from(trimmed, 'hex')
+  }
+  return parseCanonicalBase64Key(trimmed)
+}
+
+function parseAuthNetworkKeyMaterial(
+  rawText: string,
+  otherSecrets: {
+    jwtSecret?: string
+    mfaEncryptionKey?: Buffer
+    abuseHashKey?: Buffer
+  },
+): { activeKeyVersion: number; keysByVersion: Map<number, Buffer> } {
+  const trimmed = rawText.trim()
+  if (!trimmed) {
+    throw new Error('Auth network encryption key file is empty')
+  }
+
+  const keysByVersion = new Map<number, Buffer>()
+  let activeKeyVersion = 1
+
+  if (trimmed.startsWith('{')) {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(trimmed)
+    } catch {
+      throw new Error('Auth network encryption key ring file must be valid JSON or canonical base64')
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Auth network encryption key ring file has an invalid root object')
+    }
+    const record = parsed as { activeKeyVersion?: unknown; keys?: unknown }
+    if (
+      typeof record.activeKeyVersion !== 'number'
+      || !Number.isSafeInteger(record.activeKeyVersion)
+      || record.activeKeyVersion < 1
+      || record.activeKeyVersion > MAX_PG_INTEGER
+    ) {
+      throw new Error('Auth network encryption key ring activeKeyVersion must be a positive 32-bit integer')
+    }
+    if (!record.keys || typeof record.keys !== 'object' || Array.isArray(record.keys)) {
+      throw new Error('Auth network encryption key ring keys must be a version map')
+    }
+    activeKeyVersion = record.activeKeyVersion
+    for (const [versionKey, rawKey] of Object.entries(record.keys as Record<string, unknown>)) {
+      if (!/^[1-9][0-9]*$/.test(versionKey) || typeof rawKey !== 'string') {
+        throw new Error('Auth network encryption key ring contains an invalid version or key format')
+      }
+      const keyVersion = Number(versionKey)
+      if (!Number.isSafeInteger(keyVersion) || keyVersion < 1 || keyVersion > MAX_PG_INTEGER || String(keyVersion) !== versionKey) {
+        throw new Error('Auth network encryption key ring version must be a positive 32-bit integer')
+      }
+      const decoded = parse32ByteKey(rawKey)
+      if (!decoded) {
+        throw new Error('Auth network encryption key must be 64 hex chars or canonical base64 for exactly 32 bytes')
+      }
+      keysByVersion.set(keyVersion, decoded)
+    }
+    if (!keysByVersion.has(activeKeyVersion)) {
+      throw new Error('Auth network encryption key ring is missing activeKeyVersion')
+    }
+  } else {
+    const decoded = parse32ByteKey(trimmed)
+    if (!decoded) {
+      throw new Error('Auth network encryption key must be 64 hex chars or canonical base64 for exactly 32 bytes')
+    }
+    keysByVersion.set(1, decoded)
+  }
+
+  for (const key of keysByVersion.values()) {
+    if (
+      hmacKeyReusesOtherSecret(
+        key,
+        otherSecrets.jwtSecret,
+        otherSecrets.mfaEncryptionKey,
+        otherSecrets.abuseHashKey,
+      )
+    ) {
+      throw new Error('Auth network encryption key must be independent of JWT_SECRET, MFA_ENCRYPTION_KEY, and ABUSE_HASH_KEY')
+    }
+  }
+
+  return { activeKeyVersion, keysByVersion }
+}
+
+/**
+ * Loads the optional read-only runtime encryption key and trusted-edge geo
+ * opt-in flag from fixed secret files. Missing files keep raw network capture
+ * disabled by default without blocking authentication or requiring Compose
+ * environment changes. Invalid or reused keys fail fast without printing key material.
+ */
+export function loadAuthNetworkRuntimeConfig(options: {
+  keyFilePath?: string
+  trustedEdgeGeoFlagPath?: string
+  jwtSecret?: string
+  mfaEncryptionKey?: Buffer
+  abuseHashKey?: Buffer
+} = {}): AuthNetworkRuntimeConfig {
+  const keyFilePath = options.keyFilePath ?? DEFAULT_AUTH_NETWORK_KEY_FILE
+  const geoFlagPath = options.trustedEdgeGeoFlagPath ?? DEFAULT_AUTH_NETWORK_TRUSTED_EDGE_GEO_FILE
+
+  let trustedEdgeGeoEnabled = false
+  try {
+    const flagText = fs.readFileSync(geoFlagPath, 'utf8').trim().toLowerCase()
+    if (flagText === 'true' || flagText === '1') {
+      trustedEdgeGeoEnabled = true
+    } else if (flagText !== '' && flagText !== 'false' && flagText !== '0') {
+      throw new Error('Auth network trusted-edge geo flag file must be true/false/1/0')
+    }
+  } catch (error) {
+    if (!isErrnoNotFound(error)) {
+      if (error instanceof Error && error.message.startsWith('Auth network ')) throw error
+      throw new Error('Failed to read auth network trusted-edge geo flag file')
+    }
+  }
+
+  let rawKeyFile: string | null = null
+  try {
+    rawKeyFile = fs.readFileSync(keyFilePath, 'utf8')
+  } catch (error) {
+    if (isErrnoNotFound(error)) {
+      return {
+        enabled: false,
+        activeKeyVersion: 1,
+        keysByVersion: new Map(),
+        trustedEdgeGeoEnabled,
+        retentionDays: AUTH_NETWORK_SNAPSHOT_RETENTION_DAYS,
+      }
+    }
+    throw new Error('Failed to read auth network encryption key file')
+  }
+
+  const parsed = parseAuthNetworkKeyMaterial(rawKeyFile, {
+    jwtSecret: options.jwtSecret,
+    mfaEncryptionKey: options.mfaEncryptionKey,
+    abuseHashKey: options.abuseHashKey,
+  })
+  return {
+    enabled: true,
+    activeKeyVersion: parsed.activeKeyVersion,
+    keysByVersion: parsed.keysByVersion,
+    trustedEdgeGeoEnabled,
+    retentionDays: AUTH_NETWORK_SNAPSHOT_RETENTION_DAYS,
+  }
+}
+
 function hmacKeyReusesOtherSecret(
   key: Buffer,
   jwtSecret: string | undefined,
@@ -165,8 +333,17 @@ function hmacKeyReusesOtherSecret(
   if (mfaKey && key.equals(mfaKey)) return true
   if (abuseKey && key.equals(abuseKey)) return true
   if (!jwtSecret) return false
-  if (key.toString('base64') === jwtSecret || key.toString('utf8') === jwtSecret) return true
-  const jwtAsKey = parseCanonicalBase64Key(jwtSecret)
+  const trimmedJwt = jwtSecret.trim()
+  if (
+    Buffer.from(jwtSecret, 'utf8').equals(key)
+    || Buffer.from(trimmedJwt, 'utf8').equals(key)
+    || key.toString('base64') === trimmedJwt
+    || key.toString('base64url') === trimmedJwt
+    || key.toString('hex') === trimmedJwt.toLowerCase()
+  ) {
+    return true
+  }
+  const jwtAsKey = parse32ByteKey(trimmedJwt)
   return Boolean(jwtAsKey && key.equals(jwtAsKey))
 }
 
@@ -512,6 +689,18 @@ if (env.TURNSTILE_ALLOWED_HOSTNAMES && !turnstileAllowedHostnames) {
 
 if (env.NODE_ENV === 'production' && !mfaEncryptionKey) {
   console.error('[Config] MFA_ENCRYPTION_KEY is required in production and must be base64 for exactly 32 bytes')
+  process.exit(1)
+}
+
+let initialAuthNetworkConfig: AuthNetworkRuntimeConfig
+try {
+  initialAuthNetworkConfig = loadAuthNetworkRuntimeConfig({
+    jwtSecret: env.JWT_SECRET,
+    mfaEncryptionKey,
+    abuseHashKey,
+  })
+} catch (error) {
+  console.error(`[Config] ${error instanceof Error ? error.message : 'Invalid auth network runtime configuration'}`)
   process.exit(1)
 }
 
@@ -1145,6 +1334,7 @@ export const config = {
         reminderEnabled: env.BOT_REMINDER_ENABLED,
       }
     : ({ enabled: false as const, reminderEnabled: false } as const),
+  authNetwork: initialAuthNetworkConfig,
   fakaBridge: fakaBridgeEnabled
     ? {
         enabled: true as const,
@@ -1168,4 +1358,22 @@ export const config = {
         allowInsecureTargets: env.FAKA_BRIDGE_ALLOW_INSECURE_TARGETS,
         panelUrl: env.FAKA_BRIDGE_PANEL_URL ?? 'https://v.uuwu.de',
       },
+}
+
+/**
+ * Test-only runtime override for `config.authNetwork` so automated tests never
+ * rely on host `/run/secrets/` files. Refuses execution outside NODE_ENV=test.
+ */
+export function setAuthNetworkRuntimeConfigForTests(next: AuthNetworkRuntimeConfig): void {
+  if (config.nodeEnv !== 'test') {
+    throw new Error('setAuthNetworkRuntimeConfigForTests is only permitted when NODE_ENV=test')
+  }
+  config.authNetwork = next
+}
+
+export function resetAuthNetworkRuntimeConfigForTests(): void {
+  if (config.nodeEnv !== 'test') {
+    throw new Error('resetAuthNetworkRuntimeConfigForTests is only permitted when NODE_ENV=test')
+  }
+  config.authNetwork = initialAuthNetworkConfig
 }

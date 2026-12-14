@@ -38,6 +38,20 @@ const paymentAttempts = new Set([
   'payment.recon.rerun',
 ])
 const attempt = z.object({ operationState: z.literal('attempt') }).strict()
+const sessionNetworkViewedAudit = z
+  .object({
+    source: z.literal('session'),
+    sessionId: z.guid(),
+    count: z.number().int().min(0).max(2),
+  })
+  .strict()
+const securityEventNetworkViewedAudit = z
+  .object({
+    source: z.literal('security_event'),
+    eventId: z.number().int().positive(),
+    count: z.number().int().min(0).max(1),
+  })
+  .strict()
 const mailAudit = z
   .object({
     phase: z.enum(['attempt', 'sent', 'failed', 'rejected', 'rate_limited']),
@@ -89,9 +103,15 @@ export async function auditDetail(actor: number, id: number) {
   const row = await prisma.adminLog.findUnique({ where: { id } })
   if (!row) throw notFound('审计记录不存在')
   const parsed =
-    row.actionCode && actions.has(row.actionCode) && row.detailSchemaVersion === 1
-      ? safe.safeParse(row.detailSafe)
-      : null
+    row.detailSchemaVersion !== 1 || !row.actionCode
+      ? null
+      : row.actionCode === 'user.session.network.viewed'
+        ? sessionNetworkViewedAudit.safeParse(row.detailSafe)
+        : row.actionCode === 'user.security_event.network.viewed'
+          ? securityEventNetworkViewedAudit.safeParse(row.detailSafe)
+          : actions.has(row.actionCode)
+            ? safe.safeParse(row.detailSafe)
+            : null
   return {
     id: row.id,
     adminId: row.adminUserId,

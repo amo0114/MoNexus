@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express'
+import { extractRequestNetworkMetadata } from '../../lib/authNetworkMetadata.js'
 import { refreshTokenCookieName, setRefreshTokenCookie, clearRefreshTokenCookie } from '../../lib/cookies.js'
 import { HttpError, sessionChanged, unauthenticated } from '../../lib/httpError.js'
 import { logger } from '../../lib/logger.js'
@@ -35,11 +36,13 @@ function presentedRefreshToken(req: Request): string | undefined {
 export async function register(req: Request, res: Response, next: NextFunction) {
   try {
     const { email, password, inviteCode, turnstileToken, humanVerification, agreements, nickname } = req.body
+    const network = extractRequestNetworkMetadata(req)
     const result = await registrationService.registerUser(
       email, password, inviteCode,
       req.ip, req.headers['user-agent'], { humanVerification, turnstileToken }, agreements,
       nickname,
       presentedRefreshToken(req),
+      network,
     )
     setRefreshTokenCookie(res, result.refreshToken, result.refreshTokenExpiresAt)
     res.status(201).json({ user: result.user, accessToken: result.accessToken })
@@ -81,10 +84,12 @@ export async function humanChallenge(req: Request, res: Response, next: NextFunc
 export async function login(req: Request, res: Response, next: NextFunction) {
   try {
     const { email, password, humanVerification } = req.body
+    const network = extractRequestNetworkMetadata(req)
     const result = await authService.loginUser(
       email, password,
       req.ip, req.headers['user-agent'], humanVerification,
       presentedRefreshToken(req),
+      network,
     )
     if (result.kind === 'mfa_challenge') {
       // A password-authenticated administrator remains pre-authenticated
@@ -138,6 +143,7 @@ export async function confirmMfaEnrollment(req: Request, res: Response, next: Ne
       code: req.body.code,
       ip: req.ip,
       userAgent: req.headers['user-agent'],
+      network: extractRequestNetworkMetadata(req),
     })
     setRefreshTokenCookie(res, result.refreshToken, result.refreshTokenExpiresAt)
     res.status(201).json({
@@ -159,6 +165,7 @@ export async function verifyMfa(req: Request, res: Response, next: NextFunction)
       ip: req.ip,
       userAgent: req.headers['user-agent'],
       existingRefreshToken: presentedRefreshToken(req),
+      network: extractRequestNetworkMetadata(req),
     })
     setRefreshTokenCookie(res, result.refreshToken, result.refreshTokenExpiresAt)
     res.json({
@@ -181,6 +188,7 @@ export async function refresh(req: Request, res: Response, next: NextFunction) {
       req.ip,
       req.headers['user-agent'],
       req.body?.expectedSessionId,
+      extractRequestNetworkMetadata(req),
     )
     setRefreshTokenCookie(res, result.refreshToken, result.refreshTokenExpiresAt)
     res.json({ accessToken: result.accessToken })
@@ -202,6 +210,7 @@ export async function logout(req: Request, res: Response, next: NextFunction) {
         req.ip,
         req.headers['user-agent'],
         expectedSessionId,
+        extractRequestNetworkMetadata(req),
       )
     }
     clearRefreshTokenCookie(res)
@@ -244,7 +253,11 @@ export async function revokeSession(req: Request, res: Response, next: NextFunct
       userId: req.user!.userId,
       currentSessionId: currentSessionId(req),
       targetSessionId: String(req.params.sessionId),
-      metadata: { ip: req.ip, userAgent: req.headers['user-agent'] },
+      metadata: {
+        ip: req.ip,
+        userAgent: req.headers['user-agent'],
+        network: extractRequestNetworkMetadata(req),
+      },
     })
     res.status(204).send()
   } catch (err) {
@@ -257,7 +270,11 @@ export async function revokeOtherSessions(req: Request, res: Response, next: Nex
     const result = await sessionService.revokeOtherSessions({
       userId: req.user!.userId,
       currentSessionId: currentSessionId(req),
-      metadata: { ip: req.ip, userAgent: req.headers['user-agent'] },
+      metadata: {
+        ip: req.ip,
+        userAgent: req.headers['user-agent'],
+        network: extractRequestNetworkMetadata(req),
+      },
     })
     res.json(result)
   } catch (err) {
@@ -295,6 +312,7 @@ export async function resetPassword(req: Request, res: Response, next: NextFunct
     await passwordService.resetPasswordWithToken(req.body.token, req.body.password, {
       ip: req.ip,
       userAgent: req.headers['user-agent'],
+      network: extractRequestNetworkMetadata(req),
     })
     res.json({ ok: true })
   } catch (err) {
@@ -311,6 +329,7 @@ export async function changePassword(req: Request, res: Response, next: NextFunc
       {
         ip: req.ip,
         userAgent: req.headers['user-agent'],
+        network: extractRequestNetworkMetadata(req),
         currentSessionId: typeof req.user?.sid === 'string' ? req.user.sid : undefined,
         expectedSessionId: req.body.expectedSessionId,
         clearCookie: req.body.clearCookie,

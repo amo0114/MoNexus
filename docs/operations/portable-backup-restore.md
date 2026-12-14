@@ -76,6 +76,7 @@ https://你的新域名/restore-setup
 5. 使用**引导管理员**重新登录。它会被保留；备份中的其他管理员也会被恢复。
 
 所有旧 refresh token、密码重置 token 和邮箱验证 token 会被删除，所有用户需要重新登录。
+同时，短期加密风控表 `AuthNetworkSnapshot`（与 `RefreshToken`、`AuthChallenge` 一样）在 `pg_dump` 创建备份时排除 `TABLE DATA`（仅保留表结构 DDL），且恢复路径通过 `pg_restore --use-list` 过滤并在恢复后事务执行清理，确保原始登录 IP/UA 密文不会随可移植备份外流。
 如果新站的域名、CDN 或对象存储 URL 与旧站不同，已恢复的 MoNexus 商品图片会自动换成
 新地址；外链图片不会被改写。
 

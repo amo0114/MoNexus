@@ -808,6 +808,180 @@ describe('staging Compose deploy-env overlay', () => {
   })
 })
 
+describe('auth network runtime key loader guards', () => {
+  it('stays disabled when secret file is absent, supports hex/base64/keyring files, and rejects malformed or reused secrets', async () => {
+    const { loadAuthNetworkRuntimeConfig } = await import('../config/index.js')
+    const dir = mkdtempSync(path.join(tmpdir(), 'monexus-auth-net-key-'))
+    try {
+      const missingKeyPath = path.join(dir, 'nonexistent_key')
+      const missingGeoPath = path.join(dir, 'nonexistent_geo')
+      const disabled = loadAuthNetworkRuntimeConfig({
+        keyFilePath: missingKeyPath,
+        trustedEdgeGeoFlagPath: missingGeoPath,
+      })
+      expect(disabled.enabled).toBe(false)
+      expect(disabled.keysByVersion.size).toBe(0)
+      expect(disabled.trustedEdgeGeoEnabled).toBe(false)
+
+      // Valid 64-hex key + trustedEdgeGeo=true
+      const hexKeyPath = path.join(dir, 'hex_key')
+      const geoTruePath = path.join(dir, 'geo_true')
+      writeFileSync(hexKeyPath, 'c'.repeat(64))
+      writeFileSync(geoTruePath, 'true\n')
+      const hexCfg = loadAuthNetworkRuntimeConfig({
+        keyFilePath: hexKeyPath,
+        trustedEdgeGeoFlagPath: geoTruePath,
+        jwtSecret: 'a-sufficiently-long-production-secret!!',
+        mfaEncryptionKey: Buffer.alloc(32, 7),
+        abuseHashKey: Buffer.alloc(32, 8),
+      })
+      expect(hexCfg.enabled).toBe(true)
+      expect(hexCfg.activeKeyVersion).toBe(1)
+      expect(hexCfg.keysByVersion.get(1)?.length).toBe(32)
+      expect(hexCfg.trustedEdgeGeoEnabled).toBe(true)
+
+      // Valid JSON keyring for zero-downtime key rotation
+      const keyringPath = path.join(dir, 'keyring.json')
+      writeFileSync(
+        keyringPath,
+        JSON.stringify({
+          activeKeyVersion: 2,
+          keys: {
+            '1': Buffer.alloc(32, 0x21).toString('base64'),
+            '2': Buffer.alloc(32, 0x22).toString('hex'),
+          },
+        }),
+      )
+      const ringCfg = loadAuthNetworkRuntimeConfig({
+        keyFilePath: keyringPath,
+        trustedEdgeGeoFlagPath: missingGeoPath,
+      })
+      expect(ringCfg.enabled).toBe(true)
+      expect(ringCfg.activeKeyVersion).toBe(2)
+      expect(ringCfg.keysByVersion.size).toBe(2)
+
+      // Malformed key file fails closed (no silent plaintext downgrade)
+      const badKeyPath = path.join(dir, 'bad_key')
+      writeFileSync(badKeyPath, 'not-a-valid-32-byte-key-sentinel')
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: badKeyPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+        }),
+      ).toThrow(/Auth network/)
+
+      // Key reusing MFA_ENCRYPTION_KEY or ABUSE_HASH_KEY is rejected
+      const reusedKeyPath = path.join(dir, 'reused_key')
+      writeFileSync(reusedKeyPath, VALID_MFA_ENCRYPTION_KEY)
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: reusedKeyPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          mfaEncryptionKey: Buffer.from(VALID_MFA_ENCRYPTION_KEY, 'base64'),
+        }),
+      ).toThrow(/independent/)
+
+      // Key reusing JWT_SECRET in hex (lowercase, uppercase, or cross-encoded hex<->base64),
+      // including historical keyring entries, must be rejected.
+      const syntheticJwtBytes = Buffer.alloc(32, 0x5a)
+      const jwtHexLower = syntheticJwtBytes.toString('hex')
+      const jwtHexUpper = jwtHexLower.toUpperCase()
+      const jwtBase64 = syntheticJwtBytes.toString('base64')
+
+      const hexReusedPath = path.join(dir, 'hex_reused_jwt')
+      writeFileSync(hexReusedPath, jwtHexLower)
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: hexReusedPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtHexLower,
+        }),
+      ).toThrow(/independent/)
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: hexReusedPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtHexUpper,
+        }),
+      ).toThrow(/independent/)
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: hexReusedPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtBase64,
+        }),
+      ).toThrow(/independent/)
+
+      const b64ReusedPath = path.join(dir, 'b64_reused_jwt')
+      writeFileSync(b64ReusedPath, jwtBase64)
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: b64ReusedPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtHexUpper,
+        }),
+      ).toThrow(/independent/)
+
+      const ringWithHistoricalReusedJwt = path.join(dir, 'ring_reused_jwt.json')
+      writeFileSync(
+        ringWithHistoricalReusedJwt,
+        JSON.stringify({
+          activeKeyVersion: 2,
+          keys: {
+            '1': jwtHexLower,
+            '2': Buffer.alloc(32, 0x6b).toString('base64'),
+          },
+        }),
+      )
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: ringWithHistoricalReusedJwt,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+          jwtSecret: jwtHexUpper,
+        }),
+      ).toThrow(/independent/)
+
+      // Keyring versions exceeding PostgreSQL 32-bit signed INTEGER max (2147483647) must fail fast.
+      const overflowActiveRingPath = path.join(dir, 'overflow_active.json')
+      writeFileSync(
+        overflowActiveRingPath,
+        JSON.stringify({
+          activeKeyVersion: 2_147_483_648,
+          keys: {
+            '2147483648': Buffer.alloc(32, 0x71).toString('base64'),
+          },
+        }),
+      )
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: overflowActiveRingPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+        }),
+      ).toThrow(/32-bit integer/)
+
+      const overflowHistoricalRingPath = path.join(dir, 'overflow_hist.json')
+      writeFileSync(
+        overflowHistoricalRingPath,
+        JSON.stringify({
+          activeKeyVersion: 1,
+          keys: {
+            '1': Buffer.alloc(32, 0x72).toString('base64'),
+            '2147483648': Buffer.alloc(32, 0x73).toString('base64'),
+          },
+        }),
+      )
+      expect(() =>
+        loadAuthNetworkRuntimeConfig({
+          keyFilePath: overflowHistoricalRingPath,
+          trustedEdgeGeoFlagPath: missingGeoPath,
+        }),
+      ).toThrow(/32-bit integer/)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+})
+
 function composeSpawnEnv(envFile: string): Record<string, string> {
   const env: Record<string, string> = { PATH: process.env.PATH ?? '' }
   for (const line of readFileSync(envFile, 'utf8').split('\n')) {

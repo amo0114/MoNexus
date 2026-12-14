@@ -1,43 +1,115 @@
 import { getTrafficVisitorId } from '../hooks/usePageView'
 import { useAuthStore } from '../stores/authStore'
-import { refreshAccessToken } from '../api/authRefresh'
+import { hasUncertainAuthRefreshFor } from '../auth/pendingAuthRefresh'
 import {
-  AuthSessionChangedError, getAuthSessionContext, hasUnexpiredAccessToken,
-  matchesAuthSessionContext, type AuthSessionContext,
+  getAuthSessionContext,
+  hasUnexpiredAccessToken,
+  matchesAuthSessionContext,
+  type AuthSessionContext,
 } from '../auth/sessionContext'
 
 type Event = { type: 'impression' | 'click'; productId: number }
-export async function sendRecommendationEvents(listToken: string, events: Event[], context: AuthSessionContext | null) {
-  const body = JSON.stringify({ listToken, visitorId: getTrafficVisitorId(), events })
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let timer: number | undefined
-    try {
-      const state = useAuthStore.getState()
-      const currentContext = getAuthSessionContext(state)
-      let accessToken: string | null = null
-      if (context) {
-        if (!matchesAuthSessionContext(context, currentContext)) throw new AuthSessionChangedError()
-        accessToken = state.accessToken!
-        if (!hasUnexpiredAccessToken(accessToken)) {
-          accessToken = await refreshAccessToken(accessToken, context)
-          if (!matchesAuthSessionContext(context, getAuthSessionContext(useAuthStore.getState()))) {
-            throw new AuthSessionChangedError()
-          }
-        }
-      } else if (currentContext) throw new AuthSessionChangedError()
-      const controller = new AbortController()
-      timer = window.setTimeout(() => controller.abort(), 5000)
-      const response = await fetch('/api/recommendations/events', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}) },
-        body, keepalive: true, signal: controller.signal,
-      })
-      if (response.ok || response.status < 500) return
-    } catch (error) {
-      if (error instanceof AuthSessionChangedError) return
-      // Other failures retain the same batch for one bounded retry, without UI errors.
+
+function isPageVisible(): boolean {
+  return typeof document === 'undefined' || document.visibilityState === 'visible'
+}
+
+function waitForForegroundRetryDelay(delayMs: number): Promise<boolean> {
+  if (!isPageVisible()) return Promise.resolve(false)
+
+  return new Promise<boolean>((resolve) => {
+    let settled = false
+    const finish = (canRetry: boolean) => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVisibility)
+      window.removeEventListener('pagehide', onHide)
+      resolve(canRetry)
     }
-    finally { window.clearTimeout(timer) }
-    if (attempt === 0) await new Promise(resolve => window.setTimeout(resolve, 1000))
+
+    const onHide = () => finish(false)
+    const onVisibility = () => {
+      if (!isPageVisible()) finish(false)
+    }
+    const timer = window.setTimeout(() => finish(isPageVisible()), delayMs)
+
+    document.addEventListener('visibilitychange', onVisibility)
+    window.addEventListener('pagehide', onHide)
+  })
+}
+
+/**
+ * Sends a recommendation telemetry batch without ever consuming or rotating
+ * the shared refresh cookie. If a logged-in batch no longer has an unexpired
+ * access token for the captured session (or refresh state is uncertain), the
+ * batch is silently dropped rather than downgraded to guest or refreshing auth.
+ */
+export async function sendRecommendationEvents(
+  listToken: string,
+  events: Event[],
+  context: AuthSessionContext | null,
+) {
+  const body = JSON.stringify({ listToken, visitorId: getTrafficVisitorId(), events })
+  let pageHiddenDuringCall = false
+  const markHidden = () => {
+    pageHiddenDuringCall = true
+  }
+  const onVisibility = () => {
+    if (!isPageVisible()) pageHiddenDuringCall = true
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', markHidden)
+    document.addEventListener('visibilitychange', onVisibility)
+  }
+
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let timer: number | undefined
+      try {
+        const state = useAuthStore.getState()
+        const currentContext = getAuthSessionContext(state)
+        let accessToken: string | null = null
+        if (context) {
+          if (!matchesAuthSessionContext(context, currentContext)) return
+          if (hasUncertainAuthRefreshFor(context)) return
+          const candidateToken = state.accessToken
+          if (!candidateToken || !hasUnexpiredAccessToken(candidateToken)) return
+          accessToken = candidateToken
+        } else if (currentContext) {
+          return
+        }
+
+        const controller = new AbortController()
+        timer = window.setTimeout(() => controller.abort(), 5000)
+        const response = await fetch('/api/recommendations/events', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body,
+          keepalive: true,
+          signal: controller.signal,
+        })
+        if (response.ok || response.status < 500) return
+      } catch {
+        // Network failures retain the same batch for at most one foreground retry.
+      } finally {
+        window.clearTimeout(timer)
+      }
+
+      if (attempt === 0) {
+        if (pageHiddenDuringCall || !isPageVisible()) return
+        const canRetry = await waitForForegroundRetryDelay(1000)
+        if (!canRetry || pageHiddenDuringCall) return
+      }
+    }
+  } finally {
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', markHidden)
+      document.removeEventListener('visibilitychange', onVisibility)
+    }
   }
 }
 

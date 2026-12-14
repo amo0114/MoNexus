@@ -74,6 +74,7 @@ beforeEach(async ({ task }) => {
     "RechargeQuote",
     "RechargeSuggestedAmount",
     "RechargePricePolicy",
+    "AuthNetworkSnapshot",
     "SecurityEvent",
     "AbuseEvent",
     "AuthChallenge",

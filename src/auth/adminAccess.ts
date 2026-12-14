@@ -10,7 +10,7 @@ interface TabAccessRule {
   readonly actions: Readonly<Record<string, readonly AdminPermission[]>>
 }
 
-/** Mirror of docs/api/governance-v1/admin-navigation.json (contract 1.0.4); a unit test guards drift. */
+/** Mirror of docs/api/governance-v1/admin-navigation.json (contract 1.1.0); a unit test guards drift. */
 export const ADMIN_TAB_ACCESS = {
   dashboard: {
     entryAllOf: ['catalog.read'],
@@ -20,6 +20,8 @@ export const ADMIN_TAB_ACCESS = {
     entryAllOf: ['users.read'],
     actions: {
       ban: ['users.ban'],
+      sessionNetwork: ['users.read', 'users.network.read'],
+      securityEventNetwork: ['users.read', 'audit.details.read', 'users.network.read'],
       wallet: ['points.read'],
       adjustPoints: ['points.adjust'],
       orders: ['orders.read'],

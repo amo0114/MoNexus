@@ -99,6 +99,7 @@ model User {
   mfaRecoveryCodes             MfaRecoveryCode[]
   authChallenges               AuthChallenge[]
   securityEvents               SecurityEvent[]
+  authNetworkSnapshots         AuthNetworkSnapshot[]
   fakaProvisionEmailProofs     FakaProvisionEmailProof[]
   fakaProvisionEmailSendBudget FakaProvisionEmailSendBudget?
   leaderboardEntries           LeaderboardEntry[]
@@ -514,11 +515,38 @@ model SecurityEvent {
 
   // Security evidence survives a future User deletion. sessionId is a
   // family identifier rather than an FK to a single rotated token row.
-  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+  user            User?                @relation(fields: [userId], references: [id], onDelete: SetNull)
+  networkSnapshot AuthNetworkSnapshot?
 
   @@index([userId, createdAt])
   @@index([sessionId, createdAt])
   @@index([type, createdAt])
+}
+
+model AuthNetworkSnapshot {
+  id                String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId            Int
+  sessionId         String?  @db.Uuid
+  securityEventId   Int?     @unique
+  source            String
+  capturedAt        DateTime @default(now())
+  expiresAt         DateTime
+
+  ipVersion         Int?
+  ipCorrelationHash String?  @db.Char(64)
+  hashVersion       Int      @default(1)
+
+  ciphertext        Bytes
+  nonce             Bytes
+  authTag           Bytes
+  keyVersion        Int      @default(1)
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  securityEvent SecurityEvent? @relation(fields: [securityEventId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, sessionId, source])
+  @@index([expiresAt, id])
+  @@index([ipCorrelationHash, capturedAt])
 }
 
 model IdempotencyRecord {

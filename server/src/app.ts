@@ -87,7 +87,7 @@ function observeRateLimit(limiter: 'api' | 'payment_webhook' | 'metrics_auth') {
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: config.apiRateLimitMax,
+  limit: () => config.apiRateLimitMax,
   standardHeaders: true,
   legacyHeaders: false,
   // SSE connection admission has a dedicated 60-second limiter and hard
@@ -134,6 +134,22 @@ app.use('/api/payment/webhooks', paymentWebhookLimiter, paymentWebhookRoutes)
 // bot signature middleware; its own host/user admission limits apply here.
 export const externalBotWebhook = optionalFulfillmentHandler('rawBotRoutes')
 app.use('/api/bot/v2/xboard', externalBotWebhook)
+
+const ADMIN_NETWORK_DETAIL_PATH_PATTERN =
+  /^\/api\/admin\/users\/[^/]+\/(?:sessions|security-events)\/[^/]+\/network\/?$/i
+
+// Sensitive admin network-detail paths must emit non-cacheable headers on every
+// outcome, including absolute-form request targets, malformed percent-encoding,
+// early JSON parse failures (400/413), global rate-limit rejections (429), and
+// 401/403 rejections in the earliest `/api/admin` routers. Matching Express's
+// undecoded `req.path` strips scheme/host/query while avoiding dynamic param
+// `decodeURIComponent` before `apiLimiter` runs.
+app.use((req, res, next) => {
+  if (ADMIN_NETWORK_DETAIL_PATH_PATTERN.test(req.path || '')) {
+    res.set({ 'Cache-Control': 'private, no-store', Pragma: 'no-cache' })
+  }
+  next()
+})
 
 app.use(express.json({ limit: '1mb' }))
 app.use(metricsMiddleware)

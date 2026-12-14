@@ -11,6 +11,16 @@
 import { SseParser, type SseFrame } from './sseParser.js'
 import type { RealtimeNotificationData } from './notificationInvalidation.js'
 import type { AuthSessionContext } from '../auth/sessionContext.js'
+import {
+  AUTH_REFRESH_RELEASED_EVENT,
+  AUTH_REFRESH_STORAGE_CHANGED_EVENT,
+  isAuthRefreshUncertainError,
+  isObservedReleasedAttempt,
+  isPendingAuthRefreshFor,
+  PENDING_AUTH_REFRESH_KEY,
+  readPendingAuthRefreshStorageState,
+  type AuthRefreshIdentity,
+} from '../auth/pendingAuthRefresh.js'
 
 export type NotificationStreamState = 'idle' | 'connecting' | 'healthy' | 'degraded' | 'polling_only' | 'auth_blocked' | 'logged_out'
 
@@ -36,7 +46,10 @@ export interface NotificationStreamEvents {
 interface RefreshOutcome {
   ok: boolean
   terminal: boolean
+  uncertain: boolean
   token: string | null
+  uncertainIdentity?: AuthRefreshIdentity | null
+  uncertainAttemptId?: string | null
 }
 
 export class NotificationStream {
@@ -52,6 +65,11 @@ export class NotificationStream {
   private token: string | null = null
   private authContext: AuthSessionContext | null = null
   private stopped = false
+  private paused = false
+  private pendingReconnectOnResume = false
+  private authBlockReason: 'forbidden' | 'refresh_uncertain' | null = null
+  private blockedRefreshAttempt: { identity: AuthRefreshIdentity | null; attemptId: string } | null = null
+  private detachRefreshListeners: (() => void) | null = null
   private generation = 0
   private readyGeneration = 0
 
@@ -68,6 +86,9 @@ export class NotificationStream {
     this.token = token
     this.authContext = authContext
     this.stopped = false
+    this.authBlockReason = null
+    this.blockedRefreshAttempt = null
+    this.ensureRefreshReleaseListeners()
     if (userChanged) {
       this.backoffIndex = 0
       this.authRetryCount = 0
@@ -80,8 +101,176 @@ export class NotificationStream {
 
   /** Abort + reconnect when the access token changes but the user is stable. */
   onAccessTokenChanged(token: string): void {
+    const tokenChanged = token !== this.token
+    if (
+      !tokenChanged
+      && !this.pendingReconnectOnResume
+      && (this.state === 'healthy' || this.state === 'connecting')
+    ) {
+      return
+    }
     this.token = token
+    this.authRetryCount = 0
+    if (this.state === 'auth_blocked') {
+      if (this.authBlockReason !== 'refresh_uncertain' || !tokenChanged) {
+        return
+      }
+      if (this.isHidden()) {
+        // Keep `authBlockReason = 'refresh_uncertain'` until we actually
+        // transition into `enterConnecting()` on visible resume.
+        this.pendingReconnectOnResume = true
+        return
+      }
+      this.authBlockReason = null
+      this.blockedRefreshAttempt = null
+      this.pendingReconnectOnResume = false
+      this.enterConnecting()
+      return
+    }
+    if (this.isHidden()) {
+      this.pendingReconnectOnResume = true
+      return
+    }
     if (this.state === 'healthy' || this.state === 'connecting' || this.state === 'degraded') {
+      this.pendingReconnectOnResume = false
+      this.enterConnecting()
+    }
+  }
+
+  /** Pause stream reconnects while refresh confirmation is uncertain (distinct from terminal 403). */
+  markRefreshUncertain(options?: {
+    visible?: boolean
+    identity?: AuthRefreshIdentity | null
+    attemptId?: string | null
+  }): void {
+    if (this.stopped) return
+    if (options?.visible === true) {
+      this.paused = false
+    }
+    // Never downgrade an existing terminal HTTP 403 block into a recoverable
+    // refresh-uncertain block.
+    if (this.state === 'auth_blocked' && this.authBlockReason === 'forbidden') {
+      return
+    }
+    const effectiveIdentity: AuthRefreshIdentity | null = options?.identity
+      ?? (this.authContext ? { userId: this.authContext.userId, sessionId: this.authContext.sessionId } : null)
+    const attemptId = typeof options?.attemptId === 'string' && options.attemptId.length > 0
+      ? options.attemptId
+      : null
+
+    // If this exact competing attempt was already confirmed safely released
+    // (e.g. HTTP 429) before this late failure arrived and no blocking guard
+    // remains, enter controlled degraded backoff + fallback per §7.1.
+    if (
+      attemptId
+      && effectiveIdentity
+      && isObservedReleasedAttempt(effectiveIdentity, attemptId)
+      && !isPendingAuthRefreshFor(effectiveIdentity)
+      && readPendingAuthRefreshStorageState().status !== 'unavailable'
+    ) {
+      this.authBlockReason = null
+      this.blockedRefreshAttempt = null
+      // Match direct 401→429 degraded handling: schedule backoff + visible-only
+      // fallback without synchronously firing `onDegraded` (which would fan out
+      // protected REST refreshes before backoff and even while hidden — R5-05).
+      this.enterDegraded(0)
+      return
+    }
+
+    this.authBlockReason = 'refresh_uncertain'
+    this.blockedRefreshAttempt = attemptId ? { identity: effectiveIdentity, attemptId } : null
+    this.invalidateConnection()
+    this.clearTimers()
+    this.setState('auth_blocked')
+  }
+
+  /**
+   * Recover from a competing-claim `refresh_uncertain` block into controlled
+   * degraded backoff + visible fallback once that exact attemptId is confirmed
+   * released without cookie rotation (e.g. HTTP 429). Never unblocks genuine
+   * HTTP 403 or unconfirmed/timed-out rotations.
+   */
+  onAuthRefreshReleased(identity: AuthRefreshIdentity, attemptId: string): void {
+    if (
+      this.stopped
+      || this.state !== 'auth_blocked'
+      || this.authBlockReason !== 'refresh_uncertain'
+      || !this.blockedRefreshAttempt
+      || this.blockedRefreshAttempt.attemptId !== attemptId
+    ) {
+      return
+    }
+    const expectedIdentity = this.blockedRefreshAttempt.identity
+      ?? (this.authContext ? { userId: this.authContext.userId, sessionId: this.authContext.sessionId } : null)
+    if (expectedIdentity) {
+      if (expectedIdentity.userId !== identity.userId || expectedIdentity.sessionId !== identity.sessionId) {
+        return
+      }
+    } else if (this.userId !== null && this.userId !== identity.userId) {
+      return
+    }
+    if (
+      isPendingAuthRefreshFor(identity)
+      || readPendingAuthRefreshStorageState().status === 'unavailable'
+    ) {
+      return
+    }
+    this.authBlockReason = null
+    this.blockedRefreshAttempt = null
+    // Enter controlled degraded backoff + visible-only fallback without
+    // synchronously firing `onDegraded` / `all.visible` before backoff (R5-05).
+    this.enterDegraded(0)
+  }
+
+  /** Pause auth-refresh reconnects while hidden; resume with latest token when visible. */
+  setVisible(
+    visible: boolean,
+    latestToken?: string | null,
+    options?: { allowReconnect?: boolean },
+  ): void {
+    if (!visible) {
+      this.paused = true
+      return
+    }
+
+    this.paused = false
+    if (this.stopped || this.userId === null) return
+
+    const tokenChanged = Boolean(latestToken && latestToken !== this.token)
+    if (tokenChanged && latestToken) {
+      this.token = latestToken
+      this.authRetryCount = 0
+    }
+
+    if (this.state === 'auth_blocked') {
+      if (
+        this.authBlockReason === 'refresh_uncertain'
+        && (tokenChanged || this.pendingReconnectOnResume)
+        && options?.allowReconnect !== false
+      ) {
+        this.authBlockReason = null
+        this.blockedRefreshAttempt = null
+        this.pendingReconnectOnResume = false
+        this.enterConnecting()
+      }
+      return
+    }
+
+    if (
+      this.state === 'logged_out'
+      || this.state === 'polling_only'
+      || this.state === 'idle'
+    ) {
+      this.pendingReconnectOnResume = false
+      return
+    }
+
+    if (options?.allowReconnect === false) {
+      return
+    }
+
+    if (tokenChanged || this.pendingReconnectOnResume) {
+      this.pendingReconnectOnResume = false
       this.enterConnecting()
     }
   }
@@ -90,6 +279,12 @@ export class NotificationStream {
   stop(): void {
     this.generation++
     this.stopped = true
+    this.paused = false
+    this.pendingReconnectOnResume = false
+    this.authBlockReason = null
+    this.blockedRefreshAttempt = null
+    this.detachRefreshListeners?.()
+    this.detachRefreshListeners = null
     this.userId = null
     this.token = null
     this.authContext = null
@@ -101,8 +296,57 @@ export class NotificationStream {
     this.setState('idle')
   }
 
+  private ensureRefreshReleaseListeners(): void {
+    if (this.detachRefreshListeners || typeof window === 'undefined') return
+    const tryRecoverReleased = () => {
+      if (
+        this.stopped
+        || this.state !== 'auth_blocked'
+        || this.authBlockReason !== 'refresh_uncertain'
+        || !this.blockedRefreshAttempt
+      ) {
+        return
+      }
+      const identity = this.blockedRefreshAttempt.identity
+        ?? (this.authContext ? { userId: this.authContext.userId, sessionId: this.authContext.sessionId } : null)
+      if (!identity) return
+      if (isObservedReleasedAttempt(identity, this.blockedRefreshAttempt.attemptId)) {
+        this.onAuthRefreshReleased(identity, this.blockedRefreshAttempt.attemptId)
+      }
+    }
+    const onReleasedEvent = (event: Event) => {
+      const detail = (event as CustomEvent<{
+        identity?: AuthRefreshIdentity | null
+        attemptId?: string | null
+      }>).detail
+      if (detail?.identity && typeof detail.attemptId === 'string' && detail.attemptId.length > 0) {
+        this.onAuthRefreshReleased(detail.identity, detail.attemptId)
+      }
+      tryRecoverReleased()
+    }
+    const onStorageEvent = (event: StorageEvent) => {
+      if (event.key === PENDING_AUTH_REFRESH_KEY || event.key === null) {
+        tryRecoverReleased()
+      }
+    }
+    window.addEventListener(AUTH_REFRESH_RELEASED_EVENT, onReleasedEvent)
+    window.addEventListener(AUTH_REFRESH_STORAGE_CHANGED_EVENT, tryRecoverReleased)
+    window.addEventListener('storage', onStorageEvent)
+    this.detachRefreshListeners = () => {
+      window.removeEventListener(AUTH_REFRESH_RELEASED_EVENT, onReleasedEvent)
+      window.removeEventListener(AUTH_REFRESH_STORAGE_CHANGED_EVENT, tryRecoverReleased)
+      window.removeEventListener('storage', onStorageEvent)
+    }
+  }
+
+  private isHidden(): boolean {
+    return this.paused || (typeof document !== 'undefined' && document.visibilityState === 'hidden')
+  }
+
   private enterConnecting(): void {
     const preserveFallback = this.state === 'degraded'
+    this.authBlockReason = null
+    this.blockedRefreshAttempt = null
     this.clearBackoff()
     this.clearCalibration()
     if (!preserveFallback) this.clearFallback()
@@ -195,6 +439,15 @@ export class NotificationStream {
 
     // Non-200: all decisions happen before any SSE bytes.
     if (res.status === 401) {
+      if (this.isHidden()) {
+        this.pendingReconnectOnResume = true
+        this.invalidateConnection()
+        this.clearCalibration()
+        this.clearBackoff()
+        this.setState('degraded')
+        this.startFallback()
+        return
+      }
       const outcome = await this.refreshOnce(token)
       if (!this.isCurrent(generation, controller, token)) return
       if (outcome.ok) {
@@ -207,6 +460,11 @@ export class NotificationStream {
         } else {
           this.enterConnecting()
         }
+      } else if (outcome.uncertain) {
+        this.markRefreshUncertain({
+          identity: outcome.uncertainIdentity,
+          attemptId: outcome.uncertainAttemptId,
+        })
       } else if (outcome.terminal) {
         this.invalidateConnection()
         this.clearTimers()
@@ -218,6 +476,9 @@ export class NotificationStream {
       return
     }
     if (res.status === 403) {
+      this.authBlockReason = 'forbidden'
+      this.blockedRefreshAttempt = null
+      this.pendingReconnectOnResume = false
       this.invalidateConnection()
       this.clearTimers()
       this.setState('auth_blocked')
@@ -339,15 +600,25 @@ export class NotificationStream {
       const token = this.authContext
         ? await refreshAccessToken(staleToken, this.authContext)
         : await refreshAccessToken(staleToken)
-      return { ok: true, terminal: false, token }
-    } catch {
+      return { ok: true, terminal: false, uncertain: false, token }
+    } catch (error) {
+      if (isAuthRefreshUncertainError(error)) {
+        return {
+          ok: false,
+          terminal: false,
+          uncertain: true,
+          token: null,
+          uncertainIdentity: error.identity,
+          uncertainAttemptId: error.attemptId,
+        }
+      }
       // refreshAccessToken already logs out on terminal errors.
       const { useAuthStore } = await import('../stores/authStore.js')
       const authState = useAuthStore.getState()
       const stillOwnsConnection = authState.isLoggedIn
         && (!this.authContext || (authState.user?.id === this.authContext.userId
           && authState.authEpoch === this.authContext.authEpoch))
-      return { ok: false, terminal: !stillOwnsConnection, token: null }
+      return { ok: false, terminal: !stillOwnsConnection, uncertain: false, token: null }
     }
   }
 
@@ -365,7 +636,7 @@ export class NotificationStream {
     if (this.fallbackTimer) return
     this.fallbackTimer = setTimeout(() => {
       this.fallbackTimer = null
-      if (!this.stopped) this.events.onFallbackTick?.()
+      if (!this.stopped && !this.isHidden()) this.events.onFallbackTick?.()
       this.startFallback()
     }, STREAM_FALLBACK_MS)
   }
@@ -374,7 +645,7 @@ export class NotificationStream {
     if (this.calibrationTimer) return
     this.calibrationTimer = setTimeout(() => {
       this.calibrationTimer = null
-      if (!this.stopped) this.events.onCalibrationTick?.()
+      if (!this.stopped && !this.isHidden()) this.events.onCalibrationTick?.()
       this.startCalibration()
     }, STREAM_CALIBRATION_MS)
   }
@@ -387,7 +658,11 @@ export class NotificationStream {
     this.backoffIndex = Math.min(this.backoffIndex + 1, STREAM_BACKOFF_MS.length - 1)
     this.backoffTimer = setTimeout(() => {
       this.backoffTimer = null
-      if (!this.stopped && (this.state === 'degraded')) {
+      if (!this.stopped && this.state === 'degraded') {
+        if (this.isHidden()) {
+          this.pendingReconnectOnResume = true
+          return
+        }
         this.enterConnecting()
       }
     }, delay)

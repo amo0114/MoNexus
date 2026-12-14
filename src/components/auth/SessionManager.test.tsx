@@ -81,6 +81,7 @@ describe('SessionManager', () => {
     await waitFor(() => expect(screen.getAllByTestId('session-device')).toHaveLength(3))
     expect(screen.getAllByText(/最近续签：/)).toHaveLength(3)
     expect(screen.queryByText(/最近活跃：/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/查看完整网络信息|IPv6 \/56|ASN|User-Agent/)).not.toBeInTheDocument()
     expect(screen.queryByText('设备 4')).not.toBeInTheDocument()
     expect(screen.getByTestId('session-toggle-all')).toHaveTextContent('查看其余 1 台设备')
 

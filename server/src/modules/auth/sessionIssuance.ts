@@ -4,9 +4,11 @@ import jwt from 'jsonwebtoken'
 import crypto from 'crypto'
 import type { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
+import type { NetworkRequestMetadata } from '../../lib/authNetworkMetadata.js'
 import { unauthenticated } from '../../lib/httpError.js'
 import { createRefreshTokenRecord, enforceUserActiveSessionLimit } from './sessionService.js'
 import { computeSessionExpiry, resolveClampedJwtExp } from './sessionPolicy.js'
+import { recordSessionNetworkSnapshots } from './networkSnapshot.js'
 import { resolveUserNickname } from '../../lib/defaultNickname.js'
 
 type MfaSessionClaims = {
@@ -75,6 +77,7 @@ export async function createStoredRefreshToken(
   existingSession?: { sessionId: string; sessionStartedAt: Date; expiresAt: Date; absoluteExpiresAt?: Date | null },
   role: string = 'user',
   now: Date = new Date(),
+  network?: NetworkRequestMetadata | null,
 ) {
   const expiry = computeSessionExpiry({
     role,
@@ -94,7 +97,7 @@ export async function createStoredRefreshToken(
 
   // Enforce the per-user active family cap only when issuing a new family.
   if (existingSession === undefined) {
-    await enforceUserActiveSessionLimit(tx, userId, now, { ip, userAgent })
+    await enforceUserActiveSessionLimit(tx, userId, now, { ip, userAgent, network })
   }
 
   const refreshToken = generateRefreshToken()
@@ -113,6 +116,15 @@ export async function createStoredRefreshToken(
           lastUsedAt: now,
         }),
   }, tx)
+
+  await recordSessionNetworkSnapshots(tx, {
+    userId,
+    sessionId: stored.sessionId,
+    mode: existingSession === undefined ? 'login' : 'refresh',
+    network,
+    now,
+  })
+
   return {
     refreshToken,
     expiresAt: expiry.expiresAt,

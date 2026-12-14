@@ -1,6 +1,17 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from 'react'
+import {
+  getActiveLocalRefreshAttempt,
+  isAuthCookieMutationInProgress,
+  setAutoRefreshBlockedForReload,
+  waitForAuthCookieMutationIdle,
+} from '../api/authCookieLock'
+import { AUTH_REFRESH_TIMEOUT_MS } from '../api/authRefresh'
+import { markAuthRefreshUncertain } from '../auth/pendingAuthRefresh'
 
 const RECOVERY_STATE_KEY = 'monexus:chunk-reload-state'
+export const SAFE_RELOAD_WAIT_TIMEOUT_MS = AUTH_REFRESH_TIMEOUT_MS + 2_000
+export const SAFE_RELOAD_TIMEOUT_MESSAGE =
+  '登录状态正在同步，已暂缓自动刷新以保护其他设备。请稍后再试，或完成当前登录操作后手动刷新页面。'
 
 const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
   /failed to fetch dynamically imported module/i,
@@ -11,8 +22,35 @@ const CHUNK_LOAD_ERROR_PATTERNS: readonly RegExp[] = [
   /chunkloaderror/i,
 ]
 
+export type SafeReloadStatus = 'idle' | 'waiting' | 'timed_out'
+
 const LAZY_IMPORT_ERRORS = new WeakSet<object>()
 let reloadTriggeredInThisDocument = false
+let reloadWaitingInThisDocument = false
+let pendingSafeReloadPromise: Promise<boolean> | null = null
+let currentSafeReloadStatus: SafeReloadStatus = 'idle'
+const safeReloadStatusListeners = new Set<(status: SafeReloadStatus) => void>()
+
+function setSafeReloadStatus(next: SafeReloadStatus): void {
+  if (currentSafeReloadStatus === next) return
+  currentSafeReloadStatus = next
+  for (const listener of safeReloadStatusListeners) {
+    listener(next)
+  }
+}
+
+export function getSafeReloadStatus(): SafeReloadStatus {
+  return currentSafeReloadStatus
+}
+
+export function subscribeSafeReloadStatus(
+  listener: (status: SafeReloadStatus) => void,
+): () => void {
+  safeReloadStatusListeners.add(listener)
+  return () => {
+    safeReloadStatusListeners.delete(listener)
+  }
+}
 
 export class LazyImportError extends Error {
   readonly cause: unknown
@@ -146,6 +184,67 @@ export function lazyRoute<T extends ComponentType<any>>(
 }
 
 /**
+ * Safely reloads the page without interrupting an in-flight auth cookie
+ * mutation (e.g. POST /api/auth/refresh). When no cookie mutation is running,
+ * invokes `reload` synchronously. When a mutation is running, blocks any new
+ * automatic refresh from entering, waits up to `timeoutMs` for the mutation to
+ * finish, and reloads only after completion. If waiting times out, persists
+ * uncertain-refresh protection and skips forced reload so manual UI takes over.
+ */
+export function safeReloadPage(
+  reload: () => void = () => window.location.reload(),
+  options?: { timeoutMs?: number; onTimeout?: () => void },
+): Promise<boolean> {
+  if (!isAuthCookieMutationInProgress()) {
+    setSafeReloadStatus('idle')
+    reload()
+    return Promise.resolve(true)
+  }
+
+  if (pendingSafeReloadPromise) {
+    if (options?.onTimeout) {
+      return pendingSafeReloadPromise.then((reloaded) => {
+        if (!reloaded) options.onTimeout?.()
+        return reloaded
+      })
+    }
+    return pendingSafeReloadPromise
+  }
+
+  const timeoutMs = options?.timeoutMs ?? SAFE_RELOAD_WAIT_TIMEOUT_MS
+  setSafeReloadStatus('waiting')
+  setAutoRefreshBlockedForReload(true)
+  const waitPromise = waitForAuthCookieMutationIdle(timeoutMs)
+    .then((outcome) => {
+      if (outcome === 'idle') {
+        setSafeReloadStatus('idle')
+        reload()
+        return true
+      }
+
+      // Only promote THIS tab's own in-flight refresh attempt (if any).
+      // Never mutate another tab's pending marker or mark a refresh uncertain
+      // when this tab was only waiting on a session-kind mutation (login/MFA).
+      const localRefreshAttempt = getActiveLocalRefreshAttempt()
+      if (localRefreshAttempt) {
+        markAuthRefreshUncertain(localRefreshAttempt)
+      }
+      setAutoRefreshBlockedForReload(false)
+      setSafeReloadStatus('timed_out')
+      options?.onTimeout?.()
+      return false
+    })
+    .finally(() => {
+      if (pendingSafeReloadPromise === waitPromise) {
+        pendingSafeReloadPromise = null
+      }
+    })
+
+  pendingSafeReloadPromise = waitPromise
+  return waitPromise
+}
+
+/**
  * After a release the old hashed chunks are gone, so lazy routes in an open tab
  * fail to import. Reload at most once per recovery chain when online and the
  * failure is confirmed to be a missing static asset (never on offline or module
@@ -159,10 +258,11 @@ export function recoverFromPreloadError(
   event: Event,
   reload: () => void = () => window.location.reload(),
   now: number = Date.now(),
-  options?: { online?: boolean },
+  options?: { online?: boolean; timeoutMs?: number; onTimeout?: () => void },
 ): boolean {
   const kind = classifyPreloadError(event, options?.online)
   if (kind !== 'asset_missing') return false
+  if (reloadTriggeredInThisDocument || reloadWaitingInThisDocument) return false
 
   try {
     const existing = readRecoveryMarker()
@@ -176,16 +276,40 @@ export function recoverFromPreloadError(
     return false
   }
   reloadTriggeredInThisDocument = true
-  reload()
+  if (!isAuthCookieMutationInProgress()) {
+    reload()
+    return true
+  }
+
+  reloadWaitingInThisDocument = true
+  void safeReloadPage(reload, {
+    timeoutMs: options?.timeoutMs,
+    onTimeout: options?.onTimeout,
+  }).finally(() => {
+    reloadWaitingInThisDocument = false
+  })
   return true
 }
 
-export function installChunkRecovery() {
-  window.addEventListener('vite:preloadError', (event) => {
-    recoverFromPreloadError(event)
-  })
+export function installChunkRecovery(
+  options?: { reload?: () => void; timeoutMs?: number },
+): () => void {
+  const onPreloadError = (event: Event) => {
+    recoverFromPreloadError(event, options?.reload, Date.now(), {
+      timeoutMs: options?.timeoutMs,
+    })
+  }
+  window.addEventListener('vite:preloadError', onPreloadError)
+  return () => {
+    window.removeEventListener('vite:preloadError', onPreloadError)
+  }
 }
 
 export function _resetChunkRecoveryTestState(): void {
   reloadTriggeredInThisDocument = false
+  reloadWaitingInThisDocument = false
+  pendingSafeReloadPromise = null
+  currentSafeReloadStatus = 'idle'
+  safeReloadStatusListeners.clear()
+  setAutoRefreshBlockedForReload(false)
 }

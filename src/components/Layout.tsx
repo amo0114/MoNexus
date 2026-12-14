@@ -3,6 +3,7 @@ import { useAuthStore } from '../stores/authStore'
 import { getAuthSessionContext } from '../auth/sessionContext'
 import { Fragment, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import EmailVerificationBanner from './EmailVerificationBanner'
+import AuthRefreshUncertainBanner from './AuthRefreshUncertainBanner'
 import VerifiedActionGate from './VerifiedActionGate'
 import AnnouncementBanner from './AnnouncementBanner'
 import AnnouncementCenter from './AnnouncementCenter'
@@ -316,6 +317,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </Fragment>
         </div>
       </nav>
+
+      {/* Auth refresh uncertain recovery prompt */}
+      <AuthRefreshUncertainBanner />
 
       {/* Email verification nudge — silent when verified or dismissed */}
       {!isAdminPage && <EmailVerificationBanner />}
