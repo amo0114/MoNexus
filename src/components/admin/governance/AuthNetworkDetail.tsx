@@ -263,7 +263,9 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
   const generationRef = useRef(0)
   const revalidateGenerationRef = useRef(0)
   const pendingResumeRevalidateRef = useRef(isDocumentHidden())
+  const revalidatingResumeRef = useRef(false)
   const waitingTokenRefreshStaleRef = useRef<string | null>(null)
+  const autoRetryConsumedRef = useRef(false)
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
 
@@ -275,6 +277,8 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
   const hasActiveSensitiveState = loading || hasVisiblePlaintext
   const hasActiveSensitiveStateRef = useRef(hasActiveSensitiveState)
   hasActiveSensitiveStateRef.current = hasActiveSensitiveState
+  const errorRef = useRef(error)
+  errorRef.current = error
   const hiddenPausedRef = useRef(hiddenPaused)
   hiddenPausedRef.current = hiddenPaused
 
@@ -283,11 +287,17 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
     setHiddenPaused(paused)
   }, [])
 
+  const setRevalidatingResumeSync = useCallback((value: boolean) => {
+    revalidatingResumeRef.current = value
+    setRevalidatingResume(value)
+  }, [])
+
   const clearState = useCallback(() => {
     controllerRef.current?.abort()
     controllerRef.current = null
     generationRef.current += 1
     hasActiveSensitiveStateRef.current = false
+    errorRef.current = null
     waitingTokenRefreshStaleRef.current = null
     setLoading(false)
     setForbidden(false)
@@ -297,88 +307,114 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
     setEventDetail(null)
   }, [])
 
-  const fetchDetail = useCallback(() => {
-    clearState()
-    if (!allowed || !authIdentity) {
+  const fetchDetail = useCallback(
+    (options?: { isAutoRetry?: boolean }) => {
+      if (!allowed || !authIdentity) {
+        clearState()
+        autoRetryConsumedRef.current = false
+        setHiddenPausedSync(false)
+        setRevalidatingResumeSync(false)
+        if (!allowed) setForbidden(true)
+        return
+      }
+      if (isDocumentHidden()) {
+        clearState()
+        autoRetryConsumedRef.current = false
+        setIsVisible(false)
+        setHiddenPausedSync(true)
+        setRevalidatingResumeSync(false)
+        pendingResumeRevalidateRef.current = true
+        return
+      }
+      // Synchronous guard against pre-commit clicks during rapid hidden->visible
+      // cycles before React commits `disabled={true}` on an existing button (R5-4).
+      if (revalidatingResumeRef.current || pendingResumeRevalidateRef.current) {
+        return
+      }
+      clearState()
+      autoRetryConsumedRef.current = Boolean(options?.isAutoRetry)
       setHiddenPausedSync(false)
-      setRevalidatingResume(false)
-      if (!allowed) setForbidden(true)
-      return
-    }
-    if (isDocumentHidden()) {
-      setIsVisible(false)
-      setHiddenPausedSync(true)
-      setRevalidatingResume(false)
-      pendingResumeRevalidateRef.current = true
-      return
-    }
-    setHiddenPausedSync(false)
-    setRevalidatingResume(false)
-    const controller = new AbortController()
-    controllerRef.current = controller
-    const generation = ++generationRef.current
-    const tokenAtStart = useAuthStore.getState().accessToken
-    hasActiveSensitiveStateRef.current = true
-    setLoading(true)
+      setRevalidatingResumeSync(false)
+      const controller = new AbortController()
+      controllerRef.current = controller
+      const generation = ++generationRef.current
+      const tokenAtStart = useAuthStore.getState().accessToken
+      hasActiveSensitiveStateRef.current = true
+      setLoading(true)
 
-    const request =
-      kind === 'session'
-        ? getAdminUserSessionNetwork(userId, String(targetId), controller.signal).then((data) => {
-            if (controller.signal.aborted || generationRef.current !== generation) return
-            setSessionDetail(data)
-          })
-        : getAdminUserSecurityEventNetwork(userId, Number(targetId), controller.signal).then((data) => {
-            if (controller.signal.aborted || generationRef.current !== generation) return
-            setEventDetail(data)
-          })
+      const request =
+        kind === 'session'
+          ? getAdminUserSessionNetwork(userId, String(targetId), controller.signal).then((data) => {
+              if (controller.signal.aborted || generationRef.current !== generation) return
+              setSessionDetail(data)
+            })
+          : getAdminUserSecurityEventNetwork(userId, Number(targetId), controller.signal).then((data) => {
+              if (controller.signal.aborted || generationRef.current !== generation) return
+              setEventDetail(data)
+            })
 
-    request
-      .catch((err) => {
-        if (controller.signal.aborted || generationRef.current !== generation) return
-        if (isNotFoundError(err)) {
-          setNotFound(true)
-          return
-        }
-        const status = (err as { response?: { status?: number } })?.response?.status
-        if (status === 401) {
-          // Detail endpoints opt out of Axios auto-refresh so hiding the tab
-          // never leaves a delayed refresh queued behind the cookie lock. If
-          // a foreground refresh already updated the token while in flight,
-          // retry once; otherwise wait for token refresh or manual retry.
-          const latestToken = useAuthStore.getState().accessToken
-          if (latestToken && latestToken !== tokenAtStart && !isDocumentHidden()) {
-            fetchDetail()
+      request
+        .catch((err) => {
+          if (controller.signal.aborted || generationRef.current !== generation) return
+          if (isNotFoundError(err)) {
+            setNotFound(true)
             return
           }
-          waitingTokenRefreshStaleRef.current = tokenAtStart
-          setError('登录凭证已过期或正在刷新，请稍候或点击重试')
-          return
-        }
-        const failure = classifyGovernanceError(err, '加载完整网络信息失败')
-        if (failure.kind === 'forbidden') {
-          setForbidden(true)
-          if (!isDocumentHidden()) {
-            revalidateControllerRef.current?.abort()
-            const capController = new AbortController()
-            revalidateControllerRef.current = capController
-            void useCapabilitiesStore.getState().revalidate(authIdentity, {
-              fresh: true,
-              signal: capController.signal,
-              skipAuthRefresh: true,
-            })
-          } else {
-            pendingResumeRevalidateRef.current = true
+          const status = (err as { response?: { status?: number } })?.response?.status
+          if (status === 401) {
+            // Detail endpoints opt out of Axios auto-refresh so hiding the tab
+            // never leaves a delayed refresh queued behind the cookie lock.
+            // Allow at most ONE automatic foreground retry per explicit view intent
+            // (covering both in-flight token updates and post-401 token updates — R5-3).
+            if (autoRetryConsumedRef.current) {
+              waitingTokenRefreshStaleRef.current = null
+              setError('登录凭证已失效，请重新登录后点击重试')
+              return
+            }
+            const latestToken = useAuthStore.getState().accessToken
+            if (
+              latestToken
+              && latestToken !== tokenAtStart
+              && !isDocumentHidden()
+              && !hiddenPausedRef.current
+              && !revalidatingResumeRef.current
+              && !pendingResumeRevalidateRef.current
+            ) {
+              autoRetryConsumedRef.current = true
+              fetchDetail({ isAutoRetry: true })
+              return
+            }
+            waitingTokenRefreshStaleRef.current = tokenAtStart
+            setError('登录凭证已过期或正在刷新，请稍候或点击重试')
+            return
           }
-          return
-        }
-        setError(failure.message)
-      })
-      .finally(() => {
-        if (!controller.signal.aborted && generationRef.current === generation) {
-          setLoading(false)
-        }
-      })
-  }, [allowed, authIdentity, clearState, kind, setHiddenPausedSync, targetId, userId])
+          const failure = classifyGovernanceError(err, '加载完整网络信息失败')
+          if (failure.kind === 'forbidden') {
+            setForbidden(true)
+            if (!isDocumentHidden()) {
+              revalidateControllerRef.current?.abort()
+              const capController = new AbortController()
+              revalidateControllerRef.current = capController
+              void useCapabilitiesStore.getState().revalidate(authIdentity, {
+                fresh: true,
+                signal: capController.signal,
+                skipAuthRefresh: true,
+              })
+            } else {
+              pendingResumeRevalidateRef.current = true
+            }
+            return
+          }
+          setError(failure.message)
+        })
+        .finally(() => {
+          if (!controller.signal.aborted && generationRef.current === generation) {
+            setLoading(false)
+          }
+        })
+    },
+    [allowed, authIdentity, clearState, kind, setHiddenPausedSync, setRevalidatingResumeSync, targetId, userId],
+  )
 
   useEffect(() => {
     fetchDetail()
@@ -390,7 +426,7 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
   }, [fetchDetail])
 
   // If a visible detail request received 401 while another foreground flow
-  // refreshed the session token, retry once automatically in the foreground.
+  // refreshed the session token, retry at most once automatically in the foreground.
   useEffect(() => {
     if (
       !allowed
@@ -398,6 +434,9 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
       || !isVisible
       || isDocumentHidden()
       || hiddenPausedRef.current
+      || revalidatingResumeRef.current
+      || pendingResumeRevalidateRef.current
+      || autoRetryConsumedRef.current
       || waitingTokenRefreshStaleRef.current === null
       || !accessToken
       || accessToken === waitingTokenRefreshStaleRef.current
@@ -405,7 +444,8 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
       return
     }
     waitingTokenRefreshStaleRef.current = null
-    fetchDetail()
+    autoRetryConsumedRef.current = true
+    fetchDetail({ isAutoRetry: true })
   }, [accessToken, allowed, authIdentity, fetchDetail, isVisible])
 
   const revalidateAccess = useCallback(
@@ -421,7 +461,7 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
       revalidateControllerRef.current = capController
       const revGen = ++revalidateGenerationRef.current
       if (options?.forResume) {
-        setRevalidatingResume(true)
+        setRevalidatingResumeSync(true)
       }
       void useCapabilitiesStore.getState().revalidate(authIdentity, {
         fresh: true,
@@ -442,31 +482,34 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
           next.status === 'ready'
           && requiredPermissions.every((permission) => next.capabilities.permissions.includes(permission))
         if (!stillAllowed) {
-          setRevalidatingResume(false)
+          setRevalidatingResumeSync(false)
           setHiddenPausedSync(false)
           clearState()
           onCloseRef.current()
           return
         }
         if (options?.forResume) {
-          setRevalidatingResume(false)
+          setRevalidatingResumeSync(false)
         }
       })
     },
-    [allowed, authIdentity, clearState, kind, setHiddenPausedSync],
+    [allowed, authIdentity, clearState, kind, setHiddenPausedSync, setRevalidatingResumeSync],
   )
 
   // Actively perceive remote permission revocation (on window focus, tab
   // visibility return, or permission-change notification), while strictly
   // avoiding any background network requests while the tab is hidden: hiding
-  // wipes sensitive plaintext immediately, and foreground return revalidates
-  // permissions before allowing the operator to reveal plaintext again.
+  // wipes sensitive plaintext and any pending 401 retry wait immediately, and
+  // foreground return revalidates permissions before allowing explicit re-view.
   useEffect(() => {
     if (!allowed || !authIdentity) return
 
     const handlePermissionSignal = (explicitChange: boolean) => {
       if (isDocumentHidden()) {
-        if (hasActiveSensitiveStateRef.current) {
+        const hadWaitingTokenRefresh = waitingTokenRefreshStaleRef.current !== null
+        waitingTokenRefreshStaleRef.current = null
+        autoRetryConsumedRef.current = false
+        if (hasActiveSensitiveStateRef.current || hadWaitingTokenRefresh || errorRef.current !== null) {
           clearState()
           setHiddenPausedSync(true)
         }
@@ -489,8 +532,14 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
         revalidateControllerRef.current?.abort()
         revalidateControllerRef.current = null
         revalidateGenerationRef.current += 1
-        setRevalidatingResume(false)
-        if (hasActiveSensitiveStateRef.current) {
+        setRevalidatingResumeSync(false)
+        // Unconditionally clear any 401 waiting-for-token-refresh state on hide
+        // and transition into hiddenPaused so foreground return ALWAYS requires
+        // fresh permission revalidation + explicit operator click (R5-1).
+        const hadWaitingTokenRefresh = waitingTokenRefreshStaleRef.current !== null
+        waitingTokenRefreshStaleRef.current = null
+        autoRetryConsumedRef.current = false
+        if (hasActiveSensitiveStateRef.current || hadWaitingTokenRefresh || errorRef.current !== null) {
           clearState()
           setHiddenPausedSync(true)
         }
@@ -534,7 +583,7 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
         channel.close()
       }
     }
-  }, [allowed, authIdentity, clearState, revalidateAccess, setHiddenPausedSync])
+  }, [allowed, authIdentity, clearState, revalidateAccess, setHiddenPausedSync, setRevalidatingResumeSync])
 
   // Periodic capability revalidation runs ONLY while the tab is visible and
   // sensitive plaintext (or an in-flight detail fetch) is active, so hidden
@@ -578,6 +627,7 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
 
   const handleClose = () => {
     clearState()
+    autoRetryConsumedRef.current = false
     onClose()
   }
 
@@ -615,7 +665,7 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
               type="button"
               className="btn-tonal"
               disabled={!isVisible || revalidatingResume}
-              onClick={fetchDetail}
+              onClick={() => fetchDetail()}
             >
               {revalidatingResume ? '正在校验权限…' : '重新查看'}
             </button>
@@ -638,7 +688,7 @@ export function AuthNetworkDetail(props: AuthNetworkDetailProps) {
           role="alert"
           title="加载完整网络信息失败"
           action={
-            <button type="button" className="btn-tonal" onClick={fetchDetail}>
+            <button type="button" className="btn-tonal" onClick={() => fetchDetail()}>
               重试
             </button>
           }

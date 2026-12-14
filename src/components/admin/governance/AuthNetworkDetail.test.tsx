@@ -715,4 +715,236 @@ describe('AuthNetworkDetail', () => {
     })
     expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
   })
+
+  it('clears 401 waiting-for-refresh state on hide for both session and security-event details so foreground refresh never auto-reveals plaintext before revalidation and explicit click (R5-1)', async () => {
+    const sessionDetail = fx.sessionNetworkDetail()
+    const eventDetail = fx.securityEventNetworkDetail()
+
+    for (const kind of ['session', 'securityEvent'] as const) {
+      vi.clearAllMocks()
+      useAuthStore.setState({ accessToken: 'admin-tok-r51-stale' })
+      useCapabilitiesStore.setState({
+        identity: '1:admin-s1:1',
+        state: { status: 'ready', capabilities: capsWith(['users.read', 'audit.details.read', 'users.network.read']) },
+        deferredRevalidate: null,
+      })
+
+      if (kind === 'session') {
+        api.getAdminUserSessionNetwork
+          .mockRejectedValueOnce(httpError(401, { error: { code: 'UNAUTHENTICATED', message: 'expired' } }))
+          .mockResolvedValueOnce(sessionDetail)
+      } else {
+        api.getAdminUserSecurityEventNetwork
+          .mockRejectedValueOnce(httpError(401, { error: { code: 'UNAUTHENTICATED', message: 'expired' } }))
+          .mockResolvedValueOnce(eventDetail)
+      }
+
+      const detailApi = kind === 'session'
+        ? api.getAdminUserSessionNetwork
+        : api.getAdminUserSecurityEventNetwork
+
+      const { unmount } = render(
+        kind === 'session' ? (
+          <AuthNetworkDetail
+            kind="session"
+            userId={42}
+            sessionId={sessionDetail.sessionId}
+            allowed={true}
+            revalidateIntervalMs={0}
+            onClose={() => {}}
+          />
+        ) : (
+          <AuthNetworkDetail
+            kind="securityEvent"
+            userId={42}
+            eventId={eventDetail.eventId}
+            allowed={true}
+            revalidateIntervalMs={0}
+            onClose={() => {}}
+          />
+        ),
+      )
+
+      // Initial 401 completes (loading=false, no plaintext, waitingTokenRefresh armed).
+      expect(await screen.findByText(/登录凭证已过期或正在刷新/)).toBeInTheDocument()
+      expect(detailApi).toHaveBeenCalledTimes(1)
+
+      // Hide tab -> MUST clear 401 waiting state and transition to hiddenPaused.
+      act(() => {
+        setDocumentVisibility('hidden')
+      })
+      expect(screen.getByTestId('network-hidden-paused-notice')).toBeInTheDocument()
+
+      // Return to foreground with capability revalidation held pending while Track 1 refreshes token.
+      let resolveResume!: (value: ReturnType<typeof capsWith>) => void
+      api.getAdminCapabilities.mockImplementationOnce(
+        () => new Promise((resolve) => { resolveResume = resolve }),
+      )
+      act(() => {
+        setDocumentVisibility('visible')
+      })
+      act(() => {
+        useAuthStore.setState({ accessToken: 'admin-tok-r51-fresh' })
+      })
+
+      // Zero automatic detail GETs, no plaintext rendered while permission check is pending!
+      expect(detailApi).toHaveBeenCalledTimes(1)
+      expect(screen.queryByTestId('network-ip-login')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('network-ip-event')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '正在校验权限…' })).toBeDisabled()
+
+      // Even after permission revalidation finishes, plaintext still requires an explicit click.
+      await act(async () => {
+        resolveResume(capsWith(['users.read', 'audit.details.read', 'users.network.read']))
+      })
+      expect(detailApi).toHaveBeenCalledTimes(1)
+      const reloadBtn = await screen.findByRole('button', { name: '重新查看' })
+      expect(reloadBtn).toBeEnabled()
+
+      fireEvent.click(reloadBtn)
+      if (kind === 'session') {
+        expect(await screen.findByTestId('network-ip-login')).toHaveTextContent(sessionDetail.login!.ip!)
+      } else {
+        expect(await screen.findByTestId('network-ip-event')).toHaveTextContent(eventDetail.network!.ip!)
+      }
+      expect(detailApi).toHaveBeenCalledTimes(2)
+      unmount()
+    }
+  })
+
+  it('caps automatic 401 retries to at most one per explicit view intent across both post-401 and in-flight token updates (R5-3)', async () => {
+    const detail = fx.sessionNetworkDetail()
+
+    // Case 1: Post-401 token changes -> initial GET (401) + 1 auto-retry (401) -> stops at 2 GETs across further token changes.
+    api.getAdminUserSessionNetwork
+      .mockRejectedValueOnce(httpError(401, { error: { code: 'UNAUTHENTICATED', message: 'expired-1' } }))
+      .mockRejectedValueOnce(httpError(401, { error: { code: 'UNAUTHENTICATED', message: 'expired-2' } }))
+      .mockResolvedValueOnce(detail)
+
+    const { unmount } = render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={0}
+        onClose={() => {}}
+      />,
+    )
+    expect(await screen.findByText(/登录凭证已过期或正在刷新/)).toBeInTheDocument()
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(1)
+
+    // First token change triggers the single automatic retry -> also returns 401.
+    await act(async () => {
+      useAuthStore.setState({ accessToken: 'admin-tok-r53-2' })
+    })
+    expect(await screen.findByText(/请重新登录后点击重试/)).toBeInTheDocument()
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(2)
+
+    // Subsequent token changes MUST NOT trigger further automatic retries.
+    await act(async () => {
+      useAuthStore.setState({ accessToken: 'admin-tok-r53-3' })
+    })
+    await act(async () => {
+      useAuthStore.setState({ accessToken: 'admin-tok-r53-4' })
+    })
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(2)
+
+    // Explicit manual retry starts a fresh view intent and succeeds.
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(3)
+    unmount()
+
+    // Case 2: In-flight token change recursive branch also consumes the single auto-retry budget.
+    vi.clearAllMocks()
+    useAuthStore.setState({ accessToken: 'admin-tok-inflight-1' })
+    let rejectFirst!: (err: unknown) => void
+    api.getAdminUserSessionNetwork
+      .mockImplementationOnce(() => new Promise((_res, rej) => { rejectFirst = rej }))
+      .mockRejectedValueOnce(httpError(401, { error: { code: 'UNAUTHENTICATED', message: 'expired-retry' } }))
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={0}
+        onClose={() => {}}
+      />,
+    )
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(1)
+
+    // Token rotates while first GET is still in flight, then first GET rejects with 401 ->
+    // triggers 1 auto-retry which also rejects with 401.
+    await act(async () => {
+      useAuthStore.setState({ accessToken: 'admin-tok-inflight-2' })
+      rejectFirst(httpError(401, { error: { code: 'UNAUTHENTICATED', message: 'expired-first' } }))
+    })
+    expect(await screen.findByText(/请重新登录后点击重试/)).toBeInTheDocument()
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(2)
+
+    await act(async () => {
+      useAuthStore.setState({ accessToken: 'admin-tok-inflight-3' })
+    })
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(2)
+  })
+
+  it('blocks pre-commit clicks on an already-enabled re-view button during a second rapid hidden->visible cycle (R5-4)', async () => {
+    const detail = fx.sessionNetworkDetail()
+    api.getAdminUserSessionNetwork.mockResolvedValue(detail)
+    const onClose = vi.fn()
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={0}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(1)
+
+    // First hide->visible completes so an enabled "重新查看" button exists in the DOM.
+    api.getAdminCapabilities.mockResolvedValueOnce(
+      capsWith(['users.read', 'audit.details.read', 'users.network.read']),
+    )
+    act(() => {
+      setDocumentVisibility('hidden')
+      setDocumentVisibility('visible')
+    })
+    const existingReloadBtn = await screen.findByRole('button', { name: '重新查看' })
+    expect(existingReloadBtn).toBeEnabled()
+
+    // Second rapid hidden->visible + direct pre-commit click inside the SAME React batch
+    // while the second capability revalidation promise is still pending!
+    let resolveSecondResume!: (value: ReturnType<typeof capsWith>) => void
+    api.getAdminCapabilities.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveSecondResume = resolve }),
+    )
+    act(() => {
+      setDocumentVisibility('hidden')
+      setDocumentVisibility('visible')
+      existingReloadBtn.click()
+    })
+
+    // Synchronous ref lock MUST block fetchDetail before React commits `disabled={true}`!
+    expect(api.getAdminCapabilities).toHaveBeenCalledTimes(2)
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(1)
+    expect(screen.queryByTestId('network-ip-login')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '正在校验权限…' })).toBeDisabled()
+
+    await act(async () => {
+      resolveSecondResume(capsWith(['users.read', 'audit.details.read', 'users.network.read']))
+    })
+    const unlockedBtn = await screen.findByRole('button', { name: '重新查看' })
+    expect(unlockedBtn).toBeEnabled()
+    fireEvent.click(unlockedBtn)
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(2)
+  })
 })

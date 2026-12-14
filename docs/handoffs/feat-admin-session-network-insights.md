@@ -56,30 +56,34 @@
 3. **绝对 URL 形式请求禁缓存头覆盖（R4-3）**：`server/src/app.ts` 将早期禁缓存中间件改为匹配 Express 未解码路径 `req.path`（自动剥离 `http://host` 与查询串且不触发动态参数 `decodeURIComponent`），补充真实 HTTP/1.1 absolute-form（含普通路径、查询串与 `%ZZ`）401/429 回归断言。
 4. **网络明细 GET 禁止入队后台自动续签（R4-4）**：`src/api/governance.ts` 为 `getAdminUserSessionNetwork` 与 `getAdminUserSecurityEventNetwork` 设置 `skipAuthRefresh: true`，避免明细 401 在 Cookie 锁排队后延至隐藏态触发刷新；`src/components/admin/governance/AuthNetworkDetail.tsx` 对前景 401 展示可重试提示并在同会话 `accessToken` 于前景更新后自动单次重试（切后台即清除等待）。
 
-## 6. 已执行的验证（Node `v22.23.1` / npm `10.9.8`）
+## 6. 独立审查第五轮修复（针对 `b41e35c4` 的 4 项 P2，经 Owner 授权第 6 轮全清零收口）
+
+1. **明细 401 等待态切后台无条件清除并进入暂停重验（R5-1）**：`src/components/admin/governance/AuthNetworkDetail.tsx` 在切入 `hidden`（及隐藏态权限信号）时无条件清空 `waitingTokenRefreshStaleRef` 与自动重试状态，并将 401 等待/错误态纳入 `hiddenPaused` 暂停条件；同时在令牌变更自动重试 Effect 增加 `!revalidatingResumeRef.current && !pendingResumeRevalidateRef.current` 守卫，确保回前台时先完成权限重验并要求管理员显式点击“重新查看”才可请求明文（覆盖会话明细与安全事件明细）。
+2. **多订阅者延迟重验 Store 级单飞去重与提交序保护（R5-2）**：`src/stores/adminCapabilities.ts` 将 `deferredRevalidate` 触发协调收敛为 Store 级单飞协调器（按 `(identity, accessToken)` 去重、跨多 `useAdminCapabilities()` 订阅者仅发 1 次请求，全部订阅卸载或切后台即中止），并将结果提交门禁由 `activeSeq === seq` 改为单调 `latestCommittedSeq` + `minCommitSeq`，防止后发并发请求的瞬时 429/网络失败或取消吞掉先返回的有效撤权结果。
+3. **单次显式查看意图自动 401 重试严格限次 1 次（R5-3）**：`src/components/admin/governance/AuthNetworkDetail.tsx` 为每次显式查看意图维护 `autoRetryConsumedRef` 额度（覆盖 401 后令牌变更与请求在途令牌变更两条分支），二次 401 后清空自动等待并仅保留人工点击“重试”入口（点击后重置额度）。
+4. **二次快速 hidden→visible 提交前同步锁阻断点击（R5-4）**：`src/components/admin/governance/AuthNetworkDetail.tsx` 新增同步 `revalidatingResumeRef` + `setRevalidatingResumeSync()`，在 `fetchDetail` 入口直接拦截 `revalidatingResumeRef.current || pendingResumeRevalidateRef.current`，即使同一 React 批处理内在提交 `disabled={true}` 之前直接触发已有按钮 `.click()` 亦不会发出明细请求。
+
+## 7. 已执行的验证（Node `v22.23.1` / npm `10.9.8`）
 
 所有命令均在本地分支最终代码状态下执行（退出码均为 `0`）：
 
 | 命令 | 结果 |
 | --- | --- |
-| `npm --prefix server run db:generate` | 退出码 0（Prisma Client v6.19.3） |
-| `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy`（`monexus_test` 138 个迁移） | 退出码 0 |
 | `npm run test:architecture` | 退出码 0（22/22） |
 | `npm run check:architecture` | 退出码 0（Compose env 覆盖 + 架构边界 + OpenAPI 引用全部通过） |
 | `npm run check:migrations` | 退出码 0（2/2 + 迁移安全 + 历史迁移未修改） |
 | `npm run build` | 退出码 0（`tsc -b && vite build`） |
-| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | 退出码 0（`tsc && check:build`） |
-| `npm test` | 退出码 0（288/288 文件，2399/2399 用例全部通过，含新增 R4-1/2/4 回归用例） |
-| 后端定向集成/单元测试（R5 复验 `admin-user-network-access` 6/6 含真实 HTTP/1.1 absolute-form + `%ZZ` 401/429 禁缓存头、`auth-network-snapshots` 9/9；R4/R3/R2/R1 累计已验证全部 32 个相关测试文件含 `clientIp`、`auth-session-retention-and-backup` 9/9、`auth-sessions` 22/22） | 退出码 0 |
+| `npm test` | 退出码 0（288/288 文件，2403/2403 用例全部通过，含新增 R5-1/2/3/4 回归用例） |
 | `git diff --check` | 退出码 0（无空白/冲突标记） |
+| `git diff --exit-code b41e35c4 -- server/` | 退出码 0（本增量零后端改动；`b41e35c4` 已实跑 `db:generate`、`db:migrate:deploy`、`server build`、`admin-user-network-access` 6/6、`auth-network-snapshots` 9/9 及累计 32 个相关后端测试文件通过） |
 
 ### 未执行的检查与原因
 
-- **全量 `npm --prefix server test`**：未执行。原因：本地已覆盖受影响核心文件（累计 32 文件）；全量后端 6-shard 与 `CI OK` 门禁待推分支后由 GitHub Actions 执行。
+- **本增量未重复执行 `server build` 与后端集成测试**：原因：`b41e35c4..HEAD` 仅改动前端 Store/组件与测试，`server/` 零差异；全量后端 6-shard 与 `CI OK` 门禁待推分支后由 GitHub Actions 执行。
 - **独立 Playwright E2E（主套件、`monexus_m3_ish_test`、`monexus_test_notification_realtime`）**：Track 2 未重复运行浏览器 E2E；合并前创建 PR 应携带 `run-e2e` 标签由 CI 全量执行。
 - **生产运维与隐私政策启用步骤**：未修改 `docker-compose.prod.yml`、`nginx.conf`、CI 工作流或线上机配置（受 `AGENTS.md` §4/§5 边界约束）。
 
-## 7. 生产启用前的运维待办（需 Owner 单独确认/授权）
+## 8. 生产启用前的运维待办（需 Owner 单独确认/授权）
 
 1. **独立加密密钥挂载**：在生产 API 实例通过只读文件挂载独立 32 字节密钥至 `/run/secrets/monexus_auth_network_key_v1`（64 hex、44 字符标准 base64 或 JSON keyring `{ "activeKeyVersion": 1, "keys": { "1": "..." } }`，不得复用任何既有密钥）；未挂载前应用默认关闭原始采集，认证与摘要升级可独立安全上线。
 2. **隐私政策核对**：启用生产原始 IP/UA 采集前，由 Owner 核对正式隐私政策是否已覆盖风控采集目的与 30 天保留期。

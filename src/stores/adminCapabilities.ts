@@ -80,7 +80,17 @@ interface CapabilitiesStore {
 
 let inflight: { identity: string; seq: number; promise: Promise<void> } | null = null
 let revalidating: { identity: string; seq: number; promise: Promise<CapabilitiesState> } | null = null
-let activeSeq = 0
+let seqCounter = 0
+let latestCommittedSeq = 0
+let minCommitSeq = 0
+
+function readCurrentAdminIdentityAndToken(): { identity: string | null; accessToken: string | null } {
+  const s = useAuthStore.getState()
+  return {
+    identity: s.user?.role === 'admin' ? `${s.user.id}:${s.sessionId ?? ''}:${s.authEpoch}` : null,
+    accessToken: s.accessToken,
+  }
+}
 
 export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
   identity: null,
@@ -90,7 +100,10 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
     const current = get()
     if (!force && current.identity === identity && current.state.status !== 'idle' && current.state.status !== 'error') return
     if (!force && inflight?.identity === identity) return inflight.promise
-    const seq = ++activeSeq
+    const seq = ++seqCounter
+    if (force || current.identity !== identity) {
+      minCommitSeq = seq
+    }
     set({ identity, state: { status: 'loading' }, deferredRevalidate: null })
     const promise = (async () => {
       let next: CapabilitiesState
@@ -104,8 +117,9 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
           ? { status: 'unavailable' }
           : { status: 'error', message: getApiErrorMessage(error, '无法读取后台权限') }
       }
-      // Drop responses belonging to a previous identity or superseded by a newer forced reload.
-      if (get().identity === identity && activeSeq === seq) {
+      // Drop responses belonging to a previous identity or superseded by a newer forced reload / committed response.
+      if (get().identity === identity && seq >= minCommitSeq && seq > latestCommittedSeq) {
+        latestCommittedSeq = seq
         set({ state: next, deferredRevalidate: null })
       }
     })()
@@ -122,7 +136,7 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
     if (options?.fresh && revalidating?.identity === identity) {
       revalidating = null
     }
-    const seq = ++activeSeq
+    const seq = ++seqCounter
     const tokenBeforeRequest = useAuthStore.getState().accessToken
     const requestOptions = options && (options.signal || options.skipAuthRefresh)
       ? {
@@ -159,8 +173,8 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
             // An expired access token on a `skipAuthRefresh` guard must NOT
             // poison the global AdminPage capabilities store with `error`; the
             // calling detail panel still fails closed via the returned error,
-            // while `useAdminCapabilities` automatically revalidates once a
-            // newer access token commits for the same session.
+            // while the store-level coordinator automatically revalidates once
+            // a newer access token commits for the same session.
             updateOnError = false
             deferAfterTokenRefresh = true
           } else {
@@ -170,10 +184,19 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
         }
       }
       const currentIdentity = get().identity
-      if (!canceled && (currentIdentity === identity || currentIdentity === null) && activeSeq === seq) {
+      // Track the latest *committed* sequence rather than latest *issued* sequence
+      // so a trailing transient 429/network error or canceled request can never
+      // suppress an earlier valid revocation/capability response (R5-2).
+      if (
+        !canceled
+        && (currentIdentity === identity || currentIdentity === null)
+        && seq >= minCommitSeq
+        && seq > latestCommittedSeq
+      ) {
         if (deferAfterTokenRefresh) {
           set({ deferredRevalidate: { identity, staleToken: tokenBeforeRequest } })
         } else if (next.status !== 'error' || updateOnError) {
+          latestCommittedSeq = seq
           set({ identity, state: next, deferredRevalidate: null })
         }
       }
@@ -189,6 +212,118 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
     }
   },
 }))
+
+// Store-level single-flight coordinator for deferred foreground revalidation
+// after a `skipAuthRefresh` 401 (R5-2). Deduplicates across any number of
+// mounted `useAdminCapabilities()` hooks so AdminPage and child components
+// never issue competing `fresh: true` requests for the same (identity, token).
+const deferredSubscribers = new Set<symbol>()
+let deferredRun: {
+  key: string
+  controller: AbortController
+  promise: Promise<CapabilitiesState>
+} | null = null
+let lastAttemptedDeferredKey: string | null = null
+let detachDeferredVisibility: (() => void) | null = null
+
+function abortDeferredRun(resetAttempted: boolean): void {
+  if (deferredRun) {
+    const controller = deferredRun.controller
+    deferredRun = null
+    controller.abort()
+  }
+  if (resetAttempted) {
+    lastAttemptedDeferredKey = null
+  }
+}
+
+function ensureDeferredVisibilityListener(): void {
+  if (detachDeferredVisibility || typeof document === 'undefined') return
+  const onVisibilityChange = () => {
+    if (document.visibilityState === 'hidden') {
+      abortDeferredRun(true)
+      return
+    }
+    reconcileDeferredRevalidate()
+  }
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  detachDeferredVisibility = () => {
+    document.removeEventListener('visibilitychange', onVisibilityChange)
+    detachDeferredVisibility = null
+  }
+}
+
+function reconcileDeferredRevalidate(): void {
+  if (deferredSubscribers.size === 0) {
+    abortDeferredRun(true)
+    detachDeferredVisibility?.()
+    return
+  }
+
+  ensureDeferredVisibilityListener()
+
+  const { deferredRevalidate } = useCapabilitiesStore.getState()
+  const { identity, accessToken } = readCurrentAdminIdentityAndToken()
+  if (
+    !deferredRevalidate
+    || !identity
+    || deferredRevalidate.identity !== identity
+    || !accessToken
+    || accessToken === deferredRevalidate.staleToken
+  ) {
+    abortDeferredRun(true)
+    return
+  }
+
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    abortDeferredRun(true)
+    return
+  }
+
+  const key = `${identity}|${accessToken}`
+  if (deferredRun?.key === key) {
+    return
+  }
+  if (deferredRun) {
+    abortDeferredRun(false)
+  }
+  if (lastAttemptedDeferredKey === key) {
+    return
+  }
+
+  const controller = new AbortController()
+  lastAttemptedDeferredKey = key
+  const promise = useCapabilitiesStore
+    .getState()
+    .revalidate(identity, {
+      fresh: true,
+      signal: controller.signal,
+      skipAuthRefresh: true,
+    })
+    .finally(() => {
+      if (deferredRun?.promise === promise) {
+        deferredRun = null
+      }
+    })
+  deferredRun = { key, controller, promise }
+}
+
+useCapabilitiesStore.subscribe((state, prev) => {
+  if (state.identity !== prev.identity) {
+    minCommitSeq = seqCounter
+    abortDeferredRun(true)
+    reconcileDeferredRevalidate()
+    return
+  }
+  if (state.deferredRevalidate !== prev.deferredRevalidate) {
+    lastAttemptedDeferredKey = null
+    if (!state.deferredRevalidate) {
+      abortDeferredRun(true)
+    } else {
+      reconcileDeferredRevalidate()
+    }
+  }
+})
 
 function useIdentityKey(): string | null {
   return useAuthStore((s) => (s.user?.role === 'admin' ? `${s.user.id}:${s.sessionId ?? ''}:${s.authEpoch}` : null))
@@ -219,47 +354,20 @@ export function useAdminCapabilities(): AdminCapabilities {
     if (identity) void load(identity)
   }, [identity, load])
 
-  // When a `skipAuthRefresh` foreground revalidation hit 401 while the session's
-  // access token was refreshing, automatically run one visibility- and
-  // abort-guarded revalidation as soon as a newer token commits for this session.
+  // Register this hook with the store-level deferred revalidation coordinator
+  // so multiple subscribers share a single foreground revalidation per token.
   useEffect(() => {
-    if (
-      !identity
-      || !deferredRevalidate
-      || deferredRevalidate.identity !== identity
-      || !accessToken
-      || accessToken === deferredRevalidate.staleToken
-    ) {
-      return
-    }
-
-    let controller: AbortController | null = null
-    const runWhenVisible = () => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
-        controller?.abort()
-        controller = null
-        return
-      }
-      if (controller) return
-      controller = new AbortController()
-      void useCapabilitiesStore.getState().revalidate(identity, {
-        fresh: true,
-        signal: controller.signal,
-        skipAuthRefresh: true,
-      })
-    }
-
-    runWhenVisible()
-    if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', runWhenVisible)
-    }
+    const subscriberId = Symbol('admin-capabilities-subscriber')
+    deferredSubscribers.add(subscriberId)
+    reconcileDeferredRevalidate()
     return () => {
-      controller?.abort()
-      controller = null
-      if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', runWhenVisible)
-      }
+      deferredSubscribers.delete(subscriberId)
+      reconcileDeferredRevalidate()
     }
+  }, [])
+
+  useEffect(() => {
+    reconcileDeferredRevalidate()
   }, [accessToken, deferredRevalidate, identity])
 
   const state: CapabilitiesState = identity && storeIdentity === identity ? rawState : { status: 'idle' }
