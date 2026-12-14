@@ -6,7 +6,9 @@ import { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
-import { badRequest, notFound, HttpError } from '../../lib/httpError.js'
+import { badRequest, notFound, HttpError, pointInsufficient } from '../../lib/httpError.js'
+import { computeCheckoutPointSplit } from '../../lib/pointBuckets.js'
+import { resolveCheckinDeductCapBps } from '../../lib/checkinPolicy.js'
 import { runProvisionBatch } from './provisionCron.js'
 import { lockActiveWebhookConfigForShare } from './provisioningConfig.js'
 import { acceptanceDeadline, createOrderStatusEvent, transitionOrderStatus } from './fulfillment.js'
@@ -18,7 +20,7 @@ import {
 } from '../notifications/dispatcher.js'
 import { chargeOrderInTx, settleHeldOrder } from './accounting.js'
 import { createSettlementInTx } from '../merchantFinance/index.js'
-import { orderPaymentComposition } from '../wallet/index.js'
+import { getEffectiveWalletSummary, lockAndSettleAccountInTx, orderPaymentComposition } from '../wallet/index.js'
 import { buyerRestrictionReason } from './purchasePolicy.js'
 import { assertSpendingNotRestricted } from '../points/spendingPolicy.js'
 import {
@@ -123,6 +125,10 @@ export type CreateOrderOptions = {
   expectedValuePolicyId?: string
   expectedProductContentVersion?: number
   expectedAssuranceGrantId?: number | null
+  // 双余额抵扣确认参数：防止配置下调或跨零点过期静默多扣通用积分（409 CHECKOUT_CHANGED）。
+  useCheckinPoints?: boolean
+  expectedCheckinCapBps?: number
+  expectedGeneralPointsUsed?: number
   // 确认证据的网络标识：IP 原样、UA 截断 ≤512，retention cron 到期匿名化。
   ip?: string
   userAgent?: string
@@ -147,6 +153,9 @@ export async function createOrder(
     expectedValuePolicyId,
     expectedProductContentVersion,
     expectedAssuranceGrantId,
+    useCheckinPoints,
+    expectedCheckinCapBps,
+    expectedGeneralPointsUsed,
     ip,
     userAgent,
   } = options
@@ -167,6 +176,9 @@ export async function createOrder(
     ...(expectedProductContentVersion != null
       ? { expectedProductContentVersion, expectedAssuranceGrantId: expectedAssuranceGrantId ?? null }
       : {}),
+    ...(useCheckinPoints !== undefined ? { useCheckinPoints } : {}),
+    ...(expectedCheckinCapBps != null ? { expectedCheckinCapBps } : {}),
+    ...(expectedGeneralPointsUsed != null ? { expectedGeneralPointsUsed } : {}),
     // Absent for legacy callers so their stored fingerprints still match.
     ...(options.extensionInput && Object.keys(options.extensionInput).length > 0
       ? { extensionInput: options.extensionInput }
@@ -225,6 +237,12 @@ export async function createOrder(
           throw new HttpError(409, 'CHECKOUT_CHANGED', 'HTTP 履约条款已变化，请重新确认')
         }
       }
+      if (expectedCheckinCapBps != null) {
+        const currentCapBps = await resolveCheckinDeductCapBps(prisma, { productId, offerId: offer.id })
+        if (expectedCheckinCapBps !== currentCapBps) {
+          throw new HttpError(409, 'CHECKOUT_CHANGED', '纽粒抵扣比例已变化，请重新确认')
+        }
+      }
       // 服务端按当前价重算触发条件，不信任 preview 的 requiresVerification 声明。
       // 失败抛错走下面的 release 路径，同 key 可换密码重试同一意图。
       await assertCheckoutVerification(userId, offer.price, verificationPassword)
@@ -244,6 +262,9 @@ export async function createOrder(
       expectedValuePolicyId,
       expectedProductContentVersion,
       expectedAssuranceGrantId,
+      useCheckinPoints,
+      expectedCheckinCapBps,
+      expectedGeneralPointsUsed,
       claimToken,
       consentEvidence,
       ip,
@@ -281,7 +302,7 @@ async function buildReplayResponse(orderId: number, userId: number) {
   // 幂等记录指向的订单只可能因数据被外部改动而缺失。
   if (!order) throw notFound('订单不存在')
 
-  const account = await prisma.pointAccount.findUnique({ where: { userId } })
+  const walletSummary = await getEffectiveWalletSummary(prisma, userId)
   const replayExpired = order.delivery?.expiresAt != null && order.delivery.expiresAt.getTime() <= Date.now()
   return {
     orderId: order.id,
@@ -298,7 +319,12 @@ async function buildReplayResponse(orderId: number, userId: number) {
       ? undefined
       : parseStoredStructuredContent(order.delivery?.structuredContent) ?? undefined,
     deliveryFile: order.delivery?.file ?? undefined,
-    balanceAfter: account?.balance ?? 0,
+    balanceAfter: walletSummary.balance,
+    generalBalanceAfter: walletSummary.generalBalance,
+    checkinBalanceAfter: walletSummary.checkinBalance,
+    checkinCapBpsSnapshot: order.checkinCapBpsSnapshot ?? null,
+    checkinPointsUsed: order.checkinPointsUsed,
+    generalPointsUsed: order.generalPointsUsed,
     merchantId: order.merchantId,
     merchantName: order.merchant?.name ?? null,
     provisionPending: await isProvisionPending(orderId),
@@ -327,6 +353,9 @@ async function createOrderOnce(
     expectedValuePolicyId,
     expectedProductContentVersion,
     expectedAssuranceGrantId,
+    useCheckinPoints,
+    expectedCheckinCapBps,
+    expectedGeneralPointsUsed,
     claimToken,
     consentEvidence,
     ip,
@@ -600,6 +629,31 @@ async function createOrderOnce(
       fundsHeld = true
     }
 
+    // 锁定买家积分账户并按锁后数据库时钟实时结清已到期签到积分，
+    // 在同一事务内以同一时间戳完成拆分校验与实际扣减/冻结，杜绝跨零点误差（T13, P1-05）。
+    const { balances: lockedBalances, now: settledNow } = await lockAndSettleAccountInTx(tx, userId)
+    const checkinCapBps = await resolveCheckinDeductCapBps(tx, {
+      productId: product.id,
+      categoryId: product.categoryId,
+      offerId: offer.id,
+    })
+    const pointSplit = computeCheckoutPointSplit({
+      price: offer.price,
+      generalBalance: lockedBalances.generalBalance,
+      checkinBalance: lockedBalances.checkinBalance,
+      capBps: checkinCapBps,
+      useCheckinPoints: useCheckinPoints !== false,
+    })
+    if (expectedCheckinCapBps != null && expectedCheckinCapBps !== checkinCapBps) {
+      throw new HttpError(409, 'CHECKOUT_CHANGED', '纽粒抵扣比例已变化，请重新确认')
+    }
+    if (expectedGeneralPointsUsed != null && pointSplit.generalPointsUsed > expectedGeneralPointsUsed) {
+      throw new HttpError(409, 'CHECKOUT_CHANGED', '可用纽粒已变化，需使用更多通用积分，请重新确认')
+    }
+    if (!pointSplit.sufficient) {
+      throw pointInsufficient('通用积分不足，请充值后重试')
+    }
+
     const order = await tx.order.create({
       data: {
         userId,
@@ -610,6 +664,9 @@ async function createOrderOnce(
           ? { deliveryFieldsSnapshot: deliveryFieldsSnapshot as unknown as Prisma.InputJsonValue }
           : {}),
         price: offer.price,
+        checkinCapBpsSnapshot: checkinCapBps,
+        checkinPointsUsed: pointSplit.checkinPointsUsed,
+        generalPointsUsed: pointSplit.generalPointsUsed,
         status: isInstantMode(deliveryMode) ? 'delivered' : 'pending',
         externalFulfillmentProvider: provider?.id ?? null,
         merchantId,
@@ -640,12 +697,15 @@ async function createOrderOnce(
 
     // 积分流转经 wallet：即时模式带余额条件原子扣减，人工模式冻结——禁止并发
     // 下单透支；来源分配在同一事务内固定，退款按原来源返还。
-    const { balance: balanceAfter } = await chargeOrderInTx(
+    const chargeResult = await chargeOrderInTx(
       tx,
       { id: order.id, userId, price: offer.price },
       isManual ? 'reserve' : 'spend',
       isManual ? `订单冻结积分: #${order.id}` : `兑换商品: ${product.name}`,
+      { checkin: pointSplit.checkinPointsUsed, general: pointSplit.generalPointsUsed },
+      settledNow,
     )
+    const balanceAfter = chargeResult.balance
 
     let pricing: OrderPricingDto | undefined
     if (pricingContext) {
@@ -841,6 +901,11 @@ async function createOrderOnce(
         ? { fileName: purchasedFile.fileName, size: purchasedFile.size }
         : undefined,
       balanceAfter,
+      generalBalanceAfter: chargeResult.generalBalance ?? pointSplit.generalBalanceAfter,
+      checkinBalanceAfter: chargeResult.checkinBalance ?? pointSplit.checkinBalanceAfter,
+      checkinCapBpsSnapshot: checkinCapBps,
+      checkinPointsUsed: pointSplit.checkinPointsUsed,
+      generalPointsUsed: pointSplit.generalPointsUsed,
       merchantId,
       merchantName,
       // 买家可见：订阅开通任务已入队（实际 HTTP 在 M4 worker）。

@@ -4,6 +4,7 @@ import { prisma } from '../../../lib/prisma.js'
 import {
   findOperationByKey,
   lockAccountsInTx,
+  lockAndSettleAccountInTx,
   refundInTx,
   releaseInTx,
   reserveInTx,
@@ -321,13 +322,15 @@ export async function openPaymentDispute(input: {
       return sum + (row.status === 'recovered' && row.pointsToRecover > ledgerAndHold ? row.pointsToRecover : ledgerAndHold)
     }, 0n)
     if (committed + recoverPoints > credit.points) throw new DisputeCreditCapExceeded(order.id)
-    await lockAccountsInTx(tx, [order.userId])
-    const account = await tx.pointAccount.findUniqueOrThrow({ where: { userId: order.userId } })
+    const { balances } = await lockAndSettleAccountInTx(tx, order.userId)
     const pointsToRecover = Number(recoverPoints)
     if (!Number.isSafeInteger(pointsToRecover) || pointsToRecover <= 0) {
       throw conflict('争议追回积分不合法')
     }
-    const holdPoints = Math.min(account.balance, pointsToRecover)
+    // Payment chargeback debt is only recovered from the general bucket (disputed recharge lot
+    // first, then other general lots). Restricted check-in points cannot offset cash chargebacks
+    // 1:1; any uncovered amount stays in outstandingPoints while AccountRestriction stays active.
+    const holdPoints = Math.min(balances.generalBalance, pointsToRecover)
 
     const dispute = await tx.paymentDispute.create({
       data: {
@@ -352,6 +355,7 @@ export async function openPaymentDispute(input: {
       const creditOp = await findOperationByKey(tx, rechargeCreditWalletKey(order.id))
       await reserveInTx(tx, disputeCtx(order.userId, dispute.id, 'reserve', '支付争议冻结积分'), {
         amount: holdPoints,
+        buckets: ['general'],
         preferSourceOperationIds: creditOp ? [creditOp.id] : [],
       })
       await tx.pointHold.create({

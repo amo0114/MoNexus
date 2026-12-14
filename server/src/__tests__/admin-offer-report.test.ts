@@ -104,6 +104,7 @@ describe('GET /api/admin/reports/offers', () => {
       merchantName: '报表商家',
       soldCount: 2,
       pointsRevenue: 500,
+      checkinSubsidyPoints: 0,
     })
     // offerId IS NULL 桶：固定名称，商家列 null-safe。
     expect(res.body.items[1]).toEqual({
@@ -115,6 +116,7 @@ describe('GET /api/admin/reports/offers', () => {
       merchantName: null,
       soldCount: 1,
       pointsRevenue: 300,
+      checkinSubsidyPoints: 0,
     })
     // refunded 单被排除：月卡只计 2 单 200 分。
     expect(res.body.items[2]).toMatchObject({

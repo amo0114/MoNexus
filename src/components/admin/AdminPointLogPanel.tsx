@@ -11,7 +11,7 @@ import AdminPanelHeader from './AdminPanelHeader'
 import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
 import { TableSkeleton } from '../ui/Skeleton'
-import { pointLogVisual, formatPointLogAmount } from '../../utils/pointLogDisplay'
+import { pointLogVisual, pointLogBucketLabel, formatPointLogAmount } from '../../utils/pointLogDisplay'
 import { formatDateTime } from '../../utils/datetime'
 
 const PAGE_SIZE = 20
@@ -23,14 +23,23 @@ export const POINT_LOG_TYPE_OPTIONS = [
   { value: 'hold', label: '积分冻结' },
   { value: 'release', label: '解除冻结' },
   { value: 'refund', label: '退款' },
+  { value: 'expire', label: '过期失效' },
   { value: 'sandbox_in', label: '沙箱入账' },
   { value: 'settlement_in', label: '商家结算入账' },
+]
+
+export const POINT_LOG_BUCKET_OPTIONS = [
+  { value: '', label: '全部账户' },
+  { value: 'general', label: '通用积分' },
+  { value: 'checkin', label: '纽粒' },
+  { value: 'mixed', label: '混合抵扣' },
 ]
 
 interface PointLogFilterSnapshot {
   userId?: string
   email?: string
   type?: string
+  bucket?: '' | 'general' | 'checkin' | 'mixed'
   from?: string
   to?: string
 }
@@ -61,6 +70,7 @@ export default function AdminPointLogPanel({ active = true }: AdminPointLogPanel
   const [inputUserId, setInputUserId] = useState('')
   const [inputEmail, setInputEmail] = useState('')
   const [inputType, setInputType] = useState('')
+  const [inputBucket, setInputBucket] = useState<'' | 'general' | 'checkin' | 'mixed'>('')
   const [inputFrom, setInputFrom] = useState('')
   const [inputTo, setInputTo] = useState('')
 
@@ -100,6 +110,9 @@ export default function AdminPointLogPanel({ active = true }: AdminPointLogPanel
       }
       if (filters.type) {
         queryParams.type = filters.type
+      }
+      if (filters.bucket) {
+        queryParams.bucket = filters.bucket
       }
       if (filters.from) {
         queryParams.from = filters.from
@@ -179,6 +192,7 @@ export default function AdminPointLogPanel({ active = true }: AdminPointLogPanel
       userId: trimmedUserId || undefined,
       email: trimmedEmail || undefined,
       type: inputType || undefined,
+      bucket: inputBucket || undefined,
       from: inputFrom || undefined,
       to: inputTo || undefined,
     }
@@ -191,6 +205,7 @@ export default function AdminPointLogPanel({ active = true }: AdminPointLogPanel
     setInputUserId('')
     setInputEmail('')
     setInputType('')
+    setInputBucket('')
     setInputFrom('')
     setInputTo('')
     setUserIdError(null)
@@ -220,6 +235,11 @@ export default function AdminPointLogPanel({ active = true }: AdminPointLogPanel
       {sources && (
         <div className="p-3 rounded-xl border border-[var(--color-border)] text-xs flex flex-wrap gap-x-4 gap-y-1" data-testid="admin-point-sources">
           <span className="font-semibold">可用 {sources.balance} / 冻结 {sources.frozenBalance}</span>
+          {sources.generalBalance != null && sources.checkinBalance != null && (
+            <span className="text-[var(--color-text-muted)]">
+              通用积分：{sources.generalBalance}（冻结 {sources.generalFrozen ?? 0}） / 纽粒：{sources.checkinBalance}（冻结 {sources.checkinFrozen ?? 0}）
+            </span>
+          )}
           {sources.sources.map(source => (
             <span key={source.origin}>{POINT_ORIGIN_LABELS[source.origin] ?? source.origin}：可用 {source.available}，冻结 {source.frozen}</span>
           ))}
@@ -322,6 +342,25 @@ export default function AdminPointLogPanel({ active = true }: AdminPointLogPanel
             data-testid="admin-point-logs-type-filter"
           >
             {POINT_LOG_TYPE_OPTIONS.map((opt) => (
+              <option key={opt.value} value={opt.value}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label htmlFor="admin-point-log-bucket" className="text-xs font-medium text-[var(--color-text-muted)] shrink-0">
+            账户:
+          </label>
+          <select
+            id="admin-point-log-bucket"
+            value={inputBucket}
+            onChange={(e) => setInputBucket(e.target.value as '' | 'general' | 'checkin' | 'mixed')}
+            className="input py-1.5 text-xs w-28"
+            data-testid="admin-point-logs-bucket-filter"
+          >
+            {POINT_LOG_BUCKET_OPTIONS.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -443,12 +482,19 @@ export default function AdminPointLogPanel({ active = true }: AdminPointLogPanel
                         )}
                       </td>
                       <td data-label="类型">
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-bold border ${visual.iconWrapClass}`}
-                          data-testid="point-log-type-badge"
-                        >
-                          {visual.typeLabel}
-                        </span>
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-bold border ${visual.iconWrapClass}`}
+                            data-testid="point-log-type-badge"
+                          >
+                            {visual.typeLabel}
+                          </span>
+                          {pointLogBucketLabel(l.bucket) && (
+                            <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] border border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text-muted)]">
+                              {pointLogBucketLabel(l.bucket)}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="text-sm text-[var(--color-text-muted)]" data-label="事件描述">
                         <div>{l.reason || '—'}</div>

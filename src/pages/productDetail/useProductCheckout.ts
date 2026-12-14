@@ -152,6 +152,9 @@ export function useProductCheckout({
       expectedProductContentVersion: preview.productContentVersion,
       expectedAssuranceGrantId: preview.assuranceGrantId,
       agreementVersions,
+      ...(preview.useCheckinPoints !== undefined ? { useCheckinPoints: preview.useCheckinPoints } : {}),
+      ...(preview.checkinCapBps !== undefined ? { expectedCheckinCapBps: preview.checkinCapBps } : {}),
+      ...(preview.generalPointsUsed !== undefined ? { expectedGeneralPointsUsed: preview.generalPointsUsed } : {}),
     }, preview.requiresVerification)
     if (!intent) return 'failed'
     return sendPurchase(intent, verificationPassword)
@@ -212,7 +215,10 @@ export function useProductCheckout({
       if (!isSameSession()) return 'failed'
       updateCheckoutIntent(intent, 'clear')
       if (purchaseAuthContext) {
-        useAuthStore.getState().updatePoints(data.balanceAfter, purchaseAuthContext)
+        useAuthStore.getState().updatePoints(data.balanceAfter, purchaseAuthContext, {
+          generalPoints: data.generalBalanceAfter,
+          checkinPoints: data.checkinBalanceAfter,
+        })
       }
       void useAppStore.getState().refreshOrderAttention()
       if (ownsVisit()) {
@@ -283,7 +289,7 @@ export function useProductCheckout({
       const code = getApiErrorCode(err)
       if (code === 'CHECKOUT_CHANGED' && intent.request.expectedHttpFulfillmentRevisionId !== undefined) return 'fulfillment_changed'
       if (code === 'PRICE_CHANGED' || code === 'CHECKOUT_CHANGED') {
-        showToast('商品信息已变化，请重新确认', 'error')
+        showToast(getApiErrorMessage(err, '商品信息或积分抵扣额度已变化，请重新确认'), 'error')
         return 'price_changed'
       }
       if (code === 'LEGAL_AGREEMENT_STALE') {

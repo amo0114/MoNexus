@@ -30,6 +30,9 @@ export interface CheckinResult {
   bonusReward: number
   totalReward: number
   balanceAfter: number
+  generalBalance?: number
+  checkinBalance?: number
+  expiresAt?: string | null
   streak: number
   newRewards: CheckinReward[]
 }
@@ -79,7 +82,16 @@ export async function postCheckin(): Promise<CheckinResult> {
 }
 
 export async function postMakeup(date: string, expectedPrice: number) {
-  const res = await api.post<{ date: string; streak: number; balanceAfter: number; newRewards: CheckinReward[] }>(
+  const res = await api.post<{
+    date: string
+    streak: number
+    balanceAfter: number
+    generalBalance?: number
+    checkinBalance?: number
+    checkinPointsUsed?: number
+    generalPointsUsed?: number
+    newRewards: CheckinReward[]
+  }>(
     '/points/checkin/makeup',
     { date, expectedPrice },
   )
@@ -87,7 +99,15 @@ export async function postMakeup(date: string, expectedPrice: number) {
 }
 
 export async function claimCheckinReward(id: number) {
-  const res = await api.post<{ id: number; amount: number; balanceAfter: number; alreadyClaimed: boolean }>(
+  const res = await api.post<{
+    id: number
+    amount: number
+    balanceAfter: number
+    generalBalance?: number
+    checkinBalance?: number
+    expiresAt?: string | null
+    alreadyClaimed: boolean
+  }>(
     `/points/checkin/rewards/${id}/claim`,
   )
   return res.data

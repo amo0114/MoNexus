@@ -674,3 +674,64 @@ it('resets confirmation and warns when a price_changed reload also alters HTTP f
   expect(screen.getByRole('listitem')).toHaveTextContent('邮箱')
   expect(screen.getByTestId('purchase-verify-password')).toHaveValue('')
 })
+
+it('renders dual-bucket checkout split, toggles useCheckinPoints, and shows general shortfall when total balance is high', async () => {
+  getCheckoutPreview.mockReset().mockImplementation(async (_product, _offer, query) => {
+    const useCheckin = query?.useCheckinPoints !== 'false'
+    return preview({
+      price: 100,
+      balanceBefore: 250,
+      balanceAfter: 150,
+      generalBalanceBefore: 50,
+      checkinBalanceBefore: 200,
+      checkinCapBps: 2000,
+      maxCheckinDeductible: 20,
+      useCheckinPoints: useCheckin,
+      checkinPointsUsed: useCheckin ? 20 : 0,
+      generalPointsUsed: useCheckin ? 80 : 100,
+      generalShortfall: useCheckin ? 30 : 50,
+      sufficient: false,
+    })
+  })
+  render(<PurchaseModal productId={42} onClose={vi.fn()} onConfirm={vi.fn()} />)
+  expect(await screen.findByTestId('preview-bucket-split')).toBeInTheDocument()
+  expect(screen.getByTestId('preview-bucket-balances')).toHaveTextContent('纽粒')
+  expect(screen.getByTestId('preview-bucket-split')).toHaveTextContent('使用纽粒抵扣（签到获得，最高抵 20%）')
+  expect(screen.getByTestId('preview-checkin-used')).toHaveTextContent('−20')
+  expect(screen.getByTestId('preview-general-used')).toHaveTextContent('80')
+  expect(screen.getByTestId('insufficient-notice')).toHaveTextContent('还差 30 通用积分')
+  expect(screen.getByTestId('insufficient-notice')).toHaveTextContent('纽粒抵扣')
+  expect(screen.getByRole('button', { name: '确认支付' })).toBeDisabled()
+
+  fireEvent.click(screen.getByTestId('toggle-use-checkin-points'))
+  await waitFor(() => {
+    expect(getCheckoutPreview).toHaveBeenLastCalledWith(42, undefined, { useCheckinPoints: 'false' })
+  })
+  expect(await screen.findByTestId('preview-checkin-used')).toHaveTextContent('0')
+  expect(screen.getByTestId('preview-general-used')).toHaveTextContent('100')
+  expect(screen.getByTestId('insufficient-notice')).toHaveTextContent('还差 50 通用积分')
+})
+
+it('exposes exact numeric before/after testids for both general points and NexuDot when sufficient', async () => {
+  getCheckoutPreview.mockReset().mockResolvedValue(preview({
+    price: 100,
+    balanceBefore: 250,
+    balanceAfter: 150,
+    generalBalanceBefore: 200,
+    checkinBalanceBefore: 50,
+    generalBalanceAfter: 120,
+    checkinBalanceAfter: 30,
+    checkinCapBps: 2000,
+    maxCheckinDeductible: 20,
+    useCheckinPoints: true,
+    checkinPointsUsed: 20,
+    generalPointsUsed: 80,
+    generalShortfall: 0,
+    sufficient: true,
+  }))
+  render(<PurchaseModal productId={42} onClose={vi.fn()} onConfirm={vi.fn()} />)
+  expect(await screen.findByTestId('general-balance-before')).toHaveTextContent('200')
+  expect(screen.getByTestId('checkin-balance-before')).toHaveTextContent('50')
+  expect(screen.getByTestId('general-balance-after')).toHaveTextContent('120')
+  expect(screen.getByTestId('checkin-balance-after')).toHaveTextContent('30')
+})

@@ -6,6 +6,9 @@ import { publicDependenciesChanged, readLivePublicState, type PublicProductDepen
 import { publicVideoSummary } from '../productVideos/service.js'
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
+import { computeMaxAffordablePrice } from '../../lib/pointBuckets.js'
+import { resolveCheckinDeductCapBps } from '../../lib/checkinPolicy.js'
+import { getEffectiveWalletSummary } from '../../lib/walletRead.js'
 import { wrapCache } from '../../lib/cache.js'
 import { countAvailableByOfferId, countAvailableByProductId } from '../../lib/inventoryCounts.js'
 import { badRequest, HttpError, notFound } from '../../lib/httpError.js'
@@ -724,8 +727,11 @@ function normalizeProductFilters(params: ProductListParams, maxPrice: number | n
 
 async function resolveAffordableMaxPrice(userId: number | undefined): Promise<number | null> {
   if (userId == null) return null
-  const account = await prisma.pointAccount.findUnique({ where: { userId }, select: { balance: true } })
-  return account?.balance ?? 0
+  const [summary, capBps] = await Promise.all([
+    getEffectiveWalletSummary(prisma, userId),
+    resolveCheckinDeductCapBps(prisma),
+  ])
+  return computeMaxAffordablePrice(summary.generalBalance, summary.checkinBalance, capBps)
 }
 
 function productFilterHashInput(

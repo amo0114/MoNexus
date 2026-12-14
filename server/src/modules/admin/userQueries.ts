@@ -445,7 +445,7 @@ export async function userSection(
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: size + 1,
     })
-    rows = logs.map(({ walletOperation, growthEligible, ...r }) => ({
+    rows = logs.map(({ walletOperation, growthEligible, bucket: _bucket, ...r }) => ({
       ...r,
       operationId: walletOperation?.id ?? null,
       origin: null,

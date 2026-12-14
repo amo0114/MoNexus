@@ -21,6 +21,7 @@ export type UiSpotIconKey =
   | 'recharge-success'
   | 'seller-platform'
   | 'seller-partner'
+  | 'nexudot'
 
 export interface UiSpotIconAsset {
   key: string

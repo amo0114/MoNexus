@@ -13,15 +13,22 @@ only exception).
 | Table | Role |
 | --- | --- |
 | `WalletOperation` | One successful operation, keyed by a business-derived `operationKey`. Replaying the same key with the same parameters returns the stored result; different parameters → `409 IDEMPOTENCY_KEY_REUSED`. Links its `PointLog`. |
-| `PointLot` | One original credit source: `recharge`, `reward`, `merchant_settlement`, `admin_adjustment`, `legacy_unknown`. `issued = available + frozen + consumed` (DB CHECK). Not a withdrawal entitlement. |
+| `PointLot` | One original credit source: `recharge`, `reward`, `merchant_settlement`, `admin_adjustment`, `legacy_unknown`, assigned to a `bucket` (`general` or `checkin`) with optional `expiresAt` (`general` is always `NULL`). `issued = available + frozen + consumed + expired + reclassified` (DB CHECK). Not a withdrawal entitlement. |
 | `WalletAllocation` | Immutable movement of one operation on one lot. Captures, releases and refunds reference the allocation they settle. |
 
 Invariants, all maintained in the same transaction:
 
 ```
-PointAccount.balance       = Σ lots.availablePoints   (per user)
-PointAccount.frozenBalance = Σ lots.frozenPoints      (per user)
+PointAccount.balance        = generalBalance + checkinBalance = Σ lots.availablePoints   (per user & bucket)
+PointAccount.frozenBalance  = generalFrozen  + checkinFrozen  = Σ lots.frozenPoints      (per user & bucket)
 ```
+
+## Dual-bucket rules, FEFO & rolling expiry
+
+- `general`: recharge, register/invite rewards, merchant settlements, general admin adjustments, legacy balances. 100% spendable, never expires. Default consumption order inside `general` (when no explicit origin/source filter applies): `reward → admin_adjustment → legacy_unknown → merchant_settlement → recharge` (`id ASC` within each group).
+- `checkin`: daily check-in and check-in streak/monthly milestone rewards (plus checkin-targeted admin grants). Subject to configurable per-order deduction cap (`checkinDeductMaxBps`), FEFO lot picking (`expiresAt ASC NULLS LAST, id ASC`), and rolling Shanghai-day expiry (`checkinPointsTtlDays`; stock-migrated check-in lots carry `expiresAt = NULL`).
+- Expiry never touches `frozenPoints`. Expired available lots are excluded on read (`getEffectiveWalletSummary`), settled atomically after lock+replay-miss on write (`settleExpiredLotsInTx` using post-lock `clock_timestamp()`), and swept periodically by `runCheckinExpiryBatch` under the `governance-maintenance` cron lease.
+- Refund/release of an expired check-in lot with `graceApplied = false` settles the original lot (`consumed/frozen → expired`) and mints a one-time 7-day grace lot (`graceApplied = true`, `originLotId`). Refund/release of an already-graced expired lot records full refund/release `R` plus child `expire` operation `E` (`<key>:expire-graced`) and credits only net `N = R - E` so `HARD_CAP` is never falsely triggered when `N = 0`.
 
 `findWalletInvariantViolations()` reports differences read-only; nothing ever
 overwrites one side from the other. The administrator sandbox bucket is not a lot.

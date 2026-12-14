@@ -126,10 +126,16 @@ export function useOrderRenewal({ orderId, productName, isMobileViewport, onClos
         renewalOfOrderId: orderId,
         // SPEC-LEGAL-001：续费同样是新订单；弹窗仅在用户勾选后回传版本。
         agreementVersions,
+        ...(preview.useCheckinPoints !== undefined ? { useCheckinPoints: preview.useCheckinPoints } : {}),
+        ...(preview.checkinCapBps !== undefined ? { expectedCheckinCapBps: preview.checkinCapBps } : {}),
+        ...(preview.generalPointsUsed !== undefined ? { expectedGeneralPointsUsed: preview.generalPointsUsed } : {}),
       })
       if (!isCurrent()) return 'failed'
       if (renewalAuthContext) {
-        useAuthStore.getState().updatePoints(data.balanceAfter, renewalAuthContext)
+        useAuthStore.getState().updatePoints(data.balanceAfter, renewalAuthContext, {
+          generalPoints: data.generalBalanceAfter,
+          checkinPoints: data.checkinBalanceAfter,
+        })
       }
       // PR-3 复审：续费是全新的进行中订单——人工履约续费不会产生买家
       // 「新订单」实时事件，这里无条件补拉权威计数（即时已交付单不计数）。
@@ -166,7 +172,7 @@ export function useOrderRenewal({ orderId, productName, isMobileViewport, onClos
       const code = getApiErrorCode(err)
       if (code === 'CHECKOUT_CHANGED' && preview.httpFulfillment) return 'fulfillment_changed'
       if (code === 'PRICE_CHANGED' || code === 'CHECKOUT_CHANGED') {
-        showToast('商品信息已变化，请重新确认', 'error')
+        showToast(getApiErrorMessage(err, '商品信息或积分抵扣额度已变化，请重新确认'), 'error')
         return 'price_changed'
       }
       if (code === 'LEGAL_AGREEMENT_STALE') {

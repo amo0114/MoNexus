@@ -211,6 +211,8 @@ export default function AdminUserTable() {
   const [showAdjust, setShowAdjust] = useState(false)
   const [adjustTarget, setAdjustTarget] = useState<UserRow | null>(null)
   const [adjustType, setAdjustType] = useState<'add' | 'deduct'>('add')
+  const [adjustBucket, setAdjustBucket] = useState<'general' | 'checkin'>('general')
+  const [adjustNoExpiry, setAdjustNoExpiry] = useState(false)
   const [adjustAmount, setAdjustAmount] = useState('')
   const [adjustReason, setAdjustReason] = useState('')
   const [adjusting, setAdjusting] = useState(false)
@@ -230,8 +232,19 @@ export default function AdminUserTable() {
     }
     setAdjusting(true)
     try {
-      await adjustUserPoints(adjustTarget.id, { type: adjustType, amount, reason: adjustReason }, adjustKeyRef.current)
-      showToast(`已成功${adjustType === 'add' ? '发放' : '扣除'} ${amount} 积分`)
+      await adjustUserPoints(
+        adjustTarget.id,
+        {
+          type: adjustType,
+          amount,
+          reason: adjustReason,
+          bucket: adjustBucket,
+          ...(adjustType === 'add' && adjustBucket === 'checkin' && adjustNoExpiry ? { noExpiry: true } : {}),
+        },
+        adjustKeyRef.current,
+      )
+      const bucketLabel = adjustBucket === 'checkin' ? '纽粒' : '通用积分'
+      showToast(`已成功${adjustType === 'add' ? '发放' : '扣除'} ${amount} ${bucketLabel}`)
       setShowAdjust(false)
       refresh()
     } catch (err: any) {
@@ -444,6 +457,8 @@ export default function AdminUserTable() {
                       onClick={() => {
                         setAdjustTarget(u)
                         setAdjustType('add')
+                        setAdjustBucket('general')
+                        setAdjustNoExpiry(false)
                         setAdjustAmount('')
                         setAdjustReason('')
                         adjustKeyRef.current = newIdempotencyKey()
@@ -629,8 +644,51 @@ export default function AdminUserTable() {
                   </div>
                   <div className="text-xs text-[var(--color-text-muted)]">
                     当前可用积分：<span className="font-bold text-[var(--color-cta)]">{adjustTarget?.pointAccount?.balance ?? 0}</span> 积分
+                    {adjustTarget?.pointAccount?.generalBalance != null && adjustTarget?.pointAccount?.checkinBalance != null && (
+                      <span>（通用积分 {adjustTarget.pointAccount.generalBalance} · 纽粒 {adjustTarget.pointAccount.checkinBalance}）</span>
+                    )}
                   </div>
                 </div>
+              </div>
+
+              <div>
+                <span className="block text-xs font-bold text-[var(--color-text-muted)] mb-1.5 uppercase tracking-wider">
+                  目标积分账户
+                </span>
+                <div className="grid grid-cols-2 gap-3" role="radiogroup" aria-label="目标积分账户">
+                  {([['general', '通用积分'], ['checkin', '纽粒']] as const).map(([bucketKey, label]) => (
+                    <label
+                      key={bucketKey}
+                      className={`flex items-center gap-2 p-2.5 border rounded-lg cursor-pointer transition-colors hover:bg-[var(--color-background)] ${
+                        adjustBucket === bucketKey
+                          ? 'border-[var(--color-primary)] bg-[color-mix(in_srgb,var(--color-primary)_5%,transparent)] ring-1 ring-[var(--color-primary)]'
+                          : 'border-[var(--color-border)]'
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="adjust-points-bucket"
+                        checked={adjustBucket === bucketKey}
+                        onChange={() => setAdjustBucket(bucketKey)}
+                        data-testid={`adjust-bucket-${bucketKey}`}
+                        className="accent-[var(--color-primary)]"
+                      />
+                      <span className="font-semibold text-sm text-[var(--color-text)]">{label}</span>
+                    </label>
+                  ))}
+                </div>
+                {adjustType === 'add' && adjustBucket === 'checkin' && (
+                  <label className="mt-2 inline-flex items-center gap-2 text-xs text-[var(--color-text-muted)] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={adjustNoExpiry}
+                      onChange={(e) => setAdjustNoExpiry(e.target.checked)}
+                      data-testid="adjust-checkin-no-expiry"
+                      className="accent-[var(--color-primary)]"
+                    />
+                    <span>不设过期时间（不勾选则按当前滚动有效期到期）</span>
+                  </label>
+                )}
               </div>
 
               <div>

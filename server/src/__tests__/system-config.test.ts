@@ -16,6 +16,8 @@ const defaultConfig = {
   checkinMakeupPrice: 20,
   checkinMakeupMonthlyLimit: 2,
   checkinRewardClaimDays: 30,
+  checkinDeductMaxBps: 2000,
+  checkinPointsTtlDays: 180,
   refreshTokenMaxAgeDays: 7,
   defaultPageSize: 20,
   maxPageSize: 100,

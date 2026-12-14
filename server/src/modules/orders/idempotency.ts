@@ -61,6 +61,10 @@ export type IdempotencyFingerprint = {
   // 同时省略时旧请求摘要字节保持不变。
   expectedProductContentVersion?: number
   expectedAssuranceGrantId?: number | null
+  // 双余额抵扣确认参数：未传不写入 canonical，保持旧客户端 digest 字节兼容。
+  useCheckinPoints?: boolean
+  expectedCheckinCapBps?: number
+  expectedGeneralPointsUsed?: number
 }
 
 /**
@@ -111,6 +115,15 @@ export function computeRequestDigest(fingerprint: IdempotencyFingerprint): strin
           expectedProductContentVersion: fingerprint.expectedProductContentVersion,
           expectedAssuranceGrantId: fingerprint.expectedAssuranceGrantId ?? null,
         }
+      : {}),
+    ...(fingerprint.useCheckinPoints !== undefined
+      ? { useCheckinPoints: fingerprint.useCheckinPoints }
+      : {}),
+    ...(fingerprint.expectedCheckinCapBps != null
+      ? { expectedCheckinCapBps: fingerprint.expectedCheckinCapBps }
+      : {}),
+    ...(fingerprint.expectedGeneralPointsUsed != null
+      ? { expectedGeneralPointsUsed: fingerprint.expectedGeneralPointsUsed }
       : {}),
     // ORD-004: same key with a different provider target must never replay the old order.
     // Omit empty input to preserve fingerprints for all existing Xboard/plain callers.

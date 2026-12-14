@@ -68,13 +68,19 @@ export function refundWalletCtx(
   }
 }
 
-/** The refunded recharge's own lot; pre-wallet credits only have legacy_unknown. */
+/**
+ * The refunded recharge's own lot; pre-wallet credits only have legacy_unknown.
+ * Always restricted to the `general` bucket so stock-reclassified check-in points
+ * can never be frozen to fund a cash refund (T08).
+ */
 async function refundLotFilter(
   tx: Prisma.TransactionClient,
   rechargeOrderId: string,
 ): Promise<LotFilter> {
   const creditOp = await findOperationByKey(tx, rechargeCreditWalletKey(rechargeOrderId))
-  return creditOp ? { onlySourceOperationIds: [creditOp.id] } : { origins: ['legacy_unknown'] }
+  return creditOp
+    ? { onlySourceOperationIds: [creditOp.id], buckets: ['general'] }
+    : { origins: ['legacy_unknown'], buckets: ['general'] }
 }
 
 let providerRefundCalls = 0

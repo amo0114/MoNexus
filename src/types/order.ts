@@ -93,6 +93,10 @@ export interface UserOrderDetail extends Omit<UserOrderListItem, 'delivery'> {
   hasActiveRenewal?: boolean
   /** Points by source that paid this order; refunds return to the same sources. */
   paymentComposition?: Partial<Record<'recharge' | 'reward' | 'merchant_settlement' | 'admin_adjustment' | 'legacy_unknown', number>> | null
+  /** Dual-bucket checkout deduction snapshot (order creation time). */
+  checkinCapBpsSnapshot?: number | null
+  checkinPointsUsed?: number | null
+  generalPointsUsed?: number | null
   /** 购买前填写信息：下单时的字段定义与答案快照（仅本人订单详情可见）。 */
   purchaseFormSnapshot?: Array<{ key: string; label: string; type: string }> | null
   purchaseFormAnswers?: Record<string, string> | null

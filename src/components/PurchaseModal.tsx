@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Loader2, ShieldCheck, Info } from 'lucide-react'
+import NexuDotIcon from './ui/NexuDotIcon'
 import PointCoin from './ui/PointCoin'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/Dialog'
 import { getCheckoutPreview, type CheckoutPreview } from '../api/orders'
@@ -11,6 +12,7 @@ import { PurchaseExtensionBoundary } from '../extensions/registry'
 import type { PurchaseExtensionState } from '../extensions/purchase'
 import AnimatedNumber from './ui/AnimatedNumber'
 import { CONFIRM_ARM_MS } from './purchaseConfirmArm'
+import { formatCapBpsPercent } from '../lib/pointBuckets'
 
 export type ConfirmOutcome = 'success' | 'price_changed' | 'fulfillment_changed' | 'verification_required' | 'verification_failed' | 'failed' | 'agreement_stale' | 'rejected' | 'unknown'
 
@@ -145,6 +147,8 @@ export default function PurchaseModal({
           || prior.productContentVersion !== result.productContentVersion
           || prior.assuranceGrantId !== result.assuranceGrantId
           || prior.price !== result.price
+          || prior.checkinCapBps !== result.checkinCapBps
+          || prior.generalPointsUsed !== result.generalPointsUsed
         )
         if (disclosureChanged || otherTermsChangedOnSilentReload) resetFulfillmentConfirmation()
       }
@@ -419,17 +423,88 @@ export default function PurchaseModal({
                 <AnimatedNumber value={preview.price} />
               </span>
             </div>
-            <div className="flex justify-between items-center text-sm mt-2" data-testid="balance-before">
-              <span className="text-[var(--color-text-muted)]">当前可用余额</span>
-              <span className="text-[var(--color-text)]">
-                <AnimatedNumber value={preview.balanceBefore} />
-              </span>
-            </div>
-            <div className="flex justify-between items-center text-sm mt-1" data-testid="balance-after">
+            {preview.generalBalanceBefore !== undefined && preview.checkinBalanceBefore !== undefined ? (
+              <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs tabular-nums" data-testid="preview-bucket-balances">
+                <div className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] px-2.5 py-1.5" data-testid="balance-before">
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-text-muted)]">
+                    <PointCoin className="w-3.5 h-3.5 shrink-0" /> 通用积分
+                  </span>
+                  <div className="mt-0.5 font-semibold text-sm text-[var(--color-text)]" data-testid="general-balance-before">
+                    <AnimatedNumber value={preview.generalBalanceBefore} />
+                  </div>
+                </div>
+                <div className="rounded-lg border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[var(--color-primary-tint)] px-2.5 py-1.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] text-[var(--color-primary)]">
+                    <NexuDotIcon size={14} /> 纽粒
+                  </span>
+                  <div className="mt-0.5 font-semibold text-sm text-[var(--color-text)]" data-testid="checkin-balance-before">
+                    <AnimatedNumber value={preview.checkinBalanceBefore} />
+                  </div>
+                </div>
+              </div>
+            ) : (
+              <div className="flex justify-between items-center text-sm mt-2" data-testid="balance-before">
+                <span className="text-[var(--color-text-muted)]">当前可用余额</span>
+                <span className="text-[var(--color-text)]">
+                  <AnimatedNumber value={preview.balanceBefore} />
+                </span>
+              </div>
+            )}
+            {preview.checkinCapBps !== undefined && (
+              <div className="mt-2.5 pt-2.5 border-t border-[var(--color-border)] border-dashed space-y-1.5 text-xs" data-testid="preview-bucket-split">
+                {(preview.checkinBalanceBefore ?? 0) > 0 && (preview.maxCheckinDeductible ?? 0) > 0 && (
+                  <label className="flex items-center justify-between gap-2 cursor-pointer text-[var(--color-text)]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={preview.useCheckinPoints !== false}
+                        onChange={(e) => setPreviewQuery({
+                          ...previewQuery,
+                          useCheckinPoints: e.target.checked ? 'true' : 'false',
+                        })}
+                        data-testid="toggle-use-checkin-points"
+                        className="accent-[var(--color-primary)]"
+                      />
+                      <span>使用纽粒抵扣（签到获得，最高抵 {formatCapBpsPercent(preview.checkinCapBps)}）</span>
+                    </span>
+                    <span className="font-semibold text-[var(--color-primary)] tabular-nums shrink-0">
+                      最多 {preview.maxCheckinDeductible}
+                    </span>
+                  </label>
+                )}
+                <div className="flex justify-between items-center">
+                  <span className="text-[var(--color-text-muted)]">
+                    纽粒抵扣{preview.checkinCapBps > 0 ? `（上限 ${formatCapBpsPercent(preview.checkinCapBps)}）` : '（当前已暂停）'}
+                  </span>
+                  <span className="font-medium text-[var(--color-text)] tabular-nums" data-testid="preview-checkin-used">
+                    {(preview.checkinPointsUsed ?? 0) > 0 ? `−${preview.checkinPointsUsed}` : '0'}
+                  </span>
+                </div>
+                <div className="flex justify-between items-center">
+                  <span className="text-[var(--color-text-muted)]">{isHold ? '通用积分冻结' : '通用积分实付'}</span>
+                  <span className="font-semibold text-[var(--color-text)] tabular-nums" data-testid="preview-general-used">
+                    {preview.generalPointsUsed ?? preview.price}
+                  </span>
+                </div>
+              </div>
+            )}
+            <div className="flex justify-between items-center text-sm mt-2" data-testid="balance-after">
               <span className="text-[var(--color-text-muted)]">{isHold ? '冻结后可用余额' : '支付后可用余额'}</span>
-              <span className={preview.sufficient ? 'text-[var(--color-text)]' : 'text-[var(--color-danger-text)] font-medium'}>
-                <AnimatedNumber value={preview.balanceAfter} />
-              </span>
+              {preview.generalBalanceAfter !== undefined && preview.checkinBalanceAfter !== undefined && preview.sufficient ? (
+                <span className="text-xs font-medium text-[var(--color-text)] tabular-nums inline-flex items-center gap-1.5">
+                  <span>
+                    通用积分 <strong data-testid="general-balance-after">{preview.generalBalanceAfter.toLocaleString('zh-CN')}</strong>
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>
+                    纽粒 <strong data-testid="checkin-balance-after">{preview.checkinBalanceAfter.toLocaleString('zh-CN')}</strong>
+                  </span>
+                </span>
+              ) : (
+                <span className={preview.sufficient ? 'text-[var(--color-text)]' : 'text-[var(--color-danger-text)] font-medium'}>
+                  <AnimatedNumber value={preview.balanceAfter} />
+                </span>
+              )}
             </div>
             {isHold && (
               <p className="text-xs text-[var(--color-text-muted)] mt-3 pt-3 border-t border-[var(--color-border)] border-dashed" data-testid="hold-explain">
@@ -448,7 +523,9 @@ export default function PurchaseModal({
             )}
             {!preview.sufficient && (
               <p className="text-xs text-[var(--color-danger-text)] mt-2" data-testid="insufficient-notice">
-                积分不足，还差 {preview.price - preview.balanceBefore} 积分。
+                {preview.generalShortfall != null && preview.generalShortfall > 0 && preview.balanceBefore >= preview.price
+                  ? `通用积分不足，还差 ${preview.generalShortfall} 通用积分（本单最多可用 ${preview.maxCheckinDeductible ?? 0} 纽粒抵扣）。`
+                  : `积分不足，还差 ${preview.generalShortfall ?? (preview.price - preview.balanceBefore)} 积分。`}
               </p>
             )}
           </div>

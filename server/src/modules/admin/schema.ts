@@ -33,6 +33,8 @@ export const adjustPointsSchema = z.object({
   type: z.enum(['add', 'deduct']),
   amount: z.number().int().positive('调整数量必须为正整数').max(MAX_ADMIN_POINT_ADJUSTMENT, `单次调整不能超过 ${MAX_ADMIN_POINT_ADJUSTMENT} 积分`),
   reason: z.string().min(1, '请填写操作原因'),
+  bucket: z.enum(['general', 'checkin']).default('general'),
+  noExpiry: z.boolean().optional(),
 })
 
 export const adjustPointsIdempotencyKeySchema = z.string().trim().regex(/^[A-Za-z0-9._:-]{1,128}$/)
@@ -378,6 +380,7 @@ export const POINT_LOG_TYPES = [
   'hold',
   'release',
   'refund',
+  'expire',
   'sandbox_in',
   'settlement_in',
 ] as const
@@ -398,6 +401,7 @@ export const listPointLogsQuerySchema = z
     userId: z.coerce.number().int().positive('userId 必须是正整数').optional(),
     email: normalizedEmailSchema.optional(),
     type: z.enum(POINT_LOG_TYPES).optional(),
+    bucket: z.enum(['general', 'checkin', 'mixed']).optional(),
     from: pointLogDateSchema.optional(),
     to: pointLogDateSchema.optional(),
   })

@@ -119,6 +119,7 @@ DEFAULT_UI_LABELS: dict[str, str] = {
     "recharge-success": "充值成功",
     "seller-platform": "平台自营",
     "seller-partner": "平台合作伙伴",
+    "nexudot": "纽粒",
 }
 
 DEFAULT_UI_ORDER = [
@@ -142,6 +143,7 @@ DEFAULT_UI_ORDER = [
     "recharge-success",
     "seller-platform",
     "seller-partner",
+    "nexudot",
 ]
 
 
