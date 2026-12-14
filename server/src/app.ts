@@ -139,13 +139,13 @@ const ADMIN_NETWORK_DETAIL_PATH_PATTERN =
   /^\/api\/admin\/users\/[^/]+\/(?:sessions|security-events)\/[^/]+\/network\/?$/i
 
 // Sensitive admin network-detail paths must emit non-cacheable headers on every
-// outcome, including malformed percent-encoding, early JSON parse failures
-// (400/413), global rate-limit rejections (429), and 401/403 rejections in the
-// earliest `/api/admin` routers. Matching the raw path avoids Express dynamic
-// parameter decoding before `apiLimiter` runs.
+// outcome, including absolute-form request targets, malformed percent-encoding,
+// early JSON parse failures (400/413), global rate-limit rejections (429), and
+// 401/403 rejections in the earliest `/api/admin` routers. Matching Express's
+// undecoded `req.path` strips scheme/host/query while avoiding dynamic param
+// `decodeURIComponent` before `apiLimiter` runs.
 app.use((req, res, next) => {
-  const rawPath = (req.originalUrl || req.url || '').split('?')[0] ?? ''
-  if (ADMIN_NETWORK_DETAIL_PATH_PATTERN.test(rawPath)) {
+  if (ADMIN_NETWORK_DETAIL_PATH_PATTERN.test(req.path || '')) {
     res.set({ 'Cache-Control': 'private, no-store', Pragma: 'no-cache' })
   }
   next()

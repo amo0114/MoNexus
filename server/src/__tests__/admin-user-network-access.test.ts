@@ -1,9 +1,11 @@
 import crypto from 'node:crypto'
 import { readFileSync } from 'node:fs'
+import http from 'node:http'
 import path from 'node:path'
 import Ajv from 'ajv'
 import jwt from 'jsonwebtoken'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { app } from '../app.js'
 import {
   config,
   resetAuthNetworkRuntimeConfigForTests,
@@ -403,6 +405,67 @@ describe('admin user sessions & security-events summaries and gated network acce
       expect(authMalformed.status, p).toBeGreaterThanOrEqual(400)
       expect(authMalformed.headers['cache-control'], p).toBe('private, no-store')
       expect(authMalformed.headers['pragma'], p).toBe('no-cache')
+    }
+
+    // Absolute-form HTTP/1.1 request targets (e.g. `GET http://review.invalid/api/...?view=1`)
+    // MUST also receive non-cacheable headers on early 401 and 429 rejections (R4-3).
+    const server = http.createServer(app)
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    try {
+      const address = server.address()
+      const port = typeof address === 'object' && address ? address.port : 0
+      const sendRawAbsoluteGet = (
+        targetUrl: string,
+        headers: Record<string, string> = {},
+      ) =>
+        new Promise<{ statusCode: number; headers: http.IncomingHttpHeaders }>((resolve, reject) => {
+          const req = http.request(
+            {
+              host: '127.0.0.1',
+              port,
+              method: 'GET',
+              path: targetUrl,
+              headers: { Host: 'review.invalid', Connection: 'close', ...headers },
+            },
+            (res) => {
+              res.resume()
+              res.on('end', () => resolve({ statusCode: res.statusCode ?? 0, headers: res.headers }))
+            },
+          )
+          req.on('error', reject)
+          req.end()
+        })
+
+      const absTargets = [
+        `http://review.invalid${sessionPath}?view=1`,
+        `http://review.invalid${eventPath}?view=1`,
+        `http://review.invalid${malformedSessionPath}?view=1`,
+        `http://review.invalid${malformedEventPath}?view=1`,
+      ]
+      for (const target of absTargets) {
+        const res401 = await sendRawAbsoluteGet(target)
+        expect(res401.statusCode, target).toBe(401)
+        expect(res401.headers['cache-control'], target).toBe('private, no-store')
+        expect(res401.headers['pragma'], target).toBe('no-cache')
+      }
+
+      ;(config as { apiRateLimitMax: number }).apiRateLimitMax = 1
+      try {
+        for (const target of absTargets) {
+          let res429 = await sendRawAbsoluteGet(target, authHeader(sup.accessToken))
+          if (res429.statusCode !== 429) {
+            res429 = await sendRawAbsoluteGet(target, authHeader(sup.accessToken))
+          }
+          expect(res429.statusCode, target).toBe(429)
+          expect(res429.headers['cache-control'], target).toBe('private, no-store')
+          expect(res429.headers['pragma'], target).toBe('no-cache')
+        }
+      } finally {
+        ;(config as { apiRateLimitMax: number }).apiRateLimitMax = originalRateLimitMax
+      }
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
     }
 
     // opSessionNet: allowed on session network, forbidden on security-event network (lacks audit.details.read).

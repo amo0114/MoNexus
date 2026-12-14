@@ -20,11 +20,12 @@ vi.mock('../../../api/governance', () => ({
 
 const api = vi.mocked(governanceApi)
 
-function signInAdmin(id = 1, sessionId = 'admin-s1', authEpoch = 1) {
+function signInAdmin(id = 1, sessionId = 'admin-s1', authEpoch = 1, accessToken = 'admin-tok-1') {
   useAuthStore.setState({
     user: { id, email: `admin${id}@example.invalid`, role: 'admin', status: '正常', points: 0, merchant: null },
     sessionId,
     authEpoch,
+    accessToken,
     isLoggedIn: true,
   })
 }
@@ -50,7 +51,7 @@ beforeEach(() => {
     value: 'visible',
   })
   useAppStore.setState({ toasts: [] })
-  useCapabilitiesStore.setState({ identity: null, state: { status: 'idle' } })
+  useCapabilitiesStore.setState({ identity: null, state: { status: 'idle' }, deferredRevalidate: null })
   api.getAdminCapabilities.mockResolvedValue(
     capsWith(['users.read', 'audit.details.read', 'users.network.read']),
   )
@@ -608,5 +609,110 @@ describe('AuthNetworkDetail', () => {
     if (finalState.status === 'ready') {
       expect(finalState.capabilities.permissions).toEqual(['users.read'])
     }
+  })
+
+  it('locks the re-view button even when hidden and visible events occur within the same React batch (R4-2)', async () => {
+    const detail = fx.sessionNetworkDetail()
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(detail)
+    const onClose = vi.fn()
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={0}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(1)
+
+    let resolveResume!: (value: ReturnType<typeof capsWith>) => void
+    api.getAdminCapabilities.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveResume = resolve }),
+    )
+
+    // Fire hidden AND visible inside the EXACT SAME React batch (no intermediate render).
+    act(() => {
+      setDocumentVisibility('hidden')
+      setDocumentVisibility('visible')
+    })
+
+    expect(api.getAdminCapabilities).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('203.0.113.42')).not.toBeInTheDocument()
+    const lockedBtn = screen.getByRole('button', { name: '正在校验权限…' })
+    expect(lockedBtn).toBeDisabled()
+    fireEvent.click(lockedBtn)
+    expect(api.getAdminUserSessionNetwork).toHaveBeenCalledTimes(1)
+
+    await act(async () => {
+      resolveResume(capsWith(['users.read', 'audit.details.read', 'users.network.read']))
+    })
+    expect(await screen.findByRole('button', { name: '重新查看' })).toBeEnabled()
+  })
+
+  it('closes detail on expired-token 401 during resume without poisoning global capabilities store, and retries visible detail 401 once token refreshes (R4-1 / R4-4)', async () => {
+    const detail = fx.sessionNetworkDetail()
+    useCapabilitiesStore.setState({
+      identity: '1:admin-s1:1',
+      state: { status: 'ready', capabilities: capsWith(['users.read', 'audit.details.read', 'users.network.read']) },
+      deferredRevalidate: null,
+    })
+    api.getAdminUserSessionNetwork.mockResolvedValueOnce(detail)
+    const onClose = vi.fn()
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={0}
+        onClose={onClose}
+      />,
+    )
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
+
+    act(() => {
+      setDocumentVisibility('hidden')
+    })
+
+    // Return to foreground while accessToken is expired -> skipAuthRefresh 401 closes detail
+    // without flipping global useCapabilitiesStore to `error`.
+    api.getAdminCapabilities.mockRejectedValueOnce(httpError(401, { error: { code: 'UNAUTHENTICATED', message: 'expired' } }))
+    act(() => {
+      setDocumentVisibility('visible')
+    })
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1))
+    expect(useCapabilitiesStore.getState().state.status).toBe('ready')
+    expect(useCapabilitiesStore.getState().deferredRevalidate).toEqual({
+      identity: '1:admin-s1:1',
+      staleToken: 'admin-tok-1',
+    })
+
+    // Separate mount: visible detail request hits 401 (with skipAuthRefresh in API layer),
+    // shows retryable state, and retries cleanly once foreground token refresh updates store.
+    api.getAdminUserSessionNetwork
+      .mockRejectedValueOnce(httpError(401, { error: { code: 'UNAUTHENTICATED', message: 'expired' } }))
+      .mockResolvedValueOnce(detail)
+
+    render(
+      <AuthNetworkDetail
+        kind="session"
+        userId={42}
+        sessionId={detail.sessionId}
+        allowed={true}
+        revalidateIntervalMs={0}
+        onClose={() => {}}
+      />,
+    )
+    expect(await screen.findByText(/登录凭证已过期或正在刷新/)).toBeInTheDocument()
+
+    act(() => {
+      useAuthStore.setState({ accessToken: 'admin-tok-2' })
+    })
+    expect(await screen.findByTestId('network-ip-login')).toHaveTextContent('203.0.113.42')
   })
 })

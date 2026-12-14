@@ -65,9 +65,15 @@ function isCanceledRequestError(error: unknown): boolean {
   return candidate.code === 'ERR_CANCELED' || candidate.name === 'CanceledError' || candidate.name === 'AbortError'
 }
 
+interface DeferredTokenRevalidate {
+  identity: string
+  staleToken: string | null
+}
+
 interface CapabilitiesStore {
   identity: string | null
   state: CapabilitiesState
+  deferredRevalidate: DeferredTokenRevalidate | null
   load: (identity: string, force?: boolean) => Promise<void>
   revalidate: (identity: string, options?: RevalidateCapabilitiesOptions) => Promise<CapabilitiesState>
 }
@@ -79,12 +85,13 @@ let activeSeq = 0
 export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
   identity: null,
   state: { status: 'idle' },
+  deferredRevalidate: null,
   load: async (identity, force = false) => {
     const current = get()
     if (!force && current.identity === identity && current.state.status !== 'idle' && current.state.status !== 'error') return
     if (!force && inflight?.identity === identity) return inflight.promise
     const seq = ++activeSeq
-    set({ identity, state: { status: 'loading' } })
+    set({ identity, state: { status: 'loading' }, deferredRevalidate: null })
     const promise = (async () => {
       let next: CapabilitiesState
       try {
@@ -98,7 +105,9 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
           : { status: 'error', message: getApiErrorMessage(error, '无法读取后台权限') }
       }
       // Drop responses belonging to a previous identity or superseded by a newer forced reload.
-      if (get().identity === identity && activeSeq === seq) set({ state: next })
+      if (get().identity === identity && activeSeq === seq) {
+        set({ state: next, deferredRevalidate: null })
+      }
     })()
     inflight = { identity, seq, promise }
     try {
@@ -114,6 +123,7 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
       revalidating = null
     }
     const seq = ++activeSeq
+    const tokenBeforeRequest = useAuthStore.getState().accessToken
     const requestOptions = options && (options.signal || options.skipAuthRefresh)
       ? {
           ...(options.signal ? { signal: options.signal } : {}),
@@ -123,6 +133,7 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
     const promise = (async (): Promise<CapabilitiesState> => {
       let next: CapabilitiesState
       let updateOnError = false
+      let deferAfterTokenRefresh = false
       let canceled = false
       try {
         const capabilities = requestOptions
@@ -144,18 +155,27 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
           next = { status: 'unavailable' }
         } else {
           const status = (error as { response?: { status?: number } })?.response?.status
-          updateOnError = isForbiddenError(error) || status === 401
+          if (status === 401 && options?.skipAuthRefresh) {
+            // An expired access token on a `skipAuthRefresh` guard must NOT
+            // poison the global AdminPage capabilities store with `error`; the
+            // calling detail panel still fails closed via the returned error,
+            // while `useAdminCapabilities` automatically revalidates once a
+            // newer access token commits for the same session.
+            updateOnError = false
+            deferAfterTokenRefresh = true
+          } else {
+            updateOnError = isForbiddenError(error) || status === 401
+          }
           next = { status: 'error', message: getApiErrorMessage(error, '无法验证后台权限') }
         }
       }
       const currentIdentity = get().identity
-      if (
-        !canceled
-        && (currentIdentity === identity || currentIdentity === null)
-        && activeSeq === seq
-        && (next.status !== 'error' || updateOnError)
-      ) {
-        set({ identity, state: next })
+      if (!canceled && (currentIdentity === identity || currentIdentity === null) && activeSeq === seq) {
+        if (deferAfterTokenRefresh) {
+          set({ deferredRevalidate: { identity, staleToken: tokenBeforeRequest } })
+        } else if (next.status !== 'error' || updateOnError) {
+          set({ identity, state: next, deferredRevalidate: null })
+        }
       }
       return next
     })()
@@ -189,13 +209,58 @@ export interface AdminCapabilities {
 
 export function useAdminCapabilities(): AdminCapabilities {
   const identity = useIdentityKey()
+  const accessToken = useAuthStore((s) => s.accessToken)
   const storeIdentity = useCapabilitiesStore((s) => s.identity)
   const rawState = useCapabilitiesStore((s) => s.state)
+  const deferredRevalidate = useCapabilitiesStore((s) => s.deferredRevalidate)
   const load = useCapabilitiesStore((s) => s.load)
 
   useEffect(() => {
     if (identity) void load(identity)
   }, [identity, load])
+
+  // When a `skipAuthRefresh` foreground revalidation hit 401 while the session's
+  // access token was refreshing, automatically run one visibility- and
+  // abort-guarded revalidation as soon as a newer token commits for this session.
+  useEffect(() => {
+    if (
+      !identity
+      || !deferredRevalidate
+      || deferredRevalidate.identity !== identity
+      || !accessToken
+      || accessToken === deferredRevalidate.staleToken
+    ) {
+      return
+    }
+
+    let controller: AbortController | null = null
+    const runWhenVisible = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        controller?.abort()
+        controller = null
+        return
+      }
+      if (controller) return
+      controller = new AbortController()
+      void useCapabilitiesStore.getState().revalidate(identity, {
+        fresh: true,
+        signal: controller.signal,
+        skipAuthRefresh: true,
+      })
+    }
+
+    runWhenVisible()
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', runWhenVisible)
+    }
+    return () => {
+      controller?.abort()
+      controller = null
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', runWhenVisible)
+      }
+    }
+  }, [accessToken, deferredRevalidate, identity])
 
   const state: CapabilitiesState = identity && storeIdentity === identity ? rawState : { status: 'idle' }
   const capabilities = state.status === 'ready' ? state.capabilities : null

@@ -149,7 +149,7 @@ export async function getAdminUserSessionNetwork(
 ): Promise<GVSessionNetworkDetail> {
   const { data } = await api.get<GVSessionNetworkDetail>(
     `/admin/users/${userId}/sessions/${encodeURIComponent(sessionId)}/network`,
-    { signal },
+    { signal, skipAuthRefresh: true },
   )
   return data
 }
@@ -161,7 +161,7 @@ export async function getAdminUserSecurityEventNetwork(
 ): Promise<GVSecurityEventNetworkDetail> {
   const { data } = await api.get<GVSecurityEventNetworkDetail>(
     `/admin/users/${userId}/security-events/${eventId}/network`,
-    { signal },
+    { signal, skipAuthRefresh: true },
   )
   return data
 }

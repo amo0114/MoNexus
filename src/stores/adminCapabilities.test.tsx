@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { useAdminCapabilities, useCapabilitiesStore } from './adminCapabilities'
@@ -24,8 +24,8 @@ function Probe() {
 
 beforeEach(() => {
   vi.resetAllMocks()
-  useCapabilitiesStore.setState({ identity: null, state: { status: 'idle' } })
-  useAuthStore.setState({ user: admin, sessionId: 's', authEpoch: 1 })
+  useCapabilitiesStore.setState({ identity: null, state: { status: 'idle' }, deferredRevalidate: null })
+  useAuthStore.setState({ user: admin, sessionId: 's', authEpoch: 1, accessToken: 'tok-initial' })
 })
 
 describe('admin capabilities', () => {
@@ -72,6 +72,40 @@ describe('admin capabilities', () => {
       status: 'ready',
       capabilities: { permissions: ['users.read', 'users.ban'] },
     })
+  })
+
+  it('keeps global capabilities ready on skipAuthRefresh 401 and automatically revalidates once a newer token commits in foreground (R4-1)', async () => {
+    vi.mocked(getAdminCapabilities).mockResolvedValueOnce(fx.capabilitiesOperator())
+    render(<Probe />)
+    await waitFor(() => expect(screen.getByTestId('caps')).toHaveTextContent('ready|true|true|false'))
+
+    // Simulate foreground resume with an expired token: a skipAuthRefresh guard hits 401.
+    vi.mocked(getAdminCapabilities).mockRejectedValueOnce(httpError(401, { error: { code: 'UNAUTHENTICATED', message: 'expired' } }))
+    let failed!: Awaited<ReturnType<ReturnType<typeof useCapabilitiesStore.getState>['revalidate']>>
+    await act(async () => {
+      failed = await useCapabilitiesStore.getState().revalidate('1:s:1', {
+        fresh: true,
+        skipAuthRefresh: true,
+      })
+    })
+    expect(failed.status).toBe('error')
+    // Global AdminPage capabilities store MUST NOT flip to `error`!
+    expect(screen.getByTestId('caps')).toHaveTextContent('ready|true|true|false')
+    expect(useCapabilitiesStore.getState().deferredRevalidate).toEqual({
+      identity: '1:s:1',
+      staleToken: 'tok-initial',
+    })
+
+    // Once foreground token refresh commits a fresh accessToken, useAdminCapabilities
+    // automatically triggers one fresh visibility-guarded revalidation.
+    const updatedCaps = { ...fx.capabilitiesOperator(), permissions: ['users.read', 'users.ban'] as const }
+    vi.mocked(getAdminCapabilities).mockResolvedValueOnce(updatedCaps as ReturnType<typeof fx.capabilitiesOperator>)
+    act(() => {
+      useAuthStore.setState({ accessToken: 'tok-refreshed' })
+    })
+
+    await waitFor(() => expect(screen.getByTestId('caps')).toHaveTextContent('ready|true|true|true'))
+    expect(useCapabilitiesStore.getState().deferredRevalidate).toBeNull()
   })
 })
 
