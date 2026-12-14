@@ -6,11 +6,13 @@ export const VALID_POINT_LOG_TYPES = new Set([
   'hold',
   'release',
   'refund',
+  'expire',
   'sandbox_in',
   'settlement_in',
 ] as const)
 
-export type PointLogType = 'in' | 'out' | 'hold' | 'release' | 'refund' | 'sandbox_in' | 'settlement_in'
+export type PointLogType = 'in' | 'out' | 'hold' | 'release' | 'refund' | 'expire' | 'sandbox_in' | 'settlement_in'
+export type PointLogBucket = 'general' | 'checkin' | 'mixed'
 
 export interface AdminPointLogUser {
   id: number
@@ -22,6 +24,7 @@ export interface AdminPointLogItem {
   id: number
   userId: number
   type: PointLogType
+  bucket?: PointLogBucket
   amount: number
   balanceAfter: number
   reason: string | null
@@ -46,6 +49,7 @@ export interface ListAdminPointLogsParams {
   userId?: number
   email?: string
   type?: string
+  bucket?: '' | PointLogBucket
   from?: string
   to?: string
 }
@@ -141,7 +145,20 @@ export async function listAdminPointLogs(
 export interface AdminUserPointSources {
   balance: number
   frozenBalance: number
-  sources: Array<{ origin: string; available: number; frozen: number; issued: number }>
+  generalBalance?: number
+  generalFrozen?: number
+  checkinBalance?: number
+  checkinFrozen?: number
+  expiringSoonCheckinPoints?: number
+  nextCheckinExpiresAt?: string | null
+  sources: Array<{
+    origin: string
+    available: number
+    frozen: number
+    issued: number
+    generalAvailable?: number
+    checkinAvailable?: number
+  }>
 }
 
 export async function getAdminUserPointSources(userId: number): Promise<AdminUserPointSources> {

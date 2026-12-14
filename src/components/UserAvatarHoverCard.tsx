@@ -952,6 +952,11 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                   <span className="font-heading text-[15px] font-bold tabular-nums" style={{ color: 'var(--ac-points)' }}>
                     {user.points != null ? user.points.toLocaleString('zh-CN') : '--'}
                   </span>
+                  {user.generalPoints != null && user.checkinPoints != null && (
+                    <span className="text-[10px] leading-tight tabular-nums" style={{ color: 'var(--ac-muted)' }}>
+                      通用 {user.generalPoints.toLocaleString('zh-CN')} · 签到 {user.checkinPoints.toLocaleString('zh-CN')}
+                    </span>
+                  )}
                   <span className="mt-0.5 inline-flex items-center gap-0.5 text-[11px]" style={{ color: 'var(--ac-muted)' }}>
                     <span>积分</span>
                     <ChevronDown

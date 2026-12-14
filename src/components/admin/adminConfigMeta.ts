@@ -262,6 +262,26 @@ export const CONFIG_METAS: Record<AdminSystemConfigKey, ConfigItemMeta> = {
     label: '签到奖励领取有效期',
     description: '连签与全勤奖励生成后可领取的天数（1～90 天），逾期失效。',
   },
+  checkinDeductMaxBps: {
+    key: 'checkinDeductMaxBps',
+    group: 'rewards',
+    type: 'percentage',
+    min: 0,
+    max: 50,
+    unit: '%',
+    label: '签到积分订单抵扣上限',
+    description: '全站商品下单可使用签到积分抵扣的最高比例（0%～50%，向下取整）；设为 0% 时暂停签到积分抵扣。仅影响保存后的新订单。',
+  },
+  checkinPointsTtlDays: {
+    key: 'checkinPointsTtlDays',
+    group: 'rewards',
+    type: 'integer',
+    min: 0,
+    max: 3650,
+    unit: '天',
+    label: '签到积分滚动有效期',
+    description: '新发放签到积分的有效天数（北京时间，自领取次日起算；0 表示长期有效）。仅影响之后发放的批次，不改变已发积分的到期日。',
+  },
 
   // c. 会员等级 (6 项)
   memberTierSilverThreshold: {

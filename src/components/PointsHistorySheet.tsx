@@ -6,6 +6,7 @@ import {
   Lock,
   Unlock,
   RotateCcw,
+  Clock,
   ChevronRight,
   ExternalLink,
 } from 'lucide-react'
@@ -13,7 +14,7 @@ import { useNavigate } from 'react-router-dom'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog'
 import EmptyState from './ui/EmptyState'
 import { Skeleton } from './ui/Skeleton'
-import { formatPointLogAmount, pointLogVisual, type PointLogType } from '../utils/pointLogDisplay'
+import { formatPointLogAmount, pointLogBucketLabel, pointLogVisual, type PointLogBucket, type PointLogType } from '../utils/pointLogDisplay'
 import { formatDateTime } from '../utils/datetime'
 
 const PAGE_SIZE = 30
@@ -21,6 +22,7 @@ const PAGE_SIZE = 30
 export interface PointsHistoryItem {
   id: number
   type: PointLogType
+  bucket?: PointLogBucket | null
   amount: number
   balanceAfter?: number | null
   reason: string
@@ -51,6 +53,8 @@ function TypeIcon({ type }: { type: PointLogType }) {
       return <Unlock className={cls} />
     case 'refund':
       return <RotateCcw className={cls} />
+    case 'expire':
+      return <Clock className={cls} />
     default:
       return <Coins className={cls} />
   }
@@ -101,6 +105,9 @@ export default function PointsHistorySheet({ open, onOpenChange, items, loading,
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] text-[var(--color-primary)]">
               解除冻结
             </span>
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text-muted)]">
+              过期失效
+            </span>
           </div>
 
           <div className="mt-4 -mr-2 pr-2 flex-1 min-h-0 overflow-y-auto" aria-live="polite">
@@ -128,6 +135,7 @@ export default function PointsHistorySheet({ open, onOpenChange, items, loading,
               <div className="space-y-1">
                 {visible.map(item => {
                   const visual = pointLogVisual(item.type)
+                  const bucketLabel = pointLogBucketLabel(item.bucket)
                   return (
                     <button
                       key={item.id}
@@ -158,6 +166,19 @@ export default function PointsHistorySheet({ open, onOpenChange, items, loading,
                             >
                               {visual.typeLabel}
                             </span>
+                            {bucketLabel && (
+                              <span
+                                className={`px-1.5 py-0.2 rounded-full border text-[10px] ${
+                                  item.bucket === 'checkin'
+                                    ? 'border-[color-mix(in_srgb,var(--color-warning)_30%,transparent)] bg-[color-mix(in_srgb,var(--color-warning)_8%,transparent)] text-[var(--color-warning)]'
+                                    : item.bucket === 'mixed'
+                                      ? 'border-[color-mix(in_srgb,var(--color-primary)_25%,transparent)] bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] text-[var(--color-primary)]'
+                                      : 'border-[var(--color-border)] bg-[var(--color-background)] text-[var(--color-text-muted)]'
+                                }`}
+                              >
+                                {bucketLabel}
+                              </span>
+                            )}
                             <span>{formatDateTime(item.createdAt)}</span>
                           </p>
                         </div>
@@ -210,6 +231,12 @@ export default function PointsHistorySheet({ open, onOpenChange, items, loading,
                     <dt className="text-[var(--color-text-muted)] shrink-0">类型</dt>
                     <dd className={`font-bold ${visual.amountClass}`}>{visual.typeLabel}</dd>
                   </div>
+                  {pointLogBucketLabel(selected.bucket) && (
+                    <div className="flex justify-between gap-3">
+                      <dt className="text-[var(--color-text-muted)] shrink-0">积分账户</dt>
+                      <dd className="font-medium text-[var(--color-text)]">{pointLogBucketLabel(selected.bucket)}</dd>
+                    </div>
+                  )}
                   <div className="flex justify-between gap-3">
                     <dt className="text-[var(--color-text-muted)] shrink-0">金额</dt>
                     <dd className={`font-bold tabular-nums ${visual.amountClass}`}>

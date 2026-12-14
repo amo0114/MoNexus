@@ -47,7 +47,11 @@ interface AuthState {
   ) => boolean
   logout: (context?: AuthSessionContext) => void
   invalidateLocalSessionFromAnotherTab: () => number
-  updatePoints: (points: number, context: AuthSessionContext) => boolean
+  updatePoints: (
+    points: number,
+    context: AuthSessionContext,
+    buckets?: { generalPoints?: number; checkinPoints?: number },
+  ) => boolean
 }
 
 let remotePersistenceFence = false
@@ -402,14 +406,21 @@ export const useAuthStore = create<AuthState>()(
 
       invalidateLocalSessionFromAnotherTab: () => get().beginUnpersistedIdentityTransition(),
 
-      updatePoints: (points, context) => {
+      updatePoints: (points, context, buckets) => {
         const currentState = get()
         if (!matchesAuthSessionContext(context, getAuthSessionContext(currentState))) return false
 
         isProfileOnlyPersistence = true
         try {
           set((state) => ({
-            user: state.user ? { ...state.user, points } : null,
+            user: state.user
+              ? {
+                  ...state.user,
+                  points,
+                  ...(buckets?.generalPoints !== undefined ? { generalPoints: buckets.generalPoints } : {}),
+                  ...(buckets?.checkinPoints !== undefined ? { checkinPoints: buckets.checkinPoints } : {}),
+                }
+              : null,
           }))
         } finally {
           isProfileOnlyPersistence = false

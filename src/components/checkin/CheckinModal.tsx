@@ -27,7 +27,8 @@ export default function CheckinModal({
 }) {
   const navigate = useNavigate()
   const location = useLocation()
-  const points = useAuthStore((s) => s.user?.points)
+  const user = useAuthStore((s) => s.user)
+  const points = user?.points
   const setPointsHistoryOpen = useAppStore((s) => s.setPointsHistoryOpen)
   const inProfile = location.pathname.startsWith('/profile')
   const hasDetails = hasStreakDetails(state.status)
@@ -91,6 +92,11 @@ export default function CheckinModal({
                     <PointCoin className="h-4 w-4 shrink-0" />
                     <span className="tabular-nums">{points != null ? points.toLocaleString('zh-CN') : '--'}</span>
                   </span>
+                  {user?.generalPoints != null && user?.checkinPoints != null && (
+                    <span className="block text-[11px] text-[var(--color-text-muted)] tabular-nums mt-0.5">
+                      通用 {user.generalPoints.toLocaleString('zh-CN')} · 签到 {user.checkinPoints.toLocaleString('zh-CN')}
+                    </span>
+                  )}
                 </div>
                 <ChevronRight className="h-4 w-4 text-[var(--color-text-muted)] transition-colors group-hover:text-[var(--color-primary)]" />
               </button>

@@ -277,6 +277,13 @@ export default function NavbarActions({
           {/* Points Badge — Coins icon in CTA green to match the buy-currency story */}
           <button
             type="button"
+            title={
+              user.generalPoints != null && user.checkinPoints != null
+                ? `通用积分 ${user.generalPoints.toLocaleString('zh-CN')} · 签到积分 ${user.checkinPoints.toLocaleString('zh-CN')}${
+                    (user.expiringSoonCheckinPoints ?? 0) > 0 ? `（近期将过期 ${user.expiringSoonCheckinPoints}）` : ''
+                  }`
+                : '查看积分明细'
+            }
             aria-label={`我的积分 ${user.points ?? ''}`}
             className="hidden md:flex items-center gap-1.5 px-2.5 lg:px-4 py-2 bg-[var(--color-surface)] border border-[var(--color-border)] rounded-full cursor-pointer hover:border-[color-mix(in_srgb,var(--color-primary)_35%,transparent)] transition-colors group focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
             onClick={() => navigate('/profile')}

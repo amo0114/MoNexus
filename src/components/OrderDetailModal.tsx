@@ -33,6 +33,7 @@ import SuccessModal from './SuccessModal'
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from './ui/Dialog'
 import { copyToClipboard } from '../utils/clipboard'
 import { formatOrderRef } from '../utils/governance'
+import { formatCapBpsPercent } from '../lib/pointBuckets'
 import { formatDate } from '../utils/datetime'
 import { getOpenConversation } from '../api/support'
 import CollapsibleSection from './orders/CollapsibleSection'
@@ -748,7 +749,14 @@ export default function OrderDetailModal({ order: initialOrder, ownerSessionKey,
                     <dt className="text-[var(--color-text-muted)]">实付</dt>
                     <dd>
                       {order.price} 积分
-                      {paymentSources && <span className="text-[var(--color-text-muted)]" data-testid="order-payment-sources">（{paymentSources}）</span>}
+                      {order.checkinPointsUsed != null && order.checkinPointsUsed > 0 && order.generalPointsUsed != null ? (
+                        <span className="text-[var(--color-text-muted)]" data-testid="order-bucket-split">
+                          （通用积分 {order.generalPointsUsed} + 签到积分抵扣 {order.checkinPointsUsed}
+                          {order.checkinCapBpsSnapshot != null ? `，抵扣上限 ${formatCapBpsPercent(order.checkinCapBpsSnapshot)}` : ''}）
+                        </span>
+                      ) : (
+                        paymentSources && <span className="text-[var(--color-text-muted)]" data-testid="order-payment-sources">（{paymentSources}）</span>
+                      )}
                     </dd>
                   </>
                 )}

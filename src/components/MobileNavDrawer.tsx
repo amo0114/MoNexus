@@ -112,7 +112,14 @@ export default function MobileNavDrawer() {
               <span className="bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)] p-1.5 rounded-full">
                 <Coins className="w-4 h-4 text-[var(--color-cta)]" />
               </span>
-              积分余额
+              <span className="flex flex-col leading-tight">
+                <span>积分余额</span>
+                {user.generalPoints != null && user.checkinPoints != null && (
+                  <span className="text-[11px] font-normal text-[var(--color-text-muted)] tabular-nums">
+                    通用 {user.generalPoints.toLocaleString('zh-CN')} · 签到 {user.checkinPoints.toLocaleString('zh-CN')}
+                  </span>
+                )}
+              </span>
               <span className="ml-auto font-bold font-mono text-[var(--color-text)]">
                 {user.points ?? '--'}
               </span>

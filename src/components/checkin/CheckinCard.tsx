@@ -386,7 +386,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
               <span className="truncate">{streakHint(status)}</span>
             </h3>
             <p className="text-xs text-[var(--color-text-muted)] mt-1">
-              QQ 签到同步计入连签；里程碑与全勤奖励需在网站手动领取
+              签到与里程碑领奖记入签到积分（滚动有效期，下单可按比例抵扣）；QQ 签到同步计入连签
             </p>
           </div>
           <button
@@ -460,7 +460,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
         open={makeupDate !== null}
         onOpenChange={open => { if (!open) setMakeupDate(null) }}
         title="使用补签卡"
-        description={makeupDate ? `补签 ${makeupDate}，消耗 ${makeup.price} 积分。补签不发当日签到奖励。` : undefined}
+        description={makeupDate ? `补签 ${makeupDate}，消耗 ${makeup.price} 积分（优先使用签到积分，不足部分由通用积分补足）。补签不发当日签到奖励。` : undefined}
         confirmLabel={`消耗 ${makeup.price} 积分补签`}
         tone="primary"
         loading={makeupDate !== null && state.busy === `makeup:${makeupDate}`}

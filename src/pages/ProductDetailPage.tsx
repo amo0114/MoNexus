@@ -16,6 +16,7 @@ import { productCheckoutReturn } from '../utils/productCheckoutReturn'
 import { parsePositiveId } from '../components/merchant/workbench/navigation'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
+import { computeCheckoutPointSplit } from '../lib/pointBuckets'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { usePageView } from '../hooks/usePageView'
 import { useProductFavorite } from '../hooks/useProductFavorite'
@@ -97,7 +98,8 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
-  const userPoints = useAuthStore((s) => s.user?.points ?? 0)
+  const user = useAuthStore((s) => s.user)
+  const userPoints = user?.points ?? 0
   const isMobileViewport = useIsMobileViewport()
   const isDesktopViewport = useIsDesktopViewport()
 
@@ -492,8 +494,15 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   const stockTitle =
     activeAvailability !== 'available' ? '可售状态' : fakaCapacity?.source === 'xboard' ? '剩余名额' : '库存'
 
-  const isInsufficient = userPoints < displayPrice
-  const shortfall = isLoggedIn ? Math.max(0, displayPrice - userPoints) : 0
+  const pointSplit = computeCheckoutPointSplit({
+    price: displayPrice,
+    generalBalance: user?.generalPoints ?? userPoints,
+    checkinBalance: user?.checkinPoints ?? 0,
+    checkinCapBps: user?.checkinDeductMaxBps ?? 2000,
+    useCheckinPoints: true,
+  })
+  const isInsufficient = isLoggedIn ? !pointSplit.sufficient : false
+  const shortfall = isLoggedIn ? pointSplit.generalShortfall : 0
   const isSoldOut = hasNoOffers || (activeOffer ? isOfferSoldOut(activeOffer) : true)
   const deliveryTemplate = activeOffer?.deliveryFields ?? []
   const fileDeliverySize =

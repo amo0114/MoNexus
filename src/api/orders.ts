@@ -23,6 +23,19 @@ export interface CheckoutPreview {
   balanceBefore: number
   balanceAfter: number
   sufficient: boolean
+  /** Dual-bucket checkout breakdown (additive; absent on older backends). */
+  useCheckinPoints?: boolean
+  checkinCapBps?: number
+  maxCheckinDeductible?: number
+  checkinPointsUsed?: number
+  generalPointsUsed?: number
+  generalBalanceBefore?: number
+  checkinBalanceBefore?: number
+  generalBalanceAfter?: number
+  checkinBalanceAfter?: number
+  generalShortfall?: number
+  expiringSoonCheckinPoints?: number
+  nextCheckinExpiresAt?: string | null
   purchasable: boolean
   unpurchasableReason?: string
   purchaseForm: PurchaseFormField[]
@@ -54,12 +67,13 @@ export async function getCheckoutPreview(
 ): Promise<CheckoutPreview> {
   // Keep the existing Xboard query/return-link contract; all other provider
   // fields use one bounded envelope instead of overriding core query fields.
-  const { xboardAccountLinkId, ...extensionInput } = extensionQuery
+  const { xboardAccountLinkId, useCheckinPoints, ...extensionInput } = extensionQuery
   const { data } = await api.get('/checkout/preview', {
     params: {
       productId,
       ...(offerId != null ? { offerId } : {}),
       ...(xboardAccountLinkId ? { xboardAccountLinkId } : {}),
+      ...(useCheckinPoints !== undefined ? { useCheckinPoints } : {}),
       ...(Object.keys(extensionInput).length ? { extensionInput: JSON.stringify(extensionInput) } : {}),
     },
   })
@@ -79,6 +93,11 @@ export interface CreateOrderResult {
   /** P5：文件交付元数据;下载走 issueOrderFileDownloadUrl,响应里没有直链。 */
   deliveryFile?: { fileName: string; size: number }
   balanceAfter: number
+  generalBalanceAfter?: number
+  checkinBalanceAfter?: number
+  checkinCapBpsSnapshot?: number
+  checkinPointsUsed?: number
+  generalPointsUsed?: number
   merchantId: number | null
   merchantName: string | null
   idempotentReplay?: boolean
@@ -108,6 +127,10 @@ export async function createOrder(
     renewalOfOrderId?: number
     /** SPEC-LEGAL-001：协议确认 { document: version }，来自预览的 legalRequirement。 */
     agreementVersions?: Record<string, string>
+    /** Dual-bucket checkout options & anti-silent-overcharge guards from preview. */
+    useCheckinPoints?: boolean
+    expectedCheckinCapBps?: number
+    expectedGeneralPointsUsed?: number
   }
 ): Promise<CreateOrderResult> {
   const { xboardAccountLinkId, expectedXboardTargetVersion, ...extensionInput } = options.orderInput ?? {}
@@ -137,6 +160,13 @@ export async function createOrder(
       ...(options.verificationPassword ? { verificationPassword: options.verificationPassword } : {}),
       ...(options.renewalOfOrderId != null ? { renewalOfOrderId: options.renewalOfOrderId } : {}),
       ...(options.agreementVersions ? { agreementVersions: options.agreementVersions } : {}),
+      ...(options.useCheckinPoints !== undefined ? { useCheckinPoints: options.useCheckinPoints } : {}),
+      ...(options.expectedCheckinCapBps !== undefined
+        ? { expectedCheckinCapBps: options.expectedCheckinCapBps }
+        : {}),
+      ...(options.expectedGeneralPointsUsed !== undefined
+        ? { expectedGeneralPointsUsed: options.expectedGeneralPointsUsed }
+        : {}),
     },
     { headers: { 'Idempotency-Key': options.idempotencyKey } }
   )

@@ -3,7 +3,21 @@
  * 流水记录的是历史动作，不代表订单当前支付状态。底层 in/out/hold/release 不变。
  */
 
-export type PointLogType = 'in' | 'out' | 'hold' | 'release' | 'refund' | string
+export type PointLogType = 'in' | 'out' | 'hold' | 'release' | 'refund' | 'expire' | string
+export type PointLogBucket = 'general' | 'checkin' | 'mixed' | string
+
+export function pointLogBucketLabel(bucket?: PointLogBucket | null): string | null {
+  switch (bucket) {
+    case 'general':
+      return '通用积分'
+    case 'checkin':
+      return '签到积分'
+    case 'mixed':
+      return '混合抵扣'
+    default:
+      return null
+  }
+}
 
 export interface PointLogVisual {
   /** 中文类型名 */
@@ -64,6 +78,15 @@ export function pointLogVisual(type: PointLogType): PointLogVisual {
           'bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)] border border-[color-mix(in_srgb,var(--color-cta)_25%,transparent)] text-[var(--color-cta)]',
         hint: '订单退款返还',
       }
+    case 'expire':
+      return {
+        typeLabel: '过期失效',
+        amountPrefix: '−',
+        amountClass: 'text-[var(--color-text-muted)]',
+        iconWrapClass:
+          'bg-[color-mix(in_srgb,var(--color-text-muted)_12%,transparent)] border border-[color-mix(in_srgb,var(--color-text-muted)_25%,transparent)] text-[var(--color-text-muted)]',
+        hint: '签到积分超出滚动有效期后自动失效',
+      }
     case 'settlement_in':
       return { ...pointLogVisual('in'), typeLabel: '结算入账', hint: '商家订单结算收入' }
     case 'sandbox_in':
@@ -91,7 +114,7 @@ export function formatPointLogAmount(type: PointLogType, amount: number): string
   const absAmount = Math.abs(amount)
   const formatted = absAmount.toLocaleString('en-US')
   if (type === 'hold') return `冻 ${formatted}`
-  if (type === 'out') return `−${formatted}`
+  if (type === 'out' || type === 'expire') return `−${formatted}`
   if (type === 'in' || type === 'release' || type === 'refund' || type === 'sandbox_in' || type === 'settlement_in') return `+${formatted}`
   return `${v.amountPrefix}${formatted}`
 }

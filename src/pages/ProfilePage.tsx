@@ -1,5 +1,5 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useRef } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Coins,
   Wallet,
@@ -42,6 +42,7 @@ import { ExperienceProgressBar } from '../components/profile/ExperienceProgressB
 import { FluidSegmentedControl, type FluidSegmentOption } from '../components/ui/FluidSegmentedControl'
 import PointCoin from '../components/ui/PointCoin'
 import { TIER_SEALS } from '../lib/tierSeal'
+import { formatCapBpsPercent, formatCheckinLastValidDate } from '../lib/pointBuckets'
 import '../styles/tierCraft.css'
 
 type PointsHistoryState = { sessionKey: string } & (
@@ -442,6 +443,25 @@ export default function ProfilePage() {
                 <PointCoin size={28} className="w-7 h-7 sm:w-8 sm:h-8 drop-shadow-sm shrink-0" />
                 <span>{user?.points?.toLocaleString() ?? '--'}</span>
               </div>
+              {user?.generalPoints != null && user?.checkinPoints != null && (
+                <div
+                  className="mt-1.5 flex flex-wrap sm:justify-end items-center gap-x-2.5 gap-y-1 text-[11px] tabular-nums"
+                  style={{ color: 'var(--tc-muted)' }}
+                  data-testid="profile-bucket-breakdown"
+                >
+                  <span>通用积分 <strong style={{ color: 'var(--tc-text)' }}>{user.generalPoints.toLocaleString('zh-CN')}</strong></span>
+                  <span style={{ color: 'var(--tc-divider)' }}>·</span>
+                  <span>签到积分 <strong style={{ color: 'var(--tc-text)' }}>{user.checkinPoints.toLocaleString('zh-CN')}</strong></span>
+                  {(user.expiringSoonCheckinPoints ?? 0) > 0 && (
+                    <span className="text-[var(--color-warning)] font-medium">
+                      近期到期 {user.expiringSoonCheckinPoints!.toLocaleString('zh-CN')}
+                      {formatCheckinLastValidDate(user.nextCheckinExpiresAt)
+                        ? `（${formatCheckinLastValidDate(user.nextCheckinExpiresAt)} 止）`
+                        : ''}
+                    </span>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
@@ -558,15 +578,37 @@ export default function ProfilePage() {
                 </span>
               </div>
 
-              <div className="p-3 rounded-xl bg-[var(--color-background)] border border-[color-mix(in_srgb,var(--color-border)_50%,transparent)] text-xs text-[var(--color-text-muted)] flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <PointCoin className="w-4 h-4" />
-                  <span>可用积分余额</span>
+              <div className="p-3 rounded-xl bg-[var(--color-background)] border border-[color-mix(in_srgb,var(--color-border)_50%,transparent)] text-xs text-[var(--color-text-muted)] space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <PointCoin className="w-4 h-4" />
+                    <span>可用积分余额</span>
+                  </div>
+                  <span className="font-heading font-extrabold text-base text-[var(--color-text)] flex items-center gap-1.5">
+                    <PointCoin className="w-4 h-4" />
+                    {user?.points?.toLocaleString() ?? 0}
+                  </span>
                 </div>
-                <span className="font-heading font-extrabold text-base text-[var(--color-text)] flex items-center gap-1.5">
-                  <PointCoin className="w-4 h-4" />
-                  {user?.points?.toLocaleString() ?? 0}
-                </span>
+                {user?.generalPoints != null && user?.checkinPoints != null && (
+                  <div className="pt-2 border-t border-[color-mix(in_srgb,var(--color-border)_50%,transparent)] grid grid-cols-2 gap-2 text-[11px] tabular-nums">
+                    <div>
+                      <span className="block text-[var(--color-text-muted)]">通用积分（全额可用 · 长期有效）</span>
+                      <span className="font-bold text-sm text-[var(--color-text)]">{user.generalPoints.toLocaleString('zh-CN')}</span>
+                    </div>
+                    <div>
+                      <span className="block text-[var(--color-text-muted)]">
+                        签到积分（订单上限 {formatCapBpsPercent(user.checkinDeductMaxBps ?? 2000)}）
+                      </span>
+                      <span className="font-bold text-sm text-[var(--color-text)]">{user.checkinPoints.toLocaleString('zh-CN')}</span>
+                    </div>
+                  </div>
+                )}
+                <div className="text-[11px] flex items-center justify-between text-[var(--color-text-muted)]">
+                  <span>充值、注册与邀请奖励记入通用积分；签到与里程碑领奖记入签到积分。</span>
+                  <Link to="/points-rules" className="text-[var(--color-primary)] hover:underline shrink-0 ml-2">
+                    积分规则
+                  </Link>
+                </div>
               </div>
             </div>
 

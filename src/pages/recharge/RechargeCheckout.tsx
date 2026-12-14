@@ -426,6 +426,11 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
           <Wallet className="w-4 h-4" /> 当前可用积分
         </p>
         <h2 className="font-heading text-4xl sm:text-5xl font-bold tracking-tight">{user?.points != null ? user.points.toLocaleString('zh-CN') : '--'}</h2>
+        <p className="mt-2 text-xs text-white/85 tabular-nums">
+          {user?.generalPoints != null && user?.checkinPoints != null
+            ? `通用积分 ${user.generalPoints.toLocaleString('zh-CN')} · 签到积分 ${user.checkinPoints.toLocaleString('zh-CN')}（充值到账为通用积分，长期有效且支持全额消费）`
+            : '充值到账为通用积分，长期有效且支持全额消费'}
+        </p>
       </div>
 
       <div className="card space-y-5">

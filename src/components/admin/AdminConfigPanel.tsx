@@ -43,7 +43,7 @@ export default function AdminConfigPanel() {
       setConfigs(data)
       const initial: Record<string, string> = {}
       data.forEach((c) => {
-        if (c.key.endsWith('BonusBps')) {
+        if (CONFIG_METAS[c.key]?.type === 'percentage') {
           initial[c.key] = bpsToPercentString(c.value)
         } else {
           initial[c.key] = c.value.toString()
@@ -88,6 +88,20 @@ export default function AdminConfigPanel() {
       if (res.error) {
         setErrors((prev) => ({ ...prev, [key]: res.error! }))
         showToast(res.error, 'error')
+        return
+      }
+      const pctMinBps = serverBounds?.min ?? (meta.min !== undefined ? meta.min * 100 : undefined)
+      const pctMaxBps = serverBounds?.max ?? (meta.max !== undefined ? meta.max * 100 : undefined)
+      if (pctMinBps !== undefined && res.value! < pctMinBps) {
+        const msg = `百分比不能小于 ${bpsToPercentString(pctMinBps)}%`
+        setErrors((prev) => ({ ...prev, [key]: msg }))
+        showToast(msg, 'error')
+        return
+      }
+      if (pctMaxBps !== undefined && res.value! > pctMaxBps) {
+        const msg = `百分比不能大于 ${bpsToPercentString(pctMaxBps)}%`
+        setErrors((prev) => ({ ...prev, [key]: msg }))
+        showToast(msg, 'error')
         return
       }
       valueToSave = res.value!
@@ -355,9 +369,9 @@ export default function AdminConfigPanel() {
                             <input
                               id={`admin-config-input-${c.key}`}
                               type="number"
-                              min={c.min ?? meta.min ?? 0}
-                              max={c.max ?? meta.max}
-                              step="1"
+                              min={meta.type === 'percentage' ? (c.min !== undefined ? c.min / 100 : (meta.min ?? 0)) : (c.min ?? meta.min ?? 0)}
+                              max={meta.type === 'percentage' ? (c.max !== undefined ? c.max / 100 : meta.max) : (c.max ?? meta.max)}
+                              step={meta.type === 'percentage' ? '0.01' : '1'}
                               value={rawVal}
                               onChange={(e) => handleChange(c.key, e.target.value)}
                               disabled={isSaving}
@@ -381,7 +395,13 @@ export default function AdminConfigPanel() {
                         )}
                       </div>
                       <div className="text-xs text-[var(--color-text-muted)] mt-1">
-                        当前部署默认值：{meta.type === 'switch' ? (c.defaultValue === 1 ? '已开启' : '已关闭') : c.defaultValue} {meta.unit ?? ''}
+                        当前部署默认值：{
+                          meta.type === 'switch'
+                            ? (c.defaultValue === 1 ? '已开启' : '已关闭')
+                            : meta.type === 'percentage'
+                              ? bpsToPercentString(c.defaultValue)
+                              : c.defaultValue
+                        } {meta.unit ?? ''}
                       </div>
                     </div>
                   </div>

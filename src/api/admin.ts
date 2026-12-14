@@ -22,7 +22,7 @@ export interface AdminUserItem {
   status: string
   inviteCode: string | null
   createdAt: string
-  pointAccount: { balance: number } | null
+  pointAccount: { balance: number; generalBalance?: number; checkinBalance?: number } | null
 }
 
 export interface AdminUserListQuery {
@@ -276,7 +276,7 @@ export async function reportAdminPlatformUnfulfillable(
 
 export async function adjustUserPoints(
   userId: number,
-  payload: { type: 'add' | 'deduct'; amount: number; reason: string },
+  payload: { type: 'add' | 'deduct'; amount: number; reason: string; bucket?: 'general' | 'checkin'; noExpiry?: boolean },
   idempotencyKey: string,
 ): Promise<void> {
   await api.post(`/admin/users/${userId}/adjust`, payload, {

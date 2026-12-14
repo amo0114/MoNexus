@@ -518,4 +518,55 @@ describe('AdminConfigPanel & B2 Specifications', () => {
     // Verify gold input draft 800 is still preserved in memory!
     expect(goldInput).toHaveValue(800)
   })
+
+  it('converts checkinDeductMaxBps between percentage and bps and enforces 50% cap', async () => {
+    vi.mocked(adminConfigApi.getAdminConfig).mockResolvedValue([
+      ...MOCK_CONFIGS,
+      {
+        key: 'checkinDeductMaxBps',
+        value: 2000,
+        defaultValue: 2000,
+        description: '签到积分订单抵扣上限',
+        group: '奖励发放',
+        unit: '%',
+        hint: null,
+        min: 0,
+        max: 5000,
+        updatedAt: null,
+        updatedBy: null,
+      },
+    ])
+    vi.mocked(adminConfigApi.updateAdminConfig).mockResolvedValue({
+      key: 'checkinDeductMaxBps',
+      value: 3000,
+      defaultValue: 2000,
+      description: '签到积分订单抵扣上限',
+      group: '奖励发放',
+      unit: '%',
+      hint: null,
+      min: 0,
+      max: 5000,
+      updatedAt: null,
+      updatedBy: null,
+    })
+
+    render(<AdminConfigPanel />)
+    fireEvent.click(await screen.findByRole('tab', { name: '基础奖励' }))
+
+    const input = await screen.findByTestId('admin-config-input-checkinDeductMaxBps')
+    expect(input).toHaveValue(20)
+
+    // Reject > 50%
+    fireEvent.change(input, { target: { value: '60' } })
+    fireEvent.click(screen.getByTestId('admin-config-save-checkinDeductMaxBps'))
+    expect(await screen.findByText('百分比不能大于 50%')).toBeInTheDocument()
+    expect(adminConfigApi.updateAdminConfig).not.toHaveBeenCalled()
+
+    // Save 30% -> 3000 bps
+    fireEvent.change(input, { target: { value: '30' } })
+    fireEvent.click(screen.getByTestId('admin-config-save-checkinDeductMaxBps'))
+    await waitFor(() => {
+      expect(adminConfigApi.updateAdminConfig).toHaveBeenCalledWith('checkinDeductMaxBps', 3000)
+    })
+  })
 })

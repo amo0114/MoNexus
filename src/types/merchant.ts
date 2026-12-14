@@ -162,6 +162,15 @@ export interface AuthUser {
   role: UserRole
   status: string
   points: number
+  /** Dual-bucket balance breakdown (additive; absent on older backends). */
+  generalPoints?: number
+  checkinPoints?: number
+  frozenPoints?: number
+  generalFrozenPoints?: number
+  checkinFrozenPoints?: number
+  expiringSoonCheckinPoints?: number
+  nextCheckinExpiresAt?: string | null
+  checkinDeductMaxBps?: number
   emailVerified?: string | null
   createdAt?: string
   merchant: null | {
