@@ -83,6 +83,15 @@
 | `git diff --exit-code develop -- server/ nginx.conf '*Dockerfile*' '*compose*.y*ml' .github/ 'package*.json' scripts/` | 退出码 `0`（零差异） |
 | 既有 `e2e/auth-session.spec.ts` / `m3-identity-security-hardening.spec.ts` / `announcements.spec.ts` 与 `playwright.auth-session-completion.config.ts` | 上一提交 `24e7306d` 实跑 13/13 + 2/2 通过；本增量未触及后端或 E2E 夹具，合并前由 CI `run-e2e` 全量复验 |
 
+## 第六轮独立复核结论与 Owner 书面接受的后续项（`8734437a`）
+
+- **第六轮独立复核**（`gpt-6.3-astra`，`high` + `priority`）：**0 P0 / 0 P1 / 4 P2 / 0 P3**，无 D4 重放绕过，受限路径（`server/`、Nginx、Docker/Compose、CI、`package*.json`、`scripts/`）零差异，`R5-03`、`R5-04`（原场景）、`R5-05`（原场景）均已关闭。
+- **Owner 于 2026-12-14 依据 `docs/agent-workflow.md` §5 书面接受并登记为后续项**：
+  - `[P2] R6-01`（`src/auth/pendingAuthRefresh.ts:727` / `:1038`、`src/auth/sessionStorageSync.ts:343`）：已完成刷新对账或成功清理遇瞬时 IDB 失败时仍删除镜像，若他签正处于 Cookie 变更暂缓同步窗口会把已完成编号误判为非轮换释放并提前进 `degraded`。
+  - `[P2] R6-02`（`src/auth/pendingAuthRefresh.ts:889`）：429 + IDB 清理失败 + 替代事务提交后，`localStorage` 读取或写后回读瞬间再抛错的三连故障下恢复后持续 fail-closed 拒绝自动续签（不误踢其他设备，用户需手动重登）。
+  - `[P2] R6-03`（`src/auth/pendingAuthRefresh.ts:857`、`src/realtime/notificationStream.ts:180`）：429 + IDB 清理失败 + 替代事务回滚返回 `no_cross_tab_facility`（`attemptId: null`）+ 再遇 429 的四步故障链下，通知流无法匹配释放事件而维持 `auth_blocked`。
+  - `[P2] R6-04`（`src/realtime/notificationStream.ts:441`、`src/api/authRefresh.ts:315`）：可见态 SSE 收到 401 后、在等待 Web Locks 或 IDB 打开的短暂窗口内切后台，仍会发出刷新并重连。
+
 ## 未执行项与后续建议
 
 - 本提交未重复运行后端 `auth-sessions.test.ts`（`server/` 零差异，此前已验证 22/22）与 Playwright E2E（含 `playwright.m3-identity-security-hardening.config.ts`、`playwright.notification-realtime.config.ts`）；合并前由 CI `run-e2e` 完整门禁补齐。
