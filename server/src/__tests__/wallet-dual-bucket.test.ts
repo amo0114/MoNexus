@@ -433,4 +433,138 @@ describe('Wallet dual-bucket accounting, FEFO, expiry & grace invariants', () =>
       prisma.$transaction(tx => spendInTx(tx, opCtx, { amount: 50, buckets: ['checkin'] })),
     ).rejects.toSatisfy((err: unknown) => err instanceof HttpError && err.code === 'IDEMPOTENCY_KEY_REUSED')
   })
+
+  it('P0-02: DB trigger mirrors legacy single-bucket writes when checkin=0 and blocks legacy writes on dual-bucket accounts', async () => {
+    const user = await createZeroUser('p002-trig')
+    await prisma.$transaction(tx =>
+      creditInTx(tx, ctx(user.id, 'p002-gen', 'recharge', '1'), { amount: 100, origin: 'recharge', bucket: 'general' }),
+    )
+
+    // Simulated old writer updating ONLY `balance` on a general-only account (checkinBalance = 0)
+    await prisma.$executeRaw`UPDATE "PointAccount" SET "balance" = "balance" + 50 WHERE "userId" = ${user.id}`
+    const afterGeneralWrite = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } })
+    expect(afterGeneralWrite).toMatchObject({ balance: 150, generalBalance: 150, checkinBalance: 0 })
+
+    // Re-align balance back to 100 before adding check-in points
+    await prisma.$executeRaw`UPDATE "PointAccount" SET "balance" = 100 WHERE "userId" = ${user.id}`
+    await prisma.$transaction(tx =>
+      creditInTx(tx, ctx(user.id, 'p002-ck', 'checkin', '1'), { amount: 40, origin: 'reward', bucket: 'checkin' }),
+    )
+
+    // Now account is dual-bucket (general=100, checkin=40): legacy write mutating ONLY `balance` MUST fail closed!
+    await expect(
+      prisma.$executeRaw`UPDATE "PointAccount" SET "balance" = "balance" - 10 WHERE "userId" = ${user.id}`,
+    ).rejects.toThrow(/bucket balance mismatch|legacy writer/i)
+
+    const unchanged = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } })
+    expect(unchanged).toMatchObject({ balance: 140, generalBalance: 100, checkinBalance: 40 })
+    expect(await findWalletInvariantViolations()).toEqual([])
+  })
+
+  it('P1-01 & T04: first-time grace refund replay and mixed concurrent replay return exact bucket totals and snapshots without double-counting', async () => {
+    const user = await createZeroUser('p101-replay')
+    const future = new Date(Date.now() + 60 * 60_000)
+
+    await prisma.$transaction(async tx => {
+      await creditInTx(tx, ctx(user.id, 'p101-gen', 'recharge', '1'), { amount: 100, origin: 'recharge', bucket: 'general' })
+      await creditInTx(tx, ctx(user.id, 'p101-ck', 'checkin', '1'), { amount: 50, origin: 'reward', bucket: 'checkin', expiresAt: future })
+    })
+
+    // Mixed spend: 80 general + 20 checkin
+    await prisma.$transaction(tx =>
+      spendInTx(tx, ctx(user.id, 'p101-ord:spend', 'order', '101'), {
+        amount: 100,
+        split: { general: 80, checkin: 20 },
+      }),
+    )
+
+    // Expire the check-in lot before refunding
+    await prisma.pointLot.updateMany({
+      where: { userId: user.id, bucket: 'checkin' },
+      data: { expiresAt: new Date(Date.now() - 10_000) },
+    })
+
+    // First-time grace refund of 100 (80 general + 20 expired checkin -> 20 grace lot issued)
+    const first = await prisma.$transaction(tx =>
+      refundInTx(tx, ctx(user.id, 'p101-ord:refund', 'order', '101', '全额退款'), {
+        originalKey: 'p101-ord:spend',
+      }),
+    )
+    expect(first).toMatchObject({
+      amount: 100,
+      generalPoints: 80,
+      checkinPoints: 20,
+      expiredPoints: 0,
+      generalBalance: 100,
+      checkinBalance: 20,
+      replayed: false,
+    })
+
+    // Spend 15 general later so live balances diverge from refund-time snapshot
+    await prisma.$transaction(tx =>
+      spendInTx(tx, ctx(user.id, 'p101-later', 'order', '102'), {
+        amount: 15,
+        split: { general: 15, checkin: 0 },
+      }),
+    )
+
+    // Replay same refund key concurrently -> MUST NOT double-count checkinPoints (20, NOT 40!) and MUST preserve snapshots!
+    const concurrentReplays = await Promise.all([
+      prisma.$transaction(tx =>
+        refundInTx(tx, ctx(user.id, 'p101-ord:refund', 'order', '101', '全额退款'), {
+          originalKey: 'p101-ord:spend',
+        }),
+      ),
+      prisma.$transaction(tx =>
+        refundInTx(tx, ctx(user.id, 'p101-ord:refund', 'order', '101', '全额退款'), {
+          originalKey: 'p101-ord:spend',
+        }),
+      ),
+    ])
+    for (const rep of concurrentReplays) {
+      expect(rep).toMatchObject({
+        operationId: first.operationId,
+        amount: 100,
+        generalPoints: 80,
+        checkinPoints: 20,
+        expiredPoints: 0,
+        generalBalance: 100,
+        checkinBalance: 20,
+        replayed: true,
+      })
+    }
+    expect(await findWalletInvariantViolations()).toEqual([])
+  })
+
+  it('P1-07: poison account failing inside runCheckinExpiryBatch is isolated and never blocks higher userIds', async () => {
+    const poison = await createZeroUser('p107-poison')
+    const healthy = await createZeroUser('p107-healthy')
+    expect(poison.id).toBeLessThan(healthy.id)
+
+    const future = new Date(Date.now() + 60 * 60_000)
+    await prisma.$transaction(async tx => {
+      await creditInTx(tx, ctx(poison.id, 'p107-p-ck', 'checkin', '1'), { amount: 50, origin: 'reward', bucket: 'checkin', expiresAt: future })
+      await creditInTx(tx, ctx(healthy.id, 'p107-h-ck', 'checkin', '2'), { amount: 30, origin: 'reward', bucket: 'checkin', expiresAt: future })
+    })
+
+    // Corrupt poison user's lot so lot.availablePoints (100) > PointAccount.checkinBalance (50) -> expiry settlement throws
+    await prisma.pointLot.updateMany({
+      where: { userId: poison.id, bucket: 'checkin' },
+      data: { issuedPoints: 100, availablePoints: 100, expiresAt: new Date(Date.now() - 10_000) },
+    })
+    await prisma.pointLot.updateMany({
+      where: { userId: healthy.id, bucket: 'checkin' },
+      data: { expiresAt: new Date(Date.now() - 10_000) },
+    })
+
+    const batch = await runCheckinExpiryBatch({ batchSize: 10 })
+    expect(batch.failedUsers).toHaveLength(1)
+    expect(batch.failedUsers[0].userId).toBe(poison.id)
+    expect(batch.usersProcessed).toBe(1)
+    expect(batch.lotsExpired).toBe(1)
+    expect(batch.pointsExpired).toBe(30)
+
+    const healthyAcct = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: healthy.id } })
+    expect(healthyAcct).toMatchObject({ balance: 0, checkinBalance: 0 })
+  })
 })

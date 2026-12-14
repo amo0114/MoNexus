@@ -1,4 +1,4 @@
-import type { Prisma } from '@prisma/client'
+import { Prisma } from '@prisma/client'
 import { prisma } from './prisma.js'
 import { computeExpiringSoonCutoffUtc } from './pointBuckets.js'
 
@@ -21,30 +21,92 @@ export type EffectiveWalletSummary = {
   sandboxBalance: number
 }
 
+type SummaryRow = {
+  balance: number
+  frozenBalance: number
+  generalBalance: number
+  generalFrozen: number
+  checkinBalance: number
+  checkinFrozen: number
+  sandboxBalance: number
+  walletInitializedAt: Date | null
+  expiredSum: bigint
+  expiringSoonSum: bigint
+  nextExpiresAt: Date | null
+}
+
 /**
  * Read-side effective dual-bucket summary with lazy expiry deduction.
- * - Uninitialized accounts (`walletInitializedAt === null`, e.g. legacy rows / test fixtures)
+ * Uses a SINGLE MVCC-consistent SQL statement joining PointAccount and PointLot (P2-01)
+ * with explicit `timestamptz AT TIME ZONE 'UTC'` conversion against Prisma's UTC
+ * `TIMESTAMP(3)` column so there is neither a two-query snapshot race nor a DB-timezone shift.
+ *
+ * - Uninitialized accounts (`walletInitializedAt IS NULL`, e.g. legacy rows / test fixtures)
  *   treat their entire balance/frozenBalance as `general`.
- * - Accounts with `checkinBalance === 0` skip the PointLot scan entirely.
  */
 export async function getEffectiveWalletSummary(
   db: Db,
   userId: number,
   now: Date = new Date(),
 ): Promise<EffectiveWalletSummary> {
-  const account = await db.pointAccount.findUnique({
-    where: { userId },
-    select: {
-      balance: true,
-      frozenBalance: true,
-      generalBalance: true,
-      generalFrozen: true,
-      checkinBalance: true,
-      checkinFrozen: true,
-      sandboxBalance: true,
-      walletInitializedAt: true,
-    },
-  })
+  const soonCutoff = computeExpiringSoonCutoffUtc(now)
+  const nowIso = now.toISOString()
+  const soonIso = soonCutoff.toISOString()
+
+  const rows = await db.$queryRaw<SummaryRow[]>(Prisma.sql`
+    SELECT
+      a."balance",
+      a."frozenBalance",
+      a."generalBalance",
+      a."generalFrozen",
+      a."checkinBalance",
+      a."checkinFrozen",
+      a."sandboxBalance",
+      a."walletInitializedAt",
+      COALESCE(SUM(
+        CASE
+          WHEN l."expiresAt" IS NOT NULL
+           AND l."expiresAt" <= (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+          THEN l."availablePoints"
+          ELSE 0
+        END
+      ), 0)::bigint AS "expiredSum",
+      COALESCE(SUM(
+        CASE
+          WHEN l."expiresAt" IS NOT NULL
+           AND l."expiresAt" > (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+           AND l."expiresAt" <= (${soonIso}::timestamptz AT TIME ZONE 'UTC')
+          THEN l."availablePoints"
+          ELSE 0
+        END
+      ), 0)::bigint AS "expiringSoonSum",
+      MIN(
+        CASE
+          WHEN l."expiresAt" IS NOT NULL
+           AND l."expiresAt" > (${nowIso}::timestamptz AT TIME ZONE 'UTC')
+          THEN l."expiresAt"
+          ELSE NULL
+        END
+      ) AS "nextExpiresAt"
+    FROM "PointAccount" a
+    LEFT JOIN "PointLot" l
+      ON l."userId" = a."userId"
+     AND l."bucket" = 'checkin'
+     AND l."availablePoints" > 0
+    WHERE a."userId" = ${userId}
+    GROUP BY
+      a."userId",
+      a."balance",
+      a."frozenBalance",
+      a."generalBalance",
+      a."generalFrozen",
+      a."checkinBalance",
+      a."checkinFrozen",
+      a."sandboxBalance",
+      a."walletInitializedAt"
+  `)
+
+  const account = rows[0]
   if (!account) {
     return {
       balance: 0,
@@ -73,54 +135,15 @@ export async function getEffectiveWalletSummary(
       sandboxBalance: account.sandboxBalance,
     }
   }
-  if (account.checkinBalance <= 0) {
-    return {
-      balance: account.generalBalance,
-      frozenBalance: account.frozenBalance,
-      generalBalance: account.generalBalance,
-      generalFrozen: account.generalFrozen,
-      checkinBalance: 0,
-      checkinFrozen: account.checkinFrozen,
-      expiringSoonPoints: 0,
-      nextExpiresAt: null,
-      pendingExpiredPoints: 0,
-      sandboxBalance: account.sandboxBalance,
-    }
-  }
 
-  const soonCutoff = computeExpiringSoonCutoffUtc(now)
-  const nowMs = now.getTime()
-  const soonCutoffMs = soonCutoff.getTime()
-  const activeLots = await db.pointLot.findMany({
-    where: {
-      userId,
-      bucket: 'checkin',
-      availablePoints: { gt: 0 },
-    },
-    select: {
-      availablePoints: true,
-      expiresAt: true,
-    },
-  })
-
-  let expiredSum = 0
-  let expiringSoonSum = 0
-  let nextExpiresMs = Number.POSITIVE_INFINITY
-  for (const lot of activeLots) {
-    if (!lot.expiresAt) continue
-    const expMs = lot.expiresAt.getTime()
-    if (expMs <= nowMs) {
-      expiredSum += lot.availablePoints
-    } else {
-      if (expMs < nextExpiresMs) nextExpiresMs = expMs
-      if (expMs <= soonCutoffMs) {
-        expiringSoonSum += lot.availablePoints
-      }
-    }
-  }
-
+  const expiredSum = Math.max(0, Number(account.expiredSum ?? 0n))
+  const expiringSoonPoints = Math.max(0, Number(account.expiringSoonSum ?? 0n))
   const pendingExpiredPoints = Math.min(account.checkinBalance, expiredSum)
   const checkinBalance = Math.max(0, account.checkinBalance - pendingExpiredPoints)
+
+  // Note: Prisma returns `TIMESTAMP(3)` values parsed as UTC Date objects via `$queryRaw`.
+  const nextExpiresAt = account.nextExpiresAt ? account.nextExpiresAt.toISOString() : null
+
   return {
     balance: account.generalBalance + checkinBalance,
     frozenBalance: account.frozenBalance,
@@ -128,8 +151,8 @@ export async function getEffectiveWalletSummary(
     generalFrozen: account.generalFrozen,
     checkinBalance,
     checkinFrozen: account.checkinFrozen,
-    expiringSoonPoints: expiringSoonSum,
-    nextExpiresAt: Number.isFinite(nextExpiresMs) ? new Date(nextExpiresMs).toISOString() : null,
+    expiringSoonPoints,
+    nextExpiresAt,
     pendingExpiredPoints,
     sandboxBalance: account.sandboxBalance,
   }
@@ -146,13 +169,17 @@ export async function listActiveCheckinLots(
     where: {
       userId,
       bucket: 'checkin',
-      availablePoints: { gt: 0 },
-      OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      OR: [
+        { availablePoints: { gt: 0 }, expiresAt: null },
+        { availablePoints: { gt: 0 }, expiresAt: { gt: now } },
+        { frozenPoints: { gt: 0 } },
+      ],
     },
     select: {
       id: true,
       originKind: true,
       availablePoints: true,
+      frozenPoints: true,
       expiresAt: true,
       graceApplied: true,
       createdAt: true,
@@ -164,6 +191,7 @@ export async function listActiveCheckinLots(
     id: lot.id,
     origin: lot.originKind,
     availablePoints: lot.availablePoints,
+    frozenPoints: lot.frozenPoints,
     expiresAt: lot.expiresAt ? lot.expiresAt.toISOString() : null,
     graceApplied: lot.graceApplied,
     createdAt: lot.createdAt.toISOString(),

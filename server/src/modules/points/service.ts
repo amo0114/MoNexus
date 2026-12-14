@@ -78,7 +78,7 @@ export async function checkin(userId: number, source: CheckinSource = 'web') {
         source: { kind: 'checkin', id: `${userId}:${dateStr}` },
         reasonCode: 'checkin_daily',
         log: { reason: bonus > 0 ? `每日打卡签到 (tier:${tier} +${bonus})` : '每日打卡签到', growthEligible: true },
-      }, { amount: total, origin: 'reward', bucket: 'checkin', expiresAt })
+      }, { amount: total, origin: 'reward', bucket: 'checkin', expiresAt, expiryPolicy: 'rolling' })
       const balanceAfter = creditRes.balance
 
       const newRewards = await grantCheckinRewards(tx, userId, {
@@ -224,7 +224,7 @@ export async function claimCheckinReward(userId: number, rewardId: number) {
           : `连签 ${reward.milestone} 天奖励`,
         growthEligible: true,
       },
-    }, { amount: reward.amount, origin: 'reward', bucket: 'checkin', expiresAt })
+    }, { amount: reward.amount, origin: 'reward', bucket: 'checkin', expiresAt, expiryPolicy: 'rolling' })
     const { balance: balanceAfter, pointLogId } = creditRes
     await tx.checkinReward.update({
       where: { id: reward.id },
@@ -480,7 +480,15 @@ export async function getWalletBreakdown(userId: number) {
     getSystemConfigValue('checkinPointsTtlDays'),
   ])
   return {
-    ...summary,
+    totalBalance: summary.balance,
+    generalBalance: summary.generalBalance,
+    checkinBalance: summary.checkinBalance,
+    frozenBalance: summary.frozenBalance,
+    generalFrozen: summary.generalFrozen,
+    checkinFrozen: summary.checkinFrozen,
+    expiringSoonCheckinPoints: summary.expiringSoonPoints,
+    nextCheckinExpiresAt: summary.nextExpiresAt,
+    pendingExpiredPoints: summary.pendingExpiredPoints,
     checkinDeductMaxBps,
     checkinPointsTtlDays,
     checkinLots,

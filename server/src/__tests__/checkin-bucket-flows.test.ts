@@ -8,7 +8,9 @@ import { updateSystemConfig } from '../lib/systemConfig.js'
 import { checkin, makeupCheckin } from '../modules/points/service.js'
 import { getCheckoutPreview } from '../modules/checkout/service.js'
 import { createOrder } from '../modules/orders/service.js'
+import { captureHeldOrder } from '../modules/orders/accounting.js'
 import { debitPointsForPromotionCharge } from '../modules/merchandising/promotions/points.js'
+import { runCheckinPointsSplitMigration } from '../scripts/migrateCheckinPointsSplit.js'
 import {
   creditInTx,
   findWalletInvariantViolations,
@@ -497,5 +499,206 @@ describe('Dual-bucket end-to-end business flows (T08, T13, checkout, makeup, pro
     // Admin point sources endpoint exposes bucket breakdown
     const sources = await getUserPointSources(user.id)
     expect(sources).toMatchObject({ balance: 280, generalBalance: 80, checkinBalance: 200 })
+
+    // P2-04: Real HTTP contract for GET /api/points/wallet matches frontend WalletBreakdown DTO
+    const walletRes = await api.get('/api/points/wallet').set(authHeader(accessToken)).expect(200)
+    expect(walletRes.body).toMatchObject({
+      totalBalance: 280,
+      generalBalance: 80,
+      checkinBalance: 200,
+      frozenBalance: 0,
+      generalFrozen: 0,
+      checkinFrozen: 0,
+      expiringSoonCheckinPoints: 0,
+      nextCheckinExpiresAt: null,
+      checkinDeductMaxBps: 2000,
+      checkinPointsTtlDays: 180,
+    })
+    expect(walletRes.body.checkinLots).toHaveLength(1)
+    expect(walletRes.body.checkinLots[0]).toMatchObject({
+      availablePoints: 200,
+      frozenPoints: 0,
+      expiresAt: null,
+      graceApplied: false,
+    })
+  })
+
+  it('P1-03: admin check-in adjustment retry across TTL config change replays cleanly without 409', async () => {
+    const { user: admin } = await createTestUser(nextEmail('p103-admin'), 'pass123', 'admin', 0)
+    const { user: target } = await createTestUser(nextEmail('p103-target'), 'pass123', 'user', 0)
+    const key = randomUUID()
+
+    const first = await adjustUserPoints(admin.id, target.id, 'add', 50, '活动补发', key, { bucket: 'checkin' })
+    expect(first).toMatchObject({ newBalance: 50, generalBalance: 0, checkinBalance: 50, bucket: 'checkin' })
+
+    // Change TTL (equivalent to crossing Shanghai midnight where derived expiresAt shifts)
+    await updateSystemConfig(admin.id, 'checkinPointsTtlDays', 90)
+    const replay = await adjustUserPoints(admin.id, target.id, 'add', 50, '活动补发', key, { bucket: 'checkin' })
+    expect(replay).toMatchObject({ newBalance: 50, generalBalance: 0, checkinBalance: 50, bucket: 'checkin' })
+
+    // Only one lot of 50 exists
+    const lots = await prisma.pointLot.findMany({ where: { userId: target.id, bucket: 'checkin' } })
+    expect(lots).toHaveLength(1)
+    expect(lots[0].availablePoints).toBe(50)
+    expect(await findWalletInvariantViolations()).toEqual([])
+  })
+
+  it('P1-04: legacy pre-hold order (fundsHeld=false) fallback debit strictly uses general bucket and never drains check-in points', async () => {
+    const { user: buyer } = await createTestUser(nextEmail('p104-buyer'), 'pass123', 'user', 0)
+    const product = await createProductWithOffer({
+      data: { name: '遗留人工商品', type: '网络节点', description: 'legacy', status: 'active', price: 60, stock: 5, deliveryMode: 'manual_service' },
+    })
+    await prisma.$transaction(tx =>
+      creditInTx(
+        tx,
+        {
+          operationKey: `p104-ck:${buyer.id}`,
+          userId: buyer.id,
+          source: { kind: 'checkin', id: buyer.id },
+          reasonCode: 'checkin_daily',
+          log: { reason: '每日打卡签到' },
+        },
+        { amount: 100, origin: 'reward', bucket: 'checkin' },
+      ),
+    )
+
+    const legacyOrder = await prisma.order.create({
+      data: {
+        userId: buyer.id,
+        productId: product.id,
+        price: 60,
+        status: 'delivered',
+        deliveryModeSnapshot: 'manual_service',
+        holdingPoints: 60,
+        fundsHeld: false,
+      },
+    })
+
+    // With 0 general + 100 checkin, legacy capture MUST fail with POINT_INSUFFICIENT (never touch checkin!)
+    await expect(
+      prisma.$transaction(tx =>
+        captureHeldOrder(tx, { id: legacyOrder.id, userId: buyer.id, holdingPoints: 60, fundsHeld: false }, '遗留自动关单'),
+      ),
+    ).rejects.toSatisfy((e: unknown) => e instanceof HttpError && e.code === 'POINT_INSUFFICIENT')
+
+    const afterFail = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: buyer.id } })
+    expect(afterFail).toMatchObject({ balance: 100, generalBalance: 0, checkinBalance: 100 })
+
+    // Top up 60 general -> succeeds from general only, leaving all 100 checkin untouched
+    await prisma.$transaction(tx =>
+      creditInTx(
+        tx,
+        {
+          operationKey: `p104-gen:${buyer.id}`,
+          userId: buyer.id,
+          source: { kind: 'recharge', id: buyer.id },
+          reasonCode: 'recharge_credit',
+          log: { reason: '充值' },
+        },
+        { amount: 60, origin: 'recharge', bucket: 'general' },
+      ),
+    )
+    const bal = await prisma.$transaction(tx =>
+      captureHeldOrder(tx, { id: legacyOrder.id, userId: buyer.id, holdingPoints: 60, fundsHeld: false }, '遗留自动关单'),
+    )
+    expect(bal).toBe(100)
+    const afterOk = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: buyer.id } })
+    expect(afterOk).toMatchObject({ balance: 100, generalBalance: 0, checkinBalance: 100 })
+    expect(await findWalletInvariantViolations()).toEqual([])
+  })
+
+  it('P1-05 & P2-05: manual-service reserve uses single clock for 409 CHECKOUT_CHANGED, and historical pre-upgrade orders are excluded from subsidy stats after stock migration', async () => {
+    const { user: buyer } = await createTestUser(nextEmail('p105-buyer'), 'pass123', 'user', 0)
+    await prisma.user.update({ where: { id: buyer.id }, data: { emailVerified: new Date() } })
+
+    const manualProduct = await createProductWithOffer({
+      data: { name: '人工单双桶测试', type: '网络节点', description: 'manual', status: 'active', price: 100, stock: 5, deliveryMode: 'manual_service' },
+    })
+    const offerId = await getDefaultOfferId(manualProduct.id)
+
+    // Pre-upgrade check-in lot landed in 'general', spent partially on a historical order (checkinPointsUsed = 0)
+    const preUpgradeLotId = await prisma.$transaction(async tx => {
+      const ck = await creditInTx(
+        tx,
+        {
+          operationKey: `checkin:${buyer.id}:2026-12-01`,
+          userId: buyer.id,
+          source: { kind: 'checkin', id: `${buyer.id}:2026-12-01` },
+          reasonCode: 'checkin_daily',
+          log: { reason: '每日打卡签到' },
+        },
+        { amount: 150, origin: 'reward', bucket: 'general' },
+      )
+      const histOrder = await tx.order.create({
+        data: {
+          userId: buyer.id,
+          productId: manualProduct.id,
+          offerId,
+          price: 50,
+          status: 'completed',
+          deliveryModeSnapshot: 'instant_fixed',
+          checkinPointsUsed: 0,
+          generalPointsUsed: 0,
+        },
+      })
+      await spendInTx(
+        tx,
+        {
+          operationKey: `order:${histOrder.id}:spend`,
+          userId: buyer.id,
+          source: { kind: 'order', id: histOrder.id },
+          reasonCode: 'order_spend',
+          log: { reason: '历史订单支付', orderId: histOrder.id },
+        },
+        { amount: 50, buckets: ['general'] },
+      )
+      return (await tx.pointLot.findFirstOrThrow({ where: { sourceOperationId: ck.operationId } })).id
+    })
+
+    // Run stock migration on the remaining 100 available points
+    const mig = await runCheckinPointsSplitMigration(prisma, { dryRun: false })
+    expect(mig.conservation.ok).toBe(true)
+
+    // P2-05: Dashboard subsidy stats MUST remain 0 for the pre-upgrade order (not retroactively counted!)
+    const statsBeforeNewOrder = await getStats()
+    expect(statsBeforeNewOrder.checkinSubsidy).toMatchObject({ held: 0, consumed: 0, refunded: 0, net: 0 })
+
+    // Verify old lot stayed bucket='general' with reclassifiedPoints=100 while child lot is bucket='checkin'
+    const oldLot = await prisma.pointLot.findUniqueOrThrow({ where: { id: preUpgradeLotId } })
+    expect(oldLot).toMatchObject({ bucket: 'general', consumedPoints: 50, reclassifiedPoints: 100, availablePoints: 0 })
+
+    // Now test P1-05 manual-service hold T13: give 100 general + expiring check-in lot
+    const soonExpiry = new Date(Date.now() + 60 * 60_000)
+    await prisma.$transaction(tx =>
+      creditInTx(
+        tx,
+        {
+          operationKey: `p105-gen:${buyer.id}`,
+          userId: buyer.id,
+          source: { kind: 'recharge', id: buyer.id },
+          reasonCode: 'recharge_credit',
+          log: { reason: '充值' },
+        },
+        { amount: 100, origin: 'recharge', bucket: 'general' },
+      ),
+    )
+    // Set expiry on buyer's checkin lot so it expires right before submit
+    await prisma.pointLot.updateMany({ where: { userId: buyer.id, bucket: 'checkin' }, data: { expiresAt: soonExpiry } })
+    const preview = await getCheckoutPreview(buyer.id, manualProduct.id, offerId)
+    expect(preview).toMatchObject({ chargeType: 'hold', checkinPointsUsed: 20, generalPointsUsed: 80 })
+
+    await prisma.pointLot.updateMany({ where: { userId: buyer.id, bucket: 'checkin' }, data: { expiresAt: new Date(Date.now() - 5_000) } })
+    await expect(
+      createOrder(buyer.id, manualProduct.id, {
+        offerId,
+        expectedPrice: 100,
+        expectedCheckoutVersion: preview.checkoutVersion,
+        useCheckinPoints: true,
+        expectedCheckinCapBps: preview.checkinCapBps,
+        expectedGeneralPointsUsed: preview.generalPointsUsed,
+        idempotencyKey: randomUUID(),
+      }),
+    ).rejects.toSatisfy((e: unknown) => e instanceof HttpError && e.status === 409 && e.code === 'CHECKOUT_CHANGED')
+    expect(await findWalletInvariantViolations()).toEqual([])
   })
 })

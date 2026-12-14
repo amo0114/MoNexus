@@ -108,7 +108,13 @@ export async function adjustUserPoints(
         bucket === 'checkin' && !options?.noExpiry
           ? await resolveCheckinPointsExpiry(tx, new Date())
           : null
-      result = await creditInTx(tx, ctx, { amount, origin: 'admin_adjustment', bucket, expiresAt })
+      result = await creditInTx(tx, ctx, {
+        amount,
+        origin: 'admin_adjustment',
+        bucket,
+        expiresAt,
+        ...(bucket === 'checkin' ? { expiryPolicy: options?.noExpiry ? 'none' : 'rolling' } : {}),
+      })
     } else {
       try {
         result = (await spendInTx(tx, ctx, { amount, buckets: [bucket] }))!

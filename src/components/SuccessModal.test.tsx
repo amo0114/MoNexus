@@ -10,6 +10,7 @@ vi.mock('../api/auth', () => ({ getMe: vi.fn() }))
 
 import SuccessModal from './SuccessModal'
 import { getOrderDetail } from '../api/orders'
+import { getMe } from '../api/auth'
 
 function signInBuyer() {
   const payload = btoa(JSON.stringify({ userId: 1, sid: 'buyer-sess', exp: 4102444800 })).replace(/=+$/, '')
@@ -105,9 +106,34 @@ describe('SuccessModal async provision', () => {
 
   it('shows a refunded provision as a failure with the 72 px refund badge, not as a successful redemption', async () => {
     vi.mocked(getOrderDetail).mockResolvedValue({ status: 'refunded' } as never)
+    vi.mocked(getMe).mockResolvedValue({
+      id: 1,
+      email: 'buyer@test.local',
+      role: 'user',
+      status: 'active',
+      points: 600,
+      generalPoints: 480,
+      checkinPoints: 120,
+      expiringSoonCheckinPoints: 20,
+      nextCheckinExpiresAt: '2027-06-12T16:00:00.000Z',
+      checkinDeductMaxBps: 2000,
+      merchant: null,
+    } as never)
+    useAuthStore.setState(state => ({
+      user: state.user ? { ...state.user, points: 500, generalPoints: 400, checkinPoints: 100 } : null,
+    }))
     render(<SuccessModal deliveryContent="" orderId={7} provisionPending onClose={() => {}} />)
 
     await waitFor(() => expect(screen.getByTestId('success-provision-refunded')).toBeInTheDocument(), { timeout: 2000 })
+    await waitFor(() => {
+      expect(useAuthStore.getState().user).toMatchObject({
+        points: 600,
+        generalPoints: 480,
+        checkinPoints: 120,
+        expiringSoonCheckinPoints: 20,
+        checkinDeductMaxBps: 2000,
+      })
+    })
     expect(screen.getByTestId('success-modal-title')).toHaveTextContent('开通失败')
     const refundedBadge = within(screen.getByTestId('success-refunded-icon'))
     const icon = refundedBadge.getByTestId('ui-spot-icon-order-refunded')

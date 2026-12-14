@@ -4,17 +4,68 @@ import { fileURLToPath } from 'node:url'
 import { prisma } from '../lib/prisma.js'
 import { findWalletInvariantViolations, type WalletInvariantViolation } from '../modules/wallet/index.js'
 
-const CHECKIN_REASON_PATTERNS = ['签到', '连签', '全勤'] as const
-const KNOWN_GENERAL_REASON_PATTERNS = ['注册', '邀请', '后台调整', '管理员'] as const
+const KNOWN_GENERAL_PREFIXES = [
+  '后台调整',
+  '管理员',
+  '新用户注册',
+  '注册奖励',
+  '邀请',
+  '成功邀请',
+  '充值',
+  '退款',
+] as const
 
-function matchesAny(reason: string | null | undefined, patterns: readonly string[]): boolean {
-  if (!reason) return false
-  return patterns.some(p => reason.includes(p))
+const DAILY_CHECKIN_TIER_RE = /^每日打卡签到 \(tier:[a-z]+ \+\d+\)$/
+const STREAK_REWARD_RE = /^连签 \d+ 天奖励$/
+const MONTHLY_REWARD_RE = /^\d{4}-\d{2} 月度全勤奖励$/
+
+/**
+ * Classifies a pre-wallet `PointLog(type='in')` reason conservatively (P0-01):
+ *   1. Known general prefixes (including free-text admin adjustments like
+ *      "后台调整: 签到活动补偿") are ALWAYS classified as `general` first.
+ *   2. Only exact system-generated check-in / streak / monthly templates
+ *      corroborated by check-in records or claimed check-in rewards are counted
+ *      as `checkin`.
+ *   3. Any ambiguous / unrecognized text stays `unknown` (retained in `general`).
+ */
+export function classifyPreWalletInLogReason(
+  reason: string | null | undefined,
+  evidence: { checkinRecordCount: number; claimedCheckinRewardCount: number },
+): 'general' | 'checkin' | 'unknown' {
+  const text = (reason ?? '').trim()
+  if (!text) return 'unknown'
+
+  if (KNOWN_GENERAL_PREFIXES.some(prefix => text.startsWith(prefix))) {
+    return 'general'
+  }
+
+  if (text === '每日打卡签到' || DAILY_CHECKIN_TIER_RE.test(text)) {
+    return evidence.checkinRecordCount > 0 ? 'checkin' : 'unknown'
+  }
+  if (STREAK_REWARD_RE.test(text) || MONTHLY_REWARD_RE.test(text)) {
+    return evidence.checkinRecordCount > 0 || evidence.claimedCheckinRewardCount > 0
+      ? 'checkin'
+      : 'unknown'
+  }
+
+  return 'unknown'
+}
+
+export interface ExactCheckinLotTarget {
+  lotId: number
+  availablePoints: number
 }
 
 export interface ExactCheckinLotPlanItem {
   userId: number
+  lots: ExactCheckinLotTarget[]
   lotIds: number[]
+  availablePoints: number
+}
+
+export interface SkippedFrozenCheckinLotItem {
+  userId: number
+  lotId: number
   availablePoints: number
   frozenPoints: number
 }
@@ -32,6 +83,7 @@ export interface LegacySplitPlanItem {
   /** Provable historical check-in earnings prior to wallet initialization (upper bound on checkin split). */
   provableCheckinEarned: number
   checkinRecordCount: number
+  claimedCheckinRewardCount: number
   preservedGeneral: number
   checkinSplitAmount: number
   /** Excess without provable check-in evidence; retained conservatively in general bucket. */
@@ -56,7 +108,9 @@ export interface CheckinPointsSplitAuditReport {
     exactCheckinAccounts: number
     exactCheckinLots: number
     exactCheckinAvailablePoints: number
-    exactCheckinFrozenPoints: number
+    skippedFrozenCheckinLots: number
+    skippedFrozenCheckinAvailablePoints: number
+    skippedFrozenCheckinFrozenPoints: number
     estimatedSplitAccounts: number
     estimatedSplitPoints: number
     unprovenLegacyAccounts: number
@@ -66,6 +120,7 @@ export interface CheckinPointsSplitAuditReport {
     preExistingViolations: number
   }
   exactCheckinPlans: ExactCheckinLotPlanItem[]
+  skippedFrozenCheckinLots: SkippedFrozenCheckinLotItem[]
   legacyPlans: LegacySplitPlanItem[]
   unprovenLegacyAccounts: LegacySplitPlanItem[]
   preExistingViolations: WalletInvariantViolation[]
@@ -74,9 +129,12 @@ export interface CheckinPointsSplitAuditReport {
 /**
  * Pure read-only audit of all PointAccounts and PointLots for check-in bucket stock migration.
  * Classifies accounts into:
- *   1. Exact post-2026-11-10 check-in lots (`sourceKind IN ('checkin', 'checkin_reward')`, `bucket = 'general'`).
+ *   1. Exact post-2026-11-10 unfrozen check-in lots (`sourceKind IN ('checkin', 'checkin_reward')`,
+ *      `bucket = 'general'`, `availablePoints > 0`, `frozenPoints = 0`). Frozen check-in lots
+ *      are reported in `skippedFrozenCheckinLots` for later follow-up once unfrozen (P1-02).
  *   2. Estimated `legacy_init` splits using policy-approved `estimatedGeneral` preservation
- *      bounded above by `provableCheckinEarned` (frozen legacy points are never altered).
+ *      bounded above by `provableCheckinEarned` (strict system templates + DB evidence;
+ *      admin adjustments always stay general, P0-01; frozen legacy points never altered).
  *   3. Unproven legacy balances retained conservatively in `general` with per-account audit evidence.
  */
 export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): Promise<CheckinPointsSplitAuditReport> {
@@ -98,6 +156,7 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
       where: {
         bucket: 'general',
         sourceOperation: { sourceKind: { in: ['checkin', 'checkin_reward'] } },
+        OR: [{ availablePoints: { gt: 0 } }, { frozenPoints: { gt: 0 } }],
       },
       select: {
         id: true,
@@ -152,18 +211,29 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
     },
   )
 
-  // 1. Group exact post-2026-11-10 check-in lots by user
+  // 1. Group exact post-2026-11-10 unfrozen check-in lots by user; skip frozen lots (P1-02)
   const exactByUser = new Map<number, ExactCheckinLotPlanItem>()
+  const skippedFrozenCheckinLots: SkippedFrozenCheckinLotItem[] = []
   for (const lot of exactLots) {
+    if (lot.frozenPoints > 0) {
+      skippedFrozenCheckinLots.push({
+        userId: lot.userId,
+        lotId: lot.id,
+        availablePoints: lot.availablePoints,
+        frozenPoints: lot.frozenPoints,
+      })
+      continue
+    }
+    if (lot.availablePoints <= 0) continue
     const existing = exactByUser.get(lot.userId) ?? {
       userId: lot.userId,
+      lots: [],
       lotIds: [],
       availablePoints: 0,
-      frozenPoints: 0,
     }
+    existing.lots.push({ lotId: lot.id, availablePoints: lot.availablePoints })
     existing.lotIds.push(lot.id)
     existing.availablePoints += lot.availablePoints
-    existing.frozenPoints += lot.frozenPoints
     exactByUser.set(lot.userId, existing)
   }
   const exactCheckinPlans = [...exactByUser.values()]
@@ -175,7 +245,6 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
   let legacyFrozenPointsUntouched = 0
 
   if (legacyUserIds.length > 0) {
-    // Load existing legacy-split operations to avoid re-splitting already-migrated users
     const alreadySplitOps = await db.walletOperation.findMany({
       where: {
         userId: { in: legacyUserIds },
@@ -185,7 +254,7 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
     })
     const alreadySplitUsers = new Set(alreadySplitOps.map(op => op.userId))
 
-    const [credits, reversals, preLogs, checkinCounts] = await Promise.all([
+    const [credits, reversals, preLogs, checkinCounts, claimedRewardCounts] = await Promise.all([
       db.rechargeCredit.findMany({
         where: { userId: { in: legacyUserIds }, adminSandbox: false },
         select: { userId: true, points: true, createdAt: true },
@@ -207,9 +276,15 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
         where: { userId: { in: legacyUserIds } },
         _count: { id: true },
       }),
+      db.checkinReward.groupBy({
+        by: ['userId'],
+        where: { userId: { in: legacyUserIds }, state: 'claimed' },
+        _count: { id: true },
+      }),
     ])
 
     const checkinCountByUser = new Map(checkinCounts.map(c => [c.userId, c._count.id]))
+    const claimedRewardCountByUser = new Map(claimedRewardCounts.map(c => [c.userId, c._count.id]))
 
     for (const lot of legacyLots) {
       if (lot.frozenPoints > 0) {
@@ -219,6 +294,8 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
       if (lot.availablePoints <= 0 || alreadySplitUsers.has(lot.userId)) continue
 
       const initAt = accountByUser.get(lot.userId)?.walletInitializedAt ?? lot.createdAt
+      const checkinRecordCount = checkinCountByUser.get(lot.userId) ?? 0
+      const claimedCheckinRewardCount = claimedRewardCountByUser.get(lot.userId) ?? 0
 
       let creditSum = 0n
       for (const c of credits) {
@@ -238,10 +315,14 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
         if (log.type === 'settlement_in') {
           settlementIn += log.amount
         } else if (log.type === 'in') {
-          if (matchesAny(log.reason, CHECKIN_REASON_PATTERNS)) {
-            provableCheckinEarned += log.amount
-          } else if (matchesAny(log.reason, KNOWN_GENERAL_REASON_PATTERNS)) {
+          const kind = classifyPreWalletInLogReason(log.reason, {
+            checkinRecordCount,
+            claimedCheckinRewardCount,
+          })
+          if (kind === 'general') {
             knownGeneralGrants += log.amount
+          } else if (kind === 'checkin') {
+            provableCheckinEarned += log.amount
           }
         }
       }
@@ -271,7 +352,8 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
         settlementIn,
         knownGeneralGrants,
         provableCheckinEarned,
-        checkinRecordCount: checkinCountByUser.get(lot.userId) ?? 0,
+        checkinRecordCount,
+        claimedCheckinRewardCount,
         preservedGeneral,
         checkinSplitAmount,
         unprovenRetainedGeneral,
@@ -290,7 +372,9 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
       exactCheckinAccounts: exactCheckinPlans.length,
       exactCheckinLots: exactCheckinPlans.reduce((s, p) => s + p.lotIds.length, 0),
       exactCheckinAvailablePoints: exactCheckinPlans.reduce((s, p) => s + p.availablePoints, 0),
-      exactCheckinFrozenPoints: exactCheckinPlans.reduce((s, p) => s + p.frozenPoints, 0),
+      skippedFrozenCheckinLots: skippedFrozenCheckinLots.length,
+      skippedFrozenCheckinAvailablePoints: skippedFrozenCheckinLots.reduce((s, l) => s + l.availablePoints, 0),
+      skippedFrozenCheckinFrozenPoints: skippedFrozenCheckinLots.reduce((s, l) => s + l.frozenPoints, 0),
       estimatedSplitAccounts: estimatedSplitItems.length,
       estimatedSplitPoints: estimatedSplitItems.reduce((s, p) => s + p.checkinSplitAmount, 0),
       unprovenLegacyAccounts: unprovenLegacyAccounts.length,
@@ -300,6 +384,7 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
       preExistingViolations: violations.length,
     },
     exactCheckinPlans,
+    skippedFrozenCheckinLots,
     legacyPlans,
     unprovenLegacyAccounts,
     preExistingViolations: violations,
@@ -308,49 +393,64 @@ export async function buildCheckinPointsSplitAudit(db: typeof prisma = prisma): 
 
 export function formatAuditReportMarkdown(report: CheckinPointsSplitAuditReport): string {
   const s = report.summary
-  const t = report.platformTotals
+  const p = report.platformTotals
   const lines = [
-    '# 签到积分存量盘点报告（只读）',
+    '# 存量积分双桶拆分只读盘点报告',
     '',
-    `- 生成时间：${report.generatedAt}`,
-    `- 总账户数：${t.accounts}（已初始化 ${t.initializedAccounts}，未初始化 ${t.uninitializedAccounts}）`,
-    `- 平台当前可用总积分：${t.totalBalance}（通用 ${t.generalBalance} / 签到 ${t.checkinBalance}）`,
-    `- 平台当前冻结总积分：${t.totalFrozen}（通用 ${t.generalFrozen} / 签到 ${t.checkinFrozen}）`,
+    `- 生成时间: ${report.generatedAt}`,
+    `- 总账户数: ${p.accounts}（已初始化 ${p.initializedAccounts}，未初始化 ${p.uninitializedAccounts}）`,
+    `- 平台当前总可用积分: ${p.totalBalance}（通用 ${p.generalBalance}，签到 ${p.checkinBalance}）`,
+    `- 平台当前总冻结积分: ${p.totalFrozen}（通用 ${p.generalFrozen}，签到 ${p.checkinFrozen}）`,
+    `- 迁移前账本守恒违例数: ${s.preExistingViolations}`,
     '',
-    '## 分层统计',
+    '## 分类汇总',
     '',
-    '| 分类 | 账户数 | 积分数 | 说明 |',
+    '| 类别 | 账户/批次数 | 拟迁入签到桶积分 | 说明 |',
     '|---|---:|---:|---|',
-    `| 1. 精确拆分（2026-11-10 后签到批次） | ${s.exactCheckinAccounts} | 可用 ${s.exactCheckinAvailablePoints} / 冻结 ${s.exactCheckinFrozenPoints} | 共 ${s.exactCheckinLots} 个批次，原地升级为 checkin 桶、不设过期 |`,
-    `| 2. 估算拆分（legacy_init 付费优先保全） | ${s.estimatedSplitAccounts} | ${s.estimatedSplitPoints} | 受历史可证签到入账封顶，结转至新 checkin 批次、不设过期 |`,
-    `| 3. 无法追溯余额（保守留通用桶） | ${s.unprovenLegacyAccounts} | ${s.unprovenLegacyPoints} | 超过估算通用与历史签到上限的差额，不误拆入签到桶 |`,
-    `| 4. 历史冻结中批次（保持不动） | ${s.legacyFrozenLotsUntouched} 批次 | ${s.legacyFrozenPointsUntouched} | 保护既有 legacyOnly 捕获/释放链路 |`,
-    `| 5. 迁移前钱包守恒异常 | ${s.preExistingViolations} | — | 若 > 0，须先排查再执行迁移 |`,
+    `| 精确归类（2026-11-10 后未冻结签到批次） | ${s.exactCheckinAccounts} 账户 / ${s.exactCheckinLots} 批次 | ${s.exactCheckinAvailablePoints} | 剩余可用积分拆分至无过期签到子批次，不改历史批次桶属性 |`,
+    `| 跳过冻结中的签到批次（待解冻后复跑） | ${s.skippedFrozenCheckinLots} 批次 | 0 | 冻结 ${s.skippedFrozenCheckinFrozenPoints} / 可用 ${s.skippedFrozenCheckinAvailablePoints}，冻结中不改结构 |`,
+    `| 估算拆分（legacy_init 付费优先保全） | ${s.estimatedSplitAccounts} 账户 | ${s.estimatedSplitPoints} | 按估算通用保全 + 可证系统模板签到上限拆分，无过期时间 |`,
+    `| 证据不足保守保留通用桶（unproven） | ${s.unprovenLegacyAccounts} 账户 | 0（保留 ${s.unprovenLegacyPoints} 在通用桶） | 仅保留在通用桶，供人工复核 |`,
+    `| 冻结中 legacy_init 批次（原样不动） | ${s.legacyFrozenLotsUntouched} 批次 | 0（冻结 ${s.legacyFrozenPointsUntouched} 原样保留） | 冻结中批次不强行改结构 |`,
     '',
   ]
+
+  if (report.skippedFrozenCheckinLots.length > 0) {
+    lines.push('## 待跟进的冻结中签到批次清单', '')
+    lines.push('| 用户 ID | 批次 ID | 可用积分 | 冻结积分 |')
+    lines.push('|---:|---:|---:|---:|')
+    for (const item of report.skippedFrozenCheckinLots) {
+      lines.push(`| ${item.userId} | ${item.lotId} | ${item.availablePoints} | ${item.frozenPoints} |`)
+    }
+    lines.push('')
+  }
+
   if (report.unprovenLegacyAccounts.length > 0) {
-    lines.push('## 无法追溯余额账户明细（前 50 户）', '')
-    lines.push('| userId | lotId | legacyAvailable | estimatedGeneral | provableCheckinEarned | checkinSplit | unprovenRetained |')
+    lines.push('## 证据不足保留在通用桶的账户清单', '')
+    lines.push('| 用户 ID | legacy 可用 | 估算通用 | 可证签到 | 拟拆签到 | 保守留通用 | 签到记录数 |')
     lines.push('|---:|---:|---:|---:|---:|---:|---:|')
-    for (const row of report.unprovenLegacyAccounts.slice(0, 50)) {
+    for (const item of report.unprovenLegacyAccounts) {
       lines.push(
-        `| ${row.userId} | ${row.lotId} | ${row.legacyAvailable} | ${row.estimatedGeneral} | ${row.provableCheckinEarned} | ${row.checkinSplitAmount} | ${row.unprovenRetainedGeneral} |`,
+        `| ${item.userId} | ${item.legacyAvailable} | ${item.estimatedGeneral} | ${item.provableCheckinEarned} | ${item.checkinSplitAmount} | ${item.unprovenRetainedGeneral} | ${item.checkinRecordCount} |`,
       )
     }
     lines.push('')
   }
+
   return lines.join('\n')
 }
 
 async function main() {
   const args = process.argv.slice(2)
-  const formatArg = args.find(a => a.startsWith('--format='))?.split('=')[1] ?? 'json'
-  const outputArg = args.find(a => a.startsWith('--output='))?.split('=')[1]
+  const format = args.includes('--json') ? 'json' : 'markdown'
+  const outArg = args.find(a => a.startsWith('--output='))?.split('=')[1]
+
   const report = await buildCheckinPointsSplitAudit(prisma)
-  const content = formatArg === 'markdown' ? formatAuditReportMarkdown(report) : JSON.stringify(report, null, 2)
-  if (outputArg) {
-    await writeFile(outputArg, content, 'utf8')
-    console.log(`Audit report written to ${outputArg}`)
+  const content = format === 'json' ? JSON.stringify(report, null, 2) : formatAuditReportMarkdown(report)
+
+  if (outArg) {
+    await writeFile(outArg, content, 'utf8')
+    console.log(`Audit report (${format}) written to ${outArg}`)
   } else {
     console.log(content)
   }

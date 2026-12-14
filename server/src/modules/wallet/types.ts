@@ -86,4 +86,7 @@ export type WalletResult = {
   /** Graced points that re-expired immediately during refund/release (E = R - N). */
   expiredPoints?: number
   replayed: boolean
+  /** Set when a conditional stock reclassification skips a changed/frozen lot without writing. */
+  skipped?: boolean
+  skipReason?: string
 }

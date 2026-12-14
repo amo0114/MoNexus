@@ -18,6 +18,70 @@ ALTER TABLE "PointAccount"
     ADD CONSTRAINT "PointAccount_bucket_nonneg_check"
     CHECK ("generalBalance" >= 0 AND "generalFrozen" >= 0 AND "checkinBalance" >= 0 AND "checkinFrozen" >= 0);
 
+-- Projection consistency guard for mixed-version safety (P0-02):
+-- 1. Legacy single-bucket INSERTs / UPDATEs on accounts with zero check-in balance
+--    automatically mirror total balance/frozen into generalBalance/generalFrozen.
+-- 2. Any attempt by a legacy writer to mutate balance/frozenBalance on an account
+--    with non-zero check-in balance without updating bucket columns fails closed,
+--    preventing silent projection drift or uncapped check-in spending on rollback.
+-- 3. Any explicit write where balance != general + checkin fails closed.
+CREATE OR REPLACE FUNCTION sync_point_account_bucket_projections()
+RETURNS TRIGGER
+LANGUAGE plpgsql
+AS $$
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        IF NEW."balance" <> NEW."generalBalance" + NEW."checkinBalance" THEN
+            IF NEW."generalBalance" = 0 AND NEW."checkinBalance" = 0 THEN
+                NEW."generalBalance" := NEW."balance";
+            ELSE
+                RAISE EXCEPTION 'PointAccount bucket balance mismatch: balance=% != general=% + checkin=%',
+                    NEW."balance", NEW."generalBalance", NEW."checkinBalance";
+            END IF;
+        END IF;
+        IF NEW."frozenBalance" <> NEW."generalFrozen" + NEW."checkinFrozen" THEN
+            IF NEW."generalFrozen" = 0 AND NEW."checkinFrozen" = 0 THEN
+                NEW."generalFrozen" := NEW."frozenBalance";
+            ELSE
+                RAISE EXCEPTION 'PointAccount bucket frozen mismatch: frozen=% != general=% + checkin=%',
+                    NEW."frozenBalance", NEW."generalFrozen", NEW."checkinFrozen";
+            END IF;
+        END IF;
+        RETURN NEW;
+    END IF;
+
+    -- UPDATE path
+    IF NEW."balance" <> NEW."generalBalance" + NEW."checkinBalance" THEN
+        IF NEW."generalBalance" = OLD."generalBalance"
+           AND NEW."checkinBalance" = OLD."checkinBalance"
+           AND OLD."checkinBalance" = 0 THEN
+            NEW."generalBalance" := NEW."balance";
+        ELSE
+            RAISE EXCEPTION 'PointAccount bucket balance mismatch (or legacy writer on dual-bucket account): balance=% != general=% + checkin=%',
+                NEW."balance", NEW."generalBalance", NEW."checkinBalance";
+        END IF;
+    END IF;
+
+    IF NEW."frozenBalance" <> NEW."generalFrozen" + NEW."checkinFrozen" THEN
+        IF NEW."generalFrozen" = OLD."generalFrozen"
+           AND NEW."checkinFrozen" = OLD."checkinFrozen"
+           AND OLD."checkinFrozen" = 0 THEN
+            NEW."generalFrozen" := NEW."frozenBalance";
+        ELSE
+            RAISE EXCEPTION 'PointAccount bucket frozen mismatch (or legacy writer on dual-bucket account): frozen=% != general=% + checkin=%',
+                NEW."frozenBalance", NEW."generalFrozen", NEW."checkinFrozen";
+        END IF;
+    END IF;
+
+    RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER "PointAccount_bucket_projection_guard"
+BEFORE INSERT OR UPDATE ON "PointAccount"
+FOR EACH ROW
+EXECUTE FUNCTION sync_point_account_bucket_projections();
+
 -- 2. PointLog: optional bucket classification for display and auditing
 ALTER TABLE "PointLog"
     ADD COLUMN "bucket" TEXT;
@@ -68,7 +132,13 @@ ALTER TABLE "PointLot"
     ADD CONSTRAINT "PointLot_grace_checkin_only_check"
     CHECK ("graceApplied" = false OR "bucket" = 'checkin');
 
--- 4. WalletAllocation: track expired and reclassified deltas for full ledger reconstruction
+-- 4. WalletOperation & WalletAllocation: snapshot post-op bucket balances for exact replay and track expired/reclassified deltas
+ALTER TABLE "WalletOperation"
+    ADD COLUMN "generalBalanceAfter" INTEGER,
+    ADD COLUMN "checkinBalanceAfter" INTEGER,
+    ADD COLUMN "generalFrozenAfter" INTEGER,
+    ADD COLUMN "checkinFrozenAfter" INTEGER;
+
 ALTER TABLE "WalletAllocation"
     ADD COLUMN "expiredDelta" INTEGER NOT NULL DEFAULT 0,
     ADD COLUMN "reclassifiedDelta" INTEGER NOT NULL DEFAULT 0;

@@ -55,3 +55,24 @@
   - T13 结算预览后跨零点过期或配置下调触发 `409 CHECKOUT_CHANGED` 防静默多扣通用分
   - T14 旧请求在新版本重放 `requestHash` 保持兼容
 - 独立 Astra 代码审查（固定 SHA）无未关闭 P0/P1。
+
+## 4. 升级切换、存量迁移与回滚协议（P0-02 防护）
+
+### 数据库级投影保护
+- 迁移 `20261214180000_checkin_points_bucket` 在 `"PointAccount"` 上创建 `BEFORE INSERT OR UPDATE` 触发器 `PointAccount_bucket_projection_guard`（`sync_point_account_bucket_projections()`）：
+  - **单桶过渡期（`OLD.checkinBalance = 0 AND OLD.checkinFrozen = 0`）**：若旧版本写入者仅更新 `balance` / `frozenBalance` 而未写分桶列，触发器自动同步 `generalBalance = balance` / `generalFrozen = frozenBalance`，防止滚动发布窗口产生分桶投影漂移。
+  - **双桶生效后（`OLD.checkinBalance > 0 OR OLD.checkinFrozen > 0`）**：若旧版本写入者尝试绕过分桶列直接修改 `balance` / `frozenBalance`，或任何写入破坏 `balance = generalBalance + checkinBalance` / `frozenBalance = generalFrozen + checkinFrozen`，触发器**直接拒绝（fail-closed）**，阻断静默投影损坏与无上限消费签到分。
+
+### 生产发布与存量迁移步骤
+1. **代码发布（停旧启新）**：停止旧版后端实例（排空写入）→ 执行 `npm --prefix server run db:migrate:deploy`（5s `lock_timeout`，2 个 `CONCURRENTLY` 索引独立生效）→ 确认 `findWalletInvariantViolations` 为 0 → 启动新版前后端实例。
+2. **只读盘点（可在线执行）**：运行 `npx tsx server/src/scripts/auditCheckinPointsSplit.ts --output=/tmp/checkin-audit.md`，人工核对精确归类、跳过冻结批次、估算拆分与 `unproven` 保守保留清单。
+3. **分批/全量存量迁移（建议短维护窗口或写隔离）**：
+   - 先演练：`npx tsx server/src/scripts/migrateCheckinPointsSplit.ts --dry-run`
+   - 小批试迁：`npx tsx server/src/scripts/migrateCheckinPointsSplit.ts --apply --limit=10`（`--limit` 作用于合并去重后的唯一用户集）
+   - 全量落库：`npx tsx server/src/scripts/migrateCheckinPointsSplit.ts --apply`
+   - 若执行期间有并发消费导致部分批次出现在 `skippedLots`（`lot_changed_since_audit`）或有冻结中签到批次在 `skippedFrozenCheckinLots`，待订单结清或维护窗口再次重跑 `--apply` 即可幂等收敛。
+   - 核验 `conservation.ok === true` 且 `postInvariantViolations === 0`。
+
+### 回滚与应急止血
+- **优先业务级止血（零停机）**：后台将 `checkinDeductMaxBps` 设为 `0`（暂停新单签到分抵扣）并将 `checkinPointsTtlDays` 设为 `0`（新发签到分不设过期），无需降级二进制即可立即收敛行为。
+- **禁止直接回滚至旧版二进制**：一旦生产库存在任何 `checkinBalance > 0` 或 `checkinFrozen > 0` 的双桶账户，直接回滚旧版应用会触发数据库投影保护报错（刻意 fail-closed，防止旧版无上限消费签到分）；若必须回滚旧版代码，须先通过前置运维脚本核实全站无活跃 `checkin` 批次并停止新发签到分，再按数据库备份/维护窗口流程回退。

@@ -646,9 +646,13 @@ model WalletOperation {
   actorUserId       Int?
   // capture/release 指向 reserve；refund 指向被返还的 spend/capture。
   parentOperationId Int?
-  balanceAfter      Int
-  frozenAfter       Int
-  pointLogId        Int?     @unique
+  balanceAfter        Int
+  frozenAfter         Int
+  generalBalanceAfter Int?
+  checkinBalanceAfter Int?
+  generalFrozenAfter  Int?
+  checkinFrozenAfter  Int?
+  pointLogId          Int?     @unique
   createdAt         DateTime @default(now())
 
   user               User                    @relation(fields: [userId], references: [id], onDelete: Restrict)

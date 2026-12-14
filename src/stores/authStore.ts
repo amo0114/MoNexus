@@ -50,7 +50,13 @@ interface AuthState {
   updatePoints: (
     points: number,
     context: AuthSessionContext,
-    buckets?: { generalPoints?: number; checkinPoints?: number },
+    buckets?: {
+      generalPoints?: number
+      checkinPoints?: number
+      expiringSoonCheckinPoints?: number
+      nextCheckinExpiresAt?: string | null
+      checkinDeductMaxBps?: number
+    },
   ) => boolean
 }
 
@@ -419,6 +425,15 @@ export const useAuthStore = create<AuthState>()(
                   points,
                   ...(buckets?.generalPoints !== undefined ? { generalPoints: buckets.generalPoints } : {}),
                   ...(buckets?.checkinPoints !== undefined ? { checkinPoints: buckets.checkinPoints } : {}),
+                  ...(buckets?.expiringSoonCheckinPoints !== undefined
+                    ? { expiringSoonCheckinPoints: buckets.expiringSoonCheckinPoints }
+                    : {}),
+                  ...(buckets?.nextCheckinExpiresAt !== undefined
+                    ? { nextCheckinExpiresAt: buckets.nextCheckinExpiresAt }
+                    : {}),
+                  ...(buckets?.checkinDeductMaxBps !== undefined
+                    ? { checkinDeductMaxBps: buckets.checkinDeductMaxBps }
+                    : {}),
                 }
               : null,
           }))

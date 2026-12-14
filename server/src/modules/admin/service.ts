@@ -45,8 +45,8 @@ export async function getStats() {
         COALESCE(SUM(CASE WHEN l."bucket" = 'checkin' AND wo."kind" = 'refund' THEN -a."consumedDelta" ELSE 0 END), 0)::bigint AS "refunded"
       FROM "WalletAllocation" a
       INNER JOIN "WalletOperation" wo ON wo."id" = a."operationId"
-      INNER JOIN "PointLot" l ON l."id" = a."lotId"
-      WHERE wo."sourceKind" = 'order'`,
+      INNER JOIN "Order" o ON wo."sourceKind" = 'order' AND wo."sourceId" = o."id"::text AND o."checkinPointsUsed" > 0
+      INNER JOIN "PointLot" l ON l."id" = a."lotId"`,
   ])
 
   const subsidy = subsidyRows[0]

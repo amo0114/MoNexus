@@ -11,7 +11,7 @@ export {
   lockAccountsInTx,
   lockAndSettleAccountInTx,
   noteInTx,
-  reclassifyCheckinLotsInTx,
+  reclassifyCheckinLotInTx,
   reclassifyLegacyLotInTx,
   refundInTx,
   releaseInTx,

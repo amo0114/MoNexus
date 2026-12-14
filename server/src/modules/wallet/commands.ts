@@ -251,6 +251,10 @@ export async function settleExpiredLotsInTx(
         reasonCode: 'checkin_expired',
         balanceAfter: balances.balance,
         frozenAfter: balances.frozenBalance,
+        generalBalanceAfter: balances.generalBalance,
+        checkinBalanceAfter: balances.checkinBalance,
+        generalFrozenAfter: balances.generalFrozen,
+        checkinFrozenAfter: balances.checkinFrozen,
         pointLogId: log.id,
       },
       select: { id: true },
@@ -322,22 +326,36 @@ async function findReplay(
       frozenDelta: true,
       consumedDelta: true,
       expiredDelta: true,
-      lot: { select: { bucket: true } },
+      reclassifiedDelta: true,
+      lot: { select: { bucket: true, originLotId: true } },
     },
   })
   let generalPoints = 0
   let checkinPoints = 0
   for (const a of allocs) {
-    const magnitude =
-      existing.kind === 'spend' || existing.kind === 'capture' || existing.kind === 'reversal'
-        ? Math.max(0, a.consumedDelta)
-        : existing.kind === 'reserve'
-          ? Math.max(0, a.frozenDelta)
-          : existing.kind === 'refund' || existing.kind === 'legacy_refund'
-            ? Math.max(0, -a.consumedDelta, a.availableDelta)
-            : existing.kind === 'release'
-              ? Math.max(0, -a.frozenDelta)
-              : Math.max(0, a.availableDelta)
+    // Exclude internal grace-reissue lot allocations (originLotId != null, availableDelta > 0)
+    // when computing economic refund/release bucket totals so first-time grace refunds are
+    // never double-counted on replay (P1-01).
+    const isGraceReissue =
+      a.lot.originLotId != null && a.availableDelta > 0 && a.consumedDelta === 0 && a.frozenDelta === 0
+    let magnitude = 0
+    if (existing.kind === 'spend' || existing.kind === 'capture' || existing.kind === 'reversal') {
+      magnitude = Math.max(0, a.consumedDelta)
+    } else if (existing.kind === 'reserve') {
+      magnitude = Math.max(0, a.frozenDelta)
+    } else if (existing.kind === 'refund') {
+      magnitude = isGraceReissue ? 0 : Math.max(0, -a.consumedDelta)
+    } else if (existing.kind === 'legacy_refund') {
+      magnitude = Math.max(0, a.availableDelta)
+    } else if (existing.kind === 'release') {
+      magnitude = isGraceReissue ? 0 : Math.max(0, -a.frozenDelta)
+    } else if (existing.kind === 'expire') {
+      magnitude = Math.max(0, a.expiredDelta)
+    } else if (existing.kind === 'bucket_reclassify') {
+      magnitude = a.lot.bucket === 'checkin' && a.availableDelta > 0 ? a.availableDelta : 0
+    } else {
+      magnitude = Math.max(0, a.availableDelta)
+    }
     if (a.lot.bucket === 'checkin') checkinPoints += magnitude
     else generalPoints += magnitude
   }
@@ -351,6 +369,10 @@ async function findReplay(
     amount: existing.amount,
     balance: existing.balanceAfter,
     frozenBalance: existing.frozenAfter,
+    ...(existing.generalBalanceAfter != null ? { generalBalance: existing.generalBalanceAfter } : {}),
+    ...(existing.generalFrozenAfter != null ? { generalFrozen: existing.generalFrozenAfter } : {}),
+    ...(existing.checkinBalanceAfter != null ? { checkinBalance: existing.checkinBalanceAfter } : {}),
+    ...(existing.checkinFrozenAfter != null ? { checkinFrozen: existing.checkinFrozenAfter } : {}),
     checkinPoints,
     generalPoints,
     expiredPoints: childExpire?.amount ?? 0,
@@ -421,6 +443,10 @@ async function record(
       parentOperationId: input.parentOperationId ?? null,
       balanceAfter: input.balances.balance,
       frozenAfter: input.balances.frozenBalance,
+      generalBalanceAfter: input.balances.generalBalance,
+      checkinBalanceAfter: input.balances.checkinBalance,
+      generalFrozenAfter: input.balances.generalFrozen,
+      checkinFrozenAfter: input.balances.checkinFrozen,
       pointLogId: log?.id ?? null,
     },
     select: { id: true },
@@ -508,6 +534,11 @@ export async function creditInTx(
     origin: WalletOriginKind
     bucket?: PointBucket
     expiresAt?: Date | null
+    /**
+     * Stable expiry intent for idempotency hashing ('rolling' | 'none').
+     * Prevents cross-midnight or TTL-config retries from tripping 409 IDEMPOTENCY_KEY_REUSED (P1-03).
+     */
+    expiryPolicy?: 'rolling' | 'none'
     policyVersion?: string | null
   },
 ): Promise<WalletResult> {
@@ -523,7 +554,9 @@ export async function creditInTx(
   const hashParams: Record<string, unknown> =
     bucket === 'general' && expiresAt == null
       ? { amount: input.amount, origin: input.origin }
-      : { amount: input.amount, origin: input.origin, bucket, expiresAt: expiresAt?.toISOString() ?? null }
+      : input.expiryPolicy != null
+        ? { amount: input.amount, origin: input.origin, bucket, expiryPolicy: input.expiryPolicy }
+        : { amount: input.amount, origin: input.origin, bucket, expiresAt: expiresAt?.toISOString() ?? null }
   const hash = requestHash('credit', ctx, hashParams)
   const replay = await findReplay(tx, ctx.operationKey, hash)
   if (replay) return replay
@@ -647,6 +680,8 @@ export async function spendInTx(
     allowPartial?: boolean
     split?: BucketSplit
     bucketOrder?: PointBucket[]
+    /** Caller-locked settlement timestamp to keep expiry & debit on a single clock (P1-05). */
+    asOf?: Date
   },
 ): Promise<WalletResult | null> {
   assertPositivePointAmount(input.amount)
@@ -675,7 +710,7 @@ export async function spendInTx(
   const replay = await findReplay(tx, ctx.operationKey, hash, legacyHash)
   if (replay) return replay
 
-  const now = await dbClockTimestamp(tx)
+  const now = input.asOf ?? (await dbClockTimestamp(tx))
   const settled = await settleExpiredLotsInTx(tx, ctx.userId, now)
   const current = settled.balances ?? account
 
@@ -699,7 +734,12 @@ export async function spendInTx(
 export async function reserveInTx(
   tx: Tx,
   ctx: WalletContext,
-  input: { amount: number } & LotFilter & { split?: BucketSplit; bucketOrder?: PointBucket[] },
+  input: { amount: number } & LotFilter & {
+    split?: BucketSplit
+    bucketOrder?: PointBucket[]
+    /** Caller-locked settlement timestamp to keep expiry & reserve on a single clock (P1-05). */
+    asOf?: Date
+  },
 ): Promise<WalletResult> {
   assertPositivePointAmount(input.amount)
   const account = await lockAccount(tx, ctx.userId)
@@ -725,7 +765,7 @@ export async function reserveInTx(
   const replay = await findReplay(tx, ctx.operationKey, hash, legacyHash)
   if (replay) return replay
 
-  const now = await dbClockTimestamp(tx)
+  const now = input.asOf ?? (await dbClockTimestamp(tx))
   const settled = await settleExpiredLotsInTx(tx, ctx.userId, now)
   const current = settled.balances ?? account
 
@@ -915,6 +955,10 @@ async function recordChildGracedExpiry(
       parentOperationId,
       balanceAfter: balances.balance,
       frozenAfter: balances.frozenBalance,
+      generalBalanceAfter: balances.generalBalance,
+      checkinBalanceAfter: balances.checkinBalance,
+      generalFrozenAfter: balances.generalFrozen,
+      checkinFrozenAfter: balances.checkinFrozen,
       pointLogId: log.id,
     },
     select: { id: true },
@@ -1166,15 +1210,21 @@ export async function refundInTx(
 /**
  * Ledger-audited reclassification of available points from a `legacy_init`
  * general lot into a no-expiry check-in lot (used by the stock migration script).
- * Preserves total balance/frozenBalance and never mutates frozen points.
+ * Preserves total balance/frozenBalance, never mutates frozen points, and skips
+ * cleanly if the lot's available/frozen state changed since the out-of-lock audit (P1-06).
  */
 export async function reclassifyLegacyLotInTx(
   tx: Tx,
   ctx: WalletContext,
-  input: { lotId: number; amount: number },
+  input: {
+    lotId: number
+    amount: number
+    expectedAvailablePoints?: number
+    expectedFrozenPoints?: number
+  },
 ): Promise<WalletResult> {
   assertPositivePointAmount(input.amount)
-  await lockAccount(tx, ctx.userId)
+  const account = await lockAccount(tx, ctx.userId)
   const hash = requestHash('bucket_reclassify', ctx, { mode: 'legacy_lot', lotId: input.lotId, amount: input.amount })
   const replay = await findReplay(tx, ctx.operationKey, hash)
   if (replay) return replay
@@ -1186,6 +1236,27 @@ export async function reclassifyLegacyLotInTx(
   if (!lot || lot.userId !== ctx.userId) throw notFound('来源批次不存在')
   if (lot.bucket !== 'general' || lot.sourceOperation.kind !== 'legacy_init') {
     throw conflict('仅允许对 legacy_init 的通用批次执行存量拆分')
+  }
+  if (
+    (input.expectedAvailablePoints !== undefined && lot.availablePoints !== input.expectedAvailablePoints)
+    || (input.expectedFrozenPoints !== undefined && lot.frozenPoints !== input.expectedFrozenPoints)
+  ) {
+    return {
+      operationId: 0,
+      pointLogId: null,
+      amount: 0,
+      balance: account.balance,
+      frozenBalance: account.frozenBalance,
+      generalBalance: account.generalBalance,
+      generalFrozen: account.generalFrozen,
+      checkinBalance: account.checkinBalance,
+      checkinFrozen: account.checkinFrozen,
+      generalPoints: 0,
+      checkinPoints: 0,
+      replayed: false,
+      skipped: true,
+      skipReason: 'lot_changed_since_audit',
+    }
   }
   if (lot.availablePoints < input.amount) {
     throw conflict('存量批次可用积分不足，无法完成拆分')
@@ -1223,54 +1294,121 @@ export async function reclassifyLegacyLotInTx(
 }
 
 /**
- * In-place bucket upgrade for post-2026-11-10 check-in lots (`sourceKind` in
- * `checkin | checkin_reward`) that defaulted to `'general'` during schema
- * migration. Updates PointLot.bucket to `'checkin'` (keeping expiresAt=NULL)
- * and shifts their available/frozen projections from general to checkin.
+ * Ledger-audited reclassification for a single post-2026-11-10 check-in lot
+ * (`sourceKind` in `checkin | checkin_reward`) that defaulted to `'general'` during
+ * schema migration.
+ * - Never mutates frozen lots (`frozenPoints > 0` -> skipped for later re-run, P1-02).
+ * - Never mutates historical lot `bucket` in place (splits remaining available points
+ *   into a no-expiry `checkin` child lot with `reclassifiedPoints`, preventing P2-05
+ *   retroactive subsidy drift on historical orders).
+ * - Skips cleanly if `availablePoints` changed since audit (P1-06).
  */
-export async function reclassifyCheckinLotsInTx(
+export async function reclassifyCheckinLotInTx(
   tx: Tx,
   ctx: WalletContext,
-  input: { lotIds: number[] },
+  input: {
+    lotId: number
+    expectedAvailablePoints?: number
+  },
 ): Promise<WalletResult> {
-  const lotIds = [...new Set(input.lotIds)].sort((a, b) => a - b)
-  if (lotIds.length === 0) throw badRequest('未指定待归类的签到批次')
-  await lockAccount(tx, ctx.userId)
-  const hash = requestHash('bucket_reclassify', ctx, { mode: 'checkin_lots', lotIds })
+  const account = await lockAccount(tx, ctx.userId)
+  const hash = requestHash('bucket_reclassify', ctx, { mode: 'checkin_lot', lotId: input.lotId })
   const replay = await findReplay(tx, ctx.operationKey, hash)
   if (replay) return replay
 
-  const lots = await tx.pointLot.findMany({
-    where: { id: { in: lotIds }, userId: ctx.userId },
+  const lot = await tx.pointLot.findUnique({
+    where: { id: input.lotId },
     include: { sourceOperation: { select: { sourceKind: true } } },
-    orderBy: { id: 'asc' },
   })
-  if (lots.length !== lotIds.length) throw notFound('部分签到批次不存在或不属于该用户')
-
-  let availSum = 0
-  let frozenSum = 0
-  for (const lot of lots) {
-    if (lot.bucket !== 'general') throw conflict(`批次 #${lot.id} 已经归属于 ${lot.bucket} 桶`)
-    if (lot.sourceOperation.sourceKind !== 'checkin' && lot.sourceOperation.sourceKind !== 'checkin_reward') {
-      throw conflict(`批次 #${lot.id} 来源为 ${lot.sourceOperation.sourceKind}，不是签到批次`)
+  if (!lot || lot.userId !== ctx.userId) throw notFound('签到批次不存在或不属于该用户')
+  if (lot.bucket !== 'general') throw conflict(`批次 #${lot.id} 已经归属于 ${lot.bucket} 桶`)
+  if (lot.sourceOperation.sourceKind !== 'checkin' && lot.sourceOperation.sourceKind !== 'checkin_reward') {
+    throw conflict(`批次 #${lot.id} 来源为 ${lot.sourceOperation.sourceKind}，不是签到批次`)
+  }
+  if (lot.frozenPoints > 0) {
+    return {
+      operationId: 0,
+      pointLogId: null,
+      amount: 0,
+      balance: account.balance,
+      frozenBalance: account.frozenBalance,
+      generalBalance: account.generalBalance,
+      generalFrozen: account.generalFrozen,
+      checkinBalance: account.checkinBalance,
+      checkinFrozen: account.checkinFrozen,
+      generalPoints: 0,
+      checkinPoints: 0,
+      replayed: false,
+      skipped: true,
+      skipReason: 'lot_has_frozen_points',
     }
-    availSum += lot.availablePoints
-    frozenSum += lot.frozenPoints
+  }
+  if (lot.availablePoints <= 0) {
+    return {
+      operationId: 0,
+      pointLogId: null,
+      amount: 0,
+      balance: account.balance,
+      frozenBalance: account.frozenBalance,
+      generalBalance: account.generalBalance,
+      generalFrozen: account.generalFrozen,
+      checkinBalance: account.checkinBalance,
+      checkinFrozen: account.checkinFrozen,
+      generalPoints: 0,
+      checkinPoints: 0,
+      replayed: false,
+      skipped: true,
+      skipReason: 'lot_no_available_points',
+    }
+  }
+  if (input.expectedAvailablePoints !== undefined && lot.availablePoints !== input.expectedAvailablePoints) {
+    return {
+      operationId: 0,
+      pointLogId: null,
+      amount: 0,
+      balance: account.balance,
+      frozenBalance: account.frozenBalance,
+      generalBalance: account.generalBalance,
+      generalFrozen: account.generalFrozen,
+      checkinBalance: account.checkinBalance,
+      checkinFrozen: account.checkinFrozen,
+      generalPoints: 0,
+      checkinPoints: 0,
+      replayed: false,
+      skipped: true,
+      skipReason: 'lot_changed_since_audit',
+    }
   }
 
-  await tx.pointLot.updateMany({
-    where: { id: { in: lotIds }, userId: ctx.userId, bucket: 'general' },
-    data: { bucket: 'checkin' },
-  })
-  const balances = await reclassifyGeneralToCheckin(tx, ctx.userId, availSum, frozenSum)
+  const amount = lot.availablePoints
+  const balances = await reclassifyGeneralToCheckin(tx, ctx.userId, amount, 0)
   return record(tx, ctx, {
     kind: 'bucket_reclassify',
     hash,
-    amount: availSum + frozenSum,
+    amount,
     balances,
     skipPointLog: true,
+    allocations: [
+      {
+        lotId: lot.id,
+        availableDelta: -amount,
+        frozenDelta: 0,
+        consumedDelta: 0,
+        reclassifiedDelta: amount,
+      },
+    ],
+    newLots: [
+      {
+        origin: lot.originKind as WalletOriginKind,
+        bucket: 'checkin',
+        amount,
+        expiresAt: null,
+        graceApplied: false,
+        originLotId: lot.id,
+      },
+    ],
     generalPoints: 0,
-    checkinPoints: availSum + frozenSum,
+    checkinPoints: amount,
   })
 }
 

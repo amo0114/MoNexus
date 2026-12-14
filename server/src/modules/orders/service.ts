@@ -630,8 +630,8 @@ async function createOrderOnce(
     }
 
     // 锁定买家积分账户并按锁后数据库时钟实时结清已到期签到积分，
-    // 在同一事务内以最新分桶余额计算扣减拆分并执行防静默多扣校验（T13）。
-    const { balances: lockedBalances } = await lockAndSettleAccountInTx(tx, userId)
+    // 在同一事务内以同一时间戳完成拆分校验与实际扣减/冻结，杜绝跨零点误差（T13, P1-05）。
+    const { balances: lockedBalances, now: settledNow } = await lockAndSettleAccountInTx(tx, userId)
     const checkinCapBps = await resolveCheckinDeductCapBps(tx, {
       productId: product.id,
       categoryId: product.categoryId,
@@ -703,6 +703,7 @@ async function createOrderOnce(
       isManual ? 'reserve' : 'spend',
       isManual ? `订单冻结积分: #${order.id}` : `兑换商品: ${product.name}`,
       { checkin: pointSplit.checkinPointsUsed, general: pointSplit.generalPointsUsed },
+      settledNow,
     )
     const balanceAfter = chargeResult.balance
 

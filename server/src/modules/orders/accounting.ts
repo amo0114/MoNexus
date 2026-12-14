@@ -48,11 +48,12 @@ export async function chargeOrderInTx(
   mode: 'spend' | 'reserve',
   reason: string,
   split?: BucketSplit,
+  asOf?: Date,
 ) {
   const ctx = orderCtx(order, orderWalletKey[mode](order.id), `order_${mode}`, reason, order.userId)
   return mode === 'reserve'
-    ? reserveInTx(tx, ctx, { amount: order.price, ...(split ? { split } : {}) })
-    : (await spendInTx(tx, ctx, { amount: order.price, ...(split ? { split } : {}) }))!
+    ? reserveInTx(tx, ctx, { amount: order.price, ...(split ? { split } : {}), ...(asOf ? { asOf } : {}) })
+    : (await spendInTx(tx, ctx, { amount: order.price, ...(split ? { split } : {}), ...(asOf ? { asOf } : {}) }))!
 }
 
 /**
@@ -76,9 +77,11 @@ export async function captureHeldOrder(
   if (claimed.count !== 1) return null
 
   const ctx = orderCtx(order, orderWalletKey.capture(order.id), 'order_capture', reason)
+  // Legacy pre-hold orders (fundsHeld=false) have no buyer-confirmed check-in split snapshot:
+  // restrict fallback debit strictly to the general bucket so check-in points are never spent uncapped (P1-04).
   const result = order.fundsHeld
     ? await captureInTx(client, ctx, { reserveKey: orderWalletKey.reserve(order.id), legacyAmount: amount })
-    : (await spendInTx(client, ctx, { amount }))!
+    : (await spendInTx(client, ctx, { amount, buckets: ['general'] }))!
   return result.balance
 }
 

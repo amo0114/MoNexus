@@ -19,10 +19,21 @@ export async function runGovernanceTick() {
   const lease = await acquireCronLeaseWithHeartbeat('governance-maintenance', 60000)
   if (!lease) return
   try {
-    await releaseExpiredBans()
-    await runCheckinExpiryBatch()
-    await runIntegrityBatch()
-    await cleanupExports()
+    // Isolate each maintenance step so a fault in one task (e.g. a broken account in
+    // check-in expiry) never blocks integrity scanning, ban releases, or export cleanup (P1-07).
+    const steps: Array<[string, () => Promise<unknown>]> = [
+      ['releaseExpiredBans', () => releaseExpiredBans()],
+      ['runCheckinExpiryBatch', () => runCheckinExpiryBatch()],
+      ['runIntegrityBatch', () => runIntegrityBatch()],
+      ['cleanupExports', () => cleanupExports()],
+    ]
+    for (const [name, fn] of steps) {
+      try {
+        await fn()
+      } catch (stepErr) {
+        logger.error({ err: stepErr, step: name }, 'governance maintenance step failed')
+      }
+    }
   } catch (err) {
     await lease.releaseForRetry()
     throw err

@@ -2,7 +2,7 @@
 
 - Spec / 契约: `docs/handoffs/feat-checkin-points-bucket.contract.md`
 - 方案评审线程: `mcp:launch:03a6d27e689f1c14814cf315e718daadcc9715950f223cc388e9fe30fc9caf27`（Astra 已认可修订后实施方案）
-- 审查记录: 待进入 Stage 8 新建并固定复用的独立 Astra Review 线程审查（`gpt-6.3-astra`, `reasoningEffort=high`, `serviceTier=priority`）
+- 审查记录: 独立 Astra Review 线程 `thread:delegated-task:command%3Amcp%3Aebd2e228-854e-41da-962b-2c18d8dfc2af%3Adelegate-task%3Acheckin-points-bucket-review-r1-d118a69f`（Round 1 @ `d118a69f` 返回 `REQUEST_CHANGES`：2 P0 / 7 P1 / 5 P2 / 1 P3；全部 P0/P1/P2 及 P3 草案措辞已修复并进入 Round 2 复核）
 - 写入负责人: Antigravity (gemini-4-neon, qiuqiuren 接续)（更新时间 2026-12-14）
 - 分支 / worktree: `feat/checkin-points-bucket` / `/root/projects/MoNexus-new`
 - Base: `origin/develop@84185493`；待审查提交基线：本提交（Stage 1–7 全部已提交）
@@ -31,6 +31,23 @@
 - **Stage 6 (`76119ddb`)**: 前端双余额全链路 UI 与单测（`src/lib/pointBuckets.ts`、商品详情双桶 shortfall、结账弹窗拆分与切换开关、订单详情快照、顶栏/悬浮卡/抽屉/个人中心/签到弹窗/充值页双桶提示、积分流水 `expire` 与账户标签、后台配置百分比上限/用户分桶调账/流水账户筛选/看板与报表补贴统计）。
 - **Stage 7（本提交）**: 修正 2 处既有后端测试因新增返回字段（`checkinSubsidyPoints`、`adjustUserPoints` 分桶返回）导致的严格 `.toEqual` 断言，完成 25 组后端回归套件 + 全量前端单测 + 双端构建 + 架构与迁移安全检查。
 
+- **Stage 8 Round 1 审查修复（本提交）**: 完整关闭 Astra Round 1 全部 2 项 P0、7 项 P1、5 项 P2 及 P3 草案措辞修订：
+  - **P0-01**: `auditCheckinPointsSplit.ts` 优先识别 `后台调整`/`管理员`/注册/邀请等通用前缀，签到仅接受严格系统模板 + `CheckinRecord`/`CheckinReward` 证据，增补反例单测。
+  - **P0-02**: `20261214180000_checkin_points_bucket` 新增 `"PointAccount"` `BEFORE INSERT OR UPDATE` 投影保护触发器（单桶过渡期自动同步 `generalBalance/generalFrozen`，双桶生效后拒绝旧写入者绕过分桶列修改余额），并在契约 §4 补充停旧启新/迁移/回滚协议与 DB 触发器集成测试。
+  - **P1-01**: `WalletOperation` 持久化 `generalBalanceAfter`/`checkinBalanceAfter`/`generalFrozenAfter`/`checkinFrozenAfter`，`findReplay` 排除宽限重发子批次消除首次宽限退款重放双倍计数，补并发重放与快照回归测试。
+  - **P1-02**: 精确存量归类跳过所有冻结中（`frozenPoints > 0`）与已耗尽签到批次，拆出新无过期 `checkin` 子批次不原地改历史批次桶属性，使用按批次幂等键 `checkin-lot-bucket:${lotId}` 支持解冻后补迁。
+  - **P1-03**: `creditInTx` 新增稳定 `expiryPolicy`（`'rolling' | 'none'`）参与幂等摘要，跨上海零点或改 TTL 重试后台签到调账不再误报 `409 IDEMPOTENCY_KEY_REUSED`。
+  - **P1-04**: `captureHeldOrder` 遗留 `fundsHeld=false` 补扣显式限制 `buckets: ['general']`，杜绝无上限扣减签到分。
+  - **P1-05**: `orders/service.ts` 将 `lockAndSettleAccountInTx` 的单一数据库时钟 `settledNow` 透传 `chargeOrderInTx` → `spendInTx`/`reserveInTx`，杜绝事务内二次取时钟跨零点绕过 T13 `409 CHECKOUT_CHANGED`。
+  - **P1-06**: `reclassifyLegacyLotInTx` / `reclassifyCheckinLotInTx` 锁内校验 `expectedAvailablePoints` / `expectedFrozenPoints`，审计后余额变化时跳过并上报 `skippedLots`，不压缩通用分。
+  - **P1-07**: `runCheckinExpiryBatch` 改为逐用户游标隔离 + 失败计数器 `monexus_checkin_expiry_failures_total` + `failedUsers` 上报；`governance/worker.ts` 隔离各维护步骤互不阻塞。
+  - **P2-01**: `getEffectiveWalletSummary` 改为单条 MVCC 一致性 SQL 聚合查询（显式 `timestamptz AT TIME ZONE 'UTC'`）。
+  - **P2-02**: `--limit` 作用于精确归类与估算拆分合并去重后的唯一用户集，新增 `parseMigrationCliArgs` 严格拒绝互斥/非法 CLI 参数。
+  - **P2-03**: `SuccessModal` 异步退款轮询同步更新 `generalPoints`/`checkinPoints`/即将到期字段并补单测。
+  - **P2-04**: 对齐 `GET /api/points/wallet` 前后端 `WalletBreakdown` DTO（含 `totalBalance`、`expiringSoonCheckinPoints`、`nextCheckinExpiresAt`、`checkinLots[].frozenPoints`）并补真实 HTTP 契约测试。
+  - **P2-05**: `admin/service.ts` 看板 `checkinSubsidy` 关联 `Order.checkinPointsUsed > 0`，与规格报表口径 100% 一致，不受存量迁移影响。
+  - **P3-01**: 修订《积分规则》v2.0 封禁措辞与当前封禁实现对齐（保留 v1.0 原文哈希不变），并在最终汇报中请 Owner 确认永久封禁政策。
+
 ## 已批准的设计决策
 - 完整记录见 `docs/handoffs/feat-checkin-points-bucket.contract.md` §1（对应 Owner 8 条决策与 Astra 方案线程全部 P0/P1 修订项）。
 
@@ -46,8 +63,11 @@
 | `npm run check:architecture && npm run test:architecture` | 0 (22/22 tests) | 模块边界、wallet 唯一写者、AG-01~05、FE-01~03、OpenAPI 引用 | `76119ddb` |
 | `npm run build` | 0 | 前端 TypeScript (`tsc -b`) + Vite 生产构建 | `76119ddb` |
 | `npm test` | 0 (292 files / 2473 tests) | 全量前端单元/组件测试（含新增 `pointBuckets.test.ts`、`PurchaseModal` 双桶、`AdminConfigPanel` 50% 上限、`tailwindVarOpacity.test.ts`） | `76119ddb` |
-| `NODE_OPTIONS=--max-old-space-size=4096 npm --prefix server run build` | 0 | 后端 TypeScript 编译与 `check:build` | working tree (Stage 7) |
-| 后端核心回归套件（18 组初次通过 + 7 组修复与关联回归通过，共计 25 个测试文件 / 299 条集成测试，库：`monexus_test_checkin_bucket`） | 0 (299/299) | `pointBuckets`、`system-config`、`wallet-dual-bucket`、`checkin-bucket-flows`、`checkin-points-migration`、`checkin-streak`、`checkout-idempotency`、`orders`、`order-close-ledger-conservation`、`accounting-concurrency`、`commerce-accounting-closure`、`point-account-hard-cap`、`governance-v1`、`legal-pages`、`admin-point-logs`、`admin-offer-report`、`recharge-refund-admin`、`payment-dispute-integrity`、`openapi-contract`、`migration-safety`、`admin`、`auth`、`checkout-verification`、`growth-rewards`、`merchant-offer-report` | `76119ddb` + Stage 7 test fixes |
+| `NODE_OPTIONS=--max-old-space-size=4096 npm --prefix server run build` | 0 | 后端 TypeScript 编译与 `check:build` | Round 1 fixes |
+| `npm run check:migrations && npm run check:architecture && npm run test:architecture && npm run build` | 0 (2 + 22 tests) | 含新增 `PointAccount` 投影保护触发器与 `WalletOperation` 快照列迁移 | Round 1 fixes |
+| 前端定向单测（7 文件，含 `SuccessModal.test.tsx` / `SuccessModal.session.test.tsx` / `PurchaseModal.test.tsx` / `AdminConfigPanel.test.tsx` / `AdminPointLogPanel.test.tsx` / `pointBuckets.test.ts` / `tailwindVarOpacity.test.ts`） | 0 (67/67) | 验证 P2-03 与全量前端双桶交互 | Round 1 fixes |
+| 后端 Round 1 修复回归套件（7 文件：`wallet-dual-bucket` 11/11、`checkin-bucket-flows` 9/9、`checkin-points-migration` 3/3、`legal-pages` 24/24、`governance-v1` 15/15、`point-account-hard-cap` 17/17、`migration-safety` 1/1） | 0 (80/80) | 覆盖全部 P0-01..P0-02、P1-01..P1-07、P2-01..P2-05 回归用例 | Round 1 fixes |
+| 全量前端单测 (`npm test`) 与 25 组后端核心回归套件（见上一提交 `d118a69f` 记录） | 0 (2473 FE + 299 BE) | 全量前端与 25 组后端基线回归 | `76119ddb` / `d118a69f` |
 
 ## 未运行 / 无法验证
 - 后端全量 160+ 测试文件（CI 6-shard 全跑）：本地已跑受影响及资金/账本/治理/契约核心 25 组（299 条），全量由 PR GitHub Actions CI 覆盖。
