@@ -578,11 +578,15 @@ model IdempotencyRecord {
 }
 
 model PointAccount {
-  id            Int @id @default(autoincrement())
-  userId        Int @unique
-  balance       Int @default(0) // 可用积分，不包含已冻结的人工服务订单金额
-  frozenBalance Int @default(0) // 已为尚未终态的人工服务订单保留的积分
-  sandboxBalance Int @default(0) // 管理员沙箱积分；不可用于真实消费/结算
+  id                  Int       @id @default(autoincrement())
+  userId              Int       @unique
+  balance             Int       @default(0) // 可用积分总计，不包含已冻结的人工服务订单金额
+  frozenBalance       Int       @default(0) // 已为尚未终态的人工服务订单保留的积分总计
+  generalBalance      Int       @default(0) // 通用积分可用余额（充值、注册/邀请、商家结算、普通调账等）
+  generalFrozen       Int       @default(0) // 通用积分冻结余额
+  checkinBalance      Int       @default(0) // 签到积分可用余额（单单抵扣比例上限、可设有效期）
+  checkinFrozen       Int       @default(0) // 签到积分冻结余额
+  sandboxBalance      Int       @default(0) // 管理员沙箱积分；不可用于真实消费/结算
   // wallet 首次接管该账户（建立来源批次）的时刻；此后余额只能经 wallet 变动。
   walletInitializedAt DateTime?
 
@@ -592,12 +596,14 @@ model PointAccount {
 model PointLog {
   id           Int      @id @default(autoincrement())
   userId       Int
-  type         String // in | out | hold | release | refund | sandbox_in | settlement_in；会员成长仅统计 in
+  type         String // in | out | hold | release | refund | expire | sandbox_in | settlement_in；会员成长仅统计 growthEligible=true 的 in
   amount       Int
   balanceAfter Int
   reason       String?
   orderId      Int?
-  // 会员成长/排行/邀请资格：只有奖励类入账为 true；充值、结算、退款等不计。
+  // 展示与审计桶归属：general | checkin | mixed；历史迁移前流水可为 null。
+  bucket       String?
+  // 会员成长/排行/邀请资格：只有奖励类入账为 true；充值、结算、退款、过期等不计。
   growthEligible Boolean @default(false)
   createdAt    DateTime @default(now())
 
@@ -661,22 +667,31 @@ model WalletOperation {
   @@index([parentOperationId])
 }
 
-// 一个原始入账来源。issued = available + frozen + consumed（CHECK 见迁移）。
+// 一个原始入账来源。issued = available + frozen + consumed + expired + reclassified（CHECK 见迁移）。
 // originKind: recharge | reward | merchant_settlement | admin_adjustment | legacy_unknown
+// bucket: general（通用全额可用、永不过期）| checkin（签到抵扣桶、比例上限、可设有效期）
 model PointLot {
-  id                Int      @id @default(autoincrement())
-  userId            Int
-  originKind        String
-  sourceOperationId Int
-  issuedPoints      Int
-  availablePoints   Int
-  frozenPoints      Int      @default(0)
-  consumedPoints    Int      @default(0)
-  policyVersion     String?
-  createdAt         DateTime @default(now())
+  id                 Int       @id @default(autoincrement())
+  userId             Int
+  originKind         String
+  bucket             String    @default("general")
+  sourceOperationId  Int
+  issuedPoints       Int
+  availablePoints    Int
+  frozenPoints       Int       @default(0)
+  consumedPoints     Int       @default(0)
+  expiredPoints      Int       @default(0)
+  reclassifiedPoints Int       @default(0)
+  expiresAt          DateTime?
+  graceApplied       Boolean   @default(false)
+  originLotId        Int?
+  policyVersion      String?
+  createdAt          DateTime  @default(now())
 
   user            User               @relation(fields: [userId], references: [id], onDelete: Restrict)
   sourceOperation WalletOperation    @relation(fields: [sourceOperationId], references: [id], onDelete: Restrict)
+  originLot       PointLot?          @relation("PointLotOrigin", fields: [originLotId], references: [id], onDelete: Restrict)
+  derivedLots     PointLot[]         @relation("PointLotOrigin")
   allocations     WalletAllocation[]
 
   @@index([userId, id])
@@ -691,6 +706,8 @@ model WalletAllocation {
   availableDelta     Int
   frozenDelta        Int
   consumedDelta      Int
+  expiredDelta       Int      @default(0)
+  reclassifiedDelta  Int      @default(0)
   parentAllocationId Int?
   createdAt          DateTime @default(now())
 
@@ -1187,6 +1204,10 @@ model Order {
   // null = 纯文本交付契约。
   deliveryFieldsSnapshot  Json?
   price                   Int
+  // 签到积分抵扣快照（配置变更只影响新订单；历史旧单为 null / 0 / 0）
+  checkinCapBpsSnapshot   Int?
+  checkinPointsUsed       Int       @default(0)
+  generalPointsUsed       Int       @default(0)
   status                  String    @default("pending") // pending | processing | delivered | closed | disputed | refunded
   merchantId              Int?
   commissionRate          Decimal?  @db.Decimal(5, 4)
