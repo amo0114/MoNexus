@@ -233,27 +233,20 @@ validate_monitoring_runtime() {
 
 assert_auth_network_secret_permissions() {
   local file_path="$1"
-  local dir_meta file_uid file_mode mode_octal
+  local dir_meta file_meta
 
   [[ -d "$AUTH_NETWORK_SECRET_DIR" && ! -L "$AUTH_NETWORK_SECRET_DIR" ]] || \
     fail "Auth-network secret directory must be a real directory: ${AUTH_NETWORK_SECRET_DIR}"
-  dir_meta="$(stat -c '%u:%a' "$AUTH_NETWORK_SECRET_DIR")"
-  [[ "$dir_meta" == '0:700' ]] || \
-    fail "Auth-network secret directory must be root-owned 0700 (found ${dir_meta}): ${AUTH_NETWORK_SECRET_DIR}"
+  dir_meta="$(stat -c '%u:%g:%a' "$AUTH_NETWORK_SECRET_DIR")"
+  [[ "$dir_meta" == '0:0:700' ]] || \
+    fail "Auth-network secret directory must be root:root 0700 (found ${dir_meta}): ${AUTH_NETWORK_SECRET_DIR}"
 
   [[ -f "$file_path" && ! -L "$file_path" && -s "$file_path" ]] || \
     fail "Auth-network secret file must be a non-empty regular file: ${file_path}"
 
-  file_uid="$(stat -c '%u' "$file_path")"
-  file_mode="$(stat -c '%a' "$file_path")"
-  mode_octal=$(( 8#${file_mode} ))
-
-  if (( (mode_octal & 8#022) != 0 )); then
-    fail "Auth-network secret file must not be group/world writable (mode ${file_mode}): ${file_path}"
-  fi
-  if [[ "$file_uid" == '0' ]] && (( (mode_octal & 8#004) == 0 )); then
-    fail "Root-owned auth-network secret file is unreadable by non-root container user app (mode ${file_mode}); set chmod 0444 inside the 0700 directory: ${file_path}"
-  fi
+  file_meta="$(stat -c '%u:%g:%a' "$file_path")"
+  [[ "$file_meta" == '0:0:444' ]] || \
+    fail "Auth-network secret file must be root:root 0444 inside the 0700 directory so non-root container user app can read it read-only (found ${file_meta}): ${file_path}"
 }
 
 use_vps_proxy_overlay() {

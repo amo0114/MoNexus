@@ -118,11 +118,14 @@ describe('registry & public API', () => {
       expect(summary.contentHash).toMatch(/^[0-9a-f]{64}$/)
       expect(summary.version).toBe(summary.slug === 'privacy' ? '1.1' : '1.0')
     }
-    // 历史隐私政策 v1.0 必须继续可查询且与 v1.1 哈希不同，保障既有同意记录可审计。
+    // 历史隐私政策 v1.0 必须继续可查询、原文哈希不可漂移且与 v1.1 哈希不同，保障既有同意记录可审计。
     const privacyV1 = resolveLegalDocument('privacy', '1.0')
     const privacyV11 = resolveLegalDocument('privacy', '1.1')
     expect(privacyV1).not.toBeNull()
     expect(privacyV11).not.toBeNull()
+    expect(privacyV1!.contentHash).toBe(
+      '75ce5f00520a10cfa706b0280f725dff884e33ccf1a8b618195fc318e9ba034e',
+    )
     expect(privacyV1!.contentHash).not.toBe(privacyV11!.contentHash)
   })
 

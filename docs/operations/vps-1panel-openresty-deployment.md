@@ -651,26 +651,51 @@ SPA 入口 `/` 的 `cache-control: no-cache` 目前出现两次：bundled Nginx 
 > 先通过 `install-compose-production-deploy.sh` 将 `/usr/local/sbin/monexus-compose-deploy` 更新至包含 `docker-compose.auth-network.yml` 支持的版本。
 
 ```bash
-# 1. 创建 root-only 0700 目录（非 root 宿主机账号无法穿越读取）
+# 1. 创建 root:root 0700 目录（非 root 宿主机账号无法穿越读取）
 sudo install -d -m 0700 -o root -g root /opt/monexus-auth-network/secrets
 
-# 2. 在生产机本机生成独立 32 字节密钥（切勿复用 JWT_SECRET/MFA_ENCRYPTION_KEY/ABUSE_HASH_KEY）
-#    目录为 0700、文件为 0444（与 /opt/monexus-monitoring/secrets 相同模式），
+# 2. 首次初始化时在生产机本机生成独立 32 字节密钥（切勿复用 JWT_SECRET/MFA_ENCRYPTION_KEY/ABUSE_HASH_KEY）
+#    严格拒绝覆盖已有密钥文件，防止同版本号覆盖导致历史未过期快照无法解密。
+#    目录必须为 root:root 0700、文件必须为 root:root 0444（与 /opt/monexus-monitoring/secrets 同模式），
 #    以便容器内非 root 的 app 用户以只读方式读取该挂载文件。
+if sudo test -e /opt/monexus-auth-network/secrets/monexus_auth_network_key_v1; then
+  echo 'Refusing to overwrite existing monexus_auth_network_key_v1; rotate via JSON keyring instead.' >&2
+  exit 1
+fi
 umask 077
-openssl rand -hex 32 | sudo tee /opt/monexus-auth-network/secrets/monexus_auth_network_key_v1 >/dev/null
+sudo sh -c 'set -o noclobber; openssl rand -hex 32 > /opt/monexus-auth-network/secrets/monexus_auth_network_key_v1'
 sudo chown root:root /opt/monexus-auth-network/secrets/monexus_auth_network_key_v1
 sudo chmod 0444 /opt/monexus-auth-network/secrets/monexus_auth_network_key_v1
 
-# 3. 可选：完成下方 Cloudflare 与 OpenResty 配置后，再启用可信边缘地理/ASN 开关
+# 3. 可选：必须先完成下方 13.2 Cloudflare 覆盖规则与 13.3 OpenResty 防伪造配置并验证后，
+#    再启用可信边缘地理/ASN 开关；未完成前切勿创建该文件。
 printf 'true\n' | sudo tee /opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo >/dev/null
 sudo chown root:root /opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo
 sudo chmod 0444 /opt/monexus-auth-network/secrets/monexus_auth_network_trusted_edge_geo
 ```
 
-### 13.2 1Panel OpenResty 可信地理头转发配置（防绕过 Cloudflare 伪造）
+**密钥轮换说明**：需要轮换密钥时，切勿直接用新随机串覆盖原始单密钥，而应将 `/opt/monexus-auth-network/secrets/monexus_auth_network_key_v1` 原子替换为 JSON keyring 格式（`{"activeKeyVersion":2,"keys":{"1":"<旧64位hex>","2":"<新64位hex>"}}`，保持 `root:root 0444`），并保留旧版本密钥至少 30 天直至对应历史快照全部过期清理。
 
-1. 在 OpenResty 的 `http {}` 层配置（如 1Panel OpenResty 主配置或 `conf.d/monexus-cf-geo.conf`）中，基于与 `set_real_ip_from` 相同的官方 [Cloudflare IP ranges](https://www.cloudflare.com/ips/) 定义 `$monexus_from_cf` 与映射（关键是使用 `$realip_remote_addr` 判断真实 TCP 对端是否属于 Cloudflare）：
+### 13.2 Cloudflare 前置配置（强制覆盖可信地理与 ASN 请求头）
+
+> 安全边界：Cloudflare 默认会透传客户端自带的非保留请求头（且 Managed Transform 不会自动注入 ASN）。**在完成本节全部配置并验证生效前，禁止启用 `monexus_auth_network_trusted_edge_geo`（或必须将 13.3 中 OpenResty 的 `$monexus_geo_asn` 映射保持为 `""`）**，否则客户端伪造的 `X-Visitor-ASN` 会经由 Cloudflare 透传并被后端错误标记为 `trusted_edge`。
+
+在承载实际回源流量的 Cloudflare Zone（若使用 SaaS Custom Hostname，则在承接该自定义主机名的目标 Zone 上配置）完成以下检查与规则：
+
+1. **Network 基础开关**：
+   - `Pseudo IPv4` = **`Off`**（避免伪造/改写 IPv6 访客的 IPv4 地址）；
+   - `IP Geolocation` = **`On`**；
+   - `IPv6 Compatibility` = **`On`**。
+2. **Managed Transforms（托管转换）**：
+   - 开启 **`Add visitor location headers`**，使 Cloudflare 在边缘强制覆写 `cf-ipcountry`、`cf-region`、`cf-ipcity`。
+3. **Request Header Modification Transform Rule（动态覆盖 ASN 头）**：
+   - 匹配条件：`http.host eq "<your-public-hostname>"`（例如 `http.host eq "monexus.example.com"`）；
+   - 动作：**`Set dynamic`**，请求头名称 **`X-Visitor-ASN`**（Cloudflare 保留 `x-cf-` 前缀不允许自定义写入），值表达式 **`to_string(ip.src.asnum)`**；
+   - 该规则使用 `Set dynamic` 强制覆盖同名客户端来头，确保只有 Cloudflare 边缘计算出的真实来源 ASN 能到达源站 OpenResty。
+
+### 13.3 1Panel OpenResty 可信地理头转发配置（防绕过 Cloudflare 伪造）
+
+1. 在 OpenResty 的 `http {}` 层配置（如 1Panel OpenResty 主配置或 `conf.d/00-monexus-cf-geo.conf`）中，基于与 `set_real_ip_from` 相同的官方 [Cloudflare IP ranges](https://www.cloudflare.com/ips/) 定义 `$monexus_from_cf` 与映射（关键是使用 `$realip_remote_addr` 判断真实 TCP 对端是否属于 Cloudflare；若尚未配置 13.2 第 3 步的 `X-Visitor-ASN` 覆盖规则，必须将 `$monexus_geo_asn` 的 `1` 分支也设为 `""`）：
 
 ```nginx
 geo $realip_remote_addr $monexus_from_cf {
