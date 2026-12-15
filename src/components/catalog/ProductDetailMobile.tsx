@@ -89,11 +89,10 @@ export default function ProductDetailMobile({
   const money = (value: number) => `${value.toLocaleString()} 积分`
 
   // Display the same estimate for the selected offer in both surfaces. The modal uses a fresh server quote.
-  const pointSummary = pointSplit && (pointSplit.checkinPointsUsed > 0 || shortfall > 0) ? (
+  const pointSummary = pointSplit ? (
     <div className="pm-point-summary" role="status">
       <span>
-        {pointSplit.checkinPointsUsed > 0 && `预计抵 ${pointSplit.checkinPointsUsed.toLocaleString('zh-CN')} 纽粒，`}
-        需 {pointSplit.generalPointsUsed.toLocaleString('zh-CN')} 通用积分
+        预计抵 {pointSplit.checkinPointsUsed.toLocaleString('zh-CN')} 纽粒，需 {pointSplit.generalPointsUsed.toLocaleString('zh-CN')} 通用积分
       </span>
       {shortfall > 0 && <strong>还差 {shortfall.toLocaleString('zh-CN')} 通用积分</strong>}
     </div>

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import '@testing-library/jest-dom/vitest'
 import { MemoryRouter } from 'react-router-dom'
+import { computeCheckoutPointSplit } from '../../lib/pointBuckets'
 import ProductDetailMobile from './ProductDetailMobile'
 import ProductDetailDesktop from './ProductDetailDesktop'
 import type { ProductDetail as Product } from '../../types/product'
@@ -78,6 +79,34 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     // Change button displayed since offers.length > 1
     const changeBtn = screen.getByRole('button', { name: '更换套餐' })
     expect(changeBtn).toBeInTheDocument()
+  })
+
+  it.each([
+    { checkinBalance: 0, checkinCapBps: 2000, generalBalance: 50 },
+    { checkinBalance: 100, checkinCapBps: 0, generalBalance: 35 },
+    { checkinBalance: 100, checkinCapBps: 199, generalBalance: 50 },
+  ])('labels a zero deduction as an estimate in both mobile surfaces: %o', (balances) => {
+    const product = createProductWithOffers(2)
+    const offer = product.offers![0]
+    const split = computeCheckoutPointSplit({ price: offer.price, ...balances })
+    render(
+      <MemoryRouter>
+        <ProductDetailMobile
+          product={product} activeOffer={offer} selectedOfferId={offer.id}
+          gallery={null} share={null} reviews={null} template={null}
+          onSelectOffer={vi.fn()} onRedeem={vi.fn()} redeemLabel={split.sufficient ? '立即兑换' : '余额不足，去充值'}
+          purchaseDisabled={false} stockLabel="20" stockTitle="库存"
+          pointSplit={split} shortfall={split.generalShortfall}
+        />
+      </MemoryRouter>,
+    )
+    const bar = screen.getByTestId('mobile-buy-bar')
+    fireEvent.click(screen.getByRole('button', { name: '更换套餐' }))
+    for (const surface of [bar, screen.getByRole('dialog')]) {
+      expect(surface).toHaveTextContent('预计抵 0 纽粒，需 50 通用积分')
+      if (balances.generalBalance < 50) expect(surface).toHaveTextContent('还差 15 通用积分')
+      else expect(surface).not.toHaveTextContent('还差')
+    }
   })
 
   it('hides change button when product has only 1 offer', () => {
