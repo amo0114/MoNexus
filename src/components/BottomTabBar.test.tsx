@@ -7,6 +7,7 @@ import { useAuthStore } from '../stores/authStore'
 
 afterEach(() => {
   useAuthStore.setState(useAuthStore.getInitialState())
+  useAppStore.setState(useAppStore.getInitialState())
   vi.useRealTimers()
   vi.unstubAllGlobals()
 })
@@ -80,6 +81,68 @@ it.each([
 
   await act(async () => { await router.navigate(-1) })
   expect(router.state.location.pathname + router.state.location.search).toBe(from)
+  if (from.startsWith('/orders')) {
+    expect(screen.getByRole('tab', { selected: true })).toHaveAccessibleName('订单')
+    return
+  }
   expect(screen.queryByRole('tab', { selected: true })).not.toBeInTheDocument()
   expect(screen.getByTestId('bottom-tab-bar').querySelector('.liquid-droplet-indicator')).toBeNull()
+})
+
+const buyer = { id: 1, role: 'user', email: 'buyer@example.test', status: '正常', points: 0, merchant: null } as const
+
+it('places order attention on the buyer order tab, preserves the points sheet and leaves ranking off-tab', () => {
+  useAuthStore.setState({ user: buyer, isLoggedIn: true })
+  useAppStore.setState({ orderAttentionCount: 120 })
+  const router = createMemoryRouter([{ path: '*', element: <BottomTabBar /> }], { initialEntries: ['/leaderboard'] })
+  render(<RouterProvider router={router} />)
+  const tabs = screen.getAllByRole('tab')
+  expect(tabs.map(tab => tab.textContent?.replace('99+', ''))).toEqual(['首页', '订单', '积分', '我的'])
+  expect(screen.queryByRole('tab', { selected: true })).not.toBeInTheDocument()
+  expect(screen.queryByTestId('tab-bar-leaderboard')).not.toBeInTheDocument()
+  const orderTab = screen.getByTestId('tab-bar-orders')
+  expect(orderTab).toHaveAccessibleName('订单，有 99+ 个进行中的订单')
+  expect(orderTab).toHaveTextContent('99+')
+  expect(screen.getByTestId('tab-bar-profile')).toHaveAccessibleName('我的')
+  expect(screen.queryByTestId('tab-profile-order-badge')).not.toBeInTheDocument()
+  fireEvent.click(orderTab)
+  expect(router.state.location.pathname).toBe('/orders')
+  expect(orderTab).toHaveAttribute('aria-selected', 'true')
+  act(() => useAppStore.setState({ orderAttentionCount: 0 }))
+  expect(orderTab).toHaveAccessibleName('订单')
+  expect(screen.queryByTestId('tab-orders-badge')).not.toBeInTheDocument()
+  fireEvent.click(screen.getByTestId('tab-bar-points'))
+  expect(router.state.location.pathname).toBe('/profile')
+  expect(useAppStore.getState().pointsHistoryOpen).toBe(true)
+})
+
+it('leaves an order deep link intact on repeat tap and does not highlight unknown subroutes', async () => {
+  useAuthStore.setState({ user: buyer, isLoggedIn: true })
+  const router = createMemoryRouter([{ path: '*', element: <BottomTabBar /> }], { initialEntries: ['/orders/?focus=42'] })
+  render(<RouterProvider router={router} />)
+  const tab = screen.getByTestId('tab-bar-orders')
+  expect(tab).toHaveAttribute('aria-selected', 'true')
+  const before = router.state.location
+  fireEvent.click(tab)
+  expect(router.state.location).toEqual(before)
+  await act(async () => { await router.navigate('/orders/unknown') })
+  expect(screen.queryByRole('tab', { selected: true })).not.toBeInTheDocument()
+})
+
+it.each(['merchant', 'admin'] as const)('retains the %s dock and profile attention badge', (role) => {
+  useAuthStore.setState({
+    user: { ...buyer, role, merchantCapabilities: role === 'merchant' ? ['history.read'] : [] },
+    isLoggedIn: true,
+  })
+  useAppStore.setState({ orderAttentionCount: 3 })
+  render(<MemoryRouter><BottomTabBar /></MemoryRouter>)
+  expect(screen.queryByTestId('tab-bar-orders')).not.toBeInTheDocument()
+  expect(screen.getByTestId('tab-profile-order-badge')).toHaveTextContent('3')
+  const labels = screen.getAllByRole('tab').map(tab => tab.textContent?.replace('3', ''))
+  expect(labels).toEqual(role === 'merchant' ? ['首页', '商家', '数据', '我的'] : ['首页', '管理', '排行', '我的'])
+})
+
+it('keeps the guest dock limited to Home and Login', () => {
+  render(<MemoryRouter><BottomTabBar /></MemoryRouter>)
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['首页', '登录'])
 })

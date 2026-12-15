@@ -214,7 +214,7 @@ test.describe('积分排行榜页', () => {
 test.describe('移动端 @375px', () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true })
 
-  test('底部页签「排行」直达；吸底条完整避让 Tab Bar', async ({ page }) => {
+  test('买家从侧栏打开「积分排行榜」；吸底条完整避让 Tab Bar', async ({ page }) => {
     await loginAs(page, SEED_ACCOUNTS.user)
     await mockLeaderboard(page, {
       total: payload('total', rows(10), { me: { rank: 57, points: 80 } }),
@@ -223,7 +223,8 @@ test.describe('移动端 @375px', () => {
       content: '*, *::before, *::after { animation: none !important; transition: none !important; }',
     })
 
-    await page.getByTestId('tab-bar-leaderboard').click()
+    await page.getByRole('button', { name: '打开导航菜单' }).click()
+    await page.getByRole('dialog').getByRole('button', { name: '积分排行榜' }).click()
     await expect(page).toHaveURL(/\/leaderboard$/)
     await expect(page.getByTestId('leaderboard-podium')).toBeVisible()
 

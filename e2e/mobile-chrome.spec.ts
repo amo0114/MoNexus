@@ -197,9 +197,17 @@ async function mockBuyerChrome(page: Page, buyer = TEST_USER) {
   }, { user: buyer, accessToken: createMockAccessToken(buyer) })
 }
 
-test('mobile dock opens My Profile from orders and Home from a non-tab route', async ({ page }) => {
+test('mobile dock reaches buyer orders, preserves the deep link on Back, and returns Home', async ({ page }) => {
   await mockBuyerChrome(page)
+  await page.goto('/')
+  const ordersTab = page.getByTestId('tab-bar-orders')
+  await ordersTab.tap()
+  await expect(page).toHaveURL(/\/orders$/)
+  await expect(page.getByTestId('orders-page')).toBeVisible()
   await page.goto('/orders?tab=active')
+  await expect(ordersTab).toHaveAttribute('aria-selected', 'true')
+  await ordersTab.tap()
+  await expect(page).toHaveURL(/\/orders\?tab=active$/)
   await expect(page.getByTestId('orders-page')).toBeVisible()
   await page.getByTestId('tab-bar-profile').tap()
   await expect(page).toHaveURL(/\/profile$/)
