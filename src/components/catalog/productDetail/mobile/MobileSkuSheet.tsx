@@ -1,4 +1,4 @@
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import type { ProductDetail as Product } from '../../../../types/product'
 import { offerPeriodSubtitle } from '../../../../utils/offerPeriodDisplay'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../../ui/Dialog'
@@ -24,6 +24,7 @@ interface MobileSkuSheetProps {
   price: number
   money: (value: number) => string
   shortfall: number
+  pointSummary: ReactNode
 
   redeemLabel: string
   purchaseDisabled: boolean
@@ -53,6 +54,7 @@ export default function MobileSkuSheet({
   price,
   money,
   shortfall,
+  pointSummary,
   redeemLabel,
   purchaseDisabled,
   instantClose = false,
@@ -116,11 +118,12 @@ export default function MobileSkuSheet({
           })}
         </div>
 
+        {pointSummary}
         <div className="pm-sku-sheet-footer">
           <div className="pm-sku-sheet-footer-price">
             <span>兑换需要</span>
             <strong>{money(price)}</strong>
-            {shortfall > 0 && (
+            {!pointSummary && shortfall > 0 && (
               <small className="pm-sku-sheet-shortfall">还差 {shortfall} 积分</small>
             )}
           </div>

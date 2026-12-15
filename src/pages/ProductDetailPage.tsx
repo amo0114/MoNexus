@@ -535,6 +535,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
     checkout.openPurchase(sessionKey)
   }
 
+  const showMobileEstimate = isLoggedIn && !pendingIntent && !activeOrderSuccess && !isSoldOut
   const purchaseDisabled = isLoggedIn && isSoldOut && !pendingIntent
   const redeemLabel = pendingIntent ? '确认上次兑换结果' : !isLoggedIn
     ? '登录后兑换'
@@ -701,7 +702,10 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
           purchaseDisabled={purchaseDisabled}
           stockLabel={stockLabel}
           stockTitle={stockTitle}
-          shortfall={shortfall}
+          shortfall={showMobileEstimate ? shortfall : 0}
+          pointSplit={showMobileEstimate
+            && user?.generalPoints != null && user.checkinPoints != null && user.checkinDeductMaxBps != null
+            ? pointSplit : undefined}
         />
       ) : (
         <ProductDetailTablet
