@@ -8,7 +8,8 @@ import {
   isAuthRefreshUncertainError,
   notifyAuthRefreshUncertain,
 } from './auth/pendingAuthRefresh'
-import { getAuthSessionContext, matchesAuthSessionContext } from './auth/sessionContext'
+import { getAuthSessionContext, getAuthSessionScopeKey, matchesAuthSessionContext } from './auth/sessionContext'
+import { warmHistoryContext } from './api/browsingHistory'
 import Layout from './components/Layout'
 import Toast from './components/Toast'
 import ScrollToTop from './components/ScrollToTop'
@@ -31,6 +32,7 @@ const InviteRedirectPage = lazyRoute(() => import('./pages/InviteRedirectPage'))
 const ProductDetailPage = lazyRoute(() => import('./pages/ProductDetailPage'))
 const ShopPage = lazyRoute(() => import('./pages/ShopPage'))
 const ProfilePage = lazyRoute(() => import('./pages/ProfilePage'))
+const BrowsingHistoryPage = lazyRoute(() => import('./pages/BrowsingHistoryPage'))
 const LeaderboardPage = lazyRoute(() => import('./pages/LeaderboardPage'))
 const AdminPage = lazyRoute(() => import('./pages/AdminPage'))
 const MerchantApplyPage = lazyRoute(() => import('./pages/MerchantApplyPage'))
@@ -62,6 +64,14 @@ function SessionShell() {
   const userId = useAuthStore((s) => s.user?.id ?? null)
   const setUser = useAuthStore((s) => s.setUser)
   const logout = useAuthStore((s) => s.logout)
+  const historyEnabled = useAppStore((s) => s.registry?.capabilities?.browsingHistory === true)
+
+  useEffect(() => {
+    if (!historyEnabled || !isLoggedIn) return
+    const state = useAuthStore.getState()
+    const key = getAuthSessionScopeKey(state)
+    if (key && state.user?.role !== 'admin') void warmHistoryContext(key)
+  }, [historyEnabled, isLoggedIn, authEpoch, userId])
 
   useEffect(() => {
     if (!isLoggedIn) return
@@ -191,6 +201,7 @@ export default function App() {
 
             <Route element={<RequireAuth />}>
               <Route path="/profile" element={<ProfilePage />} />
+              <Route path="/profile/browsing-history" element={<BrowsingHistoryPage />} />
               <Route path="/recharge" element={<RechargePage />} />
               <Route path="/orders" element={<OrdersPage />} />
               <Route path="/notifications" element={<NotificationsPage />} />

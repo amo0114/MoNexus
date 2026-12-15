@@ -498,6 +498,13 @@ const envSchema = z.object({
   CACHE_PRODUCT_LIST_VERSION_COALESCE_MS: z.coerce.number().int().min(0).default(10_000),
   CACHE_MAX_VALUE_BYTES: z.coerce.number().int().positive().default(524_288),
 
+  // --- Private account browsing history, with a separate durable Redis Stream.
+  HISTORY_MODE: z.preprocess(v => v === '' ? undefined : v, z.enum(['off', 'read-only', 'queued']).default('off')),
+  HISTORY_TOKEN_KEY: optionalStringEnvSchema.refine(v => !v || /^[0-9a-fA-F]{64}$/.test(v), 'must be 32 bytes in hex'),
+  HISTORY_QUEUE_URL: optionalUrlEnvSchema.refine(v => !v || /^rediss?:\/\//.test(v), 'must use redis:// or rediss://'),
+  HISTORY_QUEUE_PREFIX: z.string().regex(/^[a-zA-Z0-9:_-]{4,72}$/).default('monexus:history'),
+  HISTORY_QUEUE_MAX_ENTRIES: integerEnvSchema(100, 20000, 5000),
+
   // --- Portable, application-level backup/import. Files live only while an
   // administrator explicitly exports or imports a bundle.
   PORTABLE_BACKUP_WORK_DIR: z.string().min(1).default('/tmp/monexus-portable-backups'),
@@ -652,6 +659,18 @@ if (!parsed.success) {
 
 const env = parsed.data
 const mfaEncryptionKey = parseMfaEncryptionKey(env.MFA_ENCRYPTION_KEY)
+const historyKey = env.HISTORY_TOKEN_KEY ? Buffer.from(env.HISTORY_TOKEN_KEY, 'hex') : undefined
+const historyCacheEndpoint = (value: string) => {
+  const url = new URL(value)
+  return url.hostname.toLowerCase() + ':' + (url.port || '6379')
+}
+if (env.HISTORY_MODE !== 'off' && (!historyKey ||
+  hmacKeyReusesOtherSecret(historyKey, env.JWT_SECRET, mfaEncryptionKey, parseAbuseHashKey(env.ABUSE_HASH_KEY)) ||
+  (env.HISTORY_MODE === 'queued' && !env.HISTORY_QUEUE_URL) ||
+  (env.REDIS_ENABLED && env.HISTORY_QUEUE_URL && historyCacheEndpoint(env.HISTORY_QUEUE_URL) === historyCacheEndpoint(env.REDIS_URL)))) {
+  console.error('[Config] History requires an independent 32-byte token key and a separate Redis instance when a queue is configured')
+  process.exit(1)
+}
 const abuseHashKey = parseAbuseHashKey(env.ABUSE_HASH_KEY)
 const altchaHmacKey = parseAltchaHmacKey(env.ALTCHA_HMAC_KEY)
 const turnstileAllowedHostnames = parseTurnstileAllowedHostnames(env.TURNSTILE_ALLOWED_HOSTNAMES)
@@ -1264,6 +1283,13 @@ export const config = {
   cacheCategoryRegistry: env.CACHE_CATEGORY_REGISTRY,
   cacheProductListVersionCoalesceMs: env.CACHE_PRODUCT_LIST_VERSION_COALESCE_MS,
   cacheMaxValueBytes: env.CACHE_MAX_VALUE_BYTES,
+  browsingHistory: {
+    mode: env.HISTORY_MODE,
+    tokenKey: env.HISTORY_TOKEN_KEY,
+    queueUrl: env.HISTORY_QUEUE_URL,
+    queuePrefix: env.HISTORY_QUEUE_PREFIX,
+    queueMaxEntries: env.HISTORY_QUEUE_MAX_ENTRIES,
+  },
   portableBackupWorkDir: env.PORTABLE_BACKUP_WORK_DIR,
   portableBackupMaxBytes: env.PORTABLE_BACKUP_MAX_BYTES,
   portableRestoreBootstrapToken: env.PORTABLE_RESTORE_BOOTSTRAP_TOKEN,

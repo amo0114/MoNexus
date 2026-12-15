@@ -18,6 +18,7 @@ import { requestLogger } from './middlewares/requestLogger.js'
 import { errorHandler } from './middlewares/errorHandler.js'
 import healthRoutes from './modules/health/routes.js'
 import { authRoutes } from './modules/auth/routes.js'
+import { historyIpLimit, historyPath, historyRoutes, noStoreHistory, rejectWhenHistoryOff } from './modules/browsingHistory/routes.js'
 import { productRoutes } from './modules/products/routes.js'
 import { shareLinkRoutes } from './modules/products/shareLinkRoutes.js'
 import { pointRoutes } from './modules/points/routes.js'
@@ -151,6 +152,11 @@ app.use((req, res, next) => {
   next()
 })
 
+// Keep optional history traffic out of the generic commerce API limits.
+app.use(
+  historyPath, noStoreHistory, rejectWhenHistoryOff, historyIpLimit, express.json({ limit: '2kb' }),
+  metricsMiddleware, optionalFulfillmentHandler('runtimeContext'), historyRoutes,
+)
 app.use(express.json({ limit: '1mb' }))
 app.use(metricsMiddleware)
 

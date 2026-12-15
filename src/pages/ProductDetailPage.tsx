@@ -18,6 +18,7 @@ import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { computeCheckoutPointSplit } from '../lib/pointBuckets'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { useRecordBrowsingHistory } from '../hooks/useBrowsingHistory'
 import { usePageView } from '../hooks/usePageView'
 import { useProductFavorite } from '../hooks/useProductFavorite'
 import { useProductRecommendations } from '../hooks/useProductRecommendations'
@@ -99,6 +100,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
   const user = useAuthStore((s) => s.user)
+  const historyEnabled = useAppStore(s => s.registry?.capabilities?.browsingHistory === true)
   const userPoints = user?.points ?? 0
   const isMobileViewport = useIsMobileViewport()
   const isDesktopViewport = useIsDesktopViewport()
@@ -122,6 +124,8 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   )
 
   usePageView(`/product/${id}`, !loading && !loginRequired && product?.id === Number(id))
+  useRecordBrowsingHistory(!loading && !loginRequired && loadOutcome === 'ready' ? productId : undefined,
+    currentOrderSessionKey, historyEnabled && isLoggedIn && user?.role !== 'admin')
 
   // Bumped on every detail load (route change, return to the same product, reload), so async
   // work started during one page visit (post-purchase refresh) never overwrites a later visit.

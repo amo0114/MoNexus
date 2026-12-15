@@ -13,6 +13,7 @@ import {
   CheckCircle2,
   AlertCircle,
   ChevronRight,
+  History,
 } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
@@ -36,6 +37,7 @@ import CheckinCard from '../components/checkin/CheckinCard'
 import PushToggle from '../components/PushToggle'
 import { disablePush, isPushSupported } from '../lib/webPush'
 import { useCheckin } from '../hooks/useCheckin'
+import { useBrowsingHistoryEntry } from '../hooks/useBrowsingHistory'
 import { AuthSessionChangedError, getAuthSessionContext, getAuthSessionScopeKey, matchesAuthSessionContext } from '../auth/sessionContext'
 import UserAvatar from '../components/ui/UserAvatar'
 import { ExperienceProgressBar } from '../components/profile/ExperienceProgressBar'
@@ -58,6 +60,8 @@ export default function ProfilePage() {
   const user = useAuthStore((s) => s.user)
   const logout = useAuthStore((s) => s.logout)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const historyEnabled = useAppStore(s => s.registry?.capabilities?.browsingHistory === true)
+  const browsingHistoryVisible = useBrowsingHistoryEntry(currentSessionKey, historyEnabled && user?.role !== 'admin')
   const showToast = useAppStore((s) => s.showToast)
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
 
@@ -526,6 +530,17 @@ export default function ProfilePage() {
         </div>
 
       </div>
+
+      {browsingHistoryVisible && (
+        <Link to="/profile/browsing-history" data-testid="profile-browsing-history-entry"
+          className="flex min-h-14 w-full max-w-md items-center gap-3 rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-2.5 hover:border-[var(--color-primary)]">
+          <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-[var(--color-primary-tint)] text-[var(--color-primary)]">
+            <History size={18} aria-hidden="true" />
+          </span>
+          <span className="min-w-0 flex-1 text-sm font-semibold">最近浏览</span>
+          <ChevronRight className="text-[var(--color-text-muted)]" size={16} aria-hidden="true" />
+        </Link>
+      )}
 
       <CheckinCard state={checkinState} />
 

@@ -3518,6 +3518,15 @@
               "$ref": "#/components/schemas/RegistryLabel"
             }
           },
+          "capabilities": {
+            "type": "object",
+            "description": "当前访问视角下的前端功能开关；不会暴露 Redis、凭据或用户数据。",
+            "properties": {
+              "notifications": { "type": "boolean" },
+              "notificationRealtime": { "type": "boolean" },
+              "browsingHistory": { "type": "boolean", "description": "仅登录且功能启用时为 true。" }
+            }
+          },
           "pagination": {
             "type": "object",
             "required": [
@@ -12946,6 +12955,383 @@
     }
   },
   "paths": {
+    "/api/me/browsing-history/context": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "签发当前账号的浏览历史上下文（不提前写记录）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
+          },
+          "200": {
+            "description": "私有上下文",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "context",
+                    "generation",
+                    "writesEnabled"
+                  ],
+                  "properties": {
+                    "context": {
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 220,
+                      "pattern": "^[0-9A-Za-z._-]+$"
+                    },
+                    "generation": {
+                      "type": "string",
+                      "pattern": "^\\d+$"
+                    },
+                    "writesEnabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/browsing-history": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "读取当前账号近期可见商品卡，游标不透明且与账号与删除版本绑定",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
+          },
+          "200": {
+            "description": "浏览记录页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "context",
+                    "generation",
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "context": {
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 220,
+                      "pattern": "^[0-9A-Za-z._-]+$"
+                    },
+                    "generation": {
+                      "type": "string",
+                      "pattern": "^\\d+$"
+                    },
+                    "items": {
+                      "type": "array",
+                      "maxItems": 12,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "product",
+                          "lastViewedAt"
+                        ],
+                        "properties": {
+                          "product": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "id",
+                              "name",
+                              "price",
+                              "imageUrl",
+                              "hasPriceRange",
+                              "availability"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "price": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "imageUrl": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "hasPriceRange": {
+                                "type": "boolean"
+                              },
+                              "availability": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "status"
+                                ],
+                                "properties": {
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "available",
+                                      "unavailable",
+                                      "unknown"
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "lastViewedAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    },
+                    "nextCursor": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12,
+              "default": 12
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "maxLength": 220
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "尽力接收已显示的商品，不以响应区分商品是否存在或可见",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
+          },
+          "202": {
+            "description": "已入持久队列或在去重窗口内合并；不表示数据库已提交"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "productId",
+                  "context"
+                ],
+                "properties": {
+                  "productId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "context": {
+                    "type": "string",
+                    "minLength": 20,
+                    "maxLength": 220,
+                    "pattern": "^[0-9A-Za-z._-]+$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "删除一条最近浏览；不提供 productId 则清空。两者均使旧消息失效",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
+          },
+          "200": {
+            "description": "提交后的新上下文",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "context",
+                    "generation"
+                  ],
+                  "properties": {
+                    "context": {
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 220,
+                      "pattern": "^[0-9A-Za-z._-]+$"
+                    },
+                    "generation": {
+                      "type": "string",
+                      "pattern": "^\\d+$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "context"
+                ],
+                "properties": {
+                  "productId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "context": {
+                    "type": "string",
+                    "minLength": 20,
+                    "maxLength": 220,
+                    "pattern": "^[0-9A-Za-z._-]+$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "tags": [

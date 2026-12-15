@@ -114,3 +114,35 @@ groups:
           routing: governance-p1
         annotations:
           summary: "Leased cron {{ $labels.job }} has not succeeded for three intervals; inspect its logs and lease row."
+  - name: monexus-browsing-history
+    rules:
+      - alert: MoNexusHistoryEnqueueDegraded
+        expr: sum(increase(monexus_history_enqueue_total{outcome=~"unavailable|full"}[5m])) >= 10
+        for: 2m
+        labels: { severity: P2 }
+        annotations:
+          summary: "Browsing history admissions rejected; check isolated Redis and history queue backlog."
+      - alert: MoNexusHistoryDeliveryDelayed
+        expr: max(monexus_history_queue_oldest_seconds) > 30 and max(monexus_history_queue_entries) > 0
+        for: 1m
+        labels: { severity: P2 }
+        annotations:
+          summary: "Oldest browsing history event is delayed. Verify worker, persistence and PostgreSQL."
+      - alert: MoNexusHistoryTerminalEvents
+        expr: sum(increase(monexus_history_consume_total{outcome=~"invalid|expired"}[10m])) > 0
+        for: 1m
+        labels: { severity: P2 }
+        annotations:
+          summary: "Browsing history worker dropped invalid or expired messages; inspect aggregate metrics, do not replay."
+      - alert: MoNexusHistoryRedisUnavailable
+        expr: sum(increase(monexus_history_consume_total{outcome="queue_unavailable"}[5m])) >= 10
+        for: 2m
+        labels: { severity: P2 }
+        annotations:
+          summary: "Browsing history consumer cannot reach a verified dedicated Redis instance."
+      - alert: MoNexusHistoryWorkerAbsent
+        expr: (max(monexus_history_worker_expected) == 1) and (absent(monexus_history_worker_last_success_timestamp_seconds) or (time() - max(monexus_history_worker_last_success_timestamp_seconds)) > 120)
+        for: 2m
+        labels: { severity: P2 }
+        annotations:
+          summary: "Browsing history worker is expected by configuration but no healthy worker heartbeat was observed; check worker replicas and dedicated Redis."
