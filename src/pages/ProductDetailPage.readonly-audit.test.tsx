@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import ProductDetailPage from './ProductDetailPage'
@@ -148,6 +149,50 @@ describe('ProductDetailPage — Multi-offer Read-only Audit Fixes', () => {
     await waitFor(() => {
       expect(screen.getByTestId('login-page')).toBeInTheDocument()
     })
+  })
+
+  it('shares the current mobile estimate between the bar and sheet and preserves the selected offer on recharge', async () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      matches: query === MOBILE_MEDIA_QUERY, media: query, onchange: null,
+      addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(),
+      removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+    }))
+    useAuthStore.setState({ user: {
+      ...useAuthStore.getState().user!, points: 1300, generalPoints: 700, checkinPoints: 600, checkinDeductMaxBps: 2500,
+    } })
+    const product = {
+      id: 20, name: '双余额商品', type: '账号', price: 1000, stock: 10, stockMode: 'limited',
+      offers: [
+        { id: 201, name: '月卡', price: 1000, stock: 10, stockMode: 'limited', status: 'active' },
+        { id: 202, name: '年卡', price: 3000, stock: 10, stockMode: 'limited', status: 'active' },
+      ],
+    }
+    apiGet.mockImplementation(async (url: string) => {
+      if (url === '/products/20') return { data: product }
+      if (url === '/product-templates') return { data: { templates: [] } }
+      return { data: { items: [], total: 0, page: 1, pageSize: 20 } }
+    })
+    render(
+      <MemoryRouter initialEntries={['/product/20']}>
+        <Routes>
+          <Route path="/product/:id" element={<ProductDetailPage />} />
+          <Route path="/recharge" element={<RechargeDestination />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    const bar = await screen.findByTestId('mobile-buy-bar')
+    expect(bar).toHaveTextContent('预计抵 250 纽粒，需 750 通用积分')
+    expect(bar).toHaveTextContent('还差 50 通用积分')
+    fireEvent.click(screen.getByRole('button', { name: '更换套餐' }))
+    const sheet = screen.getByRole('dialog')
+    expect(sheet).toHaveTextContent('预计抵 250 纽粒，需 750 通用积分')
+    fireEvent.click(screen.getByTestId('mobile-sku-sheet-option-202'))
+    for (const target of [sheet, bar]) {
+      expect(target).toHaveTextContent('预计抵 600 纽粒，需 2,400 通用积分')
+      expect(target).toHaveTextContent('还差 1,700 通用积分')
+    }
+    fireEvent.click(screen.getByRole('button', { name: '余额不足，去充值' }))
+    expect(await screen.findByTestId('recharge-page')).toHaveTextContent('/product/20?offerId=202')
   })
 
   it('Issue 4: guides user to /recharge when points are insufficient', async () => {

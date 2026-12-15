@@ -699,6 +699,7 @@ it('renders dual-bucket checkout split, toggles useCheckinPoints, and shows gene
   expect(screen.getByTestId('preview-bucket-split')).toHaveTextContent('使用纽粒抵扣（签到获得，最高抵 20%）')
   expect(screen.getByTestId('preview-checkin-used')).toHaveTextContent('−20')
   expect(screen.getByTestId('preview-general-used')).toHaveTextContent('80')
+  expect(screen.queryByTestId('balance-after')).not.toBeInTheDocument()
   expect(screen.getByTestId('insufficient-notice')).toHaveTextContent('还差 30 通用积分')
   expect(screen.getByTestId('insufficient-notice')).toHaveTextContent('纽粒抵扣')
   expect(screen.getByRole('button', { name: '确认支付' })).toBeDisabled()
@@ -710,6 +711,7 @@ it('renders dual-bucket checkout split, toggles useCheckinPoints, and shows gene
   expect(await screen.findByTestId('preview-checkin-used')).toHaveTextContent('0')
   expect(screen.getByTestId('preview-general-used')).toHaveTextContent('100')
   expect(screen.getByTestId('insufficient-notice')).toHaveTextContent('还差 50 通用积分')
+  expect(screen.queryByTestId('balance-after')).not.toBeInTheDocument()
 })
 
 it('exposes exact numeric before/after testids for both general points and NexuDot when sufficient', async () => {
@@ -734,4 +736,51 @@ it('exposes exact numeric before/after testids for both general points and NexuD
   expect(screen.getByTestId('checkin-balance-before')).toHaveTextContent('50')
   expect(screen.getByTestId('general-balance-after')).toHaveTextContent('120')
   expect(screen.getByTestId('checkin-balance-after')).toHaveTextContent('30')
+})
+
+it('hides the impossible remainder when disabling NexuDot and restores the exact hold balances on re-quote', async () => {
+  getCheckoutPreview.mockReset().mockImplementation(async (_product, _offer, query) => {
+    const enabled = query?.useCheckinPoints !== 'false'
+    return preview({
+      price: 1000, chargeType: 'hold', deliveryMode: 'manual_service',
+      balanceBefore: 1450, balanceAfter: 450,
+      generalBalanceBefore: 850, checkinBalanceBefore: 600,
+      generalBalanceAfter: enabled ? 50 : -150, checkinBalanceAfter: enabled ? 400 : 600,
+      checkinCapBps: 2000, maxCheckinDeductible: 200, useCheckinPoints: enabled,
+      generalPointsUsed: enabled ? 800 : 1000, checkinPointsUsed: enabled ? 200 : 0,
+      generalShortfall: enabled ? 0 : 150, sufficient: enabled,
+    })
+  })
+  const confirm = vi.fn()
+  render(<PurchaseModal productId={42} onClose={vi.fn()} onConfirm={confirm} />)
+  fireEvent.click(await screen.findByTestId('toggle-use-checkin-points'))
+  expect(await screen.findByTestId('insufficient-notice')).toHaveTextContent('还差 150 通用积分')
+  expect(screen.queryByTestId('balance-after')).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: '确认支付' })).toBeDisabled()
+  fireEvent.click(screen.getByTestId('toggle-use-checkin-points'))
+  expect(await screen.findByTestId('balance-after')).toHaveTextContent('冻结后可用余额')
+  expect(screen.getByTestId('general-balance-after')).toHaveTextContent(/^50$/)
+  expect(screen.getByTestId('checkin-balance-after')).toHaveTextContent(/^400$/)
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('uses the quoted general shortfall and limits the optional deduction to the available balance', async () => {
+  getCheckoutPreview.mockReset().mockResolvedValue(preview({
+    price: 100, balanceBefore: 58, balanceAfter: -42, sufficient: false,
+    generalBalanceBefore: 50, checkinBalanceBefore: 8, checkinCapBps: 3000,
+    maxCheckinDeductible: 30, checkinPointsUsed: 0, generalPointsUsed: 100,
+    generalShortfall: 50, useCheckinPoints: false,
+  }))
+  render(<PurchaseModal productId={42} onClose={vi.fn()} onConfirm={vi.fn()} />)
+  expect(await screen.findByTestId('insufficient-notice')).toHaveTextContent('还差 50 通用积分')
+  expect(screen.getByTestId('preview-bucket-split')).toHaveTextContent('最多 8')
+  expect(screen.queryByTestId('balance-after')).not.toBeInTheDocument()
+})
+
+it('shows only the legacy gap when an old single-balance quote is insufficient', async () => {
+  getCheckoutPreview.mockReset().mockResolvedValue(preview({ balanceBefore: 50, balanceAfter: -50, sufficient: false }))
+  render(<PurchaseModal productId={42} onClose={vi.fn()} onConfirm={vi.fn()} />)
+  expect(await screen.findByTestId('insufficient-notice')).toHaveTextContent('还差 50 积分')
+  expect(screen.queryByTestId('balance-after')).not.toBeInTheDocument()
+  expect(screen.queryByTestId('preview-bucket-split')).not.toBeInTheDocument()
 })
