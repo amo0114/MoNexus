@@ -320,6 +320,7 @@ export default function PurchaseModal({
   }
 
   const isHold = preview?.chargeType === 'hold'
+  const availableDeduction = Math.min(preview?.maxCheckinDeductible ?? 0, preview?.checkinBalanceBefore ?? 0)
   const missingRequired =
     preview?.purchaseForm?.some(f => f.required && !(answers[f.key] ?? '').trim()) ?? false
   const missingVerification = (preview?.requiresVerification ?? false) && verifyPassword === ''
@@ -452,8 +453,8 @@ export default function PurchaseModal({
             )}
             {preview.checkinCapBps !== undefined && (
               <div className="mt-2.5 pt-2.5 border-t border-[var(--color-border)] border-dashed space-y-1.5 text-xs" data-testid="preview-bucket-split">
-                {(preview.checkinBalanceBefore ?? 0) > 0 && (preview.maxCheckinDeductible ?? 0) > 0 && (
-                  <label className="flex items-center justify-between gap-2 cursor-pointer text-[var(--color-text)]">
+                {availableDeduction > 0 && (
+                  <label className="flex max-md:min-h-11 items-center justify-between gap-2 cursor-pointer text-[var(--color-text)]">
                     <span className="inline-flex items-center gap-1.5">
                       <input
                         type="checkbox"
@@ -468,7 +469,7 @@ export default function PurchaseModal({
                       <span>使用纽粒抵扣（签到获得，最高抵 {formatCapBpsPercent(preview.checkinCapBps)}）</span>
                     </span>
                     <span className="font-semibold text-[var(--color-primary)] tabular-nums shrink-0">
-                      最多 {preview.maxCheckinDeductible}
+                      最多 {availableDeduction}
                     </span>
                   </label>
                 )}
@@ -481,31 +482,33 @@ export default function PurchaseModal({
                   </span>
                 </div>
                 <div className="flex justify-between items-center">
-                  <span className="text-[var(--color-text-muted)]">{isHold ? '通用积分冻结' : '通用积分实付'}</span>
+                  <span className="text-[var(--color-text-muted)]">{isHold ? '需冻结通用积分' : '需支付通用积分'}</span>
                   <span className="font-semibold text-[var(--color-text)] tabular-nums" data-testid="preview-general-used">
                     {preview.generalPointsUsed ?? preview.price}
                   </span>
                 </div>
               </div>
             )}
-            <div className="flex justify-between items-center text-sm mt-2" data-testid="balance-after">
-              <span className="text-[var(--color-text-muted)]">{isHold ? '冻结后可用余额' : '支付后可用余额'}</span>
-              {preview.generalBalanceAfter !== undefined && preview.checkinBalanceAfter !== undefined && preview.sufficient ? (
-                <span className="text-xs font-medium text-[var(--color-text)] tabular-nums inline-flex items-center gap-1.5">
-                  <span>
-                    通用积分 <strong data-testid="general-balance-after">{preview.generalBalanceAfter.toLocaleString('zh-CN')}</strong>
+            {preview.sufficient && (
+              <div className="flex justify-between items-center flex-wrap gap-1 text-sm mt-2" data-testid="balance-after">
+                <span className="text-[var(--color-text-muted)]">{isHold ? '冻结后可用余额' : '支付后可用余额'}</span>
+                {preview.generalBalanceAfter !== undefined && preview.checkinBalanceAfter !== undefined ? (
+                  <span className="text-xs font-medium text-[var(--color-text)] tabular-nums inline-flex flex-wrap items-center gap-1.5">
+                    <span>
+                      通用积分 <strong data-testid="general-balance-after">{preview.generalBalanceAfter.toLocaleString('zh-CN')}</strong>
+                    </span>
+                    <span aria-hidden="true">·</span>
+                    <span>
+                      纽粒 <strong data-testid="checkin-balance-after">{preview.checkinBalanceAfter.toLocaleString('zh-CN')}</strong>
+                    </span>
                   </span>
-                  <span aria-hidden="true">·</span>
-                  <span>
-                    纽粒 <strong data-testid="checkin-balance-after">{preview.checkinBalanceAfter.toLocaleString('zh-CN')}</strong>
+                ) : (
+                  <span className="text-[var(--color-text)]">
+                    <AnimatedNumber value={preview.balanceAfter} />
                   </span>
-                </span>
-              ) : (
-                <span className={preview.sufficient ? 'text-[var(--color-text)]' : 'text-[var(--color-danger-text)] font-medium'}>
-                  <AnimatedNumber value={preview.balanceAfter} />
-                </span>
-              )}
-            </div>
+                )}
+              </div>
+            )}
             {isHold && (
               <p className="text-xs text-[var(--color-text-muted)] mt-3 pt-3 border-t border-[var(--color-border)] border-dashed" data-testid="hold-explain">
                 下单时先冻结积分；外部开通确认成功后转为支付扣款，人工服务在确认完成后扣款。失败或退款按订单结果返还，冻结与扣款不会重复扣减可用余额。
@@ -523,9 +526,12 @@ export default function PurchaseModal({
             )}
             {!preview.sufficient && (
               <p className="text-xs text-[var(--color-danger-text)] mt-2" data-testid="insufficient-notice">
-                {preview.generalShortfall != null && preview.generalShortfall > 0 && preview.balanceBefore >= preview.price
-                  ? `通用积分不足，还差 ${preview.generalShortfall} 通用积分（本单最多可用 ${preview.maxCheckinDeductible ?? 0} 纽粒抵扣）。`
-                  : `积分不足，还差 ${preview.generalShortfall ?? (preview.price - preview.balanceBefore)} 积分。`}
+                {preview.generalShortfall != null && preview.generalShortfall > 0
+                  ? `还差 ${preview.generalShortfall.toLocaleString('zh-CN')} 通用积分。`
+                  : `积分不足，还差 ${preview.price - preview.balanceBefore} 积分。`}
+                {preview.useCheckinPoints === false && availableDeduction > 0
+                  ? '可重新启用纽粒抵扣。'
+                  : (preview.checkinPointsUsed ?? 0) > 0 && `已计入 ${preview.checkinPointsUsed} 纽粒抵扣。`}
               </p>
             )}
           </div>

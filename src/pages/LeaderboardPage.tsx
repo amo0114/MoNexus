@@ -167,7 +167,7 @@ export default function LeaderboardPage() {
       ? gap.label
       : `${gap.label}还差 ${fmtPoints(gap.points)} 分`
 
-  return (
+  const content = (
     <div className="fade-in max-w-3xl lg:max-w-none mx-auto">
       <header>
         <div className="flex items-center gap-3 flex-wrap">
@@ -264,8 +264,7 @@ export default function LeaderboardPage() {
             />
           </div>
         ) : (
-          /* .fade-in 会留下 transform，吸底浮条（position: fixed）必须待在它之外。
-             桌面密度方案（第三版）：hero 行 = 颁奖台(3) + 「本期战况」统计卡(2)
+          /* 桌面密度方案（第三版）：hero 行 = 颁奖台(3) + 「本期战况」统计卡(2)
              等高并排——两侧都不长，天然无留白；列表回归全宽单列（名次连续），
              每行以「距榜首」比例条把横向空间转成信息。 */
           <div className="fade-in space-y-4 lg:space-y-6">
@@ -291,7 +290,13 @@ export default function LeaderboardPage() {
           </div>
         )}
       </div>
+    </div>
+  )
 
+  // .fade-in 结束后仍保留 transform；固定浮条必须与动画容器同级，避免随列表滚动。
+  return (
+    <>
+      {content}
       {!loading && !failed && data && data.top.length > 0 && (
         <>
           {/* 让最后一行能滚过吸底条（Layout 只预留了 Tab Bar 的高度）；
@@ -300,6 +305,6 @@ export default function LeaderboardPage() {
           <MyRankBar me={data.me} hidden={meOnScreen} gapText={gapText} />
         </>
       )}
-    </div>
+    </>
   )
 }

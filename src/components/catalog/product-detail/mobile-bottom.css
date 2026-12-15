@@ -54,6 +54,37 @@
     padding: 7px max(10px, env(safe-area-inset-right)) calc(7px + var(--safe-bottom, 0px))
       max(10px, env(safe-area-inset-left));
   }
+  .pm-detail.pm-with-point-summary {
+    padding-bottom: 44px;
+  }
+  .pm-bottom-bar-flow[data-has-estimate] {
+    flex-wrap: wrap;
+  }
+  .pm-bottom-bar-flow[data-has-estimate] > .pm-bottom-buy {
+    min-width: 84px;
+  }
+  .pm-bottom-estimate {
+    flex: 0 0 100%;
+  }
+  .pm-point-summary {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 2px 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    color: var(--color-text-muted);
+  }
+  .pm-point-summary strong {
+    color: var(--color-warning-text);
+  }
+  .pm-sku-drawer .pm-point-summary {
+    margin-top: 12px;
+  }
+  .pm-sku-drawer .pm-point-summary + .pm-sku-sheet-footer {
+    margin-top: 8px;
+  }
   .pm-bottom-actions {
     display: flex;
     align-items: center;
@@ -120,7 +151,7 @@
     background: transparent;
     border: none;
     min-width: 44px;
-    min-height: 28px;
+    min-height: 40px;
     padding: 4px 5px;
     margin: -3px -2px -3px 0;
     border-radius: 6px;

@@ -132,7 +132,7 @@ test('browser Back removes the open search island and backdrop on the destinatio
   await expect(brand).not.toBeFocused()
 })
 
-test('mobile chrome morphs into an island and keeps banners attached', async ({ page }) => {
+async function mockBuyerChrome(page: Page, buyer = TEST_USER) {
   // This is a chrome test, not an authentication/API test. Keep it isolated
   // from the shared local API rate limiter while exercising the real Profile
   // actions that call showToast.
@@ -143,7 +143,8 @@ test('mobile chrome morphs into an island and keeps banners attached', async ({ 
     if (!pathname.startsWith('/api/')) return route.fallback()
     const method = route.request().method()
 
-    if (pathname === '/api/auth/me') return route.fulfill({ json: TEST_USER })
+    if (pathname === '/api/auth/me') return route.fulfill({ json: buyer })
+    if (pathname === '/api/products') return route.fulfill({ json: { items: [], nextCursor: null, hasMore: false } })
     if (pathname === '/api/announcements') return route.fulfill({ json: [] })
     if (pathname === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
     if (pathname === '/api/notifications') {
@@ -193,7 +194,72 @@ test('mobile chrome morphs into an island and keeps banners attached', async ({ 
       state: { user, accessToken, isLoggedIn: true },
       version: 0,
     }))
-  }, { user: TEST_USER, accessToken: createMockAccessToken(TEST_USER) })
+  }, { user: buyer, accessToken: createMockAccessToken(buyer) })
+}
+
+test('mobile dock reaches buyer orders, preserves the deep link on Back, and returns Home', async ({ page }) => {
+  await mockBuyerChrome(page)
+  await page.goto('/')
+  const ordersTab = page.getByTestId('tab-bar-orders')
+  await ordersTab.tap()
+  await expect(page).toHaveURL(/\/orders$/)
+  await expect(page.getByTestId('orders-page')).toBeVisible()
+  await page.goto('/orders?tab=active')
+  await expect(ordersTab).toHaveAttribute('aria-selected', 'true')
+  await ordersTab.tap()
+  await expect(page).toHaveURL(/\/orders\?tab=active$/)
+  await expect(page.getByTestId('orders-page')).toBeVisible()
+  await page.getByTestId('tab-bar-profile').tap()
+  await expect(page).toHaveURL(/\/profile$/)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/orders\?tab=active$/)
+  await expect(page.getByTestId('orders-page')).toBeVisible()
+  await page.getByTestId('bottom-tab-bar').getByRole('tab', { name: '首页' }).tap()
+  await expect(page).toHaveURL(/\/$/)
+})
+
+for (const [height, top, bottom] of [[780, 0, 0], [844, 44, 34]]) {
+  test('recharge preset receives the tap above the mobile dock at ' + height + 'px', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const buyer = { ...TEST_USER, generalPoints: 700, checkinPoints: 580, checkinDeductMaxBps: 2000 }
+    await mockBuyerChrome(page, buyer)
+    await page.route(/\/api\/recharge\/config\?currency=CNY$/, route => route.fulfill({ json: {
+      currency: 'CNY', mode: 'sandbox', pricePolicyId: '1', pricePolicyCode: 'test',
+      minAmountMinor: '100', maxAmountMinor: '99900', amountStepMinor: '100',
+      dailyLimitMinor: '99900', monthlyLimitMinor: '999900',
+      dailyRemainingMinor: '99900', monthlyRemainingMinor: '999900',
+      suggestedAmounts: [1000, 3000, 5000, 10000].map((amount, i) => ({ amountMinor: String(amount), sortOrder: i + 1 })),
+      providers: [{ provider: 'simulator', paymentMethods: [{
+        paymentMethod: 'card', actionTypes: ['none'], supportsBuyerApprovalCapture: false,
+        minimumAmountMinor: '100', maximumAmountMinor: '99900',
+      }] }],
+    } }))
+    const checkout = '/recharge?returnTo=%2Fproduct%2F1%3FofferId%3D12'
+    await page.goto(checkout)
+    await page.evaluate(([top, bottom]) => {
+      document.documentElement.style.setProperty('--safe-top', top + 'px')
+      document.documentElement.style.setProperty('--safe-bottom', bottom + 'px')
+    }, [top, bottom])
+
+    const preset = page.getByTestId('recharge-suggested-10000')
+    await expect(preset).toBeEnabled()
+    await expect(preset).toBeInViewport({ ratio: 0.99 })
+    // Locator.tap() auto-scrolls and can mask an overlapping fixed element.
+    const box = (await preset.boundingBox())!
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    await expect(page.getByTestId('recharge-amount-custom')).toHaveValue('100.00')
+    await expect(page).toHaveURL(checkout)
+
+    const dock = page.getByTestId('bottom-tab-bar')
+    await dock.getByRole('tab', { name: '首页' }).tap()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(dock).toHaveCSS('position', 'fixed')
+  })
+}
+
+test('mobile chrome morphs into an island and keeps banners attached', async ({ page }) => {
+  await mockBuyerChrome(page)
   await page.goto('/profile')
 
   const navbar = page.getByTestId('app-navbar')
@@ -326,4 +392,47 @@ test('mobile admin has a direct leaderboard tab', async ({ page }) => {
   await expect(tab).toBeVisible()
   await expect(tab).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByTestId('bottom-tab-bar').getByRole('tab')).toHaveCount(4)
+})
+
+test('mobile leaderboard keeps my rank above the dock through animated entrance and scrolling', async ({ page }) => {
+  // Leave animations enabled: a transformed ancestor makes a fixed child scroll with the list.
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await mockBuyerChrome(page)
+  await page.route((url) => url.pathname === '/api/leaderboard', (route) => route.fulfill({ json: {
+    scope: 'total', periodKey: 'ALL', periodLabel: '全部', dataThrough: null, updatedAt: null,
+    top: Array.from({ length: 24 }, (_, i) => ({
+      rank: i + 1, displayName: `选手${i + 1}`, points: 1000 - i, isMe: false,
+      avatarUrl: '/assets/avatars/three-kingdoms/v2.3/wei-cao-cao.webp',
+    })),
+    me: { rank: 57, points: 80 },
+  } }))
+  await page.goto('/leaderboard')
+  const rank = page.getByTestId('leaderboard-me')
+  const dock = page.getByTestId('bottom-tab-bar')
+  const bottomGap = () => rank.evaluate((el) => window.innerHeight - el.getBoundingClientRect().bottom)
+  const expectRankVisible = async () => {
+    await expect(rank).not.toHaveAttribute('data-hidden', 'true')
+    await expect(rank).not.toHaveAttribute('aria-hidden', 'true')
+    await expect(rank).toHaveCSS('opacity', '1')
+    await expect(rank).toBeInViewport({ ratio: 0.99 })
+  }
+  await expectRankVisible()
+  const initialGap = await bottomGap()
+  const dockGap = await dock.evaluate((el) => window.innerHeight - el.getBoundingClientRect().top)
+  expect(initialGap).toBeGreaterThanOrEqual(dockGap - 1)
+
+  await page.evaluate(() => window.scrollTo(0, 260))
+  await expect(dock).toHaveAttribute('data-hidden', 'true')
+  await expect.poll(bottomGap).toBeLessThan(20)
+  await expectRankVisible()
+  await page.evaluate(() => window.scrollTo(0, 520))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
+  await expect.poll(bottomGap).toBeLessThan(20)
+  await expectRankVisible()
+
+  // Keep a non-zero scroll offset: returning to the page top would miss a misplaced anchor.
+  await page.evaluate(() => window.scrollTo(0, 320))
+  await expect(dock).not.toHaveAttribute('data-hidden', 'true')
+  await expect.poll(bottomGap).toBeCloseTo(initialGap, 0)
+  await expectRankVisible()
 })

@@ -11,6 +11,8 @@ import {
   isMerchantCenterRoute,
   isMerchantDashboardRoute,
   isProductDetailRoute,
+  isProfileRoute,
+  isRechargeRoute,
 } from '../../utils/routeMatch'
 
 afterEach(() => {
@@ -139,6 +141,12 @@ describe('routeMatch helpers', () => {
     expect(isProductDetailRoute('/pr%6Fduct/42')).toBe(true)
     expect(isProductDetailRoute('/product/42/extra')).toBe(false)
     expect(isProductDetailRoute('/products/42')).toBe(false)
+
+    expect(isRechargeRoute('/recharge/')).toBe(true)
+    expect(isRechargeRoute('/rechar%67e')).toBe(true)
+    expect(isRechargeRoute('/recharge/unknown')).toBe(false)
+    expect(isProfileRoute('/profile/')).toBe(true)
+    expect(isProfileRoute('/orders')).toBe(false)
 
     expect(isAdminRoute('/admin')).toBe(true)
     expect(isAdminRoute('/admin/products/new')).toBe(true)

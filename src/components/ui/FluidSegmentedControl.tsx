@@ -233,7 +233,7 @@ export function FluidSegmentedControl<T extends string | number = string>({
       } ${className}`}
     >
       {/* 物理流体水滴滑块：Snappy 弹性平移 + 微幅流体拉伸 + 严格轨道内无溢出回弹 */}
-      {pillGeometry.ready && (
+      {currentIndex >= 0 && pillGeometry.ready && (
         <span
           aria-hidden="true"
           className={`absolute left-0 top-0 rounded-full pointer-events-none z-0 liquid-droplet-indicator ${
