@@ -1,6 +1,7 @@
 import { useRef, useState, type ComponentProps } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
+import type { CheckoutPointSplit } from '../../lib/pointBuckets'
 import type ProductDetailDesktop from './ProductDetailDesktop'
 import { useAppStore } from '../../stores/appStore'
 import StarRating from '../ui/StarRating'
@@ -17,6 +18,7 @@ import { readAvailabilityStatus } from '../../utils/publicAvailability'
 import './ProductDetailMobile.css'
 
 type Props = ComponentProps<typeof ProductDetailDesktop> & {
+  pointSplit?: Pick<CheckoutPointSplit, 'generalPointsUsed' | 'checkinPointsUsed'>
   onViewRecentOrder?: () => void
 }
 const sections = [
@@ -43,6 +45,7 @@ export default function ProductDetailMobile({
   stockLabel,
   stockTitle,
   shortfall = 0,
+  pointSplit,
   onViewRecentOrder,
 }: Props) {
   const navigate = useNavigate()
@@ -84,6 +87,16 @@ export default function ProductDetailMobile({
   const primaryTitle = merchantObj?.title || (merchantObj ? '商家服务' : '平台自营')
   const merchant = merchantName
   const money = (value: number) => `${value.toLocaleString()} 积分`
+
+  // Display the same estimate for the selected offer in both surfaces. The modal uses a fresh server quote.
+  const pointSummary = pointSplit ? (
+    <div className="pm-point-summary" role="status">
+      <span>
+        预计抵 {pointSplit.checkinPointsUsed.toLocaleString('zh-CN')} 纽粒，需 {pointSplit.generalPointsUsed.toLocaleString('zh-CN')} 通用积分
+      </span>
+      {shortfall > 0 && <strong>还差 {shortfall.toLocaleString('zh-CN')} 通用积分</strong>}
+    </div>
+  ) : null
 
   function goToSection(key: Section) {
     if (key === section) {
@@ -176,7 +189,7 @@ export default function ProductDetailMobile({
   }
 
   return (
-    <div className="pm-detail" data-testid="product-mobile" ref={rootRef}>
+    <div className={pointSummary ? 'pm-detail pm-with-point-summary' : 'pm-detail'} data-testid="product-mobile" ref={rootRef}>
       <section className="pm-opening">
         <div className="pm-gallery" data-has-video={product.promoVideo ? 'true' : undefined}>
           {gallery}
@@ -318,6 +331,7 @@ export default function ProductDetailMobile({
         offers={offers}
         activeOffer={activeOffer}
         shortfall={shortfall}
+        pointSummary={pointSummary}
         price={price}
         money={money}
         redeemLabel={redeemLabel}
@@ -356,6 +370,7 @@ export default function ProductDetailMobile({
         price={price}
         money={money}
         shortfall={shortfall}
+        pointSummary={pointSummary}
         redeemLabel={redeemLabel}
         purchaseDisabled={purchaseDisabled}
         onConfirm={() => {

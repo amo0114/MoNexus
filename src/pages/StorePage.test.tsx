@@ -12,6 +12,7 @@ import type { AuthUser } from '../types/merchant'
 import { beginPendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
+import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 import { clearStorePageCache, getStorePageCache } from './storePageCache'
 import StorePage from './StorePage'
 
@@ -314,7 +315,7 @@ describe('StorePage list options', () => {
     fireEvent.click(screen.getByTestId('store-sort-select'))
     fireEvent.click(screen.getByRole('option', { name: '积分从低到高' }))
 
-    // Single-row mobile filter toolbar contract: chips live in the horizontal scroller,
+    // On tablet/desktop chips keep the existing horizontal strip (contents on wide screens),
     // while StoreSortMenu stays pinned outside so its dropdown menu is never clipped.
     const chipsContainer = screen.getByTestId('storefront-filter-chips')
     const sortTrigger = screen.getByTestId('store-sort-select')
@@ -546,5 +547,66 @@ describe('StorePage error states and retry', () => {
     fireEvent.click(screen.getByTestId('store-load-more'))
     await screen.findByTestId('store-product-card-202', {}, { timeout: 3000 })
     expect(screen.queryByTestId('store-load-more-error')).not.toBeInTheDocument()
+  })
+})
+
+describe('StorePage mobile quick filters', () => {
+  beforeEach(() => {
+    vi.spyOn(window, 'matchMedia').mockImplementation(query => ({
+      media: query, matches: query === MOBILE_MEDIA_QUERY, onchange: null,
+      addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(),
+      removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+    }))
+    mockListByAudience()
+  })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('keeps stock, affordability and sorting directly accessible while combining and resetting secondary options', async () => {
+    loginMemberForTest()
+    useAppStore.setState({ storeQuery: '会员' })
+    render(<MemoryRouter><StorePage /></MemoryRouter>)
+    const toolbar = await screen.findByTestId('storefront-filter-toolbar')
+    const params = () => apiGet.mock.calls.filter(([url]) => url === '/products').at(-1)?.[1]?.params
+    expect(Array.from(toolbar.querySelectorAll('button'), btn => btn.textContent)).toEqual(['有货', '可兑', '筛选', '排序'])
+    expect(screen.queryByTestId('store-filter-seller-all')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('store-filter-instock'))
+    fireEvent.click(screen.getByTestId('store-filter-affordable'))
+    fireEvent.click(screen.getByTestId('store-sort-select'))
+    expect(screen.getAllByRole('option')).toHaveLength(5)
+    fireEvent.click(screen.getByRole('option', { name: '好评优先' }))
+    fireEvent.click(screen.getByTestId('store-filter-more'))
+    expect(screen.getByRole('dialog')).toHaveAccessibleName('筛选商品')
+    for (const key of ['all', 'platform', 'partner', 'merchant']) {
+      expect(screen.getByTestId('store-filter-seller-' + key)).toBeInTheDocument()
+    }
+    fireEvent.click(screen.getByTestId('store-filter-seller-platform'))
+    fireEvent.click(screen.getByTestId('store-filter-instant'))
+    fireEvent.click(screen.getByRole('button', { name: '完成' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await waitFor(() => expect(params()).toMatchObject({
+      q: '会员', sellerScope: 'platform', inStock: true, affordable: true, instant: true, sort: 'rating_desc',
+    }))
+    expect(screen.getByTestId('store-filter-more')).toHaveAccessibleName('筛选，已选 2 项')
+    fireEvent.click(screen.getByTestId('store-filter-more'))
+    fireEvent.click(screen.getByRole('button', { name: '重置工具栏筛选' }))
+    await waitFor(() => expect(params()).toMatchObject({ q: '会员' }))
+    await waitFor(() => {
+      for (const key of ['sellerScope', 'inStock', 'affordable', 'instant', 'sort']) {
+        expect(params()).not.toHaveProperty(key)
+      }
+    })
+    expect(screen.getByRole('textbox', { name: '搜索商品' })).toHaveValue('会员')
+  })
+
+  it('does not expose the balance filter to guests', async () => {
+    render(<MemoryRouter><StorePage /></MemoryRouter>)
+    await screen.findByTestId('store-filter-more')
+    expect(screen.queryByTestId('store-filter-affordable')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('store-filter-instock'))
+    await waitFor(() => {
+      const last = apiGet.mock.calls.filter(([url]) => url === '/products').at(-1)?.[1]?.params
+      expect(last).toMatchObject({ inStock: true })
+      expect(last).not.toHaveProperty('affordable')
+    })
   })
 })

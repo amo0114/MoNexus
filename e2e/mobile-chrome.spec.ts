@@ -393,3 +393,40 @@ test('mobile admin has a direct leaderboard tab', async ({ page }) => {
   await expect(tab).toHaveAttribute('aria-selected', 'true')
   await expect(page.getByTestId('bottom-tab-bar').getByRole('tab')).toHaveCount(4)
 })
+
+test('mobile leaderboard keeps my rank above the dock through animated entrance and scrolling', async ({ page }) => {
+  // Leave animations enabled: a transformed ancestor makes a fixed child scroll with the list.
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await mockBuyerChrome(page)
+  await page.route((url) => url.pathname === '/api/leaderboard', (route) => route.fulfill({ json: {
+    scope: 'total', periodKey: 'ALL', periodLabel: '全部', dataThrough: null, updatedAt: null,
+    top: Array.from({ length: 24 }, (_, i) => ({
+      rank: i + 1, displayName: `选手${i + 1}`, points: 1000 - i, isMe: false,
+      avatarUrl: '/assets/avatars/three-kingdoms/v2.3/wei-cao-cao.webp',
+    })),
+    me: { rank: 57, points: 80 },
+  } }))
+  await page.goto('/leaderboard')
+  const rank = page.getByTestId('leaderboard-me')
+  const dock = page.getByTestId('bottom-tab-bar')
+  const bottomGap = () => rank.evaluate((el) => window.innerHeight - el.getBoundingClientRect().bottom)
+  await expect(rank).toBeInViewport({ ratio: 0.99 })
+  const initialGap = await bottomGap()
+  const dockGap = await dock.evaluate((el) => window.innerHeight - el.getBoundingClientRect().top)
+  expect(initialGap).toBeGreaterThanOrEqual(dockGap - 1)
+
+  await page.evaluate(() => window.scrollTo(0, 260))
+  await expect(dock).toHaveAttribute('data-hidden', 'true')
+  await expect.poll(bottomGap).toBeLessThan(20)
+  await expect(rank).toBeInViewport({ ratio: 0.99 })
+  await page.evaluate(() => window.scrollTo(0, 520))
+  await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
+  await expect.poll(bottomGap).toBeLessThan(20)
+  await expect(rank).toBeInViewport({ ratio: 0.99 })
+
+  // Keep a non-zero scroll offset: returning to the page top would miss a misplaced anchor.
+  await page.evaluate(() => window.scrollTo(0, 320))
+  await expect(dock).not.toHaveAttribute('data-hidden', 'true')
+  await expect.poll(bottomGap).toBeCloseTo(initialGap, 0)
+  await expect(rank).toBeInViewport({ ratio: 0.99 })
+})

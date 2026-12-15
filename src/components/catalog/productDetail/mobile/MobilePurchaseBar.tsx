@@ -1,4 +1,4 @@
-import type { Ref } from 'react'
+import type { ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronRight, Headphones } from 'lucide-react'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
@@ -17,6 +17,7 @@ interface MobilePurchaseBarProps {
   offers: Offer[]
   activeOffer?: Offer
   shortfall: number
+  pointSummary: ReactNode
   price: number
   money: (value: number) => string
 
@@ -43,6 +44,7 @@ export default function MobilePurchaseBar({
   offers,
   activeOffer,
   shortfall,
+  pointSummary,
   price,
   money,
   redeemLabel,
@@ -53,8 +55,15 @@ export default function MobilePurchaseBar({
   onChangeOffer,
   changeOfferRef,
 }: MobilePurchaseBarProps) {
+  const actionLabel = onViewRecentOrder ? '查看本次订单' : redeemLabel
+  const showTopUp = !onViewRecentOrder && pointSummary != null && shortfall > 0
   return createPortal(
-    <div className="pm-bottom-bar pm-bottom-bar-flow" data-testid="mobile-buy-bar">
+    <div className="pm-bottom-bar pm-bottom-bar-flow" data-testid="mobile-buy-bar" data-has-estimate={pointSummary ? true : undefined}>
+      {pointSummary && (
+        <div className="pm-bottom-estimate" data-testid={shortfall > 0 ? 'product-points-shortfall' : undefined}>
+          {pointSummary}
+        </div>
+      )}
       <div className="pm-bottom-actions">
         <button
           type="button"
@@ -98,7 +107,7 @@ export default function MobilePurchaseBar({
           <span className="pm-bottom-price">
             <AnimatedCounter value={price} formatFn={(val) => money(val)} />
           </span>
-          {shortfall > 0 && (
+          {!pointSummary && shortfall > 0 && (
             <span className="pm-bottom-shortfall" role="status" data-testid="product-points-shortfall">
               {shortfallText(shortfall)}
             </span>
@@ -110,9 +119,10 @@ export default function MobilePurchaseBar({
         className="pm-bottom-buy"
         disabled={!onViewRecentOrder && purchaseDisabled}
         data-testid="mobile-buy-bar-cta"
+        aria-label={showTopUp ? actionLabel : undefined}
         onClick={onViewRecentOrder ?? onBuy}
       >
-        {onViewRecentOrder ? '查看本次订单' : redeemLabel}
+        {showTopUp ? '去充值' : actionLabel}
       </button>
     </div>,
     document.body,
