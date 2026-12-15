@@ -436,3 +436,86 @@ test('mobile leaderboard keeps my rank above the dock through animated entrance 
   await expect.poll(bottomGap).toBeCloseTo(initialGap, 0)
   await expectRankVisible()
 })
+
+for (const failure of ['missing-page', 'expired-cursor', 'changed-order'] as const) {
+  test('mobile restores the deep storefront anchor after ' + failure, async ({ page }) => {
+    const selected = 7_145
+    const ids = Array.from({ length: 240 }, (_, i) => 7_001 + i)
+    let returning = false
+    let blocked = true
+    let expired = false
+    const calls: Array<{ page: number; scope: string | null; stock: string | null; returning: boolean }> = []
+    const product = (id: number) => ({
+      id, name: '续逛样本 ' + id, type: '账号', price: 20, stock: 10, stockMode: 'limited',
+      status: 'active', visibility: 'public', offers: [{ id: id * 10, name: '月卡', price: 20, stock: 10, stockMode: 'limited', status: 'active' }],
+    })
+    await mockBuyerChrome(page)
+    await page.route((url) => /^\/api\/products\/\d+$/.test(url.pathname), (route) =>
+      route.fulfill({ json: product(selected) }))
+    await page.route((url) => url.pathname === '/api/products', async (route) => {
+      const params = new URL(route.request().url()).searchParams
+      const n = Number(params.get('cursor')?.split('-').at(-1) || '1')
+      calls.push({ page: n, scope: params.get('sellerScope'), stock: params.get('inStock'), returning })
+      if (returning && n === 3) {
+        if (failure === 'missing-page' && blocked) return route.abort('internetdisconnected')
+        if (failure === 'expired-cursor' && !expired) {
+          expired = true
+          return route.fulfill({ status: 409, json: { error: { code: 'PRODUCT_CURSOR_EXPIRED' } } })
+        }
+      }
+      const remaining = ids.filter((id) => id !== selected)
+      const items = returning && failure === 'changed-order'
+        ? [...remaining.slice(0, 64), selected, ...remaining.slice(64)]
+        : ids
+      return route.fulfill({ json: {
+        items: items.slice((n - 1) * 60, n * 60).map(product), nextCursor: n < 4 ? 'cursor-' + (n + 1) : null, hasMore: n < 4,
+      } })
+    })
+    await page.goto('/')
+    await page.getByTestId('store-filter-instock').tap()
+    await page.getByTestId('store-filter-more').tap()
+    await page.getByTestId('store-filter-seller-merchant').tap()
+    await page.getByRole('button', { name: '完成', exact: true }).tap()
+    await expect.poll(() => calls.at(-1)?.scope).toBe('merchant')
+    const card = (id: number) => page.getByTestId('store-product-card-' + id)
+    const grid = await card(7_001).evaluate((el) => {
+      const items = el.parentElement!.parentElement!
+      return {
+        top: items.parentElement!.getBoundingClientRect().top + scrollY,
+        row: items.children[2].getBoundingClientRect().top - items.children[0].getBoundingClientRect().top,
+      }
+    })
+    const goToCard = async (id: number) => {
+      await page.evaluate((top) => scrollTo({ top, behavior: 'instant' }), grid.top + Math.floor((id - 7_001) / 2) * grid.row - 220)
+    }
+    for (const next of [2, 3]) {
+      // Wait for content as well as the request before moving the scroll sentinel.
+      await page.waitForFunction((height) => document.documentElement.scrollHeight >= height, (next - 1) * 30 * grid.row)
+      await page.evaluate(() => scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }))
+      await expect.poll(() => calls.some((r) => r.scope === 'merchant' && r.stock === 'true' && r.page === next)).toBe(true)
+      await page.waitForFunction((height) => document.documentElement.scrollHeight >= height, next * 30 * grid.row)
+    }
+    await goToCard(selected)
+    await expect(card(selected)).toBeInViewport({ ratio: 0.5 })
+    await page.getByTestId('store-product-link-' + selected).tap()
+    await expect(page).toHaveURL(new RegExp('/product/' + selected))
+    await expect(page.getByTestId('mobile-buy-bar')).toBeVisible()
+    returning = true
+    await page.goBack({ waitUntil: 'commit' })
+    if (failure === 'missing-page') {
+      const retry = page.getByTestId('store-resume-retry')
+      await expect(retry).toBeInViewport()
+      blocked = false
+      await retry.tap()
+    }
+    await expect(card(selected)).toBeInViewport({ ratio: 0.5 })
+    await expect(page.getByTestId('store-filter-instock')).toHaveAttribute('aria-pressed', 'true')
+    const restoreCalls = calls.filter((r) => r.returning)
+    expect(restoreCalls.length).toBeGreaterThan(1)
+    expect(restoreCalls.every((r) => r.scope === 'merchant' && r.stock === 'true')).toBe(true)
+    if (failure === 'expired-cursor') {
+      expect(expired).toBe(true)
+      expect(restoreCalls.filter((r) => r.page === 1)).toHaveLength(2)
+    }
+  })
+}

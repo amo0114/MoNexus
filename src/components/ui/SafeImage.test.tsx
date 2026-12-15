@@ -71,3 +71,37 @@ describe('SafeImage themed preset cover resolution', () => {
     expect(screen.getByRole('img', { name: '自定义商品' }).tagName).toBe('DIV')
   })
 })
+
+describe('SafeImage mobile storefront preset thumbnails', () => {
+  const preset = '/assets/presets/v4/preset_recharge_card.webp'
+  const thumbnail = '/assets/preset-thumbnails/640/v4/preset_recharge_card.webp'
+
+  it('offers a local smaller candidate only when a storefront card opts in', () => {
+    const view = render(<SafeImage src={preset} alt="测试封面" />)
+    expect(screen.getByRole('img')).toHaveAttribute('src', preset)
+    expect(screen.getByRole('img')).not.toHaveAttribute('srcset')
+    view.rerender(<SafeImage src={preset} alt="测试封面" preferPresetThumbnail />)
+    expect(screen.getByRole('img')).toHaveAttribute('srcset', thumbnail + ' 640w, ' + preset + ' 960w')
+  })
+
+  it('falls back from a missing thumbnail to the original, then the existing placeholder', () => {
+    render(<SafeImage src={preset} alt="测试封面" preferPresetThumbnail />)
+    const image = screen.getByRole('img')
+    expect(image).toHaveAttribute('srcset')
+    Object.defineProperty(image, 'currentSrc', { configurable: true, value: new URL(thumbnail, document.baseURI).href })
+    fireEvent.error(image)
+    expect(image).toHaveAttribute('src', preset)
+    expect(image).not.toHaveAttribute('srcset')
+    fireEvent.error(image)
+    expect(screen.getByRole('img').tagName).toBe('DIV')
+  })
+
+  it.each(['/uploads/seller.webp', '/assets/presets/v3/preset_membership.webp', preset + '?variant=1', 'https://outside.test' + preset])(
+    'never derives a thumbnail URL from %s',
+    (src) => {
+      render(<SafeImage src={src} alt="保留原图" preferPresetThumbnail />)
+      expect(screen.getByRole('img')).toHaveAttribute('src', src)
+      expect(screen.getByRole('img')).not.toHaveAttribute('srcset')
+    },
+  )
+})
