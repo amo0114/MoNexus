@@ -3,6 +3,7 @@ import SafeImage from './SafeImage'
 
 type ProductImageProps = ImgHTMLAttributes<HTMLImageElement> & {
   'data-testid'?: string
+  preferPresetThumbnail?: boolean
 }
 
 type ProductMediaFit = 'cover' | 'contain'

@@ -77,6 +77,9 @@ const PAGE_SIZE = 60
 // more would hammer the same failing response, so a second 409 surfaces as an
 // ordinary load failure instead of an unbounded retry loop.
 const MAX_CURSOR_RECOVERY_ATTEMPTS = 1
+// Return navigation must not enumerate the whole catalogue looking for a removed card.
+const MAX_MOBILE_RESUME_APPENDS = 8
+const RESUME_HEADER_CLEARANCE = 80
 function isLiveEntitlementScope(scope: StoreSellerScope | undefined): boolean {
   return scope === 'partner' || scope === 'merchant'
 }
@@ -225,6 +228,8 @@ export default function StorePage() {
         ? Number(window.sessionStorage.getItem('monexus:restore-product-id')) || null
         : null),
   )
+  const restoreViewportTopRef = useRef(initialCacheRef.current?.anchorViewportTop ?? null)
+  const restoreAppendCountRef = useRef(0)
   const initialCachedQueryKey = initialCacheRef.current
     ? getProductQueryKey(
         initialCacheRef.current.category,
@@ -337,6 +342,8 @@ export default function StorePage() {
     candidatesSettledRef.current = false
     restoreScrollRef.current = null
     restoreProductIdRef.current = null
+    restoreViewportTopRef.current = null
+    restoreAppendCountRef.current = 0
     pendingLiveRestoreQueryKeyRef.current = null
     hydratedQueryKeyRef.current = null
     cursorQueryKeyRef.current = null
@@ -413,8 +420,13 @@ export default function StorePage() {
     composedRef.current = false
     hydratedQueryKeyRef.current = null
     cursorQueryKeyRef.current = null
-    restoreScrollRef.current = null
-    restoreProductIdRef.current = null
+    // A refreshed cursor changes the feed, not the mobile return target.
+    // The current query/identity guard still owns this recovery request.
+    if (window.innerWidth >= 768 || restoreProductIdRef.current === null) {
+      restoreScrollRef.current = null
+      restoreProductIdRef.current = null
+      restoreViewportTopRef.current = null
+    }
     // Candidates are audience/query scoped, not run scoped, so they are kept and
     // marked settled: page 1 must be able to compose immediately with whatever
     // already arrived, without waiting for another candidate round trip.
@@ -602,10 +614,9 @@ export default function StorePage() {
     }
   }, [identityKey, category, categoryCode, waitingForCategory, searchQuery, listFiltered, maybeComposePage1, reloadKey])
 
-  const saveStorePageCache = useCallback((scrollY = window.scrollY, lastProductId?: number | null) => {
+  const saveStorePageCache = useCallback((scrollY = window.scrollY, lastProductId?: number, anchorViewportTop?: number) => {
     const liveIdentity = currentStoreIdentity()
     if (liveIdentity !== feedIdentity || hydratedQueryKeyRef.current !== getProductQueryKey(category, searchQuery, effectiveListOptions, liveIdentity)) return
-    const prevCache = getStorePageCache<StorePageCache>()
     setStorePageCache({
       feedItems,
       seenIds: [...seenRef.current],
@@ -617,7 +628,8 @@ export default function StorePage() {
       scrollY,
       audience,
       identityKey: liveIdentity,
-      lastProductId: lastProductId !== undefined ? lastProductId : (prevCache?.lastProductId ?? null),
+      lastProductId: lastProductId ?? null,
+      anchorViewportTop: anchorViewportTop ?? null,
     })
   }, [category, audience, feedIdentity, feedItems, hasMore, nextCursor, searchQuery, effectiveListOptions])
 
@@ -679,6 +691,8 @@ export default function StorePage() {
     if (!preservingLiveRestore) {
       restoreScrollRef.current = null
       restoreProductIdRef.current = null
+      restoreViewportTopRef.current = null
+      restoreAppendCountRef.current = 0
       if (typeof window !== 'undefined') {
         window.sessionStorage.removeItem('monexus:restore-store-scroll')
         window.sessionStorage.removeItem('monexus:restore-product-id')
@@ -728,12 +742,16 @@ export default function StorePage() {
     if (loadingMoreRef.current || loadingMore || loading || !hasMore || !nextCursor) return
     if (cursorQueryKeyRef.current !== currentQueryKey) return
     if (!manual && failedCursorRef.current === nextCursor) return
+    if (isMobile && !manual && restoreProductIdRef.current !== null) {
+      if (restoreAppendCountRef.current >= MAX_MOBILE_RESUME_APPENDS) return
+      restoreAppendCountRef.current += 1
+    }
     failedCursorRef.current = null
     setAppendError(null)
     loadingMoreRef.current = true
     setLoadingMore(true)
     fetchProducts(nextCursor, true, currentQueryKey)
-  }, [category, effectiveListOptions, fetchProducts, hasMore, identityKey, loading, loadingMore, nextCursor, searchQuery])
+  }, [category, effectiveListOptions, fetchProducts, hasMore, identityKey, isMobile, loading, loadingMore, nextCursor, searchQuery])
 
   useEffect(() => {
     const target = loadMoreRef.current
@@ -874,7 +892,9 @@ export default function StorePage() {
   useLayoutEffect(() => {
     const targetScrollY = restoreScrollRef.current
     const targetProductId = restoreProductIdRef.current
-    if ((targetScrollY === null && targetProductId === null) || loading || feedItems.length === 0) return
+    const mobileAnchor = isMobile && targetProductId !== null
+    if ((targetScrollY === null && targetProductId === null) || loading || initialLoadError
+      || (feedItems.length === 0 && !mobileAnchor)) return
 
     let frame = 0
     let attempts = 0
@@ -883,33 +903,31 @@ export default function StorePage() {
     const restore = () => {
       if (cancelled) return
 
+      const targetIndex = targetProductId === null ? -1 : feedItems.findIndex((it) => it.productId === targetProductId)
       let calculatedTargetY = targetScrollY ?? 0
-      if (targetProductId != null && (targetScrollY == null || targetScrollY === 0)) {
-        const itemIndex = feedItems.findIndex((it) => it.productId === targetProductId)
-        if (itemIndex >= 0) {
-          const row = Math.floor(itemIndex / columnCount)
-          const gridOffset = gridRef.current ? gridRef.current.getBoundingClientRect().top + window.scrollY : 0
-          const estimatedTop = gridOffset + row * rowStride - 80
-          if (estimatedTop > 0) {
-            calculatedTargetY = Math.max(0, estimatedTop)
-          }
-        }
+      if (targetIndex >= 0 && (mobileAnchor || targetScrollY == null || targetScrollY === 0)) {
+        const row = Math.floor(targetIndex / columnCount)
+        const gridOffset = gridRef.current ? gridRef.current.getBoundingClientRect().top + window.scrollY : 0
+        // Recompute from the new row after filtering/revalidation. The old absolute
+        // scroll position is only a fallback when the original card is not found.
+        const maxAnchorTop = Math.max(RESUME_HEADER_CLEARANCE, window.innerHeight - Math.min(rowStride, window.innerHeight / 2))
+        const viewportTop = mobileAnchor
+          ? Math.max(RESUME_HEADER_CLEARANCE, Math.min(restoreViewportTopRef.current ?? RESUME_HEADER_CLEARANCE, maxAnchorTop))
+          : RESUME_HEADER_CLEARANCE
+        calculatedTargetY = Math.max(0, gridOffset + row * rowStride - viewportTop)
       }
 
       const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
       const hasRetryableCursor = hasMore && nextCursor !== null
-      const needsMorePagesForTarget =
-        maxScrollY < calculatedTargetY
-        || (
-          targetProductId != null
-          && (targetScrollY == null || targetScrollY === 0)
-          && !feedItems.some((it) => it.productId === targetProductId)
-        )
-      if (needsMorePagesForTarget && (loadingMore || hasRetryableCursor)) {
-        // Pause attempt budget while more pages remain reachable (either in
-        // flight or awaiting a manual retry after an append failure) so the
-        // restore target is never truncated or dropped before pagination ends.
-        if (!loadingMore && !appendError && hasRetryableCursor) loadMore()
+      const needsMorePagesForTarget = mobileAnchor
+        ? targetIndex < 0
+        : maxScrollY < calculatedTargetY || (targetProductId !== null && !targetScrollY && targetIndex < 0)
+      const canStillSeek = hasRetryableCursor
+        && (!mobileAnchor || Boolean(appendError) || restoreAppendCountRef.current < MAX_MOBILE_RESUME_APPENDS)
+      if (needsMorePagesForTarget && (loadingMore || canStillSeek)) {
+        // Keep the anchor through transport errors. A manual retry uses the
+        // same paused cursor; expiry recovery may instead rebuild page one.
+        if (!loadingMore && !appendError && canStillSeek) loadMore()
         return
       }
       if (maxScrollY < calculatedTargetY && attempts < 15) {
@@ -953,6 +971,11 @@ export default function StorePage() {
         }
         restoreScrollRef.current = null
         restoreProductIdRef.current = null
+        restoreViewportTopRef.current = null
+        restoreAppendCountRef.current = 0
+        if (mobileAnchor && targetIndex < 0) {
+          showToast('暂时找不到刚才的商品，已保留筛选条件。', 'warning')
+        }
         if (typeof window !== 'undefined') {
           window.sessionStorage.removeItem('monexus:restore-store-scroll')
           window.sessionStorage.removeItem('monexus:restore-product-id')
@@ -970,11 +993,12 @@ export default function StorePage() {
       cancelled = true
       if (frame) window.cancelAnimationFrame(frame)
     }
-  }, [appendError, columnCount, feedItems, hasMore, loadMore, loading, loadingMore, nextCursor, rowStride])
+  }, [appendError, columnCount, feedItems, hasMore, initialLoadError, isMobile, loadMore, loading, loadingMore, nextCursor, rowStride, showToast])
 
   function openDetail(product: Product) {
     const currentY = window.scrollY || window.pageYOffset || 0
-    saveStorePageCache(currentY, product.id)
+    const anchor = gridRef.current?.querySelector<HTMLElement>(`[data-testid="store-product-card-${product.id}"]`)
+    saveStorePageCache(currentY, product.id, anchor?.getBoundingClientRect().top)
     if (typeof window !== 'undefined') {
       window.sessionStorage.setItem('monexus:restore-store-scroll', '1')
       window.sessionStorage.setItem('monexus:restore-product-id', String(product.id))
@@ -1305,6 +1329,20 @@ export default function StorePage() {
       {/* Product Grid — one blended feed (SPEC-CMI-UX-001 §4): sponsored/
           editorial cards carry a text+aria disclosure, organic cards unchanged. */}
 
+      {isMobile && appendError && feedItems.length > 0 && restoreProductIdRef.current !== null && hasPendingPage && (
+        <div className="card flex flex-wrap items-center justify-between gap-2 px-3 py-2" role="status">
+          <p className="text-sm text-[var(--color-text-muted)]">还没恢复到刚才的商品。</p>
+          <button
+            type="button"
+            className="btn-secondary min-h-11 px-3 text-sm"
+            data-testid="store-resume-retry"
+            onClick={() => loadMore(true)}
+          >
+            重试定位
+          </button>
+        </div>
+      )}
+
       {/* Product Grid */}
       {urlCategory && !registry && registryStatus === 'error' ? (
         <EmptyState
@@ -1458,6 +1496,7 @@ export default function StorePage() {
                         disclosure={disclosure}
                         imageLoading={initialCard ? 'eager' : 'lazy'}
                         imageFetchPriority={visibleStartIndex + i === 0 ? 'high' : 'auto'}
+                        preferPresetThumbnail={isMobile}
                       />
                   return <div key={item.productId}>{card}</div>
                 })}
