@@ -12,7 +12,7 @@ import {
   isMerchantCenterRoute,
   isMerchantDashboardRoute,
   isProductDetailRoute,
-  isProfileOrOrdersRoute,
+  isProfileRoute,
 } from '../utils/routeMatch'
 
 interface TabItem {
@@ -30,7 +30,7 @@ interface TabItem {
  * Mobile (<md) primary navigation — 角色化（V3 用户反馈）：
  * 基于通用流体分段器（FluidSegmentedControl）的悬浮胶囊底栏（Floating Pill Dock）
  */
-export default function BottomTabBar() {
+export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const user = useAuthStore((s) => s.user)
@@ -42,6 +42,7 @@ export default function BottomTabBar() {
   const scrollDistance = useRef(0)
   const setTabbarHidden = useAppStore((s) => s.setTabbarHidden)
   useEffect(() => {
+    if (inline) return
     let lastY = window.scrollY
     let ticking = false
     const onScroll = () => {
@@ -68,7 +69,7 @@ export default function BottomTabBar() {
     }
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
-  }, [])
+  }, [inline])
 
   useEffect(() => {
     setTabbarHidden(hidden)
@@ -87,7 +88,7 @@ export default function BottomTabBar() {
       key: 'home',
       label: '首页',
       icon: Home,
-      active: pathname === '/' || isProductDetailRoute(pathname),
+      active: pathname === '/',
       onSelect: () => navigate('/'),
     },
   ]
@@ -157,7 +158,7 @@ export default function BottomTabBar() {
     key: 'profile',
     label: '我的',
     icon: User,
-    active: isProfileOrOrdersRoute(pathname),
+    active: isProfileRoute(pathname),
     onSelect: () => navigate('/profile'),
     testId: 'tab-bar-profile',
     ariaLabel:
@@ -173,7 +174,8 @@ export default function BottomTabBar() {
     ariaLabel: '登录',
   })
 
-  const activeTabKey = tabs.find((t) => t.active)?.key || tabs[0]?.key || ''
+  // A selected segment ignores repeat taps. Off-tab pages must leave every destination actionable.
+  const activeTabKey = tabs.find((t) => t.active)?.key ?? ''
 
   const options: FluidSegmentOption<string>[] = tabs.map((t) => ({
     key: t.key,
@@ -194,8 +196,10 @@ export default function BottomTabBar() {
         scrollDistance.current = 0
         setHidden(false)
       }}
-      className="md:hidden fixed z-30 inset-x-0 bottom-0 flex justify-center pointer-events-none transition-transform duration-300 will-change-transform"
-      style={{
+      className={inline
+        ? 'md:hidden flex justify-center pb-[calc(1rem+var(--safe-bottom))]'
+        : 'md:hidden fixed z-30 inset-x-0 bottom-0 flex justify-center pointer-events-none transition-transform duration-300 will-change-transform'}
+      style={inline ? undefined : {
         bottom: 'calc(16px + var(--safe-bottom))',
         transform: hidden ? 'translateY(calc(100% + 2.5rem + var(--safe-bottom)))' : 'translateY(0)',
         transitionTimingFunction: 'var(--ease-standard)',
