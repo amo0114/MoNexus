@@ -16,6 +16,7 @@ import { Skeleton } from '../components/ui/Skeleton'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import StoreProductCard from '../components/store/StoreProductCard'
+import MobileStoreFilters from '../components/store/MobileStoreFilters'
 import StoreSortMenu, { type StoreSortKey } from '../components/store/StoreSortMenu'
 import type { FeedDisclosure, Product } from '../components/store/types'
 import {
@@ -1112,6 +1113,53 @@ export default function StorePage() {
     </div>
   )
 
+  const sellerSelector = (
+    <div
+      role="group"
+      aria-label="按卖家范围筛选"
+      data-testid="store-seller-scope-group"
+      className={isMobile ? 'grid grid-cols-2 gap-2' : 'inline-flex items-center gap-1.5 shrink-0 lg:mr-auto'}
+    >
+      {SELLER_SCOPE_OPTIONS.map((option) => {
+        const active = effectiveListOptions.sellerScope === option.key
+        const Icon = option.fallbackIcon
+        return (
+          <button
+            key={option.key}
+            type="button"
+            aria-pressed={active}
+            onClick={() => setListOptions((prev) => ({ ...prev, sellerScope: option.key }))}
+            data-testid={`store-filter-seller-${option.key}`}
+            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 max-md:min-h-11 max-md:justify-center max-md:whitespace-normal max-md:px-1 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+              active
+                ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
+                : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
+            }`}
+          >
+            {Icon && <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+            {option.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+  const instantFilter = (
+    <button
+      type="button"
+      aria-pressed={effectiveListOptions.instant}
+      onClick={() => toggleListOption('instant')}
+      data-testid="store-filter-instant"
+      className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-11 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+        effectiveListOptions.instant
+          ? 'border-[var(--color-cta)] bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)] text-[var(--color-cta)] font-semibold'
+          : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
+      }`}
+    >
+      <Zap className="w-3 h-3" aria-hidden="true" />
+      自动秒发
+    </button>
+  )
+
   return (
     <div className="space-y-4 md:space-y-6">
       {/* Guest welcome hero — signed-in users go straight to search & catalog; check-in lives in navbar / drawer */}
@@ -1184,87 +1232,61 @@ export default function StorePage() {
 
           <div
             ref={toolbarRef}
-            className="flex items-center gap-2 w-full max-lg:flex-nowrap max-lg:justify-between lg:flex-wrap lg:justify-end shrink-0"
+            className={isMobile
+              ? `grid w-full gap-1.5 ${isLoggedIn ? 'grid-cols-[1fr_1fr_1.35fr_1.35fr]' : 'grid-cols-3'}`
+              : 'flex items-center gap-2 w-full max-lg:flex-nowrap max-lg:justify-between lg:flex-wrap lg:justify-end shrink-0'}
             data-testid="storefront-filter-toolbar"
           >
             <div
               data-testid="storefront-filter-chips"
-              className="flex items-center gap-2 hide-scrollbar scroll-fade-x max-lg:flex-1 max-lg:min-w-0 max-lg:overflow-x-auto max-lg:flex-nowrap max-lg:py-0.5 lg:contents"
+              className={isMobile ? 'contents' : 'flex items-center gap-2 hide-scrollbar scroll-fade-x max-lg:flex-1 max-lg:min-w-0 max-lg:overflow-x-auto max-lg:flex-nowrap max-lg:py-0.5 lg:contents'}
             >
-              <div
-                role="group"
-                aria-label="按卖家范围筛选"
-                data-testid="store-seller-scope-group"
-                className="inline-flex items-center gap-1.5 shrink-0 lg:mr-auto"
-              >
-                {SELLER_SCOPE_OPTIONS.map((option) => {
-                  const active = effectiveListOptions.sellerScope === option.key
-                  const Icon = option.fallbackIcon
-                  return (
-                    <button
-                      key={option.key}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => setListOptions((prev) => ({ ...prev, sellerScope: option.key }))}
-                      data-testid={`store-filter-seller-${option.key}`}
-                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1.5 max-md:min-h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                        active
-                          ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
-                          : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
-                      }`}
-                    >
-                      {Icon && <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
-                      {option.label}
-                    </button>
-                  )
-                })}
-              </div>
+              {!isMobile && sellerSelector}
               <button
                 type="button"
                 aria-pressed={effectiveListOptions.inStock}
                 onClick={() => toggleListOption('inStock')}
+                aria-label="仅看有货"
                 data-testid="store-filter-instock"
-                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-11 max-md:px-1 max-md:justify-center text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   effectiveListOptions.inStock
                     ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
                     : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
                 }`}
               >
-                仅看有货
+                {isMobile ? '有货' : '仅看有货'}
               </button>
-              <button
-                type="button"
-                aria-pressed={effectiveListOptions.instant}
-                onClick={() => toggleListOption('instant')}
-                data-testid="store-filter-instant"
-                className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                  effectiveListOptions.instant
-                    ? 'border-[var(--color-cta)] bg-[color-mix(in_srgb,var(--color-cta)_10%,transparent)] text-[var(--color-cta)] font-semibold'
-                    : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
-                }`}
-              >
-                <Zap className="w-3 h-3" aria-hidden="true" />
-                自动秒发
-              </button>
+              {!isMobile && instantFilter}
               {isLoggedIn && (
                 <button
                   type="button"
                   aria-pressed={effectiveListOptions.affordable}
                   onClick={() => toggleListOption('affordable')}
+                  aria-label="积分可兑"
                   data-testid="store-filter-affordable"
-                  className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  className={`inline-flex items-center gap-1 rounded-full border px-3 py-1.5 max-md:min-h-11 max-md:px-1 max-md:justify-center text-xs font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                     effectiveListOptions.affordable
                       ? 'border-[var(--color-primary)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
                       : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
                   }`}
                 >
-                  积分可兑
+                  {isMobile ? '可兑' : '积分可兑'}
                 </button>
               )}
+              {isMobile && (
+                <MobileStoreFilters
+                  count={Number(effectiveListOptions.sellerScope !== 'all') + Number(effectiveListOptions.instant)}
+                  canReset={listFiltered}
+                  onReset={resetToolbarFilters}
+                >
+                  {sellerSelector}
+                  {instantFilter}
+                </MobileStoreFilters>
+              )}
             </div>
-            <div className="shrink-0 flex items-center gap-1.5 lg:contents">
-              <StoreSortMenu value={effectiveListOptions.sort} onChange={(sort) => setListOptions(prev => ({ ...prev, sort }))} />
-              {listFiltered && (
+            <div className={isMobile ? 'contents' : 'shrink-0 flex items-center gap-1.5 lg:contents'}>
+              <StoreSortMenu compact={isMobile} value={effectiveListOptions.sort} onChange={(sort) => setListOptions(prev => ({ ...prev, sort }))} />
+              {!isMobile && listFiltered && (
                 <button
                   type="button"
                   onClick={resetToolbarFilters}
