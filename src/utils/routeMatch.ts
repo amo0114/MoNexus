@@ -57,6 +57,10 @@ export function isLeaderboardRoute(pathname: string): boolean {
   return matchesAny(['/leaderboard'], pathname)
 }
 
+export function isOrdersRoute(pathname: string): boolean {
+  return matchesAny(['/orders'], pathname)
+}
+
 export function isProfileRoute(pathname: string): boolean {
   return matchesAny(['/profile'], pathname)
 }

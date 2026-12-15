@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { BarChart3, Coins, Home, ShieldCheck, Store, Trophy, User } from 'lucide-react'
+import { BarChart3, Coins, Home, Package, ShieldCheck, Store, Trophy, User } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { FluidSegmentedControl, type FluidSegmentOption } from './ui/FluidSegmentedControl'
@@ -11,6 +11,7 @@ import {
   isLoginRoute,
   isMerchantCenterRoute,
   isMerchantDashboardRoute,
+  isOrdersRoute,
   isProductDetailRoute,
   isProfileRoute,
 } from '../utils/routeMatch'
@@ -24,6 +25,7 @@ interface TabItem {
   testId?: string
   ariaLabel?: string
   badgeCount?: number
+  badgeTestId?: string
 }
 
 /**
@@ -83,6 +85,10 @@ export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
   const isAdmin = user?.role === 'admin'
   const inMerchantDashboard = isMerchantDashboardRoute(pathname)
 
+  const attention = Math.max(0, orderAttentionCount)
+  const attentionLabel = attention > 0 ? `，有 ${attention > 99 ? '99+' : attention} 个进行中的订单` : ''
+  const showProfileBadge = isAdmin || isMerchant
+
   const tabs: TabItem[] = [
     {
       key: 'home',
@@ -131,6 +137,17 @@ export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
     )
   } else if (user) {
     tabs.push({
+      key: 'orders',
+      label: '订单',
+      icon: Package,
+      active: isOrdersRoute(pathname),
+      onSelect: () => navigate('/orders'),
+      testId: 'tab-bar-orders',
+      ariaLabel: `订单${attentionLabel}`,
+      badgeCount: attention,
+      badgeTestId: 'tab-orders-badge',
+    })
+    tabs.push({
       key: 'points',
       label: '积分',
       icon: Coins,
@@ -142,18 +159,8 @@ export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
       testId: 'tab-bar-points',
       ariaLabel: '积分明细',
     })
-    tabs.push({
-      key: 'leaderboard',
-      label: '排行',
-      icon: Trophy,
-      active: isLeaderboardRoute(pathname),
-      onSelect: () => navigate('/leaderboard'),
-      testId: 'tab-bar-leaderboard',
-      ariaLabel: '积分排行榜',
-    })
   }
 
-  const attention = orderAttentionCount > 0 ? orderAttentionCount : 0
   tabs.push(user ? {
     key: 'profile',
     label: '我的',
@@ -161,9 +168,9 @@ export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
     active: isProfileRoute(pathname),
     onSelect: () => navigate('/profile'),
     testId: 'tab-bar-profile',
-    ariaLabel:
-      attention > 0 ? `我的，有 ${attention > 99 ? '99+' : attention} 个进行中的订单` : '我的',
-    badgeCount: attention,
+    ariaLabel: showProfileBadge ? `我的${attentionLabel}` : '我的',
+    badgeCount: showProfileBadge ? attention : 0,
+    badgeTestId: 'tab-profile-order-badge',
   } : {
     key: 'login',
     label: '登录',
@@ -182,7 +189,7 @@ export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
     label: t.label,
     icon: t.icon,
     badgeCount: t.badgeCount,
-    badgeTestId: t.key === 'profile' ? 'tab-profile-order-badge' : undefined,
+    badgeTestId: t.badgeTestId,
     testId: t.testId,
     ariaLabel: t.ariaLabel,
   }))
