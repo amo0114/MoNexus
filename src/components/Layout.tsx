@@ -26,7 +26,7 @@ import { useAnnouncementCenter } from './layout/useAnnouncementCenter'
 import { useLayoutIslands } from './layout/useLayoutIslands'
 import { useNavBadgeSync } from './layout/useNavBadgeSync'
 import { useNavbarScroll } from './layout/useNavbarScroll'
-import { isAdminConsoleRoute as matchAdminConsoleRoute, isAdminRoute, isProductDetailRoute } from '../utils/routeMatch'
+import { isAdminConsoleRoute as matchAdminConsoleRoute, isAdminRoute, isProductDetailRoute, isRechargeRoute } from '../utils/routeMatch'
 import OfflineBanner from './ui/OfflineBanner'
 
 const CheckinModal = lazy(() => import('./checkin/CheckinModal'))
@@ -38,6 +38,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const isAdminConsoleRoute = matchAdminConsoleRoute(location.pathname)
   const adminNavAvailable = useAppStore((s) => s.adminNavAvailable)
   const isProductDetailPage = isProductDetailRoute(location.pathname)
+  const isRechargePage = isRechargeRoute(location.pathname)
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
   const searchTriggerRef = useRef<HTMLButtonElement>(null)
@@ -336,7 +337,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
       <OfflineBanner />
 
-      <BottomTabBar />
+      {!isRechargePage && <BottomTabBar />}
       <AnnouncementCenter
         open={announcementCenter.open}
         onOpenChange={announcementCenter.onOpenChange}
@@ -374,18 +375,20 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           + 呼吸空间），≥md 由 md:pb-8 覆盖回原值。
           P2-2：商品详情页 Tab Bar 不渲染（购买条接管），豁免该预留——
           购买条空间由 ProductDetailPage 根部自行预留，避免双重预留。
+          充值页底栏在表单下方，随文档滚动，不叠在可点击金额上。
           宽度规范：页面默认占满 main（与 header/footer 同宽对齐）；阅读与表单页
           自行收窄到 max-w-3xl，认证卡片 max-w-md。页面不再各自设 max-w-6xl 等。 */}
       <main className={`flex-grow ${
         isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : isProductDetailPage ? 'max-w-7xl px-0 md:px-6' : 'max-w-7xl px-4 sm:px-6'
       } mx-auto w-full ${isProductDetailPage ? 'pt-0 md:pt-4' : 'pt-6 sm:pt-8'} ${
-        isProductDetailPage
+        isProductDetailPage || isRechargePage
           ? 'max-md:pb-6 md:pb-8'
           : 'pb-[calc(var(--tabbar-h)+var(--safe-bottom)+3rem)] md:pb-8'
       } relative`}>
         {children}
       </main>
 
+      {isRechargePage && <BottomTabBar inline />}
       <LayoutFooter />
     </div>
   )

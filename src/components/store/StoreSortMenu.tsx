@@ -12,6 +12,7 @@ const SORT_OPTIONS: ReadonlyArray<{ value: StoreSortKey; label: string; shortLab
 ]
 
 export interface StoreSortMenuProps {
+  compact?: boolean
   value: StoreSortKey
   onChange: (next: StoreSortKey) => void
 }
@@ -20,7 +21,7 @@ export interface StoreSortMenuProps {
  * Custom rounded sort popover matching ThemeMenu's surface & motion language,
  * avoiding the OS-rendered square native <select> popup on Windows.
  */
-export default function StoreSortMenu({ value, onChange }: StoreSortMenuProps) {
+export default function StoreSortMenu({ compact = false, value, onChange }: StoreSortMenuProps) {
   const [open, setOpen] = useState(false)
   const rootRef = useRef<HTMLDivElement>(null)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -56,14 +57,14 @@ export default function StoreSortMenu({ value, onChange }: StoreSortMenuProps) {
         aria-label={`商品排序：${current.label}`}
         data-testid="store-sort-select"
         onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 max-md:min-h-10 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] ${
+        className={`inline-flex items-center rounded-full border py-1.5 ${compact ? 'min-h-11 w-full justify-center gap-1 px-1' : 'gap-1.5 px-3 max-md:min-h-10'} text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] ${
           value !== 'default' || open
             ? 'border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] text-[var(--color-primary)] font-semibold'
             : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] hover:border-[var(--color-primary-border-subtle)] hover:text-[var(--color-text)]'
         }`}
       >
-        <ArrowUpDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-        <span>{current.shortLabel}</span>
+        {!compact && <ArrowUpDown className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+        <span>{compact && value === 'default' ? '排序' : current.shortLabel}</span>
         <ChevronDown
           className={`w-3.5 h-3.5 shrink-0 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
           aria-hidden="true"
@@ -89,7 +90,7 @@ export default function StoreSortMenu({ value, onChange }: StoreSortMenuProps) {
                   onChange(option.value)
                   setOpen(false)
                 }}
-                className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] ${
+                className={`flex w-full max-md:min-h-11 items-center justify-between gap-2 rounded-lg px-3 py-2 text-xs transition-colors cursor-pointer focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] ${
                   active
                     ? 'bg-[var(--color-primary-tint)] font-semibold text-[var(--color-primary)]'
                     : 'text-[var(--color-text)] hover:bg-[var(--color-primary-tint)]'

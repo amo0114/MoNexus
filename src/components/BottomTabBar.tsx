@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { BarChart3, Coins, Home, ShieldCheck, Store, Trophy, User } from 'lucide-react'
+import { BarChart3, Coins, Home, Package, ShieldCheck, Store, Trophy, User } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { FluidSegmentedControl, type FluidSegmentOption } from './ui/FluidSegmentedControl'
@@ -11,8 +11,9 @@ import {
   isLoginRoute,
   isMerchantCenterRoute,
   isMerchantDashboardRoute,
+  isOrdersRoute,
   isProductDetailRoute,
-  isProfileOrOrdersRoute,
+  isProfileRoute,
 } from '../utils/routeMatch'
 
 interface TabItem {
@@ -24,13 +25,14 @@ interface TabItem {
   testId?: string
   ariaLabel?: string
   badgeCount?: number
+  badgeTestId?: string
 }
 
 /**
  * Mobile (<md) primary navigation — 角色化（V3 用户反馈）：
  * 基于通用流体分段器（FluidSegmentedControl）的悬浮胶囊底栏（Floating Pill Dock）
  */
-export default function BottomTabBar() {
+export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
   const navigate = useNavigate()
   const { pathname } = useLocation()
   const user = useAuthStore((s) => s.user)
@@ -42,6 +44,7 @@ export default function BottomTabBar() {
   const scrollDistance = useRef(0)
   const setTabbarHidden = useAppStore((s) => s.setTabbarHidden)
   useEffect(() => {
+    if (inline) return
     let lastY = window.scrollY
     let ticking = false
     const onScroll = () => {
@@ -68,7 +71,7 @@ export default function BottomTabBar() {
     }
     window.addEventListener('scroll', onScroll, { passive: true })
     return () => window.removeEventListener('scroll', onScroll)
-  }, [])
+  }, [inline])
 
   useEffect(() => {
     setTabbarHidden(hidden)
@@ -82,12 +85,16 @@ export default function BottomTabBar() {
   const isAdmin = user?.role === 'admin'
   const inMerchantDashboard = isMerchantDashboardRoute(pathname)
 
+  const attention = Math.max(0, orderAttentionCount)
+  const attentionLabel = attention > 0 ? `，有 ${attention > 99 ? '99+' : attention} 个进行中的订单` : ''
+  const showProfileBadge = isAdmin || isMerchant
+
   const tabs: TabItem[] = [
     {
       key: 'home',
       label: '首页',
       icon: Home,
-      active: pathname === '/' || isProductDetailRoute(pathname),
+      active: pathname === '/',
       onSelect: () => navigate('/'),
     },
   ]
@@ -130,6 +137,17 @@ export default function BottomTabBar() {
     )
   } else if (user) {
     tabs.push({
+      key: 'orders',
+      label: '订单',
+      icon: Package,
+      active: isOrdersRoute(pathname),
+      onSelect: () => navigate('/orders'),
+      testId: 'tab-bar-orders',
+      ariaLabel: `订单${attentionLabel}`,
+      badgeCount: attention,
+      badgeTestId: 'tab-orders-badge',
+    })
+    tabs.push({
       key: 'points',
       label: '积分',
       icon: Coins,
@@ -141,28 +159,18 @@ export default function BottomTabBar() {
       testId: 'tab-bar-points',
       ariaLabel: '积分明细',
     })
-    tabs.push({
-      key: 'leaderboard',
-      label: '排行',
-      icon: Trophy,
-      active: isLeaderboardRoute(pathname),
-      onSelect: () => navigate('/leaderboard'),
-      testId: 'tab-bar-leaderboard',
-      ariaLabel: '积分排行榜',
-    })
   }
 
-  const attention = orderAttentionCount > 0 ? orderAttentionCount : 0
   tabs.push(user ? {
     key: 'profile',
     label: '我的',
     icon: User,
-    active: isProfileOrOrdersRoute(pathname),
+    active: isProfileRoute(pathname),
     onSelect: () => navigate('/profile'),
     testId: 'tab-bar-profile',
-    ariaLabel:
-      attention > 0 ? `我的，有 ${attention > 99 ? '99+' : attention} 个进行中的订单` : '我的',
-    badgeCount: attention,
+    ariaLabel: showProfileBadge ? `我的${attentionLabel}` : '我的',
+    badgeCount: showProfileBadge ? attention : 0,
+    badgeTestId: 'tab-profile-order-badge',
   } : {
     key: 'login',
     label: '登录',
@@ -173,14 +181,15 @@ export default function BottomTabBar() {
     ariaLabel: '登录',
   })
 
-  const activeTabKey = tabs.find((t) => t.active)?.key || tabs[0]?.key || ''
+  // A selected segment ignores repeat taps. Off-tab pages must leave every destination actionable.
+  const activeTabKey = tabs.find((t) => t.active)?.key ?? ''
 
   const options: FluidSegmentOption<string>[] = tabs.map((t) => ({
     key: t.key,
     label: t.label,
     icon: t.icon,
     badgeCount: t.badgeCount,
-    badgeTestId: t.key === 'profile' ? 'tab-profile-order-badge' : undefined,
+    badgeTestId: t.badgeTestId,
     testId: t.testId,
     ariaLabel: t.ariaLabel,
   }))
@@ -194,8 +203,10 @@ export default function BottomTabBar() {
         scrollDistance.current = 0
         setHidden(false)
       }}
-      className="md:hidden fixed z-30 inset-x-0 bottom-0 flex justify-center pointer-events-none transition-transform duration-300 will-change-transform"
-      style={{
+      className={inline
+        ? 'md:hidden flex justify-center pb-[calc(1rem+var(--safe-bottom))]'
+        : 'md:hidden fixed z-30 inset-x-0 bottom-0 flex justify-center pointer-events-none transition-transform duration-300 will-change-transform'}
+      style={inline ? undefined : {
         bottom: 'calc(16px + var(--safe-bottom))',
         transform: hidden ? 'translateY(calc(100% + 2.5rem + var(--safe-bottom)))' : 'translateY(0)',
         transitionTimingFunction: 'var(--ease-standard)',

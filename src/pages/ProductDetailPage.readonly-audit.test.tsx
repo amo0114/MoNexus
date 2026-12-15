@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import ProductDetailPage from './ProductDetailPage'
@@ -10,9 +11,24 @@ function RechargeDestination() {
   return <div data-testid="recharge-page">{new URLSearchParams(location.search).get('returnTo')}</div>
 }
 
-const { apiGet } = vi.hoisted(() => ({
+function OrdersDestination() {
+  const location = useLocation()
+  return <div data-testid="orders-page">{location.pathname + location.search}</div>
+}
+
+function makeJwt(userId: number, sid: string): string {
+  const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).replace(/=+$/, '')
+  const payload = btoa(JSON.stringify({ userId, sid, exp: 4102444800 })).replace(/=+$/, '')
+  return `${header}.${payload}.sig`
+}
+
+const { apiGet, createOrder, getCheckoutPreview } = vi.hoisted(() => ({
   apiGet: vi.fn(),
+  createOrder: vi.fn(),
+  getCheckoutPreview: vi.fn(),
 }))
+
+vi.mock('../components/purchaseConfirmArm', () => ({ CONFIRM_ARM_MS: 0 }))
 
 vi.mock('../api/client', () => ({
   default: { get: apiGet, post: vi.fn(), patch: vi.fn() },
@@ -22,8 +38,8 @@ vi.mock('../api/orders', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../api/orders')>()
   return {
     ...actual,
-    createOrder: vi.fn(),
-    getCheckoutPreview: vi.fn(),
+    createOrder,
+    getCheckoutPreview,
     getOrderAttentionCount: vi.fn().mockResolvedValue(0),
     getOrderDetail: vi.fn(),
   }
@@ -149,6 +165,151 @@ describe('ProductDetailPage — Multi-offer Read-only Audit Fixes', () => {
       expect(screen.getByTestId('login-page')).toBeInTheDocument()
     })
   })
+
+  it('shares the current mobile estimate between the bar and sheet and preserves the selected offer on recharge', async () => {
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      matches: query === MOBILE_MEDIA_QUERY, media: query, onchange: null,
+      addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(),
+      removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+    }))
+    useAuthStore.setState({ user: {
+      ...useAuthStore.getState().user!, points: 1300, generalPoints: 700, checkinPoints: 600, checkinDeductMaxBps: 2500,
+    } })
+    const product = {
+      id: 20, name: '双余额商品', type: '账号', price: 1000, stock: 10, stockMode: 'limited',
+      offers: [
+        { id: 201, name: '月卡', price: 1000, stock: 10, stockMode: 'limited', status: 'active' },
+        { id: 202, name: '年卡', price: 3000, stock: 10, stockMode: 'limited', status: 'active' },
+      ],
+    }
+    apiGet.mockImplementation(async (url: string) => {
+      if (url === '/products/20') return { data: product }
+      if (url === '/product-templates') return { data: { templates: [] } }
+      return { data: { items: [], total: 0, page: 1, pageSize: 20 } }
+    })
+    render(
+      <MemoryRouter initialEntries={['/product/20']}>
+        <Routes>
+          <Route path="/product/:id" element={<ProductDetailPage />} />
+          <Route path="/recharge" element={<RechargeDestination />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    const bar = await screen.findByTestId('mobile-buy-bar')
+    expect(bar).toHaveTextContent('预计抵 250 纽粒，需 750 通用积分')
+    expect(bar).toHaveTextContent('还差 50 通用积分')
+    fireEvent.click(screen.getByRole('button', { name: '更换套餐' }))
+    const sheet = screen.getByRole('dialog')
+    expect(sheet).toHaveTextContent('预计抵 250 纽粒，需 750 通用积分')
+    fireEvent.click(screen.getByTestId('mobile-sku-sheet-option-202'))
+    for (const target of [sheet, bar]) {
+      expect(target).toHaveTextContent('预计抵 600 纽粒，需 2,400 通用积分')
+      expect(target).toHaveTextContent('还差 1,700 通用积分')
+    }
+    fireEvent.click(screen.getByRole('button', { name: '余额不足，去充值' }))
+    expect(await screen.findByTestId('recharge-page')).toHaveTextContent('/product/20?offerId=202')
+  })
+
+  it.each(['recharge', 'recent-order'] as const)(
+    'keeps the post-order bar on recent-order view while showing dual-bucket estimates in the SKU sheet (%s)',
+    async (exitAction) => {
+      vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+        matches: query === MOBILE_MEDIA_QUERY, media: query, onchange: null,
+        addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(),
+        removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+      }))
+      useAuthStore.setState({
+        user: {
+          ...useAuthStore.getState().user!,
+          points: 1700, generalPoints: 1000, checkinPoints: 700, checkinDeductMaxBps: 2500,
+        },
+        accessToken: makeJwt(1, 'sid-mobile-post-order'),
+        sessionId: 'sid-mobile-post-order',
+        authEpoch: 1,
+        isLoggedIn: true,
+      })
+      const product = {
+        id: 20, name: '双余额商品', type: '账号', price: 400, stock: 10, stockMode: 'limited',
+        offers: [
+          { id: 201, name: '体验卡', price: 400, stock: 10, stockMode: 'limited', status: 'active' },
+          { id: 202, name: '月卡', price: 1000, stock: 10, stockMode: 'limited', status: 'active' },
+        ],
+      }
+      apiGet.mockImplementation(async (url: string) => {
+        if (url === '/products/20') return { data: product }
+        if (url === '/product-templates') return { data: { templates: [] } }
+        return { data: { items: [], total: 0, page: 1, pageSize: 20 } }
+      })
+      getCheckoutPreview.mockResolvedValue({
+        productId: 20, productName: '双余额商品', offerId: 201, offerName: '体验卡',
+        price: 400, chargeType: 'debit', deliveryMode: 'instant_inventory',
+        balanceBefore: 1700, balanceAfter: 1300,
+        generalBalanceBefore: 1000, checkinBalanceBefore: 700,
+        generalBalanceAfter: 700, checkinBalanceAfter: 600,
+        checkinCapBps: 2500, maxCheckinDeductible: 100, useCheckinPoints: true,
+        checkinPointsUsed: 100, generalPointsUsed: 300, generalShortfall: 0,
+        sufficient: true, purchasable: true, requiresVerification: false,
+        purchaseForm: [], purchaseFormVersion: 'pf-v1', checkoutVersion: 'co-v1',
+        autoProvision: false, productContentVersion: 1, assuranceGrantId: null,
+      })
+      createOrder.mockResolvedValue({
+        orderId: 9001, productName: '双余额商品', offerName: '体验卡',
+        balanceAfter: 1300, generalBalanceAfter: 700, checkinBalanceAfter: 600,
+        deliveryContent: 'CARD-9001', deliveryContentType: 'text',
+      })
+
+      render(
+        <MemoryRouter initialEntries={['/product/20']}>
+          <Routes>
+            <Route path="/product/:id" element={<ProductDetailPage />} />
+            <Route path="/recharge" element={<RechargeDestination />} />
+            <Route path="/orders" element={<OrdersDestination />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      // Complete initial purchase on mobile.
+      const buyCta = await screen.findByTestId('mobile-buy-bar-cta')
+      expect(buyCta).toHaveTextContent('立即兑换')
+      fireEvent.click(buyCta)
+      await screen.findByTestId('preview-price')
+      fireEvent.click(screen.getByRole('button', { name: '确认支付' }))
+
+      const bar = screen.getByTestId('mobile-buy-bar')
+      await waitFor(() => expect(screen.getByTestId('mobile-buy-bar-cta')).toHaveTextContent('查看本次订单'))
+      expect(screen.getByTestId('product-mobile')).not.toHaveClass('pm-with-point-summary')
+      expect(bar).not.toHaveTextContent('预计抵')
+      expect(bar).not.toHaveTextContent('还差')
+
+      // Open SKU sheet after order success: sufficient offer shows estimate without shortfall.
+      fireEvent.click(screen.getByRole('button', { name: '更换套餐' }))
+      const sheet = screen.getByRole('dialog')
+      expect(sheet).toHaveTextContent('预计抵 100 纽粒，需 300 通用积分')
+      expect(sheet).not.toHaveTextContent('还差')
+      expect(sheet).toHaveTextContent('立即兑换')
+      expect(bar).not.toHaveTextContent('预计抵')
+      expect(bar).toHaveTextContent('查看本次订单')
+
+      // Switch to an offer exceeding remaining general balance: sheet shows exact estimate and shortfall.
+      fireEvent.click(screen.getByTestId('mobile-sku-sheet-option-202'))
+      expect(sheet).toHaveTextContent('预计抵 250 纽粒，需 750 通用积分')
+      expect(sheet).toHaveTextContent('还差 50 通用积分')
+      expect(sheet).toHaveTextContent('余额不足，去充值')
+      expect(bar).not.toHaveTextContent('预计抵')
+      expect(bar).not.toHaveTextContent('还差')
+      expect(screen.getByTestId('mobile-buy-bar-cta')).toHaveTextContent('查看本次订单')
+
+      if (exitAction === 'recharge') {
+        fireEvent.click(screen.getByRole('button', { name: '余额不足，去充值' }))
+        expect(await screen.findByTestId('recharge-page')).toHaveTextContent('/product/20?offerId=202')
+      } else {
+        fireEvent.keyDown(sheet, { key: 'Escape' })
+        await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+        fireEvent.click(screen.getByTestId('mobile-buy-bar-cta'))
+        expect(await screen.findByTestId('orders-page')).toHaveTextContent('/orders?focus=9001')
+      }
+    },
+  )
 
   it('Issue 4: guides user to /recharge when points are insufficient', async () => {
     // Render the actual desktop branch; the mobile DOM no longer contains a hidden desktop CTA.

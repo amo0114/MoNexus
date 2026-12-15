@@ -57,8 +57,16 @@ export function isLeaderboardRoute(pathname: string): boolean {
   return matchesAny(['/leaderboard'], pathname)
 }
 
-export function isProfileOrOrdersRoute(pathname: string): boolean {
-  return matchesAny(['/profile', '/orders'], pathname)
+export function isOrdersRoute(pathname: string): boolean {
+  return matchesAny(['/orders'], pathname)
+}
+
+export function isProfileRoute(pathname: string): boolean {
+  return matchesAny(['/profile'], pathname)
+}
+
+export function isRechargeRoute(pathname: string): boolean {
+  return matchesAny(['/recharge'], pathname)
 }
 
 export function isLoginRoute(pathname: string): boolean {
