@@ -132,7 +132,7 @@ test('browser Back removes the open search island and backdrop on the destinatio
   await expect(brand).not.toBeFocused()
 })
 
-test('mobile chrome morphs into an island and keeps banners attached', async ({ page }) => {
+async function mockBuyerChrome(page: Page, buyer = TEST_USER) {
   // This is a chrome test, not an authentication/API test. Keep it isolated
   // from the shared local API rate limiter while exercising the real Profile
   // actions that call showToast.
@@ -143,7 +143,8 @@ test('mobile chrome morphs into an island and keeps banners attached', async ({ 
     if (!pathname.startsWith('/api/')) return route.fallback()
     const method = route.request().method()
 
-    if (pathname === '/api/auth/me') return route.fulfill({ json: TEST_USER })
+    if (pathname === '/api/auth/me') return route.fulfill({ json: buyer })
+    if (pathname === '/api/products') return route.fulfill({ json: { items: [], nextCursor: null, hasMore: false } })
     if (pathname === '/api/announcements') return route.fulfill({ json: [] })
     if (pathname === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
     if (pathname === '/api/notifications') {
@@ -193,7 +194,64 @@ test('mobile chrome morphs into an island and keeps banners attached', async ({ 
       state: { user, accessToken, isLoggedIn: true },
       version: 0,
     }))
-  }, { user: TEST_USER, accessToken: createMockAccessToken(TEST_USER) })
+  }, { user: buyer, accessToken: createMockAccessToken(buyer) })
+}
+
+test('mobile dock opens My Profile from orders and Home from a non-tab route', async ({ page }) => {
+  await mockBuyerChrome(page)
+  await page.goto('/orders?tab=active')
+  await expect(page.getByTestId('orders-page')).toBeVisible()
+  await page.getByTestId('tab-bar-profile').tap()
+  await expect(page).toHaveURL(/\/profile$/)
+  await page.goBack()
+  await expect(page).toHaveURL(/\/orders\?tab=active$/)
+  await expect(page.getByTestId('orders-page')).toBeVisible()
+  await page.getByTestId('bottom-tab-bar').getByRole('tab', { name: '首页' }).tap()
+  await expect(page).toHaveURL(/\/$/)
+})
+
+for (const [height, top, bottom] of [[780, 0, 0], [844, 44, 34]]) {
+  test('recharge preset receives the tap above the mobile dock at ' + height + 'px', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const buyer = { ...TEST_USER, generalPoints: 700, checkinPoints: 580, checkinDeductMaxBps: 2000 }
+    await mockBuyerChrome(page, buyer)
+    await page.route(/\/api\/recharge\/config\?currency=CNY$/, route => route.fulfill({ json: {
+      currency: 'CNY', mode: 'sandbox', pricePolicyId: '1', pricePolicyCode: 'test',
+      minAmountMinor: '100', maxAmountMinor: '99900', amountStepMinor: '100',
+      dailyLimitMinor: '99900', monthlyLimitMinor: '999900',
+      dailyRemainingMinor: '99900', monthlyRemainingMinor: '999900',
+      suggestedAmounts: [1000, 3000, 5000, 10000].map((amount, i) => ({ amountMinor: String(amount), sortOrder: i + 1 })),
+      providers: [{ provider: 'simulator', paymentMethods: [{
+        paymentMethod: 'card', actionTypes: ['none'], supportsBuyerApprovalCapture: false,
+        minimumAmountMinor: '100', maximumAmountMinor: '99900',
+      }] }],
+    } }))
+    const checkout = '/recharge?returnTo=%2Fproduct%2F1%3FofferId%3D12'
+    await page.goto(checkout)
+    await page.evaluate(([top, bottom]) => {
+      document.documentElement.style.setProperty('--safe-top', top + 'px')
+      document.documentElement.style.setProperty('--safe-bottom', bottom + 'px')
+    }, [top, bottom])
+
+    const preset = page.getByTestId('recharge-suggested-10000')
+    await expect(preset).toBeEnabled()
+    await expect(preset).toBeInViewport({ ratio: 0.99 })
+    // Locator.tap() auto-scrolls and can mask an overlapping fixed element.
+    const box = (await preset.boundingBox())!
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    await expect(page.getByTestId('recharge-amount-custom')).toHaveValue('100.00')
+    await expect(page).toHaveURL(checkout)
+
+    const dock = page.getByTestId('bottom-tab-bar')
+    await dock.getByRole('tab', { name: '首页' }).tap()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(dock).toHaveCSS('position', 'fixed')
+  })
+}
+
+test('mobile chrome morphs into an island and keeps banners attached', async ({ page }) => {
+  await mockBuyerChrome(page)
   await page.goto('/profile')
 
   const navbar = page.getByTestId('app-navbar')
