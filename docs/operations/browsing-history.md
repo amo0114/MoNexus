@@ -22,7 +22,7 @@
 
 ## 看什么指标，出事怎么办
 
-可审核并接入本目录的 `browsing-history-alerts.rules.yml`（未自动部署）。队列监控只见于跑 worker 的实例；其余源可按部署既有 scrape 标签过滤。
+本 PR 把规则放入已有挂载的 `background-alerts.rules.yml`（`monexus-browsing-history` 组）。本次未运行生产部署；默认关闭时不会产生历史入队或消费异常信号。队列监控只见于跑 worker 的实例；其余源可按部署既有 scrape 标签过滤。
 
 - 有 HTTP 请求但 `history_enqueue_total{outcome="unavailable|full"}` 不断增长：确认队列端点/ACL、网络、AOF、持久卷、队列达到上限。不要临时关闭持久化或骤增池上限。入队模式可切只读，等 worker 恢复。
 - `history_queue_oldest_seconds` 超 30 秒或 `history_queue_entries` 上升：检查 worker 是否运行、数据库池/死锁/慢查询、盘 fsync。只查看 `XLEN`、`XPENDING stream group` 摘要、`XINFO GROUPS`、`INFO persistence`，不要打印 payload。出现重试 / 过期告警先保商城，不擅自重放，恢复制品后观察队列最老时间回落。
