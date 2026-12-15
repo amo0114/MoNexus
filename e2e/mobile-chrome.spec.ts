@@ -410,7 +410,13 @@ test('mobile leaderboard keeps my rank above the dock through animated entrance 
   const rank = page.getByTestId('leaderboard-me')
   const dock = page.getByTestId('bottom-tab-bar')
   const bottomGap = () => rank.evaluate((el) => window.innerHeight - el.getBoundingClientRect().bottom)
-  await expect(rank).toBeInViewport({ ratio: 0.99 })
+  const expectRankVisible = async () => {
+    await expect(rank).not.toHaveAttribute('data-hidden', 'true')
+    await expect(rank).not.toHaveAttribute('aria-hidden', 'true')
+    await expect(rank).toHaveCSS('opacity', '1')
+    await expect(rank).toBeInViewport({ ratio: 0.99 })
+  }
+  await expectRankVisible()
   const initialGap = await bottomGap()
   const dockGap = await dock.evaluate((el) => window.innerHeight - el.getBoundingClientRect().top)
   expect(initialGap).toBeGreaterThanOrEqual(dockGap - 1)
@@ -418,15 +424,15 @@ test('mobile leaderboard keeps my rank above the dock through animated entrance 
   await page.evaluate(() => window.scrollTo(0, 260))
   await expect(dock).toHaveAttribute('data-hidden', 'true')
   await expect.poll(bottomGap).toBeLessThan(20)
-  await expect(rank).toBeInViewport({ ratio: 0.99 })
+  await expectRankVisible()
   await page.evaluate(() => window.scrollTo(0, 520))
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(500)
   await expect.poll(bottomGap).toBeLessThan(20)
-  await expect(rank).toBeInViewport({ ratio: 0.99 })
+  await expectRankVisible()
 
   // Keep a non-zero scroll offset: returning to the page top would miss a misplaced anchor.
   await page.evaluate(() => window.scrollTo(0, 320))
   await expect(dock).not.toHaveAttribute('data-hidden', 'true')
   await expect.poll(bottomGap).toBeCloseTo(initialGap, 0)
-  await expect(rank).toBeInViewport({ ratio: 0.99 })
+  await expectRankVisible()
 })

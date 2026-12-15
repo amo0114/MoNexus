@@ -535,7 +535,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
     checkout.openPurchase(sessionKey)
   }
 
-  const showMobileEstimate = isLoggedIn && !pendingIntent && !activeOrderSuccess && !isSoldOut
+  const showMobileEstimate = isLoggedIn && !pendingIntent && !isSoldOut
   const purchaseDisabled = isLoggedIn && isSoldOut && !pendingIntent
   const redeemLabel = pendingIntent ? '确认上次兑换结果' : !isLoggedIn
     ? '登录后兑换'

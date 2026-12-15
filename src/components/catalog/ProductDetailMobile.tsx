@@ -97,6 +97,9 @@ export default function ProductDetailMobile({
       {shortfall > 0 && <strong>还差 {shortfall.toLocaleString('zh-CN')} 通用积分</strong>}
     </div>
   ) : null
+  // After order success the bar switches to viewing the completed order; the SKU sheet still starts a new purchase.
+  const barPointSummary = onViewRecentOrder ? null : pointSummary
+  const barShortfall = onViewRecentOrder ? 0 : shortfall
 
   function goToSection(key: Section) {
     if (key === section) {
@@ -189,7 +192,7 @@ export default function ProductDetailMobile({
   }
 
   return (
-    <div className={pointSummary ? 'pm-detail pm-with-point-summary' : 'pm-detail'} data-testid="product-mobile" ref={rootRef}>
+    <div className={barPointSummary ? 'pm-detail pm-with-point-summary' : 'pm-detail'} data-testid="product-mobile" ref={rootRef}>
       <section className="pm-opening">
         <div className="pm-gallery" data-has-video={product.promoVideo ? 'true' : undefined}>
           {gallery}
@@ -330,8 +333,8 @@ export default function ProductDetailMobile({
         onToggleFavorite={toggleFavorite}
         offers={offers}
         activeOffer={activeOffer}
-        shortfall={shortfall}
-        pointSummary={pointSummary}
+        shortfall={barShortfall}
+        pointSummary={barPointSummary}
         price={price}
         money={money}
         redeemLabel={redeemLabel}

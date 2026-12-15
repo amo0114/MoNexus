@@ -29,3 +29,17 @@
 - 仅合并已授权的移动端改动，见集成契约。原 PR 保留，不要求先合并 #475；集成 PR 与原 PR 为替代关系，请勿重复合并。无后端、迁移、支付规则、依赖或 CI 配置修改。
 - 未本地验证：物理 iPhone Safari、生产、后端全量集成和主 Playwright 套件。真实设备与模拟 WebKit 不等同。
 - 下一步：开一个指向 `develop` 的 PR，添加 `run-e2e` 并等待 `CI OK`；由 Owner 决定合并，不部署。
+
+## PR #479 Astra 独立复审与修复记录（2026-12-15）
+
+- **Round 1（`0611a8ed..2477389d`，Astra `gpt-6.3-astra` `high+priority`）**：`REQUEST_CHANGES`（0 P0 / 1 P1 / 0 P2 / 1 Note）。
+  - **P1**：下单成功后停留详情页并点击「更换套餐」时，`ProductDetailPage.tsx` 的 `showMobileEstimate` 排除了 `activeOrderSuccess`，导致仍可发起新兑换/充值的 `MobileSkuSheet` 丢失双桶预估与通用积分缺口。
+  - **Note**（非阻断）：`e2e/mobile-chrome.spec.ts` 排行榜吸底动画用例仅检查几何与视口交集，可补充 `data-hidden` / `aria-hidden` / `opacity` 实际可见性断言。
+- **修复**：
+  - `src/pages/ProductDetailPage.tsx`：`showMobileEstimate` 移除 `!activeOrderSuccess`，仅保留 `isLoggedIn && !pendingIntent && !isSoldOut`。
+  - `src/components/catalog/ProductDetailMobile.tsx`：分离购买条与套餐抽屉展示条件——`onViewRecentOrder` 存在时仅对购买条隐藏 `barPointSummary` / `barShortfall` 及 `pm-with-point-summary` 额外底留白，继续展示「查看本次订单」；`MobileSkuSheet` 保留当前选中套餐的双桶预估与缺口。
+  - 回归测试：`src/pages/ProductDetailPage.readonly-audit.test.tsx` 新增移动端下单成功后切换套餐的端到端集成测试（覆盖足额、不足、充值 `offerId` 回跳与「查看本次订单」原订单入口）；`src/components/catalog/ProductDetailPhase3.test.tsx` 补齐双桶与旧单桶在 `onViewRecentOrder` 下的组件单测；`e2e/mobile-chrome.spec.ts` 补齐排行榜浮条在初始、两次下滚及回滚后的 `data-hidden` / `aria-hidden` / `opacity: 1` 断言。
+- **本地验证（独立 worktree `/root/projects/worktrees/monexus-pr479`，Node v22.23.1 / npm 10.9.8）**：
+  - 修前复现：`npx vitest run src/pages/ProductDetailPage.readonly-audit.test.tsx src/components/catalog/ProductDetailPhase3.test.tsx` → 新增 3 条回归按预期失败。
+  - 修后：`npm test -- --maxWorkers=3`（293 文件 2497/2497，exit 0）、`npm run build`（exit 0）、`npm run lint`（0 错误 / 63 警告，exit 0）、`npm run test:architecture`（22/22，exit 0）、`npm run check:architecture`（exit 0）、`npm run check:migrations`（2/2，exit 0）、`npx playwright test -c playwright.mobile-island.config.ts e2e/mobile-chrome.spec.ts`（8/8，exit 0）、`git diff --check origin/develop`（exit 0）。
+- **状态**：已推送至 PR #479 分支，待 Astra 增量复核与 GitHub Actions `CI OK`；不合并、不部署、不操作 #475–#478。

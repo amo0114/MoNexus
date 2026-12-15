@@ -109,6 +109,59 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     }
   })
 
+  it('hides the bar estimate when showing recent order while retaining the sheet estimate', () => {
+    const product = createProductWithOffers(2)
+    const offer = product.offers![0]
+    const split = computeCheckoutPointSplit({ price: offer.price, generalBalance: 30, checkinBalance: 10, checkinCapBps: 2000 })
+    const onViewRecentOrder = vi.fn()
+    render(
+      <MemoryRouter>
+        <ProductDetailMobile
+          product={product} activeOffer={offer} selectedOfferId={offer.id}
+          gallery={null} share={null} reviews={null} template={null}
+          onSelectOffer={vi.fn()} onRedeem={vi.fn()} onViewRecentOrder={onViewRecentOrder}
+          redeemLabel="余额不足，去充值" purchaseDisabled={false}
+          stockLabel="20" stockTitle="库存"
+          pointSplit={split} shortfall={split.generalShortfall}
+        />
+      </MemoryRouter>,
+    )
+    const bar = screen.getByTestId('mobile-buy-bar')
+    expect(screen.getByTestId('product-mobile')).not.toHaveClass('pm-with-point-summary')
+    expect(bar).not.toHaveTextContent('预计抵')
+    expect(bar).not.toHaveTextContent('还差')
+    expect(screen.getByTestId('mobile-buy-bar-cta')).toHaveTextContent('查看本次订单')
+    fireEvent.click(screen.getByTestId('mobile-buy-bar-cta'))
+    expect(onViewRecentOrder).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '更换套餐' }))
+    const sheet = screen.getByRole('dialog')
+    expect(sheet).toHaveTextContent('预计抵 10 纽粒，需 40 通用积分')
+    expect(sheet).toHaveTextContent('还差 10 通用积分')
+  })
+
+  it('hides the legacy bar shortfall when showing recent order while retaining the sheet shortfall', () => {
+    const product = createProductWithOffers(2)
+    const offer = product.offers![0]
+    render(
+      <MemoryRouter>
+        <ProductDetailMobile
+          product={product} activeOffer={offer} selectedOfferId={offer.id}
+          gallery={null} share={null} reviews={null} template={null}
+          onSelectOffer={vi.fn()} onRedeem={vi.fn()} onViewRecentOrder={vi.fn()}
+          redeemLabel="余额不足，去充值" purchaseDisabled={false}
+          stockLabel="20" stockTitle="库存"
+          shortfall={30}
+        />
+      </MemoryRouter>,
+    )
+    const bar = screen.getByTestId('mobile-buy-bar')
+    expect(bar).not.toHaveTextContent('还差')
+    expect(screen.getByTestId('mobile-buy-bar-cta')).toHaveTextContent('查看本次订单')
+    fireEvent.click(screen.getByRole('button', { name: '更换套餐' }))
+    expect(screen.getByRole('dialog')).toHaveTextContent('还差 30 积分')
+  })
+
   it('hides change button when product has only 1 offer', () => {
     const product = createProductWithOffers(1)
     render(
