@@ -1,13 +1,34 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { readFileSync } from 'node:fs'
+import fsp from 'node:fs/promises'
+import os from 'node:os'
+import pathMod from 'node:path'
+import { promisify } from 'node:util'
+import Redis from 'ioredis'
 import { config } from '../config/index.js'
 import { prisma } from '../lib/prisma.js'
 import { api, authHeader, createTestProduct, createTestUser, loginAs } from './helpers.js'
 import { expectOpenApiRequest, expectOpenApiResponse } from './openapiContract.js'
+import {
+  HISTORY_CONSUME_OUTCOMES,
+  HISTORY_ENQUEUE_OUTCOMES,
+  historyConsume,
+  historyEnqueue,
+  initHistoryMetrics,
+} from '../modules/browsingHistory/metrics.js'
 import { listHistory, persistActorBatch, purgeExpiredHistory, removeHistory } from '../modules/browsingHistory/persistence.js'
 import { HistoryQueue } from '../modules/browsingHistory/queue.js'
 import { getHistoryQueue, processHistoryMessages, stopHistoryWorker } from '../modules/browsingHistory/worker.js'
 import { verifyContext } from '../modules/browsingHistory/tokens.js'
+import {
+  archiveIncludesBrowsingHistoryTables,
+  legacyTargetOnlyDropPrefix,
+  restoreDatabase,
+} from '../modules/portable-backups/service.js'
+
+const execFileAsync = promisify(execFile)
 
 const path = '/api/me/browsing-history'
 const validTestKey = 'b7'.repeat(32)
@@ -56,6 +77,9 @@ describe('账号历史 / PostgreSQL', () => {
     await api.get(path).expect('Cache-Control', 'private, no-store').expect(401)
     await api.post(path).send({ payload: 'x'.repeat(2500) }).expect('Cache-Control', 'private, no-store').expect(413)
     await api.post(path).send({ productId: 1, context: 'x'.repeat(50) }).expect(401)
+    // Cookie-only requests without Authorization Bearer cannot access history write paths.
+    await api.post(path).set('Cookie', 'refresh_token=fake-cookie-value').send({ productId: 1, context: 'x'.repeat(50) }).expect(401)
+    await api.delete(path).set('Cookie', 'refresh_token=fake-cookie-value').send({ context: 'x'.repeat(50) }).expect(401)
     const actor = await buyer('off')
     expect((await api.get('/api/config/registry').set(actor.auth).expect(200)).body.capabilities.browsingHistory).toBe(true)
     expect((await api.get('/api/config/registry').expect(200)).body.capabilities.browsingHistory).toBe(false)
@@ -63,9 +87,17 @@ describe('账号历史 / PostgreSQL', () => {
     expect((await api.get('/api/config/registry').set(actor.auth).expect(200)).body.capabilities.browsingHistory).toBe(false)
     config.browsingHistory.queueUrl = 'redis://127.0.0.1:1'
     expect(getHistoryQueue()).toBeNull()
+    // Off-mode short-circuits before rate limiting, body parsing, JWT auth, and active-day DB writes (P1-04).
+    await prisma.userActiveDay.deleteMany({ where: { userId: actor.user.id } })
     const budgetBefore = await api.get('/api/products').set(actor.auth).expect(200)
+    await api.get(path).expect(404).expect('Cache-Control', 'private, no-store')
+    await api.post(path).send({ payload: 'x'.repeat(2500) }).expect(404).expect('Cache-Control', 'private, no-store')
+    await api.delete(path).send({ bad: true }).expect(404).expect('Cache-Control', 'private, no-store')
     await api.get(path + '/context').set(actor.auth).expect(404).expect('Cache-Control', 'private, no-store')
     await api.get(path).set(actor.auth).expect(404).expect('Cache-Control', 'private, no-store')
+    await api.post(path).set(actor.auth).send({ productId: 1, context: 'x'.repeat(50) }).expect(404).expect('Cache-Control', 'private, no-store')
+    await api.delete(path).set(actor.auth).send({ context: 'x'.repeat(50) }).expect(404).expect('Cache-Control', 'private, no-store')
+    expect(await prisma.userActiveDay.count({ where: { userId: actor.user.id } })).toBe(0)
     const budgetAfter = await api.get('/api/products').set(actor.auth).expect(200)
     expect(Number(budgetAfter.headers['ratelimit-remaining'])).toBe(Number(budgetBefore.headers['ratelimit-remaining']) - 1)
   })
@@ -174,6 +206,196 @@ describe('账号历史 / PostgreSQL', () => {
     expect(await purgeExpiredHistory(1)).toBe(1)
     expect(await prisma.browsingHistoryItem.count()).toBe(99)
   })
+
+  it('filters >30d rows on read before cleanup, paginates past all-invisible pages, and rejects duplicate concurrent deletes', async () => {
+    const actor = await buyer('boundaries')
+    const template = await createTestProduct('boundary-base', 100)
+    const [freshProd, staleProd, visProd, hidA, hidB] = await seedProducts(template, 5)
+    const uid = actor.user.id
+    const now = Date.now()
+    await persistActorBatch(uid, [
+      { userId: uid, productId: freshProd.id, generation: 0n, viewedAt: new Date(now - 29 * DAY) },
+      { userId: uid, productId: visProd.id, generation: 0n, viewedAt: new Date(now - 10_000) },
+      { userId: uid, productId: hidA.id, generation: 0n, viewedAt: new Date(now - 5_000) },
+      { userId: uid, productId: hidB.id, generation: 0n, viewedAt: new Date(now - 2_000) },
+    ])
+    // Insert a 31-day-old row directly to verify read-path filtering BEFORE purgeExpiredHistory runs.
+    await prisma.browsingHistoryItem.create({
+      data: { userId: uid, productId: staleProd.id, lastViewedAt: new Date(now - 31 * DAY) },
+    })
+    await prisma.product.updateMany({ where: { id: { in: [hidA.id, hidB.id] } }, data: { status: 'inactive' } })
+
+    const page1 = (await api.get(path).set(actor.auth).query({ limit: 2 }).expect(200)).body
+    expect(page1.items).toEqual([])
+    expect(page1.nextCursor).toEqual(expect.any(String))
+    const page2 = (await api.get(path).set(actor.auth).query({ limit: 12, cursor: page1.nextCursor }).expect(200)).body
+    expect(page2.items.map((row: { product: { id: number } }) => row.product.id)).toEqual([visProd.id, freshProd.id])
+    expect(await purgeExpiredHistory(10)).toBe(1)
+
+    // Concurrent deletes carrying the same generation: exactly one wins, the other gets 409.
+    const results = await Promise.allSettled([removeHistory(uid, 0n), removeHistory(uid, 0n)])
+    expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
+    expect(results.filter(r => r.status === 'rejected')).toHaveLength(1)
+  })
+
+  it('keeps redelivered event timestamps idempotent under small Redis/PG clock skew and discards extreme future skew (P2-02)', async () => {
+    const actor = await buyer('skew')
+    const [prodA, prodB] = await seedProducts(await createTestProduct('skew-base', 100), 2)
+    const uid = actor.user.id
+    const skewedAt = new Date(Date.now() + 2_000)
+    const first = await persistActorBatch(uid, [{ userId: uid, productId: prodA.id, generation: 0n, viewedAt: skewedAt }])
+    expect(first).toEqual({ written: 1, discarded: 0 })
+    const savedBefore = await prisma.browsingHistoryItem.findUniqueOrThrow({
+      where: { userId_productId: { userId: uid, productId: prodA.id } },
+    })
+    expect(savedBefore.lastViewedAt.getTime()).toBe(skewedAt.getTime())
+
+    // Exact redelivery after wall clock advances must be a strict no-op.
+    const replay = await persistActorBatch(uid, [{ userId: uid, productId: prodA.id, generation: 0n, viewedAt: skewedAt }])
+    expect(replay).toEqual({ written: 0, discarded: 0 })
+    const savedAfter = await prisma.browsingHistoryItem.findUniqueOrThrow({
+      where: { userId_productId: { userId: uid, productId: prodA.id } },
+    })
+    expect(savedAfter.lastViewedAt.getTime()).toBe(skewedAt.getTime())
+
+    // Extreme future clock skew (>60s ahead) is discarded rather than written far into the future.
+    const tooFuture = await persistActorBatch(uid, [
+      { userId: uid, productId: prodB.id, generation: 0n, viewedAt: new Date(Date.now() + 120_000) },
+    ])
+    expect(tooFuture).toEqual({ written: 0, discarded: 1 })
+  })
+
+  it('stops starting new actor transactions in a batch once shutdown aborts (P2-03)', async () => {
+    const controller = new AbortController()
+    let releaseFirst!: () => void
+    const startedUsers: number[] = []
+    const now = Date.now()
+    const makeEntry = (seq: number, userId: number): [string, string[]] => [
+      `${now}-${seq}`,
+      ['u', String(userId), 'p', String(100 + seq), 'g', '0', 't', String(now)],
+    ]
+    const fakeQueue = { acknowledge: async () => 1 }
+    const processing = processHistoryMessages(
+      fakeQueue,
+      'test-consumer',
+      [makeEntry(1, 10), makeEntry(2, 20), makeEntry(3, 30)],
+      now,
+      controller.signal,
+      async (userId) => {
+        startedUsers.push(userId)
+        if (userId === 10) {
+          await new Promise<void>(resolve => { releaseFirst = resolve })
+        }
+        return { written: 1, discarded: 0 }
+      },
+    )
+    await expect.poll(() => startedUsers.length).toBe(1)
+    controller.abort()
+    releaseFirst()
+    await processing
+    expect(startedUsers).toEqual([10])
+  })
+
+  it('pre-initializes all bounded history metrics and mounts all 5 alert rules (P2-04)', async () => {
+    const initialized = initHistoryMetrics()
+    expect(initialized).toBe(HISTORY_ENQUEUE_OUTCOMES.length + HISTORY_CONSUME_OUTCOMES.length)
+    const enqueueOutcomes = (await historyEnqueue.get()).values.map(v => v.labels.outcome)
+    const consumeOutcomes = (await historyConsume.get()).values.map(v => v.labels.outcome)
+    for (const outcome of HISTORY_ENQUEUE_OUTCOMES) expect(enqueueOutcomes).toContain(outcome)
+    for (const outcome of HISTORY_CONSUME_OUTCOMES) expect(consumeOutcomes).toContain(outcome)
+
+    const rules = readFileSync(pathMod.resolve('..', 'docs/operations/background-alerts.rules.yml'), 'utf8')
+    for (const alert of [
+      'MoNexusHistoryEnqueueDegraded',
+      'MoNexusHistoryDeliveryDelayed',
+      'MoNexusHistoryTerminalEvents',
+      'MoNexusHistoryRedisUnavailable',
+      'MoNexusHistoryWorkerAbsent',
+    ]) {
+      expect(rules).toContain(alert)
+    }
+    expect(rules).toContain('monexus_history_worker_last_success_timestamp_seconds')
+  })
+
+  it('restores a pre-browsing-history portable backup onto a migrated DB cleanly and rolls back atomically on error (P1-02)', async () => {
+    const prefix = legacyTargetOnlyDropPrefix('1; 1 1 TABLE public AuthNetworkSnapshot owner\n')
+    expect(prefix).toBe('DROP TABLE IF EXISTS public."BrowsingHistoryItem";\nDROP TABLE IF EXISTS public."BrowsingHistoryState";\n')
+
+    const baseUrl = new URL(process.env.DATABASE_URL!)
+    const suffix = randomUUID().replace(/-/g, '').slice(0, 12)
+    const srcDb = `monexus_test_hist_src_${suffix}`
+    const dstDb = `monexus_test_hist_dst_${suffix}`
+    const makeDbUrl = (dbName: string, includePass: boolean) => {
+      const next = new URL(baseUrl.toString())
+      next.pathname = `/${dbName}`
+      if (!includePass) next.password = ''
+      return next.toString()
+    }
+    const pgEnv = { ...process.env, ...(baseUrl.password ? { PGPASSWORD: decodeURIComponent(baseUrl.password) } : {}) }
+    const adminUrlNoPass = makeDbUrl('postgres', false)
+    const srcUrlNoPass = makeDbUrl(srcDb, false)
+    const dstUrlNoPass = makeDbUrl(dstDb, false)
+    const dstUrl = makeDbUrl(dstDb, true)
+    const tmpDir = await fsp.mkdtemp(pathMod.join(os.tmpdir(), 'monexus-history-backup-'))
+    const psqlScalar = async (dbUrl: string, sql: string) =>
+      (await execFileAsync('psql', ['-X', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '--dbname', dbUrl, '-c', sql], { env: pgEnv })).stdout.trim()
+
+    try {
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', adminUrlNoPass, '-c', `CREATE DATABASE "${srcDb}"`], { env: pgEnv })
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', adminUrlNoPass, '-c', `CREATE DATABASE "${dstDb}"`], { env: pgEnv })
+      const baseSchemaSql = pathMod.join(tmpDir, 'schema.sql')
+      const baseMigrationsSql = pathMod.join(tmpDir, 'migrations.sql')
+      const testDbNoPass = makeDbUrl(baseUrl.pathname.replace(/^\//, ''), false)
+      await execFileAsync('pg_dump', ['--schema-only', '--no-owner', '--no-privileges', '--file', baseSchemaSql, '--dbname', testDbNoPass], { env: pgEnv })
+      await execFileAsync('pg_dump', ['--data-only', '--no-owner', '--no-privileges', '--table=public."_prisma_migrations"', '--file', baseMigrationsSql, '--dbname', testDbNoPass], { env: pgEnv })
+      for (const db of [srcUrlNoPass, dstUrlNoPass]) {
+        await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', db, '--file', baseSchemaSql], { env: pgEnv })
+        await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', db, '--file', baseMigrationsSql], { env: pgEnv })
+      }
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', srcUrlNoPass, '-c', `
+        DROP TABLE public."BrowsingHistoryItem";
+        DROP TABLE public."BrowsingHistoryState";
+        DELETE FROM public."_prisma_migrations" WHERE migration_name = '20261215120000_account_browsing_history';
+        INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
+        VALUES ('legacy-hist@test.local', 'hash-placeholder', 'LegacyHistUser', 'user', 'active', NOW(), NOW());
+      `], { env: pgEnv })
+      const preDump = pathMod.join(tmpDir, 'pre-history.dump')
+      await execFileAsync('pg_dump', ['--format=custom', '--no-owner', '--no-privileges', '--file', preDump, '--dbname', srcUrlNoPass], { env: pgEnv })
+      const preToc = (await execFileAsync('pg_restore', ['--list', preDump], { env: pgEnv })).stdout
+      expect(archiveIncludesBrowsingHistoryTables(preToc)).toBe(false)
+
+      // Path 1: direct restore (`videoObjects = undefined`) + migrate deploy.
+      await restoreDatabase(preDump, undefined, { databaseUrl: dstUrl })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT email FROM public."User" WHERE email = 'legacy-hist@test.local'`)).toBe('legacy-hist@test.local')
+      await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."BrowsingHistoryItem"') IS NOT NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."BrowsingHistoryState"') IS NOT NULL`)).toBe('t')
+
+      // Path 2: v3 restore (`videoObjects = []`) + migrate deploy.
+      await restoreDatabase(preDump, [], { databaseUrl: dstUrl })
+      await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."BrowsingHistoryItem"') IS NOT NULL`)).toBe('t')
+
+      // Atomic rollback: failed v3 restore leaves existing target-DB history canary row intact.
+      await execFileAsync('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--dbname', dstUrlNoPass, '-c', `
+        INSERT INTO public."BrowsingHistoryState" ("userId", generation)
+        SELECT id, 7 FROM public."User" WHERE email = 'legacy-hist@test.local';
+      `], { env: pgEnv })
+      await expect(restoreDatabase(preDump, [{
+        storedObjectId: 999999,
+        key: 'product-videos/v1/11111111-1111-4111-8111-111111111111/video.mp4',
+        archivePath: `video-objects/${'a'.repeat(64)}`,
+        mimeType: 'video/mp4',
+        size: 123,
+        sha256: 'b'.repeat(64),
+      }], { databaseUrl: dstUrl })).rejects.toThrow()
+      expect(await psqlScalar(dstUrlNoPass, `SELECT generation FROM public."BrowsingHistoryState"`)).toBe('7')
+    } finally {
+      await execFileAsync('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${srcDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
+      await execFileAsync('psql', ['-X', '--dbname', adminUrlNoPass, '-c', `DROP DATABASE IF EXISTS "${dstDb}" WITH (FORCE)`], { env: pgEnv }).catch(() => {})
+      await fsp.rm(tmpDir, { recursive: true, force: true })
+    }
+  }, 120_000)
 })
 
 if (!redisUrl) console.info('[history integration] TEST_HISTORY_REDIS_URL is absent; real Streams tests skipped')
@@ -255,5 +477,45 @@ describe.skipIf(!redisUrl)('专用 Redis Streams → PostgreSQL', () => {
     await api.get(path).set(actor.auth).expect(200)
     await api.delete(path).set(actor.auth).send({ context }).expect(200)
     expect(await prisma.browsingHistoryItem.count()).toBe(0)
+  })
+
+  it('enforces 20/60s Lua rate limit, routes invalid payloads to anonymous dead-letters, and keeps DB errors pending', async () => {
+    Object.assign(config.browsingHistory, { mode: 'queued', queueUrl: redisUrl, queueMaxEntries: 100 })
+    const queue = getHistoryQueue()!
+    await expect.poll(() => queue.verify().then(() => true, () => false), { timeout: 3000 }).toBe(true)
+    await queue.ensureGroup()
+    const actor = await buyer('ratelimit-dead')
+    const initial = (await api.get(path + '/context').set(actor.auth).expect(200)).body.context
+    for (let i = 1; i <= 20; i++) {
+      await api.post(path).set(actor.auth).send({ productId: i, context: initial }).expect(202)
+    }
+    await api.post(path).set(actor.auth).send({ productId: 21, context: initial })
+      .expect('Retry-After', '60')
+      .expect(429)
+
+    // Inject one invalid payload and one valid entry (for a fresh actor) to verify
+    // anonymous dead-lettering + PEL retention on transient DB error.
+    const actor2 = await buyer('dead-retry')
+    const raw = new Redis(redisUrl!)
+    try {
+      await raw.xtrim(queue.stream, 'MAXLEN', 0)
+      await raw.xadd(queue.stream, '*', 'u', 'bad-user', 'p', '999', 'g', '0', 't', String(Date.now()))
+      const validProd = await createTestProduct('transient-db-retry')
+      expect(await queue.enqueue(actor2.user.id, validProd.id, 0n)).toBe('queued')
+      const batch = await queue.next('dead-test-consumer')
+      expect(batch).toHaveLength(2)
+      await processHistoryMessages(queue, 'dead-test-consumer', batch, Date.now(), undefined, async () => {
+        throw new Error('simulated transient PG error')
+      })
+      const dead = await raw.xrange(queue.deadLetters, '-', '+')
+      expect(dead).toHaveLength(1)
+      expect(dead[0][1]).toEqual(['reason', 'invalid'])
+      expect(JSON.stringify(dead)).not.toContain('bad-user')
+      expect(JSON.stringify(dead)).not.toContain('999')
+      const pendingSummary = await raw.xpending(queue.stream, 'history-writers-v1') as [number, ...unknown[]]
+      expect(pendingSummary[0]).toBe(1)
+    } finally {
+      raw.disconnect()
+    }
   })
 })

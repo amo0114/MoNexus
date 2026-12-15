@@ -31,7 +31,8 @@ const refreshAfterMs = 60_000
 type ScopedContext = {
   key: string
   shutdown: AbortController
-  recent: Capability | null
+  latest: HistoryContext | null
+  writesEnabled: boolean | null
   updatedAt: number
   pending: Promise<boolean> | null
 }
@@ -55,21 +56,32 @@ function currentScope(key: string) {
     active.shutdown.abort()
     active = null
   }
-  active ??= { key, shutdown: new AbortController(), recent: null, updatedAt: 0, pending: null }
+  active ??= { key, shutdown: new AbortController(), latest: null, writesEnabled: null, updatedAt: 0, pending: null }
   return active
 }
 
-function receiveContext(scope: ScopedContext, data: HistoryContext, writesEnabled: boolean) {
-  const base = scope.recent
+function mergeHistoryContext(scope: ScopedContext, data: HistoryContext) {
+  if (typeof data.context !== 'string' || !/^\d+$/.test(data.generation)) return false
+  const base = scope.latest
   if (!base || BigInt(data.generation) >= BigInt(base.generation)) {
-    scope.recent = { ...data, writesEnabled }
-    scope.updatedAt = Date.now()
+    scope.latest = { context: data.context, generation: data.generation }
   }
+  return true
 }
 
+export function clearHistoryContextCache(key?: string) {
+  if (!active || (key !== undefined && active.key !== key)) return
+  active.shutdown.abort()
+  active = null
+}
+
+/**
+ * Monotonically retain newer contexts from list/delete even before initial
+ * warmup resolves, without enabling writes before /context confirms capability.
+ */
 export function rememberHistoryContext(key: string, data: HistoryContext) {
   const scope = currentScope(key)
-  if (scope?.recent) receiveContext(scope, data, scope.recent.writesEnabled)
+  if (scope) mergeHistoryContext(scope, data)
 }
 
 /** No localStorage and no guest-to-user carryover. Reuse the same in-flight warmup. */
@@ -77,7 +89,9 @@ export function warmHistoryContext(key: string, force = false): Promise<boolean>
   const scope = currentScope(key)
   if (!scope) return Promise.resolve(false)
   if (scope.pending) return scope.pending
-  if (!force && Date.now() - scope.updatedAt < refreshAfterMs) return Promise.resolve(Boolean(scope.recent))
+  if (!force && scope.updatedAt > 0 && Date.now() - scope.updatedAt < refreshAfterMs) {
+    return Promise.resolve(Boolean(scope.latest && scope.writesEnabled !== null))
+  }
   // Bind to the token at dispatch so this request cannot inherit a newly
   // logged-in account between render and the Axios interceptor.
   const token = useAuthStore.getState().accessToken
@@ -87,16 +101,19 @@ export function warmHistoryContext(key: string, force = false): Promise<boolean>
   }).then(response => {
     if (!sameScope(scope)) return false
     const data = response.data
-    if (typeof data.context !== 'string' || !/^\d+$/.test(data.generation)) return false
-    receiveContext(scope, data, data.writesEnabled === true)
-    return true
+    if (!mergeHistoryContext(scope, data)) return false
+    scope.writesEnabled = data.writesEnabled === true
+    scope.updatedAt = Date.now()
+    return Boolean(scope.latest)
   }).catch(error => {
     if (!sameScope(scope)) return false
-    if ((error as { response?: { status?: number } }).response?.status === 404) {
-      scope.recent = null
+    const status = (error as { response?: { status?: number } }).response?.status
+    if (status === 401 || status === 403 || status === 404) {
+      scope.latest = null
+      scope.writesEnabled = null
       scope.updatedAt = Date.now()
     }
-    return Boolean(scope.recent)
+    return Boolean(scope.latest && scope.writesEnabled !== null)
   }).finally(() => { scope.pending = null })
   return scope.pending
 }
@@ -104,14 +121,22 @@ export function warmHistoryContext(key: string, force = false): Promise<boolean>
 /** Do not wait for fresh context or replay an older event with a new generation. */
 export function recordDisplayedProduct(key: string, productId: number) {
   const scope = currentScope(key)
-  const captured = scope?.recent
+  const captured = scope?.latest
   const token = useAuthStore.getState().accessToken
-  if (!scope || !captured?.writesEnabled || !token) return
+  if (!scope || scope.writesEnabled !== true || !captured || !token) return
   void api.post(path, { productId, context: captured.context }, {
     signal: scope.shutdown.signal, timeout: 2200, skipAuthRefresh: true,
     headers: { Authorization: 'Bearer ' + token },
   }).catch(error => {
-    if (sameScope(scope) && getApiErrorCode(error) === 'HISTORY_CONTEXT_CHANGED') {
+    if (!sameScope(scope)) return
+    const status = (error as { response?: { status?: number } }).response?.status
+    if (status === 401 || status === 403 || status === 404) {
+      scope.latest = null
+      scope.writesEnabled = null
+      scope.updatedAt = Date.now()
+      return
+    }
+    if (getApiErrorCode(error) === 'HISTORY_CONTEXT_CHANGED') {
       void warmHistoryContext(key, true)
     }
     // No toast, checkout dependency, offline retry or new login on background failure.

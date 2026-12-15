@@ -1,7 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises'
 import { config } from '../../config/index.js'
 import { defineLeasedCron } from '../../lib/leasedCron.js'
-import { historyConsume, historyDelivery, historyQueueEntries, historyQueueOldestSeconds } from './metrics.js'
+import {
+  historyConsume,
+  historyDelivery,
+  historyQueueEntries,
+  historyQueueOldestSeconds,
+  historyWorkerLastSuccessTimestamp,
+} from './metrics.js'
 import { persistActorBatch, purgeExpiredHistory } from './persistence.js'
 import { HistoryQueue, maxEventAgeMs, newConsumerId } from './queue.js'
 import { historyId, type ViewEvent } from './schema.js'
@@ -31,9 +37,17 @@ function decode(fields: string[]): ViewEvent | null {
 
 type Message = [id: string, fields: string[]]
 
-export async function processHistoryMessages(instance: HistoryQueue, consumer: string, messages: Message[], now: number) {
+export async function processHistoryMessages(
+  instance: Pick<HistoryQueue, 'acknowledge'>,
+  consumer: string,
+  messages: Message[],
+  now: number,
+  signal?: AbortSignal,
+  persistBatch: typeof persistActorBatch = persistActorBatch,
+) {
   const byUser = new Map<number, { ids: string[]; events: ViewEvent[] }>()
   for (const [id, fields] of messages) {
+    if (signal?.aborted) return
     const event = decode(fields)
     if (!event || now - Number(id.split('-')[0]) > maxEventAgeMs) {
       const reason = event ? 'expired' : 'invalid'
@@ -46,10 +60,14 @@ export async function processHistoryMessages(instance: HistoryQueue, consumer: s
     byUser.set(event.userId, group)
   }
   for (const [userId, { ids, events }] of byUser) {
+    // Stop before starting new actor transactions during shutdown; unclaimed
+    // entries remain in PEL for another replica to reclaim idempotently.
+    if (signal?.aborted) break
     try {
-      const result = await persistActorBatch(userId, events)
-      // If this command fails, the committed SQL replays idempotently when the
-      // pending lease is reclaimed. Never acknowledge before DB commit.
+      const result = await persistBatch(userId, events)
+      // If this command fails (or the queue disconnected during shutdown), the
+      // committed SQL replays idempotently when the pending lease is reclaimed.
+      // Never acknowledge before DB commit.
       const acked = await instance.acknowledge(consumer, ids)
       if (acked) {
         historyConsume.inc({ outcome: 'ack' }, acked)
@@ -58,6 +76,7 @@ export async function processHistoryMessages(instance: HistoryQueue, consumer: s
         for (const event of events) historyDelivery.observe(Math.max(0, now - event.viewedAt.getTime()) / 1000)
       }
     } catch {
+      if (signal?.aborted) break
       historyConsume.inc({ outcome: 'retry' }, ids.length)
     }
   }
@@ -95,29 +114,33 @@ async function consume(instance: HistoryQueue, signal: AbortSignal) {
         clockOffset = observed.now - now
         historyQueueEntries.set(observed.length)
         historyQueueOldestSeconds.set(observed.oldestMs / 1000)
+        historyWorkerLastSuccessTimestamp.set(Math.floor(Date.now() / 1000))
         nextProbe = now + 5000
       }
+      if (signal.aborted) break
       if (now >= nextConsumerCleanup) {
         await instance.removeIdleConsumers()
         nextConsumerCleanup = now + 60_000
       }
+      if (signal.aborted) break
       if (now >= nextRecovery) {
         const reclaimed = await instance.recover(consumer, recoverCursor)
         recoverCursor = reclaimed.next
         nextRecovery = now + (recoverCursor === '0-0' ? 5000 : 500)
         if (reclaimed.entries.length) {
           historyConsume.inc({ outcome: 'reclaimed' }, reclaimed.entries.length)
-          await processHistoryMessages(instance, consumer, reclaimed.entries, now + clockOffset)
+          await processHistoryMessages(instance, consumer, reclaimed.entries, now + clockOffset, signal)
         }
       }
       if (signal.aborted) break
       const fresh = await instance.next(consumer)
       if (fresh.length) {
-        await processHistoryMessages(instance, consumer, fresh, Date.now() + clockOffset)
+        await processHistoryMessages(instance, consumer, fresh, Date.now() + clockOffset, signal)
         // Yield to request processing / other workers, including on backlog.
         idle = 25
       }
     } catch {
+      if (signal.aborted) break
       initialized = false
       nextRecovery = 0
       recoverCursor = '0-0'

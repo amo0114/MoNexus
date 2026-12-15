@@ -19,3 +19,23 @@
 
 1. 对草稿 PR 复核版本签发、队列重投/清空、浏览器账号切换和权限边界，再由非实施者给固定 SHA 审查结论。
 2. 若将来单独授权上线，先配置独立持久 Redis 并验证演练，指标/告警见 `docs/operations/browsing-history.md`；默认 `off` 不连接或新建 Redis。
+
+## PR #482 Astra 独立审查与修复记录（2026-12-15）
+
+- **Round 1（`98da111d..7715b156`，Astra `gpt-6.3-astra` `high+priority`）**：`REQUEST_CHANGES`（0 P0 / 4 P1 / 5 P2 / 1 Note）。
+- **本轮已全部修复**：
+  - **P1-01**：`src/pages/BrowsingHistoryPage.tsx` 打开清空/单删确认框时固定绑定 `{ productId, context, generation }`，提交仅使用确认时凭证，焦点刷新检测到换代立即关闭确认框并提示重新核对。
+  - **P1-02**：`server/src/modules/portable-backups/service.ts` 在单事务旧备份恢复前缀按子表优先顺序（`BrowsingHistoryItem` → `BrowsingHistoryState` → `AuthNetworkSnapshot`）条件清理仅目标库存在的表，随后沿用正向迁移重建；已补充旧备份直恢复、v3 恢复及失败原子回滚真库测试。
+  - **P1-03**：`src/api/browsingHistory.ts` 拆分已知最高 `latest` 上下文与 `writesEnabled` 能力状态，`rememberHistoryContext` 与 `warmHistoryContext` 统一执行单调版本合并，迟到预热不再降级已确认的新 generation；新增 `src/api/browsingHistory.test.ts` 真实 API 模块乱序单测。
+  - **P1-04**：服务端 `rejectWhenHistoryOff` 挂载于 `noStoreHistory` 后、限流/JSON 解析/JWT 鉴权前，关闭态统一 404 且零 `UserActiveDay` 写副作用；前端 `BrowsingHistoryPage` 等待 `registryStatus` 确认 `capabilities.browsingHistory === true` 后才挂载请求，关闭态/管理员展示带返回入口的不可用卡片且零探测请求。
+  - **P2-01**：`BrowsingHistoryPage` 在 401/403/404 时立即清空展示列表、确认框与上下文缓存并停止焦点自动重试，临时 503 保留既有列表与错误提示；补充 `pageshow` BFCache 刷新。
+  - **P2-02**：`server/src/modules/browsingHistory/persistence.ts` 在合理时钟偏差（`<= 60s`）内保留 Redis 分配的不可变 `event.viewedAt`，不再按移动的 PG `clock_timestamp()` 截断，确保同一事件重投严格幂等；超出 60s 的异常未来时间直接丢弃。
+  - **P2-03**：`server/src/modules/browsingHistory/worker.ts` 向 `processHistoryMessages` 传递 `AbortSignal`，停机后在每个账号事务前中断，不再启动批次内其余账号事务。
+  - **P2-04**：`server/src/modules/browsingHistory/metrics.ts` 新增 `initHistoryMetrics()` 预热全部有界 `outcome` 计数序列并在 `main.ts` 启动前调用；新增 `monexus_history_worker_last_success_timestamp_seconds` 与 `MoNexusHistoryWorkerAbsent` 告警规则，并修正 `docs/operations/browsing-history.md` 指标名。
+  - **P2-05**：`e2e/browsing-history.spec.ts` 真实队列模式在记录前清理基线、202 后轮询真实 GET、清空后切回另一设备重读验证；默认模拟夹具改为共享单调递增 generation 并校验 409。
+  - **Note + CodeQL 佐证**：`server/src/__tests__/browsing-history.test.ts` 补齐 30 天读侧未清理前过滤、全不可见空页翻页、同代并发双删 409、仅带 Cookie 无 Bearer 拒访 401、真实 Redis 第 21 次 429 限流与匿名死信/PEL 保留回归。CodeQL `server/src/app.ts:116` 已核实系 `develop` 基线既有开放告警 #24（原 115 行 `app.use(cookieParser())` 因新增导入顺移一行），历史接口全部走 Bearer + generation 凭证，未触及认证 Cookie 路径。
+- **本地验证（独立 worktree `/root/projects/worktrees/monexus-pr482`，Node v22.23.1 / npm 10.9.8，隔离 PG + 独立环回 AOF Redis 7.2.5）**：
+  - `npm --prefix server run build`、`npm run build`、`npm run lint`（0 错误 / 63 警告）、`npm run test:architecture`（22/22）、`npm run check:architecture`、`npm run check:migrations`（2/2）：均 exit 0。
+  - `npm test -- --maxWorkers=3`：296/296 文件，2508/2508 用例通过（exit 0）。
+  - 后端真库 + 专用 AOF Redis 集成：`browsing-history.test.ts`（14/14）、`auth-session-retention-and-backup.test.ts`（9/9）、`background-alerts.test.ts`（1/1）全部通过（24/24，exit 0）。
+- **状态**：保持草稿 PR，未合并、未部署，推送修复提交后等待 Astra Round 2 增量复核与 GitHub CI。

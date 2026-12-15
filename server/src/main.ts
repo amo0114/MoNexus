@@ -36,11 +36,13 @@ import { startPaymentPayloadRetentionCron, stopPaymentPayloadRetentionCron } fro
 import { startRecommendationEventsCron, stopRecommendationEventsCron } from './modules/recommendationEvents/cron.js'
 import { startTrafficCron, stopTrafficCron } from './modules/traffic/cron.js'
 import { startSupportAutoCloseCron, stopSupportAutoCloseCron } from './modules/support/autoCloseCron.js'
+import { initHistoryMetrics } from './modules/browsingHistory/metrics.js'
 import { getHistoryQueue, startHistoryWorker, stopHistoryWorker } from './modules/browsingHistory/worker.js'
 
 // Before listening: webhooks and payment workers must find every bounded
 // alert series already at 0 so their first event is visible to increase().
 logger.info({ series: initPaymentMetrics() }, 'payment metrics pre-initialized')
+logger.info({ series: initHistoryMetrics() }, 'browsing history metrics pre-initialized')
 
 const server = app.listen(config.port, () => {
   logger.info(

@@ -24,8 +24,8 @@
 
 本 PR 把规则放入已有挂载的 `background-alerts.rules.yml`（`monexus-browsing-history` 组）。本次未运行生产部署；默认关闭时不会产生历史入队或消费异常信号。队列监控只见于跑 worker 的实例；其余源可按部署既有 scrape 标签过滤。
 
-- 有 HTTP 请求但 `history_enqueue_total{outcome="unavailable|full"}` 不断增长：确认队列端点/ACL、网络、AOF、持久卷、队列达到上限。不要临时关闭持久化或骤增池上限。入队模式可切只读，等 worker 恢复。
-- `history_queue_oldest_seconds` 超 30 秒或 `history_queue_entries` 上升：检查 worker 是否运行、数据库池/死锁/慢查询、盘 fsync。只查看 `XLEN`、`XPENDING stream group` 摘要、`XINFO GROUPS`、`INFO persistence`，不要打印 payload。出现重试 / 过期告警先保商城，不擅自重放，恢复制品后观察队列最老时间回落。
+- 有 HTTP 请求但 `monexus_history_enqueue_total{outcome="unavailable|full"}` 不断增长：确认队列端点/ACL、网络、AOF、持久卷、队列达到上限。不要临时关闭持久化或骤增池上限。入队模式可切只读，等 worker 恢复。
+- `monexus_history_queue_oldest_seconds` 超 30 秒或 `monexus_history_queue_entries` 上升，或触发 `MoNexusHistoryWorkerAbsent`（API 有入队但超过 120 秒无健康 worker 心跳 `monexus_history_worker_last_success_timestamp_seconds`）：检查 worker 副本是否运行、数据库池/死锁/慢查询、盘 fsync。只查看 `XLEN`、`XPENDING stream group` 摘要、`XINFO GROUPS`、`INFO persistence`，不要打印 payload。出现重试 / 过期告警先保商城，不擅自重放，恢复制品后观察队列最老时间回落。
 - 死信 `:dead-v1` 仅有匿名原因；不做重放。报警可检查配置或恢复 worker；必要时先切只读，再另行审批有损处置。禁止通过 `XTRIM`、`XGROUP SETID`、`DELCONSUMER` 手动甩掉未完成消息。
 - 数据库检查参照现有 Commerce API P95/P99、pool wait、锁等待、`monexus_history_delivery_seconds` 和 retention job staleness。先确认瓶颈实际在等待、刷盘还是每秒独特账号，而不是依据业务假定升级。
 

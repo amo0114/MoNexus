@@ -1,5 +1,6 @@
 import { Router, type RequestHandler } from 'express'
 import rateLimit from 'express-rate-limit'
+import { config } from '../../config/index.js'
 import { authenticate } from '../../middlewares/auth.js'
 import { notFound } from '../../lib/httpError.js'
 import { validate } from '../../middlewares/validate.js'
@@ -9,6 +10,16 @@ import { pageSchema, removeSchema, viewSchema } from './schema.js'
 export const historyPath = '/api/me/browsing-history'
 export const noStoreHistory: RequestHandler = (_req, res, next) => {
   res.set({ 'Cache-Control': 'private, no-store', Pragma: 'no-cache' })
+  next()
+}
+
+// Short-circuit before rate limiting, body parsing, JWT auth, and active-day
+// side effects so HISTORY_MODE=off returns a uniform non-cacheable 404 with zero DB work.
+export const rejectWhenHistoryOff: RequestHandler = (_req, _res, next) => {
+  if (config.browsingHistory.mode === 'off') {
+    next(notFound('浏览记录不可用'))
+    return
+  }
   next()
 }
 

@@ -140,3 +140,9 @@ groups:
         labels: { severity: P2 }
         annotations:
           summary: "Browsing history consumer cannot reach a verified dedicated Redis instance."
+      - alert: MoNexusHistoryWorkerAbsent
+        expr: (sum(increase(monexus_history_enqueue_total{outcome="queued"}[5m])) > 0) and (absent(monexus_history_worker_last_success_timestamp_seconds) or (time() - max(monexus_history_worker_last_success_timestamp_seconds)) > 120)
+        for: 2m
+        labels: { severity: P2 }
+        annotations:
+          summary: "Browsing history events are being enqueued without a healthy worker heartbeat; check worker replicas and dedicated Redis."

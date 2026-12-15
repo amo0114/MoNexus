@@ -7,6 +7,7 @@ import { maxShown, maxStored, retentionDays, type PageQuery, type ViewEvent } fr
 import { readCursor, signContext, signCursor, staleHistoryContext } from './tokens.js'
 
 const retainAgeMs = retentionDays * 86_400_000
+const maxFutureSkewMs = 60_000
 const txOptions = { maxWait: 400, timeout: 1800 }
 
 async function boundedTx<T>(run: (tx: Prisma.TransactionClient) => Promise<T>) {
@@ -121,11 +122,15 @@ export async function persistActorBatch(userId: number, events: readonly ViewEve
     const latest = new Map<number, Date>()
     let discarded = 0
     for (const event of events) {
-      if (event.generation !== generation || event.viewedAt.getTime() < now - retainAgeMs) {
+      const eventMs = event.viewedAt.getTime()
+      if (event.generation !== generation || eventMs < now - retainAgeMs || eventMs > now + maxFutureSkewMs) {
         discarded += 1
         continue
       }
-      const at = new Date(Math.min(now, event.viewedAt.getTime()))
+      // Keep the Redis-assigned event timestamp verbatim rather than clamping to
+      // PG's moving clock_timestamp(), so redelivery under small Redis/PG clock
+      // skew stays strictly idempotent and never rewrites lastViewedAt.
+      const at = new Date(eventMs)
       const recent = latest.get(event.productId)
       if (!recent || at > recent) latest.set(event.productId, at)
     }
