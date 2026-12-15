@@ -134,27 +134,59 @@ describe('浏览历史页面', () => {
     expect(list).not.toHaveBeenCalled()
   })
 
-  it('clears displayed history and disables actions on 403/404 revocation while keeping items on transient 503 (P2-01)', async () => {
+  it.each([401, 403, 404] as const)(
+    'clears displayed history and disables actions on %i revocation while keeping items on transient 503 (P2-01)',
+    async (status) => {
+      list
+        .mockResolvedValueOnce(page('私密浏览商品', '0'))
+        .mockRejectedValueOnce({ response: { status: 503, data: { error: { message: '服务暂不可用' } } } })
+        .mockRejectedValueOnce({ response: { status, data: { error: { message: '访问已失效' } } } })
+      render(<MemoryRouter><BrowsingHistoryPage /></MemoryRouter>)
+      await screen.findByText('私密浏览商品')
+
+      // Transient 503 preserves already-visible list with alert.
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      expect(await screen.findByRole('alert')).toHaveTextContent('服务暂不可用')
+      expect(screen.getByText('私密浏览商品')).toBeVisible()
+
+      // Revocation immediately drops visible private items, disables Clear, clears cache, and stops focus retries.
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        status === 404 ? '最近浏览功能暂不可用。' : '访问已失效',
+      )
+      expect(screen.queryByText('私密浏览商品')).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '清空记录' })).toBeDisabled()
+      expect(clearCache).toHaveBeenCalledTimes(1)
+
+      act(() => { window.dispatchEvent(new Event('focus')) })
+      expect(list).toHaveBeenCalledTimes(3)
+    },
+  )
+
+  it('reloads on persisted BFCache pageshow and ignores non-persisted pageshow', async () => {
     list
-      .mockResolvedValueOnce(page('私密浏览商品', '0'))
-      .mockRejectedValueOnce({ response: { status: 503, data: { error: { message: '服务暂不可用' } } } })
-      .mockRejectedValueOnce({ response: { status: 403, data: { error: { message: '账号已限制访问' } } } })
+      .mockResolvedValueOnce(page('初始浏览商品', '0', 'ctx-gen-0'))
+      .mockResolvedValueOnce(page('恢复后最新商品', '1', 'ctx-gen-1'))
     render(<MemoryRouter><BrowsingHistoryPage /></MemoryRouter>)
-    await screen.findByText('私密浏览商品')
+    await screen.findByText('初始浏览商品')
 
-    // Transient 503 preserves already-visible list with alert.
-    act(() => { window.dispatchEvent(new Event('focus')) })
-    expect(await screen.findByRole('alert')).toHaveTextContent('服务暂不可用')
-    expect(screen.getByText('私密浏览商品')).toBeVisible()
+    act(() => {
+      const regular = new Event('pageshow')
+      Object.defineProperty(regular, 'persisted', { value: false })
+      window.dispatchEvent(regular)
+    })
+    expect(list).toHaveBeenCalledTimes(1)
 
-    // 403 revocation immediately drops visible private items, disables Clear, clears cache, and stops focus retries.
-    act(() => { window.dispatchEvent(new Event('focus')) })
-    expect(await screen.findByRole('alert')).toHaveTextContent('账号已限制访问')
-    expect(screen.queryByText('私密浏览商品')).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '清空记录' })).toBeDisabled()
-    expect(clearCache).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: '清空记录' }))
+    expect(screen.getByRole('button', { name: '确认清空' })).toBeVisible()
 
-    act(() => { window.dispatchEvent(new Event('focus')) })
-    expect(list).toHaveBeenCalledTimes(3)
+    act(() => {
+      const bfcache = new Event('pageshow')
+      Object.defineProperty(bfcache, 'persisted', { value: true })
+      window.dispatchEvent(bfcache)
+    })
+    expect(await screen.findByText('恢复后最新商品')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '确认清空' })).not.toBeInTheDocument()
+    expect(list).toHaveBeenCalledTimes(2)
   })
 })

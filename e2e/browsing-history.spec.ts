@@ -59,32 +59,52 @@ test('手机实际浏览商品，另一设备从我的找回同账号记录', as
   })
   const mobile = await handset.newPage()
   try {
-    const login = await loginAsApi(request, SEED_ACCOUNTS.user)
-    const authHeaders = { Authorization: 'Bearer ' + login.accessToken }
+    let account: { email: string; password: string } = SEED_ACCOUNTS.user
+    let authHeaders: Record<string, string>
+    if (useRealQueue) {
+      // Prefer a fresh isolated account in real-queue runs so shared seed activity cannot interfere.
+      const email = `e2e-history+${Date.now()}-${Math.random().toString(36).slice(2, 8)}@test.local`
+      const password = 'TestPass123!'
+      const registered = await request.post(API_BASE + '/api/auth/register', { data: { email, password } })
+      if (registered.status() === 201) {
+        const regBody = await registered.json() as { accessToken: string }
+        account = { email, password }
+        authHeaders = { Authorization: 'Bearer ' + regBody.accessToken }
+      } else {
+        const login = await loginAsApi(request, SEED_ACCOUNTS.user)
+        authHeaders = { Authorization: 'Bearer ' + login.accessToken }
+      }
+    } else {
+      const login = await loginAsApi(request, SEED_ACCOUNTS.user)
+      authHeaders = { Authorization: 'Bearer ' + login.accessToken }
+    }
     const catalog = await request.get(API_BASE + '/api/products?pageSize=8', { headers: authHeaders })
     expect(catalog.ok()).toBeTruthy()
     const product = (await catalog.json()).items[0] as { id: number; name: string }
     expect(product?.id).toBeGreaterThan(0)
     if (useRealQueue) {
-      // Establish a clean baseline before recording so pre-existing rows cannot mask a broken write.
+      // Unconditionally clear once with the current context so generation advances,
+      // invalidating hidden/paginated rows or stale in-flight events before recording.
       const before = await request.get(API_BASE + endpoint, { headers: authHeaders })
       expect(before.ok()).toBeTruthy()
-      const beforeBody = await before.json() as { context: string; items: Array<{ product: { id: number } }> }
-      if (beforeBody.items.length > 0) {
-        const cleared = await request.delete(API_BASE + endpoint, {
-          headers: authHeaders,
-          data: { context: beforeBody.context },
-        })
-        expect(cleared.ok()).toBeTruthy()
-      }
+      const beforeBody = await before.json() as { context: string; generation: string }
+      const cleared = await request.delete(API_BASE + endpoint, {
+        headers: authHeaders,
+        data: { context: beforeBody.context },
+      })
+      expect(cleared.ok()).toBeTruthy()
+      const clearedBody = await cleared.json() as { generation: string }
+      expect(BigInt(clearedBody.generation)).toBeGreaterThan(BigInt(beforeBody.generation))
       const verifiedEmpty = await request.get(API_BASE + endpoint, { headers: authHeaders })
       expect(verifiedEmpty.ok()).toBeTruthy()
-      expect((await verifiedEmpty.json()).items).toEqual([])
+      const emptyBody = await verifiedEmpty.json() as { items: unknown[]; nextCursor: string | null }
+      expect(emptyBody.items).toEqual([])
+      expect(emptyBody.nextCursor).toBeNull()
     } else {
       const state: FixtureState = { viewed: new Set<number>(), generation: 0 }
       await Promise.all([wireHistoryFixture(handset, state, product), wireHistoryFixture(page.context(), state, product)])
     }
-    await loginAs(mobile, SEED_ACCOUNTS.user)
+    await loginAs(mobile, account)
     // Warm a known generation through the mobile entry; do not assume a cold
     // deep-link always has a context before the detail commits.
     await mobile.goto('/profile')
@@ -114,7 +134,7 @@ test('手机实际浏览商品，另一设备从我的找回同账号记录', as
         return body.items.some(item => item.product.id === product.id)
       }, { timeout: 15_000, intervals: [250, 500, 1000] }).toBe(true)
     }
-    await loginAs(page, SEED_ACCOUNTS.user)
+    await loginAs(page, account)
     await page.goto('/profile')
     await page.getByTestId('profile-browsing-history-entry').click()
     await expect(page.getByRole('heading', { name: '最近浏览', exact: true })).toBeVisible()

@@ -38,4 +38,15 @@
   - `npm --prefix server run build`、`npm run build`、`npm run lint`（0 错误 / 63 警告）、`npm run test:architecture`（22/22）、`npm run check:architecture`、`npm run check:migrations`（2/2）：均 exit 0。
   - `npm test -- --maxWorkers=3`：296/296 文件，2508/2508 用例通过（exit 0）。
   - 后端真库 + 专用 AOF Redis 集成：`browsing-history.test.ts`（14/14）、`auth-session-retention-and-backup.test.ts`（9/9）、`background-alerts.test.ts`（1/1）全部通过（24/24，exit 0）。
-- **状态**：保持草稿 PR，未合并、未部署，推送修复提交后等待 Astra Round 2 增量复核与 GitHub CI。
+- **Round 2（`7715b156..02d99c76`，Astra `gpt-6.3-astra` `high+priority`）**：`REQUEST_CHANGES`（0 P0 / 1 P1 / 3 P2 / 1 Note）；Round 1 全部 4 P1 与核心 P2 业务实现均关闭，并提前命中后端 CI（`Backend build and test (3)`）的 `?schema=public` 测试辅助参数缺陷。
+- **Round 2 复核修复（已全部关闭）**：
+  - **P1-R2-01**：`server/src/__tests__/browsing-history.test.ts` 的 `makeDbUrl` 新增 `next.searchParams.delete('schema')`，与 `auth-session-retention-and-backup.test.ts` 一致，避免把 Prisma 专用 `?schema=public` 传给 `psql`/`pg_dump`。本地使用显式含 `?schema=public` 的独立测试库实跑 14/14 通过。
+  - **P2-R2-01**：`e2e/browsing-history.spec.ts` 真实队列模式优先注册独立测试账号（若注册关闭再回退 seed），并无条件携当前 `context` 清空一次、断言 `generation` 递增且 `items=[]` 与 `nextCursor=null`，杜绝空首页跳过清空导致既有在途事件残留。
+  - **P2-R2-02**：`server/src/__tests__/browsing-history.test.ts` 死信隐私断言仅检查 payload 字段数组 `dead[0][1]`，避免误匹配 Redis 自动生成 Stream ID 毫秒时间戳中的 `999`。
+  - **P2-R2-03**：`server/src/modules/browsingHistory/metrics.ts` 新增低基数 `monexus_history_worker_expected` gauge 与 `isHistoryWorkerExpected()`（`queued` 或保留 `queueUrl` 的 `read-only` 排空模式为 1，其余为 0），在 `initHistoryMetrics()` 初始化；`MoNexusHistoryWorkerAbsent` 改由 `max(monexus_history_worker_expected) == 1` 判定是否应有健康 worker 心跳，消除 `queued → off / read-only` 切换后 5 分钟窗口误报，并同步更新 `docs/operations/browsing-history.md` 与 5 场景规则测试。
+  - **Note（测试断言加固）**：`browsing-history.test.ts` 改用真实登录返回的 `refreshToken` Cookie 验证无 Bearer 的 GET/POST/DELETE 全拒 401；`HISTORY_MODE=off` 零 `UserActiveDay` 写入测试增加 `__resetActiveDayMemoForTests()` 与非历史鉴权路由正对照；并发同代删除显式断言拒绝原因为 `{ status: 409, code: 'HISTORY_CONTEXT_CHANGED' }`；`src/pages/BrowsingHistoryPage.test.tsx` 参数化覆盖 401/403/404 权限撤销与 `pageshow.persisted` BFCache 回归。
+- **Round 2 本地实跑验证（独立 worktree `/root/projects/worktrees/monexus-pr482`，Node v22.23.1 / npm 10.9.8）**：
+  - `npm --prefix server run build`、`npm run build`、`npm run lint`、`npm run test:architecture`、`npm run check:architecture`、`npm run check:migrations`、`git diff --check origin/develop`：均 exit 0。
+  - 前端历史单测：`src/pages/BrowsingHistoryPage.test.tsx`（9/9）+ `src/api/browsingHistory.test.ts`（2/2）= 11/11 通过（exit 0）。
+  - 后端真库（`TEST_DATABASE_URL` 显式携带 `?schema=public`）+ 专用环回 AOF Redis 7.2.5：`browsing-history.test.ts`（14/14）、`auth-session-retention-and-backup.test.ts`（9/9）、`background-alerts.test.ts`（1/1）= 24/24 通过（exit 0）。
+- **状态**：保持草稿 PR，未合并、未部署，推送 Round 2 修复提交后等待 Astra Round 3 最终增量复核与 GitHub CI 全量结果。

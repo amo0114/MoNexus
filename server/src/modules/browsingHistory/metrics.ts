@@ -1,4 +1,5 @@
 import { Counter, Gauge, Histogram } from 'prom-client'
+import { config } from '../../config/index.js'
 import { registry } from '../../lib/metrics.js'
 
 export const HISTORY_ENQUEUE_OUTCOMES = [
@@ -43,6 +44,11 @@ export const historyQueueOldestSeconds = new Gauge({
   help: 'Age of the oldest outstanding browsing history stream entry',
   registers: [registry],
 })
+export const historyWorkerExpected = new Gauge({
+  name: 'monexus_history_worker_expected',
+  help: '1 when instance configuration expects a browsing history queue consumer, 0 otherwise',
+  registers: [registry],
+})
 export const historyWorkerLastSuccessTimestamp = new Gauge({
   name: 'monexus_history_worker_last_success_timestamp_seconds',
   help: 'Unix timestamp of the last healthy browsing history consumer loop probe',
@@ -55,11 +61,19 @@ export const historyDelivery = new Histogram({
   registers: [registry],
 })
 
+export function isHistoryWorkerExpected(
+  cfg: Pick<typeof config.browsingHistory, 'mode' | 'queueUrl'> = config.browsingHistory,
+): boolean {
+  return cfg.mode === 'queued' || (cfg.mode === 'read-only' && Boolean(cfg.queueUrl))
+}
+
 /**
- * Pre-initialize every bounded alert counter series at 0 before listening so
- * Prometheus increase() observes the very first invalid/expired/degraded event.
+ * Pre-initialize every bounded alert counter series at 0 and expose whether
+ * this deployment expects a running queue consumer before listening.
  */
-export function initHistoryMetrics(): number {
+export function initHistoryMetrics(
+  cfg: Pick<typeof config.browsingHistory, 'mode' | 'queueUrl'> = config.browsingHistory,
+): number {
   let initialized = 0
   for (const outcome of HISTORY_ENQUEUE_OUTCOMES) {
     historyEnqueue.inc({ outcome }, 0)
@@ -69,5 +83,6 @@ export function initHistoryMetrics(): number {
     historyConsume.inc({ outcome }, 0)
     initialized += 1
   }
+  historyWorkerExpected.set(isHistoryWorkerExpected(cfg) ? 1 : 0)
   return initialized
 }

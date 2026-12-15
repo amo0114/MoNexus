@@ -8,6 +8,8 @@ import pathMod from 'node:path'
 import { promisify } from 'node:util'
 import Redis from 'ioredis'
 import { config } from '../config/index.js'
+import { __resetActiveDayMemoForTests } from '../lib/activeDay.js'
+import { refreshTokenCookieName } from '../lib/cookies.js'
 import { prisma } from '../lib/prisma.js'
 import { api, authHeader, createTestProduct, createTestUser, loginAs } from './helpers.js'
 import { expectOpenApiRequest, expectOpenApiResponse } from './openapiContract.js'
@@ -16,7 +18,9 @@ import {
   HISTORY_ENQUEUE_OUTCOMES,
   historyConsume,
   historyEnqueue,
+  historyWorkerExpected,
   initHistoryMetrics,
+  isHistoryWorkerExpected,
 } from '../modules/browsingHistory/metrics.js'
 import { listHistory, persistActorBatch, purgeExpiredHistory, removeHistory } from '../modules/browsingHistory/persistence.js'
 import { HistoryQueue } from '../modules/browsingHistory/queue.js'
@@ -54,8 +58,8 @@ async function buyer(name: string) {
   const email = name + '@history.test.local'
   const password = 'test-only-123'
   const { user } = await createTestUser(email, password)
-  const { accessToken } = await loginAs(email, password)
-  return { user, email, password, auth: authHeader(accessToken) }
+  const { accessToken, cookies } = await loginAs(email, password)
+  return { user, email, password, auth: authHeader(accessToken), cookies }
 }
 
 function view(userId: number, productId: number, generation = 0n, msAgo = 60_000) {
@@ -74,13 +78,16 @@ async function seedProducts(template: Awaited<ReturnType<typeof createTestProduc
 
 describe('账号历史 / PostgreSQL', () => {
   it('guest/off cannot read or write, with non-cacheable headers even on rejected requests', async () => {
+    __resetActiveDayMemoForTests()
     await api.get(path).expect('Cache-Control', 'private, no-store').expect(401)
     await api.post(path).send({ payload: 'x'.repeat(2500) }).expect('Cache-Control', 'private, no-store').expect(413)
     await api.post(path).send({ productId: 1, context: 'x'.repeat(50) }).expect(401)
-    // Cookie-only requests without Authorization Bearer cannot access history write paths.
-    await api.post(path).set('Cookie', 'refresh_token=fake-cookie-value').send({ productId: 1, context: 'x'.repeat(50) }).expect(401)
-    await api.delete(path).set('Cookie', 'refresh_token=fake-cookie-value').send({ context: 'x'.repeat(50) }).expect(401)
     const actor = await buyer('off')
+    // Real session refreshToken cookie without Authorization Bearer cannot read or mutate history.
+    expect(actor.cookies.some(cookie => cookie.startsWith(`${refreshTokenCookieName}=`))).toBe(true)
+    await api.get(path).set('Cookie', actor.cookies).expect(401)
+    await api.post(path).set('Cookie', actor.cookies).send({ productId: 1, context: 'x'.repeat(50) }).expect(401)
+    await api.delete(path).set('Cookie', actor.cookies).send({ context: 'x'.repeat(50) }).expect(401)
     expect((await api.get('/api/config/registry').set(actor.auth).expect(200)).body.capabilities.browsingHistory).toBe(true)
     expect((await api.get('/api/config/registry').expect(200)).body.capabilities.browsingHistory).toBe(false)
     config.browsingHistory.mode = 'off'
@@ -88,8 +95,11 @@ describe('账号历史 / PostgreSQL', () => {
     config.browsingHistory.queueUrl = 'redis://127.0.0.1:1'
     expect(getHistoryQueue()).toBeNull()
     // Off-mode short-circuits before rate limiting, body parsing, JWT auth, and active-day DB writes (P1-04).
+    // Wait for prior authenticated requests' fire-and-forget active-day insert, then clear both DB and in-process memo.
+    await expect.poll(() => prisma.userActiveDay.count({ where: { userId: actor.user.id } })).toBe(1)
     await prisma.userActiveDay.deleteMany({ where: { userId: actor.user.id } })
-    const budgetBefore = await api.get('/api/products').set(actor.auth).expect(200)
+    __resetActiveDayMemoForTests()
+    const budgetBefore = await api.get('/api/products').expect(200)
     await api.get(path).expect(404).expect('Cache-Control', 'private, no-store')
     await api.post(path).send({ payload: 'x'.repeat(2500) }).expect(404).expect('Cache-Control', 'private, no-store')
     await api.delete(path).send({ bad: true }).expect(404).expect('Cache-Control', 'private, no-store')
@@ -97,9 +107,12 @@ describe('账号历史 / PostgreSQL', () => {
     await api.get(path).set(actor.auth).expect(404).expect('Cache-Control', 'private, no-store')
     await api.post(path).set(actor.auth).send({ productId: 1, context: 'x'.repeat(50) }).expect(404).expect('Cache-Control', 'private, no-store')
     await api.delete(path).set(actor.auth).send({ context: 'x'.repeat(50) }).expect(404).expect('Cache-Control', 'private, no-store')
-    expect(await prisma.userActiveDay.count({ where: { userId: actor.user.id } })).toBe(0)
-    const budgetAfter = await api.get('/api/products').set(actor.auth).expect(200)
+    const budgetAfter = await api.get('/api/products').expect(200)
     expect(Number(budgetAfter.headers['ratelimit-remaining'])).toBe(Number(budgetBefore.headers['ratelimit-remaining']) - 1)
+    expect(await prisma.userActiveDay.count({ where: { userId: actor.user.id } })).toBe(0)
+    // Positive control: a non-history authenticated request writes UserActiveDay now that the memo was reset.
+    await api.get('/api/products').set(actor.auth).expect(200)
+    await expect.poll(() => prisma.userActiveDay.count({ where: { userId: actor.user.id } })).toBe(1)
   })
 
   it('same account in separate sessions sees only real current card data; another account sees none', async () => {
@@ -235,7 +248,9 @@ describe('账号历史 / PostgreSQL', () => {
     // Concurrent deletes carrying the same generation: exactly one wins, the other gets 409.
     const results = await Promise.allSettled([removeHistory(uid, 0n), removeHistory(uid, 0n)])
     expect(results.filter(r => r.status === 'fulfilled')).toHaveLength(1)
-    expect(results.filter(r => r.status === 'rejected')).toHaveLength(1)
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    expect(rejected).toHaveLength(1)
+    expect(rejected[0].reason).toMatchObject({ status: 409, code: 'HISTORY_CONTEXT_CHANGED' })
   })
 
   it('keeps redelivered event timestamps idempotent under small Redis/PG clock skew and discards extreme future skew (P2-02)', async () => {
@@ -296,13 +311,23 @@ describe('账号历史 / PostgreSQL', () => {
     expect(startedUsers).toEqual([10])
   })
 
-  it('pre-initializes all bounded history metrics and mounts all 5 alert rules (P2-04)', async () => {
-    const initialized = initHistoryMetrics()
+  it('pre-initializes bounded history metrics, worker-expected gauge, and alert rules without mode-switch false alarms (P2-04/P2-R2-03)', async () => {
+    const initialized = initHistoryMetrics({ mode: 'off', queueUrl: 'redis://127.0.0.1:6379' })
     expect(initialized).toBe(HISTORY_ENQUEUE_OUTCOMES.length + HISTORY_CONSUME_OUTCOMES.length)
     const enqueueOutcomes = (await historyEnqueue.get()).values.map(v => v.labels.outcome)
     const consumeOutcomes = (await historyConsume.get()).values.map(v => v.labels.outcome)
     for (const outcome of HISTORY_ENQUEUE_OUTCOMES) expect(enqueueOutcomes).toContain(outcome)
     for (const outcome of HISTORY_CONSUME_OUTCOMES) expect(consumeOutcomes).toContain(outcome)
+
+    const gaugeValue = async () => (await historyWorkerExpected.get()).values[0]?.value
+    expect(isHistoryWorkerExpected({ mode: 'off', queueUrl: 'redis://127.0.0.1:6379' })).toBe(false)
+    expect(await gaugeValue()).toBe(0)
+    initHistoryMetrics({ mode: 'read-only', queueUrl: undefined })
+    expect(await gaugeValue()).toBe(0)
+    initHistoryMetrics({ mode: 'read-only', queueUrl: 'redis://127.0.0.1:6379' })
+    expect(await gaugeValue()).toBe(1)
+    initHistoryMetrics({ mode: 'queued', queueUrl: 'redis://127.0.0.1:6379' })
+    expect(await gaugeValue()).toBe(1)
 
     const rules = readFileSync(pathMod.resolve('..', 'docs/operations/background-alerts.rules.yml'), 'utf8')
     for (const alert of [
@@ -314,7 +339,28 @@ describe('账号历史 / PostgreSQL', () => {
     ]) {
       expect(rules).toContain(alert)
     }
-    expect(rules).toContain('monexus_history_worker_last_success_timestamp_seconds')
+    const expectedExpr =
+      '(max(monexus_history_worker_expected) == 1) and (absent(monexus_history_worker_last_success_timestamp_seconds) or (time() - max(monexus_history_worker_last_success_timestamp_seconds)) > 120)'
+    expect(rules).toContain(expectedExpr)
+
+    // Evaluate the exact MoNexusHistoryWorkerAbsent predicate across mode transitions and split topologies.
+    const fires = (expectedValues: number[], heartbeatTimestamps: number[], nowSec: number) =>
+      Math.max(...expectedValues) === 1 &&
+      (heartbeatTimestamps.length === 0 || nowSec - Math.max(...heartbeatTimestamps) > 120)
+    const nowSec = 1_800_000_000
+    // queued healthy (api=0, worker=now-5) -> no alert
+    expect(fires([1, 1], [0, nowSec - 5], nowSec)).toBe(false)
+    // queued missing worker (api only, heartbeat 0 or absent or stale >120s) -> fires
+    expect(fires([1], [0], nowSec)).toBe(true)
+    expect(fires([1], [], nowSec)).toBe(true)
+    expect(fires([1, 1], [0, nowSec - 180], nowSec)).toBe(true)
+    // queued switched to off (all instances expected=0, heartbeat stopped) -> no false alarm
+    expect(fires([0, 0], [0, nowSec - 180], nowSec)).toBe(false)
+    // read-only without queueUrl (expected=0) -> no false alarm
+    expect(fires([0], [0], nowSec)).toBe(false)
+    // read-only with queueUrl draining (expected=1): healthy -> no alert, stalled -> fires
+    expect(fires([1, 1], [0, nowSec - 5], nowSec)).toBe(false)
+    expect(fires([1, 1], [0, nowSec - 180], nowSec)).toBe(true)
   })
 
   it('restores a pre-browsing-history portable backup onto a migrated DB cleanly and rolls back atomically on error (P1-02)', async () => {
@@ -328,6 +374,7 @@ describe('账号历史 / PostgreSQL', () => {
     const makeDbUrl = (dbName: string, includePass: boolean) => {
       const next = new URL(baseUrl.toString())
       next.pathname = `/${dbName}`
+      next.searchParams.delete('schema')
       if (!includePass) next.password = ''
       return next.toString()
     }
@@ -509,9 +556,10 @@ describe.skipIf(!redisUrl)('专用 Redis Streams → PostgreSQL', () => {
       })
       const dead = await raw.xrange(queue.deadLetters, '-', '+')
       expect(dead).toHaveLength(1)
-      expect(dead[0][1]).toEqual(['reason', 'invalid'])
-      expect(JSON.stringify(dead)).not.toContain('bad-user')
-      expect(JSON.stringify(dead)).not.toContain('999')
+      const [, deadFields] = dead[0]
+      expect(deadFields).toEqual(['reason', 'invalid'])
+      expect(JSON.stringify(deadFields)).not.toContain('bad-user')
+      expect(JSON.stringify(deadFields)).not.toContain('999')
       const pendingSummary = await raw.xpending(queue.stream, 'history-writers-v1') as [number, ...unknown[]]
       expect(pendingSummary[0]).toBe(1)
     } finally {
