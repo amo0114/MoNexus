@@ -63,6 +63,7 @@ model User {
   mfaVerifiedAt      DateTime?
   mfaVersion         Int       @default(0)
 
+  browsingHistory              BrowsingHistoryState?
   pointAccount                 PointAccount?
   orders                       Order[]
   pointLogs                    PointLog[]
@@ -804,6 +805,7 @@ model Product {
   assuranceGrants        ProductAssuranceGrant[]
   updatedAt              DateTime                         @default(now()) @updatedAt
 
+  browsingHistoryItems BrowsingHistoryItem[]
   inventoryBatches InventoryBatch[]
 
   @@index([status, isHot, sales, id])
@@ -3826,4 +3828,25 @@ model MerchantStaffInvite {
   usedBy    User?    @relation("MerchantInviteUser", fields: [usedByUserId], references: [id], onDelete: Restrict)
 
   @@index([merchantId, createdAt])
+}
+
+
+model BrowsingHistoryState {
+  userId     Int    @id
+  generation BigInt @default(0)
+  user       User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items      BrowsingHistoryItem[]
+}
+
+model BrowsingHistoryItem {
+  userId       Int
+  productId    Int
+  lastViewedAt DateTime @db.Timestamptz(3)
+  history      BrowsingHistoryState @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  product      Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([userId, productId])
+  @@index([userId, lastViewedAt(sort: Desc), productId(sort: Desc)])
+  @@index([lastViewedAt])
+  @@index([productId])
 }
