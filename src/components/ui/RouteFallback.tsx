@@ -18,6 +18,7 @@ const ROUTE_FALLBACK_ENTRIES: Array<{ path: string; kind: RouteFallbackKind }> =
   { path: '/merchant-support/join', kind: 'page' },
   { path: '/leaderboard', kind: 'list' },
   { path: '/profile', kind: 'page' },
+  { path: '/profile/browsing-history', kind: 'list' },
   { path: '/recharge', kind: 'form' },
   { path: '/merchant/apply', kind: 'form' },
   { path: '/admin/products/new', kind: 'form' },

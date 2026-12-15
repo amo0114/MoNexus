@@ -36,6 +36,7 @@ import { startPaymentPayloadRetentionCron, stopPaymentPayloadRetentionCron } fro
 import { startRecommendationEventsCron, stopRecommendationEventsCron } from './modules/recommendationEvents/cron.js'
 import { startTrafficCron, stopTrafficCron } from './modules/traffic/cron.js'
 import { startSupportAutoCloseCron, stopSupportAutoCloseCron } from './modules/support/autoCloseCron.js'
+import { getHistoryQueue, startHistoryWorker, stopHistoryWorker } from './modules/browsingHistory/worker.js'
 
 // Before listening: webhooks and payment workers must find every bounded
 // alert series already at 0 so their first event is visible to increase().
@@ -81,7 +82,9 @@ const server = app.listen(config.port, () => {
     startTrafficCron()
     startSupportAutoCloseCron()
     startRecommendationEventsCron()
+    startHistoryWorker()
   }
+  if (config.browsingHistory.mode === 'queued' && config.processRole === 'api') getHistoryQueue()
   if (config.notificationRealtime.enabled && config.processRole !== 'worker') {
     // Start the dedicated LISTEN listener once realtime is enabled; SSE clients only reach API processes.
     void getNotificationRealtimeLifecycle().start()
@@ -145,6 +148,7 @@ async function shutdown(signal: NodeJS.Signals) {
   stopTrafficCron()
   stopSupportAutoCloseCron()
   stopRecommendationEventsCron()
+  const historyStopPromise = stopHistoryWorker()
 
   // 4. Drain SSE within the configured grace, then force-destroy leftovers.
   const drainPromise = (async () => {
@@ -167,6 +171,7 @@ async function shutdown(signal: NodeJS.Signals) {
     await governanceStopPromise
     await videoStopPromise
     await fulfillmentStopPromise
+    await historyStopPromise
     await quitRedis()
     clearCacheProcessState()
     await prisma.$disconnect()

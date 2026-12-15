@@ -120,6 +120,7 @@ const PROTECTED_ROUTE_RULES: readonly ProtectedRouteRule[] = [
       ['inventoryLog', isPositiveInt32],
     ]),
   },
+  { path: '/profile/browsing-history', canonicalPath: () => '/profile/browsing-history' },
   { path: '/merchant/orders', canonicalPath: () => '/merchant/orders' },
   {
     path: '/merchant/orders/:orderId',

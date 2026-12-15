@@ -34,5 +34,6 @@ export interface ConfigRegistry {
   capabilities?: {
     notifications: boolean
     notificationRealtime: boolean
+    browsingHistory?: boolean
   }
 }
