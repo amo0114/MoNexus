@@ -11,7 +11,9 @@ const fixture = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="384
 for (const { width, broken, variant, detail } of [
   { width: 390, broken: false, variant: 'preview', detail: true },
   { width: 390, broken: true, variant: 'original', detail: false },
-  { width: 768, broken: false, variant: 'original', detail: false },
+  { width: 767, broken: false, variant: 'preview', detail: false },
+  { width: 768, broken: false, variant: 'layout', detail: false },
+  { width: 820, broken: false, variant: 'original', detail: false },
   { width: 1280, broken: false, variant: 'original', detail: false },
 ]) {
   test('cover at ' + width + 'px ' + (broken ? 'with unavailable preview' : 'with both sources'), async ({ page, baseURL }) => {
@@ -44,9 +46,14 @@ for (const { width, broken, variant, detail } of [
     await page.goto('/')
     const image = page.getByTestId('store-product-image-' + PRODUCT.id)
     await expect(image).toBeVisible()
+    // A non-overlay scrollbar and viewport quantization can change effective
+    // CSS width in a headless engine. At the edge assert against the visible
+    // navigation layout. 767/820/1280 separately assert both fixed behaviors.
+    const bottomNavigation = page.getByRole('tablist', { name: '主导航' })
+    const expectedSource = variant !== 'layout' ? variant : await bottomNavigation.isVisible() ? 'preview' : 'original'
     await expect.poll(async () => image.evaluate((el: HTMLImageElement) => el.naturalWidth > 0 && el.currentSrc))
-      .toBe(variant === 'preview' ? preview : original)
-    expect(requests).toEqual(broken ? ['preview', 'original'] : [variant])
+      .toBe(expectedSource === 'preview' ? preview : original)
+    expect(requests).toEqual(broken ? ['preview', 'original'] : [expectedSource])
 
     if (detail) {
       await page.goto('/product/' + PRODUCT.id)

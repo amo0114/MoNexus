@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { ThemeProvider } from '../../lib/ThemeProvider'
 import SafeImage from './SafeImage'
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   localStorage.clear()
 })
 
@@ -56,15 +57,15 @@ describe('SafeImage themed preset cover resolution', () => {
   it('uses the original if the optional phone preview fails, then falls back normally', () => {
     const original = 'https://media.example.invalid/original.jpg'
     const preview = 'https://media.example.invalid/preview.webp'
-    const { container } = render(<ThemeProvider>
+    vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({
+      matches: false, media, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }) as unknown as MediaQueryList)
+    render(<ThemeProvider>
       <SafeImage src={original} mobileCoverPreviewUrl={preview} alt="带缩略图商品" />
     </ThemeProvider>)
     const image = screen.getByRole('img', { name: '带缩略图商品' })
-    expect(container.querySelector('picture source')).toHaveAttribute('srcset', preview)
-    expect(image).toHaveAttribute('src', original)
-    Object.defineProperty(image, 'currentSrc', { value: preview, configurable: true })
+    expect(image).toHaveAttribute('src', preview)
     fireEvent.error(image)
-    expect(container.querySelector('picture source')).toBeNull()
     const fallback = screen.getByRole('img', { name: '带缩略图商品' })
     expect(fallback).toHaveAttribute('src', original)
     fireEvent.error(fallback)
