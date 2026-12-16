@@ -1276,7 +1276,9 @@ Migration fallback policy:
 - If a migration applied and the app is broken, freeze further deploys, take a fresh backup, rehearse restore in staging, and prefer a forward fix unless restore is clearly safer.
 - Keep alert routing open until health checks and the next Sentry alert window recover.
 
-Backup restore rehearsal stays in staging first:
+Verify the archive in a disposable local PostgreSQL container first. Use a
+separate shell without `RESTORE_TARGET_URL`. Follow section 4 for the separate
+staging rehearsal before any production recovery.
 
 ```bash
 BACKUP=monexus-backup-YYYYMMDDTHHMMSSZ.sql.gz.age \

@@ -58,7 +58,7 @@ Goal: make the existing points-based product operationally reliable enough for a
 
 6. Data protection and incident readiness
    - Run database backup workflow or `scripts/backup.sh`.
-   - Restore the backup into staging and run row-count sanity checks with `npm run backup:restore-check`.
+   - Run `npm run backup:restore-check` in a separate shell without `RESTORE_TARGET_URL` to verify rows in a disposable local PostgreSQL container. Rehearse the application restore separately in approved staging as described in [runbook section 4](runbook.md#4-backup-restore-rehearsal).
    - Confirm rollback path from `docs/operations/rollback-runbook.md`.
    - Confirm alert routing and Sentry alert rules in staging.
 

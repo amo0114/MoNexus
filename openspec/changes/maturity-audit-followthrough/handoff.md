@@ -49,3 +49,19 @@ Node 22.23.1，隔离 PostgreSQL 16.15 monexus_test_r485，无网络。db:genera
 - `npm run check:architecture && npm run check:migrations` → 0
 
 未在本地重复全部 CI、真实 Redis、全量浏览器或生产验证。本轮只改前端及文档，后端构建留给 CI。git merge-tree 三参数只读对照提示和 #484 的 merchantMembers、App、MerchantSupportPage 及其测试，和 #481 的 SafeImage 需要协调。分支未合并，未验证组合行为。待独立复审。
+
+## 集成 develop 上的 #484
+
+Owner 本轮批准按 #484、#485、#481 顺序合入 develop，不涉及 master 或部署。#484 经独立会话复核 4f594c8b 的角色、会话与申请互斥，128 项前端测试通过，GitHub CI 21 项通过，合并为 39e08465ac2764074ac0f23f10f75297a292b3d3。
+
+#485 从 1cf656af 同步该基线，集成代码 76480f50ca94597ba9eb8ca5b5bd241c4c110d91，单写工作树 pr485-review-fix。保留店主角色判定、停用与恢复时的邀请撤销、既有售后及员工退出。商家获焦可覆盖在途旧请求，其他刷新继续节流。治理停用会撤销旧会话，店主须重新登录才能使用保留的历史入口。独立核对发现三处旧运维说明将本地检查写成 staging 恢复，本次按已批准的隔离方案区分这两步。
+
+集成回归使用 Node 22.23.1 和独立 PostgreSQL 16 容器 monexus_test_485_integration，db:generate、db:migrate:deploy 退出 0，已移除容器。新增店主角色失效场景修前返回 200，预期 409，定向测试退出 1。以下命令在 76480f50 同一代码树退出 0。
+
+- `npm test -- src/App.navigation.test.tsx src/pages/MerchantSupportPage.test.tsx src/pages/MerchantSupportJoinPage.test.tsx src/pages/MerchantApplyPage.test.tsx src/pages/MerchantDashboardPage.test.tsx src/components/merchant/MerchantApplicationStatus.test.tsx src/components/BottomTabBar.test.tsx src/stores/adminCapabilityProjection.test.ts src/pages/AdminPage.access.test.tsx src/pages/RechargePage.test.tsx`，188/188。
+- `npm --prefix server test -- merchant-access-boundaries.test.ts support-merchant-conversations.test.ts governance-v1.test.ts merchant.test.ts recharge-user-api.test.ts recharge-concurrency.test.ts recharge-events-credit.test.ts admin-managed-capabilities.test.ts routesPolicy.test.ts`，147/147。
+- `npm run build`、`NODE_OPTIONS=--max-old-space-size=6144 npm --prefix server run build`。
+- `npm run test:architecture && npm run check:architecture && npm run check:migrations`、`git diff --cached --check`。
+- 运维说明更新后 `node --test scripts/restore-check.test.mjs scripts/release-rehearsal.test.mjs` 5/5，退出 0。
+
+全量 CI 以推送后结果为准。未操作实际渠道、staging、生产或恢复数据。后续 #481 仍须单独同步并验证 SafeImage。
