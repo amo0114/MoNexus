@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import RechargeCheckout from './recharge/RechargeCheckout'
 import RechargeHistory from './recharge/RechargeHistory'
 import RechargeResult from './recharge/RechargeResult'
@@ -32,7 +32,7 @@ function RechargePageSession() {
   const [sessionOrderId, setSessionOrderId] = useState(() => {
     const pending = peekPendingOrder()
     if (!isRechargeOrderId(pending)) return null
-    if (orderParam && pending !== orderParam) return null
+    if (rawOrder !== null && pending !== orderParam) return null
     if (!orderParam && history) return null
     return pending
   })
@@ -49,6 +49,20 @@ function RechargePageSession() {
     || hasApprovalReturnParams(params)
     || Boolean(orderId && stateResumeOrderId === orderId)
   )
+
+  if (!orderId && !history && !switchSourceId && (rawOrder !== null || hasApprovalReturnParams(params))) {
+    // Storage can be unavailable after a provider hand-off. Never guess an
+    // order or initiate a new checkout when there is no usable reference.
+    return <Navigate replace to="/recharge?history=1" />
+  }
+
+  // Persist the recovered ID in this history entry before the result consumes
+  // the pending marker. A reload must still query the same order.
+  if (orderId && !orderParam) {
+    const recovered = new URLSearchParams(params)
+    recovered.set('order', orderId)
+    return <Navigate replace to={{ pathname: location.pathname, search: recovered.toString() }} state={location.state} />
+  }
 
   function handleExitOrder() {
     if (orderId && peekPendingOrder() === orderId) {

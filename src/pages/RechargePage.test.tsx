@@ -586,6 +586,67 @@ describe('RechargePage', () => {
     expect(screen.queryByText('已到账')).not.toBeInTheDocument()
   })
 
+  it('keeps the recovered order addressable after the first successful lookup and reload', async () => {
+    rememberPendingOrder(ORDER_ID)
+    getRechargeOrder.mockResolvedValue(order('pending_payment'))
+    const router = createMemoryRouter([{ path: '/recharge', element: <RechargePage /> }], {
+      initialEntries: ['/recharge?success=false'],
+    })
+    const view = render(<RouterProvider router={router} />)
+    await screen.findByTestId('recharge-result')
+    const url = router.state.location.pathname + router.state.location.search
+    view.unmount()
+    renderAt(url)
+    await screen.findByTestId('recharge-result')
+    expect(getRechargeOrder).toHaveBeenCalledTimes(2)
+    expect(completeRechargeOrder).not.toHaveBeenCalled()
+    expect(createRechargeOrder).not.toHaveBeenCalled()
+  })
+
+  it.each(['/recharge?success=true', '/recharge?order=invalid&success=true'])(
+    'opens history when a payment return has no usable order reference (%s)', async path => {
+      if (path.includes('invalid')) rememberPendingOrder(ORDER_ID)
+      renderAt(path)
+      await screen.findByTestId('recharge-history')
+      expect(getRechargeOrder).not.toHaveBeenCalled()
+      expect(getRechargeConfig).not.toHaveBeenCalled()
+      expect(createRechargeOrder).not.toHaveBeenCalled()
+    },
+  )
+
+  it('queries an explicit order and completes with a stable key when storage is unavailable', async () => {
+    const storage = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
+    try {
+      getRechargeOrder.mockResolvedValue(order('pending_payment'))
+      completeRechargeOrder.mockRejectedValue(new Error('offline'))
+      renderAt('/recharge?success=1&order=' + ORDER_ID)
+      await screen.findByTestId('recharge-result')
+      await userEvent.click(screen.getByRole('button', { name: '查询原订单' }))
+      await waitFor(() => expect(completeRechargeOrder).toHaveBeenCalledTimes(2))
+      expect(completeRechargeOrder.mock.calls[0]).toEqual(completeRechargeOrder.mock.calls[1])
+    } finally {
+      storage.mockRestore()
+    }
+  })
+
+  it('keeps stale payment actions hidden until a retry actually succeeds', async () => {
+    getRechargeOrder.mockResolvedValueOnce(order('pending_payment', {
+      provider: 'stripe', action: { type: 'redirect', url: 'https://checkout.stripe.com/c/pay/test' },
+    })).mockRejectedValueOnce(new Error('offline')).mockReturnValueOnce(new Promise(() => {}))
+    renderAt('/recharge?order=' + ORDER_ID)
+    await screen.findByRole('button', { name: '继续 Stripe 付款' })
+    await act(async () => { window.dispatchEvent(new Event('online')) })
+    await userEvent.click(await screen.findByRole('button', { name: '重新查询' }))
+    expect(screen.queryByRole('button', { name: '继续 Stripe 付款' })).toBeNull()
+  })
+
+  it('does not restore expired legacy links after the server purges a navigation hint', async () => {
+    getRechargeOrder.mockResolvedValue(order('credited', { createdAt: new Date(Date.now() - 86_401_000).toISOString() }))
+    renderAt('/recharge?order=' + ORDER_ID + '&returnTo=%2Fproduct%2F42')
+    await screen.findByTestId('recharge-result')
+    expect(screen.queryByRole('button', { name: '返回商品继续兑换' })).toBeNull()
+  })
+
   it('resumes complete from a stored pending order when the return URL omits order', async () => {
     sessionStorage.setItem('monexus:recharge:pendingOrderId', ORDER_ID)
     getRechargeOrder.mockResolvedValue(order('pending_payment'))
@@ -1041,6 +1102,7 @@ describe('RechargePage', () => {
     const view = renderAt(`/recharge?order=${ORDER_ID}`)
     expect(await screen.findByTestId('recharge-result-error')).toBeInTheDocument()
     expect(screen.getByText('查询支付结果失败')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '查看充值记录' })).toBeEnabled()
     expect(screen.queryByText('订单不存在')).not.toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: '重新查询' }))

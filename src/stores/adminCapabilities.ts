@@ -28,7 +28,7 @@ export type AdminActionPermission = AdminPermission | ManagedAdminCapability
 /** An older governance-v1 payload is exact-equivalent. A present but
  * malformed capability extension never falls back to a wider grant. */
 export function canAdminCapability(snapshot: GVCapabilities | null, permission: AdminActionPermission): boolean {
-  if (!snapshot || !Array.isArray(snapshot.permissions)) return false
+  if (snapshot?.contractVersion !== GOVERNANCE_CONTRACT_VERSION || !Array.isArray(snapshot.permissions)) return false
   if (!Object.prototype.hasOwnProperty.call(MANAGED_ADMIN_LEGACY_GRANTS, permission)) {
     return snapshot.permissions.includes(permission as AdminPermission)
   }
@@ -38,7 +38,7 @@ export function canAdminCapability(snapshot: GVCapabilities | null, permission: 
   if (contract === undefined) return true
   return contract?.version === 1 && contract.mode === 'legacy-equivalent' && contract.assignable === false &&
     Array.isArray(contract.allowed) &&
-    contract.allowed.every((entry) => Object.prototype.hasOwnProperty.call(MANAGED_ADMIN_LEGACY_GRANTS, entry)) &&
+    contract.allowed.every((entry) => typeof entry === 'string' && Object.prototype.hasOwnProperty.call(MANAGED_ADMIN_LEGACY_GRANTS, entry)) &&
     contract.allowed.includes(managed)
 }
 

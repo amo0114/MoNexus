@@ -130,11 +130,11 @@ export default function ProductImageUploader({
     openFileCrop(first, rest, images.length === 0)
   }
 
-  async function uploadBlob(blob: Blob): Promise<{ url: string; key: string } | null> {
+  async function uploadBlob(blob: Blob, storeCover: boolean): Promise<{ url: string; key: string } | null> {
     const file = new File([blob], `product-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' })
     setUploading(true)
     try {
-      const result = await uploadImage(file, { storeCover: true })
+      const result = await uploadImage(file, { storeCover })
       return { url: result.url, key: result.key }
     } catch (err) {
       const msg =
@@ -157,7 +157,7 @@ export default function ProductImageUploader({
     const current = pending
     const queue = current?.queue ?? []
     const replaceIdx = current?.replaceAsCoverFromIndex
-    const uploaded = await uploadBlob(blob)
+    const uploaded = await uploadBlob(blob, current?.isCover === true)
     revokePending(current)
     setPending(null)
     if (fileInputRef.current) fileInputRef.current.value = ''

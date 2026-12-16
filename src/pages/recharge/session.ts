@@ -3,7 +3,7 @@ import type { RechargeResumeTarget } from '../../api/recharge'
 
 const ORDER_KEY = 'monexus:recharge:pendingOrderId'
 const RETURN_PREFIX = 'monexus:recharge:returnTo:'
-const RETURN_MAX_AGE = 24 * 60 * 60_000
+export const RETURN_MAX_AGE = 24 * 60 * 60_000
 
 export function rememberRechargeReturnTo(orderId: string, value: string | null): void {
   const target = parseSafeProductReturnTo(value)
@@ -48,26 +48,34 @@ export function isRechargeOrderId(value: string | null | undefined): value is st
 }
 
 export function rememberPendingOrder(orderId: string): void {
-  sessionStorage.setItem(ORDER_KEY, orderId)
+  try { sessionStorage.setItem(ORDER_KEY, orderId) } catch { /* The provider may still return an explicit order ID. */ }
 }
 
 export function takePendingOrder(): string | null {
-  const value = sessionStorage.getItem(ORDER_KEY)
-  if (value) sessionStorage.removeItem(ORDER_KEY)
+  const value = peekPendingOrder()
+  if (value) {
+    try { sessionStorage.removeItem(ORDER_KEY) } catch { /* Storage may be disabled. */ }
+  }
   return value
 }
 
 export function peekPendingOrder(): string | null {
-  return sessionStorage.getItem(ORDER_KEY)
+  try { return sessionStorage.getItem(ORDER_KEY) } catch { return null }
 }
 
 export function completeIdempotencyKey(orderId: string): string {
   const key = `${COMPLETE_PREFIX}${orderId}`
-  const existing = sessionStorage.getItem(key)
-  if (existing) return existing
-  const next = crypto.randomUUID()
-  sessionStorage.setItem(key, next)
-  return next
+  try {
+    const existing = sessionStorage.getItem(key)
+    if (existing) return existing
+    const next = crypto.randomUUID()
+    sessionStorage.setItem(key, next)
+    return next
+  } catch {
+    // Completion is scoped by user and operation, with the order UUID as
+    // its only input. Reuse that UUID across retries without browser storage.
+    return orderId
+  }
 }
 
 export function newIdempotencyKey(): string {

@@ -29,6 +29,12 @@ describe('fine management action compatibility and defaults', () => {
     expect(canAdminCapability(null, 'backups.restore')).toBe(false)
     const snapshot = { ...legacy(['backups.manage']), managedCapabilities: { version: 2, allowed: ['backups.restore'] } }
     expect(canAdminCapability(snapshot as unknown as GVCapabilities, 'backups.restore')).toBe(false)
+    const malformed = { ...legacy(['backups.manage']), managedCapabilities: {
+      ...projection([]), allowed: ['backups.restore', ['backups.status.read']],
+    } }
+    expect(canAdminCapability(malformed as unknown as GVCapabilities, 'backups.restore')).toBe(false)
+    const unknownVersion = { ...legacy(['backups.manage']), contractVersion: 'unknown' }
+    expect(canAdminCapability(unknownVersion as unknown as GVCapabilities, 'backups.restore')).toBe(false)
     const pending = { ...legacy(['backups.manage']), managedCapabilities: null } as unknown as GVCapabilities
     expect(canAdminCapability(pending, 'backups.restore')).toBe(false)
   })

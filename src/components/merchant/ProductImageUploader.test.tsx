@@ -115,6 +115,19 @@ describe('ProductImageUploader objectKey tracking', () => {
     expect(JSON.parse(screen.getByTestId('tracked-keys').textContent ?? '{}')).toEqual({})
   })
 
+  it('requests a phone preview only for the cover in a multi-image upload', async () => {
+    mockedUpload.mockResolvedValueOnce({ key: 'cover', url: '/cover.jpg' })
+      .mockResolvedValueOnce({ key: 'gallery', url: '/gallery.jpg' })
+    render(<Harness />)
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    fireEvent.change(input, { target: { files: [makeFile(), makeFile()] } })
+    fireEvent.click(await screen.findByTestId('crop-confirm'))
+    await waitFor(() => expect(screen.getByTestId('tracked-urls')).toHaveTextContent('/cover.jpg'))
+    fireEvent.click(await screen.findByTestId('crop-confirm'))
+    await waitFor(() => expect(screen.getByTestId('tracked-urls')).toHaveTextContent('/gallery.jpg'))
+    expect(mockedUpload.mock.calls.map(([, opts]) => opts?.storeCover)).toEqual([true, false])
+  })
+
   it('does not invent an objectKey for a direct external URL', () => {
     const onChange: Dispatch<SetStateAction<string[]>> = vi.fn()
     const onImageKeysChange: Dispatch<SetStateAction<Record<string, string>>> = vi.fn()

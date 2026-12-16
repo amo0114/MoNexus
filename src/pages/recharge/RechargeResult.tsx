@@ -21,7 +21,7 @@ import {
   orderStatusLabel,
   paymentChannelLabel,
 } from '../../domain/recharge/status'
-import { completeIdempotencyKey, peekPendingOrder, rechargeResumeTarget, takePendingOrder } from './session'
+import { RETURN_MAX_AGE, completeIdempotencyKey, peekPendingOrder, rechargeResumeTarget, takePendingOrder } from './session'
 import BrandedPaymentQr from './BrandedPaymentQr'
 import { parseSafeProductReturnTo } from '../../utils/returnTo'
 import { formatDateTime } from '../../utils/datetime'
@@ -91,7 +91,8 @@ export default function RechargeResult({
   const parsedLegacy = rechargeResumeTarget(legacyTarget)
   const sameTarget = context && parsedLegacy?.productId === context.productId
     && (parsedLegacy.offerId ?? null) === context.offerId
-  const productReturnTo = context === undefined ? legacyTarget : context
+  const recentLegacyTarget = order && Date.parse(order.createdAt) + RETURN_MAX_AGE > Date.now() ? legacyTarget : null
+  const productReturnTo = context === undefined ? recentLegacyTarget : context
     ? (sameTarget ? legacyTarget : '/product/' + context.productId + (context.offerId ? '?offerId=' + context.offerId : ''))
     : null
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null)
@@ -258,8 +259,11 @@ export default function RechargeResult({
   }
 
   function triggerManualReload() {
-    setError('')
-    setErrorKind(null)
+    // Keep stale payment actions suppressed until load() confirms a fresh snapshot.
+    if (!order) {
+      setError('')
+      setErrorKind(null)
+    }
     setPollingPaused(false)
     setReloadNonce((n) => n + 1)
   }
@@ -305,6 +309,9 @@ export default function RechargeResult({
           onRetry={triggerManualReload}
           testId="recharge-result-error"
         />
+        <button type="button" className="btn-secondary min-h-[44px]" onClick={openHistory}>
+          查看充值记录
+        </button>
       </div>
     )
   }
@@ -468,7 +475,7 @@ export default function RechargeResult({
           <button
             type="button"
             className="btn-primary mt-3 !bg-amber-700 hover:!bg-amber-800"
-            disabled={confirmingSandbox}
+            disabled={confirmingSandbox || Boolean(error)}
             onClick={() => void confirmSandboxPayment()}
             data-testid="recharge-admin-sandbox-confirm"
           >

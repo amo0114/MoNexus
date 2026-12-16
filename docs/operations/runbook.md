@@ -116,8 +116,9 @@ destructive sync.
 
 First verify the archive on the trusted local recovery computer. The command
 below creates its own fresh, network-isolated PostgreSQL 16 container. It
-does not use RESTORE_TARGET_URL, connect to staging/production databases,
-publish ports, or alter any running application.
+rejects RESTORE_TARGET_URL, connects to no staging or production database,
+publishes no ports, and leaves running applications untouched. Run it in a
+separate shell without the host preflight environment described in section 28.
 
 ```bash
 BACKUP=/var/backups/monexus/monexus-YYYYMMDDTHHMMSSZ.sql.gz.age \
@@ -1083,7 +1084,7 @@ Key groups to verify before production:
 | Compose deploy | `DEPLOY_SSH_HOST`, `DEPLOY_SSH_USER`, `DEPLOY_SSH_PRIVATE_KEY`, `DEPLOY_SSH_KNOWN_HOSTS` | Compose Production Deploy workflow |
 | Backend runtime | `DATABASE_URL`, `JWT_SECRET`, `SENTRY_DSN`, SMTP/storage values | deploy host env and backend process |
 | Metrics | `METRICS_TOKEN` | backend runtime and scrape target |
-| Backup | `BACKUP_AGE_RECIPIENT`, `BACKUP_DATABASE_URL` (url source only), `RESTORE_TARGET_URL` | encrypted backup workflow and restore rehearsal |
+| Backup | `BACKUP_AGE_RECIPIENT`, `BACKUP_DATABASE_URL` (url source only), `RESTORE_TARGET_URL` | encrypted backup workflow and host preflight (omit the target URL for isolated restore checks) |
 | Alert routing | `ALERT_SLACK_WEBHOOK_URL`, `ALERT_EMAIL_TO`, `ALERT_EMAIL_FROM` | Alert Routing Test and incident procedure |
 
 Rotate secrets by changing GitHub environment values or host runtime env, restarting only the consuming component, and recording secret version identifiers rather than values.
