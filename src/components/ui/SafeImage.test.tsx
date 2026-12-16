@@ -90,9 +90,10 @@ describe('SafeImage mobile storefront preset thumbnails', () => {
     expect(image).toHaveAttribute('srcset')
     Object.defineProperty(image, 'currentSrc', { configurable: true, value: new URL(thumbnail, document.baseURI).href })
     fireEvent.error(image)
-    expect(image).toHaveAttribute('src', preset)
-    expect(image).not.toHaveAttribute('srcset')
-    fireEvent.error(image)
+    const original = screen.getByRole('img')
+    expect(original).toHaveAttribute('src', preset)
+    expect(original).not.toHaveAttribute('srcset')
+    fireEvent.error(original)
     expect(screen.getByRole('img').tagName).toBe('DIV')
   })
 

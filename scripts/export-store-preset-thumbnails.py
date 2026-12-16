@@ -50,7 +50,7 @@ def main() -> None:
         with Image.open(source) as image:
             width, height = image.size
             if check and url in reference:
-                if reference[url] != width or width <= DIMENSIONS[0]:
+                if reference[url] != width or width <= DIMENSIONS[0] or width * 3 != height * 4:
                     raise ValueError(f"Invalid source width for {url}")
                 with Image.open(target) as small:
                     if small.format != "WEBP" or small.size != DIMENSIONS:
@@ -58,11 +58,13 @@ def main() -> None:
                 if target.stat().st_size >= source.stat().st_size:
                     raise ValueError(f"Thumbnail does not save bytes for {url}")
                 output[url] = width
-            elif not check and width > DIMENSIONS[0] and width * 3 == height * 4:
+            elif width > DIMENSIONS[0] and width * 3 == height * 4:
                 data = BytesIO()
                 image.resize(DIMENSIONS, Image.Resampling.LANCZOS).save(data, format="WEBP", quality=82, method=6)
                 if data.tell() >= source.stat().st_size:
                     continue
+                if check:
+                    raise ValueError(f"Missing eligible thumbnail in index for {url}")
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data.getvalue())
                 output[url] = width

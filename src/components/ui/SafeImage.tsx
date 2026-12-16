@@ -57,7 +57,10 @@ export default function SafeImage({
 
   return (
     <img
-      src={resolvedSrc}
+      // Setting src first starts a redundant original fetch in WebKit.
+      // The width list already includes the original for high-density screens.
+      key={thumbnail?.url}
+      src={thumbnail ? undefined : resolvedSrc}
       alt={alt}
       className={className}
       // Uniform 4:3 presets use object-cover in a 155px-tall frame. Leave

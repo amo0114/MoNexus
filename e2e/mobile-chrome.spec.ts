@@ -437,14 +437,15 @@ test('mobile leaderboard keeps my rank above the dock through animated entrance 
   await expectRankVisible()
 })
 
-for (const failure of ['missing-page', 'expired-cursor', 'changed-order'] as const) {
+for (const failure of ['missing-page', 'expired-cursor', 'changed-order', 'repeated-expiry', 'expired-offline', 'removed', 'empty', 'cached-removed', 'cached-offline'] as const) {
   test('mobile restores the deep storefront anchor after ' + failure, async ({ page }) => {
     const selected = 7_145
+    const cached = failure === 'cached-removed' || failure === 'cached-offline'
     const ids = Array.from({ length: 240 }, (_, i) => 7_001 + i)
     let returning = false
     let blocked = true
     let expired = false
-    const calls: Array<{ page: number; scope: string | null; stock: string | null; returning: boolean }> = []
+    const calls: Array<{ page: number; scope: string | null; stock: string | null; sort: string | null; returning: boolean }> = []
     const product = (id: number) => ({
       id, name: '续逛样本 ' + id, type: '账号', price: 20, stock: 10, stockMode: 'limited',
       status: 'active', visibility: 'public', offers: [{ id: id * 10, name: '月卡', price: 20, stock: 10, stockMode: 'limited', status: 'active' }],
@@ -452,13 +453,25 @@ for (const failure of ['missing-page', 'expired-cursor', 'changed-order'] as con
     await mockBuyerChrome(page)
     await page.route((url) => /^\/api\/products\/\d+$/.test(url.pathname), (route) =>
       route.fulfill({ json: product(selected) }))
+    let summaryChecks = 0
+    await page.route((url) => url.pathname === '/api/products/summaries', async (route) => {
+      expect(new URL(route.request().url()).searchParams.get('ids')).toBe(String(selected))
+      summaryChecks++
+      if (failure === 'cached-offline') return route.abort('internetdisconnected')
+      return route.fulfill({ json: { items: [] } })
+    })
     await page.route((url) => url.pathname === '/api/products', async (route) => {
       const params = new URL(route.request().url()).searchParams
       const n = Number(params.get('cursor')?.split('-').at(-1) || '1')
-      calls.push({ page: n, scope: params.get('sellerScope'), stock: params.get('inStock'), returning })
+      calls.push({ page: n, scope: params.get('sellerScope'), stock: params.get('inStock'), sort: params.get('sort'), returning })
+      if (returning && failure === 'empty') return route.fulfill({ json: { items: [], nextCursor: null, hasMore: false } })
+      if (returning && failure === 'expired-offline' && n === 1 && expired && blocked) return route.abort('internetdisconnected')
       if (returning && n === 3) {
+        if (failure === 'repeated-expiry' && blocked) {
+          return route.fulfill({ status: 409, json: { error: { code: 'PRODUCT_CURSOR_EXPIRED' } } })
+        }
         if (failure === 'missing-page' && blocked) return route.abort('internetdisconnected')
-        if (failure === 'expired-cursor' && !expired) {
+        if ((failure === 'expired-cursor' || failure === 'expired-offline') && !expired) {
           expired = true
           return route.fulfill({ status: 409, json: { error: { code: 'PRODUCT_CURSOR_EXPIRED' } } })
         }
@@ -466,17 +479,26 @@ for (const failure of ['missing-page', 'expired-cursor', 'changed-order'] as con
       const remaining = ids.filter((id) => id !== selected)
       const items = returning && failure === 'changed-order'
         ? [...remaining.slice(0, 64), selected, ...remaining.slice(64)]
-        : ids
+        : returning && failure === 'removed' ? remaining : ids
       return route.fulfill({ json: {
         items: items.slice((n - 1) * 60, n * 60).map(product), nextCursor: n < 4 ? 'cursor-' + (n + 1) : null, hasMore: n < 4,
       } })
     })
     await page.goto('/')
     await page.getByTestId('store-filter-instock').tap()
-    await page.getByTestId('store-filter-more').tap()
-    await page.getByTestId('store-filter-seller-merchant').tap()
-    await page.getByRole('button', { name: '完成', exact: true }).tap()
-    await expect.poll(() => calls.at(-1)?.scope).toBe('merchant')
+    const expectedScope = cached ? null : 'merchant'
+    if (failure === 'expired-offline') {
+      await page.getByTestId('store-sort-select').tap()
+      await page.getByRole('option', { name: '积分从低到高' }).tap()
+      await expect.poll(() => calls.at(-1)?.sort).toBe('price_asc')
+    }
+    if (!cached) {
+      await page.getByTestId('store-filter-more').tap()
+      await page.getByTestId('store-filter-seller-merchant').tap()
+      await page.getByRole('button', { name: '完成', exact: true }).tap()
+      await expect.poll(() => calls.at(-1)?.scope).toBe('merchant')
+    }
+    await expect.poll(() => calls.at(-1)?.stock).toBe('true')
     const card = (id: number) => page.getByTestId('store-product-card-' + id)
     const grid = await card(7_001).evaluate((el) => {
       const items = el.parentElement!.parentElement!
@@ -492,7 +514,7 @@ for (const failure of ['missing-page', 'expired-cursor', 'changed-order'] as con
       // Wait for content as well as the request before moving the scroll sentinel.
       await page.waitForFunction((height) => document.documentElement.scrollHeight >= height, (next - 1) * 30 * grid.row)
       await page.evaluate(() => scrollTo({ top: document.documentElement.scrollHeight, behavior: 'instant' }))
-      await expect.poll(() => calls.some((r) => r.scope === 'merchant' && r.stock === 'true' && r.page === next)).toBe(true)
+      await expect.poll(() => calls.some((r) => r.scope === expectedScope && r.stock === 'true' && r.page === next)).toBe(true)
       await page.waitForFunction((height) => document.documentElement.scrollHeight >= height, next * 30 * grid.row)
     }
     await goToCard(selected)
@@ -502,9 +524,30 @@ for (const failure of ['missing-page', 'expired-cursor', 'changed-order'] as con
     await expect(page.getByTestId('mobile-buy-bar')).toBeVisible()
     returning = true
     await page.goBack({ waitUntil: 'commit' })
-    if (failure === 'missing-page') {
+    if (cached) await expect.poll(() => summaryChecks).toBe(1)
+    if (failure === 'cached-offline') {
+      await expect(card(selected)).toBeInViewport({ ratio: 0.5 })
+      return
+    }
+    if (failure === 'removed' || failure === 'empty' || failure === 'cached-removed') {
+      await expect(page.getByText('暂时找不到刚才的商品，已保留筛选条件。', { exact: true }).first()).toBeVisible()
+      await expect(card(selected)).toHaveCount(0)
+      await expect(page.getByTestId('store-filter-instock')).toHaveAttribute('aria-pressed', 'true')
+      expect(calls.filter(r => r.returning).length).toBeLessThanOrEqual(4)
+      return
+    }
+    if (failure === 'expired-offline') {
+      const retry = page.getByTestId('store-load-error').getByRole('button')
+      await expect(retry).toBeVisible()
+      blocked = false
+      await retry.tap()
+    }
+    if (failure === 'missing-page' || failure === 'repeated-expiry') {
       const retry = page.getByTestId('store-resume-retry')
       await expect(retry).toBeInViewport()
+      if (failure === 'repeated-expiry') {
+        expect(calls.filter(r => r.returning && r.page === 1)).toHaveLength(2)
+      }
       blocked = false
       await retry.tap()
     }
@@ -512,10 +555,42 @@ for (const failure of ['missing-page', 'expired-cursor', 'changed-order'] as con
     await expect(page.getByTestId('store-filter-instock')).toHaveAttribute('aria-pressed', 'true')
     const restoreCalls = calls.filter((r) => r.returning)
     expect(restoreCalls.length).toBeGreaterThan(1)
-    expect(restoreCalls.every((r) => r.scope === 'merchant' && r.stock === 'true')).toBe(true)
+    expect(restoreCalls.every((r) => r.scope === expectedScope && r.stock === 'true')).toBe(true)
+    if (failure === 'expired-offline') {
+      expect(restoreCalls.every(r => r.sort === 'price_asc')).toBe(true)
+      await expect(page.getByTestId('store-sort-select')).toHaveAccessibleName('商品排序：积分从低到高')
+    }
     if (failure === 'expired-cursor') {
       expect(expired).toBe(true)
       expect(restoreCalls.filter((r) => r.page === 1)).toHaveLength(2)
     }
   })
 }
+
+test.describe('official mobile storefront cover', () => {
+  test.use({ deviceScaleFactor: 3 })
+  for (const broken of [false, true]) {
+    test(broken ? 'retries the original when the preset thumbnail fails' : 'only requests the selected preset thumbnail', async ({ page }) => {
+      await mockBuyerChrome(page)
+      await page.addInitScript(() => localStorage.setItem('theme', 'light'))
+      const original = '/assets/presets/v4/preset_recharge_card.webp'
+      const thumbnail = '/assets/preset-thumbnails/640/v4/preset_recharge_card.webp'
+      const requests: string[] = []
+      await page.route(url => [original, thumbnail].includes(url.pathname), route => {
+        const path = new URL(route.request().url()).pathname
+        requests.push(path)
+        return broken && path === thumbnail ? route.abort() : route.continue()
+      })
+      await page.route(url => url.pathname === '/api/products', route => route.fulfill({ json: {
+        items: [{ id: 708, name: '预设封面', type: '账号', price: 20, stock: 10, imageUrl: original }],
+        nextCursor: null, hasMore: false,
+      } }))
+      await page.goto('/')
+      const cover = page.getByTestId('store-product-image-708')
+      await expect.poll(() => cover.evaluate((img: HTMLImageElement) =>
+        img.complete && img.naturalWidth > 0 && new URL(img.currentSrc).pathname,
+      )).toBe(broken ? original : thumbnail)
+      expect(requests).toEqual(broken ? [thumbnail, original] : [thumbnail])
+    })
+  }
+})

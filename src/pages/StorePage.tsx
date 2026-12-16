@@ -2,6 +2,7 @@ import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Building2, Handshake, LayoutGrid, LogIn, Search, SearchX, SlidersHorizontal, Store, X, Zap } from 'lucide-react'
+import api from '../api/client'
 import { listStoreProducts, loadStoreCandidates, type StoreProductQuery, type StoreSellerScope } from '../api/storeFeed'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
@@ -80,6 +81,7 @@ const MAX_CURSOR_RECOVERY_ATTEMPTS = 1
 // Return navigation must not enumerate the whole catalogue looking for a removed card.
 const MAX_MOBILE_RESUME_APPENDS = 8
 const RESUME_HEADER_CLEARANCE = 80
+const MISSING_ANCHOR = '暂时找不到刚才的商品，已保留筛选条件。'
 function isLiveEntitlementScope(scope: StoreSellerScope | undefined): boolean {
   return scope === 'partner' || scope === 'merchant'
 }
@@ -230,6 +232,8 @@ export default function StorePage() {
   )
   const restoreViewportTopRef = useRef(initialCacheRef.current?.anchorViewportTop ?? null)
   const restoreAppendCountRef = useRef(0)
+  const recoveredCursorRef = useRef(false)
+  const unavailableAnchorRef = useRef<number | null>(null)
   const initialCachedQueryKey = initialCacheRef.current
     ? getProductQueryKey(
         initialCacheRef.current.category,
@@ -407,7 +411,7 @@ export default function StorePage() {
    * Bumping the epoch first guarantees the request that just failed can never
    * overwrite the fresh result.
    */
-  const recoverFromExpiredCursor = useCallback(() => {
+  const recoverFromExpiredCursor = useCallback((queryKey: string) => {
     organicEpochRef.current += 1
     setLoading(true)
     setInitialLoadError(null)
@@ -418,7 +422,6 @@ export default function StorePage() {
     seenRef.current = new Set()
     page1OrganicRef.current = null
     composedRef.current = false
-    hydratedQueryKeyRef.current = null
     cursorQueryKeyRef.current = null
     // A refreshed cursor changes the feed, not the mobile return target.
     // The current query/identity guard still owns this recovery request.
@@ -426,7 +429,12 @@ export default function StorePage() {
       restoreScrollRef.current = null
       restoreProductIdRef.current = null
       restoreViewportTopRef.current = null
+    } else {
+      // A retry of the replacement first page must keep this anchor even
+      // after an earlier, non-empty first page settled the live scope.
+      pendingLiveRestoreQueryKeyRef.current = queryKey
     }
+    hydratedQueryKeyRef.current = null
     // Candidates are audience/query scoped, not run scoped, so they are kept and
     // marked settled: page 1 must be able to compose immediately with whatever
     // already arrived, without waiting for another candidate round trip.
@@ -499,16 +507,15 @@ export default function StorePage() {
       setNextCursor(data.nextCursor)
       setHasMore(data.hasMore)
       cursorQueryKeyRef.current = data.hasMore && data.nextCursor ? queryKey : null
-      if (!append) {
-        if (pendingLiveRestoreQueryKeyRef.current === queryKey) {
-          if (activeItems.length > 0) {
-            pendingLiveRestoreQueryKeyRef.current = null
-          } else if (!data.hasMore) {
-            pendingLiveRestoreQueryKeyRef.current = null
-            restoreScrollRef.current = null
-            restoreProductIdRef.current = null
-          }
+      if (pendingLiveRestoreQueryKeyRef.current === queryKey && (activeItems.length > 0 || !data.hasMore)) {
+        pendingLiveRestoreQueryKeyRef.current = null
+        // A mobile anchor still needs the missing-product notice on an empty result.
+        if (!hasAnyVisibleAfterResponse && (window.innerWidth >= 768 || restoreProductIdRef.current === null)) {
+          restoreScrollRef.current = null
+          restoreProductIdRef.current = null
         }
+      }
+      if (!append) {
         // First page commits immediately with whichever candidates are ready.
         // Do not mark malformed pagination (hasMore=true, nextCursor=null) as
         // hydrated so a manual retry can refetch page 1.
@@ -516,15 +523,6 @@ export default function StorePage() {
         page1OrganicRef.current = activeItems
         maybeComposePage1()
       } else {
-        if (pendingLiveRestoreQueryKeyRef.current === queryKey) {
-          if (activeItems.length > 0) {
-            pendingLiveRestoreQueryKeyRef.current = null
-          } else if (!data.hasMore && seenRef.current.size === 0) {
-            pendingLiveRestoreQueryKeyRef.current = null
-            restoreScrollRef.current = null
-            restoreProductIdRef.current = null
-          }
-        }
         appendOrganicPage(activeItems)
       }
     } catch (error) {
@@ -533,8 +531,10 @@ export default function StorePage() {
       // One automatic retry only. A 409 on the retried page 1 means recovery
       // cannot succeed (e.g. the server keeps rejecting), so stop and surface
       // the failure instead of looping on the same response.
-      if (expired && recoveryAttempt < MAX_CURSOR_RECOVERY_ATTEMPTS) {
-        recoverFromExpiredCursor()
+      const seekingAnchor = window.innerWidth < 768 && restoreProductIdRef.current !== null
+      if (expired && recoveryAttempt < MAX_CURSOR_RECOVERY_ATTEMPTS && !(seekingAnchor && recoveredCursorRef.current)) {
+        if (seekingAnchor) recoveredCursorRef.current = true
+        recoverFromExpiredCursor(queryKey)
         // Adopt the post-recovery epoch: the retry below owns the loading flags
         // and must not be discarded by the guard in `finally`.
         epoch = organicEpochRef.current
@@ -651,6 +651,22 @@ export default function StorePage() {
     if (hydratedQueryKeyRef.current === queryKey) {
       const controller = new AbortController()
       organicControllerRef.current = controller
+      const anchor = restoreProductIdRef.current
+      if (window.innerWidth < 768 && anchor !== null && !restoreLiveScope && seenRef.current.has(anchor)) {
+        // Keep the warm feed available offline. Only a successful visibility
+        // check can invalidate the cached card, never a transport failure.
+        const { signal } = controller
+        void Promise.resolve().then(async () => {
+          if (signal.aborted) return
+          const { data } = await api.get<{ items: { id: number }[] }>('/products/summaries', {
+            params: { ids: String(anchor) }, signal,
+          })
+          if (signal.aborted || hydratedQueryKeyRef.current !== queryKey || !Array.isArray(data.items) || data.items.length) return
+          unavailableAnchorRef.current = anchor
+          setFeedItems(items => items.filter(item => item.productId !== anchor))
+          if (restoreProductIdRef.current !== anchor) showToast(MISSING_ANCHOR, 'warning')
+        }).catch(() => { /* Preserve the offline snapshot. */ })
+      }
       setLoading(false)
       setLoadingMore(false)
       loadingMoreRef.current = false
@@ -662,6 +678,8 @@ export default function StorePage() {
     // 搜索词 / 分类 / audience 变化：重置列表、游标与滚动缓存（AC-CAT-017）。
     // 递增 epoch 使任何在途旧列表响应失效（stale-response guard）。
     const preservingLiveRestore = pendingLiveRestoreQueryKeyRef.current === queryKey
+    unavailableAnchorRef.current = null
+    recoveredCursorRef.current = false
     if (!preservingLiveRestore) {
       pendingLiveRestoreQueryKeyRef.current = null
     }
@@ -718,7 +736,7 @@ export default function StorePage() {
       controller.abort()
       organicEpochRef.current += 1
     }
-  }, [identityKey, category, fetchProducts, searchQuery, effectiveListOptions, waitingForCategory, reloadKey])
+  }, [identityKey, category, fetchProducts, searchQuery, effectiveListOptions, waitingForCategory, reloadKey, restoreLiveScope, showToast])
 
   // Enter flushes a pending debounce. An identical in-flight or completed
   // query keeps its controller and cursor instead of being aborted/restarted.
@@ -742,6 +760,7 @@ export default function StorePage() {
     if (loadingMoreRef.current || loadingMore || loading || !hasMore || !nextCursor) return
     if (cursorQueryKeyRef.current !== currentQueryKey) return
     if (!manual && failedCursorRef.current === nextCursor) return
+    if (manual) recoveredCursorRef.current = false
     if (isMobile && !manual && restoreProductIdRef.current !== null) {
       if (restoreAppendCountRef.current >= MAX_MOBILE_RESUME_APPENDS) return
       restoreAppendCountRef.current += 1
@@ -920,7 +939,7 @@ export default function StorePage() {
       const maxScrollY = Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
       const hasRetryableCursor = hasMore && nextCursor !== null
       const needsMorePagesForTarget = mobileAnchor
-        ? targetIndex < 0
+        ? targetIndex < 0 && unavailableAnchorRef.current !== targetProductId
         : maxScrollY < calculatedTargetY || (targetProductId !== null && !targetScrollY && targetIndex < 0)
       const canStillSeek = hasRetryableCursor
         && (!mobileAnchor || Boolean(appendError) || restoreAppendCountRef.current < MAX_MOBILE_RESUME_APPENDS)
@@ -974,7 +993,7 @@ export default function StorePage() {
         restoreViewportTopRef.current = null
         restoreAppendCountRef.current = 0
         if (mobileAnchor && targetIndex < 0) {
-          showToast('暂时找不到刚才的商品，已保留筛选条件。', 'warning')
+          showToast(MISSING_ANCHOR, 'warning')
         }
         if (typeof window !== 'undefined') {
           window.sessionStorage.removeItem('monexus:restore-store-scroll')
@@ -1362,7 +1381,7 @@ export default function StorePage() {
         <ErrorState
           title={isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '商品列表暂时无法更新' : '商品加载失败'}
           description={isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '请重试以获取最新的卖家商品。' : initialLoadError}
-          retryText={isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '重新加载' : '重试'}
+          retryText={isMobile && restoreProductIdRef.current !== null ? '重试定位' : isLiveEntitlementScope(effectiveListOptions.sellerScope) ? '重新加载' : '重试'}
           onRetry={() => setReloadKey((k) => k + 1)}
           testId="store-load-error"
         />
