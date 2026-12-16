@@ -49,17 +49,21 @@ export function isOperatingMerchant(role: string | null, status: string | null) 
 
 export function merchantCapabilities(status: string | null, banned = false, role: string | null = 'merchant') {
   if (banned || role === 'admin' || !status) return [] as string[]
-  if (status === 'active')
+  if (status === 'active') {
+    if (!isOperatingMerchant(role, status)) {
+      return ['application.read', 'history.read']
+    }
     return [
       'application.read',
       'history.read',
-      ...(isOperatingMerchant(role, status) ? ['operations.read'] : []),
+      'operations.read',
       'catalog.write',
       'inventory.write',
       'orders.accept',
       'orders.existing.write',
       'marketing.write',
     ]
+  }
   if (status === 'suspended') return ['application.read', 'history.read', 'orders.existing.write']
   return status === 'rejected'
     ? ['application.read', 'application.resubmit', 'history.read']

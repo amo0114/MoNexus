@@ -218,4 +218,65 @@ describe('MerchantSupportJoinPage invite token handoff', () => {
     expect(useAuthStore.getState().user?.email).toBe('staff@example.invalid')
     expect(screen.queryByTestId('joined-wrong')).not.toBeInTheDocument()
   })
+
+  it('lets a stale staff projection recheck live eligibility without losing the invite token', async () => {
+    signInSession()
+    const baseUser = useAuthStore.getState().user!
+    useAuthStore.setState({
+      user: { ...baseUser, merchantStaff: { merchantId: 2, merchantName: '旧店铺' } },
+    })
+    const token = 'e'.repeat(64)
+    vi.mocked(fetchMeWithRoleHealing).mockResolvedValueOnce({ ...baseUser, merchantStaff: null })
+    vi.mocked(joinShop).mockResolvedValueOnce({ merchantId: 8, merchantName: '新店铺' } as never)
+
+    render(
+      <MemoryRouter initialEntries={[`/merchant-support/join?token=${token}`]}>
+        <Routes>
+          <Route path="/merchant-support/join" element={<MerchantSupportJoinPage />} />
+          <Route path="/merchant-support" element={<p data-testid="joined-new">ok</p>} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(screen.queryByRole('button', { name: '接受邀请' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '重新检查资格' }))
+    const acceptBtn = await screen.findByRole('button', { name: '接受邀请' })
+    fireEvent.click(acceptBtn)
+
+    expect(await screen.findByTestId('joined-new')).toBeInTheDocument()
+    expect(joinShop).toHaveBeenCalledExactlyOnceWith(token)
+  })
+
+  it('does not offer eligibility recheck for admins and drops stale recheck after session switch', async () => {
+    signInSession()
+    const baseUser = useAuthStore.getState().user!
+    const token = 'f'.repeat(64)
+    useAuthStore.setState({ user: { ...baseUser, role: 'admin' } })
+    const { unmount } = render(
+      <MemoryRouter initialEntries={[`/merchant-support/join?token=${token}`]}>
+        <MerchantSupportJoinPage />
+      </MemoryRouter>,
+    )
+    expect(screen.queryByRole('button', { name: '重新检查资格' })).not.toBeInTheDocument()
+    unmount()
+
+    let resolveRecheck!: (u: unknown) => void
+    useAuthStore.setState({
+      user: { ...baseUser, merchantStaff: { merchantId: 2, merchantName: '旧店铺' } },
+      authEpoch: 1,
+    })
+    vi.mocked(fetchMeWithRoleHealing).mockImplementationOnce(() => new Promise((resolve) => { resolveRecheck = resolve }) as never)
+
+    render(
+      <MemoryRouter initialEntries={[`/merchant-support/join?token=${token}`]}>
+        <MerchantSupportJoinPage />
+      </MemoryRouter>,
+    )
+    fireEvent.click(screen.getByRole('button', { name: '重新检查资格' }))
+    useAuthStore.setState({ authEpoch: 2 })
+    resolveRecheck({ ...baseUser, merchantStaff: null })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(useAuthStore.getState().user?.merchantStaff).toEqual({ merchantId: 2, merchantName: '旧店铺' })
+  })
 })

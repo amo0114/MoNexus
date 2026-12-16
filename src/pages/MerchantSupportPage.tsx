@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Headset, RefreshCw, Users } from 'lucide-react'
+import { fetchMeWithRoleHealing } from '../api/auth'
 import {
   createStaffInvite,
   fetchMemberAttachment,
@@ -20,7 +21,7 @@ import {
   type MemberView,
 } from '../api/merchantSupport'
 import { getApiErrorMessage } from '../api/error'
-import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { getAuthSessionContext, getAuthSessionScopeKey, matchesAuthSessionContext } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { copyToClipboard } from '../utils/clipboard'
@@ -51,8 +52,10 @@ const MEMBER_STATUS: Record<TicketStatus, string> = { open: '待回复', waiting
  * one shop this account belongs to.
  */
 export default function MerchantSupportPage() {
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const showToast = useAppStore((s) => s.showToast)
+  const user = useAuthStore((s) => s.user)
   const [self, setSelf] = useState<MerchantMemberSelf | null>(null)
   const [fatal, setFatal] = useState<{ message: string; retryable: boolean } | null>(null)
   const [view, setView] = useState<MemberView>('active')
@@ -69,6 +72,7 @@ export default function MerchantSupportPage() {
   } | null>(null)
   const [staffOpen, setStaffOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   const openNo = params.get('ticket')
   const selfRequestRef = useRef(0)
   const listRequestRef = useRef(0)
@@ -170,15 +174,62 @@ export default function MerchantSupportPage() {
     setParams(next, { replace: true })
   }
 
+  const leaveDialog = (
+    <ConfirmDialog
+      open={leaveOpen}
+      onOpenChange={setLeaveOpen}
+      title="退出店铺？"
+      description="退出后你将无法再查看和处理这家店铺的会话，分派给你的会话会变为未分派。"
+      confirmLabel="退出"
+      tone="danger"
+      onConfirm={async () => {
+        if (leaving) return
+        setLeaveOpen(false)
+        setLeaving(true)
+        const context = getAuthSessionContext(useAuthStore.getState())
+        try {
+          await leaveShop()
+          if (context) {
+            await fetchMeWithRoleHealing()
+              .then((me) => {
+                if (matchesAuthSessionContext(context, getAuthSessionContext(useAuthStore.getState()))) {
+                  useAuthStore.getState().setUser(me, context)
+                }
+              })
+              .catch(() => undefined)
+          }
+          showToast('已退出店铺', 'success')
+          navigate('/', { replace: true })
+        } catch (err) {
+          showToast(getApiErrorMessage(err, '退出失败'), 'error')
+        } finally {
+          setLeaving(false)
+        }
+      }}
+    />
+  )
+
   if (fatal) {
+    const canLeaveRestrictedShop = !fatal.retryable && Boolean(user?.merchantStaff)
     return (
-      <div className="card max-w-3xl mx-auto">
+      <div className="card max-w-3xl mx-auto space-y-4">
         <ErrorState
           title="无法进入店铺工作台"
           description={fatal.message}
           onRetry={fatal.retryable ? () => void loadSelf() : undefined}
           testId="merchant-support-fatal"
         />
+        {canLeaveRestrictedShop && (
+          <div className="flex flex-col items-center gap-2 border-t border-[var(--color-border)] pt-4 text-center">
+            <p className="text-xs text-[var(--color-text-muted)]">
+              当前无法查看「{user!.merchantStaff!.merchantName}」的订单会话；如不再担任该店客服，可主动退出团队。
+            </p>
+            <button type="button" className="btn-secondary btn-sm" disabled={leaving} onClick={() => setLeaveOpen(true)}>
+              {leaving ? '退出中…' : '退出店铺'}
+            </button>
+          </div>
+        )}
+        {leaveDialog}
       </div>
     )
   }
@@ -264,24 +315,7 @@ export default function MerchantSupportPage() {
 
       <ConversationSheet self={self} ticketNo={openNo} onClose={() => setOpenNo(null)} onChanged={refreshCurrentList} />
       {self.memberRole === 'owner' && <StaffSheet open={staffOpen} onOpenChange={setStaffOpen} />}
-      <ConfirmDialog
-        open={leaveOpen}
-        onOpenChange={setLeaveOpen}
-        title="退出店铺？"
-        description="退出后你将无法再查看和处理这家店铺的会话，分派给你的会话会变为未分派。"
-        confirmLabel="退出"
-        tone="danger"
-        onConfirm={async () => {
-          setLeaveOpen(false)
-          try {
-            await leaveShop()
-            showToast('已退出店铺', 'success')
-            window.location.assign('/')
-          } catch (err) {
-            showToast(getApiErrorMessage(err, '退出失败'), 'error')
-          }
-        }}
-      />
+      {leaveDialog}
     </div>
   )
 }

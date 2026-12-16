@@ -918,3 +918,122 @@ describe('merchant order action completions', () => {
     expect(screen.getByTestId('merchant-start-order-77')).toBeInTheDocument()
   })
 })
+
+describe('MerchantDashboardPage historical read-only and role boundaries', () => {
+  afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState())
+  })
+
+  it.each(['merchant', 'user'] as const)('keeps profile tab read-only and never loads webhook config for %s+suspended', async (role) => {
+    useAuthStore.setState({
+      user: {
+        id: 50,
+        email: `${role}-suspended@example.test`,
+        role,
+        status: 'active',
+        points: 0,
+        merchant: { id: 9, name: '停用测试店', status: 'suspended', commissionRate: '0.1' },
+        merchantStatus: 'suspended',
+        merchantCapabilities: ['application.read', 'history.read', 'orders.existing.write'],
+      },
+      isLoggedIn: true,
+    })
+    merchantApi.getMerchantOrders.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
+    merchantApi.getMerchantMe.mockResolvedValue({
+      id: 9,
+      userId: 50,
+      name: '停用测试店',
+      description: '旧简介',
+      contactEmail: 'old@example.test',
+      contactPhone: '13800000000',
+      commissionRate: '0.1',
+      status: 'suspended',
+      createdAt: '2026-01-01T00:00:00.000Z',
+    } as Merchant)
+
+    render(
+      <MemoryRouter initialEntries={['/merchant/orders']}>
+        <MerchantDashboardPage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(merchantApi.getMerchantOrders).toHaveBeenCalledOnce())
+    expect(merchantApi.getMerchantStats).not.toHaveBeenCalled()
+    expect(screen.getByTestId('merchant-readonly-banner')).toHaveTextContent('商家经营已停用')
+    expect(screen.getByRole('link', { name: '查看停用说明' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '商家资料' }))
+    expect(await screen.findByTestId('merchant-profile-readonly-note')).toBeVisible()
+    expect(merchantApi.getMerchantMe).toHaveBeenCalledOnce()
+    expect(merchantApi.getMyWebhookConfig).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '保存修改' })).toBeNull()
+    expect(screen.getByDisplayValue('停用测试店')).toBeDisabled()
+    fireEvent.submit(screen.getByDisplayValue('停用测试店').closest('form')!)
+    expect(merchantApi.updateMerchantMe).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['pending', '商家申请审核中，当前仅可查看历史资料', '查看申请进度'],
+    ['rejected', '商家申请未通过，当前仅可查看历史资料', '查看申请结果'],
+  ] as const)('does not label %s applicants as suspended in the read-only banner', async (status, heading, linkText) => {
+    useAuthStore.setState({
+      user: {
+        id: 51,
+        email: `${status}@example.test`,
+        role: 'user',
+        status: 'active',
+        points: 0,
+        merchant: { id: 10, name: '申请中店铺', status, commissionRate: '0.1' },
+        merchantStatus: status,
+        merchantCapabilities: status === 'rejected'
+          ? ['application.read', 'application.resubmit', 'history.read']
+          : ['application.read', 'history.read'],
+      },
+      isLoggedIn: true,
+    })
+    merchantApi.getMerchantOrders.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
+
+    render(
+      <MemoryRouter initialEntries={['/merchant/orders']}>
+        <MerchantDashboardPage />
+      </MemoryRouter>,
+    )
+
+    const banner = await screen.findByTestId('merchant-readonly-banner')
+    expect(banner).toHaveTextContent(heading)
+    expect(banner).not.toHaveTextContent('商家经营已停用')
+    expect(banner).not.toHaveTextContent('查看停用说明')
+    expect(screen.getByRole('link', { name: linkText })).toHaveAttribute('href', '/merchant/apply?view=status')
+  })
+
+  it('degrades anomalous user+active accounts away from overview/stats into historical orders', async () => {
+    useAuthStore.setState({
+      user: {
+        id: 52,
+        email: 'anomalous-user-active@example.test',
+        role: 'user',
+        status: 'active',
+        points: 0,
+        merchant: { id: 11, name: '异常历史店', status: 'active', commissionRate: '0.1' },
+        merchantStatus: 'active',
+        // Even if a stale payload carried catalog.write without merchant role, operations must stay blocked.
+        merchantCapabilities: ['application.read', 'history.read', 'catalog.write'],
+      },
+      isLoggedIn: true,
+    })
+    merchantApi.getMerchantOrders.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
+
+    render(
+      <MemoryRouter initialEntries={['/merchant']}>
+        <MerchantDashboardPage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(merchantApi.getMerchantOrders).toHaveBeenCalledOnce())
+    expect(merchantApi.getMerchantStats).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '概览' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '商品管理' })).toBeNull()
+    expect(screen.queryByRole('button', { name: '经营数据' })).toBeNull()
+    expect(screen.getByTestId('merchant-readonly-banner')).not.toHaveTextContent('商家经营已停用')
+  })
+})

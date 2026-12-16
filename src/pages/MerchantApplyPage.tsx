@@ -5,8 +5,10 @@ import { Store } from 'lucide-react'
 import { applyMerchant } from '../api/merchant'
 import { getMe } from '../api/auth'
 import { getMyMerchantApplication } from '../api/governance'
+import { leaveShop } from '../api/merchantSupport'
 import type { GVMerchantApplication } from '../types/governance'
 import { merchantStatus } from '../auth/merchantAccess'
+import ConfirmDialog from '../components/ui/ConfirmDialog'
 import ErrorState from '../components/ui/ErrorState'
 import ForbiddenPage from '../components/ui/ForbiddenPage'
 import { useAuthStore } from '../stores/authStore'
@@ -45,6 +47,9 @@ function MerchantApplyContent() {
   const [eligibility, setEligibility] = useState<GVMerchantApplication | null>(null)
   const [eligibilityError, setEligibilityError] = useState(false)
   const eligibilityRequest = useRef(0)
+  const [leaveOpen, setLeaveOpen] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+  const [leaveError, setLeaveError] = useState<string | null>(null)
   const status = merchantStatus(user)
   const firstApplication = user?.role === 'user' && !status
   const viewStatus = new URLSearchParams(location.search).get('view') === 'status'
@@ -133,8 +138,18 @@ function MerchantApplyContent() {
   }
 
   // governance-v1 backends send merchantCapabilities; they own pending/rejected/suspended flows.
+  const reusableEligibility = eligibility?.status && (!status || eligibility.status === status)
+    ? eligibility
+    : undefined
   if ((status && !isActive && Array.isArray(user?.merchantCapabilities)) || eligibility?.status) {
-    return <MerchantApplicationStatus initialApplication={eligibility ?? undefined} onChanged={refreshStatus} />
+    return (
+      <MerchantApplicationStatus
+        initialApplication={reusableEligibility}
+        expectedStatus={status ?? undefined}
+        syncError={refreshError}
+        onChanged={refreshStatus}
+      />
+    )
   }
 
   if (isPending) {
@@ -181,19 +196,79 @@ function MerchantApplyContent() {
     )
   }
 
+  async function handleLeaveStaff() {
+    const requestContext = getAuthSessionContext(useAuthStore.getState())
+    if (!requestContext || leaving) return
+    const isCurrent = () => matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
+    setLeaveOpen(false)
+    setLeaving(true)
+    setLeaveError(null)
+    try {
+      await leaveShop()
+      if (!isCurrent()) return
+      await refreshStatus()
+      if (!isCurrent()) return
+      await loadEligibility()
+    } catch (err: unknown) {
+      if (isCurrent()) setLeaveError(getApiErrorMessage(err, '退出客服团队失败，请稍后重试'))
+    } finally {
+      if (isCurrent()) setLeaving(false)
+    }
+  }
+
   if (!eligibility?.allowedActions.includes('submit')) {
     const blocker = eligibility?.blockers[0]
     const staff = blocker?.code === 'MERCHANT_APPLICATION_STAFF_ACTIVE'
     const verify = blocker?.code === 'EMAIL_VERIFICATION_REQUIRED'
     return (
-      <ForbiddenPage title="当前账号不能申请商家" description={blocker?.message ?? '当前账号不具备自助入驻资格。'}
-        primaryAction={staff || verify
-          ? <Link to={staff ? '/merchant-support' : '/profile?tab=settings'} className="btn-primary inline-flex min-h-[44px] items-center px-6">
-              {staff ? '前往客服工作台' : '前往个人中心验证邮箱'}
-            </Link> : undefined}
-        secondaryAction={firstApplication
-          ? <button type="button" className="btn-secondary" onClick={() => void loadEligibility()}>重新检查资格</button>
-          : undefined} />
+      <>
+        <ForbiddenPage
+          title="当前账号不能申请商家"
+          description={(
+            <>
+              <span>{blocker?.message ?? '当前账号不具备自助入驻资格。'}</span>
+              {leaveError && (
+                <span role="alert" className="mt-2 block text-sm text-[var(--color-danger)]">
+                  {leaveError}
+                </span>
+              )}
+            </>
+          )}
+          primaryAction={staff ? (
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                className="btn-primary inline-flex min-h-[44px] items-center px-6"
+                disabled={leaving}
+                onClick={() => setLeaveOpen(true)}
+              >
+                {leaving ? '退出中…' : '退出当前店铺客服团队'}
+              </button>
+              <Link to="/merchant-support" className="btn-secondary inline-flex min-h-[44px] items-center px-6">
+                前往客服工作台
+              </Link>
+            </div>
+          ) : verify ? (
+            <Link to="/profile?tab=settings" className="btn-primary inline-flex min-h-[44px] items-center px-6">
+              前往个人中心验证邮箱
+            </Link>
+          ) : undefined}
+          secondaryAction={firstApplication
+            ? <button type="button" className="btn-secondary" disabled={leaving} onClick={() => void loadEligibility()}>重新检查资格</button>
+            : undefined}
+        />
+        {staff && (
+          <ConfirmDialog
+            open={leaveOpen}
+            onOpenChange={setLeaveOpen}
+            title="退出当前店铺客服团队？"
+            description="退出后你将无法再查看和处理原店铺的订单会话，分派给你的会话会变为未分派。退出成功后将立即重新检查入驻资格。"
+            confirmLabel="确认退出"
+            tone="danger"
+            onConfirm={() => void handleLeaveStaff()}
+          />
+        )}
+      </>
     )
   }
 
@@ -220,7 +295,9 @@ function MerchantApplyContent() {
         return
       }
       // Commit the confirmed application before refreshing the full account.
-      // A failed read must not invite a second write or erase the successful result.
+      // Discard the pre-submission eligibility snapshot so the status view loads fresh server facts.
+      invalidateEligibility()
+      setEligibility(null)
       const currentUser = useAuthStore.getState().user!
       setUser({ ...currentUser, merchantStatus: 'pending', merchantApplicationAccess: { entry: 'status', allowedActions: [], blockers: [] }, merchant: {
         id: result.id, name: result.name, status: result.status, commissionRate: result.commissionRate,

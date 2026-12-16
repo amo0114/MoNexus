@@ -2,9 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Clock, Loader2, PauseCircle, RefreshCw, Store, XCircle } from 'lucide-react'
 import { getMyMerchantApplication, resubmitMerchantApplication } from '../../api/governance'
+import { leaveShop } from '../../api/merchantSupport'
+import { getApiErrorMessage } from '../../api/error'
 import type { GVMerchantApplication, GVMerchantEvent } from '../../types/governance'
 import { IntentKey, classifyGovernanceError, formatDateTime, merchantActionLabel, type GovernanceFailure } from '../../utils/governance'
 import { ConflictNotice, Notice, Timeline } from '../admin/governance/GovernanceKit'
+import ConfirmDialog from '../ui/ConfirmDialog'
 import UiSpotIcon from '../ui/UiSpotIcon'
 
 function latest(app: GVMerchantApplication, action: GVMerchantEvent['action']): GVMerchantEvent | undefined {
@@ -16,22 +19,34 @@ function latest(app: GVMerchantApplication, action: GVMerchantEvent['action']): 
  * rejected (with reason + edit & resubmit on the same Merchant), or suspended
  * (explanation + read-only entry). The backend decides every allowed action.
  */
-export default function MerchantApplicationStatus({ onChanged, initialApplication }: {
+export default function MerchantApplicationStatus({
+  onChanged,
+  initialApplication,
+  expectedStatus,
+  syncError,
+}: {
   onChanged: () => Promise<void> | void
   initialApplication?: GVMerchantApplication
+  expectedStatus?: string
+  syncError?: string | null
 }) {
   const navigate = useNavigate()
-  const [app, setApp] = useState<GVMerchantApplication | null>(initialApplication ?? null)
-  const [loading, setLoading] = useState(!initialApplication)
+  const initialApp = initialApplication?.status ? initialApplication : null
+  const [app, setApp] = useState<GVMerchantApplication | null>(initialApp)
+  const [loading, setLoading] = useState(!initialApp)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [form, setForm] = useState({ name: '', description: '', contactEmail: '', contactPhone: '' })
   const [submitting, setSubmitting] = useState(false)
   const [failure, setFailure] = useState<GovernanceFailure | null>(null)
   const [justResubmitted, setJustResubmitted] = useState(false)
+  const [leaveOpen, setLeaveOpen] = useState(false)
+  const [leaving, setLeaving] = useState(false)
+  const [leaveError, setLeaveError] = useState<string | null>(null)
   const intentKey = useRef(new IntentKey())
   const seqRef = useRef(0)
-  const hydrated = useRef(Boolean(initialApplication))
+  const hydrated = useRef(Boolean(initialApp))
+  const prevExpectedStatus = useRef(expectedStatus)
 
   const load = useCallback(async () => {
     const seq = ++seqRef.current
@@ -53,6 +68,30 @@ export default function MerchantApplicationStatus({ onChanged, initialApplicatio
     if (!hydrated.current) void load()
     return () => { seqRef.current++ }
   }, [load])
+
+  useEffect(() => {
+    const prev = prevExpectedStatus.current
+    prevExpectedStatus.current = expectedStatus
+    if (expectedStatus && expectedStatus !== prev && app?.status !== expectedStatus) {
+      void load()
+    }
+  }, [expectedStatus, app?.status, load])
+
+  async function handleLeaveStaff() {
+    if (leaving) return
+    setLeaveOpen(false)
+    setLeaving(true)
+    setLeaveError(null)
+    try {
+      await leaveShop()
+      await Promise.resolve(onChanged()).catch(() => undefined)
+      await load()
+    } catch (err) {
+      setLeaveError(getApiErrorMessage(err, '退出客服团队失败，请稍后重试'))
+    } finally {
+      setLeaving(false)
+    }
+  }
 
   function startEditing(current: GVMerchantApplication) {
     const c = current.currentApplication
@@ -147,10 +186,16 @@ export default function MerchantApplicationStatus({ onChanged, initialApplicatio
               )}
             </div>
           </div>
-          <button type="button" aria-label="刷新申请状态" className="icon-btn rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] cursor-pointer" disabled={loading} onClick={() => void load()}>
+          <button type="button" aria-label="刷新申请状态" className="icon-btn rounded-md p-1.5 text-[var(--color-text-muted)] hover:bg-[var(--color-border)] cursor-pointer" disabled={loading} onClick={() => { void load(); void onChanged() }}>
             <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
+
+        {syncError && (
+          <Notice tone="warning" role="alert" title="账号状态待同步" action={<button type="button" className="btn-secondary btn-sm" onClick={() => void onChanged()}>重试</button>}>
+            {syncError}
+          </Notice>
+        )}
 
         {justResubmitted && app.status === 'pending' && (
           <Notice tone="info" role="status" title="已重新提交，等待平台审核">原申请记录与驳回意见都会保留。</Notice>
@@ -186,9 +231,26 @@ export default function MerchantApplicationStatus({ onChanged, initialApplicatio
         )}
 
         {app.blockers.length > 0 && (
-          <ul className="space-y-1 text-xs text-[var(--color-warning-text)]">
-            {app.blockers.map((b) => <li key={b.code}>· {b.message}</li>)}
-          </ul>
+          <div className="space-y-2">
+            <ul className="space-y-1 text-xs text-[var(--color-warning-text)]">
+              {app.blockers.map((b) => <li key={b.code}>· {b.message}</li>)}
+            </ul>
+            {leaveError && (
+              <Notice tone="danger" role="alert" title="退出客服团队失败">
+                {leaveError}
+              </Notice>
+            )}
+            {app.blockers.some((b) => b.code === 'MERCHANT_APPLICATION_STAFF_ACTIVE') && (
+              <button
+                type="button"
+                className="btn-secondary btn-sm"
+                disabled={leaving || loading}
+                onClick={() => setLeaveOpen(true)}
+              >
+                {leaving ? '退出中…' : '退出当前店铺客服团队'}
+              </button>
+            )}
+          </div>
         )}
 
         {canResubmit && !editing && (
@@ -241,6 +303,16 @@ export default function MerchantApplicationStatus({ onChanged, initialApplicatio
           <Timeline entries={timeline} empty="" />
         </div>
       )}
+
+      <ConfirmDialog
+        open={leaveOpen}
+        onOpenChange={setLeaveOpen}
+        title="退出当前店铺客服团队？"
+        description="退出后你将无法再查看和处理原店铺的订单会话，分派给你的会话会变为未分派。退出成功后可继续推进当前商家申请。"
+        confirmLabel="确认退出"
+        tone="danger"
+        onConfirm={() => void handleLeaveStaff()}
+      />
     </div>
   )
 }

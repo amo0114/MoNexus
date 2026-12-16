@@ -4,6 +4,7 @@ import { MemoryRouter, useLocation } from 'react-router-dom'
 import { applyMerchant } from '../api/merchant'
 import { getMe } from '../api/auth'
 import { getMyMerchantApplication } from '../api/governance'
+import { leaveShop } from '../api/merchantSupport'
 import type { GVMerchantApplication } from '../types/governance'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
@@ -13,6 +14,7 @@ import MerchantApplyPage from './MerchantApplyPage'
 vi.mock('../api/merchant', () => ({ applyMerchant: vi.fn() }))
 vi.mock('../api/auth', () => ({ getMe: vi.fn() }))
 vi.mock('../api/governance', () => ({ getMyMerchantApplication: vi.fn(), resubmitMerchantApplication: vi.fn() }))
+vi.mock('../api/merchantSupport', () => ({ leaveShop: vi.fn() }))
 
 const eligibility: GVMerchantApplication = {
   merchantId: null, status: null, lifecycleVersion: 0, applicationVersion: 0,
@@ -42,7 +44,12 @@ async function submit() {
 }
 beforeEach(() => {
   vi.resetAllMocks()
-  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({ matches: media.includes('not all and (min-width: 768px)'), media }) as MediaQueryList)
+  vi.spyOn(window, 'matchMedia').mockImplementation(media => ({
+    matches: media.includes('not all and (min-width: 768px)'),
+    media,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  }) as unknown as MediaQueryList)
   const token = `e30.${btoa(JSON.stringify({ userId: 1, sid: 'apply-session' }))}.test`
   useAuthStore.setState({ user, accessToken: token, sessionId: 'apply-session', authEpoch: 1, isLoggedIn: true })
   useAppStore.setState({ islandNoticeAvailable: true, islandNotice: null, islandQueue: [], modalDepth: 0, toasts: [] })
@@ -186,4 +193,132 @@ it('keeps the form closed if live eligibility is temporarily unavailable', async
   expect(screen.queryByLabelText(/商家名称/)).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: '重试' }))
   expect(await screen.findByLabelText(/商家名称/)).toBeVisible()
+})
+
+it('discards the pre-submit empty eligibility snapshot for governance-v1 users and shows real pending/rejected status', async () => {
+  const govUser: AuthUser = { ...user, merchantStatus: null, merchantCapabilities: [] }
+  const govPending: GVMerchantApplication = {
+    merchantId: 7,
+    status: 'pending',
+    lifecycleVersion: 1,
+    applicationVersion: 1,
+    currentApplication: {
+      id: 1,
+      version: 1,
+      name: '提交的商家名',
+      description: '',
+      contactEmail: 'private@example.test',
+      contactPhone: '',
+      submittedAt: '2026-12-16T00:00:00.000Z',
+    },
+    history: [{ id: 1, action: 'submit', fromStatus: null, toStatus: 'pending', reasonCode: 'submitted', note: '', actorUserId: 1, versionAfter: 1, createdAt: '2026-12-16T00:00:00.000Z' }],
+    merchantCapabilities: ['application.read', 'history.read'],
+    allowedActions: [],
+    blockers: [],
+  }
+  const govRejected: GVMerchantApplication = {
+    ...govPending,
+    status: 'rejected',
+    lifecycleVersion: 2,
+    history: [
+      ...govPending.history,
+      { id: 2, action: 'reject', fromStatus: 'pending', toStatus: 'rejected', reasonCode: 'incomplete', note: '请补充联系方式', actorUserId: 9, versionAfter: 2, createdAt: '2026-12-16T00:05:00.000Z' },
+    ],
+    merchantCapabilities: ['application.read', 'application.resubmit', 'history.read'],
+    allowedActions: ['resubmit'],
+  }
+
+  useAuthStore.setState({ user: govUser })
+  const refreshDeferred = deferred<AuthUser>()
+  vi.mocked(getMe).mockReturnValueOnce(refreshDeferred.promise)
+  vi.mocked(getMyMerchantApplication)
+    .mockResolvedValueOnce(eligibility)
+    .mockResolvedValueOnce(govPending)
+    .mockResolvedValueOnce(govRejected)
+
+  renderPage()
+  await submit()
+
+  // Post-submit status must load fresh application details rather than reusing pre-submit `{ status: null }`.
+  expect(await screen.findByText(/第 1 版资料/)).toBeVisible()
+  expect(screen.getByTestId('merchant-application-status')).toHaveAttribute('data-status', 'pending')
+  expect(getMyMerchantApplication).toHaveBeenCalledTimes(2)
+
+  // If /auth/me resolves with a newer rejected status, status view reloads and shows rejection + resubmit.
+  await act(async () => {
+    refreshDeferred.resolve({
+      ...govUser,
+      merchantStatus: 'rejected',
+      merchantCapabilities: ['application.read', 'application.resubmit', 'history.read'],
+      merchant: { ...application, status: 'rejected' },
+    })
+  })
+  expect(await screen.findByTestId('merchant-rejection')).toHaveTextContent('请补充联系方式')
+  expect(screen.getByTestId('merchant-application-status')).toHaveAttribute('data-status', 'rejected')
+  expect(screen.getByTestId('merchant-resubmit-start')).toBeVisible()
+})
+
+it('surfaces /auth/me sync failure and recovery on governance-v1 first submission', async () => {
+  const govUser: AuthUser = { ...user, merchantStatus: null, merchantCapabilities: [] }
+  const govPending: GVMerchantApplication = {
+    merchantId: 7,
+    status: 'pending',
+    lifecycleVersion: 1,
+    applicationVersion: 1,
+    currentApplication: {
+      id: 1,
+      version: 1,
+      name: '提交的商家名',
+      description: '',
+      contactEmail: 'private@example.test',
+      contactPhone: '',
+      submittedAt: '2026-12-16T00:00:00.000Z',
+    },
+    history: [],
+    merchantCapabilities: ['application.read', 'history.read'],
+    allowedActions: [],
+    blockers: [],
+  }
+  useAuthStore.setState({ user: govUser })
+  vi.mocked(getMyMerchantApplication).mockResolvedValueOnce(eligibility).mockResolvedValue(govPending)
+  vi.mocked(getMe).mockRejectedValueOnce(new Error('offline')).mockResolvedValue({
+    ...govUser,
+    merchantStatus: 'pending',
+    merchantCapabilities: ['application.read', 'history.read'],
+    merchant: application,
+  })
+
+  renderPage()
+  await submit()
+
+  expect(await screen.findByTestId('merchant-application-status')).toHaveAttribute('data-status', 'pending')
+  expect(await screen.findByText('账号状态待同步')).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  await waitFor(() => expect(screen.queryByText('账号状态待同步')).toBeNull())
+})
+
+it('lets blocked active staff leave the shop directly from the apply page and unlocks the form', async () => {
+  const staffUser: AuthUser = {
+    ...user,
+    merchantCapabilities: [],
+    merchantStaff: { merchantId: 99, merchantName: '封禁店主小店' },
+  }
+  useAuthStore.setState({ user: staffUser })
+  vi.mocked(leaveShop).mockResolvedValueOnce(undefined)
+  vi.mocked(getMe).mockResolvedValueOnce({ ...staffUser, merchantStaff: null })
+  vi.mocked(getMyMerchantApplication)
+    .mockResolvedValueOnce({
+      ...eligibility,
+      allowedActions: [],
+      blockers: [{ code: 'MERCHANT_APPLICATION_STAFF_ACTIVE', message: '你仍是店铺在职客服，请先退出当前店铺的客服团队。' }],
+    })
+    .mockResolvedValueOnce(eligibility)
+
+  renderPage()
+  fireEvent.click(await screen.findByRole('button', { name: '退出当前店铺客服团队' }))
+  fireEvent.click(await screen.findByRole('button', { name: '确认退出' }))
+
+  expect(await screen.findByLabelText(/商家名称/)).toBeVisible()
+  expect(leaveShop).toHaveBeenCalledOnce()
+  expect(useAuthStore.getState().user?.merchantStaff).toBeNull()
 })

@@ -43,6 +43,7 @@ export function MerchantNav({ activeKey, onSelect }: { activeKey: MerchantTabKey
   const user = useAuthStore((s) => s.user)
   const visibleTabs = MERCHANT_TABS.filter(tab => {
     if (tab.key === 'operations') return canReadMerchantOperations(user)
+    if (tab.key === 'dashboard') return !user || canReadMerchantOperations(user)
     if (tab.key === 'reviews') return canReadMerchantReviews(user)
     return !isMerchantReadOnly(user) || isHistoricalMerchantTab(tab.key)
   })
