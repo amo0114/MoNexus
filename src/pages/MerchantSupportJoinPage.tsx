@@ -3,6 +3,7 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { Loader2, UserPlus } from 'lucide-react'
 import { joinShop } from '../api/merchantSupport'
 import { fetchMeWithRoleHealing } from '../api/auth'
+import { merchantStaffJoinBlocker } from '../auth/merchantAccess'
 import { getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -20,6 +21,9 @@ export default function MerchantSupportJoinPage() {
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
   const sessionScope = useAuthStore(getAuthSessionScopeKey)
+  const user = useAuthStore(s => s.user)
+  const memberBlocker = merchantStaffJoinBlocker(user)
+  const stillStaff = Boolean(memberBlocker && user?.merchantStaff)
 
   const urlToken = params.get('token')
   const handoffId = typeof (location.state as { inviteHandoffId?: unknown } | null)?.inviteHandoffId === 'string'
@@ -58,9 +62,10 @@ export default function MerchantSupportJoinPage() {
     }
   }, [urlToken, handoffId, location.key, sessionScope])
 
-  const error = submitError ?? initialError
+  const error = memberBlocker ?? submitError ?? initialError
 
   async function join() {
+    if (memberBlocker) return
     let tokenToSubmit = activeToken
     if (urlToken === null) {
       const fresh = readMerchantSupportInviteHandoff(handoffId, { sessionScope })
@@ -116,7 +121,9 @@ export default function MerchantSupportJoinPage() {
       {error ? (
         <>
           <p className="text-sm text-[var(--color-danger)]" role="alert">{error}</p>
-          <Link to="/" className="btn-secondary btn-sm">返回首页</Link>
+          <Link to={stillStaff ? '/merchant-support' : '/'} className="btn-secondary btn-sm">
+            {stillStaff ? '前往客服工作台' : '返回首页'}
+          </Link>
         </>
       ) : (
         <button type="button" className="btn-primary px-4 py-2 text-sm inline-flex items-center gap-1.5" disabled={joining} onClick={join}>

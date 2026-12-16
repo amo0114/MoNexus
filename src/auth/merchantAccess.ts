@@ -1,5 +1,5 @@
 import type { AuthUser } from '../types/merchant'
-import type { MerchantCapability } from '../types/governance'
+import type { MerchantApplicationAccess, MerchantCapability } from '../types/governance'
 
 /**
  * Merchant identity and operating status are separate under governance-v1: a
@@ -27,4 +27,36 @@ export function canReadMerchantReviews(user: AuthUser | null | undefined): boole
   if (!user || !hasMerchantCapability(user, 'history.read')) return false
   const status = user.merchantStatus ?? user.merchant?.status ?? null
   return status === 'active' || status === 'suspended'
+}
+
+
+export function merchantStatus(user: AuthUser | null | undefined) {
+  return user?.merchantStatus ?? user?.merchant?.status ?? null
+}
+
+/** /auth/me is the navigation projection. Never use it to authorize a submission. */
+export function merchantApplicationEntry(user: AuthUser | null | undefined): MerchantApplicationAccess['entry'] {
+  if (!user || user.role === 'admin' || user.accountStatus === 'banned') return 'none'
+  if (user.merchantApplicationAccess) return user.merchantApplicationAccess.entry
+  if (merchantStatus(user)) return 'status'
+  // The previous server already returned merchantStaff from /me. A login summary
+  // with governance capabilities but no staff field has not loaded that fact yet.
+  return user.role === 'user' && !user.merchantStaff
+    && (!Array.isArray(user.merchantCapabilities) || user.merchantStaff === null) ? 'start' : 'none'
+}
+
+export function canReadMerchantOperations(user: AuthUser | null | undefined): boolean {
+  if (!user || user.role !== 'merchant' || user.accountStatus === 'banned' || merchantStatus(user) !== 'active') return false
+  if (user.merchantApplicationAccess) return hasMerchantCapability(user, 'operations.read')
+  // Existing active users from the previous /me contract (or login payload)
+  // need not wait for an unrelated read while upgrading from a compatible backend.
+  return hasMerchantCapability(user, 'operations.read') || hasMerchantCapability(user, 'catalog.write')
+}
+
+export function merchantStaffJoinBlocker(user: AuthUser | null | undefined): string | null {
+  if (!user) return null
+  if (user.role === 'admin') return '平台管理员不能加入店铺客服团队。'
+  if (merchantStatus(user)) return '已有商家记录的账号不能加入其他店铺的客服团队。'
+  if (user.merchantStaff) return '你已经在一个店铺的客服团队，可从客服工作台查看。'
+  return null
 }

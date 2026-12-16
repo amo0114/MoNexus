@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { Clock, Loader2, PauseCircle, RefreshCw, XCircle } from 'lucide-react'
+import { Clock, Loader2, PauseCircle, RefreshCw, Store, XCircle } from 'lucide-react'
 import { getMyMerchantApplication, resubmitMerchantApplication } from '../../api/governance'
 import type { GVMerchantApplication, GVMerchantEvent } from '../../types/governance'
 import { IntentKey, classifyGovernanceError, formatDateTime, merchantActionLabel, type GovernanceFailure } from '../../utils/governance'
@@ -16,10 +16,13 @@ function latest(app: GVMerchantApplication, action: GVMerchantEvent['action']): 
  * rejected (with reason + edit & resubmit on the same Merchant), or suspended
  * (explanation + read-only entry). The backend decides every allowed action.
  */
-export default function MerchantApplicationStatus({ onChanged }: { onChanged: () => Promise<void> | void }) {
+export default function MerchantApplicationStatus({ onChanged, initialApplication }: {
+  onChanged: () => Promise<void> | void
+  initialApplication?: GVMerchantApplication
+}) {
   const navigate = useNavigate()
-  const [app, setApp] = useState<GVMerchantApplication | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [app, setApp] = useState<GVMerchantApplication | null>(initialApplication ?? null)
+  const [loading, setLoading] = useState(!initialApplication)
   const [loadError, setLoadError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [form, setForm] = useState({ name: '', description: '', contactEmail: '', contactPhone: '' })
@@ -28,6 +31,7 @@ export default function MerchantApplicationStatus({ onChanged }: { onChanged: ()
   const [justResubmitted, setJustResubmitted] = useState(false)
   const intentKey = useRef(new IntentKey())
   const seqRef = useRef(0)
+  const hydrated = useRef(Boolean(initialApplication))
 
   const load = useCallback(async () => {
     const seq = ++seqRef.current
@@ -46,7 +50,7 @@ export default function MerchantApplicationStatus({ onChanged }: { onChanged: ()
   }, [])
 
   useEffect(() => {
-    void load()
+    if (!hydrated.current) void load()
     return () => { seqRef.current++ }
   }, [load])
 
@@ -58,7 +62,7 @@ export default function MerchantApplicationStatus({ onChanged }: { onChanged: ()
   }
 
   async function resubmit() {
-    if (!app || submitting || !form.name.trim()) return
+    if (!app?.allowedActions.includes('resubmit') || submitting || !form.name.trim()) return
     const input = {
       name: form.name.trim(),
       description: form.description,
@@ -82,7 +86,7 @@ export default function MerchantApplicationStatus({ onChanged }: { onChanged: ()
       if (f.kind === 'conflict') {
         intentKey.current.reset()
         void load()
-      } else if (f.kind === 'unconfirmed') {
+      } else if (f.kind === 'unconfirmed' || f.kind === 'forbidden') {
         void load()
       } else {
         intentKey.current.reset()
@@ -124,7 +128,9 @@ export default function MerchantApplicationStatus({ onChanged }: { onChanged: ()
     ? { Icon: XCircle, tone: 'text-[var(--color-danger)]', title: '商家申请未通过' }
     : app.status === 'suspended'
       ? { Icon: PauseCircle, tone: 'text-[var(--color-warning)]', title: '商家经营已停用' }
-      : { Icon: Clock, tone: 'text-[var(--color-info)]', title: '商家申请审核中' }
+      : app.status === 'active'
+        ? { Icon: Store, tone: 'text-[var(--color-info)]', title: '你已经是商家了' }
+        : { Icon: Clock, tone: 'text-[var(--color-info)]', title: '商家申请审核中' }
 
   return (
     <div className="max-w-3xl mx-auto space-y-4" data-testid="merchant-application-status" data-status={app.status ?? ''}>
@@ -152,6 +158,10 @@ export default function MerchantApplicationStatus({ onChanged }: { onChanged: ()
 
         {app.status === 'pending' && !justResubmitted && (
           <p className="text-sm text-[var(--color-text-muted)]">平台正在审核你的入驻申请，结果会通过站内通知告诉你。</p>
+        )}
+
+        {app.status === 'active' && (
+          <button type="button" className="btn-primary" onClick={() => void Promise.resolve(onChanged()).then(() => navigate('/merchant'))}>进入商家后台</button>
         )}
 
         {app.status === 'rejected' && (

@@ -1,11 +1,16 @@
 import { isMobileViewport } from '../hooks/mobileViewport'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Store } from 'lucide-react'
 import { applyMerchant } from '../api/merchant'
 import { getMe } from '../api/auth'
+import { getMyMerchantApplication } from '../api/governance'
+import type { GVMerchantApplication } from '../types/governance'
+import { merchantStatus } from '../auth/merchantAccess'
+import ErrorState from '../components/ui/ErrorState'
+import ForbiddenPage from '../components/ui/ForbiddenPage'
 import { useAuthStore } from '../stores/authStore'
-import { getApiErrorMessage } from '../api/error'
+import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { getAuthSessionContext, matchesAuthSessionContext } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
 import { showCompletionActivity } from '../lib/completionFeedback'
@@ -37,6 +42,11 @@ function MerchantApplyContent() {
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const statusRef = useRef<HTMLDivElement>(null)
+  const [eligibility, setEligibility] = useState<GVMerchantApplication | null>(null)
+  const [eligibilityError, setEligibilityError] = useState(false)
+  const eligibilityRequest = useRef(0)
+  const status = merchantStatus(user)
+  const firstApplication = user?.role === 'user' && !status
   const viewStatus = new URLSearchParams(location.search).get('view') === 'status'
 
   const refreshStatus = useCallback(async () => {
@@ -57,13 +67,34 @@ function MerchantApplyContent() {
     }
   }, [setUser])
 
+  const loadEligibility = useCallback(async () => {
+    const context = getAuthSessionContext(useAuthStore.getState())
+    if (!context) return
+    const request = ++eligibilityRequest.current
+    const isCurrent = () => request === eligibilityRequest.current
+      && matchesAuthSessionContext(context, getAuthSessionContext(useAuthStore.getState()))
+    setEligibilityError(false)
+    setEligibility(null)
+    try {
+      const result = await getMyMerchantApplication()
+      if (isCurrent()) setEligibility(result)
+    } catch {
+      if (isCurrent()) setEligibilityError(true)
+    }
+  }, [])
+  const invalidateEligibility = useCallback(() => { eligibilityRequest.current++ }, [])
+  useEffect(() => {
+    if (firstApplication) void loadEligibility()
+    return invalidateEligibility
+  }, [firstApplication, loadEligibility, invalidateEligibility])
+
   useEffect(() => {
     if (viewStatus) void refreshStatus()
   }, [viewStatus, location.key, refreshStatus])
 
   useEffect(() => {
     if (viewStatus && !refreshing) statusRef.current?.focus({ preventScroll: true })
-  }, [viewStatus, location.key, refreshing, user?.merchant?.status])
+  }, [viewStatus, location.key, refreshing, status])
 
   const statusRefresh = (
     <div className="mt-4">
@@ -74,11 +105,17 @@ function MerchantApplyContent() {
     </div>
   )
 
-  const isPending = user?.merchant?.status === 'pending'
-  const isRejected = user?.merchant?.status === 'rejected'
-  const isSuspended = user?.merchant?.status === 'suspended'
-  const isActive = user?.merchant?.status === 'active'
+  const isPending = status === 'pending'
+  const isRejected = status === 'rejected'
+  const isSuspended = status === 'suspended'
+  const isActive = status === 'active'
   const statusIcon = <UiSpotIcon name="merchant-shop" size={56} fallbackIcon={Store} className="mx-auto mb-3" />
+
+  if (user?.role === 'admin' || user?.accountStatus === 'banned') {
+    return <ForbiddenPage title="当前账号不能申请商家" description={
+      user.role === 'admin' ? '平台管理员不能申请成为商家。' : '账号被封禁，当前不能申请。'
+    } />
+  }
 
   if (isActive) {
     return (
@@ -96,8 +133,8 @@ function MerchantApplyContent() {
   }
 
   // governance-v1 backends send merchantCapabilities; they own pending/rejected/suspended flows.
-  if (user?.merchant && !isActive && Array.isArray(user.merchantCapabilities)) {
-    return <MerchantApplicationStatus onChanged={refreshStatus} />
+  if ((status && !isActive && Array.isArray(user?.merchantCapabilities)) || eligibility?.status) {
+    return <MerchantApplicationStatus initialApplication={eligibility ?? undefined} onChanged={refreshStatus} />
   }
 
   if (isPending) {
@@ -134,10 +171,36 @@ function MerchantApplyContent() {
     )
   }
 
+  if (firstApplication && !eligibility) {
+    return (
+      <div className="card max-w-3xl mx-auto">
+        {eligibilityError
+          ? <ErrorState title="暂时无法确认入驻资格" onRetry={() => void loadEligibility()} />
+          : <p role="status">正在确认入驻资格…</p>}
+      </div>
+    )
+  }
+
+  if (!eligibility?.allowedActions.includes('submit')) {
+    const blocker = eligibility?.blockers[0]
+    const staff = blocker?.code === 'MERCHANT_APPLICATION_STAFF_ACTIVE'
+    const verify = blocker?.code === 'EMAIL_VERIFICATION_REQUIRED'
+    return (
+      <ForbiddenPage title="当前账号不能申请商家" description={blocker?.message ?? '当前账号不具备自助入驻资格。'}
+        primaryAction={staff || verify
+          ? <Link to={staff ? '/merchant-support' : '/profile?tab=settings'} className="btn-primary inline-flex min-h-[44px] items-center px-6">
+              {staff ? '前往客服工作台' : '前往个人中心验证邮箱'}
+            </Link> : undefined}
+        secondaryAction={firstApplication
+          ? <button type="button" className="btn-secondary" onClick={() => void loadEligibility()}>重新检查资格</button>
+          : undefined} />
+    )
+  }
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault()
     const requestContext = getAuthSessionContext(useAuthStore.getState())
-    if (!requestContext || submitting.current || refreshing) return
+    if (!requestContext || submitting.current || refreshing || !eligibility?.allowedActions.includes('submit')) return
     const isCurrent = () => matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
     submitting.current = true
     setLoading(true)
@@ -159,7 +222,7 @@ function MerchantApplyContent() {
       // Commit the confirmed application before refreshing the full account.
       // A failed read must not invite a second write or erase the successful result.
       const currentUser = useAuthStore.getState().user!
-      setUser({ ...currentUser, merchant: {
+      setUser({ ...currentUser, merchantStatus: 'pending', merchantApplicationAccess: { entry: 'status', allowedActions: [], blockers: [] }, merchant: {
         id: result.id, name: result.name, status: result.status, commissionRate: result.commissionRate,
       } }, requestContext)
       if (isMobileViewport() && useAppStore.getState().islandNoticeAvailable) {
@@ -175,6 +238,11 @@ function MerchantApplyContent() {
     } catch (err: unknown) {
       if (isCurrent()) {
         setError(getApiErrorMessage(err, '入驻申请失败'))
+        const code = getApiErrorCode(err)
+        // Preserve the user's input on transport failures; a real qualification change needs a fresh decision.
+        if (code === 'FORBIDDEN' || code === 'EMAIL_VERIFICATION_REQUIRED' || code === 'STATE_CONFLICT') {
+          void loadEligibility()
+        }
       }
     } finally {
       submitting.current = false

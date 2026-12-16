@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { createMockAccessToken } from './auth-fixtures'
+import type { AuthUser } from '../src/types/merchant'
 
 // All API requests are intercepted; this suite never writes to a local account.
 const applicant = {
@@ -19,7 +20,7 @@ const product = {
 }
 const registry = { productTypes: [], productCategories: [], deliveryModes: [], orderStatuses: [], settlementStatuses: [], capabilities: {}, memberTiers: [] }
 
-async function authenticate(page: Page, user: typeof applicant | typeof merchant) {
+async function authenticate(page: Page, user: Pick<AuthUser, 'id' | 'email' | 'role'>) {
   await page.addInitScript(({ user, accessToken }) => {
     localStorage.setItem('monexus-auth', JSON.stringify({ state: { user, accessToken, isLoggedIn: true }, version: 0 }))
   }, { user, accessToken: createMockAccessToken(user) })
@@ -49,6 +50,10 @@ for (const width of [320, 390, 1280]) {
           if (failRefresh) { failRefresh = false; return route.fulfill({ status: 503, json: { error: { message: 'read unavailable' } } }) }
           return route.fulfill({ json: state })
         }
+        if (p === '/api/merchant/application') return route.fulfill({ json: {
+          merchantId: null, status: null, lifecycleVersion: 0, applicationVersion: 0, currentApplication: null,
+          history: [], merchantCapabilities: [], allowedActions: ['submit'], blockers: [],
+        } })
         if (p === '/api/merchant/register') {
           writeCalls++
           if (writeCalls === 1) return route.fulfill({ status: 503, json: { error: { message: '申请暂时不可用' } } })
@@ -89,6 +94,87 @@ for (const width of [320, 390, 1280]) {
       await expect(page.getByRole('heading', { name: '你已经是商家了' })).toBeVisible()
       expect(writeCalls).toBe(2)
       expect(errors).toEqual([])
+    })
+
+
+    test('administrator and active staff do not get an application form', async ({ browser }) => {
+      const adminsAndStaff = [
+        { ...applicant, role: 'admin' as const, merchantApplicationAccess: { entry: 'none', allowedActions: [], blockers: [] } },
+        {
+          ...applicant,
+          merchantStaff: { merchantId: 7, merchantName: '三国小铺' },
+          merchantApplicationAccess: { entry: 'none', allowedActions: [], blockers: [{ code: 'MERCHANT_APPLICATION_STAFF_ACTIVE', message: '你仍是店铺在职客服，请先退出当前店铺的客服团队。' }] },
+        },
+      ]
+      for (const user of adminsAndStaff) {
+        const context = await browser.newContext({ viewport: { width, height: 844 }, hasTouch: mobile, serviceWorkers: 'block' })
+        const page = await context.newPage()
+        try {
+          await authenticate(page, user)
+          let appWrites = 0
+          await page.route('**/api/**', route => {
+            const path = new URL(route.request().url()).pathname
+            if (!path.startsWith('/api/')) return route.fallback()
+            if (path === '/api/auth/me') return route.fulfill({ json: user })
+            if (path === '/api/merchant/application') return route.fulfill({ json: {
+              merchantId: null, status: null, lifecycleVersion: 0, applicationVersion: 0, currentApplication: null,
+              history: [], merchantCapabilities: [], allowedActions: [], blockers: user.merchantApplicationAccess.blockers,
+            } })
+            if (path === '/api/merchant/register') appWrites++
+            if (path === '/api/config/registry') return route.fulfill({ json: registry })
+            if (path === '/api/announcements') return route.fulfill({ json: [] })
+            if (path.includes('unread-count') || path.includes('attention-count')) return route.fulfill({ json: { count: 0 } })
+            return route.fulfill({ status: 404, json: { error: { message: 'mock unavailable' } } })
+          })
+          await page.goto('/profile?tab=assets')
+          await expect(page.getByLabel('个人中心模块导航')).toBeVisible()
+          if (user.role !== 'admin') await expect(page.getByRole('link', { name: '客服工作台', exact: true }).last()).toBeVisible()
+          await expect(page.getByRole('link', { name: /申请成为商家|立即申请入驻/ })).toHaveCount(0)
+          await page.goto('/merchant/apply')
+          await expect(page.getByRole('heading', { name: '当前账号不能申请商家' })).toBeVisible()
+          await expect(page.getByLabel(/商家名称/)).toHaveCount(0)
+          if (user.role === 'admin') await expect(page.getByText('平台管理员不能申请成为商家。')).toBeVisible()
+          else await expect(page.getByRole('link', { name: '前往客服工作台' })).toBeVisible()
+          expect(appWrites).toBe(0)
+          await checkLayout(page, mobile)
+        } finally {
+          await context.close()
+        }
+      }
+    })
+
+    test('suspended merchant can return to order history but cannot open operating data', async ({ page }) => {
+      const suspended = {
+        ...merchant,
+        merchant: { ...merchant.merchant, status: 'suspended' },
+        merchantStatus: 'suspended',
+        merchantCapabilities: ['application.read', 'history.read', 'orders.existing.write'],
+        merchantApplicationAccess: { entry: 'status', allowedActions: [], blockers: [] },
+      }
+      await authenticate(page, suspended)
+      let operatingReads = 0
+      await page.route('**/api/**', route => {
+        const path = new URL(route.request().url()).pathname
+        if (!path.startsWith('/api/')) return route.fallback()
+        if (path === '/api/auth/me') return route.fulfill({ json: suspended })
+        if (path === '/api/config/registry') return route.fulfill({ json: registry })
+        if (path === '/api/announcements') return route.fulfill({ json: [] })
+        if (path.includes('unread-count') || path.includes('attention-count')) return route.fulfill({ json: { count: 0 } })
+        if (path === '/api/merchant/orders') return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 20 } })
+        if (path.startsWith('/api/merchant/dashboard') || path.startsWith('/api/merchant/workbench') || path === '/api/merchant/stats') operatingReads++
+        return route.fulfill({ status: 404, json: { error: { message: 'mock unavailable' } } })
+      })
+      for (const path of ['/merchant/dashboard', '/merchant/workbench']) {
+        await page.goto(path)
+        await expect(page.getByRole('link', { name: '查看历史订单' })).toBeVisible()
+        await expect(page.getByRole('tab', { name: '数据' })).toHaveCount(0)
+      }
+      await page.getByRole('link', { name: '查看历史订单' }).click()
+      await expect(page).toHaveURL(/\/merchant\/orders$/)
+      await expect(page.getByRole('button', { name: '订单管理', exact: true })).toBeVisible()
+      await expect(page.getByRole('button', { name: '商品管理', exact: true })).toHaveCount(0)
+      expect(operatingReads).toBe(0)
+      await checkLayout(page, mobile)
     })
 
     test('unpublish confirms actual state and its mobile action opens the matching merchant editor', async ({ page }, testInfo) => {

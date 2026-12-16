@@ -36,7 +36,7 @@ import {
   Merchant
 } from '../types/merchant'
 import { AlertTriangle, DollarSign, Loader2, RotateCcw, ShoppingBag, Store } from 'lucide-react'
-import { MerchantNav, MERCHANT_TAB_STATE, type MerchantTabKey } from '../components/merchant/MerchantShell'
+import { MerchantNav, MERCHANT_TAB_STATE, isHistoricalMerchantTab, type MerchantTabKey } from '../components/merchant/MerchantShell'
 import MerchantReadOnlyBanner from '../components/merchant/MerchantReadOnlyBanner'
 import ProductTraceSheet, { type TraceProduct } from '../components/admin/governance/ProductTraceSheet'
 import { hasMerchantCapability, isMerchantReadOnly } from '../auth/merchantAccess'
@@ -92,10 +92,12 @@ export default function MerchantDashboardPage() {
   const categoryApplicationRoute = Boolean(matchRoutes([{ path: '/merchant/category-applications' }], { pathname: location.pathname }))
   const showToast = useAppStore((s) => s.showToast)
   const registry = useAppStore((s) => s.registry)
-  const [activeTab, setActiveTab] = useState<TabKey>(
+  const [requestedActiveTab, setActiveTab] = useState<TabKey>(
     // A suspended merchant's backend read scope is orders/settlements, not the live overview.
     isOrdersPath || isMerchantReadOnly(useAuthStore.getState().user) ? 'orders' : categoryApplicationRoute ? 'categoryApplications' : 'dashboard',
   )
+  const readOnlyAccess = useAuthStore(s => isMerchantReadOnly(s.user))
+  const activeTab = readOnlyAccess && !isHistoricalMerchantTab(requestedActiveTab) ? 'orders' : requestedActiveTab
   const requestedTab = (location.state as Record<string, unknown> | null)?.[MERCHANT_TAB_STATE] as TabKey | undefined
   useEffect(() => {
     if (isOrdersPath) setActiveTab('orders')
@@ -158,7 +160,7 @@ export default function MerchantDashboardPage() {
       return
     }
     loadData()
-  }, [activeTab, focusedOrderId, invalidOrderId, productPage, orderPage, orderStatusFilter, orderSortBooking, productSearchDebounced, productStatusFilter, productTypeFilter, productModeFilter, productLowStockOnly])
+  }, [activeTab, focusedOrderId, invalidOrderId, readOnlyAccess, productPage, orderPage, orderStatusFilter, orderSortBooking, productSearchDebounced, productStatusFilter, productTypeFilter, productModeFilter, productLowStockOnly])
 
   async function loadData(opts?: { background?: boolean; preserveSnapshot?: boolean }) {
     const coordinator = loadCoordinatorRef.current
@@ -170,6 +172,7 @@ export default function MerchantDashboardPage() {
       orderPage,
       orderStatusFilter,
       orderSortBooking,
+      readOnlyAccess,
       productSearchDebounced,
       productStatusFilter,
       productTypeFilter,
@@ -199,10 +202,12 @@ export default function MerchantDashboardPage() {
         setProducts(data.items)
         setProductTotal(data.total)
       } else if (snapshot.tab === 'orders') {
-        // The stats supplement the orders view. The list owns its loading and error state.
-        void getMerchantStats()
-          .then(data => { if (isCurrent()) setStats(data) })
-          .catch(() => { if (isCurrent()) setStats(null) })
+        // Restricted historical views use the order list only, not operating KPIs.
+        if (!snapshot.readOnlyAccess) {
+          void getMerchantStats()
+            .then(data => { if (isCurrent()) setStats(data) })
+            .catch(() => { if (isCurrent()) setStats(null) })
+        }
         const data = snapshot.focusedOrderId ? { items: [await getMerchantOrderDetail(snapshot.focusedOrderId)], total: 1 } : await getMerchantOrders({
           page: snapshot.orderPage,
           pageSize: 20,
@@ -284,7 +289,7 @@ export default function MerchantDashboardPage() {
   // SPEC-NOTIFY-RT-001 (T-FE-005): realtime reload of stats (dashboard/orders
   // tabs) and the orders list (current page / status / sort) in the background.
   useNotificationInvalidation('merchant.stats', () => (
-    activeTab === 'dashboard' || activeTab === 'orders' ? loadData({ background: true }) : undefined
+    !readOnlyAccess && (activeTab === 'dashboard' || activeTab === 'orders') ? loadData({ background: true }) : undefined
   ))
   useNotificationInvalidation('merchant.orders', () => (
     activeTab === 'orders' ? loadData({ background: true }) : undefined
@@ -805,7 +810,7 @@ export default function MerchantDashboardPage() {
               setOrderStatusFilter={setOrderStatusFilter}
               orderSortBooking={orderSortBooking}
               setOrderSortBooking={setOrderSortBooking}
-              todo={stats?.todo}
+              todo={readOnlyAccess ? undefined : stats?.todo}
               registry={registry}
               onOrderAction={handleOrderAction}
               onOpenOrder={(order) => navigate(`/merchant/orders/${order.id}`)}

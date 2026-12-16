@@ -260,7 +260,7 @@ export default function App() {
               <Route
                 path="/merchant/dashboard"
                 element={
-                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="operations.read">
                     <MerchantShell active="operations">
                       <Dashboard />
                     </MerchantShell>
@@ -270,7 +270,7 @@ export default function App() {
               <Route
                 path="/merchant/workbench"
                 element={
-                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="operations.read">
                     <MerchantShell active="dashboard">
                       <WorkbenchPage />
                     </MerchantShell>
@@ -305,7 +305,14 @@ export default function App() {
               <Route path="/merchant" element={merchantDashboardRouteElement} />
               <Route path="/merchant/orders" element={merchantDashboardRouteElement} />
               <Route path="/merchant/orders/:orderId" element={merchantDashboardRouteElement} />
-              <Route path="/merchant/category-applications" element={merchantDashboardRouteElement} />
+              <Route
+                path="/merchant/category-applications"
+                element={
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="catalog.write">
+                    <MerchantDashboardPage />
+                  </RoleGuard>
+                }
+              />
             </Route>
 
             <Route path="*" element={<NotFoundPage />} />

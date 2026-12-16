@@ -12,7 +12,7 @@ export async function requireMerchantRoute(req: Request, res: Response, next: Ne
     if (merchant?.status === 'active') return requireMerchant(req, res, next)
     const read =
       req.method === 'GET' &&
-      /^\/(me|orders(?:\/\d+)?|settlements|stats|finance\/(summary|entries)|products\/\d+\/(?:inventory\/batches(?:\/[^/]+)?|offers\/\d+\/revisions))$/.test(
+      /^\/(me|orders(?:\/\d+)?|settlements|finance\/(summary|entries)|products\/\d+\/(?:inventory\/batches(?:\/[^/]+)?|offers\/\d+\/revisions))$/.test(
         req.path,
       )
     const reviewRead =

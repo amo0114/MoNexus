@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { applyMerchant } from '../api/merchant'
 import { getMe } from '../api/auth'
+import { getMyMerchantApplication } from '../api/governance'
+import type { GVMerchantApplication } from '../types/governance'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import type { AuthUser, Merchant } from '../types/merchant'
@@ -10,6 +12,12 @@ import MerchantApplyPage from './MerchantApplyPage'
 
 vi.mock('../api/merchant', () => ({ applyMerchant: vi.fn() }))
 vi.mock('../api/auth', () => ({ getMe: vi.fn() }))
+vi.mock('../api/governance', () => ({ getMyMerchantApplication: vi.fn(), resubmitMerchantApplication: vi.fn() }))
+
+const eligibility: GVMerchantApplication = {
+  merchantId: null, status: null, lifecycleVersion: 0, applicationVersion: 0,
+  currentApplication: null, history: [], merchantCapabilities: [], allowedActions: ['submit'], blockers: [],
+}
 
 const user: AuthUser = { id: 1, email: 'apply@example.test', role: 'user', status: 'active', points: 10, merchant: null }
 const application: Merchant = {
@@ -27,8 +35,8 @@ function LocationProbe() { return <output data-testid="route">{useLocation().pat
 function renderPage(path = '/merchant/apply') {
   return render(<MemoryRouter initialEntries={[path]}><MerchantApplyPage /><LocationProbe /></MemoryRouter>)
 }
-function submit() {
-  fireEvent.change(screen.getByLabelText(/商家名称/), { target: { value: '  提交的商家名  ' } })
+async function submit() {
+  fireEvent.change(await screen.findByLabelText(/商家名称/), { target: { value: '  提交的商家名  ' } })
   fireEvent.change(screen.getByLabelText('联系邮箱'), { target: { value: 'private@example.test' } })
   fireEvent.click(screen.getByRole('button', { name: '提交入驻申请' }))
 }
@@ -38,6 +46,7 @@ beforeEach(() => {
   const token = `e30.${btoa(JSON.stringify({ userId: 1, sid: 'apply-session' }))}.test`
   useAuthStore.setState({ user, accessToken: token, sessionId: 'apply-session', authEpoch: 1, isLoggedIn: true })
   useAppStore.setState({ islandNoticeAvailable: true, islandNotice: null, islandQueue: [], modalDepth: 0, toasts: [] })
+  vi.mocked(getMyMerchantApplication).mockResolvedValue(eligibility)
   vi.mocked(applyMerchant).mockResolvedValue(application)
   vi.mocked(getMe).mockResolvedValue(pendingUser)
 })
@@ -45,7 +54,7 @@ afterEach(() => vi.restoreAllMocks())
 
 it('uses the confirmed application and refreshes current status when its island action is followed', async () => {
   renderPage()
-  submit()
+  await submit()
   await screen.findByRole('heading', { name: '商家申请审核中' })
   await waitFor(() => expect(screen.getByRole('button', { name: '刷新申请状态' })).toBeEnabled())
   expect(applyMerchant).toHaveBeenCalledWith(expect.objectContaining({ name: '提交的商家名' }))
@@ -65,7 +74,7 @@ it('uses the confirmed application and refreshes current status when its island 
 it('keeps successful submission if account refresh fails and retries only the read', async () => {
   vi.mocked(getMe).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(pendingUser)
   renderPage()
-  submit()
+  await submit()
   expect(await screen.findByRole('alert')).toHaveTextContent('暂时无法刷新申请状态')
   expect(screen.getByRole('heading', { name: '商家申请审核中' })).toBeVisible()
   expect(useAuthStore.getState().user?.merchant?.id).toBe(7)
@@ -81,7 +90,7 @@ it('blocks repeated submission and preserves failed input for retry', async () =
   const request = deferred<Merchant>()
   vi.mocked(applyMerchant).mockReturnValueOnce(request.promise)
   renderPage()
-  submit()
+  await submit()
   const form = screen.getByLabelText(/商家名称/).closest('form')!
   fireEvent.submit(form)
   expect(applyMerchant).toHaveBeenCalledOnce()
@@ -99,9 +108,9 @@ it('drops a late application after session replacement and resets the form', asy
   const request = deferred<Merchant>()
   vi.mocked(applyMerchant).mockReturnValue(request.promise)
   renderPage()
-  submit()
+  await submit()
   act(() => useAuthStore.setState({ authEpoch: 2 }))
-  expect(screen.getByLabelText(/商家名称/)).toHaveValue('')
+  expect(await screen.findByLabelText(/商家名称/)).toHaveValue('')
   await act(async () => request.resolve(application))
   expect(getMe).not.toHaveBeenCalled()
   expect(useAuthStore.getState().user?.merchant).toBeNull()
@@ -112,19 +121,19 @@ it('ignores an old status response after a session change', async () => {
   const request = deferred<AuthUser>()
   vi.mocked(getMe).mockReturnValueOnce(request.promise)
   renderPage()
-  submit()
+  await submit()
   await screen.findByRole('heading', { name: '商家申请审核中' })
   act(() => useAuthStore.setState({ authEpoch: 2, user }))
   await act(async () => request.resolve(pendingUser))
   expect(useAuthStore.getState().user?.merchant).toBeNull()
-  expect(screen.getByLabelText(/商家名称/)).toHaveValue('')
+  expect(await screen.findByLabelText(/商家名称/)).toHaveValue('')
 })
 
 it.each(['desktop', 'without-island'])('preserves inline success on %s', async mode => {
   if (mode === 'desktop') vi.mocked(window.matchMedia).mockReturnValue({ matches: false } as MediaQueryList)
   else useAppStore.setState({ islandNoticeAvailable: false })
   renderPage()
-  submit()
+  await submit()
   await screen.findByRole('heading', { name: '商家申请审核中' })
   expect(useAppStore.getState().islandNotice).toBeNull()
   expect(useAppStore.getState().toasts).toHaveLength(0)
@@ -142,7 +151,39 @@ it('does not announce an unconfirmed response as a successful application', asyn
   vi.mocked(applyMerchant).mockResolvedValue({ ...application, userId: 99 })
   vi.mocked(getMe).mockResolvedValue(user)
   renderPage()
-  submit()
+  await submit()
   expect(await screen.findByRole('alert')).toHaveTextContent('申请结果待确认')
   expect(useAppStore.getState().islandNotice).toBeNull()
+})
+
+
+it('does not offer an application or call the application API for an administrator', () => {
+  useAuthStore.setState({ user: { ...user, role: 'admin' } })
+  renderPage()
+  expect(screen.getByText('平台管理员不能申请成为商家。')).toBeVisible()
+  expect(screen.queryByLabelText(/商家名称/)).toBeNull()
+  expect(getMyMerchantApplication).not.toHaveBeenCalled()
+})
+
+it('shows the server staff blocker, and checks again only when requested', async () => {
+  vi.mocked(getMyMerchantApplication).mockResolvedValueOnce({
+    ...eligibility, allowedActions: [], blockers: [{
+      code: 'MERCHANT_APPLICATION_STAFF_ACTIVE', message: '你仍是店铺在职客服，请先退出当前店铺的客服团队。',
+    }],
+  }).mockResolvedValue(eligibility)
+  renderPage()
+  expect(await screen.findByRole('link', { name: '前往客服工作台' })).toHaveAttribute('href', '/merchant-support')
+  expect(screen.queryByLabelText(/商家名称/)).toBeNull()
+  expect(applyMerchant).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: '重新检查资格' }))
+  expect(await screen.findByLabelText(/商家名称/)).toBeVisible()
+})
+
+it('keeps the form closed if live eligibility is temporarily unavailable', async () => {
+  vi.mocked(getMyMerchantApplication).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(eligibility)
+  renderPage()
+  expect(await screen.findByText('暂时无法确认入驻资格')).toBeVisible()
+  expect(screen.queryByLabelText(/商家名称/)).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: '重试' }))
+  expect(await screen.findByLabelText(/商家名称/)).toBeVisible()
 })
