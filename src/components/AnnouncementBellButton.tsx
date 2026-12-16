@@ -21,4 +21,3 @@ export function AnnouncementBellButton({ unreadCount, onClick }: { unreadCount: 
     </button>
   )
 }
-
