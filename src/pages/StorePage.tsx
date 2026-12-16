@@ -2,8 +2,7 @@ import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Building2, Handshake, LayoutGrid, LogIn, Search, SearchX, SlidersHorizontal, Store, X, Zap } from 'lucide-react'
-import api from '../api/client'
-import { listStoreProducts, loadStoreCandidates, type StoreProductQuery, type StoreSellerScope } from '../api/storeFeed'
+import { isStoreProductUnavailable, listStoreProducts, loadStoreCandidates, type StoreProductQuery, type StoreSellerScope } from '../api/storeFeed'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -658,10 +657,8 @@ export default function StorePage() {
         const { signal } = controller
         void Promise.resolve().then(async () => {
           if (signal.aborted) return
-          const { data } = await api.get<{ items: { id: number }[] }>('/products/summaries', {
-            params: { ids: String(anchor) }, signal,
-          })
-          if (signal.aborted || hydratedQueryKeyRef.current !== queryKey || !Array.isArray(data.items) || data.items.length) return
+          const unavailable = await isStoreProductUnavailable(anchor, signal)
+          if (signal.aborted || hydratedQueryKeyRef.current !== queryKey || !unavailable) return
           unavailableAnchorRef.current = anchor
           setFeedItems(items => items.filter(item => item.productId !== anchor))
           if (restoreProductIdRef.current !== anchor) showToast(MISSING_ANCHOR, 'warning')
