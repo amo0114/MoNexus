@@ -131,7 +131,11 @@ it('leaves an order deep link intact on repeat tap and does not highlight unknow
 
 it.each(['merchant', 'admin'] as const)('retains the %s dock and profile attention badge', (role) => {
   useAuthStore.setState({
-    user: { ...buyer, role, merchantCapabilities: role === 'merchant' ? ['history.read'] : [] },
+    user: {
+      ...buyer, role,
+      merchantStatus: role === 'merchant' ? 'active' : null,
+      merchantCapabilities: role === 'merchant' ? ['history.read', 'operations.read'] : [],
+    },
     isLoggedIn: true,
   })
   useAppStore.setState({ orderAttentionCount: 3 })
@@ -145,4 +149,14 @@ it.each(['merchant', 'admin'] as const)('retains the %s dock and profile attenti
 it('keeps the guest dock limited to Home and Login', () => {
   render(<MemoryRouter><BottomTabBar /></MemoryRouter>)
   expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['首页', '登录'])
+})
+
+
+it('keeps suspended merchant history in the dock without operating data', () => {
+  useAuthStore.setState({
+    user: { ...buyer, role: 'merchant', merchantStatus: 'suspended', merchantCapabilities: ['history.read', 'orders.existing.write'] },
+    isLoggedIn: true,
+  })
+  render(<MemoryRouter><BottomTabBar /></MemoryRouter>)
+  expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['首页', '商家', '我的'])
 })

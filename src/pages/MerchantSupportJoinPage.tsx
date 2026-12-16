@@ -3,10 +3,11 @@ import { Link, useLocation, useNavigate, useSearchParams } from 'react-router-do
 import { Loader2, UserPlus } from 'lucide-react'
 import { joinShop } from '../api/merchantSupport'
 import { fetchMeWithRoleHealing } from '../api/auth'
+import { merchantStaffJoinBlocker } from '../auth/merchantAccess'
 import { getApiErrorMessage } from '../api/error'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
-import { getAuthSessionContext, getAuthSessionScopeKey } from '../auth/sessionContext'
+import { getAuthSessionContext, getAuthSessionScopeKey, matchesAuthSessionContext } from '../auth/sessionContext'
 import {
   clearMerchantSupportInviteToken,
   isMerchantSupportInviteToken,
@@ -20,6 +21,9 @@ export default function MerchantSupportJoinPage() {
   const navigate = useNavigate()
   const showToast = useAppStore((s) => s.showToast)
   const sessionScope = useAuthStore(getAuthSessionScopeKey)
+  const user = useAuthStore(s => s.user)
+  const memberBlocker = merchantStaffJoinBlocker(user)
+  const stillStaff = Boolean(memberBlocker && user?.merchantStaff)
 
   const urlToken = params.get('token')
   const handoffId = typeof (location.state as { inviteHandoffId?: unknown } | null)?.inviteHandoffId === 'string'
@@ -45,22 +49,51 @@ export default function MerchantSupportJoinPage() {
         : '请重新打开邀请链接'
 
   const [joining, setJoining] = useState(false)
+  const [rechecking, setRechecking] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const joinAttemptRef = useRef(0)
+  const recheckAttemptRef = useRef(0)
+  const canRecheckEligibility = Boolean(memberBlocker && user && user.role !== 'admin')
 
-  // Invalidate any in-flight join request and reset transient state when invite or session changes.
+  // Invalidate any in-flight join or recheck request and reset transient state when invite or session changes.
   useEffect(() => {
     joinAttemptRef.current += 1
+    recheckAttemptRef.current += 1
     setSubmitError(null)
     setJoining(false)
+    setRechecking(false)
     return () => {
       joinAttemptRef.current += 1
+      recheckAttemptRef.current += 1
     }
   }, [urlToken, handoffId, location.key, sessionScope])
 
-  const error = submitError ?? initialError
+  async function recheckEligibility() {
+    const context = getAuthSessionContext(useAuthStore.getState())
+    if (!context || rechecking) return
+    const attempt = ++recheckAttemptRef.current
+    const isCurrent = () =>
+      recheckAttemptRef.current === attempt
+      && matchesAuthSessionContext(context, getAuthSessionContext(useAuthStore.getState()))
+    setRechecking(true)
+    setSubmitError(null)
+    try {
+      const me = await fetchMeWithRoleHealing()
+      if (!isCurrent()) return
+      useAuthStore.getState().setUser(me, context)
+    } catch (err) {
+      if (isCurrent()) {
+        showToast(getApiErrorMessage(err, '重新检查资格失败，请稍后重试'), 'error')
+      }
+    } finally {
+      if (isCurrent()) setRechecking(false)
+    }
+  }
+
+  const error = memberBlocker ?? submitError ?? initialError
 
   async function join() {
+    if (memberBlocker) return
     let tokenToSubmit = activeToken
     if (urlToken === null) {
       const fresh = readMerchantSupportInviteHandoff(handoffId, { sessionScope })
@@ -116,7 +149,22 @@ export default function MerchantSupportJoinPage() {
       {error ? (
         <>
           <p className="text-sm text-[var(--color-danger)]" role="alert">{error}</p>
-          <Link to="/" className="btn-secondary btn-sm">返回首页</Link>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {canRecheckEligibility && (
+              <button
+                type="button"
+                className="btn-primary btn-sm inline-flex items-center gap-1.5"
+                disabled={rechecking}
+                onClick={() => void recheckEligibility()}
+              >
+                {rechecking && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
+                {rechecking ? '检查中…' : '重新检查资格'}
+              </button>
+            )}
+            <Link to={stillStaff ? '/merchant-support' : '/'} className="btn-secondary btn-sm">
+              {stillStaff ? '前往客服工作台' : '返回首页'}
+            </Link>
+          </div>
         </>
       ) : (
         <button type="button" className="btn-primary px-4 py-2 text-sm inline-flex items-center gap-1.5" disabled={joining} onClick={join}>

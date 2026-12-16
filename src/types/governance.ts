@@ -46,6 +46,7 @@ export type MerchantCapability =
   | 'application.read'
   | 'application.resubmit'
   | 'history.read'
+  | 'operations.read'
   | 'catalog.write'
   | 'inventory.write'
   | 'orders.accept'
@@ -74,6 +75,12 @@ export interface GVBlocker {
   message: string
 }
 
+export interface MerchantApplicationAccess {
+  entry: 'start' | 'status' | 'none'
+  allowedActions: ('submit' | 'resubmit')[]
+  blockers: GVBlocker[]
+}
+
 export interface GVPageInfo {
   nextCursor: string | null
   hasNextPage: boolean
@@ -94,6 +101,7 @@ export interface GVMerchantContext {
   merchantStatus: MerchantLifecycleStatus | null
   merchantLifecycleVersion: number | null
   merchantCapabilities: MerchantCapability[]
+  merchantApplicationAccess?: MerchantApplicationAccess
 }
 
 // ── Recharge refund review ───────────────────────────────────────────────
