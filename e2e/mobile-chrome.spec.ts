@@ -496,6 +496,8 @@ for (const failure of ['missing-page', 'expired-cursor', 'changed-order', 'repea
       await page.getByTestId('store-filter-more').tap()
       await page.getByTestId('store-filter-seller-merchant').tap()
       await page.getByRole('button', { name: '完成', exact: true }).tap()
+      // Radix restores focus after the exit animation. Scrolling sooner can snap WebKit back to the toolbar.
+      await expect(page.getByTestId('store-filter-more')).toBeFocused()
       await expect.poll(() => calls.at(-1)?.scope).toBe('merchant')
     }
     await expect.poll(() => calls.at(-1)?.stock).toBe('true')
