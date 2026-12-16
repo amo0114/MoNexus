@@ -201,7 +201,9 @@ describe('RechargePage', () => {
   )
 
   it('does not suggest another payment after an administrator’s existing order is credited', async () => {
-    useAuthStore.setState((state) => ({ user: state.user ? { ...state.user, role: 'admin' } : null }))
+    const admin = { ...useAuthStore.getState().user!, role: 'admin' as const }
+    useAuthStore.setState({ user: admin })
+    fetchMeWithRoleHealing.mockResolvedValue(admin)
     getRechargeOrder.mockResolvedValue(order('credited'))
     render(<MemoryRouter initialEntries={[`/recharge?order=${ORDER_ID}`]}><RechargePage /></MemoryRouter>)
     expect(await screen.findByTestId('recharge-credited-hero')).toBeInTheDocument()
