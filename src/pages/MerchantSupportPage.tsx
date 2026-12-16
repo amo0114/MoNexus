@@ -243,11 +243,12 @@ export default function MerchantSupportPage() {
           <Headset className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />订单会话 · {self.merchantName}
         </h1>
         <div className="flex gap-2">
-          {self.memberRole === 'owner' ? (
+          {self.memberRole === 'owner' && self.canWrite && (
             <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => setStaffOpen(true)} data-testid="merchant-support-staff">
               <Users className="w-4 h-4" aria-hidden="true" />客服管理
             </button>
-          ) : (
+          )}
+          {self.memberRole === 'staff' && (
             <button type="button" className="btn-secondary btn-sm" onClick={() => setLeaveOpen(true)}>退出店铺</button>
           )}
           <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => void load()}>
@@ -314,7 +315,7 @@ export default function MerchantSupportPage() {
       )}
 
       <ConversationSheet self={self} ticketNo={openNo} onClose={() => setOpenNo(null)} onChanged={refreshCurrentList} />
-      {self.memberRole === 'owner' && <StaffSheet open={staffOpen} onOpenChange={setStaffOpen} />}
+      {self.memberRole === 'owner' && self.canWrite && <StaffSheet open={staffOpen} onOpenChange={setStaffOpen} />}
       {leaveDialog}
     </div>
   )

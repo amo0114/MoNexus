@@ -25,18 +25,21 @@ export type MerchantMember = {
  * changes take effect immediately, nothing is cached in the JWT.
  */
 export async function resolveMerchantMember(userId: number): Promise<MerchantMember | null> {
-  const owned = await prisma.merchant.findUnique({ where: { userId }, select: { id: true, name: true, status: true, userId: true } })
+  const shopSelect = {
+    id: true, name: true, status: true, userId: true, user: { select: { role: true } },
+  } satisfies Prisma.MerchantSelect
+  const owned = await prisma.merchant.findUnique({ where: { userId }, select: shopSelect })
   // Existing pending/rejected application rows are not operating shops.
   // Do not let the application shadow a historical active staff relationship.
   const staff = owned?.status === 'active' || owned?.status === 'suspended' ? null
     : await prisma.merchantStaff.findFirst({
       where: { userId, status: 'active' },
-      select: { merchant: { select: { id: true, name: true, status: true, userId: true } } },
+      select: { merchant: { select: shopSelect } },
     })
   const merchant = staff?.merchant ?? owned
   if (!merchant) return null
   // The owner's ban suspends every member, as it does the owner's own shop.
-  const capabilities = merchantCapabilities(merchant.status, await isAccountBanned(merchant.userId))
+  const capabilities = merchantCapabilities(merchant.status, await isAccountBanned(merchant.userId), merchant.user.role)
   return {
     userId,
     merchantId: merchant.id,
@@ -55,7 +58,7 @@ export function requireMerchantMember(access: 'any' | 'read' | 'write' | 'owner'
       const member = await resolveMerchantMember(req.user!.userId)
       if (!member) throw forbidden('你不是任何店铺的成员')
       if (access !== 'any' && !member.canRead) throw forbidden('店铺当前不可处理订单会话')
-      if (access === 'write' && !member.canWrite) throw forbidden('店铺当前不可处理订单会话')
+      if ((access === 'write' || access === 'owner') && !member.canWrite) throw forbidden('店铺当前不可处理订单会话')
       if (access === 'owner' && member.memberRole !== 'owner') throw forbidden('只有店主可以管理客服')
       res.locals.merchantMember = member
       next()

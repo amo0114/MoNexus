@@ -164,12 +164,20 @@ describe('正常商家资格与店铺工作身份', () => {
     await api.get('/api/merchant/dashboard/summary').set(owner.headers).expect(403)
     await api.get('/api/merchant/stats').set(owner.headers).expect(403)
     await api.get('/api/merchant/orders').set(owner.headers).expect(200)
+    await api.get('/api/merchant/settlements').set(owner.headers).expect(200)
     expect((await api.get('/api/merchant-support/self').set(owner.headers).expect(200)).body).toMatchObject({ canWrite: true })
   })
 
   it('异常历史 user+active 组合安全降级为历史只读，不授予经营读写能力', async () => {
     const anomalous = await session('anomalous-user-active', 'user')
-    await prisma.merchant.create({ data: { userId: anomalous.user.id, name: '异常历史店', status: 'active' } })
+    const merchant = await prisma.merchant.create({ data: { userId: anomalous.user.id, name: '异常历史店', status: 'active' } })
+    const staff = await session('legacy-shop-staff')
+    await prisma.merchantStaff.create({ data: { merchantId: merchant.id, userId: staff.user.id, invitedByUserId: anomalous.user.id } })
+    for (const member of [anomalous, staff]) {
+      expect((await api.get('/api/merchant-support/self').set(member.headers).expect(200)).body.canWrite).toBe(false)
+      await api.post('/api/merchant-support/tickets/T-1/escalate').set(member.headers).expect(403)
+    }
+    await api.post('/api/merchant-support/staff/invites').set(anomalous.headers).expect(403)
     const profile = await api.get('/api/auth/me').set(anomalous.headers).expect(200)
     expect(profile.body.merchantCapabilities).toEqual(['application.read', 'history.read'])
     await api.get('/api/merchant/stats').set(anomalous.headers).expect(403)

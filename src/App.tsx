@@ -80,32 +80,46 @@ function SessionShell() {
       logout()
       return
     }
-    fetchMeWithRoleHealing()
-      .then((profile) => {
-        setUser(profile, requestContext)
-      })
-      .catch((err) => {
-        if (isAuthRefreshUncertainError(err)) {
-          if (matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) {
-            notifyAuthRefreshUncertain(
-              {
-                userId: requestContext.userId,
-                sessionId: requestContext.sessionId,
-              },
-              err.attemptId,
-            )
+    let latest = 0
+    const refreshProfile = () => {
+      const revision = ++latest
+      void fetchMeWithRoleHealing()
+        .then((profile) => {
+          if (revision === latest) setUser(profile, requestContext)
+        })
+        .catch((err) => {
+          if (revision !== latest) return
+          if (isAuthRefreshUncertainError(err)) {
+            if (matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) {
+              notifyAuthRefreshUncertain(
+                {
+                  userId: requestContext.userId,
+                  sessionId: requestContext.sessionId,
+                },
+                err.attemptId,
+              )
+            }
+            return
           }
-          return
-        }
-        // role-skew healing failed (refresh rejected) — only logout on hard auth errors.
-        // Transient network failures should not boot the user.
-        if (
-          err?.response?.status === 401
-          && matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
-        ) {
-          logout(requestContext)
-        }
-      })
+          // role-skew healing failed (refresh rejected) — only logout on hard auth errors.
+          // Transient network failures should not boot the user.
+          if (
+            err?.response?.status === 401
+            && matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
+          ) {
+            logout(requestContext)
+          }
+        })
+    }
+    const onFocus = () => {
+      if (useAuthStore.getState().user?.role === 'merchant') refreshProfile()
+    }
+    refreshProfile()
+    window.addEventListener('focus', onFocus)
+    return () => {
+      latest++
+      window.removeEventListener('focus', onFocus)
+    }
   }, [isLoggedIn, authEpoch, userId, setUser, logout])
 
   return (

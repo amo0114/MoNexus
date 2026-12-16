@@ -47,7 +47,7 @@ export function isOperatingMerchant(role: string | null, status: string | null) 
   return role === 'merchant' && status === 'active'
 }
 
-export function merchantCapabilities(status: string | null, banned = false, role: string | null = 'merchant') {
+export function merchantCapabilities(status: string | null, banned: boolean, role: string | null) {
   if (banned || role === 'admin' || !status) return [] as string[]
   if (status === 'active') {
     if (!isOperatingMerchant(role, status)) {

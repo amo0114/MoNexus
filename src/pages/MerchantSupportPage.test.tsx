@@ -42,6 +42,14 @@ describe('MerchantSupportPage', () => {
     expect(screen.queryByRole('button', { name: '退出店铺' })).toBeNull()
   })
 
+  it('does not offer staff mutations or leave to a read-only owner', async () => {
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '历史店铺', memberRole: 'owner', canWrite: false })
+    renderPage()
+    await screen.findByText('店铺当前状态只允许查看会话。')
+    expect(screen.queryByTestId('merchant-support-staff')).toBeNull()
+    expect(screen.queryByRole('button', { name: '退出店铺' })).toBeNull()
+  })
+
   it('gives staff a way out instead, and says when the shop is read-only', async () => {
     api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'staff', canWrite: false })
     renderPage()
