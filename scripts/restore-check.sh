@@ -1,113 +1,107 @@
 #!/usr/bin/env bash
+# Offline schema/data evidence only. Never attach this command to an existing DB.
 set -euo pipefail
 
-BACKUP="${BACKUP:-}"
-RESTORE_TARGET_URL="${RESTORE_TARGET_URL:-}"
-PSQL_COMMAND="${PSQL_COMMAND:-psql}"
-MIN_USER_ROWS="${MIN_USER_ROWS:-1}"
-MIN_POINT_LOG_ROWS="${MIN_POINT_LOG_ROWS:-1}"
-BACKUP_AGE_IDENTITY_FILE="${BACKUP_AGE_IDENTITY_FILE:-}"
-
 usage() {
-  cat <<'EOF'
+  cat <<'USAGE'
 Usage:
-  RESTORE_TARGET_URL='<staging-db-url>' BACKUP='monexus-backup.sql.gz.age' \
-    BACKUP_AGE_IDENTITY_FILE='/secure/monexus-backup.agekey' scripts/restore-check.sh
+  BACKUP='monexus-backup.sql.gz.age' BACKUP_AGE_IDENTITY_FILE='/secure/backup.agekey' scripts/restore-check.sh
 
-Restores a SQL backup into a staging database and checks basic row counts.
-Never point RESTORE_TARGET_URL at production. Legacy .sql.gz backups remain
-readable; .age backups require BACKUP_AGE_IDENTITY_FILE.
-
-Optional:
-  PSQL_COMMAND='docker compose exec -T postgres psql'
-  MIN_USER_ROWS=1
-  MIN_POINT_LOG_ROWS=1
-EOF
+Creates and removes a fresh PostgreSQL 16 Docker fixture with networking disabled.
+There is no target database URL, production override, host mount, or published port.
+Legacy .sql.gz is accepted. Optional: RESTORE_SOURCE_ROLE=monexus (original dump
+owner; created NOLOGIN), MIN_USER_ROWS=1 and MIN_POINT_LOG_ROWS=1.
+This verifies database rows and relationships, not object bytes, RPO/RTO or traffic.
+USAGE
 }
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then usage; exit 0; fi
+fail() { printf '[FAIL] %s\n' "$1" >&2; exit 1; }
 
-if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
-  usage
-  exit 0
+# Fail before invoking Docker or opening the backup; do not reveal supplied URLs.
+[[ -z "${RESTORE_TARGET_URL:-}" && -z "${ALLOW_PRODUCTION_RESTORE:-}" && -z "${PSQL_COMMAND:-}" ]] ||
+  fail 'Existing connection targets and restore overrides are no longer accepted.'
+[[ $# -eq 0 ]] || fail 'Unknown argument.'
+backup="${BACKUP:-}"
+source_role="${RESTORE_SOURCE_ROLE:-monexus}"
+min_users="${MIN_USER_ROWS:-1}"
+min_logs="${MIN_POINT_LOG_ROWS:-1}"
+[[ -n "$backup" && -f "$backup" ]] || fail 'BACKUP must be an existing .sql.gz or .sql.gz.age file.'
+[[ "$backup" == *.sql.gz || "$backup" == *.sql.gz.age ]] || fail 'Unsupported backup format.'
+[[ "$source_role" =~ ^[a-zA-Z_][a-zA-Z0-9_]{0,62}$ ]] || fail 'Invalid dump owner role.'
+[[ "$min_users" =~ ^[0-9]{1,9}$ && "$min_logs" =~ ^[0-9]{1,9}$ ]] || fail 'Invalid row thresholds.'
+command -v docker >/dev/null || fail 'A local Docker runtime is required.'
+command -v gunzip >/dev/null || fail 'gunzip is required.'
+if [[ "$backup" == *.age ]]; then
+  [[ -f "${BACKUP_AGE_IDENTITY_FILE:-}" ]] || fail 'Backup decryption identity is required.'
+  command -v age >/dev/null || fail 'age is required.'
 fi
 
-require_cmd() {
-  if ! command -v "$1" >/dev/null 2>&1; then
-    echo "[ERROR] Missing required command: $1" >&2
-    exit 1
+docker_local() { docker --host=unix:///var/run/docker.sock "$@"; }
+decrypt() {
+  if [[ "$backup" == *.age ]]; then age -d -i "$BACKUP_AGE_IDENTITY_FILE" "$backup"
+  else cat -- "$backup"; fi
+}
+if ! (decrypt | gunzip -t) >/dev/null 2>&1; then fail 'Backup integrity or decryption check failed.'; fi
+
+# Keep the immutable container ID returned by Docker; never remove a pre-existing
+# container by user-supplied name. Trust auth is internal to the socket-only fixture.
+cid=''
+cleanup() {
+  if [[ -n "$cid" ]]; then docker_local rm -f -v "$cid" >/dev/null 2>&1 || true; fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+cid="$(docker_local run -d --network none --cap-drop NET_RAW --security-opt no-new-privileges \
+  -e POSTGRES_HOST_AUTH_METHOD=trust -e POSTGRES_DB=monexus_restore_rehearsal postgres:16 2>/dev/null)" ||
+  fail 'Could not start the isolated PostgreSQL 16 fixture.'
+[[ "$cid" =~ ^[a-f0-9]{64}$ ]] || { cid=''; fail 'Unexpected fixture identity.'; }
+
+sql() {
+  docker_local exec -i --user postgres "$cid" psql -X -q -v ON_ERROR_STOP=1 \
+    --dbname monexus_restore_rehearsal "$@"
+}
+ready=false
+# Image init briefly runs a temporary server. Wait for actual container PID 1
+# to be postgres, then prove the intended database is answering on its socket.
+for _ in {1..40}; do
+  if docker_local exec "$cid" sh -c '[ "$(cat /proc/1/comm)" = postgres ] && pg_isready -q -U postgres -d monexus_restore_rehearsal'; then
+    ready=true
+    break
   fi
-}
+  sleep 1
+done
+[[ "$ready" == true ]] || fail 'Isolated PostgreSQL fixture did not become ready.'
 
-read -r -a psql_parts <<< "$PSQL_COMMAND"
-
-require_cmd "${psql_parts[0]}"
-require_cmd gunzip
-
-if [[ -z "$RESTORE_TARGET_URL" ]]; then
-  echo "[ERROR] RESTORE_TARGET_URL is required" >&2
-  exit 1
+if [[ "$source_role" != postgres ]]; then
+  if ! sql -v dump_owner="$source_role" >/dev/null 2>&1 <<'SQL'
+SELECT format('CREATE ROLE %I NOLOGIN', :'dump_owner')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dump_owner')
+\gexec
+SQL
+  then fail 'Could not initialize the fixture dump owner.'; fi
 fi
-
-if [[ -z "$BACKUP" || ! -f "$BACKUP" ]]; then
-  echo "[ERROR] BACKUP must point at an existing .sql.gz or .sql.gz.age file" >&2
-  exit 1
+if ! (decrypt | gunzip -c | sql --single-transaction --file=-) >/dev/null 2>&1; then
+  fail 'Restore failed inside the disposable fixture; check backup version and dump owner.'
 fi
-
-if [[ "$RESTORE_TARGET_URL" != *"staging"* && "$RESTORE_TARGET_URL" != *"restore"* && "${ALLOW_PRODUCTION_RESTORE:-false}" != "true" ]]; then
-  echo "[ERROR] RESTORE_TARGET_URL must look like a staging/restore database URL." >&2
-  echo "        Refusing to restore into: $RESTORE_TARGET_URL" >&2
-  echo "        Set ALLOW_PRODUCTION_RESTORE=true only for an explicitly approved recovery drill." >&2
-  exit 1
-fi
-
-decrypt_backup() {
-  if [[ "$BACKUP" == *.age ]]; then
-    if [[ -z "$BACKUP_AGE_IDENTITY_FILE" || ! -f "$BACKUP_AGE_IDENTITY_FILE" ]]; then
-      echo "[ERROR] BACKUP_AGE_IDENTITY_FILE is required for encrypted backups" >&2
-      return 1
-    fi
-    require_cmd age
-    age -d -i "$BACKUP_AGE_IDENTITY_FILE" "$BACKUP"
-  else
-    cat "$BACKUP"
-  fi
-}
-
-echo "[INFO] Verifying backup integrity"
-decrypt_backup | gunzip -t
-
-psql_exec() {
-  "${psql_parts[@]}" "$RESTORE_TARGET_URL" -v ON_ERROR_STOP=1 "$@"
-}
-
-psql_restore() {
-  "${psql_parts[@]}" "$RESTORE_TARGET_URL" -v ON_ERROR_STOP=1 >/dev/null
-}
-
-echo "[INFO] Resetting target schema"
-psql_exec -c 'DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;'
-
-echo "[INFO] Restoring backup into target"
-decrypt_backup | gunzip -c | psql_restore
-
-query_count() {
-  local table="$1"
-  psql_exec -At -c "SELECT COUNT(*) FROM \"$table\";"
-}
-
-user_rows="$(query_count User)"
-point_log_rows="$(query_count PointLog)"
-
-echo "[INFO] Restored User rows: $user_rows"
-echo "[INFO] Restored PointLog rows: $point_log_rows"
-
-if (( user_rows < MIN_USER_ROWS )); then
-  echo "[ERROR] User row count $user_rows is below MIN_USER_ROWS=$MIN_USER_ROWS" >&2
-  exit 1
-fi
-
-if (( point_log_rows < MIN_POINT_LOG_ROWS )); then
-  echo "[ERROR] PointLog row count $point_log_rows is below MIN_POINT_LOG_ROWS=$MIN_POINT_LOG_ROWS" >&2
-  exit 1
-fi
-
-echo "[PASS] Restore rehearsal passed"
+# Fixed queries and numeric output; never include a connection string or row data.
+counts="$(sql -At 2>/dev/null <<'SQL'
+SELECT (SELECT count(*) FROM "User"),
+       (SELECT count(*) FROM "PointLog"),
+       (SELECT count(*) FROM "PointAccount"),
+       (SELECT count(*) FROM "Order"),
+       (SELECT count(*) FROM "DeliveryRecord"),
+       (SELECT count(*) FROM "StoredObject"),
+       (SELECT count(*) FROM "PointLog" p LEFT JOIN "User" u ON u.id = p."userId" WHERE u.id IS NULL)
+       + (SELECT count(*) FROM "Order" o LEFT JOIN "User" u ON u.id = o."userId" WHERE u.id IS NULL)
+       + (SELECT count(*) FROM "DeliveryRecord" d LEFT JOIN "Order" o ON o.id = d."orderId" WHERE o.id IS NULL)
+       + (SELECT count(*) FROM "PointAccount" a LEFT JOIN "User" u ON u.id = a."userId" WHERE u.id IS NULL);
+SQL
+)" || fail 'Restored database is missing a required application table or column.'
+[[ "$counts" =~ ^[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+\|[0-9]+$ ]] || fail 'Unexpected evidence format.'
+IFS='|' read -r users logs accounts orders deliveries objects orphans <<< "$counts"
+(( users >= 10#$min_users && logs >= 10#$min_logs && orphans == 0 )) ||
+  fail 'Restored data did not pass row-threshold or relationship checks.'
+printf '[PASS] Isolated restore: users=%s ledger=%s accounts=%s orders=%s deliveries=%s object_metadata=%s\n' \
+  "$users" "$logs" "$accounts" "$orders" "$deliveries" "$objects"
+printf '[INFO] Private object content and business/RPO/RTO verification remain separate.\n'

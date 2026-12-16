@@ -112,25 +112,31 @@ content-addressed, append-only upload keys; retain remote snapshots and enable
 versioning/lifecycle policies on the offsite store rather than using a
 destructive sync.
 
-## 4. Backup Restore Into Staging
+## 4. Backup Restore Rehearsal
 
-Never restore over production. Use a staging DB.
+First verify the archive on the trusted local recovery computer. The command
+below creates its own fresh, network-isolated PostgreSQL 16 container. It
+does not use RESTORE_TARGET_URL, connect to staging/production databases,
+publish ports, or alter any running application.
 
 ```bash
-RESTORE_TARGET_URL='postgres://monexus:<password>@staging-db.internal:5432/monexus_restore'
-BACKUP=/var/backups/monexus/monexus-YYYYMMDDTHHMMSSZ.sql.gz.age
-BACKUP_AGE_IDENTITY_FILE=/secure/recovery/monexus-backup.agekey
-
+BACKUP=/var/backups/monexus/monexus-YYYYMMDDTHHMMSSZ.sql.gz.age \
+BACKUP_AGE_IDENTITY_FILE=/secure/recovery/monexus-backup.agekey \
 npm run backup:restore-check
 ```
 
-`scripts/restore-check.sh` decrypts, drops and recreates the target `public`
-schema, restores the gzipped SQL dump, and checks `User` plus `PointLog` row
-counts. It still accepts historical `.sql.gz` backups; `.age` files require
-`BACKUP_AGE_IDENTITY_FILE`. Set `MIN_USER_ROWS` and `MIN_POINT_LOG_ROWS` higher
-when validating a non-empty production backup.
+Set RESTORE_SOURCE_ROLE to the dump's object-owner role when it differs from
+monexus; use authorized local access to the decryption identity. Historical
+.sql.gz is still supported. The disposable fixture is removed on exit. The
+script verifies ledger/account/order/delivery/object **rows and relationships**,
+not real object contents, the precise wallet balance, or ability to complete a
+new payment. It never prints dumped records or connection strings.
 
-After verification, point a throwaway backend instance at `$RESTORE_TARGET_URL` and smoke key flows (login, redeem, settle).
+A separate application rehearsal, reviewed by the release owner, must use a
+new data copy and synthetic users, disabled real payment/notification channels,
+MoNexus backup-object checks, and the named login, product, order-history, and
+non-transactional quote checks from the release rehearsal guide. Never copy a
+production restore's old Redis Streams into that environment.
 
 ### Restore the matching MinIO snapshot into the same isolated rehearsal
 
@@ -907,14 +913,13 @@ GitHub → Actions → **"Database Backup"** → Run workflow. Useful before any
 # 1. Download the artifact from the run's summary page
 unzip db-backup-20260513T021700Z.zip   # produces monexus-backup-20260513T021700Z.sql.gz.age
 
-# 2. Restore into a target database (e.g., a fresh staging DB)
-BACKUP=monexus-backup-20260513T021700Z.sql.gz.age
-BACKUP_AGE_IDENTITY_FILE=/secure/recovery/monexus-backup.agekey
-RESTORE_TARGET_URL='postgresql://monexus_restore:<password>@staging-db.example.com:5432/monexus_restore?sslmode=require'
+# 2. Restore into an automatically created, network-isolated local fixture
+BACKUP=monexus-backup-20260513T021700Z.sql.gz.age \
+BACKUP_AGE_IDENTITY_FILE=/secure/recovery/monexus-backup.agekey \
 MIN_USER_ROWS=1 MIN_POINT_LOG_ROWS=1 npm run backup:restore-check
 ```
 
-The `--clean --if-exists` flags on `pg_dump` mean the dump can be replayed against a database that already has the schema — useful for refreshing staging from prod.
+This check never refreshes existing databases. See the recovery runbook for a separate, approved staging exercise.
 
 ### Retention and recovery cadence
 
@@ -1273,9 +1278,8 @@ Migration fallback policy:
 Backup restore rehearsal stays in staging first:
 
 ```bash
-RESTORE_TARGET_URL='<staging-restore-url>'
-BACKUP=monexus-backup-YYYYMMDDTHHMMSSZ.sql.gz.age
-BACKUP_AGE_IDENTITY_FILE=/secure/recovery/monexus-backup.agekey
+BACKUP=monexus-backup-YYYYMMDDTHHMMSSZ.sql.gz.age \
+BACKUP_AGE_IDENTITY_FILE=/secure/recovery/monexus-backup.agekey \
 MIN_USER_ROWS=1 MIN_POINT_LOG_ROWS=1 npm run backup:restore-check
 ```
 

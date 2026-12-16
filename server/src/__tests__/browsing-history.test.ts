@@ -11,7 +11,7 @@ import { config } from '../config/index.js'
 import { __resetActiveDayMemoForTests } from '../lib/activeDay.js'
 import { refreshTokenCookieName } from '../lib/cookies.js'
 import { prisma } from '../lib/prisma.js'
-import { api, authHeader, createTestProduct, createTestUser, loginAs } from './helpers.js'
+import { api, authHeader, createTestMerchant, createTestProduct, createTestUser, loginAs } from './helpers.js'
 import { expectOpenApiRequest, expectOpenApiResponse } from './openapiContract.js'
 import {
   HISTORY_CONSUME_OUTCOMES,
@@ -37,6 +37,9 @@ const execFileAsync = promisify(execFile)
 const path = '/api/me/browsing-history'
 const validTestKey = 'b7'.repeat(32)
 const redisUrl = process.env.TEST_HISTORY_REDIS_URL
+if (process.env.REQUIRE_REAL_HISTORY_STREAMS === 'true' && !redisUrl) {
+  throw new Error('The dedicated CI lane requires TEST_HISTORY_REDIS_URL; it may not silently skip Streams tests')
+}
 if (redisUrl && !['127.0.0.1', 'localhost', '[::1]'].includes(new URL(redisUrl).hostname)) {
   throw new Error('TEST_HISTORY_REDIS_URL must be a disposable loopback Redis instance')
 }
@@ -77,6 +80,30 @@ async function seedProducts(template: Awaited<ReturnType<typeof createTestProduc
 }
 
 describe('账号历史 / PostgreSQL', () => {
+  it('keeps storefront detail, summaries and account history consistent when an offer can no longer be browsed', async () => {
+    const { merchant } = await createTestMerchant('browse-shop@test.local', 'test-only-123', { role: 'merchant', status: 'active' })
+    const viewer = await buyer('visibility-matrix')
+    const p = await createTestProduct('审核版本与店铺状态合成商品', 100, 5, undefined, merchant.id)
+    await prisma.productCategory.update({ where: { id: p.categoryId }, data: { guestVisibility: 'public' } })
+    await persistActorBatch(viewer.user.id, [view(viewer.user.id, p.id)])
+    const summaries = '/api/products/summaries?ids=' + p.id
+    const detail = '/api/products/' + p.id
+    expect((await api.get(summaries).expect(200)).body.items.map((item: { id: number }) => item.id)).toEqual([p.id])
+    await api.get(detail).expect(200)
+    expect((await api.get(path).set(viewer.auth).expect(200)).body.items).toHaveLength(1)
+
+    await prisma.product.update({ where: { id: p.id }, data: { publicContentRevision: { increment: 1 } } })
+    expect((await api.get(summaries).expect(200)).body.items).toHaveLength(0)
+    await api.get(detail).expect(404)
+    await api.get(detail).set(viewer.auth).expect(200)
+    expect((await api.get(path).set(viewer.auth).expect(200)).body.items).toHaveLength(1)
+
+    await prisma.merchant.update({ where: { id: merchant.id }, data: { status: 'suspended' } })
+    expect((await api.get(summaries).set(viewer.auth).expect(200)).body.items).toHaveLength(0)
+    await api.get(detail).set(viewer.auth).expect(404)
+    expect((await api.get(path).set(viewer.auth).expect(200)).body.items).toHaveLength(0)
+  })
+
   it('guest/off cannot read or write, with non-cacheable headers even on rejected requests', async () => {
     __resetActiveDayMemoForTests()
     await api.get(path).expect('Cache-Control', 'private, no-store').expect(401)

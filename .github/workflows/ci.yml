@@ -786,6 +786,37 @@ jobs:
       - run: npm --prefix server run db:migrate:deploy
       - name: Exercise cache hits and permission revocation with Redis
         run: npm --prefix server test -- src/modules/products/cacheRevocation.test.ts
+      - name: Start separate Redis Streams fixture
+        run: |
+          docker run -d --name monexus-history-ci -p 127.0.0.1:16379:6379 redis:7.2.12-alpine \
+            redis-server --save "" --appendonly yes --appendfsync always --maxmemory-policy noeviction
+          for attempt in {1..20}; do
+            if docker exec monexus-history-ci redis-cli ping | grep -qx PONG; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Verify AOF preserves an unread and a pending record across a Redis restart
+        run: |
+          docker exec monexus-history-ci redis-cli XGROUP CREATE ci-aof-history rehearsal 0 MKSTREAM
+          docker exec monexus-history-ci redis-cli XADD ci-aof-history '*' fixture pending
+          docker exec monexus-history-ci redis-cli XADD ci-aof-history '*' fixture unread
+          docker exec monexus-history-ci redis-cli XREADGROUP GROUP rehearsal initial COUNT 1 STREAMS ci-aof-history '>'
+          docker kill monexus-history-ci
+          docker start monexus-history-ci
+          for attempt in {1..20}; do
+            if docker exec monexus-history-ci redis-cli ping | grep -qx PONG; then break; fi
+            sleep 1
+          done
+          test "$(docker exec monexus-history-ci redis-cli --raw XLEN ci-aof-history)" = 2
+          test "$(docker exec monexus-history-ci redis-cli --raw XPENDING ci-aof-history rehearsal | head -n1)" = 1
+      - name: Verify durable browsing history queue with PostgreSQL
+        env:
+          TEST_HISTORY_REDIS_URL: redis://127.0.0.1:16379
+          REQUIRE_REAL_HISTORY_STREAMS: 'true'
+        run: npm --prefix server test -- src/__tests__/browsing-history.test.ts -t '专用 Redis Streams'
+      - name: Stop Redis Streams fixture
+        if: always()
+        run: docker rm -fv monexus-history-ci 2>/dev/null || true
       # Community images/binary downloads are no longer reliably available.
       # Build a fixed source revision for this disposable integration fixture.
       - uses: actions/checkout@v4
@@ -834,6 +865,9 @@ jobs:
         run: |
           npm run verify:compose-production-deploy
           python3 scripts/test_pg_dump_url.py
+          node --test scripts/release-rehearsal.test.mjs scripts/restore-check.test.mjs
+      - name: Exercise disposable PostgreSQL restore with synthetic fixtures
+        run: bash scripts/verify-isolated-restore-ci.sh
 
   architecture:
     name: Architecture boundaries and API contract
