@@ -28,3 +28,11 @@ export async function listStoreProducts(params: StoreProductQuery, signal?: Abor
   const { data } = await api.get<ProductListResponse>('/products', { params, signal })
   return data
 }
+
+export async function isStoreProductUnavailable(id: number, signal: AbortSignal): Promise<boolean> {
+  const { data } = await api.get<{ items: { id: number }[] }>('/products/summaries', {
+    params: { ids: String(id) }, signal,
+  })
+  // Only an explicit empty result invalidates the cached card.
+  return Array.isArray(data.items) && data.items.length === 0
+}

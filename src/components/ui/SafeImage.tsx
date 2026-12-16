@@ -3,6 +3,13 @@ import { ImageOff } from 'lucide-react'
 import { DESKTOP_MEDIA_QUERY } from '../../hooks/mobileViewport'
 import { useTheme } from '../../lib/ThemeProvider'
 import { resolveThemedPresetImageUrl } from '../../data/productPresets'
+import { resolveStorePresetThumbnail } from '../../data/storePresetThumbnails'
+
+interface SafeImageProps extends React.ImgHTMLAttributes<HTMLImageElement> {
+  /** Use only on mobile storefront cards, never for details or merchant uploads. */
+  preferPresetThumbnail?: boolean
+  mobileCoverPreviewUrl?: string
+}
 
 // Match the Tailwind desktop rule, then use its complement. WebKit may
 // eagerly load img.src before an inserted picture/source is reconciled.
@@ -50,15 +57,24 @@ export default function SafeImage({
   src,
   alt,
   className = '',
+  preferPresetThumbnail = false,
   mobileCoverPreviewUrl,
   onError,
+  sizes,
+  srcSet,
   ...rest
-}: React.ImgHTMLAttributes<HTMLImageElement> & { mobileCoverPreviewUrl?: string }) {
+}: SafeImageProps) {
   const { theme } = useTheme()
   const resolvedSrc = resolveThemedPresetImageUrl(src, theme)
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null)
   const [failedPreview, setFailedPreview] = useState<string | null>(null)
-  const candidate = safePreviewCandidate(mobileCoverPreviewUrl)
+  const preset = preferPresetThumbnail && !srcSet
+    ? resolveStorePresetThumbnail(src, resolvedSrc)
+    : undefined
+  const thumbnail = preset && preset.url !== failedThumbnail ? preset : undefined
+  // A failed preset must retry its themed original, even if a stale upload preview was supplied.
+  const candidate = preset || srcSet ? null : safePreviewCandidate(mobileCoverPreviewUrl)
   const viewportRequestsPreview = useSyncExternalStore(
     candidate ? subscribeToCoverViewport : skipSubscription,
     candidate ? readPhoneCover : neverUsePhoneCover,
@@ -81,17 +97,28 @@ export default function SafeImage({
     )
   }
 
-  // Set exactly one src on initial mount. Do not start the original network
-  // request until the first selected source actually fails on a phone.
+  // WebKit starts fetching src before srcSet. Presets include the original in
+  // srcSet, while uploaded covers display a single preview or original URL.
   return (
     <img
-      key={displaySrc}
-      src={displaySrc}
+      key={thumbnail?.url ?? displaySrc}
+      src={thumbnail ? undefined : displaySrc}
       alt={alt}
       className={className}
+      // Uniform 4:3 presets use object-cover in a 155px-tall frame. Leave
+      // enough pixels for height cropping as well as the two-column width.
+      sizes={thumbnail ? 'max(208px, 50vw)' : sizes}
+      srcSet={thumbnail ? `${thumbnail.url} 640w, ${resolvedSrc} ${thumbnail.originalWidth}w` : srcSet}
       onError={(event) => {
-        if (preview) setFailedPreview(preview)
-        else setFailedSrc(resolvedSrc)
+        const image = event.currentTarget
+        if (thumbnail && (!image.currentSrc || image.currentSrc === new URL(thumbnail.url, image.baseURI).href)) {
+          // Drop the responsive candidate so the browser retries the themed original.
+          setFailedThumbnail(thumbnail.url)
+        } else if (preview) {
+          setFailedPreview(preview)
+        } else {
+          setFailedSrc(resolvedSrc)
+        }
         onError?.(event)
       }}
       {...rest}
