@@ -2,7 +2,8 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import AdminSettlementPanel from './AdminSettlementPanel'
 import * as adminMerchantApi from '../../api/adminMerchant'
-import { signInAdminWithPermissions } from '../../test/adminAccess'
+import { signInAdminWithPermissions, signInGovernedAdmin } from '../../test/adminAccess'
+import { fx } from '../../test/governanceFixtures'
 
 // Panels render standalone here; in the app AdminPage mounts them only after access settles.
 beforeEach(() => signInAdminWithPermissions())
@@ -99,6 +100,15 @@ describe('AdminSettlementPanel (PR 01 Remediation)', () => {
       page: 1,
       pageSize: 20,
     })
+  })
+
+  it('does not offer preview or execution from the read-only settlement selection dialog', async () => {
+    signInGovernedAdmin({ ...fx.capabilitiesOperator(), permissions: ['settlements.read'] })
+    render(<AdminSettlementPanel />)
+    fireEvent.click(await screen.findByTestId('admin-settlement-checkbox-1'))
+    fireEvent.click(screen.getByTestId('admin-view-settlements-selection'))
+    expect(screen.queryByRole('button', { name: /去结算|查看结算预估/ })).toBeNull()
+    expect(screen.queryByTestId('admin-batch-settle')).toBeNull()
   })
 
   it('fails closed: disables checkbox for pending settlements with payable === false and displays safe blockReason', async () => {

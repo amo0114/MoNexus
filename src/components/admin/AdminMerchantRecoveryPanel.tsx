@@ -15,7 +15,7 @@ const ACTION_LABELS: Record<MerchantRecoveryActionKind, string> = {
  * evidenced fact: offline receipt does not credit anyone, a waiver records the
  * platform absorbing the loss. An open case pauses that merchant's settlements.
  */
-export default function AdminMerchantRecoveryPanel({ active = true, onChanged }: { active?: boolean; onChanged?: () => void }) {
+export default function AdminMerchantRecoveryPanel({ active = true, canExecute, onChanged }: { active?: boolean; canExecute: boolean; onChanged?: () => void }) {
   const showToast = useAppStore((s) => s.showToast)
   const [cases, setCases] = useState<MerchantRecoveryCase[]>([])
   const [editing, setEditing] = useState<{ id: number; kind: MerchantRecoveryActionKind; amount: string; evidence: string; requestKey: string } | null>(null)
@@ -33,8 +33,10 @@ export default function AdminMerchantRecoveryPanel({ active = true, onChanged }:
     if (active) void load()
   }, [active])
 
+  useEffect(() => { if (!canExecute) setEditing(null) }, [canExecute])
+
   async function submit() {
-    if (!editing || busy) return
+    if (!canExecute || !editing || busy) return
     setBusy(true)
     try {
       await actOnMerchantRecovery(editing.id, {
@@ -66,7 +68,7 @@ export default function AdminMerchantRecoveryPanel({ active = true, onChanged }:
             <span className="font-bold text-[var(--color-danger)]">未收 {c.outstanding.toLocaleString()} / 应收 {c.amountDue.toLocaleString()} 积分</span>
           </div>
           <div className="flex flex-wrap gap-2">
-            {c.allowedActions.map((kind) => (
+            {canExecute && c.allowedActions.map((kind) => (
               <button
                 key={kind}
                 type="button"
@@ -78,7 +80,7 @@ export default function AdminMerchantRecoveryPanel({ active = true, onChanged }:
               </button>
             ))}
           </div>
-          {editing?.id === c.id && (
+          {canExecute && editing?.id === c.id && (
             <div className="space-y-2">
               <label className="block">金额（积分，不超过未收部分）
                 <input className="input mt-1" inputMode="numeric" value={editing.amount} disabled={busy}

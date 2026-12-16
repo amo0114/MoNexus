@@ -57,7 +57,7 @@
 
 `history.read` 不是所有 GET 的通行证。本批停用商家可读本人 `/merchant/me`、`/orders[/:id]`、`/settlements`、`/stats`、`/finance/summary`、`/finance/entries`、库存批次及规格修订；商品列表 `/merchant/products`、经营看板 `/merchant/dashboard/*`、原始库存条目/日志及经营配置不在该范围，继续返回 403。账号封禁优先。前端默认落到订单页，并表述为“可查看历史订单与结算”，无需恢复商品或经营看板入口。
 
-旧后台标签按 `admin-navigation.json` 的 entryAllOf 过滤，再对 actions 独立判断；写权限不隐含读权限。配置父面板现有加载要求 settings.manage，AI 子面板还要 ai.manage；仅有 AI 权限的独立入口需要前端先拆分父级加载。
+后台标签按 `admin-navigation.json` 的 entryAllOf 和可选 entryAnyOf 过滤，再对 actions 独立判断。通用配置仍需 settings.manage，支付商户配置有自身动作能力；AI 子面板还要 ai.manage。扩展字段不是可保存的授权。
 
 ## 1.1.0 后台登录会话与安全事件风控网络明细
 
@@ -70,3 +70,7 @@
 ## 真实接口联调
 
 后端运行时代码基线为 `0f0d95d`。本地数据库须先按[发布手册](../../operations/backend-governance-v1.md)完成扩展、回填、finalize 和 verify；不要对另一 agent 正在使用的开发库直接重置。`GET /api/admin/capabilities` 需要完成 MFA 且有授权记录的管理员。新建管理员缺省无权限；原有管理员由迁移初始化，测试夹具中的管理员由测试辅助代码显式授权。未配置持久私有存储时，导出明确返回 503。
+
+## 1.2.0 导航扩展：独立动作、旧授权等价
+
+能力主契约仍为 governance-v1。能力接口可多返回 managedCapabilities（version=1、mode=legacy-equivalent、assignable=false）。原 permissions 和管理员保存接口不变。兼容映射、岗位对照与不可自动执行的下一步见 [岗位影响说明](admin-capability-role-impact.md)。

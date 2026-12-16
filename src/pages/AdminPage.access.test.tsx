@@ -45,6 +45,7 @@ describe('admin tab access map', () => {
     for (const t of navigation.tabs) {
       const rule = ADMIN_TAB_ACCESS[t.tab as keyof typeof ADMIN_TAB_ACCESS]
       expect(rule.entryAllOf).toEqual(t.entryAllOf)
+      expect('entryAnyOf' in rule ? rule.entryAnyOf : undefined).toEqual(t.entryAnyOf)
       expect(rule.actions).toEqual(t.actions)
     }
   })

@@ -1,6 +1,7 @@
 import type { Request } from 'express'
 import { HttpError } from '../../lib/httpError.js'
-import { assertPermission, type AdminPermission } from './service.js'
+import { assertManagedAdminCapability, assertPermission, type AdminPermission } from './service.js'
+import { isManagedAdminCapability, type ManagedAdminCapability } from './managedCapabilities.js'
 
 const ID = '[^/]+'
 
@@ -17,13 +18,14 @@ const financialMutations: ReadonlyArray<[string, RegExp, AdminPermission]> = [
   ['POST', /^payments\/(?:events\/[^/]+\/retry|reconciliation-runs(?:\/[^/]+\/rerun)?|reconciliation-imports(?:\/preview)?|reconciliation-items\/[^/]+\/review)$/, 'settings.manage'],
 ]
 const knownPaymentRead = new RegExp('^(?:recharge(?:-refunds|/orders(?:/' + ID + ')?|/refunds(?:/' + ID + ')?)|recharge/price-policies|payments/(?:events|reconciliation-runs|reconciliation-items|disputes))$')
-const backupRead = /^portable-backups\/[a-f0-9-]+(?:\/download)?$/i
+const backupStatus = /^portable-backups\/[a-f0-9-]+$/i
+const backupDownload = /^portable-backups\/[a-f0-9-]+\/download$/i
 
 /** Every independently mounted MFA admin surface delegates here. Unknown routes deny. */
 export function permissionForAdminRoute(
   method: string,
   originalUrl: string,
-): AdminPermission | 'admin' | null {
+): AdminPermission | ManagedAdminCapability | 'admin' | null {
   const path = originalUrl.split('?')[0].replace(/\/$/, '')
   const read = method === 'GET' || method === 'HEAD'
   if (path === '/api/admin/capabilities') return 'admin'
@@ -59,10 +61,10 @@ export function permissionForAdminRoute(
     return financialMutations.find(([verb, pattern]) => verb === method && pattern.test(p))?.[2] ?? null
   }
   if (p.startsWith('integrations/payments/')) {
-    if (p === 'integrations/payments/vmqfox/maintenance') return read || method === 'PUT' ? 'settings.manage' : null
+    if (p === 'integrations/payments/vmqfox/maintenance') return read || method === 'PUT' ? 'payments.providers.configure' : null
     const adapter = /^integrations\/payments\/(stripe|paypal|wechat_pay|alipay|vmqfox)\/config(?:\/(test|activate|rollback|rewrap|enabled))?$/.exec(p)
     if (!adapter) return null
-    return (adapter[2] ? method === 'POST' : read || method === 'PUT') ? 'settings.manage' : null
+    return (adapter[2] ? method === 'POST' : read || method === 'PUT') ? 'payments.providers.configure' : null
   }
   if (/^products\/fulfillment-providers$/i.test(p)) return 'catalog.write'
   if (/^products\/\d+\/(offers\/\d+\/)?(inventory|capacity|faka-capacity)(\/|$)/.test(p))
@@ -87,10 +89,9 @@ export function permissionForAdminRoute(
   if (/^delivery-files(\/|$)/.test(p)) return read ? 'orders.delivery.read' : 'files.manage'
   if (/^(settlements|settlement-batches|merchant-recovery-cases)(\/|$)/.test(p)) {
     if (read) return /^(?:settlements|settlement-batches(?:\/\d+)?|merchant-recovery-cases)$/.test(p) ? 'settlements.read' : null
-    // The existing preview is deliberately kept on the execute grant until
-    // the owner chooses who may see proposed wallet/settlement effects.
-    return method === 'POST' && /^(?:settlements\/(?:preview|batch-settle)|merchant-recovery-cases\/\d+\/actions)$/.test(p)
-      ? 'settlements.execute' : null
+    if (method !== 'POST') return null
+    if (p === 'settlements/preview') return 'settlements.preview'
+    return /^(?:settlements\/batch-settle|merchant-recovery-cases\/\d+\/actions)$/.test(p) ? 'settlements.execute' : null
   }
   if (/^announcements(\/|$)/.test(p)) return read ? 'announcements.read' : 'announcements.write'
   if (
@@ -112,8 +113,11 @@ export function permissionForAdminRoute(
     return /^wallet-integrity\/issues\/[^/]+\/recheck$/.test(p) ? 'wallet.integrity.read' : null
   }
   if (/^portable-backups(\/|$)/.test(p)) {
-    const known = read ? backupRead.test(p) : method === 'POST' && /^portable-backups\/(export|import)$/.test(p)
-    return known ? 'backups.manage' : null
+    if (read && backupStatus.test(p)) return 'backups.status.read'
+    if ((read && backupDownload.test(p)) || (method === 'POST' && p === 'portable-backups/export'))
+      return 'backups.archive.export'
+    if (method === 'POST' && p === 'portable-backups/import') return 'backups.restore'
+    return null
   }
   if (/^ai(\/|-|$)/.test(p)) return 'ai.manage'
   if (/^(config|system|storage|mail|integrations|value-policies|abuse)(\/|$)/.test(p)) return 'settings.manage'
@@ -123,7 +127,8 @@ export function permissionForAdminRoute(
 export async function authorizeAdminRoute(req: Request) {
   const permission = permissionForAdminRoute(req.method, req.originalUrl)
   if (!permission) throw new HttpError(403, 'PERMISSION_DENIED', '该管理入口尚未配置权限')
-  if (permission !== 'admin') await assertPermission(req.user!.userId, permission)
+  if (isManagedAdminCapability(permission)) await assertManagedAdminCapability(req.user!.userId, permission)
+  else if (permission !== 'admin') await assertPermission(req.user!.userId, permission)
   else {
     // Capabilities may be read by a legitimate operator without any grants.
     const { authorization } = await import('./service.js')

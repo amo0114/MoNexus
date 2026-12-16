@@ -1,16 +1,17 @@
 import type { AdminTab } from '../components/admin/AdminNav'
-import { useAdminCapabilities } from '../stores/adminCapabilities'
-import type { AdminPermission, GovernanceFeature } from '../types/governance'
+import { useAdminCapabilities, type AdminActionPermission } from '../stores/adminCapabilities'
+import type { GovernanceFeature } from '../types/governance'
 
 interface TabAccessRule {
-  readonly entryAllOf: readonly AdminPermission[]
+  readonly entryAllOf: readonly AdminActionPermission[]
+  readonly entryAnyOf?: readonly AdminActionPermission[]
   /** Governance-only tabs also need their feature switched on. */
   readonly feature?: GovernanceFeature
   /** Extra checks per section/button; never implies other permissions. */
-  readonly actions: Readonly<Record<string, readonly AdminPermission[]>>
+  readonly actions: Readonly<Record<string, readonly AdminActionPermission[]>>
 }
 
-/** Mirror of docs/api/governance-v1/admin-navigation.json (contract 1.1.0); a unit test guards drift. */
+/** Mirror of docs/api/governance-v1/admin-navigation.json (navigation contract 1.2.0); a unit test guards drift. */
 export const ADMIN_TAB_ACCESS = {
   dashboard: {
     entryAllOf: ['catalog.read'],
@@ -79,6 +80,7 @@ export const ADMIN_TAB_ACCESS = {
   settlements: {
     entryAllOf: ['settlements.read'],
     actions: {
+      preview: ['settlements.preview'],
       execute: ['settlements.execute'],
     },
   },
@@ -89,14 +91,22 @@ export const ADMIN_TAB_ACCESS = {
     },
   },
   config: {
-    entryAllOf: ['settings.manage'],
+    entryAllOf: [],
+    entryAnyOf: ['settings.manage', 'payments.providers.configure'],
     actions: {
+      system: ['settings.manage'],
+      paymentProviders: ['payments.providers.configure'],
       ai: ['ai.manage'],
     },
   },
   backup: {
-    entryAllOf: ['backups.manage'],
-    actions: {},
+    entryAllOf: [],
+    entryAnyOf: ['backups.status.read', 'backups.archive.export', 'backups.restore'],
+    actions: {
+      status: ['backups.status.read'],
+      export: ['backups.archive.export'],
+      restore: ['backups.restore'],
+    },
   },
   faka: {
     entryAllOf: ['orders.read'],
@@ -190,7 +200,7 @@ export function useAdminAccess(): AdminAccess {
       : state.status === 'unavailable' ? 'legacy'
         : state.status === 'error' ? 'error'
           : 'pending'
-  const all = (perms: readonly AdminPermission[]) => perms.every(caps.can)
+  const all = (perms: readonly AdminActionPermission[]) => perms.every(caps.can)
   const rule = (tab: AdminTab): TabAccessRule => ADMIN_TAB_ACCESS[tab]
   return {
     mode,
@@ -199,7 +209,8 @@ export function useAdminAccess(): AdminAccess {
       const r = rule(tab)
       if (mode === 'legacy') return !r.feature && LEGACY_READ_TABS.has(tab)
       if (mode !== 'governed') return false
-      return all(r.entryAllOf) && (!r.feature || caps.feature(r.feature))
+      return all(r.entryAllOf) && (!r.entryAnyOf || r.entryAnyOf.some(caps.can)) &&
+        (!r.feature || caps.feature(r.feature))
     },
     can: (tab, action) => {
       if (mode !== 'governed') return false

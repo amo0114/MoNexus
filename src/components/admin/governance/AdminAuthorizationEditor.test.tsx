@@ -8,7 +8,10 @@ vi.mock('../../../api/governance', () => ({
   getAdminAuthorization: vi.fn(),
   updateAdminAuthorization: vi.fn(),
 }))
-vi.mock('../../../stores/adminCapabilities', () => ({ notifyAdminCapabilitiesChanged: vi.fn() }))
+vi.mock('../../../stores/adminCapabilities', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../stores/adminCapabilities')>()),
+  notifyAdminCapabilitiesChanged: vi.fn(),
+}))
 vi.mock('../../../stores/appStore', () => ({
   useAppStore: (selector: (state: { showToast: () => void }) => unknown) => selector({ showToast: vi.fn() }),
 }))
@@ -35,6 +38,7 @@ describe('administrator authorization preview', () => {
     expect(within(panel).getByText('新增：备份恢复')).toBeVisible()
     expect(within(panel).getByText('移除：查看用户')).toBeVisible()
     expect(within(panel).getByText(/高影响权限/)).toBeVisible()
+    expect(within(panel).getByText(/备份任务状态：可用；创建及下载备份：可用；恢复空实例：可用/)).toBeVisible()
     fireEvent.change(screen.getByLabelText(/变更理由/), { target: { value: '审批后调整工作范围' } })
     expect(screen.getByRole('button', { name: '保存权限' })).toBeDisabled()
     fireEvent.click(within(panel).getByRole('button', { name: '核对后再保存' }))

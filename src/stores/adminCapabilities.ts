@@ -14,6 +14,34 @@ import {
 export const ADMIN_CAPABILITIES_CHANGED_EVENT = 'monexus:admin-capabilities-changed'
 export const ADMIN_CAPABILITIES_BROADCAST_CHANNEL = 'monexus-admin-capabilities'
 
+export const MANAGED_ADMIN_LEGACY_GRANTS = {
+  'settlements.preview': 'settlements.execute',
+  'payments.providers.configure': 'settings.manage',
+  'backups.status.read': 'backups.manage',
+  'backups.archive.export': 'backups.manage',
+  'backups.restore': 'backups.manage',
+} as const satisfies Record<import('../types/governance').ManagedAdminCapability, AdminPermission>
+
+type ManagedAdminCapability = import('../types/governance').ManagedAdminCapability
+export type AdminActionPermission = AdminPermission | ManagedAdminCapability
+
+/** An older governance-v1 payload is exact-equivalent. A present but
+ * malformed capability extension never falls back to a wider grant. */
+export function canAdminCapability(snapshot: GVCapabilities | null, permission: AdminActionPermission): boolean {
+  if (!snapshot || !Array.isArray(snapshot.permissions)) return false
+  if (!Object.prototype.hasOwnProperty.call(MANAGED_ADMIN_LEGACY_GRANTS, permission)) {
+    return snapshot.permissions.includes(permission as AdminPermission)
+  }
+  const managed = permission as ManagedAdminCapability
+  if (!snapshot.permissions.includes(MANAGED_ADMIN_LEGACY_GRANTS[managed])) return false
+  const contract = snapshot.managedCapabilities
+  if (contract === undefined) return true
+  return contract?.version === 1 && contract.mode === 'legacy-equivalent' && contract.assignable === false &&
+    Array.isArray(contract.allowed) &&
+    contract.allowed.every((entry) => Object.prototype.hasOwnProperty.call(MANAGED_ADMIN_LEGACY_GRANTS, entry)) &&
+    contract.allowed.includes(managed)
+}
+
 export function notifyAdminCapabilitiesChanged(): void {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new Event(ADMIN_CAPABILITIES_CHANGED_EVENT))
@@ -338,7 +366,7 @@ export interface AdminCapabilities {
   /** True only when the governance-v1 backend is present. */
   governed: boolean
   optionalFulfillment?: GVCapabilities['optionalFulfillment']
-  can: (permission: AdminPermission) => boolean
+  can: (permission: AdminActionPermission) => boolean
   feature: (feature: GovernanceFeature) => boolean
   /** Feature deployed and the admin holds every listed permission. */
   allows: (feature: GovernanceFeature, ...permissions: AdminPermission[]) => boolean
@@ -376,7 +404,7 @@ export function useAdminCapabilities(): AdminCapabilities {
 
   const state: CapabilitiesState = identity && storeIdentity === identity ? rawState : { status: 'idle' }
   const capabilities = state.status === 'ready' ? state.capabilities : null
-  const can = (permission: AdminPermission) => Boolean(capabilities?.permissions.includes(permission))
+  const can = (permission: AdminActionPermission) => canAdminCapability(capabilities, permission)
   const feature = (name: GovernanceFeature) => capabilities?.features[name] === true
   return {
     state,

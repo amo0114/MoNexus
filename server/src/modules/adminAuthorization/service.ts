@@ -3,6 +3,7 @@ import { prisma } from '../../lib/prisma.js'
 import { HttpError, notFound } from '../../lib/httpError.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import { commandInTx, governanceConflict, writeGovernanceAudit } from '../governance/common.js'
+import { hasManagedAdminCapability, type ManagedAdminCapability } from './managedCapabilities.js'
 
 export const PERMISSIONS = [
   'users.read',
@@ -71,6 +72,16 @@ export async function assertPermission(
 ) {
   const auth = await authorization(userId, db)
   if (!auth?.permissions.includes(permission))
+    throw new HttpError(403, 'PERMISSION_DENIED', '没有执行此操作的权限')
+  return auth
+}
+export async function assertManagedAdminCapability(
+  userId: number,
+  capability: ManagedAdminCapability,
+  db: Prisma.TransactionClient = prisma,
+) {
+  const auth = await authorization(userId, db)
+  if (!auth || !hasManagedAdminCapability(auth.permissions, capability))
     throw new HttpError(403, 'PERMISSION_DENIED', '没有执行此操作的权限')
   return auth
 }

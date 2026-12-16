@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Loader2 } from 'lucide-react'
 import { getAdminAuthorization, updateAdminAuthorization } from '../../../api/governance'
-import { notifyAdminCapabilitiesChanged } from '../../../stores/adminCapabilities'
+import { MANAGED_ADMIN_LEGACY_GRANTS, notifyAdminCapabilitiesChanged } from '../../../stores/adminCapabilities'
 import { useAppStore } from '../../../stores/appStore'
 import { useAuthStore } from '../../../stores/authStore'
 import { getAuthSessionScopeKey } from '../../../auth/sessionContext'
@@ -21,6 +21,13 @@ const PERMISSION_GROUPS: Array<{ title: string; items: Array<[AdminPermission, s
 
 const ALL_PERMISSIONS = PERMISSION_GROUPS.flatMap((group) => group.items.map(([permission]) => permission))
 const LABELS = new Map(PERMISSION_GROUPS.flatMap((group) => group.items))
+const MANAGED_ACTION_LABELS = {
+  'settlements.preview': '结算预估',
+  'payments.providers.configure': '支付商户配置',
+  'backups.status.read': '备份任务状态',
+  'backups.archive.export': '创建及下载备份',
+  'backups.restore': '恢复空实例',
+} as const
 const HIGH_IMPACT = new Set<AdminPermission>([
   'admin.permissions.manage', 'backups.manage', 'settlements.execute', 'settings.manage',
   'points.adjust', 'payments.refunds.review', 'payments.disputes.resolve', 'exports.create',
@@ -91,6 +98,9 @@ function AuthorizationEditor({ userId, scope }: { userId: number; scope: string 
   const reviewKey = JSON.stringify([userId, current.version, tier, effective])
   const previewed = reviewed === reviewKey
   const highImpact = tier !== current.tier || [...added, ...removed].some((permission) => HIGH_IMPACT.has(permission))
+  const managedChanges = (Object.keys(MANAGED_ADMIN_LEGACY_GRANTS) as Array<keyof typeof MANAGED_ADMIN_LEGACY_GRANTS>)
+    .filter(capability => before.has(MANAGED_ADMIN_LEGACY_GRANTS[capability]) !== after.has(MANAGED_ADMIN_LEGACY_GRANTS[capability]))
+    .map(capability => `${MANAGED_ACTION_LABELS[capability]}：${after.has(MANAGED_ADMIN_LEGACY_GRANTS[capability]) ? '可用' : '移除'}`)
   const stillHere = () => active.current && getAuthSessionScopeKey(useAuthStore.getState()) === scope
 
   async function save() {
@@ -183,6 +193,7 @@ function AuthorizationEditor({ userId, scope }: { userId: number; scope: string 
           <p>移除：{removed.map((p) => LABELS.get(p) ?? p).join('、') || '无'}</p>
           {tier !== current.tier && <p>管理员级别将变更为{tier === 'super' ? '超级管理员（全部权限）' : '运营管理员（仅所选权限）'}。</p>}
           {highImpact && <p className="text-[var(--color-warning)]">涉及高影响权限：系统配置同时承载支付配置和佣金；备份权限同时承载导出及恢复，尚未拆分。</p>}
+          {managedChanges.length > 0 && <p>兼容动作影响（不可单独授予）：{managedChanges.join('；')}</p>}
           <p className="text-[var(--color-text-muted)]">预演只显示草稿，不会保存或分配权限。</p>
         </section>
       )}
