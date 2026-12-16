@@ -22,6 +22,12 @@ import {
 
 export default function AdminConfigPanel() {
   const can = useTabActions('config')
+  if (!can('system')) return can('paymentProviders') ? <AdminPaymentSettingsPanel /> : null
+  return <SystemConfigPanel allowProviderSettings={can('paymentProviders')} />
+}
+
+function SystemConfigPanel({ allowProviderSettings }: { allowProviderSettings: boolean }) {
+  const can = useTabActions('config')
   const showToast = useAppStore((s) => s.showToast)
   const [configs, setConfigs] = useState<AdminSystemConfig[]>([])
   const [drafts, setDrafts] = useState<Record<string, string>>({})
@@ -417,7 +423,7 @@ export default function AdminConfigPanel() {
               <AdminShortlinkSettingsPanel />
               <AdminHttpFulfillmentPanel />
               <OptionalFulfillmentPanel />
-              <AdminPaymentSettingsPanel />
+              {allowProviderSettings && <AdminPaymentSettingsPanel />}
             </div>
           )}
         </div>

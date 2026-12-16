@@ -36,10 +36,10 @@ import {
   Merchant
 } from '../types/merchant'
 import { AlertTriangle, DollarSign, Loader2, RotateCcw, ShoppingBag, Store } from 'lucide-react'
-import { MerchantNav, MERCHANT_TAB_STATE, type MerchantTabKey } from '../components/merchant/MerchantShell'
+import { MerchantNav, MERCHANT_TAB_STATE, isHistoricalMerchantTab, type MerchantTabKey } from '../components/merchant/MerchantShell'
 import MerchantReadOnlyBanner from '../components/merchant/MerchantReadOnlyBanner'
 import ProductTraceSheet, { type TraceProduct } from '../components/admin/governance/ProductTraceSheet'
-import { hasMerchantCapability, isMerchantReadOnly } from '../auth/merchantAccess'
+import { canReadMerchantOperations, hasMerchantCapability, isMerchantReadOnly } from '../auth/merchantAccess'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import MerchantWebhookConfigSection from '../components/merchant/MerchantWebhookConfigSection'
@@ -92,10 +92,18 @@ export default function MerchantDashboardPage() {
   const categoryApplicationRoute = Boolean(matchRoutes([{ path: '/merchant/category-applications' }], { pathname: location.pathname }))
   const showToast = useAppStore((s) => s.showToast)
   const registry = useAppStore((s) => s.registry)
-  const [activeTab, setActiveTab] = useState<TabKey>(
-    // A suspended merchant's backend read scope is orders/settlements, not the live overview.
-    isOrdersPath || isMerchantReadOnly(useAuthStore.getState().user) ? 'orders' : categoryApplicationRoute ? 'categoryApplications' : 'dashboard',
-  )
+  const [requestedActiveTab, setActiveTab] = useState<TabKey>(() => {
+    // A suspended or non-operating merchant's backend read scope is orders/settlements, not the live overview.
+    const initialUser = useAuthStore.getState().user
+    const restricted = isMerchantReadOnly(initialUser) || (initialUser != null && !canReadMerchantOperations(initialUser))
+    return isOrdersPath || restricted ? 'orders' : categoryApplicationRoute ? 'categoryApplications' : 'dashboard'
+  })
+  const readOnlyAccess = useAuthStore(s => isMerchantReadOnly(s.user))
+  const canReadOperations = useAuthStore(s => !s.user || canReadMerchantOperations(s.user))
+  const activeTab = (readOnlyAccess && !isHistoricalMerchantTab(requestedActiveTab))
+    || (requestedActiveTab === 'dashboard' && !canReadOperations)
+    ? 'orders'
+    : requestedActiveTab
   const requestedTab = (location.state as Record<string, unknown> | null)?.[MERCHANT_TAB_STATE] as TabKey | undefined
   useEffect(() => {
     if (isOrdersPath) setActiveTab('orders')
@@ -158,7 +166,7 @@ export default function MerchantDashboardPage() {
       return
     }
     loadData()
-  }, [activeTab, focusedOrderId, invalidOrderId, productPage, orderPage, orderStatusFilter, orderSortBooking, productSearchDebounced, productStatusFilter, productTypeFilter, productModeFilter, productLowStockOnly])
+  }, [activeTab, focusedOrderId, invalidOrderId, readOnlyAccess, canReadOperations, productPage, orderPage, orderStatusFilter, orderSortBooking, productSearchDebounced, productStatusFilter, productTypeFilter, productModeFilter, productLowStockOnly])
 
   async function loadData(opts?: { background?: boolean; preserveSnapshot?: boolean }) {
     const coordinator = loadCoordinatorRef.current
@@ -170,6 +178,8 @@ export default function MerchantDashboardPage() {
       orderPage,
       orderStatusFilter,
       orderSortBooking,
+      readOnlyAccess,
+      canReadOperations,
       productSearchDebounced,
       productStatusFilter,
       productTypeFilter,
@@ -180,7 +190,7 @@ export default function MerchantDashboardPage() {
     if (!opts?.background || coordinator.ownsLoading(generation)) setLoading(true)
     if (!opts?.background && !opts?.preserveSnapshot && snapshot.focusedOrderId) { setOrders([]); setOrderTotal(0) }
     try {
-      if (snapshot.tab === 'dashboard') {
+      if (snapshot.tab === 'dashboard' && snapshot.canReadOperations && !snapshot.readOnlyAccess) {
         const data = await getMerchantStats()
         if (!isCurrent()) return
         setStats(data)
@@ -199,10 +209,12 @@ export default function MerchantDashboardPage() {
         setProducts(data.items)
         setProductTotal(data.total)
       } else if (snapshot.tab === 'orders') {
-        // The stats supplement the orders view. The list owns its loading and error state.
-        void getMerchantStats()
-          .then(data => { if (isCurrent()) setStats(data) })
-          .catch(() => { if (isCurrent()) setStats(null) })
+        // Restricted historical views use the order list only, not operating KPIs.
+        if (snapshot.canReadOperations && !snapshot.readOnlyAccess) {
+          void getMerchantStats()
+            .then(data => { if (isCurrent()) setStats(data) })
+            .catch(() => { if (isCurrent()) setStats(null) })
+        }
         const data = snapshot.focusedOrderId ? { items: [await getMerchantOrderDetail(snapshot.focusedOrderId)], total: 1 } : await getMerchantOrders({
           page: snapshot.orderPage,
           pageSize: 20,
@@ -284,7 +296,7 @@ export default function MerchantDashboardPage() {
   // SPEC-NOTIFY-RT-001 (T-FE-005): realtime reload of stats (dashboard/orders
   // tabs) and the orders list (current page / status / sort) in the background.
   useNotificationInvalidation('merchant.stats', () => (
-    activeTab === 'dashboard' || activeTab === 'orders' ? loadData({ background: true }) : undefined
+    canReadOperations && !readOnlyAccess && (activeTab === 'dashboard' || activeTab === 'orders') ? loadData({ background: true }) : undefined
   ))
   useNotificationInvalidation('merchant.orders', () => (
     activeTab === 'orders' ? loadData({ background: true }) : undefined
@@ -308,6 +320,7 @@ export default function MerchantDashboardPage() {
 
   async function handleProfileSubmit(e: React.FormEvent) {
     e.preventDefault()
+    if (readOnlyAccess) return
     try {
       await updateMerchantMe(profileForm)
       showToast('资料更新成功')
@@ -805,7 +818,7 @@ export default function MerchantDashboardPage() {
               setOrderStatusFilter={setOrderStatusFilter}
               orderSortBooking={orderSortBooking}
               setOrderSortBooking={setOrderSortBooking}
-              todo={stats?.todo}
+              todo={readOnlyAccess || !canReadOperations ? undefined : stats?.todo}
               registry={registry}
               onOrderAction={handleOrderAction}
               onOpenOrder={(order) => navigate(`/merchant/orders/${order.id}`)}
@@ -890,6 +903,8 @@ export default function MerchantDashboardPage() {
                     required
                     className="input"
                     value={profileForm.name}
+                    disabled={readOnlyAccess}
+                    readOnly={readOnlyAccess}
                     onChange={(e) => setProfileForm({ ...profileForm, name: e.target.value })}
                   />
                 </div>
@@ -899,6 +914,8 @@ export default function MerchantDashboardPage() {
                     id="merchant-profile-description"
                     className="input min-h-[100px] resize-y"
                     value={profileForm.description}
+                    disabled={readOnlyAccess}
+                    readOnly={readOnlyAccess}
                     onChange={(e) => setProfileForm({ ...profileForm, description: e.target.value })}
                     aria-describedby="merchant-profile-description-hint"
                   />
@@ -910,6 +927,8 @@ export default function MerchantDashboardPage() {
                     type="email"
                     className="input"
                     value={profileForm.contactEmail}
+                    disabled={readOnlyAccess}
+                    readOnly={readOnlyAccess}
                     onChange={(e) => setProfileForm({ ...profileForm, contactEmail: e.target.value })}
                   />
                 </div>
@@ -919,14 +938,22 @@ export default function MerchantDashboardPage() {
                     type="text"
                     className="input"
                     value={profileForm.contactPhone}
+                    disabled={readOnlyAccess}
+                    readOnly={readOnlyAccess}
                     onChange={(e) => setProfileForm({ ...profileForm, contactPhone: e.target.value })}
                   />
                 </div>
-                <div className="pt-2">
-                  <button type="submit" className="btn-primary">保存修改</button>
-                </div>
+                {readOnlyAccess ? (
+                  <p className="text-xs text-[var(--color-text-muted)]" data-testid="merchant-profile-readonly-note">
+                    当前为历史只读模式，仅可查看商家资料，不能修改或配置自动履约 Webhook。
+                  </p>
+                ) : (
+                  <div className="pt-2">
+                    <button type="submit" className="btn-primary">保存修改</button>
+                  </div>
+                )}
               </form>
-              <MerchantWebhookConfigSection />
+              {!readOnlyAccess && <MerchantWebhookConfigSection />}
             </div>
           )}
 

@@ -101,9 +101,9 @@ export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
           <input type="checkbox" checked={query.overdue === 'true'} onChange={(e) => update({ overdue: e.target.checked ? 'true' : undefined })} />
           仅超时
         </label>
-        <form className="flex gap-2" onSubmit={(e) => { e.preventDefault(); update({ q: search.trim() || undefined }) }}>
-          <input className="input w-56" placeholder="工单号 / 发起人邮箱" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="搜索工单" />
-          <button type="submit" className="btn-secondary btn-sm">搜索</button>
+        <form className="flex w-full min-w-0 gap-2 sm:w-auto" onSubmit={(e) => { e.preventDefault(); update({ q: search.trim() || undefined }) }}>
+          <input className="input w-full min-w-0 sm:w-56" placeholder="工单号 / 发起人邮箱" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="搜索工单" />
+          <button type="submit" className="btn-secondary btn-sm shrink-0 min-h-11">搜索</button>
         </form>
       </div>
 
@@ -114,8 +114,8 @@ export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
       ) : data.items.length === 0 ? (
         <EmptyState icon={Headset} title="没有符合条件的工单" compact />
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-sm">
+        <div role="region" tabIndex={0} aria-label="工单列表，可横向滚动" className="overflow-x-auto rounded-lg focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]">
+          <table className="w-full min-w-[38rem] text-sm">
             <thead>
               <tr className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
                 <th className="py-2 pr-3 font-medium">工单</th>
@@ -134,9 +134,11 @@ export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
                   data-testid="admin-support-row"
                 >
                   <td className="py-2.5 pr-3 max-w-[280px]">
-                    <div className="font-semibold text-[var(--color-text)] truncate">
-                      {t.priority === 'high' && <span className="text-[var(--color-danger)]">[急] </span>}{t.subject}
-                    </div>
+                    <button type="button" onClick={(event) => { event.stopPropagation(); setOpenNo(t.ticketNo) }}
+                      className="block w-full min-h-11 text-left rounded pl-1 font-semibold text-[var(--color-text)] truncate hover:underline focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-[var(--color-primary)]"
+                      aria-label={t.subject + '，查看工单 ' + t.ticketNo}>
+                      {t.priority === 'high' && <span className="text-[var(--color-danger-text)]">[急] </span>}{t.subject}
+                    </button>
                     <div className="text-xs text-[var(--color-text-muted)]">{categoryLabel(t.category)} · {t.ticketNo}</div>
                   </td>
                   <td className="py-2.5 pr-3">

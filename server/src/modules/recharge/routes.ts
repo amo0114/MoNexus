@@ -15,7 +15,10 @@ import {
 
 export function createRechargeRouter(options: { isProductionDeploy: boolean }) {
   const router = Router()
-  router.use(authenticate, requireActiveUser)
+  router.use((_req, res, next) => {
+    res.set('Cache-Control', 'private, no-store')
+    next()
+  }, authenticate, requireActiveUser)
 
   router.get('/config', validate({ query: rechargeConfigQuerySchema }), controller.config)
   router.post('/quotes', requireVerifiedEmail, validate(createQuoteSchema), controller.createQuote)

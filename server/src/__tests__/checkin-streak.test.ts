@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { api, authHeader, createTestUser, loginAs } from './helpers.js'
 import { prisma } from '../lib/prisma.js'
 import { addCalendarDays, businessDateString } from '../lib/businessTime.js'
+import { checkinForBot } from '../modules/chatbot/checkinBridge.js'
 import { grantCheckinRewards } from '../modules/points/checkinStreak.js'
 import { __resetActiveDayMemoForTests } from '../lib/activeDay.js'
 
@@ -49,6 +50,30 @@ describe('SPEC-ENGAGE-001 check-in streak', () => {
 
     const other = await signedInUser('streak-claim-other@test.local')
     await api.post(`/api/points/checkin/rewards/${rewardId}/claim`).set(other.headers).expect(404)
+  })
+
+  it('preserves earlier check-in history but stops new web/bot rewards for administrators', async () => {
+    const { user, headers } = await signedInUser('streak-admin-transition@test.local')
+    await seedCheckins(user.id, [[daysAgo(2), 1], [daysAgo(1), 2]])
+    const earned = (await api.post('/api/points/checkin').set(headers).expect(200)).body.newRewards[0]
+    const paidPath = `/api/points/checkin/rewards/${earned.id}/claim`
+    await api.post(paidPath).set(headers).expect(200)
+    const stillClaimable = await prisma.checkinReward.create({
+      data: { userId: user.id, kind: 'monthly', periodKey: today().slice(0, 7), milestone: 30, amount: 20,
+        state: 'claimable', expiresAt: new Date(Date.now() + 86400_000) },
+    })
+    const before = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } })
+    await prisma.user.update({ where: { id: user.id }, data: { role: 'admin' } })
+
+    const status = (await api.get('/api/points/checkin/status').set(headers).expect(200)).body
+    expect(status).toMatchObject({ canEarnRewards: false, streak: 3, claimable: [], makeup: { eligibleDates: [] } })
+    await api.post('/api/points/checkin').set(headers).expect(403)
+    await api.post('/api/points/checkin/makeup').set(headers).send({ date: daysAgo(3), expectedPrice: 20 }).expect(403)
+    await api.post(`/api/points/checkin/rewards/${stillClaimable.id}/claim`).set(headers).expect(403)
+    await expect(checkinForBot(user.id)).rejects.toMatchObject({ status: 403 })
+    expect((await api.post(paidPath).set(headers).expect(200)).body).toMatchObject({ alreadyClaimed: true, balanceAfter: before.balance })
+    expect(await prisma.checkinRecord.count({ where: { userId: user.id } })).toBe(3)
+    expect((await prisma.pointAccount.findUniqueOrThrow({ where: { userId: user.id } })).balance).toBe(before.balance)
   })
 
   it('does not retro-grant milestones for a long backfilled streak', async () => {

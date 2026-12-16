@@ -16,7 +16,8 @@ import {
   resetSimulatorState,
   setSimulatorCreateAmountDelta,
 } from '../modules/payment/providers/simulator/index.js'
-import { api, authHeader, createTestUser, loginAs } from './helpers.js'
+import { api, authHeader, createTestProduct, createTestUser, loginAs } from './helpers.js'
+import { purgeExpiredRechargeResume } from '../modules/recharge/resumeContext.js'
 
 const SIM_TOKEN = 'recharge-simulator-test-token'
 const originalRecharge = { ...config.recharge }
@@ -127,6 +128,32 @@ describe('recharge user API', () => {
     expect(await prisma.rechargeLimitReservation.count({ where: { rechargeOrderId: order.body.orderId } })).toBe(0)
   })
 
+  it('blocks new commercial recharge for the current administrator role but completes the original order', async () => {
+    await seedCnyPolicy()
+    const account = await loginUser('recharge-role-transition@test.local')
+    const h = authHeader(account.accessToken)
+    const fields = { currency: 'CNY', amountMinor: '1000', amountSource: 'custom', provider: 'simulator', paymentMethod: 'redirect' }
+    const original = (await api.post('/api/recharge/quotes').set(h).send(fields).expect(201)).body
+    const unspent = (await api.post('/api/recharge/quotes').set(h).send(fields).expect(201)).body
+    const key = randomUUID()
+    const first = (await api.post('/api/recharge/orders').set(h).set('Idempotency-Key', key).send({ quoteId: original.quoteId }).expect(201)).body
+    await prisma.user.update({ where: { id: account.user.id }, data: { role: 'admin' } })
+
+    await api.get('/api/recharge/config').query({ currency: 'CNY' }).set(h).expect(403)
+    await api.post('/api/recharge/quotes').set(h).send(fields).expect(403)
+    await api.post('/api/recharge/orders').set(h).set('Idempotency-Key', randomUUID()).send({ quoteId: unspent.quoteId }).expect(403)
+    expect((await prisma.rechargeQuote.findUniqueOrThrow({ where: { id: unspent.quoteId } })).consumedAt).toBeNull()
+
+    const replay = (await api.post('/api/recharge/orders').set(h).set('Idempotency-Key', key).send({ quoteId: original.quoteId }).expect(201)).body
+    expect(replay.orderId).toBe(first.orderId)
+    await api.get(`/api/recharge/orders/${first.orderId}`).set(h).expect(200)
+    const complete = (await api.post(`/api/recharge/orders/${first.orderId}/complete`).set(h)
+      .set('Idempotency-Key', randomUUID()).expect(200)).body
+    expect(complete.status).toBe('credited')
+    expect(await prisma.rechargeCredit.count({ where: { rechargeOrderId: first.orderId } })).toBe(1)
+    expect(await prisma.rechargeOrder.count({ where: { userId: account.user.id } })).toBe(1)
+  })
+
   it('returns config with decimal strings and no account keys', async () => {
     await seedCnyPolicy()
     const { accessToken } = await loginUser('recharge-config@test.local')
@@ -157,6 +184,39 @@ describe('recharge user API', () => {
     expect(first.body.totalPoints).toBe('1000')
     expect(first.body.paidAt).toBeNull()
     expect(first.body.creditedAt).toBeNull()
+  })
+
+  it('binds a short-lived product and offer to the original owned order without rewriting replays', async () => {
+    await seedCnyPolicy()
+    const buyer = await loginUser('resume-buyer@test.local')
+    const other = await loginUser('resume-other@test.local')
+    const product = await createTestProduct('续购套餐')
+    const offer = await prisma.offer.findFirstOrThrow({ where: { productId: product.id } })
+    const headers = authHeader(buyer.accessToken)
+    const quote = (await api.post('/api/recharge/quotes').set(headers).send({
+      currency: 'CNY', amountMinor: '1000', amountSource: 'suggested', provider: 'simulator', paymentMethod: 'card',
+    }).expect(201)).body
+    const key = randomUUID()
+    const created = (await api.post('/api/recharge/orders').set(headers).set('Idempotency-Key', key)
+      .send({ quoteId: quote.quoteId, resumeContext: { productId: product.id, offerId: offer.id } }).expect(201)).body
+    const orderPath = '/api/recharge/orders/' + created.orderId
+    const own = (await api.get(orderPath).set(headers).expect('Cache-Control', 'private, no-store').expect(200)).body
+    expect(own.resumeContext).toEqual({ productId: product.id, offerId: offer.id })
+    expect((await api.get('/api/recharge/orders').set(headers).expect(200)).body.items[0]).not.toHaveProperty('resumeContext')
+    await api.get(orderPath).set(authHeader(other.accessToken)).expect(404)
+    await api.post('/api/recharge/orders').set(headers).set('Idempotency-Key', key)
+      .send({ quoteId: quote.quoteId }).expect(201)
+    expect(await prisma.rechargeOrderResume.count({ where: { orderId: created.orderId } })).toBe(1)
+
+    await prisma.offer.update({ where: { id: offer.id }, data: { status: 'inactive' } })
+    expect((await api.get(orderPath).set(headers).expect('Cache-Control', 'private, no-store').expect(200)).body.resumeContext)
+      .toEqual({ productId: product.id, offerId: null, offerUnavailable: true })
+    await prisma.product.update({ where: { id: product.id }, data: { status: 'inactive' } })
+    expect((await api.get(orderPath).set(headers).expect('Cache-Control', 'private, no-store').expect(200)).body.resumeContext).toBeNull()
+    await prisma.rechargeOrderResume.update({ where: { orderId: created.orderId }, data: { expiresAt: new Date(Date.now() - 1000) } })
+    expect(await purgeExpiredRechargeResume(100)).toBe(1)
+    expect(await prisma.rechargeOrder.findUnique({ where: { id: created.orderId } })).not.toBeNull()
+    expect(await prisma.rechargeCredit.count({ where: { rechargeOrderId: created.orderId } })).toBe(0)
   })
 
   it('rejects the same idempotency key with a different request', async () => {

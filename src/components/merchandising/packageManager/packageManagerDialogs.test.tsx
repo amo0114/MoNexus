@@ -19,10 +19,10 @@ import type {
   AdminPromotionPackageDTO,
   AdminPromotionPackageUpdatePayload,
 } from '../../../types/merchandising'
-import { signInLegacyAdmin } from '../../../test/adminAccess'
+import { signInAdminWithPermissions } from '../../../test/adminAccess'
 
 // Panels render standalone here; in the app AdminPage mounts them only after access settles.
-beforeEach(() => signInLegacyAdmin())
+beforeEach(() => signInAdminWithPermissions())
 
 const homePackage: AdminPromotionPackageDTO = {
   id: 11,

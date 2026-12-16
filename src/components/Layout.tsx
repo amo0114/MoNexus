@@ -6,7 +6,8 @@ import EmailVerificationBanner from './EmailVerificationBanner'
 import AuthRefreshUncertainBanner from './AuthRefreshUncertainBanner'
 import VerifiedActionGate from './VerifiedActionGate'
 import AnnouncementBanner from './AnnouncementBanner'
-import AnnouncementCenter from './AnnouncementCenter'
+import type { AnnouncementCenterProps } from './AnnouncementCenter'
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/Dialog'
 import KineticBrand from './ui/KineticBrand'
 import BottomTabBar from './BottomTabBar'
 import MobileSearchIsland from './MobileSearchIsland'
@@ -30,6 +31,24 @@ import { isAdminConsoleRoute as matchAdminConsoleRoute, isAdminRoute, isProductD
 import OfflineBanner from './ui/OfflineBanner'
 
 const CheckinModal = lazy(() => import('./checkin/CheckinModal'))
+
+function AnnouncementLoadingDialog({
+  open, onOpenChange, failed = false,
+}: Pick<AnnouncementCenterProps, 'open' | 'onOpenChange'> & { failed?: boolean }) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-sm space-y-3 p-5" data-testid="announcement-center-loading">
+        <DialogTitle>通知中心</DialogTitle>
+        <DialogDescription>{failed ? '暂时无法打开通知。可关闭此窗口，网络恢复后刷新再试。' : '正在加载通知…'}</DialogDescription>
+        <button type="button" className="btn-secondary w-full" onClick={() => onOpenChange(false)}>关闭</button>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+const AnnouncementCenter = lazy(() => import('./AnnouncementCenter').catch(() => ({
+  default: (props: AnnouncementCenterProps) => <AnnouncementLoadingDialog {...props} failed />,
+})))
 
 export default function Layout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate()
@@ -58,6 +77,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const announcements = useAnnouncements()
   useNavBadgeSync(announcements)
   const announcementCenter = useAnnouncementCenter({ announcements, userId: user?.id, sessionId, authEpoch })
+  const [announcementMounted, setAnnouncementMounted] = useState(false)
+  useEffect(() => {
+    if (announcementCenter.open) setAnnouncementMounted(true)
+  }, [announcementCenter.open])
   const totalBellUnread = announcements.unreadCount + notificationUnreadCount
   const isMobileViewport = useIsMobileViewport()
   const { isScrolled, navCompact } = useNavbarScroll(isMobileViewport)
@@ -338,15 +361,19 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       <OfflineBanner />
 
       {!isRechargePage && <BottomTabBar />}
-      <AnnouncementCenter
-        open={announcementCenter.open}
-        onOpenChange={announcementCenter.onOpenChange}
-        items={announcements.items}
-        unreadCount={announcements.unreadCount}
-        onMarkRead={announcements.markRead}
-        onAcknowledge={announcements.acknowledge}
-        forceAnnouncementTab={announcementCenter.forceAnnouncementTab}
-      />
+      {(announcementMounted || announcementCenter.open) && (
+        <Suspense fallback={<AnnouncementLoadingDialog open={announcementCenter.open} onOpenChange={announcementCenter.onOpenChange} />}>
+          <AnnouncementCenter
+            open={announcementCenter.open}
+            onOpenChange={announcementCenter.onOpenChange}
+            items={announcements.items}
+            unreadCount={announcements.unreadCount}
+            onMarkRead={announcements.markRead}
+            onAcknowledge={announcements.acknowledge}
+            forceAnnouncementTab={announcementCenter.forceAnnouncementTab}
+          />
+        </Suspense>
+      )}
 
       {showCheckinEntry && checkinModalOpen && (
         <Suspense

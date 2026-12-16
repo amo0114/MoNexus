@@ -28,6 +28,8 @@ function SettlementStatusPill({ status }: { status: string }) {
 
 export default function AdminSettlementPanel({ active = true }: Props) {
   const can = useTabActions('settlements')
+  const canPreview = can('preview')
+  const canExecute = can('execute')
   const showToast = useAppStore((s) => s.showToast)
   const [settlements, setSettlements] = useState<Settlement[]>([])
   const [settlementPage, setSettlementPage] = useState(1)
@@ -45,6 +47,7 @@ export default function AdminSettlementPanel({ active = true }: Props) {
   const [batchesVersion, setBatchesVersion] = useState(0)
   // One key per confirmed submission: a retry after a timeout replays the same batch.
   const requestKeyRef = useRef<string | null>(null)
+  const previewSequence = useRef(0)
 
   const settlementsReqSeqRef = useRef(0)
   const headerCheckboxRef = useRef<HTMLInputElement>(null)
@@ -179,18 +182,29 @@ export default function AdminSettlementPanel({ active = true }: Props) {
     0,
   )
 
+  useEffect(() => {
+    if (canPreview) return
+    previewSequence.current++
+    setShowBatchSettleConfirm(false)
+    setPreview(null)
+    requestKeyRef.current = null
+  }, [canPreview])
+
   async function openBatchSettleConfirm() {
+    if (!canPreview) return
     if (selectedSettlementsMap.size === 0) {
       showToast('请选择待结算（pending）记录', 'error')
       return
     }
-    requestKeyRef.current = crypto.randomUUID()
+    const sequence = ++previewSequence.current
+    requestKeyRef.current = canExecute ? crypto.randomUUID() : null
     setPreview(null)
     setShowBatchSettleConfirm(true)
     try {
-      setPreview(await previewSettlements(Array.from(selectedSettlementsMap.keys())))
+      const result = await previewSettlements(Array.from(selectedSettlementsMap.keys()))
+      if (sequence === previewSequence.current) setPreview(result)
     } catch (err: any) {
-      showToast(getApiErrorMessage(err, '结算预览失败'), 'error')
+      if (sequence === previewSequence.current) showToast(getApiErrorMessage(err, '结算预览失败'), 'error')
     }
   }
 
@@ -201,7 +215,7 @@ export default function AdminSettlementPanel({ active = true }: Props) {
   const previewBlocked = preview ? preview.items.filter((item) => !item.payable) : []
 
   async function confirmBatchSettle() {
-    if (settling || selectedSettlementsMap.size === 0) return
+    if (!canExecute || !canPreview || settling || selectedSettlementsMap.size === 0) return
     setSettling(true)
     const idsToSettle = Array.from(selectedSettlementsMap.keys())
     try {
@@ -263,14 +277,14 @@ export default function AdminSettlementPanel({ active = true }: Props) {
                 </button>
               </>
             )}
-            {can('execute') && (
+            {canPreview && (
             <button
               onClick={handleBatchSettleClick}
               disabled={selectedSettlementsMap.size === 0}
               className="btn-cta px-4 py-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
               data-testid="admin-batch-settle"
             >
-              批量结算 ({selectedSettlementsMap.size})
+              {canExecute ? '批量结算' : '查看结算预估'} ({selectedSettlementsMap.size})
             </button>
             )}
           </div>
@@ -462,7 +476,7 @@ export default function AdminSettlementPanel({ active = true }: Props) {
       />
 
       <AdminSettlementBatches active={active} version={batchesVersion} />
-      <AdminMerchantRecoveryPanel active={active} onChanged={() => void fetchSettlements(settlementPage, settlementStatusFilter)} />
+      <AdminMerchantRecoveryPanel active={active} canExecute={canExecute} onChanged={() => void fetchSettlements(settlementPage, settlementStatusFilter)} />
 
       {/* 跨页已选结算单明细弹窗 */}
       <Dialog open={showSelectionDetail} onOpenChange={setShowSelectionDetail}>
@@ -513,7 +527,7 @@ export default function AdminSettlementPanel({ active = true }: Props) {
               >
                 关闭
               </button>
-              <button
+              {canPreview && <button
                 type="button"
                 onClick={() => {
                   setShowSelectionDetail(false)
@@ -521,16 +535,27 @@ export default function AdminSettlementPanel({ active = true }: Props) {
                 }}
                 className="btn-cta btn-sm text-xs"
               >
-                去结算
-              </button>
+                {canExecute ? '去结算' : '查看结算预估'}
+              </button>}
             </div>
           </div>
         </DialogContent>
       </Dialog>
 
+      {/* 只有预估能力时只提供读取，不渲染任何执行动作。 */}
+      <Dialog open={showBatchSettleConfirm && canPreview && !canExecute} onOpenChange={setShowBatchSettleConfirm}>
+        <DialogContent data-testid="admin-settlement-preview-read-only">
+          <DialogTitle>结算预估（只读）</DialogTitle>
+          <div className="text-sm">
+            {!preview ? '暂无预估结果' : `可结算 ${preview.payableCount} 笔（预计 ${preview.payableTotal.toLocaleString()} 积分）；不可结算 ${previewBlocked.length} 笔。`}
+          </div>
+          <button type="button" className="btn-secondary" onClick={() => setShowBatchSettleConfirm(false)}>关闭</button>
+        </DialogContent>
+      </Dialog>
+
       {/* 批量结算确认弹窗 */}
       <ConfirmDialog
-        open={showBatchSettleConfirm}
+        open={showBatchSettleConfirm && canPreview && canExecute}
         onOpenChange={(open) => {
           if (!open && !settling) setShowBatchSettleConfirm(false)
         }}

@@ -245,7 +245,7 @@
           "checks",
           "timestamp"
         ],
-        "description": "`/api/health/ready` 响应：服务是否可以承接流量。`status=unready` 时返回 503，错误聚合在 `error` 字段。",
+        "description": "HTTP 200 就绪或 503 未就绪；仅返回已声明的安全状态与可选不含内部上下文的原因代码。",
         "properties": {
           "status": {
             "type": "string",
@@ -274,6 +274,23 @@
                   "ok",
                   "fail"
                 ]
+              },
+              "redis": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "disabled",
+                  "degraded"
+                ]
+              },
+              "notificationRealtime": {
+                "type": "string",
+                "enum": [
+                  "disabled",
+                  "ok",
+                  "degraded",
+                  "draining"
+                ]
               }
             }
           },
@@ -283,7 +300,7 @@
           },
           "error": {
             "type": "string",
-            "description": "聚合错误信息，仅 status=unready 时出现"
+            "description": "安全原因代码（可能以逗号分隔）：database_unavailable、config_unavailable、redis_unavailable。不是内部异常详情。"
           }
         }
       },
@@ -418,6 +435,42 @@
               {
                 "$ref": "#/components/schemas/AuthMerchantSummary"
               }
+            ]
+          },
+          "merchantApplicationAccess": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Current account’s self-service merchant eligibility; present on the live /auth/me profile.",
+            "properties": {
+              "entry": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "status",
+                  "none"
+                ]
+              },
+              "allowedActions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "submit",
+                    "resubmit"
+                  ]
+                }
+              },
+              "blockers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GVBlocker"
+                }
+              }
+            },
+            "required": [
+              "entry",
+              "allowedActions",
+              "blockers"
             ]
           }
         }
@@ -3518,6 +3571,15 @@
               "$ref": "#/components/schemas/RegistryLabel"
             }
           },
+          "capabilities": {
+            "type": "object",
+            "description": "当前访问视角下的前端功能开关；不会暴露 Redis、凭据或用户数据。",
+            "properties": {
+              "notifications": { "type": "boolean" },
+              "notificationRealtime": { "type": "boolean" },
+              "browsingHistory": { "type": "boolean", "description": "仅登录且功能启用时为 true。" }
+            }
+          },
           "pagination": {
             "type": "object",
             "required": [
@@ -4722,6 +4784,35 @@
                 "type": "string",
                 "format": "uuid",
                 "nullable": true
+              }
+            }
+          },
+          "resumeContext": {
+            "type": "object",
+            "nullable": true,
+            "description": "仅本人详情返回短期商品/套餐恢复信息，不保存 URL 或外部账号；null 表示没有可恢复的当前目标。",
+            "required": [
+              "productId",
+              "offerId"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "productId": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "offerId": {
+                "type": "integer",
+                "nullable": true,
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "offerUnavailable": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
               }
             }
           }
@@ -6592,6 +6683,22 @@
           "optionalFulfillment": {
             "$ref": "#/components/schemas/FakaPluginStatus"
           },
+          "managedCapabilities": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "mode", "assignable", "allowed"],
+            "description": "可选的只读动作能力；现有 grant 和治理合同版本不变，不接受这里的独立动作名作为写授权输入。",
+            "properties": {
+              "version": {"type": "integer", "enum": [1]},
+              "mode": {"type": "string", "enum": ["legacy-equivalent"]},
+              "assignable": {"type": "boolean", "enum": [false]},
+              "allowed": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {"type": "string", "enum": ["settlements.preview", "payments.providers.configure", "backups.status.read", "backups.archive.export", "backups.restore"]}
+              }
+            }
+          },
           "permissions": {
             "type": "array",
             "items": {
@@ -6734,6 +6841,7 @@
                 "application.read",
                 "application.resubmit",
                 "history.read",
+                "operations.read",
                 "catalog.write",
                 "inventory.write",
                 "orders.accept",
@@ -6741,6 +6849,42 @@
                 "marketing.write"
               ]
             }
+          },
+          "merchantApplicationAccess": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Current account’s self-service merchant eligibility; present on the live /auth/me profile.",
+            "properties": {
+              "entry": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "status",
+                  "none"
+                ]
+              },
+              "allowedActions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "submit",
+                    "resubmit"
+                  ]
+                }
+              },
+              "blockers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GVBlocker"
+                }
+              }
+            },
+            "required": [
+              "entry",
+              "allowedActions",
+              "blockers"
+            ]
           }
         },
         "required": [
@@ -7201,6 +7345,7 @@
                 "application.read",
                 "application.resubmit",
                 "history.read",
+                "operations.read",
                 "catalog.write",
                 "inventory.write",
                 "orders.accept",
@@ -10539,6 +10684,11 @@
             "type": "string",
             "nullable": true
           },
+          "mobileCoverPreviewUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "可选的第一方 WebP 小图；只用于窄屏列表卡片。不替换商品的原图或详情图。"
+          },
           "stockMode": {
             "type": "string",
             "nullable": true
@@ -12946,6 +13096,383 @@
     }
   },
   "paths": {
+    "/api/me/browsing-history/context": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "签发当前账号的浏览历史上下文（不提前写记录）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
+          },
+          "200": {
+            "description": "私有上下文",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "context",
+                    "generation",
+                    "writesEnabled"
+                  ],
+                  "properties": {
+                    "context": {
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 220,
+                      "pattern": "^[0-9A-Za-z._-]+$"
+                    },
+                    "generation": {
+                      "type": "string",
+                      "pattern": "^\\d+$"
+                    },
+                    "writesEnabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/me/browsing-history": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "读取当前账号近期可见商品卡，游标不透明且与账号与删除版本绑定",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
+          },
+          "200": {
+            "description": "浏览记录页",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "context",
+                    "generation",
+                    "items",
+                    "nextCursor"
+                  ],
+                  "properties": {
+                    "context": {
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 220,
+                      "pattern": "^[0-9A-Za-z._-]+$"
+                    },
+                    "generation": {
+                      "type": "string",
+                      "pattern": "^\\d+$"
+                    },
+                    "items": {
+                      "type": "array",
+                      "maxItems": 12,
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "product",
+                          "lastViewedAt"
+                        ],
+                        "properties": {
+                          "product": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": [
+                              "id",
+                              "name",
+                              "price",
+                              "imageUrl",
+                              "hasPriceRange",
+                              "availability"
+                            ],
+                            "properties": {
+                              "id": {
+                                "type": "integer",
+                                "minimum": 1,
+                                "maximum": 2147483647
+                              },
+                              "name": {
+                                "type": "string"
+                              },
+                              "price": {
+                                "type": "integer",
+                                "minimum": 0
+                              },
+                              "imageUrl": {
+                                "type": "string",
+                                "nullable": true
+                              },
+                              "hasPriceRange": {
+                                "type": "boolean"
+                              },
+                              "availability": {
+                                "type": "object",
+                                "additionalProperties": false,
+                                "required": [
+                                  "status"
+                                ],
+                                "properties": {
+                                  "status": {
+                                    "type": "string",
+                                    "enum": [
+                                      "available",
+                                      "unavailable",
+                                      "unknown"
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "lastViewedAt": {
+                            "type": "string",
+                            "format": "date-time"
+                          }
+                        }
+                      }
+                    },
+                    "nextCursor": {
+                      "type": "string",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12,
+              "default": 12
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "schema": {
+              "type": "string",
+              "maxLength": 220
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "尽力接收已显示的商品，不以响应区分商品是否存在或可见",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
+          },
+          "202": {
+            "description": "已入持久队列或在去重窗口内合并；不表示数据库已提交"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "productId",
+                  "context"
+                ],
+                "properties": {
+                  "productId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "context": {
+                    "type": "string",
+                    "minLength": 20,
+                    "maxLength": 220,
+                    "pattern": "^[0-9A-Za-z._-]+$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "删除一条最近浏览；不提供 productId 则清空。两者均使旧消息失效",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
+          },
+          "200": {
+            "description": "提交后的新上下文",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "context",
+                    "generation"
+                  ],
+                  "properties": {
+                    "context": {
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 220,
+                      "pattern": "^[0-9A-Za-z._-]+$"
+                    },
+                    "generation": {
+                      "type": "string",
+                      "pattern": "^\\d+$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "context"
+                ],
+                "properties": {
+                  "productId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "context": {
+                    "type": "string",
+                    "minLength": 20,
+                    "maxLength": 220,
+                    "pattern": "^[0-9A-Za-z._-]+$"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/health": {
       "get": {
         "tags": [
@@ -17636,6 +18163,26 @@
                   "quoteId": {
                     "type": "string",
                     "format": "uuid"
+                  },
+                  "resumeContext": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "productId"
+                    ],
+                    "description": "可选导航意图，不参与金额、计账或订单幂等策略。只持久化当前允许查看的商品及所属有效套餐。",
+                    "properties": {
+                      "productId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      },
+                      "offerId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      }
+                    }
                   }
                 }
               }

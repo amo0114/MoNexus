@@ -34,6 +34,10 @@ export const createQuoteSchema = z.object({
 
 export const createOrderSchema = z.object({
   quoteId: z.guid(),
+  resumeContext: z.object({
+    productId: z.number().int().min(1).max(2_147_483_647),
+    offerId: z.number().int().min(1).max(2_147_483_647).optional(),
+  }).strict().optional(),
 })
 
 export const listOrdersQuerySchema = z.object({

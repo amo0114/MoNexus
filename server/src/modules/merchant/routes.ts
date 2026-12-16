@@ -45,7 +45,7 @@ const offerParamSchema = z.object({
 
 const router = Router()
 
-// Registration: any authenticated user can apply
+// Registration: the application command revalidates current merchant eligibility under lock.
 router.post('/register', authenticate, requireActiveUser, validate(applyMerchantSchema), requireVerifiedEmail, controller.apply)
 
 router.get('/application', authenticate, requireActiveUser, async(req,res,next)=>{try{res.json(await merchantApplication(req.user!.userId))}catch(e){next(e)}})

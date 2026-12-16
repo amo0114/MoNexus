@@ -59,7 +59,20 @@ export interface RechargeQuote {
   expiresAt: string
 }
 
+export interface RechargeResumeTarget {
+  productId: number
+  offerId?: number
+}
+
+export interface RechargeResumeContext {
+  productId: number
+  offerId: number | null
+  offerUnavailable?: true
+}
+
 export interface RechargeOrder {
+  // Detail-only. Undefined for legacy orders; null when no valid target remains.
+  resumeContext?: RechargeResumeContext | null
   orderId: string
   status: RechargeOrderStatus | string
   currency: string
@@ -124,8 +137,8 @@ export async function createRechargeQuote(body: {
   return data
 }
 
-export async function createRechargeOrder(quoteId: string, idempotencyKey: string): Promise<RechargeOrder> {
-  const { data } = await api.post<RechargeOrder>('/recharge/orders', { quoteId }, withIdempotency(idempotencyKey))
+export async function createRechargeOrder(quoteId: string, idempotencyKey: string, resumeContext?: RechargeResumeTarget): Promise<RechargeOrder> {
+  const { data } = await api.post<RechargeOrder>('/recharge/orders', { quoteId, ...(resumeContext && { resumeContext }) }, withIdempotency(idempotencyKey))
   return data
 }
 

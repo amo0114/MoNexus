@@ -15,6 +15,7 @@ export type ErrorCode =
   | 'FIELD_NOT_WRITABLE'
   | 'UNAUTHENTICATED'
   | 'FORBIDDEN'
+  | 'RECHARGE_ADMIN_NOT_ELIGIBLE'
   | 'NOT_FOUND'
   | 'CONFLICT'
   // 下单价格确认失败：前端携带的 expectedPrice 与服务端当前价不一致，
@@ -30,6 +31,8 @@ export type ErrorCode =
   | 'INVALID_JSON'
   | 'INTERNAL_SERVER_ERROR'
   | 'RATE_LIMITED'
+  | 'HISTORY_CONTEXT_CHANGED'
+  | 'HISTORY_UNAVAILABLE'
   // 高风险订单二次验证（P3）：触发阈值但请求缺少登录密码 / 密码错误 /
   // 验证失败次数过多。前端保持弹窗打开、聚焦密码框，幂等键不轮换。
   | 'VERIFICATION_REQUIRED'

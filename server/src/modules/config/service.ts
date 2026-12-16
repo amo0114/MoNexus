@@ -33,6 +33,7 @@ export async function getConfigRegistry(
     capabilities: {
       notifications: notificationEnabled === 1,
       notificationRealtime: notificationEnabled === 1 && config.notificationRealtime.enabled,
+      browsingHistory: audience === 'member' && config.browsingHistory.mode !== 'off',
     },
   }
 }

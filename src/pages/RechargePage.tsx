@@ -1,10 +1,12 @@
 import { useState } from 'react'
-import { Link, useLocation, useSearchParams } from 'react-router-dom'
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 import RechargeCheckout from './recharge/RechargeCheckout'
 import RechargeHistory from './recharge/RechargeHistory'
 import RechargeResult from './recharge/RechargeResult'
 import { isRechargeOrderId, peekPendingOrder, readRechargeReturnTo, takePendingOrder } from './recharge/session'
 import { parseSafeProductReturnTo } from '../utils/returnTo'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { useAuthStore } from '../stores/authStore'
 
 function hasApprovalReturnParams(params: URLSearchParams): boolean {
   return params.has('token')
@@ -15,6 +17,11 @@ function hasApprovalReturnParams(params: URLSearchParams): boolean {
 }
 
 export default function RechargePage() {
+  const session = useAuthStore(getAuthSessionScopeKey)
+  return <RechargePageSession key={session ?? 'guest'} />
+}
+
+function RechargePageSession() {
   const [params] = useSearchParams()
   const location = useLocation()
   const rawOrder = params.get('order')
@@ -25,7 +32,7 @@ export default function RechargePage() {
   const [sessionOrderId, setSessionOrderId] = useState(() => {
     const pending = peekPendingOrder()
     if (!isRechargeOrderId(pending)) return null
-    if (orderParam && pending !== orderParam) return null
+    if (rawOrder !== null && pending !== orderParam) return null
     if (!orderParam && history) return null
     return pending
   })
@@ -35,10 +42,27 @@ export default function RechargePage() {
   const stateResumeOrderId = typeof (location.state as { resumeRechargeOrderId?: unknown } | null)?.resumeRechargeOrderId === 'string'
     ? (location.state as { resumeRechargeOrderId: string }).resumeRechargeOrderId
     : null
-  const resumePayment =
+  const explicitCancel = params.get('success') === 'false' || params.get('redirect_status') === 'canceled'
+    || params.get('redirect_status') === 'cancelled' || params.get('redirect_status') === 'failed'
+  const resumePayment = !explicitCancel && (
     Boolean(sessionOrderId && orderId === sessionOrderId)
     || hasApprovalReturnParams(params)
     || Boolean(orderId && stateResumeOrderId === orderId)
+  )
+
+  if (!orderId && !history && !switchSourceId && (rawOrder !== null || hasApprovalReturnParams(params))) {
+    // Storage can be unavailable after a provider hand-off. Never guess an
+    // order or initiate a new checkout when there is no usable reference.
+    return <Navigate replace to="/recharge?history=1" />
+  }
+
+  // Persist the recovered ID in this history entry before the result consumes
+  // the pending marker. A reload must still query the same order.
+  if (orderId && !orderParam) {
+    const recovered = new URLSearchParams(params)
+    recovered.set('order', orderId)
+    return <Navigate replace to={{ pathname: location.pathname, search: recovered.toString() }} state={location.state} />
+  }
 
   function handleExitOrder() {
     if (orderId && peekPendingOrder() === orderId) {

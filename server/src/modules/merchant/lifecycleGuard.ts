@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from 'express'
 import { prisma } from '../../lib/prisma.js'
 import { forbidden } from '../../lib/httpError.js'
 import { requireMerchant } from '../../middlewares/auth.js'
+import { isOperatingMerchant } from '../merchantGovernance/accessPolicy.js'
 /** Ownership allows historical access; individual write capabilities stay explicit. */
 export async function requireMerchantRoute(req: Request, res: Response, next: NextFunction) {
   try {
@@ -9,10 +10,10 @@ export async function requireMerchantRoute(req: Request, res: Response, next: Ne
       where: { userId: req.user!.userId },
       select: { status: true },
     })
-    if (merchant?.status === 'active') return requireMerchant(req, res, next)
+    if (isOperatingMerchant(req.user!.role, merchant?.status ?? null)) return requireMerchant(req, res, next)
     const read =
       req.method === 'GET' &&
-      /^\/(me|orders(?:\/\d+)?|settlements|stats|finance\/(summary|entries)|products\/\d+\/(?:inventory\/batches(?:\/[^/]+)?|offers\/\d+\/revisions))$/.test(
+      /^\/(me|orders(?:\/\d+)?|settlements|finance\/(summary|entries)|products\/\d+\/(?:inventory\/batches(?:\/[^/]+)?|offers\/\d+\/revisions))$/.test(
         req.path,
       )
     const reviewRead =

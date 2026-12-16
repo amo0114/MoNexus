@@ -1,7 +1,7 @@
 {
   "contractVersion": "governance-v1",
-  "revision": "1.1.0",
-  "semantics": "entryAllOf 和 actions 各数组均为全部满足；actions 只描述该动作的附加检查，不授予隐含权限。旧版后台首次加载与新功能的 capability/feature 降级分开处理；capabilities 暂未返回时不得按 super 推断。服务端始终重新授权。",
+  "revision": "1.2.0",
+  "semantics": "entryAllOf 全部满足；存在 entryAnyOf 时还须至少满足一项。actions 各数组为全部满足，仅描述动作的附加检查，不授予其他权限。治理合同未知时不开放高影响动作，执行始终由服务端授权。",
   "tabs": [
     {
       "tab": "dashboard",
@@ -167,11 +167,14 @@
         "settlements.read"
       ],
       "actions": {
+        "preview": [
+          "settlements.preview"
+        ],
         "execute": [
           "settlements.execute"
         ]
       },
-      "notes": ""
+      "notes": "旧执行授权隐含预估只为兼容；只读结算列表不包含预估和执行。"
     },
     {
       "tab": "announcements",
@@ -189,24 +192,45 @@
     {
       "tab": "config",
       "label": "系统配置",
-      "entryAllOf": [
-        "settings.manage"
-      ],
+      "entryAllOf": [],
       "actions": {
+        "system": [
+          "settings.manage"
+        ],
+        "paymentProviders": [
+          "payments.providers.configure"
+        ],
         "ai": [
           "ai.manage"
         ]
       },
-      "notes": "现有父面板挂载即 GET /admin/config，故入口仍要求 settings.manage；AI 子面板另要 ai.manage。若要支持仅 ai.manage，前端须先拆开父级配置加载。"
+      "notes": "仍需系统权限才能访问通用配置和其他集成；支付商户配置只看自身能力。",
+      "entryAnyOf": [
+        "settings.manage",
+        "payments.providers.configure"
+      ]
     },
     {
       "tab": "backup",
       "label": "数据备份与恢复",
-      "entryAllOf": [
-        "backups.manage"
-      ],
-      "actions": {},
-      "notes": ""
+      "entryAllOf": [],
+      "actions": {
+        "status": [
+          "backups.status.read"
+        ],
+        "export": [
+          "backups.archive.export"
+        ],
+        "restore": [
+          "backups.restore"
+        ]
+      },
+      "notes": "状态只查询本人备份任务；导出含创建及下载；恢复仍限空实例已有引导机制。",
+      "entryAnyOf": [
+        "backups.status.read",
+        "backups.archive.export",
+        "backups.restore"
+      ]
     },
     {
       "tab": "faka",

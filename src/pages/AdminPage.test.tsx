@@ -10,7 +10,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import AdminPage from './AdminPage'
-import { signInLegacyAdmin } from '../test/adminAccess'
+import { signInAdminWithPermissions } from '../test/adminAccess'
 
 // ---------------------------------------------------------------------------
 // Stable marker for the isolated merchandising page (host never touches its
@@ -67,7 +67,7 @@ describe('AdminPage — merchandising host wiring (T-CMI-001)', () => {
   // Test isolation: both host-wiring tests snapshot the apiGet URL sequence, so
   // clear the mock's call history before each test to avoid cross-pollution.
   beforeEach(() => {
-    signInLegacyAdmin()
+    signInAdminWithPermissions()
     apiGet.mockClear()
   })
   it('renders the merchandising nav and mounts the isolated page without extra host API requests', async () => {
@@ -95,7 +95,7 @@ describe('AdminPage — merchandising host wiring (T-CMI-001)', () => {
 
     // The mocked AdminMerchandisingPage is mounted exactly once and the
     // dashboard main content is gone.
-    const markers = screen.getAllByTestId('merchandising-page-marker')
+    const markers = await screen.findAllByTestId('merchandising-page-marker')
     expect(markers).toHaveLength(1)
     expect(screen.queryByText('注册用户总数')).not.toBeInTheDocument()
 
@@ -130,7 +130,7 @@ describe('AdminPage — merchandising host wiring (T-CMI-001)', () => {
 
     // The mocked AdminCategoryManager is mounted exactly once and the dashboard
     // main content is gone.
-    const markers = screen.getAllByTestId('catalog-governance-page-marker')
+    const markers = await screen.findAllByTestId('catalog-governance-page-marker')
     expect(markers).toHaveLength(1)
     expect(screen.queryByText('注册用户总数')).not.toBeInTheDocument()
 
@@ -155,7 +155,7 @@ describe('AdminPage — merchandising host wiring (T-CMI-001)', () => {
 
     fireEvent.click(nav)
 
-    const markers = screen.getAllByTestId('recharge-page-marker')
+    const markers = await screen.findAllByTestId('recharge-page-marker')
     expect(markers).toHaveLength(1)
     expect(screen.queryByText('注册用户总数')).not.toBeInTheDocument()
     const urlsAfterClick = apiGet.mock.calls.map(([url]) => url)

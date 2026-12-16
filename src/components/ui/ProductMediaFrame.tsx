@@ -17,6 +17,7 @@ type ProductMediaLayout = 'fill' | 'intrinsic'
 
 type ProductMediaFrameProps = {
   src?: string | null
+  mobileCoverPreviewUrl?: string
   alt: string
   /**
    * Frame geometry for `layout="fill"` (aspect-* and/or fixed h-*).
@@ -42,6 +43,7 @@ type ProductMediaFrameProps = {
  */
 export default function ProductMediaFrame({
   src,
+  mobileCoverPreviewUrl,
   alt,
   frameClassName = 'aspect-[4/3]',
   className = '',
@@ -78,6 +80,7 @@ export default function ProductMediaFrame({
     >
       <SafeImage
         src={src ?? undefined}
+        mobileCoverPreviewUrl={mobileCoverPreviewUrl}
         alt={alt}
         draggable={false}
         className={`absolute inset-0 h-full w-full ${fit === 'contain' ? 'object-contain' : 'object-cover'} object-center ${imageClassName} ${imagePropsClassName ?? ''}`}

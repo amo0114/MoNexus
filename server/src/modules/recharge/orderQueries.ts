@@ -4,6 +4,7 @@ import { prisma } from '../../lib/prisma.js'
 import { notFound } from '../../lib/httpError.js'
 import { PAYMENT_ATTEMPT_NON_TERMINAL_STATUSES, type RechargeOrderStatus } from './types.js'
 import { serializeAmountMinor } from './money.js'
+import { readRechargeResume } from './resumeContext.js'
 import { parseStoredAction, publicPaymentAction } from './serialize.js'
 
 const NON_TERMINAL_ATTEMPT = new Set<string>(PAYMENT_ATTEMPT_NON_TERMINAL_STATUSES)
@@ -123,5 +124,6 @@ export async function listOrders(userId: number, query: { page: number; pageSize
 
 export async function getOrder(userId: number, orderId: string) {
   const order = await loadOwnedOrder(userId, orderId)
-  return serializeOrder(order)
+  const resumeContext = order.adminSandbox ? null : await readRechargeResume(order.id, userId)
+  return { ...serializeOrder(order), ...(resumeContext !== undefined && { resumeContext }) }
 }

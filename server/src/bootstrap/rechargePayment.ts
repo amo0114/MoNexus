@@ -45,3 +45,8 @@ export async function consumeLimitReservations(...args: Parameters<typeof import
   const handler = await import('../modules/recharge/limits.js')
   return handler.consumeLimitReservations(...args)
 }
+
+export async function purgeExpiredRechargeResume() {
+  const handler = await import('../modules/recharge/resumeContext.js')
+  return handler.purgeExpiredRechargeResume()
+}

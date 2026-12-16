@@ -9,12 +9,13 @@ import { resolveHistoricalProvider } from '../payment/providers/registry.js'
 import { recordNormalizedPaymentFact } from '../payment/observations/record.js'
 import { isPaymentDeadlock } from '../payment/workers/lease.js'
 import { PAYMENT_ATTEMPT_NON_TERMINAL_STATUSES, type PaymentAttemptStatus, type RechargeCurrency, type RechargeOrderStatus } from './types.js'
-import { assertCurrencyEnabled, assertRechargeAcceptsNewOrders, assertRechargeNotRestricted, isAdminSandboxMode, assertAdminSandboxActor, assertAdminSandboxSelection } from './gates.js'
+import { assertCurrencyEnabled, assertRechargeAcceptsNewOrders, assertRechargeNotRestricted, isAdminSandboxMode, assertAdminSandboxActor, assertAdminSandboxSelection, assertNewRechargeActor } from './gates.js'
 import { effectiveAmountBounds } from './policy.js'
 import { releaseLimitReservations, reserveLimitBuckets } from './limits.js'
 import { resolveLimitPeriods } from './periods.js'
 import { claimRechargeIdempotency, completeRechargeIdempotencyClaim, computeRechargeRequestDigest, rechargeIdempotencyInFlight, releaseRechargeIdempotencyClaim } from './idempotency.js'
 import { includeAttempts, loadOwnedOrder, serializeOrder } from './orderQueries.js'
+import { saveRechargeResume, type RechargeResumeInput } from './resumeContext.js'
 import { asProviderName, resolveCapabilities } from './providerSelection.js'
 
 export const ORDER_TTL_MS = 30 * 60 * 1000
@@ -326,7 +327,7 @@ async function finishCreateOrder(userId: number, order: OrderWithAttempts, claim
   return serializeOrder(await loadOwnedOrder(userId, order.id))
 }
 
-export async function createOrder(userId: number, quoteId: string, idempotencyKey: string, role: string) {
+export async function createOrder(userId: number, quoteId: string, idempotencyKey: string, role: string, resumeContext?: RechargeResumeInput) {
   assertRechargeAcceptsNewOrders()
   assertAdminSandboxActor(role)
   await assertRechargeNotRestricted(userId)
@@ -393,6 +394,7 @@ export async function createOrder(userId: number, quoteId: string, idempotencyKe
       if (quote.consumedAt || quote.expiresAt <= new Date()) throw rechargeQuoteExpired()
       if (quote.adminSandbox !== isAdminSandboxMode()) throw rechargeQuoteChanged()
       assertAdminSandboxSelection(quote)
+      if (!quote.switchFromOrderId) await assertNewRechargeActor(userId, tx)
 
       const providerName = asProviderName(quote.provider)
       assertCurrencyEnabled(quote.currency)
@@ -409,6 +411,8 @@ export async function createOrder(userId: number, quoteId: string, idempotencyKe
           })
           return { kind: 'existing' as const, existingId }
         }
+        // Switching without an existing successor creates a new obligation.
+        await assertNewRechargeActor(userId, tx)
       }
       const resolved = await resolveCapabilities({
         providerName,
@@ -474,6 +478,9 @@ export async function createOrder(userId: number, quoteId: string, idempotencyKe
           expiresAt,
         },
       })
+      if (!order.adminSandbox && (resumeContext || quote.switchFromOrderId)) {
+        await saveRechargeResume(tx, order.id, resumeContext, quote.switchFromOrderId)
+      }
       if (quote.switchFromOrderId) {
         await tx.rechargePaymentSwitch.create({
           data: { sourceOrderId: quote.switchFromOrderId, successorOrderId: order.id },

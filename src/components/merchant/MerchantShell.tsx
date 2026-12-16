@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { BarChart3, DollarSign, FilePlus2, Headset, Megaphone, MessageSquareText, MessagesSquare, Package, Settings, ShoppingBag, Store } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
-import { canReadMerchantReviews } from '../../auth/merchantAccess'
+import { canReadMerchantOperations, canReadMerchantReviews, isMerchantReadOnly } from '../../auth/merchantAccess'
 import MerchantReadOnlyBanner from './MerchantReadOnlyBanner'
 
 export type MerchantTabKey =
@@ -33,11 +33,20 @@ export const MERCHANT_TABS: MerchantTab[] = [
 /** Router state key used to open a /merchant panel from another merchant route. */
 export const MERCHANT_TAB_STATE = 'merchantTab'
 
+const HISTORICAL_TABS = new Set<MerchantTabKey>(['orders', 'reviews', 'settlements', 'profile', 'conversations', 'support'])
+
+export function isHistoricalMerchantTab(tab: MerchantTabKey) {
+  return HISTORICAL_TABS.has(tab)
+}
+
 export function MerchantNav({ activeKey, onSelect }: { activeKey: MerchantTabKey | null; onSelect: (tab: MerchantTab) => void }) {
   const user = useAuthStore((s) => s.user)
-  const visibleTabs = MERCHANT_TABS.filter((tab) => (
-    tab.key !== 'reviews' || canReadMerchantReviews(user)
-  ))
+  const visibleTabs = MERCHANT_TABS.filter(tab => {
+    if (tab.key === 'operations') return canReadMerchantOperations(user)
+    if (tab.key === 'dashboard') return !user || canReadMerchantOperations(user)
+    if (tab.key === 'reviews') return canReadMerchantReviews(user)
+    return !isMerchantReadOnly(user) || isHistoricalMerchantTab(tab.key)
+  })
   return (
     <aside className="w-full lg:w-56 xl:w-60 flex-shrink-0 max-lg:sticky max-lg:top-[calc(var(--navbar-h)+var(--safe-top))] max-lg:z-20 max-lg:-mx-4 max-lg:px-4 max-lg:py-2 max-lg:bg-[color-mix(in_srgb,var(--color-background)_95%,transparent)] max-lg:backdrop-blur-md lg:sticky lg:top-[calc(var(--navbar-current-h)+1rem)] lg:self-start">
       <nav aria-label="商家中心" className="lg:card p-0 lg:p-2 flex lg:flex-col gap-1 overflow-x-auto hide-scrollbar scroll-fade-x">

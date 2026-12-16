@@ -63,6 +63,7 @@ model User {
   mfaVerifiedAt      DateTime?
   mfaVersion         Int       @default(0)
 
+  browsingHistory              BrowsingHistoryState?
   pointAccount                 PointAccount?
   orders                       Order[]
   pointLogs                    PointLog[]
@@ -804,6 +805,7 @@ model Product {
   assuranceGrants        ProductAssuranceGrant[]
   updatedAt              DateTime                         @default(now()) @updatedAt
 
+  browsingHistoryItems BrowsingHistoryItem[]
   inventoryBatches InventoryBatch[]
 
   @@index([status, isHot, sales, id])
@@ -2203,11 +2205,29 @@ model StoredObject {
   supportAttachment SupportTicketAttachment?
   videoAssets ProductVideoAsset[] @relation("VideoObject")
   posterAssets ProductVideoAsset[] @relation("VideoPoster")
+  coverPreviews ProductCoverPreview[] @relation("OriginalCoverObject")
+  coverRenders  ProductCoverPreview[] @relation("RenderedCoverObject")
 
   @@unique([bucketRole, objectKey, providerRef])
   @@index([objectKey])
   @@index([providerConfigId])
   @@index([source, sourceId])
+}
+
+// Exact public URLs reported by our storage adapter, never supplied to fetch().
+// This is optional display data: the original remains the source of truth.
+model ProductCoverPreview {
+  originalUrl      String   @id @db.VarChar(2048)
+  previewUrl       String   @db.VarChar(2048)
+  originalObjectId Int
+  previewObjectId  Int
+  createdAt        DateTime @default(now())
+
+  originalObject StoredObject @relation("OriginalCoverObject", fields: [originalObjectId], references: [id], onDelete: Cascade)
+  previewObject  StoredObject @relation("RenderedCoverObject", fields: [previewObjectId], references: [id], onDelete: Cascade)
+
+  @@index([originalObjectId])
+  @@index([previewObjectId])
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2892,6 +2912,7 @@ model RechargeOrder {
   paymentIntent     PaymentIntent?
   credit            RechargeCredit?
   refund            RechargeRefund?
+  resume            RechargeOrderResume?
   creditTask        RechargeCreditTask?
   switchTo          RechargePaymentSwitch? @relation("RechargeSwitchSource")
   switchFrom        RechargePaymentSwitch? @relation("RechargeSwitchSuccessor")
@@ -2902,6 +2923,17 @@ model RechargeOrder {
   @@index([userId, createdAt])
   @@index([status, creditedAt, updatedAt])
   @@index([provider, providerAccountKey, status])
+}
+
+// Buyer-only short-lived navigation hint. No prices, account links, or URLs.
+model RechargeOrderResume {
+  orderId   String   @id @db.Uuid
+  productId Int
+  offerId   Int?
+  expiresAt DateTime
+  order     RechargeOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt, orderId])
 }
 
 model RechargePaymentSwitch {
@@ -3826,4 +3858,25 @@ model MerchantStaffInvite {
   usedBy    User?    @relation("MerchantInviteUser", fields: [usedByUserId], references: [id], onDelete: Restrict)
 
   @@index([merchantId, createdAt])
+}
+
+
+model BrowsingHistoryState {
+  userId     Int    @id
+  generation BigInt @default(0)
+  user       User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  items      BrowsingHistoryItem[]
+}
+
+model BrowsingHistoryItem {
+  userId       Int
+  productId    Int
+  lastViewedAt DateTime @db.Timestamptz(3)
+  history      BrowsingHistoryState @relation(fields: [userId], references: [userId], onDelete: Cascade)
+  product      Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@id([userId, productId])
+  @@index([userId, lastViewedAt(sort: Desc), productId(sort: Desc)])
+  @@index([lastViewedAt])
+  @@index([productId])
 }

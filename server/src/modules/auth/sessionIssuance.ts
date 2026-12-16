@@ -1,4 +1,4 @@
-import { merchantCapabilities } from '../merchantGovernance/lifecycle.js'
+import { merchantCapabilities } from '../merchantGovernance/accessPolicy.js'
 import { legacyStatus } from '../accountGovernance/status.js'
 import jwt from 'jsonwebtoken'
 import crypto from 'crypto'
@@ -98,7 +98,7 @@ export function buildAuthUser(
     accountStatus: user.status === 'banned' || user.status === '已封禁' ? 'banned' : 'active',
     merchantStatus: user.merchant?.status ?? null,
     merchantLifecycleVersion: user.merchant?.lifecycleVersion ?? null,
-    merchantCapabilities: merchantCapabilities(user.merchant?.status ?? null, !['active','正常'].includes(user.status)),
+    merchantCapabilities: merchantCapabilities(user.merchant?.status ?? null, !['active','正常'].includes(user.status), user.role),
     nickname: resolveUserNickname(user),
     avatarUrl: user.avatarUrl ?? null,
     points: wallet.balance,

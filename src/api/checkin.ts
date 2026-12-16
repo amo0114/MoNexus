@@ -9,6 +9,8 @@ export interface CheckinReward {
 }
 
 export interface CheckinStatus {
+  /** Absent with older API versions. Current API makes this eligibility explicit. */
+  canEarnRewards?: boolean
   hasCheckedIn: boolean
   today: string
   streak: number

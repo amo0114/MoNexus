@@ -398,6 +398,13 @@ export async function dumpDatabase(destination: string, snapshot?: string) {
 
 const EXCLUDED_RESTORE_TABLE_DATA_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE DATA\s+public\s+"?(?:RefreshToken|AuthChallenge|AuthNetworkSnapshot)"?(?:\s|$)/i
 const AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?AuthNetworkSnapshot"?(?:\s|$)/im
+// Child tables must precede parent tables when dropping target-only tables inside
+// a single-transaction legacy restore before pg_restore's --clean drops parents.
+const TARGET_ONLY_LEGACY_TABLES = [
+  { name: 'BrowsingHistoryItem', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?BrowsingHistoryItem"?(?:\s|$)/im },
+  { name: 'BrowsingHistoryState', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?BrowsingHistoryState"?(?:\s|$)/im },
+  { name: 'AuthNetworkSnapshot', pattern: AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN },
+] as const
 
 /**
  * Removes `TABLE DATA` entries for ephemeral authentication tables from a
@@ -415,6 +422,19 @@ export function filterRestoreTocList(toc: string): string {
 
 export function archiveIncludesAuthNetworkSnapshotTable(toc: string): boolean {
   return AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN.test(toc)
+}
+
+export function archiveIncludesBrowsingHistoryTables(toc: string): boolean {
+  return TARGET_ONLY_LEGACY_TABLES
+    .filter(table => table.name === 'BrowsingHistoryItem' || table.name === 'BrowsingHistoryState')
+    .every(table => table.pattern.test(toc))
+}
+
+export function legacyTargetOnlyDropPrefix(toc: string): string {
+  return TARGET_ONLY_LEGACY_TABLES
+    .filter(table => !table.pattern.test(toc))
+    .map(table => `DROP TABLE IF EXISTS public."${table.name}";\n`)
+    .join('')
 }
 
 export async function writeCombinedRestoreSql(
@@ -463,15 +483,16 @@ export async function restoreDatabase(
   const filteredTocPath = path.join(path.dirname(source), 'restore.list')
   await fsp.writeFile(filteredTocPath, filterRestoreTocList(rawToc), { mode: 0o600 })
 
-  // Pre-migration archives do not include AuthNetworkSnapshot in their TOC,
-  // while a newer target database already has AuthNetworkSnapshot with foreign
-  // keys to User and SecurityEvent. Dropping the target-only table inside the
-  // same `--single-transaction` before pg_restore's `--clean` drops parent
-  // tables prevents FK dependency failures while preserving atomic rollback on
-  // any restore error; subsequent `runDatabaseMigrations()` recreates the table.
-  const legacyArchiveOmitsAuthNetworkSnapshot = !archiveIncludesAuthNetworkSnapshotTable(rawToc)
+  // Pre-migration archives may omit newer target-only tables (e.g.
+  // BrowsingHistoryItem/BrowsingHistoryState or AuthNetworkSnapshot) whose FKs
+  // reference User/Product/SecurityEvent. Dropping target-only tables in
+  // child-first order inside the same `--single-transaction` before pg_restore's
+  // `--clean` drops parent tables prevents FK dependency failures while preserving
+  // atomic rollback on any restore error; subsequent `runDatabaseMigrations()`
+  // recreates the tables.
+  const legacyDropPrefix = legacyTargetOnlyDropPrefix(rawToc)
 
-  if (videoObjects !== undefined || legacyArchiveOmitsAuthNetworkSnapshot) {
+  if (videoObjects !== undefined || legacyDropPrefix.length > 0) {
     const bodySqlFile = path.join(path.dirname(source), 'restore.body.sql')
     const sqlFile = path.join(path.dirname(source), 'restore.sql')
     await runProgram(
@@ -479,9 +500,7 @@ export async function restoreDatabase(
       ['--clean', '--if-exists', '--no-owner', '--no-privileges', '--use-list', filteredTocPath, '--file', bodySqlFile, source],
       { env },
     )
-    const prefix = legacyArchiveOmitsAuthNetworkSnapshot
-      ? 'DROP TABLE IF EXISTS public."AuthNetworkSnapshot";\n'
-      : ''
+    const prefix = legacyDropPrefix
     const suffix = videoObjects !== undefined ? videoRestoreSql(videoObjects) : ''
     await writeCombinedRestoreSql(sqlFile, prefix, bodySqlFile, suffix)
     await runProgram('psql', ['-X', '-v', 'ON_ERROR_STOP=1', '--single-transaction', '--dbname', url.toString(), '--file', sqlFile], { env })

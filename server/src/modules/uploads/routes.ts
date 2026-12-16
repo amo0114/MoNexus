@@ -4,6 +4,7 @@ import { authenticate, requireActiveUser, requireMfaIfAdmin, requireVerifiedEmai
 import { badRequest } from '../../lib/httpError.js'
 import { logger } from '../../lib/logger.js'
 import { getStorageForWrite, getStorageForObjectKey } from '../../lib/storage/index.js'
+import { putStoreCoverPreview } from '../../lib/productCatalog/storeCoverPreview.js'
 import { registerStoredObject } from '../../lib/storage/storedObjectRegistry.js'
 import { detectImageMime, validateImageStructure, type ValidatedImageMime } from '../../lib/imageStructure.js'
 
@@ -89,8 +90,9 @@ router.post('/image', authenticate, requireActiveUser, requireVerifiedEmail, req
       ext,
     })
     // SPEC-STORAGE-001 ST-07：登记失败则尝试删除对象并 5xx，避免「写成功、读错副本」
+    let original
     try {
-      await registerStoredObject({
+      original = await registerStoredObject({
         providerConfigId,
         bucketRole: 'public',
         objectKey: result.key,
@@ -112,6 +114,14 @@ router.post('/image', authenticate, requireActiveUser, requireVerifiedEmail, req
         )
       }
       return next(regErr)
+    }
+    if (req.query.variant === 'store-cover-v1') {
+      try {
+        await putStoreCoverPreview(original, storage, req.file.buffer)
+      } catch {
+        // The original upload is already committed and remains usable.
+        logger.warn({ code: 'STORE_COVER_PREVIEW_UNAVAILABLE' }, 'Optional store cover preview was not saved')
+      }
     }
     res.json(result)
   } catch (err) {

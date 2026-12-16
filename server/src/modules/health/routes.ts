@@ -8,6 +8,7 @@ router.get('/live', (_req, res) => {
 })
 
 router.get('/ready', async (_req, res) => {
+  res.set('Cache-Control', 'no-store')
   const result = await checkReadiness()
   res.status(result.status === 'ready' ? 200 : 503).json(result)
 })

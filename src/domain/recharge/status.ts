@@ -100,6 +100,11 @@ export function isTerminalOrderStatus(status: string): boolean {
     || status === 'reconcile_required'
 }
 
+/** Operationally closed or held for reconciliation isn't necessarily safe to replace. */
+export function canStartAnotherRecharge(status: string): boolean {
+  return status === 'credited' || status === 'failed' || status === 'expired' || status === 'cancelled' || status === 'refunded'
+}
+
 export function isConfirmingOrderStatus(status: string): boolean {
   return status === 'paid' || status === 'closure_pending'
 }

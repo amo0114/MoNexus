@@ -1,12 +1,31 @@
 import type { Request } from 'express'
 import { HttpError } from '../../lib/httpError.js'
-import { assertPermission, type AdminPermission } from './service.js'
+import { assertManagedAdminCapability, assertPermission, type AdminPermission } from './service.js'
+import { isManagedAdminCapability, type ManagedAdminCapability } from './managedCapabilities.js'
+
+const ID = '[^/]+'
+
+// Existing grants remain unchanged. High-impact mutations must be declared here;
+// being under a payment or backup prefix does not make a new handler authorized.
+const financialMutations: ReadonlyArray<[string, RegExp, AdminPermission]> = [
+  ['POST', /^recharge\/refunds\/[^/]+\/review$/, 'payments.refunds.review'],
+  ['POST', /^recharge\/orders\/[^/]+\/refunds$/, 'payments.refunds.review'],
+  ['POST', /^payments\/(?:disputes\/[^/]+\/resolve|recovery-cases\/[^/]+\/close)$/, 'payments.disputes.resolve'],
+  ['POST', /^recharge\/orders\/[^/]+\/reconcile(?:\/resolve)?$/, 'settings.manage'],
+  ['POST', /^recharge\/sandbox\/orders\/[^/]+\/confirm$/, 'settings.manage'],
+  ['POST', /^recharge\/price-policies(?:\/[^/]+\/activate)?$/, 'settings.manage'],
+  ['PATCH', /^recharge\/price-policies\/[^/]+$/, 'settings.manage'],
+  ['POST', /^payments\/(?:events\/[^/]+\/retry|reconciliation-runs(?:\/[^/]+\/rerun)?|reconciliation-imports(?:\/preview)?|reconciliation-items\/[^/]+\/review)$/, 'settings.manage'],
+]
+const knownPaymentRead = new RegExp('^(?:recharge(?:-refunds|/orders(?:/' + ID + ')?|/refunds(?:/' + ID + ')?)|recharge/price-policies|payments/(?:events|reconciliation-runs|reconciliation-items|disputes))$')
+const backupStatus = /^portable-backups\/[a-f0-9-]+$/i
+const backupDownload = /^portable-backups\/[a-f0-9-]+\/download$/i
 
 /** Every independently mounted MFA admin surface delegates here. Unknown routes deny. */
 export function permissionForAdminRoute(
   method: string,
   originalUrl: string,
-): AdminPermission | 'admin' | null {
+): AdminPermission | ManagedAdminCapability | 'admin' | null {
   const path = originalUrl.split('?')[0].replace(/\/$/, '')
   const read = method === 'GET' || method === 'HEAD'
   if (path === '/api/admin/capabilities') return 'admin'
@@ -16,7 +35,9 @@ export function permissionForAdminRoute(
   if (path === '/api/uploads/product-video') return 'videos.manage'
   if (!path.startsWith('/api/admin/')) return null
   const p = path.slice('/api/admin/'.length)
-  if (/^authorizations(\/|$)/.test(p)) return 'admin.permissions.manage'
+  if (/^authorizations(\/|$)/.test(p)) {
+    return (read || method === 'PUT') && /^authorizations\/\d+$/.test(p) ? 'admin.permissions.manage' : null
+  }
   if (/^users\/\d+\/(ban|unban|bans)(\/|$)/.test(p)) return 'users.ban'
   if (/^users\/\d+\/adjust$/.test(p)) return 'points.adjust'
   if (/^(point-logs|logs)(\/|$)/.test(p) || /^users\/\d+\/(point-sources|point-logs)(\/|$)/.test(p))
@@ -31,12 +52,20 @@ export function permissionForAdminRoute(
   if (p === 'audit') return 'audit.read'
   if (/^merchants\/\d+\/(approve|reject)$/.test(p)) return 'merchants.review'
   if (/^merchants\/\d+\/(suspend|restore)$/.test(p)) return 'merchants.suspend'
-  if (/^merchants(\/|$)/.test(p)) return read ? 'merchants.read' : 'settings.manage'
-  if (/^recharge\/refunds\/[^/]+\/review$/.test(p)) return 'payments.refunds.review'
-  if (/^recharge\/orders\/[^/]+\/refunds$/.test(p)) return 'payments.refunds.review'
-  if (/^payments\/(disputes|recovery-cases)\//.test(p) && !read) return 'payments.disputes.resolve'
-  if (/^(recharge|recharge-refunds|payments)(\/|$)/.test(p))
-    return read ? 'payments.read' : 'settings.manage'
+  if (/^merchants(\/|$)/.test(p)) {
+    if (read) return 'merchants.read'
+    return method === 'PUT' && /^merchants\/\d+\/(commission|agent-pilot)$/.test(p) ? 'settings.manage' : null
+  }
+  if (/^(recharge|recharge-refunds|payments)(\/|$)/.test(p)) {
+    if (read) return knownPaymentRead.test(p) ? 'payments.read' : null
+    return financialMutations.find(([verb, pattern]) => verb === method && pattern.test(p))?.[2] ?? null
+  }
+  if (p.startsWith('integrations/payments/')) {
+    if (p === 'integrations/payments/vmqfox/maintenance') return read || method === 'PUT' ? 'payments.providers.configure' : null
+    const adapter = /^integrations\/payments\/(stripe|paypal|wechat_pay|alipay|vmqfox)\/config(?:\/(test|activate|rollback|rewrap|enabled))?$/.exec(p)
+    if (!adapter) return null
+    return (adapter[2] ? method === 'POST' : read || method === 'PUT') ? 'payments.providers.configure' : null
+  }
   if (/^products\/fulfillment-providers$/i.test(p)) return 'catalog.write'
   if (/^products\/\d+\/(offers\/\d+\/)?(inventory|capacity|faka-capacity)(\/|$)/.test(p))
     return 'inventory.manage'
@@ -58,8 +87,12 @@ export function permissionForAdminRoute(
         : 'orders.resolve'
   if (/^(faka\/tasks|fulfillment)(\/|$)/.test(p)) return read ? 'orders.read' : 'orders.resolve'
   if (/^delivery-files(\/|$)/.test(p)) return read ? 'orders.delivery.read' : 'files.manage'
-  if (/^(settlements|settlement-batches|merchant-recovery-cases)(\/|$)/.test(p))
-    return read ? 'settlements.read' : 'settlements.execute'
+  if (/^(settlements|settlement-batches|merchant-recovery-cases)(\/|$)/.test(p)) {
+    if (read) return /^(?:settlements|settlement-batches(?:\/\d+)?|merchant-recovery-cases)$/.test(p) ? 'settlements.read' : null
+    if (method !== 'POST') return null
+    if (p === 'settlements/preview') return 'settlements.preview'
+    return /^(?:settlements\/batch-settle|merchant-recovery-cases\/\d+\/actions)$/.test(p) ? 'settlements.execute' : null
+  }
   if (/^announcements(\/|$)/.test(p)) return read ? 'announcements.read' : 'announcements.write'
   if (
     /^(promotions|campaigns|editorial|editorial-features|entitlements|merchant-entitlements|merchandising|placements|featured|promotion-campaigns|promotion-packages)(\/|$)/.test(
@@ -69,10 +102,23 @@ export function permissionForAdminRoute(
     return read ? 'marketing.read' : 'marketing.write'
   if (/^reviews(\/|$)/.test(p)) return read ? 'catalog.read' : 'catalog.write'
   if (/^support-tickets(\/|$)/.test(p)) return read ? 'support.read' : 'support.handle'
-  if (/^exports(\/|$)/.test(p)) return 'exports.create'
-  if (p === 'wallet-integrity/expire-checkin' && !read) return 'settings.manage'
-  if (/^wallet-integrity(\/|$)/.test(p)) return 'wallet.integrity.read'
-  if (/^portable-backups(\/|$)/.test(p)) return 'backups.manage'
+  if (/^exports(\/|$)/.test(p)) {
+    const known = read ? /^exports(?:\/[^/]+)?$/.test(p) : method === 'POST' && /^exports(?:\/[^/]+\/download)?$/.test(p)
+    return known ? 'exports.create' : null
+  }
+  if (/^wallet-integrity(\/|$)/.test(p)) {
+    if (read) return /^wallet-integrity\/(?:runs|issues)$/.test(p) ? 'wallet.integrity.read' : null
+    if (method !== 'POST') return null
+    if (p === 'wallet-integrity/expire-checkin') return 'settings.manage'
+    return /^wallet-integrity\/issues\/[^/]+\/recheck$/.test(p) ? 'wallet.integrity.read' : null
+  }
+  if (/^portable-backups(\/|$)/.test(p)) {
+    if (read && backupStatus.test(p)) return 'backups.status.read'
+    if ((read && backupDownload.test(p)) || (method === 'POST' && p === 'portable-backups/export'))
+      return 'backups.archive.export'
+    if (method === 'POST' && p === 'portable-backups/import') return 'backups.restore'
+    return null
+  }
   if (/^ai(\/|-|$)/.test(p)) return 'ai.manage'
   if (/^(config|system|storage|mail|integrations|value-policies|abuse)(\/|$)/.test(p)) return 'settings.manage'
   if (p === 'stats' || /^reports\//.test(p)) return 'catalog.read'
@@ -81,7 +127,8 @@ export function permissionForAdminRoute(
 export async function authorizeAdminRoute(req: Request) {
   const permission = permissionForAdminRoute(req.method, req.originalUrl)
   if (!permission) throw new HttpError(403, 'PERMISSION_DENIED', '该管理入口尚未配置权限')
-  if (permission !== 'admin') await assertPermission(req.user!.userId, permission)
+  if (isManagedAdminCapability(permission)) await assertManagedAdminCapability(req.user!.userId, permission)
+  else if (permission !== 'admin') await assertPermission(req.user!.userId, permission)
   else {
     // Capabilities may be read by a legitimate operator without any grants.
     const { authorization } = await import('./service.js')
