@@ -31,6 +31,8 @@ function rewardLabel(kind: string, milestone: number) {
 }
 
 export function CheckinButton({ state, className = '' }: { state: CheckinState; className?: string }) {
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
+  if (isAdmin || state.status?.canEarnRewards === false) return null
   const done = state.status?.hasCheckedIn ?? false
   return (
     <button
@@ -84,8 +86,9 @@ function ClaimList({ state }: { state: CheckinState }) {
 
 /** 紧凑签到摘要（单测与轻嵌入场景复用）。 */
 export function CheckinCompact({ state }: { state: CheckinState }) {
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
   const status = state.status
-  if (!status) return null
+  if (!status || isAdmin || status.canEarnRewards === false) return null
   if (!hasStreakDetails(status)) {
     return <div className="flex justify-end" data-testid="checkin-compact"><CheckinButton state={state} /></div>
   }
@@ -355,6 +358,7 @@ function MilestoneLadder({ status }: { status: CheckinStatus }) {
 /** Profile 页完整签到卡与弹窗内嵌签到面板。 */
 export default function CheckinCard({ state, embedded = false }: { state: CheckinState; embedded?: boolean }) {
   const checkinCapBps = useAuthStore((s) => s.user?.checkinDeductMaxBps ?? 2000)
+  const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
   const [makeupDate, setMakeupDate] = useState<string | null>(null)
   const [monthOpen, setMonthOpen] = useState(false)
   // 只有在本次会话里亲眼见过「未签」再变成「已签」，才给今天的勾播放弹出动效。
@@ -365,7 +369,9 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
     return state.loadFailed ? null : <div className={embedded ? 'h-36 rounded-xl bg-[var(--color-background)] animate-pulse' : 'card h-40 animate-pulse'} aria-hidden />
   }
   if (!hasStreakDetails(status)) return null
-  const { makeup } = status
+  const canEarn = !isAdmin && status.canEarnRewards !== false
+  const makeup = canEarn ? status.makeup : { ...status.makeup, monthlyLimit: 0, eligibleDates: [] }
+  const actionStatus = canEarn ? status : { ...status, makeup }
   const makeupLeft = Math.max(0, makeup.monthlyLimit - makeup.usedThisMonth)
   const [year, month] = status.month.key.split('-').map(Number)
 
@@ -386,10 +392,10 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
                 fallbackIcon={Flame}
                 fallbackClassName="rounded-lg bg-[color-mix(in_srgb,var(--color-warning)_14%,transparent)] text-[var(--color-warning)]"
               />
-              <span className="truncate">{streakHint(status)}</span>
+              <span className="truncate">{canEarn ? streakHint(status) : '签到记录'}</span>
             </h3>
             <p className="text-xs text-[var(--color-text-muted)] mt-1">
-              纽粒 · 签到与里程碑领奖获得，下单最高抵 {formatCapBpsPercent(checkinCapBps)}（滚动有效期）；QQ 签到同步计入连签
+              {canEarn ? `纽粒 · 签到与里程碑领奖获得，下单最高抵 ${formatCapBpsPercent(checkinCapBps)}（滚动有效期）；QQ 签到同步计入连签` : '平台管理员不参与签到奖励，已有记录保留。'}
             </p>
           </div>
           <button
@@ -406,8 +412,8 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
         </div>
       )}
 
-      <ClaimList state={state} />
-      <MilestoneLadder status={status} />
+      {canEarn && <ClaimList state={state} />}
+      {canEarn && <MilestoneLadder status={status} />}
 
       <div className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
@@ -429,7 +435,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
           )}
         </div>
 
-        <RecentStrip status={status} pop={sawUnchecked.current} onMakeup={setMakeupDate} />
+        <RecentStrip status={actionStatus} pop={canEarn && sawUnchecked.current} onMakeup={setMakeupDate} />
 
         {embedded && <CalendarLegend showMakeup={makeup.monthlyLimit > 0} />}
       </div>
@@ -442,7 +448,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
               本月已签 {status.month.checked.length} 天
             </span>
           </div>
-          <MonthCalendar status={status} onMakeup={setMakeupDate} />
+          <MonthCalendar status={actionStatus} onMakeup={setMakeupDate} />
         </div>
       )}
 
@@ -460,7 +466,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
       )}
 
       <ConfirmDialog
-        open={makeupDate !== null}
+        open={canEarn && makeupDate !== null}
         onOpenChange={open => { if (!open) setMakeupDate(null) }}
         title="使用补签卡"
         description={makeupDate ? `补签 ${makeupDate}，消耗 ${makeup.price} 积分（优先使用纽粒，不足部分由通用积分补足）。补签不发当日签到奖励。` : undefined}

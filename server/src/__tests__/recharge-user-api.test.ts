@@ -128,6 +128,32 @@ describe('recharge user API', () => {
     expect(await prisma.rechargeLimitReservation.count({ where: { rechargeOrderId: order.body.orderId } })).toBe(0)
   })
 
+  it('blocks new commercial recharge for the current administrator role but completes the original order', async () => {
+    await seedCnyPolicy()
+    const account = await loginUser('recharge-role-transition@test.local')
+    const h = authHeader(account.accessToken)
+    const fields = { currency: 'CNY', amountMinor: '1000', amountSource: 'custom', provider: 'simulator', paymentMethod: 'redirect' }
+    const original = (await api.post('/api/recharge/quotes').set(h).send(fields).expect(201)).body
+    const unspent = (await api.post('/api/recharge/quotes').set(h).send(fields).expect(201)).body
+    const key = randomUUID()
+    const first = (await api.post('/api/recharge/orders').set(h).set('Idempotency-Key', key).send({ quoteId: original.quoteId }).expect(201)).body
+    await prisma.user.update({ where: { id: account.user.id }, data: { role: 'admin' } })
+
+    await api.get('/api/recharge/config').query({ currency: 'CNY' }).set(h).expect(403)
+    await api.post('/api/recharge/quotes').set(h).send(fields).expect(403)
+    await api.post('/api/recharge/orders').set(h).set('Idempotency-Key', randomUUID()).send({ quoteId: unspent.quoteId }).expect(403)
+    expect((await prisma.rechargeQuote.findUniqueOrThrow({ where: { id: unspent.quoteId } })).consumedAt).toBeNull()
+
+    const replay = (await api.post('/api/recharge/orders').set(h).set('Idempotency-Key', key).send({ quoteId: original.quoteId }).expect(201)).body
+    expect(replay.orderId).toBe(first.orderId)
+    await api.get(`/api/recharge/orders/${first.orderId}`).set(h).expect(200)
+    const complete = (await api.post(`/api/recharge/orders/${first.orderId}/complete`).set(h)
+      .set('Idempotency-Key', randomUUID()).expect(200)).body
+    expect(complete.status).toBe('credited')
+    expect(await prisma.rechargeCredit.count({ where: { rechargeOrderId: first.orderId } })).toBe(1)
+    expect(await prisma.rechargeOrder.count({ where: { userId: account.user.id } })).toBe(1)
+  })
+
   it('returns config with decimal strings and no account keys', async () => {
     await seedCnyPolicy()
     const { accessToken } = await loginUser('recharge-config@test.local')

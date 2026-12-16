@@ -64,7 +64,7 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
   const user = useAuthStore(s => s.user)
   const showToast = useAppStore(s => s.showToast)
   const [configs, setConfigs] = useState<RechargeConfig[]>([])
-  const [bootState, setBootState] = useState<'loading' | 'disabled' | 'error' | 'ready'>('loading')
+  const [bootState, setBootState] = useState<'loading' | 'disabled' | 'restricted' | 'error' | 'ready'>('loading')
   const [bootError, setBootError] = useState('')
   const [bootRetryKey, setBootRetryKey] = useState(0)
   const [currency, setCurrency] = useState('')
@@ -150,6 +150,11 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
           return
         }
         const first = await load(source?.currency ?? 'CNY')
+        if (cancelled) return
+        if (!first.ok && first.code === 'RECHARGE_ADMIN_NOT_ELIGIBLE') {
+          setBootState('restricted')
+          return
+        }
         const results = source || (first.ok && first.config.mode === 'admin_sandbox') ? [first]
           : [first, ...await Promise.all(RECHARGE_CURRENCIES.filter(code => code !== 'CNY').map(load))]
         if (cancelled) return
@@ -376,6 +381,15 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
           </div>
           <Skeleton className="h-12 w-full rounded-lg" />
         </div>
+      </div>
+    )
+  }
+
+  if (bootState === 'restricted') {
+    return (
+      <div className="card" data-testid="recharge-admin-restricted">
+        <EmptyState icon={Wallet} spotIcon="empty-wallet" title="管理账号不能新开充值"
+          description="已有订单仍可通过充值记录查询和结清。" />
       </div>
     )
   }

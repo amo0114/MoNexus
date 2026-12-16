@@ -200,6 +200,23 @@ describe('RechargePage', () => {
     },
   )
 
+  it('does not suggest another payment after an administrator’s existing order is credited', async () => {
+    useAuthStore.setState((state) => ({ user: state.user ? { ...state.user, role: 'admin' } : null }))
+    getRechargeOrder.mockResolvedValue(order('credited'))
+    render(<MemoryRouter initialEntries={[`/recharge?order=${ORDER_ID}`]}><RechargePage /></MemoryRouter>)
+    expect(await screen.findByTestId('recharge-credited-hero')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '再次充值' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '查看充值记录' })).toBeEnabled()
+  })
+
+  it('explains the administrator restriction without blocking the recharge history', async () => {
+    getRechargeConfig.mockRejectedValue(apiError('RECHARGE_ADMIN_NOT_ELIGIBLE', '平台管理员不能发起新的充值', 403))
+    render(<MemoryRouter initialEntries={['/recharge']}><RechargePage /></MemoryRouter>)
+    expect(await screen.findByTestId('recharge-admin-restricted')).toHaveTextContent('已有订单仍可通过充值记录查询和结清')
+    expect(screen.getByTestId('recharge-history-link')).toHaveAttribute('href', '/recharge?history=1')
+    expect(createRechargeOrder).not.toHaveBeenCalled()
+  })
+
   it('returns to a server-validated offer from a new browser tab with no stored URL', async () => {
     sessionStorage.clear()
     getRechargeOrder.mockResolvedValue(order('credited', { resumeContext: { productId: 42, offerId: 7 } }))

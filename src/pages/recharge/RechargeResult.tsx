@@ -101,6 +101,7 @@ export default function RechargeResult({
   const [pollingPaused, setPollingPaused] = useState(false)
   const [confirmingSandbox, setConfirmingSandbox] = useState(false)
   const [sandboxConfirmError, setSandboxConfirmError] = useState('')
+  const actorRole = useAuthStore((state) => state.user?.role)
   const [stripeAvailable, setStripeAvailable] = useState(false)
   const completeSucceeded = useRef(false)
   const completeInFlight = useRef(false)
@@ -220,7 +221,8 @@ export default function RechargeResult({
     }
   }, [orderId, resumePayment, navigate, reloadNonce])
 
-  const switchMethod = order?.stripeSwitch?.eligible ? order.stripeSwitch.paymentMethod : null
+  const mayStartNewOrder = actorRole !== 'admin' || order?.adminSandbox === true
+  const switchMethod = mayStartNewOrder && order?.stripeSwitch?.eligible ? order.stripeSwitch.paymentMethod : null
   const switchCurrency = order?.currency
   const switchAmount = order?.amountMinor
   useEffect(() => {
@@ -316,7 +318,7 @@ export default function RechargeResult({
   }
 
   const action = error ? null : order.action
-  const newRechargeAllowed = !error && canStartAnotherRecharge(order.status)
+  const newRechargeAllowed = mayStartNewOrder && !error && canStartAnotherRecharge(order.status)
   const canReturnToProduct = !error && order.status === 'credited' && !order.adminSandbox && Boolean(productReturnTo)
   const resumingApproval = resumePayment && order.provider !== 'stripe'
   const shownStatus = order.adminSandbox ? order.status : displayStatus(order.status, resumingApproval)
@@ -486,7 +488,7 @@ export default function RechargeResult({
         </p>
       )}
 
-      {!error && order.stripeSwitch && ((order.stripeSwitch.eligible && stripeAvailable) || order.stripeSwitch.successorOrderId) && (
+      {!error && order.stripeSwitch && ((mayStartNewOrder && order.stripeSwitch.eligible && stripeAvailable) || order.stripeSwitch.successorOrderId) && (
         <button type="button" className="btn-secondary" onClick={() => {
           const params = new URLSearchParams(order.stripeSwitch?.successorOrderId
             ? { order: order.stripeSwitch.successorOrderId }

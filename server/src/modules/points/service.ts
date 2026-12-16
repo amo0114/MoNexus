@@ -1,6 +1,6 @@
 import { Prisma } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
-import { badRequest, HttpError, notFound } from '../../lib/httpError.js'
+import { badRequest, forbidden, HttpError, notFound } from '../../lib/httpError.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { applyTierBonus, GROWTH_LOG_WHERE } from '../../lib/memberTier.js'
 import {
@@ -11,6 +11,7 @@ import {
 } from '../wallet/index.js'
 import { resolveCheckinDeductCapBps, resolveCheckinPointsExpiry } from '../../lib/checkinPolicy.js'
 import { assertSpendingNotRestricted } from './spendingPolicy.js'
+import { currentAccountRole } from '../../lib/currentAccountRole.js'
 import { sendPushToUser } from '../../lib/webPush.js'
 import {
   addCalendarDays,
@@ -42,12 +43,19 @@ import {
  */
 export type CheckinSource = string
 
+async function requireCheckinRewardsEligible(userId: number, tx: Prisma.TransactionClient) {
+  if (await currentAccountRole(userId, tx) === 'admin') {
+    throw forbidden('平台管理员不参与签到、补签或签到奖励领取；历史记录仍可查看')
+  }
+}
+
 export async function checkin(userId: number, source: CheckinSource = 'web') {
   const dateStr = getShanghaiDateString()
 
   try {
     const result = await prisma.$transaction(async tx => {
       await lockUserCheckin(tx, userId)
+      await requireCheckinRewardsEligible(userId, tx)
       // The unique record is the single, database-backed claim for a daily
       // check-in. Claim it before changing the balance, so a concurrent
       // request rolls back cleanly instead of leaking Prisma P2002 as HTTP 500.
@@ -146,6 +154,7 @@ export async function makeupCheckin(userId: number, date: string, expectedPrice:
 
   const result = await prisma.$transaction(async tx => {
     await lockUserCheckin(tx, userId)
+    await requireCheckinRewardsEligible(userId, tx)
     const limit = await getSystemConfigValue('checkinMakeupMonthlyLimit', tx)
     if (limit === 0) throw badRequest('补签暂未开放')
     const used = await countMakeupsThisMonth(userId, tx)
@@ -210,6 +219,7 @@ export async function claimCheckinReward(userId: number, rewardId: number) {
         alreadyClaimed: true,
       }
     }
+    await requireCheckinRewardsEligible(userId, tx)
     if (reward.expiresAt.getTime() <= Date.now()) throw badRequest('奖励已过期', 'REWARD_EXPIRED')
 
     const expiresAt = await resolveCheckinPointsExpiry(tx, new Date())
@@ -262,7 +272,7 @@ export async function getCheckinStatus(userId: number) {
   const monthKey = today.slice(0, 7)
   const monthDays = daysInMonth(monthKey)
 
-  const [recent, monthRows, milestoneRewards, monthlyReward, claimable, price, limit, used] = await Promise.all([
+  const [recent, monthRows, milestoneRewards, monthlyReward, claimable, price, limit, used, role] = await Promise.all([
     prisma.checkinRecord.findMany({
       where: { userId, date: { gte: addCalendarDays(today, -MAKEUP_WINDOW_DAYS), lte: today } },
       select: { date: true, streak: true, source: true },
@@ -282,6 +292,7 @@ export async function getCheckinStatus(userId: number) {
     getSystemConfigValue('checkinMakeupPrice'),
     getSystemConfigValue('checkinMakeupMonthlyLimit'),
     countMakeupsThisMonth(userId),
+    currentAccountRole(userId),
   ])
 
   const byDate = new Map(recent.map(r => [r.date, r.streak]))
@@ -294,7 +305,8 @@ export async function getCheckinStatus(userId: number) {
     .map(days => ({ days, reward: milestoneAmount(milestoneRewards, days) }))
     .find(m => m.reward > 0) ?? null
 
-  const makeupOpen = limit > 0 && used < limit
+  const canEarnRewards = role !== 'admin'
+  const makeupOpen = canEarnRewards && limit > 0 && used < limit
   const eligibleDates = makeupOpen
     ? Array.from({ length: MAKEUP_WINDOW_DAYS }, (_, i) => addCalendarDays(today, -(i + 1)))
       .filter(d => !byDate.has(d))
@@ -319,8 +331,9 @@ export async function getCheckinStatus(userId: number) {
     repeatEveryDays: STREAK_REPEAT_DAYS,
     nextMilestone: upcoming,
     monthlyReward,
-    claimable: claimable.map(formatReward),
-    makeup: { price, monthlyLimit: limit, usedThisMonth: used, windowDays: MAKEUP_WINDOW_DAYS, eligibleDates },
+    canEarnRewards,
+    claimable: canEarnRewards ? claimable.map(formatReward) : [],
+    makeup: { price, monthlyLimit: canEarnRewards ? limit : 0, usedThisMonth: used, windowDays: MAKEUP_WINDOW_DAYS, eligibleDates },
   }
 }
 
