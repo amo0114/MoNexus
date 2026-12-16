@@ -38,6 +38,22 @@ describe('MerchantSupportPage', () => {
     expect(screen.queryByRole('button', { name: '退出店铺' })).toBeNull()
   })
 
+  it('disables new invitations without hiding incumbent staff management', async () => {
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    api.getStaffOverview.mockResolvedValue({
+      staff: [{ id: 7, createdAt: '2026-12-16T05:00:00Z', user: { id: 8, email: 'staff@test.local', nickname: '已有客服' } }],
+      invites: [], limit: 10, canInviteStaff: false,
+    })
+    renderPage()
+    fireEvent.click(await screen.findByTestId('merchant-support-staff'))
+    const invite = await screen.findByRole('button', { name: '生成邀请链接' })
+    expect(invite).toBeDisabled()
+    expect(screen.getByText(/恢复营业后需重新发送/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除' })).toBeEnabled()
+    fireEvent.click(invite)
+    expect(api.createStaffInvite).not.toHaveBeenCalled()
+  })
+
   it('gives staff a way out instead, and says when the shop is read-only', async () => {
     api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'staff', canWrite: false })
     renderPage()
@@ -59,7 +75,7 @@ describe('MerchantSupportPage', () => {
       .mockResolvedValueOnce({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
     api.getStaffOverview
       .mockRejectedValueOnce(new Error('staff api 500'))
-      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5 })
+      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5, canInviteStaff: true })
 
     renderPage()
     expect(await screen.findByTestId('merchant-support-fatal')).toBeInTheDocument()
@@ -183,9 +199,9 @@ describe('MerchantSupportPage', () => {
   it('shows an in-place retry banner inside StaffSheet when refresh fails with an existing snapshot', async () => {
     api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
     api.getStaffOverview
-      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5 })
+      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5, canInviteStaff: true })
       .mockRejectedValueOnce(new Error('refresh 500'))
-      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5 })
+      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5, canInviteStaff: true })
     api.createStaffInvite.mockResolvedValueOnce({ token: 'tok-123' })
 
     renderPage()

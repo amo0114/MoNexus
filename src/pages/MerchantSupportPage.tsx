@@ -19,7 +19,7 @@ import {
   revokeStaffInvite,
   type MemberView,
 } from '../api/merchantSupport'
-import { getApiErrorMessage } from '../api/error'
+import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -529,6 +529,7 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
 }
 
 function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const merchantStatus = useAuthStore((s) => s.user?.merchant?.status)
   const showToast = useAppStore((s) => s.showToast)
   const [data, setData] = useState<StaffOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -544,6 +545,7 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
     try {
       const next = await getStaffOverview()
       if (reqId !== requestRef.current) return
+      if (next.canInviteStaff === false) setLink(null)
       setData(next)
       setError(null)
     } catch (err) {
@@ -570,11 +572,16 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
       void load()
     } catch (err) {
       showToast(getApiErrorMessage(err, failure), 'error')
+      if (getApiErrorCode(err) === 'FORBIDDEN') {
+        setLink(null)
+        void load()
+      }
     } finally {
       setBusy(false)
     }
   }
 
+  const canInvite = merchantStatus !== 'suspended' && (data?.canInviteStaff ?? merchantStatus === 'active')
   return (
     <SideSheet open={open} onOpenChange={onOpenChange} title="客服管理" description="客服只能处理本店的订单会话，看不到商品、结算和交付内容。" testId="merchant-staff-sheet">
       {loading && !data ? (
@@ -617,7 +624,7 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
               <button
                 type="button"
                 className="btn-primary btn-sm"
-                disabled={busy || data.staff.length >= data.limit}
+                disabled={!canInvite || busy || data.staff.length >= data.limit}
                 onClick={() => void run(async () => {
                   const invite = await createStaffInvite()
                   setLink(`${window.location.origin}/merchant-support/join?token=${invite.token}`)
@@ -626,7 +633,8 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
                 生成邀请链接
               </button>
             </div>
-            {link && (
+            {!canInvite && <p className="text-xs text-[var(--color-text-muted)]">店铺当前不能发送邀请。恢复营业后需重新发送，在职客服可继续处理已有会话。</p>}
+            {link && canInvite && (
               <div className="rounded-xl border border-[var(--color-border)] p-3 flex flex-col gap-2" data-testid="merchant-staff-invite-link">
                 <p className="text-xs text-[var(--color-text-muted)]">链接 24 小时内有效、只能使用一次，只会显示这一次。</p>
                 <code className="break-all text-xs">{link}</code>

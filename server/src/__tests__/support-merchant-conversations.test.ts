@@ -122,6 +122,66 @@ describe('order conversations: members, visibility and staff', () => {
     expect((await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo } })).assigneeUserId).toBeNull()
   })
 
+  it('keeps existing staff working through suspension, retires old invites and requires a fresh link', async () => {
+    const { admin, owner, merchant, buyer, order } = await world()
+    const staff = await addStaff(owner, 'conv-incumbent@test.local')
+    const candidate = await session('conv-candidate@test.local')
+    const old = (await api.post(m('/staff/invites')).set(owner.h).expect(201)).body
+    const { ticketNo } = (await open(buyer.h, order.id).expect(201)).body
+    await api.put(`/api/admin/merchants/${merchant.id}/suspend`).set(admin.h).expect(200)
+
+    const pausedOwner = authHeader((await loginAs(owner.user.email, 'pass123')).accessToken)
+    const list = (await api.get(m('/staff')).set(pausedOwner).expect(200)).body
+    expect(list).toMatchObject({ canInviteStaff: false, invites: [], staff: [{ user: { id: staff.user.id } }] })
+    await api.post(m('/staff/invites')).set(pausedOwner).expect(403)
+    await api.post(m('/join')).set(candidate.h).send({ token: old.token }).expect(409)
+    await api.post(m(`/tickets/${ticketNo}/messages`)).set(staff.h).set('Idempotency-Key', key())
+      .field('body', '继续处理已交付订单').expect(200)
+
+    const current = await prisma.merchant.findUniqueOrThrow({ where: { id: merchant.id } })
+    await api.post(`/api/admin/merchants/${merchant.id}/restore`).set(admin.h).set('Idempotency-Key', key())
+      .send({ expectedLifecycleVersion: current.lifecycleVersion, applicationVersion: current.currentApplicationVersion, reasonCode: 'restored', note: '恢复营业' })
+      .expect(200)
+    await api.post(m('/join')).set(candidate.h).send({ token: old.token }).expect(409)
+    const oldRecord = await prisma.merchantStaffInvite.findUniqueOrThrow({ where: { id: old.id } })
+    expect(oldRecord.revokedAt).toBeInstanceOf(Date)
+    expect(oldRecord.usedAt).toBeNull()
+    const restoredOwner = authHeader((await loginAs(owner.user.email, 'pass123')).accessToken)
+    const fresh = (await api.post(m('/staff/invites')).set(restoredOwner).expect(201)).body
+    await api.post(m('/join')).set(candidate.h).send({ token: fresh.token }).expect(200)
+  })
+
+  it('retires an outstanding legacy invite when a previously paused shop restores', async () => {
+    const { admin, owner, merchant } = await world()
+    const candidate = await session('conv-legacy-candidate@test.local')
+    const old = (await api.post(m('/staff/invites')).set(owner.h).expect(201)).body
+    await api.put(`/api/admin/merchants/${merchant.id}/suspend`).set(admin.h).expect(200)
+    // Synthetic pre-change state: status was paused before invite retirement existed.
+    await prisma.merchantStaffInvite.update({ where: { id: old.id }, data: { revokedAt: null } })
+    const current = await prisma.merchant.findUniqueOrThrow({ where: { id: merchant.id } })
+    await api.post(`/api/admin/merchants/${merchant.id}/restore`).set(admin.h).set('Idempotency-Key', key())
+      .send({ expectedLifecycleVersion: current.lifecycleVersion, applicationVersion: current.currentApplicationVersion, reasonCode: 'restored', note: '恢复营业' })
+      .expect(200)
+    await api.post(m('/join')).set(candidate.h).send({ token: old.token }).expect(409)
+    expect((await prisma.merchantStaffInvite.findUniqueOrThrow({ where: { id: old.id } })).revokedAt).toBeInstanceOf(Date)
+  })
+
+  it('serializes ordinary create/join actions against suspension without leaving a usable link', async () => {
+    const { admin, owner, merchant } = await world()
+    const candidate = await session('conv-same-time@test.local')
+    const old = (await api.post(m('/staff/invites')).set(owner.h).expect(201)).body
+    const [suspension, issuance, join] = await Promise.all([
+      api.put(`/api/admin/merchants/${merchant.id}/suspend`).set(admin.h),
+      api.post(m('/staff/invites')).set(owner.h),
+      api.post(m('/join')).set(candidate.h).send({ token: old.token }),
+    ])
+    expect(suspension.status).toBe(200)
+    expect([201, 401, 403]).toContain(issuance.status)
+    expect([200, 409]).toContain(join.status)
+    expect(await prisma.merchantStaffInvite.count({ where: { merchantId: merchant.id, usedAt: null, revokedAt: null } })).toBe(0)
+    expect(await prisma.merchantStaff.count({ where: { merchantId: merchant.id, userId: candidate.user.id } })).toBe(join.status === 200 ? 1 : 0)
+  })
+
   it('makes invites single-use, time-boxed, one shop per person and capped at ten', async () => {
     const { owner, merchant } = await world()
     const joiner = await session('conv-joiner@test.local')

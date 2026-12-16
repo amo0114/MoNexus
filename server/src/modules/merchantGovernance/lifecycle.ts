@@ -260,6 +260,15 @@ export async function decideMerchant(
           : {}),
       },
     })
+    // The held Merchant write lock also serializes invite creation and claim.
+    // On restore, rule out surviving links from shops suspended before this policy.
+    // Keep used/expired rows, current staff, and existing support work unchanged.
+    if (action === 'suspend' || action === 'restore') {
+      await tx.$executeRaw`
+        UPDATE "MerchantStaffInvite" SET "revokedAt" = (clock_timestamp() AT TIME ZONE 'UTC')
+        WHERE "merchantId" = ${id} AND "usedAt" IS NULL AND "revokedAt" IS NULL
+          AND "expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')`
+    }
     if (['approve', 'restore'].includes(action))
       await tx.user.update({ where: { id: m.userId }, data: { role: 'merchant' } })
     if (action !== 'reject') await revokeAllUserRefreshTokens(m.userId, tx, 'revoke_all', metadata)
