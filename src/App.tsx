@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet, matchRoutes, useLocatio
 import { Suspense, useEffect, useRef } from 'react'
 import { useAuthStore } from './stores/authStore'
 import { useAppStore } from './stores/appStore'
+import { useCapabilitiesStore } from './stores/adminCapabilities'
 import { fetchMeWithRoleHealing } from './api/auth'
 import { subscribeToAuthSessionChanges } from './auth/sessionStorageSync'
 import {
@@ -80,32 +81,48 @@ function SessionShell() {
       logout()
       return
     }
-    fetchMeWithRoleHealing()
-      .then((profile) => {
-        setUser(profile, requestContext)
-      })
-      .catch((err) => {
-        if (isAuthRefreshUncertainError(err)) {
-          if (matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) {
+    let lastRefreshAt = 0
+    let inFlight = false
+    let disposed = false
+    function syncProfile(initial = false) {
+      if (disposed || inFlight || (!initial && Date.now() - lastRefreshAt < 15_000)) return
+      inFlight = true
+      lastRefreshAt = Date.now()
+      fetchMeWithRoleHealing()
+        .then((profile) => {
+          if (disposed || !requestContext || !setUser(profile, requestContext)) return
+          if (!initial && profile.role === 'admin') {
+            const identity = requestContext.userId + ':' + requestContext.sessionId + ':' + requestContext.authEpoch
+            void useCapabilitiesStore.getState().revalidate(identity, { skipAuthRefresh: true })
+          }
+        })
+        .catch((err) => {
+          if (disposed || !requestContext || !matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) return
+          if (isAuthRefreshUncertainError(err)) {
             notifyAuthRefreshUncertain(
-              {
-                userId: requestContext.userId,
-                sessionId: requestContext.sessionId,
-              },
+              { userId: requestContext.userId, sessionId: requestContext.sessionId },
               err.attemptId,
             )
+            return
           }
-          return
-        }
-        // role-skew healing failed (refresh rejected) — only logout on hard auth errors.
-        // Transient network failures should not boot the user.
-        if (
-          err?.response?.status === 401
-          && matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
-        ) {
-          logout(requestContext)
-        }
-      })
+          // Weak network/transient failures never discard the session.
+          if (err?.response?.status === 401) logout(requestContext)
+        })
+        .finally(() => { inFlight = false })
+    }
+    function onVisible() {
+      if (document.visibilityState === 'visible') syncProfile()
+    }
+    syncProfile(true)
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    window.addEventListener('online', onVisible)
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+      window.removeEventListener('online', onVisible)
+    }
   }, [isLoggedIn, authEpoch, userId, setUser, logout])
 
   return (

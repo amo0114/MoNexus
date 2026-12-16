@@ -166,10 +166,12 @@ export type AdminTabAction<T extends AdminTab> = keyof (typeof ADMIN_TAB_ACCESS)
 
 /**
  * - pending: capabilities not settled yet; nothing may mount (never assume super).
- * - legacy: pre-governance backend; old tabs keep their old unrestricted behavior,
- *   governance-only tabs stay hidden.
+ * - legacy: only a conservative set of legacy read panels may mount;
+ *   absence of the capability contract never enables a write or a sensitive detail.
  * - governed: tabs by entryAllOf (+feature), sections/buttons by actions.
  */
+const LEGACY_READ_TABS = new Set<AdminTab>(['dashboard', 'users', 'products', 'orders', 'logs', 'merchants', 'reviews'])
+
 export type AdminAccessMode = 'pending' | 'legacy' | 'governed' | 'error'
 
 export interface AdminAccess {
@@ -195,12 +197,11 @@ export function useAdminAccess(): AdminAccess {
     errorMessage: state.status === 'error' ? state.message : null,
     canEnter: (tab) => {
       const r = rule(tab)
-      if (mode === 'legacy') return !r.feature
+      if (mode === 'legacy') return !r.feature && LEGACY_READ_TABS.has(tab)
       if (mode !== 'governed') return false
       return all(r.entryAllOf) && (!r.feature || caps.feature(r.feature))
     },
     can: (tab, action) => {
-      if (mode === 'legacy') return true
       if (mode !== 'governed') return false
       const perms = rule(tab).actions[action]
       return Boolean(perms) && all(perms)

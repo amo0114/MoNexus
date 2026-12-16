@@ -2,6 +2,23 @@ import type { Request } from 'express'
 import { HttpError } from '../../lib/httpError.js'
 import { assertPermission, type AdminPermission } from './service.js'
 
+const ID = '[^/]+'
+
+// Existing grants remain unchanged. High-impact mutations must be declared here;
+// being under a payment or backup prefix does not make a new handler authorized.
+const financialMutations: ReadonlyArray<[string, RegExp, AdminPermission]> = [
+  ['POST', /^recharge\/refunds\/[^/]+\/review$/, 'payments.refunds.review'],
+  ['POST', /^recharge\/orders\/[^/]+\/refunds$/, 'payments.refunds.review'],
+  ['POST', /^payments\/(?:disputes\/[^/]+\/resolve|recovery-cases\/[^/]+\/close)$/, 'payments.disputes.resolve'],
+  ['POST', /^recharge\/orders\/[^/]+\/reconcile(?:\/resolve)?$/, 'settings.manage'],
+  ['POST', /^recharge\/sandbox\/orders\/[^/]+\/confirm$/, 'settings.manage'],
+  ['POST', /^recharge\/price-policies(?:\/[^/]+\/activate)?$/, 'settings.manage'],
+  ['PATCH', /^recharge\/price-policies\/[^/]+$/, 'settings.manage'],
+  ['POST', /^payments\/(?:events\/[^/]+\/retry|reconciliation-runs(?:\/[^/]+\/rerun)?|reconciliation-imports(?:\/preview)?|reconciliation-items\/[^/]+\/review)$/, 'settings.manage'],
+]
+const knownPaymentRead = new RegExp('^(?:recharge(?:-refunds|/orders(?:/' + ID + ')?|/refunds(?:/' + ID + ')?)|recharge/price-policies|payments/(?:events|reconciliation-runs|reconciliation-items|disputes))$')
+const backupRead = /^portable-backups\/[a-f0-9-]+(?:\/download)?$/i
+
 /** Every independently mounted MFA admin surface delegates here. Unknown routes deny. */
 export function permissionForAdminRoute(
   method: string,
@@ -31,12 +48,20 @@ export function permissionForAdminRoute(
   if (p === 'audit') return 'audit.read'
   if (/^merchants\/\d+\/(approve|reject)$/.test(p)) return 'merchants.review'
   if (/^merchants\/\d+\/(suspend|restore)$/.test(p)) return 'merchants.suspend'
-  if (/^merchants(\/|$)/.test(p)) return read ? 'merchants.read' : 'settings.manage'
-  if (/^recharge\/refunds\/[^/]+\/review$/.test(p)) return 'payments.refunds.review'
-  if (/^recharge\/orders\/[^/]+\/refunds$/.test(p)) return 'payments.refunds.review'
-  if (/^payments\/(disputes|recovery-cases)\//.test(p) && !read) return 'payments.disputes.resolve'
-  if (/^(recharge|recharge-refunds|payments)(\/|$)/.test(p))
-    return read ? 'payments.read' : 'settings.manage'
+  if (/^merchants(\/|$)/.test(p)) {
+    if (read) return 'merchants.read'
+    return method === 'PUT' && /^merchants\/\d+\/(commission|agent-pilot)$/.test(p) ? 'settings.manage' : null
+  }
+  if (/^(recharge|recharge-refunds|payments)(\/|$)/.test(p)) {
+    if (read) return knownPaymentRead.test(p) ? 'payments.read' : null
+    return financialMutations.find(([verb, pattern]) => verb === method && pattern.test(p))?.[2] ?? null
+  }
+  if (p.startsWith('integrations/payments/')) {
+    if (p === 'integrations/payments/vmqfox/maintenance') return read || method === 'PUT' ? 'settings.manage' : null
+    const adapter = /^integrations\/payments\/(stripe|paypal|wechat_pay|alipay|vmqfox)\/config(?:\/(test|activate|rollback|rewrap|enabled))?$/.exec(p)
+    if (!adapter) return null
+    return (adapter[2] ? method === 'POST' : read || method === 'PUT') ? 'settings.manage' : null
+  }
   if (/^products\/fulfillment-providers$/i.test(p)) return 'catalog.write'
   if (/^products\/\d+\/(offers\/\d+\/)?(inventory|capacity|faka-capacity)(\/|$)/.test(p))
     return 'inventory.manage'
@@ -72,7 +97,10 @@ export function permissionForAdminRoute(
   if (/^exports(\/|$)/.test(p)) return 'exports.create'
   if (p === 'wallet-integrity/expire-checkin' && !read) return 'settings.manage'
   if (/^wallet-integrity(\/|$)/.test(p)) return 'wallet.integrity.read'
-  if (/^portable-backups(\/|$)/.test(p)) return 'backups.manage'
+  if (/^portable-backups(\/|$)/.test(p)) {
+    const known = read ? backupRead.test(p) : method === 'POST' && /^portable-backups\/(export|import)$/.test(p)
+    return known ? 'backups.manage' : null
+  }
   if (/^ai(\/|-|$)/.test(p)) return 'ai.manage'
   if (/^(config|system|storage|mail|integrations|value-policies|abuse)(\/|$)/.test(p)) return 'settings.manage'
   if (p === 'stats' || /^reports\//.test(p)) return 'catalog.read'

@@ -1,35 +1,36 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { Suspense, useCallback, useEffect, useState } from 'react'
 import { Loader2, ShieldOff } from 'lucide-react'
 import AdminNav, { AdminTab, ADMIN_NAV_GROUPS } from '../components/admin/AdminNav'
-import AdminDashboardPanel from '../components/admin/AdminDashboardPanel'
-import AdminMerchantPanel from '../components/admin/AdminMerchantPanel'
-import AdminSettlementPanel from '../components/admin/AdminSettlementPanel'
-import AdminProductPanel from '../components/admin/AdminProductPanel'
-import AdminPointLogPanel from '../components/admin/AdminPointLogPanel'
-import AdminAuditPanel from '../components/admin/AdminAuditPanel'
-import AdminUserTable from '../components/admin/AdminUserTable'
-import AdminOrderTable from '../components/admin/AdminOrderTable'
-import AnnouncementsAdmin from '../components/admin/AnnouncementsAdmin'
-import AdminFileGovernance from '../components/admin/AdminFileGovernance'
-import PortableBackupPanel from '../components/admin/PortableBackupPanel'
-import AbuseProtectionPanel from '../components/admin/AbuseProtectionPanel'
-import AdminStoragePanel from '../components/admin/AdminStoragePanel'
-import AdminMerchandisingPage from '../components/merchandising/AdminMerchandisingPage'
-import AdminCategoryManager from '../components/catalog/AdminCategoryManager'
-import AdminReviewPanel from '../components/admin/AdminReviewPanel'
-import AdminRechargePage from '../components/admin/recharge/AdminRechargePage'
-import AdminConfigPanel from '../components/admin/AdminConfigPanel'
-import WalletIntegrityPanel from '../components/admin/governance/WalletIntegrityPanel'
-import { AdminExportsPanel } from '../components/admin/governance/Exports'
-import AdminSupportPanel from '../components/admin/AdminSupportPanel'
 import { getSupportQueueSummary } from '../api/support'
 import { useAdminCapabilities } from '../stores/adminCapabilities'
 import { useAdminAccess } from '../auth/adminAccess'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { TableSkeleton } from '../components/ui/Skeleton'
+import { lazyRoute } from '../lib/chunkRecovery'
 
-const AdminFakaTasksPanel = lazy(() => import('../components/admin/AdminFakaTasksPanel'))
+const AdminDashboardPanel = lazyRoute(() => import('../components/admin/AdminDashboardPanel'))
+const AdminMerchantPanel = lazyRoute(() => import('../components/admin/AdminMerchantPanel'))
+const AdminSettlementPanel = lazyRoute(() => import('../components/admin/AdminSettlementPanel'))
+const AdminProductPanel = lazyRoute(() => import('../components/admin/AdminProductPanel'))
+const AdminPointLogPanel = lazyRoute(() => import('../components/admin/AdminPointLogPanel'))
+const AdminAuditPanel = lazyRoute(() => import('../components/admin/AdminAuditPanel'))
+const AdminUserTable = lazyRoute(() => import('../components/admin/AdminUserTable'))
+const AdminOrderTable = lazyRoute(() => import('../components/admin/AdminOrderTable'))
+const AnnouncementsAdmin = lazyRoute(() => import('../components/admin/AnnouncementsAdmin'))
+const AdminFileGovernance = lazyRoute(() => import('../components/admin/AdminFileGovernance'))
+const PortableBackupPanel = lazyRoute(() => import('../components/admin/PortableBackupPanel'))
+const AbuseProtectionPanel = lazyRoute(() => import('../components/admin/AbuseProtectionPanel'))
+const AdminStoragePanel = lazyRoute(() => import('../components/admin/AdminStoragePanel'))
+const AdminMerchandisingPage = lazyRoute(() => import('../components/merchandising/AdminMerchandisingPage'))
+const AdminCategoryManager = lazyRoute(() => import('../components/catalog/AdminCategoryManager'))
+const AdminReviewPanel = lazyRoute(() => import('../components/admin/AdminReviewPanel'))
+const AdminRechargePage = lazyRoute(() => import('../components/admin/recharge/AdminRechargePage'))
+const AdminConfigPanel = lazyRoute(() => import('../components/admin/AdminConfigPanel'))
+const WalletIntegrityPanel = lazyRoute(() => import('../components/admin/governance/WalletIntegrityPanel'))
+const AdminExportsPanel = lazyRoute(() => import('../components/admin/governance/Exports').then(module => ({ default: module.AdminExportsPanel })))
+const AdminSupportPanel = lazyRoute(() => import('../components/admin/AdminSupportPanel'))
+const AdminFakaTasksPanel = lazyRoute(() => import('../components/admin/AdminFakaTasksPanel'))
 
 export type { AdminTab }
 export { ADMIN_NAV_GROUPS }
@@ -69,12 +70,10 @@ export default function AdminPage() {
   const activeTab: AdminTab | null = requestedTab && canEnter(requestedTab)
     ? requestedTab
     : TAB_ORDER.find(canEnter) ?? null
-
   const handleTabChange = useCallback((nextTab: AdminTab) => {
     if (nextTab === activeTab) return
     setRequestedTab(nextTab)
   }, [activeTab])
-
   useEffect(() => {
     if (!activeTab || !STATEFUL_TABS.has(activeTab)) return
     setVisitedTabs((prev) => {
@@ -84,10 +83,8 @@ export default function AdminPage() {
       return next
     })
   }, [activeTab])
-
   // Keep-alive panels the admin can no longer enter are unmounted, which stops their requests.
   const keepAlive = (tab: AdminTab) => visitedTabs.has(tab) && access.canEnter(tab)
-
   if (access.mode === 'pending') {
     return (
       <div className="card flex min-h-[320px] items-center justify-center gap-2 text-sm text-[var(--color-text-muted)]" role="status" data-testid="admin-access-loading">
@@ -110,60 +107,62 @@ export default function AdminPage() {
       </div>
     )
   }
-
   return (
     <div className="fade-in">
       <div className="flex flex-col xl:flex-row gap-3 xl:gap-6 w-full">
         {/* Navigation Rail / Drawer */}
         <AdminNav activeTab={activeTab} onTabChange={handleTabChange} isTabAvailable={canEnter} badges={{ support: supportBadge }} />
-
         {/* Main Content */}
         <div className="flex-grow min-w-0 card p-4 xl:p-6 min-h-[600px]">
+          {access.mode === 'legacy' && (
+            <p className="card mb-4 text-sm" role="status">暂时无法验证完整权限。只显示兼容的只读页面，管理操作不可用。</p>
+          )}
           {/* Stateless / self-managed panels: conditional mount */}
-          {activeTab === 'dashboard' && <AdminDashboardPanel />}
-          {activeTab === 'users' && <AdminUserTable />}
-          {activeTab === 'orders' && <AdminOrderTable />}
-          {activeTab === 'recharge' && <AdminRechargePage />}
-          {activeTab === 'faka' && <Suspense fallback={<TableSkeleton rows={5} />}><AdminFakaTasksPanel /></Suspense>}
-          {activeTab === 'abuse' && <AbuseProtectionPanel />}
-          {activeTab === 'files' && <AdminFileGovernance />}
-          {activeTab === 'storage' && <AdminStoragePanel />}
-          {activeTab === 'announcements' && <AnnouncementsAdmin />}
-          {activeTab === 'merchandising' && <AdminMerchandisingPage />}
-          {activeTab === 'catalogGovernance' && <AdminCategoryManager />}
-          {activeTab === 'reviews' && <AdminReviewPanel />}
-          {activeTab === 'config' && <AdminConfigPanel />}
-          {activeTab === 'backup' && <PortableBackupPanel />}
-          {activeTab === 'walletIntegrity' && <WalletIntegrityPanel />}
-          {activeTab === 'exports' && <AdminExportsPanel />}
-          {activeTab === 'support' && <AdminSupportPanel initialTicketNo={deeplinkTicket} onQueueChange={refreshSupportBadge} />}
-
-          {/* Stateful panels originally owned by AdminPage host: keep-alive */}
-          {keepAlive('merchants') && (
-            <div hidden={activeTab !== 'merchants'} className={activeTab === 'merchants' ? undefined : 'hidden'}>
-              <AdminMerchantPanel active={activeTab === 'merchants'} />
-            </div>
-          )}
-          {keepAlive('settlements') && (
-            <div hidden={activeTab !== 'settlements'} className={activeTab === 'settlements' ? undefined : 'hidden'}>
-              <AdminSettlementPanel active={activeTab === 'settlements'} />
-            </div>
-          )}
-          {keepAlive('products') && (
-            <div hidden={activeTab !== 'products'} className={activeTab === 'products' ? undefined : 'hidden'}>
-              <AdminProductPanel active={activeTab === 'products'} />
-            </div>
-          )}
-          {keepAlive('logs') && (
-            <div hidden={activeTab !== 'logs'} className={activeTab === 'logs' ? undefined : 'hidden'}>
-              <AdminPointLogPanel active={activeTab === 'logs'} />
-            </div>
-          )}
-          {keepAlive('audit') && (
-            <div hidden={activeTab !== 'audit'} className={activeTab === 'audit' ? undefined : 'hidden'}>
-              <AdminAuditPanel active={activeTab === 'audit'} />
-            </div>
-          )}
+          <Suspense fallback={<TableSkeleton rows={5} />}>
+            {activeTab === 'dashboard' && <AdminDashboardPanel />}
+            {activeTab === 'users' && <AdminUserTable />}
+            {activeTab === 'orders' && <AdminOrderTable />}
+            {activeTab === 'recharge' && <AdminRechargePage />}
+            {activeTab === 'faka' && <AdminFakaTasksPanel />}
+            {activeTab === 'abuse' && <AbuseProtectionPanel />}
+            {activeTab === 'files' && <AdminFileGovernance />}
+            {activeTab === 'storage' && <AdminStoragePanel />}
+            {activeTab === 'announcements' && <AnnouncementsAdmin />}
+            {activeTab === 'merchandising' && <AdminMerchandisingPage />}
+            {activeTab === 'catalogGovernance' && <AdminCategoryManager />}
+            {activeTab === 'reviews' && <AdminReviewPanel />}
+            {activeTab === 'config' && <AdminConfigPanel />}
+            {activeTab === 'backup' && <PortableBackupPanel />}
+            {activeTab === 'walletIntegrity' && <WalletIntegrityPanel />}
+            {activeTab === 'exports' && <AdminExportsPanel />}
+            {activeTab === 'support' && <AdminSupportPanel initialTicketNo={deeplinkTicket} onQueueChange={refreshSupportBadge} />}
+            {/* Stateful panels originally owned by AdminPage host: keep-alive */}
+            {keepAlive('merchants') && (
+              <div hidden={activeTab !== 'merchants'} className={activeTab === 'merchants' ? undefined : 'hidden'}>
+                <AdminMerchantPanel active={activeTab === 'merchants'} />
+              </div>
+            )}
+            {keepAlive('settlements') && (
+              <div hidden={activeTab !== 'settlements'} className={activeTab === 'settlements' ? undefined : 'hidden'}>
+                <AdminSettlementPanel active={activeTab === 'settlements'} />
+              </div>
+            )}
+            {keepAlive('products') && (
+              <div hidden={activeTab !== 'products'} className={activeTab === 'products' ? undefined : 'hidden'}>
+                <AdminProductPanel active={activeTab === 'products'} />
+              </div>
+            )}
+            {keepAlive('logs') && (
+              <div hidden={activeTab !== 'logs'} className={activeTab === 'logs' ? undefined : 'hidden'}>
+                <AdminPointLogPanel active={activeTab === 'logs'} />
+              </div>
+            )}
+            {keepAlive('audit') && (
+              <div hidden={activeTab !== 'audit'} className={activeTab === 'audit' ? undefined : 'hidden'}>
+                <AdminAuditPanel active={activeTab === 'audit'} />
+              </div>
+            )}
+          </Suspense>
         </div>
       </div>
     </div>

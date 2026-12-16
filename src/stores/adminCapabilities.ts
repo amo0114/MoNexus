@@ -31,7 +31,7 @@ export function notifyAdminCapabilitiesChanged(): void {
 
 /**
  * - unavailable: the backend predates governance-v1 (no endpoint / other contract).
- *   New features stay off; legacy panels keep their old behavior. Never assume super.
+ *   Only explicitly permitted compatibility reads remain; writes never assume super.
  */
 export type CapabilitiesState =
   | { status: 'idle' }
@@ -39,6 +39,14 @@ export type CapabilitiesState =
   | { status: 'ready'; capabilities: GVCapabilities }
   | { status: 'unavailable' }
   | { status: 'error'; message: string }
+
+function projectionOf(capabilities: GVCapabilities | null | undefined): CapabilitiesState {
+  if (capabilities?.contractVersion !== GOVERNANCE_CONTRACT_VERSION
+    || !Array.isArray(capabilities.permissions)
+    || !capabilities.features || typeof capabilities.features !== 'object'
+    || !capabilities.limits || typeof capabilities.limits !== 'object') return { status: 'unavailable' }
+  return { status: 'ready', capabilities }
+}
 
 export interface RevalidateCapabilitiesOptions {
   /**
@@ -109,9 +117,7 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
       let next: CapabilitiesState
       try {
         const capabilities = await getAdminCapabilities()
-        next = capabilities?.contractVersion === GOVERNANCE_CONTRACT_VERSION
-          ? { status: 'ready', capabilities }
-          : { status: 'unavailable' }
+        next = projectionOf(capabilities)
       } catch (error) {
         next = isNotFoundError(error)
           ? { status: 'unavailable' }
@@ -157,9 +163,7 @@ export const useCapabilitiesStore = create<CapabilitiesStore>((set, get) => ({
           canceled = true
           next = { status: 'error', message: '请求已取消' }
         } else {
-          next = capabilities?.contractVersion === GOVERNANCE_CONTRACT_VERSION
-            ? { status: 'ready', capabilities }
-            : { status: 'unavailable' }
+          next = projectionOf(capabilities)
         }
       } catch (error) {
         if (options?.signal?.aborted || isCanceledRequestError(error)) {
@@ -373,7 +377,7 @@ export function useAdminCapabilities(): AdminCapabilities {
   const state: CapabilitiesState = identity && storeIdentity === identity ? rawState : { status: 'idle' }
   const capabilities = state.status === 'ready' ? state.capabilities : null
   const can = (permission: AdminPermission) => Boolean(capabilities?.permissions.includes(permission))
-  const feature = (name: GovernanceFeature) => Boolean(capabilities?.features[name])
+  const feature = (name: GovernanceFeature) => capabilities?.features[name] === true
   return {
     state,
     governed: capabilities !== null,
