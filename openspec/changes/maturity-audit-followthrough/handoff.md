@@ -36,3 +36,16 @@
 WebKit 曾在运行期插入两候选时先请求原图再请求小图。最终只在卡片初始化前计算一个 src；小图失败后再尝试一次原图，断点使用与正常布局相同的查询。靠近断点以实际 CSS 布局为准，不用 WebKit 容器设置的名义窗口宽度代替浏览器实际视口。
 
 Owner 随后批准先拆高影响动作，不改变实授。用合成岗位正常访问执行 67 项后端路由/鉴权合同测试；前端验证兼容旧合同、在可选扩展无效时不提高权限。无数据库权限迁移；没有改变 #484。
+
+## 2026-12-16 接管与修后自查
+
+主线程单写，pr485-review-fix，审查见 docs/reviews/2026-12-16-pr485.md。5c20acac 加回归时三套定向测试共 7 项失败（退出 1）。de1b5c6e 修复原单刷新、查单失败及重试、过期旧链接、异常权限扩展、非封面上传。回跳无法确定原单时进入本人历史，拒绝浏览器存储时用订单 UUID 作为同用户 completion 操作的稳定幂等键。原单查询仍按归属，未改服务端实授或记账。预检与隔离恢复的环境须分离，已在 runbook 说明。
+
+Node 22.23.1，隔离 PostgreSQL 16.15 monexus_test_r485，无网络。db:generate 和 db:migrate:deploy 退出 0。de1b5c6e 同代码树前端 124/124（jsdom 另有两条 XHR AggregateError 输出，无失败断言），后端 132/132，脚本 8/8。
+- `npm --prefix server test -- recharge-user-api.test.ts recharge-concurrency.test.ts recharge-events-credit.test.ts checkin-streak.test.ts support-merchant-conversations.test.ts admin-managed-capabilities.test.ts managedCapabilities.test.ts routesPolicy.test.ts store-cover-preview.test.ts health-endpoints.test.ts isolated-store-probe.test.ts` → 0
+- `npm test -- src/pages/RechargePage.test.tsx src/stores/adminCapabilityProjection.test.ts src/components/merchant/ProductImageUploader.test.tsx src/components/admin/PortableBackupPanel.test.tsx src/components/admin/AdminSettlementPanel.test.tsx src/components/admin/AdminConfigPanel.test.tsx src/pages/AdminPage.access.test.tsx src/pages/MerchantSupportPage.test.tsx src/components/checkin/CheckinCard.test.tsx src/components/ui/SafeImage.test.tsx` → 0
+- `npm run build` → 0
+- `node --test scripts/history-maintenance-plan.test.mjs scripts/release-rehearsal.test.mjs scripts/restore-check.test.mjs` → 0
+- `npm run check:architecture && npm run check:migrations` → 0
+
+未在本地重复全部 CI、真实 Redis、全量浏览器或生产验证。本轮只改前端及文档，后端构建留给 CI。git merge-tree 三参数只读对照提示和 #484 的 merchantMembers、App、MerchantSupportPage 及其测试，和 #481 的 SafeImage 需要协调。分支未合并，未验证组合行为。待独立复审。
