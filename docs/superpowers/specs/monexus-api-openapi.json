@@ -10594,6 +10594,11 @@
             "type": "string",
             "nullable": true
           },
+          "mobileCoverPreviewUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "可选的第一方 WebP 小图；只用于窄屏列表卡片。不替换商品的原图或详情图。"
+          },
           "stockMode": {
             "type": "string",
             "nullable": true

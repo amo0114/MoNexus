@@ -17,6 +17,8 @@ export interface StoredObject {
 
 export interface StorageAdapter {
   put(buffer: Buffer, opts: PutOptions): Promise<PutResult>
+  /** Canonical URL for existing public objects, without any I/O. */
+  publicUrlForKey?(key: string): string
   get(key: string): Promise<{ buffer: Buffer; mimeType: string } | null>
   list(): Promise<StoredObject[]>
   putAtKey(key: string, buffer: Buffer, mimeType: string): Promise<PutResult>

@@ -2205,11 +2205,29 @@ model StoredObject {
   supportAttachment SupportTicketAttachment?
   videoAssets ProductVideoAsset[] @relation("VideoObject")
   posterAssets ProductVideoAsset[] @relation("VideoPoster")
+  coverPreviews ProductCoverPreview[] @relation("OriginalCoverObject")
+  coverRenders  ProductCoverPreview[] @relation("RenderedCoverObject")
 
   @@unique([bucketRole, objectKey, providerRef])
   @@index([objectKey])
   @@index([providerConfigId])
   @@index([source, sourceId])
+}
+
+// Exact public URLs reported by our storage adapter, never supplied to fetch().
+// This is optional display data: the original remains the source of truth.
+model ProductCoverPreview {
+  originalUrl      String   @id @db.VarChar(2048)
+  previewUrl       String   @db.VarChar(2048)
+  originalObjectId Int
+  previewObjectId  Int
+  createdAt        DateTime @default(now())
+
+  originalObject StoredObject @relation("OriginalCoverObject", fields: [originalObjectId], references: [id], onDelete: Cascade)
+  previewObject  StoredObject @relation("RenderedCoverObject", fields: [previewObjectId], references: [id], onDelete: Cascade)
+
+  @@index([originalObjectId])
+  @@index([previewObjectId])
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

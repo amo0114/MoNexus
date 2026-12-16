@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import NavbarActions from './NavbarActions'
 import { useAppStore } from '../../stores/appStore'
 
-vi.mock('../AnnouncementCenter', () => ({ AnnouncementBellButton: () => null }))
+vi.mock('../AnnouncementBellButton', () => ({ AnnouncementBellButton: () => null }))
 vi.mock('../MobileNavDrawer', () => ({ default: () => null }))
 vi.mock('../ThemeToggle', () => ({ ThemeMenu: () => null }))
 

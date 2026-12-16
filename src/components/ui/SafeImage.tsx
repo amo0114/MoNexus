@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ImageOff } from 'lucide-react'
+import { MOBILE_MEDIA_QUERY } from '../../hooks/mobileViewport'
 import { useTheme } from '../../lib/ThemeProvider'
 import { resolveThemedPresetImageUrl } from '../../data/productPresets'
 
@@ -20,11 +21,16 @@ export default function SafeImage({
   src,
   alt,
   className = '',
+  mobileCoverPreviewUrl,
+  onError,
   ...rest
-}: React.ImgHTMLAttributes<HTMLImageElement>) {
+}: React.ImgHTMLAttributes<HTMLImageElement> & { mobileCoverPreviewUrl?: string }) {
   const { theme } = useTheme()
   const resolvedSrc = resolveThemedPresetImageUrl(src, theme)
   const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const [failedPreview, setFailedPreview] = useState<string | null>(null)
+  const candidate = safePreviewCandidate(mobileCoverPreviewUrl)
+  const preview = candidate && candidate !== failedPreview && candidate !== resolvedSrc ? candidate : null
   const error = resolvedSrc != null && failedSrc === resolvedSrc
 
   if (!resolvedSrc || error) {
@@ -40,13 +46,34 @@ export default function SafeImage({
     )
   }
 
-  return (
+  const image = (
     <img
+      key={preview || resolvedSrc}
       src={resolvedSrc}
       alt={alt}
       className={className}
-      onError={() => setFailedSrc(resolvedSrc)}
+      onError={(event) => {
+        if (preview && event.currentTarget.currentSrc === preview) setFailedPreview(preview)
+        else setFailedSrc(resolvedSrc)
+        onError?.(event)
+      }}
       {...rest}
     />
   )
+  // A browser selects a single source; an unneeded desktop original need
+  // not start downloading on mobile. If the preview 404s, mount the original.
+  return preview
+    ? <picture className="contents"><source media={MOBILE_MEDIA_QUERY} srcSet={preview} />{image}</picture>
+    : image
+}
+
+function safePreviewCandidate(value?: string) {
+  if (!value || /[\s,]/.test(value)) return null
+  try {
+    const url = new URL(value)
+    return (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !url.username && !url.password && !url.hash ? url.href : null
+  } catch {
+    return null
+  }
 }

@@ -134,7 +134,7 @@ export default function ProductImageUploader({
     const file = new File([blob], `product-${Date.now()}.jpg`, { type: blob.type || 'image/jpeg' })
     setUploading(true)
     try {
-      const result = await uploadImage(file)
+      const result = await uploadImage(file, { storeCover: true })
       return { url: result.url, key: result.key }
     } catch (err) {
       const msg =

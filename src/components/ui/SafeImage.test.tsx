@@ -53,6 +53,24 @@ describe('SafeImage themed preset cover resolution', () => {
     )
   })
 
+  it('uses the original if the optional phone preview fails, then falls back normally', () => {
+    const original = 'https://media.example.invalid/original.jpg'
+    const preview = 'https://media.example.invalid/preview.webp'
+    const { container } = render(<ThemeProvider>
+      <SafeImage src={original} mobileCoverPreviewUrl={preview} alt="带缩略图商品" />
+    </ThemeProvider>)
+    const image = screen.getByRole('img', { name: '带缩略图商品' })
+    expect(container.querySelector('picture source')).toHaveAttribute('srcset', preview)
+    expect(image).toHaveAttribute('src', original)
+    Object.defineProperty(image, 'currentSrc', { value: preview, configurable: true })
+    fireEvent.error(image)
+    expect(container.querySelector('picture source')).toBeNull()
+    const fallback = screen.getByRole('img', { name: '带缩略图商品' })
+    expect(fallback).toHaveAttribute('src', original)
+    fireEvent.error(fallback)
+    expect(screen.getByRole('img', { name: '带缩略图商品' }).tagName).toBe('DIV')
+  })
+
   it('leaves custom uploaded images untouched in dark theme and falls back cleanly on error', () => {
     localStorage.setItem('theme', 'dark')
     render(

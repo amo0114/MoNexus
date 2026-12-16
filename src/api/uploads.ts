@@ -27,7 +27,7 @@ export function validateImageFile(file: File): UploadError | null {
   return null
 }
 
-export async function uploadImage(file: File): Promise<UploadImageResult> {
+export async function uploadImage(file: File, options?: { storeCover?: boolean }): Promise<UploadImageResult> {
   const err = validateImageFile(file)
   if (err) throw err
 
@@ -35,6 +35,7 @@ export async function uploadImage(file: File): Promise<UploadImageResult> {
   formData.append('file', file)
 
   const { data } = await api.post<UploadImageResult>('/uploads/image', formData, {
+    ...(options?.storeCover && { params: { variant: 'store-cover-v1' } }),
     // axios sets the multipart boundary automatically when given FormData;
     // don't pre-set Content-Type or the boundary will be missing.
   })

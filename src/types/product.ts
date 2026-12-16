@@ -11,6 +11,8 @@ export interface ProductSummary {
   category?: { id: number; code: string; label: string } | null
   icon: string
   imageUrl: string
+  /** Optional first-party storefront preview; originals still back detail and desktop. */
+  mobileCoverPreviewUrl?: string
   price: number
   originalPrice?: number
   stock: number

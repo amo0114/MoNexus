@@ -205,6 +205,7 @@ export default function StoreProductCard({
       {/* 1st visual hierarchy — Hero cover showcase */}
       <ProductMediaFrame
         src={product.images?.[0] || product.imageUrl}
+        mobileCoverPreviewUrl={product.mobileCoverPreviewUrl}
         alt={product.name}
         frameClassName={`${compact ? 'h-28 md:h-36' : 'h-[156px] md:h-[214px]'} overflow-hidden`}
         className="shrink-0 border-b border-[color-mix(in_srgb,var(--color-border)_50%,transparent)]"
