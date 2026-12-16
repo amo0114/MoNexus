@@ -27,3 +27,22 @@
 | 本地 Chromium 限速冷启动 A/B（390×844 / DPR 3，1.6 Mbps / 150 ms，各三次） | 真实预设素材、模拟商品接口；首四图 196142 → 96106 字节（−51.0%），四图解码就绪中位数 8.709 → 7.818 s。不是生产或整页节省比例 |
 
 未验证物理 iPhone / Android、生产 CDN 以及商家图片缩略率。不改支付回跳、不合并、不部署。下一步：保留一个草稿 PR，核对 CI OK，再由独立审查者/Owner 决定。
+
+## 2026-12-16 接管与两轮自查
+
+主线程单写，worktree pr481-review-fix。审查范围 98da111d..ba0646ed，见 docs/reviews/2026-12-16-pr481.md。原 HEAD 的 16 项 CI 通过。以下为本轮新增验证，与上次交接的原始测试记录分开。
+
+- 第一轮复现游标过期后再次断网丢失目标、暖缓存误认下架商品、空列表缺少提示。另补齐缩略图漏登记检查。第二轮双内核发现连续过期仍反复请求，WebKit 还会多下载原图。修复提交 2b46598c。仅对手机暖缓存中的返回目标调用已有摘要接口，离线保留快照。恢复期间一次自动刷新再遇过期须手动重试。缩略候选失败后重新挂载原图。
+- 修复前首轮新增 Chromium 断言 3 项失败，第二轮双内核 4 项失败、2 项通过。定向修复后分别 8/8、6/6。最终扩展至 22 项时 20 项通过，两个 WebKit 用例在打开详情前被拉回列表顶部，退出 1。7def081d 仅调整测试，在筛选弹窗归还焦点后再滚动，保留全部返回定位断言。原两项用 WebKit 各重复三次均通过，退出 0。
+- Node 22.23.1 / npm 10.9.8。本地 Vite preview 127.0.0.1:5198，合成接口、实际预设资源。系统缺少 WebKit 运行库，改用临时目录的 WPE WebKit 26.4 和运行库，未改项目依赖。
+
+| 命令 | 结果与退出码 | 验证版本 |
+| --- | --- | --- |
+| `npm test -- src/pages/StorePage src/components/ui/SafeImage.test.tsx src/components/store/StoreProductCard` | 91/91，0 | 2b46598c 同代码树 |
+| `npm run build` | 0，Vite 提示部分包体积大 | 2b46598c 同代码树 |
+| `node_modules/.bin/eslint src/pages/StorePage.tsx src/components/ui/SafeImage.tsx src/components/ui/SafeImage.test.tsx` | 0 | 2b46598c 同代码树 |
+| `python3 scripts/export-store-preset-thumbnails.py --check` | 60/60，0。临时副本删一项可被拒绝 | 2b46598c 同代码树 |
+| `git diff --check ba0646ed..HEAD` | 0 | 7def081d |
+| `node_modules/.bin/playwright test -c /tmp/mnx-wpe481/config.cjs -g 'mobile restores the deep storefront anchor\|official mobile storefront cover'` | Chromium 11/11、WebKit 11/11，retries=0，退出 0 | 7def081d |
+
+复跑须用本地临时 Playwright 配置指向 e2e/mobile-chrome.spec.ts、上述 Vite preview 和两个浏览器，各 390×844 触摸视口。未重复全部项目测试，未测真机或生产 CDN。只读对照发现与 #485 的 SafeImage 存在内容冲突，未进行合并或组合验证。修复与自查同一人，结论 INCONCLUSIVE，P1 待独立审查者复核。推送后由 GitHub 对最新 HEAD 执行 CI。
