@@ -4,7 +4,7 @@ import { BarChart3, Coins, Home, Package, ShieldCheck, Store, Trophy, User } fro
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { FluidSegmentedControl, type FluidSegmentOption } from './ui/FluidSegmentedControl'
-import { hasMerchantCapability } from '../auth/merchantAccess'
+import { canReadMerchantOperations, hasMerchantCapability, isMerchantReadOnly } from '../auth/merchantAccess'
 import {
   isAdminRoute,
   isLeaderboardRoute,
@@ -106,8 +106,10 @@ export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
         label: '商家',
         icon: Store,
         active: isMerchantCenterRoute(pathname),
-        onSelect: () => navigate('/merchant'),
+        onSelect: () => navigate(isMerchantReadOnly(user) ? '/merchant/orders' : '/merchant'),
       },
+    )
+    if (canReadMerchantOperations(user)) tabs.push(
       {
         key: 'merchant-dashboard',
         label: '数据',

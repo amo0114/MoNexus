@@ -1,5 +1,5 @@
 import { accountStatus, isAccountBanned, legacyStatus } from '../accountGovernance/status.js'
-import { merchantContext } from '../merchantGovernance/lifecycle.js'
+import { selfMerchantApplicationAccess, selfMerchantCapabilities } from '../merchantGovernance/accessPolicy.js'
 import { PASSWORD_BCRYPT_ROUNDS } from './credentialPrimitives.js'
 import {
   buildAuthUser,
@@ -13,7 +13,7 @@ import { isPresetAvatarUrl } from './avatarPresets.js'
 import { MediaRefResolutionError, resolveLegacyPlatformImageUrl } from '../catalog/platformMedia.js'
 import { prisma } from '../../lib/prisma.js'
 import { badRequest, notFound, sessionRevoked, sessionChanged, unauthenticated } from '../../lib/httpError.js'
-import { getRefreshTokenMaxAgeMs } from '../../lib/systemConfig.js'
+import { getRefreshTokenMaxAgeMs, getSystemConfigValue } from '../../lib/systemConfig.js'
 import {
   hasActiveRefreshSessionSuccessor,
   hasExplicitRefreshSessionTermination,
@@ -437,23 +437,38 @@ export async function revokeRefreshToken(
 }
 
 export async function getUserProfile(userId: number) {
-  const [user, walletSummary, checkinDeductMaxBps] = await Promise.all([
+  const [user, walletSummary, checkinDeductMaxBps, effectiveAccountStatus, emailRule] = await Promise.all([
     prisma.user.findUnique({
       where: { id: userId },
-      include: { pointAccount: true, merchant: true },
+      include: {
+        pointAccount: true, merchant: true,
+        merchantStaffRoles: { where: { status: 'active' }, take: 1, select: { merchant: { select: { id: true, name: true } } } },
+      },
     }),
     getEffectiveWalletSummary(prisma, userId),
     resolveCheckinDeductCapBps(prisma),
+    accountStatus(userId),
+    getSystemConfigValue('emailVerificationRequiredForValue'),
   ])
   if (!user) throw notFound('用户不存在')
 
+  const merchantStatus = user.merchant?.status ?? null
+  const staff = user.merchantStaffRoles[0]?.merchant
+  const banned = effectiveAccountStatus === 'banned'
+  const merchantApplicationAccess = selfMerchantApplicationAccess({
+    role: user.role, banned, merchantStatus, activeStaff: Boolean(staff),
+    emailVerified: user.emailVerified != null, emailRequired: emailRule === 1,
+  })
   return {
     id: user.id,
     email: user.email,
     role: user.role,
-    status: legacyStatus(await accountStatus(userId)),
-    accountStatus: await accountStatus(userId),
-    ...await merchantContext(userId),
+    status: legacyStatus(effectiveAccountStatus),
+    accountStatus: effectiveAccountStatus,
+    merchantStatus,
+    merchantLifecycleVersion: user.merchant?.lifecycleVersion ?? null,
+    merchantCapabilities: selfMerchantCapabilities(merchantStatus, banned, user.role, merchantApplicationAccess),
+    merchantApplicationAccess,
     nickname: resolveUserNickname(user),
     avatarUrl: user.avatarUrl ?? null,
     points: walletSummary.balance,
@@ -475,10 +490,7 @@ export async function getUserProfile(userId: number) {
           commissionRate: user.merchant.commissionRate.toString(),
         }
       : null,
-    // Read directly rather than through the support module, which already depends on auth.
-    merchantStaff: await prisma.merchantStaff
-      .findFirst({ where: { userId, status: 'active' }, select: { merchant: { select: { id: true, name: true } } } })
-      .then((row) => (row ? { merchantId: row.merchant.id, merchantName: row.merchant.name } : null)),
+    merchantStaff: staff ? { merchantId: staff.id, merchantName: staff.name } : null,
   }
 }
 

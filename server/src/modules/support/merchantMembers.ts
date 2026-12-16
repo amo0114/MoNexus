@@ -4,7 +4,8 @@ import { Prisma, type SupportTicket } from '@prisma/client'
 import { conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
-import { merchantCapabilities } from '../merchantGovernance/lifecycle.js'
+import { isOperatingMerchant, merchantCapabilities } from '../merchantGovernance/accessPolicy.js'
+import { lockUserRefreshSessionMutations } from '../auth/sessionService.js'
 import type { SupportNotificationType } from '../notifications/dispatcher.js'
 import { notifySupport, type Tx } from './core.js'
 import { MAX_MERCHANT_STAFF, STAFF_INVITE_TTL_MS } from './schema.js'
@@ -25,26 +26,31 @@ export type MerchantMember = {
  * changes take effect immediately, nothing is cached in the JWT.
  */
 export async function resolveMerchantMember(userId: number): Promise<MerchantMember | null> {
-  const owned = await prisma.merchant.findUnique({ where: { userId }, select: { id: true, name: true, status: true, userId: true } })
-  const merchant = owned ?? (
-    await prisma.merchantStaff.findFirst({
+  const shopSelect = {
+    id: true, name: true, status: true, userId: true, user: { select: { role: true } },
+  } satisfies Prisma.MerchantSelect
+  const owned = await prisma.merchant.findUnique({ where: { userId }, select: shopSelect })
+  // Existing pending/rejected application rows are not operating shops.
+  // Do not let the application shadow a historical active staff relationship.
+  const staff = owned?.status === 'active' || owned?.status === 'suspended' ? null
+    : await prisma.merchantStaff.findFirst({
       where: { userId, status: 'active' },
-      select: { merchant: { select: { id: true, name: true, status: true, userId: true } } },
+      select: { merchant: { select: shopSelect } },
     })
-  )?.merchant
+  const merchant = staff?.merchant ?? owned
   if (!merchant) return null
   // The owner's ban suspends every member, as it does the owner's own shop.
   const banned = await isAccountBanned(merchant.userId)
-  const capabilities = merchantCapabilities(merchant.status, banned)
+  const capabilities = merchantCapabilities(merchant.status, banned, merchant.user.role)
   return {
     userId,
     merchantId: merchant.id,
     merchantName: merchant.name,
     ownerUserId: merchant.userId,
-    memberRole: owned ? 'owner' : 'staff',
+    memberRole: staff ? 'staff' : 'owner',
     canRead: capabilities.includes('history.read'),
     canWrite: capabilities.includes('orders.existing.write'),
-    canInviteStaff: Boolean(owned) && merchant.status === 'active' && !banned,
+    canInviteStaff: !staff && capabilities.includes('operations.read'),
   }
 }
 
@@ -55,7 +61,7 @@ export function requireMerchantMember(access: 'any' | 'read' | 'write' | 'owner'
       const member = await resolveMerchantMember(req.user!.userId)
       if (!member) throw forbidden('你不是任何店铺的成员')
       if (access !== 'any' && !member.canRead) throw forbidden('店铺当前不可处理订单会话')
-      if (access === 'write' && !member.canWrite) throw forbidden('店铺当前不可处理订单会话')
+      if ((access === 'write' || access === 'owner') && !member.canWrite) throw forbidden('店铺当前不可处理订单会话')
       if (access === 'owner' && member.memberRole !== 'owner') throw forbidden('只有店主可以管理客服')
       res.locals.merchantMember = member
       next()
@@ -108,10 +114,11 @@ const hashToken = (token: string) => createHash('sha256').update(token).digest('
 
 /** Governance locks this same row FOR UPDATE before changing the lifecycle. */
 async function activeInvitingShop(tx: Tx, merchantId: number) {
-  const [shop] = await tx.$queryRaw<Array<{ id: number; userId: number; name: string; status: string }>>`
-    SELECT "id", "userId", "name", "status" FROM "Merchant"
-    WHERE "id" = ${merchantId} FOR SHARE`
-  if (!shop || shop.status !== 'active' || await isAccountBanned(shop.userId, tx)) return null
+  const [shop] = await tx.$queryRaw<Array<{ id: number; userId: number; name: string; status: string; role: string }>>`
+    SELECT m."id", m."userId", m."name", m."status", u."role"
+    FROM "Merchant" m JOIN "User" u ON u."id" = m."userId"
+    WHERE m."id" = ${merchantId} FOR SHARE OF m`
+  if (!shop || !isOperatingMerchant(shop.role, shop.status) || await isAccountBanned(shop.userId, tx)) return null
   return shop
 }
 
@@ -166,14 +173,17 @@ export async function assignableMembers(member: MerchantMember) {
 }
 
 export async function acceptInvite(userId: number, token: string) {
-  const user = await prisma.user.findUniqueOrThrow({
-    where: { id: userId },
-    select: { role: true, emailVerified: true, merchant: { select: { id: true } } },
-  })
-  if (user.role === 'admin') throw conflict('管理员不能成为商家客服')
-  if (user.merchant) throw conflict('已开店的账号不能成为其他店铺的客服')
   try {
     return await prisma.$transaction(async (tx) => {
+      // Same user lock as merchant application/approval; acquire it before any shop lock.
+      await lockUserRefreshSessionMutations(tx, userId)
+      const user = await tx.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: { role: true, merchant: { select: { id: true } } },
+      })
+      if (user.role === 'admin') throw conflict('管理员不能成为商家客服')
+      if (user.merchant) throw conflict('已拥有商家记录的账号不能成为其他店铺的客服')
+      if (await isAccountBanned(userId, tx)) throw forbidden('账号已被封禁')
       const invite = await tx.merchantStaffInvite.findUnique({ where: { tokenHash: hashToken(token) }, select: { merchantId: true } })
       if (!invite) throw conflict('邀请链接无效或已失效')
       await lockMerchantStaff(tx, invite.merchantId)

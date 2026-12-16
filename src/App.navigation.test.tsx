@@ -77,10 +77,10 @@ const orders: OrderPage = {
   total: 12, counts: { all: 12, active: 0, delivered: 12, done: 0 }, page: 1, pageSize: 10,
 }
 
-function signIn() {
+function signIn(userProfile: AuthUser = user) {
   const sid = 'navigation-test-session'
-  const payload = btoa(JSON.stringify({ userId: user.id, sid, role: user.role, exp: 4102444800 })).replace(/=+$/, '')
-  useAuthStore.setState({ user, accessToken: `header.${payload}.sig`, sessionId: sid, isLoggedIn: true })
+  const payload = btoa(JSON.stringify({ userId: user.id, sid, role: userProfile.role, exp: 4102444800 })).replace(/=+$/, '')
+  useAuthStore.setState({ user: userProfile, accessToken: `header.${payload}.sig`, sessionId: sid, isLoggedIn: true })
 }
 
 describe('App browser navigation', () => {
@@ -122,6 +122,32 @@ describe('App browser navigation', () => {
     await act(async () => { releaseProductChunk() })
     expect(await screen.findByRole('heading', { name: '已加载商品' })).toBeInTheDocument()
     expect(screen.queryByRole('status', { name: '正在加载页面' })).not.toBeInTheDocument()
+  })
+
+  it('refreshes merchant access on focus after suspension in another session', async () => {
+    const merchant: AuthUser = { ...user, role: 'merchant', merchantStatus: 'active' }
+    signIn(merchant)
+    vi.mocked(api.get).mockResolvedValue({ data: merchant })
+    await act(async () => { render(<App />) })
+    vi.mocked(api.get).mockResolvedValue({ data: { ...merchant, merchantStatus: 'suspended' } })
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(useAuthStore.getState().user?.merchantStatus).toBe('suspended')
+  })
+
+  it('keeps the focused merchant profile when a previous active snapshot arrives late', async () => {
+    const merchant: AuthUser = { ...user, role: 'merchant', merchantStatus: 'active' }
+    signIn(merchant)
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    vi.mocked(api.get).mockImplementationOnce(async () => {
+      await pending
+      return { data: merchant }
+    }).mockResolvedValue({ data: { ...merchant, merchantStatus: 'suspended' } })
+    render(<App />)
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(useAuthStore.getState().user?.merchantStatus).toBe('suspended')
+    await act(async () => { release() })
+    expect(useAuthStore.getState().user?.merchantStatus).toBe('suspended')
   })
 
   it('writes /login to browser history once when logging out from a protected route', async () => {

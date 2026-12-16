@@ -1,6 +1,7 @@
 import type { Prisma, Merchant } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
-import { forbidden, notFound, badRequest } from '../../lib/httpError.js'
+import { getSystemConfigValue } from '../../lib/systemConfig.js'
+import { forbidden, notFound, badRequest, emailVerificationRequired } from '../../lib/httpError.js'
 import {
   lockUserRefreshSessionMutations,
   revokeAllUserRefreshTokens,
@@ -10,51 +11,42 @@ import { isAccountBanned } from '../accountGovernance/status.js'
 import { assertPermission } from '../adminAuthorization/service.js'
 import { governanceConflict, requestHash, writeGovernanceAudit } from '../governance/common.js'
 
-export function merchantCapabilities(status: string | null, banned = false) {
-  if (banned || !status) return [] as string[]
-  if (status === 'active')
-    return [
-      'application.read',
-      'history.read',
-      'catalog.write',
-      'inventory.write',
-      'orders.accept',
-      'orders.existing.write',
-      'marketing.write',
-    ]
-  if (status === 'suspended') return ['application.read', 'history.read', 'orders.existing.write']
-  return status === 'rejected'
-    ? ['application.read', 'application.resubmit', 'history.read']
-    : ['application.read', 'history.read']
-}
-export async function merchantContext(userId: number, db: Prisma.TransactionClient = prisma) {
-  const m = await db.merchant.findUnique({
-    where: { userId },
-    select: { status: true, lifecycleVersion: true },
-  })
-  return {
-    merchantStatus: m?.status ?? null,
-    merchantLifecycleVersion: m?.lifecycleVersion ?? null,
-    merchantCapabilities: merchantCapabilities(
-      m?.status ?? null,
-      await isAccountBanned(userId, db),
-    ),
-  }
-}
+import { ACTIVE_MERCHANT_STAFF_BLOCKER, merchantCapabilities, selfMerchantApplicationAccess, selfMerchantCapabilities } from './accessPolicy.js'
+
+const staffWhere = { status: 'active' } as const
+const applicantSelect = {
+  role: true,
+  emailVerified: true,
+  merchantStaffRoles: { where: staffWhere, take: 1, select: { id: true } },
+} satisfies Prisma.UserSelect
+
 export async function merchantApplication(
   userId: number,
   db: Prisma.TransactionClient = prisma,
   admin = false,
 ) {
-  const merchant = await db.merchant.findUnique({
-    where: { userId },
-    include: {
-      applications: { orderBy: { version: 'desc' }, take: 1 },
-      lifecycleEvents: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
-    },
+  const [m, account, banned, emailRequired] = await Promise.all([
+    db.merchant.findUnique({
+      where: { userId },
+      include: {
+        applications: { orderBy: { version: 'desc' }, take: 1 },
+        lifecycleEvents: { orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] },
+      },
+    }),
+    db.user.findUnique({ where: { id: userId }, select: applicantSelect }),
+    isAccountBanned(userId, db),
+    admin ? Promise.resolve(false) : getSystemConfigValue('emailVerificationRequiredForValue', db).then(v => v === 1),
+  ])
+  const role = account?.role ?? null
+  const activeStaff = Boolean(account?.merchantStaffRoles.length)
+  const access = selfMerchantApplicationAccess({
+    role, banned, activeStaff, merchantStatus: m?.status ?? null,
+    emailVerified: account?.emailVerified != null, emailRequired,
   })
-  const banned = await isAccountBanned(userId, db)
-  const m = merchant
+  const reviewBlocked = banned || role === 'admin' || !role
+  const reviewActions = reviewBlocked ? []
+    : m?.status === 'pending' ? (activeStaff ? ['reject'] : ['approve', 'reject'])
+      : m?.status === 'active' ? ['suspend'] : m?.status === 'suspended' ? ['restore'] : []
   return {
     merchantId: m?.id ?? null,
     status: m?.status ?? null,
@@ -62,25 +54,15 @@ export async function merchantApplication(
     applicationVersion: m?.currentApplicationVersion ?? 0,
     currentApplication: m?.applications[0] ?? null,
     history: m?.lifecycleEvents.map(({ requestKey, requestHash, evidenceRef, ...e }) => e) ?? [],
-    merchantCapabilities: merchantCapabilities(m?.status ?? null, banned),
-    allowedActions: banned
-      ? []
-      : admin
-        ? m?.status === 'pending'
-          ? ['approve', 'reject']
-          : m?.status === 'active'
-            ? ['suspend']
-            : m?.status === 'suspended'
-              ? ['restore']
-              : []
-        : !m
-          ? ['submit']
-          : m.status === 'rejected'
-            ? ['resubmit']
-            : [],
-    blockers: banned ? [{ code: 'ACCOUNT_BANNED', message: '账号被封禁' }] : [],
+    merchantCapabilities: admin ? merchantCapabilities(m?.status ?? null, banned, role)
+      : selfMerchantCapabilities(m?.status ?? null, banned, role, access),
+    allowedActions: admin ? reviewActions : access.allowedActions,
+    blockers: admin
+      ? (reviewBlocked ? access.blockers : m?.status === 'pending' && activeStaff ? [ACTIVE_MERCHANT_STAFF_BLOCKER] : [])
+      : access.blockers,
   }
 }
+
 async function adminApplication(
   userId: number,
   db: Prisma.TransactionClient,
@@ -120,11 +102,23 @@ export async function submitMerchantApplication(
 ) {
   return prisma.$transaction(async (tx) => {
     await lockUserRefreshSessionMutations(tx, userId)
-    const user = await tx.user.findUnique({ where: { id: userId }, select: { role: true } })
-    if (!user || user.role === 'admin' || (await isAccountBanned(userId, tx)))
-      throw forbidden('当前账号不能申请商家')
+    const [user, banned, emailRequired] = await Promise.all([
+      tx.user.findUnique({ where: { id: userId }, select: applicantSelect }),
+      isAccountBanned(userId, tx),
+      getSystemConfigValue('emailVerificationRequiredForValue', tx).then(v => v === 1),
+    ])
     let m = await tx.merchant.findUnique({ where: { userId } })
     if (m) await tx.$queryRaw`SELECT id FROM "Merchant" WHERE id=${m.id} FOR UPDATE`
+    const access = selfMerchantApplicationAccess({
+      role: user?.role ?? null, banned, merchantStatus: m?.status ?? null,
+      activeStaff: Boolean(user?.merchantStaffRoles.length),
+      emailVerified: user?.emailVerified != null, emailRequired,
+    })
+    const blocker = access.blockers[0]
+    if (blocker && access.allowedActions.length === 0) {
+      if (blocker.code === 'EMAIL_VERIFICATION_REQUIRED') throw emailVerificationRequired(blocker.message)
+      throw forbidden(blocker.message)
+    }
     const hash = requestHash({ userId, data, expectedLifecycleVersion })
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`merchant-event:${key}`}, 0))`
     const prior = await tx.merchantLifecycleEvent.findUnique({ where: { requestKey: key } })
@@ -239,11 +233,14 @@ export async function decideMerchant(
       throw governanceConflict('APPLICATION_VERSION_CHANGED', '申请资料已经变化')
     const user = await tx.user.findUniqueOrThrow({
       where: { id: m.userId },
-      select: { role: true },
+      select: applicantSelect,
     })
     if (user.role === 'admin') throw badRequest('不能通过商家审核改写管理员身份')
     if (['approve', 'restore'].includes(action) && (await isAccountBanned(m.userId, tx)))
       throw forbidden('封禁账号不能激活商家')
+    // A legacy pending application never silently moves an active employee to a new shop.
+    if (action === 'approve' && user.merchantStaffRoles.length > 0)
+      throw governanceConflict('STATE_CONFLICT', ACTIVE_MERCHANT_STAFF_BLOCKER.message)
     const nextStatus = {
       approve: 'active',
       reject: 'rejected',

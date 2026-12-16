@@ -42,6 +42,7 @@
     "application.read",
     "application.resubmit",
     "history.read",
+    "operations.read",
     "catalog.write",
     "inventory.write",
     "orders.accept",

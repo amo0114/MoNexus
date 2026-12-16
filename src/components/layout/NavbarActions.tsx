@@ -3,7 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
-import { hasMerchantCapability } from '../../auth/merchantAccess'
+import { hasMerchantCapability, isMerchantReadOnly, merchantApplicationEntry, merchantStatus } from '../../auth/merchantAccess'
 import { hasStreakDetails } from '../../api/checkin'
 import type { useCheckin } from '../../hooks/useCheckin'
 import { formatCapBpsPercent } from '../../lib/pointBuckets'
@@ -100,7 +100,7 @@ export default function NavbarActions({
           {user ? (
           <>
           {/* Merchant Portal entry — depends on user.role × merchant.status */}
-          {user.role === 'user' && !user.merchant && (
+          {merchantApplicationEntry(user) === 'start' && (
             <button
               type="button"
               className="hidden md:flex items-center gap-1.5 px-3 py-2 bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] text-[var(--color-primary)] rounded-full cursor-pointer hover:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)] transition-colors border border-[color-mix(in_srgb,var(--color-primary)_20%,transparent)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
@@ -111,7 +111,7 @@ export default function NavbarActions({
               <span className="hidden lg:inline font-bold text-xs">申请成为商家</span>
             </button>
           )}
-          {user?.role === 'user' && user.merchant?.status === 'pending' && (
+          {merchantApplicationEntry(user) === 'status' && merchantStatus(user) === 'pending' && (
             <div
               className="hidden md:flex items-center gap-1.5 px-3 py-2 bg-[color-mix(in_srgb,var(--color-text-muted)_10%,transparent)] text-[var(--color-text-muted)] rounded-full border border-[var(--color-border)]"
               title="商家申请审核中"
@@ -120,15 +120,15 @@ export default function NavbarActions({
               <span className="hidden lg:inline font-bold text-xs">商家申请审核中</span>
             </div>
           )}
-          {user?.role === 'user' && user.merchant?.status === 'rejected' && (
+          {merchantApplicationEntry(user) === 'status' && merchantStatus(user) === 'rejected' && (
             <button
               type="button"
               className="hidden md:flex items-center gap-1.5 px-3 py-2 bg-[color-mix(in_srgb,var(--color-text-muted)_10%,transparent)] text-[var(--color-text-muted)] rounded-full cursor-pointer hover:bg-[color-mix(in_srgb,var(--color-text-muted)_15%,transparent)] transition-colors border border-[var(--color-border)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
               onClick={() => navigate('/merchant/apply')}
-              title="申请被拒绝，可重新申请"
+              title="查看申请结果"
             >
               <XCircle className="w-4 h-4" />
-              <span className="hidden lg:inline font-bold text-xs">申请被拒，重试</span>
+              <span className="hidden lg:inline font-bold text-xs">查看申请结果</span>
             </button>
           )}
           {user?.role === 'user' && user.merchant?.status === 'suspended' && !hasMerchantCapability(user, 'history.read') && (
@@ -144,11 +144,11 @@ export default function NavbarActions({
             <button
               type="button"
               className="hidden md:flex items-center gap-1.5 px-3 py-2 bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] text-[var(--color-primary)] rounded-full cursor-pointer hover:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)] transition-colors border border-[color-mix(in_srgb,var(--color-primary)_20%,transparent)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
-              onClick={() => navigate('/merchant')}
-              title="商家后台"
+              onClick={() => navigate(isMerchantReadOnly(user) ? '/merchant/orders' : '/merchant')}
+              title={isMerchantReadOnly(user) ? '历史订单' : '商家后台'}
             >
               <Store className="w-4 h-4" />
-              <span className="hidden lg:inline font-bold text-xs">商家后台</span>
+              <span className="hidden lg:inline font-bold text-xs">{isMerchantReadOnly(user) ? '历史订单' : '商家后台'}</span>
             </button>
           )}
           {/* Admin Portal */}

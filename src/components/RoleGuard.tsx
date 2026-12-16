@@ -3,7 +3,7 @@ import { Ban, ShieldOff, Store } from 'lucide-react'
 import { useAuthStore } from '../stores/authStore'
 import { MerchantStatus, UserRole } from '../types/merchant'
 import type { MerchantCapability } from '../types/governance'
-import { hasMerchantCapability } from '../auth/merchantAccess'
+import { canReadMerchantOperations, hasMerchantCapability, merchantApplicationEntry } from '../auth/merchantAccess'
 import ForbiddenPage from './ui/ForbiddenPage'
 
 interface RoleGuardProps {
@@ -48,7 +48,9 @@ export default function RoleGuard({
   if (merchantCapability && Array.isArray(user.merchantCapabilities)) {
     const status = user.merchantStatus ?? user.merchant?.status ?? null
     const statusAllowed = !allowedMerchantStatuses || (status !== null && allowedMerchantStatuses.includes(status))
-    if (hasMerchantCapability(user, merchantCapability) && statusAllowed) return <>{children}</>
+    const permitted = merchantCapability === 'operations.read'
+      ? canReadMerchantOperations(user) : hasMerchantCapability(user, merchantCapability)
+    if (permitted && statusAllowed) return <>{children}</>
 
     if (user.accountStatus === 'banned') {
       return (
@@ -82,8 +84,9 @@ export default function RoleGuard({
       )
     }
 
-    const canCheckApplication = status === 'pending' || status === 'rejected'
-    const isNotMerchant = user.role !== 'merchant' && status === null
+    const entry = merchantApplicationEntry(user)
+    const canCheckApplication = entry === 'status' && (status === 'pending' || status === 'rejected')
+    const isNotMerchant = entry === 'start'
     return (
       <ForbiddenPage
         icon={Store}
@@ -107,7 +110,7 @@ export default function RoleGuard({
   }
 
   if (!allowedRoles.includes(user.role)) {
-    const wantsMerchant = allowedRoles.includes('merchant') && user.role === 'user'
+    const wantsMerchant = allowedRoles.includes('merchant') && merchantApplicationEntry(user) === 'start'
     return (
       <ForbiddenPage
         icon={wantsMerchant ? Store : ShieldOff}
@@ -137,18 +140,17 @@ export default function RoleGuard({
             : status === 'suspended'
               ? '你的商家账号已被停用'
               : '你还没有入驻成为商家'
+      const entry = merchantApplicationEntry(user)
       const primaryAction =
-        status === 'pending' || status === 'rejected' ? (
+        entry === 'status' && (status === 'pending' || status === 'rejected') ? (
           <Link to="/merchant/apply" className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6">
             查看入驻进度
           </Link>
-        ) : status === 'suspended' ? (
-          STORE_LINK
-        ) : (
+        ) : entry === 'start' ? (
           <Link to="/merchant/apply" className="btn-primary inline-flex min-h-[44px] items-center justify-center px-6">
             申请成为商家
           </Link>
-        )
+        ) : STORE_LINK
       return (
         <ForbiddenPage
           icon={Store}
@@ -156,7 +158,7 @@ export default function RoleGuard({
           title="需要商家权限"
           description={description}
           primaryAction={primaryAction}
-          secondaryAction={status === 'suspended' ? undefined : STORE_SECONDARY_LINK}
+          secondaryAction={primaryAction === STORE_LINK ? undefined : STORE_SECONDARY_LINK}
         />
       )
     }

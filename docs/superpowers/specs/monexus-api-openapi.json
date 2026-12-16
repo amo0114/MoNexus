@@ -436,6 +436,42 @@
                 "$ref": "#/components/schemas/AuthMerchantSummary"
               }
             ]
+          },
+          "merchantApplicationAccess": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Current account’s self-service merchant eligibility; present on the live /auth/me profile.",
+            "properties": {
+              "entry": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "status",
+                  "none"
+                ]
+              },
+              "allowedActions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "submit",
+                    "resubmit"
+                  ]
+                }
+              },
+              "blockers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GVBlocker"
+                }
+              }
+            },
+            "required": [
+              "entry",
+              "allowedActions",
+              "blockers"
+            ]
           }
         }
       },
@@ -6805,6 +6841,7 @@
                 "application.read",
                 "application.resubmit",
                 "history.read",
+                "operations.read",
                 "catalog.write",
                 "inventory.write",
                 "orders.accept",
@@ -6812,6 +6849,42 @@
                 "marketing.write"
               ]
             }
+          },
+          "merchantApplicationAccess": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Current account’s self-service merchant eligibility; present on the live /auth/me profile.",
+            "properties": {
+              "entry": {
+                "type": "string",
+                "enum": [
+                  "start",
+                  "status",
+                  "none"
+                ]
+              },
+              "allowedActions": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "submit",
+                    "resubmit"
+                  ]
+                }
+              },
+              "blockers": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GVBlocker"
+                }
+              }
+            },
+            "required": [
+              "entry",
+              "allowedActions",
+              "blockers"
+            ]
           }
         },
         "required": [
@@ -7272,6 +7345,7 @@
                 "application.read",
                 "application.resubmit",
                 "history.read",
+                "operations.read",
                 "catalog.write",
                 "inventory.write",
                 "orders.accept",
