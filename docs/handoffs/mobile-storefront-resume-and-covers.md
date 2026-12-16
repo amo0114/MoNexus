@@ -46,3 +46,13 @@
 | `node_modules/.bin/playwright test -c /tmp/mnx-wpe481/config.cjs -g 'mobile restores the deep storefront anchor\|official mobile storefront cover'` | Chromium 11/11、WebKit 11/11，retries=0，退出 0 | 7def081d |
 
 复跑须用本地临时 Playwright 配置指向 e2e/mobile-chrome.spec.ts、上述 Vite preview 和两个浏览器，各 390×844 触摸视口。未重复全部项目测试，未测真机或生产 CDN。只读对照发现与 #485 的 SafeImage 存在内容冲突，未进行合并或组合验证。修复与自查同一人，结论 INCONCLUSIVE，P1 待独立审查者复核。推送后由 GitHub 对最新 HEAD 执行 CI。
+
+## 第三轮 CI 复核
+
+01099f32 的架构检查失败在本地稳定复现，`npm run check:architecture` 退出 1。页面直接导入客户端触发 FE-02，属于第二轮修复引入的真实问题。ef249d96aae3a0ff4d7a6dea119daa897ab890e7 将单个缓存商品的摘要查询移入商城现有 src/api/storeFeed.ts，接口、参数与取消逻辑不变，未调整规则或 CI。针对该提交同一代码树，以下命令均退出 0。
+
+- `npm run test:architecture && npm run check:architecture && npm run check:migrations`，22 项架构规则、边界与 OpenAPI、迁移安全检查通过。
+- `node_modules/.bin/eslint src/api/storeFeed.ts src/pages/StorePage.tsx` 及 `git diff --check`。
+- `npm test -- src/pages/StorePage src/components/ui/SafeImage.test.tsx src/components/store/StoreProductCard`，91/91。
+- `npm run build && node_modules/.bin/playwright test -c /tmp/mnx-wpe481/config.cjs -g 'anchor after cached-'`，新构建结果在 Chromium、WebKit 分别验证下架和离线，共 4/4。第三轮未重复无关场景，未改服务端。
+- 最新 CI 待推送后核对，独立复审仍待完成。三轮审修已用完，遗留 P0/P1 由 Owner 决定后续处理。
