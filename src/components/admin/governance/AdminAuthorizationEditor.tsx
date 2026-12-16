@@ -3,6 +3,8 @@ import { Loader2 } from 'lucide-react'
 import { getAdminAuthorization, updateAdminAuthorization } from '../../../api/governance'
 import { notifyAdminCapabilitiesChanged } from '../../../stores/adminCapabilities'
 import { useAppStore } from '../../../stores/appStore'
+import { useAuthStore } from '../../../stores/authStore'
+import { getAuthSessionScopeKey } from '../../../auth/sessionContext'
 import type { AdminPermission, AdminTier, GVAuthorization } from '../../../types/governance'
 import { IntentKey, classifyGovernanceError, formatDateTime, type GovernanceFailure } from '../../../utils/governance'
 import { ConflictNotice, ForbiddenNotice, Notice } from './GovernanceKit'
@@ -17,8 +19,21 @@ const PERMISSION_GROUPS: Array<{ title: string; items: Array<[AdminPermission, s
   { title: '系统', items: [['settings.manage', '系统配置'], ['files.manage', '文件治理'], ['backups.manage', '备份恢复'], ['ai.manage', 'AI 设置'], ['admin.permissions.manage', '管理后台权限']] },
 ]
 
+const ALL_PERMISSIONS = PERMISSION_GROUPS.flatMap((group) => group.items.map(([permission]) => permission))
+const LABELS = new Map(PERMISSION_GROUPS.flatMap((group) => group.items))
+const HIGH_IMPACT = new Set<AdminPermission>([
+  'admin.permissions.manage', 'backups.manage', 'settlements.execute', 'settings.manage',
+  'points.adjust', 'payments.refunds.review', 'payments.disputes.resolve', 'exports.create',
+  'orders.delivery.read', 'orders.after_sales.execute', 'users.network.read',
+])
+
 /** super-only editor for another admin's tier and permission set. */
 export default function AdminAuthorizationEditor({ userId }: { userId: number }) {
+  const scope = useAuthStore(getAuthSessionScopeKey)
+  return <AuthorizationEditor key={JSON.stringify([scope, userId])} userId={userId} scope={scope} />
+}
+
+function AuthorizationEditor({ userId, scope }: { userId: number; scope: string | null }) {
   const showToast = useAppStore((s) => s.showToast)
   const [current, setCurrent] = useState<GVAuthorization | null>(null)
   const [tier, setTier] = useState<AdminTier>('operator')
@@ -29,7 +44,9 @@ export default function AdminAuthorizationEditor({ userId }: { userId: number })
   const [loadError, setLoadError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [failure, setFailure] = useState<GovernanceFailure | null>(null)
+  const [reviewed, setReviewed] = useState<string | null>(null)
   const intentKey = useRef(new IntentKey())
+  const active = useRef(false)
 
   const load = useCallback((signal?: AbortSignal) => {
     setLoading(true)
@@ -52,26 +69,41 @@ export default function AdminAuthorizationEditor({ userId }: { userId: number })
 
   useEffect(() => {
     const controller = new AbortController()
+    active.current = true
     load(controller.signal)
-    return () => controller.abort()
+    return () => {
+      active.current = false
+      controller.abort()
+    }
   }, [load])
 
   if (forbidden) return <ForbiddenNotice what="后台权限" />
   if (loading && !current) return <div className="flex items-center gap-2 text-xs text-[var(--color-text-muted)]"><Loader2 className="h-3.5 w-3.5 animate-spin" />读取中…</div>
   if (loadError || !current) return <Notice tone="danger" role="alert" title="读取后台权限失败">{loadError}</Notice>
 
-  const permissions = [...selected].sort()
-  const dirty = tier !== current.tier || permissions.join() !== [...current.permissions].sort().join()
+  const permissions = tier === 'super' ? [] : [...selected].sort()
+  const effective = tier === 'super' ? [...ALL_PERMISSIONS].sort() : permissions
+  const before = new Set(current.permissions)
+  const after = new Set(effective)
+  const added = effective.filter((permission) => !before.has(permission))
+  const removed = Array.from(before).filter((permission) => !after.has(permission)).sort()
+  const dirty = tier !== current.tier || added.length > 0 || removed.length > 0
+  const reviewKey = JSON.stringify([userId, current.version, tier, effective])
+  const previewed = reviewed === reviewKey
+  const highImpact = tier !== current.tier || [...added, ...removed].some((permission) => HIGH_IMPACT.has(permission))
+  const stillHere = () => active.current && getAuthSessionScopeKey(useAuthStore.getState()) === scope
 
   async function save() {
-    if (!current || !dirty || !reason.trim() || saving) return
+    if (!current || !dirty || !previewed || !reason.trim() || saving || !stillHere()) return
     const input = { tier, expectedVersion: current.version, permissions, reason: reason.trim() }
     const key = intentKey.current.for({ userId, ...input })
     setSaving(true)
     setFailure(null)
     try {
       const next = await updateAdminAuthorization(userId, input, key)
+      if (!stillHere()) return
       intentKey.current.reset()
+      setReviewed(null)
       setCurrent(next)
       setTier(next.tier)
       setSelected(new Set(next.permissions))
@@ -79,12 +111,14 @@ export default function AdminAuthorizationEditor({ userId }: { userId: number })
       notifyAdminCapabilitiesChanged()
       showToast('后台权限已更新')
     } catch (err) {
+      if (!stillHere()) return
+      setReviewed(null)
       const f = classifyGovernanceError(err, '保存后台权限失败')
       if (f.kind !== 'unconfirmed') intentKey.current.reset()
       setFailure(f)
       if (f.kind === 'conflict' || f.kind === 'unconfirmed') load()
     } finally {
-      setSaving(false)
+      if (stillHere()) setSaving(false)
     }
   }
 
@@ -137,13 +171,28 @@ export default function AdminAuthorizationEditor({ userId }: { userId: number })
           ))}
         </div>
       )}
+      {dirty && (
+        <section className="rounded-xl border border-[var(--color-border)] p-3 space-y-2 text-xs" aria-label="授权差异预演">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <p className="font-semibold">授权差异预演</p>
+            <button type="button" className="btn-secondary px-3 py-1.5" disabled={saving || previewed} onClick={() => setReviewed(reviewKey)}>
+              {previewed ? '已核对当前差异' : '核对后再保存'}
+            </button>
+          </div>
+          <p>新增：{added.map((p) => LABELS.get(p) ?? p).join('、') || '无'}</p>
+          <p>移除：{removed.map((p) => LABELS.get(p) ?? p).join('、') || '无'}</p>
+          {tier !== current.tier && <p>管理员级别将变更为{tier === 'super' ? '超级管理员（全部权限）' : '运营管理员（仅所选权限）'}。</p>}
+          {highImpact && <p className="text-[var(--color-warning)]">涉及高影响权限：系统配置同时承载支付配置和佣金；备份权限同时承载导出及恢复，尚未拆分。</p>}
+          <p className="text-[var(--color-text-muted)]">预演只显示草稿，不会保存或分配权限。</p>
+        </section>
+      )}
       <div>
         <label htmlFor="authorization-reason" className="mb-1.5 block text-xs font-semibold">变更理由 <span className="text-[var(--color-danger)]">*</span></label>
         <input id="authorization-reason" className="input py-2 text-sm" maxLength={1000} value={reason} disabled={saving} onChange={(e) => setReason(e.target.value)} placeholder="例如：调岗为客服，只保留用户与订单查看" />
       </div>
       <div className="flex items-center justify-between gap-3">
         <span className="text-[11px] text-[var(--color-text-muted)]">v{current.version} · 更新于 {formatDateTime(current.updatedAt)}</span>
-        <button type="button" className="btn-primary px-5 py-2" disabled={!dirty || !reason.trim() || saving} onClick={() => void save()}>
+        <button type="button" className="btn-primary px-5 py-2" disabled={!dirty || !previewed || !reason.trim() || saving} onClick={() => void save()}>
           {saving && <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />}保存权限
         </button>
       </div>

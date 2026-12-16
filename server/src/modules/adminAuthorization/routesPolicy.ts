@@ -33,7 +33,9 @@ export function permissionForAdminRoute(
   if (path === '/api/uploads/product-video') return 'videos.manage'
   if (!path.startsWith('/api/admin/')) return null
   const p = path.slice('/api/admin/'.length)
-  if (/^authorizations(\/|$)/.test(p)) return 'admin.permissions.manage'
+  if (/^authorizations(\/|$)/.test(p)) {
+    return (read || method === 'PUT') && /^authorizations\/\d+$/.test(p) ? 'admin.permissions.manage' : null
+  }
   if (/^users\/\d+\/(ban|unban|bans)(\/|$)/.test(p)) return 'users.ban'
   if (/^users\/\d+\/adjust$/.test(p)) return 'points.adjust'
   if (/^(point-logs|logs)(\/|$)/.test(p) || /^users\/\d+\/(point-sources|point-logs)(\/|$)/.test(p))
@@ -83,8 +85,13 @@ export function permissionForAdminRoute(
         : 'orders.resolve'
   if (/^(faka\/tasks|fulfillment)(\/|$)/.test(p)) return read ? 'orders.read' : 'orders.resolve'
   if (/^delivery-files(\/|$)/.test(p)) return read ? 'orders.delivery.read' : 'files.manage'
-  if (/^(settlements|settlement-batches|merchant-recovery-cases)(\/|$)/.test(p))
-    return read ? 'settlements.read' : 'settlements.execute'
+  if (/^(settlements|settlement-batches|merchant-recovery-cases)(\/|$)/.test(p)) {
+    if (read) return /^(?:settlements|settlement-batches(?:\/\d+)?|merchant-recovery-cases)$/.test(p) ? 'settlements.read' : null
+    // The existing preview is deliberately kept on the execute grant until
+    // the owner chooses who may see proposed wallet/settlement effects.
+    return method === 'POST' && /^(?:settlements\/(?:preview|batch-settle)|merchant-recovery-cases\/\d+\/actions)$/.test(p)
+      ? 'settlements.execute' : null
+  }
   if (/^announcements(\/|$)/.test(p)) return read ? 'announcements.read' : 'announcements.write'
   if (
     /^(promotions|campaigns|editorial|editorial-features|entitlements|merchant-entitlements|merchandising|placements|featured|promotion-campaigns|promotion-packages)(\/|$)/.test(
@@ -94,9 +101,16 @@ export function permissionForAdminRoute(
     return read ? 'marketing.read' : 'marketing.write'
   if (/^reviews(\/|$)/.test(p)) return read ? 'catalog.read' : 'catalog.write'
   if (/^support-tickets(\/|$)/.test(p)) return read ? 'support.read' : 'support.handle'
-  if (/^exports(\/|$)/.test(p)) return 'exports.create'
-  if (p === 'wallet-integrity/expire-checkin' && !read) return 'settings.manage'
-  if (/^wallet-integrity(\/|$)/.test(p)) return 'wallet.integrity.read'
+  if (/^exports(\/|$)/.test(p)) {
+    const known = read ? /^exports(?:\/[^/]+)?$/.test(p) : method === 'POST' && /^exports(?:\/[^/]+\/download)?$/.test(p)
+    return known ? 'exports.create' : null
+  }
+  if (/^wallet-integrity(\/|$)/.test(p)) {
+    if (read) return /^wallet-integrity\/(?:runs|issues)$/.test(p) ? 'wallet.integrity.read' : null
+    if (method !== 'POST') return null
+    if (p === 'wallet-integrity/expire-checkin') return 'settings.manage'
+    return /^wallet-integrity\/issues\/[^/]+\/recheck$/.test(p) ? 'wallet.integrity.read' : null
+  }
   if (/^portable-backups(\/|$)/.test(p)) {
     const known = read ? backupRead.test(p) : method === 'POST' && /^portable-backups\/(export|import)$/.test(p)
     return known ? 'backups.manage' : null
