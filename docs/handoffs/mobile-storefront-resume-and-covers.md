@@ -56,3 +56,18 @@
 - `npm test -- src/pages/StorePage src/components/ui/SafeImage.test.tsx src/components/store/StoreProductCard`，91/91。
 - `npm run build && node_modules/.bin/playwright test -c /tmp/mnx-wpe481/config.cjs -g 'anchor after cached-'`，新构建结果在 Chromium、WebKit 分别验证下架和离线，共 4/4。第三轮未重复无关场景，未改服务端。
 - 最新 CI 待推送后核对，独立复审仍待完成。三轮审修已用完，遗留 P0/P1 由 Owner 决定后续处理。
+
+## 集成 #484 和 #485 后的 develop
+
+本轮 Owner 已批准依次合入 develop、确认后删除三个远端分支，不涉及 master 或部署。#484 合并为 39e08465ac2764074ac0f23f10f75297a292b3d3，#485 合并为 d145e19cceb3592375609488815525f59547adaf，两项 PR 检查各 21 项通过。#485 在 76480f50 的集成回归中前端 188、后端 147 项通过；e3d94dc2 追加交接与隔离恢复说明，独立复核确认原单、管理员权益和运维说明相关问题已修复。
+
+#481 单写工作树 pr481-review-fix 从 fb468864 同步 d145e19c，合并代码提交 3da7fa25ed63820e9ead729c7dfa52334a60fd90。SafeImage 保留商家上传预览和官方预设的独立选择逻辑。两类候选同时出现时，精确白名单内的官方预设优先，失败时回到本主题原图。上传封面按手机断点选择预览，失败后回到上传原图。两条路径的原图失败后均回到占位。
+
+下列命令在 3da7fa25 同代码树退出 0，Node 22.23.1，npm 10.9.8。
+
+- `npm test -- src/pages/StorePage src/components/ui/SafeImage.test.tsx src/components/store/StoreProductCard src/components/ui/ProductMediaFrame src/components/merchant/ProductImageUploader.test.tsx`，100/100。
+- `npm run test:architecture && npm run check:architecture && npm run check:migrations && python3 scripts/export-store-preset-thumbnails.py --check && node_modules/.bin/eslint src/components/ui/SafeImage.tsx src/components/ui/SafeImage.test.tsx`，架构测试 22 项、API 边界、迁移、60/60 预设图片和定向 lint 通过。
+- `npm run build`，`git diff --check origin/develop..HEAD`。
+- `node_modules/.bin/playwright test -c /tmp/mnx-wpe481/integration.cjs -g 'mobile restores the deep storefront anchor|official mobile storefront cover|cover at [0-9]+px'`，34/34，无自动重试。临时配置在上文 Vite preview 与双内核环境额外纳入 e2e/store-cover-width.spec.ts，覆盖 390、767、768、820、1280 像素下的商家预览、详情、失败回退，另测双列官方预设请求顺序与深页续逛。全部 API 使用合成数据。
+
+未测真机或生产 CDN。相对 develop 无服务端改动，未重复本地后端测试。远端 CI 结果以本次推送后最新 HEAD 为准。
