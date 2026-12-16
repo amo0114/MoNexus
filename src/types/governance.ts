@@ -42,6 +42,20 @@ export type AdminPermission =
   | 'support.read'
   | 'support.handle'
 
+export type ManagedAdminCapability =
+  | 'settlements.preview'
+  | 'payments.providers.configure'
+  | 'backups.status.read'
+  | 'backups.archive.export'
+  | 'backups.restore'
+
+export interface ManagedAdminCapabilityProjection {
+  version: 1
+  mode: 'legacy-equivalent'
+  assignable: false
+  allowed: ManagedAdminCapability[]
+}
+
 export type MerchantCapability =
   | 'application.read'
   | 'application.resubmit'
@@ -66,6 +80,7 @@ export interface GVCapabilities {
   contractVersion: typeof GOVERNANCE_CONTRACT_VERSION
   optionalFulfillment?: { installed: boolean; mounted: boolean }
   permissions: AdminPermission[]
+  managedCapabilities?: ManagedAdminCapabilityProjection
   features: Record<GovernanceFeature, boolean>
   limits: { pageSize: number; exportRows: number; exportBytes: number; exportRetentionSeconds: number }
 }

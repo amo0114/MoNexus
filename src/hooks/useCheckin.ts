@@ -137,6 +137,10 @@ export function useCheckin(options: UseCheckinOptions = {}) {
   ) {
     const context = getAuthSessionContext(useAuthStore.getState())
     if (!context || snapshot.busy) return
+    if (snapshot.status?.canEarnRewards === false || useAuthStore.getState().user?.role === 'admin') {
+      showToast('平台管理员不参与签到奖励，历史记录仍可查看', 'info')
+      return
+    }
     const isCurrent = () => matchesAuthSessionContext(context, getAuthSessionContext(useAuthStore.getState()))
     setSnapshot({ busy: key })
     try {

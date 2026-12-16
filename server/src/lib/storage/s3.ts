@@ -101,9 +101,13 @@ export class S3StorageAdapter implements StorageAdapter {
     await this.client.send(new DeleteObjectCommand({ Bucket: this.cfg.bucket, Key: key }))
   }
 
-  private resultForKey(key: string): PutResult {
+  publicUrlForKey(key: string): string {
     const base = this.cfg.publicUrlBase ?? `${this.cfg.endpoint.replace(/\/$/, '')}/${this.cfg.bucket}`
-    return { key, url: `${base}/${key}` }
+    return `${base}/${key}`
+  }
+
+  private resultForKey(key: string): PutResult {
+    return { key, url: this.publicUrlForKey(key) }
   }
 }
 

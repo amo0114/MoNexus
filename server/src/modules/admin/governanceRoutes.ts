@@ -11,6 +11,7 @@ import {
   setAuthorization,
   PERMISSIONS,
 } from '../adminAuthorization/service.js'
+import { managedAdminCapabilityProjection } from '../adminAuthorization/managedCapabilities.js'
 import { getRefundReview, reviewRefund, reviewInput } from '../recharge/refundReview.js'
 import { merchantApplication, decideMerchant } from '../merchantGovernance/lifecycle.js'
 import { createBan, releaseBan } from '../accountGovernance/service.js'
@@ -59,12 +60,14 @@ const router = governanceAdminRoutes
 // This router is mounted only after the common admin + MFA + route-permission guards.
 router.get(
   '/capabilities',
+  (_request, response, next) => { response.set('Cache-Control', 'private, no-store'); next() },
   handler(async (r) => {
     const auth = (await authorization(r.user!.userId))!
     return {
       contractVersion: 'governance-v1',
       optionalFulfillment: optionalFulfillmentStatus(),
       permissions: auth.permissions,
+      managedCapabilities: managedAdminCapabilityProjection(auth.permissions),
       features: {
         refundReview: true,
         merchantLifecycle: true,

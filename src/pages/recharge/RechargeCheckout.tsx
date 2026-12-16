@@ -34,7 +34,7 @@ import {
 } from '../../domain/recharge/paymentRouting'
 import { paymentChannelLabel } from '../../domain/recharge/status'
 import { goToRedirect, submitFormPost } from '../../domain/recharge/paymentActions'
-import { isRechargeOrderId, newIdempotencyKey, rememberPendingOrder, rememberRechargeReturnTo } from './session'
+import { isRechargeOrderId, newIdempotencyKey, rememberPendingOrder, rememberRechargeReturnTo, rechargeResumeTarget } from './session'
 import { parseSafeProductReturnTo } from '../../utils/returnTo'
 
 const QUOTE_DEBOUNCE_MS = 400
@@ -64,7 +64,7 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
   const user = useAuthStore(s => s.user)
   const showToast = useAppStore(s => s.showToast)
   const [configs, setConfigs] = useState<RechargeConfig[]>([])
-  const [bootState, setBootState] = useState<'loading' | 'disabled' | 'error' | 'ready'>('loading')
+  const [bootState, setBootState] = useState<'loading' | 'disabled' | 'restricted' | 'error' | 'ready'>('loading')
   const [bootError, setBootError] = useState('')
   const [bootRetryKey, setBootRetryKey] = useState(0)
   const [currency, setCurrency] = useState('')
@@ -150,6 +150,11 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
           return
         }
         const first = await load(source?.currency ?? 'CNY')
+        if (cancelled) return
+        if (!first.ok && first.code === 'RECHARGE_ADMIN_NOT_ELIGIBLE') {
+          setBootState('restricted')
+          return
+        }
         const results = source || (first.ok && first.config.mode === 'admin_sandbox') ? [first]
           : [first, ...await Promise.all(RECHARGE_CURRENCIES.filter(code => code !== 'CNY').map(load))]
         if (cancelled) return
@@ -291,9 +296,11 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
       payRequest.current = { quoteId: purchaseQuote.quoteId, key: newIdempotencyKey() }
     }
     try {
-      const order = await createRechargeOrder(purchaseQuote.quoteId, payRequest.current.key)
-      if (!ownsCheckout()) return
       const target = parseSafeProductReturnTo(returnTo)
+      const order = target
+        ? await createRechargeOrder(purchaseQuote.quoteId, payRequest.current.key, rechargeResumeTarget(target))
+        : await createRechargeOrder(purchaseQuote.quoteId, payRequest.current.key)
+      if (!ownsCheckout()) return
       rememberRechargeReturnTo(order.orderId, target)
       const action = order.action
       if (action?.type === 'redirect') {
@@ -374,6 +381,15 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
           </div>
           <Skeleton className="h-12 w-full rounded-lg" />
         </div>
+      </div>
+    )
+  }
+
+  if (bootState === 'restricted') {
+    return (
+      <div className="card" data-testid="recharge-admin-restricted">
+        <EmptyState icon={Wallet} spotIcon="empty-wallet" title="管理账号不能新开充值"
+          description="已有订单仍可通过充值记录查询和结清。" />
       </div>
     )
   }

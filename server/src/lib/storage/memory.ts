@@ -31,7 +31,11 @@ export class MemoryStorageAdapter implements StorageAdapter {
     this.blobs.delete(key)
   }
 
+  publicUrlForKey(key: string): string {
+    return `${this.publicUrlBase}/uploads/${key}`
+  }
+
   private resultForKey(key: string): PutResult {
-    return { key, url: `${this.publicUrlBase}/uploads/${key}` }
+    return { key, url: this.publicUrlForKey(key) }
   }
 }

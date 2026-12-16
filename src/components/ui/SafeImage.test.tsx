@@ -1,10 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { ThemeProvider } from '../../lib/ThemeProvider'
 import SafeImage from './SafeImage'
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   localStorage.clear()
 })
 
@@ -51,6 +52,24 @@ describe('SafeImage themed preset cover resolution', () => {
       'src',
       '/assets/presets/blueprint-v1/preset_bp_ai_compute_dark.webp',
     )
+  })
+
+  it('uses the original if the optional phone preview fails, then falls back normally', () => {
+    const original = 'https://media.example.invalid/original.jpg'
+    const preview = 'https://media.example.invalid/preview.webp'
+    vi.spyOn(window, 'matchMedia').mockImplementation((media) => ({
+      matches: false, media, addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    }) as unknown as MediaQueryList)
+    render(<ThemeProvider>
+      <SafeImage src={original} mobileCoverPreviewUrl={preview} alt="带缩略图商品" />
+    </ThemeProvider>)
+    const image = screen.getByRole('img', { name: '带缩略图商品' })
+    expect(image).toHaveAttribute('src', preview)
+    fireEvent.error(image)
+    const fallback = screen.getByRole('img', { name: '带缩略图商品' })
+    expect(fallback).toHaveAttribute('src', original)
+    fireEvent.error(fallback)
+    expect(screen.getByRole('img', { name: '带缩略图商品' }).tagName).toBe('DIV')
   })
 
   it('leaves custom uploaded images untouched in dark theme and falls back cleanly on error', () => {

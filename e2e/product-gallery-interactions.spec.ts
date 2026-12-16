@@ -83,6 +83,9 @@ async function openGallery(
       await route.fulfill({ json: { registryVersion: 1, templates: [] } })
     } else if (path === apiPath('/legal/documents')) {
       await route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '页面不存在' } } })
+    } else if (path === apiPath('/traffic/events')) {
+      // Production-build QA can enable telemetry; this page never sends it off-fixture.
+      await route.fulfill({ status: 204 })
     } else if (path === apiPath('/announcements')) {
       await route.fulfill({ json: [] })
     } else if (path === apiPath('/notifications/unread-count')) {
@@ -140,6 +143,23 @@ async function openGallery(
   }))
   await page.goto('/product/4242')
   await expect(withVideo ? page.getByLabel('商品展示视频') : page.getByTestId('product-gallery-main')).toBeVisible({ timeout: 10_000 })
+}
+
+for (const width of [320, 390, 768, 1280]) {
+  test('gallery uses independent accessible fullscreen targets at ' + width + 'px', async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 })
+    await openGallery(page)
+    const stage = page.getByTestId('product-gallery-stage')
+    const zoom = page.getByRole('button', { name: '全屏查看图片', exact: true })
+    await expect(stage.locator('button, [role="button"]')).toHaveCount(0)
+    await expect(zoom).toBeVisible()
+    const bounds = await zoom.boundingBox()
+    expect(bounds?.width).toBeGreaterThanOrEqual(44)
+    expect(bounds?.height).toBeGreaterThanOrEqual(44)
+    await zoom.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByRole('dialog')).toBeVisible()
+  })
 }
 
 test('product gallery keeps the full image in a stable frame and supports buttons, keys, and desktop drag', async ({ page }) => {

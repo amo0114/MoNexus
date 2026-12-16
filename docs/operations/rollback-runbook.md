@@ -184,14 +184,12 @@ If a migration applied and the app is broken:
 Never restore over production as the first step. Rehearse in staging:
 
 ```bash
-RESTORE_TARGET_URL='<staging-restore-url>'
-BACKUP=monexus-backup-YYYYMMDDTHHMMSSZ.sql.gz.age
-BACKUP_AGE_IDENTITY_FILE=/secure/recovery/monexus-backup.agekey
-
+BACKUP=monexus-backup-YYYYMMDDTHHMMSSZ.sql.gz.age \
+BACKUP_AGE_IDENTITY_FILE=/secure/recovery/monexus-backup.agekey \
 MIN_USER_ROWS=1 MIN_POINT_LOG_ROWS=1 npm run backup:restore-check
 ```
 
-`scripts/restore-check.sh` drops and recreates the target `public` schema, restores the backup, and checks `User` plus `PointLog` row counts. After restore, point a staging backend at `RESTORE_TARGET_URL`, run health checks, and smoke login, redeem, merchant order handling, and admin views before considering any production database recovery.
+`scripts/restore-check.sh` creates a network-isolated PostgreSQL 16 fixture. It cannot target an existing database. It verifies row counts and core relationships; actual object recovery and business smoke on separate synthetic staging require the operator's approval. Review release compatibility before proposing any rollback.
 
 ## Forward Fix Policy
 

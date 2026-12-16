@@ -168,6 +168,14 @@ describe('正常商家资格与店铺工作身份', () => {
     expect((await api.get('/api/merchant-support/self').set(owner.headers).expect(200)).body).toMatchObject({ canWrite: true })
   })
 
+  it('店主失去商家角色后，已有邀请不能继续增加客服', async () => {
+    const owner = await shop(), candidate = await session('invite-after-role-change')
+    const invite = await api.post('/api/merchant-support/staff/invites').set(owner.headers).expect(201)
+    await prisma.user.update({ where: { id: owner.user.id }, data: { role: 'user' } })
+    await api.post('/api/merchant-support/join').set(candidate.headers).send({ token: invite.body.token }).expect(409)
+    expect(await prisma.merchantStaff.count({ where: { merchantId: owner.merchant.id } })).toBe(0)
+  })
+
   it('异常历史 user+active 组合安全降级为历史只读，不授予经营读写能力', async () => {
     const anomalous = await session('anomalous-user-active', 'user')
     const merchant = await prisma.merchant.create({ data: { userId: anomalous.user.id, name: '异常历史店', status: 'active' } })

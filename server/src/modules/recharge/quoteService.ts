@@ -6,7 +6,7 @@ import { config } from '../../config/index.js'
 import { listAvailableProviderNames } from '../payment/providers/registry.js'
 import type { AmountSource, PaymentProviderName } from './types.js'
 import { serializeAmountMinor } from './money.js'
-import { assertCurrencyEnabled, assertRechargeAcceptsNewOrders, assertRechargeNotRestricted, isAdminSandboxMode, assertAdminSandboxActor, assertAdminSandboxSelection } from './gates.js'
+import { assertCurrencyEnabled, assertRechargeAcceptsNewOrders, assertRechargeNotRestricted, isAdminSandboxMode, assertAdminSandboxActor, assertAdminSandboxSelection, assertNewRechargeActor } from './gates.js'
 import { assertAmountAllowed, effectiveAmountBounds, getActivePricePolicy, priceAmount, type ActivePricePolicy } from './policy.js'
 import { remainingLimits } from './limits.js'
 import { resolveLimitPeriods } from './periods.js'
@@ -26,6 +26,7 @@ const PROVIDER_PAYMENT_METHODS: Readonly<Record<PaymentProviderName, readonly st
 export async function getRechargeConfig(userId: number, currencyRaw: string, role: string) {
   assertRechargeAcceptsNewOrders()
   assertAdminSandboxActor(role)
+  await assertNewRechargeActor(userId)
   assertCurrencyEnabled(currencyRaw)
   const currency = currencyRaw
   const policy = await getActivePricePolicy(currency, isAdminSandboxMode())
@@ -121,6 +122,7 @@ export async function createQuote(userId: number, input: {
 }, role: string) {
   assertRechargeAcceptsNewOrders()
   assertAdminSandboxActor(role)
+  await assertNewRechargeActor(userId)
   assertAdminSandboxSelection(input)
   assertCurrencyEnabled(input.currency)
   await assertRechargeNotRestricted(userId)
@@ -151,28 +153,31 @@ export async function createQuote(userId: number, input: {
   })
   const priced = priceAmount(policy, input.amountMinor)
   const expiresAt = new Date(Date.now() + QUOTE_TTL_MS)
-  const quote = await prisma.rechargeQuote.create({
-    data: {
-      userId,
-      switchFromOrderId: input.switchFromOrderId,
-      pricePolicyId: policy.id,
-      provider: providerName,
-      paymentMethod: input.paymentMethod,
-      providerAccountKey: resolved.accountKey,
-      providerCredentialRevisionId: resolved.revisionId,
-      capabilityVersion: resolved.capabilities.capabilityVersion,
-      capabilityDigest: resolved.capabilities.capabilityDigest,
-      currency,
-      amountMinor: input.amountMinor,
-      effectiveMinAmountMinor: bounds.minAmountMinor,
-      effectiveMaxAmountMinor: bounds.maxAmountMinor,
-      basePoints: priced.basePoints,
-      bonusPoints: priced.bonusPoints,
-      totalPoints: priced.totalPoints,
-      amountSource: input.amountSource,
-      adminSandbox: isAdminSandboxMode(),
-      expiresAt,
-    },
+  const quote = await prisma.$transaction(async tx => {
+    await assertNewRechargeActor(userId, tx)
+    return tx.rechargeQuote.create({
+      data: {
+        userId,
+        switchFromOrderId: input.switchFromOrderId,
+        pricePolicyId: policy.id,
+        provider: providerName,
+        paymentMethod: input.paymentMethod,
+        providerAccountKey: resolved.accountKey,
+        providerCredentialRevisionId: resolved.revisionId,
+        capabilityVersion: resolved.capabilities.capabilityVersion,
+        capabilityDigest: resolved.capabilities.capabilityDigest,
+        currency,
+        amountMinor: input.amountMinor,
+        effectiveMinAmountMinor: bounds.minAmountMinor,
+        effectiveMaxAmountMinor: bounds.maxAmountMinor,
+        basePoints: priced.basePoints,
+        bonusPoints: priced.bonusPoints,
+        totalPoints: priced.totalPoints,
+        amountSource: input.amountSource,
+        adminSandbox: isAdminSandboxMode(),
+        expiresAt,
+      },
+    })
   })
   return serializeQuote(quote, policy)
 }

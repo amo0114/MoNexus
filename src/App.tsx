@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet, matchRoutes, useLocatio
 import { Suspense, useEffect, useRef } from 'react'
 import { useAuthStore } from './stores/authStore'
 import { useAppStore } from './stores/appStore'
+import { useCapabilitiesStore } from './stores/adminCapabilities'
 import { fetchMeWithRoleHealing } from './api/auth'
 import { subscribeToAuthSessionChanges } from './auth/sessionStorageSync'
 import {
@@ -80,45 +81,52 @@ function SessionShell() {
       logout()
       return
     }
+    let lastRefreshAt = 0
     let latest = 0
-    const refreshProfile = () => {
+    let inFlight = false
+    let disposed = false
+    function syncProfile(initial = false, merchantFocus = false) {
+      // A merchant may have been suspended since the last request started.
+      // Focus supersedes that request, even inside the normal refresh cooldown.
+      if (disposed || (!merchantFocus && (inFlight || (!initial && Date.now() - lastRefreshAt < 15_000)))) return
       const revision = ++latest
-      void fetchMeWithRoleHealing()
+      inFlight = true
+      lastRefreshAt = Date.now()
+      fetchMeWithRoleHealing()
         .then((profile) => {
-          if (revision === latest) setUser(profile, requestContext)
+          if (disposed || revision !== latest || !requestContext || !setUser(profile, requestContext)) return
+          if (!initial && profile.role === 'admin') {
+            const identity = requestContext.userId + ':' + requestContext.sessionId + ':' + requestContext.authEpoch
+            void useCapabilitiesStore.getState().revalidate(identity, { skipAuthRefresh: true })
+          }
         })
         .catch((err) => {
-          if (revision !== latest) return
+          if (disposed || revision !== latest || !requestContext || !matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) return
           if (isAuthRefreshUncertainError(err)) {
-            if (matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) {
-              notifyAuthRefreshUncertain(
-                {
-                  userId: requestContext.userId,
-                  sessionId: requestContext.sessionId,
-                },
-                err.attemptId,
-              )
-            }
+            notifyAuthRefreshUncertain(
+              { userId: requestContext.userId, sessionId: requestContext.sessionId },
+              err.attemptId,
+            )
             return
           }
-          // role-skew healing failed (refresh rejected) — only logout on hard auth errors.
-          // Transient network failures should not boot the user.
-          if (
-            err?.response?.status === 401
-            && matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
-          ) {
-            logout(requestContext)
-          }
+          // Weak network/transient failures never discard the session.
+          if (err?.response?.status === 401) logout(requestContext)
         })
+        .finally(() => { if (revision === latest) inFlight = false })
     }
-    const onFocus = () => {
-      if (useAuthStore.getState().user?.role === 'merchant') refreshProfile()
+    function onVisible(event: Event) {
+      if (document.visibilityState !== 'visible') return
+      syncProfile(false, event.type === 'focus' && useAuthStore.getState().user?.role === 'merchant')
     }
-    refreshProfile()
-    window.addEventListener('focus', onFocus)
+    syncProfile(true)
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    window.addEventListener('online', onVisible)
     return () => {
-      latest++
-      window.removeEventListener('focus', onFocus)
+      disposed = true
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+      window.removeEventListener('online', onVisible)
     }
   }, [isLoggedIn, authEpoch, userId, setUser, logout])
 

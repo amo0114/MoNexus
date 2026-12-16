@@ -44,6 +44,8 @@ const CHECKIN_BUCKET_MIGRATIONS = [
   '20261214180100_point_lot_user_bucket_expiry_idx',
   '20261214180200_point_lot_checkin_expiry_scan_idx',
 ] as const
+// The optional navigation table references RechargeOrder from the foundation.
+const ORDER_RESUME_MIGRATION = '20261216065000_recharge_order_resume'
 const NEW_MIGRATIONS = [
   FOUNDATION_MIGRATION,
   ADMIN_SANDBOX_MIGRATION,
@@ -57,6 +59,7 @@ const NEW_MIGRATIONS = [
   ...RUNTIME_MIGRATIONS,
   ...BAN_APPEAL_MIGRATIONS,
   ...CHECKIN_BUCKET_MIGRATIONS,
+  ORDER_RESUME_MIGRATION,
 ] as const
 const SERVER_ROOT = path.resolve(__dirname, '../..')
 const created: string[] = []
@@ -131,6 +134,7 @@ describe('recharge foundation migration replay', () => {
     expect(result.stdout + result.stderr).toMatch(new RegExp(RECOVERY_POINT_LOGS_MIGRATION))
     expect(result.stdout + result.stderr).toMatch(new RegExp(RECOVERY_CREDIT_INDEX_MIGRATION))
     expect(result.stdout + result.stderr).toMatch(new RegExp(GOVERNANCE_MIGRATION))
+    expect(result.stdout).toContain(ORDER_RESUME_MIGRATION)
 
     const client = new Client({ connectionString: dbUrl(EMPTY_DB) })
     await client.connect()
@@ -168,11 +172,12 @@ describe('recharge foundation migration replay', () => {
     expect(historical.stdout + historical.stderr).not.toMatch(new RegExp(RECOVERY_CREDIT_INDEX_MIGRATION))
     expect(historical.stdout + historical.stderr).not.toMatch(new RegExp(WALLET_FINANCE_MIGRATION))
     expect(historical.stdout + historical.stderr).not.toMatch(new RegExp(GOVERNANCE_MIGRATION))
+    expect(historical.stdout).not.toContain(ORDER_RESUME_MIGRATION)
 
     const clientBefore = new Client({ connectionString: dbUrl(UPGRADE_DB) })
     await clientBefore.connect()
     const before = await clientBefore.query(
-      `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'RechargeOrder'`,
+      `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('RechargeOrder', 'RechargeOrderResume')`,
     )
     expect(before.rowCount).toBe(0)
     await clientBefore.end()
@@ -189,6 +194,7 @@ describe('recharge foundation migration replay', () => {
     expect(upgraded.stdout + upgraded.stderr).toMatch(new RegExp(RECOVERY_CREDIT_INDEX_MIGRATION))
     expect(upgraded.stdout + upgraded.stderr).toMatch(new RegExp(WALLET_FINANCE_MIGRATION))
     expect(upgraded.stdout + upgraded.stderr).toMatch(new RegExp(GOVERNANCE_MIGRATION))
+    expect(upgraded.stdout).toContain(ORDER_RESUME_MIGRATION)
     for (const migration of CHECKIN_BUCKET_MIGRATIONS) {
       expect(upgraded.stdout + upgraded.stderr).toMatch(new RegExp(migration))
     }
@@ -196,7 +202,7 @@ describe('recharge foundation migration replay', () => {
     const client = new Client({ connectionString: dbUrl(UPGRADE_DB) })
     await client.connect()
     const after = await client.query(
-      `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'PaymentEvent'`,
+      `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('PaymentEvent', 'RechargeOrderResume') ORDER BY tablename`,
     )
     const check = await client.query(
       `SELECT conname FROM pg_constraint WHERE conname = 'point_account_hard_cap_2000000000'`,
@@ -214,7 +220,7 @@ describe('recharge foundation migration replay', () => {
        WHERE table_name = 'ReconciliationItem' AND column_name = 'quotedAmountMinor'`,
     )
     await client.end()
-    expect(after.rowCount).toBe(1)
+    expect(after.rows).toEqual([{ tablename: 'PaymentEvent' }, { tablename: 'RechargeOrderResume' }])
     expect(check.rowCount).toBe(1)
     expect(expectedAmount.rowCount).toBe(1)
     expect(expectedCol.rows[0]?.is_nullable).toBe('NO')
@@ -226,7 +232,7 @@ describe('recharge foundation migration replay', () => {
   it('upgrades populated pre-runtime tables without rewriting legacy accounts, tasks or links', async () => {
     const name = 'monexus_test_runtime_upgrade'
     await recreateDatabase(name)
-    const historical = migrateDeploy(dbUrl(name), copyPrisma(RUNTIME_MIGRATIONS))
+    const historical = migrateDeploy(dbUrl(name), copyPrisma([...RUNTIME_MIGRATIONS, ORDER_RESUME_MIGRATION]))
     expect(historical.status, historical.stdout + historical.stderr).toBe(0)
     const db = new PrismaClient({ datasourceUrl: dbUrl(name) })
     const client = new Client({ connectionString: dbUrl(name) })
@@ -278,10 +284,16 @@ describe('recharge foundation migration replay', () => {
       await db.reconciliationRun.create({ data: { provider: common.provider, providerAccountKey: common.providerAccountKey,
         environment: 'sandbox', scopeType: 'manual', scopeKey: 'legacy-run', status: 'pending' }, select: { id: true } })
       const before = await snapshot()
+      const resumeBefore = await client.query(
+        `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename = 'RechargeOrderResume'`,
+      )
+      expect(resumeBefore.rowCount).toBe(0)
       const upgraded = migrateDeploy(dbUrl(name), copyPrisma())
       expect(upgraded.status, upgraded.stdout + upgraded.stderr).toBe(0)
       for (const migration of RUNTIME_MIGRATIONS) expect(upgraded.stdout).toContain(migration)
+      expect(upgraded.stdout).toContain(ORDER_RESUME_MIGRATION)
       expect(await snapshot()).toEqual(before)
+      expect(await db.rechargeOrderResume.count()).toBe(0)
       expect(await db.rechargeQuote.findUniqueOrThrow({ where: { id: quote.id }, select: { switchFromOrderId: true } }))
         .toEqual({ switchFromOrderId: null })
       expect(await db.paymentAttempt.findUniqueOrThrow({ where: { id: attempt.id }, select: { terminalEvidence: true } }))

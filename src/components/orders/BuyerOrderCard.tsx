@@ -55,7 +55,7 @@ export default function BuyerOrderCard({
           </span>
           {expired && (
             <span
-              className="text-xs font-bold text-[var(--color-danger)] bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] px-1.5 py-0.5 rounded border border-[color-mix(in_srgb,var(--color-danger)_30%,transparent)]"
+              className="text-xs font-bold text-[var(--color-danger-text)] bg-[var(--color-danger-bg)] px-1.5 py-0.5 rounded border border-[var(--color-danger-border)]"
               data-testid={`order-expired-tag-${order.id}`}
             >
               已过期

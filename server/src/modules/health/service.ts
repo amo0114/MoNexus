@@ -44,25 +44,26 @@ async function pingDatabase() {
 
 export async function checkReadiness(): Promise<ReadinessResult> {
   const checks: ReadinessResult['checks'] = { database: 'fail', config: 'fail', redis: 'disabled', notificationRealtime: 'disabled' }
-  let error: string | undefined
+  const problems: string[] = []
 
   try {
     if (config.jwtSecret && config.databaseUrl) {
       checks.config = 'ok'
     }
-  } catch (e) {
-    error = `config: ${(e as Error).message}`
+  } catch {
+    // Detailed exceptions are not part of a public health response.
   }
 
   try {
     await pingDatabase()
     checks.database = 'ok'
-  } catch (e) {
-    error = `${error ? `${error}; ` : ''}database: ${(e as Error).message}`
+  } catch {
+    problems.push('database_unavailable')
   }
+  if (checks.config === 'fail') problems.push('config_unavailable')
   checks.redis = await pingRedis()
-  if (checks.redis === 'degraded' && config.redisRequired) {
-    error = `${error ? `${error}; ` : ''}redis: degraded`
+  if (config.redisRequired && checks.redis !== 'ok') {
+    problems.push('redis_unavailable')
   }
 
   // SPEC-NOTIFY-RT-001 (spec 8.3): realtime listener state is observable; only
@@ -85,6 +86,6 @@ export async function checkReadiness(): Promise<ReadinessResult> {
     status: allOk ? 'ready' : 'unready',
     checks,
     timestamp: new Date().toISOString(),
-    ...(error ? { error } : {}),
+    ...(problems.length > 0 ? { error: problems.join(',') } : {}),
   }
 }

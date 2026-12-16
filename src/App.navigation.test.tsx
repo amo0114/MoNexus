@@ -134,6 +134,22 @@ describe('App browser navigation', () => {
     expect(useAuthStore.getState().user?.merchantStatus).toBe('suspended')
   })
 
+  it('keeps the focused merchant profile when a previous active snapshot arrives late', async () => {
+    const merchant: AuthUser = { ...user, role: 'merchant', merchantStatus: 'active' }
+    signIn(merchant)
+    let release!: () => void
+    const pending = new Promise<void>((resolve) => { release = resolve })
+    vi.mocked(api.get).mockImplementationOnce(async () => {
+      await pending
+      return { data: merchant }
+    }).mockResolvedValue({ data: { ...merchant, merchantStatus: 'suspended' } })
+    render(<App />)
+    await act(async () => { window.dispatchEvent(new Event('focus')) })
+    expect(useAuthStore.getState().user?.merchantStatus).toBe('suspended')
+    await act(async () => { release() })
+    expect(useAuthStore.getState().user?.merchantStatus).toBe('suspended')
+  })
+
   it('writes /login to browser history once when logging out from a protected route', async () => {
     signIn()
     window.history.replaceState(null, '', '/orders')

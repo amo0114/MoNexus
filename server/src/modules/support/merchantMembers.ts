@@ -4,7 +4,7 @@ import { Prisma, type SupportTicket } from '@prisma/client'
 import { conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
-import { merchantCapabilities } from '../merchantGovernance/accessPolicy.js'
+import { isOperatingMerchant, merchantCapabilities } from '../merchantGovernance/accessPolicy.js'
 import { lockUserRefreshSessionMutations } from '../auth/sessionService.js'
 import type { SupportNotificationType } from '../notifications/dispatcher.js'
 import { notifySupport, type Tx } from './core.js'
@@ -18,6 +18,7 @@ export type MerchantMember = {
   memberRole: 'owner' | 'staff'
   canRead: boolean
   canWrite: boolean
+  canInviteStaff: boolean
 }
 
 /**
@@ -39,7 +40,8 @@ export async function resolveMerchantMember(userId: number): Promise<MerchantMem
   const merchant = staff?.merchant ?? owned
   if (!merchant) return null
   // The owner's ban suspends every member, as it does the owner's own shop.
-  const capabilities = merchantCapabilities(merchant.status, await isAccountBanned(merchant.userId), merchant.user.role)
+  const banned = await isAccountBanned(merchant.userId)
+  const capabilities = merchantCapabilities(merchant.status, banned, merchant.user.role)
   return {
     userId,
     merchantId: merchant.id,
@@ -48,6 +50,7 @@ export async function resolveMerchantMember(userId: number): Promise<MerchantMem
     memberRole: staff ? 'staff' : 'owner',
     canRead: capabilities.includes('history.read'),
     canWrite: capabilities.includes('orders.existing.write'),
+    canInviteStaff: !staff && capabilities.includes('operations.read'),
   }
 }
 
@@ -101,21 +104,35 @@ export async function notifyMerchantSide(
   }
 }
 
-// Every staff mutation of one shop runs under this lock; the Merchant row is
-// deliberately not locked so order flows (Order → Merchant FOR SHARE) never wait on it.
+// Serialize staffing capacity and membership mutations. Create/accept also use a
+// shared Merchant row lock, compatible with existing orders' shared locks.
 async function lockMerchantStaff(tx: Tx, merchantId: number) {
   await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`merchant-staff:${merchantId}`}, 0))`
 }
 
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
+/** Governance locks this same row FOR UPDATE before changing the lifecycle. */
+async function activeInvitingShop(tx: Tx, merchantId: number) {
+  const [shop] = await tx.$queryRaw<Array<{ id: number; userId: number; name: string; status: string; role: string }>>`
+    SELECT m."id", m."userId", m."name", m."status", u."role"
+    FROM "Merchant" m JOIN "User" u ON u."id" = m."userId"
+    WHERE m."id" = ${merchantId} FOR SHARE OF m`
+  if (!shop || !isOperatingMerchant(shop.role, shop.status) || await isAccountBanned(shop.userId, tx)) return null
+  return shop
+}
+
 export async function createInvite(member: MerchantMember) {
-  const token = randomBytes(32).toString('hex')
-  const expiresAt = new Date(Date.now() + STAFF_INVITE_TTL_MS)
-  const invite = await prisma.merchantStaffInvite.create({
-    data: { merchantId: member.merchantId, tokenHash: hashToken(token), createdByUserId: member.userId, expiresAt },
+  return prisma.$transaction(async (tx) => {
+    const shop = await activeInvitingShop(tx, member.merchantId)
+    if (!shop || shop.userId !== member.userId) throw forbidden('店铺当前不能邀请客服，恢复营业后请重新发送')
+    const token = randomBytes(32).toString('hex')
+    const expiresAt = new Date(Date.now() + STAFF_INVITE_TTL_MS)
+    const invite = await tx.merchantStaffInvite.create({
+      data: { merchantId: shop.id, tokenHash: hashToken(token), createdByUserId: member.userId, expiresAt },
+    })
+    return { id: invite.id, token, expiresAt }
   })
-  return { id: invite.id, token, expiresAt }
 }
 
 export async function revokeInvite(member: MerchantMember, inviteId: number) {
@@ -140,7 +157,7 @@ export async function listStaff(member: MerchantMember) {
       orderBy: { id: 'desc' },
     }),
   ])
-  return { staff, invites, limit: MAX_MERCHANT_STAFF }
+  return { staff, invites, limit: MAX_MERCHANT_STAFF, canInviteStaff: member.canInviteStaff }
 }
 
 /** Members the conversation can be assigned to; staff only see nicknames of their colleagues. */
@@ -170,10 +187,12 @@ export async function acceptInvite(userId: number, token: string) {
       const invite = await tx.merchantStaffInvite.findUnique({ where: { tokenHash: hashToken(token) }, select: { merchantId: true } })
       if (!invite) throw conflict('邀请链接无效或已失效')
       await lockMerchantStaff(tx, invite.merchantId)
+      const merchant = await activeInvitingShop(tx, invite.merchantId)
+      if (!merchant) throw conflict('邀请链接无效或已失效，请联系店主重新发送')
       // Atomic claim: an expired, revoked or already-used invite never matches.
       const claimed = await tx.$queryRaw<Array<{ id: number }>>`
-        UPDATE "MerchantStaffInvite" SET "usedAt" = now(), "usedByUserId" = ${userId}
-        WHERE "tokenHash" = ${hashToken(token)} AND "usedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > now()
+        UPDATE "MerchantStaffInvite" SET "usedAt" = (clock_timestamp() AT TIME ZONE 'UTC'), "usedByUserId" = ${userId}
+        WHERE "tokenHash" = ${hashToken(token)} AND "usedAt" IS NULL AND "revokedAt" IS NULL AND "expiresAt" > (clock_timestamp() AT TIME ZONE 'UTC')
         RETURNING "id"`
       if (claimed.length === 0) throw conflict('邀请链接无效或已失效')
       if (await tx.merchantStaff.findFirst({ where: { userId, status: 'active' }, select: { id: true } }))
@@ -182,7 +201,6 @@ export async function acceptInvite(userId: number, token: string) {
       if (count >= MAX_MERCHANT_STAFF) throw conflict(`每家店铺最多 ${MAX_MERCHANT_STAFF} 名客服`)
       const invitedBy = await tx.merchantStaffInvite.findUniqueOrThrow({ where: { id: claimed[0].id }, select: { createdByUserId: true } })
       await tx.merchantStaff.create({ data: { merchantId: invite.merchantId, userId, invitedByUserId: invitedBy.createdByUserId } })
-      const merchant = await tx.merchant.findUniqueOrThrow({ where: { id: invite.merchantId }, select: { id: true, name: true } })
       return { merchantId: merchant.id, merchantName: merchant.name }
     })
   } catch (err) {

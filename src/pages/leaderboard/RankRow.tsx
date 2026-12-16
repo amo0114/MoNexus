@@ -80,8 +80,8 @@ export default function RankRow({
       </span>
       <UserAvatar url={entry.avatarUrl} name={entry.displayName} size={40} className="text-base" />
       <span
-        className={`min-w-0 truncate text-sm flex-1 sm:flex-none sm:w-36 lg:w-48 ${
-          entry.isMe ? 'font-bold text-[var(--color-primary)]' : 'font-medium text-[var(--color-text)]'
+        className={`min-w-0 truncate text-sm text-[var(--color-text)] flex-1 sm:flex-none sm:w-36 lg:w-48 ${
+          entry.isMe ? 'font-bold' : 'font-medium'
         }`}
         title={entry.displayName}
       >

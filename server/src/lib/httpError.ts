@@ -15,6 +15,7 @@ export type ErrorCode =
   | 'FIELD_NOT_WRITABLE'
   | 'UNAUTHENTICATED'
   | 'FORBIDDEN'
+  | 'RECHARGE_ADMIN_NOT_ELIGIBLE'
   | 'NOT_FOUND'
   | 'CONFLICT'
   // 下单价格确认失败：前端携带的 expectedPrice 与服务端当前价不一致，

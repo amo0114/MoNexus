@@ -1,6 +1,6 @@
-# 后台标签与动作权限（契约 1.1.0）
+# 后台标签与动作权限（导航修订 1.2.0）
 
-机器可读来源：[admin-navigation.json](admin-navigation.json)。当前后端动作词表见 permissions.json，真实授权取 GET /api/admin/capabilities.permissions。entryAllOf 全部满足才进入标签；actions 是相应子区/动作的额外检查，不能推导出其他权限。所有请求仍由服务端鉴权。
+机器可读来源：[admin-navigation.json](admin-navigation.json)。当前后端动作词表见 permissions.json，真实授权取 GET /api/admin/capabilities.permissions。entryAllOf 全部满足，且提供 entryAnyOf 时需满足其中至少一项，才进入标签；actions 是相应子区/动作的额外检查，不能推导出其他权限。所有请求仍由服务端鉴权。
 
 | 标签 key / 名称 | 入口必须具备 | 额外动作与分区 |
 | --- | --- | --- |
@@ -12,10 +12,10 @@
 | audit / 操作审计 | audit.read | detail：audit.details.read |
 | files / 文件治理 | orders.delivery.read | revoke：files.manage |
 | merchants / 商家管理 | merchants.read | review：merchants.review；suspendRestore：merchants.suspend；commission：settings.manage |
-| settlements / 结算管理 | settlements.read | execute：settlements.execute |
+| settlements / 结算管理 | settlements.read | preview：settlements.preview；execute：settlements.execute |
 | announcements / 公告管理 | announcements.read | write：announcements.write |
-| config / 系统配置 | settings.manage | ai：ai.manage |
-| backup / 数据备份与恢复 | backups.manage | — |
+| config / 系统配置 | settings.manage 或 payments.providers.configure | system：settings.manage；paymentProviders：payments.providers.configure；ai：ai.manage（系统区内） |
+| backup / 数据备份与恢复 | 以下任选一项 | status：backups.status.read；export：backups.archive.export；restore：backups.restore |
 | faka / 自动开通任务 | orders.read | retryRevoke：orders.resolve |
 | abuse / 注册与激励风控 | settings.manage | — |
 | storage / 对象存储 | settings.manage | — |
@@ -41,3 +41,5 @@
 用户详情的 sessions/referrals 要 users.read，订单要 orders.read，积分明细/来源要 points.read，风险事件要 audit.details.read，操作摘要要 audit.read，封禁历史及释放要 users.ban，按需查看会话完整网络信息要 users.read + users.network.read，按需查看安全事件完整网络信息要 users.read + audit.details.read + users.network.read（每次查看必写 AdminLog）。钱包统计缺权限返回 null；按 sections 决定是否请求。
 
 加载能力前不要推断 super；无权限面板不挂载也不后台预取，撤权后清除其 keep-alive 与当前选择。保留明确的无权限/能力不可用状态。旧后端无 capabilities 时，只按前端明确的旧版兼容策略处理，不能拿新权限词表空集推断为无限权限。
+
+新增五个可投影、不可授予的细分动作及旧授权兼容规则见 [岗位影响对照](admin-capability-role-impact.md)。细分动作只在 managedCapabilities 出现，不成为 permissions.json 中的可写 grant。

@@ -454,10 +454,10 @@ set -a; . /etc/monexus/backup.env; set +a
 bash scripts/backup.sh
 ~~~
 
-对每一份备份，必须在独立 staging/restore 数据库中运行
+对每一份备份，在可信恢复机上打开未设置 `RESTORE_TARGET_URL` 的独立终端，运行
 `BACKUP=<...sql.gz.age> BACKUP_AGE_IDENTITY_FILE=<离线私钥路径> npm run backup:restore-check`，
-再通过 `npm run backup:restore-objects-check` 将对应 MinIO 对象快照恢复到独立
-`monexus-restore` Compose 项目并验证图片 URL；两项均成功后才视为有效备份。
+由脚本在临时断网的 PostgreSQL 16 容器中校验数据及关联。另行按 [运行手册第 4 节](runbook.md#4-backup-restore-rehearsal) 完成经批准的 staging 恢复演练，并通过 `npm run backup:restore-objects-check` 将对应 MinIO 对象快照恢复到独立
+`monexus-restore` Compose 项目并验证图片 URL。全部检查成功后才视为有效备份。
 
 ## 9. 本次部署踩坑与诊断
 

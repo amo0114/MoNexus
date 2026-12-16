@@ -5058,6 +5058,22 @@
               }
             }
           },
+          "managedCapabilities": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "mode", "assignable", "allowed"],
+            "description": "可选的只读动作能力；现有 grant 和治理合同版本不变，不接受这里的独立动作名作为写授权输入。",
+            "properties": {
+              "version": {"type": "integer", "enum": [1]},
+              "mode": {"type": "string", "enum": ["legacy-equivalent"]},
+              "assignable": {"type": "boolean", "enum": [false]},
+              "allowed": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {"type": "string", "enum": ["settlements.preview", "payments.providers.configure", "backups.status.read", "backups.archive.export", "backups.restore"]}
+              }
+            }
+          },
           "permissions": {
             "type": "array",
             "items": {

@@ -1,4 +1,4 @@
-import type { RefObject } from 'react'
+import { lazy, Suspense, type ComponentProps, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
@@ -11,10 +11,23 @@ import { formatBadgeCount } from '../../utils/orderAttention'
 import CountBadge from '../ui/CountBadge'
 import PointCoin from '../ui/PointCoin'
 import NexuDotIcon from '../ui/NexuDotIcon'
-import UserAvatarHoverCard from '../UserAvatarHoverCard'
-import { AnnouncementBellButton } from '../AnnouncementCenter'
+import type UserAvatarHoverCard from '../UserAvatarHoverCard'
+import { AnnouncementBellButton } from '../AnnouncementBellButton'
 import { ThemeMenu } from '../ThemeToggle'
 import MobileNavDrawer from '../MobileNavDrawer'
+
+function NavbarProfileFallback({ user }: ComponentProps<typeof UserAvatarHoverCard>) {
+  const navigate = useNavigate()
+  return (
+    <button type="button" aria-label="个人中心" title="个人中心" onClick={() => navigate('/profile')}
+      className="hidden md:inline-flex ml-1 h-10 w-10 shrink-0 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]">
+      <span aria-hidden="true">{user.nickname?.trim().slice(0, 1) || '我'}</span>
+    </button>
+  )
+}
+
+const DesktopAvatar = lazy(() => import('../UserAvatarHoverCard')
+  .catch(() => ({ default: NavbarProfileFallback })))
 
 interface NavbarActionsProps {
   isAdminPage: boolean
@@ -388,7 +401,11 @@ export default function NavbarActions({
       </button>
 
       {/* Avatar — 移动端入口由 Tab Bar「我的」承担（V3 去重），≥md 挂载悬浮名片卡 */}
-      {user && <UserAvatarHoverCard user={user} />}
+      {user && !isMobileViewport && (
+        <Suspense fallback={<NavbarProfileFallback user={user} />}>
+          <DesktopAvatar user={user} />
+        </Suspense>
+      )}
 
       {/* Mobile hamburger — drawer carries the entries hidden below md */}
       <MobileNavDrawer />

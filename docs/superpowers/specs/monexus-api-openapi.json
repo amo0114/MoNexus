@@ -245,7 +245,7 @@
           "checks",
           "timestamp"
         ],
-        "description": "`/api/health/ready` 响应：服务是否可以承接流量。`status=unready` 时返回 503，错误聚合在 `error` 字段。",
+        "description": "HTTP 200 就绪或 503 未就绪；仅返回已声明的安全状态与可选不含内部上下文的原因代码。",
         "properties": {
           "status": {
             "type": "string",
@@ -274,6 +274,23 @@
                   "ok",
                   "fail"
                 ]
+              },
+              "redis": {
+                "type": "string",
+                "enum": [
+                  "ok",
+                  "disabled",
+                  "degraded"
+                ]
+              },
+              "notificationRealtime": {
+                "type": "string",
+                "enum": [
+                  "disabled",
+                  "ok",
+                  "degraded",
+                  "draining"
+                ]
               }
             }
           },
@@ -283,7 +300,7 @@
           },
           "error": {
             "type": "string",
-            "description": "聚合错误信息，仅 status=unready 时出现"
+            "description": "安全原因代码（可能以逗号分隔）：database_unavailable、config_unavailable、redis_unavailable。不是内部异常详情。"
           }
         }
       },
@@ -4769,6 +4786,35 @@
                 "nullable": true
               }
             }
+          },
+          "resumeContext": {
+            "type": "object",
+            "nullable": true,
+            "description": "仅本人详情返回短期商品/套餐恢复信息，不保存 URL 或外部账号；null 表示没有可恢复的当前目标。",
+            "required": [
+              "productId",
+              "offerId"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "productId": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "offerId": {
+                "type": "integer",
+                "nullable": true,
+                "minimum": 1,
+                "maximum": 2147483647
+              },
+              "offerUnavailable": {
+                "type": "boolean",
+                "enum": [
+                  true
+                ]
+              }
+            }
           }
         }
       },
@@ -6636,6 +6682,22 @@
           },
           "optionalFulfillment": {
             "$ref": "#/components/schemas/FakaPluginStatus"
+          },
+          "managedCapabilities": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "mode", "assignable", "allowed"],
+            "description": "可选的只读动作能力；现有 grant 和治理合同版本不变，不接受这里的独立动作名作为写授权输入。",
+            "properties": {
+              "version": {"type": "integer", "enum": [1]},
+              "mode": {"type": "string", "enum": ["legacy-equivalent"]},
+              "assignable": {"type": "boolean", "enum": [false]},
+              "allowed": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {"type": "string", "enum": ["settlements.preview", "payments.providers.configure", "backups.status.read", "backups.archive.export", "backups.restore"]}
+              }
+            }
           },
           "permissions": {
             "type": "array",
@@ -10621,6 +10683,11 @@
           "imageUrl": {
             "type": "string",
             "nullable": true
+          },
+          "mobileCoverPreviewUrl": {
+            "type": "string",
+            "format": "uri",
+            "description": "可选的第一方 WebP 小图；只用于窄屏列表卡片。不替换商品的原图或详情图。"
           },
           "stockMode": {
             "type": "string",
@@ -18096,6 +18163,26 @@
                   "quoteId": {
                     "type": "string",
                     "format": "uuid"
+                  },
+                  "resumeContext": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "productId"
+                    ],
+                    "description": "可选导航意图，不参与金额、计账或订单幂等策略。只持久化当前允许查看的商品及所属有效套餐。",
+                    "properties": {
+                      "productId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      },
+                      "offerId": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2147483647
+                      }
+                    }
                   }
                 }
               }

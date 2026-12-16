@@ -17,14 +17,14 @@ import { buildPayableRecognitionNotice } from './payableCopy'
 import {
   isConfirmingOrderStatus,
   isTerminalOrderStatus,
+  canStartAnotherRecharge,
   orderStatusLabel,
   paymentChannelLabel,
 } from '../../domain/recharge/status'
-import { completeIdempotencyKey, peekPendingOrder, takePendingOrder } from './session'
+import { RETURN_MAX_AGE, completeIdempotencyKey, peekPendingOrder, rechargeResumeTarget, takePendingOrder } from './session'
 import BrandedPaymentQr from './BrandedPaymentQr'
 import { parseSafeProductReturnTo } from '../../utils/returnTo'
 import { formatDateTime } from '../../utils/datetime'
-import { rememberRechargeReturnTo } from './session'
 import { createRechargeIslandFeedback } from './islandFeedback'
 import { captureFeedbackOwner } from '../../lib/completionFeedback'
 import { goToRedirect } from '../../domain/recharge/paymentActions'
@@ -85,9 +85,16 @@ export default function RechargeResult({
 }) {
   const navigate = useNavigate()
   const [returning, setReturning] = useState(false)
-  const productReturnTo = parseSafeProductReturnTo(returnTo)
-  useEffect(() => { rememberRechargeReturnTo(orderId, productReturnTo) }, [orderId, productReturnTo])
+  const legacyTarget = parseSafeProductReturnTo(returnTo)
   const [order, setOrder] = useState<RechargeOrder | null>(null)
+  const context = order?.resumeContext
+  const parsedLegacy = rechargeResumeTarget(legacyTarget)
+  const sameTarget = context && parsedLegacy?.productId === context.productId
+    && (parsedLegacy.offerId ?? null) === context.offerId
+  const recentLegacyTarget = order && Date.parse(order.createdAt) + RETURN_MAX_AGE > Date.now() ? legacyTarget : null
+  const productReturnTo = context === undefined ? recentLegacyTarget : context
+    ? (sameTarget ? legacyTarget : '/product/' + context.productId + (context.offerId ? '?offerId=' + context.offerId : ''))
+    : null
   const [lastUpdatedAt, setLastUpdatedAt] = useState<Date | null>(null)
   const [error, setError] = useState('')
   const [errorKind, setErrorKind] = useState<'not_found' | 'error' | null>(null)
@@ -95,6 +102,7 @@ export default function RechargeResult({
   const [pollingPaused, setPollingPaused] = useState(false)
   const [confirmingSandbox, setConfirmingSandbox] = useState(false)
   const [sandboxConfirmError, setSandboxConfirmError] = useState('')
+  const actorRole = useAuthStore((state) => state.user?.role)
   const [stripeAvailable, setStripeAvailable] = useState(false)
   const completeSucceeded = useRef(false)
   const completeInFlight = useRef(false)
@@ -110,6 +118,7 @@ export default function RechargeResult({
     })
     let timer: number | undefined
     let pollCount = 0
+    let checking = false
     const startedAt = Date.now()
     statusRef.current = null
     completeSucceeded.current = false
@@ -132,7 +141,8 @@ export default function RechargeResult({
     }
 
     async function load() {
-      if (statusRef.current && isTerminalOrderStatus(statusRef.current)) return
+      if (checking || (statusRef.current && isTerminalOrderStatus(statusRef.current))) return
+      checking = true
       try {
         let next = await getRechargeOrder(orderId)
         if (cancelled || !isCurrent()) return
@@ -147,7 +157,8 @@ export default function RechargeResult({
         ) {
           completeInFlight.current = true
           try {
-            next = await completeRechargeOrder(orderId, completeIdempotencyKey(orderId))
+            const completed = await completeRechargeOrder(orderId, completeIdempotencyKey(orderId))
+            next = { ...completed, resumeContext: next.resumeContext }
             completeSucceeded.current = true
           } catch (err) {
             if (getApiErrorCode(err) === 'PAYMENT_COMPLETION_NOT_SUPPORTED') {
@@ -187,18 +198,32 @@ export default function RechargeResult({
           setErrorKind(isNotFound ? 'not_found' : 'error')
           if (!isNotFound) scheduleNextPoll()
         }
+      } finally {
+        checking = false
       }
     }
 
+    function recheckOnReturn() {
+      if (document.visibilityState !== 'visible' || checking || (statusRef.current && isTerminalOrderStatus(statusRef.current))) return
+      if (timer !== undefined) window.clearTimeout(timer)
+      void load()
+    }
+    window.addEventListener('focus', recheckOnReturn)
+    window.addEventListener('online', recheckOnReturn)
+    document.addEventListener('visibilitychange', recheckOnReturn)
     void load()
     return () => {
       cancelled = true
+      window.removeEventListener('focus', recheckOnReturn)
+      window.removeEventListener('online', recheckOnReturn)
+      document.removeEventListener('visibilitychange', recheckOnReturn)
       feedback.dispose()
       if (timer !== undefined) window.clearTimeout(timer)
     }
   }, [orderId, resumePayment, navigate, reloadNonce])
 
-  const switchMethod = order?.stripeSwitch?.eligible ? order.stripeSwitch.paymentMethod : null
+  const mayStartNewOrder = actorRole !== 'admin' || order?.adminSandbox === true
+  const switchMethod = mayStartNewOrder && order?.stripeSwitch?.eligible ? order.stripeSwitch.paymentMethod : null
   const switchCurrency = order?.currency
   const switchAmount = order?.amountMinor
   useEffect(() => {
@@ -234,8 +259,11 @@ export default function RechargeResult({
   }
 
   function triggerManualReload() {
-    setError('')
-    setErrorKind(null)
+    // Keep stale payment actions suppressed until load() confirms a fresh snapshot.
+    if (!order) {
+      setError('')
+      setErrorKind(null)
+    }
     setPollingPaused(false)
     setReloadNonce((n) => n + 1)
   }
@@ -243,6 +271,11 @@ export default function RechargeResult({
   function exitToCheckout() {
     onExitOrder?.()
     navigate(productReturnTo ? `/recharge?returnTo=${encodeURIComponent(productReturnTo)}` : '/recharge', { replace: true })
+  }
+
+  function openHistory() {
+    onExitOrder?.()
+    navigate('/recharge?history=1')
   }
 
   if (error && !order) {
@@ -258,9 +291,9 @@ export default function RechargeResult({
               <button
                 type="button"
                 className="btn-secondary btn-sm min-h-[44px] px-4"
-                onClick={exitToCheckout}
+                onClick={openHistory}
               >
-                返回充值
+                查看充值记录
               </button>
             }
           />
@@ -276,6 +309,9 @@ export default function RechargeResult({
           onRetry={triggerManualReload}
           testId="recharge-result-error"
         />
+        <button type="button" className="btn-secondary min-h-[44px]" onClick={openHistory}>
+          查看充值记录
+        </button>
       </div>
     )
   }
@@ -288,7 +324,9 @@ export default function RechargeResult({
     )
   }
 
-  const action = order.action
+  const action = error ? null : order.action
+  const newRechargeAllowed = mayStartNewOrder && !error && canStartAnotherRecharge(order.status)
+  const canReturnToProduct = !error && order.status === 'credited' && !order.adminSandbox && Boolean(productReturnTo)
   const resumingApproval = resumePayment && order.provider !== 'stripe'
   const shownStatus = order.adminSandbox ? order.status : displayStatus(order.status, resumingApproval)
   const adminSandboxPending = order.adminSandbox && !isTerminalOrderStatus(order.status)
@@ -425,7 +463,7 @@ export default function RechargeResult({
       {(waiting || confirming) && !pollingPaused && errorKind !== 'not_found' && (
         <p className="text-sm text-[var(--color-text-muted)] flex items-center gap-2" data-testid="recharge-confirming">
           <Loader2 className="w-4 h-4 animate-spin" />
-          {confirming ? '支付已提交，正在确认入账…' : '等待支付完成，正在同步订单状态…'}
+          {confirming ? '正在核实原订单的支付和入账状态…' : '等待支付完成，正在同步订单状态…'}
         </p>
       )}
 
@@ -437,7 +475,7 @@ export default function RechargeResult({
           <button
             type="button"
             className="btn-primary mt-3 !bg-amber-700 hover:!bg-amber-800"
-            disabled={confirmingSandbox}
+            disabled={confirmingSandbox || Boolean(error)}
             onClick={() => void confirmSandboxPayment()}
             data-testid="recharge-admin-sandbox-confirm"
           >
@@ -457,7 +495,7 @@ export default function RechargeResult({
         </p>
       )}
 
-      {order.stripeSwitch && ((order.stripeSwitch.eligible && stripeAvailable) || order.stripeSwitch.successorOrderId) && (
+      {!error && order.stripeSwitch && ((mayStartNewOrder && order.stripeSwitch.eligible && stripeAvailable) || order.stripeSwitch.successorOrderId) && (
         <button type="button" className="btn-secondary" onClick={() => {
           const params = new URLSearchParams(order.stripeSwitch?.successorOrderId
             ? { order: order.stripeSwitch.successorOrderId }
@@ -483,19 +521,34 @@ export default function RechargeResult({
         </p>
       )}
 
+      {canReturnToProduct && context?.offerUnavailable && (
+        <p className="text-sm text-[var(--color-text-muted)]">原套餐已不可用，回到商品后需要重新选择。</p>
+      )}
       <div className="flex flex-col sm:flex-row gap-3">
-        <button type="button" className="btn-secondary w-full sm:w-auto" onClick={exitToCheckout}>
-          继续充值
-        </button>
-        <button type="button" disabled={returning} className="btn-primary w-full sm:w-auto" onClick={async () => {
-          if (order.status !== 'credited' || order.adminSandbox || !productReturnTo) { navigate('/profile'); return }
+        {newRechargeAllowed ? (
+          <button type="button" className="btn-secondary w-full sm:w-auto" onClick={exitToCheckout}>
+            {order.status === 'credited' ? '再次充值' : '重新充值'}
+          </button>
+        ) : (
+          <button type="button" className="btn-primary w-full sm:w-auto" onClick={triggerManualReload}>
+            查询原订单
+          </button>
+        )}
+        <button type="button" disabled={returning} className={newRechargeAllowed ? 'btn-primary w-full sm:w-auto' : 'btn-secondary w-full sm:w-auto'} onClick={async () => {
+          if (!canReturnToProduct || !productReturnTo) {
+            if (!newRechargeAllowed) { openHistory(); return }
+            navigate('/profile')
+            return
+          }
+          const ownsReturn = captureFeedbackOwner()
           setReturning(true)
           const refreshed = await refreshCurrentUser()
+          if (!ownsReturn()) return
           setReturning(false)
           if (refreshed) navigate(productReturnTo)
           else useAppStore.getState().showToast('积分已到账，余额刷新失败，请重试', 'warning')
         }}>
-          {order.status === 'credited' && !order.adminSandbox && productReturnTo ? '返回商品继续兑换' : '返回个人中心'}
+          {canReturnToProduct ? '返回商品继续兑换' : newRechargeAllowed ? '返回个人中心' : '查看充值记录'}
         </button>
       </div>
     </div>

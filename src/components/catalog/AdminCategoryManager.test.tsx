@@ -7,10 +7,10 @@ import {
   fixtureCategoryList,
 } from '../../api/catalogGovernance.fixtures'
 import AdminCategoryManager from './AdminCategoryManager'
-import { signInLegacyAdmin } from '../../test/adminAccess'
+import { signInAdminWithPermissions } from '../../test/adminAccess'
 
 // Panels render standalone here; in the app AdminPage mounts them only after access settles.
-beforeEach(() => signInLegacyAdmin())
+beforeEach(() => signInAdminWithPermissions())
 
 function adapter(overrides: Partial<CatalogGovernanceAdapter> = {}): CatalogGovernanceAdapter {
   return {
