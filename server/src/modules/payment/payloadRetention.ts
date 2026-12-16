@@ -1,3 +1,4 @@
+import { purgeExpiredRechargeResume } from '../../bootstrap/rechargePayment.js'
 import type { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import { logger } from '../../lib/logger.js'
@@ -179,6 +180,8 @@ async function runRetentionBatch() {
     if (cleared > 0) {
       logger.info({ payloadsCleared: cleared }, 'payment raw payloads cleared after retention window')
     }
+    const resumeRowsCleared = await purgeExpiredRechargeResume()
+    if (resumeRowsCleared > 0) logger.info({ resumeRowsCleared }, 'expired recharge navigation hints removed')
   } catch (err) {
     lease?.markFailed()
     logger.error({ err }, 'payment payload retention batch failed')

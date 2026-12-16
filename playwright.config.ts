@@ -14,6 +14,7 @@ export default defineConfig({
     '**/mobile-chrome.spec.ts',
     '**/mobile-island-merchant-final.spec.ts',
     '**/mobile-island-quality.spec.ts',
+    '**/mobile-island-audit-core.spec.ts',
     '**/m3-identity-security-hardening.real.spec.ts',
     '**/legal-pages.spec.ts',
     '**/http-fulfillment.spec.ts',

@@ -187,6 +187,36 @@ async function readyCheckout() {
 }
 
 describe('RechargePage', () => {
+  it.each(['created', 'pending_payment', 'paid', 'closure_pending', 'refund_pending', 'reconcile_required'])(
+    'uses the original order and does not offer new payment in %s', async (phase) => {
+      getRechargeOrder.mockResolvedValue(order(phase))
+      renderAt('/recharge?order=' + ORDER_ID)
+      await screen.findByTestId('recharge-result')
+      expect(screen.getByRole('button', { name: '查询原订单' })).toBeEnabled()
+      expect(screen.queryByRole('button', { name: /继续充值|重新充值/ })).toBeNull()
+      await userEvent.click(screen.getByRole('button', { name: '查询原订单' }))
+      await waitFor(() => expect(getRechargeOrder.mock.calls.length).toBeGreaterThan(1))
+      expect(createRechargeOrder).not.toHaveBeenCalled()
+    },
+  )
+
+  it('returns to a server-validated offer from a new browser tab with no stored URL', async () => {
+    sessionStorage.clear()
+    getRechargeOrder.mockResolvedValue(order('credited', { resumeContext: { productId: 42, offerId: 7 } }))
+    renderAt('/recharge?order=' + ORDER_ID)
+    await userEvent.click(await screen.findByRole('button', { name: '返回商品继续兑换' }))
+    expect(await screen.findByTestId('returned-product')).toHaveTextContent('/product/42?offerId=7')
+    expect(createRechargeOrder).not.toHaveBeenCalled()
+  })
+
+  it('does not show a previous target if the server revokes its availability', async () => {
+    rememberRechargeReturnTo(ORDER_ID, '/product/42?offerId=7')
+    getRechargeOrder.mockResolvedValue(order('credited', { resumeContext: null }))
+    renderAt('/recharge?order=' + ORDER_ID)
+    await screen.findByTestId('recharge-result')
+    expect(screen.queryByRole('button', { name: '返回商品继续兑换' })).toBeNull()
+  })
+
   it.each(['redirect', 'form_post', 'none'] as const)('preserves product and offer through %s payment and an order-only return', async (type) => {
     const target = '/product/42?offerId=7'
     const action = type === 'redirect' ? { type, url: 'https://payment.example/approve' }
@@ -1004,15 +1034,16 @@ describe('RechargePage', () => {
     expect(screen.getByText('订单不存在')).toBeInTheDocument()
   })
 
-  it('clears sessionStorage pending order and enters RechargeCheckout when clicking 返回充值 from initial 404', async () => {
+  it('clears the stale pending order and opens own history, not a new quote, after 404', async () => {
     rememberPendingOrder(ORDER_ID)
     getRechargeOrder.mockRejectedValueOnce(apiError('NOT_FOUND', '找不到该充值订单', 404))
 
     renderAt('/recharge')
     expect(await screen.findByTestId('recharge-result-not-found')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: '返回充值' }))
+    await userEvent.click(screen.getByRole('button', { name: '查看充值记录' }))
 
-    expect(await screen.findByTestId('recharge-checkout')).toBeInTheDocument()
+    expect(await screen.findByTestId('recharge-history')).toBeInTheDocument()
+    expect(createRechargeOrder).not.toHaveBeenCalled()
   })
 
   it('resumes PayPal completion from router state resumeRechargeOrderId and retries with the same Idempotency-Key', async () => {

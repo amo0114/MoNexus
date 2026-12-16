@@ -5,6 +5,8 @@ import RechargeHistory from './recharge/RechargeHistory'
 import RechargeResult from './recharge/RechargeResult'
 import { isRechargeOrderId, peekPendingOrder, readRechargeReturnTo, takePendingOrder } from './recharge/session'
 import { parseSafeProductReturnTo } from '../utils/returnTo'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { useAuthStore } from '../stores/authStore'
 
 function hasApprovalReturnParams(params: URLSearchParams): boolean {
   return params.has('token')
@@ -15,6 +17,11 @@ function hasApprovalReturnParams(params: URLSearchParams): boolean {
 }
 
 export default function RechargePage() {
+  const session = useAuthStore(getAuthSessionScopeKey)
+  return <RechargePageSession key={session ?? 'guest'} />
+}
+
+function RechargePageSession() {
   const [params] = useSearchParams()
   const location = useLocation()
   const rawOrder = params.get('order')
@@ -35,10 +42,13 @@ export default function RechargePage() {
   const stateResumeOrderId = typeof (location.state as { resumeRechargeOrderId?: unknown } | null)?.resumeRechargeOrderId === 'string'
     ? (location.state as { resumeRechargeOrderId: string }).resumeRechargeOrderId
     : null
-  const resumePayment =
+  const explicitCancel = params.get('success') === 'false' || params.get('redirect_status') === 'canceled'
+    || params.get('redirect_status') === 'cancelled' || params.get('redirect_status') === 'failed'
+  const resumePayment = !explicitCancel && (
     Boolean(sessionOrderId && orderId === sessionOrderId)
     || hasApprovalReturnParams(params)
     || Boolean(orderId && stateResumeOrderId === orderId)
+  )
 
   function handleExitOrder() {
     if (orderId && peekPendingOrder() === orderId) {

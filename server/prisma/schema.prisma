@@ -2894,6 +2894,7 @@ model RechargeOrder {
   paymentIntent     PaymentIntent?
   credit            RechargeCredit?
   refund            RechargeRefund?
+  resume            RechargeOrderResume?
   creditTask        RechargeCreditTask?
   switchTo          RechargePaymentSwitch? @relation("RechargeSwitchSource")
   switchFrom        RechargePaymentSwitch? @relation("RechargeSwitchSuccessor")
@@ -2904,6 +2905,17 @@ model RechargeOrder {
   @@index([userId, createdAt])
   @@index([status, creditedAt, updatedAt])
   @@index([provider, providerAccountKey, status])
+}
+
+// Buyer-only short-lived navigation hint. No prices, account links, or URLs.
+model RechargeOrderResume {
+  orderId   String   @id @db.Uuid
+  productId Int
+  offerId   Int?
+  expiresAt DateTime
+  order     RechargeOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt, orderId])
 }
 
 model RechargePaymentSwitch {

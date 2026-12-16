@@ -15,6 +15,7 @@ import { releaseLimitReservations, reserveLimitBuckets } from './limits.js'
 import { resolveLimitPeriods } from './periods.js'
 import { claimRechargeIdempotency, completeRechargeIdempotencyClaim, computeRechargeRequestDigest, rechargeIdempotencyInFlight, releaseRechargeIdempotencyClaim } from './idempotency.js'
 import { includeAttempts, loadOwnedOrder, serializeOrder } from './orderQueries.js'
+import { saveRechargeResume, type RechargeResumeInput } from './resumeContext.js'
 import { asProviderName, resolveCapabilities } from './providerSelection.js'
 
 export const ORDER_TTL_MS = 30 * 60 * 1000
@@ -326,7 +327,7 @@ async function finishCreateOrder(userId: number, order: OrderWithAttempts, claim
   return serializeOrder(await loadOwnedOrder(userId, order.id))
 }
 
-export async function createOrder(userId: number, quoteId: string, idempotencyKey: string, role: string) {
+export async function createOrder(userId: number, quoteId: string, idempotencyKey: string, role: string, resumeContext?: RechargeResumeInput) {
   assertRechargeAcceptsNewOrders()
   assertAdminSandboxActor(role)
   await assertRechargeNotRestricted(userId)
@@ -474,6 +475,9 @@ export async function createOrder(userId: number, quoteId: string, idempotencyKe
           expiresAt,
         },
       })
+      if (!order.adminSandbox && (resumeContext || quote.switchFromOrderId)) {
+        await saveRechargeResume(tx, order.id, resumeContext, quote.switchFromOrderId)
+      }
       if (quote.switchFromOrderId) {
         await tx.rechargePaymentSwitch.create({
           data: { sourceOrderId: quote.switchFromOrderId, successorOrderId: order.id },

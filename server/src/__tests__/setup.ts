@@ -70,6 +70,7 @@ beforeEach(async ({ task }) => {
     "PaymentEvent",
     "PaymentAttempt",
     "PaymentIntent",
+    "RechargeOrderResume",
     "RechargeOrder",
     "RechargeQuote",
     "RechargeSuggestedAmount",

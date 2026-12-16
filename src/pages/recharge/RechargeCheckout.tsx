@@ -34,7 +34,7 @@ import {
 } from '../../domain/recharge/paymentRouting'
 import { paymentChannelLabel } from '../../domain/recharge/status'
 import { goToRedirect, submitFormPost } from '../../domain/recharge/paymentActions'
-import { isRechargeOrderId, newIdempotencyKey, rememberPendingOrder, rememberRechargeReturnTo } from './session'
+import { isRechargeOrderId, newIdempotencyKey, rememberPendingOrder, rememberRechargeReturnTo, rechargeResumeTarget } from './session'
 import { parseSafeProductReturnTo } from '../../utils/returnTo'
 
 const QUOTE_DEBOUNCE_MS = 400
@@ -291,9 +291,11 @@ function RechargeCheckoutSession({ returnTo, switchSourceId, sessionKey }: Recha
       payRequest.current = { quoteId: purchaseQuote.quoteId, key: newIdempotencyKey() }
     }
     try {
-      const order = await createRechargeOrder(purchaseQuote.quoteId, payRequest.current.key)
-      if (!ownsCheckout()) return
       const target = parseSafeProductReturnTo(returnTo)
+      const order = target
+        ? await createRechargeOrder(purchaseQuote.quoteId, payRequest.current.key, rechargeResumeTarget(target))
+        : await createRechargeOrder(purchaseQuote.quoteId, payRequest.current.key)
+      if (!ownsCheckout()) return
       rememberRechargeReturnTo(order.orderId, target)
       const action = order.action
       if (action?.type === 'redirect') {
