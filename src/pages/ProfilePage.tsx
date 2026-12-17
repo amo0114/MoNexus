@@ -18,7 +18,7 @@ import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import api from '../api/client'
 import { getApiErrorMessage } from '../api/error'
-import { getOrders, getOrderDetail } from '../api/orders'
+import { getOrders, getOrdersPage, getOrderDetail } from '../api/orders'
 import { logoutCurrentSession } from '../api/auth'
 import { UserOrderListItem, UserOrderDetail } from '../types/order'
 import OrderDetailModal from '../components/OrderDetailModal'
@@ -30,7 +30,7 @@ import ProfileIdentityCard from '../components/profile/ProfileIdentityCard'
 import MemberTierCard from '../components/profile/MemberTierCard'
 import { Skeleton } from '../components/ui/Skeleton'
 import InviteCard from '../components/profile/InviteCard'
-import ProfileOrdersPanel from '../components/profile/ProfileOrdersPanel'
+import ProfileOrdersPanel, { ORDER_PREVIEW_PAGE_SIZE, type OrderFilter } from '../components/profile/ProfileOrdersPanel'
 import MerchantProfileCard from '../components/profile/MerchantProfileCard'
 import ChatBindCard from '../components/ChatBindCard'
 import CheckinCard from '../components/checkin/CheckinCard'
@@ -55,6 +55,13 @@ type PointsHistoryState = { sessionKey: string } & (
   | { status: 'error'; error: string }
 )
 
+type ProfileTab = 'orders' | 'assets' | 'settings'
+
+type OrderPreviewState = { sessionKey: string; filter: OrderFilter; revision: number } & (
+  | { status: 'ready'; items: UserOrderListItem[]; showMoreLink: boolean }
+  | { status: 'error'; message: string }
+)
+
 export default function ProfilePage() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
@@ -71,10 +78,6 @@ export default function ProfilePage() {
   const [historyState, setHistoryState] = useState<PointsHistoryState | null>(null)
   const historyRequestRef = useRef(0)
   const activeHistory = historyState?.sessionKey === currentSessionKey ? historyState : null
-  const [ordersState, setOrdersState] = useState<{
-    sessionKey: string
-    items: UserOrderListItem[]
-  } | null>(null)
   const checkinState = useCheckin()
   const hasCheckedIn = checkinState.status?.hasCheckedIn ?? null
   const checkingIn = checkinState.busy === 'checkin'
@@ -103,13 +106,10 @@ export default function ProfilePage() {
   const [tierState, setTierState] = useState<{ sessionKey: string; data: TierResponse } | null>(null)
   const [tierLoading, setTierLoading] = useState(true)
   const [tierErrorState, setTierErrorState] = useState<{ sessionKey: string; message: string } | null>(null)
-  const [ordersErrorState, setOrdersErrorState] = useState<{ sessionKey: string; message: string } | null>(null)
   const tierData =
     currentSessionKey !== null && tierState?.sessionKey === currentSessionKey ? tierState.data : null
   const tierError =
     currentSessionKey !== null && tierErrorState?.sessionKey === currentSessionKey ? tierErrorState.message : null
-  const ordersError =
-    currentSessionKey !== null && ordersErrorState?.sessionKey === currentSessionKey ? ordersErrorState.message : null
   const effectiveTier = tierData?.tier
   const decoratedTier = effectiveTier && effectiveTier !== 'bronze' ? effectiveTier : null
 
@@ -121,60 +121,85 @@ export default function ProfilePage() {
     sessionKey: string
     orderId: number
   } | null>(null)
-  const [listsLoading, setListsLoading] = useState(true)
   const [loggingOut, setLoggingOut] = useState(false)
   const orderDetailRequestRef = useRef(0)
-  const ordersRequestRef = useRef(0)
   const tierRequestRef = useRef(0)
 
-  const orders =
-    currentSessionKey !== null && ordersState?.sessionKey === currentSessionKey
-      ? ordersState.items
-      : []
+  // The URL is the source of truth so direct settings/assets navigation never starts a list read.
+  const rawTab = searchParams.get('tab')
+  const activeTab: ProfileTab = rawTab === 'assets' || rawTab === 'settings' ? rawTab : 'orders'
+  const handleTabChange = (newTab: ProfileTab) => setSearchParams({ tab: newTab }, { replace: true })
+
+  const [orderSelection, setOrderSelection] = useState<{ sessionKey: string; filter: OrderFilter } | null>(null)
+  const orderFilter = orderSelection?.sessionKey === currentSessionKey ? orderSelection.filter : 'all'
+  const [orderPreview, setOrderPreview] = useState<OrderPreviewState | null>(null)
+  const [orderRevision, setOrderRevision] = useState(0)
+  const orderSessionKey = activeTab === 'orders' ? currentSessionKey : null
+  const preview = orderSessionKey
+    && orderPreview?.sessionKey === orderSessionKey
+    && orderPreview.filter === orderFilter
+    && orderPreview.revision === orderRevision
+    ? orderPreview
+    : null
+
   const activeSelectedOrder =
-    currentSessionKey !== null && selectedOrderState?.sessionKey === currentSessionKey
-      ? selectedOrderState
-      : null
+    orderSessionKey !== null && selectedOrderState?.sessionKey === orderSessionKey ? selectedOrderState : null
   const loadingOrderId =
-    currentSessionKey !== null && loadingOrderState?.sessionKey === currentSessionKey
-      ? loadingOrderState.orderId
-      : null
+    orderSessionKey !== null && loadingOrderState?.sessionKey === orderSessionKey ? loadingOrderState.orderId : null
 
-  // 订单 Tab 快速筛选状态
-  const [orderFilter, setOrderFilter] = useState<'all' | 'completed' | 'pending'>('all')
+  useLayoutEffect(() => {
+    // Discard a row-detail result if its list is no longer the active view.
+    orderDetailRequestRef.current += 1
+    setSelectedOrderState(null)
+    setLoadingOrderState(null)
+    return () => { orderDetailRequestRef.current += 1 }
+  }, [orderSessionKey, orderFilter])
 
-  // 导航分段器 Tab: 'orders' | 'assets' | 'settings'
-  const initialTab = (searchParams.get('tab') as 'orders' | 'assets' | 'settings') || 'orders'
-  const [activeTab, setActiveTab] = useState<'orders' | 'assets' | 'settings'>(initialTab)
+  useEffect(() => {
+    setOrderSelection(prev => prev?.sessionKey === currentSessionKey ? prev : null)
+  }, [currentSessionKey])
 
-  // 联动 URL 参数
-  const handleTabChange = (newTab: 'orders' | 'assets' | 'settings') => {
-    setActiveTab(newTab)
-    setSearchParams({ tab: newTab }, { replace: true })
+  useEffect(() => {
+    setOrderPreview(null)
+    if (!orderSessionKey || getAuthSessionScopeKey(useAuthStore.getState()) !== orderSessionKey) return
+    const scope = { sessionKey: orderSessionKey, filter: orderFilter, revision: orderRevision }
+    const page = { page: 1, pageSize: ORDER_PREVIEW_PAGE_SIZE }
+    let obsolete = false
+    const owns = () => !obsolete && getAuthSessionScopeKey(useAuthStore.getState()) === orderSessionKey
+    void (async () => {
+      try {
+        if (orderFilter === 'all') {
+          // The unfiltered preview does not need the full orders center's aggregate counts.
+          const items = await getOrders(page)
+          if (owns()) {
+            setOrderPreview({ ...scope, status: 'ready', items, showMoreLink: items.length === page.pageSize })
+          }
+        } else {
+          const list = await getOrdersPage({ ...page, tab: orderFilter, q: '' })
+          if (owns()) {
+            setOrderPreview({ ...scope, status: 'ready', items: list.items, showMoreLink: list.total > list.items.length })
+          }
+        }
+      } catch (error) {
+        if (owns()) {
+          setOrderPreview({ ...scope, status: 'error', message: getApiErrorMessage(error, '加载订单失败，请重试') })
+        }
+      }
+    })()
+    return () => { obsolete = true }
+  }, [orderSessionKey, orderFilter, orderRevision])
+
+  const refreshOrderPreview = () => {
+    if (orderSessionKey && getAuthSessionScopeKey(useAuthStore.getState()) === orderSessionKey) {
+      setOrderRevision(revision => revision + 1)
+    }
   }
 
-  const loadProfileOrders = useCallback(async (requestSessionKey: string) => {
-    const reqId = ++ordersRequestRef.current
-    const owns = () =>
-      reqId === ordersRequestRef.current
-      && getAuthSessionScopeKey(useAuthStore.getState()) === requestSessionKey
-    setListsLoading(true)
-    setOrdersErrorState((prev) => (prev?.sessionKey === requestSessionKey ? null : prev))
-    try {
-      const items = await getOrders()
-      if (!owns()) return
-      setOrdersState({ sessionKey: requestSessionKey, items })
-      setOrdersErrorState(null)
-    } catch (err) {
-      if (!owns()) return
-      setOrdersErrorState({
-        sessionKey: requestSessionKey,
-        message: getApiErrorMessage(err, '加载订单失败，请重试'),
-      })
-    } finally {
-      if (owns()) setListsLoading(false)
-    }
-  }, [])
+  function selectOrderFilter(filter: OrderFilter) {
+    if (!orderSessionKey || orderFilter === filter) return
+    setOrderSelection({ sessionKey: orderSessionKey, filter })
+    refreshOrderPreview()
+  }
 
   const loadProfileTier = useCallback(async (requestSessionKey: string) => {
     const reqId = ++tierRequestRef.current
@@ -200,27 +225,16 @@ export default function ProfilePage() {
   }, [])
 
   useEffect(() => {
-    orderDetailRequestRef.current += 1
-    ordersRequestRef.current += 1
     tierRequestRef.current += 1
-    setSelectedOrderState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
-    setLoadingOrderState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
-    setOrdersState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
-    setOrdersErrorState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
     setTierState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
     setTierErrorState((prev) => (prev?.sessionKey === currentSessionKey ? prev : null))
     if (!currentSessionKey) {
-      setListsLoading(false)
       setTierLoading(false)
       return
     }
-    void loadProfileOrders(currentSessionKey)
     void loadProfileTier(currentSessionKey)
-    return () => {
-      ordersRequestRef.current += 1
-      tierRequestRef.current += 1
-    }
-  }, [currentSessionKey, loadProfileOrders, loadProfileTier])
+    return () => { tierRequestRef.current += 1 }
+  }, [currentSessionKey, loadProfileTier])
 
   const loadHistory = useCallback(async () => {
     if (!currentSessionKey
@@ -293,7 +307,7 @@ export default function ProfilePage() {
 
   async function openOrderDetail(orderId: number) {
     const requestSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
-    if (!requestSessionKey) return
+    if (!requestSessionKey || requestSessionKey !== orderSessionKey) return
     const reqId = ++orderDetailRequestRef.current
     setLoadingOrderState({ sessionKey: requestSessionKey, orderId })
     try {
@@ -318,7 +332,7 @@ export default function ProfilePage() {
     }
   }
 
-  const tabOptions: FluidSegmentOption<'orders' | 'assets' | 'settings'>[] = [
+  const tabOptions: FluidSegmentOption<ProfileTab>[] = [
     {
       key: 'orders',
       label: '我的订单',
@@ -603,12 +617,13 @@ export default function ProfilePage() {
       {/* TAB 1: 我的订单 (Orders) */}
       {activeTab === 'orders' && (
         <ProfileOrdersPanel
-          orders={orders}
-          listsLoading={listsLoading}
-          error={ordersError}
-          onRetry={currentSessionKey ? () => void loadProfileOrders(currentSessionKey) : undefined}
+          orders={preview?.status === 'ready' ? preview.items : []}
+          listsLoading={!preview}
+          error={preview?.status === 'error' ? preview.message : null}
+          onRetry={orderSessionKey ? refreshOrderPreview : undefined}
           orderFilter={orderFilter}
-          onOrderFilterChange={setOrderFilter}
+          onOrderFilterChange={selectOrderFilter}
+          showMoreLink={preview?.status === 'ready' && preview.showMoreLink}
           loadingOrderId={loadingOrderId}
           onOpenOrderDetail={openOrderDetail}
         />
@@ -792,16 +807,7 @@ export default function ProfilePage() {
             setSelectedOrderState(null)
             setLoadingOrderState(null)
           }}
-          onUpdated={() => {
-            const refreshSessionKey = activeSelectedOrder.sessionKey
-            getOrders()
-              .then((items) => {
-                if (getAuthSessionScopeKey(useAuthStore.getState()) === refreshSessionKey) {
-                  setOrdersState({ sessionKey: refreshSessionKey, items })
-                }
-              })
-              .catch(() => {})
-          }}
+          onUpdated={refreshOrderPreview}
         />
       )}
     </div>

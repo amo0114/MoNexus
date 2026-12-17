@@ -2,7 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import ProfilePage from './ProfilePage'
-import { getOrders } from '../api/orders'
+import { getOrders, getOrdersPage, type OrderPage } from '../api/orders'
+import type { UserOrderListItem } from '../types/order'
 import { getMemberTier } from '../api/points'
 import { getConfigRegistry } from '../api/registry'
 import { useCheckin } from '../hooks/useCheckin'
@@ -35,6 +36,7 @@ vi.mock('../api/auth', () => ({
 
 vi.mock('../api/orders', () => ({
   getOrders: vi.fn().mockResolvedValue([]),
+  getOrdersPage: vi.fn(),
   getOrderDetail: vi.fn(),
 }))
 
@@ -378,5 +380,133 @@ describe('ProfilePage loading slots and truthful fallback labels', () => {
     await act(async () => finish())
     expect(within(panel).getByTestId('profile-order-filters-slot')).toBe(filtersSlot)
     expect(within(panel).getByText('还没兑换过商品')).toBeInTheDocument()
+  })
+})
+
+function previewOrder(id: number, status: string, name: string): UserOrderListItem {
+  return {
+    id, status, price: 95, createdAt: '2025-01-02T00:00:00.000Z',
+    product: { id, name, type: 'card', icon: 'box', imageUrl: null, deliveryMode: 'manual_service' },
+    deliveryMode: 'manual_service', delivery: null, merchant: null,
+  }
+}
+
+function previewPage(items: UserOrderListItem[], total = items.length): OrderPage {
+  return { items, total, page: 1, pageSize: 5, counts: { all: 32, active: 9, delivered: 23, done: 0 } }
+}
+
+function deferredOrders<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => { resolve = done })
+  return { promise, resolve }
+}
+
+describe('ProfilePage order preview contracts', () => {
+  const params = { page: 1, pageSize: 5, q: '' } as const
+
+  beforeEach(() => {
+    vi.mocked(getOrders).mockReset().mockResolvedValue([])
+    vi.mocked(getOrdersPage).mockReset().mockResolvedValue(previewPage([]))
+  })
+
+  it.each(['settings', 'assets'])('does not ask for orders at a direct %s entry, then fetches only five on entering', async tab => {
+    render(<MemoryRouter initialEntries={[`/profile?tab=${tab}`]}><ProfilePage /></MemoryRouter>)
+    await waitFor(() => expect(getMemberTier).toHaveBeenCalledOnce())
+    expect(getOrders).not.toHaveBeenCalled()
+    expect(getOrdersPage).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByTestId('tab-profile-orders'))
+    expect(await screen.findByText('还没兑换过商品')).toBeInTheDocument()
+    expect(getOrders).toHaveBeenCalledExactlyOnceWith({ page: 1, pageSize: 5 })
+    expect(getOrdersPage).not.toHaveBeenCalled()
+  })
+
+  it('uses the full orders API to find older active and delivered orders rather than slicing and filtering the recent page', async () => {
+    vi.mocked(getOrders).mockResolvedValue([previewOrder(100, 'closed', '近期已结束订单')])
+    vi.mocked(getOrdersPage).mockImplementation(async ({ tab }) => tab === 'active'
+      ? previewPage([previewOrder(3, 'pending', '待处理订单'), previewOrder(2, 'processing', '旧处理中订单'), previewOrder(1, 'disputed', '有争议订单')], 9)
+      : previewPage([previewOrder(37, 'completed', '旧已交付订单')]))
+    render(<MemoryRouter initialEntries={['/profile']}><ProfilePage /></MemoryRouter>)
+    expect(await screen.findByText('近期已结束订单')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '进行中' }))
+    expect(getOrdersPage).toHaveBeenCalledExactlyOnceWith({ ...params, tab: 'active' })
+    expect(await screen.findByText('旧处理中订单')).toBeInTheDocument()
+    expect(screen.getByText('待处理订单')).toBeInTheDocument()
+    expect(screen.getByText('有争议订单')).toBeInTheDocument()
+    expect(screen.queryByText('近期已结束订单')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('profile-orders-more'))
+    expect(mockNavigate).toHaveBeenLastCalledWith('/orders?tab=active')
+
+    fireEvent.click(screen.getByRole('button', { name: '已交付' }))
+    expect(getOrdersPage).toHaveBeenLastCalledWith({ ...params, tab: 'delivered' })
+    expect(await screen.findByText('旧已交付订单')).toBeInTheDocument()
+    expect(screen.queryByText('旧处理中订单')).not.toBeInTheDocument()
+  })
+
+  it('uses an explicit error then retries the chosen filter; zero matches is not zero orders', async () => {
+    vi.mocked(getOrders).mockResolvedValue([previewOrder(5, 'closed', '我兑换过的商品')])
+    vi.mocked(getOrdersPage)
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(previewPage([]))
+    render(<MemoryRouter initialEntries={['/profile']}><ProfilePage /></MemoryRouter>)
+    await screen.findByText('我兑换过的商品')
+    fireEvent.click(screen.getByRole('button', { name: '进行中' }))
+    expect(screen.queryByText('暂无此状态的订单')).not.toBeInTheDocument()
+    expect(screen.queryByText('我兑换过的商品')).not.toBeInTheDocument()
+    const error = await screen.findByTestId('profile-orders-error')
+    fireEvent.click(within(error).getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('暂无此状态的订单')).toBeInTheDocument()
+    expect(screen.queryByText('还没兑换过商品')).not.toBeInTheDocument()
+    expect(getOrdersPage).toHaveBeenCalledTimes(2)
+    expect(getOrdersPage).toHaveBeenLastCalledWith({ ...params, tab: 'active' })
+    expect(getOrders).toHaveBeenCalledOnce()
+  })
+
+  it('ignores a stale filter response when a newer filter is ready, and refreshes the selection once after returning to the tab', async () => {
+    const first = deferredOrders<OrderPage>()
+    vi.mocked(getOrdersPage)
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(previewPage([previewOrder(3, 'delivered', '当前交付订单')]))
+      .mockResolvedValueOnce(previewPage([previewOrder(4, 'delivered', '回到订单后的新记录')]))
+    render(<MemoryRouter initialEntries={['/profile']}><ProfilePage /></MemoryRouter>)
+    await screen.findByText('还没兑换过商品')
+    fireEvent.click(screen.getByRole('button', { name: '进行中' }))
+    fireEvent.click(screen.getByRole('button', { name: '已交付' }))
+    expect(await screen.findByText('当前交付订单')).toBeInTheDocument()
+    await act(async () => first.resolve(previewPage([previewOrder(7, 'processing', '迟到的筛选结果')])))
+    expect(screen.queryByText('迟到的筛选结果')).not.toBeInTheDocument()
+    expect(screen.getByText('当前交付订单')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId('tab-profile-settings'))
+    expect(screen.queryByTestId('profile-orders-entry')).not.toBeInTheDocument()
+    expect(getOrdersPage).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByTestId('tab-profile-orders'))
+    expect(screen.queryByText('当前交付订单')).not.toBeInTheDocument()
+    expect(await screen.findByText('回到订单后的新记录')).toBeInTheDocument()
+    expect(getOrdersPage).toHaveBeenCalledTimes(3)
+    expect(getOrdersPage).toHaveBeenLastCalledWith({ ...params, tab: 'delivered' })
+  })
+
+  it('drops the previous account’s visible rows, filter and late request at an account switch', async () => {
+    const old = deferredOrders<OrderPage>()
+    const newer = deferredOrders<UserOrderListItem[]>()
+    vi.mocked(getOrders)
+      .mockResolvedValueOnce([previewOrder(90, 'pending', '上一账号已载入的订单')])
+      .mockReturnValueOnce(newer.promise)
+    vi.mocked(getOrdersPage).mockReturnValueOnce(old.promise)
+    render(<MemoryRouter initialEntries={['/profile']}><ProfilePage /></MemoryRouter>)
+    expect(await screen.findByText('上一账号已载入的订单')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '进行中' }))
+    expect(getOrdersPage).toHaveBeenCalledExactlyOnceWith({ ...params, tab: 'active' })
+
+    act(() => setLoggedIn(102, 'profile-session-2', 2))
+    expect(screen.getByRole('button', { name: '全部' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.queryByText('上一账号已载入的订单')).not.toBeInTheDocument()
+    await act(async () => old.resolve(previewPage([previewOrder(91, 'processing', '上一账号迟到订单')])))
+    expect(screen.queryByText('上一账号迟到订单')).not.toBeInTheDocument()
+    expect(getOrdersPage).toHaveBeenCalledOnce()
+    await act(async () => newer.resolve([previewOrder(25, 'completed', '新账号订单')]))
+    expect(screen.getByText('新账号订单')).toBeInTheDocument()
+    expect(getOrders).toHaveBeenCalledTimes(2)
   })
 })
