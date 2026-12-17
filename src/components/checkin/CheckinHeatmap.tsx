@@ -70,11 +70,13 @@ export default function CheckinHeatmapWall({
   const [loading, setLoading] = useState(true)
   const [unavailable, setUnavailable] = useState(false)
   const [selectedDate, setSelectedDate] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
   const scrollRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     let active = true
     setUnavailable(false)
+    setLoading(true)
     getCheckinHeatmap(weeks)
       .then((res) => {
         if (!active) return
@@ -89,7 +91,7 @@ export default function CheckinHeatmapWall({
     return () => {
       active = false
     }
-  }, [weeks, refreshKey, authEpoch, userId])
+  }, [weeks, refreshKey, authEpoch, userId, attempt])
 
   const { columns, monthLabels, cellMap } = useMemo(() => {
     if (!data) {
@@ -146,12 +148,19 @@ export default function CheckinHeatmapWall({
     el.scrollLeft = el.scrollWidth
   }, [data?.today, data?.weeks])
 
-  if (unavailable && !data) return null
+  if (unavailable && !data) {
+    return (
+      <div className="profile-heatmap-stable rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3.5 space-y-2">
+        <p className="text-xs text-[var(--color-text-muted)]">活动足迹暂不可用</p>
+        <button type="button" onClick={() => setAttempt(value => value + 1)} className="btn-secondary btn-sm">重试活动足迹</button>
+      </div>
+    )
+  }
 
   if (loading && !data) {
     return (
       <div
-        className="rounded-xl border border-[color-mix(in_srgb,var(--color-border)_75%,transparent)] bg-[var(--color-background)] p-3.5 space-y-3"
+        className="profile-heatmap-stable rounded-xl border border-[color-mix(in_srgb,var(--color-border)_75%,transparent)] bg-[var(--color-background)] p-3.5 space-y-3"
         aria-hidden="true"
       >
         <div className="flex items-center justify-between">
@@ -169,7 +178,7 @@ export default function CheckinHeatmapWall({
 
   return (
     <div
-      className="rounded-xl border border-[color-mix(in_srgb,var(--color-border)_75%,transparent)] bg-[var(--color-background)] p-3.5 sm:p-4 space-y-3"
+      className="profile-heatmap-stable rounded-xl border border-[color-mix(in_srgb,var(--color-border)_75%,transparent)] bg-[var(--color-background)] p-3.5 sm:p-4 space-y-3"
       data-testid="checkin-heatmap"
     >
       {/* Header & Summary */}

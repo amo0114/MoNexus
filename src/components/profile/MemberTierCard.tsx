@@ -8,13 +8,11 @@ import type { TierResponse } from '../../api/points'
 // 会员等级权益详情卡片
 export default function MemberTierCard({
   tierData,
-  registry,
   loading,
   error,
   onRetry,
 }: {
   tierData: TierResponse | null
-  registry: any
   loading: boolean
   error?: string | null
   onRetry?: () => void
@@ -73,11 +71,7 @@ export default function MemberTierCard({
           ? 'text-[#3a5d75] dark:text-[#9fc3db]'
           : 'text-[var(--color-primary)]'
 
-  let nextTierLabel = nextTier
-  if (nextTier && registry?.memberTiers) {
-    const found = registry.memberTiers.find((t: any) => t.value === nextTier)
-    if (found) nextTierLabel = found.label
-  }
+  const nextTierLabel = tierData.nextTierLabel ?? (nextTier ? { silver: '银卡', gold: '金卡', platinum: '铂金' }[nextTier] : undefined)
 
   return (
     <div

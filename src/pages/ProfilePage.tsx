@@ -24,11 +24,11 @@ import { UserOrderListItem, UserOrderDetail } from '../types/order'
 import OrderDetailModal from '../components/OrderDetailModal'
 import PointsHistorySheet, { type PointsHistoryItem } from '../components/PointsHistorySheet'
 import { getMemberTier, getPointsHistory, type TierResponse } from '../api/points'
-import { getConfigRegistry } from '../api/registry'
 import { MemberTierBadge } from '../components/MemberTierBadge'
 import SessionManager from '../components/auth/SessionManager'
 import ProfileIdentityCard from '../components/profile/ProfileIdentityCard'
 import MemberTierCard from '../components/profile/MemberTierCard'
+import { Skeleton } from '../components/ui/Skeleton'
 import InviteCard from '../components/profile/InviteCard'
 import ProfileOrdersPanel from '../components/profile/ProfileOrdersPanel'
 import MerchantProfileCard from '../components/profile/MerchantProfileCard'
@@ -47,6 +47,7 @@ import NexuDotIcon from '../components/ui/NexuDotIcon'
 import { TIER_SEALS } from '../lib/tierSeal'
 import { formatCapBpsPercent, formatCheckinLastValidDate } from '../lib/pointBuckets'
 import '../styles/tierCraft.css'
+import '../styles/profileLoading.css'
 
 type PointsHistoryState = { sessionKey: string } & (
   | { status: 'loading' }
@@ -75,12 +76,31 @@ export default function ProfilePage() {
     items: UserOrderListItem[]
   } | null>(null)
   const checkinState = useCheckin()
-  const hasCheckedIn = checkinState.status ? checkinState.status.hasCheckedIn : null
+  const hasCheckedIn = checkinState.status?.hasCheckedIn ?? null
   const checkingIn = checkinState.busy === 'checkin'
+  const cannotEarnCheckin = user?.role === 'admin' || checkinState.status?.canEarnRewards === false
+  const checkinReadFailed = checkinState.loadFailed
+  const [checkinRetryKey, setCheckinRetryKey] = useState<string | null>(null)
+  const checkinRetryRef = useRef<string | null>(null)
+  const checkinRetrying = currentSessionKey !== null && checkinRetryKey === currentSessionKey
 
-  // 会员等级与配置统一加载
+  async function retryCheckinStatus() {
+    const key = currentSessionKey
+    if (!key || checkinRetryRef.current === key || getAuthSessionScopeKey(useAuthStore.getState()) !== key) return
+    checkinRetryRef.current = key
+    setCheckinRetryKey(key)
+    try {
+      await checkinState.refresh()
+    } finally {
+      if (checkinRetryRef.current === key) {
+        checkinRetryRef.current = null
+        setCheckinRetryKey(previous => previous === key ? null : previous)
+      }
+    }
+  }
+
+  // 会员展示只读 TierResponse，不等待全站 registry。
   const [tierState, setTierState] = useState<{ sessionKey: string; data: TierResponse } | null>(null)
-  const [registry, setRegistry] = useState<any>(null)
   const [tierLoading, setTierLoading] = useState(true)
   const [tierErrorState, setTierErrorState] = useState<{ sessionKey: string; message: string } | null>(null)
   const [ordersErrorState, setOrdersErrorState] = useState<{ sessionKey: string; message: string } | null>(null)
@@ -90,7 +110,8 @@ export default function ProfilePage() {
     currentSessionKey !== null && tierErrorState?.sessionKey === currentSessionKey ? tierErrorState.message : null
   const ordersError =
     currentSessionKey !== null && ordersErrorState?.sessionKey === currentSessionKey ? ordersErrorState.message : null
-  const effectiveTier = tierData?.tier ?? 'bronze'
+  const effectiveTier = tierData?.tier
+  const decoratedTier = effectiveTier && effectiveTier !== 'bronze' ? effectiveTier : null
 
   const [selectedOrderState, setSelectedOrderState] = useState<{
     sessionKey: string
@@ -163,18 +184,16 @@ export default function ProfilePage() {
     setTierLoading(true)
     setTierErrorState((prev) => (prev?.sessionKey === requestSessionKey ? null : prev))
     try {
-      const [tierRes, regRes] = await Promise.allSettled([getMemberTier(), getConfigRegistry()])
+      const data = await getMemberTier()
       if (!owns()) return
-      if (regRes.status === 'fulfilled') setRegistry(regRes.value)
-      if (tierRes.status === 'fulfilled') {
-        setTierState({ sessionKey: requestSessionKey, data: tierRes.value })
-        setTierErrorState(null)
-      } else {
-        setTierErrorState({
-          sessionKey: requestSessionKey,
-          message: getApiErrorMessage(tierRes.reason, '暂时无法获取会员等级信息'),
-        })
-      }
+      setTierState({ sessionKey: requestSessionKey, data })
+      setTierErrorState(null)
+    } catch (error) {
+      if (!owns()) return
+      setTierErrorState({
+        sessionKey: requestSessionKey,
+        message: getApiErrorMessage(error, '暂时无法获取会员等级信息'),
+      })
     } finally {
       if (owns()) setTierLoading(false)
     }
@@ -327,12 +346,12 @@ export default function ProfilePage() {
           1. 顶层：一体化主身份与资产浮岛（与导航头像卡共用东方四阶器物美学）
           ───────────────────────────────────────────────────────────── */}
       <div
-        className="tier-craft-surface profile-hero-craft relative overflow-hidden transition duration-300"
+        className="tier-craft-surface profile-hero-craft profile-hero-stable relative overflow-hidden transition duration-300"
         data-testid="profile-hero-card"
         data-tier={effectiveTier}
       >
         {/* 宋式书画装裱内细线 */}
-        {effectiveTier !== 'bronze' && <span aria-hidden="true" className="tier-craft-mount-line" />}
+        {decoratedTier && <span aria-hidden="true" className="tier-craft-mount-line" />}
 
         {/* 高阶暗纹圆弧（泥金笺 / 青玉） */}
         {(effectiveTier === 'gold' || effectiveTier === 'platinum') && (
@@ -340,13 +359,13 @@ export default function ProfilePage() {
         )}
 
         {/* 右上角传统方印（仅非青铜展示，无多余标语） */}
-        {effectiveTier !== 'bronze' && (
+        {decoratedTier && (
           <span
             aria-hidden="true"
             className="avatar-seal-mark absolute top-3.5 right-4 z-10 pointer-events-none"
             data-tier={effectiveTier}
           >
-            {TIER_SEALS[effectiveTier]}
+            {TIER_SEALS[decoratedTier]}
           </span>
         )}
 
@@ -377,18 +396,25 @@ export default function ProfilePage() {
                 {/* 昵称 + 会员徽章 + 特殊身份 */}
                 <div className="flex items-center gap-2 flex-wrap min-w-0">
                   <h2
-                    className="text-xl sm:text-2xl font-bold font-heading tracking-tight truncate"
+                    className="min-w-0 max-w-full text-xl sm:text-2xl font-bold font-heading tracking-tight truncate"
                     style={{ color: 'var(--tc-text)' }}
                   >
                     {user?.nickname || user?.email?.split('@')[0] || '用户'}
                   </h2>
-                  {tierData && (
-                    <MemberTierBadge
-                      tier={tierData.tier}
-                      label={tierData.label}
-                      tone={tierData.tone}
-                    />
-                  )}
+                  <span className="inline-flex h-6 w-24 shrink-0 items-center" data-testid="profile-tier-badge-slot">
+                    {tierData ? (
+                      <MemberTierBadge
+                        tier={tierData.tier}
+                        label={tierData.label}
+                        tone={tierData.tone}
+                        className="max-w-full [&>span]:min-w-0 [&>span]:truncate"
+                      />
+                    ) : tierError ? (
+                      <span className="text-xs" style={{ color: 'var(--tc-muted)' }}>等级暂不可用</span>
+                    ) : (
+                      <Skeleton className="h-5 w-16 rounded-full" />
+                    )}
+                  </span>
                   {user?.role === 'merchant' && (
                     <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/20 whitespace-nowrap">
                       商家认证
@@ -425,7 +451,11 @@ export default function ProfilePage() {
 
             {/* 成长经验进度条：独立呼吸区域，舒展排版 */}
             <div className="mt-3.5 sm:mt-4 pt-1 sm:pt-0 max-w-sm w-full">
-              <ExperienceProgressBar tierData={tierData} variant="compact" />
+              <ExperienceProgressBar
+                tierData={tierData}
+                variant="compact"
+                placeholder={tierError ? 'unavailable' : 'loading'}
+              />
             </div>
           </div>
 
@@ -450,9 +480,7 @@ export default function ProfilePage() {
                   style={{ color: 'var(--tc-text)' }}
                 >
                   <span>
-                    {(user?.generalPoints ?? user?.points) != null
-                      ? (user?.generalPoints ?? user?.points)!.toLocaleString('zh-CN')
-                      : '--'}
+                    {user?.generalPoints != null ? user.generalPoints.toLocaleString('zh-CN') : '—'}
                   </span>
                 </div>
                 <span className="mt-1 text-[11px]" style={{ color: 'var(--tc-muted)' }}>
@@ -475,11 +503,13 @@ export default function ProfilePage() {
                   className="font-heading text-2xl sm:text-3xl font-extrabold tracking-tight mt-1 flex items-center gap-2 tabular-nums"
                   style={{ color: 'var(--tc-text)' }}
                 >
-                  <span>{user?.checkinPoints != null ? user.checkinPoints.toLocaleString('zh-CN') : '0'}</span>
+                  <span>{user?.checkinPoints != null ? user.checkinPoints.toLocaleString('zh-CN') : '—'}</span>
                 </div>
-                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                <div className="mt-1 min-h-8 flex flex-wrap items-start content-start gap-x-2 gap-y-0.5 text-[11px]">
                   <span style={{ color: 'var(--tc-muted)' }}>
-                    签到获得，下单最高抵 {formatCapBpsPercent(user?.checkinDeductMaxBps ?? 2000)}
+                    {user?.checkinDeductMaxBps != null
+                      ? `签到获得，下单最高抵 ${formatCapBpsPercent(user.checkinDeductMaxBps)}`
+                      : '签到获得'}
                   </span>
                   {(user?.expiringSoonCheckinPoints ?? 0) > 0 && (
                     <span className="text-[var(--color-warning)] font-medium">
@@ -495,18 +525,24 @@ export default function ProfilePage() {
 
             <div className="flex flex-wrap sm:flex-nowrap items-center gap-2">
               <button
-                onClick={() => void checkinState.checkin()}
-                disabled={hasCheckedIn !== false || checkingIn}
-                className={`max-md:min-h-10 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl font-semibold text-xs sm:text-sm shadow-xs transition cursor-pointer ${
-                  hasCheckedIn === null
-                    ? 'bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] text-[var(--color-primary)] opacity-60'
-                    : hasCheckedIn
+                type="button"
+                onClick={() => void (checkinReadFailed ? retryCheckinStatus() : checkinState.checkin())}
+                aria-label={checkinReadFailed && !cannotEarnCheckin ? '重试签到状态' : undefined}
+                data-testid="profile-checkin-action"
+                disabled={cannotEarnCheckin || checkinRetrying || checkingIn || (!checkinReadFailed && hasCheckedIn !== false)}
+                className={`h-10 sm:w-[8.25rem] min-w-0 flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-2 sm:px-4 rounded-xl font-semibold text-xs sm:text-sm whitespace-nowrap shadow-xs transition cursor-pointer ${
+                  cannotEarnCheckin || (!checkinReadFailed && hasCheckedIn !== false) || checkinRetrying
                     ? 'bg-[var(--tc-inset-bg)] text-[var(--tc-muted)] border border-[var(--tc-inset-border)] cursor-not-allowed'
                     : 'bg-[var(--color-primary)] text-[var(--color-on-primary)] hover:bg-[var(--color-primary-hover)] active:scale-95'
                 }`}
               >
-                <CalendarCheck className="w-4 h-4" />
-                {hasCheckedIn === null ? '打卡中…' : hasCheckedIn ? '今日已打卡' : '签到打卡'}
+                <CalendarCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {cannotEarnCheckin ? '不参与签到'
+                  : checkinRetrying ? '签到加载中…'
+                  : checkinReadFailed ? '重试签到'
+                  : checkingIn ? '签到提交中…'
+                  : hasCheckedIn === null ? '签到加载中…'
+                  : hasCheckedIn ? '今日已打卡' : '签到打卡'}
               </button>
 
               <button
@@ -542,7 +578,7 @@ export default function ProfilePage() {
         </Link>
       )}
 
-      <CheckinCard state={checkinState} />
+      <CheckinCard state={checkinState} retrying={checkinRetrying} onRetry={() => void retryCheckinStatus()} />
 
       {/* ─────────────────────────────────────────────────────────────
           2. 中层：流体分段器导航（FluidSegmentedControl 绝佳用武之地）
@@ -584,7 +620,6 @@ export default function ProfilePage() {
           {/* 会员等级卡片 */}
           <MemberTierCard
             tierData={tierData}
-            registry={registry}
             loading={tierLoading}
             error={tierError}
             onRetry={currentSessionKey ? () => void loadProfileTier(currentSessionKey) : undefined}

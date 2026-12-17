@@ -4,6 +4,8 @@ import { MemoryRouter } from 'react-router-dom'
 import ProfilePage from './ProfilePage'
 import { getOrders } from '../api/orders'
 import { getMemberTier } from '../api/points'
+import { getConfigRegistry } from '../api/registry'
+import { useCheckin } from '../hooks/useCheckin'
 import { logoutCurrentSession } from '../api/auth'
 import api from '../api/client'
 import type { PointsHistoryItem } from '../components/PointsHistorySheet'
@@ -55,7 +57,7 @@ vi.mock('../api/registry', () => ({
 }))
 
 vi.mock('../hooks/useCheckin', () => ({
-  useCheckin: () => ({ status: { hasCheckedIn: false }, busy: null, checkin: vi.fn() }),
+  useCheckin: vi.fn(() => ({ status: { hasCheckedIn: false }, busy: null, checkin: vi.fn() })),
 }))
 
 vi.mock('../lib/webPush', () => ({
@@ -308,5 +310,73 @@ describe('ProfilePage section-level error recovery', () => {
     const avatarRing = container.querySelector('.profile-hero-avatar-ring')
     expect(avatarRing).toBeInTheDocument()
     expect(avatarRing).toHaveClass('flex', 'items-center', 'justify-center', 'rounded-full')
+  })
+})
+
+describe('ProfilePage loading slots and truthful fallback labels', () => {
+  it('renders membership without waiting for a registry fetch or moving badge/experience elements', async () => {
+    const registryNeverSettles = new Promise<never>(() => {})
+    vi.mocked(getConfigRegistry).mockReturnValueOnce(registryNeverSettles)
+    const result = {
+      tier: 'silver' as const, tone: 'neutral' as const, label: '银卡', lifetimeEarnedPoints: 1025,
+      bonusBps: 0, thresholds: { silver: 1000, gold: 5000, platinum: 10000 },
+      nextTier: 'gold' as const, nextTierLabel: '金卡', pointsToNextTier: 3975,
+    }
+    let settleTier!: (value: typeof result) => void
+    vi.mocked(getMemberTier).mockReturnValueOnce(new Promise(resolve => { settleTier = resolve }))
+    try {
+      renderProfileSettings()
+      const badgeSlot = screen.getByTestId('profile-tier-badge-slot')
+      expect(screen.getByTestId('profile-experience-placeholder')).toBeInTheDocument()
+      expect(screen.getByTestId('profile-hero-card')).not.toHaveAttribute('data-tier', 'bronze')
+      await act(async () => settleTier(result))
+      expect(within(badgeSlot).getByText('银卡')).toBeInTheDocument()
+      expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuetext', '不足 1% 成长进度')
+      expect(getConfigRegistry).not.toHaveBeenCalled()
+    } finally {
+      vi.mocked(getConfigRegistry).mockReset().mockResolvedValue({} as Awaited<ReturnType<typeof getConfigRegistry>>)
+    }
+  })
+
+  it('shows an unknown points bucket as a dash and retains a confirmed 0', async () => {
+    renderProfileSettings()
+    expect(within(screen.getByTestId('profile-bucket-breakdown')).getAllByText('—')).toHaveLength(2)
+    act(() => useAuthStore.setState(state => ({
+      user: { ...state.user!, generalPoints: 0, checkinPoints: 0 },
+    })))
+    expect(within(screen.getByTestId('profile-bucket-breakdown')).getAllByText('0')).toHaveLength(2)
+    await waitFor(() => expect(screen.getByTestId('profile-hero-card')).toHaveAttribute('data-tier'))
+  })
+
+  it('retries a failed checkin read without performing a checkin write', async () => {
+    const refresh = vi.fn().mockResolvedValue(undefined)
+    const checkin = vi.fn()
+    vi.mocked(useCheckin).mockReturnValue({ status: null, loadFailed: true, busy: null, refresh, checkin } as ReturnType<typeof useCheckin>)
+    try {
+      renderProfileSettings()
+      const main = within(screen.getByTestId('profile-hero-card'))
+      expect(main.queryByText('打卡中…')).toBeNull()
+      fireEvent.click(main.getByRole('button', { name: '重试签到状态' }))
+      await waitFor(() => expect(refresh).toHaveBeenCalledTimes(1))
+      expect(checkin).not.toHaveBeenCalled()
+    } finally {
+      vi.mocked(useCheckin).mockReturnValue({
+        status: { hasCheckedIn: false }, busy: null, checkin: vi.fn(),
+      } as unknown as ReturnType<typeof useCheckin>)
+    }
+  })
+
+  it('does not show a false order total and reserves the quick-filter row immediately', async () => {
+    let finish!: () => void
+    vi.mocked(getOrders).mockReturnValueOnce(new Promise(resolve => { finish = () => resolve([]) }))
+    render(<MemoryRouter initialEntries={['/profile']}><ProfilePage /></MemoryRouter>)
+    const panel = screen.getByTestId('profile-orders-entry')
+    expect(within(panel).getByTestId('profile-orders-view-all')).toHaveTextContent('查看全部订单')
+    expect(within(panel).queryByText('全部订单 (0)')).toBeNull()
+    const filtersSlot = within(panel).getByTestId('profile-order-filters-slot')
+    expect(filtersSlot).toBeVisible()
+    await act(async () => finish())
+    expect(within(panel).getByTestId('profile-order-filters-slot')).toBe(filtersSlot)
+    expect(within(panel).getByText('还没兑换过商品')).toBeInTheDocument()
   })
 })

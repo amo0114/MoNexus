@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Eye, Loader2, ShoppingBag, Store, ChevronRight } from 'lucide-react'
 import PointCoin from '../ui/PointCoin'
 import type { UserOrderListItem } from '../../types/order'
-import { TableSkeleton } from '../ui/Skeleton'
+import { Skeleton, TableSkeleton } from '../ui/Skeleton'
 import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
 import Reveal from '../ui/Reveal'
@@ -77,13 +77,14 @@ export default function ProfileOrdersPanel({
           className="inline-flex items-center justify-start sm:justify-end min-h-10 text-xs sm:text-sm font-bold text-[var(--color-primary)] hover:underline cursor-pointer"
           data-testid="profile-orders-view-all"
         >
-          全部订单 ({orders.length}) →
+          查看全部订单 →
         </button>
       </div>
 
-      {/* 轻量快速状态筛选 Chip */}
-      {!listsLoading && orders.length > 0 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 mb-4 scrollbar-none">
+      {/* 预留快速筛选行：失败/空态也不挤动列表起点。 */}
+      <div className="min-h-8 flex items-center gap-1.5 overflow-x-auto pb-1 mb-4 scrollbar-none" data-testid="profile-order-filters-slot">
+        {listsLoading ? [0, 1, 2].map(i => <Skeleton key={i} className="h-6 w-14 shrink-0 rounded-lg" />)
+          : orders.length > 0 ? (<>
           <button
             type="button"
             onClick={() => onOrderFilterChange('all')}
@@ -117,8 +118,8 @@ export default function ProfileOrdersPanel({
           >
             待履约 ({orderCounts.pending})
           </button>
-        </div>
-      )}
+          </>) : null}
+      </div>
 
       {listsLoading ? (
         <TableSkeleton rows={4} />

@@ -8,6 +8,7 @@ import NexuDotIcon from '../ui/NexuDotIcon'
 import UiSpotIcon from '../ui/UiSpotIcon'
 import type { useCheckin } from '../../hooks/useCheckin'
 import CheckinHeatmapWall from './CheckinHeatmap'
+import ProfileCheckinSkeleton from '../profile/ProfileCheckinSkeleton'
 
 type CheckinState = ReturnType<typeof useCheckin>
 
@@ -356,8 +357,10 @@ function MilestoneLadder({ status }: { status: CheckinStatus }) {
 }
 
 /** Profile 页完整签到卡与弹窗内嵌签到面板。 */
-export default function CheckinCard({ state, embedded = false }: { state: CheckinState; embedded?: boolean }) {
-  const checkinCapBps = useAuthStore((s) => s.user?.checkinDeductMaxBps ?? 2000)
+export default function CheckinCard({
+  state, embedded = false, retrying = false, onRetry,
+}: { state: CheckinState; embedded?: boolean; retrying?: boolean; onRetry?: () => void }) {
+  const checkinCapBps = useAuthStore((s) => s.user?.checkinDeductMaxBps)
   const isAdmin = useAuthStore((s) => s.user?.role === 'admin')
   const [makeupDate, setMakeupDate] = useState<string | null>(null)
   const [monthOpen, setMonthOpen] = useState(false)
@@ -365,8 +368,23 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
   const sawUnchecked = useRef(false)
   const status = state.status
   if (status?.hasCheckedIn === false) sawUnchecked.current = true
+  if (!embedded && (state.loadFailed || !status)) {
+    return (
+      <section id="checkin" className="card profile-checkin-stable scroll-mt-24" aria-busy={retrying || !state.loadFailed}>
+        {state.loadFailed ? (
+          <div className="space-y-3">
+            <h3 className="font-heading text-base font-bold text-[var(--color-text)]">签到状态暂不可用</h3>
+            <p className="text-xs text-[var(--color-text-muted)]">重试只查询状态，不会重复签到。</p>
+            <button type="button" className="btn-secondary btn-sm" disabled={retrying} onClick={onRetry ?? (() => void state.refresh())}>
+              {retrying ? '正在重试…' : '重试'}
+            </button>
+          </div>
+        ) : <ProfileCheckinSkeleton />}
+      </section>
+    )
+  }
   if (!status) {
-    return state.loadFailed ? null : <div className={embedded ? 'h-36 rounded-xl bg-[var(--color-background)] animate-pulse' : 'card h-40 animate-pulse'} aria-hidden />
+    return state.loadFailed ? null : <div className="h-36 rounded-xl bg-[var(--color-background)] animate-pulse" aria-hidden />
   }
   if (!hasStreakDetails(status)) return null
   const canEarn = !isAdmin && status.canEarnRewards !== false
@@ -378,7 +396,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
   return (
     <section
       id={embedded ? undefined : 'checkin'}
-      className={embedded ? 'space-y-3.5' : 'card space-y-4 scroll-mt-24'}
+      className={embedded ? 'space-y-3.5' : 'card profile-checkin-stable space-y-4 scroll-mt-24'}
       data-testid={embedded ? 'checkin-modal-card' : 'checkin-card'}
     >
       {!embedded && (
@@ -395,7 +413,7 @@ export default function CheckinCard({ state, embedded = false }: { state: Checki
               <span className="truncate">{canEarn ? streakHint(status) : '签到记录'}</span>
             </h3>
             <p className="text-xs text-[var(--color-text-muted)] mt-1">
-              {canEarn ? `纽粒 · 签到与里程碑领奖获得，下单最高抵 ${formatCapBpsPercent(checkinCapBps)}（滚动有效期）；QQ 签到同步计入连签` : '平台管理员不参与签到奖励，已有记录保留。'}
+              {canEarn ? `纽粒 · 签到与里程碑领奖获得${checkinCapBps != null ? `，下单最高抵 ${formatCapBpsPercent(checkinCapBps)}` : ''}（滚动有效期）；QQ 签到同步计入连签` : '平台管理员不参与签到奖励，已有记录保留。'}
             </p>
           </div>
           <button
