@@ -1,0 +1,55 @@
+rule_files:
+  - commerce-readiness.rules.yml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'monexus_http_requests_total{method="GET",route="/api/products",status_code="200"}'
+        values: '0+10x20'
+      - series: 'monexus_http_requests_total{method="GET",route="/api/products",status_code="500"}'
+        values: '0+6x20'
+      - series: 'monexus_http_requests_total{method="GET",route="/api/products/:id",status_code="500"}'
+        values: '0+1x20'
+      - series: 'monexus_http_requests_total{method="GET",route="/api/recharge/orders/:id",status_code="200"}'
+        values: '0+4x20'
+      - series: 'monexus_http_requests_total{method="GET",route="/api/recharge/orders/:id",status_code="403"}'
+        values: '0+30x20'
+      - series: 'monexus_cache_fallback_db_total{name="catalog_fixture",reason="redis_error"}'
+        values: '0+8x20'
+      - series: 'monexus_cache_fallback_db_total{name="disabled_fixture",reason="disabled"}'
+        values: '0+40x20'
+      - series: 'monexus_cache_fallback_db_total{name="oversize_fixture",reason="value_too_large"}'
+        values: '0+40x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: MoNexusCacheRedisFallbackCandidate
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: MoNexusStoreReadErrorRatioCandidate
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: MoNexusStoreReadErrorRatioCandidate
+        exp_alerts:
+          - exp_labels:
+              route: /api/products
+              severity: warning
+              policy: candidate
+            exp_annotations:
+              summary: "Store read failures over sample floor (staging candidate)"
+      - eval_time: 15m
+        alertname: MoNexusCacheRedisFallbackCandidate
+        exp_alerts:
+          - exp_labels:
+              name: catalog_fixture
+              severity: warning
+              policy: candidate
+            exp_annotations:
+              summary: "Redis errors forced repeated database fallback (staging candidate)"
+  - interval: 1m
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: MoNexusCacheRedisFallbackCandidate
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: MoNexusStoreReadErrorRatioCandidate
+        exp_alerts: []

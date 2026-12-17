@@ -1,4 +1,5 @@
 import { isAccountBanned } from '../modules/accountGovernance/status.js'
+import { isOperatingMerchant } from '../modules/merchantGovernance/accessPolicy.js'
 import { authorizeAdminRoute } from '../modules/adminAuthorization/routesPolicy.js'
 import { Request, Response, NextFunction } from 'express'
 import jwt from 'jsonwebtoken'
@@ -302,7 +303,7 @@ export async function requireMerchant(req: Request, _res: Response, next: NextFu
       select: { status: true },
     })
 
-    if (!merchant || merchant.status !== 'active') {
+    if (!isOperatingMerchant(req.user.role, merchant?.status ?? null)) {
       next(forbidden('需要已激活商家权限'))
       return
     }

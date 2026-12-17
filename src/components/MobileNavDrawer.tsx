@@ -15,7 +15,7 @@ import { DialogFeedbackContent, DialogOverlay, DialogPortal } from './ui/Dialog'
 import PointCoin from './ui/PointCoin'
 import NexuDotIcon from './ui/NexuDotIcon'
 import UserAvatar from './ui/UserAvatar'
-import { hasMerchantCapability } from '../auth/merchantAccess'
+import { hasMerchantCapability, isMerchantReadOnly, merchantApplicationEntry, merchantStatus } from '../auth/merchantAccess'
 
 const ROW =
   'w-full flex items-center gap-3 px-3 min-h-[44px] rounded-lg text-sm font-medium transition-colors cursor-pointer text-left'
@@ -270,22 +270,22 @@ export default function MobileNavDrawer() {
                 工作台
               </div>
               <div className="px-3 flex flex-col gap-1.5 shrink-0">
-                {user?.role === 'user' && !user.merchant && (
+                {merchantApplicationEntry(user) === 'start' && (
                   <button className={`${ROW} ${TONES.primary}`} onClick={() => go('/merchant/apply')}>
                     <Plus className="w-4 h-4" />
                     申请成为商家
                   </button>
                 )}
-                {user?.role === 'user' && user.merchant?.status === 'pending' && (
+                {merchantApplicationEntry(user) === 'status' && merchantStatus(user) === 'pending' && (
                   <div className={`${ROW} cursor-default ${TONES.muted}`}>
                     <Clock className="w-4 h-4" />
                     商家申请审核中
                   </div>
                 )}
-                {user?.role === 'user' && user.merchant?.status === 'rejected' && (
+                {merchantApplicationEntry(user) === 'status' && merchantStatus(user) === 'rejected' && (
                   <button className={`${ROW} ${TONES.muted} hover:bg-[color-mix(in_srgb,var(--color-text-muted)_15%,transparent)]`} onClick={() => go('/merchant/apply')}>
                     <XCircle className="w-4 h-4" />
-                    申请被拒，重新申请
+                    查看申请结果
                   </button>
                 )}
                 {user?.role === 'user' && user.merchant?.status === 'suspended' && !hasMerchantCapability(user, 'history.read') && (
@@ -295,9 +295,9 @@ export default function MobileNavDrawer() {
                   </div>
                 )}
                 {hasMerchantCapability(user, 'history.read') && (
-                  <button className={`${ROW} ${TONES.primary}`} onClick={() => go('/merchant')}>
+                  <button className={`${ROW} ${TONES.primary}`} onClick={() => go(isMerchantReadOnly(user) ? '/merchant/orders' : '/merchant')}>
                     <Store className="w-4 h-4" />
-                    商家后台
+                    {isMerchantReadOnly(user) ? '历史订单' : '商家后台'}
                   </button>
                 )}
                 {user?.role === 'admin' && (

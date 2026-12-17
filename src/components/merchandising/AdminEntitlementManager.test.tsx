@@ -24,10 +24,10 @@ import type {
   AdminMerchantEntitlementGrantPayload,
   AdminMerchantEntitlementPage,
 } from '../../types/merchandising'
-import { signInLegacyAdmin } from '../../test/adminAccess'
+import { signInAdminWithPermissions } from '../../test/adminAccess'
 
 // Panels render standalone here; in the app AdminPage mounts them only after access settles.
-beforeEach(() => signInLegacyAdmin())
+beforeEach(() => signInAdminWithPermissions())
 
 // Complete DTO fixtures covering every field. sourceRef / actor ids are
 // admin-only audit fields that the component must never render.

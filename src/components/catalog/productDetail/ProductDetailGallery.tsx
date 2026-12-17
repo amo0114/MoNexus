@@ -8,7 +8,6 @@ import {
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
-  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { ChevronLeft, ChevronRight, Play, ZoomIn } from 'lucide-react'
@@ -81,7 +80,7 @@ export default function ProductDetailGallery({
     }
   }
 
-  const stageRef = useRef<HTMLDivElement | null>(null)
+  const stageRef = useRef<HTMLButtonElement | null>(null)
   const pointerStateRef = useRef<{
     pointerId: number
     startX: number
@@ -187,12 +186,7 @@ export default function ProductDetailGallery({
     [hasMultipleMedia, isMobile],
   )
 
-  function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault()
-      onOpenLightbox()
-      return
-    }
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>) {
     if (!hasMultipleMedia) return
     if (event.key === 'ArrowLeft') {
       event.preventDefault()
@@ -203,10 +197,9 @@ export default function ProductDetailGallery({
     }
   }
 
-  function handlePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+  function handlePointerDown(event: ReactPointerEvent<HTMLButtonElement>) {
     if (event.isPrimary === false) return
     if (event.pointerType === 'mouse' && event.button !== 0) return
-    if ((event.target as HTMLElement).closest('button')) return
     clearSettleTimer()
     clearWindowGestureListeners()
     didSwipeRef.current = false
@@ -240,11 +233,11 @@ export default function ProductDetailGallery({
     }
   }
 
-  function handlePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+  function handlePointerMove(event: ReactPointerEvent<HTMLButtonElement>) {
     processPointerMove(event.clientX, event.clientY, event.pointerId ?? 0)
   }
 
-  function handlePointerEnd(event: ReactPointerEvent<HTMLDivElement>) {
+  function handlePointerEnd(event: ReactPointerEvent<HTMLButtonElement>) {
     const s = pointerStateRef.current
     const pointerId = event.pointerId ?? 0
     if (!s || s.pointerId !== pointerId) return
@@ -282,7 +275,7 @@ export default function ProductDetailGallery({
     settleBack(hadOffset)
   }
 
-  function handlePointerCancel(event: ReactPointerEvent<HTMLDivElement>) {
+  function handlePointerCancel(event: ReactPointerEvent<HTMLButtonElement>) {
     const s = pointerStateRef.current
     const pointerId = event.pointerId ?? 0
     if (!s || s.pointerId !== pointerId) return
@@ -297,19 +290,18 @@ export default function ProductDetailGallery({
     settleBack(hadOffset)
   }
 
-  function handleLostPointerCapture(event: ReactPointerEvent<HTMLDivElement>) {
+  function handleLostPointerCapture(event: ReactPointerEvent<HTMLButtonElement>) {
     const s = pointerStateRef.current
     const pointerId = event.pointerId ?? 0
     if (!s || s.pointerId !== pointerId) return
     settleBack(isMobile && s.dx !== 0)
   }
 
-  function handleClick(event: ReactMouseEvent<HTMLDivElement>) {
+  function handleClick() {
     if (didSwipeRef.current) {
       didSwipeRef.current = false
       return
     }
-    if ((event.target as HTMLElement).closest('button')) return
     onOpenLightbox()
   }
 
@@ -526,9 +518,9 @@ export default function ProductDetailGallery({
                 className="absolute inset-0 w-full h-full object-cover scale-110 blur-2xl opacity-50 pointer-events-none"
               />
             )}
-            <div
+            <button
               ref={stageRef}
-              role="button"
+              type="button"
               aria-label={
                 hasMultipleImages
                   ? `商品图片，当前第 ${activeImage + 1} 张，共 ${images.length} 张。点击查看全图；可左右拖动或使用方向键切换。`
@@ -536,7 +528,6 @@ export default function ProductDetailGallery({
                     ? '商品图片，点击查看全图；可左右拖动或使用方向键切换。'
                     : '商品图片，点击查看全图'
               }
-              tabIndex={0}
               onKeyDown={handleKeyDown}
               onPointerDown={handlePointerDown}
               onPointerMove={handlePointerMove}
@@ -545,9 +536,9 @@ export default function ProductDetailGallery({
               onLostPointerCapture={handleLostPointerCapture}
               onClick={handleClick}
               data-testid="product-gallery-stage"
-              className="absolute inset-0 z-[2] cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-inset"
-            >
-              {hasMultipleMedia && !isMobileMixed && (
+              className="absolute inset-0 z-[2] appearance-none p-0 bg-transparent cursor-zoom-in outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)] focus-visible:ring-inset"
+            />
+            {hasMultipleMedia && !isMobileMixed && (
                 <>
                   <button
                     type="button"
@@ -557,7 +548,7 @@ export default function ProductDetailGallery({
                     }}
                     data-testid="product-gallery-prev"
                     aria-label="查看上一张商品图片"
-                    className="absolute left-3 top-1/2 -translate-y-1/2 z-20 inline-flex w-8 h-8 sm:w-9 sm:h-9 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] shadow-md transition-colors hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+                    className="absolute left-3 top-1/2 -translate-y-1/2 z-20 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] shadow-md transition-colors hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
                   >
                     <ChevronLeft className="w-5 h-5" aria-hidden="true" />
                   </button>
@@ -569,7 +560,7 @@ export default function ProductDetailGallery({
                     }}
                     data-testid="product-gallery-next"
                     aria-label="查看下一张商品图片"
-                    className="absolute right-3 top-1/2 -translate-y-1/2 z-20 inline-flex w-8 h-8 sm:w-9 sm:h-9 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] shadow-md transition-colors hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
+                    className="absolute right-3 top-1/2 -translate-y-1/2 z-20 inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text)] shadow-md transition-colors hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
                   >
                     <ChevronRight className="w-5 h-5" aria-hidden="true" />
                   </button>
@@ -578,7 +569,7 @@ export default function ProductDetailGallery({
 
               {/* Component-rendered Page Indicator & Lightbox Button */}
               {!isMobileMixed && (
-                <div className="absolute bottom-3 right-3 z-20 px-2.5 py-1 rounded-lg bg-[var(--color-surface)] backdrop-blur border border-[var(--color-border)] text-xs text-[var(--color-text)] flex items-center gap-2 shadow-sm font-mono pointer-events-auto">
+                <div className="absolute bottom-3 right-3 z-20 ps-2 rounded-lg bg-[var(--color-surface)] backdrop-blur border border-[var(--color-border)] text-xs text-[var(--color-text)] flex items-center gap-2 shadow-sm font-mono pointer-events-auto">
                   {hasMultipleImages && (
                     <span>
                       {activeImage + 1} / {images.length}
@@ -591,13 +582,12 @@ export default function ProductDetailGallery({
                       onOpenLightbox()
                     }}
                     aria-label="全屏查看图片"
-                    className="text-[var(--color-text-muted)] hover:text-[var(--color-text)] transition-colors cursor-pointer"
+                    className="grid min-h-11 min-w-11 place-items-center rounded-lg text-[var(--color-text)] transition-colors hover:bg-[var(--color-background)] cursor-pointer focus-visible:ring-2 focus-visible:ring-[var(--color-primary)]"
                   >
-                    <ZoomIn className="w-3.5 h-3.5" />
+                    <ZoomIn className="w-4 h-4" aria-hidden="true" />
                   </button>
                 </div>
               )}
-            </div>
           </ProductMediaFrame>}
         </div>
       </div>

@@ -45,11 +45,12 @@ describe('admin tab access map', () => {
     for (const t of navigation.tabs) {
       const rule = ADMIN_TAB_ACCESS[t.tab as keyof typeof ADMIN_TAB_ACCESS]
       expect(rule.entryAllOf).toEqual(t.entryAllOf)
+      expect('entryAnyOf' in rule ? rule.entryAnyOf : undefined).toEqual(t.entryAnyOf)
       expect(rule.actions).toEqual(t.actions)
     }
   })
 
-  it('grants nothing before capabilities settle, everything legacy on an old backend, and exactly the listed actions when governed', () => {
+  it('grants nothing before capabilities settle, only safe legacy reads without the capability contract, and exactly the listed actions when governed', () => {
     signInLegacyAdmin()
     useCapabilitiesStore.setState({ state: { status: 'loading' } })
     const { result, rerender } = renderHook(() => useAdminAccess())
@@ -58,7 +59,9 @@ describe('admin tab access map', () => {
     act(() => signInLegacyAdmin())
     rerender()
     expect(result.current.canEnter('orders')).toBe(true)
-    expect(result.current.can('orders', 'detail')).toBe(true)
+    expect(result.current.can('orders', 'detail')).toBe(false)
+    expect(result.current.canEnter('backup')).toBe(false)
+    expect(result.current.canEnter('recharge')).toBe(false)
     expect(result.current.canEnter('exports')).toBe(false)
 
     act(() => governed(['orders.read']))
@@ -92,23 +95,23 @@ describe('AdminPage tab access', () => {
     expect(screen.queryByTestId('panel-AdminDashboardPanel')).not.toBeInTheDocument()
   })
 
-  it('shows only entitled tabs and lands on the first one', () => {
+  it('shows only entitled tabs and lands on the first one', async () => {
     governed(['orders.read'])
     render(<AdminPage />)
     expect(navIds()).toEqual(['orders', 'faka'])
-    expect(screen.getByTestId('panel-AdminOrderTable')).toBeInTheDocument()
+    expect(await screen.findByTestId('panel-AdminOrderTable')).toBeInTheDocument()
     expect(screen.queryByTestId('panel-AdminDashboardPanel')).not.toBeInTheDocument()
   })
 
-  it('unmounts a keep-alive panel and falls back when its tab is revoked', () => {
+  it('unmounts a keep-alive panel and falls back when its tab is revoked', async () => {
     governed(['catalog.read', 'merchants.read'])
     render(<AdminPage />)
     fireEvent.click(screen.getByTestId('admin-nav-item-merchants'))
-    expect(screen.getByTestId('panel-AdminMerchantPanel')).toBeInTheDocument()
+    expect(await screen.findByTestId('panel-AdminMerchantPanel')).toBeInTheDocument()
 
     act(() => governed(['catalog.read']))
     expect(screen.queryByTestId('panel-AdminMerchantPanel')).not.toBeInTheDocument()
-    expect(screen.getByTestId('panel-AdminDashboardPanel')).toBeInTheDocument()
+    expect(await screen.findByTestId('panel-AdminDashboardPanel')).toBeInTheDocument()
   })
 
   it('says so when no tab is granted', () => {

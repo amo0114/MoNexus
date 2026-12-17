@@ -184,6 +184,7 @@ export interface AuthUser {
   merchantStatus?: import('./governance').GVMerchantContext['merchantStatus']
   merchantLifecycleVersion?: import('./governance').GVMerchantContext['merchantLifecycleVersion']
   merchantCapabilities?: import('./governance').GVMerchantContext['merchantCapabilities']
+  merchantApplicationAccess?: import('./governance').MerchantApplicationAccess
   /** Set when this account is order-conversation staff of a shop (role stays 'user'). */
   merchantStaff?: { merchantId: number; merchantName: string } | null
 }

@@ -22,12 +22,16 @@ const api = vi.hoisted(() => ({
   fetchMemberAttachment: vi.fn(),
 }))
 vi.mock('../api/merchantSupport', () => api)
+const authApi = vi.hoisted(() => ({ fetchMeWithRoleHealing: vi.fn() }))
+vi.mock('../api/auth', () => authApi)
+import { useAuthStore } from '../stores/authStore'
 
 const renderPage = () => render(<MemoryRouter initialEntries={['/merchant-support']}><MerchantSupportPage /></MemoryRouter>)
 
 describe('MerchantSupportPage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    useAuthStore.setState(useAuthStore.getInitialState())
     api.listMemberTickets.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
   })
 
@@ -35,6 +39,30 @@ describe('MerchantSupportPage', () => {
     api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
     renderPage()
     expect(await screen.findByTestId('merchant-support-staff')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '退出店铺' })).toBeNull()
+  })
+
+  it('disables new invitations without hiding incumbent staff management', async () => {
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    api.getStaffOverview.mockResolvedValue({
+      staff: [{ id: 7, createdAt: '2026-12-16T05:00:00Z', user: { id: 8, email: 'staff@test.local', nickname: '已有客服' } }],
+      invites: [], limit: 10, canInviteStaff: false,
+    })
+    renderPage()
+    fireEvent.click(await screen.findByTestId('merchant-support-staff'))
+    const invite = await screen.findByRole('button', { name: '生成邀请链接' })
+    expect(invite).toBeDisabled()
+    expect(screen.getByText(/恢复营业后需重新发送/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '移除' })).toBeEnabled()
+    fireEvent.click(invite)
+    expect(api.createStaffInvite).not.toHaveBeenCalled()
+  })
+
+  it('does not offer staff mutations or leave to a read-only owner', async () => {
+    api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '历史店铺', memberRole: 'owner', canWrite: false })
+    renderPage()
+    await screen.findByText('店铺当前状态只允许查看会话。')
+    expect(screen.queryByTestId('merchant-support-staff')).toBeNull()
     expect(screen.queryByRole('button', { name: '退出店铺' })).toBeNull()
   })
 
@@ -59,7 +87,7 @@ describe('MerchantSupportPage', () => {
       .mockResolvedValueOnce({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
     api.getStaffOverview
       .mockRejectedValueOnce(new Error('staff api 500'))
-      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5 })
+      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5, canInviteStaff: true })
 
     renderPage()
     expect(await screen.findByTestId('merchant-support-fatal')).toBeInTheDocument()
@@ -183,9 +211,9 @@ describe('MerchantSupportPage', () => {
   it('shows an in-place retry banner inside StaffSheet when refresh fails with an existing snapshot', async () => {
     api.getMemberSelf.mockResolvedValue({ merchantId: 1, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
     api.getStaffOverview
-      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5 })
+      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5, canInviteStaff: true })
       .mockRejectedValueOnce(new Error('refresh 500'))
-      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5 })
+      .mockResolvedValueOnce({ staff: [], invites: [], limit: 5, canInviteStaff: true })
     api.createStaffInvite.mockResolvedValueOnce({ token: 'tok-123' })
 
     renderPage()
@@ -459,5 +487,35 @@ describe('MerchantSupportPage', () => {
     expect(screen.queryByText('首次访问过期会话A')).toBeNull()
     expect(screen.getByText('二次加载失败')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+  })
+
+  it('offers a confirmed leave button without reading conversations when the shop owner is banned', async () => {
+    const payload = btoa(JSON.stringify({ userId: 21, sid: 'sid-banned-shop', role: 'user', exp: 4102444800 })).replace(/=+$/, '')
+    const staffUser = {
+      id: 21,
+      email: 'staff@example.test',
+      role: 'user' as const,
+      status: 'active',
+      points: 0,
+      merchant: null,
+      merchantStaff: { merchantId: 9, merchantName: '被封店铺' },
+    }
+    useAuthStore.setState({ user: staffUser, accessToken: `h.${payload}.s`, sessionId: 'sid-banned-shop', isLoggedIn: true, authEpoch: 1 })
+    api.getMemberSelf.mockRejectedValueOnce({
+      response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '店铺当前不可处理订单会话' } } },
+    })
+    api.leaveShop.mockResolvedValueOnce(undefined)
+    authApi.fetchMeWithRoleHealing.mockResolvedValueOnce({ ...staffUser, merchantStaff: null })
+
+    renderPage()
+    expect(await screen.findByTestId('merchant-support-fatal')).toBeInTheDocument()
+    expect(api.listMemberTickets).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: '退出店铺' }))
+    fireEvent.click(await screen.findByRole('button', { name: '退出' }))
+
+    await waitFor(() => expect(api.leaveShop).toHaveBeenCalledOnce())
+    await waitFor(() => expect(useAuthStore.getState().user?.merchantStaff).toBeNull())
+    expect(api.listMemberTickets).not.toHaveBeenCalled()
   })
 })

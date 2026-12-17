@@ -12,6 +12,7 @@ import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { getAuthSessionContext, matchesAuthSessionContext } from '../../auth/sessionContext'
 import ConfirmDialog from '../ui/ConfirmDialog'
+import { useTabActions } from '../../auth/adminAccess'
 
 function formatBytes(bytes?: number) {
   if (bytes === undefined) return '-'
@@ -19,10 +20,15 @@ function formatBytes(bytes?: number) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 export default function PortableBackupPanel() {
+  const can = useTabActions('backup')
+  const canStatus = can('status')
+  const canExport = can('export')
+  const canRestore = can('restore')
   const showToast = useAppStore((state) => state.showToast)
   const logout = useAuthStore((state) => state.logout)
   const [exportPassphrase, setExportPassphrase] = useState('')
   const [job, setJob] = useState<PortableBackupJob | null>(null)
+  const [jobLookup, setJobLookup] = useState('')
   const [creating, setCreating] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [importFile, setImportFile] = useState<File | null>(null)
@@ -31,7 +37,7 @@ export default function PortableBackupPanel() {
   const [confirmingRestore, setConfirmingRestore] = useState(false)
 
   useEffect(() => {
-    if (!job || job.state !== 'running') return
+    if (!canStatus || !job || job.state !== 'running') return
     const timer = window.setInterval(() => {
       getPortableBackup(job.id)
         .then(setJob)
@@ -41,10 +47,24 @@ export default function PortableBackupPanel() {
         })
     }, 2_000)
     return () => window.clearInterval(timer)
-  }, [job?.id, job?.state, showToast])
+  }, [canStatus, job?.id, job?.state, showToast])
+
+  useEffect(() => {
+    if (!canStatus) setJobLookup('')
+    if (!canExport) setExportPassphrase('')
+    if (!canRestore) { setConfirmingRestore(false); setImportFile(null); setImportPassphrase('') }
+  }, [canStatus, canExport, canRestore])
+
+  async function findExistingJob(event: FormEvent) {
+    event.preventDefault()
+    if (!canStatus) return
+    try { setJob(await getPortableBackup(jobLookup.trim())) }
+    catch (err) { showToast(getApiErrorMessage(err, '无法获取备份进度'), 'error') }
+  }
 
   async function handleCreate(event: FormEvent) {
     event.preventDefault()
+    if (!canExport) return
     if (exportPassphrase.length < 12) {
       showToast('备份口令至少 12 个字符', 'error')
       return
@@ -62,7 +82,7 @@ export default function PortableBackupPanel() {
   }
 
   async function handleDownload() {
-    if (!job || job.state !== 'ready') return
+    if (!canExport || !job || job.state !== 'ready') return
     setDownloading(true)
     try {
       await downloadPortableBackup(job)
@@ -76,6 +96,7 @@ export default function PortableBackupPanel() {
 
   function handleRestore(event: FormEvent) {
     event.preventDefault()
+    if (!canRestore) return
     if (!importFile) {
       showToast('请选择 .monexus-backup 文件', 'error')
       return
@@ -88,7 +109,7 @@ export default function PortableBackupPanel() {
   }
 
   async function doRestore() {
-    if (!importFile) return
+    if (!canRestore || !importFile) return
     const restoreAuthContext = getAuthSessionContext(useAuthStore.getState())
     if (!restoreAuthContext) return
     setImporting(true)
@@ -118,18 +139,26 @@ export default function PortableBackupPanel() {
 
   return (
     <div className="space-y-8" data-testid="portable-backup-panel">
-      <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-5 space-y-4">
+      {canStatus && <form onSubmit={findExistingJob} className="flex flex-wrap items-end gap-2">
+        <label className="text-sm">查询本人已有备份任务
+          <input className="input ml-2" value={jobLookup} onChange={event => setJobLookup(event.target.value)}
+            maxLength={36} pattern="[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}" required />
+        </label>
+        <button type="submit" className="btn-secondary px-3 py-2">查询备份任务</button>
+      </form>}
+
+      {(canStatus || canExport) && <section className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-5 space-y-4">
         <div className="flex gap-3 items-start">
           <FileArchive className="w-5 h-5 text-[var(--color-primary)] mt-0.5 shrink-0" />
           <div>
-            <h3 className="font-bold text-[var(--color-text)]">创建可移植备份</h3>
+            <h3 className="font-bold text-[var(--color-text)]">{canExport ? '创建可移植备份' : '备份任务状态'}</h3>
             <p className="text-sm text-[var(--color-text-muted)] mt-1">
               备份范围：数据库与上传文件的加密备份包。说明：不含部署环境变量、JWT 密钥、数据库连接密钥及对象存储密钥，需要另外保存部署环境配置。
             </p>
           </div>
         </div>
 
-        <form onSubmit={handleCreate} className="flex flex-col sm:flex-row gap-3 sm:items-end">
+        {canExport && <form onSubmit={handleCreate} className="flex flex-col sm:flex-row gap-3 sm:items-end">
           <label className="block flex-grow">
             <span className="text-sm font-medium text-[var(--color-text)]">
               备份加密口令（至少 12 字符，用于解密此备份包，请妥善保管）
@@ -151,7 +180,7 @@ export default function PortableBackupPanel() {
             {creating || job?.state === 'running' ? <LoaderCircle className="w-4 h-4 animate-spin" /> : <FileArchive className="w-4 h-4" />}
             {creating || job?.state === 'running' ? '创建中' : '创建备份'}
           </button>
-        </form>
+        </form>}
 
         <div className={`text-sm rounded-md px-3 py-2 ${job?.state === 'failed' ? 'bg-[color-mix(in_srgb,var(--color-danger)_10%,transparent)] text-[var(--color-danger)]' : 'bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] text-[var(--color-text-muted)]'}`}>
           {taskDescription}
@@ -167,15 +196,15 @@ export default function PortableBackupPanel() {
             </div>
           </details>
         )}
-        {job?.state === 'ready' && (
+        {canExport && job?.state === 'ready' && (
           <button onClick={handleDownload} disabled={downloading} className="btn-primary px-4 py-2 text-sm disabled:opacity-50">
             {downloading ? <LoaderCircle className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />}
             下载 {job.fileName}
           </button>
         )}
-      </section>
+      </section>}
 
-      <section className="rounded-lg border border-[color-mix(in_srgb,var(--color-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_5%,transparent)] p-5 space-y-4">
+      {canRestore && <section className="rounded-lg border border-[color-mix(in_srgb,var(--color-danger)_35%,transparent)] bg-[color-mix(in_srgb,var(--color-danger)_5%,transparent)] p-5 space-y-4">
         <div className="flex gap-3 items-start">
           <AlertTriangle className="w-5 h-5 text-[var(--color-danger)] mt-0.5 shrink-0" />
           <div>
@@ -213,11 +242,11 @@ export default function PortableBackupPanel() {
             {importing ? '正在校验并导入' : '导入备份'}
           </button>
         </form>
-      </section>
+      </section>}
 
       {/* Restore confirm — replaces window.confirm */}
       <ConfirmDialog
-        open={confirmingRestore}
+        open={canRestore && confirmingRestore}
         onOpenChange={setConfirmingRestore}
         title="导入备份"
         description="导入会替换当前空实例的业务数据并使当前会话失效，确定继续吗？"

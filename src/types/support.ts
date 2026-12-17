@@ -166,4 +166,6 @@ export interface StaffOverview {
   staff: Array<{ id: number; createdAt: string; user: { id: number; email: string; nickname: string | null } }>
   invites: Array<{ id: number; createdAt: string; expiresAt: string }>
   limit: number
+  /** False covers paused/ineligible shops. Optional during rolling frontend/backend updates. */
+  canInviteStaff?: boolean
 }

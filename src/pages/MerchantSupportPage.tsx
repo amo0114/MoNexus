@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Headset, RefreshCw, Users } from 'lucide-react'
+import { fetchMeWithRoleHealing } from '../api/auth'
 import {
   createStaffInvite,
   fetchMemberAttachment,
@@ -19,8 +20,8 @@ import {
   revokeStaffInvite,
   type MemberView,
 } from '../api/merchantSupport'
-import { getApiErrorMessage } from '../api/error'
-import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { getApiErrorCode, getApiErrorMessage } from '../api/error'
+import { getAuthSessionContext, getAuthSessionScopeKey, matchesAuthSessionContext } from '../auth/sessionContext'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { copyToClipboard } from '../utils/clipboard'
@@ -51,8 +52,10 @@ const MEMBER_STATUS: Record<TicketStatus, string> = { open: '待回复', waiting
  * one shop this account belongs to.
  */
 export default function MerchantSupportPage() {
+  const navigate = useNavigate()
   const [params, setParams] = useSearchParams()
   const showToast = useAppStore((s) => s.showToast)
+  const user = useAuthStore((s) => s.user)
   const [self, setSelf] = useState<MerchantMemberSelf | null>(null)
   const [fatal, setFatal] = useState<{ message: string; retryable: boolean } | null>(null)
   const [view, setView] = useState<MemberView>('active')
@@ -69,6 +72,7 @@ export default function MerchantSupportPage() {
   } | null>(null)
   const [staffOpen, setStaffOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
+  const [leaving, setLeaving] = useState(false)
   const openNo = params.get('ticket')
   const selfRequestRef = useRef(0)
   const listRequestRef = useRef(0)
@@ -170,15 +174,62 @@ export default function MerchantSupportPage() {
     setParams(next, { replace: true })
   }
 
+  const leaveDialog = (
+    <ConfirmDialog
+      open={leaveOpen}
+      onOpenChange={setLeaveOpen}
+      title="退出店铺？"
+      description="退出后你将无法再查看和处理这家店铺的会话，分派给你的会话会变为未分派。"
+      confirmLabel="退出"
+      tone="danger"
+      onConfirm={async () => {
+        if (leaving) return
+        setLeaveOpen(false)
+        setLeaving(true)
+        const context = getAuthSessionContext(useAuthStore.getState())
+        try {
+          await leaveShop()
+          if (context) {
+            await fetchMeWithRoleHealing()
+              .then((me) => {
+                if (matchesAuthSessionContext(context, getAuthSessionContext(useAuthStore.getState()))) {
+                  useAuthStore.getState().setUser(me, context)
+                }
+              })
+              .catch(() => undefined)
+          }
+          showToast('已退出店铺', 'success')
+          navigate('/', { replace: true })
+        } catch (err) {
+          showToast(getApiErrorMessage(err, '退出失败'), 'error')
+        } finally {
+          setLeaving(false)
+        }
+      }}
+    />
+  )
+
   if (fatal) {
+    const canLeaveRestrictedShop = !fatal.retryable && Boolean(user?.merchantStaff)
     return (
-      <div className="card max-w-3xl mx-auto">
+      <div className="card max-w-3xl mx-auto space-y-4">
         <ErrorState
           title="无法进入店铺工作台"
           description={fatal.message}
           onRetry={fatal.retryable ? () => void loadSelf() : undefined}
           testId="merchant-support-fatal"
         />
+        {canLeaveRestrictedShop && (
+          <div className="flex flex-col items-center gap-2 border-t border-[var(--color-border)] pt-4 text-center">
+            <p className="text-xs text-[var(--color-text-muted)]">
+              当前无法查看「{user!.merchantStaff!.merchantName}」的订单会话；如不再担任该店客服，可主动退出团队。
+            </p>
+            <button type="button" className="btn-secondary btn-sm" disabled={leaving} onClick={() => setLeaveOpen(true)}>
+              {leaving ? '退出中…' : '退出店铺'}
+            </button>
+          </div>
+        )}
+        {leaveDialog}
       </div>
     )
   }
@@ -192,11 +243,12 @@ export default function MerchantSupportPage() {
           <Headset className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />订单会话 · {self.merchantName}
         </h1>
         <div className="flex gap-2">
-          {self.memberRole === 'owner' ? (
+          {self.memberRole === 'owner' && self.canWrite && (
             <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => setStaffOpen(true)} data-testid="merchant-support-staff">
               <Users className="w-4 h-4" aria-hidden="true" />客服管理
             </button>
-          ) : (
+          )}
+          {self.memberRole === 'staff' && (
             <button type="button" className="btn-secondary btn-sm" onClick={() => setLeaveOpen(true)}>退出店铺</button>
           )}
           <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => void load()}>
@@ -263,25 +315,8 @@ export default function MerchantSupportPage() {
       )}
 
       <ConversationSheet self={self} ticketNo={openNo} onClose={() => setOpenNo(null)} onChanged={refreshCurrentList} />
-      {self.memberRole === 'owner' && <StaffSheet open={staffOpen} onOpenChange={setStaffOpen} />}
-      <ConfirmDialog
-        open={leaveOpen}
-        onOpenChange={setLeaveOpen}
-        title="退出店铺？"
-        description="退出后你将无法再查看和处理这家店铺的会话，分派给你的会话会变为未分派。"
-        confirmLabel="退出"
-        tone="danger"
-        onConfirm={async () => {
-          setLeaveOpen(false)
-          try {
-            await leaveShop()
-            showToast('已退出店铺', 'success')
-            window.location.assign('/')
-          } catch (err) {
-            showToast(getApiErrorMessage(err, '退出失败'), 'error')
-          }
-        }}
-      />
+      {self.memberRole === 'owner' && self.canWrite && <StaffSheet open={staffOpen} onOpenChange={setStaffOpen} />}
+      {leaveDialog}
     </div>
   )
 }
@@ -529,6 +564,7 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
 }
 
 function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const merchantStatus = useAuthStore((s) => s.user?.merchant?.status)
   const showToast = useAppStore((s) => s.showToast)
   const [data, setData] = useState<StaffOverview | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -544,6 +580,7 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
     try {
       const next = await getStaffOverview()
       if (reqId !== requestRef.current) return
+      if (next.canInviteStaff === false) setLink(null)
       setData(next)
       setError(null)
     } catch (err) {
@@ -570,11 +607,16 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
       void load()
     } catch (err) {
       showToast(getApiErrorMessage(err, failure), 'error')
+      if (getApiErrorCode(err) === 'FORBIDDEN') {
+        setLink(null)
+        void load()
+      }
     } finally {
       setBusy(false)
     }
   }
 
+  const canInvite = merchantStatus !== 'suspended' && (data?.canInviteStaff ?? merchantStatus === 'active')
   return (
     <SideSheet open={open} onOpenChange={onOpenChange} title="客服管理" description="客服只能处理本店的订单会话，看不到商品、结算和交付内容。" testId="merchant-staff-sheet">
       {loading && !data ? (
@@ -617,7 +659,7 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
               <button
                 type="button"
                 className="btn-primary btn-sm"
-                disabled={busy || data.staff.length >= data.limit}
+                disabled={!canInvite || busy || data.staff.length >= data.limit}
                 onClick={() => void run(async () => {
                   const invite = await createStaffInvite()
                   setLink(`${window.location.origin}/merchant-support/join?token=${invite.token}`)
@@ -626,7 +668,8 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
                 生成邀请链接
               </button>
             </div>
-            {link && (
+            {!canInvite && <p className="text-xs text-[var(--color-text-muted)]">店铺当前不能发送邀请。恢复营业后需重新发送，在职客服可继续处理已有会话。</p>}
+            {link && canInvite && (
               <div className="rounded-xl border border-[var(--color-border)] p-3 flex flex-col gap-2" data-testid="merchant-staff-invite-link">
                 <p className="text-xs text-[var(--color-text-muted)]">链接 24 小时内有效、只能使用一次，只会显示这一次。</p>
                 <code className="break-all text-xs">{link}</code>

@@ -3,11 +3,15 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MerchantApplicationStatus from './MerchantApplicationStatus'
 import { getMyMerchantApplication, resubmitMerchantApplication } from '../../api/governance'
+import { leaveShop } from '../../api/merchantSupport'
 import { conflictError, fx } from '../../test/governanceFixtures'
 
 vi.mock('../../api/governance', () => ({
   getMyMerchantApplication: vi.fn(),
   resubmitMerchantApplication: vi.fn(),
+}))
+vi.mock('../../api/merchantSupport', () => ({
+  leaveShop: vi.fn(),
 }))
 
 function renderStatus() {
@@ -64,5 +68,50 @@ describe('MerchantApplicationStatus', () => {
     expect(await screen.findByRole('heading', { name: '商家经营已停用' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '进入商家中心（只读）' })).toBeInTheDocument()
     expect(screen.queryByTestId('merchant-resubmit-start')).not.toBeInTheDocument()
+  })
+
+  it('ignores an empty pre-submission initialApplication and fetches real application state', async () => {
+    vi.mocked(getMyMerchantApplication).mockResolvedValue(fx.merchantRejected())
+    render(
+      <MemoryRouter>
+        <MerchantApplicationStatus
+          onChanged={vi.fn()}
+          initialApplication={{
+            merchantId: null,
+            status: null,
+            lifecycleVersion: 0,
+            applicationVersion: 0,
+            currentApplication: null,
+            history: [],
+            merchantCapabilities: [],
+            allowedActions: ['submit'],
+            blockers: [],
+          }}
+        />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('merchant-rejection')).toHaveTextContent('请补充联系资料')
+    expect(getMyMerchantApplication).toHaveBeenCalledOnce()
+  })
+
+  it('lets a legacy rejected staff member confirm-leave and immediately unlock resubmit', async () => {
+    const blocked = {
+      ...fx.merchantRejected(),
+      allowedActions: [] as ('submit' | 'resubmit')[],
+      merchantCapabilities: ['application.read', 'history.read'] as ('application.read' | 'history.read')[],
+      blockers: [{ code: 'MERCHANT_APPLICATION_STAFF_ACTIVE', message: '你仍是店铺在职客服，请先退出当前店铺的客服团队。' }],
+    }
+    vi.mocked(getMyMerchantApplication).mockResolvedValueOnce(blocked).mockResolvedValueOnce(fx.merchantRejected())
+    vi.mocked(leaveShop).mockResolvedValueOnce(undefined)
+    const { onChanged } = renderStatus()
+
+    expect(await screen.findByRole('button', { name: '退出当前店铺客服团队' })).toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-resubmit-start')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '退出当前店铺客服团队' }))
+    fireEvent.click(await screen.findByRole('button', { name: '确认退出' }))
+
+    expect(await screen.findByTestId('merchant-resubmit-start')).toBeInTheDocument()
+    expect(leaveShop).toHaveBeenCalledOnce()
+    expect(onChanged).toHaveBeenCalledOnce()
   })
 })

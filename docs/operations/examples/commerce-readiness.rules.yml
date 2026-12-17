@@ -1,0 +1,28 @@
+# Candidate only: not on any Compose/Prometheus include path. Tune using staged samples.
+groups:
+  - name: monexus-commerce-candidate
+    rules:
+      - alert: MoNexusStoreReadErrorRatioCandidate
+        expr: |
+          (
+            sum by (route) (increase(monexus_http_requests_total{method="GET",route=~"/api/products(/:id)?|/api/recharge/orders/:id",status_code=~"5.."}[10m]))
+            /
+            clamp_min(sum by (route) (increase(monexus_http_requests_total{method="GET",route=~"/api/products(/:id)?|/api/recharge/orders/:id"}[10m])), 1)
+          ) > 0.10
+          and on (route)
+          sum by (route) (increase(monexus_http_requests_total{method="GET",route=~"/api/products(/:id)?|/api/recharge/orders/:id"}[10m])) >= 30
+        for: 5m
+        labels:
+          severity: warning
+          policy: candidate
+        annotations:
+          summary: "Store read failures over sample floor (staging candidate)"
+      - alert: MoNexusCacheRedisFallbackCandidate
+        expr: |
+          sum by (name) (increase(monexus_cache_fallback_db_total{reason="redis_error"}[10m])) >= 30
+        for: 5m
+        labels:
+          severity: warning
+          policy: candidate
+        annotations:
+          summary: "Redis errors forced repeated database fallback (staging candidate)"

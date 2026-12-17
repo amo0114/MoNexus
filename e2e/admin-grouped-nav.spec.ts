@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { createMockAccessToken } from './auth-fixtures'
+import { currentAdminCapabilities } from './admin-capabilities-fixtures'
 
 const adminAccessToken = createMockAccessToken({ id: 1, role: 'admin' })
 
@@ -37,11 +38,14 @@ async function setupAdminMocks(
         },
       })
     }
-    return route.fulfill({
-      status: 404,
-      contentType: 'application/json',
-      json: { error: { code: 'NOT_FOUND', message: 'not found' } },
-    })
+    if (options?.capabilitiesMode === 'legacy404') {
+      return route.fulfill({
+        status: 404,
+        contentType: 'application/json',
+        json: { error: { code: 'NOT_FOUND', message: 'not found' } },
+      })
+    }
+    return route.fulfill({ json: currentAdminCapabilities() })
   })
   await page.route('**/api/auth/me', (route) =>
     route.fulfill({
@@ -134,6 +138,15 @@ async function setupAdminMocks(
 
 test.describe('Admin Grouped Navigation Mobile Verification @375px', () => {
   test.use({ viewport: { width: 375, height: 667 }, hasTouch: true })
+
+  test('legacy capability keeps safe read navigation but does not expose backup or abuse actions', async ({ page }) => {
+    await setupAdminMocks(page, { capabilitiesMode: 'legacy404' })
+    await page.goto('/admin')
+    await page.getByTestId('admin-mobile-nav-trigger').click()
+    await expect(page.getByTestId('admin-mobile-nav-item-merchants')).toBeVisible()
+    await expect(page.getByTestId('admin-mobile-nav-item-backup')).toHaveCount(0)
+    await expect(page.getByTestId('admin-mobile-nav-item-abuse')).toHaveCount(0)
+  })
 
   test('375px mobile viewport: verifies breakpoint, mobile trigger, drawer visibility, scroll lock, and touch targets', async ({
     page,

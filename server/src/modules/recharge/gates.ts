@@ -1,6 +1,9 @@
+import type { Prisma } from '@prisma/client'
+import { currentAccountRole } from '../../lib/currentAccountRole.js'
 import { config } from '../../config/index.js'
 import {
   forbidden,
+  HttpError,
   paymentProviderUnavailable,
   rechargeCurrencyDisabled,
   rechargeDisabled,
@@ -49,6 +52,16 @@ export function isAdminSandboxMode(): boolean {
 export function assertAdminSandboxActor(role: string): void {
   if (isAdminSandboxMode() && role !== 'admin') {
     throw forbidden('管理员沙箱充值仅限管理员使用')
+  }
+}
+
+/** Only new commercial actions are restricted. Existing payments and their
+ * callbacks must keep their original recovery/credit rules. */
+export async function assertNewRechargeActor(userId: number, tx?: Prisma.TransactionClient) {
+  const role = await currentAccountRole(userId, tx)
+  assertAdminSandboxActor(role)
+  if (role === 'admin' && !isAdminSandboxMode()) {
+    throw new HttpError(403, 'RECHARGE_ADMIN_NOT_ELIGIBLE', '平台管理员不能发起新的充值，已有订单可正常查询和结清')
   }
 }
 

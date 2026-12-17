@@ -5,7 +5,6 @@ import {
   Wallet,
   CalendarCheck,
   LogOut,
-  Store,
   ShoppingBag,
   Sparkles,
   Settings,
@@ -32,6 +31,7 @@ import ProfileIdentityCard from '../components/profile/ProfileIdentityCard'
 import MemberTierCard from '../components/profile/MemberTierCard'
 import InviteCard from '../components/profile/InviteCard'
 import ProfileOrdersPanel from '../components/profile/ProfileOrdersPanel'
+import MerchantProfileCard from '../components/profile/MerchantProfileCard'
 import ChatBindCard from '../components/ChatBindCard'
 import CheckinCard from '../components/checkin/CheckinCard'
 import PushToggle from '../components/PushToggle'
@@ -695,90 +695,7 @@ export default function ProfilePage() {
             </div>
           </div>
 
-          {/* 商家合作与服务中心卡片 */}
-          <div className="card h-full flex flex-col justify-between gap-4">
-            <div>
-              <div className="flex items-start sm:items-center justify-between gap-3 mb-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 shrink-0 bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] text-[var(--color-primary)] rounded-xl flex items-center justify-center">
-                    <Store className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <h4 className="font-heading font-bold text-sm sm:text-base text-[var(--color-text)]">
-                      {user?.role === 'merchant' || user?.merchant?.status === 'active'
-                        ? '商家经营管理中心'
-                        : '成为入驻商家'}
-                    </h4>
-                    <p className="text-xs text-[var(--color-text-muted)] mt-0.5">
-                      {user?.role === 'merchant' || user?.merchant?.status === 'active'
-                        ? '管理在售数字化资源、卡密库存与核销结算'
-                        : user?.merchant?.status === 'pending'
-                        ? '入驻申请正在审核中，审核人员将尽快处理'
-                        : user?.merchant?.status === 'rejected'
-                        ? '审核材料不符合要求，可重新修改并提交'
-                        : '上架卡密与数字资源，享受自动化履约与现金分润'}
-                    </p>
-                  </div>
-                </div>
-
-                <span
-                  className={`text-xs font-semibold px-2.5 py-1 rounded-lg border shrink-0 ${
-                    user?.role === 'merchant' || user?.merchant?.status === 'active'
-                      ? 'text-[var(--color-primary)] bg-[color-mix(in_srgb,var(--color-primary)_10%,transparent)] border-[color-mix(in_srgb,var(--color-primary)_20%,transparent)]'
-                      : user?.merchant?.status === 'pending'
-                      ? 'text-amber-600 bg-amber-500/10 border-amber-500/20'
-                      : 'text-[var(--color-text-muted)] bg-[var(--color-background)] border-[color-mix(in_srgb,var(--color-border)_60%,transparent)]'
-                  }`}
-                >
-                  {user?.role === 'merchant' || user?.merchant?.status === 'active'
-                    ? '已认证商家'
-                    : user?.merchant?.status === 'pending'
-                    ? '审核中'
-                    : user?.merchant?.status === 'rejected'
-                    ? '未通过'
-                    : '开放申请中'}
-                </span>
-              </div>
-
-              <div className="p-3 rounded-xl bg-[var(--color-background)] border border-[color-mix(in_srgb,var(--color-border)_50%,transparent)] text-xs text-[var(--color-text-muted)] flex items-center justify-between">
-                <span>平台合作支持</span>
-                <span className="font-medium text-[var(--color-text)]">
-                  {user?.role === 'merchant' || user?.merchant?.status === 'active'
-                    ? '自动卡密发放 · 实时经营对账'
-                    : '0 门槛开店 · 极速审核入驻'}
-                </span>
-              </div>
-            </div>
-
-            <div className="pt-3 border-t border-[color-mix(in_srgb,var(--color-border)_60%,transparent)] flex items-center justify-end gap-2">
-              {user?.role === 'merchant' || user?.merchant?.status === 'active' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => navigate('/merchant/dashboard')}
-                    className="btn-secondary text-xs px-3.5 py-2 inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    经营看板
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => navigate('/merchant/dashboard')}
-                    className="btn-primary text-xs px-4 py-2 inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    进入商家后台 <ChevronRight className="w-3.5 h-3.5" />
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => navigate('/merchant/apply')}
-                  className="btn-primary text-xs px-4 py-2 inline-flex items-center gap-1.5 cursor-pointer w-full sm:w-auto"
-                >
-                  {user?.merchant?.status ? '查看申请进度' : '立即申请入驻'} <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          </div>
+          <MerchantProfileCard user={user} />
         </div>
       )}
 

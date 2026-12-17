@@ -2,6 +2,7 @@ import { BrowserRouter, Routes, Route, Navigate, Outlet, matchRoutes, useLocatio
 import { Suspense, useEffect, useRef } from 'react'
 import { useAuthStore } from './stores/authStore'
 import { useAppStore } from './stores/appStore'
+import { useCapabilitiesStore } from './stores/adminCapabilities'
 import { fetchMeWithRoleHealing } from './api/auth'
 import { subscribeToAuthSessionChanges } from './auth/sessionStorageSync'
 import {
@@ -80,32 +81,53 @@ function SessionShell() {
       logout()
       return
     }
-    fetchMeWithRoleHealing()
-      .then((profile) => {
-        setUser(profile, requestContext)
-      })
-      .catch((err) => {
-        if (isAuthRefreshUncertainError(err)) {
-          if (matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) {
+    let lastRefreshAt = 0
+    let latest = 0
+    let inFlight = false
+    let disposed = false
+    function syncProfile(initial = false, merchantFocus = false) {
+      // A merchant may have been suspended since the last request started.
+      // Focus supersedes that request, even inside the normal refresh cooldown.
+      if (disposed || (!merchantFocus && (inFlight || (!initial && Date.now() - lastRefreshAt < 15_000)))) return
+      const revision = ++latest
+      inFlight = true
+      lastRefreshAt = Date.now()
+      fetchMeWithRoleHealing()
+        .then((profile) => {
+          if (disposed || revision !== latest || !requestContext || !setUser(profile, requestContext)) return
+          if (!initial && profile.role === 'admin') {
+            const identity = requestContext.userId + ':' + requestContext.sessionId + ':' + requestContext.authEpoch
+            void useCapabilitiesStore.getState().revalidate(identity, { skipAuthRefresh: true })
+          }
+        })
+        .catch((err) => {
+          if (disposed || revision !== latest || !requestContext || !matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))) return
+          if (isAuthRefreshUncertainError(err)) {
             notifyAuthRefreshUncertain(
-              {
-                userId: requestContext.userId,
-                sessionId: requestContext.sessionId,
-              },
+              { userId: requestContext.userId, sessionId: requestContext.sessionId },
               err.attemptId,
             )
+            return
           }
-          return
-        }
-        // role-skew healing failed (refresh rejected) — only logout on hard auth errors.
-        // Transient network failures should not boot the user.
-        if (
-          err?.response?.status === 401
-          && matchesAuthSessionContext(requestContext, getAuthSessionContext(useAuthStore.getState()))
-        ) {
-          logout(requestContext)
-        }
-      })
+          // Weak network/transient failures never discard the session.
+          if (err?.response?.status === 401) logout(requestContext)
+        })
+        .finally(() => { if (revision === latest) inFlight = false })
+    }
+    function onVisible(event: Event) {
+      if (document.visibilityState !== 'visible') return
+      syncProfile(false, event.type === 'focus' && useAuthStore.getState().user?.role === 'merchant')
+    }
+    syncProfile(true)
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('focus', onVisible)
+    window.addEventListener('online', onVisible)
+    return () => {
+      disposed = true
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('focus', onVisible)
+      window.removeEventListener('online', onVisible)
+    }
   }, [isLoggedIn, authEpoch, userId, setUser, logout])
 
   return (
@@ -260,7 +282,7 @@ export default function App() {
               <Route
                 path="/merchant/dashboard"
                 element={
-                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="operations.read">
                     <MerchantShell active="operations">
                       <Dashboard />
                     </MerchantShell>
@@ -270,7 +292,7 @@ export default function App() {
               <Route
                 path="/merchant/workbench"
                 element={
-                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="history.read">
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="operations.read">
                     <MerchantShell active="dashboard">
                       <WorkbenchPage />
                     </MerchantShell>
@@ -305,7 +327,14 @@ export default function App() {
               <Route path="/merchant" element={merchantDashboardRouteElement} />
               <Route path="/merchant/orders" element={merchantDashboardRouteElement} />
               <Route path="/merchant/orders/:orderId" element={merchantDashboardRouteElement} />
-              <Route path="/merchant/category-applications" element={merchantDashboardRouteElement} />
+              <Route
+                path="/merchant/category-applications"
+                element={
+                  <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="catalog.write">
+                    <MerchantDashboardPage />
+                  </RoleGuard>
+                }
+              />
             </Route>
 
             <Route path="*" element={<NotFoundPage />} />

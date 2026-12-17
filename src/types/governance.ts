@@ -42,10 +42,25 @@ export type AdminPermission =
   | 'support.read'
   | 'support.handle'
 
+export type ManagedAdminCapability =
+  | 'settlements.preview'
+  | 'payments.providers.configure'
+  | 'backups.status.read'
+  | 'backups.archive.export'
+  | 'backups.restore'
+
+export interface ManagedAdminCapabilityProjection {
+  version: 1
+  mode: 'legacy-equivalent'
+  assignable: false
+  allowed: ManagedAdminCapability[]
+}
+
 export type MerchantCapability =
   | 'application.read'
   | 'application.resubmit'
   | 'history.read'
+  | 'operations.read'
   | 'catalog.write'
   | 'inventory.write'
   | 'orders.accept'
@@ -65,6 +80,7 @@ export interface GVCapabilities {
   contractVersion: typeof GOVERNANCE_CONTRACT_VERSION
   optionalFulfillment?: { installed: boolean; mounted: boolean }
   permissions: AdminPermission[]
+  managedCapabilities?: ManagedAdminCapabilityProjection
   features: Record<GovernanceFeature, boolean>
   limits: { pageSize: number; exportRows: number; exportBytes: number; exportRetentionSeconds: number }
 }
@@ -72,6 +88,12 @@ export interface GVCapabilities {
 export interface GVBlocker {
   code: string
   message: string
+}
+
+export interface MerchantApplicationAccess {
+  entry: 'start' | 'status' | 'none'
+  allowedActions: ('submit' | 'resubmit')[]
+  blockers: GVBlocker[]
 }
 
 export interface GVPageInfo {
@@ -94,6 +116,7 @@ export interface GVMerchantContext {
   merchantStatus: MerchantLifecycleStatus | null
   merchantLifecycleVersion: number | null
   merchantCapabilities: MerchantCapability[]
+  merchantApplicationAccess?: MerchantApplicationAccess
 }
 
 // ── Recharge refund review ───────────────────────────────────────────────

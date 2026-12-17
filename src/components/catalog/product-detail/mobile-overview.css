@@ -20,11 +20,11 @@
   }
   .pm-price del {
     font-size: 12px;
-    color: var(--pm-muted);
+    color: var(--color-text);
   }
   .pm-price > span {
     font-size: 11px;
-    color: var(--pm-muted);
+    color: var(--color-text);
     margin-left: auto;
     max-width: 100%;
     overflow-wrap: anywhere;
@@ -100,7 +100,7 @@
   }
   .pm-rating strong {
     font-weight: 500;
-    color: #f5a000;
+    color: var(--color-warning-text);
   }
   .pm-rating svg,
   .pm-review-summary svg {

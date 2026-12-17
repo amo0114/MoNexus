@@ -65,6 +65,7 @@ export async function createOrder(req: Request, res: Response, next: NextFunctio
       req.body.quoteId as string,
       key,
       req.user!.role,
+      req.body.resumeContext,
     )
     recordRechargeOrder(order.currency, order.provider, 'created')
     res.status(201).json(order)

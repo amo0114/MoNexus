@@ -34,7 +34,8 @@ export default function CheckinModal({
   const setPointsHistoryOpen = useAppStore((s) => s.setPointsHistoryOpen)
   const inProfile = location.pathname.startsWith('/profile')
   const hasDetails = hasStreakDetails(state.status)
-  const titleText = hasDetails && state.status ? streakHint(state.status) : '每日签到'
+  const canEarn = user?.role !== 'admin' && state.status?.canEarnRewards !== false
+  const titleText = !canEarn ? '签到记录' : hasDetails && state.status ? streakHint(state.status) : '每日签到'
 
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
@@ -63,7 +64,7 @@ export default function CheckinModal({
                   {titleText}
                 </DialogPrimitive.Title>
                 <DialogPrimitive.Description className="sr-only">
-                  每日签到领纽粒、查看连签里程碑与补签记录
+                  {canEarn ? '每日签到领纽粒、查看连签里程碑与补签记录' : '平台管理员不参与签到奖励；已有记录保留。'}
                 </DialogPrimitive.Description>
               </div>
             </div>

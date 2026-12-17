@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate, Link, useSearchParams } from 'react-router-dom'
 import PasswordInput from '../components/auth/PasswordInput'
 import { Gift, Wrench } from 'lucide-react'
@@ -20,7 +20,6 @@ import {
 import { getApiErrorCode, getApiErrorMessage, getApiFieldErrorMessage } from '../api/error'
 import { appealTokenFromError } from '../api/banAppeal'
 import { agreementVersionsOf, LEGAL_PAGE_PATHS, type LegalRequirement } from '../api/legal'
-import MfaEnrollment from '../components/auth/MfaEnrollment'
 import MfaVerification from '../components/auth/MfaVerification'
 import RecoveryCodeConfirmation from '../components/auth/RecoveryCodeConfirmation'
 import HumanVerificationWidget from '../components/auth/HumanVerificationWidget'
@@ -31,6 +30,15 @@ import { parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/r
 import { bindMerchantSupportInviteHandoffSession } from '../utils/merchantSupportInviteHandoff'
 import type { PendingAuthSessionCommit } from '../auth/pendingAuthSession'
 import { AuthSessionChangedError, getAuthSessionScopeKey } from '../auth/sessionContext'
+
+const MfaEnrollment = lazy(() => import('../components/auth/MfaEnrollment').catch(() => ({
+  default: ({ onCancel }: { onCancel: () => void }) => (
+    <div role="alert" className="space-y-4">
+      <p>MFA 设置页面暂时无法加载，请检查网络后重新登录。</p>
+      <button type="button" className="btn-secondary" onClick={onCancel}>返回登录</button>
+    </div>
+  ),
+})))
 
 type PendingRecoveryConfirmation = {
   accessToken: string
@@ -538,12 +546,19 @@ export default function LoginPage() {
   if (mfaChallenge?.status === 'mfa_enrollment_required') {
     return (
       <LoginShell>
-        <MfaEnrollment
-          challengeId={mfaChallenge.challengeId}
-          expectedAuthEpoch={pendingAuthEpochRef.current ?? currentAuthEpoch}
-          onCompleted={handleEnrollmentCompleted}
-          onCancel={cancelMfaFlow}
-        />
+        <Suspense fallback={
+          <div role="status" className="space-y-4">
+            <p>正在加载 MFA 设置…</p>
+            <button type="button" className="btn-secondary" onClick={cancelMfaFlow}>返回登录</button>
+          </div>
+        }>
+          <MfaEnrollment
+            challengeId={mfaChallenge.challengeId}
+            expectedAuthEpoch={pendingAuthEpochRef.current ?? currentAuthEpoch}
+            onCompleted={handleEnrollmentCompleted}
+            onCancel={cancelMfaFlow}
+          />
+        </Suspense>
       </LoginShell>
     )
   }

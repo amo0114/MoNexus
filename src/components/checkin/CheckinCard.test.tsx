@@ -76,6 +76,19 @@ describe('CheckinCard', () => {
     expect(screen.getByText(/本月剩余 2 次/)).toBeInTheDocument()
   })
 
+  it('shows historical records but no reward actions for an ineligible account', async () => {
+    vi.mocked(getCheckinStatus).mockResolvedValue(status({ canEarnRewards: false,
+      claimable: [{ id: 9, kind: 'streak', milestone: 3, amount: 5, expiresAt: '2026-12-09T00:00:00Z' }],
+    }))
+    renderCard()
+
+    expect(await screen.findByText('签到记录')).toBeInTheDocument()
+    expect(screen.getByTestId('checkin-recent').querySelectorAll('[data-checked]')).toHaveLength(2)
+    expect(screen.queryByTestId('checkin-button')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('checkin-claim-9')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('checkin-makeup-2026-11-06')).not.toBeInTheDocument()
+  })
+
   it('checks in, refreshes and celebrates', async () => {
     vi.mocked(getCheckinStatus)
       .mockResolvedValueOnce(status())

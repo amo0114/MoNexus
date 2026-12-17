@@ -3,6 +3,9 @@
 Usage:
   python3 scripts/export-product-presets.py --source <raw-dir> --version <new-version> --model gpt-image-2.6
 
+After exporting, run scripts/export-store-preset-thumbnails.py to refresh optional
+mobile candidates. The frontend keeps serving the original for unlisted images.
+
 For additional presets, pass --metadata with a JSON object mapping source
 stems to {"label": "...", "description": "..."}. Pass --base-manifest with a
 previous productPresets.json to carry WebPs for presets without a new source

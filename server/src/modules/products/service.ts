@@ -1,3 +1,4 @@
+import { loadStoreCoverPreviews } from '../../lib/productCatalog/storeCoverPreview.js'
 import { getPublicReputation } from '../../lib/reviews/reputation.js'
 import { isHttpFulfillmentProvider } from '../../lib/httpFulfillment.js'
 import { parseStoredPurchaseForm } from '../../lib/purchaseForm.js'
@@ -988,7 +989,7 @@ async function hydratePublicListItems(orderedIds: number[], audience: ProductAud
     return product ? [product] : []
   })
 
-  const facts = await loadAvailabilityBatchFacts(items)
+  const [facts, coverPreviews] = await Promise.all([loadAvailabilityBatchFacts(items), loadStoreCoverPreviews(items)])
   const fakaBySku = loadFakaCapacityBySku(items.flatMap(item => item.offers))
   let hasUnknownFakaCapacity = false
   const cards = items.map(item => {
@@ -997,13 +998,16 @@ async function hydratePublicListItems(orderedIds: number[], audience: ProductAud
       publicOfferStatus(offer, item, facts, fakaSnapshotForSku(offer, fakaBySku)),
     )
     if (statuses.includes('unknown')) hasUnknownFakaCapacity = true
-    return serializePublicProductListItem(
+    const card = serializePublicProductListItem(
       item,
       facts.offerAvailableCounts,
       facts.productAvailableCounts,
       fakaBySku,
       aggregateOfferAvailability(statuses),
     )
+    const cover = item.images[0] || item.imageUrl
+    const mobileCoverPreviewUrl = cover ? coverPreviews.get(cover) : undefined
+    return { ...card, ...(mobileCoverPreviewUrl ? { mobileCoverPreviewUrl } : {}) }
   })
   // The flag is an internal cache hint only; callers must not expose it.
   return { items: cards, hasUnknownFakaCapacity, dependencies }

@@ -3,7 +3,7 @@ import { defineConfig } from '@playwright/test'
 /** UI-only lane: owns a frontend, all APIs mocked, no backend or database. */
 export default defineConfig({
   testDir: './e2e',
-  testMatch: ['mobile-chrome.spec.ts', 'mobile-island-merchant-final.spec.ts', 'mobile-island-quality.spec.ts'],
+  testMatch: ['mobile-chrome.spec.ts', 'mobile-island-merchant-final.spec.ts', 'mobile-island-quality.spec.ts', 'mobile-island-audit-core.spec.ts'],
   outputDir: 'test-results/mobile-island',
   workers: 1,
   timeout: 30_000,

@@ -14,6 +14,8 @@ export interface StorePageCache {
   /** Opaque session scope; never reused for another member or login session. */
   identityKey: string
   lastProductId?: number | null
+  /** Product card top relative to the viewport when it was opened from the grid. */
+  anchorViewportTop?: number | null
 }
 
 let storePageCache: StorePageCache | null = null

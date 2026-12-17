@@ -43,10 +43,10 @@ describe('Health endpoints', () => {
     it('returns 503 with unready status when DB ping fails', async () => {
       const spy = vi
         .spyOn(prisma, '$queryRaw')
-        .mockRejectedValueOnce(new Error('connection refused'))
+        .mockRejectedValueOnce(new Error('synthetic diagnostic that must not appear in health response'))
 
       try {
-        const res = await request(app).get('/api/health/ready').expect(503)
+        const res = await request(app).get('/api/health/ready').expect('Cache-Control', 'no-store').expect(503)
 
         expect(res.body).toEqual({
           status: 'unready',
@@ -57,9 +57,10 @@ describe('Health endpoints', () => {
             notificationRealtime: 'disabled',
           },
           timestamp: expect.any(String),
-          error: expect.stringMatching(/database/),
+          error: 'database_unavailable',
         })
         expect(Date.parse(res.body.timestamp)).not.toBeNaN()
+        expect(res.text).not.toContain('synthetic diagnostic')
       } finally {
         spy.mockRestore()
       }
