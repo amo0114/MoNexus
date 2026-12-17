@@ -1,5 +1,7 @@
-import { Headphones, Scale, ShieldCheck, Zap, type LucideIcon } from 'lucide-react'
+import { CircleHelp, Headphones, Scale, ShieldCheck, Zap, type LucideIcon } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../types/product'
+
+import type { PublicSeller } from './publicSeller'
 
 // Single copy source for the desktop, tablet and mobile detail layouts. Every
 // sentence here must describe what the platform actually does (see
@@ -24,91 +26,106 @@ export interface ProductFlowStep {
   note: string
 }
 
-type DeliveryKind = 'instant' | 'manual' | 'provision'
+type DeliveryKind = 'instant' | 'manual' | 'provision' | 'external' | 'unknown'
 
-function deliveryKind(offer?: Offer): DeliveryKind {
-  if (offer?.autoProvision) return 'provision'
-  return offer?.deliveryMode === 'manual_service' ? 'manual' : 'instant'
+/** Stock and fulfillment are independent. Invalid combinations are not a promise of instant delivery. */
+export function deliveryKind(offer?: Offer): DeliveryKind {
+  if (!offer) return 'unknown'
+  const { deliveryMode, autoProvision, provisionsExternal } = offer
+  if (autoProvision !== undefined && typeof autoProvision !== 'boolean') return 'unknown'
+  if (provisionsExternal != null) {
+    return deliveryMode === 'manual_service' && provisionsExternal === 'faka_bridge' && !autoProvision
+      ? 'external' : 'unknown'
+  }
+  if (deliveryMode === 'manual_service') return autoProvision ? 'provision' : 'manual'
+  if (!autoProvision && (deliveryMode === 'instant_inventory' || deliveryMode === 'instant_fixed')) return 'instant'
+  return 'unknown'
 }
 
-/** Short delivery label for chips and badges. */
+const DELIVERY_LABELS = {
+  instant: '自动发货',
+  manual: '人工交付',
+  provision: '自动开通',
+  external: '外部服务开通',
+  unknown: '交付方式待确认',
+}
+
 export function deliveryLabel(offer?: Offer): string {
-  return { instant: '自动发货', manual: '人工服务', provision: '自动开通' }[deliveryKind(offer)]
+  return DELIVERY_LABELS[deliveryKind(offer)]
 }
 
 export const POLICY_NOTE = '平台协助售后与争议处理，不另作先行垫付承诺。'
 
-export function productAssurances(offer?: Offer, afterSalesInstructions?: string | null): ProductAssurance[] {
+export function deliveryGuidance(offer?: Offer, seller?: PublicSeller): ProductAssurance {
   const kind = deliveryKind(offer)
-  return [
-    kind === 'instant'
-      ? { icon: Zap, title: '自动发货', note: '下单后立即交付' }
-      : kind === 'provision'
-        ? { icon: Zap, title: '自动开通', note: '下单后自动发起开通' }
-        : { icon: Headphones, title: '人工服务', note: '商家接单后按说明交付' },
-    kind === 'instant'
-      ? { icon: ShieldCheck, title: '验收期可申诉', note: '交付后有问题可提出争议' }
-      : { icon: ShieldCheck, title: '验收后扣积分', note: '下单先冻结，确认收货后扣减' },
-    { icon: Scale, title: '平台裁决', note: afterSalesInstructions?.trim() || '协商不成可交平台裁决' },
-  ]
-}
-
-export function productFlowSteps(offer?: Offer): ProductFlowStep[] {
-  const kind = deliveryKind(offer)
-  if (kind === 'instant') {
-    return [
-      { title: '下单兑换', note: '确认套餐后扣除积分' },
-      { title: '自动交付', note: '系统立即交付，在订单详情查看' },
-      { title: '验收完成', note: '有问题可在验收期内提出争议' },
-    ]
+  const title = DELIVERY_LABELS[kind]
+  switch (kind) {
+    case 'instant': return { icon: Zap, title, note: '兑换成功后在订单详情查看交付内容。' }
+    case 'provision': return { icon: Zap, title, note: '兑换后自动发起开通，请在订单详情查看进度。' }
+    case 'external': return { icon: Zap, title, note: '请在订单详情查看开通进度。' }
+    case 'manual': {
+      const recipient = seller?.kind === 'merchant' ? '商家接单' : seller?.kind === 'platform' ? '平台受理' : '订单受理'
+      return { icon: Headphones, title, note: recipient + '后按说明交付。' }
+    }
+    case 'unknown': return { icon: CircleHelp, title, note: '请先查看商品常见问题，已兑换的以订单详情为准。' }
   }
+}
+
+export function productAssurances(
+  offer?: Offer,
+  afterSalesInstructions?: string | null,
+  seller?: PublicSeller,
+): ProductAssurance[] {
+  const kind = deliveryKind(offer)
   return [
-    { title: '下单兑换', note: '积分先冻结，不会立即扣减' },
-    kind === 'provision'
-      ? { title: '自动开通', note: '系统自动发起开通' }
-      : { title: '商家接单', note: '商家开始处理前你可以取消订单' },
-    { title: '交付', note: '在订单详情查看交付内容' },
-    { title: '验收完成', note: '确认收货后积分结算给商家' },
+    deliveryGuidance(offer, seller),
+    kind === 'manual' || kind === 'provision'
+      ? { icon: ShieldCheck, title: '验收后扣积分', note: '下单先冻结，确认收货后扣减' }
+      : { icon: ShieldCheck, title: '订单售后', note: '在原订单中查看可用的售后操作' },
+    afterSalesInstructions?.trim()
+      ? { icon: Scale, title: '售后说明', note: afterSalesInstructions.trim() }
+      : { icon: Scale, title: '平台裁决', note: '协商不成可交平台裁决' },
   ]
 }
 
-const DISPUTE_ANSWER =
-  '请先核对使用说明。仍无法使用的，可在订单详情中提出争议：商家会先处理或给出补救方案，你不认可时可以交由平台裁决。'
+export function productFlowSteps(offer?: Offer, seller?: PublicSeller): ProductFlowStep[] {
+  const kind = deliveryKind(offer)
+  const { title, note } = deliveryGuidance(offer, seller)
+  return [
+    { title: '下单兑换', note: kind === 'manual' || kind === 'provision' ? '下单时先冻结积分' : '核对套餐与所需积分' },
+    { title, note },
+    { title: '订单售后', note: '在原订单查看可用的售后操作和处理进度' },
+  ]
+}
 
-const INSTANT_FAQS: FaqItem[] = [
-  {
-    question: '兑换后在哪里查看交付内容？',
-    answer: '兑换成功后系统立即交付，可在结果弹窗中查看，也可以随时在「订单」中进入该订单查看交付内容与使用说明。',
-  },
-  { question: '交付内容无法使用怎么办？', answer: DISPUTE_ANSWER },
-  {
-    question: '兑换后可以退款吗？',
-    answer: '数字商品交付后通常不支持无理由退换。若商品无法使用或与描述不符，可在验收期内提出争议；经平台裁决退款的，积分退回你的账户。',
-  },
-]
-
-const MANUAL_FAQS: FaqItem[] = [
-  {
-    question: '下单后积分什么时候扣？',
-    answer: '下单时积分先冻结。你确认收货，或验收期满自动确认后，才正式扣减并结算给商家；订单取消或裁决退款时，冻结的积分会退回。',
-  },
-  {
-    question: '怎么知道订单进度？',
-    answer: '订单进度可在「订单」中查看，状态变化时会通知你。商家开始处理前，你可以取消订单。',
-  },
-  { question: '交付后有问题怎么办？', answer: DISPUTE_ANSWER },
-]
-
-/**
- * A merchant's own FAQ is shown as-is; platform rules are only a fallback for
- * products without one, so the page never speaks for the merchant.
- */
+/** Never append platform answers to a merchant's own FAQ. */
 export function resolveDisplayFaqs(
   customFaq: FaqItem[] | null | undefined,
   offer?: Offer,
+  seller?: PublicSeller,
 ): { items: FaqItem[]; source: 'merchant' | 'platform' } {
-  if (customFaq && customFaq.length > 0) return { items: customFaq, source: 'merchant' }
-  return { items: deliveryKind(offer) === 'instant' ? INSTANT_FAQS : MANUAL_FAQS, source: 'platform' }
+  const valid = customFaq?.filter(item => item.question.trim() && item.answer.trim())
+  if (valid?.length) return { items: valid, source: 'merchant' }
+
+  const kind = deliveryKind(offer)
+  const { title, note } = deliveryGuidance(offer, seller)
+  const items = [{
+    question: kind === 'instant' ? '兑换后在哪里查看交付内容？' : '如何确认套餐的交付方式？',
+    answer: kind === 'unknown'
+      ? '当前交付方式待确认，请先核对套餐说明。已有订单请以订单详情为准。'
+      : title + '。' + note,
+  }]
+  if (kind === 'manual' || kind === 'provision') {
+    items.push({
+      question: '下单后积分什么时候扣？',
+      answer: '下单时积分先冻结。确认收货或验收期满自动确认后，才正式扣减。',
+    })
+  }
+  items.push({
+    question: '交付后有问题怎么办？',
+    answer: '请先核对使用说明。若仍有问题，请打开原订单查看售后入口；如有争议，可按订单规则申请平台处理。',
+  })
+  return { items, source: 'platform' }
 }
 
 /** Stock line shown once next to the purchase button. */
