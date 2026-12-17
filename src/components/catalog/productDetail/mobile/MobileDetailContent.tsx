@@ -1,10 +1,10 @@
 import type { ReactNode } from 'react'
-import { Headphones } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../../types/product'
 import { EMPTY_PRODUCT_DETAILS, type ProductTemplateDefinition } from '../../../../types/catalog'
 import RichTextHtml from '../../RichTextHtml'
 import ProductSpecSections, { titlesFromTemplate } from '../../ProductSpecSections'
 import ProductFaqAccordion from '../../ProductFaqAccordion'
+import { publicSeller } from '../publicSeller'
 import ProductFulfillmentTrack from '../../ProductFulfillmentTrack'
 import { resolveDisplayFaqs } from '../productDetailContent'
 
@@ -17,7 +17,6 @@ interface MobileDetailContentProps {
   related?: ReactNode
   template: ProductTemplateDefinition | null
   activeOffer?: NonNullable<Product['offers']>[number]
-  onOpenSupport: () => void
 }
 
 /**
@@ -34,7 +33,6 @@ export default function MobileDetailContent({
   related,
   template,
   activeOffer,
-  onOpenSupport,
 }: MobileDetailContentProps) {
   if (section === 'details') {
     return (
@@ -74,7 +72,7 @@ export default function MobileDetailContent({
     return (
       <section className="pm-section" aria-label="使用说明">
         <h2>使用流程</h2>
-        <ProductFulfillmentTrack offer={activeOffer} />
+        <ProductFulfillmentTrack offer={activeOffer} seller={publicSeller(product)} />
         <p className="pm-prose">
           {product.details?.usageInstructions || '兑换后请在订单详情中查看交付内容与使用指引。'}
         </p>
@@ -89,10 +87,10 @@ export default function MobileDetailContent({
   }
 
   if (section === 'faq') {
-    const faqs = resolveDisplayFaqs(product.details?.faq, activeOffer)
+    const faqs = resolveDisplayFaqs(product.details?.faq, activeOffer, publicSeller(product))
     return (
       <section className="pm-section" aria-label="常见问题">
-        <h2>常见问题</h2>
+        <h2 tabIndex={-1} data-pdp-faq-title="">常见问题</h2>
         {faqs.source === 'platform' && <p className="pm-muted">以下为平台交易规则</p>}
         <div className="pm-faq-list">
           {faqs.items.map((item, i) => (
@@ -106,10 +104,6 @@ export default function MobileDetailContent({
             />
           ))}
         </div>
-        <button className="pm-help" onClick={onOpenSupport}>
-          <Headphones size={16} />
-          还有疑问？联系客服
-        </button>
       </section>
     )
   }

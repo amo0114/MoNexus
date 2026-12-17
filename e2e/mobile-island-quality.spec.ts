@@ -359,23 +359,23 @@ test.describe('unified mobile feedback', () => {
     await expect(lightbox).toHaveCount(0)
   })
 
-  test('support copy feedback stays inside the centered support dialog', async ({ page, context }) => {
-    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  test('feedback stays inside the centered order help dialog and FAQ gets focus', async ({ page }) => {
     await prepare(page, '/product/42')
-    await page.getByTestId('mobile-buy-bar').getByRole('button', { name: '联系客服' }).click()
+    await page.getByTestId('mobile-buy-bar').getByRole('button', { name: '客服与售后指引' }).click()
     const dialog = page.getByTestId('merchant-support-modal')
     const card = dialog.locator('[data-toast-card]')
     const box = (await dialog.boundingBox())!
     expect(Math.abs(box.y + box.height / 2 - 422)).toBeLessThan(2)
-    await dialog.getByRole('button', { name: '复制邮箱' }).click()
-    await expect(card).toContainText('客服邮箱已复制到剪贴板')
+    await expect(dialog).not.toContainText(/@|实名认证|即时发放/)
+    await emitFeedback(page, '订单暂时无法加载，请稍后重试', 'error')
+    await expect(card).toContainText('订单暂时无法加载，请稍后重试')
     await expect(page.locator('[data-toast-region="root"] [data-toast-card]')).toHaveCount(0)
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('support@monexus.io')
     await card.getByRole('button', { name: '关闭提示' }).click()
-    await expect(dialog.getByRole('button', { name: '查看商品 FAQ' })).toBeVisible()
-    await dialog.getByRole('button', { name: '查看商品 FAQ' }).click()
+    await expect(dialog.getByRole('button', { name: '查看常见问题' })).toBeVisible()
+    await dialog.getByRole('button', { name: '查看常见问题' }).click()
     await expect(dialog).toHaveCount(0)
     await expect(page.getByRole('tab', { name: '常见问题' })).toHaveAttribute('aria-selected', 'true')
+    await expect(page.getByRole('heading', { name: '常见问题' })).toBeFocused()
   })
 
   test('standalone login errors use the safe-area root Toast', async ({ page }) => {

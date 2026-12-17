@@ -1,3 +1,4 @@
+import type { OpenSupport } from '../ProductSupportButton'
 import type { ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
 import { ChevronRight, Headphones } from 'lucide-react'
@@ -26,7 +27,7 @@ interface MobilePurchaseBarProps {
   onBuy: () => void
 
   onViewRecentOrder?: () => void
-  onOpenSupport: () => void
+  onOpenSupport: OpenSupport
   onChangeOffer: () => void
   /** Attached to the real "更换" button so focus can return after the sheet closes. */
   changeOfferRef: Ref<HTMLButtonElement>
@@ -68,11 +69,12 @@ export default function MobilePurchaseBar({
         <button
           type="button"
           onClick={onOpenSupport}
-          aria-label="联系客服"
+          aria-label="客服与售后指引"
+          data-pdp-support=""
           className="pm-bottom-icon-btn"
         >
           <Headphones size={18} />
-          <span>客服</span>
+          <span>售后<span className="max-[360px]:hidden">指引</span></span>
         </button>
         <FavoriteHeartButton
           type="button"

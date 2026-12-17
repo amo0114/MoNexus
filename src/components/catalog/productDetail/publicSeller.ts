@@ -20,10 +20,12 @@ export function publicSeller({ merchant, merchandising }: Pick<ProductSummary, '
 export function ratingText(
   label: '店铺' | '商品',
   stats?: Pick<ProductSummary, 'ratingCount' | 'ratingAvg'> | null,
+  compact = false,
 ): string | null {
   const { ratingAvg, ratingCount } = stats ?? {}
   if (ratingCount === 0 && ratingAvg === 0) return `暂无${label}评价`
   if (ratingCount == null || !Number.isSafeInteger(ratingCount) || ratingCount <= 0 ||
       ratingAvg == null || !Number.isFinite(ratingAvg) || ratingAvg < 1 || ratingAvg > 5) return null
-  return `${label}评分 ${ratingAvg.toFixed(1)}（${ratingCount.toLocaleString('zh-CN')} 条评价）`
+  const count = ratingCount.toLocaleString('zh-CN') + ' 条评价'
+  return `${label}评分 ${ratingAvg.toFixed(1)}${compact ? ' (' + count + ')' : '（' + count + '）'}`
 }

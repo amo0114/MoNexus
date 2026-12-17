@@ -22,6 +22,8 @@ import { useRecordBrowsingHistory } from '../hooks/useBrowsingHistory'
 import { usePageView } from '../hooks/usePageView'
 import { useProductFavorite } from '../hooks/useProductFavorite'
 import { useProductRecommendations } from '../hooks/useProductRecommendations'
+import ProductSupportButton, { type OpenSupport } from '../components/catalog/productDetail/ProductSupportButton'
+import { publicSeller } from '../components/catalog/productDetail/publicSeller'
 import MerchantSupportModal from '../components/catalog/MerchantSupportModal'
 import PurchaseModal from '../components/PurchaseModal'
 import SuccessModal from '../components/SuccessModal'
@@ -151,6 +153,12 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const [shareOpen, setShareOpen] = useState(false)
   const [supportOpen, setSupportOpen] = useState(false)
+  const pageRef = useRef<HTMLDivElement>(null)
+  const supportTrigger = useRef<HTMLButtonElement | null>(null)
+  const openSupport: OpenSupport = event => {
+    supportTrigger.current = event.currentTarget
+    setSupportOpen(true)
+  }
   const { favorite, toggle: toggleFavorite } = useProductFavorite(product?.id ?? 0, true)
   const desktopShareRef = useRef<HTMLButtonElement>(null)
   const mobileShareRef = useRef<HTMLButtonElement>(null)
@@ -653,6 +661,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
 
   return (
     <div
+      ref={pageRef}
       className={
         isDesktopViewport
           ? 'product-desktop-root'
@@ -664,6 +673,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
       {isDesktopViewport ? (
         <ProductDetailDesktop
           key={product.id}
+          onOpenSupport={openSupport}
           product={product}
           gallery={gallery}
           share={
@@ -685,6 +695,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
       ) : isMobileViewport ? (
         <ProductDetailMobile
           key={product.id}
+          onOpenSupport={openSupport}
           onViewRecentOrder={activeOrderSuccess && !pendingIntent ? checkout.viewRecentOrder : undefined}
           product={product}
           gallery={gallery}
@@ -748,7 +759,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
           onGoEarnPoints={() => navigate('/')}
           onToggleFavorite={toggleFavorite}
           onOpenShare={() => setShareOpen(true)}
-          onOpenSupport={() => setSupportOpen(true)}
+          onOpenSupport={openSupport}
         />
       )}
 
@@ -784,6 +795,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
                 </div>
               </div>
 
+              <ProductSupportButton onClick={openSupport} compact />
               <button
                 type="button"
                 onClick={handleRedeemClick}
@@ -859,12 +871,14 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
         />
       )}
 
-      {/* Merchant Support Modal for mid-screen / fallback viewports */}
       <MerchantSupportModal
         open={supportOpen}
         onClose={() => setSupportOpen(false)}
-        merchantName={product.merchant?.name || 'MoNexus 自营'}
-        productId={product.id}
+        seller={publicSeller(product)}
+        offer={activeOffer}
+        isLoggedIn={isLoggedIn}
+        triggerRef={supportTrigger}
+        pageRef={pageRef}
       />
     </div>
   )

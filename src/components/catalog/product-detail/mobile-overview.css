@@ -53,7 +53,7 @@
   .pm-meta-row {
     display: flex;
     align-items: center;
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
     gap: 6px;
     margin-top: 8px;
     min-width: 0;
@@ -89,13 +89,13 @@
     display: inline-flex;
     align-items: center;
     gap: 4px;
-    flex-wrap: nowrap;
-    white-space: nowrap;
-    flex: 0 0 auto;
+    flex-wrap: wrap;
+    max-width: 100%;
+    overflow-wrap: anywhere;
     text-align: left;
     font-size: 11px;
     color: var(--pm-muted);
-    min-height: 28px;
+    min-height: 44px;
     min-width: 0;
   }
   .pm-rating strong {

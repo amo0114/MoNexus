@@ -142,6 +142,7 @@ export function mergeProductOfferAttributes(
 }
 
 export type ProductSpecSectionsProps = {
+  platformFaq?: boolean
   productAttributes?: TemplateAttributes | null
   offerAttributes?: TemplateAttributes | null
   details?: ProductDetails | null
@@ -186,6 +187,7 @@ function sourceLabel(source: SpecSource): string {
 }
 
 export default function ProductSpecSections({
+  platformFaq,
   productAttributes,
   offerAttributes,
   details,
@@ -299,6 +301,7 @@ export default function ProductSpecSections({
       {showFaq && (
         <section id={SPEC_SECTION_IDS.faq} className={SECTION_SCROLL_MARGIN} data-testid={SPEC_SECTION_IDS.faq}>
           <SectionHeading icon={HelpCircle}>常见问题（FAQ）</SectionHeading>
+          {platformFaq && <p className="mb-3 text-sm text-[var(--color-text-muted)]">以下为平台交易规则</p>}
           <div className="bg-[var(--color-surface)] rounded-2xl border border-[var(--color-border)] shadow-xs divide-y divide-[var(--color-border)] overflow-hidden">
             {resolvedDetails.faq
               .filter((item) => item.question.trim() && item.answer.trim())

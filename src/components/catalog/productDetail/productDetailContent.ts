@@ -1,6 +1,5 @@
 import { CircleHelp, Headphones, Scale, ShieldCheck, Zap, type LucideIcon } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../types/product'
-
 import type { PublicSeller } from './publicSeller'
 
 // Single copy source for the desktop, tablet and mobile detail layouts. Every
@@ -54,6 +53,7 @@ export function deliveryLabel(offer?: Offer): string {
   return DELIVERY_LABELS[deliveryKind(offer)]
 }
 
+export const AUTOMATION_NOTE = '本套餐由商家自动开通。如需填写开通信息，提交的答案将发送至商家的自动开通服务。'
 export const POLICY_NOTE = '平台协助售后与争议处理，不另作先行垫付承诺。'
 
 export function deliveryGuidance(offer?: Offer, seller?: PublicSeller): ProductAssurance {

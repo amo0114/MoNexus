@@ -1,20 +1,20 @@
 import { forwardRef, type ReactNode, type Ref } from 'react'
-import { Link } from 'react-router-dom'
-import { ArrowLeft, Building2, Check, ChevronRight, FileText, Headphones, Store, Zap } from 'lucide-react'
-import MerchantPartnerMark from '../../merchandising/MerchantPartnerMark'
-import { usePartnerEntitlementActive } from '../../../hooks/usePartnerEntitlementActive'
+import { ArrowLeft, Check, FileText } from 'lucide-react'
+import { EMPTY_PRODUCT_DETAILS } from '../../../types/catalog'
+import ProductSellerByline from './ProductSellerByline'
+import ProductSupportButton, { type OpenSupport } from './ProductSupportButton'
+import { publicSeller, ratingText } from './publicSeller'
 import PointCoin from '../../ui/PointCoin'
 import type { ProductDetail as Product } from '../../../types/product'
 import type { ProductTemplateDefinition } from '../../../types/catalog'
 import { offerPeriodDetailNote } from '../../../utils/offerPeriodDisplay'
 import { formatFileSize } from '../../../utils/formatFileSize'
-import StarRating from '../../ui/StarRating'
 import RichTextHtml from '../RichTextHtml'
 import ProductSpecSections, { titlesFromTemplate } from '../ProductSpecSections'
 import ProductOfferSelector from '../ProductOfferSelector'
 import FavoriteHeartButton from '../FavoriteHeartButton'
 import { ProductShareButton } from '../ProductSharePanel'
-import { POLICY_NOTE, productAssurances, shortfallText } from './productDetailContent'
+import { AUTOMATION_NOTE, deliveryKind, POLICY_NOTE, productAssurances, resolveDisplayFaqs, shortfallText } from './productDetailContent'
 
 const SECTION_SCROLL_MARGIN = 'scroll-mt-[calc(var(--navbar-h)+var(--safe-top)+5.25rem)]'
 
@@ -64,7 +64,7 @@ interface ProductDetailTabletProps {
   onGoEarnPoints: () => void
   onToggleFavorite: () => void
   onOpenShare: () => void
-  onOpenSupport: () => void
+  onOpenSupport: OpenSupport
 }
 
 /**
@@ -115,7 +115,10 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
     },
     inflowCardRef,
   ) {
-    const partnerActive = usePartnerEntitlementActive(product.merchant ? product.merchandising?.merchantPartner : null)
+    const seller = publicSeller(product)
+    const rating = ratingText('商品', product)
+    const faq = resolveDisplayFaqs(product.details?.faq, activeOffer, seller)
+    const assurances = productAssurances(activeOffer, product.details?.afterSalesInstructions, seller)
     return (
       <>
         {/* Top Bar: Back, Favorite & Share */}
@@ -152,64 +155,16 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
             <span className="font-bold px-2.5 py-0.5 rounded-full bg-[var(--color-primary-tint)] text-[var(--color-primary)]">
               {product.type}
             </span>
-            {product.merchant ? (
-              <>
-                <Link
-                  to={`/shops/${product.merchant.id}`}
-                  data-testid="tablet-shop-link"
-                  aria-label={`进入店铺：${product.merchant.name}`}
-                  className="inline-flex items-center gap-1 min-w-0 max-w-full px-2.5 py-0.5 rounded-full border border-[var(--color-border)] hover:border-[var(--color-primary)] text-[var(--color-text-muted)] hover:text-[var(--color-primary)] font-medium transition-colors focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
-                >
-                  <Store className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">{product.merchant.name}</span>
-                  <span className="shrink-0">· 进店</span>
-                  <ChevronRight className="w-3 h-3 shrink-0" />
-                </Link>
-                {partnerActive && (
-                  <MerchantPartnerMark
-                    merchantPartner={product.merchandising?.merchantPartner}
-                    active={partnerActive}
-                  />
-                )}
-              </>
-            ) : (
-              <span className="merch-badge" data-badge="platform_owned">
-                <Building2 className="merch-badge-icon" aria-hidden="true" />
-                <span className="merch-badge-text">平台自营</span>
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={onOpenSupport}
-              className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full border border-[var(--color-border)] hover:border-[var(--color-primary)] text-[var(--color-text-muted)] hover:text-[var(--color-primary)] transition-colors cursor-pointer"
-            >
-              <Headphones className="w-3 h-3" />
-              <span>联系客服</span>
-            </button>
-            {product.ratingCount && product.ratingCount > 0 ? (
-              <span
-                className="text-[var(--color-text-muted)] font-medium flex items-center gap-1"
-                data-testid="rating-summary"
-              >
-                <StarRating value={product.ratingAvg ?? 0} />
-                <span className="font-bold text-[var(--color-text)]">
-                  {(product.ratingAvg ?? 0).toFixed(1)}
-                </span>
-                （{product.ratingCount} 条评价）
-              </span>
-            ) : (
-              <span className="text-[var(--color-text-muted)] font-medium" data-testid="rating-summary">
-                暂无评分
-              </span>
-            )}
+            {rating && <span className="text-[var(--color-text-muted)] font-medium" data-testid="rating-summary">{rating}</span>}
           </div>
 
           <h1 className="product-text-readable text-[22px] sm:text-3xl lg:text-3xl font-bold text-[var(--color-text)] tracking-tight leading-snug min-w-0">
             {product.name}
           </h1>
+          <ProductSellerByline product={product} layout="tablet" />
 
           <p className="product-text-readable text-xs sm:text-sm text-[var(--color-text-muted)] leading-relaxed max-w-3xl">
-            {product.description?.trim() || '按需选择额度，交付后在订单中查看凭据。'}
+            {product.description?.trim() || '请先核对套餐和交付说明。'}
           </p>
         </header>
 
@@ -275,19 +230,10 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                     </div>
                   </div>
                 )}
-                {activeOffer?.autoProvision && (
-                  <div
-                    className="p-3 rounded-xl border border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] text-xs space-y-1"
-                    data-testid="auto-provision-disclosure"
-                  >
-                    <div className="font-bold text-[var(--color-primary)] flex items-center gap-1.5">
-                      <Zap className="w-3.5 h-3.5" />
-                      <span>交付方式：商家自动开通</span>
-                    </div>
-                    <p className="text-[11px] text-[var(--color-text-muted)] leading-relaxed">
-                      下单后将自动发起开通，自动开通中请稍候…如有疑问可咨询客服。
-                    </p>
-                  </div>
+                {deliveryKind(activeOffer) === 'provision' && (
+                  <p className="text-xs text-[var(--color-text-muted)] leading-relaxed" data-testid="auto-provision-disclosure">
+                    {AUTOMATION_NOTE}
+                  </p>
                 )}
               </>
 
@@ -315,12 +261,6 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                       )}
                     </div>
                   </div>
-
-                  {activeOffer?.deliveryMode === 'instant_inventory' && !isSoldOut && (
-                    <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-[var(--color-success-bg)] text-[var(--color-success-text)] border border-[var(--color-success-border)]">
-                      现货即发
-                    </span>
-                  )}
                 </div>
 
                 <div className="flex items-center justify-between text-xs text-[var(--color-text-muted)]">
@@ -367,6 +307,24 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                 </button>
               </div>
             </div>
+
+            <section aria-label="服务保障" className="p-4 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] space-y-3 text-xs text-[var(--color-text-muted)]">
+              <div className="flex items-center justify-between">
+                <h2 className="font-bold text-[var(--color-text)]">服务保障</h2>
+                <ProductSupportButton onClick={onOpenSupport} />
+              </div>
+              <ul className="space-y-2" data-testid="product-assurances">
+                {assurances.map(({ icon: Icon, title, note }) => (
+                  <li key={title} className="flex items-start gap-2 leading-relaxed">
+                    <Icon className="w-4 h-4 mt-0.5 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+                    <span>
+                      <strong className="text-[var(--color-text)]">{title}</strong> · {note}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <div className="pt-2 border-t border-[var(--color-border)] text-[11px]">{POLICY_NOTE}</div>
+            </section>
 
             {/* Section Navigation Tabs */}
             {showSectionNav && (
@@ -431,7 +389,8 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
             <ProductSpecSections
               productAttributes={product.attributes}
               offerAttributes={activeOffer?.attributes}
-              details={product.details}
+              details={{ ...EMPTY_PRODUCT_DETAILS, ...product.details, faq: faq.items }}
+              platformFaq={faq.source === 'platform'}
               assurance={product.assurance}
               productOrder={template?.ui.productOrder}
               offerOrder={template?.ui.offerOrder}
@@ -443,37 +402,6 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
 
             {/* Customer Reviews Section */}
             {reviews}
-
-            {/* Provider and Policy Info on Mobile / Mid-screens */}
-            <div className="lg:hidden space-y-4 pt-4 border-t border-[var(--color-border)]">
-              <div className="p-4 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] space-y-3 text-xs text-[var(--color-text-muted)]">
-                <div className="flex items-center justify-between font-bold text-[var(--color-text)]">
-                  <div className="flex items-center gap-2">
-                    <Store className="w-4 h-4 text-[var(--color-primary)]" />
-                    <span>提供方：{product.merchant?.name || 'MoNexus 自营'}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={onOpenSupport}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[var(--color-border)] hover:border-[var(--color-primary)] text-[var(--color-text)] hover:text-[var(--color-primary)] font-medium transition-colors cursor-pointer"
-                  >
-                    <Headphones className="w-3.5 h-3.5" />
-                    <span>联系客服</span>
-                  </button>
-                </div>
-                <ul className="space-y-2" data-testid="product-assurances">
-                  {productAssurances(activeOffer, product.details?.afterSalesInstructions).map(({ icon: Icon, title, note }) => (
-                    <li key={title} className="flex items-start gap-2 leading-relaxed">
-                      <Icon className="w-4 h-4 mt-0.5 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
-                      <span>
-                        <strong className="text-[var(--color-text)]">{title}</strong> · {note}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                <div className="pt-2 border-t border-[var(--color-border)] text-[11px]">{POLICY_NOTE}</div>
-              </div>
-            </div>
           </div>
         </div>
       </>

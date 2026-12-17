@@ -5,7 +5,6 @@ import type { ProductDetail as Product } from '../../types/product'
 import type { ProductTemplateDefinition } from '../../types/catalog'
 import { useAppStore } from '../../stores/appStore'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/Dialog'
-import MerchantSupportModal from './MerchantSupportModal'
 import { isOfferSoldOut } from './ProductOfferSelector'
 import { readAvailabilityStatus } from '../../utils/publicAvailability'
 import { offerPeriodSubtitle } from '../../utils/offerPeriodDisplay'
@@ -13,6 +12,7 @@ import { useProductFavorite } from '../../hooks/useProductFavorite'
 import DesktopDetailContent, {
   type DesktopDetailTab,
 } from './productDetail/desktop/DesktopDetailContent'
+import type { OpenSupport } from './productDetail/ProductSupportButton'
 import DesktopPurchasePanel from './productDetail/desktop/DesktopPurchasePanel'
 import './ProductDetailDesktop.css'
 
@@ -30,6 +30,7 @@ interface Props {
   selectedOfferId: number | null
   onSelectOffer: (id: number) => void
   onRedeem: () => void
+  onOpenSupport: OpenSupport
   redeemLabel: string
   purchaseDisabled: boolean
   stockLabel: string
@@ -49,6 +50,7 @@ export default function ProductDetailDesktop({
   selectedOfferId,
   onSelectOffer,
   onRedeem,
+  onOpenSupport,
   redeemLabel,
   purchaseDisabled,
   stockLabel,
@@ -75,7 +77,6 @@ export default function ProductDetailDesktop({
   }
   const { favorite, toggle: toggleFavorite } = useProductFavorite(product.id, true)
   const [compareOpen, setCompareOpen] = useState(false)
-  const [supportOpen, setSupportOpen] = useState(false)
   const [tab, setTab] = useState<DetailTab>('details')
   const [offersExpanded, setOffersExpanded] = useState(false)
   const contentRef = useRef<HTMLElement>(null)
@@ -135,7 +136,6 @@ export default function ProductDetailDesktop({
   }, [offers, offersExpanded, selectedOfferId, activeOffer?.id])
   const price = activeOffer?.price ?? product.price
   const soldOut = !activeOffer || isOfferSoldOut(activeOffer)
-  const merchant = product.merchant?.name || 'MoNexus 自营'
 
   function scrollToSection(section: DetailTab) {
     setTab(section)
@@ -267,14 +267,12 @@ export default function ProductDetailDesktop({
               template={template}
               activeOffer={activeOffer}
               tab={tab}
-              onOpenSupport={() => setSupportOpen(true)}
             />
           </section>
         </div>
 
         <DesktopPurchasePanel
           product={product}
-          merchant={merchant}
           offers={offers}
           visibleOffers={visibleOffers}
           offersExpanded={offersExpanded}
@@ -284,7 +282,7 @@ export default function ProductDetailDesktop({
           onSelectOffer={onSelectOffer}
           onToggleOffersExpanded={() => setOffersExpanded((v) => !v)}
           onOpenCompare={() => setCompareOpen(true)}
-          onOpenSupport={() => setSupportOpen(true)}
+          onOpenSupport={onOpenSupport}
           onScrollToReviews={() => scrollToSection('reviews')}
           price={price}
           soldOut={soldOut}
@@ -300,15 +298,6 @@ export default function ProductDetailDesktop({
         />
       </div>
 
-      <MerchantSupportModal
-        open={supportOpen}
-        onClose={() => setSupportOpen(false)}
-        merchantName={merchant}
-        productId={product.id}
-        onNavigateToFaq={() => {
-          scrollToSection('faq')
-        }}
-      />
       <Dialog open={compareOpen} onOpenChange={setCompareOpen}>
         <DialogContent className="pd-dialog">
           <DialogTitle>套餐对比</DialogTitle>
