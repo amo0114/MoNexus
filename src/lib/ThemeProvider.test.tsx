@@ -22,7 +22,7 @@ function mountFaviconHead() {
     <link id="brand-favicon-16" rel="icon" type="image/png" sizes="16x16" href="/brand/ledger-knot/favicon-light-16.png" data-brand-favicon-size="16" />
     <link id="brand-favicon-32" rel="icon" type="image/png" sizes="32x32" href="/brand/ledger-knot/favicon-light-32.png" data-brand-favicon-size="32" />
     <link id="brand-favicon-48" rel="icon" type="image/png" sizes="48x48" href="/brand/ledger-knot/favicon-light-48.png" data-brand-favicon-size="48" />
-    <link id="brand-apple-touch-icon" rel="apple-touch-icon" sizes="180x180" href="/brand/ledger-knot/favicon-light-180.png" />
+    <link id="brand-apple-touch-icon" rel="apple-touch-icon" sizes="180x180" href="/assets/pwa/v1/touch-light-180.png" />
     <meta id="brand-theme-color" name="theme-color" content="#F8FAFC" />
   `
 }
@@ -69,7 +69,7 @@ describe('ThemeProvider favicon synchronization', () => {
         `/brand/ledger-knot/favicon-${asset}-48.png`,
       )
       expect(document.getElementById('brand-apple-touch-icon')?.getAttribute('href')).toBe(
-        `/brand/ledger-knot/favicon-${asset}-180.png`,
+        `/assets/pwa/v1/touch-${asset}-180.png`,
       )
       expect(document.getElementById('brand-theme-color')?.getAttribute('content')).toBe(bg)
     }

@@ -85,7 +85,7 @@ function applyTheme(t: Theme) {
 
   const appleTouchIcon = document.getElementById('brand-apple-touch-icon') as HTMLLinkElement | null
   if (appleTouchIcon) {
-    replaceFaviconHref(appleTouchIcon, '/brand/ledger-knot/favicon-' + variant + '-180.png')
+    replaceFaviconHref(appleTouchIcon, '/assets/pwa/v1/touch-' + variant + '-180.png')
   }
 
   const themeColor = document.getElementById('brand-theme-color') as HTMLMetaElement | null
