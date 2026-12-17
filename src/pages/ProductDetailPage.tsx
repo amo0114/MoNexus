@@ -605,7 +605,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   )
 
   const relatedContent =
-    product.id === routeProductId ? <RelatedProductsSection state={recommendations} tracker={recommendationTracker} /> : null
+    product.id === routeProductId ? <RelatedProductsSection source={product} state={recommendations} tracker={recommendationTracker} /> : null
 
   const reviewFiltered = hasActiveReviewFilters(reviewFilters)
   const displayReviewTotal = reviewSummary ? reviewSummary.ratingCount : reviewTotal
@@ -662,6 +662,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   return (
     <div
       ref={pageRef}
+      data-pdp-layout={isDesktopViewport ? 'desktop' : isMobileViewport ? 'mobile' : 'tablet'}
       className={
         isDesktopViewport
           ? 'product-desktop-root'

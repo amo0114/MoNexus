@@ -400,6 +400,34 @@ test.describe('unified mobile feedback', () => {
   })
 })
 
+// Non-overlay scrollbars can change WebKit's breakpoint while a modal scroll lock is held.
+for (const width of [768, 1024]) {
+  test(`order help preserves focus after scrollbar unlock at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const { errors } = await prepare(page, '/product/42')
+    const layout = page.locator('[data-pdp-layout]')
+    const trigger = page.locator('[data-pdp-support]').first()
+    await expect(trigger).toBeVisible()
+    const original = await layout.getAttribute('data-pdp-layout')
+    const dialog = page.getByTestId('merchant-support-modal')
+    await trigger.click()
+    await expect(dialog).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(dialog).toHaveCount(0)
+    await expect(layout).toHaveAttribute('data-pdp-layout', original!)
+    await expect(trigger).toBeFocused()
+    await trigger.click()
+    await dialog.getByRole('button', { name: '查看常见问题' }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(layout).toHaveAttribute('data-pdp-layout', original!)
+    const heading = layout.getByRole('heading', { name: /^常见问题/ })
+    await expect(heading).toBeFocused()
+    await expect(heading).toBeInViewport()
+    expect(errors).toEqual([])
+  })
+}
+
 test('767px uses the island, 768px keeps desktop Toast, favorite and checkout', async ({ page }) => {
   await page.setViewportSize({ width: 767, height: 844 })
   await prepare(page, '/product/42')

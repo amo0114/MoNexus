@@ -148,12 +148,60 @@ describe('ProductDetailPage related recommendations', () => {
       '/product/51', '/product/52', '/product/53', '/product/54',
     ])
     expect(links.map((link) => link.textContent)).toEqual(['推荐51', '推荐52', '推荐53', '推荐54'])
-    const sellerChips = ['同店', '平台同类', '别家店', '平台自营']
+    // The source is a shop with no category. An inconsistent sameSeller=true on
+    // a platform card must not promote it to the same shop/category.
+    expect(within(section).queryByRole('heading', { level: 3, name: /^(本店其他商品|更多平台自营商品|同分类商品)$/ })).toBeNull()
+    const sellerChips = ['同店', '平台自营', '别家店', '平台自营']
     for (const [index, id] of [51, 52, 53, 54].entries()) {
       expect(within(screen.getByTestId(`store-product-card-${id}`)).getByText(sellerChips[index])).toBeInTheDocument()
     }
     expect(within(section).getByText('81')).toBeInTheDocument() // price 30 + 51, in points
     expect(screen.queryByTestId('related-products-loading')).toBeNull()
+  })
+
+  const category = { id: 1, code: 'c', label: '卡密' }
+  const local = { id: 5, name: '当前店' }
+  const other = { id: 9, name: '另一家店' }
+
+  it.each(['mobile', 'tablet', 'desktop'] as const)('keeps one ordered, six-card tracking root for two verified groups on %s', async layout => {
+    viewport.current = layout
+    const items = [card(57, true, local), card(51, true, local), card(56, false, other), card(52, false, null),
+      card(53, false, other), card(54, false, other), card(55, false, other)]
+    mockApi(url => {
+      if (url === '/products/42') return Promise.resolve({ data: { ...product(42), category } })
+      if (url.endsWith('/recommendations')) return Promise.resolve({ data: { productId: 42, items } })
+    })
+    renderPage()
+    const root = await screen.findByTestId('related-products')
+    expect(within(root).getAllByRole('heading', { level: 3, name: /^(本店其他商品|更多平台自营商品|同分类商品)$/ }).map(node => node.textContent)).toEqual(['本店其他商品', '同分类商品'])
+    expect(Array.from(root.querySelectorAll('[data-recommendation-id]'), node => node.getAttribute('data-recommendation-id')))
+      .toEqual(['57', '51', '56', '52', '53', '54'])
+    expect(within(root).getAllByRole('link').map(link => link.getAttribute('href')))
+      .toEqual(['/product/57', '/product/51', '/product/56', '/product/52', '/product/53', '/product/54'])
+    expect(screen.getAllByTestId('related-products')).toHaveLength(1)
+    expect(recCalls()).toHaveLength(1)
+  })
+
+  it.each([
+    ['更多平台自营商品', [card(51, true, null)]],
+    ['同分类商品', [card(51, false, other)]],
+    ['顺序不符', [card(51, false, other), card(52, true, null)]],
+    ['归属不符', [card(51, true, other)]],
+    ['分类不符', [{ ...card(51, true, null), category: { ...category, id: 2 } }]],
+    ['卖家缺失', [{ ...card(51, false, other), merchant: undefined }]],
+    ['标记缺失', [{ ...card(51, true, null), recommendation: undefined }]],
+  ] as const)('shows only evidenced groups or falls back in place: %s', async (label, items) => {
+    mockApi(url => {
+      if (url === '/products/42') return Promise.resolve({ data: { ...product(42), category, merchant: null } })
+      if (url.endsWith('/recommendations')) return Promise.resolve({ data: { productId: 42, items } })
+    })
+    renderPage()
+    const root = await screen.findByTestId('related-products')
+    const expected = label.endsWith('商品') ? [label] : []
+    expect(within(root).queryAllByRole('heading', { level: 3, name: /^(本店其他商品|更多平台自营商品|同分类商品)$/ }).map(node => node.textContent)).toEqual(expected)
+    expect(within(root).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual(items.map(item => '/product/' + item.id))
+    if (!expected.length) expect(within(root).getByRole('heading', { name: '相关推荐' })).not.toHaveClass('sr-only')
+    if (label === '归属不符') expect(root).not.toHaveTextContent('同店')
   })
 
   it.each([

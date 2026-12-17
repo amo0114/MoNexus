@@ -1,6 +1,7 @@
 import { useRef, type RefObject } from 'react'
 import { Link } from 'react-router-dom'
 import { ChevronRight, HelpCircle, X } from 'lucide-react'
+import { isMobileViewport } from '../../hooks/mobileViewport'
 import type { Offer } from '../../types/merchant'
 import { Dialog, DialogFeedbackContent, DialogOverlay, DialogPortal, DialogTitle } from '../ui/Dialog'
 import { POLICY_NOTE, deliveryGuidance } from './productDetail/productDetailContent'
@@ -16,11 +17,28 @@ export interface MerchantSupportModalProps {
   pageRef: RefObject<HTMLDivElement | null>
 }
 
+// A scrollbar disappearing under Radix can change WebKit's media query at
+// 768/1024. Wait for the real layout after unlock; otherwise we focus a heading
+// (or opener) React immediately removes. Never steal a new focus or a new route.
+function afterLayoutUnlock(page: HTMLElement, restore: () => void) {
+  let retries = 8
+  function check() {
+    if (!page.isConnected || document.activeElement !== document.body) return
+    const layout = isMobileViewport() ? 'mobile' : window.matchMedia('(min-width: 1024px)').matches ? 'desktop' : 'tablet'
+    if (retries-- > 0 && (document.body.hasAttribute('data-scroll-locked') || page.dataset.pdpLayout !== layout)) {
+      requestAnimationFrame(check)
+      return
+    }
+    restore()
+  }
+  requestAnimationFrame(() => requestAnimationFrame(check))
+}
+
 /** Activate the current layout's actual tab, not the one that opened help before a rotation. */
 function goToFaq(page: HTMLElement) {
   page.querySelector<HTMLButtonElement>('#pm-tab-faq, #pd-tab-faq')?.click()
   requestAnimationFrame(() => {
-    if (!page.isConnected) return
+    if (!page.isConnected || document.activeElement !== document.body) return
     const heading = page.querySelector<HTMLElement>('[data-pdp-faq-title], #product-section-faq h3')
     if (!heading) return
     heading.tabIndex = -1
@@ -54,14 +72,14 @@ export default function MerchantSupportModal({
             // Do not transfer focus into another product/session while navigating away.
             const page = pageRef.current
             if (!page?.isConnected) return
-            if (faqRequested.current) {
-              faqRequested.current = false
-              goToFaq(page)
-              return
-            }
-            const opener = triggerRef.current
-            const target = opener?.isConnected ? opener : page.querySelector<HTMLButtonElement>('[data-pdp-support]')
-            target?.focus()
+            const showFaq = faqRequested.current
+            faqRequested.current = false
+            afterLayoutUnlock(page, () => {
+              if (showFaq) return goToFaq(page)
+              const opener = triggerRef.current
+              const target = opener?.isConnected ? opener : page.querySelector<HTMLButtonElement>('[data-pdp-support]')
+              target?.focus()
+            })
           }}
         >
           <div className="flex items-center justify-between border-b border-[var(--color-border)] py-2 pl-5 pr-2">
