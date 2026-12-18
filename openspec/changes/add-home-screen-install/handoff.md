@@ -1,7 +1,7 @@
 # Handoff: add-home-screen-install
 
 - Spec / 契约：`openspec/changes/add-home-screen-install/`，见 proposal、design 和 specs/home-screen-install。
-- 审查记录：无。待独立代码审查。
+- 原实施记录如下，PR 与二轮验证见文末。
 - 写入负责人：本次 PWA 实施者（2026-12-17）。
 - 分支 / worktree：`feat/ios-home-screen` / 隔离的 `monexus-pwa-ios-tier1`，无其他改动。
 - Base：`origin/develop@644a9ea60af3741355e8441433df95d5d4c91da2`；验证的功能版本 `2c487464f365d512ef73c58192fdc84c4433c610`；之后仅更新本交接和 tasks。
@@ -51,3 +51,11 @@
 ## 下一步
 
 在审核后的 HTTPS 测试环境，保留旧图标先复开一次，再用 Safari 单独添加一个新入口（如系统提供「作为网页 App 打开」请保持开启），分别检查名称、图标、冷启动图、无地址栏、状态栏与不再提示。Android 用符合条件的设备检查点击才弹系统确认、拒绝后不重弹。
+
+## 2026-12-18 二轮接管
+
+- Codex 单写 `feat/ios-home-screen`，Owner 授权修复并推送原分支。PR [#488](https://github.com/amo0114/MoNexus/pull/488) 为草稿，实际基线 `644a9ea`，原 head `0d53778` 的 CI OK 成功。以上 SHA 属原实施记录，PR 对应的功能提交为 `bee9ca2`、`3a38262`。首轮 Muse 已审，修复后待 Muse 复核与新 CI。
+- 本提交在旧版 Android 的 `prompt()` 无结果时读取 `userChoice`，原生拒绝后继续执行 30 天静默，并清掉等待期间再次派发的事件。未改启动图、主题、SW、CI 或发布条件。
+- 验证为 `0d53778` 加本提交源码，Node 22.22.0、npm 10.9.4。`npm test -- src/components/layout/HomeScreenHint.test.tsx src/lib/homeScreenAssets.test.ts src/lib/bootLoader.test.ts src/lib/ThemeProvider.test.tsx --maxWorkers=2` 首轮拒绝分支失败（exit 1），修后含重发事件共 27/27（exit 0）。`npm run build`、改动文件 ESLint、`openspec validate add-home-screen-install --strict`（2.1.0）、`git diff --check` 均 exit 0。
+- `node scripts/check-home-screen-install.mjs` 在本机 54573 使用合成数据。初次 Chromium 通过，WebKit 点击超时（exit 1），纯按钮页亦超时。临时运行库和软件渲染（llvmpipe）下原脚本 Chromium 148 / WebKit 26.4 通过（exit 0）。未测真机或后端。tasks 2.4 仍在发布前执行，可在可信 HTTPS 预发布站验收。
+- `node scripts/check-frontend-bundle-budget.mjs` 对独立构建的 `644a9ea` 及修复版均 exit 1，1091.73 → 1092.79 KiB gzip，顶层增量 1.06 KiB。未计入的 15 张图片共 45,046 字节。建议单独按 REQ-MERCH-NF-006 核对增量口径，未调阈值。

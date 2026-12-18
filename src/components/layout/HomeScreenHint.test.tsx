@@ -151,3 +151,30 @@ it('does not mistake an expired Android prompt for a user dismissal', async () =
   offer()
   expect(hint()).toBeNull()
 })
+
+it.each(['accepted', 'dismissed'] as const)('uses Android userChoice when prompt returns no result (%s)', async outcome => {
+  browser(android)
+  render(<HomeScreenHint visible />)
+  const { event, prompt } = offer()
+  prompt.mockResolvedValue(undefined)
+  Object.assign(event, { userChoice: Promise.resolve({ outcome }) })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '安装' })) })
+  expect(prompt).toHaveBeenCalledOnce()
+  expect(hint()).toBeNull()
+  offer()
+  if (outcome === 'dismissed') expect(hint()).toBeNull()
+  else expect(hint()).toBeVisible()
+})
+
+it('discards an event reissued while waiting for the native choice', async () => {
+  browser(android)
+  render(<HomeScreenHint visible />)
+  const { event, prompt } = offer()
+  prompt.mockResolvedValue(undefined)
+  let dismiss!: () => void
+  Object.assign(event, { userChoice: new Promise(resolve => { dismiss = () => resolve({ outcome: 'dismissed' }) }) })
+  await act(async () => { fireEvent.click(screen.getByRole('button', { name: '安装' })) })
+  offer()
+  await act(async () => { dismiss() })
+  expect(hint()).toBeNull()
+})

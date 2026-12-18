@@ -34,7 +34,11 @@ export function isIosSafariTab() {
 
 // Non-standard Chromium event, valid for a single user-initiated prompt.
 // Keep it in memory only: it can arrive before the first React mount.
-type InstallPrompt = Event & { prompt(): Promise<{ outcome: 'accepted' | 'dismissed' } | undefined> }
+type InstallChoice = { outcome: 'accepted' | 'dismissed' }
+type InstallPrompt = Event & {
+  prompt(): Promise<InstallChoice | void>
+  userChoice?: Promise<InstallChoice>
+}
 export const useAndroidInstall = create<{ pending: InstallPrompt | null }>(() => ({ pending: null }))
 
 export function listenForAndroidInstall() {
@@ -61,8 +65,13 @@ export async function requestAndroidInstall() {
   if (!pending) return
   useAndroidInstall.setState({ pending: null })
   try {
-    const result = await pending.prompt()
-    if (result?.outcome === 'dismissed') rememberInstallDismissal()
+    // Older Chromium resolves prompt() without a result and reports it on userChoice.
+    const result = (await pending.prompt()) ?? await pending.userChoice
+    if (result?.outcome === 'dismissed') {
+      rememberInstallDismissal()
+      // A new event may have arrived while the native dialog was open.
+      useAndroidInstall.setState({ pending: null })
+    }
   } catch {
     // Expired or refused browser prompts cannot be reused. Don't auto-retry.
   }
