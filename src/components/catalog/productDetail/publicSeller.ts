@@ -5,7 +5,7 @@ export type PublicSeller =
   | { kind: 'platform' }
   | { kind: 'unknown' }
 
-/** An omitted seller is not a platform claim. Never infer ownership from a display name. */
+/** Explicit merchant: null means platform unless contradicted. An omitted merchant stays unknown, regardless of display name. */
 export function publicSeller({ merchant, merchandising }: Pick<ProductSummary, 'merchant' | 'merchandising'>): PublicSeller {
   const flag = merchandising?.platformOwned
   if (merchant === null && (flag === true || flag === undefined)) return { kind: 'platform' }

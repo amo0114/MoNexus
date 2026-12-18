@@ -41,6 +41,25 @@ describe('按当前公开套餐说明交付', () => {
       .not.toMatch(/自动发货|自动开通|商家接单|积分先冻结/)
   })
 
+  it('按履约方式解释退款与争议，不向外部或未知套餐承诺退款', () => {
+    const answers = (offer?: Offer) => resolveDisplayFaqs([], offer).items.map(item => item.answer).join('')
+    for (const deliveryMode of ['instant_fixed', 'instant_inventory'] as const) {
+      const text = answers({ ...manual, deliveryMode })
+      expect(text).toContain('不支持无理由退款')
+      expect(text).toContain('验收期内')
+      expect(text).toContain('积分按原路退回')
+      expect(text).not.toContain('解冻')
+    }
+    for (const autoProvision of [true, false]) {
+      const text = answers({ ...manual, autoProvision })
+      expect(text).toContain('冻结的积分会解冻')
+      expect(text).not.toContain('无理由退款')
+    }
+    for (const text of [answers(), answers({ ...manual, provisionsExternal: 'faka_bridge' })]) {
+      expect(text).not.toMatch(/无理由退款|解冻|原路退回/)
+    }
+  })
+
   it('自营使用中性承诺；有效的商家 FAQ 不混入平台答案', () => {
     const platform = publicSeller({ merchant: null })
     expect(productAssurances(manual, '', platform)[0].note).toContain('平台受理')

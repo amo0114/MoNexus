@@ -499,6 +499,14 @@ describe('ProductDetailPage createOrder term fields', () => {
     expect(screen.getByTestId('inflow-buy-cta')).toBeDisabled()
   })
 
+  it('links the fallback platform FAQ from tablet chapter navigation', async () => {
+    renderPage()
+    const faq = await screen.findByTestId('product-section-faq')
+    expect(faq).toHaveTextContent('兑换后可以退款吗？')
+    const nav = screen.getByRole('navigation', { name: '商品章节' })
+    expect(within(nav).getByRole('link', { name: 'FAQ' })).toHaveAttribute('href', '#' + faq.id)
+  })
+
   it('renders Header-First SPU hierarchy and pure component 4:3 gallery with pagination', async () => {
     const MULTI_OFFER_PRODUCT = {
       id: 43,

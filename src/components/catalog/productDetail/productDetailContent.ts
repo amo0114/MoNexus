@@ -118,13 +118,19 @@ export function resolveDisplayFaqs(
   if (kind === 'manual' || kind === 'provision') {
     items.push({
       question: '下单后积分什么时候扣？',
-      answer: '下单时积分先冻结。确认收货或验收期满自动确认后，才正式扣减。',
+      answer: '下单时积分先冻结。确认收货或验收期满自动确认后，才正式扣减。若订单取消或平台裁决退款，冻结的积分会解冻。',
     })
   }
   items.push({
     question: '交付后有问题怎么办？',
     answer: '请先核对使用说明。若仍有问题，请打开原订单查看售后入口；如有争议，可按订单规则申请平台处理。',
   })
+  if (kind === 'instant') {
+    items.push({
+      question: '兑换后可以退款吗？',
+      answer: '数字商品一经交付，通常不支持无理由退款。若交付时无法使用，请在验收期内从订单详情发起争议并提供凭证。经平台裁决退款的，积分按原路退回。',
+    })
+  }
   return { items, source: 'platform' }
 }
 
