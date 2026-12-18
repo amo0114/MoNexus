@@ -20,7 +20,7 @@
 
 ### Requirement: 生产开放开关与交付资格前置校验
 
-试用领取与付费购买接口 MUST 在获取平台配置共享锁（`20261008`）后重读并校验三态开放开关（`csTrialMode`、`csPaidPurchaseMode`、`csPreSalesMode`，于 `SystemConfig` 以整数 `0=off | 1=pilot | 2=all` 存储、缺失或非法按 `off` 处理）及店铺实际交付资格：仅当模式覆盖该店且满足售前与 AI 开放条件时才允许创建新试用或付费单，否则返 `409` 拒绝扣款；紧急关闭 AI 时同锁同步关闭受影响新增销售，杜绝“已付款却不可交付”。
+试用领取与付费购买接口 MUST 依次获取平台配置共享锁（`20261008`）与店主账号治理共享锁（`20260727`），获锁后重读店主封禁态、三态开放开关（`csTrialMode`、`csPaidPurchaseMode`、`csPreSalesMode`，于 `SystemConfig` 以整数 `0=off | 1=pilot | 2=all` 存储、缺/非法按 `off` 处理，通用 `PUT /api/admin/config/:key` 及通用更新服务拒写）及店铺交付资格：须未封禁且模式与 AI 交付条件满足才可下单，否则返 `403`/`409` 拒扣；紧急关 AI 时同锁降级受影响销售。
 
 #### Scenario: 正式付费开关未覆盖非白名单店铺或 AI 不可交付时拒购
 - **WHEN** `csPaidPurchaseMode=pilot` 或 `customerServiceAiAudience=pilot` 时，非试点店铺调用付费购买接口
