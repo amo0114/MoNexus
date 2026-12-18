@@ -8,9 +8,9 @@
 - **订单事件同步与补救恢复**：`orders/fulfillment.ts:250` 仅对 `disputed | refunded | closed` 调用 `orderConversations/events.ts`；`orders/disputes.ts:85-129` 的补救提议与接受补救恢复（`delivered`/`processing`）不更新 `SupportTicket.version`。`schema.prisma:1217-1252` 确认 `Order` 具备 9 个决策列，`OrderStatusEvent` 具备单调递增 `id`。
 - **通用积分扣退与消费限制**：`wallet` 是真实余额、`PointLot`、`WalletOperation`、`PointLog` 唯一写入者；调用方须先显式执行 `assertSpendingNotRestricted(userId, tx)`（`promotions/points.ts:73-80`），再调 `spendInTx(..., { buckets: ['general'] })`（不足抛 `400 POINT_INSUFFICIENT`）与 `refundInTx`（触硬上限抛 `POINT_BALANCE_HARD_CAP`），`PointLog.orderId` 恒为 `NULL`。
 - **平台配置锁与账号治理锁（基线已核实）**：
-  - `admin/aiSettings.ts:67` 修改 `AiRuntimeConfig(id=1)` 时获取排他事务锁 `pg_advisory_xact_lock(20261008, 1)`；
+  - `admin/aiSettings.ts:67` 修改 `AiRuntimeConfig(id=1)` 时获取排他事务锁 `pg_advisory_xact_lock(20261008, 1)`；新增三态开放模式（`csPreSalesMode`/`csTrialMode`/`csPaidPurchaseMode`，于 `SystemConfig.value` 按 `0=off, 1=pilot, 2=all` 整数持久化，领域层转换且缺失/非法值按 `off` 处理）禁止走无锁通用 `PUT /api/admin/config`，须经专用管理接口共同获取 `pg_advisory_xact_lock(20261008, 1)`；
   - `accountGovernance/service.ts:30,76`（`createBan`/`releaseBan`）、`merchantGovernance/lifecycle.ts`（`decideMerchant`）与 `support/merchantMembers.ts:179` 均获取排他事务锁 `lockUserRefreshSessionMutations` = `pg_advisory_xact_lock(20260727, userId)`。
-  - 这两个既有排他锁可直接与 AI 发布事务的**共享锁**（`pg_advisory_xact_lock_shared`）构成零吞吐损耗的线性串行化协议。
+  - 这两个既有排他锁可直接与购买/试用/新建售前及 AI 发布事务的**共享锁**（`pg_advisory_xact_lock_shared`）构成零吞吐损耗的线性串行化协议。
 - **商品可见性与商家生命周期守卫**：登录用户可见商品要求 `status='active'` 且 `archivedAt IS NULL`（`lib/productCatalog/visibility.ts:130-135`）；`/api/merchant/*` 写路由经 `requireMerchant`（`auth.ts:294-310`）拦截非 `active` 商家，只读白名单由 `merchant/lifecycleGuard.ts` 控制。
 - **两处实查基线差异**：`middlewares/auth.ts:254-292` 的 `requireVerifiedEmail` 受 `emailVerificationRequiredForValue`（默认 `0`）控制；`notifications/realtime/protocol.ts:26` 等 4 处白名单缺失 `'support'`。
 - **架构守卫（`scripts/architecture-rules.mjs`）**：强制 `wallet` 唯一写入、禁止扩大 `AG-05` 模块环、轮询须走 `lib/leasedCron` 或在 `rowClaimIntervalOwners` 评审登记、日界走 `lib/businessTime`、管理路由全部登记 `adminAuthorization/routesPolicy.ts`。
@@ -100,9 +100,10 @@
 
 #### 2.3 售前会话域（`preSales`）与售后扩展（`support` + `orderConversations`）
 
-- **`PreSalesConversation`**：`id`, `conversationNo` (`MNPS`), `merchantId`, `buyerUserId`, `servicePeriodGroupId`, `sourceType` (`shop | product`), `sourceProductId?`, `status` (`open | grace | closed`), `closeReason?`, `closedAt?`, `graceCloseAt?`, `receptionStatus` (`unclaimed | ai_replied | waiting_human | human_active`), `claimedByUserId?`, `claimedAt?`, `claimExpiresAt?`, `latestBuyerMessageId?`, `buyerMessageEpoch`, `clarifyCountTotal`, `clarifyConsecutive`, `lastActivityAt`, `requestKey`, `requestHash`, `version`, `createdAt`, `updatedAt`。
-  - 部分唯一索引：`UNIQUE ("buyerUserId", "merchantId", "servicePeriodGroupId") WHERE status = 'open'`。
-- **`PreSalesMessage`**：`id`, `conversationId`, `authorUserId?`, `authorRole`, `senderType` (`human | ai | system`), `kind`, `body`, `eventCode?`, **`aiDisclosureVersion String?`**, `aiTaskId?` (**UNIQUE**), `knowledgeVersionId?`, `citedKnowledgeItemIds`, `aiGenerationId?`, `requestKey?`, `requestHash?`, `createdAt`。
+- **`PreSalesConversation`**：`id`, `conversationNo` (`MNPS`), `merchantId`, `buyerUserId`, `servicePeriodGroupId`, `sourceType` (`shop | product`), `sourceProductId?`, `status` (`open | grace | closed`), `closeReason?`, `closedAt?`, `graceCloseAt?`, `receptionStatus` (`unclaimed | ai_replied | waiting_human | human_active`), `claimedByUserId?`, `claimedAt?`, `claimExpiresAt?`, `latestBuyerMessageId?`, `buyerMessageEpoch`, `clarifyCountTotal`, `clarifyConsecutive`, `lastActivityAt`, `requestKey`, `requestHash` (`Char(64)`), `version`, `createdAt`, `updatedAt`。
+  - 关键唯一约束：`@@unique([buyerUserId, requestKey])`（同买家跨服务段建单防重兜底）；部分唯一索引 `PreSalesConversation_one_open_per_buyer_merchant_group`: `UNIQUE ("buyerUserId", "merchantId", "servicePeriodGroupId") WHERE status = 'open'`。
+- **`PreSalesMessage`**：`id`, `conversationId`, `authorUserId?`, `authorRole`, `senderType` (`human | ai | system`), `kind`, `body`, `eventCode?`, **`aiDisclosureVersion String?`**, `aiTaskId?` (**UNIQUE**), `knowledgeVersionId?`, `citedKnowledgeItemIds`, `aiGenerationId?`, `requestKey?`, `requestHash?` (`Char(64)`), `createdAt`。
+  - 关键唯一约束：部分唯一索引 `PreSalesMessage_author_request_key`（`UNIQUE ("authorUserId", "requestKey") WHERE "authorUserId" IS NOT NULL AND "requestKey" IS NOT NULL`）+ `aiTaskId` UNIQUE。
 - **`SupportTicket` 新增列**：`receptionStatus`、`claimedByUserId?`、`claimedAt?`、`claimExpiresAt?`、`latestBuyerMessageId?`、`buyerMessageEpoch`、`clarifyCountTotal`、`clarifyConsecutive`；索引 `[channel, receptionStatus, claimExpiresAt]`。
 - **`SupportTicketMessage` 新增列与两步兼容迁移**：新增 `senderType`、`aiDisclosureVersion String?`、`aiTaskId Int? @unique`、`knowledgeVersionId?`、`citedKnowledgeItemIds`、`aiGenerationId?`。
   - 迁移 A（新增列 + 轻 `BEFORE INSERT` 纠正触发器保护滚动部署窗口）+ 同步全仓改造 `support/core.ts`、`orderConversations/events.ts` 及所有系统事件写入口显式传 `senderType='system'`；
@@ -110,7 +111,7 @@
 
 #### 2.4 AI 任务、系统元数据与多副本熔断表
 
-- **`CustomerServiceAiTask`**：`id`, `channel`, `conversationId`, `merchantId`, `triggerMessageId`, `buyerMessageEpoch`, `entitlementId`, `knowledgeVersionIdSnapshot`, `configAuthEpochSnapshot`, `runtimeConfigVersionSnapshot`, `orderId?`, `orderStateDigest?`（覆盖 `Order` 9 个真实决策列 + `latestOrderStatusEventId`）, `orderLatestEventIdSnapshot?`, `status` (`pending | leased | published | handoff | superseded | discarded_stale | failed_terminal`), `scheduledRunAt`, `leaseToken?`, `leaseUntil?`, `attemptCount`, `maxAttempts` (`@default(2)`), `lastOutcomeCode?`, `aiGenerationId?`, `createdAt`, `updatedAt`, `completedAt?`。
+- **`CustomerServiceAiTask`**：`id`, `channel`, `conversationId`, `merchantId`, `triggerMessageId`, `buyerMessageEpoch`, `entitlementId`, `knowledgeVersionIdSnapshot`, `configAuthEpochSnapshot`, `runtimeConfigVersionSnapshot`, `orderId?`, `orderStateDigest?`（`Char(64)`，精确覆盖 `Order` 9 个真实决策列：`status, cancelRequestedAt, resolutionReason, disputeRespondBy, remedyProposedAt, remedyRespondBy, disputeEscalatedAt, acceptanceBy, confirmedAt` + `latestOrderStatusEventId`）, `orderLatestEventIdSnapshot?`, `status` (`pending | leased | published | handoff | superseded | discarded_stale | failed_terminal`), `scheduledRunAt`, `leaseToken?`, `leaseUntil?`, `attemptCount`, `maxAttempts` (`@default(2)`), `lastOutcomeCode?`, `aiGenerationId?`, `createdAt`, `updatedAt`, `completedAt?`。
   - `@@unique([channel, conversationId, triggerMessageId])`；部分唯一索引 `UNIQUE ("channel", "conversationId") WHERE status IN ('pending', 'leased')`。
 - **`AiRuntimeConfig` 扩展**：`customerServiceAiEnabled`、`customerServiceAiReasoningMode`、`customerServiceAiAudience`（`pilot | all`，配 `Merchant.customerServiceAiPilot`）。
 - **`AiGeneration` 扩展**：新增可空 `merchantId Int?`（索引 `[merchantId, feature, createdAt]`），扩展 `feature` / `targetType` / `actorRole`（+ `system`）CHECK，零正文列（`AI-R20`）。
@@ -132,10 +133,10 @@
 | 自然到期（有 `scheduled`） | `old → expired`，`scheduled → active`（cron + 写时惰性切换） | 若有剩额 `expire_forfeit(-R)` | 同 `PeriodGroup`，会话照常 |
 | 自然到期（无 `scheduled`） | `active → expired`，`PeriodGroup → grace(serviceEndedAt=原 endsAt, graceCloseAt=原 endsAt+7d)`；若 `dbNow >= graceCloseAt` 直接 `closed` | 若有剩额 `expire_forfeit(-R)` | 瞬间逻辑进收尾，绝不因延迟延长 |
 | 收尾期/过期后新购付费 | 新建全新 `PeriodGroup_new(active)` + `Entitlement(paid, active)` | `grant(+N)` | 新段可开新 `open` 会话；旧段 `grace` 按原 `graceCloseAt` 关闭 |
-| 仅补天数（`bonusDays>0, bonusReplies=0`） | `active.endsAt += D`；若有 `scheduled` 同事务同步顺延 `startsAt/originalEndsAt/endsAt += D` | **不写额度流水** | 延后不重叠 |
+| 仅补天数（`bonusDays>0, bonusReplies=0`） | 补 `active`：`active.endsAt += D`（`originalEndsAt` 不变），有 `scheduled` 时同事务顺延其 `startsAt/originalEndsAt/endsAt += D`；**直接补 `scheduled`**：仅 `scheduled.endsAt += D`（`scheduled.originalEndsAt` 不变以精确保存补偿差值） | **不写额度流水** | 延后不重叠，补偿差值 `endsAt - originalEndsAt` 完整保留 |
 | 补额度（`bonusReplies>0`） | `active/scheduled` 增 `bonusReplies` 与 `remainingReplies` | `outage_grant(+B)` | 立即可用 |
 | 退款吊销 `active`（无 `scheduled`） | 仅吊销本单 `active → revoked`；`PeriodGroup → grace(serviceEndedAt=dbNow, graceCloseAt=dbNow+7d)` | 剩额（含未用补偿）`refund_revoke(-R)` | 进入 7 天人工收尾 |
-| **退款吊销 `active`（有已付 `scheduled` 购买单 B）** | **严禁级联吊销 B**；仅本单 `active → revoked`，同事务无缝提前激活 `B → active(startsAt=dbNow, originalEndsAt=endsAt=dbNow+B.durationDays)`，`PeriodGroup` 保持 `active` | 仅 A 剩额 `refund_revoke(-R)`；B 额度零损耗 | 服务不断档，B 完整保留 |
+| **退款吊销 `active`（有已付 `scheduled` 购买单 B）** | **严禁级联吊销 B**；仅本单 `active → revoked`，同事务保留 B 既有补偿差值 `bonusDuration = B.endsAt - B.originalEndsAt` 并提前激活：`B.startsAt = dbNow`、`B.originalEndsAt = dbNow + B.durationDaysSnapshot * 86400s`、`B.endsAt = B.originalEndsAt + bonusDuration`，`PeriodGroup` 保持 `active` | 仅 A 剩额 `refund_revoke(-R)`；B 额度与既有补偿天数零损耗 | 服务不断档，B 自身购买天数与补偿天数完整保留 |
 | 退款吊销 `scheduled`（购买单 B） | 仅 B 置 `revoked`，不影响当前 `active`（A） | B 全额 `refund_revoke(-R)` | 当前 A 照常 |
 | 店铺 `suspended` / `restore` | `endsAt` 不顺延；停用期间到期按原 `endsAt` 转 `grace` | 无 | 禁新售前停 AI，存量可人工收尾；解停未到期可手开 |
 | 店主 `banned` / 解封 | `endsAt` 不顺延 | 无 | 全成员 403、AI 立停、买家禁发言只读 |
@@ -175,14 +176,14 @@
 
 全路径严格单调递增，零反向边（读侧 `2`/`3`/`4`/`6` 使用共享锁，多会话并发发布互不阻塞，仅与管理员关总开关、封禁、停用、店主暂停/回滚排他锁线性串行化）：
 - `orders` 既有：`1 → 4` / `1 → 5` ✅
-- `updateAiSettings` 既有：`2 (EXCLUSIVE)` ✅
+- `updateAiSettings` 与三态模式（`csPreSalesMode`/`csTrialMode`/`csPaidPurchaseMode`）专用管理写入口：`2 (EXCLUSIVE)`（紧急关闭 AI 时在同一排他锁内同步关闭/降级受影响 `csPaidPurchaseMode`，保留人工与历史只读）✅
 - `createBan`/`releaseBan` 既有：`3 (EXCLUSIVE)` ✅
 - `decideMerchant` 既有：`3 (EXCLUSIVE) → 4 (EXCLUSIVE)` ✅
 - `acceptInvite` 既有：`3 (EXCLUSIVE) → merchant-staff → 4 (SHARE)` ✅
 - 店主暂停/改开关/发布/回滚：`4 (SHARE) → 6 (MerchantCsConfig EXCLUSIVE, authEpoch+1) → 8 (EXCLUSIVE)` ✅
-- 购买/试用/续费：`4 (SHARE) → 6 (cs-billing) → 7 (id ASC) → 7.5 (PointAccount)` ✅
-- 退款/停服补偿（共同锁序）：`6 (cs-billing → PurchaseOrder EXCLUSIVE) → 7 (id ASC) → 7.5 (仅退款)` ✅
-- 买家新建售前：`0 → 4 (SHARE) → 6 (MerchantCsConfig SHARE) → 7 (PeriodGroup/Entitlement SHARE)` ✅
+- 购买/试用/续费：`2 (SHARE，重读平台配置与三态模式) → 4 (SHARE) → 6 (cs-billing) → 7 (id ASC) → 7.5 (PointAccount)` ✅
+- 退款/停服补偿（共同锁序）：`6 (cs-billing → PurchaseOrder EXCLUSIVE) → 7 (id ASC) → 7.5 (仅正退款)` ✅
+- 买家新建售前：`0 → 2 (SHARE，重读三态模式) → 4 (SHARE) → 6 (MerchantCsConfig SHARE) → 7 (PeriodGroup/Entitlement SHARE)` ✅
 - 售后 AI 发布（检查点 ③）：`1 (SHARE) → 2 (SHARE) → 3 (SHARE, uid ASC) → 4 (SHARE) → 5 (EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (EXCLUSIVE) → 8 (EXCLUSIVE)` ✅
 - 售前 AI 发布（检查点 ③）：`2 (SHARE) → 3 (SHARE, uid ASC) → 4 (SHARE) → 5 (EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (EXCLUSIVE) → 8 (EXCLUSIVE)` ✅
 - 正常 Worker 认领（短事务）：仅 `8 (FOR UPDATE SKIP LOCKED)`，提交后事务外调 LLM ✅
@@ -193,7 +194,7 @@
 
 1. **停服补偿与退款统一“先重放 → 后互斥/CAS”**：
    - 停服补偿：先查 `(purchaseOrderId, idempotencyKey)` → 同 key 同 payload hash 返回首次记录；同 key 异 hash 返 `409 IDEMPOTENCY_KEY_REUSED`；无同 key 再校验 `(purchaseOrderId, outageEventId)` 冲突、购买单已 `refunded_full` 或同 `outageEventId` 已退款调整（均返 `409`）。
-   - 退款调整：先查 `adjustmentIdempotencyKey === key` → 同 key 同 payload hash 重放；同 key 异 hash 返 `409 IDEMPOTENCY_KEY_REUSED`；异 key 且 `adjustmentDecidedAt != null` 返 `409`；再校验原因分类（`outage_refund` 必填 `outageEventId`）、全退强制 `revokeEntitlement=true`、同事件补偿互斥、已消耗补偿（`usedBonusReplies > 0 || bonusDaysUsed`）禁全退，最后执行 `adjustmentDecidedAt IS NULL` CAS 与 `wallet.refundInTx`（遇 `POINT_BALANCE_HARD_CAP` 整事务回滚）。
+   - 退款调整：先查 `adjustmentIdempotencyKey === key` → 同 key 同 payload hash 重放；同 key 异 hash 返 `409 IDEMPOTENCY_KEY_REUSED`；异 key 且 `adjustmentDecidedAt != null` 返 `409`。前置金额与原因分支校验：① `chargedPoints === 0`（试用单）拒入积分退款返 `409`；② 负数、非整数或 `refundPoints > chargedPoints` 返 `400` 不消耗机会；③ `refundPoints === 0`（强制 `reasonCategory='no_refund'`、`revokeEntitlement=false`）**绝不调用 `wallet.refundInTx`**、不写 `refundPointLogId`，仅落不可变决定与 `AdminLog` 消耗唯一决定；④ `0 < refundPoints < chargedPoints`（`reasonCategory ∈ {outage_refund, merchant_cancel, billing_error, goodwill_partial}`）显式传正整数 `amount: refundPoints` 调用 `wallet.refundInTx`，按 `revokeEntitlement` 处理本单权益；⑤ `refundPoints === chargedPoints`（`reasonCategory ∈ {outage_refund, merchant_cancel, billing_error}`）强制 `revokeEntitlement=true`、校验未消耗补偿、显式传 `amount: chargedPoints` 调 `wallet.refundInTx`（遇 `POINT_BALANCE_HARD_CAP` 整事务回滚不消耗机会）。`outage_refund` 必填 `outageEventId`（其余禁填），与同事件停服补偿双向互斥。
 2. **正常 Worker 写回 vs 超限过期任务回收器（根治 P1-R2-01）**：
    - 正常 Worker 认领：`WHERE ((status='pending' AND "scheduledRunAt" <= clock_timestamp()) OR (status='leased' AND "leaseUntil" < clock_timestamp())) AND "attemptCount" < "maxAttempts"`。
    - 正常 Worker 写回 CAS：`WHERE id = $id AND status = 'leased' AND "leaseToken" = $token AND "leaseUntil" > clock_timestamp()`（超租旧 worker 永远无法写回）。
@@ -201,7 +202,7 @@
 
 ### 4. AI-safe Projection、出站敏感阻断、极性/事实核验与预算时钟对齐
 
-- **严格分级与告知边界**：`facts`（仅枚举/系统字段）、`declared`（商品作用域过滤后的已发布声明）、`untrusted`（`Product.name`/`Offer.name`/店铺资料/近期公开消息）。Projection 仅纳入 `aiDisclosureVersion` 匹配有效 `privacy` v1.2 且 `createdAt >= aiDisclosureEffectiveAt` 的公开消息；老会话历史消息或旧客户端未带告知确认的消息不外发（触发消息无告知确认直走人工）。
+- **严格分级与告知边界**：`facts`（仅枚举/系统字段）、`declared`（商品作用域过滤后的已发布声明）、`untrusted`（`Product.name`/`Offer.name`/店铺资料/近期公开消息）。Projection 仅纳入 `aiDisclosureVersion` 匹配有效 `privacy` v1.2 且 `createdAt >= aiDisclosureEffectiveAt` 的公开消息；售前建会话/发消息与既有售后两条路径（`SupportNewPage.tsx → createConversation` 建会话首条消息 + `SupportTicketPage.tsx → replyAsRequester` 详情追加消息）均须展示告知并上报 `aiDisclosureVersion`；老会话历史消息或旧客户端未带告知确认的消息不外发（触发消息无告知确认直走人工）。
 - **「先扫描原文本 → 再截断 → 再复核最终载荷」**：① 先对**完整未截断**的触发消息、候选历史消息、商品/店铺资料与草稿/知识原文跑敏感扫描（通用高危模式 + 售后内存精确比对本订单真实 `DeliveryRecord`、`purchaseFormAnswers`、买家邮箱）；命中即阻断转 `waiting_human` 不调 provider；② 扫描通过后再截断；③ 对最终 `AiSafe` 载荷二次哨兵/敏感模式复核。诚实声明任意自由文本未知格式漏检风险不可凭规则数学归零，叠加隐私政策与前端防粘贴警示。
 - **结构化校验 + 极性/主体事实一致性核验**：
   - `action='reply'`：`replyText` 非空 1–800 字、`citedKnowledgeItemIds` 非空且均属 `productId IS NULL OR productId=currentProductId`、`handoffReason=null`；
@@ -220,9 +221,9 @@
   3. `cs-reception-claim-timeout`（每 2 分钟）：释放 `human_active AND claimExpiresAt IS NOT NULL AND claimExpiresAt <= dbNow` 的会话回 `waiting_human`。
   4. `cs-ai-task-reaper`（每分钟）：按独立过期 CAS 回收 `leased AND leaseUntil <= dbNow AND attemptCount >= maxAttempts` 崩溃任务。
 
-### 6. M1–M4 统一三态开关与生产准入矩阵（根治 P1-R2-05）
+### 6. M1–M4 统一三态开关与生产准入矩阵（整数存储 + 共用锁 `20261008`）
 
-全部采用三态模式（`off | pilot | all`）并在后台保存与下单事务内强交叉校验，确保**任何能付费的商家必具备完整交付能力**：
+全部采用三态模式（`SystemConfig.value` 持久化为整数 `0=off | 1=pilot | 2=all`，缺失/非法值 fail-closed 为 `off`，领域层暴露枚举字符串），专用管理写接口与 `updateAiSettings` 共用排他锁 `pg_advisory_xact_lock(20261008, 1)`（通用 `PUT /api/admin/config` 拒写这三个键）并强交叉校验，紧急关闭 AI 时同锁降级受影响 `csPaidPurchaseMode`，确保**任何能付费的商家必具备完整交付能力**：
 
 | 阶段 | `csPreSalesMode` | `csTrialMode` | `csPaidPurchaseMode` | `customerServiceAiEnabled` / `Audience` | 免费起草/预览开放 | 对外交付保证 |
 |---|---|---|---|---|---|---|
@@ -237,12 +238,12 @@
 |---|---|---|---|
 | 1 | 最后额度竞态 | 后端集成（PG 并发） | ① 付费 `remainingReplies=1` 售前+售后并发；② 双售前并发；③ 试用最后 1 次并发耗尽（无死锁、逻辑立即锚定收尾）；④ 发布与到期 cron / 退款吊销并发 |
 | 2 | 人工竞态 | 后端集成 | ① 生成期间真人认领/回复；② 无回复直接 `resolveAsMember` 失效旧任务；③ 客服离职/移除释放认领并失效旧任务；④ 回收器与人工接管/`resolved` 并发不覆盖；⑤ 真人回复清空 `claimExpiresAt` 不误报失联，有未回应新消息超时才释放 |
-| 3 | 断线重放与内部重投 | 后端集成 | ① 客户端 `Idempotency-Key`：购买/试用/退款调整/停服补偿（同键同参重放、同键异参 409、不同键同事件 409）/售前建单与发言；② 购买后停用经 `GET` 恢复；③ 后台 AI 防重：触发消息唯一键、超租未接管旧 worker 拒绝、**最后一次尝试崩溃经 `cs-ai-task-reaper` 独立过期 CAS 回收释放槽位**、`aiTaskId` 防重 |
+| 3 | 断线重放与内部重投 | 后端集成 | ① 客户端 `Idempotency-Key`：购买/试用/退款调整/停服补偿（同键同参重放、同键异参 409、不同键同事件 409）/售前建单与发言（含**同键并发发言**与**不同服务段同键重复建单**）；② 购买后停用经 `GET` 恢复；③ 后台 AI 防重：触发消息唯一键、超租未接管旧 worker 拒绝、最后一次尝试崩溃经 `cs-ai-task-reaper` 独立过期 CAS 回收释放槽位、`aiTaskId` 防重 |
 | 4 | 首响与介入验证 | 后端集成 | 三段独立计时：① AI 回复后 `firstRespondedAt=null`，满 24h 商家端标红并解锁介入；② 刚介入瞬间管理端不标红；③ 介入后再满 24h 且 `platformRespondedAt=null` 管理端标红；④ 真人补首响后才写 `firstRespondedAt` |
-| 5 | 权益交易与双向互斥 | 后端集成 | ① 仅扣 `general` 拒 `checkin`；② `blocksPointSpending` 拒购；③ 余额不足整回滚；④ `PRICE_CHANGED`/`CHECKOUT_CHANGED`；⑤ **全额退款传 `revokeEntitlement=false` 返 400**；⑥ **吊销当前 `active` 时绝不级联吊销已付 `scheduled`，自动无缝激活 `scheduled`**；⑦ 先补后退（未消耗可整笔撤销 vs 已消耗禁全退）/先退后补/同事件并发互斥；⑧ 纯天数补偿零流水并顺延 `scheduled`；⑨ 退款遇 `POINT_BALANCE_HARD_CAP` 整回滚；⑩ 开放模式不覆盖店铺时拒购/拒试 |
+| 5 | 权益交易与双向互斥 | 后端集成 | ① 仅扣 `general` 拒 `checkin`；② `blocksPointSpending` 拒购；③ 余额不足整回滚；④ `PRICE_CHANGED`/`CHECKOUT_CHANGED`；⑤ 全额退款传 `revokeEntitlement=false` 返 400；⑥ **零退款决定（`refundPoints=0, no_refund`）不调钱包零流水并消耗唯一机会，试用单拒入积分退款**；⑦ **B 已获 2 天补偿 → A 退款吊销 → B 提前激活保留 B 自身 2 天补偿（`endsAt = originalEndsAt + bonusDuration`）且绝不级联吊销 B**；⑧ 先补后退（未消耗可整笔撤销 vs 已消耗禁全退）/先退后补/同事件并发互斥；⑨ 纯天数补偿零流水并顺延 `scheduled`；⑩ 退款遇 `POINT_BALANCE_HARD_CAP` 整回滚；⑪ 开放模式不覆盖或并发关 AI 锁竞争时拒购/拒试 |
 | 6 | 隔离验证 | 后端集成 | ① 售前不占工单上限、无介入；② 跨用户/跨店 404；③ 篡改 `productId`/`merchantId` 与归档商品（`archivedAt!=null`）拒建；④ 全局验邮关时未验邮仍返 `403 EMAIL_VERIFICATION_REQUIRED`；⑤ 买家后续成为本店客服排除本人会话；⑥ 跨店并发建售前不破全站上限；⑦ 仅开人工售前（`preSalesAiEnabled=false`）绝不触发 AI |
-| 7 | 模型安全植入 | L1 单测 + L2 集成 + L2.5 回放 | ① DB S 级列/内外备注/附件零泄露；② **长文本尾部粘贴真实卡密/表单值/邮箱（先扫描原文再截断）**与商品/店铺/草稿/预览含哨兵 → 出站闸门调 provider 前阻断转人工；③ 老售后未带告知历史消息与旧客户端消息绝不外发；④ 纯附件转人工；⑤ 合法引用 ID 配跨商品 FAQ、**否定反转（不支持海外→支持海外）、数值错配、空串/`null`/超 800 字实质回复** 全部拦截零扣额度；⑥ 提示注入拦截 |
-| 8 | 降级与撤权串行 | 后端集成 + 前端单测 | ① 开关关/Key 故障/超时/5xx/熔断打开人工 100% 可用零扣额度；② **发布并发遭遇管理员关全局开关（锁 `20261008`）或封禁店主/买家（锁 `20260727`）**严格线性串行，先提交撤权则发布必丢弃；③ 检查点 ② 调用前撤权零外发；④ 故障恢复与复位后仅影响新任务 |
+| 7 | 模型安全植入 | L1 单测 + L2 集成 + L2.5 回放 | ① DB S 级列/内外备注/附件零泄露；② 长文本尾部粘贴真实卡密/表单值/邮箱（先扫描原文再截断）与商品/店铺/草稿/预览含哨兵 → 出站闸门调 provider 前阻断转人工；③ **新客户端首次建售后（`SupportNewPage → createConversation`）带告知可触发 AI，旧客户端首次建售后及老售后无告知历史消息仅走人工不外发**；④ 纯附件转人工；⑤ 合法引用 ID 配跨商品 FAQ、否定反转（不支持海外→支持海外）、数值错配、空串/`null`/超 800 字实质回复全部拦截零扣额度；⑥ 提示注入拦截 |
+| 8 | 降级与撤权串行 | 后端集成 + 前端单测 | ① 开关关/Key 故障/超时/5xx/熔断打开人工 100% 可用零扣额度；② **发布与购买并发遭遇管理员关全局开关、改三态开放模式（共用锁 `20261008`）或封禁店主/买家（锁 `20260727`）**严格线性串行，先提交撤权则发布/下单必丢弃或拒绝；③ 检查点 ② 调用前撤权零外发；④ 故障恢复与复位后仅影响新任务 |
 | 9 | 配额独立与多副本预算 | 后端集成 | ① 免费起草/预览、付费有效回复、Copilot、Agent 互不串账；② 多副本并发争抢最后 1 次平台/单店上游预算不超发；③ 遗留 `pending` 计入预算；④ **跨上海 23:59:59 → 00:00:01 等锁并发**按获锁后单次 `clock_timestamp()` 准确计入次日 |
 | 10 | 版本、时间与防 ABA | 后端集成（显式钉时区） | ① 暂停→恢复与 `v3→v2→v3` 往返（`authEpoch`）均拦旧任务；② 跨服务期任务（`entitlementId`）不计新权益；③ **自然到期遇 cron 延迟 2 小时仍严格锚定原 `endsAt+7d`**、未回填期按逻辑状态执行；④ 收尾第 6 天同买家续费开新 `open` 会话而旧 `grace` 第 7 天准时拒写关闭；⑤ 试用归 0 同步进收尾；⑥ 付费归 0 同停 `reply` 与 `clarify` |
 | A1 | 订单补救恢复与往返 | 后端集成 | 生成期间 `delivered→disputed→delivered` 往返或同状态 `disputed` 提议补救，发布前 `orderStateDigest` + `latestOrderStatusEventId` 变化拦截不发消息不扣额度 |

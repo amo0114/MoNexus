@@ -24,7 +24,7 @@
 
 ### Requirement: 平台配置与账号治理共同锁撤权串行化
 
-检查点 ③ 发布事务 MUST 获取平台配置共享锁 `pg_advisory_xact_lock_shared(20261008, 1)`、账号治理共享锁 `pg_advisory_xact_lock_shared(20260727, uid)`（对买卖/店主去重按 `uid ASC`）、`Merchant FOR SHARE` 与 `MerchantCsConfig FOR SHARE`，与管理员关总开关、封禁账号、停用店铺及店主暂停/回滚排他锁严格线性串行；已发在途网络调用若遇撤权必在检查点 ③ 零写回、零扣额度。
+检查点 ③ 发布事务 MUST 获取平台配置共享锁 `pg_advisory_xact_lock_shared(20261008, 1)`（与 `updateAiSettings` 及三态开放模式专用管理写接口共用）、账号治理共享锁 `pg_advisory_xact_lock_shared(20260727, uid)`（对买卖/店主去重按 `uid ASC`）、`Merchant FOR SHARE` 与 `MerchantCsConfig FOR SHARE`，与管理员关总开关、改三态开放模式、封禁账号、停用店铺及店主暂停/回滚排他锁严格线性串行；已发在途网络调用若遇撤权必在检查点 ③ 零写回、零扣额度。
 
 #### Scenario: 发布并发遭遇全局关开关或账号封禁
 - **WHEN** AI 发布事务与管理员关闭 `customerServiceAiEnabled` 或封禁店主/买家并发提交
@@ -48,11 +48,11 @@ AI 仅允许在正向会话集合内入队、调用与发布：售前为逻辑�
 
 ### Requirement: 第三方模型告知可执行时间与版本边界
 
-每条买家售前/售后消息 MUST 记录客户端上报并经服务端校验的 `aiDisclosureVersion`：Projection MUST 仅投影 `aiDisclosureVersion` 匹配当前有效披露版本（`privacy` v1.2）且 `createdAt >= aiDisclosureEffectiveAt` 的公开消息；老会话开启 AI 前的历史消息或旧客户端未带告知确认的消息绝不外发给第三方模型（触发消息无告知确认则直走人工，绝不阻塞人工沟通）。
+每条买家售前/售后消息（含售前建会话与发言，以及售后首次建会话 `createConversation` 首条消息与详情追加消息两条路径）MUST 记录客户端上报并经服务端校验的 `aiDisclosureVersion`：Projection MUST 仅投影匹配当前有效披露版本（`privacy` v1.2）且 `createdAt >= aiDisclosureEffectiveAt` 的公开消息；老会话开启 AI 前的历史消息或旧客户端未带告知确认的消息绝不外发（触发消息无告知确认直走人工，不阻塞人工沟通）。
 
-#### Scenario: 既有老售后历史消息或旧客户端未带告知确认
-- **WHEN** 开启 AI 前已存在历史消息的老售后会话收到新消息，或旧版客户端未携带 `aiDisclosureVersion` 发出消息
-- **THEN** 历史无告知消息绝不进入模型输入；旧客户端消息正常落库走人工接待，不触发第三方模型外发。
+#### Scenario: 既有老售后历史消息与新旧客户端首次建售后对照
+- **WHEN** 新客户端通过 `/support/new` 展示告知并携带 `aiDisclosureVersion='1.2'` 发起新售后会话；旧客户端不带该字段发起新售后或老会话存在未带告知历史消息
+- **THEN** 新客户端首条消息可正常触发 AI 补位；旧客户端首次建售后与老会话历史消息均不外发给模型，人工流程照常。
 
 ### Requirement: 「先扫描原文本再截断」出站敏感内容阻断闸门
 
@@ -120,7 +120,7 @@ AI 仅允许在正向会话集合内入队、调用与发布：售前为逻辑�
 
 ### Requirement: 隐私政策、积分规则与第三方模型合规告知
 
-上线付费 AI 客服前，系统 MUST 升级内置法律文档 `privacy` 至 `1.2`（披露启用 AI 客服时非敏感公开咨询文本将经平台配置的第三方 AI 模型服务商处理、S 级与附件永不外发、遵循标准 API 保留边界不宣称零保留）并升级 `points-rules` 至 `2.1`（纳入商家付费客服通用积分扣费与退款规则）。买家售前与既有售后对话框（`/support/:ticketNo`）均 MUST 显著展示 AI 身份标识、第三方模型处理提示与切勿粘贴密码/卡密提醒，并在发消息时上报 `aiDisclosureVersion`。
+上线付费 AI 客服前，系统 MUST 升级内置法律文档 `privacy` 至 `1.2`（披露启用 AI 客服时非敏感公开咨询文本将经平台配置的第三方 AI 模型服务商处理、S 级与附件永不外发、遵循标准 API 保留边界不宣称零保留）并升级 `points-rules` 至 `2.1`（纳入商家付费客服通用积分扣费与退款规则）。买家售前页、售后首次发起页（`/support/new`）与售后详情页（`/support/:ticketNo`）均 MUST 显著展示 AI 身份标识、第三方模型处理提示与切勿粘贴密码/卡密提醒，并在发消息时上报 `aiDisclosureVersion`。
 
 #### Scenario: 买家打开已启用 AI 客服的售前或售后对话框
 - **WHEN** 买家进入已启用 AI 补位的售前页或既有售后工单详情页

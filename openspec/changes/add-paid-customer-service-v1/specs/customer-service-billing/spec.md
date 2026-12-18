@@ -20,7 +20,7 @@
 
 ### Requirement: 生产开放开关与交付资格前置校验
 
-试用领取与付费购买接口 MUST 在服务端校验对应三态开放开关（`csTrialMode`、`csPaidPurchaseMode`: `off | pilot | all`）及该店铺实际交付资格：仅当当前模式覆盖该店铺（`all` 或 `pilot` 且 `Merchant.customerServiceAiPilot=true`）且店铺满足售前与 AI 自动回复的基础开放条件（`csPreSalesMode` 覆盖该店、`customerServiceAiEnabled=true` 且 `customerServiceAiAudience` 覆盖该店）时，才允许创建新试用或新付费订单；否则返回 `409` 拒绝扣款，杜绝“已付款却不可交付”。
+试用领取与付费购买接口 MUST 在获取平台配置共享锁（`20261008`）后重读并校验三态开放开关（`csTrialMode`、`csPaidPurchaseMode`、`csPreSalesMode`，于 `SystemConfig` 以整数 `0=off | 1=pilot | 2=all` 存储、缺失或非法按 `off` 处理）及店铺实际交付资格：仅当模式覆盖该店且满足售前与 AI 开放条件时才允许创建新试用或付费单，否则返 `409` 拒绝扣款；紧急关闭 AI 时同锁同步关闭受影响新增销售，杜绝“已付款却不可交付”。
 
 #### Scenario: 正式付费开关未覆盖非白名单店铺或 AI 不可交付时拒购
 - **WHEN** `csPaidPurchaseMode=pilot` 或 `customerServiceAiAudience=pilot` 时，非试点店铺调用付费购买接口
@@ -87,19 +87,23 @@
 
 ### Requirement: 管理员一次性幂等退款调整
 
-管理员退款调整 MUST 经 `requireAdminMfa`、权限、同事务 `AdminLog`、共同锁序（店铺账务锁 → 购买单 → 关联权益 `id ASC`）与强制 `Idempotency-Key` + payload hash（含 `reasonCategory`: `outage_refund | merchant_cancel | billing_error | goodwill_partial | no_refund`、可选 `outageEventId`、`refundPoints`、`revokeEntitlement`）。处理 MUST **先重放后判定**：同 key 同参重放；同 key 异参返 `409 IDEMPOTENCY_KEY_REUSED`；异 key 已决返 `409`。`outage_refund` 必填 `outageEventId`（其余禁填）；`refundPoints=0` 亦消耗唯一决定；`wallet.refundInTx` 遇 `POINT_BALANCE_HARD_CAP` 整事务回滚不消耗决定。
+管理员退款调整 MUST 经 `requireAdminMfa`、权限、同事务 `AdminLog`、共同锁序（店铺账务锁→购买单→权益 `id ASC`）与 `Idempotency-Key` + hash（含 `reasonCategory`：`outage_refund | merchant_cancel | billing_error | goodwill_partial | no_refund`、`outageEventId?`、`refundPoints`、`revokeEntitlement`）。先重放后判定：同键同参重放、异参 `409`、异键已决 `409`；试用单（`chargedPoints=0`）拒返 `409`；负/超额返 `400` 不耗机会；`refundPoints=0`（限 `no_refund`、`revokeEntitlement=false`）**绝不调钱包**仅落决定；正退款显式传 `amount` 调 `wallet.refundInTx`（遇硬上限整回滚）；`outage_refund` 必填 `outageEventId`。
+
+#### Scenario: 零退款决定不调用钱包且试用单拒绝积分退款
+- **WHEN** 管理员对已付费购买单作出 `refundPoints=0, reasonCategory='no_refund'` 决定；另对免费试用单尝试积分退款
+- **THEN** 零退款仅落不可变决定与审计日志消耗唯一机会，不调用 `wallet.refundInTx` 零流水；试用单返 `409` 拒绝。
 
 #### Scenario: 退款触达钱包硬上限时整事务回滚
-- **WHEN** 管理员执行退款调整时 `wallet.refundInTx` 抛出 `POINT_BALANCE_HARD_CAP`
+- **WHEN** 管理员执行正金额退款调整时 `wallet.refundInTx` 抛出 `POINT_BALANCE_HARD_CAP`
 - **THEN** 整事务原子回滚，不写入 `adjustmentDecidedAt`、不消耗唯一调整机会、不吊销店铺权益。
 
-### Requirement: 全额退款强吊销与跨购买单隔离
+### Requirement: 全额退款强吊销与跨购买单隔离（保留预续期自身补偿）
 
-管理员退款调整 MUST 严格限定于单笔 `purchaseOrderId` 对应的唯一权益行：**全额退款（`refundPoints === chargedPoints`）MUST 强制 `revokeEntitlement=true`**（客户端传 `false` 返 `400`），同事务吊销本单全部未用额度与未兑现补偿；**严禁单笔退款级联吊销另一笔独立已付款购买单**——吊销当前 `active` 时若存在已付 `scheduled`，同事务无缝提前激活 `scheduled` 保留其完整购买天数与额度。
+管理员退款调整 MUST 严格限定于单笔 `purchaseOrderId` 对应的唯一权益行：**全额退款（`refundPoints === chargedPoints`）MUST 强制 `revokeEntitlement=true`**（客户端传 `false` 返 `400`），同事务吊销本单全部未用额度与未兑现补偿；**严禁单笔退款级联吊销另一笔独立已付款购买单**——吊销当前 `active` 时若存在已付 `scheduled` 购买单 B，同事务保留 B 既有天数补偿差值（`bonusDuration = B.endsAt - B.originalEndsAt`），提前激活 B 并设 `startsAt = dbNow`、`originalEndsAt = dbNow + B.durationDaysSnapshot`、`endsAt = originalEndsAt + bonusDuration`，完整保留 B 的购买天数、补偿天数与额度。
 
-#### Scenario: 全额退款拒绝保留权益且不误伤已付款预续期
-- **WHEN** 商家持有已付当前期 A 与已付预续期 B，管理员对 A 提交全额退款并尝试设 `revokeEntitlement=false`；随后改为合法全额退款
-- **THEN** `revokeEntitlement=false` 被 `400` 拒绝；合法全额退款退回 A 全部通用积分并仅吊销 A 权益，同时自动激活预续期 B 保持其完整购买天数与额度。
+#### Scenario: 全额退款拒绝保留权益且提前激活预续期保留其既有天数补偿
+- **WHEN** 商家持有已付当前期 A 与已付 30 天预续期 B（B 此前已获 2 天停服补偿），管理员先对 A 提交全额退款并传 `revokeEntitlement=false`，随后改为合法全额退款
+- **THEN** `revokeEntitlement=false` 被 `400` 拒绝；合法全额退款仅吊销 A 权益并退回 A 通用积分，同时自动激活 B 且 B 的新有效期精确为 30 天原时长加 2 天补偿（共 32 天）。
 
 ### Requirement: 平台停服补偿独立幂等与纯天数解耦
 
