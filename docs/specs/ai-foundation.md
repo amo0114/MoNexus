@@ -3,12 +3,13 @@
 | 字段 | 值 |
 | --- | --- |
 | 文档 ID | SPEC-AI-001 |
-| 版本 | 1.3.2 |
-| 日期 | 2026-10-13 |
-| 状态 | Implementation Ready（全部决策 Frozen；D-AI-01 已裁决，见 §6.3） |
+| 版本 | 1.4.0 |
+| 日期 | 2026-12-19 |
+| 状态 | Implementation Ready（全部决策 Frozen；D-AI-01 已裁决，见 §6.3；付费客服自动发言专属例外见 §3.4） |
 | 产品 | MoNexus |
 | 首个消费方 | SPEC-AI-PRODUCT-001（`docs/specs/ai-product-content-copilot.md`） |
 | 多步消费方 | SPEC-MERCHANT-AGENT-001（`docs/specs/merchant-operations-agent-v1.md`，1.3.0 起；本文只定义共享运行时与元数据，Agent 行为见该 Spec） |
+| 客服自动补位消费方 | `openspec/changes/add-paid-customer-service-v1/`（1.4.0 起；适用 §3.4 `AI-R03-EX1` 专属受限例外） |
 | 关联模块 | `server/src/config/index.ts`、`server/src/lib/systemConfig.ts`、`server/src/lib/httpError.ts`、`server/src/lib/metrics.ts`、`server/src/lib/logger.ts`、`server/src/lib/errorReporter.ts`、`server/prisma/schema.prisma`、`server/src/lib/ai/`（新） |
 
 ---
@@ -71,10 +72,20 @@ Domain Service（现有，含权限 / ownership / visibility）
   → 人确认后走现有写接口（CAS / readiness / MFA / 幂等）
 ```
 
-- **AI 不拥有任何写路径**（AI-R03）。唯一的写入是系统写 `AiGeneration` 元数据（§10），它不是业务数据。
+- **AI 不拥有任何写路径**（AI-R03）。唯一的写入是系统写 `AiGeneration` 元数据（§10），它不是业务数据；唯一受限业务例外见 §3.4（`AI-R03-EX1`）。
 - **不新建审批系统**（AI-R04）。现有保存、发布、仲裁、管理接口即人工确认点。
 - **AI 失败不阻塞任何人工路径**（AI-R05）。flag 关闭、配额耗尽、provider 故障时，所有原有功能行为不变。
 - 新 AI 功能必须各自有 Spec，声明其 Projection、输出 Schema、校验器、权限与 flag；不得复用他人的 Projection 绕过评审。
+
+### 3.4 付费客服自动回复专属例外（AI-R03-EX1，Owner 批准 2026-12-19）
+
+本条款是对 §3.1–§3.3（`AI-R03` 人工确认前置）、§8 第 2 条（建议文本须经人确认）与 §10.2 `AI-R20`（不持久化模型输出正文）的**唯一受限例外**，**仅适用于** `openspec/changes/add-paid-customer-service-v1/` 定义的商家付费售前与售后客服 AI 自动补位场景，不得类推扩展至任何其他 AI 功能：
+
+1. **前置预发布授权（替代逐条人工确认）**：店主必须完成最低四项客服配置、针对当前草稿通过固定 3 类预览测试核验并显式确认、发布不可变知识版本，且在有效服务期内开启对应渠道自动补位开关；店主可随时一键暂停或回滚版本即时撤回授权。
+2. **模型无工具纯候选与三检查点持续授权**：模型只接收经 AI-safe Projection（§4–§5）及「先原文扫描再截断」出站敏感阻断闸门过滤后的输入，不持有任何工具与写权限，只输出封闭结构化候选；所有业务写入仍仅由确定性客服服务在入队前、调用外部模型前、最终发布事务锁内**三个检查点**持续核验授权（含平台配置与账号治理共享锁串行化、完整渠道开关、有效服务期、生效知识版本与 `authEpoch`、会话与订单状态及未人工接管）后执行；已发出在途请求若遇撤权必在发布锁内禁止写回与扣费。
+3. **写路径严格限定为客服公开消息**：确定性服务仅允许写入一条明确标识 AI 身份的**客服公开消息**（售前 `PreSalesMessage` 或售后 `SupportTicketMessage(visibility='public', senderType='ai')`）及同事务的权益有效回复额度扣减与安全摘要通知；**AI-R01 全部红线零放宽**——绝不持有或触发退款、订单状态变更、改价、库存、结算、权限变更、工单分派、工单解决/关闭（结案）、内部备注写入、申请平台介入、以及写入售后 `firstRespondedAt` / 改变平台介入计时的能力。
+4. **内容留存最小例外（限定于已正式发布的公开消息）**：作为 `AI-R20` 的精确例外，**仅允许**通过全部确定性核验并正式发布的客服公开消息正文作为业务对话记录持久化至对话消息表；**未发布候选、预览测试候选正文、原始模型输出、prompt、上下文、核验失败内容仍严格禁止持久化**至数据库（含 `AiGeneration`、预览记录与任务表）、日志或 Sentry。
+5. **敏感数据与降级红线零放宽**：S 级数据（卡密、交付内容、购买表单、完整邮箱/PII、内部备注、凭据等）及全部图片/文件附件永不进入模型输入；自由文本（对话消息、知识库、商品/店铺资料）外发前须经确定性敏感内容阻断闸门，命中即拦截转人工不外发；任何开关关闭、凭据异常、核验失败、超时或熔断均安全转入人工路径，绝不阻塞人工售前或人工售后（`AI-R05`）。
 
 ## 4. AI-safe Projection（强制架构规则）
 
@@ -514,6 +525,7 @@ L3 eval 可直接使用后台保存的 Key，允许开关关闭时运行，以�
 | 1.3.0 | 2026-10-08 | 商家经营 Agent 基础（SPEC-MERCHANT-AGENT-001 A0）：按 feature 的有效推理模式；按 feature 声明支持角色的额度映射与 Agent 商家额度；后台单例新增 Agent 开关与独立推理模式；AiGeneration 增加 Agent feature/target、run 计数列与 Agent 行约束；run 初始输入 HMAC 用途域；§16 由预冻结转为生效。商品 Copilot 行为不变。 |
 | 1.3.1 | 2026-10-13 | §11.1 交付前检查取消与总时限（含成功写入跨过时限），越过即记失败且不返回结果，指标只按最终结果记录；validator bump：`product-content-validator@2`、`product-draft-validator@3`、`merchant-agent-validator@4`（H7 币种覆盖与 Agent 证据/撤权规则），须各自重跑 L3。`output_unparseable` 附封闭集合的原因码（如 `choices_count` / `finish_length` / `multiple_messages` / `text_not_json`），只描述结构、不含输出文本，用于日志与 eval 定位兼容性问题。 |
 | 1.3.2 | 2026-10-13 | 新增 §6.4 有限传输兼容：仅接受「完整开头对象 + 逐字相同结尾对象」的重复输出，丢弃中间文本，单独计数并在 eval 报告标明；属明确放宽，不代表网关严格执行结构化输出。须以最终代码重跑三套 L3。 |
+| 1.4.0 | 2026-12-19 | 依据 Owner 批准新增 §3.4（`AI-R03-EX1`）付费客服自动回复专属受限例外：明确店主预发布知识授权、模型无工具纯候选、确定性服务五重门禁核验后仅写客服公开消息、以及仅已正式发布公开消息正文可作为业务对话留存的最小边界；AI-R01 交易/资金/订单/权限/结案红线、S 级与附件隔离及 AI-R05 降级规则零放宽。 |
 
 ### 1.2.0 接口资料（2026-10-07 核对）
 
