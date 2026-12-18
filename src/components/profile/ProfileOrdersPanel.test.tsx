@@ -103,7 +103,7 @@ describe('ProfileOrdersPanel', () => {
     )
     expect(screen.getByRole('group', { name: '订单状态筛选' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '进行中' })).toHaveAttribute('aria-pressed', 'true')
-    expect(screen.getByRole('status', { name: '加载中' })).toBeInTheDocument()
+    expect(screen.getByRole('status', { name: '加载中' }).children).toHaveLength(5)
     expect(screen.queryByText('暂无此状态的订单')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '已交付' }))
     expect(onOrderFilterChange).toHaveBeenCalledWith('delivered')

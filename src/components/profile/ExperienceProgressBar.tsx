@@ -40,12 +40,11 @@ export function ExperienceProgressBar({
     currentThreshold: currentThresh,
     nextThreshold: nextThresh,
     progressPct: progress,
+    progressLabel,
+    spokenProgress,
     isMaxTier,
   } = computeTierProgress(tierData)
 
-  // The denominator is the current tier span, not total experience / next threshold.
-  const progressLabel = progress > 0 && progress < 1 ? '<1%' : `${Math.floor(progress)}%`
-  const spokenProgress = progressLabel === '<1%' ? '不足 1%' : progressLabel
   const fillStyle = { width: `${progress}%`, minWidth: progress > 0 ? '2px' : undefined }
 
   let progressGradient = 'bg-gradient-to-r from-stone-500 to-stone-400 dark:from-stone-400 dark:to-stone-300'

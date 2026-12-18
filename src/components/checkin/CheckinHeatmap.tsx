@@ -161,13 +161,14 @@ export default function CheckinHeatmapWall({
     return (
       <div
         className="profile-heatmap-stable rounded-xl border border-[color-mix(in_srgb,var(--color-border)_75%,transparent)] bg-[var(--color-background)] p-3.5 space-y-3"
-        aria-hidden="true"
+        role="status"
+        aria-label="正在加载活动足迹"
       >
-        <div className="flex items-center justify-between">
+        <div aria-hidden="true" className="flex items-center justify-between">
           <div className="h-3.5 w-28 rounded bg-[var(--color-border)] animate-pulse" />
           <div className="h-3.5 w-36 rounded bg-[var(--color-border)] animate-pulse" />
         </div>
-        <div className="h-28 w-full rounded-lg bg-[color-mix(in_srgb,var(--color-border)_45%,transparent)] animate-pulse" />
+        <div aria-hidden="true" className="h-28 w-full rounded-lg bg-[color-mix(in_srgb,var(--color-border)_45%,transparent)] animate-pulse" />
       </div>
     )
   }

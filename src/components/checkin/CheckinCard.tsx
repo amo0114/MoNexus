@@ -379,7 +379,11 @@ export default function CheckinCard({
               {retrying ? '正在重试…' : '重试'}
             </button>
           </div>
-        ) : <ProfileCheckinSkeleton />}
+        ) : (
+          <div role="status" aria-label="正在加载签到状态">
+            <ProfileCheckinSkeleton />
+          </div>
+        )}
       </section>
     )
   }

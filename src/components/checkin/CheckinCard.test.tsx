@@ -66,6 +66,18 @@ beforeEach(() => {
 })
 
 describe('CheckinCard', () => {
+  it('announces each profile loading region once and retries a failed heatmap read', async () => {
+    vi.mocked(getCheckinStatus).mockResolvedValue(status())
+    vi.mocked(getCheckinHeatmap).mockRejectedValueOnce(new Error('offline'))
+    renderCard()
+    expect(screen.getByRole('status', { name: '正在加载签到状态' })).toBeInTheDocument()
+    fireEvent.click(await screen.findByRole('button', { name: '重试活动足迹' }))
+    expect(screen.getByRole('status', { name: '正在加载活动足迹' })).toBeInTheDocument()
+    expect(await screen.findByTestId('checkin-heatmap')).toBeInTheDocument()
+    expect(getCheckinHeatmap).toHaveBeenCalledTimes(2)
+    expect(postCheckin).not.toHaveBeenCalled()
+  })
+
   it('shows the pending streak, next milestone and makeup entry', async () => {
     vi.mocked(getCheckinStatus).mockResolvedValue(status())
     renderCard()
