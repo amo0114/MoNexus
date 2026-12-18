@@ -58,7 +58,7 @@ type PointsHistoryState = { sessionKey: string } & (
 type ProfileTab = 'orders' | 'assets' | 'settings'
 
 type OrderPreviewState = { sessionKey: string; filter: OrderFilter; revision: number } & (
-  | { status: 'ready'; items: UserOrderListItem[]; showMoreLink: boolean }
+  | { status: 'ready'; items: UserOrderListItem[]; showMoreLink: boolean; refreshFailed?: boolean }
   | { status: 'error'; message: string }
 )
 
@@ -138,7 +138,7 @@ export default function ProfilePage() {
   const preview = orderSessionKey
     && orderPreview?.sessionKey === orderSessionKey
     && orderPreview.filter === orderFilter
-    && orderPreview.revision === orderRevision
+    && (orderPreview.status === 'ready' || orderPreview.revision === orderRevision)
     ? orderPreview
     : null
 
@@ -160,7 +160,9 @@ export default function ProfilePage() {
   }, [currentSessionKey])
 
   useEffect(() => {
-    setOrderPreview(null)
+    // Only a background refresh may reuse rows. Drop them when leaving this view.
+    setOrderPreview(prev => prev?.status === 'ready' && prev.sessionKey === orderSessionKey && prev.filter === orderFilter
+      ? prev : null)
     if (!orderSessionKey || getAuthSessionScopeKey(useAuthStore.getState()) !== orderSessionKey) return
     const scope = { sessionKey: orderSessionKey, filter: orderFilter, revision: orderRevision }
     const page = { page: 1, pageSize: ORDER_PREVIEW_PAGE_SIZE }
@@ -182,7 +184,10 @@ export default function ProfilePage() {
         }
       } catch (error) {
         if (owns()) {
-          setOrderPreview({ ...scope, status: 'error', message: getApiErrorMessage(error, '加载订单失败，请重试') })
+          const message = getApiErrorMessage(error, '加载订单失败，请重试')
+          setOrderPreview(prev => prev?.status === 'ready' && prev.sessionKey === scope.sessionKey && prev.filter === scope.filter
+            ? { ...prev, ...scope, refreshFailed: true }
+            : { ...scope, status: 'error', message })
         }
       }
     })()
@@ -619,6 +624,9 @@ export default function ProfilePage() {
         <ProfileOrdersPanel
           orders={preview?.status === 'ready' ? preview.items : []}
           listsLoading={!preview}
+          refreshState={preview?.status !== 'ready' ? undefined
+            : preview.revision !== orderRevision ? 'refreshing'
+            : preview.refreshFailed ? 'failed' : undefined}
           error={preview?.status === 'error' ? preview.message : null}
           onRetry={orderSessionKey ? refreshOrderPreview : undefined}
           orderFilter={orderFilter}
