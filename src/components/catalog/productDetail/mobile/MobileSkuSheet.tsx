@@ -95,11 +95,7 @@ export default function MobileSkuSheet({
                     <strong className="truncate">{offer.name}</strong>
                     {subtitle && <small>({subtitle})</small>}
                   </div>
-                  {offer.deliveryMode && (
-                    <span className="pm-sku-sheet-item-mode">
-                      {deliveryLabel(offer)}
-                    </span>
-                  )}
+                  <span className="pm-sku-sheet-item-mode">{deliveryLabel(offer)}</span>
                 </div>
                 <div className="pm-sku-sheet-item-price-col">
                   <b>{money(offer.price)}</b>

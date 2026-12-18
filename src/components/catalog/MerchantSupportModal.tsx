@@ -1,210 +1,117 @@
-import { useEffect, useRef, useState } from 'react'
-import {
-  Check,
-  Copy,
-  Headphones,
-  HelpCircle,
-  Mail,
-  ShieldCheck,
-  Store,
-  X,
-  Zap,
-} from 'lucide-react'
-import { useAppStore } from '../../stores/appStore'
+import { useRef, type RefObject } from 'react'
+import { Link } from 'react-router-dom'
+import { ChevronRight, HelpCircle, X } from 'lucide-react'
+import { isMobileViewport } from '../../hooks/mobileViewport'
+import type { Offer } from '../../types/merchant'
 import { Dialog, DialogFeedbackContent, DialogOverlay, DialogPortal, DialogTitle } from '../ui/Dialog'
+import { POLICY_NOTE, deliveryGuidance } from './productDetail/productDetailContent'
+import type { PublicSeller } from './productDetail/publicSeller'
 
 export interface MerchantSupportModalProps {
   open: boolean
   onClose: () => void
-  merchantName?: string | null
-  productId?: number
-  onNavigateToFaq?: () => void
+  seller: PublicSeller
+  offer?: Offer
+  isLoggedIn: boolean
+  triggerRef: RefObject<HTMLButtonElement | null>
+  pageRef: RefObject<HTMLDivElement | null>
+}
+
+// A scrollbar disappearing under Radix can change WebKit's media query at
+// 768/1024. Wait for the real layout after unlock; otherwise we focus a heading
+// (or opener) React immediately removes. Never steal a new focus or a new route.
+function afterLayoutUnlock(page: HTMLElement, restore: () => void) {
+  let retries = 8
+  function check() {
+    if (!page.isConnected || document.activeElement !== document.body) return
+    const layout = isMobileViewport() ? 'mobile' : window.matchMedia('(min-width: 1024px)').matches ? 'desktop' : 'tablet'
+    if (retries-- > 0 && (document.body.hasAttribute('data-scroll-locked') || page.dataset.pdpLayout !== layout)) {
+      requestAnimationFrame(check)
+      return
+    }
+    restore()
+  }
+  requestAnimationFrame(() => requestAnimationFrame(check))
+}
+
+/** Activate the current layout's actual tab, not the one that opened help before a rotation. */
+function goToFaq(page: HTMLElement) {
+  page.querySelector<HTMLButtonElement>('#pm-tab-faq, #pd-tab-faq')?.click()
+  requestAnimationFrame(() => {
+    if (!page.isConnected || document.activeElement !== document.body) return
+    const heading = page.querySelector<HTMLElement>('[data-pdp-faq-title], #product-section-faq h3')
+    if (!heading) return
+    heading.tabIndex = -1
+    heading.focus({ preventScroll: true })
+    heading.scrollIntoView?.({
+      block: 'center',
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
+  })
 }
 
 export default function MerchantSupportModal({
-  open,
-  onClose,
-  merchantName,
-  productId,
-  onNavigateToFaq,
+  open, onClose, seller, offer, isLoggedIn, triggerRef, pageRef,
 }: MerchantSupportModalProps) {
-  const showToast = useAppStore((s) => s.showToast)
-  const [copied, setCopied] = useState(false)
-  const copiedTimer = useRef<number>()
-
-  const isPlatformOwned = !merchantName || merchantName === 'MoNexus 自营' || merchantName === '平台自营'
-  const displayName = merchantName || 'MoNexus 官方自营'
-  const supportEmail = 'support@monexus.io'
-
-  useEffect(() => () => window.clearTimeout(copiedTimer.current), [])
-
-  const handleCopyEmail = async () => {
-    try {
-      await navigator.clipboard.writeText(supportEmail)
-      setCopied(true)
-      showToast('客服邮箱已复制到剪贴板', 'success')
-      window.clearTimeout(copiedTimer.current)
-      copiedTimer.current = window.setTimeout(() => setCopied(false), 2000)
-    } catch {
-      showToast(`请手动复制客服邮箱：${supportEmail}`, 'info')
-    }
-  }
-
-  const handleFaqClick = () => {
-    onClose()
-    if (onNavigateToFaq) {
-      onNavigateToFaq()
-    } else {
-      const el = document.getElementById('product-section-faq')
-      if (el) {
-        el.scrollIntoView({ behavior: 'smooth' })
-      }
-    }
-  }
+  const faqRequested = useRef(false)
+  const delivery = deliveryGuidance(offer, seller)
+  const contact = seller.kind === 'merchant'
+    ? '在订单详情中选择「联系商家」或「联系平台」。'
+    : seller.kind === 'platform' ? '在订单详情中选择「联系平台」。' : '可用的售后入口以订单详情为准。'
 
   return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose() }}>
+    <Dialog open={open} onOpenChange={next => { if (!next) onClose() }}>
       <DialogPortal>
         <DialogOverlay />
         <DialogFeedbackContent
           data-testid="merchant-support-modal"
           aria-describedby={undefined}
-          className="modal fixed left-1/2 top-1/2 z-50 w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-2xl p-0 focus-visible:outline-none"
+          className="modal fixed left-1/2 top-1/2 z-50 max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-2xl p-0 text-sm [overflow-wrap:anywhere] focus-visible:outline-none"
+          onCloseAutoFocus={event => {
+            event.preventDefault()
+            // Do not transfer focus into another product/session while navigating away.
+            const page = pageRef.current
+            if (!page?.isConnected) return
+            const showFaq = faqRequested.current
+            faqRequested.current = false
+            afterLayoutUnlock(page, () => {
+              if (showFaq) return goToFaq(page)
+              const opener = triggerRef.current
+              const target = opener?.isConnected ? opener : page.querySelector<HTMLButtonElement>('[data-pdp-support]')
+              target?.focus()
+            })
+          }}
         >
-          {/* Header */}
-          <div className="flex items-center justify-between p-4 sm:p-5 border-b border-[var(--color-border)]">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-[var(--color-primary-tint)] border border-[var(--color-primary-border-subtle)] flex items-center justify-center text-[var(--color-primary)] shrink-0">
-                <Headphones className="w-5 h-5" />
-              </div>
-              <div>
-                <DialogTitle className="text-base font-bold">
-                  服务支持与客服
-                </DialogTitle>
-                <p className="text-xs text-[var(--color-text-muted)]">
-                  服务时间：周一至周日 09:00 - 23:00
-                </p>
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={onClose}
-              aria-label="关闭窗口"
-              className="w-8 h-8 rounded-full flex items-center justify-center text-[var(--color-text-muted)] hover:text-[var(--color-text)] hover:bg-[var(--color-background)] transition-colors cursor-pointer"
-            >
-              <X className="w-4 h-4" />
+          <div className="flex items-center justify-between border-b border-[var(--color-border)] py-2 pl-5 pr-2">
+            <DialogTitle className="text-base font-bold">客服与售后指引</DialogTitle>
+            <button type="button" aria-label="关闭窗口" onClick={onClose}
+              className="flex size-11 shrink-0 items-center justify-center rounded-full hover:bg-[var(--color-background)]">
+              <X size={18} aria-hidden="true" />
             </button>
           </div>
-
-          {/* Content Body */}
-          <div className="p-4 sm:p-5 space-y-4">
-            {/* Merchant Profile Banner */}
-            <div className="p-3.5 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-lg bg-[var(--color-surface)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] font-bold text-base shrink-0 shadow-2xs">
-                  <Store className="w-5 h-5" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="font-bold text-sm text-[var(--color-text)]">{displayName}</span>
-                    <span
-                      className={
-                        isPlatformOwned
-                          ? 'px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'
-                          : 'px-1.5 py-0.5 rounded text-[10px] font-bold bg-[var(--color-primary-tint)] text-[var(--color-primary)] border border-[var(--color-primary-border-subtle)]'
-                      }
-                    >
-                      {isPlatformOwned ? '官方自营' : '认证商家'}
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
-                    {isPlatformOwned ? '平台直营履约，极速自动开通交付' : '平台实名认证入驻商户，质保无忧'}
-                  </p>
-                </div>
-              </div>
+          <div className="space-y-4 p-5">
+            <div className="space-y-1 rounded-xl bg-[var(--color-background)] p-3.5">
+              {seller.kind !== 'unknown' && (
+                <p className="text-xs text-[var(--color-text-muted)]">{seller.kind === 'merchant' ? seller.name : '平台自营'}</p>
+              )}
+              <h3 className="font-semibold">{delivery.title}</h3>
+              <p className="leading-relaxed text-[var(--color-text-muted)]">{delivery.note}</p>
+              <button type="button" className="inline-flex min-h-[44px] items-center gap-1 font-medium text-[var(--color-primary)] hover:underline"
+                onClick={() => { faqRequested.current = true; onClose() }}>
+                <HelpCircle size={16} aria-hidden="true" />
+                查看常见问题
+              </button>
             </div>
-
-            {/* Service Promises (Truthful Platform Fulfillment) */}
-            <div className="space-y-2">
-              <span className="text-xs font-bold text-[var(--color-text)] block">
-                履约保障与售后指引
-              </span>
-              <div className="grid grid-cols-2 gap-2 text-xs">
-                <div className="p-2.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] flex items-start gap-2">
-                  <Zap className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
-                  <div>
-                    <div className="font-semibold text-[var(--color-text)]">自动履约交付</div>
-                    <div className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
-                      兑换后系统即时发放卡密或配置，可在订单中随时查看
-                    </div>
-                  </div>
-                </div>
-                <div className="p-2.5 rounded-lg border border-[var(--color-border)] bg-[var(--color-surface)] flex items-start gap-2">
-                  <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0 mt-0.5" />
-                  <div>
-                    <div className="font-semibold text-[var(--color-text)]">平台协助售后</div>
-                    <div className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
-                      平台协助售后与争议处理，保障正常交付与权益
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            {/* Contact Channels */}
-            <div className="space-y-2">
-              <span className="text-xs font-bold text-[var(--color-text)] block">
-                联系客服渠道
-              </span>
-              <div className="p-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <Mail className="w-4 h-4 text-[var(--color-primary)] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[var(--color-text)]">官方服务邮箱</div>
-                    <div className="text-xs font-mono text-[var(--color-text-muted)] truncate select-all">
-                      {supportEmail}
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={handleCopyEmail}
-                  className="shrink-0 px-3 py-1.5 rounded-lg text-xs font-medium border border-[var(--color-border)] hover:border-[var(--color-primary)] bg-[var(--color-background)] text-[var(--color-text)] hover:text-[var(--color-primary)] transition-colors flex items-center gap-1 cursor-pointer"
-                >
-                  {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copied ? '已复制' : '复制邮箱'}</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Order Help & FAQ Link */}
-            <div className="p-3 rounded-xl bg-[var(--color-background)] border border-[var(--color-border)] text-xs space-y-1.5">
-              <div className="flex items-center justify-between text-[var(--color-text)]">
-                <span className="font-semibold">遇到问题需要指引？</span>
-                <button
-                  type="button"
-                  onClick={handleFaqClick}
-                  className="text-[var(--color-primary)] hover:underline inline-flex items-center gap-1 font-medium cursor-pointer"
-                >
-                  <HelpCircle className="w-3.5 h-3.5" />
-                  <span>查看商品 FAQ</span>
-                </button>
-              </div>
-              <p className="text-[11px] text-[var(--color-text-muted)] leading-relaxed">
-                兑换成功后可在「个人中心 → 我的订单」查看完整卡密与凭据；平台协助售后与争议处理，不另作先行垫付承诺。
+            <section className="space-y-2">
+              <h3 className="font-semibold">订单售后</h3>
+              <p className="leading-relaxed text-[var(--color-text-muted)]">
+                {isLoggedIn ? '若已兑换，请在订单里打开原订单。' : '已兑换？请登录后打开原订单。'}{contact}
               </p>
-            </div>
-          </div>
-
-          {/* Footer */}
-          <div className="p-4 bg-[var(--color-background)] border-t border-[var(--color-border)] flex justify-end">
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-full sm:w-auto px-6 py-2 rounded-xl text-xs font-bold btn-cta cursor-pointer"
-            >
-              我知道了
-            </button>
+              <Link to="/orders" className="btn-cta flex min-h-[44px] items-center justify-center rounded-xl px-3 py-2 font-semibold">
+                {isLoggedIn ? '查看我的订单' : '登录后查看订单'}<ChevronRight size={16} aria-hidden="true" />
+              </Link>
+            </section>
+            <p className="text-xs leading-relaxed text-[var(--color-text-muted)]">{POLICY_NOTE}</p>
           </div>
         </DialogFeedbackContent>
       </DialogPortal>

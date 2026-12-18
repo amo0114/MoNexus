@@ -1,14 +1,16 @@
 import type { ProductDetail as Product } from '../../types/product'
+import type { PublicSeller } from './productDetail/publicSeller'
 import { productFlowSteps } from './productDetail/productDetailContent'
 
 interface ProductFulfillmentTrackProps {
+  seller: PublicSeller
   offer?: NonNullable<Product['offers']>[number]
 }
 
 const GRID_COLS: Record<number, string> = { 3: 'lg:grid-cols-3', 4: 'lg:grid-cols-4' }
 
-export default function ProductFulfillmentTrack({ offer }: ProductFulfillmentTrackProps) {
-  const steps = productFlowSteps(offer)
+export default function ProductFulfillmentTrack({ offer, seller }: ProductFulfillmentTrackProps) {
+  const steps = productFlowSteps(offer, seller)
 
   return (
     <div className="product-fulfillment-track my-5 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-4 sm:p-5 shadow-sm">

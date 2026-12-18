@@ -1,22 +1,21 @@
 import type { Ref } from 'react'
-import { Link } from 'react-router-dom'
-import { Check, ChevronDown, ChevronUp, Headphones, ShieldCheck, ShoppingBag, Zap } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, ShieldCheck, Zap } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../../types/product'
 import { offerPeriodSubtitle, offerPeriodDetailNote } from '../../../../utils/offerPeriodDisplay'
 import { formatFileSize } from '../../../../utils/formatFileSize'
-import StarRating from '../../../ui/StarRating'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
-import MerchantHoverCard from '../../MerchantHoverCard'
+import ProductSellerByline from '../ProductSellerByline'
+import ProductSupportButton, { type OpenSupport } from '../ProductSupportButton'
+import { publicSeller, ratingText } from '../publicSeller'
 import FavoriteHeartButton from '../../FavoriteHeartButton'
 import { isOfferSoldOut } from '../../ProductOfferSelector'
 import { readAvailabilityStatus } from '../../../../utils/publicAvailability'
-import { POLICY_NOTE, productAssurances, shortfallText, stockText } from '../productDetailContent'
+import { AUTOMATION_NOTE, deliveryKind, POLICY_NOTE, productAssurances, shortfallText, stockText } from '../productDetailContent'
 
 type Offer = NonNullable<Product['offers']>[number]
 
 interface DesktopPurchasePanelProps {
   product: Product
-  merchant: string
 
   offers: Offer[]
   visibleOffers: Offer[]
@@ -27,7 +26,7 @@ interface DesktopPurchasePanelProps {
   onSelectOffer: (id: number) => void
   onToggleOffersExpanded: () => void
   onOpenCompare: () => void
-  onOpenSupport: () => void
+  onOpenSupport: OpenSupport
   onScrollToReviews: () => void
 
   price: number
@@ -54,7 +53,6 @@ interface DesktopPurchasePanelProps {
  */
 export default function DesktopPurchasePanel({
   product,
-  merchant,
   offers,
   visibleOffers,
   offersExpanded,
@@ -79,8 +77,7 @@ export default function DesktopPurchasePanel({
   sectionRef,
 }: DesktopPurchasePanelProps) {
   const period = activeOffer ? offerPeriodDetailNote(activeOffer) : null
-  // Platform products have no shop.
-  const shopHref = product.merchant ? `/shops/${product.merchant.id}` : undefined
+  const rating = ratingText('商品', product)
   const shortfallHint = shortfallText(shortfall)
 
   return (
@@ -91,41 +88,10 @@ export default function DesktopPurchasePanel({
         </div>
         <h1>{product.name}</h1>
 
-        {/* Merchant Byline (Steam / Vercel Pattern) */}
-        <div className="pd-merchant-byline" role="region" aria-label="商家信息">
-          <MerchantHoverCard
-            merchant={
-              product.merchant ?? {
-                id: 0,
-                name: merchant,
-              }
-            }
-            isPlatformOwned={Boolean(product.merchandising?.platformOwned || !product.merchant)}
-            merchantPartner={product.merchandising?.merchantPartner ?? null}
-            onContactSupport={onOpenSupport}
-            shopHref={shopHref}
-          />
-          <div className="pd-byline-actions">
-            <button
-              type="button"
-              className="pd-byline-contact-btn"
-              onClick={onOpenSupport}
-              aria-label="联系客服"
-            >
-              <Headphones size={13} />
-              <span>联系客服</span>
-            </button>
-            {shopHref && (
-              <Link to={shopHref} className="pd-byline-shop-btn" aria-label="进入店铺" data-testid="desktop-shop-link">
-                <ShoppingBag size={13} />
-                <span>进店</span>
-              </Link>
-            )}
-          </div>
-        </div>
+        <ProductSellerByline product={product} layout="desktop" />
 
         <p className="pd-description">
-          {product.description?.trim() || '按需选择套餐，交付后在订单中查看凭据。'}
+          {product.description?.trim() || '请先核对套餐和交付说明。'}
         </p>
         <div className="pd-price-summary" aria-live="polite">
           <span>兑换需要</span>
@@ -143,16 +109,7 @@ export default function DesktopPurchasePanel({
           )}
         </div>
         <div className="pd-rating" data-testid="rating-summary">
-          {(product.ratingCount ?? 0) > 0 && (
-            <>
-              <StarRating value={product.ratingAvg ?? 0} />
-              <strong>{(product.ratingAvg ?? 0).toFixed(1)}</strong>
-              <button onClick={onScrollToReviews}>
-                （{product.ratingCount?.toLocaleString()} 条评价）
-              </button>
-              <i />
-            </>
-          )}
+          {rating && <button type="button" onClick={onScrollToReviews}>{rating}</button>}
           <span>已售 {(product.sales ?? 0).toLocaleString()}</span>
         </div>
 
@@ -223,8 +180,12 @@ export default function DesktopPurchasePanel({
         {!offers.length && <p className="pd-muted">暂无可售套餐</p>}
 
         {/* Reassurance comes after the package choice so the decision stays above the fold. */}
+        <div className="mt-4 mb-2 flex flex-wrap items-center justify-between border-t border-[var(--color-border)]">
+          <h2 className="text-sm font-semibold">交付与售后</h2>
+          <ProductSupportButton onClick={onOpenSupport} />
+        </div>
         <div className="pd-features" data-testid="product-assurances">
-          {productAssurances(activeOffer, product.details?.afterSalesInstructions).map(({ icon: Icon, title, note }) => (
+          {productAssurances(activeOffer, product.details?.afterSalesInstructions, publicSeller(product)).map(({ icon: Icon, title, note }) => (
             <div key={title}>
               <Icon size={24} strokeWidth={1.8} />
               <strong>{title}</strong>
@@ -252,10 +213,8 @@ export default function DesktopPurchasePanel({
               包含交付字段：{activeOffer.deliveryFields.map((field) => field.label).join('、')}
             </p>
           )}
-          {activeOffer?.autoProvision && (
-            <p data-testid="auto-provision-disclosure">
-              交付方式：商家自动开通。下单后将自动发起开通，自动开通中请稍候…如有疑问可咨询客服。
-            </p>
+          {deliveryKind(activeOffer) === 'provision' && (
+            <p data-testid="auto-provision-disclosure">{AUTOMATION_NOTE}</p>
           )}
           <p>{POLICY_NOTE}</p>
         </div>

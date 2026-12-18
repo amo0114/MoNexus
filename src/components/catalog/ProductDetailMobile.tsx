@@ -4,8 +4,8 @@ import { ArrowLeft } from 'lucide-react'
 import type { CheckoutPointSplit } from '../../lib/pointBuckets'
 import type ProductDetailDesktop from './ProductDetailDesktop'
 import { useAppStore } from '../../stores/appStore'
-import StarRating from '../ui/StarRating'
-import MerchantSupportModal from './MerchantSupportModal'
+import ProductSellerByline from './productDetail/ProductSellerByline'
+import { ratingText } from './productDetail/publicSeller'
 import { isOfferSoldOut } from './ProductOfferSelector'
 import { useProductFavorite } from '../../hooks/useProductFavorite'
 import MobileOfferPanel from './productDetail/mobile/MobileOfferPanel'
@@ -40,6 +40,7 @@ export default function ProductDetailMobile({
   selectedOfferId,
   onSelectOffer,
   onRedeem,
+  onOpenSupport,
   redeemLabel,
   purchaseDisabled,
   stockLabel,
@@ -70,7 +71,6 @@ export default function ProductDetailMobile({
   const [skuInstantClose, setSkuInstantClose] = useState(false)
   const changeOfferBtnRef = useRef<HTMLButtonElement>(null)
   const skuConfirmingRef = useRef(false)
-  const [supportOpen, setSupportOpen] = useState(false)
   const [section, setSection] = useState<Section>('details')
   const [slideDirection, setSlideDirection] = useState<'forward' | 'backward'>('forward')
   const touchStartRef = useRef<{ x: number; y: number } | null>(null)
@@ -80,12 +80,7 @@ export default function ProductDetailMobile({
   const soldOut = !activeOffer || isOfferSoldOut(activeOffer)
   const price = activeOffer?.price ?? product.price
   const originalPrice = activeOffer?.originalPrice
-  const merchantObj = product.merchant
-  const merchantName = merchantObj?.name || 'MoNexus 自营'
-  const avatarUrl = merchantObj?.logoUrl || merchantObj?.avatarUrl
-  const initial = merchantName.trim().charAt(0) || '商'
-  const primaryTitle = merchantObj?.title || (merchantObj ? '商家服务' : '平台自营')
-  const merchant = merchantName
+  const rating = ratingText('商品', product, true)
   const money = (value: number) => `${value.toLocaleString()} 积分`
 
   // Display the same estimate for the selected offer in both surfaces. The modal uses a fresh server quote.
@@ -213,6 +208,7 @@ export default function ProductDetailMobile({
         </div>
         <div className="pm-overview">
           <h1>{product.name}</h1>
+          <ProductSellerByline product={product} layout="mobile" />
           <div className="pm-price-block">
             <div className="pm-price" data-testid="mobile-price">
               <strong>{money(price)}</strong>
@@ -237,14 +233,7 @@ export default function ProductDetailMobile({
               data-testid="rating-summary"
               onClick={() => goToSection('reviews')}
             >
-              {(product.ratingCount ?? 0) > 0 && (
-                <>
-                  <StarRating value={product.ratingAvg ?? 0} />
-                  <strong>{(product.ratingAvg ?? 0).toFixed(1)}</strong>
-                  <span>({(product.ratingCount ?? 0).toLocaleString()} 条评价)</span>
-                  <i />
-                </>
-              )}
+              {rating && <span>{rating}</span>}
               <span>已售 {(product.sales ?? 0).toLocaleString()}</span>
             </button>
           </div>
@@ -264,11 +253,7 @@ export default function ProductDetailMobile({
       <MobileMerchantSection
         product={product}
         activeOffer={activeOffer}
-        merchantName={merchantName}
-        avatarUrl={avatarUrl}
-        initial={initial}
-        primaryTitle={primaryTitle}
-        onOpenSupport={() => setSupportOpen(true)}
+        onOpenSupport={onOpenSupport}
       />
 
       <div className="pm-content">
@@ -322,7 +307,6 @@ export default function ProductDetailMobile({
               related={related}
               template={template}
               activeOffer={activeOffer}
-              onOpenSupport={() => setSupportOpen(true)}
             />
           </div>
         </div>
@@ -341,7 +325,7 @@ export default function ProductDetailMobile({
         purchaseDisabled={purchaseDisabled}
         onBuy={onRedeem}
         onViewRecentOrder={onViewRecentOrder}
-        onOpenSupport={() => setSupportOpen(true)}
+        onOpenSupport={onOpenSupport}
         onChangeOffer={() => {
           setSkuInstantClose(false)
           setSkuDrawerOpen(true)
@@ -382,13 +366,6 @@ export default function ProductDetailMobile({
           setSkuDrawerOpen(false)
           onRedeem()
         }}
-      />
-      <MerchantSupportModal
-        open={supportOpen}
-        onClose={() => setSupportOpen(false)}
-        merchantName={merchant}
-        productId={product.id}
-        onNavigateToFaq={() => goToSection('faq')}
       />
     </div>
   )

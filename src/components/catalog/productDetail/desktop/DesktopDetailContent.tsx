@@ -4,6 +4,7 @@ import type { ProductDetail as Product } from '../../../../types/product'
 import { EMPTY_PRODUCT_DETAILS, type ProductTemplateDefinition } from '../../../../types/catalog'
 import RichTextHtml from '../../RichTextHtml'
 import ProductSpecSections, { titlesFromTemplate } from '../../ProductSpecSections'
+import { publicSeller } from '../publicSeller'
 import ProductFulfillmentTrack from '../../ProductFulfillmentTrack'
 import DesktopFaqSection from './DesktopFaqSection'
 
@@ -16,7 +17,6 @@ interface DesktopDetailContentProps {
   template: ProductTemplateDefinition | null
   activeOffer?: NonNullable<Product['offers']>[number]
   tab: DesktopDetailTab
-  onOpenSupport: () => void
 }
 
 /**
@@ -31,7 +31,6 @@ export default function DesktopDetailContent({
   template,
   activeOffer,
   tab,
-  onOpenSupport,
 }: DesktopDetailContentProps) {
   return (
     <div className="pd-detail-body">
@@ -100,10 +99,10 @@ export default function DesktopDetailContent({
         >
           <div className="pd-text-panel">
             <h2>使用说明</h2>
-            <ProductFulfillmentTrack offer={activeOffer} />
+            <ProductFulfillmentTrack offer={activeOffer} seller={publicSeller(product)} />
             <p>
               {product.details?.usageInstructions ||
-                '兑换后请在订单详情中查看交付内容与使用指引。如需帮助，请联系客服。'}
+                '兑换后请在订单详情中查看交付内容与使用指引。'}
             </p>
             {product.details?.purchaseNotes && (
               <>
@@ -124,7 +123,7 @@ export default function DesktopDetailContent({
           aria-labelledby="pd-tab-faq"
           tabIndex={0}
         >
-          <DesktopFaqSection faq={product.details?.faq} offer={activeOffer} onOpenSupport={onOpenSupport} />
+          <DesktopFaqSection faq={product.details?.faq} offer={activeOffer} seller={publicSeller(product)} />
         </section>
       )}
 

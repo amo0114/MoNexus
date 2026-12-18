@@ -3,6 +3,7 @@ import type { ProductDetail as Product } from '../../../../types/product'
 import { offerPeriodSubtitle, offerPeriodDetailNote } from '../../../../utils/offerPeriodDisplay'
 import { formatFileSize } from '../../../../utils/formatFileSize'
 import { isOfferSoldOut } from '../../ProductOfferSelector'
+import { AUTOMATION_NOTE, deliveryKind } from '../productDetailContent'
 import { readAvailabilityStatus } from '../../../../utils/publicAvailability'
 
 type Offer = NonNullable<Product['offers']>[number]
@@ -30,11 +31,12 @@ export default function MobileOfferPanel({
   money,
 }: MobileOfferPanelProps) {
   const period = activeOffer ? offerPeriodDetailNote(activeOffer) : null
+  const merchantAutomation = deliveryKind(activeOffer) === 'provision'
   const hasDisclosures =
     !!period ||
     activeOffer?.fixedContentType === 'file' ||
     !!activeOffer?.deliveryFields?.length ||
-    !!activeOffer?.autoProvision
+    merchantAutomation
   if (offers.length === 1 && !product.details?.highlights?.length && !hasDisclosures) return null
 
   return (
@@ -112,11 +114,7 @@ export default function MobileOfferPanel({
               包含交付字段：{activeOffer.deliveryFields.map((field) => field.label).join('、')}
             </p>
           )}
-          {activeOffer?.autoProvision && (
-            <p data-testid="auto-provision-disclosure">
-              交付方式：商家自动开通。下单后将自动发起开通，自动开通中请稍候…如有疑问可咨询客服。
-            </p>
-          )}
+          {merchantAutomation && <p data-testid="auto-provision-disclosure">{AUTOMATION_NOTE}</p>}
         </div>
       )}
     </section>

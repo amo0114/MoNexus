@@ -1,94 +1,4 @@
 @media not all and (min-width: 768px) {
-  .pm-merchant-head {
-    display: flex;
-    align-items: center;
-    gap: 12px;
-  }
-  .pm-merchant-avatar-wrap {
-    position: relative;
-    width: 44px;
-    height: 44px;
-    border-radius: 10px;
-    flex-shrink: 0;
-  }
-  .pm-merchant-avatar-img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    border-radius: 10px;
-    border: 1px solid var(--pm-border);
-  }
-  .pm-merchant-avatar-fallback {
-    width: 100%;
-    height: 100%;
-    border-radius: 10px;
-    background: var(--color-primary);
-    color: var(--color-on-primary);
-    font-size: 18px;
-    font-weight: 700;
-    display: grid;
-    place-items: center;
-  }
-  .pm-merchant-meta {
-    flex: 1;
-    min-width: 0;
-  }
-  .pm-merchant-title-row {
-    display: flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .pm-merchant-title-row h2 {
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--pm-text);
-    margin: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .pm-merchant-sub {
-    font-size: 11.5px;
-    color: var(--pm-muted);
-    margin: 2px 0 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .pm-merchant-head > button,
-  .pm-merchant-shop-link {
-    border: 1px solid var(--pm-border);
-    background: var(--pm-surface);
-    color: var(--pm-text);
-    border-radius: 6px;
-    padding: 6px 10px;
-    flex-shrink: 0;
-    font-size: 11px;
-    cursor: pointer;
-  }
-  .pm-merchant-head > button {
-    border: 1px solid var(--pm-border);
-    border-radius: 6px;
-    padding: 9px;
-    flex-shrink: 0;
-    font-size: 11px;
-  }
-  .pm-merchant-actions {
-    display: flex;
-    gap: 12px;
-    margin-top: 16px;
-  }
-  .pm-merchant-actions button {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    justify-content: center;
-    gap: 7px;
-    border: 1px solid var(--pm-border);
-    border-radius: 6px;
-    min-height: 40px;
-    font-size: 12px;
-  }
   .pm-service {
     display: flex;
     gap: 12px;
@@ -377,15 +287,6 @@
     font-size: 12px;
     line-height: 1.9;
     padding: 0 0 18px 33px;
-  }
-  .pm-help {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    color: var(--pm-blue);
-    font-size: 12px;
-    min-height: 44px;
-    margin-top: 12px;
   }
   .pm-review-summary {
     display: flex;
