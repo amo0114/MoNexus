@@ -1,7 +1,7 @@
 # Handoff: clarify-pdp-seller-guidance
 
 - Spec / 契约: `openspec/changes/clarify-pdp-seller-guidance/`（proposal、design、specs/pdp-seller-guidance/spec、tasks）
-- 审查记录：无。以下是实现者的本地验证，不代替独立审查或 CI。
+- 原实施记录如下。PR 与二轮验证见文末。
 - 写入负责人：商品详情实现者，2026-12-17；交接后停止写入，待只读复核。
 - 分支 / 隔离工作区：`fix/pdp-seller-details` / `monexus-seller-impl`（独立副本）
 - Base：`develop@644a9ea60af3741355e8441433df95d5d4c91da2`。代码版本 `a5ee6ffa73d62340b45850c83a1074db24d176f6`，工作区干净；后续提交仅更新本交接与任务勾选。
@@ -56,3 +56,10 @@
 ## 下一步
 
 独立审查以 `git diff 644a9ea..HEAD` 核对产品切换、登录/换号失效、外部开通、评价空态、跟踪与焦点。获授权后按 `docs/testing-policy.md` 在创建 PR 时带 `run-e2e`，核对对应 HEAD 的 CI OK 再由 Owner 决定。
+
+## 2026-12-18 二轮接管
+
+- Codex 单写 `fix/pdp-seller-details`。Owner 本轮授权修复并推送原 PR 分支。[#489](https://github.com/amo0114/MoNexus/pull/489) 实际基线 `644a9ea`，原 head `209e1dea`（含订阅 E2E 修正）的 CI OK 与两片主 E2E 成功。首轮 Muse 已审，修复后待 Muse 在新提交复核并重查 CI。
+- 按 `docs/specs/product-detail-polish.plan.md` §1、`server/src/modules/legal/documents.ts` 退款政策及订单状态规则，补回平台 FAQ 的即时交付争议、退款与人工履约解冻说明。保留商家问答，外部及未知开通不追加这些承诺。平板章节导航和正文共用相同的 FAQ。澄清 merchant 显式 null 与字段缺失。服务端先截取至多六条再签名（`server/src/modules/products/service.ts`），维持原始六个位置，不从第七条补位。
+- 验证基于 `209e1dea` 加本提交源改动，Node 22.22.0、npm 10.9.4。退款两项与平板导航一项分别在修复前失败（exit 1）。`npm test -- src/components/catalog src/pages/ProductDetailPage src/hooks/useRecommendationTracking.test.tsx --maxWorkers=2` 39 文件 372/372（exit 0）。`npm run build`、改动文件 ESLint、`git diff --check`、`openspec validate clarify-pdp-seller-guidance --strict`（2.1.0）均 exit 0。
+- 复用移动端测试桩，独占本机 5192。`playwright test --config <临时双引擎配置> --grep 'centered order help dialog|scrollbar unlock'`（仅 mobile-island-quality.spec.ts，单 worker，Chromium 148 和 WebKit 26.4）6/6，exit 0。覆盖售后弹窗、FAQ 焦点及 768/1024px 解锁。未运行后端、真实订单、全量 E2E 或真机验收，本次仅改前端展示。

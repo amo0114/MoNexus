@@ -9,19 +9,14 @@ import type { ProductDetail as Product } from '../../../types/product'
 import type { ProductTemplateDefinition } from '../../../types/catalog'
 import { offerPeriodDetailNote } from '../../../utils/offerPeriodDisplay'
 import { formatFileSize } from '../../../utils/formatFileSize'
-import RichTextHtml from '../RichTextHtml'
-import ProductSpecSections, { titlesFromTemplate } from '../ProductSpecSections'
+import RichTextHtml, { sanitizeRichTextHtml } from '../RichTextHtml'
+import ProductSpecSections, { listVisibleSpecSections, mergeProductOfferAttributes, titlesFromTemplate } from '../ProductSpecSections'
 import ProductOfferSelector from '../ProductOfferSelector'
 import FavoriteHeartButton from '../FavoriteHeartButton'
 import { ProductShareButton } from '../ProductSharePanel'
 import { AUTOMATION_NOTE, deliveryKind, POLICY_NOTE, productAssurances, resolveDisplayFaqs, shortfallText } from './productDetailContent'
 
 const SECTION_SCROLL_MARGIN = 'scroll-mt-[calc(var(--navbar-h)+var(--safe-top)+5.25rem)]'
-
-interface TabletNavSection {
-  id: string
-  label: string
-}
 
 interface ProductDetailTabletProps {
   product: Product
@@ -55,10 +50,7 @@ interface ProductDetailTabletProps {
   fileDeliverySize?: number | null
   deliveryTemplate: NonNullable<NonNullable<Product['offers']>[number]['deliveryFields']>
 
-  navSections: TabletNavSection[]
-  showSectionNav: boolean
   highlights: string[]
-  hasIntro: boolean
 
   onBack: () => void
   onGoEarnPoints: () => void
@@ -103,10 +95,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
       favorite,
       fileDeliverySize,
       deliveryTemplate,
-      navSections,
-      showSectionNav,
       highlights,
-      hasIntro,
       onBack,
       onGoEarnPoints,
       onToggleFavorite,
@@ -118,6 +107,28 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
     const seller = publicSeller(product)
     const rating = ratingText('商品', product)
     const faq = resolveDisplayFaqs(product.details?.faq, activeOffer, seller)
+    const details = { ...EMPTY_PRODUCT_DETAILS, ...product.details, faq: faq.items }
+    const specRows = mergeProductOfferAttributes(product.attributes, activeOffer?.attributes, {
+      productOrder: template?.ui.productOrder,
+      offerOrder: template?.ui.offerOrder,
+      titles: titlesFromTemplate(template),
+      enumLabels: template?.ui.enumLabels,
+    })
+
+    const specNav = listVisibleSpecSections({
+      specRows,
+      details,
+      assurance: product.assurance,
+    })
+
+    const hasIntro = Boolean(sanitizeRichTextHtml(product.richDescription))
+    const navSections = [
+      ...(hasIntro ? [{ id: 'product-section-intro', label: '介绍' }] : []),
+      ...specNav,
+      { id: 'product-section-reviews', label: '评价' },
+    ]
+    const showSectionNav = hasIntro || specNav.length > 0
+
     const assurances = productAssurances(activeOffer, product.details?.afterSalesInstructions, seller)
     return (
       <>
@@ -389,7 +400,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
             <ProductSpecSections
               productAttributes={product.attributes}
               offerAttributes={activeOffer?.attributes}
-              details={{ ...EMPTY_PRODUCT_DETAILS, ...product.details, faq: faq.items }}
+              details={details}
               platformFaq={faq.source === 'platform'}
               assurance={product.assurance}
               productOrder={template?.ui.productOrder}

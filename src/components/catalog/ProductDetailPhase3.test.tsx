@@ -852,6 +852,7 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     // Platform rules stand in for the missing merchant FAQ and say so
     expect(screen.getByText('以下为平台交易规则')).toBeInTheDocument()
     expect(screen.getByText('兑换后在哪里查看交付内容？')).toBeInTheDocument()
+    expect(screen.getByText('兑换后可以退款吗？')).toBeInTheDocument()
     expect(screen.queryByText(/存管|担保|全额/)).toBeNull()
 
     expect(screen.queryByRole('button', { name: '联系在线客服' })).toBeNull()
@@ -901,6 +902,7 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     // A merchant FAQ is never padded with platform answers.
     expect(screen.queryByText('以下为平台交易规则')).toBeNull()
     expect(screen.queryByText('下单后积分什么时候扣？')).toBeNull()
+    expect(screen.queryByText('兑换后可以退款吗？')).toBeNull()
   })
 
   it('shows only projected shop facts inline without stale titles, demo honours or metrics', () => {
