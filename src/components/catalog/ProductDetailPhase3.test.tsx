@@ -49,6 +49,7 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div data-testid="mock-gallery">Gallery</div>}
           share={<button>Share</button>}
@@ -92,6 +93,7 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product} activeOffer={offer} selectedOfferId={offer.id}
           gallery={null} share={null} reviews={null} template={null}
           onSelectOffer={vi.fn()} onRedeem={vi.fn()} redeemLabel={split.sufficient ? '立即兑换' : '余额不足，去充值'}
@@ -117,6 +119,7 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product} activeOffer={offer} selectedOfferId={offer.id}
           gallery={null} share={null} reviews={null} template={null}
           onSelectOffer={vi.fn()} onRedeem={vi.fn()} onViewRecentOrder={onViewRecentOrder}
@@ -146,6 +149,7 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product} activeOffer={offer} selectedOfferId={offer.id}
           gallery={null} share={null} reviews={null} template={null}
           onSelectOffer={vi.fn()} onRedeem={vi.fn()} onViewRecentOrder={vi.fn()}
@@ -167,6 +171,7 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -196,6 +201,7 @@ describe('ProductDetailPhase3 - Mobile SKU Drawer and Bottom Bar', () => {
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -257,6 +263,7 @@ describe('ProductDetailPhase3 - Desktop Offers Collapse', () => {
     render(
       <MemoryRouter>
         <ProductDetailDesktop
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -287,6 +294,7 @@ describe('ProductDetailPhase3 - Desktop Offers Collapse', () => {
     render(
       <MemoryRouter>
         <ProductDetailDesktop
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -335,6 +343,7 @@ describe('ProductDetailPhase3 - Desktop Offers Collapse', () => {
     render(
       <MemoryRouter>
         <ProductDetailDesktop
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -368,6 +377,7 @@ describe('ProductDetailPhase3 - Desktop Offers Collapse', () => {
     render(
       <MemoryRouter>
         <ProductDetailDesktop
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -401,6 +411,7 @@ describe('ProductDetailPhase3 - Edge Cases & Modes', () => {
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -433,6 +444,7 @@ describe('ProductDetailPhase3 - Edge Cases & Modes', () => {
     const { container } = render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div data-testid="mock-gallery">Gallery</div>}
           share={<button type="button" data-testid="product-share-button">Share</button>}
@@ -530,6 +542,7 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -578,6 +591,7 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -630,6 +644,7 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -664,6 +679,7 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -711,6 +727,7 @@ describe('ProductDetailMobile - Horizontal Tab Switching & Touch Gestures', () =
     render(
       <MemoryRouter>
         <ProductDetailMobile
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -763,6 +780,7 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     render(
       <MemoryRouter>
         <ProductDetailDesktop
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -782,15 +800,15 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     )
 
     const merchantSection = screen.getByRole('region', { name: '商家信息' })
-    // Merchant name and badges
+    // No flat legacy merchant score or invented service title.
     expect(merchantSection).toHaveTextContent('极速互联官方自营店')
-    expect(merchantSection).toHaveTextContent('商家服务')
+    expect(merchantSection).not.toHaveTextContent(/商家服务|4\.9|88 条评价/)
 
     // Contact button
-    expect(screen.getByRole('button', { name: '联系客服' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
   })
 
-  it('renders fulfillment pipeline card, fallback FAQs and contact card when product has no custom FAQs', () => {
+  it('renders fulfillment pipeline, fallback FAQs and real help entry when product has no custom FAQs', () => {
     const product = createProductWithOffers(2)
     product.details = {
       highlights: [],
@@ -803,6 +821,7 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     render(
       <MemoryRouter>
         <ProductDetailDesktop
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -827,17 +846,17 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
 
     // Order flow follows the delivery mode (offer 0 is instant), no fake status
     expect(screen.getByText('交易流程')).toBeInTheDocument()
-    expect(screen.getByText('自动交付')).toBeInTheDocument()
+    expect(screen.getByText('交易流程').parentElement?.parentElement).toHaveTextContent('自动发货')
     expect(screen.queryByText('自动直发引擎运行中')).toBeNull()
 
     // Platform rules stand in for the missing merchant FAQ and say so
     expect(screen.getByText('以下为平台交易规则')).toBeInTheDocument()
     expect(screen.getByText('兑换后在哪里查看交付内容？')).toBeInTheDocument()
+    expect(screen.getByText('兑换后可以退款吗？')).toBeInTheDocument()
     expect(screen.queryByText(/存管|担保|全额/)).toBeNull()
 
-    // Contact card is displayed
-    expect(screen.getByText('仍有关于本商品的其他疑问？')).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '联系在线客服' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '联系在线客服' })).toBeNull()
+    expect(screen.getAllByRole('button', { name: '客服与售后指引' })).toHaveLength(1)
   })
 
   it('shows only the merchant FAQ and manual-service rules for a manual offer', () => {
@@ -853,6 +872,7 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     render(
       <MemoryRouter>
         <ProductDetailDesktop
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -872,19 +892,20 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     )
 
     const assurances = screen.getByTestId('product-assurances')
-    expect(assurances).toHaveTextContent('人工服务')
+    expect(assurances).toHaveTextContent('人工交付')
     expect(assurances).toHaveTextContent('确认收货后扣减')
     expect(assurances).not.toHaveTextContent('凭据')
 
     fireEvent.click(screen.getByRole('tab', { name: '常见问题' }))
-    expect(screen.getByText('商家接单')).toBeInTheDocument()
+    expect(screen.getByText('交易流程').parentElement?.parentElement).toHaveTextContent('商家接单')
     expect(screen.getByText('商家自己的问题')).toBeInTheDocument()
     // A merchant FAQ is never padded with platform answers.
     expect(screen.queryByText('以下为平台交易规则')).toBeNull()
     expect(screen.queryByText('下单后积分什么时候扣？')).toBeNull()
+    expect(screen.queryByText('兑换后可以退款吗？')).toBeNull()
   })
 
-  it('renders custom avatar and opens a real MerchantHoverCard with a shop link but no demo honours or metrics', () => {
+  it('shows only projected shop facts inline without stale titles, demo honours or metrics', () => {
     const product = createProductWithOffers(2)
     product.merchant = {
       id: 99,
@@ -900,6 +921,7 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     render(
       <MemoryRouter>
         <ProductDetailDesktop
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}
@@ -918,22 +940,11 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
       </MemoryRouter>
     )
 
-    // Trigger in byline displays custom title and avatar image
-    const trigger = screen.getByRole('button', { name: /星际网络旗舰店/ })
-    expect(trigger).toHaveTextContent('钻石自营旗舰店')
-    const avatarImg = trigger.querySelector('img')
-    expect(avatarImg).toHaveAttribute('src', 'https://example.com/avatar.png')
-
-    // Click trigger to open hover card dialog
-    fireEvent.click(trigger)
-    const dialog = screen.getByRole('dialog', { name: '星际网络旗舰店商家名片' })
-    expect(dialog).toBeInTheDocument()
-
-    // No fabricated honours or metrics; real cards link to the public shop.
-    expect(dialog).not.toHaveTextContent('5年老店')
-    expect(dialog).not.toHaveTextContent('8,848+')
-    expect(dialog).not.toHaveTextContent('< 2分钟')
-    expect(within(dialog).getByRole('link', { name: /进入店铺/ })).toHaveAttribute('href', '/shops/99')
+    const section = screen.getByRole('region', { name: '商家信息' })
+    expect(section).toHaveTextContent('星际网络旗舰店')
+    expect(section).not.toHaveTextContent(/钻石自营旗舰店|5年老店|8,848|2分钟|4\.95/)
+    expect(section.querySelector('img')).toBeNull()
+    expect(within(section).getByRole('link', { name: /进入店铺/ })).toHaveAttribute('href', '/shops/99')
   })
 
   it('renders smart back button and breadcrumb navigation in desktop view', () => {
@@ -941,6 +952,7 @@ describe('ProductDetail - Merchant Byline and FAQ Pipeline Hub', () => {
     render(
       <MemoryRouter>
         <ProductDetailDesktop
+          onOpenSupport={vi.fn()}
           product={product}
           gallery={<div>Gallery</div>}
           share={<button>Share</button>}

@@ -148,12 +148,60 @@ describe('ProductDetailPage related recommendations', () => {
       '/product/51', '/product/52', '/product/53', '/product/54',
     ])
     expect(links.map((link) => link.textContent)).toEqual(['推荐51', '推荐52', '推荐53', '推荐54'])
-    const sellerChips = ['同店', '平台同类', '别家店', '平台自营']
+    // The source is a shop with no category. An inconsistent sameSeller=true on
+    // a platform card must not promote it to the same shop/category.
+    expect(within(section).queryByRole('heading', { level: 3, name: /^(本店其他商品|更多平台自营商品|同分类商品)$/ })).toBeNull()
+    const sellerChips = ['同店', '平台自营', '别家店', '平台自营']
     for (const [index, id] of [51, 52, 53, 54].entries()) {
       expect(within(screen.getByTestId(`store-product-card-${id}`)).getByText(sellerChips[index])).toBeInTheDocument()
     }
     expect(within(section).getByText('81')).toBeInTheDocument() // price 30 + 51, in points
     expect(screen.queryByTestId('related-products-loading')).toBeNull()
+  })
+
+  const category = { id: 1, code: 'c', label: '卡密' }
+  const local = { id: 5, name: '当前店' }
+  const other = { id: 9, name: '另一家店' }
+
+  it.each(['mobile', 'tablet', 'desktop'] as const)('keeps one ordered, six-card tracking root for two verified groups on %s', async layout => {
+    viewport.current = layout
+    const items = [card(57, true, local), card(51, true, local), card(56, false, other), card(52, false, null),
+      card(53, false, other), card(54, false, other), card(55, false, other)]
+    mockApi(url => {
+      if (url === '/products/42') return Promise.resolve({ data: { ...product(42), category } })
+      if (url.endsWith('/recommendations')) return Promise.resolve({ data: { productId: 42, items } })
+    })
+    renderPage()
+    const root = await screen.findByTestId('related-products')
+    expect(within(root).getAllByRole('heading', { level: 3, name: /^(本店其他商品|更多平台自营商品|同分类商品)$/ }).map(node => node.textContent)).toEqual(['本店其他商品', '同分类商品'])
+    expect(Array.from(root.querySelectorAll('[data-recommendation-id]'), node => node.getAttribute('data-recommendation-id')))
+      .toEqual(['57', '51', '56', '52', '53', '54'])
+    expect(within(root).getAllByRole('link').map(link => link.getAttribute('href')))
+      .toEqual(['/product/57', '/product/51', '/product/56', '/product/52', '/product/53', '/product/54'])
+    expect(screen.getAllByTestId('related-products')).toHaveLength(1)
+    expect(recCalls()).toHaveLength(1)
+  })
+
+  it.each([
+    ['更多平台自营商品', [card(51, true, null)]],
+    ['同分类商品', [card(51, false, other)]],
+    ['顺序不符', [card(51, false, other), card(52, true, null)]],
+    ['归属不符', [card(51, true, other)]],
+    ['分类不符', [{ ...card(51, true, null), category: { ...category, id: 2 } }]],
+    ['卖家缺失', [{ ...card(51, false, other), merchant: undefined }]],
+    ['标记缺失', [{ ...card(51, true, null), recommendation: undefined }]],
+  ] as const)('shows only evidenced groups or falls back in place: %s', async (label, items) => {
+    mockApi(url => {
+      if (url === '/products/42') return Promise.resolve({ data: { ...product(42), category, merchant: null } })
+      if (url.endsWith('/recommendations')) return Promise.resolve({ data: { productId: 42, items } })
+    })
+    renderPage()
+    const root = await screen.findByTestId('related-products')
+    const expected = label.endsWith('商品') ? [label] : []
+    expect(within(root).queryAllByRole('heading', { level: 3, name: /^(本店其他商品|更多平台自营商品|同分类商品)$/ }).map(node => node.textContent)).toEqual(expected)
+    expect(within(root).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual(items.map(item => '/product/' + item.id))
+    if (!expected.length) expect(within(root).getByRole('heading', { name: '相关推荐' })).not.toHaveClass('sr-only')
+    if (label === '归属不符') expect(root).not.toHaveTextContent('同店')
   })
 
   it.each([
@@ -284,21 +332,60 @@ describe('ProductDetailPage merchant shop entry', () => {
 
     const testId = { mobile: 'mobile-shop-link', tablet: 'tablet-shop-link', desktop: 'desktop-shop-link' }[layout]
     expect(screen.getByTestId(testId)).toHaveAttribute('href', '/shops/5')
-    if (layout === 'desktop') {
-      fireEvent.click(screen.getByRole('button', { name: /当前店/ }))
-      const card = screen.getByRole('dialog', { name: '当前店商家名片' })
-      expect(within(card).getByRole('link', { name: /进入店铺/ })).toHaveAttribute('href', '/shops/5')
-      expect(card.textContent).not.toMatch(/4\.9|1,?280|实名认证|平均响应/)
-    }
-    if (layout === 'mobile') {
-      const section = screen.getByRole('region', { name: '商家信息' })
-      expect(section.textContent).toContain('商家服务')
-      // Product rating/sales are not merchant facts and are no longer shown here.
-      expect(section.textContent).not.toContain('商品评分')
-      expect(section.textContent).not.toMatch(/4\.9|1,?280|平台认证|官方认证/)
-      expect(section.querySelector('[title="在线"]')).toBeNull()
-    }
-    expect(new Set(shopLinks())).toEqual(new Set(['/shops/5']))
+    const section = screen.getByRole('region', { name: '商家信息' })
+    expect(within(section).getByRole('link', { name: '进入店铺：当前店' })).toHaveAttribute('href', '/shops/5')
+    expect(section.textContent).not.toMatch(/店铺评分|商品评分|暂无店铺评价|4\.9|1,?280|实名认证|平台认证|官方认证|平均响应/)
+    expect(section.querySelector('[title="在线"]')).toBeNull()
+    expect(shopLinks()).toEqual(['/shops/5'])
+  })
+
+  it.each(['mobile', 'tablet', 'desktop'] as const)('separates seller and product ratings before offers on %s', async layout => {
+    viewport.current = layout
+    const merchant = { id: 5, name: '超长店名'.repeat(12), reputation: { ratingAvg: 4.8, ratingCount: 56, positiveRate: 0.9 } }
+    mockApi(url => noRecommendations(url)
+      ?? (url === '/products/42' ? Promise.resolve({ data: { ...product(42), merchant, ratingAvg: 4.6, ratingCount: 12 } }) : undefined))
+    renderPage()
+    const section = await screen.findByRole('region', { name: '商家信息' })
+    expect(section).toHaveTextContent('店铺评分 4.8（56 条评价）')
+    expect(screen.getByTestId('rating-summary')).toHaveTextContent(layout === 'mobile' ? '商品评分 4.6 (12 条评价)' : '商品评分 4.6（12 条评价）')
+    expect(section.compareDocumentPosition(screen.getByTestId('sku-option-421')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(shopLinks()).toEqual(['/shops/5'])
+  })
+
+  it.each(['mobile', 'tablet', 'desktop'] as const)('updates delivery and help for the currently selected offer on %s', async layout => {
+    viewport.current = layout
+    const data = product(42)
+    const offers = [data.offers[0], { ...data.offers[1], provisionsExternal: 'faka_bridge' }]
+    mockApi(url => noRecommendations(url)
+      ?? (url === '/products/42' ? Promise.resolve({ data: { ...data, offers } }) : undefined))
+    renderPage()
+    const assurances = await screen.findByTestId('product-assurances')
+    expect(assurances).toHaveTextContent('商家接单')
+    fireEvent.click(screen.getByTestId('sku-option-421'))
+    expect(assurances).toHaveTextContent('外部服务开通')
+    expect(assurances).not.toHaveTextContent('商家接单')
+    fireEvent.click(screen.getAllByRole('button', { name: '客服与售后指引' })[0])
+    const dialog = await screen.findByRole('dialog', { name: '客服与售后指引' })
+    expect(dialog).toHaveTextContent('外部服务开通')
+    expect(dialog).not.toHaveTextContent(/faka_bridge|人工|商家接单|即时|认证/)
+    expect(within(dialog).getByRole('link', { name: '登录后查看订单' })).toHaveAttribute('href', '/orders')
+    fireEvent.click(within(dialog).getByRole('button', { name: '关闭窗口' }))
+    fireEvent.click(screen.getByTestId('sku-option-420'))
+    expect(assurances).toHaveTextContent('商家接单')
+    expect(assurances).not.toHaveTextContent('外部服务开通')
+    expect(apiGet.mock.calls.some(([url]) => String(url).includes('/orders'))).toBe(false)
+    expect(recCalls()).toHaveLength(1)
+  })
+
+  it.each(['mobile', 'tablet', 'desktop'] as const)('does not promote an unknown or inconsistent merchant to platform on %s', async layout => {
+    viewport.current = layout
+    mockApi(url => noRecommendations(url)
+      ?? (url === '/products/42' ? Promise.resolve({ data: { ...product(42), merchandising: { platformOwned: true } } }) : undefined))
+    renderPage()
+    expect(await screen.findByTestId('product-gallery')).toBeInTheDocument()
+    expect(shopLinks()).toEqual([])
+    expect(screen.queryByText('平台自营')).toBeNull()
+    expect(screen.getByTestId('product-assurances')).toHaveTextContent('订单受理')
   })
 
   it.each(['mobile', 'tablet', 'desktop'] as const)('offers no shop link for platform products on %s', async (layout) => {
@@ -308,6 +395,6 @@ describe('ProductDetailPage merchant shop entry', () => {
     renderPage()
     expect(await screen.findByTestId('product-gallery')).toBeInTheDocument()
     expect(shopLinks()).toEqual([])
-    if (layout === 'mobile') expect(screen.getByRole('region', { name: '商家信息' }).textContent).toContain('平台自营')
+    expect(screen.getByRole('region', { name: '商家信息' }).textContent).toContain('平台自营')
   })
 })

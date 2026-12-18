@@ -33,6 +33,7 @@ const orders: UserOrderListItem[] = [
 const baseProps = {
   orders,
   listsLoading: false,
+  showMoreLink: false,
   loadingOrderId: null as number | null,
   onOpenOrderDetail: () => {},
 }
@@ -53,6 +54,7 @@ describe('ProfileOrdersPanel', () => {
           {mounted && (
             <ProfileOrdersPanel
               {...baseProps}
+              orders={filter === 'delivered' ? [orders[0]] : orders}
               orderFilter={filter}
               onOrderFilterChange={(next) => {
                 onOrderFilterChange(next)
@@ -73,17 +75,38 @@ describe('ProfileOrdersPanel', () => {
     expect(screen.getByText('已交付商品')).toBeInTheDocument()
     expect(screen.getByText('待履约商品')).toBeInTheDocument()
 
-    fireEvent.click(screen.getByRole('button', { name: '已交付 (1)' }))
-    expect(onOrderFilterChange).toHaveBeenCalledWith('completed')
+    fireEvent.click(screen.getByRole('button', { name: '已交付' }))
+    expect(onOrderFilterChange).toHaveBeenCalledWith('delivered')
     expect(screen.getByText('已交付商品')).toBeInTheDocument()
     expect(screen.queryByText('待履约商品')).not.toBeInTheDocument()
 
-    // 卸载再挂载后筛选值仍由父层提供，列表保持过滤结果。
+    // 卸载再挂载后筛选值仍由父层提供，面板显示该筛选收到的预览。
     fireEvent.click(screen.getByRole('button', { name: '切换标签' }))
     expect(screen.queryByTestId('profile-orders-entry')).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '切换标签' }))
     expect(screen.getByText('已交付商品')).toBeInTheDocument()
     expect(screen.queryByText('待履约商品')).not.toBeInTheDocument()
+  })
+
+  it('keeps the same accessible filter row while a server preview loads', () => {
+    const onOrderFilterChange = vi.fn()
+    render(
+      <MemoryRouter>
+        <ProfileOrdersPanel
+          {...baseProps}
+          orders={[]}
+          listsLoading
+          orderFilter="active"
+          onOrderFilterChange={onOrderFilterChange}
+        />
+      </MemoryRouter>
+    )
+    expect(screen.getByRole('group', { name: '订单状态筛选' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '进行中' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByRole('status', { name: '加载中' }).children).toHaveLength(5)
+    expect(screen.queryByText('暂无此状态的订单')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: '已交付' }))
+    expect(onOrderFilterChange).toHaveBeenCalledWith('delivered')
   })
 
   it('routes each order to the detail callback and disables the row being loaded', () => {

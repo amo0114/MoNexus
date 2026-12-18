@@ -4,7 +4,8 @@ export interface TierProgressMetrics {
   currentThreshold: number
   nextThreshold: number | null
   progressPct: number
-  roundedPct: number
+  progressLabel: string
+  spokenProgress: string
   isMaxTier: boolean
 }
 
@@ -19,7 +20,8 @@ export function computeTierProgress(tierData: TierResponse | null): TierProgress
       currentThreshold: 0,
       nextThreshold: null,
       progressPct: 0,
-      roundedPct: 0,
+      progressLabel: '0%',
+      spokenProgress: '0%',
       isMaxTier: false,
     }
   }
@@ -41,17 +43,20 @@ export function computeTierProgress(tierData: TierResponse | null): TierProgress
   if (!isMaxTier && nextThreshold !== null) {
     const span = nextThreshold - currentThreshold
     if (span > 0) {
-      progressPct = Math.max(0, Math.min(100, ((lifetimeEarnedPoints - currentThreshold) / span) * 100))
+      progressPct = Math.max(0, Math.min(100, (lifetimeEarnedPoints - currentThreshold) * 100 / span))
     } else {
       progressPct = 0
     }
   }
 
+  // Scale before division so an exact integer such as 29% never floors to 28%.
+  const progressLabel = progressPct > 0 && progressPct < 1 ? '<1%' : Math.floor(progressPct) + '%'
   return {
     currentThreshold,
     nextThreshold,
     progressPct,
-    roundedPct: Math.round(progressPct),
+    progressLabel,
+    spokenProgress: progressLabel === '<1%' ? '不足 1%' : progressLabel,
     isMaxTier,
   }
 }

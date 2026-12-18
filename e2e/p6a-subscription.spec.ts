@@ -1,4 +1,4 @@
-import { expect, test, type APIRequestContext } from '@playwright/test'
+import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
 import { API_BASE, SEED_ACCOUNTS, loginAs, publishMerchantProduct } from './helpers'
 
 /**
@@ -20,6 +20,21 @@ async function tokenOf(request: APIRequestContext, account: { email: string; pas
   const login = await request.post(`${API_BASE}/api/auth/login`, { data: account })
   expect(login.ok(), await login.text()).toBeTruthy()
   return (await login.json()).accessToken as string
+}
+
+async function confirmOrder(page: Page, productId: number, renewalOfOrderId?: number): Promise<number> {
+  const [response] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === '/api/orders' && r.request().method() === 'POST'),
+    page.getByRole('button', { name: '确认支付', exact: true }).click(),
+  ])
+  expect(response.status()).toBe(201)
+  const submitted = response.request().postDataJSON() as { productId: number; renewalOfOrderId?: number }
+  expect(submitted.productId).toBe(productId)
+  expect(submitted.renewalOfOrderId).toBe(renewalOfOrderId)
+
+  const result = (await response.json()) as { orderId: number }
+  expect(Number.isSafeInteger(result.orderId) && result.orderId > 0).toBe(true)
+  return result.orderId
 }
 
 test.describe.serial('P6a subscription', () => {
@@ -62,30 +77,27 @@ test.describe.serial('P6a subscription', () => {
 
     await page.getByRole('button', { name: '立即兑换' }).click()
     await expect(page.getByTestId('preview-validity-days')).toContainText(`有效期 ${VALIDITY_DAYS} 天`, { timeout: 10_000 })
-    await page.getByRole('button', { name: '确认支付' }).click()
-    await expect(page.getByText('兑换成功').first()).toBeVisible({ timeout: 10_000 })
+    // 商品说明也包含「兑换成功」，不能拿页面文案作为交易已提交的信号。
+    const success = page.getByRole('dialog', { name: '兑换成功', exact: true })
+    await expect(success).toHaveCount(0)
+    state.orderId = await confirmOrder(page, state.productId)
+    await expect(success).toBeVisible({ timeout: 10_000 })
 
-    // API 拿到订单与到期时刻，供顺延断言。
+    // 用本次真实创建响应的 ID 查原单，不从最近订单列表猜。
     const buyerToken = await tokenOf(request, SEED_ACCOUNTS.user)
-    const orders = await request.get(`${API_BASE}/api/orders`, {
-      headers: { Authorization: `Bearer ${buyerToken}` },
-    })
-    const order = ((await orders.json()) as { id: number; product?: { id: number } }[])
-      .find(o => o.product?.id === state.productId)!
-    state.orderId = order.id
     const detail = await request.get(`${API_BASE}/api/orders/${state.orderId}`, {
       headers: { Authorization: `Bearer ${buyerToken}` },
     })
+    expect(detail.status()).toBe(200)
     const delivery = (await detail.json()).delivery as { expiresAt: string; expired: boolean }
     expect(delivery.expired).toBe(false)
+    expect(Date.parse(delivery.expiresAt)).toBeGreaterThan(0)
     state.expiresAt = delivery.expiresAt
 
     // 订单详情：有效期行 + 续费按钮。
     await page.goto('/profile')
-    const orderCard = page
-      .locator('[data-testid^="profile-order-card-"]')
-      .filter({ has: page.getByRole('heading', { name: PRODUCT_NAME }) })
-      .first()
+    const orderCard = page.getByTestId(`profile-order-card-${state.orderId}`)
+    await expect(orderCard.getByRole('heading', { name: PRODUCT_NAME, exact: true })).toBeVisible()
     await orderCard.getByRole('button', { name: '查看发货内容' }).click()
     await expect(page.getByText('订阅有效期至')).toBeVisible({ timeout: 10_000 })
     await expect(page.getByTestId('order-renew-button')).toBeVisible()
@@ -95,17 +107,16 @@ test.describe.serial('P6a subscription', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await loginAs(page, SEED_ACCOUNTS.user)
     await page.goto('/profile')
-    const orderCard = page
-      .locator('[data-testid^="profile-order-card-"]')
-      .filter({ has: page.getByRole('heading', { name: PRODUCT_NAME }) })
-      .first()
+    const orderCard = page.getByTestId(`profile-order-card-${state.orderId}`)
+    await expect(orderCard.getByRole('heading', { name: PRODUCT_NAME, exact: true })).toBeVisible()
     await orderCard.getByRole('button', { name: '查看发货内容' }).click()
 
     await page.getByTestId('order-renew-button').click()
     await expect(page.getByTestId('preview-validity-days')).toContainText(`有效期 ${VALIDITY_DAYS} 天`, { timeout: 10_000 })
     // 续费结算前明示当前到期（P6a + 续费反馈）
     await expect(page.getByTestId('renew-current-expiry')).toBeVisible({ timeout: 10_000 })
-    await page.getByRole('button', { name: '确认支付' }).click()
+    const renewalId = await confirmOrder(page, state.productId, state.orderId)
+    expect(renewalId).not.toBe(state.orderId)
     // Mobile confirmation closes before the accepted order becomes actionable.
     await expect(page.getByTestId('order-success-island')).toBeVisible({ timeout: 10_000 })
     await expect(page.getByText('续费订单已交付', { exact: true })).toBeVisible()
@@ -113,20 +124,14 @@ test.describe.serial('P6a subscription', () => {
 
     // 顺延断言：新单 renewalOfOrderId 指向原单，expiresAt = 原到期 + 30 天。
     const buyerToken = await tokenOf(request, SEED_ACCOUNTS.user)
-    const orders = await request.get(`${API_BASE}/api/orders`, {
-      headers: { Authorization: `Bearer ${buyerToken}` },
-    })
-    const renewal = ((await orders.json()) as { id: number; product?: { id: number } }[])
-      .filter(o => o.product?.id === state.productId)
-      .sort((a, b) => b.id - a.id)[0]
-    expect(renewal.id).not.toBe(state.orderId)
     await page.getByTestId('order-success-island').click()
-    await expect(page).toHaveURL(new RegExp(`/orders\\?focus=${renewal.id}$`))
+    await expect(page).toHaveURL(new RegExp(`/orders\\?focus=${renewalId}$`))
     await expect(page.getByTestId('order-detail-status')).toHaveAttribute('data-order-status', 'delivered')
 
-    const detail = await request.get(`${API_BASE}/api/orders/${renewal.id}`, {
+    const detail = await request.get(`${API_BASE}/api/orders/${renewalId}`, {
       headers: { Authorization: `Bearer ${buyerToken}` },
     })
+    expect(detail.status()).toBe(200)
     const body = (await detail.json()) as { renewalOfOrderId: number; delivery: { expiresAt: string } }
     expect(body.renewalOfOrderId).toBe(state.orderId)
     expect(new Date(body.delivery.expiresAt).getTime()).toBe(
