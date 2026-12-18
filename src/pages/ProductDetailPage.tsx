@@ -39,7 +39,6 @@ import {
   type ProductReviewSummary,
 } from '../domain/reviews'
 import { useIsMobileViewport, useIsDesktopViewport } from '../hooks/useMediaQuery'
-import RichTextHtml, { sanitizeRichTextHtml } from '../components/catalog/RichTextHtml'
 import ProductDetailGallery from '../components/catalog/productDetail/ProductDetailGallery'
 import ProductReviewList, { type ReviewReportRequest } from '../components/catalog/productDetail/ProductReviewList'
 import ProductReviewSummaryCard, {
@@ -49,11 +48,6 @@ import ProductReviewSummaryCard, {
 } from '../components/catalog/productDetail/ProductReviewSummaryCard'
 import ReportReviewDialog from '../components/reviews/ReportReviewDialog'
 import ProductSharePanel, { ProductShareButton } from '../components/catalog/ProductSharePanel'
-import ProductSpecSections, {
-  listVisibleSpecSections,
-  mergeProductOfferAttributes,
-  titlesFromTemplate,
-} from '../components/catalog/ProductSpecSections'
 import { isOfferSoldOut } from '../components/catalog/ProductOfferSelector'
 import { readAvailabilityStatus } from '../utils/publicAvailability'
 import type { Offer } from '../types/merchant'
@@ -568,27 +562,6 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
 
   const highlights = (product.details?.highlights ?? []).filter((item) => item.trim().length > 0).slice(0, 4)
 
-  const specRows = mergeProductOfferAttributes(product.attributes, activeOffer?.attributes, {
-    productOrder: template?.ui.productOrder,
-    offerOrder: template?.ui.offerOrder,
-    titles: titlesFromTemplate(template),
-    enumLabels: template?.ui.enumLabels,
-  })
-
-  const specNav = listVisibleSpecSections({
-    specRows,
-    details: product.details,
-    assurance: product.assurance,
-  })
-
-  const hasIntro = Boolean(sanitizeRichTextHtml(product.richDescription))
-  const navSections = [
-    ...(hasIntro ? [{ id: 'product-section-intro', label: '介绍' }] : []),
-    ...specNav,
-    { id: 'product-section-reviews', label: '评价' },
-  ]
-  const showSectionNav = hasIntro || specNav.length > 0
-
   const gallery = (
     <ProductDetailGallery
       productId={product.id}
@@ -752,10 +725,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
           favorite={favorite}
           fileDeliverySize={fileDeliverySize}
           deliveryTemplate={deliveryTemplate}
-          navSections={navSections}
-          showSectionNav={showSectionNav}
           highlights={highlights}
-          hasIntro={hasIntro}
           onBack={() => navigate(-1)}
           onGoEarnPoints={() => navigate('/')}
           onToggleFavorite={toggleFavorite}
