@@ -142,6 +142,20 @@ describe('UserAvatarHoverCard', () => {
     vi.useRealTimers()
   })
 
+  it.each([
+    [1024, '不足 1%'],
+    [2160, '29%'],
+    [4999, '99%'],
+  ] as const)('announces the same tier progress as the profile at %i points', async (points, label) => {
+    apiGet.mockImplementation(async url => ({ data: url === '/points/tier' ? mockTier('silver', points) : [] }))
+    renderCard()
+    await flushMicrotasks()
+    fireEvent.focus(screen.getByTestId('navbar-avatar-trigger'))
+    const bar = screen.getByRole('progressbar', { name: '会员等级成长进度' })
+    expect(bar).toHaveAttribute('aria-valuetext', label + ' 成长进度')
+    expect(bar).toHaveAttribute('aria-valuenow', String((points - 1000) / 40))
+  })
+
   it('keeps navbar trigger stationary, preserves sole 个人中心 button contract, and navigates on mouse click while open', async () => {
     renderCard()
     await flushMicrotasks()
@@ -273,7 +287,7 @@ describe('UserAvatarHoverCard', () => {
 
     // Silver tier at threshold 1000 (next 5000) matches ExperienceProgressBar: 0%
     const expectedProgress = computeTierProgress(mockTier('silver', 1000))
-    expect(expectedProgress.roundedPct).toBe(0)
+    expect(expectedProgress.progressPct).toBe(0)
     const progressbar = screen.getByRole('progressbar', { name: '会员等级成长进度' })
     expect(progressbar).toHaveAttribute('aria-valuenow', '0')
     expect(progressbar).toHaveAttribute('aria-valuemin', '0')

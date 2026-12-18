@@ -1,7 +1,7 @@
 # Handoff: profile-order-preview
 
 - 契约：[profile-order-preview.contract.md](profile-order-preview.contract.md)
-- 写入负责人：OpenAI Dot（2026-12-17）。从 `develop@644a9ea` 的阶段一 `4267a5d` 同分支继续；本文件所在提交为第二阶段；尚无独立审查及 CI。
+- 原实施：OpenAI Dot（2026-12-17）。PR [#487](https://github.com/amo0114/MoNexus/pull/487) 基于 `develop@644a9ea`，阶段一 `03590c3`，阶段二 `eb3262a`。下文“实测”为原实施记录。
 - 隔离：仅本地构建、合成账户/订单；浏览器只连本地 SPA，GET 由 fixture 提供。无生产数据、业务写操作、后端接口改动、缓存、PWA 或工作流变更。
 
 ## 行为和审查重点
@@ -22,4 +22,11 @@
 | Playwright WebKit 26.4（390/1280px，Linux WPE） | 同上登录流程与几何断言通过。它不是 iPhone/系统 Safari 真机。 |
 | `git diff --check` / 独立干净工作树补丁检查 | 源变更空白检查；交付仅阶段二及阶段一+二两个版本。 |
 
-未实测 iPhone 真机、线上实际订单、CI 或独立评审；不以 fixture 代替生产性能数据。回滚第二阶段的提交即可恢复原筛选与请求逻辑，保留阶段一布局。无数据库迁移。
+原实施未实测 iPhone 真机、线上实际订单、CI 或独立评审；不以 fixture 代替生产性能数据。回滚第二阶段的提交即可恢复原筛选与请求逻辑，保留阶段一布局。无数据库迁移。
+
+## 2026-12-18 二轮接管
+
+- Codex 在 `fix/profile-stable-loading-slots` 单写。Owner 本轮授权修复并推送原 PR 分支。首轮 Muse 已审，GitHub API 核实 `eb3262a` 的 CI OK 成功。新提交须由 Muse 复核并重查 CI。
+- 统一经验条与头像卡的本阶百分比和读屏文案，订单预览使用五行弹性骨架并接近空态高度。保留原首屏最小高度，短内容会有留白。按 `openspec/specs/web-route-loading/spec.md` 补具名签到与足迹加载状态，详情更新后刷新保留同筛选快照，失败可重试。切换筛选或会话仍隔离。
+- Node 22.22.0、npm 10.9.4，无数据库或外部业务接口。验证对象为 `eb3262a` 加本提交源改动。`npm test -- src/components/UserAvatarHoverCard.test.tsx src/components/profile/ExperienceProgressBar.test.tsx src/components/profile/ProfileOrdersPanel.test.tsx src/pages/ProfilePage.logout.test.tsx src/components/checkin/CheckinCard.test.tsx src/components/ui/RouteFallback.test.tsx --maxWorkers=2` 修前新增用例 4 失败（exit 1），修后含足迹重试共 117/117（exit 0）。`npm run build` 和 `git diff --check` 均 exit 0。改动文件 ESLint exit 0，热图原有依赖警告一处。
+- 未运行全量 E2E 或真机验收。本轮未改后端及交易。复核重点为同筛选刷新失败、切账号、临界经验值与空态。
