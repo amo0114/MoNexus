@@ -1,0 +1,25 @@
+/* Shared by the Profile route placeholder and the hydrated page. Minima keep
+   * late reads from moving the following controls; unusually tall real content
+   * can still grow (no clipping, fixed viewport, or scroll trap). */
+.profile-hero-stable {
+  min-block-size: clamp(33.5rem, calc(46.5rem - 52vw), 36.25rem);
+}
+
+.profile-checkin-stable {
+  min-block-size: clamp(48rem, calc(87rem - 160vw), 55rem);
+}
+
+.profile-heatmap-stable {
+  min-block-size: clamp(16.75rem, calc(22rem - 21vw), 18rem);
+}
+
+@media (min-width: 640px) {
+  .profile-hero-stable { min-block-size: 24.75rem; }
+  .profile-checkin-stable { min-block-size: 42rem; }
+  .profile-heatmap-stable { min-block-size: 16.5rem; }
+}
+
+@media (min-width: 1024px) {
+  .profile-hero-stable { min-block-size: 15rem; }
+  .profile-checkin-stable { min-block-size: 42rem; }
+}

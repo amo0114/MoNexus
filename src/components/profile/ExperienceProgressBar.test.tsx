@@ -71,6 +71,29 @@ describe('ExperienceProgressBar', () => {
     expect(screen.getByText('(30%)')).toBeInTheDocument()
   })
 
+  it('reserves a compact placeholder without inventing a progress number', () => {
+    render(<ExperienceProgressBar tierData={null} variant="compact" placeholder="loading" />)
+    expect(screen.getByTestId('profile-experience-placeholder')).toBeInTheDocument()
+    expect(screen.queryByRole('progressbar')).toBeNull()
+  })
+
+  it('distinguishes a true 0% from positive progress below 1% in the current tier', () => {
+    const silver: TierResponse = {
+      ...mockBronzeTier, tier: 'silver', lifetimeEarnedPoints: 500, nextTier: 'gold',
+      nextTierLabel: '金卡', pointsToNextTier: 1500,
+    }
+    const { rerender } = render(<ExperienceProgressBar tierData={silver} />)
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuetext', '0% 成长进度')
+    rerender(<ExperienceProgressBar tierData={{ ...silver, lifetimeEarnedPoints: 509, pointsToNextTier: 1491 }} />)
+    expect(screen.getByText('(<1%)')).toBeInTheDocument()
+    expect(screen.getByRole('progressbar')).toHaveAttribute('aria-valuetext', '不足 1% 成长进度')
+    expect(screen.getByTestId('experience-progress-fill')).toHaveStyle({ minWidth: '2px' })
+    rerender(<ExperienceProgressBar tierData={{ ...silver, lifetimeEarnedPoints: 515, pointsToNextTier: 1485 }} />)
+    expect(screen.getByText('(1%)')).toBeInTheDocument()
+    rerender(<ExperienceProgressBar tierData={{ ...silver, lifetimeEarnedPoints: 1999, pointsToNextTier: 1 }} />)
+    expect(screen.getByText('(99%)')).toBeInTheDocument()
+  })
+
   it('renders null safely when tierData is missing', () => {
     const { container } = render(<ExperienceProgressBar tierData={null} />)
     expect(container.firstChild).toBeNull()

@@ -1,12 +1,14 @@
 import React from 'react'
 import type { TierResponse } from '../../api/points'
 import { computeTierProgress } from '../../lib/tierProgress'
+import { Skeleton } from '../ui/Skeleton'
 
 export interface ExperienceProgressBarProps {
   tierData: TierResponse | null
   variant?: 'compact' | 'detailed'
   className?: string
-  nextTierLabelOverride?: string | null
+  nextTierLabelOverride?: string
+  placeholder?: 'loading' | 'unavailable' | null
 }
 
 export function ExperienceProgressBar({
@@ -14,17 +16,36 @@ export function ExperienceProgressBar({
   variant = 'compact',
   className = '',
   nextTierLabelOverride,
+  placeholder,
 }: ExperienceProgressBarProps) {
-  if (!tierData) return null
+  if (!tierData) {
+    if (!placeholder || variant !== 'compact') return null
+    return (
+      <div
+        className={`w-full ${className}`}
+        data-testid="profile-experience-placeholder"
+        role="status"
+        aria-label={placeholder === 'loading' ? '正在加载经验值' : '经验信息暂不可用'}
+      >
+        <div className="min-h-[22px] flex items-center justify-between text-[11px] text-[var(--tc-muted,var(--color-text-muted))]">
+          {placeholder === 'loading' ? <Skeleton className="h-3 w-24" /> : '经验信息暂不可用'}
+        </div>
+        <div className="h-2 rounded-full border border-[var(--tc-inset-border,var(--color-border))] bg-[var(--tc-track-bg,var(--color-background))]" aria-hidden="true" />
+      </div>
+    )
+  }
 
   const { tier, lifetimeEarnedPoints, pointsToNextTier } = tierData
   const {
     currentThreshold: currentThresh,
     nextThreshold: nextThresh,
     progressPct: progress,
-    roundedPct,
+    progressLabel,
+    spokenProgress,
     isMaxTier,
   } = computeTierProgress(tierData)
+
+  const fillStyle = { width: `${progress}%`, minWidth: progress > 0 ? '2px' : undefined }
 
   let progressGradient = 'bg-gradient-to-r from-stone-500 to-stone-400 dark:from-stone-400 dark:to-stone-300'
   let accentText = 'text-[var(--color-primary)]'
@@ -59,7 +80,7 @@ export function ExperienceProgressBar({
             ) : (
               <>
                 还差 <strong className={`${highlightNumber} font-semibold`}>{pointsToNextTier?.toLocaleString()}</strong> 积分
-                <span className={`text-[11px] font-bold ${accentText} ml-1`}>({roundedPct}%)</span>
+                <span className={`text-[11px] font-bold ${accentText} ml-1`}>({progressLabel})</span>
               </>
             )}
           </span>
@@ -71,12 +92,13 @@ export function ExperienceProgressBar({
           aria-valuenow={lifetimeEarnedPoints}
           aria-valuemin={currentThresh}
           aria-valuemax={nextThresh ?? lifetimeEarnedPoints}
-          aria-valuetext={`${roundedPct}% 成长进度`}
+          aria-valuetext={`${spokenProgress} 成长进度`}
           className={`relative w-full rounded-full h-2 overflow-hidden border ${trackClasses}`}
         >
           <div
             className={`relative h-full rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${progressGradient}`}
-            style={{ width: `${progress}%` }}
+            data-testid="experience-progress-fill"
+            style={fillStyle}
           />
         </div>
 
@@ -95,7 +117,7 @@ export function ExperienceProgressBar({
   return (
     <div className={`w-full ${className}`}>
       {/* 顶部文字说明与比率 */}
-      <div className="flex items-center justify-between text-[11px] text-[var(--tc-muted,var(--color-text-muted))] mb-1.5 font-medium">
+      <div className="min-h-[22px] flex flex-wrap items-center justify-between gap-x-1.5 text-[11px] text-[var(--tc-muted,var(--color-text-muted))] font-medium">
         <div className="flex items-center gap-1">
           <span>经验值:</span>
           <span className="font-semibold text-[var(--tc-text,var(--color-text))] tracking-tight tabular-nums">
@@ -103,7 +125,7 @@ export function ExperienceProgressBar({
             {nextThresh ? <span className="text-[var(--tc-muted,var(--color-text-muted))] font-normal"> / {nextThresh.toLocaleString()}</span> : ''}
           </span>
         </div>
-        <div className="flex items-center gap-1 tabular-nums">
+        <div className="flex items-center gap-1 tabular-nums" aria-label="本阶成长进度">
           {isMaxTier ? (
             <span className={`${accentText} font-semibold`}>已满级</span>
           ) : (
@@ -111,7 +133,7 @@ export function ExperienceProgressBar({
               距下一级差 <strong className={`${highlightNumber} font-semibold`}>{pointsToNextTier?.toLocaleString()}</strong>
             </span>
           )}
-          <span className={`text-[10px] font-bold ${accentText}`}>({roundedPct}%)</span>
+          <span className={`text-[10px] font-bold whitespace-nowrap ${accentText}`}>{isMaxTier ? null : '本阶 '}<span>({progressLabel})</span></span>
         </div>
       </div>
 
@@ -121,12 +143,13 @@ export function ExperienceProgressBar({
         aria-valuenow={lifetimeEarnedPoints}
         aria-valuemin={currentThresh}
         aria-valuemax={nextThresh ?? lifetimeEarnedPoints}
-        aria-valuetext={`${roundedPct}% 成长进度`}
-        className={`relative w-full rounded-full h-1.5 overflow-hidden border ${trackClasses}`}
+        aria-valuetext={`${spokenProgress} 成长进度`}
+        className={`relative w-full rounded-full h-2 overflow-hidden border ${trackClasses}`}
       >
         <div
           className={`relative h-full rounded-full transition-[width] duration-700 ease-[cubic-bezier(0.22,1,0.36,1)] ${progressGradient}`}
-          style={{ width: `${progress}%` }}
+          data-testid="experience-progress-fill"
+          style={fillStyle}
         />
       </div>
     </div>

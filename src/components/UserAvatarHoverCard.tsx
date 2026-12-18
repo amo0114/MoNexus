@@ -882,17 +882,17 @@ export default function UserAvatarHoverCard({ user }: { user: AuthUser }) {
                       <div
                         role="progressbar"
                         aria-label="会员等级成长进度"
-                        aria-valuenow={tierProgress.roundedPct}
+                        aria-valuenow={tierProgress.progressPct}
                         aria-valuemin={0}
                         aria-valuemax={100}
-                        aria-valuetext={`${tierProgress.roundedPct}% 成长进度`}
+                        aria-valuetext={`${tierProgress.spokenProgress} 成长进度`}
                         className="h-[5px] w-full overflow-hidden rounded-full"
                         style={{ background: 'var(--ac-pass-track)' }}
                       >
                         <div
                           className="avatar-tier-fill h-full rounded-full transition-[width] duration-500"
                           data-tier={tier}
-                          style={{ width: `${tierProgress.progressPct}%` }}
+                          style={{ width: `${tierProgress.progressPct}%`, minWidth: tierProgress.progressPct > 0 ? '2px' : undefined }}
                         />
                       </div>
                       {scopedTier.failed && (

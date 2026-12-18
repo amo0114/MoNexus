@@ -1,6 +1,8 @@
 import { matchRoutes, useLocation } from 'react-router-dom'
 import { OrderCardSkeletonGrid, Skeleton } from './Skeleton'
 import { ProductDetailSkeleton } from '../catalog/ProductDetailSkeleton'
+import ProfileCheckinSkeleton from '../profile/ProfileCheckinSkeleton'
+import '../../styles/profileLoading.css'
 
 export type RouteFallbackKind = 'product' | 'storefront' | 'list' | 'workspace' | 'form' | 'page'
 
@@ -286,14 +288,36 @@ function FormShape() {
 function ProfileShape() {
   return (
     <div className="space-y-6" data-testid="profile-fallback">
-      <div className="rounded-xl border border-[var(--color-border)] p-5 flex items-center gap-4">
-        <Skeleton className="w-16 h-16 rounded-full shrink-0" />
-        <div className="flex-1 space-y-2">
-          <Skeleton className="h-5 w-40" />
-          <Skeleton className="h-3.5 w-56 max-w-full" />
+      <div className="profile-hero-stable rounded-2xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5 sm:p-7 grid grid-cols-1 lg:grid-cols-2 gap-6 lg:items-center">
+        <div className="min-w-0 space-y-3.5">
+          <div className="flex gap-4 items-center">
+            <Skeleton className="size-[68px] rounded-full shrink-0" />
+            <div className="min-w-0 grow space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <Skeleton className="h-5 w-24 max-w-full" />
+                <Skeleton className="h-5 w-16 rounded-full" />
+              </div>
+              <Skeleton className="h-3.5 w-40 max-w-full" />
+            </div>
+          </div>
+          <Skeleton className="h-2 max-w-sm rounded-full" />
+        </div>
+        <div className="min-w-0 space-y-4 border-t pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6 border-[var(--color-border)]">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Skeleton className="h-20 rounded-xl" />
+            <Skeleton className="h-24 rounded-xl" />
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Skeleton className="h-10 flex-1 rounded-xl" />
+            <Skeleton className="h-10 flex-1 rounded-xl" />
+            <Skeleton className="h-10 w-full sm:w-28 rounded-xl" />
+          </div>
         </div>
       </div>
-      <div className="flex gap-2">
+      <div className="card profile-checkin-stable">
+        <ProfileCheckinSkeleton />
+      </div>
+      <div className="flex gap-2" data-testid="profile-fallback-tabs">
         <Skeleton className="h-9 w-24 rounded-lg" />
         <Skeleton className="h-9 w-24 rounded-lg" />
         <Skeleton className="h-9 w-24 rounded-lg" />

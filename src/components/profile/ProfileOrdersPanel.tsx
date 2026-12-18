@@ -1,65 +1,59 @@
-import { useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Eye, Loader2, ShoppingBag, Store, ChevronRight } from 'lucide-react'
 import PointCoin from '../ui/PointCoin'
 import type { UserOrderListItem } from '../../types/order'
-import { TableSkeleton } from '../ui/Skeleton'
+import { Skeleton } from '../ui/Skeleton'
 import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
 import Reveal from '../ui/Reveal'
-import CoinIcon from '../ui/CoinIcon'
 import RegistryPill from '../ui/RegistryPill'
 import { formatBookingDay } from '../../utils/formatLocalDate'
 import { formatDateTime } from '../../utils/datetime'
+import { ORDER_LIST_TABS, type OrderListTab } from '../../utils/orderAttention'
 
-export type OrderFilter = 'all' | 'completed' | 'pending'
+export type OrderFilter = Extract<OrderListTab, 'all' | 'active' | 'delivered'>
+export const ORDER_PREVIEW_PAGE_SIZE = 5
+
+const ORDER_FILTERS = ORDER_LIST_TABS.filter(
+  (filter): filter is { id: OrderFilter; label: string } =>
+    filter.id === 'all' || filter.id === 'active' || filter.id === 'delivered',
+)
+const FILTER_COLORS: Record<OrderFilter, string> = {
+  all: 'bg-[var(--color-primary)] text-[var(--color-on-primary)]',
+  active: 'bg-amber-600 text-white',
+  delivered: 'bg-emerald-600 text-white',
+}
 
 /**
  * 个人中心「我的订单」面板：快速状态筛选、订单列表与查看发货内容入口。
- * 筛选值与订单选择由父层持有，以便切换 Tab 后保留。
+ * 当前筛选的服务端预览由父层持有；本组件不再筛选截断后的数组。
  */
 export default function ProfileOrdersPanel({
   orders,
   listsLoading,
+  refreshState,
   error,
   onRetry,
   orderFilter,
   onOrderFilterChange,
+  showMoreLink,
   loadingOrderId,
   onOpenOrderDetail,
 }: {
   orders: UserOrderListItem[]
   listsLoading: boolean
+  refreshState?: 'refreshing' | 'failed'
   error?: string | null
   onRetry?: () => void
   orderFilter: OrderFilter
   onOrderFilterChange: (filter: OrderFilter) => void
+  showMoreLink: boolean
   loadingOrderId: number | null
   onOpenOrderDetail: (orderId: number) => void
 }) {
   const navigate = useNavigate()
 
-  const orderCounts = useMemo(() => {
-    const completed = orders.filter(
-      (o) => o.status === 'completed' || o.status === 'delivered'
-    ).length
-    const pending = orders.filter(
-      (o) => o.status === 'paid' || o.status === 'pending' || o.status === 'in_progress'
-    ).length
-    return { all: orders.length, completed, pending }
-  }, [orders])
-
-  const filteredOrders = useMemo(() => {
-    if (orderFilter === 'completed') {
-      return orders.filter((o) => o.status === 'completed' || o.status === 'delivered')
-    }
-    if (orderFilter === 'pending') {
-      return orders.filter(
-        (o) => o.status === 'paid' || o.status === 'pending' || o.status === 'in_progress'
-      )
-    }
-    return orders
-  }, [orders, orderFilter])
+  const fullOrdersPath = orderFilter === 'all' ? '/orders' : `/orders?tab=${orderFilter}`
 
   return (
     <div className="card p-4 sm:p-6" data-testid="profile-orders-entry" id="orders">
@@ -69,7 +63,7 @@ export default function ProfileOrdersPanel({
             <ShoppingBag className="w-5 h-5 text-[var(--color-primary)]" />
             我的订单
           </h3>
-          <p className="text-xs text-[var(--color-text-muted)] mt-0.5">查看近期兑换的数字资源、卡密与履约状态</p>
+          <p className="text-xs text-[var(--color-text-muted)] mt-0.5">各状态最多显示最近 {ORDER_PREVIEW_PAGE_SIZE} 笔</p>
         </div>
         <button
           type="button"
@@ -77,59 +71,59 @@ export default function ProfileOrdersPanel({
           className="inline-flex items-center justify-start sm:justify-end min-h-10 text-xs sm:text-sm font-bold text-[var(--color-primary)] hover:underline cursor-pointer"
           data-testid="profile-orders-view-all"
         >
-          全部订单 ({orders.length}) →
+          查看全部订单 →
         </button>
       </div>
 
-      {/* 轻量快速状态筛选 Chip */}
-      {!listsLoading && orders.length > 0 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 mb-4 scrollbar-none">
+      {/* 加载、错误和空筛选都保留同一行，等待时也可以切换。 */}
+      <div
+        role="group"
+        aria-label="订单状态筛选"
+        className="min-h-8 flex items-center gap-1.5 overflow-x-auto pb-1 mb-4 scrollbar-none"
+        data-testid="profile-order-filters-slot"
+      >
+        {ORDER_FILTERS.map(({ id, label }) => (
           <button
+            key={id}
             type="button"
-            onClick={() => onOrderFilterChange('all')}
-            className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              orderFilter === 'all'
-                ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] shadow-2xs'
-                : 'bg-[var(--color-background)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] border border-[color-mix(in_srgb,var(--color-border)_60%,transparent)]'
+            aria-pressed={orderFilter === id}
+            onClick={() => onOrderFilterChange(id)}
+            className={`shrink-0 px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer border ${
+              orderFilter === id
+                ? `${FILTER_COLORS[id]} border-transparent shadow-2xs`
+                : 'bg-[var(--color-background)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] border-[color-mix(in_srgb,var(--color-border)_60%,transparent)]'
             }`}
           >
-            全部 ({orderCounts.all})
+            {label}
           </button>
-          <button
-            type="button"
-            onClick={() => onOrderFilterChange('completed')}
-            className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              orderFilter === 'completed'
-                ? 'bg-emerald-600 text-white shadow-2xs'
-                : 'bg-[var(--color-background)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] border border-[color-mix(in_srgb,var(--color-border)_60%,transparent)]'
-            }`}
-          >
-            已交付 ({orderCounts.completed})
-          </button>
-          <button
-            type="button"
-            onClick={() => onOrderFilterChange('pending')}
-            className={`px-3 py-1 rounded-lg text-xs font-semibold transition cursor-pointer ${
-              orderFilter === 'pending'
-                ? 'bg-amber-600 text-white shadow-2xs'
-                : 'bg-[var(--color-background)] text-[var(--color-text-muted)] hover:text-[var(--color-text)] border border-[color-mix(in_srgb,var(--color-border)_60%,transparent)]'
-            }`}
-          >
-            待履约 ({orderCounts.pending})
-          </button>
+        ))}
+      </div>
+
+      {refreshState === 'refreshing' && <p role="status" className="mb-2 text-xs">正在刷新订单…</p>}
+      {refreshState === 'failed' && (
+        <div role="alert" className="mb-2 flex items-center gap-2 text-xs">
+          订单刷新失败，仍显示上次结果。
+          <button type="button" className="btn-secondary btn-sm" onClick={onRetry}>重试</button>
         </div>
       )}
-
       {listsLoading ? (
-        <TableSkeleton rows={4} />
-      ) : error && orders.length === 0 ? (
+        <div role="status" aria-label="加载中" className="space-y-2">
+          {Array.from({ length: ORDER_PREVIEW_PAGE_SIZE }, (_, index) => (
+            <div key={index} className="flex items-center gap-3 rounded-xl bg-[var(--color-background)] p-3">
+              <Skeleton className="h-4 w-12 rounded-full" />
+              <Skeleton className="h-4 flex-1" />
+              <Skeleton className="h-4 w-16" />
+            </div>
+          ))}
+        </div>
+      ) : error ? (
         <ErrorState
           title="订单加载失败"
           description={error}
           onRetry={onRetry}
           testId="profile-orders-error"
         />
-      ) : orders.length === 0 ? (
+      ) : orders.length === 0 && orderFilter === 'all' ? (
         <EmptyState
           compact
           icon={ShoppingBag}
@@ -142,20 +136,20 @@ export default function ProfileOrdersPanel({
             </button>
           }
         />
-      ) : filteredOrders.length === 0 ? (
-        <div className="py-8 text-center bg-[var(--color-background)] rounded-xl border border-dashed border-[var(--color-border)]">
+      ) : orders.length === 0 ? (
+        <div className="min-h-56 flex flex-col items-center justify-center py-8 text-center bg-[var(--color-background)] rounded-xl border border-dashed border-[var(--color-border)]">
           <p className="text-xs text-[var(--color-text-muted)]">暂无此状态的订单</p>
           <button
             type="button"
             onClick={() => onOrderFilterChange('all')}
             className="mt-2 text-xs font-bold text-[var(--color-primary)] hover:underline cursor-pointer"
           >
-            查看全部订单
+            返回全部预览
           </button>
         </div>
       ) : (
         <div className="space-y-3">
-          {filteredOrders.slice(0, 5).map((order) => (
+          {orders.slice(0, ORDER_PREVIEW_PAGE_SIZE).map((order) => (
             <Reveal key={order.id}>
               <div data-testid={`profile-order-card-${order.id}`} className="bg-[var(--color-background)] rounded-xl p-4 border border-[var(--color-border)] flex flex-col sm:flex-row justify-between gap-4 shadow-2xs hover:shadow-xs transition-shadow">
                 <div className="flex-1 min-w-0">
@@ -232,10 +226,10 @@ export default function ProfileOrdersPanel({
             </Reveal>
           ))}
 
-          {orders.length > 5 && (
+          {showMoreLink && (
             <button
               type="button"
-              onClick={() => navigate('/orders')}
+              onClick={() => navigate(fullOrdersPath)}
               className="w-full p-3.5 sm:px-4 sm:py-3 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] hover:bg-[color-mix(in_srgb,var(--color-primary)_5%,transparent)] hover:border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)] transition cursor-pointer group shadow-2xs flex items-center justify-between gap-3 text-left"
               data-testid="profile-orders-more"
             >
@@ -243,12 +237,10 @@ export default function ProfileOrdersPanel({
                 <span className="w-2 h-2 rounded-full bg-[var(--color-primary)] animate-pulse shrink-0 mt-1 sm:mt-1.5" />
                 <div className="flex flex-col min-w-0">
                   <div className="text-xs sm:text-sm font-semibold text-[var(--color-text)] flex items-center gap-1">
-                    <span>还有</span>
-                    <strong className="text-[var(--color-primary)] tabular-nums">{orders.length - 5}</strong>
-                    <span>笔历史订单</span>
+                    完整订单可在订单中心查看
                   </div>
                   <div className="text-[11px] sm:text-xs text-[var(--color-text-muted)] font-normal mt-0.5 leading-snug">
-                    支持检索、售后保障与发货详情导出
+                    支持检索与订单售后
                   </div>
                 </div>
               </div>
