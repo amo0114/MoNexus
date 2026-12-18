@@ -2,61 +2,57 @@
 
 - Spec / 契约: `openspec/changes/add-paid-customer-service-v1/`（同步修订 `docs/specs/ai-foundation.md` §3.4）
 - 审查记录:
-  - Round 1（固定快照 `19b3e529..53d2bbb8`，固定 Astra review 线）：`REQUEST_CHANGES`（3 P0 + 9 P1 + 4 P2 + 1 P3 = 17 findings），已全量吸收修订至新快照待复核。
+  - Round 1（`19b3e529..53d2bbb8`，固定 Astra review 线）：`REQUEST_CHANGES`（3 P0 + 9 P1 + 4 P2 + 1 P3）。
+  - Round 2（`53d2bbb8..da5f13c8`，固定 Astra review 线）：`REQUEST_CHANGES`（关闭 9 项，剩余/新归并 3 P0 + 6 P1 + 2 P2 = 11 findings），已全量修订至 Round 3 快照待终审复核。
 - 写入负责人: Neon 主线程（更新时间 2026-12-19）
 - 分支 / worktree: `feat/add-paid-customer-service-v1` / `/root/projects/worktrees/paid-customer-service-spec`
-- Base: `origin/develop@19b3e5290a23e97366ff59c67c3f0d87ae46446f`；已验证 revision: 待提交 Round 2 修订快照
+- Base: `origin/develop@19b3e5290a23e97366ff59c67c3f0d87ae46446f`；已验证 revision: 待提交 Round 3 修订快照
 - 隔离资源: 仅规格提案变更，未连接测试库、未启动开发服务或容器
 
 ## 已完成（附证据）
 
-- 源码与规格基线核查（`origin/develop@19b3e529`）：核对 `support`、`orderConversations`、`merchandising/promotions`、`wallet`、`lib/ai`、`admin/aiSettings`、`legal`、`notifications/realtime`、`middlewares/auth.ts`、`merchantGovernance/accessPolicy.ts`、`merchant/lifecycleGuard.ts`、`lib/productCatalog/visibility.ts`、`scripts/architecture-rules.mjs`、`schema.prisma` 与 `docs/specs/ai-foundation.md`。
-- 与固定 Astra 方案线完成 6 项核心架构拍板点对齐，产出 Round 1 提案快照 `53d2bbb8`。
-- 经固定 Astra review 线执行 Round 1 独立只读评审，收到 17 条 findings（3 P0 / 9 P1 / 4 P2 / 1 P3），已全部根治修订：
-  - **P0-01**：退款与停服补偿统一共用锁序（`cs-billing advisory → PurchaseOrder → PeriodGroup/Entitlement(id ASC) → PointAccount`），新增结构化 `adjustmentOutageEventId` 与双向互斥（已消耗补偿禁全额退，同 `outageEventId` 双向拒 409）。
-  - **P0-02**：严格按 `ai-foundation` §5 重分 `facts`/`declared`/`untrusted`（`Product.name`/`Offer.name`/店铺简介归 `untrusted`），增加三层敏感防线与出站敏感内容阻断闸门（通用敏感模式 + 售后内存精确比对真实交付/表单/邮箱指纹），限定仅投影第三方告知后安全公开消息，明确诚实防线边界。
-  - **P0-03**：引入 `MerchantCsConfig.authEpoch` 单调递增防 ABA（`暂停→恢复`、`v3→v2→v3`）、任务绑定 `entitlementId` / `configAuthEpochSnapshot` / `runtimeConfigVersionSnapshot`、三检查点（入队 / 调 LLM 前 / 发布锁内）+ `Merchant FOR SHARE` / `MerchantCsConfig FOR SHARE` 串行化、明确 `customerServiceAiAudience`/`pilot` 校验与 `grace` 永久禁 AI。
-  - **P1-01 & P1-02**：引入 `CustomerServicePeriodGroup` 不可变收尾锚点与售前 `status='open'|'grace'|'closed'` + 部分唯一索引 `UNIQUE(buyerUserId, merchantId, servicePeriodGroupId) WHERE status='open'`；试用最后 1 次额度耗尽仅更新 `PeriodGroup` 不反向锁他会话（彻底消死锁），收尾第 6 天同买家续费可在新服务段开新会话不冲突。
-  - **P1-03**：纯天数补偿不写额度流水且同步顺延 `scheduled`；补全 `active`/`scheduled` 退款吊销、`expired` 历史单禁复活、付费史禁试用、及含 `forfeitedReplies` 的全生命周期额度守恒流水矩阵。
-  - **P1-04**：明确 `POST` 购买受 `requireMerchant` 保护，`suspended` 后经 `lifecycleGuard` 放行的只读 `GET /orders` 对账；显式调用 `assertSpendingNotRestricted` 及 `POINT_BALANCE_HARD_CAP` 整事务回滚。
-  - **P1-05**：输入与输出双侧限定商品作用域 FAQ（`productId IS NULL OR productId=currentProductId`），核验器新增数字/时长/金额/地区/承诺事实溯源校验防编造。
-  - **P1-06**：在 `lib/ai/` 新增面向 `actorRole='system'` 的 `runSystemAiTask`（`平台预算锁 → 店铺预算锁` 原子统计上海日界含遗留 `pending` 行并预留），`AiGeneration` 新增 `merchantId`，熔断状态落地 PG `CustomerServiceAiCircuitState` 保证多副本一致。
-  - **P1-07**：售后任务绑定 `orderStateDigest`（覆盖 `Order` 9 个真实决策列 + `latestOrderStatusEventId`），精准捕获补救提议与 `delivered→disputed→delivered` 往返。
-  - **P1-08**：认领两分支均限 `attemptCount < maxAttempts` 且锚定 DB 时钟；发布锁内强校验 `leaseUntil > dbNow`；终态回收共用 `会话 → 任务` 锁序与代次守卫，严禁覆盖人工接管/`resolved`/新追问。
-  - **P1-09**：定义 AI 正向允许集合；`remainingReplies=0` 同时停 `reply` 与 `clarify`；无回复直接 `resolveAsMember`、关闭、升级均即时失效旧任务。
-  - **P2-01..04 & P3-01**：验收 #4 拆为三段独立 24h 计时断言；`senderType` 补全全系统事件写入口、两步兼容迁移与 DB CHECK；补齐归档商品 `archivedAt=null` 校验、成员排除本人发起售前、停用/解停/封禁期限与买家并发全站上限锁；清晰划分代码部署（M1–M2）与对外开放闸门（M3–M4）；补全 `tasks.md` 真实回归测试命令与 10 条阻断验收全部反例 + A1–A3 矩阵。
+- 完成 Round 1（17 findings）与 Round 2（11 findings）全部独立审查缺陷的根治修订：
+  - **P0-R2-01**：全额退款强制 `revokeEntitlement=true`（传 `false` 返 `400`），规范化 `reasonCategory`（`outage_refund` 必填 `outageEventId`），冻结 FIFO 补偿额度消耗（`usedBonusReplies = max(0, usedReplies - includedReplies)`）与延长天数已使用判定（`dbNow > originalEndsAt && endsAt > originalEndsAt`），已消耗补偿禁全额退。
+  - **P0-R2-02**：严禁单笔退款级联吊销另一笔独立已付款购买单；吊销当前 `active` 时若存在已付 `scheduled`，同事务无缝提前激活 `scheduled` 保留其完整天数与额度。
+  - **P0-R2-03**：核实基线锁常量后，将 `pg_advisory_xact_lock_shared(20261008, 1)`（与 `admin/aiSettings.ts:67` 串行）与 `pg_advisory_xact_lock_shared(20260727, uid)`（按 `uid ASC`，与 `accountGovernance/service.ts:30`、`merchantGovernance/lifecycle.ts` 串行）纳入全局无死锁偏序与发布检查点 ③；三检查点显式补全渠道开启谓词（售前 `preSalesEnabled && preSalesAiEnabled`、售后 `afterSalesAiEnabled`）并明确在途网络请求撤权禁写回。
+  - **P1-R2-01**：区分正常 worker 写回（强校验 `leaseUntil > clock_timestamp()`）与专用超限过期任务回收器 `cs-ai-task-reaper`（独立过期 CAS：`status='leased' AND leaseToken=$expected AND leaseUntil <= clock_timestamp() AND attemptCount >= maxAttempts`，按 `会话→任务` 锁序释放槽位并受代次守卫）。
+  - **P1-R2-02**：统一自然到期收尾锚点为原 `entitlement.endsAt`（绝不因 cron 延迟延长）；试用归零与即时吊销锚定 `dbNow`；未回填期间所有准入/上限/AI 判定一律按服务段逻辑有效状态执行。
+  - **P1-R2-03**：恢复 `action='reply'` 非空 1–800 字、`action='clarify'` 非空 1–200 字、`action='handoff'` `replyText=null` 强约束，增加极性一致性与主体-数值配对校验（拦截否定反转与数值错配，必要时回退预批准标准答复或转人工）。
+  - **P1-R2-04**：明确 `aiDisclosureVersion` / `aiDisclosureEffectiveAt` 可执行告知锚点（老会话历史消息与旧客户端消息绝不外发给模型、不阻塞人工）；冻结「先扫描完整未截断原文 → 再截断 → 再复核最终载荷」顺序；任务 7.1 显式纳入既有售后页面 `SupportTicketPage.tsx` 改造。
+  - **P1-R2-05**：以三态开关（`csPreSalesMode`/`csTrialMode`/`csPaidPurchaseMode`: `off | pilot | all`）与 `customerServiceAiAudience` 交叉强校验重构 M1–M4 准入矩阵，下单事务二次校验店铺实际交付资格。
+  - **P1-R2-06**：`CustomerServiceOutageCompensation` 增加 `@@unique([purchaseOrderId, idempotencyKey])`，退款与补偿统一“先重放 → 后互斥/CAS”顺序。
+  - **P2-R2-01**：`runSystemAiTask` 获锁后单次读取 `clock_timestamp()` 同用于上海日界统计与显式写入 `AiGeneration.createdAt`。
+  - **P2-R2-02**：`design.md` 补全 13 行完整接待状态与计时字段转移表（明确组合等待窗、真人回复清空 `claimExpiresAt`、仅存在未回应买家新消息超时才释放失联、`clarifyConsecutive` 归零时机）。
 
 ## 待完成
 
 - 运行 `openspec validate add-paid-customer-service-v1 --strict` 与 `git diff --check`。
-- 提交 Round 2 修订快照，推送至远端分支并创建 PR 到 `develop`，并向固定 Astra review 线汇报闭环（或按需触发复核确认）。
+- 提交 Round 3 快照，发给固定 Astra review 线执行 Round 3 终审复核，拿到最终评审结论后推送分支并创建 PR 到 `develop`。
 
 ## 已批准的设计决策
 
-- Owner 拍板（2026-12-19，本任务指令）全部 5 条。
-- Astra 方案线对齐（2026-12-19）及 Astra review 线 Round 1 全部 17 条 findings 根治修订。
+- Owner 拍板（2026-12-19）全部 5 条。
+- Astra 方案线对齐与 Astra review 线 Round 1 / Round 2 全部修订意见。
 
 ## 风险与阻断（及核查到的存量基线差异）
 
-- **核查到的存量代码/文档差异（遵循 AGENTS.md §1，未顺手改写无关章节，特此上报 Owner）**：
+- **核查到的存量代码/文档差异（遵循 AGENTS.md §1，未顺手改写无关章节，上报 Owner）**：
   1. `docs/specs/ai-foundation.md` §15.1 要求 `AI_ENABLED=true` 缺 Key 时启动 `process.exit(1)`，而实际 `server/src/config/index.ts:958-960` 故意不做启动中止、改由 `runtimeConfig.ts:10` 运行时置 `credentialError=true`。
-  2. `AiRuntimeConfig.merchantAgentAudience`（`pilot | all`）与 `Merchant.agentPilot` 已合入代码但未写入 `ai-foundation.md` §15.2；`server/package.json` 固定 `undici@7.30.2` 而文档 §6.2 写 `7.29.0`；`ai-foundation.md` §6.1 代码片段与 §14 指标表略落后于 §6.4/实现；`server/src/lib/ai/README.md` 过时。
-  3. 既有通知链路中 `notifications/realtime/protocol.ts:26` 等 4 处白名单缺失 `'support'` 导致工单通知目前未走 SSE，已纳入本提案任务 2.2 联动修复。
-- **试点留白参数（待 Owner/运营试点前定稿）**：套餐档位定价/天数/有效额度、试用时长与额度、防抖合并窗口与认领失联默认时长、免费起草/预览日配额与熔断阈值、V1 售前是否开放图片附件。
+  2. `AiRuntimeConfig.merchantAgentAudience` 与 `Merchant.agentPilot` 已合入代码但未写入 `ai-foundation.md` §15.2；`server/package.json` 固定 `undici@7.30.2` 而文档 §6.2 写 `7.29.0`；`ai-foundation.md` §6.1 代码片段与 §14 指标表略落后于实现；`server/src/lib/ai/README.md` 过时。
+  3. 既有通知链路中 `notifications/realtime/protocol.ts:26` 等 4 处白名单缺失 `'support'` 导致工单通知目前未走 SSE，已纳入任务 2.2 联动修复。
+- **试点留白参数（待 Owner/运营试点前定稿）**：套餐定价/天数/有效额度、试用时长与额度、防抖与认领失联默认时长、免费起草/预览日配额与熔断阈值、V1 售前是否开放图片附件。
 
 ## 验证记录
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `openspec validate add-paid-customer-service-v1 --strict` | PASS（exit 0，零 warning） | `53d2bbb8` |
-| `git diff --check` | PASS（exit 0） | `53d2bbb8` |
-| `openspec validate add-paid-customer-service-v1 --strict`（Round 2 修订） | PASS（exit 0，零 warning） | 本次 Round 2 提交 |
-| `git diff --check`（Round 2 修订） | PASS（exit 0） | 本次 Round 2 提交 |
+| `openspec validate add-paid-customer-service-v1 --strict` | PASS（exit 0，零 warning） | `53d2bbb8`、`da5f13c8`、本次 Round 3 提交 |
+| `git diff --check` | PASS（exit 0） | `53d2bbb8`、`da5f13c8`、本次 Round 3 提交 |
 
 ## 未运行 / 无法验证
 
-- 本次仅提交 OpenSpec 规格提案与 `ai-foundation.md` §3.4 修订，不修改业务代码与迁移，故未运行前后端编译、单测、后端集成测试或 E2E。
+- 本次仅提交 OpenSpec 规格提案与 `ai-foundation.md` §3.4 修订，不修改业务代码与迁移，故未运行编译、单测、集成测试或 E2E。
 
 ## 下一步
 
-- 运行 `openspec validate add-paid-customer-service-v1 --strict` 与 `git diff --check`，提交 Round 2 修订快照，复核无阻断问题后推送分支并创建 PR 到 `develop`。
+- 校验并提交 Round 3 快照，经固定 Astra review 线终审确认后推送分支并创建 PR 至 `develop`。

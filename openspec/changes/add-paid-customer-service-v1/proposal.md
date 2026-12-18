@@ -69,8 +69,8 @@ MoNexus 目前仅提供买家与商家围绕**已下单订单**的纯人工售�
 - **资金与交易**：触及。套餐价格、有效回复额度、退款/补偿金额均只用整数；主动购买先显式校验 `assertSpendingNotRestricted` 再仅扣 `general` 通用积分桶；购买校验 `expectedPricePoints` / `expectedPlanVersion`（防静默扣款）；扣款与权益开通同事务；退款与停服补偿共用锁且双向互斥；AI 实质消息发布与额度扣减同事务；覆盖重复、余额不足、消费受限、硬上限回滚、结果未知、退款与补偿全分支。
 - **幂等**：触及。购买、免费试用领取、一次性退款调整、停服补偿、售前建单与发言强制 `Idempotency-Key` + payload hash 校验；AI 补位任务与公开消息、额度流水通过触发消息唯一键、`leaseToken + leaseUntil` 与独立 `aiTaskId` 唯一约束防重投。
 - **授权（所有权 404）**：触及。非本人售前/售后会话、非本店成员访问本店会话/配置/购买单统一返回 404；商家侧售前排除成员本人作为买家发起的会话；售前发问无条件强制已验证邮箱；商家停用与店主封禁每次请求及 AI 三检查点实时核验。
-- **锁序**：触及。严格单调偏序：`Order (1)` → `Merchant (2)` → `SupportTicket/PreSalesConversation (3)` → `cs-billing advisory / PurchaseOrder / MerchantCsConfig (4)` → `CustomerServicePeriodGroup / CustomerServiceEntitlement (id ASC, 5)` → `PointAccount (6)` → `CustomerServiceAiTask (7)`；模型调用绝不持锁；试用最后 1 次额度耗尽仅更新服务段锚点、绝不反向锁其他存量会话行。
-- **并发与后台任务**：触及。AI 补位使用持久化任务表 + 行级租约（`leaseToken` / 锁内 `leaseUntil > dbNow`）认领，终态写回共用会话在先、任务在后锁序与代次守卫；周期任务全部经 `defineLeasedCron`（`CronLease`），严禁裸 `setInterval`，并配套指标、告警与人工干预出口。
+- **锁序**：触及。严格单调偏序：`Buyer PreSales Advisory (0)` → `Order (1)` → `平台 AI 配置锁 20261008 (2)` → `账号治理锁 20260727, uid ASC (3)` → `Merchant (4)` → `SupportTicket/PreSalesConversation (5)` → `cs-billing advisory / PurchaseOrder / MerchantCsConfig (6)` → `PeriodGroup / Entitlement (id ASC, 7)` → `PointAccount (7.5)` → `CustomerServiceAiTask (8)`；模型调用绝不持锁；试用最后 1 次额度耗尽仅更新 `PeriodGroup`，绝不反向锁其他存量会话行。
+- **并发与后台任务**：触及。AI 补位使用持久化任务表 + 行级租约（`leaseToken` / 锁内 `leaseUntil > clock_timestamp()`）认领，超限过期崩溃任务由专用回收器 `cs-ai-task-reaper` 经独立过期 CAS + `会话→任务` 锁序回收；周期任务全部经 `defineLeasedCron`（`CronLease`），严禁裸 `setInterval`，并配套指标、告警与人工干预出口。
 - **业务时间**：触及。免费起草/预览日配额与平台/单店上游日尝试预算统一走 `server/src/lib/businessTime.ts`（Asia/Shanghai 日界）；服务期天数、7 天人工收尾、商家 24h 首响与平台介入后 24h 响应窗口、合并防抖与认领失联均为基于数据库时钟的绝对时长。
 - **数据库迁移**：触及。不修改已应用迁移；所有增量迁移兼容锁超时入口；大表索引与部分唯一索引使用独立单语句 `CREATE INDEX CONCURRENTLY` 迁移并登记漂移豁免；`senderType` 遵循两步兼容迁移与 DB CHECK 约束。
 - **前端 Tailwind `var()` 规则**：触及。所有新增客服/状态徽章样式遵守 `tailwindVarOpacity.test.ts`，禁止 `bg-[var(--x)]/opacity` 写法。

@@ -2,7 +2,7 @@
 
 ## Purpose
 
-定义符合 `docs/specs/ai-foundation.md` §3.4（`AI-R03-EX1`）专属例外的客服 AI 自动回复受限运行时，涵盖三检查点授权复核、严格分级 AI-safe Projection 与出站敏感内容阻断闸门、商品作用域与事实溯源核验、持久化补位任务与行级租约、系统级多副本预算预留与熔断、以及隐私与第三方模型合规告知。
+定义符合 `docs/specs/ai-foundation.md` §3.4（`AI-R03-EX1`）专属例外的客服 AI 自动回复受限运行时，涵盖三检查点与共同锁撤权串行化、严格分级 AI-safe Projection 与「先扫描再截断」出站敏感阻断闸门、第三方告知时间锚点、商品作用域与极性/数值事实一致性核验、持久化任务与独立回收 CAS、系统级多副本预算预留与熔断、以及隐私合规告知。
 
 ## ADDED Requirements
 
@@ -14,17 +14,25 @@
 - **WHEN** 买家诱导模型直接办理退款、修改订单或关闭工单
 - **THEN** 运行时不向模型暴露任何写工具或结案接口，输出被确定性核验拦截并转人工，订单与工单状态零变化。
 
-### Requirement: 任务授权快照与三检查点复核
+### Requirement: 任务授权快照、完整渠道谓词与三检查点
 
-任务 MUST 不可变绑定 `entitlementId`、`channel`、`knowledgeVersionIdSnapshot`、`configAuthEpochSnapshot`、`runtimeConfigVersionSnapshot` 及售后订单指纹 `orderStateDigest`（覆盖 `Order` 9 个决策列与最新 `OrderStatusEvent.id`）。系统 MUST 在**① 入队前、② 调用外部 LLM 前、③ 最终发布锁内**复核平台开关、`customerServiceAiAudience`/`pilot`、Key、未熔断、店铺与买卖治理态、`entitlementId` 有效且 `remainingReplies >= 1`（归 `0` 同停 `reply` 与 `clarify`）、`authEpoch`/版本未变且 `!aiPaused`。任一不满足零外发、零写入、零扣额度。
+任务 MUST 不可变绑定 `entitlementId`、`channel`、`knowledgeVersionIdSnapshot`、`configAuthEpochSnapshot`、`runtimeConfigVersionSnapshot` 及售后 `orderStateDigest`。系统 MUST 在**① 入队前、② 调用 LLM 前、③ 最终发布锁内**复核：平台 `enabled && customerServiceAiEnabled`、`customerServiceAiAudience`/`pilot`、Key、未熔断、店铺 `active` 且买卖未封禁、`entitlementId` 有效且 `remainingReplies >= 1`、`authEpoch`/版本一致、`!aiPaused`，及**完整渠道谓词**（售前 `preSalesEnabled && preSalesAiEnabled` 且 `csPreSalesMode` 覆盖；售后 `afterSalesAiEnabled`）。
 
-#### Scenario: 调用模型前被移出试点或跨服务期任务被拦截
-- **WHEN** 任务入队后但在 worker 调用 LLM 前，商家被关闭 `customerServiceAiPilot`、店主被封禁、或原服务期到期后店主重购了新服务期
-- **THEN** 检查点 ② 在外发给第三方模型前即拦截并标记 `discarded_stale`，不向模型发送任何数据、不扣新旧权益额度。
+#### Scenario: 仅开人工售前绝不触发 AI
+- **WHEN** 店铺开启 `preSalesEnabled=true` 但保持 `preSalesAiEnabled=false`，买家发起售前咨询
+- **THEN** 系统不创建 AI 任务、不调模型、不扣有效额度，会话按人工接待处理。
+
+### Requirement: 平台配置与账号治理共同锁撤权串行化
+
+检查点 ③ 发布事务 MUST 获取平台配置共享锁 `pg_advisory_xact_lock_shared(20261008, 1)`、账号治理共享锁 `pg_advisory_xact_lock_shared(20260727, uid)`（对买卖/店主去重按 `uid ASC`）、`Merchant FOR SHARE` 与 `MerchantCsConfig FOR SHARE`，与管理员关总开关、封禁账号、停用店铺及店主暂停/回滚排他锁严格线性串行；已发在途网络调用若遇撤权必在检查点 ③ 零写回、零扣额度。
+
+#### Scenario: 发布并发遭遇全局关开关或账号封禁
+- **WHEN** AI 发布事务与管理员关闭 `customerServiceAiEnabled` 或封禁店主/买家并发提交
+- **THEN** 共享锁与排他锁串行化保证撤权先提交则发布必丢弃，零公开消息、零有效额度扣减。
 
 ### Requirement: 正向允许集合与订单变更拦截
 
-AI 仅允许在正向会话集合内入队、调用与发布：售前为 `status='open'`（排除 `grace`/`closed`），售后为 `status='open' AND escalatedAt IS NULL`（排除 `waiting_requester`/`resolved`/`closed`/已升级），且两者均须 `receptionStatus IN ('unclaimed','ai_replied')` 并匹配最新买家消息代次。售后在检查点 ② 与检查点 ③（`Order FOR SHARE` 后）MUST 复核 `orderStateDigest` 与最新 `OrderStatusEvent.id` 未变，否则放弃发布、零扣额度并转 `waiting_human`。
+AI 仅允许在正向会话集合内入队、调用与发布：售前为逻辑有效 `status='open'`（排除逻辑或显式 `grace`/`closed`），售后为 `status='open' AND escalatedAt IS NULL`（排除 `waiting_requester`/`resolved`/`closed`/已升级），且均须 `receptionStatus IN ('unclaimed','ai_replied')` 并匹配最新买家消息代次。售后在检查点 ② 与检查点 ③（`Order FOR SHARE` 后）MUST 复核 `orderStateDigest` 与最新 `OrderStatusEvent.id` 未变，否则放弃发布、零扣额度并转 `waiting_human`。
 
 #### Scenario: 生成期间订单补救恢复或状态往返触发发布拦截
 - **WHEN** 售后 AI 任务入队时订单为 `delivered`，生成期间经历 `delivered → disputed → delivered` 往返，或在 `disputed` 下商家提出新补救更新了 `remedyRespondBy`
@@ -32,72 +40,88 @@ AI 仅允许在正向会话集合内入队、调用与发布：售前为 `status
 
 ### Requirement: 严格分级 AI-safe Projection 与附件隔离
 
-模型输入 MUST 按 `ai-foundation` §5 分级构造并标记 `AiSafe<T>`：`facts` 仅含受 CHECK/枚举/系统约束字段（`deliveryMode`、`validityDays`、`orderStatus`、`hasAttachments`）；`declared` 仅含适用范围内已发布知识声明；`Product.name`、`Offer.name`、店铺名/简介及第三方告知生效后的近期公开消息归入 `untrusted`。卡密、`fixedContent`、`fixedStructuredContent`、`InventoryItem.content`、`DeliveryRecord`、`purchaseFormAnswers`、邮箱/PII、内外备注与**全部图片/文件附件**绝不入 Projection；纯附件消息直转人工。
+模型输入 MUST 按 `ai-foundation` §5 分级构造并标记 `AiSafe<T>`：`facts` 仅含受 CHECK/枚举/系统约束字段；`declared` 仅含适用范围内已发布知识声明；`Product.name`、`Offer.name`、店铺名/简介及公开消息归入 `untrusted`。卡密、`fixedContent`、`fixedStructuredContent`、`InventoryItem.content`、`DeliveryRecord`、`purchaseFormAnswers`、邮箱/PII、内外备注与**全部图片/文件附件**绝不入 Projection；纯附件消息直转人工。
 
 #### Scenario: 买家仅发送报错截图咨询
-- **WHEN** 买家在售后或售前会话仅发送图片附件无实质文本
+- **WHEN** 买家在售前或售后会话仅发送图片附件无实质文本
 - **THEN** 确定性预检直接将接待状态置为 `waiting_human` 通知商家人工查看，不调 LLM、不扣额度。
 
-### Requirement: 自由文本出站敏感内容阻断闸门
+### Requirement: 第三方模型告知可执行时间与版本边界
 
-外发 LLM 前 MUST 对全部待发送自由文本（买家消息、历史公开消息、商品/店铺资料、草稿/知识）执行统一敏感扫描闸门：涵盖通用凭据/PII/卡密/私钥模式检测，以及售后服务端内存内对当前订单真实交付正文、购买表单值与买家邮箱的精确指纹比对（秘密原文绝不入 Projection 或日志）。任一命中 MUST 直接阻断调用外部 provider、零扣额度并转入 `waiting_human` 人工接待。
+每条买家售前/售后消息 MUST 记录客户端上报并经服务端校验的 `aiDisclosureVersion`：Projection MUST 仅投影 `aiDisclosureVersion` 匹配当前有效披露版本（`privacy` v1.2）且 `createdAt >= aiDisclosureEffectiveAt` 的公开消息；老会话开启 AI 前的历史消息或旧客户端未带告知确认的消息绝不外发给第三方模型（触发消息无告知确认则直走人工，绝不阻塞人工沟通）。
 
-#### Scenario: 买家在公开消息中主动粘贴卡密、邮箱或表单值
-- **WHEN** 买家在售后公开消息中粘贴自己订单的卡密片段、购买表单答案或邮箱，或在商品标题/历史消息/知识草稿植入哨兵串
-- **THEN** 出站敏感扫描闸门在调用 provider 前即阻断请求，零外发、零扣额度并转 `waiting_human` 人工接待。
+#### Scenario: 既有老售后历史消息或旧客户端未带告知确认
+- **WHEN** 开启 AI 前已存在历史消息的老售后会话收到新消息，或旧版客户端未携带 `aiDisclosureVersion` 发出消息
+- **THEN** 历史无告知消息绝不进入模型输入；旧客户端消息正常落库走人工接待，不触发第三方模型外发。
 
-### Requirement: 商品作用域知识过滤与事实溯源核验
+### Requirement: 「先扫描原文本再截断」出站敏感内容阻断闸门
 
-模型仅输出封闭 JSON Schema 候选 `{ action: 'reply' | 'clarify' | 'handoff', replyText, citedKnowledgeItemIds, handoffReason }`（`store: false`、`maxRetries: 0`、无 tools）。输入与核验双侧 MUST 仅加载并允许引用本店通用条目（`productId=null`）+ 本会话当前商品专属条目（`productId=currentProductId`）。两级核验（Ajv + 领域校验）MUST 拦截跨商品引用、未在 `facts` 或被引用知识原文中存在的编造数值/有效期/地区/承诺、退款/改价/改单承诺、HTML/脚本与非白名单外链，不通过转 `handoff` 零扣额度。正式 AI 消息绑定 `knowledgeVersionId` 与 `citedKnowledgeItemIds`。
+系统 MUST 在调用外部 provider 前按严格顺序执行两道敏感检查：① 先对**完整未截断**的触发消息、候选历史消息、商品/店铺资料与草稿/知识原文执行统一敏感扫描（通用凭据/PII/卡密/私钥模式 + 售后服务端内存内对本订单真实交付正文、购买表单值与买家邮箱的精确指纹比对）；② 扫描全通过后再按上限截断并对最终出站载荷复核。任一命中 MUST 立即阻断不调模型、零扣额度并转 `waiting_human`。规格同时诚实界定：任意自由文本的未知格式私密内容无法仅凭规则数学证明 100% 识别，须叠加隐私政策与前端防粘贴警示。
 
-#### Scenario: 合法引用 ID 但跨商品或夹带编造数值
-- **WHEN** 会话咨询商品 A，模型引用了商品 B 的 FAQ ID，或引用商品 A 真实 FAQ 但编造了原文不存在的“30 天包换/全球地区”数值承诺
-- **THEN** 确定性核验器判定跨商品引用或 `unsupported_fact`，拦截发布并转 `waiting_human`，不发消息、不扣有效额度。
+#### Scenario: 完整长文本尾部粘贴真实卡密或表单值
+- **WHEN** 买家在超过截断上限的长售后消息末尾粘贴订单卡密或表单值，或在商品标题/草稿植入哨兵串
+- **THEN** 未截断原文扫描先于截断执行并精准命中阻断，不调用外部 provider、零扣额度并转 `waiting_human`。
+
+### Requirement: 结构化候选、字数边界与商品作用域校验
+
+模型仅输出封闭 JSON Schema 候选 `{ action: 'reply' | 'clarify' | 'handoff', replyText, citedKnowledgeItemIds, handoffReason }`（`store: false`、`maxRetries: 0`、无 tools），输入与核验双侧均限定 `productId IS NULL OR productId=currentProductId`。Ajv 与结构校验 MUST 强制：`action='reply'` 须 `replyText` 非空纯文本 1–800 字、`citedKnowledgeItemIds` 非空且均属适用条目、`handoffReason=null`；`action='handoff'` 须 `replyText=null` 且 `handoffReason` 非空；拦截跨商品引用、HTML/脚本与非白名单外链，不通过转 `handoff` 零扣额度。正式 AI 消息绑定 `knowledgeVersionId` 与 `citedKnowledgeItemIds`。
+
+#### Scenario: 空实质回复、超长回复或跨商品引用
+- **WHEN** 模型输出 `action='reply'` 配 `replyText=null`/空串/超 800 字，或在咨询商品 A 时引用商品 B 的 FAQ ID
+- **THEN** 确定性核验器直接拦截并转为 `waiting_human`，不发布消息、不扣有效额度。
+
+### Requirement: 极性一致性、主体-数值事实核验与越权拦截
+
+领域确定性核验器 MUST 拦截退款/改价/改单/裁决承诺及索要凭据，并对 `action='reply'` 执行**极性一致性与主体-数值配对核验**：对照被引用知识条目的主体、肯定/否定限定与数值/时长/地区声明，拒绝否定反转（如“不支持海外→支持海外”）或同条目多数值错配；无法可靠核验时回退店主预批准标准片段或转 `handoff`，零扣有效额度。
+
+#### Scenario: 合法引用 ID 但发生否定反转或数值错配
+- **WHEN** 知识原文声明“不支持海外，发货 10 分钟、售后 3 天”，模型合法引用该 ID 却输出“支持海外”或“售后 10 天”
+- **THEN** 确定性核验器判定极性反转或数值错配，拦截发布并转为 `waiting_human`，不扣有效额度。
 
 ### Requirement: 免扣澄清追问确定性防滥用规则
 
-模型 MUST NOT 自主决定回复是否免费计费。仅当输出 `action='clarify'` 且同时满足服务端全部确定性条件——① 店铺 `remainingReplies >= 1`、② 连续澄清次数 `< 1` 且单会话总澄清次数 `< 2`、③ 正文简短（≤ 200 字）且仅含澄清提问、不含业务结论或承诺——时方可按免扣追问发布（计入上游尝试预算与频控）；否则强制转为 `handoff` 转人工。
+模型 MUST NOT 自主决定回复是否免费计费。仅当输出 `action='clarify'` 且同时满足服务端全部确定性条件——① 店铺 `remainingReplies >= 1`、② 连续澄清 `clarifyConsecutive < 1` 且总澄清 `clarifyCountTotal < 2`、③ `replyText` 非空 1–200 字纯提问无结论、`citedKnowledgeItemIds=[]`、`handoffReason=null`——时方可按免扣追问发布（递增澄清计数，计入上游尝试预算与频控）；实质回复或人工介入后 `clarifyConsecutive` 归零；不满足或超限强制转 `handoff`。
 
 #### Scenario: 连续免扣追问触达确定性上限或提示注入诱导
 - **WHEN** 同一会话已发出 1 次免扣澄清后模型再次返回 `clarify`，或买家以提示注入诱导承诺退款
 - **THEN** 确定性核验拦截并强制转为 `waiting_human` 提醒真人接管，零扣有效额度。
 
-### Requirement: 持久化补位任务、行级租约、追问合并与终态保护
+### Requirement: 持久化补位任务、行级租约与正常写回保护
 
-后台 AI 补位采用 `CustomerServiceAiTask` 持久化任务表与行级租约（`leaseToken`、`leaseUntil`），绝不持 DB 锁调模型。买家连发追问在防抖合并窗口内将旧 `pending/leased` 任务立即置 `superseded`，受部分唯一索引保证同会话最多 1 个活跃任务。Worker 短事务认领时 `pending` 与租约过期分支均须校验 `attemptCount < maxAttempts` 且锚定数据库时钟。任何终态写回（成功发布、转人工、超限回收 `failed_terminal`、手工重放）MUST 遵守会话在先、任务在后锁序，在锁内校验 `leaseToken` 与 `leaseUntil > dbNow`（超租未接管旧 worker 亦禁写回），且仅当任务仍匹配最新买家消息代次且会话处于正向允许态时才允许把 `receptionStatus` 推进至 `waiting_human`，严禁覆盖已生效的人工接管、`resolved` 或新追问。
+后台补位采用 `CustomerServiceAiTask` 与行级租约，绝不持 DB 锁调模型。连发追问按合并防抖窗口将旧活跃任务置 `superseded`，受部分唯一索引保证同会话最多 1 个活跃任务。Worker 短事务认领两分支均校验 `attemptCount < maxAttempts` 且锚定 DB `clock_timestamp()`；正常 Worker 写回 MUST 锁内校验 `status='leased' AND leaseToken=$token AND leaseUntil > clock_timestamp()`，超租旧 worker 无论是否已被接管均绝不写回。
 
-#### Scenario: 租约已过但尚未被接管的旧 Worker 延迟返回
-- **WHEN** Worker A 认领的任务已超过 `leaseUntil`（即便尚无 Worker B 接管），随后 Worker A 拿到模型返回尝试发布
-- **THEN** 发布事务锁内检测到 `leaseUntil <= dbNow`，拒绝写回、不发消息、不扣额度。
+#### Scenario: 租约过期但尚未被接管的旧 Worker 延迟返回
+- **WHEN** Worker A 认领的任务已超 `leaseUntil`（尚无其他 worker 接管），随后 Worker A 拿到模型返回尝试写回
+- **THEN** 写回事务锁内检测到 `leaseUntil <= clock_timestamp()` 拒绝写回，零消息、零扣额度。
 
-#### Scenario: 失败任务回收时会话已被真人接管或解决
-- **WHEN** 任务 T1 达到最大尝试次数触发回收，期间客服已认领会话（`human_active`）或店主已标记 `resolved`
-- **THEN** 回收事务仅将 T1 标为 `failed_terminal`，绝不覆盖 `human_active`/`resolved` 状态，不发误导转人工通知。
+### Requirement: 超限过期任务独立回收 CAS 与终态代次守卫
+
+针对 `attemptCount >= maxAttempts` 且租约已过期的崩溃任务，系统 MUST 由专用回收器 `cs-ai-task-reaper`（`defineLeasedCron`）按 `会话 → 任务` 锁序执行独立过期回收 CAS（`WHERE status='leased' AND leaseToken=$expected AND leaseUntil <= clock_timestamp() AND attemptCount >= maxAttempts`）置 `failed_terminal` 释放唯一活跃槽位。所有回收与故障写回 MUST 校验任务仍匹配最新买家消息代次且会话处于正向允许态，方可推进 `waiting_human`，严禁覆盖人工接管、`resolved` 或新追问。
+
+#### Scenario: 最后一次尝试崩溃超时后的独立回收与旧 Worker 隔离
+- **WHEN** `maxAttempts=2` 任务第 2 次认领后 worker 崩溃导致租约过期，回收器执行回收，随后旧 worker 延迟返回；另一场景下回收前客服已认领或解决会话
+- **THEN** 回收器标 `failed_terminal` 释放槽位（仅未接管且最新代次才转 `waiting_human`，绝不覆盖人工接管或 `resolved`）；旧 worker 被拒零重复消息。
 
 ### Requirement: 发布前加锁复核与计费消息原子绑定
 
-发布公开 AI 消息 MUST 在单一短事务内按全局无死锁偏序加锁（售后：`Order FOR SHARE → Merchant FOR SHARE → SupportTicket FOR UPDATE → MerchantCsConfig FOR SHARE → PeriodGroup/Entitlement FOR UPDATE → AiTask FOR UPDATE`；售前省去 `Order`）。锁内通过检查点 ③ 与 `leaseUntil > dbNow` 后原子完成：① 写公开消息（`aiTaskId` UNIQUE）；② 实质答复扣 1 次额度（试用归 `0` 同事务结束权益并将 `PeriodGroup` 置 `grace`，不锁他会话）写唯一 `aiTaskId` 流水；③ 更新任务与 `receptionStatus='ai_replied'`；④ 同事务写通知与 `pg_notify`。任一步失败整体回滚。
+发布公开 AI 消息 MUST 在单一短事务内按全局无死锁偏序加锁：售后为 `Order FOR SHARE → 平台 AI 配置共享锁(20261008) → 账号治理共享锁(20260727, uid ASC) → Merchant FOR SHARE → SupportTicket FOR UPDATE → MerchantCsConfig FOR SHARE → PeriodGroup/Entitlement FOR UPDATE → AiTask FOR UPDATE`（售前省去 `Order`）。锁内通过检查点 ③ 后原子完成：① 写公开消息（`aiTaskId` UNIQUE）；② 实质答复扣 1 次额度（试用归 `0` 同事务结束权益并将 `PeriodGroup` 置 `grace`，不锁他会话）写唯一 `aiTaskId` 流水；③ 更新任务与 `receptionStatus='ai_replied'`（实质答复清零 `clarifyConsecutive`）；④ 同事务写通知与 `pg_notify`。任一步失败整体回滚。
 
-#### Scenario: 发布事务与店主暂停或通知写入失败并发竞争
-- **WHEN** AI 发布事务与店主一键暂停事务并发竞争，或发布事务在通知落库时异常回滚
-- **THEN** `MerchantCsConfig` 共享锁与排他锁严格串行化保证暂停先提交则发布必丢弃；通知异常时消息、扣额度、流水全部原子回滚。
+#### Scenario: 发布事务与撤权或通知异常并发竞争
+- **WHEN** 发布事务与管理员关总开关、封禁账号、店主暂停并发竞争，或通知落库异常回滚
+- **THEN** 共享锁与排他锁严格串行化保证先提交撤权即丢弃发布；通知异常时消息、扣额度、流水全量原子回滚。
 
-### Requirement: 系统级多副本预算预留、三本独立计数与熔断降级
+### Requirement: 系统级多副本预算预留、锁内时钟对齐与熔断降级
 
-系统 MUST 严格隔离三本计量：① 免费起草/预览日配额（走既有 `runAiTask` 按店主 `actorUserId` + 上海日界）；② 后台自动回复上游尝试预算（新增受控系统级运行容器 `runSystemAiTask`：在调用 LLM 前短事务内按 `平台预算锁 → 店铺预算锁` 原子统计上海日界 `AiGeneration(feature='customer_service_reply')` 行数（含崩溃遗留 `pending` 行）并预留 `pending` 行，防止多副本并发突破预算）；③ 付费有效回复额度。熔断状态持久化于 PostgreSQL（`CustomerServiceAiCircuitState`，不硬依赖 Redis）保证多副本一致。任何降级（开关关、Key 异常、超时/5xx、熔断打开）均零扣付费额度并安全退化为人工接待（`AI-R05`），暴露指标、告警与管理端一键开关/复位出口。
+系统 MUST 严格隔离三本计量：① 免费起草/预览日配额（`runAiTask` 按店主 `actorUserId`）；② 后台自动回复上游尝试预算（新增 `runSystemAiTask`：先取 `平台预算锁 → 店铺预算锁`，**取得两层锁后单次读取 `clock_timestamp()`**，将同一 `dbNow` 同时用于上海日界统计（含遗留 `pending` 行）与显式写入新 `AiGeneration.createdAt = dbNow`，彻底杜绝跨零点等锁错账）；③ 付费有效回复额度。熔断状态持久化于 PG `CustomerServiceAiCircuitState` 保证多副本一致，免费起草/预览亦受平台熔断约束。任何降级均零扣付费额度并安全退化为人工接待（`AI-R05`）。
 
-#### Scenario: 多副本 Worker 并发争抢最后 1 次平台或单店上游尝试预算
-- **WHEN** 平台或单店当日上游尝试预算仅剩 1 次，两个 Worker 实例并发为不同会话发起调用预留
-- **THEN** 经固定预算 advisory lock 串行化后仅 1 个实例写入 `AiGeneration(pending)` 并调用模型，另 1 个实例触发预算拦截降级转人工，不超额调用。
-
-#### Scenario: 免费配额、付费额度与 Copilot 配额三方隔离
-- **WHEN** 店主耗尽当日免费起草与预览配额以及 `product_content_copilot` 配额
-- **THEN** 店铺付费有效回复额度不受影响；反之付费额度耗尽时免费起草与预览不受影响。
+#### Scenario: 跨上海零点等锁的预算预留与多副本竞争
+- **WHEN** 事务在上海 23:59:59 启动、等待平台预算锁后于次日 00:00:01 获锁并预留当日第 1 次预算；另有两个副本并发争抢最后 1 次预算
+- **THEN** 获锁后用同一次 `clock_timestamp()` 计算新日界并显式写入 `createdAt`，准确计入次日预算；多副本竞争仅 1 个预留成功不超发。
 
 ### Requirement: 隐私政策、积分规则与第三方模型合规告知
 
-上线付费 AI 客服前，系统 MUST 升级内置法律文档 `privacy` 至 `1.2`（披露启用 AI 客服时非敏感公开咨询文本将经平台配置的第三方 AI 模型服务商处理、S 级与附件永不外发、遵循标准 API 保留边界不宣称零保留）并升级 `points-rules` 至 `2.1`（纳入商家付费客服通用积分扣费与退款规则）。买家售前与售后对话框 MUST 显著展示 AI 身份标识与第三方 AI 模型处理提示。
+上线付费 AI 客服前，系统 MUST 升级内置法律文档 `privacy` 至 `1.2`（披露启用 AI 客服时非敏感公开咨询文本将经平台配置的第三方 AI 模型服务商处理、S 级与附件永不外发、遵循标准 API 保留边界不宣称零保留）并升级 `points-rules` 至 `2.1`（纳入商家付费客服通用积分扣费与退款规则）。买家售前与既有售后对话框（`/support/:ticketNo`）均 MUST 显著展示 AI 身份标识、第三方模型处理提示与切勿粘贴密码/卡密提醒，并在发消息时上报 `aiDisclosureVersion`。
 
-#### Scenario: 买家打开已启用 AI 客服的店铺对话框
-- **WHEN** 买家进入已启用 AI 补位的售前或售后对话界面
-- **THEN** 页面显著提示该店铺已启用 AI 客服补位及第三方模型处理边界，AI 回复消息明确标示 AI 身份而非真人客服。
+#### Scenario: 买家打开已启用 AI 客服的售前或售后对话框
+- **WHEN** 买家进入已启用 AI 补位的售前页或既有售后工单详情页
+- **THEN** 页面显著提示该店铺已启用 AI 客服补位、第三方模型处理边界与切勿粘贴敏感凭据，AI 回复明确标示 AI 身份。

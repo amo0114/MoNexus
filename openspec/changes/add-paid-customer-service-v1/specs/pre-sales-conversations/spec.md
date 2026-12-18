@@ -2,20 +2,20 @@
 
 ## Purpose
 
-定义独立于售后订单工单的买家 ↔ 商家售前咨询渠道，涵盖登录与无条件强制验证邮箱准入、服务端定店铺与归档商品校验、按连续服务段隔离与所有权 404、先认领再补位接待状态、服务期到期 7 天人工收尾与防绕过、以及店铺停用与店主封禁治理。
+定义独立于售后订单工单的买家 ↔ 商家售前咨询渠道，涵盖登录与无条件强制验证邮箱准入、三态生产开放开关、服务端定店铺与归档商品校验、按连续服务段隔离与所有权 404、先认领再补位接待状态、服务期到期 7 天人工收尾与防绕过、以及店铺停用与店主封禁治理。
 
 ## ADDED Requirements
 
 ### Requirement: 售前入口可见性与买家准入（登录 + 无条件强制验邮）
 
-系统 SHALL 仅在店铺 `status='active'`、店主未封禁、存在未到期 `active` 服务期且 `preSalesEnabled=true`（及对应环境开放开关启用）时，于 `/shops/:merchantId` 与可见非归档商家商品 `/product/:id` 展示「售前咨询」入口（平台自营与归档商品不展示）。买家建售前会话与发消息 MUST 免费且满足：① 已登录并过 `requireActiveUser`；② **无条件已完成邮箱验证**（`user.emailVerified != null`，不受全局 `emailVerificationRequiredForValue=0` 放宽，未验证返 `403 EMAIL_VERIFICATION_REQUIRED`，封禁优先）；③ 非管理员、非本店店主且非本店在职客服。
+系统 SHALL 仅在三态开放开关 `csPreSalesMode` 覆盖该店铺（`all` 或 `pilot` 且 `Merchant.customerServiceAiPilot=true`）、店铺 `status='active'`、店主未封禁、存在逻辑未到期的 `active` 服务期且 `preSalesEnabled=true` 时，于 `/shops/:merchantId` 与可见非归档商品 `/product/:id` 展示「售前咨询」入口（自营与归档商品不展示）。买家建会话与发消息 MUST 免费且满足：① 已登录并过 `requireActiveUser`；② **无条件已完成邮箱验证**（`user.emailVerified != null`，不受 `emailVerificationRequiredForValue=0` 放宽，未验返 `403 EMAIL_VERIFICATION_REQUIRED`，封禁优先）；③ 非管理员、非本店店主且非本店在职客服。
 
 #### Scenario: 全局验邮开关关闭时拦截未验邮买家
 - **WHEN** 全局 `emailVerificationRequiredForValue = 0`，已登录但 `emailVerified = null` 的买家调用创建售前或发送售前消息接口
 - **THEN** 系统返回 `403 EMAIL_VERIFICATION_REQUIRED`，不创建会话或消息，不触发 AI。
 
-#### Scenario: 未开通或已到期店铺禁止新建售前
-- **WHEN** 买家向未开通付费客服或已进入 7 天收尾期的店铺发起创建售前会话请求
+#### Scenario: 未开通、未开放或已逻辑到期店铺禁止新建售前
+- **WHEN** 买家向未覆盖开放开关、未开通服务或服务期已自然到期（即便 cron 尚未回填）的店铺发起新建售前请求
 - **THEN** 系统返回 `409`，不创建会话。
 
 ### Requirement: 服务端定店铺、归档商品校验与独立资源隔离
@@ -40,41 +40,41 @@
 
 ### Requirement: 按连续服务段唯一会话、并发上限串行与幂等频控
 
-售前会话状态显式区分 `open`（正常服务期）、`grace`（7 天人工收尾，永久禁 AI）与 `closed`（终态），并绑定所属连续服务段 `servicePeriodGroupId`。同一买家对同一店铺在同一连续服务段内 MUST 最多保留 1 个 `open` 会话（部分唯一索引 `UNIQUE(buyerUserId, merchantId, servicePeriodGroupId) WHERE status='open'`），并发重复创建仅留 1 个、其余返 `409` 并附已有 `conversationNo`。新建售前 MUST 先按买家 advisory lock 串行化校验全站未关闭正常 `open` 售前上限（如最多 10 个，避免跨店并发突破上限）。创建与发言强制 `Idempotency-Key` + payload hash 校验，纯文本渲染与防刷频控；若开放图片附件须走私有存储且绝不进模型。
+售前会话状态显式区分 `open`、`grace`（7 天人工收尾，永久禁 AI）与 `closed`（终态），并绑定连续服务段 `servicePeriodGroupId`。同一买家对同一店铺在同一连续服务段内 MUST 最多 1 个 `open` 会话（`UNIQUE(buyerUserId, merchantId, servicePeriodGroupId) WHERE status='open'`），并发仅留 1 个、其余返 `409` 附已有 `conversationNo`。新建售前 MUST 先按买家 advisory lock 串行化校验全站逻辑有效 `open` 会话上限（排除已逻辑进入 `grace` 的旧服务段会话，上限如 10 个）。创建与发言强制 `Idempotency-Key` + payload hash 校验，纯文本渲染与防刷频控；若开放图片附件须走私有存储且绝不进模型。
 
 #### Scenario: 同一买家跨店并发建会话不突破全站上限
-- **WHEN** 买家已有 9 个 `open` 售前会话，同时向两家不同已开通店铺并发发起新建售前请求
-- **THEN** 按买家 advisory lock 串行校验，最多成功 1 个、另 1 个返回 `409`，全站 `open` 售前数不超过上限。
+- **WHEN** 买家已有 9 个逻辑有效 `open` 售前会话，同时向两家不同已开通店铺并发发起新建售前请求
+- **THEN** 按买家 advisory lock 串行校验，最多成功 1 个、另 1 个返回 `409`，全站逻辑 `open` 售前数不超过上限。
 
 #### Scenario: 断线重放售前发言请求
 - **WHEN** 买家发送售前消息超时后携带相同 `Idempotency-Key` 与相同正文重放
 - **THEN** 系统返回首次结果，不产生重复消息，不触发第二次 AI 任务。
 
-### Requirement: 售前先认领再补位与失联释放
+### Requirement: 售前先认领再补位、明确计时转移与失联释放
 
-售前会话状态（`open | grace | closed`）与接待状态（`receptionStatus`: `unclaimed | ai_replied | waiting_human | human_active`）MUST 严格分离。仅 `status='open'` 且 `receptionStatus IN ('unclaimed', 'ai_replied')` 允许 AI 补位；真人点击「认领接待」或发出真人公开回复即切入 `human_active` 并立使旧 AI 任务失效。`human_active` 认领人超失联阈值未回应买家新消息，或该客服被移除/主动退出时，系统 MUST 释放回 `waiting_human` 并通知本店其他成员，且 MUST NOT 自动回切给 AI。
+售前会话状态（`open | grace | closed`）与接待状态（`receptionStatus`: `unclaimed | ai_replied | waiting_human | human_active`）MUST 严格分离。仅逻辑有效 `open` 且 `receptionStatus IN ('unclaimed', 'ai_replied')` 允许 AI 补位。真人点击「认领接待」或发真人公开回复即切 `human_active` 并立使旧 AI 任务失效；真人已公开回复后 MUST 清空 `claimExpiresAt = null`，仅当 `human_active` 下存在尚未回应的买家新消息时才开始/维持 `claimExpiresAt` 倒计时。超失联时限或认领人被移除/退出时 MUST 释放回 `waiting_human` 并通知其他成员，且 MUST NOT 自动交回 AI。
+
+#### Scenario: 真人已回复清空失联倒计时，有未回应新消息超时才释放
+- **WHEN** 客服认领并回复买家后超过失联时长且买家未再发问；随后买家发来新消息且客服超时未回应
+- **THEN** 买家未再发问期间会话保持 `human_active` 不误报失联；买家新消息未获回应并超时后自动释放回 `waiting_human` 且不触发 AI。
 
 #### Scenario: 真人抢先认领阻止 AI 补位
 - **WHEN** 售前消息进入 AI 补位等待或生成阶段，客服点击「认领接待」或发送真人回复
 - **THEN** 会话切入 `human_active`，旧 AI 任务立即失效并在返回时丢弃，零 AI 消息、零额度扣减。
 
-#### Scenario: 真人接管后失联或离职回待人工
-- **WHEN** 客服认领售前会话后超时失联未回应，或该客服被店主移除/主动退出
-- **THEN** 会话自动转为 `waiting_human` 并清空认领人，通知店主与其他在职客服，不自动触发 AI。
+### Requirement: 到期 7 天人工收尾、逻辑实时生效与续费开新会话
 
-### Requirement: 到期 7 天人工收尾、防绕过与续费开新会话
-
-无衔接 `scheduled` 的服务期结束时，所属连续服务段 `CustomerServicePeriodGroup` 立即置 `grace` 并锚定不可延长的 `graceCloseAt = serviceEndedAt + 7 days`。该段存量售前瞬间逻辑进收尾并**永久禁 AI**，后台 `defineLeasedCron` 异步回填 `status='grace'` 并在期满后批量关闭（`service_grace_ended`）。任何买家追问、商家回复或店铺续费均 MUST NOT 延长或解除旧服务段 `graceCloseAt`；到达截止时间写接口 MUST 实时拒写返 `409`。续费在全新服务段生效，同买家可立即另开新 `open` 会话不与旧 `grace` 冲突；已关闭会话不可重开。
+无衔接 `scheduled` 的服务期结束时，所属连续服务段 `CustomerServicePeriodGroup` 置 `grace` 并锚定不可延长的 `graceCloseAt = serviceEndedAt + 7 days`（自然到期 `serviceEndedAt = 原 endsAt`；试用归零/吊销取事务 `dbNow`）。在 cron 尚未回填会话行前，所有准入、全站上限、写校验与 AI 判定 MUST 联合服务段与权益实时按逻辑有效状态执行，旧段会话瞬间永久禁 AI。任何买家追问、商家回复或续费均 MUST NOT 延长旧段 `graceCloseAt`；超期写接口实时返 `409` 拦截并由 cron 关闭（`service_grace_ended`）。续费在全新服务段生效，同买家可立即另开新 `open` 会话；已关闭会话不可重开。
 
 #### Scenario: 收尾第 6 天续费后同买家开启新会话，旧会话第 7 天准时关闭
-- **WHEN** 店铺到期进入 7 天收尾第 6 天时店主续费，已有旧 `grace` 会话的买家再次发起售前咨询；且第 7 天到期后定时任务尚未跑完时有人向旧会话发言
-- **THEN** 买家成功在新服务段创建全新 `open` 售前会话（与旧 `grace` 会话不冲突）；旧会话满 7 天后写接口实时返 `409` 拦截并由 cron 关闭。
+- **WHEN** 店铺自然到期进入 7 天收尾第 6 天时店主续费，已有旧 `grace` 会话的买家再次发起售前；且第 7 天一到（cron 尚未跑完）有人向旧会话发言
+- **THEN** 买家成功在新服务段创建全新 `open` 会话不与旧会话冲突；旧会话过 `endsAt + 7d` 后写接口实时返 `409` 拦截并由 cron 关闭。
 
 ### Requirement: 店铺停用、解停与店主封禁对售前会话的影响
 
 每次售前请求及 AI 三检查点 MUST 实时核验店铺与店主治理态，且停用/封禁期间服务期 `endsAt` **不自动顺延**：
-1. **店铺停用（`suspended`）**：立即禁开新售前、立停 AI；存量未关闭售前在适用截止时间（当前服务期 `endsAt` 或已进入收尾时的 `effectiveGraceCloseAt`；若停用期间服务期自然到期，照常进入 7 天收尾）之前允许商家成员人工回复收尾。店铺解停（`restore`）且服务期仍有效时，店主可手动重新开启售前与 AI 开关。
-2. **店主封禁（`isAccountBanned`）**：全部商家成员读写返 `403`、立停 AI、买家禁止向被封禁店铺售前会话继续发言（返 `409`，历史只读）。误封解封后按管理裁量决定是否走退款或补偿。
+1. **店铺停用（`suspended`）**：立即禁开新售前、立停 AI；存量未关闭售前在适用截止时间（当前服务期 `endsAt` 或已进入收尾时的 `effectiveGraceCloseAt`；若停用期间自然到期则按原 `endsAt` 进入 7 天收尾）前允许成员人工回复。解停（`restore`）且未到期时店主可手动重开。
+2. **店主封禁（`isAccountBanned`）**：全部成员读写返 `403`、立停 AI、买家禁向被封禁店铺售前继续发言（返 `409`，历史只读）。误封解封由管理裁量补偿或退款。
 
 #### Scenario: 店铺停用与解停期间的售前边界
 - **WHEN** 付费期中的店铺被管理员置为 `suspended`（未到期），随后又被 `restore`
