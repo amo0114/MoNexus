@@ -21,6 +21,7 @@ import { useAnnouncements } from '../hooks/useAnnouncements'
 import { NotificationRealtimeBridge } from './NotificationRealtimeBridge'
 import { useAppStore } from '../stores/appStore'
 import { useCheckin } from '../hooks/useCheckin'
+import HomeScreenHint from './layout/HomeScreenHint'
 import LayoutFooter from './layout/LayoutFooter'
 import NavbarActions from './layout/NavbarActions'
 import { useAnnouncementCenter } from './layout/useAnnouncementCenter'
@@ -360,6 +361,10 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
       <OfflineBanner />
 
+      <HomeScreenHint visible={
+        location.pathname === '/' && !location.search && !location.hash && !isScrolled
+        && !modalOpen && !searchBusy && !announcementCenter.open && !checkinModalOpen
+      } />
       {!isRechargePage && <BottomTabBar />}
       {(announcementMounted || announcementCenter.open) && (
         <Suspense fallback={<AnnouncementLoadingDialog open={announcementCenter.open} onOpenChange={announcementCenter.onOpenChange} />}>

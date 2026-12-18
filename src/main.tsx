@@ -5,6 +5,7 @@ import './index.css'
 import * as Sentry from '@sentry/react'
 import { AppErrorBoundary } from './components/AppErrorBoundary'
 import { ThemeProvider } from './lib/ThemeProvider'
+import { listenForAndroidInstall } from './lib/homeScreenInstall'
 import { initWebVitals } from './lib/webVitals'
 import { installChunkRecovery } from './lib/chunkRecovery'
 import { createSentryInitOptions } from './lib/errorReporter'
@@ -17,6 +18,9 @@ if ('scrollRestoration' in window.history) {
 if (import.meta.env.VITE_SENTRY_DSN) {
   Sentry.init(createSentryInitOptions(import.meta.env.VITE_SENTRY_DSN))
 }
+
+const stopInstallListener = listenForAndroidInstall()
+if (import.meta.hot && stopInstallListener) import.meta.hot.dispose(stopInstallListener)
 
 initWebVitals()
 installChunkRecovery()

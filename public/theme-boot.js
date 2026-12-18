@@ -38,7 +38,7 @@
 
     var appleTouchIcon = document.getElementById('brand-apple-touch-icon');
     if (appleTouchIcon) {
-      appleTouchIcon.setAttribute('href', '/brand/ledger-knot/favicon-' + asset + '-180.png');
+      appleTouchIcon.setAttribute('href', '/assets/pwa/v1/touch-' + asset + '-180.png');
     }
 
     var themeColor = document.getElementById('brand-theme-color');
