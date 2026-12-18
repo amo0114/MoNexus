@@ -2,29 +2,37 @@
 
 ## Purpose
 
-定义既有买家 ↔ 商家售后订单会话（`SupportTicket` `channel='merchant'`）接入付费 AI 补位时的扩展行为契约，确保接待状态与工单状态/分派彻底分离、AI 回复绝不污染真人首响与平台介入计时、保留既有人工售后与 30 天建单规则，并补齐工单与客服通知的 SSE 实时通道。
+定义既有买家 ↔ 商家售后订单会话（`SupportTicket` `channel='merchant'`）接入付费 AI 补位时的扩展行为契约，确保接待状态与工单状态/分派彻底分离、全入口 `senderType` 一致性、AI 回复绝不污染商家首响与平台介入独立计时、保留既有人工售后与 30 天建单规则，并补齐工单与客服通知的 SSE 实时通道。
 
 ## ADDED Requirements
 
 ### Requirement: 售后接待状态、认领与工单状态/分派解耦
 
-系统 SHALL 在商家订单会话（`SupportTicket` `channel='merchant'`）扩展独立接待字段（`receptionStatus`: `unclaimed | ai_replied | waiting_human | human_active`、`claimedByUserId`、`claimedAt`、`claimExpiresAt`），与 `status` 及 `assigneeUserId` 严格分离。修改 `assigneeUserId`（分派）MUST NOT 自动置为 `human_active`；真人点击「认领接待」或发公开回复即切入 `human_active` 并立使旧 AI 任务失效。认领人超时失联或被移除/退出时 MUST 自动回退至 `waiting_human` 通知本店其他成员，且 MUST NOT 自动交回 AI。
+系统 SHALL 在商家订单会话（`SupportTicket` `channel='merchant'`）扩展独立接待字段（`receptionStatus`: `unclaimed | ai_replied | waiting_human | human_active`、`claimedByUserId`、`claimedAt`、`claimExpiresAt`），与 `status` 及 `assigneeUserId` 严格分离。修改 `assigneeUserId`（分派）MUST NOT 自动置为 `human_active`；仅 `status='open'`、`escalatedAt IS NULL` 且 `receptionStatus IN ('unclaimed', 'ai_replied')` 允许 AI 补位。真人认领、真人回复、**无公开回复直接标记解决**、关闭或申请介入 MUST 立即使旧 AI 任务失效。认领人失联超时或被移除/退出时 MUST 释放回 `waiting_human` 通知其他成员，绝不自动交回 AI。
 
-#### Scenario: 分派与认领分离且真人认领立即阻止 AI
-- **WHEN** 店主把未认领订单会话分派给客服 A，随后客服 A 点击「认领接待」
-- **THEN** 仅分派时不自动变为 `human_active`；点击「认领接待」后切入 `human_active`，在途 AI 任务立即失效。
+#### Scenario: 分派与认领分离、无回复直接解决立即失效旧 AI 任务
+- **WHEN** 店主把未认领订单会话分派给客服 A，随后在 AI 任务在途时店主不发公开回复直接调用 `resolveAsMember` 标记解决
+- **THEN** 仅分派时不改变 `receptionStatus`；标记解决同事务立即将旧 AI 任务标为 `superseded`，在途任务返回后被丢弃不发消息不扣额度。
 
-#### Scenario: 售后真人认领失联回待人工
+#### Scenario: 售后真人认领失联或客服离职回待人工
 - **WHEN** 客服 A 认领订单会话后超时未响应买家新消息，或客服 A 被店主移除
-- **THEN** 会话自动释放为 `waiting_human`、`claimedByUserId` 清空，通知店主与其他在职客服，不触发 AI。
+- **THEN** 会话自动释放为 `waiting_human`、`claimedByUserId` 清空，通知店主与其他在职客服，且后续买家追问不自动重新触发 AI。
 
-### Requirement: 售后 AI 公开消息隔离与不污染首响及介入计时
+### Requirement: `SupportTicketMessage.senderType` 全入口一致性与售后 AI 窄接口
 
-系统 SHALL 在 `SupportTicketMessage` 新增 `senderType`（`human | ai | system`；迁移精确回填历史系统事件为 `system`、其余为 `human`），并仅允许 AI 运行时通过独立窄接口写入公开回复（`authorRole='merchant'`、`authorUserId=null`、`senderType='ai'`、`visibility='public'`、`aiTaskId` UNIQUE、`knowledgeVersionId`）。售后 AI 回复 MUST NOT 写入 `firstRespondedAt` 或 `platformRespondedAt`，MUST NOT 改变 `firstResponseDueAt`、24 小时平台介入资格或工单 `status`，MUST NOT 写内部备注或改动订单/分派/升级；三端 MUST 明确标识 AI 身份。
+系统 SHALL 在 `SupportTicketMessage` 新增 `senderType`（`human | ai | system`），改造全仓全部系统事件写入口（含 `support/core.ts`、`orderConversations/events.ts` 及全部事件创建点）显式写入 `senderType='system'`，并经兼容迁移回填历史行与数据库一致性 CHECK 约束保证系统事件、人工消息与 AI 消息永不错标。AI 仅能经独立窄接口写入 `authorRole='merchant'`、`authorUserId=null`、`senderType='ai'`、`visibility='public'`、`aiTaskId` UNIQUE、`knowledgeVersionId`。
 
-#### Scenario: 仅 AI 回复时买家满 24 小时仍可申请平台介入
-- **WHEN** 买家发起商家订单会话后 AI 发出 1 条有效回复，随后 24 小时内无任何真人回复
-- **THEN** `firstRespondedAt` 保持 `null`；满 24 小时后买家成功申请平台介入，管理端超时队列正常标红。
+#### Scenario: 迁移后新增系统事件与历史事件分类一致
+- **WHEN** 迁移完成且新订单进入争议同步追加 `order_disputed` 系统事件，同时历史工单包含既有 `resolved` 系统事件
+- **THEN** 历史与新增系统事件的 `senderType` 均为 `'system'`，人工回复为 `'human'`，AI 回复为 `'ai'`，数据库约束拒绝将系统事件写入 `'human'`。
+
+### Requirement: 售后 AI 绝不污染商家首响与平台介入独立计时
+
+售后 AI 公开回复 MUST NOT 写入或修改 `SupportTicket.firstRespondedAt` 或 `platformRespondedAt`，MUST NOT 推迟 `firstResponseDueAt` 或改变买家满 24 小时申请平台介入资格，MUST NOT 修改工单 `status`（保持原态，不切 `waiting_requester`/`resolved`/`closed`），也 MUST NOT 写内部备注或修改订单/分派/升级。三端明确标识 AI 身份。须严格区分两段既有 24 小时计时：商家首响超时由商家工作台标红并解锁买家介入；买家介入后需再满 24 小时且 `platformRespondedAt IS NULL` 才在管理端超时队列标红。
+
+#### Scenario: 仅 AI 回复下的三段独立计时验证
+- **WHEN** 买家发起商家订单会话后 AI 发出 1 条有效回复，随后 24 小时内无真人回复，第 25 小时买家申请平台介入，第 50 小时平台仍未回复
+- **THEN** 第 25 小时 `firstRespondedAt` 仍为 `null`、商家端显示首响超时、买家成功申请介入且此时管理端尚不标红；第 50 小时 `platformRespondedAt` 仍为 `null` 时管理端超时队列标红。
 
 #### Scenario: AI 补位后真人补发首次人工回复
 - **WHEN** AI 已回复 1 条后，店主发出一条真人公开回复

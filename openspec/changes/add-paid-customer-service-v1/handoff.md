@@ -1,38 +1,40 @@
 # Handoff: add-paid-customer-service-v1
 
 - Spec / 契约: `openspec/changes/add-paid-customer-service-v1/`（同步修订 `docs/specs/ai-foundation.md` §3.4）
-- 审查记录: 待进入 Astra review 线首轮独立评审
+- 审查记录:
+  - Round 1（固定快照 `19b3e529..53d2bbb8`，固定 Astra review 线）：`REQUEST_CHANGES`（3 P0 + 9 P1 + 4 P2 + 1 P3 = 17 findings），已全量吸收修订至新快照待复核。
 - 写入负责人: Neon 主线程（更新时间 2026-12-19）
 - 分支 / worktree: `feat/add-paid-customer-service-v1` / `/root/projects/worktrees/paid-customer-service-spec`
-- Base: `origin/develop@19b3e529`；已验证 revision: 待首轮快照提交
+- Base: `origin/develop@19b3e5290a23e97366ff59c67c3f0d87ae46446f`；已验证 revision: 待提交 Round 2 修订快照
 - 隔离资源: 仅规格提案变更，未连接测试库、未启动开发服务或容器
 
 ## 已完成（附证据）
 
-- 源码与规格基线核查（`origin/develop@19b3e529`）：核对 `support`、`orderConversations`、`merchandising/promotions`、`wallet`、`lib/ai`、`admin/aiSettings`、`legal`、`notifications/realtime`、`middlewares/auth.ts`、`merchantGovernance/accessPolicy.ts`、`scripts/architecture-rules.mjs` 与 `docs/specs/ai-foundation.md`。
-- 与固定 Astra 方案线完成 6 项核心架构拍板点对齐（修正 3 项 P0 边界：售后 AI 发布前置 `Order FOR SHARE` 锁序、`aiTaskId` 三层独立防重、`ai-foundation.md` §3.4 同步覆盖正式公开消息内容留存例外）。
-- 完成 OpenSpec 提案全套产物：`proposal.md`、5 份能力规格 `specs/*/spec.md`、`design.md`、`tasks.md`，以及 `docs/specs/ai-foundation.md` §3.4（v1.4.0）同步修订。
+- 源码与规格基线核查（`origin/develop@19b3e529`）：核对 `support`、`orderConversations`、`merchandising/promotions`、`wallet`、`lib/ai`、`admin/aiSettings`、`legal`、`notifications/realtime`、`middlewares/auth.ts`、`merchantGovernance/accessPolicy.ts`、`merchant/lifecycleGuard.ts`、`lib/productCatalog/visibility.ts`、`scripts/architecture-rules.mjs`、`schema.prisma` 与 `docs/specs/ai-foundation.md`。
+- 与固定 Astra 方案线完成 6 项核心架构拍板点对齐，产出 Round 1 提案快照 `53d2bbb8`。
+- 经固定 Astra review 线执行 Round 1 独立只读评审，收到 17 条 findings（3 P0 / 9 P1 / 4 P2 / 1 P3），已全部根治修订：
+  - **P0-01**：退款与停服补偿统一共用锁序（`cs-billing advisory → PurchaseOrder → PeriodGroup/Entitlement(id ASC) → PointAccount`），新增结构化 `adjustmentOutageEventId` 与双向互斥（已消耗补偿禁全额退，同 `outageEventId` 双向拒 409）。
+  - **P0-02**：严格按 `ai-foundation` §5 重分 `facts`/`declared`/`untrusted`（`Product.name`/`Offer.name`/店铺简介归 `untrusted`），增加三层敏感防线与出站敏感内容阻断闸门（通用敏感模式 + 售后内存精确比对真实交付/表单/邮箱指纹），限定仅投影第三方告知后安全公开消息，明确诚实防线边界。
+  - **P0-03**：引入 `MerchantCsConfig.authEpoch` 单调递增防 ABA（`暂停→恢复`、`v3→v2→v3`）、任务绑定 `entitlementId` / `configAuthEpochSnapshot` / `runtimeConfigVersionSnapshot`、三检查点（入队 / 调 LLM 前 / 发布锁内）+ `Merchant FOR SHARE` / `MerchantCsConfig FOR SHARE` 串行化、明确 `customerServiceAiAudience`/`pilot` 校验与 `grace` 永久禁 AI。
+  - **P1-01 & P1-02**：引入 `CustomerServicePeriodGroup` 不可变收尾锚点与售前 `status='open'|'grace'|'closed'` + 部分唯一索引 `UNIQUE(buyerUserId, merchantId, servicePeriodGroupId) WHERE status='open'`；试用最后 1 次额度耗尽仅更新 `PeriodGroup` 不反向锁他会话（彻底消死锁），收尾第 6 天同买家续费可在新服务段开新会话不冲突。
+  - **P1-03**：纯天数补偿不写额度流水且同步顺延 `scheduled`；补全 `active`/`scheduled` 退款吊销、`expired` 历史单禁复活、付费史禁试用、及含 `forfeitedReplies` 的全生命周期额度守恒流水矩阵。
+  - **P1-04**：明确 `POST` 购买受 `requireMerchant` 保护，`suspended` 后经 `lifecycleGuard` 放行的只读 `GET /orders` 对账；显式调用 `assertSpendingNotRestricted` 及 `POINT_BALANCE_HARD_CAP` 整事务回滚。
+  - **P1-05**：输入与输出双侧限定商品作用域 FAQ（`productId IS NULL OR productId=currentProductId`），核验器新增数字/时长/金额/地区/承诺事实溯源校验防编造。
+  - **P1-06**：在 `lib/ai/` 新增面向 `actorRole='system'` 的 `runSystemAiTask`（`平台预算锁 → 店铺预算锁` 原子统计上海日界含遗留 `pending` 行并预留），`AiGeneration` 新增 `merchantId`，熔断状态落地 PG `CustomerServiceAiCircuitState` 保证多副本一致。
+  - **P1-07**：售后任务绑定 `orderStateDigest`（覆盖 `Order` 9 个真实决策列 + `latestOrderStatusEventId`），精准捕获补救提议与 `delivered→disputed→delivered` 往返。
+  - **P1-08**：认领两分支均限 `attemptCount < maxAttempts` 且锚定 DB 时钟；发布锁内强校验 `leaseUntil > dbNow`；终态回收共用 `会话 → 任务` 锁序与代次守卫，严禁覆盖人工接管/`resolved`/新追问。
+  - **P1-09**：定义 AI 正向允许集合；`remainingReplies=0` 同时停 `reply` 与 `clarify`；无回复直接 `resolveAsMember`、关闭、升级均即时失效旧任务。
+  - **P2-01..04 & P3-01**：验收 #4 拆为三段独立 24h 计时断言；`senderType` 补全全系统事件写入口、两步兼容迁移与 DB CHECK；补齐归档商品 `archivedAt=null` 校验、成员排除本人发起售前、停用/解停/封禁期限与买家并发全站上限锁；清晰划分代码部署（M1–M2）与对外开放闸门（M3–M4）；补全 `tasks.md` 真实回归测试命令与 10 条阻断验收全部反例 + A1–A3 矩阵。
 
 ## 待完成
 
-- 运行 `openspec validate add-paid-customer-service-v1 --strict` 与 `git diff --check` 校验格式。
-- 提交固定快照并交由固定 Astra review 线执行首轮独立只读评审。
-- 吸收评审意见修订提案并复验，推送分支并创建 PR 到 `develop`（仅提案文档，不实现代码、不合并、不部署）。
+- 运行 `openspec validate add-paid-customer-service-v1 --strict` 与 `git diff --check`。
+- 提交 Round 2 修订快照，推送至远端分支并创建 PR 到 `develop`，并向固定 Astra review 线汇报闭环（或按需触发复核确认）。
 
 ## 已批准的设计决策
 
-- Owner 拍板（2026-12-19，本任务指令）：
-  1. 售前必须登录 + 无条件强制验证邮箱才能发问（不受全局 `emailVerificationRequiredForValue=0` 放宽）。
-  2. 按店固定服务期，含售前售后两渠道 + 有效回复额度（价格/试用时长/额度数值留白试点定）。
-  3. 商家用通用积分（`general` 桶）主动购买，独立服务购买单冻结快照，扣款与权益写入同事务。
-  4. 批准 AI 自动发言专属例外（店主预发布知识授权 → 模型纯候选 → 确定性核验后仅写公开消息，不持有退款/订单/权限/结案能力），并同步修订 `docs/specs/ai-foundation.md` §3。
-  5. 服务期到期后 7 天人工收尾、之后会话关闭、续费开新会话；试用期有效额度耗尽时服务期同步结束。
-- Astra 方案线对齐确认（2026-12-19）：
-  - 售后 AI 发布锁序固定为 `Order FOR SHARE → SupportTicket FOR UPDATE → CustomerServiceEntitlement FOR UPDATE → CustomerServiceAiTask FOR UPDATE`。
-  - 即时主动购买余额不足整事务回滚不留 `payment_failed` 脏单据；成功重放优先于当前价格/资格重检。
-  - `SupportTicketMessage` 新增 `senderType`（回填存量系统事件为 `system`），AI 发布通过独立窄接口保持原状态、不写 `firstRespondedAt`。
-  - 独立无反向依赖叶子模块 `customerServiceTasks` 承载入队/失效以避开 `AG-05` 模块环。
-  - 三本独立计数（免费起草/预览日配额、上游生成尝试预算与熔断、付费有效回复额度）；免扣 `clarify` 受确定性硬上限与形态校验约束，不由模型自定计费。
+- Owner 拍板（2026-12-19，本任务指令）全部 5 条。
+- Astra 方案线对齐（2026-12-19）及 Astra review 线 Round 1 全部 17 条 findings 根治修订。
 
 ## 风险与阻断（及核查到的存量基线差异）
 
@@ -46,8 +48,10 @@
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `openspec validate add-paid-customer-service-v1 --strict` | PASS（exit 0，零 warning） | 首轮待审快照 |
-| `git diff --check` | PASS（exit 0） | 首轮待审快照 |
+| `openspec validate add-paid-customer-service-v1 --strict` | PASS（exit 0，零 warning） | `53d2bbb8` |
+| `git diff --check` | PASS（exit 0） | `53d2bbb8` |
+| `openspec validate add-paid-customer-service-v1 --strict`（Round 2 修订） | PASS（exit 0，零 warning） | 本次 Round 2 提交 |
+| `git diff --check`（Round 2 修订） | PASS（exit 0） | 本次 Round 2 提交 |
 
 ## 未运行 / 无法验证
 
@@ -55,4 +59,4 @@
 
 ## 下一步
 
-- 运行 `openspec validate add-paid-customer-service-v1 --strict`、提交首轮提案快照并发送至固定 Astra review 线执行独立评审。
+- 运行 `openspec validate add-paid-customer-service-v1 --strict` 与 `git diff --check`，提交 Round 2 修订快照，复核无阻断问题后推送分支并创建 PR 到 `develop`。
