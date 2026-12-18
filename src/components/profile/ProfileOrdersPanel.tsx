@@ -2,7 +2,7 @@ import { useNavigate } from 'react-router-dom'
 import { Eye, Loader2, ShoppingBag, Store, ChevronRight } from 'lucide-react'
 import PointCoin from '../ui/PointCoin'
 import type { UserOrderListItem } from '../../types/order'
-import { TableSkeleton } from '../ui/Skeleton'
+import { Skeleton } from '../ui/Skeleton'
 import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
 import Reveal from '../ui/Reveal'
@@ -31,6 +31,7 @@ const FILTER_COLORS: Record<OrderFilter, string> = {
 export default function ProfileOrdersPanel({
   orders,
   listsLoading,
+  refreshState,
   error,
   onRetry,
   orderFilter,
@@ -41,6 +42,7 @@ export default function ProfileOrdersPanel({
 }: {
   orders: UserOrderListItem[]
   listsLoading: boolean
+  refreshState?: 'refreshing' | 'failed'
   error?: string | null
   onRetry?: () => void
   orderFilter: OrderFilter
@@ -97,8 +99,23 @@ export default function ProfileOrdersPanel({
         ))}
       </div>
 
+      {refreshState === 'refreshing' && <p role="status" className="mb-2 text-xs">正在刷新订单…</p>}
+      {refreshState === 'failed' && (
+        <div role="alert" className="mb-2 flex items-center gap-2 text-xs">
+          订单刷新失败，仍显示上次结果。
+          <button type="button" className="btn-secondary btn-sm" onClick={onRetry}>重试</button>
+        </div>
+      )}
       {listsLoading ? (
-        <TableSkeleton rows={4} />
+        <div role="status" aria-label="加载中" className="space-y-2">
+          {Array.from({ length: ORDER_PREVIEW_PAGE_SIZE }, (_, index) => (
+            <div key={index} className="flex items-center gap-3 rounded-xl bg-[var(--color-background)] p-3">
+              <Skeleton className="h-4 w-12 rounded-full" />
+              <Skeleton className="h-4 flex-1" />
+              <Skeleton className="h-4 w-16" />
+            </div>
+          ))}
+        </div>
       ) : error ? (
         <ErrorState
           title="订单加载失败"
@@ -120,7 +137,7 @@ export default function ProfileOrdersPanel({
           }
         />
       ) : orders.length === 0 ? (
-        <div className="py-8 text-center bg-[var(--color-background)] rounded-xl border border-dashed border-[var(--color-border)]">
+        <div className="min-h-56 flex flex-col items-center justify-center py-8 text-center bg-[var(--color-background)] rounded-xl border border-dashed border-[var(--color-border)]">
           <p className="text-xs text-[var(--color-text-muted)]">暂无此状态的订单</p>
           <button
             type="button"

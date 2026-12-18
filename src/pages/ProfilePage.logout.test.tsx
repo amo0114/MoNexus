@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import ProfilePage from './ProfilePage'
-import { getOrders, getOrdersPage, type OrderPage } from '../api/orders'
+import { getOrderDetail, getOrders, getOrdersPage, type OrderPage } from '../api/orders'
 import type { UserOrderListItem } from '../types/order'
 import { getMemberTier } from '../api/points'
 import { getConfigRegistry } from '../api/registry'
@@ -67,6 +67,9 @@ vi.mock('../lib/webPush', () => ({
   disablePush: vi.fn(() => Promise.resolve()),
 }))
 
+vi.mock('../components/OrderDetailModal', () => ({
+  default: ({ onUpdated }: { onUpdated: () => void }) => <button onClick={onUpdated}>模拟订单更新</button>,
+}))
 vi.mock('../components/ChatBindCard', () => ({ default: () => <div data-testid="chat-bind-stub" /> }))
 vi.mock('../components/PushToggle', () => ({ default: () => <div data-testid="push-toggle-stub" /> }))
 vi.mock('../components/checkin/CheckinCard', () => ({ default: () => <div data-testid="checkin-stub" /> }))
@@ -460,6 +463,26 @@ describe('ProfilePage order preview contracts', () => {
     expect(getOrdersPage).toHaveBeenCalledTimes(2)
     expect(getOrdersPage).toHaveBeenLastCalledWith({ ...params, tab: 'active' })
     expect(getOrders).toHaveBeenCalledOnce()
+  })
+
+  it('keeps the current preview on detail refresh and failure, then replaces it on retry', async () => {
+    const order = previewOrder(5, 'pending', '待处理商品')
+    vi.mocked(getOrderDetail).mockResolvedValueOnce(order as Awaited<ReturnType<typeof getOrderDetail>>)
+    vi.mocked(getOrders).mockResolvedValueOnce([order])
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce([previewOrder(6, 'delivered', '最新商品')])
+    render(<MemoryRouter initialEntries={['/profile']}><ProfilePage /></MemoryRouter>)
+    fireEvent.click(await screen.findByRole('button', { name: '查看发货内容' }))
+    fireEvent.click(await screen.findByText('模拟订单更新'))
+    expect(screen.getByText('正在刷新订单…')).toBeInTheDocument()
+    expect(screen.getByText('待处理商品')).toBeInTheDocument()
+    const error = await screen.findByRole('alert')
+    expect(error).toHaveTextContent('刷新失败')
+    expect(screen.getByText('待处理商品')).toBeInTheDocument()
+    fireEvent.click(within(error).getByRole('button', { name: '重试' }))
+    expect(await screen.findByText('最新商品')).toBeInTheDocument()
+    expect(screen.queryByText('待处理商品')).toBeNull()
+    expect(getOrders).toHaveBeenCalledTimes(3)
   })
 
   it('ignores a stale filter response when a newer filter is ready, and refreshes the selection once after returning to the tab', async () => {
