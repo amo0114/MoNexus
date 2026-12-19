@@ -35,7 +35,7 @@ export async function appendEvent(
   visibility: 'public' | 'internal' | 'merchant_internal' = 'public',
 ) {
   return tx.supportTicketMessage.create({
-    data: { ticketId, authorRole: 'system', kind: 'event', visibility, body, eventCode },
+    data: { ticketId, authorRole: 'system', senderType: 'system', kind: 'event', visibility, body, eventCode },
   })
 }
 
