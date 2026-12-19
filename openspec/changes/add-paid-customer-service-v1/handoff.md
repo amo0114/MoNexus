@@ -32,9 +32,13 @@
       - `P1-R2-02`（`5411f188`）：`preSales/service.ts` `closePreSalesByBuyer` 锁内补齐店主封禁拒绝（返 `409`，保留 `closeReason=null`），`getBuyerConversation` 的 `aiEnabled` 同步校验 `isOperatingMerchant` 与 `!ownerBanned`；
       - `P2-R2-01`（`5411f188`）：`lib/supportCsSync.ts` 优先核验并纳入平台工单 `assigneeUserId`，再以剩余名额补齐其余管理员至 50 上限，实测 55 名管理员且分派人居末位仍稳定收到 `cs.sync`；
       - `P2-R2-02`（`5411f188`）：`cs-m1-review-fixes.test.ts` 以 `pg_backend_pid()` + `pg_blocking_pids()` + `pg_locks` 目标锁匹配（`hashtextextended` 顾问锁高低 32 位 / 表 `RowShareLock`）重构并发测试：单事务持 `Order FOR UPDATE` 阻塞买家回复后再同事务调 `appendOrderEventToConversations` 验零死锁；撤权先提交等待 3 条请求（售后认领 + 售前认领 + 售后快速重放）全部阻塞在 `merchant-staff` 共享锁；认领先提交以 `SupportTicket` 锁阻塞构造 `removeStaff` 真实阻塞在 `claim` 的 `merchant-staff` 共享锁后再释放。
+    - Round 3（`3b407e4c..4500e28b`，固定 Astra review 线 run 27；PR #493 CI 21/21 全绿）：`REQUEST_CHANGES`（Round 2 全部 6 项关闭；新增 1 P0 + 1 P2）。
+    - Round 3 后修复（`0f1ea963`，Owner 明确指示循环至 `APPROVE`）：
+      - `P0-R3-01`（`0f1ea963`）：将 `isDefinitePreCommitRejection`、永不抛错且记录结构化告警的保守 `discardUnrecorded`（引用查询失败保守保文件）以及 `discardUploadsOnPreCommitError` 统一收口至 `support/attachments.ts`；将全部 6 处附件写入入口（`merchantTickets.replyAsMember`、`tickets.createTicket`、`tickets.replyAsRequester`、`conversations.createConversation`、`banAppeal.createAppeal`、`adminTickets.reply` 拆出 `runAdminCommandTx`）统一拆离为「事务提交 → 保守未引用清理 → 详情读取/重鉴权/邮件」，彻底消除外层 `catch` 调裸 `discardUploads` 误删已提交附件的风险；实测 5 路 `storedObject.findMany` 故障注入均返回 201/200 且附件原字节可下载；
+      - `P2-R3-01`（`0f1ea963`）：`SupportTicketPage.tsx` 在 `reply()`/`act()` 的 403 分支排除 `EMAIL_VERIFICATION_REQUIRED`（保留工单详情与回复草稿并提示验证，其他 403/404 仍立即逐出并推进代际），补前端回归测试。
 - 写入负责人: Neon 主线程（antigravity_qiuqiuren 接续，更新时间 2026-12-19）
 - 分支 / worktree: `feat/paid-customer-service-m1` / `/root/projects/worktrees/paid-customer-service-m1`
-- Base: `origin/develop@b9aa3edf453df4a10b7c619f5930edac4911715c`；已验证 revision: `caac5fde`（工作区无未提交业务修改）
+- Base: `origin/develop@b9aa3edf453df4a10b7c619f5930edac4911715c`；已验证 revision: `0f1ea963`（工作区无未提交业务修改）
 - 隔离资源: 独立可丢弃 PostgreSQL 测试库 `monexus_test_cs_m1`（单进程串行执行，未启动 dev server，未修改主工作区 `/root/projects/MoNexus-new`）
 
 ## 已完成（附证据）
@@ -102,6 +106,8 @@
 | `npm run build && NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | PASS（exit 0，含 `check:build`） | `caac5fde` |
 | `npm test -- src/pages/SupportCsSyncRevocation.test.tsx src/pages/MerchantSupportPage.test.tsx src/pages/SupportTicketPage.test.tsx src/pages/MerchantSupportJoinPage.test.tsx src/components/catalog/MerchantSupportModal.test.tsx` | PASS（exit 0，5 文件 / 41 用例全绿） | `caac5fde` |
 | `TEST_DATABASE_URL=.../monexus_test_cs_m1 REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/__tests__/cs-m1-review-fixes.test.ts src/__tests__/support-tickets.test.ts src/__tests__/support-merchant-conversations.test.ts src/__tests__/support-after-sales-ai.test.ts src/__tests__/pre-sales-conversations.test.ts src/__tests__/cs-realtime-and-auth.test.ts` | PASS（exit 0，6 文件 / 34 用例全绿） | `caac5fde` |
+| `npm test -- src/pages/SupportCsSyncRevocation.test.tsx src/pages/SupportTicketPage.test.tsx src/pages/MerchantSupportPage.test.tsx && npm run test:architecture && npm run check:architecture && npm run check:migrations && npm run build && NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | PASS（exit 0，前端 3 文件 / 29 用例 + 22/22 架构/边界/迁移 + 两端构建全绿） | `0f1ea963` |
+| `TEST_DATABASE_URL=.../monexus_test_cs_m1 REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/__tests__/cs-m1-review-fixes.test.ts src/__tests__/support-tickets.test.ts src/__tests__/support-ban-appeals.test.ts src/__tests__/support-merchant-conversations.test.ts` | PASS（exit 0，4 文件 / 31 用例全绿，含 P0-R3-01 五路故障注入） | `0f1ea963` |
 
 ## 未运行 / 无法验证
 
