@@ -36,7 +36,10 @@
     "videos.read",
     "videos.manage",
     "support.read",
-    "support.handle"
+    "support.handle",
+    "customer_service.read",
+    "customer_service.manage",
+    "customer_service.billing.adjust"
   ],
   "merchantCapabilities": [
     "application.read",

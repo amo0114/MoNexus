@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { Headset, Loader2, RefreshCw } from 'lucide-react'
 import {
   adminAssign,
@@ -13,6 +13,8 @@ import {
 } from '../../api/support'
 import { getApiErrorMessage } from '../../api/error'
 import { useTabActions } from '../../auth/adminAccess'
+import { getAuthSessionScopeKey } from '../../auth/sessionContext'
+import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
 import { IntentKey } from '../../utils/governance'
@@ -37,22 +39,88 @@ export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
   /** Lets the host refresh the nav badge after a change. */
   onQueueChange?: () => void
 }) {
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const [query, setQuery] = useState<AdminTicketQuery>({ status: 'active', assignee: 'all', page: 1, pageSize: PAGE_SIZE })
   const [search, setSearch] = useState('')
   const [data, setData] = useState<Page<AdminTicketSummary> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [openNo, setOpenNo] = useState<string | null>(initialTicketNo ?? null)
+  const listReqRef = useRef(0)
+  const accessGenRef = useRef(0)
+  const mountedRef = useRef(true)
 
-  const load = useCallback(async () => {
-    setError(null)
-    try {
-      setData(await listAdminTickets(query))
-    } catch (err) {
-      setError(getApiErrorMessage(err, '工单加载失败'))
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      accessGenRef.current += 1
+      listReqRef.current += 1
     }
-  }, [query])
+  }, [])
 
-  useEffect(() => { void load() }, [load])
+  const evictDeniedAdminView = useCallback((message: string) => {
+    accessGenRef.current += 1
+    listReqRef.current += 1
+    setData(null)
+    setOpenNo(null)
+    setError(message)
+  }, [])
+
+  const load = useCallback(async (opts?: { background?: boolean }) => {
+    const reqId = ++listReqRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const background = opts?.background === true
+    if (!background) setError(null)
+    try {
+      const next = await listAdminTickets(query)
+      if (
+        !mountedRef.current
+        || reqId !== listReqRef.current
+        || accessGenRef.current !== reqAccessGen
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+      ) {
+        return
+      }
+      setData(next)
+      setError(null)
+    } catch (err) {
+      if (
+        !mountedRef.current
+        || reqId !== listReqRef.current
+        || accessGenRef.current !== reqAccessGen
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+      ) {
+        return
+      }
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 403 || status === 404) {
+        evictDeniedAdminView(getApiErrorMessage(err, '无权查看工单列表'))
+        return
+      }
+      if (!background) {
+        setError(getApiErrorMessage(err, '工单加载失败'))
+      }
+    }
+  }, [query, evictDeniedAdminView])
+
+  useEffect(() => {
+    void load()
+    return () => { listReqRef.current += 1 }
+  }, [load, currentSessionKey])
+
+  useEffect(() => {
+    return () => {
+      accessGenRef.current += 1
+      listReqRef.current += 1
+    }
+  }, [currentSessionKey])
+
+  const handleAdminSync = useCallback(() => {
+    void load({ background: true })
+  }, [load])
+  useNotificationInvalidation('cs.admin', handleAdminSync)
+  useNotificationInvalidation('all.visible', handleAdminSync)
 
   const update = (patch: Partial<AdminTicketQuery>) => setQuery((q) => ({ ...q, ...patch, page: patch.page ?? 1 }))
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
@@ -168,17 +236,26 @@ export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
 
       <TicketSheet
         ticketNo={openNo}
+        accessGenRef={accessGenRef}
         onClose={() => setOpenNo(null)}
         onChanged={() => { void load(); onQueueChange?.() }}
+        onAccessDenied={evictDeniedAdminView}
       />
     </div>
   )
 }
 
-function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null; onClose: () => void; onChanged: () => void }) {
+function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenied }: {
+  ticketNo: string | null
+  accessGenRef: MutableRefObject<number>
+  onClose: () => void
+  onChanged: () => void
+  onAccessDenied: (message: string) => void
+}) {
   const can = useTabActions('support')
   const canHandle = can('handle')
   const me = useAuthStore((s) => s.user)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const showToast = useAppStore((s) => s.showToast)
   const [ticket, setTicket] = useState<AdminTicket | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -188,40 +265,211 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
   const [closeReason, setCloseReason] = useState('')
   const [resolveNote, setResolveNote] = useState('')
   const intents = useRef({ reply: new IntentKey(), command: new IntentKey() })
+  const detailReqRef = useRef(0)
+  const visitGenRef = useRef(0)
+  const activeTicketNoRef = useRef<string | null>(ticketNo)
+  const mountedRef = useRef(true)
+
+  // Synchronously advance visit generation on ticket switch/close so any in-flight
+  // command/reply/GET resolving before effects flush is immediately invalidated.
+  if (activeTicketNoRef.current !== ticketNo) {
+    activeTicketNoRef.current = ticketNo
+    visitGenRef.current += 1
+    detailReqRef.current += 1
+  }
 
   useEffect(() => {
-    setTicket(null)
-    setError(null)
-    if (!ticketNo) return
-    getAdminTicket(ticketNo).then(setTicket).catch((err) => setError(getApiErrorMessage(err, '工单加载失败')))
-    if (canHandle) listSupportAssignees().then(setAssignees).catch(() => setAssignees([]))
-  }, [ticketNo, canHandle])
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      visitGenRef.current += 1
+      detailReqRef.current += 1
+    }
+  }, [])
+
+  const ownsVisit = useCallback((
+    targetNo: string,
+    reqVisitGen: number,
+    reqAccessGen: number,
+    reqSessionKey: string | null,
+  ) => (
+    mountedRef.current
+    && accessGenRef.current === reqAccessGen
+    && visitGenRef.current === reqVisitGen
+    && activeTicketNoRef.current === targetNo
+    && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+  ), [accessGenRef])
+
+  const loadTicket = useCallback(async (opts?: { background?: boolean }) => {
+    const reqId = ++detailReqRef.current
+    const reqVisitGen = visitGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const background = opts?.background === true
+    if (!ticketNo) {
+      setTicket(null)
+      setAssignees([])
+      setError(null)
+      return
+    }
+    const targetNo = ticketNo
+    if (!background) {
+      setTicket(null)
+      setError(null)
+    }
+    try {
+      const next = await getAdminTicket(targetNo)
+      if (reqId !== detailReqRef.current || !ownsVisit(targetNo, reqVisitGen, reqAccessGen, reqSessionKey)) return
+      setTicket(next)
+      setError(null)
+      if (canHandle) {
+        listSupportAssignees()
+          .then((list) => {
+            if (reqId === detailReqRef.current && ownsVisit(targetNo, reqVisitGen, reqAccessGen, reqSessionKey)) {
+              setAssignees(list)
+            }
+          })
+          .catch(() => {
+            if (reqId === detailReqRef.current && ownsVisit(targetNo, reqVisitGen, reqAccessGen, reqSessionKey)) {
+              setAssignees([])
+            }
+          })
+      }
+    } catch (err) {
+      if (reqId !== detailReqRef.current || !ownsVisit(targetNo, reqVisitGen, reqAccessGen, reqSessionKey)) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 403) {
+        visitGenRef.current += 1
+        detailReqRef.current += 1
+        setTicket(null)
+        setAssignees([])
+        setBusy(false)
+        onAccessDenied(getApiErrorMessage(err, '无权查看工单详情'))
+        return
+      }
+      if (status === 404) {
+        visitGenRef.current += 1
+        detailReqRef.current += 1
+        setTicket(null)
+        setAssignees([])
+        setBusy(false)
+        setError(getApiErrorMessage(err, '工单不存在或无权查看'))
+        return
+      }
+      if (!background) {
+        setError(getApiErrorMessage(err, '工单加载失败'))
+      }
+    }
+  }, [ticketNo, canHandle, onAccessDenied, accessGenRef, ownsVisit])
+
+  useEffect(() => {
+    visitGenRef.current += 1
+    intents.current.reply.reset()
+    intents.current.command.reset()
+    setInternal(false)
+    setCloseReason('')
+    setResolveNote('')
+    setBusy(false)
+    void loadTicket()
+    return () => {
+      visitGenRef.current += 1
+      detailReqRef.current += 1
+    }
+  }, [loadTicket, currentSessionKey])
+
+  const handleDetailSync = useCallback(() => {
+    if (!activeTicketNoRef.current) return
+    void loadTicket({ background: true })
+  }, [loadTicket])
+  useNotificationInvalidation('cs.admin', handleDetailSync)
+  useNotificationInvalidation('all.visible', handleDetailSync)
 
   async function command(intent: unknown, run: (key: string) => Promise<AdminTicket>, failure: string) {
+    const targetNo = ticket?.ticketNo ?? ticketNo
+    if (!targetNo) return false
+    const reqVisitGen = visitGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const owns = () => ownsVisit(targetNo, reqVisitGen, reqAccessGen, reqSessionKey)
     setBusy(true)
     try {
-      setTicket(await run(intents.current.command.for(intent)))
+      const updated = await run(intents.current.command.for({ visitGen: reqVisitGen, intent }))
+      if (!owns()) return false
+      setTicket(updated)
       intents.current.command.reset()
       onChanged()
       return true
     } catch (err) {
+      if (!owns()) return false
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 403) {
+        visitGenRef.current += 1
+        detailReqRef.current += 1
+        setTicket(null)
+        setAssignees([])
+        setBusy(false)
+        onAccessDenied(getApiErrorMessage(err, '无权操作工单'))
+        return false
+      }
+      if (status === 404) {
+        visitGenRef.current += 1
+        detailReqRef.current += 1
+        setTicket(null)
+        setAssignees([])
+        setBusy(false)
+        setError(getApiErrorMessage(err, '工单不存在或无权查看'))
+        return false
+      }
       showToast(getApiErrorMessage(err, failure), 'error')
       return false
     } finally {
-      setBusy(false)
+      if (owns()) setBusy(false)
     }
   }
 
   async function reply(body: string, files: File[]) {
     if (!ticket) return false
+    const targetNo = ticket.ticketNo
+    const reqVisitGen = visitGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const owns = () => ownsVisit(targetNo, reqVisitGen, reqAccessGen, reqSessionKey)
     const asNote = internal || notesOnly
     try {
-      const key = intents.current.reply.for({ ticketNo: ticket.ticketNo, body, internal: asNote, files: files.map((f) => [f.name, f.size]) })
-      setTicket(await adminReply(ticket.ticketNo, { body, internal: asNote }, files, key))
+      const key = intents.current.reply.for({
+        visitGen: reqVisitGen,
+        ticketNo: targetNo,
+        body,
+        internal: asNote,
+        files: files.map((f) => [f.name, f.size]),
+      })
+      const updated = await adminReply(targetNo, { body, internal: asNote }, files, key)
+      if (!owns()) return false
+      setTicket(updated)
       intents.current.reply.reset()
       onChanged()
       return true
     } catch (err) {
+      if (!owns()) return false
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 403) {
+        visitGenRef.current += 1
+        detailReqRef.current += 1
+        setTicket(null)
+        setAssignees([])
+        setBusy(false)
+        onAccessDenied(getApiErrorMessage(err, '无权操作工单'))
+        return false
+      }
+      if (status === 404) {
+        visitGenRef.current += 1
+        detailReqRef.current += 1
+        setTicket(null)
+        setAssignees([])
+        setBusy(false)
+        setError(getApiErrorMessage(err, '工单不存在或无权查看'))
+        return false
+      }
       showToast(getApiErrorMessage(err, '发送失败'), 'error')
       return false
     }

@@ -195,6 +195,20 @@ model User {
   merchantStaffRevoked    MerchantStaff[]        @relation("MerchantStaffRevoker")
   merchantInvitesCreated  MerchantStaffInvite[]  @relation("MerchantInviteCreator")
   merchantInvitesUsed     MerchantStaffInvite[]  @relation("MerchantInviteUser")
+  supportTicketsClaimed   SupportTicket[]        @relation("SupportTicketClaimedBy")
+  csPlansCreated          CustomerServicePlan[]  @relation("CsPlanCreator")
+  csPlansUpdated          CustomerServicePlan[]  @relation("CsPlanUpdater")
+  csPurchaseOrdersBought  CustomerServicePurchaseOrder[] @relation("CsPurchaseBuyer")
+  csPurchaseOrdersAdjusted CustomerServicePurchaseOrder[] @relation("CsPurchaseAdjuster")
+  csOutageCompensations   CustomerServiceOutageCompensation[] @relation("CsCompensationAdmin")
+  csConfigsUpdated        MerchantCsConfig[]     @relation("CsConfigUpdater")
+  csKnowledgePublished    MerchantCsKnowledgeVersion[] @relation("CsKnowledgePublisher")
+  csPreviewConfirmed      MerchantCsPreviewPass[] @relation("CsPreviewConfirmer")
+  preSalesConversationsBuyer PreSalesConversation[] @relation("PreSalesBuyer")
+  preSalesConversationsClaimed PreSalesConversation[] @relation("PreSalesClaimedBy")
+  preSalesMessages        PreSalesMessage[]
+  preSalesContextReceipts PreSalesContextSwitchReceipt[]
+  conversationReadStates  ConversationReadState[]
 
   @@index([createdAt, id])
   @@index([lastLoginAt, id])
@@ -365,6 +379,8 @@ model Merchant {
   commissionRate Decimal   @default(0.10) @db.Decimal(5, 4)
   // SPEC-MERCHANT-AGENT-001 pilot allowlist; only read when the agent audience is 'pilot'.
   agentPilot     Boolean   @default(false)
+  // add-paid-customer-service-v1 pilot allowlist for tri-state 'pilot' modes & CS AI audience.
+  customerServiceAiPilot Boolean @default(false)
   contactEmail   String?
   contactPhone   String?
   createdAt      DateTime  @default(now())
@@ -394,6 +410,17 @@ model Merchant {
   supportTickets            SupportTicket[]
   staff                     MerchantStaff[]
   staffInvites              MerchantStaffInvite[]
+  aiGenerations             AiGeneration[]
+  csPeriodGroups            CustomerServicePeriodGroup[]
+  csPurchaseOrders          CustomerServicePurchaseOrder[]
+  csEntitlements            CustomerServiceEntitlement[]
+  csQuotaLedger             CustomerServiceQuotaLedger[]
+  csOutageCompensations     CustomerServiceOutageCompensation[]
+  csConfig                  MerchantCsConfig?
+  csKnowledgeVersions       MerchantCsKnowledgeVersion[]
+  csPreviewPasses           MerchantCsPreviewPass[]
+  preSalesConversations     PreSalesConversation[]
+  csAiTasks                 CustomerServiceAiTask[]
 }
 
 // P7b：商家自动开通 webhook 配置（版本化）。轮换/撤销 = 旧行置 revoked +
@@ -617,6 +644,8 @@ model PointLog {
   // point at exactly one PointLog row each; the campaign side owns the FK.
   campaignCharged  PromotionCampaign? @relation("PromotionCampaignCharge")
   campaignRefunded PromotionCampaign? @relation("PromotionCampaignRefund")
+  csPurchaseCharged  CustomerServicePurchaseOrder? @relation("CsPurchaseChargePointLog")
+  csPurchaseRefunded CustomerServicePurchaseOrder? @relation("CsPurchaseRefundPointLog")
 
   rechargeCredit   RechargeCredit?
   rechargeReversal RechargeReversal?
@@ -807,6 +836,9 @@ model Product {
 
   browsingHistoryItems BrowsingHistoryItem[]
   inventoryBatches InventoryBatch[]
+  preSalesInitialConversations PreSalesConversation[] @relation("PreSalesInitialProduct")
+  preSalesSourceConversations  PreSalesConversation[] @relation("PreSalesSourceProduct")
+  preSalesContextMessages      PreSalesMessage[]      @relation("PreSalesMessageContextProduct")
 
   @@index([status, isHot, sales, id])
   @@index([categoryId])
@@ -1271,6 +1303,7 @@ model Order {
   settlement     Settlement?
   afterSalesCases OrderAfterSalesCase[]
   supportTickets SupportTicket[]
+  csAiTasks      CustomerServiceAiTask[]
   pointLogs      PointLog[]
   statusEvents   OrderStatusEvent[]
   inventoryLogs  InventoryLog[]
@@ -3344,10 +3377,11 @@ model RechargeIdempotencyRecord {
 // model input or model output (AI-R20). CHECKs live in 20261007120000.
 model AiGeneration {
   id                  Int       @id @default(autoincrement())
-  feature             String // product_content_copilot | merchant_operations_agent
+  feature             String // product_content_copilot | merchant_operations_agent | customer_service_draft | customer_service_preview | customer_service_reply
   actorUserId         Int?
-  actorRole           String // merchant | admin
-  targetType          String // product | product_draft | merchant_agent (actor id for the last two; no Product row)
+  merchantId          Int? // add-paid-customer-service-v1: per-shop upstream attempt budget attribution
+  actorRole           String // merchant | admin | system
+  targetType          String // product | product_draft | merchant_agent | cs_config | cs_pre_sales | cs_after_sales
   targetId            Int
   provider            String
   model               String
@@ -3372,10 +3406,12 @@ model AiGeneration {
   createdAt           DateTime  @default(now()) @db.Timestamptz(3)
   completedAt         DateTime? @db.Timestamptz(3)
 
-  actor User? @relation("AiGenerationActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  actor    User?     @relation("AiGenerationActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  merchant Merchant? @relation(fields: [merchantId], references: [id], onDelete: SetNull)
 
   @@index([actorUserId, feature, createdAt])
   @@index([feature, createdAt])
+  @@index([merchantId, feature, createdAt])
 }
 
 // Admin AI settings. Secrets never enter SystemConfig or ordinary DTOs.
@@ -3392,6 +3428,10 @@ model AiRuntimeConfig {
   merchantAgentEnabled       Boolean @default(false)
   merchantAgentReasoningMode String  @default("default") // none | default
   merchantAgentAudience      String  @default("pilot") // pilot (Merchant.agentPilot only) | all
+  // add-paid-customer-service-v1: customer service AI auto-reply runtime switches.
+  customerServiceAiEnabled       Boolean @default(false)
+  customerServiceAiReasoningMode String  @default("default") // none | default
+  customerServiceAiAudience      String  @default("pilot") // pilot (Merchant.customerServiceAiPilot) | all
   baseUrl               String   @default("https://api.openai.com/v1")
   model                 String   @default("gpt-6-luna")
   apiKeyCiphertext       String?
@@ -3741,6 +3781,15 @@ model SupportTicket {
   escalatedAt         DateTime?
   escalatedByRole     String? // user | merchant | system
   platformRespondedAt DateTime?
+  // add-paid-customer-service-v1: reception state decoupled from ticket status & assigneeUserId.
+  receptionStatus      String    @default("unclaimed") // unclaimed | ai_replied | waiting_human | human_active
+  claimedByUserId      Int?
+  claimedAt            DateTime? @db.Timestamptz(3)
+  claimExpiresAt       DateTime? @db.Timestamptz(3)
+  latestBuyerMessageId Int?
+  buyerMessageEpoch    Int       @default(0)
+  clarifyCountTotal    Int       @default(0)
+  clarifyConsecutive   Int       @default(0)
   requestKey         String
   requestHash        String    @db.Char(64)
   version            Int       @default(0)
@@ -3749,6 +3798,7 @@ model SupportTicket {
 
   requester   User                      @relation("SupportTicketRequester", fields: [requesterUserId], references: [id], onDelete: Restrict)
   assignee    User?                     @relation("SupportTicketAssignee", fields: [assigneeUserId], references: [id], onDelete: Restrict)
+  claimedBy   User?                     @relation("SupportTicketClaimedBy", fields: [claimedByUserId], references: [id], onDelete: Restrict)
   merchant    Merchant?                 @relation(fields: [merchantId], references: [id], onDelete: Restrict)
   order       Order?                    @relation(fields: [orderId], references: [id], onDelete: Restrict)
   accountBan  AccountBan?               @relation(fields: [accountBanId], references: [id], onDelete: Restrict)
@@ -3761,24 +3811,33 @@ model SupportTicket {
   @@index([requesterUserId, status, createdAt])
   @@index([status, resolvedAt])
   @@index([channel, escalatedAt])
+  @@index([channel, receptionStatus, claimExpiresAt])
 }
 
 model SupportTicketMessage {
-  id           Int      @id @default(autoincrement())
-  ticketId     Int
-  authorUserId Int? // system 事件为空
-  authorRole   String // user | merchant | admin | system
-  kind         String // message | event
-  visibility   String // public | internal（内部备注仅管理员可见）
-  body         String
-  eventCode    String?
-  requestKey   String?
-  requestHash  String?  @db.Char(64)
-  createdAt    DateTime @default(now())
+  id                    Int      @id @default(autoincrement())
+  ticketId              Int
+  authorUserId          Int? // system 事件与 AI 回复为空
+  authorRole            String // user | merchant | admin | system
+  senderType            String   @default("human") // human | ai | system
+  kind                  String // message | event
+  visibility            String // public | internal | merchant_internal
+  body                  String
+  eventCode             String?
+  aiDisclosureVersion   String?
+  aiTaskId              Int?     @unique
+  knowledgeVersionId    Int?
+  citedKnowledgeItemIds String[] @default([])
+  aiGenerationId        Int?
+  requestKey            String?
+  requestHash           String?  @db.Char(64)
+  createdAt             DateTime @default(now())
 
-  ticket      SupportTicket             @relation(fields: [ticketId], references: [id], onDelete: Restrict)
-  author      User?                     @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
-  attachments SupportTicketAttachment[]
+  ticket           SupportTicket               @relation(fields: [ticketId], references: [id], onDelete: Restrict)
+  author           User?                       @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+  aiTask           CustomerServiceAiTask?      @relation(fields: [aiTaskId], references: [id], onDelete: Restrict)
+  knowledgeVersion MerchantCsKnowledgeVersion? @relation(fields: [knowledgeVersionId], references: [id], onDelete: Restrict)
+  attachments      SupportTicketAttachment[]
 
   @@unique([authorUserId, requestKey])
   @@index([ticketId, createdAt, id])
@@ -3879,4 +3938,431 @@ model BrowsingHistoryItem {
   @@index([userId, lastViewedAt(sort: Desc), productId(sort: Desc)])
   @@index([lastViewedAt])
   @@index([productId])
+}
+
+// ============================================================================
+// add-paid-customer-service-v1: V1 Paid Pre-Sales & After-Sales Customer Service
+// Partial unique indexes live in dedicated single-statement CONCURRENTLY
+// migrations (Prisma cannot express WHERE indexes; drift-exempt per Offer.isDefault).
+// ============================================================================
+
+model CustomerServicePlan {
+  id              Int      @id @default(autoincrement())
+  code            String   @unique
+  label           String
+  planType        String // trial | paid
+  durationDays    Int
+  includedReplies Int
+  pricePoints     Int
+  version         Int      @default(1)
+  status          String   @default("active") // active | inactive
+  sortOrder       Int      @default(0)
+  createdByUserId Int
+  updatedByUserId Int
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime @updatedAt @db.Timestamptz(3)
+
+  createdBy      User                           @relation("CsPlanCreator", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  updatedBy      User                           @relation("CsPlanUpdater", fields: [updatedByUserId], references: [id], onDelete: Restrict)
+  purchaseOrders CustomerServicePurchaseOrder[]
+
+  @@index([status, planType, sortOrder])
+}
+
+/// Contiguous service period group per shop. Partial unique index
+/// CustomerServicePeriodGroup_one_active_per_merchant (WHERE status='active')
+/// lives in migration (drift-exempt).
+model CustomerServicePeriodGroup {
+  id             Int       @id @default(autoincrement())
+  merchantId     Int
+  status         String    @default("active") // active | grace | closed
+  serviceEndedAt DateTime? @db.Timestamptz(3)
+  graceCloseAt   DateTime? @db.Timestamptz(3)
+  createdAt      DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt      DateTime  @updatedAt @db.Timestamptz(3)
+
+  merchant              Merchant                     @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  entitlements          CustomerServiceEntitlement[]
+  preSalesConversations PreSalesConversation[]
+
+  @@index([merchantId, status])
+  @@index([status, graceCloseAt])
+}
+
+/// Independent purchase order for paid or trial CS plan. Partial unique index
+/// CustomerServicePurchaseOrder_one_trial_per_merchant (WHERE planTypeSnapshot='trial')
+/// lives in migration (drift-exempt).
+model CustomerServicePurchaseOrder {
+  id                           Int       @id @default(autoincrement())
+  orderNo                      String    @unique
+  merchantId                   Int
+  buyerUserId                  Int
+  planId                       Int
+  planCodeSnapshot             String
+  planTypeSnapshot             String // trial | paid
+  planVersionSnapshot          Int
+  durationDaysSnapshot         Int
+  includedRepliesSnapshot      Int
+  pricePointsSnapshot          Int
+  status                       String    @default("completed") // completed | refunded_partial | refunded_full
+  idempotencyKey               String
+  requestPayloadHash           String    @db.Char(64)
+  chargePointLogId             Int?      @unique
+  chargedPoints                Int
+  refundedPoints               Int       @default(0)
+  refundPointLogId             Int?      @unique
+  adjustmentDecidedAt          DateTime? @db.Timestamptz(3)
+  adjustmentByUserId           Int?
+  adjustmentReasonCategory     String? // outage_refund | merchant_cancel | billing_error | goodwill_partial | no_refund
+  adjustmentReason             String?
+  adjustmentOutageEventId      String?
+  adjustmentRevokedEntitlement Boolean?
+  adjustmentIdempotencyKey     String?
+  adjustmentPayloadHash        String?   @db.Char(64)
+  createdAt                    DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt                    DateTime  @updatedAt @db.Timestamptz(3)
+
+  merchant            Merchant                            @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  buyer               User                                @relation("CsPurchaseBuyer", fields: [buyerUserId], references: [id], onDelete: Restrict)
+  plan                CustomerServicePlan                 @relation(fields: [planId], references: [id], onDelete: Restrict)
+  chargePointLog      PointLog?                           @relation("CsPurchaseChargePointLog", fields: [chargePointLogId], references: [id], onDelete: Restrict)
+  refundPointLog      PointLog?                           @relation("CsPurchaseRefundPointLog", fields: [refundPointLogId], references: [id], onDelete: Restrict)
+  adjustmentBy        User?                               @relation("CsPurchaseAdjuster", fields: [adjustmentByUserId], references: [id], onDelete: Restrict)
+  entitlement         CustomerServiceEntitlement?
+  outageCompensations CustomerServiceOutageCompensation[]
+
+  @@unique([merchantId, idempotencyKey])
+  @@index([merchantId, createdAt])
+  @@index([status, createdAt])
+}
+
+/// Service period entitlement & reply quota conservation ledger header.
+/// Partial unique indexes CustomerServiceEntitlement_one_active_per_merchant and
+/// CustomerServiceEntitlement_one_scheduled_per_merchant live in migrations (drift-exempt).
+model CustomerServiceEntitlement {
+  id               Int       @id @default(autoincrement())
+  merchantId       Int
+  periodGroupId    Int
+  purchaseOrderId  Int       @unique
+  planType         String // trial | paid
+  status           String // scheduled | active | expired | superseded_by_paid | revoked
+  startsAt         DateTime  @db.Timestamptz(3)
+  originalEndsAt   DateTime  @db.Timestamptz(3)
+  endsAt           DateTime  @db.Timestamptz(3)
+  endedAt          DateTime? @db.Timestamptz(3)
+  endReason        String? // expired_natural | trial_quota_exhausted | superseded_by_paid | admin_revoked
+  includedReplies  Int
+  bonusReplies     Int       @default(0)
+  usedReplies      Int       @default(0)
+  revokedReplies   Int       @default(0)
+  forfeitedReplies Int       @default(0)
+  remainingReplies Int
+  version          Int       @default(0)
+  createdAt        DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt        DateTime  @updatedAt @db.Timestamptz(3)
+
+  merchant            Merchant                            @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  periodGroup         CustomerServicePeriodGroup          @relation(fields: [periodGroupId], references: [id], onDelete: Restrict)
+  purchaseOrder       CustomerServicePurchaseOrder        @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  quotaLedger         CustomerServiceQuotaLedger[]
+  outageCompensations CustomerServiceOutageCompensation[]
+  aiTasks             CustomerServiceAiTask[]
+
+  @@index([merchantId, status])
+  @@index([status, endsAt])
+  @@index([periodGroupId, status])
+}
+
+model CustomerServiceQuotaLedger {
+  id              Int      @id @default(autoincrement())
+  merchantId      Int
+  entitlementId   Int
+  kind            String // grant | ai_reply_consume | outage_grant | refund_revoke | expire_forfeit
+  delta           Int
+  remainingAfter  Int
+  aiTaskId        Int?     @unique
+  compensationId  Int?     @unique
+  channel         String? // pre_sales | after_sales
+  conversationRef String?
+  createdAt       DateTime @default(now()) @db.Timestamptz(3)
+
+  merchant     Merchant                           @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  entitlement  CustomerServiceEntitlement         @relation(fields: [entitlementId], references: [id], onDelete: Restrict)
+  aiTask       CustomerServiceAiTask?             @relation(fields: [aiTaskId], references: [id], onDelete: Restrict)
+  compensation CustomerServiceOutageCompensation? @relation(fields: [compensationId], references: [id], onDelete: Restrict)
+
+  @@index([merchantId, createdAt, id])
+  @@index([entitlementId, createdAt, id])
+}
+
+model CustomerServiceOutageCompensation {
+  id                        Int       @id @default(autoincrement())
+  merchantId                Int
+  purchaseOrderId           Int
+  entitlementId             Int
+  outageEventId             String
+  bonusDays                 Int       @default(0)
+  bonusReplies              Int       @default(0)
+  previousEndsAt            DateTime  @db.Timestamptz(3)
+  newEndsAt                 DateTime  @db.Timestamptz(3)
+  scheduledPreviousStartsAt DateTime? @db.Timestamptz(3)
+  scheduledNewStartsAt      DateTime? @db.Timestamptz(3)
+  reason                    String
+  adminUserId               Int
+  idempotencyKey            String
+  requestPayloadHash        String    @db.Char(64)
+  createdAt                 DateTime  @default(now()) @db.Timestamptz(3)
+
+  merchant      Merchant                     @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  purchaseOrder CustomerServicePurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Restrict)
+  entitlement   CustomerServiceEntitlement   @relation(fields: [entitlementId], references: [id], onDelete: Restrict)
+  admin         User                         @relation("CsCompensationAdmin", fields: [adminUserId], references: [id], onDelete: Restrict)
+  quotaLedger   CustomerServiceQuotaLedger?
+
+  @@unique([purchaseOrderId, idempotencyKey])
+  @@unique([purchaseOrderId, outageEventId])
+  @@index([merchantId, createdAt])
+}
+
+model MerchantCsConfig {
+  merchantId               Int       @id
+  preSalesEnabled          Boolean   @default(false)
+  preSalesAiEnabled        Boolean   @default(false)
+  afterSalesAiEnabled      Boolean   @default(false)
+  aiPaused                 Boolean   @default(false)
+  aiGraceDelaySec          Int       @default(20)
+  activeKnowledgeVersionId Int?      @unique
+  authEpoch                Int       @default(1)
+  draftServiceOverview     String    @default("")
+  serviceHoursText         String?
+  draftPolicyBoundary      String    @default("")
+  draftHandoffRule         String    @default("")
+  draftFaqItems            Json      @default("[]")
+  draftHash                String?   @db.Char(64)
+  draftUpdatedAt           DateTime? @db.Timestamptz(3)
+  updatedByUserId          Int?
+  createdAt                DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt                DateTime  @updatedAt @db.Timestamptz(3)
+
+  merchant               Merchant                    @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  activeKnowledgeVersion MerchantCsKnowledgeVersion? @relation("MerchantCsActiveKnowledgeVersion", fields: [activeKnowledgeVersionId], references: [id], onDelete: Restrict)
+  updatedBy              User?                       @relation("CsConfigUpdater", fields: [updatedByUserId], references: [id], onDelete: Restrict)
+}
+
+model MerchantCsPreviewPass {
+  id                  Int       @id @default(autoincrement())
+  merchantId          Int
+  draftHash           String    @db.Char(64)
+  promptVersion       String
+  validatorVersion    String
+  previewSuiteVersion String
+  caseResults         Json
+  allPassed           Boolean   @default(false)
+  confirmedByUserId   Int?
+  confirmedAt         DateTime? @db.Timestamptz(3)
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+
+  merchant          Merchant                     @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  confirmedBy       User?                        @relation("CsPreviewConfirmer", fields: [confirmedByUserId], references: [id], onDelete: Restrict)
+  knowledgeVersions MerchantCsKnowledgeVersion[]
+
+  @@index([merchantId, draftHash, createdAt])
+}
+
+model MerchantCsKnowledgeVersion {
+  id                       Int      @id @default(autoincrement())
+  merchantId               Int
+  versionNo                Int
+  snapshotHash             String   @db.Char(64)
+  serviceOverviewSnapshot  String
+  serviceHoursTextSnapshot String?
+  policyBoundarySnapshot   String
+  handoffRuleSnapshot      String
+  faqItemsSnapshot         Json
+  publishedByUserId        Int
+  publishedAt              DateTime @default(now()) @db.Timestamptz(3)
+  previewPassId            Int
+  legalConsentVersion      String
+
+  merchant              Merchant               @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  publishedBy           User                   @relation("CsKnowledgePublisher", fields: [publishedByUserId], references: [id], onDelete: Restrict)
+  previewPass           MerchantCsPreviewPass  @relation(fields: [previewPassId], references: [id], onDelete: Restrict)
+  activeForConfig       MerchantCsConfig?      @relation("MerchantCsActiveKnowledgeVersion")
+  preSalesMessages      PreSalesMessage[]
+  supportTicketMessages SupportTicketMessage[]
+  aiTasks               CustomerServiceAiTask[]
+
+  @@unique([merchantId, versionNo])
+  @@index([merchantId, publishedAt])
+}
+
+/// Independent pre-sales conversation per (buyer, shop, periodGroup). Partial unique index
+/// PreSalesConversation_one_open_per_buyer_merchant_group (WHERE status='open')
+/// lives in migration (drift-exempt).
+model PreSalesConversation {
+  id                   Int       @id @default(autoincrement())
+  conversationNo       String    @unique
+  merchantId           Int
+  buyerUserId          Int
+  servicePeriodGroupId Int
+  sourceType           String // shop | product
+  initialProductId     Int?
+  sourceProductId      Int?
+  status               String    @default("open") // open | grace | closed
+  closeReason          String? // service_grace_ended | merchant_closed | buyer_closed | admin_closed
+  closedAt             DateTime? @db.Timestamptz(3)
+  graceCloseAt         DateTime? @db.Timestamptz(3)
+  receptionStatus      String    @default("unclaimed") // unclaimed | ai_replied | waiting_human | human_active
+  claimedByUserId      Int?
+  claimedAt            DateTime? @db.Timestamptz(3)
+  claimExpiresAt       DateTime? @db.Timestamptz(3)
+  latestBuyerMessageId Int?
+  buyerMessageEpoch    Int       @default(0)
+  clarifyCountTotal    Int       @default(0)
+  clarifyConsecutive   Int       @default(0)
+  lastActivityAt       DateTime  @default(now()) @db.Timestamptz(3)
+  requestKey           String
+  requestHash          String    @db.Char(64)
+  version              Int       @default(0)
+  createdAt            DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime  @updatedAt @db.Timestamptz(3)
+
+  merchant       Merchant                       @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  buyer          User                           @relation("PreSalesBuyer", fields: [buyerUserId], references: [id], onDelete: Restrict)
+  periodGroup    CustomerServicePeriodGroup     @relation(fields: [servicePeriodGroupId], references: [id], onDelete: Restrict)
+  initialProduct Product?                       @relation("PreSalesInitialProduct", fields: [initialProductId], references: [id], onDelete: Restrict)
+  sourceProduct  Product?                       @relation("PreSalesSourceProduct", fields: [sourceProductId], references: [id], onDelete: Restrict)
+  claimedBy      User?                          @relation("PreSalesClaimedBy", fields: [claimedByUserId], references: [id], onDelete: Restrict)
+  messages       PreSalesMessage[]
+  switchReceipts PreSalesContextSwitchReceipt[]
+
+  @@unique([buyerUserId, requestKey])
+  @@index([merchantId, status, lastActivityAt])
+  @@index([buyerUserId, status, lastActivityAt])
+  @@index([servicePeriodGroupId, status])
+  @@index([receptionStatus, claimExpiresAt])
+}
+
+/// Pre-sales message. Partial unique index PreSalesMessage_author_request_key
+/// (WHERE authorUserId IS NOT NULL AND requestKey IS NOT NULL) and 4-branch
+/// mutually exclusive kind/sender/author CHECK live in migrations (drift-exempt).
+model PreSalesMessage {
+  id                       Int      @id @default(autoincrement())
+  conversationId           Int
+  authorUserId             Int?
+  authorRole               String // buyer | merchant | system
+  senderType               String // human | ai | system
+  kind                     String // message | event | product_card
+  body                     String
+  eventCode                String?
+  contextProductIdSnapshot Int?
+  aiDisclosureVersion      String?
+  aiTaskId                 Int?     @unique
+  knowledgeVersionId       Int?
+  citedKnowledgeItemIds    String[] @default([])
+  aiGenerationId           Int?
+  requestKey               String?
+  requestHash              String?  @db.Char(64)
+  createdAt                DateTime @default(now()) @db.Timestamptz(3)
+
+  conversation     PreSalesConversation          @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  author           User?                         @relation(fields: [authorUserId], references: [id], onDelete: Restrict)
+  contextProduct   Product?                      @relation("PreSalesMessageContextProduct", fields: [contextProductIdSnapshot], references: [id], onDelete: Restrict)
+  aiTask           CustomerServiceAiTask?        @relation(fields: [aiTaskId], references: [id], onDelete: Restrict)
+  knowledgeVersion MerchantCsKnowledgeVersion?   @relation(fields: [knowledgeVersionId], references: [id], onDelete: Restrict)
+  switchReceipt    PreSalesContextSwitchReceipt?
+
+  @@index([conversationId, id])
+}
+
+model PreSalesContextSwitchReceipt {
+  id             Int      @id @default(autoincrement())
+  buyerUserId    Int
+  conversationId Int
+  requestKey     String
+  requestHash    String   @db.Char(64)
+  outcome        String // switched | unchanged
+  messageId      Int?     @unique
+  createdAt      DateTime @default(now()) @db.Timestamptz(3)
+
+  buyer        User                 @relation(fields: [buyerUserId], references: [id], onDelete: Restrict)
+  conversation PreSalesConversation @relation(fields: [conversationId], references: [id], onDelete: Restrict)
+  message      PreSalesMessage?     @relation(fields: [messageId], references: [id], onDelete: Restrict)
+
+  @@unique([buyerUserId, requestKey])
+  @@index([conversationId, createdAt])
+}
+
+model ConversationReadState {
+  id                Int      @id @default(autoincrement())
+  principalUserId   Int
+  participantRole   String // buyer | merchant | admin
+  conversationType  String // pre_sales | support
+  conversationId    Int
+  lastReadMessageId Int      @default(0)
+  lastReadAt        DateTime @db.Timestamptz(3)
+  updatedAt         DateTime @updatedAt @db.Timestamptz(3)
+
+  principal User @relation(fields: [principalUserId], references: [id], onDelete: Restrict)
+
+  @@unique([principalUserId, participantRole, conversationType, conversationId])
+  @@index([principalUserId, participantRole, conversationType])
+  @@index([conversationType, conversationId])
+}
+
+/// Persistent AI auto-reply task with row-level lease. Partial unique index
+/// CustomerServiceAiTask_one_active_per_conversation (WHERE status IN ('pending','leased'))
+/// lives in migration (drift-exempt).
+model CustomerServiceAiTask {
+  id                           Int       @id @default(autoincrement())
+  channel                      String // pre_sales | after_sales
+  conversationId               Int
+  merchantId                   Int
+  triggerMessageId             Int
+  buyerMessageEpoch            Int
+  entitlementId                Int
+  knowledgeVersionIdSnapshot   Int
+  configAuthEpochSnapshot      Int
+  runtimeConfigVersionSnapshot Int
+  sourceProductIdSnapshot      Int?
+  orderId                      Int?
+  orderStateDigest             String?   @db.Char(64)
+  orderLatestEventIdSnapshot   Int?
+  status                       String    @default("pending") // pending | leased | published | handoff | superseded | discarded_stale | failed_terminal
+  scheduledRunAt               DateTime  @db.Timestamptz(3)
+  leaseToken                   String?
+  leaseUntil                   DateTime? @db.Timestamptz(3)
+  attemptCount                 Int       @default(0)
+  maxAttempts                  Int       @default(2)
+  lastOutcomeCode              String?
+  aiGenerationId               Int?
+  createdAt                    DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt                    DateTime  @updatedAt @db.Timestamptz(3)
+  completedAt                  DateTime? @db.Timestamptz(3)
+
+  merchant             Merchant                   @relation(fields: [merchantId], references: [id], onDelete: Restrict)
+  entitlement          CustomerServiceEntitlement @relation(fields: [entitlementId], references: [id], onDelete: Restrict)
+  knowledgeVersion     MerchantCsKnowledgeVersion @relation(fields: [knowledgeVersionIdSnapshot], references: [id], onDelete: Restrict)
+  order                Order?                     @relation(fields: [orderId], references: [id], onDelete: Restrict)
+  quotaLedger          CustomerServiceQuotaLedger?
+  preSalesMessage      PreSalesMessage?
+  supportTicketMessage SupportTicketMessage?
+
+  @@unique([channel, conversationId, triggerMessageId])
+  @@index([status, scheduledRunAt])
+  @@index([status, leaseUntil, attemptCount])
+  @@index([merchantId, status])
+}
+
+model CustomerServiceAiCircuitState {
+  scope               String    @id // 'platform' | 'merchant:<id>'
+  state               String    @default("closed") // closed | open | half_open
+  windowStartedAt     DateTime  @default(now()) @db.Timestamptz(3)
+  windowTotal         Int       @default(0)
+  windowFailures      Int       @default(0)
+  consecutiveFailures Int       @default(0)
+  openedUntil         DateTime? @db.Timestamptz(3)
+  lastErrorCode       String?
+  version             Int       @default(0)
+  updatedAt           DateTime  @updatedAt @db.Timestamptz(3)
 }

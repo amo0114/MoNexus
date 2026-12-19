@@ -1,8 +1,22 @@
 import { createHash } from 'node:crypto'
 import type { Prisma, SupportTicket } from '@prisma/client'
 import { conflict, HttpError, notFound } from '../../lib/httpError.js'
+import { emitSupportTicketCsSyncInTx } from '../../lib/supportCsSync.js'
+import { getSystemConfigValue } from '../../lib/systemConfig.js'
+import { isAccountBanned } from '../accountGovernance/status.js'
+import { readMerchantActiveServicePeriod } from '../customerServiceBilling/index.js'
+import { enqueueCsAiTaskInTx, supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import {
+  CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT,
+  CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION,
+  isValidCsAiDisclosureVersion,
+} from '../legal/documents.js'
+import { readMerchantCsConfig } from '../merchantCustomerService/index.js'
+import { isOperatingMerchant } from '../merchantGovernance/accessPolicy.js'
 import { NotificationDispatcher, type SupportNotificationType } from '../notifications/dispatcher.js'
 import { AUTO_CLOSE_AFTER_MS, type TicketStatus } from './schema.js'
+
+export { emitSupportTicketCsSyncInTx }
 
 export type Tx = Prisma.TransactionClient
 
@@ -35,7 +49,7 @@ export async function appendEvent(
   visibility: 'public' | 'internal' | 'merchant_internal' = 'public',
 ) {
   return tx.supportTicketMessage.create({
-    data: { ticketId, authorRole: 'system', kind: 'event', visibility, body, eventCode },
+    data: { ticketId, authorRole: 'system', senderType: 'system', kind: 'event', visibility, body, eventCode },
   })
 }
 
@@ -65,6 +79,170 @@ export async function notifySupport(
 
 export function autoCloseAt(resolvedAt: Date | null): Date | null {
   return resolvedAt ? new Date(resolvedAt.getTime() + AUTO_CLOSE_AFTER_MS) : null
+}
+
+/**
+ * Validate optional `aiDisclosureVersion` for after-sales messages.
+ * Omitted -> null (legacy client continues normal human flow; AI disabled for this message).
+ */
+export function normalizeSupportAiDisclosureVersion(raw: string | undefined): string | null {
+  if (raw === undefined) return null
+  if (!isValidCsAiDisclosureVersion(raw)) {
+    throw new HttpError(
+      409,
+      'LEGAL_AGREEMENT_STALE',
+      `客服 AI 告知版本已更新，请确认隐私政策 v${CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION} 后重试`,
+    )
+  }
+  return CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION
+}
+
+/**
+ * Compute SHA-256 digest over the 9 Order decision columns + latestOrderStatusEventId
+ * directly via Prisma (without importing `orders`, preserving AG-05).
+ */
+export async function computeOrderStateDigestInTx(
+  tx: Tx,
+  orderId: number,
+): Promise<{ orderStateDigest: string; latestOrderStatusEventId: number | null } | null> {
+  const [order, latestEvent] = await Promise.all([
+    tx.order.findUnique({
+      where: { id: orderId },
+      select: {
+        status: true,
+        cancelRequestedAt: true,
+        resolutionReason: true,
+        disputeRespondBy: true,
+        remedyProposedAt: true,
+        remedyRespondBy: true,
+        disputeEscalatedAt: true,
+        acceptanceBy: true,
+        confirmedAt: true,
+      },
+    }),
+    tx.orderStatusEvent.findFirst({
+      where: { orderId },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    }),
+  ])
+  if (!order) return null
+  const latestOrderStatusEventId = latestEvent?.id ?? null
+  const orderStateDigest = contentHash({
+    status: order.status,
+    cancelRequestedAt: order.cancelRequestedAt?.toISOString() ?? null,
+    resolutionReason: order.resolutionReason,
+    disputeRespondBy: order.disputeRespondBy?.toISOString() ?? null,
+    remedyProposedAt: order.remedyProposedAt?.toISOString() ?? null,
+    remedyRespondBy: order.remedyRespondBy?.toISOString() ?? null,
+    disputeEscalatedAt: order.disputeEscalatedAt?.toISOString() ?? null,
+    acceptanceBy: order.acceptanceBy?.toISOString() ?? null,
+    confirmedAt: order.confirmedAt?.toISOString() ?? null,
+    latestOrderStatusEventId,
+  })
+  return { orderStateDigest, latestOrderStatusEventId }
+}
+
+/**
+ * Enqueue an after-sales AI reply task iff ALL eligibility predicates pass.
+ */
+export async function maybeEnqueueAfterSalesAiTaskInTx(
+  tx: Tx,
+  input: {
+    ticket: Pick<
+      SupportTicket,
+      'id' | 'channel' | 'merchantId' | 'orderId' | 'status' | 'escalatedAt' | 'receptionStatus'
+    >
+    triggerMessageId: number
+    buyerMessageEpoch: number
+    aiDisclosureVersion: string | null
+    hasAttachments: boolean
+    isFollowUp: boolean
+    now: Date
+  },
+): Promise<boolean> {
+  const { ticket } = input
+  if (
+    ticket.channel !== 'merchant'
+    || !ticket.merchantId
+    || ticket.status !== 'open'
+    || ticket.escalatedAt != null
+    || (ticket.receptionStatus !== 'unclaimed' && ticket.receptionStatus !== 'ai_replied')
+  ) {
+    return false
+  }
+  if (
+    input.hasAttachments
+    || !isValidCsAiDisclosureVersion(input.aiDisclosureVersion)
+    || input.now.getTime() < CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT.getTime()
+  ) {
+    if (input.isFollowUp) {
+      await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_ai_ineligible', input.now)
+    }
+    return false
+  }
+
+  const [runtime, merchant, debounceSec] = await Promise.all([
+    tx.aiRuntimeConfig.findUnique({
+      where: { id: 1 },
+      select: { enabled: true, customerServiceAiEnabled: true, customerServiceAiAudience: true, version: true },
+    }),
+    tx.merchant.findUnique({
+      where: { id: ticket.merchantId },
+      select: { id: true, userId: true, status: true, customerServiceAiPilot: true, user: { select: { role: true } } },
+    }),
+    getSystemConfigValue('csAiDebounceSec', tx),
+  ])
+  // Strict canonical lock order: Slot 6 (MerchantCsConfig FOR SHARE) BEFORE Slot 7 (PeriodGroup/Entitlement FOR SHARE).
+  const csConfig = await readMerchantCsConfig(tx, ticket.merchantId, { lockShare: true })
+  const activePeriod = await readMerchantActiveServicePeriod(tx, ticket.merchantId, input.now, { lockShare: true })
+
+  const audienceCovers = runtime?.customerServiceAiAudience === 'all'
+    || (runtime?.customerServiceAiAudience === 'pilot' && Boolean(merchant?.customerServiceAiPilot))
+  const ownerBanned = merchant ? await isAccountBanned(merchant.userId, tx) : true
+
+  const eligible = Boolean(
+    runtime?.enabled
+    && runtime.customerServiceAiEnabled
+    && audienceCovers
+    && merchant
+    && isOperatingMerchant(merchant.user.role, merchant.status)
+    && !ownerBanned
+    && csConfig.afterSalesAiEnabled
+    && !csConfig.aiPaused
+    && csConfig.activeKnowledgeVersionId != null
+    && activePeriod?.activeEntitlement
+    && activePeriod.activeEntitlement.remainingReplies >= 1,
+  )
+
+  if (!eligible || !csConfig.activeKnowledgeVersionId || !activePeriod?.activeEntitlement || !runtime) {
+    if (input.isFollowUp) {
+      await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_ai_ineligible', input.now)
+    }
+    return false
+  }
+
+  const digest = ticket.orderId ? await computeOrderStateDigestInTx(tx, ticket.orderId) : null
+  await enqueueCsAiTaskInTx(tx, {
+    channel: 'after_sales',
+    conversationId: ticket.id,
+    merchantId: ticket.merchantId,
+    triggerMessageId: input.triggerMessageId,
+    buyerMessageEpoch: input.buyerMessageEpoch,
+    entitlementId: activePeriod.activeEntitlement.id,
+    knowledgeVersionIdSnapshot: csConfig.activeKnowledgeVersionId,
+    configAuthEpochSnapshot: csConfig.authEpoch,
+    runtimeConfigVersionSnapshot: runtime.version,
+    orderId: ticket.orderId,
+    orderStateDigest: digest?.orderStateDigest ?? null,
+    orderLatestEventIdSnapshot: digest?.latestOrderStatusEventId ?? null,
+    receptionStatus: ticket.receptionStatus,
+    isFollowUp: input.isFollowUp,
+    graceDelaySec: csConfig.aiGraceDelaySec,
+    debounceSec,
+    now: input.now,
+  })
+  return true
 }
 
 export const CATEGORY_LABELS: Record<string, string> = {

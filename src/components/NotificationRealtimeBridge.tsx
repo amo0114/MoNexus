@@ -73,6 +73,10 @@ export function NotificationRealtimeBridge(): null {
         // PR-5：同用户其他连接已读提示——只刷未读数，绝不弹 Toast。
         getInvalidationScheduler().publishNow('notifications')
       },
+      onCsSync: (scope) => {
+        // add-paid-customer-service-v1: zero-body control frame triggers authenticated CS REST sync / re-auth.
+        getInvalidationScheduler().publishNow(`cs.${scope}`)
+      },
       onAuthExpiring: (context, token) => {
         void handleAuthExpiring(streamRef, lastTokenRef, context, token)
       },

@@ -1,4 +1,5 @@
 import { prisma } from '../../lib/prisma.js'
+import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
 import { badRequest, notFound } from '../../lib/httpError.js'
 import { invalidate } from '../../lib/userStatusCache.js'
 import {
@@ -57,6 +58,24 @@ export async function createBan(
         reasonCode: input.reasonCode,
         reason: input.reason,
       })
+      // E5: proactively trigger re-auth for banned buyer/owner and all active staff of a banned owner's shop.
+      await emitCsSyncInTx(tx, userId, 'buyer', 'account_banned')
+      const [ownedShop, activeStaffMembership] = await Promise.all([
+        tx.merchant.findUnique({ where: { userId }, select: { id: true } }),
+        tx.merchantStaff.findFirst({ where: { userId, status: 'active' }, select: { merchantId: true } }),
+      ])
+      const merchantRecipients: number[] = []
+      if (ownedShop) {
+        const staff = await tx.merchantStaff.findMany({
+          where: { merchantId: ownedShop.id, status: 'active' },
+          select: { userId: true },
+        })
+        merchantRecipients.push(userId, ...staff.map((s) => s.userId))
+      }
+      if (activeStaffMembership) merchantRecipients.push(userId)
+      if (merchantRecipients.length > 0) {
+        await emitCsSyncInTx(tx, merchantRecipients, 'merchant', ownedShop ? 'owner_banned' : 'account_banned')
+      }
       return serializeBan(ban)
     })
   })

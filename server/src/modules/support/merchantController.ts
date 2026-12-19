@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express'
 import { sendAttachment, validateImages } from './attachments.js'
 import { requestKey, ticketNo } from './controller.js'
 import * as members from './merchantMembers.js'
+import * as readState from './readState.js'
 import * as tickets from './merchantTickets.js'
 
 type Handler = (req: Request, res: Response) => Promise<unknown>
@@ -20,6 +21,10 @@ export const self = handle(async (_req, res) => {
   res.json({ merchantId: m.merchantId, merchantName: m.merchantName, memberRole: m.memberRole, canWrite: m.canWrite })
 })
 
+export const unreadSummary = handle(async (_req, res) => {
+  res.json(await readState.getMerchantUnreadSummary(member(res)))
+})
+
 export const list = handle(async (req, res) => {
   res.json(await tickets.listForMember(member(res), req.query as never))
 })
@@ -29,7 +34,20 @@ export const assignable = handle(async (_req, res) => {
 })
 
 export const detail = handle(async (req, res) => {
-  res.json(await tickets.getForMember(member(res), ticketNo(req)))
+  const afterMessageId = (req.query as { afterMessageId?: number }).afterMessageId
+  res.json(await tickets.getForMember(member(res), ticketNo(req), afterMessageId))
+})
+
+export const claim = handle(async (req, res) => {
+  res.json(await tickets.claimAsMember(member(res), ticketNo(req)))
+})
+
+export const release = handle(async (req, res) => {
+  res.json(await tickets.releaseAsMember(member(res), ticketNo(req)))
+})
+
+export const markRead = handle(async (req, res) => {
+  res.json(await readState.markMerchantTicketRead(member(res), ticketNo(req), req.body.lastReadMessageId))
 })
 
 export const attachment = handle(async (req, res) => {

@@ -1,14 +1,29 @@
 import type { Prisma, SupportTicket } from '@prisma/client'
+import { countSupportUnreadByTicketIds } from '../../lib/conversationReadState.js'
 import { badRequest, conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
 import { authorization } from '../adminAuthorization/service.js'
+import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
 import { commandInTx, writeGovernanceAudit } from '../governance/common.js'
-import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
-import { appendEvent, assertStatus, contentHash, lockTicket, notifySupport, touchData, type Tx } from './core.js'
+import {
+  discardUnrecorded,
+  discardUploadsOnPreCommitError,
+  recordAttachments,
+  uploadImages,
+  type ValidImage,
+} from './attachments.js'
+import {
+  appendEvent,
+  assertStatus,
+  emitSupportTicketCsSyncInTx,
+  lockTicket,
+  notifySupport,
+  touchData,
+  type Tx,
+} from './core.js'
 import { BAN_APPEAL_CATEGORY, ESCALATION_RESPONSE_MS, type adminListQuerySchema } from './schema.js'
 import { MESSAGE_INCLUDE, serializeAdminListItem, serializeAdminTicket } from './serializers.js'
-import { discardUnrecorded } from './tickets.js'
 import { sendAppealUpdateMail } from './banAppeal.js'
 import { notifyMerchantSide } from './merchantMembers.js'
 import type { z } from 'zod'
@@ -69,7 +84,8 @@ export async function listTickets(adminId: number, query: AdminListQuery) {
     prisma.supportTicket.findMany({ where, include: ADMIN_INCLUDE, orderBy, skip: (page - 1) * pageSize, take: pageSize }),
     prisma.supportTicket.count({ where }),
   ])
-  return { items: items.map((t) => serializeAdminListItem(t, now)), total, page, pageSize }
+  const unreadMap = await countSupportUnreadByTicketIds(prisma, adminId, 'admin', items.map((t) => t.id))
+  return { items: items.map((t) => serializeAdminListItem(t, now, unreadMap.get(t.id) ?? 0)), total, page, pageSize }
 }
 
 export async function queueSummary() {
@@ -99,12 +115,19 @@ async function ticketIdByNo(db: Tx | typeof prisma, ticketNo: string) {
   return ticket.id
 }
 
-export async function getTicket(ticketNo: string, db: Tx | typeof prisma = prisma) {
+export async function getTicket(
+  ticketNo: string,
+  db: Tx | typeof prisma = prisma,
+  options?: { afterMessageId?: number; adminId?: number },
+) {
   const ticket = await db.supportTicket.findUnique({ where: { ticketNo }, include: ADMIN_INCLUDE })
   if (!ticket) throw notFound('工单不存在')
-  const [messages, order, ban] = await Promise.all([
+  const [messages, order, ban, unreadMap] = await Promise.all([
     db.supportTicketMessage.findMany({
-      where: { ticketId: ticket.id },
+      where: {
+        ticketId: ticket.id,
+        ...(options?.afterMessageId != null ? { id: { gt: options.afterMessageId } } : {}),
+      },
       include: MESSAGE_INCLUDE,
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     }),
@@ -131,12 +154,16 @@ export async function getTicket(ticketNo: string, db: Tx | typeof prisma = prism
           },
         })
       : null,
+    options?.adminId != null
+      ? countSupportUnreadByTicketIds(db, options.adminId, 'admin', [ticket.id])
+      : Promise.resolve(null),
   ])
-  return { ...serializeAdminTicket(ticket, messages, order), ban }
+  const unreadCount = unreadMap ? (unreadMap.get(ticket.id) ?? 0) : undefined
+  return { ...serializeAdminTicket(ticket, messages, order, unreadCount), ban }
 }
 
-/** Runs one admin command under the governance receipt, audit log and ticket row lock. */
-async function adminCommand(
+/** Runs one admin command transaction under the governance receipt, audit log and ticket row lock. */
+async function runAdminCommandTx(
   adminId: number,
   ticketNo: string,
   scope: string,
@@ -153,7 +180,18 @@ async function adminCommand(
       return { ticketNo }
     })
   })
-  return getTicket(ticketNo)
+}
+
+async function adminCommand(
+  adminId: number,
+  ticketNo: string,
+  scope: string,
+  key: string,
+  input: Record<string, unknown>,
+  run: (tx: Tx, ticket: Awaited<ReturnType<typeof lockTicket>>) => Promise<Prisma.InputJsonObject>,
+) {
+  await runAdminCommandTx(adminId, ticketNo, scope, key, input, run)
+  return getTicket(ticketNo, prisma, { adminId })
 }
 
 export async function reply(
@@ -166,7 +204,7 @@ export async function reply(
   const uploads = await uploadImages(images)
   let mailAppeal = false
   try {
-    const result = await adminCommand(
+    await runAdminCommandTx(
       adminId,
       ticketNo,
       input.internal ? 'support.ticket.noted' : 'support.ticket.replied',
@@ -196,21 +234,24 @@ export async function reply(
             ? touchData(now)
             : { ...touchData(now), status: 'waiting_requester', ...platformResponded(ticket, now) },
         })
-        if (!input.internal && ticket.channel === 'merchant')
+        if (!input.internal && ticket.channel === 'merchant') {
+          await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_admin_reply', now)
           await notifyMerchantSide(tx, ticket, 'support.platform_replied_merchant', message.id, { owner: true })
+        }
         mailAppeal = !input.internal && ticket.category === BAN_APPEAL_CATEGORY
         if (!input.internal)
           await notifySupport(tx, ticket, 'support.replied_requester', { userId: ticket.requesterUserId, role: ticket.requesterRole as 'user' | 'merchant' }, message.id)
+        await emitSupportTicketCsSyncInTx(tx, ticket, input.internal ? 'support_admin_note' : 'support_admin_reply')
         return { messageId: message.id, internal: input.internal }
       },
     )
-    await discardUnrecorded(uploads)
-    if (mailAppeal) await sendAppealUpdateMail(ticketNo)
-    return result
   } catch (err) {
-    await discardUploads(uploads)
+    await discardUploadsOnPreCommitError(uploads, err)
     throw err
   }
+  await discardUnrecorded(uploads)
+  if (mailAppeal) await sendAppealUpdateMail(ticketNo)
+  return getTicket(ticketNo, prisma, { adminId })
 }
 
 export async function assign(adminId: number, ticketNo: string, assigneeUserId: number | null, key: string) {
@@ -231,6 +272,7 @@ export async function assign(adminId: number, ticketNo: string, assigneeUserId: 
     await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchData(), assigneeUserId } })
     if (assigneeUserId !== null && assigneeUserId !== adminId)
       await notifySupport(tx, ticket, 'support.assigned_admin', { userId: assigneeUserId, role: 'admin' }, event.id)
+    await emitSupportTicketCsSyncInTx(tx, { ...ticket, assigneeUserId }, 'support_admin_assigned')
     return { assigneeUserId }
   })
 }
@@ -300,9 +342,16 @@ export async function resolve(
         resolvedAt: now,
         ...platformResponded(ticket, now),
         appealOutcome: appealOutcome ?? null,
+        receptionStatus: ticket.receptionStatus === 'human_active' ? 'waiting_human' : ticket.receptionStatus,
+        claimedByUserId: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        clarifyConsecutive: 0,
       },
     })
+    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_resolve', now)
     await notifySupport(tx, ticket, 'support.resolved_requester', { userId: ticket.requesterUserId, role: ticket.requesterRole as 'user' | 'merchant' }, event.id)
+    await emitSupportTicketCsSyncInTx(tx, ticket, 'support_admin_resolved')
     return appealOutcome ? { appealOutcome } : {}
   })
   if (mailAppeal) await sendAppealUpdateMail(ticketNo)
@@ -321,8 +370,20 @@ export async function close(adminId: number, ticketNo: string, reason: string, k
     await appendEvent(tx, ticket.id, 'closed_by_platform', '平台已关闭该工单')
     await tx.supportTicket.update({
       where: { id: ticket.id },
-      data: { ...touchData(now), status: 'closed', closedAt: now, closeReason: 'admin_closed' },
+      data: {
+        ...touchData(now),
+        status: 'closed',
+        closedAt: now,
+        closeReason: 'admin_closed',
+        receptionStatus: ticket.receptionStatus === 'human_active' ? 'waiting_human' : ticket.receptionStatus,
+        claimedByUserId: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        clarifyConsecutive: 0,
+      },
     })
+    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_close', now)
+    await emitSupportTicketCsSyncInTx(tx, ticket, 'support_admin_closed')
     return { reason }
   })
 }

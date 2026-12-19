@@ -392,7 +392,8 @@ describe('账号历史 / PostgreSQL', () => {
 
   it('restores a pre-browsing-history portable backup onto a migrated DB cleanly and rolls back atomically on error (P1-02)', async () => {
     const prefix = legacyTargetOnlyDropPrefix('1; 1 1 TABLE public AuthNetworkSnapshot owner\n')
-    expect(prefix).toBe('DROP TABLE IF EXISTS public."BrowsingHistoryItem";\nDROP TABLE IF EXISTS public."BrowsingHistoryState";\n')
+    expect(prefix).toContain('DROP TABLE IF EXISTS public."BrowsingHistoryItem";\nDROP TABLE IF EXISTS public."BrowsingHistoryState";\n')
+    expect(prefix).not.toContain('DROP TABLE IF EXISTS public."AuthNetworkSnapshot";')
 
     const baseUrl = new URL(process.env.DATABASE_URL!)
     const suffix = randomUUID().replace(/-/g, '').slice(0, 12)

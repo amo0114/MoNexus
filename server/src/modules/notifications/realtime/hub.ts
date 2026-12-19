@@ -17,11 +17,13 @@ import {
   notificationRealtimeSseEventsTotal,
 } from '../../../lib/metrics.js'
 import {
+  serializeCsSync,
   serializeDegraded,
   serializeHeartbeat,
   serializeNotificationCreated,
   serializeNotificationRead,
   serializeReady,
+  type CsSyncScope,
   type NotificationEnvelope,
 } from './protocol.js'
 import type { NotificationRealtimeDegradedReason } from './constants.js'
@@ -130,6 +132,20 @@ export class NotificationRealtimeHub implements RealtimeHubPort {
     for (const entry of [...userMap.values()]) {
       if (entry.state !== 'ready') continue
       if (this.writeFrame(entry, frame, 'notification_read')) delivered += 1
+    }
+    return delivered
+  }
+
+  /** Route zero-body cs.sync control frame to all ready connections of this user. */
+  broadcastCsSync(recipientUserId: number, scope: CsSyncScope): number {
+    const userMap = this.byUser.get(recipientUserId)
+    if (!userMap) return 0
+    const frame = serializeCsSync(scope)
+    if (frame === null) return 0
+    let delivered = 0
+    for (const entry of [...userMap.values()]) {
+      if (entry.state !== 'ready') continue
+      if (this.writeFrame(entry, frame, 'cs_sync')) delivered += 1
     }
     return delivered
   }

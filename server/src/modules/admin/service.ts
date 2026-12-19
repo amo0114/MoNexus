@@ -1,6 +1,7 @@
 import { prisma } from '../../lib/prisma.js'
 import { businessDayRange } from '../../lib/businessTime.js'
-import { listSystemConfigs, updateSystemConfig as saveSystemConfig } from '../../lib/systemConfig.js'
+import { badRequest } from '../../lib/httpError.js'
+import { isProtectedCsRolloutConfigKey, listSystemConfigs, updateSystemConfig as saveSystemConfig } from '../../lib/systemConfig.js'
 
 
 export async function getStats() {
@@ -82,6 +83,9 @@ export async function listSystemConfig() {
 }
 
 export async function updateSystemConfig(adminUserId: number, key: string, value: number) {
+  if (isProtectedCsRolloutConfigKey(key)) {
+    throw badRequest('该客服开放模式开关受保护，禁止通过通用系统配置接口修改，请使用客服发布控制专用接口')
+  }
   return saveSystemConfig(adminUserId, key, value)
 }
 

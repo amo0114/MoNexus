@@ -3,7 +3,7 @@ import { httpExternalInputKeysSchema } from '../fulfillment/http/schema.js'
 import { z } from 'zod'
 import { offsetDateTimeSchema } from '../../lib/schemaFormats.js'
 import { markNotWritableFields } from '../../middlewares/validate.js'
-import { systemConfigKeys } from '../../lib/systemConfig.js'
+import { isProtectedCsRolloutConfigKey, systemConfigKeys } from '../../lib/systemConfig.js'
 import { businessRegistry } from '../../lib/businessRegistry.js'
 import { MAX_CONFIGURABLE_PAGE_SIZE } from '../../lib/paginationPolicy.js'
 import { normalizedEmailSchema } from '../../lib/email.js'
@@ -44,7 +44,10 @@ export const banUserSchema = z.object({
 })
 
 export const systemConfigKeyParamSchema = z.object({
-  key: z.enum(systemConfigKeys),
+  key: z.enum(systemConfigKeys).refine(
+    (key) => !isProtectedCsRolloutConfigKey(key),
+    '该客服开放模式开关受保护，禁止通过通用系统配置接口修改，请使用客服发布控制专用接口',
+  ),
 })
 
 export const updateSystemConfigSchema = z.object({

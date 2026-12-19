@@ -55,8 +55,45 @@ describe('existing administrator operation contracts', () => {
   })
 
   it('does not inherit a high-impact grant for a new route-registration placeholder', () => {
-    for (const prefix of ['payments', 'recharge', 'portable-backups', 'merchants/1', 'integrations/payments/stripe/config']) {
+    for (const prefix of ['payments', 'recharge', 'portable-backups', 'merchants/1', 'integrations/payments/stripe/config', 'customer-service']) {
       expect(permissionForAdminRoute('POST', '/api/admin/' + prefix + '/unclassified-new-action')).toBeNull()
+    }
+  })
+
+  it('maps customer-service and support-ticket read-cursor routes explicitly and denies unknown subpaths', () => {
+    const allowed: ReadonlyArray<[string, string, string]> = [
+      ['GET', '/api/admin/support-tickets', 'support.read'],
+      ['POST', '/api/admin/support-tickets/MNTK20261219-ABC123/read', 'support.read'],
+      ['POST', '/api/admin/support-tickets/MNTK20261219-ABC123/messages', 'support.handle'],
+      ['GET', '/api/admin/customer-service/plans', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/plans/1', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/orders', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/orders/MNCS20261219-ABC123', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/entitlements', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/quota-ledger', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/merchants/1', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/rollout', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/circuit-states', 'customer_service.read'],
+      ['POST', '/api/admin/customer-service/plans', 'customer_service.manage'],
+      ['PATCH', '/api/admin/customer-service/plans/1', 'customer_service.manage'],
+      ['POST', '/api/admin/customer-service/plans/1/deactivate', 'customer_service.manage'],
+      ['PUT', '/api/admin/customer-service/rollout', 'customer_service.manage'],
+      ['PUT', '/api/admin/customer-service/merchants/1/pilot', 'customer_service.manage'],
+      ['POST', '/api/admin/customer-service/circuit-states/platform/reset', 'customer_service.manage'],
+      ['POST', '/api/admin/customer-service/orders/MNCS20261219-ABC123/refund-adjustment', 'customer_service.billing.adjust'],
+      ['POST', '/api/admin/customer-service/orders/MNCS20261219-ABC123/outage-compensation', 'customer_service.billing.adjust'],
+    ]
+    for (const [verb, route, grant] of allowed) {
+      expect(permissionForAdminRoute(verb, route), `${verb} ${route}`).toBe(grant)
+    }
+    const denied: ReadonlyArray<[string, string]> = [
+      ['GET', '/api/admin/customer-service/unclassified'],
+      ['POST', '/api/admin/customer-service/unclassified'],
+      ['DELETE', '/api/admin/customer-service/plans/1'],
+      ['PUT', '/api/admin/customer-service/orders/MNCS20261219-ABC123/refund-adjustment'],
+    ]
+    for (const [verb, route] of denied) {
+      expect(permissionForAdminRoute(verb, route), `${verb} ${route}`).toBeNull()
     }
   })
 })

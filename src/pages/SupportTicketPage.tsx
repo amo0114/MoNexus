@@ -2,8 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Headset } from 'lucide-react'
 import { confirmTicket, escalateTicket, getMyTicket, replyToTicket, withdrawTicket } from '../api/support'
-import { getApiErrorMessage } from '../api/error'
+import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { IntentKey } from '../utils/governance'
@@ -83,15 +84,20 @@ export default function SupportTicketPage() {
       ? errorState
       : null
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++loadRequestRef.current
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
-    setErrorState((prev) => (prev?.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey ? null : prev))
+    const background = opts?.background === true
+    if (!background) {
+      setErrorState((prev) => (prev?.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey ? null : prev))
+    }
     try {
       const next = await getMyTicket(reqTicketNo)
       if (
-        reqId !== loadRequestRef.current
+        !mountedRef.current
+        || reqId !== loadRequestRef.current
+        || currentTicketNoRef.current !== reqTicketNo
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
       ) {
         return
@@ -100,20 +106,47 @@ export default function SupportTicketPage() {
       setErrorState(null)
     } catch (err) {
       if (
-        reqId !== loadRequestRef.current
+        !mountedRef.current
+        || reqId !== loadRequestRef.current
+        || currentTicketNoRef.current !== reqTicketNo
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
       ) {
         return
       }
       const status = (err as { response?: { status?: number } })?.response?.status
-      setErrorState({
-        ticketNo: reqTicketNo,
-        sessionKey: reqSessionKey,
-        kind: status === 404 ? 'not_found' : 'error',
-        message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '工单加载失败'),
-      })
+      if (status === 403 || status === 404) {
+        // E5 / P1-R2-01: evict cached ticket immediately AND advance visitGenRef so any
+        // in-flight reply/action started before revocation can never write stale data back.
+        visitGenRef.current += 1
+        loadRequestRef.current += 1
+        intent.current.reset()
+        setBusy(false)
+        setWithdrawOpen(false)
+        setTicketState(null)
+        setErrorState({
+          ticketNo: reqTicketNo,
+          sessionKey: reqSessionKey,
+          kind: status === 404 ? 'not_found' : 'error',
+          message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
+        })
+        return
+      }
+      if (!background) {
+        setErrorState({
+          ticketNo: reqTicketNo,
+          sessionKey: reqSessionKey,
+          kind: 'error',
+          message: getApiErrorMessage(err, '工单加载失败'),
+        })
+      }
     }
   }, [ticketNo])
+
+  const handleBuyerSync = useCallback(() => {
+    void load({ background: true })
+  }, [load])
+  useNotificationInvalidation('cs.buyer', handleBuyerSync)
+  useNotificationInvalidation('all.visible', handleBuyerSync)
 
   useEffect(() => {
     visitGenRef.current += 1
@@ -139,13 +172,31 @@ export default function SupportTicketPage() {
     try {
       const key = intent.current.for({ visitGen: reqVisitGen, ticketNo: reqTicketNo, body, files: files.map((f) => [f.name, f.size, f.lastModified]) })
       const updated = await replyToTicket(reqTicketNo, body, files, key)
-      if (ownsTicket()) {
-        setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
-        intent.current.reset()
-      }
+      if (!ownsTicket()) return false
+      setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
+      intent.current.reset()
       return true
     } catch (err) {
       if (ownsTicket()) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        const code = getApiErrorCode(err)
+        // P2-R3-01: EMAIL_VERIFICATION_REQUIRED is a write-only business guard; GET remains readable,
+        // so keep ticket details & composer draft intact and show guidance instead of evicting.
+        if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404) {
+          visitGenRef.current += 1
+          loadRequestRef.current += 1
+          intent.current.reset()
+          setBusy(false)
+          setWithdrawOpen(false)
+          setTicketState(null)
+          setErrorState({
+            ticketNo: reqTicketNo,
+            sessionKey: reqSessionKey,
+            kind: status === 404 ? 'not_found' : 'error',
+            message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
+          })
+          return false
+        }
         showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
       }
       return false
@@ -169,6 +220,23 @@ export default function SupportTicketPage() {
       }
     } catch (err) {
       if (ownsTicket()) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        const code = getApiErrorCode(err)
+        if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404) {
+          visitGenRef.current += 1
+          loadRequestRef.current += 1
+          intent.current.reset()
+          setBusy(false)
+          setWithdrawOpen(false)
+          setTicketState(null)
+          setErrorState({
+            ticketNo: reqTicketNo,
+            sessionKey: reqSessionKey,
+            kind: status === 404 ? 'not_found' : 'error',
+            message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
+          })
+          return
+        }
         showToast(getApiErrorMessage(err, failure), 'error')
         void load()
       }

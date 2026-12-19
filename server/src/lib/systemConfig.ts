@@ -77,6 +77,21 @@ export const systemConfigKeys = [
   'aiProductCopilotDailyQuotaMerchant',
   // SPEC-MERCHANT-AGENT-001：商家经营助手每日任务次数（只支持商家角色）。
   'aiMerchantAgentDailyQuotaMerchant',
+  // add-paid-customer-service-v1：三态生产开放开关（0=off, 1=pilot, 2=all；受保护键，禁走通用 PUT /api/admin/config/:key）
+  'csPreSalesMode',
+  'csTrialMode',
+  'csPaidPurchaseMode',
+  // add-paid-customer-service-v1：免费起草/预览配额、上游预算与可配置运行参数
+  'csAiDraftDailyQuotaMerchant',
+  'csAiDraftDailyQuotaPlatform',
+  'csAiPreviewDailyQuotaMerchant',
+  'csAiPreviewDailyQuotaPlatform',
+  'csAiUpstreamDailyBudgetMerchant',
+  'csAiUpstreamDailyBudgetPlatform',
+  'csAiDebounceSec',
+  'csReceptionIdleTimeoutMin',
+  'csPreSalesMaxOpenPerBuyer',
+  'csPreSalesBuyerRateLimitPerMin',
 ] as const
 
 export type SystemConfigKey = typeof systemConfigKeys[number]
@@ -165,6 +180,20 @@ export const systemConfigDefaults: Record<SystemConfigKey, number> = {
   aiProductCopilotDailyQuotaAdmin: 0,
   aiProductCopilotDailyQuotaMerchant: 0,
   aiMerchantAgentDailyQuotaMerchant: 0,
+  // add-paid-customer-service-v1：生产默认全部关闭（0=off），试点与正式开放走专用锁控接口。
+  csPreSalesMode: 0,
+  csTrialMode: 0,
+  csPaidPurchaseMode: 0,
+  csAiDraftDailyQuotaMerchant: 0,
+  csAiDraftDailyQuotaPlatform: 0,
+  csAiPreviewDailyQuotaMerchant: 0,
+  csAiPreviewDailyQuotaPlatform: 0,
+  csAiUpstreamDailyBudgetMerchant: 0,
+  csAiUpstreamDailyBudgetPlatform: 0,
+  csAiDebounceSec: 5,
+  csReceptionIdleTimeoutMin: 15,
+  csPreSalesMaxOpenPerBuyer: 10,
+  csPreSalesBuyerRateLimitPerMin: 12,
 }
 
 
@@ -228,6 +257,19 @@ export const systemConfigDescriptions: Record<SystemConfigKey, string> = {
   aiProductCopilotDailyQuotaAdmin: '管理员每日 AI 整理次数',
   aiProductCopilotDailyQuotaMerchant: '商家每日 AI 整理次数',
   aiMerchantAgentDailyQuotaMerchant: '商家每日经营助手次数',
+  csPreSalesMode: '售前客服开放模式（受保护，0=关闭/1=试点/2=全量）',
+  csTrialMode: '客服免费试用开放模式（受保护，0=关闭/1=试点/2=全量）',
+  csPaidPurchaseMode: '客服付费购买开放模式（受保护，0=关闭/1=试点/2=全量）',
+  csAiDraftDailyQuotaMerchant: '单店每日免费 AI 起草次数',
+  csAiDraftDailyQuotaPlatform: '平台每日免费 AI 起草总次数',
+  csAiPreviewDailyQuotaMerchant: '单店每日免费 AI 预览次数',
+  csAiPreviewDailyQuotaPlatform: '平台每日免费 AI 预览总次数',
+  csAiUpstreamDailyBudgetMerchant: '单店每日客服 AI 上游尝试预算',
+  csAiUpstreamDailyBudgetPlatform: '平台每日客服 AI 上游尝试总预算',
+  csAiDebounceSec: '客服 AI 连续追问合并防抖秒数',
+  csReceptionIdleTimeoutMin: '客服真人认领失联释放超时分钟数',
+  csPreSalesMaxOpenPerBuyer: '单买家全站开放售前会话上限',
+  csPreSalesBuyerRateLimitPerMin: '单买家售前消息每分钟频率上限',
 }
 
 
@@ -292,6 +334,19 @@ export const systemConfigGroups: Record<SystemConfigKey, string> = {
   aiProductCopilotDailyQuotaAdmin: 'AI 辅助',
   aiProductCopilotDailyQuotaMerchant: 'AI 辅助',
   aiMerchantAgentDailyQuotaMerchant: 'AI 辅助',
+  csPreSalesMode: 'AI 辅助',
+  csTrialMode: 'AI 辅助',
+  csPaidPurchaseMode: 'AI 辅助',
+  csAiDraftDailyQuotaMerchant: 'AI 辅助',
+  csAiDraftDailyQuotaPlatform: 'AI 辅助',
+  csAiPreviewDailyQuotaMerchant: 'AI 辅助',
+  csAiPreviewDailyQuotaPlatform: 'AI 辅助',
+  csAiUpstreamDailyBudgetMerchant: 'AI 辅助',
+  csAiUpstreamDailyBudgetPlatform: 'AI 辅助',
+  csAiDebounceSec: 'AI 辅助',
+  csReceptionIdleTimeoutMin: 'AI 辅助',
+  csPreSalesMaxOpenPerBuyer: 'AI 辅助',
+  csPreSalesBuyerRateLimitPerMin: 'AI 辅助',
 }
 
 
@@ -354,6 +409,19 @@ export const systemConfigUnits: Partial<Record<SystemConfigKey, string>> = {
   aiProductCopilotDailyQuotaAdmin: '次/日',
   aiProductCopilotDailyQuotaMerchant: '次/日',
   aiMerchantAgentDailyQuotaMerchant: '次/日',
+  csPreSalesMode: '模式（0/1/2）',
+  csTrialMode: '模式（0/1/2）',
+  csPaidPurchaseMode: '模式（0/1/2）',
+  csAiDraftDailyQuotaMerchant: '次/日',
+  csAiDraftDailyQuotaPlatform: '次/日',
+  csAiPreviewDailyQuotaMerchant: '次/日',
+  csAiPreviewDailyQuotaPlatform: '次/日',
+  csAiUpstreamDailyBudgetMerchant: '次/日',
+  csAiUpstreamDailyBudgetPlatform: '次/日',
+  csAiDebounceSec: '秒',
+  csReceptionIdleTimeoutMin: '分钟',
+  csPreSalesMaxOpenPerBuyer: '个',
+  csPreSalesBuyerRateLimitPerMin: '条/分',
 }
 
 
@@ -409,6 +477,19 @@ export const systemConfigHints: Partial<Record<SystemConfigKey, string>> = {
   aiProductCopilotDailyQuotaAdmin: '每位管理员每个北京自然日的调用次数；0 = 管理员不可使用；上限 1000',
   aiProductCopilotDailyQuotaMerchant: '每位商家账号每个北京自然日的调用次数；0 = 商家不可使用；上限 1000',
   aiMerchantAgentDailyQuotaMerchant: '每位商家账号每个北京自然日可发起的经营助手任务次数，与 AI 整理额度分开计算；0 = 不可使用；上限 1000',
+  csPreSalesMode: '受保护三态开关（0=关闭，1=仅试点店铺，2=全量）；禁止通过通用配置接口修改，须通过客服发布控制接口在平台配置锁内联动更新',
+  csTrialMode: '受保护三态开关（0=关闭，1=仅试点店铺，2=全量）；禁止通过通用配置接口修改，须通过客服发布控制接口在平台配置锁内联动更新',
+  csPaidPurchaseMode: '受保护三态开关（0=关闭，1=仅试点店铺，2=全量）；开启前须保证对应售前与 AI 总开关已覆盖目标范围，禁止通过通用配置接口修改',
+  csAiDraftDailyQuotaMerchant: '单店每个北京自然日免费 AI 引导起草次数；0 = 暂停；上限 1000',
+  csAiDraftDailyQuotaPlatform: '平台每个北京自然日免费 AI 引导起草总次数；0 = 暂停；上限 100000',
+  csAiPreviewDailyQuotaMerchant: '单店每个北京自然日免费 AI 预览测试次数；0 = 暂停；上限 1000',
+  csAiPreviewDailyQuotaPlatform: '平台每个北京自然日免费 AI 预览测试总次数；0 = 暂停；上限 100000',
+  csAiUpstreamDailyBudgetMerchant: '单店每个北京自然日客服 AI 上游调用尝试预算；0 = 暂停；上限 100000',
+  csAiUpstreamDailyBudgetPlatform: '平台每个北京自然日客服 AI 上游调用尝试总预算；0 = 暂停；上限 1000000',
+  csAiDebounceSec: '买家连续追问合并等待秒数（0–60 秒，默认 5 秒）',
+  csReceptionIdleTimeoutMin: '真人认领存在未回应买家消息时释放回待人工的超时分钟数（1–1440 分钟，默认 15 分钟）',
+  csPreSalesMaxOpenPerBuyer: '单买家全站逻辑有效 open 售前会话上限（1–50 个，默认 10 个）',
+  csPreSalesBuyerRateLimitPerMin: '单买家在售前渠道每分钟最多发送的消息条数（1–120 条/分，默认 12 条/分）',
 }
 
 
@@ -552,6 +633,19 @@ const RANGE_CONFIG_KEYS = {
   aiProductCopilotDailyQuotaAdmin: { max: 1000, message: '管理员每日 AI 整理次数必须在 0..1000 之间（0 = 不可使用）' },
   aiProductCopilotDailyQuotaMerchant: { max: 1000, message: '商家每日 AI 整理次数必须在 0..1000 之间（0 = 不可使用）' },
   aiMerchantAgentDailyQuotaMerchant: { max: 1000, message: '商家每日经营助手次数必须在 0..1000 之间（0 = 不可使用）' },
+  csPreSalesMode: { max: 2, message: '售前客服开放模式必须为 0（off）、1（pilot）或 2（all）' },
+  csTrialMode: { max: 2, message: '客服免费试用开放模式必须为 0（off）、1（pilot）或 2（all）' },
+  csPaidPurchaseMode: { max: 2, message: '客服付费购买开放模式必须为 0（off）、1（pilot）或 2（all）' },
+  csAiDraftDailyQuotaMerchant: { max: 1000, message: '单店每日免费 AI 起草次数必须在 0..1000 之间' },
+  csAiDraftDailyQuotaPlatform: { max: 100_000, message: '平台每日免费 AI 起草总次数必须在 0..100000 之间' },
+  csAiPreviewDailyQuotaMerchant: { max: 1000, message: '单店每日免费 AI 预览次数必须在 0..1000 之间' },
+  csAiPreviewDailyQuotaPlatform: { max: 100_000, message: '平台每日免费 AI 预览总次数必须在 0..100000 之间' },
+  csAiUpstreamDailyBudgetMerchant: { max: 100_000, message: '单店每日客服 AI 上游预算必须在 0..100000 之间' },
+  csAiUpstreamDailyBudgetPlatform: { max: 1_000_000, message: '平台每日客服 AI 上游总预算必须在 0..1000000 之间' },
+  csAiDebounceSec: { max: 60, message: '客服 AI 追问防抖秒数必须在 0..60 之间' },
+  csReceptionIdleTimeoutMin: { min: 1, max: 1440, message: '真人认领失联超时必须在 1..1440 分钟之间' },
+  csPreSalesMaxOpenPerBuyer: { min: 1, max: 50, message: '单买家开放售前上限必须在 1..50 之间' },
+  csPreSalesBuyerRateLimitPerMin: { min: 1, max: 120, message: '买家售前每分钟消息上限必须在 1..120 之间' },
 } as const satisfies Partial<Record<SystemConfigKey, RangeConfigEntry>>
 
 type RangedConfigKey = keyof typeof RANGE_CONFIG_KEYS
@@ -753,12 +847,55 @@ export async function listSystemConfigs() {
   return systemConfigKeys.map(key => formatSystemConfig(key, byKey.get(key)))
 }
 
+export const PROTECTED_CS_ROLLOUT_CONFIG_KEYS = [
+  'csPreSalesMode',
+  'csTrialMode',
+  'csPaidPurchaseMode',
+] as const
+
+export type ProtectedCsRolloutConfigKey = typeof PROTECTED_CS_ROLLOUT_CONFIG_KEYS[number]
+export type CustomerServiceRolloutMode = 'off' | 'pilot' | 'all'
+
+export function isProtectedCsRolloutConfigKey(key: string): key is ProtectedCsRolloutConfigKey {
+  return (PROTECTED_CS_ROLLOUT_CONFIG_KEYS as readonly string[]).includes(key)
+}
+
+/** Fail-closed conversion from SystemConfig integer (0/1/2) to domain rollout mode. */
+export function toCustomerServiceRolloutMode(raw: number | null | undefined): CustomerServiceRolloutMode {
+  if (raw === 1) return 'pilot'
+  if (raw === 2) return 'all'
+  return 'off'
+}
+
+export function fromCustomerServiceRolloutMode(mode: CustomerServiceRolloutMode): 0 | 1 | 2 {
+  if (mode === 'pilot') return 1
+  if (mode === 'all') return 2
+  return 0
+}
+
+export function isRolloutModeCoveringMerchant(
+  mode: CustomerServiceRolloutMode,
+  isPilotMerchant: boolean,
+): boolean {
+  return mode === 'all' || (mode === 'pilot' && isPilotMerchant)
+}
+
+export async function getCsRolloutMode(
+  key: ProtectedCsRolloutConfigKey,
+  tx?: Prisma.TransactionClient,
+): Promise<CustomerServiceRolloutMode> {
+  return toCustomerServiceRolloutMode(await getSystemConfigValue(key, tx))
+}
+
 export async function updateSystemConfig(
   adminUserId: number,
   key: string,
   value: number
 ) {
   assertSystemConfigKey(key)
+  if (isProtectedCsRolloutConfigKey(key)) {
+    throw badRequest('该客服开放模式开关受保护，禁止通过通用系统配置接口修改，请使用客服发布控制专用接口')
+  }
   assertSystemConfigValue(key, value)
 
   return prisma.$transaction(async tx => {

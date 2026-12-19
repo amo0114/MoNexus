@@ -193,6 +193,10 @@ export type ErrorCode =
   // stops working once the ban is no longer effective.
   | 'ACCOUNT_BANNED'
   | 'BAN_NOT_EFFECTIVE'
+  // add-paid-customer-service-v1: paid pre-sales & after-sales CS error codes.
+  | 'CS_FEATURE_DISABLED'
+  | 'CS_QUOTA_EXHAUSTED'
+  | 'CS_ATTACHMENTS_NOT_SUPPORTED'
 
 export interface ErrorDetail {
   field: string

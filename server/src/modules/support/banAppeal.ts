@@ -7,10 +7,16 @@ import { getMailer } from '../../lib/mailer/index.js'
 import { renderMail } from '../../lib/mailer/templates/index.js'
 import { prisma } from '../../lib/prisma.js'
 import { effectiveBanById, findLiveBanAppealToken } from '../auth/banAppealToken.js'
-import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import {
+  discardUnrecorded,
+  discardUploadsOnPreCommitError,
+  recordAttachments,
+  uploadImages,
+  type ValidImage,
+} from './attachments.js'
 import { contentHash, idempotencyReused } from './core.js'
 import { BAN_APPEAL_CATEGORY, FIRST_RESPONSE_MS } from './schema.js'
-import { discardUnrecorded, getMyTicket } from './tickets.js'
+import { getMyTicket } from './tickets.js'
 
 export type BanAppealContext = { userId: number; banId: string }
 
@@ -66,8 +72,9 @@ export async function createAppeal(ctx: BanAppealContext, body: string, images: 
   }
 
   const uploads = await uploadImages(images)
+  let ticketNo: string
   try {
-    const ticketNo = await prisma.$transaction(async (tx) => {
+    ticketNo = await prisma.$transaction(async (tx) => {
       // Same per-requester lock as ordinary tickets, so the replay check and the one-per-ban check cannot race.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`support-requester:${userId}`}, 0))`
       const raced = await tx.supportTicket.findUnique({
@@ -100,12 +107,12 @@ export async function createAppeal(ctx: BanAppealContext, body: string, images: 
       await recordAttachments(tx, ticket.id, message.id, uploads)
       return ticket.ticketNo
     })
-    await discardUnrecorded(uploads)
-    return getMyTicket(userId, ticketNo)
   } catch (err) {
-    await discardUploads(uploads)
+    await discardUploadsOnPreCommitError(uploads, err)
     throw err
   }
+  await discardUnrecorded(uploads)
+  return getMyTicket(userId, ticketNo)
 }
 
 /** Sent after the admin command commits; a mail failure never undoes the reply or the outcome. */

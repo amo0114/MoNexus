@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { Headset, Plus } from 'lucide-react'
 import { listMyTickets } from '../api/support'
 import { getApiErrorMessage } from '../api/error'
+import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
@@ -20,18 +21,34 @@ export default function SupportPage() {
   const [error, setError] = useState<string | null>(null)
   const requestRef = useRef(0)
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++requestRef.current
-    setError(null)
+    const background = opts?.background === true
+    if (!background) setError(null)
     try {
       const next = await listMyTickets({ status: filter, page, pageSize: PAGE_SIZE })
       if (reqId !== requestRef.current) return
       setData(next)
+      setError(null)
     } catch (err) {
       if (reqId !== requestRef.current) return
-      setError(getApiErrorMessage(err, '工单加载失败'))
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 403 || status === 404) {
+        setData(null)
+        setError(getApiErrorMessage(err, '无权查看工单列表'))
+        return
+      }
+      if (!background) {
+        setError(getApiErrorMessage(err, '工单加载失败'))
+      }
     }
   }, [filter, page])
+
+  const handleBuyerSync = useCallback(() => {
+    void load({ background: true })
+  }, [load])
+  useNotificationInvalidation('cs.buyer', handleBuyerSync)
+  useNotificationInvalidation('all.visible', handleBuyerSync)
 
   useEffect(() => {
     void load()

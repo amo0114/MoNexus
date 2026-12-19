@@ -6,6 +6,7 @@ import type { CreateTicketInput } from './schema.js'
 import * as tickets from './tickets.js'
 import * as banAppeal from './banAppeal.js'
 import * as conversations from './conversations.js'
+import * as readState from './readState.js'
 
 type Handler = (req: Request, res: Response) => Promise<unknown>
 const handle = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
@@ -23,6 +24,10 @@ export const ticketNo = (req: Request) => req.params.ticketNo as string
 
 const files = (req: Request) => validateImages(req.files as Express.Multer.File[] | undefined)
 
+export const unreadSummary = handle(async (req, res) => {
+  res.json(await readState.getRequesterUnreadSummary(req.user!.userId))
+})
+
 export const list = handle(async (req, res) => {
   res.json(await tickets.listMyTickets(req.user!.userId, req.query as never))
 })
@@ -33,12 +38,30 @@ export const create = handle(async (req, res) => {
 })
 
 export const detail = handle(async (req, res) => {
-  res.json(await tickets.getMyTicket(req.user!.userId, ticketNo(req)))
+  const afterMessageId = (req.query as { afterMessageId?: number }).afterMessageId
+  res.json(await tickets.getMyTicket(req.user!.userId, ticketNo(req), undefined, afterMessageId))
 })
 
 export const reply = handle(async (req, res) => {
   const key = requestKey(req)
-  res.json(await tickets.replyAsRequester(req.user!.userId, ticketNo(req), req.body.body, files(req), key))
+  res.json(
+    await tickets.replyAsRequester(
+      req.user!.userId,
+      ticketNo(req),
+      req.body.body,
+      files(req),
+      key,
+      req.body.aiDisclosureVersion,
+    ),
+  )
+})
+
+export const handoff = handle(async (req, res) => {
+  res.json(await conversations.handoffAsRequester(req.user!.userId, ticketNo(req)))
+})
+
+export const markRead = handle(async (req, res) => {
+  res.json(await readState.markRequesterTicketRead(req.user!.userId, ticketNo(req), req.body.lastReadMessageId))
 })
 
 export const openConversation = handle(async (req, res) => {

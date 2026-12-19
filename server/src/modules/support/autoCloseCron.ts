@@ -1,7 +1,8 @@
 import { defineLeasedCron } from '../../lib/leasedCron.js'
 import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
-import { appendEvent } from './core.js'
+import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import { appendEvent, emitSupportTicketCsSyncInTx } from './core.js'
 import { AUTO_CLOSE_AFTER_MS } from './schema.js'
 
 const BATCH = 200
@@ -19,14 +20,34 @@ export async function closeStaleResolvedTickets(now = new Date()): Promise<numbe
   for (const { id } of candidates) {
     // The conditional update races fairly with a requester reply on the same row lock.
     const done = await prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<{ id: number }[]>`
+      const rows = await tx.$queryRaw<
+        Array<{
+          id: number
+          channel: string
+          requesterUserId: number
+          merchantId: number | null
+          assigneeUserId: number | null
+          escalatedAt: Date | null
+        }>
+      >`
         UPDATE "SupportTicket"
-        SET "status" = 'closed', "closedAt" = ${now}, "closeReason" = 'auto_after_resolved',
-            "lastActivityAt" = ${now}, "version" = "version" + 1, "updatedAt" = ${now}
+        SET "status" = 'closed',
+            "closedAt" = ${now},
+            "closeReason" = 'auto_after_resolved',
+            "receptionStatus" = CASE WHEN "receptionStatus" = 'human_active' THEN 'waiting_human' ELSE "receptionStatus" END,
+            "claimedByUserId" = NULL,
+            "claimedAt" = NULL,
+            "claimExpiresAt" = NULL,
+            "clarifyConsecutive" = 0,
+            "lastActivityAt" = ${now},
+            "version" = "version" + 1,
+            "updatedAt" = ${now}
         WHERE "id" = ${id} AND "status" = 'resolved' AND "resolvedAt" <= ${cutoff}
-        RETURNING "id"`
+        RETURNING "id", "channel", "requesterUserId", "merchantId", "assigneeUserId", "escalatedAt"`
       if (rows.length === 0) return false
       await appendEvent(tx, id, 'closed_auto', '已解决后 3 天无回复，工单已自动关闭')
+      await supersedeActiveTasksInTx(tx, 'after_sales', id, 'superseded_by_auto_close', now)
+      await emitSupportTicketCsSyncInTx(tx, rows[0], 'support_auto_closed')
       return true
     })
     if (done) closed++
