@@ -70,6 +70,20 @@ const defaultConfig = {
   aiProductCopilotDailyQuotaAdmin: 0,
   aiProductCopilotDailyQuotaMerchant: 0,
   aiMerchantAgentDailyQuotaMerchant: 0,
+  // add-paid-customer-service-v1
+  csPreSalesMode: 0,
+  csTrialMode: 0,
+  csPaidPurchaseMode: 0,
+  csAiDraftDailyQuotaMerchant: 0,
+  csAiDraftDailyQuotaPlatform: 0,
+  csAiPreviewDailyQuotaMerchant: 0,
+  csAiPreviewDailyQuotaPlatform: 0,
+  csAiUpstreamDailyBudgetMerchant: 0,
+  csAiUpstreamDailyBudgetPlatform: 0,
+  csAiDebounceSec: 5,
+  csReceptionIdleTimeoutMin: 15,
+  csPreSalesMaxOpenPerBuyer: 10,
+  csPreSalesBuyerRateLimitPerMin: 12,
 } as const
 
 async function clearSystemConfig() {
