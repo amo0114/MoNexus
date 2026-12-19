@@ -175,11 +175,21 @@ export async function createTicket(userId: number, input: CreateTicketInput, ima
 /** A replay that won the race leaves our fresh uploads unreferenced. */
 export async function discardUnrecorded(uploads: Awaited<ReturnType<typeof uploadImages>>) {
   if (uploads.length === 0) return
-  const recorded = await prisma.supportTicketAttachment.findMany({
-    where: { objectKey: { in: uploads.map((u) => u.objectKey) } },
-    select: { objectKey: true },
-  })
-  const keep = new Set(recorded.map((r) => r.objectKey))
+  const keys = uploads.map((u) => u.objectKey)
+  const [recordedAttachments, recordedObjects] = await Promise.all([
+    prisma.supportTicketAttachment.findMany({
+      where: { objectKey: { in: keys } },
+      select: { objectKey: true },
+    }),
+    prisma.storedObject.findMany({
+      where: { objectKey: { in: keys }, status: { not: 'deleted' } },
+      select: { objectKey: true },
+    }),
+  ])
+  const keep = new Set([
+    ...recordedAttachments.map((r) => r.objectKey),
+    ...recordedObjects.map((r) => r.objectKey),
+  ])
   await discardUploads(uploads.filter((u) => !keep.has(u.objectKey)))
 }
 

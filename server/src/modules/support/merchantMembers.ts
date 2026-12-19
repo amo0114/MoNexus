@@ -117,6 +117,9 @@ export async function assertActiveMerchantMemberWriteInTx(tx: Tx, member: Mercha
  * preventing a staff member revoked concurrently from reading details via stale `member`.
  */
 export async function requireFreshMerchantMemberRead(member: MerchantMember): Promise<MerchantMember> {
+  if (await isAccountBanned(member.userId)) {
+    throw forbidden('账号已被封禁')
+  }
   const fresh = await resolveMerchantMember(member.userId)
   if (!fresh || fresh.merchantId !== member.merchantId || !fresh.canRead) {
     throw forbidden('你已失去该店铺客服访问权限')

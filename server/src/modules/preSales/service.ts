@@ -362,19 +362,23 @@ export async function getBuyerConversation(
     }),
     prisma.merchant.findUnique({
       where: { id: conv.merchantId },
-      select: { customerServiceAiPilot: true, status: true },
+      select: { userId: true, customerServiceAiPilot: true, status: true, user: { select: { role: true } } },
     }),
     getCsRolloutMode('csPreSalesMode'),
   ])
 
+  const ownerBanned = merchantPilot ? await isAccountBanned(merchantPilot.userId) : true
+
   const aiEnabled = Boolean(
     conv.status === 'open'
     && logicalState?.logicalStatus === 'active'
-    && merchantPilot?.status === 'active'
-    && isRolloutModeCoveringMerchant(rolloutMode, Boolean(merchantPilot?.customerServiceAiPilot))
+    && merchantPilot
+    && isOperatingMerchant(merchantPilot.user.role, merchantPilot.status)
+    && !ownerBanned
+    && isRolloutModeCoveringMerchant(rolloutMode, Boolean(merchantPilot.customerServiceAiPilot))
     && runtime?.enabled
     && runtime.customerServiceAiEnabled
-    && isAiAudienceCoveringMerchant(runtime.customerServiceAiAudience, Boolean(merchantPilot?.customerServiceAiPilot))
+    && isAiAudienceCoveringMerchant(runtime.customerServiceAiAudience, Boolean(merchantPilot.customerServiceAiPilot))
     && csConfig.preSalesEnabled
     && csConfig.preSalesAiEnabled
     && !csConfig.aiPaused
@@ -1167,7 +1171,13 @@ export async function closePreSalesByBuyer(buyerUserId: number, conversationNo: 
 
   await prisma.$transaction(async (tx) => {
     await lockAccountGovernanceSharedAsc(tx, [buyerUserId, pointer.merchant.userId])
-    if (await isAccountBanned(buyerUserId, tx)) throw forbidden('账号已被封禁')
+    const [buyerBanned, ownerBanned] = await Promise.all([
+      isAccountBanned(buyerUserId, tx),
+      isAccountBanned(pointer.merchant.userId, tx),
+    ])
+    if (buyerBanned) throw forbidden('账号已被封禁')
+    // P1-R2-02: owner ban transitions pre-sales to read-only history; reject manual buyer close.
+    if (ownerBanned) throw conflict('该店铺已被封禁，当前售前会话仅支持只读查看')
     await lockMerchantRowShared(tx, pointer.merchantId)
     await lockPreSalesConversationForUpdate(tx, pointer.id)
 

@@ -88,6 +88,35 @@ export async function emitSupportTicketCsSyncInTx(
   }
 
   if (ticket.channel === 'platform' || ticket.escalatedAt != null) {
+    const activeAdminIds: number[] = []
+    const seenAdminIds = new Set<number>()
+
+    // P2-R2-01: prioritize the verified platform ticket assignee FIRST so they are
+    // never truncated when >= 50 active support admins exist.
+    if (ticket.channel === 'platform' && ticket.assigneeUserId != null) {
+      const assigneeAuth = await tx.adminAuthorization.findFirst({
+        where: {
+          userId: ticket.assigneeUserId,
+          user: { role: 'admin' },
+          OR: [
+            { tier: 'super' },
+            {
+              user: {
+                permissionGrants: {
+                  some: { revokedAt: null, permissionCode: { in: ['support.read', 'support.handle'] } },
+                },
+              },
+            },
+          ],
+        },
+        select: { userId: true },
+      })
+      if (assigneeAuth && !(await isUserBannedInTx(tx, assigneeAuth.userId, now))) {
+        seenAdminIds.add(assigneeAuth.userId)
+        activeAdminIds.push(assigneeAuth.userId)
+      }
+    }
+
     const adminRows = await tx.adminAuthorization.findMany({
       where: {
         user: { role: 'admin' },
@@ -106,37 +135,12 @@ export async function emitSupportTicketCsSyncInTx(
       orderBy: { userId: 'asc' },
       take: 50,
     })
-    const adminIds = new Set<number>(adminRows.map((a) => a.userId))
-
-    // Only platform tickets can have an admin assigneeUserId; even then, re-verify live admin support auth.
-    if (ticket.channel === 'platform' && ticket.assigneeUserId != null && !adminIds.has(ticket.assigneeUserId)) {
-      const assigneeAuth = await tx.adminAuthorization.findFirst({
-        where: {
-          userId: ticket.assigneeUserId,
-          user: { role: 'admin' },
-          OR: [
-            { tier: 'super' },
-            {
-              user: {
-                permissionGrants: {
-                  some: { revokedAt: null, permissionCode: { in: ['support.read', 'support.handle'] } },
-                },
-              },
-            },
-          ],
-        },
-        select: { userId: true },
-      })
-      if (assigneeAuth) {
-        adminIds.add(assigneeAuth.userId)
-      }
-    }
-
-    const activeAdminIds: number[] = []
-    for (const aid of adminIds) {
+    for (const row of adminRows) {
       if (activeAdminIds.length >= 50) break
-      if (!(await isUserBannedInTx(tx, aid, now))) {
-        activeAdminIds.push(aid)
+      if (seenAdminIds.has(row.userId)) continue
+      if (!(await isUserBannedInTx(tx, row.userId, now))) {
+        seenAdminIds.add(row.userId)
+        activeAdminIds.push(row.userId)
       }
     }
     if (activeAdminIds.length > 0) {

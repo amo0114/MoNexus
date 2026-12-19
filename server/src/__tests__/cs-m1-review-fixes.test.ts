@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { Client } from 'pg'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { config } from '../config/index.js'
 import { prisma } from '../lib/prisma.js'
 import { __setDeliveryStorageForTesting } from '../lib/storage/delivery.js'
@@ -17,12 +17,24 @@ import {
   loginAs,
 } from './helpers.js'
 
+const TINY_PNG = Buffer.from(
+  '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000' +
+    '000d4944415478da63606060600000000500017aa85750' +
+    '0000000049454e44ae426082',
+  'hex',
+)
+
 let seq = 0
 const key = () => `cs-r1-fix-${++seq}`
 const origRealtimeEnabled = config.notificationRealtime.enabled
+let storage: DeliveryMemoryStorage
 
-beforeEach(() => __setDeliveryStorageForTesting(new DeliveryMemoryStorage()))
+beforeEach(() => {
+  storage = new DeliveryMemoryStorage()
+  __setDeliveryStorageForTesting(storage)
+})
 afterEach(() => {
+  vi.restoreAllMocks()
   __setDeliveryStorageForTesting(null)
   config.notificationRealtime.enabled = origRealtimeEnabled
 })
@@ -44,17 +56,93 @@ async function setConfig(k: string, value: number) {
   await prisma.systemConfig.upsert({ where: { key: k }, create: { key: k, value }, update: { value } })
 }
 
-async function waitForLockWaiter(timeoutMs = 5000): Promise<void> {
-  const deadline = Date.now() + timeoutMs
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
+async function getBackendPid(conn: Client): Promise<number> {
+  const res = await conn.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+  return res.rows[0].pid
+}
+
+/**
+ * P2-R2-02: Verify exact lock-graph blocking via holder PID, `pg_blocking_pids`,
+ * and target advisory key (`hashtextextended(advisoryKey, 0)`) + lock mode.
+ */
+async function waitForAdvisoryWaiters(opts: {
+  holderPid: number
+  advisoryKey: string
+  mode: 'ShareLock' | 'ExclusiveLock'
+  expectedCount: number
+  timeoutMs?: number
+}): Promise<number[]> {
+  const deadline = Date.now() + (opts.timeoutMs ?? 5000)
   while (Date.now() < deadline) {
     const rows = await prisma.$queryRaw<Array<{ pid: number }>>`
-      SELECT pid FROM pg_stat_activity
-      WHERE datname = current_database() AND state = 'active' AND wait_event_type = 'Lock'
+      SELECT DISTINCT w.pid
+      FROM pg_locks w
+      JOIN pg_locks h
+        ON h.locktype = 'advisory'
+       AND w.locktype = 'advisory'
+       AND h.database IS NOT DISTINCT FROM w.database
+       AND h.classid = w.classid
+       AND h.objid = w.objid
+       AND h.objsubid = 1
+       AND w.objsubid = 1
+      WHERE h.pid = ${opts.holderPid}
+        AND h.granted = true
+        AND w.granted = false
+        AND w.mode = ${opts.mode}
+        AND h.classid = (((hashtextextended(${opts.advisoryKey}, 0) >> 32) & 4294967295)::bigint)::oid
+        AND h.objid = ((hashtextextended(${opts.advisoryKey}, 0) & 4294967295)::bigint)::oid
+        AND ${opts.holderPid} = ANY(pg_blocking_pids(w.pid))
     `
-    if (rows.length > 0) return
+    if (rows.length >= opts.expectedCount) return rows.map((r) => r.pid)
     await new Promise((r) => setTimeout(r, 20))
   }
-  throw new Error('Timed out waiting for concurrent transaction to block on lock')
+  throw new Error(
+    `Timed out waiting for ${opts.expectedCount} ${opts.mode} waiter(s) on advisory lock "${opts.advisoryKey}" blocked by pid ${opts.holderPid}`,
+  )
+}
+
+/**
+ * P2-R2-02: Verify exact row-lock contention via holder PID, `pg_blocking_pids`,
+ * and waiter holding `RowShareLock` on the exact target table (`"Order"`, `"SupportTicket"`, etc.).
+ */
+async function waitForRowLockWaiters(opts: {
+  holderPid: number
+  tableName: string
+  expectedCount: number
+  timeoutMs?: number
+}): Promise<number[]> {
+  const deadline = Date.now() + (opts.timeoutMs ?? 5000)
+  while (Date.now() < deadline) {
+    const rows = await prisma.$queryRaw<Array<{ pid: number }>>`
+      SELECT DISTINCT w.pid
+      FROM pg_locks w
+      WHERE w.granted = false
+        AND ${opts.holderPid} = ANY(pg_blocking_pids(w.pid))
+        AND EXISTS (
+          SELECT 1
+          FROM pg_locks r
+          WHERE r.pid = w.pid
+            AND r.relation = to_regclass(${opts.tableName})
+            AND r.mode = 'RowShareLock'
+            AND r.granted = true
+        )
+    `
+    if (rows.length >= opts.expectedCount) return rows.map((r) => r.pid)
+    await new Promise((r) => setTimeout(r, 20))
+  }
+  throw new Error(
+    `Timed out waiting for ${opts.expectedCount} row-lock waiter(s) on ${opts.tableName} blocked by pid ${opts.holderPid}`,
+  )
 }
 
 async function provisionShopCs(opts: {
@@ -276,32 +364,45 @@ describe('M1 Astra Round 1 review fixes', () => {
     await api.post(`/api/merchant-support/tickets/${ticketNo2}/assign`).set(owner.h).send({ assigneeUserId: staffA.user.id }).expect(200)
     csSyncEvents.length = 0
 
-    // Hold Order FOR UPDATE on connection A, start buyer reply (waits on Order FOR SHARE), then escalate & commit connection A.
-    const pgOrderConn = new Client({ connectionString: process.env.DATABASE_URL })
-    await pgOrderConn.connect()
-    try {
-      await pgOrderConn.query('BEGIN')
-      await pgOrderConn.query('SELECT "id" FROM "Order" WHERE "id" = $1 FOR UPDATE', [order2.id])
+    // P1-04 / P2-R2-02: Hold Order FOR UPDATE inside ONE transaction, wait until buyer
+    // replyAsRequester is provably blocked by THAT PID on "Order" (via pg_blocking_pids),
+    // then in the SAME Order-holding transaction call appendOrderEventToConversations
+    // (which locks "SupportTicket" FOR UPDATE). Any regression to SupportTicket -> Order
+    // order would deterministically deadlock with PG 40P01!
+    const orderLocked = deferred<number>()
+    const allowOrderTxContinue = deferred<void>()
+    const orderTxPromise = prisma.$transaction(
+      async (orderTx) => {
+        const [{ pid }] = await orderTx.$queryRaw<Array<{ pid: number }>>`SELECT pg_backend_pid() AS pid`
+        await orderTx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${order2.id} FOR UPDATE`
+        orderLocked.resolve(pid)
+        await allowOrderTxContinue.promise
+        // Still holding Order FOR UPDATE -> now acquire SupportTicket FOR UPDATE in the SAME tx!
+        await appendOrderEventToConversations(orderTx, order2.id, 'dispute_escalated')
+      },
+      { timeout: 15000 },
+    )
 
-      const buyerReplyPromise = api
-        .post(`/api/support/tickets/${ticketNo2}/messages`)
-        .set(buyer.h)
-        .set('Idempotency-Key', key())
-        .field('body', '并发追问测试无死锁')
-        .field('aiDisclosureVersion', '1.2')
-        .then((r) => r)
+    const orderTxPid = await orderLocked.promise
+    const buyerReplyPromise = api
+      .post(`/api/support/tickets/${ticketNo2}/messages`)
+      .set(buyer.h)
+      .set('Idempotency-Key', key())
+      .field('body', '并发追问测试无死锁')
+      .field('aiDisclosureVersion', '1.2')
+      .then((r) => r)
 
-      await waitForLockWaiter()
-      // Release Order lock and immediately trigger dispute_escalated alongside buyer reply.
-      await pgOrderConn.query('COMMIT')
-      const [replyRes] = await Promise.all([
-        buyerReplyPromise,
-        prisma.$transaction((tx) => appendOrderEventToConversations(tx, order2.id, 'dispute_escalated')),
-      ])
-      expect(replyRes.status).toBe(200)
-    } finally {
-      await pgOrderConn.end()
-    }
+    // Verify buyerReply is specifically blocked by orderTxPid on "Order" BEFORE acquiring SupportTicket.
+    const orderWaiters = await waitForRowLockWaiters({
+      holderPid: orderTxPid,
+      tableName: '"Order"',
+      expectedCount: 1,
+    })
+    expect(orderWaiters.length).toBe(1)
+
+    allowOrderTxContinue.resolve()
+    const [replyRes] = await Promise.all([buyerReplyPromise, orderTxPromise])
+    expect(replyRes.status).toBe(200)
 
     await new Promise((r) => setTimeout(r, 150))
     await listener.end()
@@ -312,7 +413,8 @@ describe('M1 Astra Round 1 review fixes', () => {
     expect(csSyncEvents.some((e) => e.userId === admin.user.id && e.scope === 'admin')).toBe(true)
     expect(csSyncEvents.some((e) => e.userId === staffA.user.id && e.scope === 'admin')).toBe(false)
 
-    // P0-01: Concurrent revokeStaff vs in-flight merchant claim/reply on BOTH after-sales and pre-sales.
+    // P0-01 + P0-R2-01 + P2-R2-02: Concurrent revokeStaff vs in-flight merchant writes
+    // (after-sales claim, pre-sales claim, AND after-sales fast-path idempotent replay).
     const psConv = await api
       .post('/api/pre-sales')
       .set(buyer.h)
@@ -321,30 +423,62 @@ describe('M1 Astra Round 1 review fixes', () => {
       .expect(201)
     const psNo = psConv.body.conversationNo as string
 
+    // Staff A posts a legitimate reply first so we have an existing `prior` row for P0-R2-01 fast-path replay.
+    const staffAReplayKey = key()
+    await api
+      .post(`/api/merchant-support/tickets/${ticketNo2}/messages`)
+      .set(staffA.h)
+      .set('Idempotency-Key', staffAReplayKey)
+      .field('body', '客服A首次合法回复')
+      .expect(200)
+    // Release claim so we can also race after-sales claim cleanly.
+    await api.post(`/api/merchant-support/tickets/${ticketNo2}/release`).set(owner.h).expect(200)
+
     const staffARow = await prisma.merchantStaff.findFirstOrThrow({ where: { userId: staffA.user.id, status: 'active' } })
+    const staffLockKey = `merchant-staff:${merchant.id}`
     const holder = new Client({ connectionString: process.env.DATABASE_URL })
     await holder.connect()
     try {
-      // Simulate revokeStaff holding merchant-staff EX lock while Staff A's after-sales & pre-sales claims are already past middleware!
+      const holderPid = await getBackendPid(holder)
+      // Simulate revokeStaff holding merchant-staff EX lock while Staff A's 3 requests pass middleware!
       await holder.query('BEGIN')
-      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`merchant-staff:${merchant.id}`])
+      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [staffLockKey])
 
       const afterSalesClaimPromise = api.post(`/api/merchant-support/tickets/${ticketNo2}/claim`).set(staffA.h).then((r) => r)
       const preSalesClaimPromise = api.post(`/api/merchant-support/pre-sales/${psNo}/claim`).set(staffA.h).then((r) => r)
+      const afterSalesReplayPromise = api
+        .post(`/api/merchant-support/tickets/${ticketNo2}/messages`)
+        .set(staffA.h)
+        .set('Idempotency-Key', staffAReplayKey)
+        .field('body', '客服A首次合法回复')
+        .then((r) => r)
 
-      // Wait until both merchant write transactions block on Slot 3.5 (merchant-staff SH).
-      await waitForLockWaiter()
+      // P2-R2-02: Verify ALL 3 concurrent requests are provably blocked by holderPid on merchant-staff ShareLock!
+      const blockedPids = await waitForAdvisoryWaiters({
+        holderPid,
+        advisoryKey: staffLockKey,
+        mode: 'ShareLock',
+        expectedCount: 3,
+      })
+      expect(blockedPids.length).toBe(3)
 
-      // Revoke Staff A inside the same EX lock holder BEFORE releasing the lock (exact Order A: revoke commits first).
+      // Revoke Staff A inside the EX lock holder BEFORE releasing (Order A: revoke commits first).
       await holder.query(
         'UPDATE "MerchantStaff" SET "status" = $1, "revokedAt" = NOW(), "revokedByUserId" = $2 WHERE "id" = $3',
         ['revoked', owner.user.id, staffARow.id],
       )
       await holder.query('COMMIT')
 
-      const [asRes, psRes] = await Promise.all([afterSalesClaimPromise, preSalesClaimPromise])
+      const [asRes, psRes, replayRes] = await Promise.all([
+        afterSalesClaimPromise,
+        preSalesClaimPromise,
+        afterSalesReplayPromise,
+      ])
       expect(asRes.status).toBe(403)
       expect(psRes.status).toBe(403)
+      // P0-R2-01: fast-path replay MUST reject with 403 and leak ZERO conversation content!
+      expect(replayRes.status).toBe(403)
+      expect(replayRes.body.messages).toBeUndefined()
 
       // Neither conversation was stamped with the revoked staff member!
       const t2 = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: ticketNo2 } })
@@ -355,13 +489,52 @@ describe('M1 Astra Round 1 review fixes', () => {
       await holder.end()
     }
 
-    // Order B: Staff B claims first, then removeStaff runs -> both claims immediately released to waiting_human.
-    await api.post(`/api/merchant-support/tickets/${ticketNo2}/claim`).set(staffB.h).expect(200)
-    await api.post(`/api/merchant-support/pre-sales/${psNo}/claim`).set(staffB.h).expect(200)
+    // Order B (P2-R2-02 true concurrent blocking): Staff B's claim holds Slot 3.5 SH while waiting
+    // on SupportTicket EX; owner's removeStaff MUST block specifically on claim's PID for Slot 3.5 EX;
+    // once SupportTicket releases, claim commits first and removeStaff immediately unblocks & releases the claim!
+    const t2Row = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: ticketNo2 }, select: { id: true } })
     const staffBRow = await prisma.merchantStaff.findFirstOrThrow({ where: { userId: staffB.user.id, status: 'active' } })
-    await api.post(`/api/merchant-support/staff/${staffBRow.id}/remove`).set(owner.h).expect(204)
+    await api.post(`/api/merchant-support/pre-sales/${psNo}/claim`).set(staffB.h).expect(200)
+
+    const ticketBlocker = new Client({ connectionString: process.env.DATABASE_URL })
+    await ticketBlocker.connect()
+    try {
+      const ticketBlockerPid = await getBackendPid(ticketBlocker)
+      await ticketBlocker.query('BEGIN')
+      await ticketBlocker.query('SELECT "id" FROM "SupportTicket" WHERE "id" = $1 FOR UPDATE', [t2Row.id])
+
+      const staffBClaimPromise = api.post(`/api/merchant-support/tickets/${ticketNo2}/claim`).set(staffB.h).then((r) => r)
+      // Wait until Staff B's claim holds Slot 3.5 SH and blocks on SupportTicket FOR UPDATE.
+      const [claimPid] = await waitForRowLockWaiters({
+        holderPid: ticketBlockerPid,
+        tableName: '"SupportTicket"',
+        expectedCount: 1,
+      })
+
+      // Now invoke real removeStaff -> MUST block specifically on claimPid for Slot 3.5 ExclusiveLock!
+      const removeStaffPromise = api.post(`/api/merchant-support/staff/${staffBRow.id}/remove`).set(owner.h).then((r) => r)
+      const revokeWaiters = await waitForAdvisoryWaiters({
+        holderPid: claimPid,
+        advisoryKey: staffLockKey,
+        mode: 'ExclusiveLock',
+        expectedCount: 1,
+      })
+      expect(revokeWaiters.length).toBe(1)
+
+      // Release SupportTicket -> Staff B's claim commits first, then removeStaff immediately acquires Slot 3.5 EX & releases both claims!
+      await ticketBlocker.query('COMMIT')
+      const [claimRes, removeRes] = await Promise.all([staffBClaimPromise, removeStaffPromise])
+      expect(removeRes.status).toBe(204)
+      expect([200, 403]).toContain(claimRes.status)
+    } finally {
+      await ticketBlocker.end()
+    }
     expect((await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: ticketNo2 } })).claimedByUserId).toBeNull()
     expect((await prisma.preSalesConversation.findUniqueOrThrow({ where: { conversationNo: psNo } })).claimedByUserId).toBeNull()
+    const releaseEvent = await prisma.supportTicketMessage.findFirst({
+      where: { ticketId: t2Row.id, eventCode: 'staff_revoked_claim_released' },
+    })
+    expect(releaseEvent).not.toBeNull()
   })
 
   it('closes P1-06 draft serviceHours isolation, P1-07 buyer-becomes-staff/admin write guard, P1-08 rollout mode on follow-up AI, P1-10 anti-enumeration, P2-02 logical grace-close on all writes, P2-03 cross-conversation rate limit, and P2-04 offline product create replay', async () => {
@@ -582,5 +755,322 @@ describe('M1 Astra Round 1 review fixes', () => {
     // Verify stored row was NEVER overwritten with merchant_closed / buyer_closed!
     const c1After = await prisma.preSalesConversation.findUniqueOrThrow({ where: { id: c1Row.id } })
     expect(c1After.closeReason).toBeNull()
+  })
+
+  it('closes P0-R2-02 committed attachment preservation on post-commit revocation, post-commit read failure, concurrent idempotent replay, and unknown commit outcome', async () => {
+    const { user: ownerUser, merchant } = await createTestMerchant('r2-att-owner@test.local', 'pass123', {
+      status: 'active',
+      name: '附件保真铺',
+    })
+    await prisma.user.update({ where: { id: ownerUser.id }, data: { emailVerified: new Date() } })
+    const owner = { user: ownerUser, h: authHeader((await loginAs(ownerUser.email, 'pass123')).accessToken) }
+    const staff1 = await addStaff(owner, 'r2-att-staff1@test.local')
+    const staff2 = await addStaff(owner, 'r2-att-staff2@test.local')
+    const buyer = await verifiedSession('r2-att-buyer@test.local')
+    const product = await createTestProduct('附件商品', 100, 10, undefined, merchant.id)
+    const order = await prisma.order.create({
+      data: { userId: buyer.user.id, merchantId: merchant.id, productId: product.id, price: 100, status: 'delivered', orderNo: 'MN20261219-R2ATT1' },
+    })
+    const conv = await api
+      .post('/api/support/conversations')
+      .set(buyer.h)
+      .set('Idempotency-Key', key())
+      .field('orderId', String(order.id))
+      .field('category', 'delivery')
+      .field('body', '附件保真测试工单')
+      .expect(201)
+    const ticketNo = conv.body.ticketNo as string
+    const ticketRow = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo } })
+
+    // Case 1: Post-commit staff revocation (commit succeeds -> requireFreshMerchantMemberRead returns 403)
+    // MUST preserve the committed attachment file so buyer & owner can still read it!
+    const staff1Row = await prisma.merchantStaff.findFirstOrThrow({ where: { userId: staff1.user.id, status: 'active' } })
+    const origFindFirst = prisma.merchantStaff.findFirst.bind(prisma.merchantStaff)
+    let staff1PostCommitRevoked = false
+    const staffSpy = vi.spyOn(prisma.merchantStaff, 'findFirst').mockImplementation((async (args: Parameters<typeof prisma.merchantStaff.findFirst>[0]) => {
+      const where = args?.where as { userId?: number; status?: string } | undefined
+      if (!staff1PostCommitRevoked && where?.userId === staff1.user.id && where?.status === 'active') {
+        const committedMsg = await prisma.supportTicketMessage.findFirst({
+          where: { ticketId: ticketRow.id, authorUserId: staff1.user.id, body: '提交后撤权带图' },
+          select: { id: true },
+        })
+        if (committedMsg) {
+          staff1PostCommitRevoked = true
+          await prisma.merchantStaff.update({
+            where: { id: staff1Row.id },
+            data: { status: 'revoked', revokedAt: new Date(), revokedByUserId: owner.user.id },
+          })
+        }
+      }
+      return origFindFirst(args)
+    }) as typeof prisma.merchantStaff.findFirst)
+
+    try {
+      const res1 = await api
+        .post(`/api/merchant-support/tickets/${ticketNo}/messages`)
+        .set(staff1.h)
+        .set('Idempotency-Key', key())
+        .field('body', '提交后撤权带图')
+        .attach('files', TINY_PNG, { filename: 'revoked-post-commit.png', contentType: 'image/png' })
+      expect(res1.status).toBe(403)
+    } finally {
+      staffSpy.mockRestore()
+    }
+    expect(staff1PostCommitRevoked).toBe(true)
+
+    const msg1 = await prisma.supportTicketMessage.findFirstOrThrow({
+      where: { ticketId: ticketRow.id, body: '提交后撤权带图' },
+      include: { attachments: true },
+    })
+    expect(msg1.attachments).toHaveLength(1)
+    expect(await storage.objectExists(msg1.attachments[0].objectKey)).toBe(true)
+    const dl1Buyer = await api.get(`/api/support/tickets/${ticketNo}/attachments/${msg1.attachments[0].id}`).set(buyer.h).expect(200)
+    expect(Buffer.compare(dl1Buyer.body, TINY_PNG)).toBe(0)
+    const dl1Owner = await api.get(`/api/merchant-support/tickets/${ticketNo}/attachments/${msg1.attachments[0].id}`).set(owner.h).expect(200)
+    expect(Buffer.compare(dl1Owner.body, TINY_PNG)).toBe(0)
+
+    // Case 2: Post-commit detail read failure (`getForMember` throws) MUST preserve the committed attachment file!
+    const origTicketFind = prisma.supportTicket.findUniqueOrThrow.bind(prisma.supportTicket)
+    let injectedReadError = false
+    const readSpy = vi.spyOn(prisma.supportTicket, 'findUniqueOrThrow').mockImplementation((async (args: { where?: { id?: number } }) => {
+      if (!injectedReadError && args?.where?.id === ticketRow.id) {
+        injectedReadError = true
+        throw new Error('simulated post-commit detail read failure')
+      }
+      return origTicketFind(args as Parameters<typeof prisma.supportTicket.findUniqueOrThrow>[0])
+    }) as unknown as typeof prisma.supportTicket.findUniqueOrThrow)
+
+    try {
+      const res2 = await api
+        .post(`/api/merchant-support/tickets/${ticketNo}/messages`)
+        .set(staff2.h)
+        .set('Idempotency-Key', key())
+        .field('body', '提交后读取失败带图')
+        .attach('files', TINY_PNG, { filename: 'read-fail-post-commit.png', contentType: 'image/png' })
+      expect(res2.status).toBe(500)
+    } finally {
+      readSpy.mockRestore()
+    }
+    expect(injectedReadError).toBe(true)
+
+    const msg2 = await prisma.supportTicketMessage.findFirstOrThrow({
+      where: { ticketId: ticketRow.id, body: '提交后读取失败带图' },
+      include: { attachments: true },
+    })
+    expect(msg2.attachments).toHaveLength(1)
+    expect(await storage.objectExists(msg2.attachments[0].objectKey)).toBe(true)
+    const dl2 = await api.get(`/api/support/tickets/${ticketNo}/attachments/${msg2.attachments[0].id}`).set(buyer.h).expect(200)
+    expect(Buffer.compare(dl2.body, TINY_PNG)).toBe(0)
+
+    // Case 3: Concurrent idempotent replay race with attachments -> BOTH return 200,
+    // committed attachment stays readable, AND losing unreferenced duplicate blob is cleaned up!
+    const blobsBeforeRace = (await storage.list()).length
+    const raceKey = key()
+    const staffLockKey = `merchant-staff:${merchant.id}`
+    const holder = new Client({ connectionString: process.env.DATABASE_URL })
+    await holder.connect()
+    try {
+      const holderPid = await getBackendPid(holder)
+      await holder.query('BEGIN')
+      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [staffLockKey])
+
+      const reqA = api
+        .post(`/api/merchant-support/tickets/${ticketNo}/messages`)
+        .set(staff2.h)
+        .set('Idempotency-Key', raceKey)
+        .field('body', '带图幂等并发竞争')
+        .attach('files', TINY_PNG, { filename: 'race-a.png', contentType: 'image/png' })
+        .then((r) => r)
+      const reqB = api
+        .post(`/api/merchant-support/tickets/${ticketNo}/messages`)
+        .set(staff2.h)
+        .set('Idempotency-Key', raceKey)
+        .field('body', '带图幂等并发竞争')
+        .attach('files', TINY_PNG, { filename: 'race-b.png', contentType: 'image/png' })
+        .then((r) => r)
+
+      // Both passed `prior`, uploaded distinct objectKeys, and are now blocked at Slot 3.5!
+      const raceWaiters = await waitForAdvisoryWaiters({
+        holderPid,
+        advisoryKey: staffLockKey,
+        mode: 'ShareLock',
+        expectedCount: 2,
+      })
+      expect(raceWaiters.length).toBe(2)
+      expect((await storage.list()).length).toBe(blobsBeforeRace + 2)
+
+      await holder.query('COMMIT')
+      const [resA, resB] = await Promise.all([reqA, reqB])
+      expect(resA.status).toBe(200)
+      expect(resB.status).toBe(200)
+    } finally {
+      await holder.end()
+    }
+
+    const raceMsgs = await prisma.supportTicketMessage.findMany({
+      where: { ticketId: ticketRow.id, body: '带图幂等并发竞争' },
+      include: { attachments: true },
+    })
+    expect(raceMsgs).toHaveLength(1)
+    expect(raceMsgs[0].attachments).toHaveLength(1)
+    // Losing duplicate blob was cleaned up, while winning blob remains intact & readable!
+    expect((await storage.list()).length).toBe(blobsBeforeRace + 1)
+    const dl3 = await api.get(`/api/support/tickets/${ticketNo}/attachments/${raceMsgs[0].attachments[0].id}`).set(buyer.h).expect(200)
+    expect(Buffer.compare(dl3.body, TINY_PNG)).toBe(0)
+
+    // Case 4: Unknown DB commit outcome (transport error after commit) conservatively preserves committed attachment!
+    const origTx = prisma.$transaction.bind(prisma)
+    let injectedUnknownErr = false
+    const txSpy = vi.spyOn(prisma, '$transaction').mockImplementation((async (...args: unknown[]) => {
+      const result = await (origTx as (...a: unknown[]) => Promise<unknown>)(...args)
+      if (!injectedUnknownErr) {
+        injectedUnknownErr = true
+        throw new Error('Connection terminated unexpectedly after commit')
+      }
+      return result
+    }) as typeof prisma.$transaction)
+
+    try {
+      const res4 = await api
+        .post(`/api/merchant-support/tickets/${ticketNo}/messages`)
+        .set(staff2.h)
+        .set('Idempotency-Key', key())
+        .field('body', '未知提交结果保守保留')
+        .attach('files', TINY_PNG, { filename: 'unknown-outcome.png', contentType: 'image/png' })
+      expect(res4.status).toBe(500)
+    } finally {
+      txSpy.mockRestore()
+    }
+    expect(injectedUnknownErr).toBe(true)
+
+    const msg4 = await prisma.supportTicketMessage.findFirstOrThrow({
+      where: { ticketId: ticketRow.id, body: '未知提交结果保守保留' },
+      include: { attachments: true },
+    })
+    expect(msg4.attachments).toHaveLength(1)
+    expect(await storage.objectExists(msg4.attachments[0].objectKey)).toBe(true)
+    const dl4 = await api.get(`/api/support/tickets/${ticketNo}/attachments/${msg4.attachments[0].id}`).set(buyer.h).expect(200)
+    expect(Buffer.compare(dl4.body, TINY_PNG)).toBe(0)
+  })
+
+  it('closes P1-R2-02 owner ban read-only pre-sales boundary (GET readable with aiEnabled=false, all buyer writes incl. close rejected, closeReason untouched)', async () => {
+    const admin = await verifiedSession('r2-ban-admin@test.local', 'admin')
+    const { user: ownerUser, merchant } = await createTestMerchant('r2-ban-owner@test.local', 'pass123', {
+      status: 'active',
+      name: '店主封禁铺',
+    })
+    await prisma.user.update({ where: { id: ownerUser.id }, data: { emailVerified: new Date() } })
+    const owner = { user: ownerUser, h: authHeader((await loginAs(ownerUser.email, 'pass123')).accessToken) }
+    const staff = await addStaff(owner, 'r2-ban-staff@test.local')
+    const buyer = await verifiedSession('r2-ban-buyer@test.local')
+    const prodA = await createTestProduct('封禁测试品A', 100, 10, undefined, merchant.id)
+    const prodB = await createTestProduct('封禁测试品B', 100, 10, undefined, merchant.id)
+
+    await provisionShopCs({ merchantId: merchant.id, ownerUserId: ownerUser.id, adminUserId: admin.user.id })
+    await setConfig('csPreSalesMode', 2)
+
+    const created = await api
+      .post('/api/pre-sales')
+      .set(buyer.h)
+      .set('Idempotency-Key', key())
+      .send({ sourceType: 'product', productId: prodA.id, body: '封禁前咨询', aiDisclosureVersion: '1.2' })
+      .expect(201)
+    const conversationNo = created.body.conversationNo as string
+    expect(created.body.aiEnabled).toBe(true)
+
+    // Ban shop owner while keeping merchant.status = 'active'!
+    await prisma.accountBan.create({
+      data: {
+        userId: ownerUser.id,
+        reasonCode: 'policy_violation',
+        reason: '店主违规封禁',
+        createdByUserId: admin.user.id,
+      },
+    })
+
+    // Buyer GET remains 200 read-only history, with aiEnabled = false!
+    const detailAfterBan = await api.get(`/api/pre-sales/${conversationNo}`).set(buyer.h).expect(200)
+    expect(detailAfterBan.body.aiEnabled).toBe(false)
+    expect(detailAfterBan.body.status).toBe('open')
+
+    // ALL buyer business writes (messages, context-product, handoff, AND close) MUST be rejected with 409!
+    await api.post(`/api/pre-sales/${conversationNo}/messages`).set(buyer.h).set('Idempotency-Key', key()).send({ body: '封禁后追问' }).expect(409)
+    await api.post(`/api/pre-sales/${conversationNo}/context-product`).set(buyer.h).set('Idempotency-Key', key()).send({ productId: prodB.id }).expect(409)
+    await api.post(`/api/pre-sales/${conversationNo}/handoff`).set(buyer.h).expect(409)
+    await api.post(`/api/pre-sales/${conversationNo}/close`).set(buyer.h).expect(409)
+
+    // Stored conversation MUST remain open with closeReason untouched (null)!
+    const convAfter = await prisma.preSalesConversation.findUniqueOrThrow({ where: { conversationNo } })
+    expect(convAfter.status).toBe('open')
+    expect(convAfter.closeReason).toBeNull()
+
+    // Merchant staff access returns 403.
+    await api.get(`/api/merchant-support/pre-sales/${conversationNo}`).set(staff.h).expect(403)
+  })
+
+  it('closes P2-R2-01 platform ticket cs.sync prioritizes verified tail assignee when > 50 active support admins exist', async () => {
+    await setConfig('notificationEnabled', 1)
+    const buyer = await verifiedSession('r2-55-buyer@test.local')
+
+    // Seed 55 unbanned active support admins ordered by ascending userId.
+    const adminIds: number[] = []
+    for (let i = 1; i <= 55; i++) {
+      const { user } = await createTestUser(`r2-55-admin-${String(i).padStart(2, '0')}@test.local`, 'pass123', 'admin')
+      await prisma.adminAuthorization.upsert({
+        where: { userId: user.id },
+        create: { userId: user.id, tier: 'super' },
+        update: { tier: 'super' },
+      })
+      adminIds.push(user.id)
+    }
+    adminIds.sort((a, b) => a - b)
+    const tailAssigneeId = adminIds[adminIds.length - 1]
+    expect(adminIds.indexOf(tailAssigneeId)).toBe(54)
+
+    // Create a platform ticket and assign it to the 55th (tail) admin.
+    const created = await api
+      .post('/api/support/tickets')
+      .set(buyer.h)
+      .set('Idempotency-Key', key())
+      .field('requesterRole', 'user')
+      .field('category', 'account')
+      .field('subject', '超50管理员分派同步测试')
+      .field('body', '需要同步给第55位分派管理员')
+      .expect(201)
+    const ticketNo = created.body.ticketNo as string
+    await prisma.supportTicket.update({
+      where: { ticketNo },
+      data: { assigneeUserId: tailAssigneeId },
+    })
+
+    // Listen to live PG cs.sync notifications and trigger a buyer reply.
+    config.notificationRealtime.enabled = true
+    const listener = new Client({ connectionString: process.env.DATABASE_URL })
+    await listener.connect()
+    const adminSyncRecipients = new Set<number>()
+    listener.on('notification', (msg) => {
+      if (msg.channel !== NOTIFICATION_REALTIME_CHANNEL || !msg.payload) return
+      const parsed = parsePgPayload(msg.payload)
+      if (parsed?.kind === 'cs_sync' && parsed.scope === 'admin') {
+        adminSyncRecipients.add(parsed.recipientUserId)
+      }
+    })
+    await listener.query(`LISTEN "${NOTIFICATION_REALTIME_CHANNEL}"`)
+
+    try {
+      await api
+        .post(`/api/support/tickets/${ticketNo}/messages`)
+        .set(buyer.h)
+        .set('Idempotency-Key', key())
+        .field('body', '买家追问触发admin同步')
+        .expect(200)
+      await new Promise((r) => setTimeout(r, 200))
+    } finally {
+      await listener.end()
+    }
+
+    // Bounded fan-out stays strictly at 50 AND guarantees the verified 55th tail assignee is included!
+    expect(adminSyncRecipients.size).toBe(50)
+    expect(adminSyncRecipients.has(tailAssigneeId)).toBe(true)
   })
 })

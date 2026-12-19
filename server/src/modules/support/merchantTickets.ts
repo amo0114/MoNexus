@@ -6,13 +6,13 @@ import {
   lockMerchantStaffShared,
 } from '../../lib/csLocks.js'
 import { maskEmail } from '../../lib/email.js'
-import { conflict, notFound } from '../../lib/httpError.js'
+import { conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
-import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import { recordAttachments, uploadImages, type ValidImage } from './attachments.js'
 import { escalateInTx } from './conversations.js'
 import {
   appendEvent,
@@ -174,20 +174,23 @@ export async function findMemberAttachment(member: MerchantMember, ticketNo: str
 }
 
 /**
- * Runs one member command on the locked conversation of this shop.
+ * Runs one member write transaction on the locked conversation of this shop.
  * Canonical lock order (P0-01):
  *   Slot 3 (account governance SH ASC) -> Slot 3.5 (merchant-staff SH) ->
  *   Slot 4 (Merchant SH) -> re-verify active membership/bans/capabilities ->
  *   Slot 5 (SupportTicket EX) -> Slot 8 (CustomerServiceAiTask EX).
  */
-async function memberCommand<T>(member: MerchantMember, ticketNo: string, run: (tx: Tx, ticket: Awaited<ReturnType<typeof lockTicket>>) => Promise<T>) {
-  const id = await memberTicketId(member, ticketNo)
-  await prisma.$transaction(async (tx) => {
+async function runMemberWriteTx<T>(
+  member: MerchantMember,
+  ticketId: number,
+  run: (tx: Tx, ticket: Awaited<ReturnType<typeof lockTicket>>) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
     await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
     await assertActiveMerchantMemberWriteInTx(tx, member)
-    const ticket = await lockTicket(tx, id)
+    const ticket = await lockTicket(tx, ticketId)
     if (
       ticket.merchantId !== member.merchantId
       || ticket.channel !== 'merchant'
@@ -197,12 +200,39 @@ async function memberCommand<T>(member: MerchantMember, ticketNo: string, run: (
     }
     return run(tx, ticket)
   })
+}
+
+async function memberCommand<T>(member: MerchantMember, ticketNo: string, run: (tx: Tx, ticket: Awaited<ReturnType<typeof lockTicket>>) => Promise<T>) {
+  const id = await memberTicketId(member, ticketNo)
+  await runMemberWriteTx(member, id, run)
   const freshMember = await requireFreshMerchantMemberRead(member)
   return getForMember(freshMember, ticketNo)
 }
 
 function assertNotEscalated(ticket: { escalatedAt: Date | null }) {
   if (ticket.escalatedAt) throw conflict('平台已介入，结案由平台处理')
+}
+
+/**
+ * True only when an error is a definite pre-commit rejection (application HttpError or
+ * explicit PostgreSQL/Prisma statement rejection). Transport/timeout/unknown errors leave
+ * the DB commit outcome uncertain, so uploaded blobs must be kept conservatively and
+ * left to `lib/fileCleanup.ts` if genuinely orphaned.
+ */
+function isDefinitePreCommitRejection(err: unknown): boolean {
+  if (err instanceof HttpError) return true
+  if (err instanceof Prisma.PrismaClientKnownRequestError) {
+    return (
+      err.code === 'P2000'
+      || err.code === 'P2002'
+      || err.code === 'P2003'
+      || err.code === 'P2004'
+      || err.code === 'P2011'
+      || err.code === 'P2014'
+      || err.code === 'P2025'
+    )
+  }
+  return false
 }
 
 export async function replyAsMember(
@@ -212,22 +242,34 @@ export async function replyAsMember(
   images: ValidImage[],
   requestKey: string,
 ) {
+  const ticketId = await memberTicketId(member, ticketNo)
   const hash = contentHash({ ticketNo, ...input, images: images.map((i) => i.sha256) })
   const prior = await prisma.supportTicketMessage.findUnique({
     where: { authorUserId_requestKey: { authorUserId: member.userId, requestKey } },
   })
   if (prior) {
-    if (prior.requestHash !== hash) throw idempotencyReused()
-    return getForMember(member, ticketNo)
+    // P0-R2-01: fast-path replay MUST serialize against revokeStaff/ban (Slot 3 -> 3.5 -> 4)
+    // and re-verify live membership/capabilities before returning any conversation details.
+    await prisma.$transaction(async (tx) => {
+      await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+      await lockMerchantStaffShared(tx, member.merchantId)
+      await lockMerchantRowShared(tx, member.merchantId)
+      await assertActiveMerchantMemberWriteInTx(tx, member)
+    })
+    if (prior.ticketId !== ticketId || prior.requestHash !== hash) throw idempotencyReused()
+    const freshMember = await requireFreshMerchantMemberRead(member)
+    return getForMember(freshMember, ticketNo)
   }
+
   const uploads = await uploadImages(images)
   try {
-    const result = await memberCommand(member, ticketNo, async (tx, ticket) => {
+    // P0-R2-02: separate DB transaction commit from post-commit re-auth & detail read.
+    await runMemberWriteTx(member, ticketId, async (tx, ticket) => {
       const raced = await tx.supportTicketMessage.findUnique({
         where: { authorUserId_requestKey: { authorUserId: member.userId, requestKey } },
       })
       if (raced) {
-        if (raced.requestHash !== hash) throw idempotencyReused()
+        if (raced.ticketId !== ticketId || raced.requestHash !== hash) throw idempotencyReused()
         return
       }
       if (input.internal) assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能备注')
@@ -268,13 +310,22 @@ export async function replyAsMember(
       }
       await emitSupportTicketCsSyncInTx(tx, ticket, input.internal ? 'support_merchant_note' : 'support_merchant_reply')
     })
-    await discardUnrecorded(uploads)
-    return result
   } catch (err) {
-    await discardUploads(uploads)
+    // P0-R2-02: ONLY delete unreferenced blobs when the DB transaction definitely rejected
+    // pre-commit. On unknown commit outcomes (timeout / dropped connection / unknown error),
+    // keep blobs conservatively so committed attachments are never damaged.
+    if (isDefinitePreCommitRejection(err)) {
+      await discardUnrecorded(uploads).catch(() => undefined)
+    }
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw idempotencyReused()
     throw err
   }
+  // Transaction committed: clean up only unreferenced blobs (e.g. if a raced replay won).
+  await discardUnrecorded(uploads).catch(() => undefined)
+  // Post-commit re-auth & detail read sits OUTSIDE the upload-cleanup catch so a
+  // concurrent revocation after commit can NEVER delete committed attachment files.
+  const freshMember = await requireFreshMerchantMemberRead(member)
+  return getForMember(freshMember, ticketNo)
 }
 
 /** Claim human reception (explicitly decoupled from `assigneeUserId`). */
