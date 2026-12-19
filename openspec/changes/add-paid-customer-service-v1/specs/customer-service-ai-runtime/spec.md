@@ -40,11 +40,11 @@ AI 仅允许在正向会话集合内入队、调用与发布：售前为逻辑�
 
 ### Requirement: 严格分级 AI-safe Projection 与附件隔离
 
-模型输入 MUST 按 `ai-foundation` §5 分级构造并标记 `AiSafe<T>`：`facts` 仅含受 CHECK/枚举/系统约束字段；`declared` 仅含适用范围内已发布知识声明；`Product.name`、`Offer.name`、店铺名/简介及公开消息归入 `untrusted`。卡密、`fixedContent`、`fixedStructuredContent`、`InventoryItem.content`、`DeliveryRecord`、`purchaseFormAnswers`、邮箱/PII、内外备注与**全部图片/文件附件**绝不入 Projection；纯附件消息直转人工。
+模型输入 MUST 按 `ai-foundation` §5 分级构造并标记 `AiSafe<T>`：`facts` 仅含受 CHECK/枚举/系统约束字段；`declared` 仅含适用范围内已发布知识声明；`Product.name`、`Offer.name`、店铺名/简介及近期公开消息归入 `untrusted`（售前仅投影 `kind='message' AND contextProductIdSnapshot IS NOT DISTINCT FROM currentSourceProductId` 的同商品上下文消息，严禁跨商品历史串扰）。卡密、`fixedContent`、`fixedStructuredContent`、`InventoryItem.content`、`DeliveryRecord`、`purchaseFormAnswers`、邮箱/PII、内外备注与**全部图片/文件附件**绝不入 Projection；售后纯附件直转人工，V1 售前附件请求在入口直拒。
 
-#### Scenario: 买家仅发送报错截图咨询
-- **WHEN** 买家在售前或售后会话仅发送图片附件无实质文本
-- **THEN** 确定性预检直接将接待状态置为 `waiting_human` 通知商家人工查看，不调 LLM、不扣额度。
+#### Scenario: 售后买家仅发送报错截图与 V1 售前附件入口拦截
+- **WHEN** 买家在售后订单会话仅发送图片附件无实质文本；另买家向 V1 售前接口尝试提交图片附件
+- **THEN** 售后确定性预检直接将接待状态置为 `waiting_human` 通知商家人工查看，不调 LLM、不扣额度；V1 售前入口直接拒绝附件请求，不创建消息或 AI 任务。
 
 ### Requirement: 第三方模型告知可执行时间与版本边界
 

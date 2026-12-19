@@ -7,7 +7,9 @@
   - Round 3（`da5f13c8..fe7fcea1`，固定 Astra review 线）：`REQUEST_CHANGES`（关闭 7 项，剩余/新增 1 P0 + 3 P1 + 2 P2 = 6 findings）。
   - Round 4（`fe7fcea1..e121738b`，Owner 授权快速复核，固定 Astra review 线）：`REQUEST_CHANGES`（**0 P0**、1 P1 + 1 P2 = 2 findings；Round 3 的 6 项中 5 项完全关闭，`P1-R3-01` 部分关闭）。
   - Round 5（`e121738b..e006d01d`，PR #491 最终定向复核，固定 Astra review 线）：**`APPROVE`**（0 P0 / 0 P1 / 0 P2 / 0 P3）；PR #491 已于 2026-12-19 合入 `develop`（merge `3f90c272`）。
-  - **V1 在线体验增补（2026-12-19，本分支 `docs/paid-customer-service-v1-addendum`）**：依据 Owner 拍板（A1–A6 / B1–B7 / C1–C7 全部按固定 Astra 方案线默认推荐），最小增补 V1 在线体验范围并记录 V1.5/V2 路线图边界，待固定 Astra review 线复核至 `APPROVE` 后发增补 PR 到 `develop`。
+  - **V1 在线体验增补（2026-12-19，本分支 `docs/paid-customer-service-v1-addendum`）**：
+    - Round 1（`3f90c272..56170d46`，固定 Astra review 线）：`REQUEST_CHANGES`（1 P0 + 4 P1 + 2 P2 + 1 P3 = 8 findings）。
+    - Round 1 后修订（当前提交）：已逐项关闭全部 8 项 findings（`P0-01` `support` 通知 SSE 专用脱敏投影+广播前资格复核、`P1-01` `PreSalesMessage` 四分支互斥枚举 CHECK、`P1-02` 分通道持久化角色未读谓词、`P1-03` 不可变 `initialProductId`+每条消息 `contextProductIdSnapshot`+售前 AI 历史商品隔离、`P1-04` 撤权事务主动推送 `cs.sync` 失效信号+前端代际保护与健康校准、`P2-01` `context-product` 完整幂等重放与跨操作冲突、`P2-02` 售前附件入口直拒与售后纯附件场景一致、`P3-01` M2 矩阵补齐 E1–E5），待 Round 2 复核至 `APPROVE`。
 - 写入负责人: Neon 主线程（更新时间 2026-12-19）
 - 分支 / worktree: `docs/paid-customer-service-v1-addendum` / `/root/projects/worktrees/paid-customer-service-v1-addendum`
 - Base: `origin/develop@3f90c27280a24d2f7fd642f223fe60bf9bd5aafb`；已验证 revision: 本次增补提交
@@ -58,8 +60,8 @@
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `openspec validate add-paid-customer-service-v1 --strict` | PASS（exit 0，零 warning） | `e006d01d`（PR #491）、本次 V1 增补提交 |
-| `git diff --check 3f90c272..HEAD` | PASS（exit 0） | 本次 V1 增补提交 |
+| `openspec validate add-paid-customer-service-v1 --strict` | PASS（exit 0，零 warning） | `e006d01d`（PR #491）、`56170d46`、Round 1 修复提交 |
+| `git diff --check 3f90c272..HEAD` | PASS（exit 0） | `56170d46`、Round 1 修复提交 |
 
 ## 未运行 / 无法验证
 

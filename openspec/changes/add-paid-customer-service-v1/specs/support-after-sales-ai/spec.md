@@ -66,14 +66,18 @@ AI 启用中的售后订单会话顶部与 AI 回复气泡下方 MUST 提供「�
 - **WHEN** 商家订单会话中 AI 任务在途时买家点击「转人工客服」，随后继续追问
 - **THEN** 在途 AI 任务立即失效、零消息零扣额度，会话切 `waiting_human` 且后续追问不恢复 AI；工单 `status`、`firstRespondedAt`、`firstResponseDueAt` 与 `escalatedAt` 保持不变。
 
-### Requirement: 实时同步信号（cs.sync）与参与者级会话未读游标
+### Requirement: 实时同步信号（cs.sync）、脱敏 SSE 投影与主动撤权失效
 
-系统 SHALL 复用既有 SSE 通道扩展零正文控制帧 `cs.sync`（`{ v:1, scope:'buyer'|'merchant'|'admin' }`，严禁含正文/会话号/PII，保留 `notificationEnabled!=1` 返 `404` 契约）；消息与状态变更同事务发 `pg_notify`，三端客户端增量拉取 `afterMessageId` 自动上屏，SSE 降级或通知关闭时前台可见页轮询兜底，撤权后 REST 即刻 `403`/`404` 回收。新增 `ConversationReadState` 维护各参与者独立阅读游标（服务端钳位至可见最大消息 ID 且 `GREATEST` 单调前进、内部备注不增买家未读、同店客服互不覆盖），并提供全站未读汇总及 `support.read` 管理员自读权限。
+系统 SHALL 复用既有 SSE 扩展零正文控制帧 `cs.sync`（`{ v:1, scope:'buyer'|'merchant'|'admin' }`，保留 `notificationEnabled!=1` 返 `404` 契约）；同时对 `category='support'` 的 `notification.created` SSE 帧在 `getRealtimeEnvelope` 广播前复核接收者实时资格并剥离工单号/会话号/`relatedOrderId`/具体深链（仅发泛入口与无标识摘要）。业务变更及撤权事务（`revokeStaff`/`leaveShop`/`createBan`/`decideMerchant`/管理员撤权）同事务发 `cs.sync`，前端带代际保护增量拉取 `afterMessageId`，降级或通知关时前台轮询兜底，REST 遇 `401`/`403`/`404` 即刻回收视图。
 
-#### Scenario: 实时收发、断线补拉与撤权 SSE 零泄露
-- **WHEN** 买家与客服同时在线互发消息；随后客服网络断开重连；另一场景下客服被店主移除或店主被封禁瞬间店铺收到新消息
-- **THEN** 双方无需手动刷新即可通过 `cs.sync` + 增量 REST 自动上屏；断线重连自动补拉去重；被移除或封禁的客户端不会经 SSE 收到任何消息正文或会话标识，且同步 REST 即刻 `403`/`404` 回收界面。
+#### Scenario: 实时收发、广播前撤权竞态与无新消息主动回收
+- **WHEN** 买家与客服在线互发消息；另在通知落库后广播前发生客服移除，或在无新消息到来时店主移除客服/封禁账号
+- **THEN** 正常会话经 `cs.sync` + 增量 REST 自动上屏；撤权竞态下两种 SSE 帧均不泄露工单号、订单 ID 或正文；健康连接收到主动失效 `cs.sync` 后即刻经 REST `403`/`404` 清空旧画面。
 
-#### Scenario: 多设备乱序已读、同店客服未读隔离与内部备注隔离
-- **WHEN** 同一用户在设备 A 读至消息 20 后设备 B 晚到提交消息 12；另客服 A 已读消息 20 而同事 B 尚未打开，且商家写入一条店内内部备注
-- **THEN** 设备游标单调保持 20 不回退；同事 B 未读数不受 A 影响；店内内部备注与平台内部备注不增加买家未读数；持 `support.read` 权限管理员可正常更新本人游标。
+### Requirement: 参与者级会话阅读游标与分通道未读统计
+
+系统 SHALL 新增 `ConversationReadState` 维护参与者独立阅读游标：写入前核验实时所有权/成员/权限（跨用户或跨店 `404`，`POST /api/admin/support-tickets/:ticketNo/read` 显式映射 `support.read`），服务端钳位至可见最大消息 ID 并原子 `GREATEST` 单调前进。未读统计严守 `AG-01` 且仅计 `kind='message'`：售前按无 `visibility` 持久化角色（买家计 `merchant`，商家计 `buyer`）；售后与平台工单发起人计 `visibility='public' AND authorRole<>'system' AND authorUserId IS DISTINCT FROM principalUserId`，商家计 `public` 下真实角色 `user`/`admin` 及同事 `merchant_internal`，管理员计 `user`/`merchant`。
+
+#### Scenario: 多设备乱序已读、平台介入回复与商家自提平台工单未读隔离
+- **WHEN** 同一用户多设备乱序提交已读；平台管理员公开回复已介入订单会话；商家以 `requesterRole='merchant'` 提交平台工单；客服 A 已读且写入店内备注
+- **THEN** 多设备游标单调不回退；平台公开回复正确计入商家未读；商家本人平台工单消息不计入全站未读；客服 A 已读不影响同事 B 且内部备注不增加买家未读；`support.read` 管理员可正常更新本人游标。
