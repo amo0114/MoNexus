@@ -5,7 +5,9 @@ import { createConversation, createTicket } from '../api/support'
 import { getApiErrorMessage } from '../api/error'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
+import { hasMerchantCapability } from '../auth/merchantAccess'
 import { IntentKey } from '../utils/governance'
+import MerchantShell from '../components/merchant/MerchantShell'
 import { BODY_MAX, ImagePicker } from '../components/support/ReplyComposer'
 import { CATEGORIES_BY_ROLE, CATEGORY_LABELS, CONVERSATION_CATEGORIES } from '../components/support/supportLabels'
 import type { RequesterRole } from '../types/support'
@@ -20,6 +22,7 @@ export default function SupportNewPage() {
   // ?to=merchant&orderId=… opens an order conversation with the shop instead of a platform ticket.
   const toMerchant = params.get('to') === 'merchant'
   const isMerchant = Boolean(user?.merchant) && !toMerchant
+  const showMerchantShell = !toMerchant && params.get('as') === 'merchant' && hasMerchantCapability(user, 'history.read')
   const [role, setRole] = useState<RequesterRole>(isMerchant && params.get('as') === 'merchant' ? 'merchant' : 'user')
   const categories = toMerchant ? CONVERSATION_CATEGORIES : CATEGORIES_BY_ROLE[role]
   const presetCategory = params.get('category')
@@ -61,8 +64,16 @@ export default function SupportNewPage() {
     }
   }
 
-  return (
-    <form className="fade-in max-w-2xl mx-auto card p-4 sm:p-6 flex flex-col gap-4" onSubmit={submit} data-testid="support-new-page">
+  const form = (
+    <form
+      className={
+        showMerchantShell
+          ? 'fade-in max-w-3xl card p-4 sm:p-6 flex flex-col gap-4'
+          : 'fade-in max-w-2xl mx-auto card p-4 sm:p-6 flex flex-col gap-4'
+      }
+      onSubmit={submit}
+      data-testid="support-new-page"
+    >
       <h1 className="font-heading text-xl font-bold text-[var(--color-text)]">{toMerchant ? '联系商家' : '联系平台'}</h1>
       {toMerchant && <p className="text-sm text-[var(--color-text-muted)]">消息会发给该订单的店铺。店铺回复后，或 24 小时未回复时，你可以申请平台介入。</p>}
       {isMerchant && (
@@ -107,6 +118,8 @@ export default function SupportNewPage() {
       </div>
     </form>
   )
+
+  return showMerchantShell ? <MerchantShell active="support">{form}</MerchantShell> : form
 }
 
 /** A 409 for an order that already has an open conversation carries its ticket number. */

@@ -55,6 +55,13 @@ it('only mounts the search trigger in the mobile compact Store navbar', () => {
 
 afterEach(() => {
   useAppStore.setState({
+    panelNavScope: null,
+    panelNavOwnerId: null,
+    panelNavAvailable: false,
+    panelNavDrawerOpen: false,
+    panelNavDrawerSource: 'inline',
+    panelNavHasPending: false,
+    panelNavLabel: '',
     adminNavAvailable: false,
     adminNavDrawerOpen: false,
     adminNavDrawerSource: 'inline',
@@ -129,4 +136,83 @@ it('only mounts the admin island nav trigger on compact mobile /admin console ro
   })
   expect(queryTrigger()).toBeNull()
   expect(useAppStore.getState().adminNavDrawerOpen).toBe(false)
+})
+
+it('only mounts the merchant island nav trigger on compact mobile merchant panel routes when MerchantNav is registered', () => {
+  const renderAt = (path: string, isMobileViewport: boolean, navCompact: boolean) =>
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <NavbarActions {...props} isAdminPage={path.startsWith('/admin')} isMobileViewport={isMobileViewport} navCompact={navCompact} />
+      </MemoryRouter>,
+    )
+
+  const queryTrigger = () => screen.queryByTestId('merchant-island-nav-trigger')
+
+  // Hidden before merchant nav registers
+  let view = renderAt('/merchant/dashboard', true, true)
+  expect(queryTrigger()).toBeNull()
+  view.unmount()
+
+  act(() => {
+    useAppStore.getState().registerPanelNav('merchant', 901, '切换商家面板')
+  })
+
+  // Hidden when expanded or desktop
+  view = renderAt('/merchant/dashboard', true, false)
+  expect(queryTrigger()).toBeNull()
+  view.unmount()
+  view = renderAt('/merchant/dashboard', false, true)
+  expect(queryTrigger()).toBeNull()
+  view.unmount()
+
+  // Hidden on excluded merchant wizard/editor/apply/join & buyer routes
+  for (const excluded of [
+    '/merchant/products/new',
+    '/merchant/products/42/edit',
+    '/merchant/apply',
+    '/merchant-support/join',
+    '/support/new',
+    '/support/new?as=merchant&to=merchant&orderId=1',
+    '/admin',
+    '/',
+  ]) {
+    view = renderAt(excluded, true, true)
+    expect(queryTrigger()).toBeNull()
+    view.unmount()
+  }
+
+  // Visible on all merchant panel routes
+  for (const included of [
+    '/merchant',
+    '/merchant/orders',
+    '/merchant/orders/42',
+    '/merchant/category-applications',
+    '/merchant/dashboard',
+    '/merchant/workbench',
+    '/merchant/reviews',
+    '/merchant/promotions',
+    '/merchant-support',
+    '/support/new?as=merchant',
+  ]) {
+    view = renderAt(included, true, true)
+    const trigger = queryTrigger()!
+    expect(trigger).toBeVisible()
+    expect(trigger).toHaveAttribute('aria-label', '切换商家面板')
+    expect(trigger).toHaveAttribute('data-panel-island-trigger', 'true')
+    view.unmount()
+  }
+
+  // Clicking opens panelNav drawer with island source without polluting adminNavDrawerOpen
+  view = renderAt('/merchant/dashboard', true, true)
+  fireEvent.click(queryTrigger()!)
+  expect(useAppStore.getState().panelNavDrawerOpen).toBe(true)
+  expect(useAppStore.getState().panelNavDrawerSource).toBe('island')
+  expect(useAppStore.getState().adminNavDrawerOpen).toBe(false)
+
+  // Unregistering hides trigger and closes drawer
+  act(() => {
+    useAppStore.getState().unregisterPanelNav(901)
+  })
+  expect(queryTrigger()).toBeNull()
+  expect(useAppStore.getState().panelNavDrawerOpen).toBe(false)
 })

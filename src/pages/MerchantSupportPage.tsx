@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Headset, RefreshCw, Users } from 'lucide-react'
 import { fetchMeWithRoleHealing } from '../api/auth'
@@ -21,6 +21,7 @@ import {
   type MemberView,
 } from '../api/merchantSupport'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
+import { hasMerchantCapability } from '../auth/merchantAccess'
 import { getAuthSessionContext, getAuthSessionScopeKey, matchesAuthSessionContext } from '../auth/sessionContext'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useAppStore } from '../stores/appStore'
@@ -35,6 +36,7 @@ import { Skeleton, TableSkeleton } from '../components/ui/Skeleton'
 import ReplyComposer from '../components/support/ReplyComposer'
 import TicketThread, { memberThread } from '../components/support/TicketThread'
 import { STATUS_TONE, categoryLabel, formatTime } from '../components/support/supportLabels'
+import MerchantShell from '../components/merchant/MerchantShell'
 import type { AssignableMember, MemberTicket, MemberTicketSummary, MerchantMemberSelf, Page, StaffOverview, TicketStatus } from '../types/support'
 
 const PAGE_SIZE = 20
@@ -315,10 +317,20 @@ export default function MerchantSupportPage() {
     />
   )
 
+  // Shop owners navigate /merchant-support inside the unified MerchantShell only after
+  // server-confirmed owner membership and without a fatal revocation; plain staff and
+  // historical applicants who also serve as staff stay on the standalone workbench.
+  const showMerchantShell = !fatal
+    && hasMerchantCapability(user, 'history.read')
+    && self?.memberRole === 'owner'
+  const wrapContent = (content: ReactNode) => (
+    showMerchantShell ? <MerchantShell active="conversations">{content}</MerchantShell> : content
+  )
+
   if (fatal) {
     const canLeaveRestrictedShop = !fatal.retryable && Boolean(user?.merchantStaff)
-    return (
-      <div className="card max-w-3xl mx-auto space-y-4">
+    return wrapContent(
+      <div className={showMerchantShell ? 'card space-y-4' : 'card max-w-3xl mx-auto space-y-4'}>
         <ErrorState
           title="无法进入店铺工作台"
           description={fatal.message}
@@ -336,14 +348,19 @@ export default function MerchantSupportPage() {
           </div>
         )}
         {leaveDialog}
-      </div>
+      </div>,
     )
   }
-  if (!self) return <div className="max-w-5xl mx-auto"><TableSkeleton /></div>
+  if (!self) {
+    return wrapContent(<div className={showMerchantShell ? undefined : 'max-w-5xl mx-auto'}><TableSkeleton /></div>)
+  }
 
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
-  return (
-    <div className="fade-in max-w-5xl mx-auto flex flex-col gap-4" data-testid="merchant-support-page">
+  return wrapContent(
+    <div
+      className={showMerchantShell ? 'fade-in flex flex-col gap-4' : 'fade-in max-w-5xl mx-auto flex flex-col gap-4'}
+      data-testid="merchant-support-page"
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-heading text-xl font-bold text-[var(--color-text)] flex items-center gap-2">
           <Headset className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />订单会话 · {self.merchantName}
@@ -430,7 +447,7 @@ export default function MerchantSupportPage() {
       />
       {self.memberRole === 'owner' && self.canWrite && <StaffSheet open={staffOpen} onOpenChange={setStaffOpen} />}
       {leaveDialog}
-    </div>
+    </div>,
   )
 }
 

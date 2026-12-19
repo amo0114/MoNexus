@@ -36,8 +36,7 @@ import {
   Merchant
 } from '../types/merchant'
 import { AlertTriangle, DollarSign, Loader2, RotateCcw, ShoppingBag, Store } from 'lucide-react'
-import { MerchantNav, MERCHANT_TAB_STATE, isHistoricalMerchantTab, type MerchantTabKey } from '../components/merchant/MerchantShell'
-import MerchantReadOnlyBanner from '../components/merchant/MerchantReadOnlyBanner'
+import MerchantShell, { MERCHANT_TAB_STATE, isHistoricalMerchantTab, type MerchantTabKey } from '../components/merchant/MerchantShell'
 import ProductTraceSheet, { type TraceProduct } from '../components/admin/governance/ProductTraceSheet'
 import { canReadMerchantOperations, hasMerchantCapability, isMerchantReadOnly } from '../auth/merchantAccess'
 import { useAppStore } from '../stores/appStore'
@@ -658,16 +657,8 @@ export default function MerchantDashboardPage() {
   }
 
   return (
-    <div className="flex flex-col lg:flex-row gap-5 lg:gap-6">
-      {/* Sidebar — <lg: sticky horizontal pill strip; ≥lg: card rail */}
-      <MerchantNav
-        activeKey={activeTab}
-        onSelect={({ key, path }) => { if (path) { navigate(path) } else { setActiveTab(key) } }}
-      />
-
-      {/* Main Content */}
-      <div className="flex-1 min-w-0">
-        <MerchantReadOnlyBanner />
+    <>
+      <MerchantShell active={activeTab} onSelectLocalTab={setActiveTab}>
         <div className="card max-md:p-4 max-md:min-h-0 min-h-[500px]">
           {activeTab === 'dashboard' && (
             <div className="fade-in">
@@ -967,7 +958,7 @@ export default function MerchantDashboardPage() {
           )}
 
         </div>
-      </div>
+      </MerchantShell>
 
       <MerchantAvailabilityModal
         isOpen={isAvailabilityOpen}
@@ -1093,7 +1084,7 @@ export default function MerchantDashboardPage() {
           </div>
         </DialogContent>
       </Dialog>
-    </div>
+    </>
   )
 }
 

@@ -28,7 +28,7 @@ import { useAnnouncementCenter } from './layout/useAnnouncementCenter'
 import { useLayoutIslands } from './layout/useLayoutIslands'
 import { useNavBadgeSync } from './layout/useNavBadgeSync'
 import { useNavbarScroll } from './layout/useNavbarScroll'
-import { isAdminConsoleRoute as matchAdminConsoleRoute, isAdminRoute, isProductDetailRoute, isRechargeRoute } from '../utils/routeMatch'
+import { isActivePanelNavRoute, isAdminRoute, isProductDetailRoute, isRechargeRoute } from '../utils/routeMatch'
 import OfflineBanner from './ui/OfflineBanner'
 
 const CheckinModal = lazy(() => import('./checkin/CheckinModal'))
@@ -55,14 +55,17 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const navigate = useNavigate()
   const location = useLocation()
   const isAdminPage = isAdminRoute(location.pathname)
-  const isAdminConsoleRoute = matchAdminConsoleRoute(location.pathname)
-  const adminNavAvailable = useAppStore((s) => s.adminNavAvailable)
+  const panelNavScope = useAppStore((s) => s.panelNavScope)
+  const panelNavAvailable = useAppStore((s) => s.panelNavAvailable)
+  const activePanelIslandScope = panelNavAvailable && isActivePanelNavRoute(panelNavScope, location.pathname, location.search)
+    ? panelNavScope
+    : null
   const isProductDetailPage = isProductDetailRoute(location.pathname)
   const isRechargePage = isRechargeRoute(location.pathname)
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
   const searchTriggerRef = useRef<HTMLButtonElement>(null)
-  const adminIslandFocusStolenRef = useRef(false)
+  const panelIslandFocusStolenRef = useRef(false)
   const user = useAuthStore((s) => s.user)
   const storedSessionId = useAuthStore((s) => s.sessionId)
   const accessToken = useAuthStore((s) => s.accessToken)
@@ -92,7 +95,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const [searchPresent, setSearchPresent] = useState(false)
   useEffect(() => {
     setSearchOpen(false)
-  }, [location.pathname, isMobileViewport])
+    const pendingFocus = useAppStore.getState().panelNavPendingFocus
+    if (pendingFocus && !isActivePanelNavRoute(pendingFocus.scope, location.pathname, location.search)) {
+      useAppStore.getState().clearPanelNavFocusRestore()
+    }
+  }, [location.pathname, location.search, isMobileViewport])
   const searchEligible = isMobileViewport && location.pathname === '/'
   const islandSearch = searchOpen && searchEligible
   const searchBusy = searchEligible && (islandSearch || searchPresent)
@@ -224,14 +231,15 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           data-favorite-open={favoriteIslandVisible}
           data-action-open={Boolean(actionNotice) && !islands.obscured}
           data-feedback-open={navbarFeedbackPresent}
-          data-admin-island={isMobileViewport && navCompact && isAdminConsoleRoute && adminNavAvailable ? 'true' : undefined}
+          data-admin-island={isMobileViewport && navCompact && activePanelIslandScope === 'admin' ? 'true' : undefined}
+          data-panel-island={isMobileViewport && navCompact && activePanelIslandScope ? activePanelIslandScope : undefined}
           tabIndex={-1}
           className={`navbar-shell chrome-bound ${isMobileViewport ? 't-resize' : ''} pointer-events-auto ${
             isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : 'max-w-7xl'
           } mx-auto flex justify-between items-center relative w-full
           transition-[max-width,border-radius,box-shadow,background-color,border-color] duration-200 ${
             shellChromeMode === 'compact'
-                ? `${isAdminConsoleRoute && adminNavAvailable ? 'max-md:max-w-[19.5rem] max-md:px-[10px]' : 'max-md:max-w-[18.5rem] max-md:px-3.5'} max-md:min-h-[42px] max-md:rounded-full max-md:py-0 max-md:bg-[color-mix(in_srgb,var(--color-surface)_95%,transparent)] max-md:backdrop-blur-2xl max-md:border max-md:border-[var(--color-border)] max-md:shadow-lg`
+                ? `${activePanelIslandScope ? 'max-md:max-w-[19.5rem] max-md:px-[10px]' : 'max-md:max-w-[18.5rem] max-md:px-3.5'} max-md:min-h-[42px] max-md:rounded-full max-md:py-0 max-md:bg-[color-mix(in_srgb,var(--color-surface)_95%,transparent)] max-md:backdrop-blur-2xl max-md:border max-md:border-[var(--color-border)] max-md:shadow-lg`
                 : 'px-4 sm:px-6'
           }`}
           style={{
@@ -248,11 +256,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             if (shouldInert) {
               if (!wasInert) {
                 const active = document.activeElement
-                const hadAdminIslandFocus = active instanceof HTMLElement
-                  && active.getAttribute('data-testid') === 'admin-island-nav-trigger'
+                const hadPanelIslandFocus = active instanceof HTMLElement
+                  && (active.hasAttribute('data-panel-island-trigger')
+                    || active.getAttribute('data-testid') === 'admin-island-nav-trigger')
                 element.setAttribute('inert', '')
-                if (hadAdminIslandFocus) {
-                  adminIslandFocusStolenRef.current = true
+                if (hadPanelIslandFocus) {
+                  panelIslandFocusStolenRef.current = true
                   if (!modalOpen) {
                     navbarShellRef.current?.focus({ preventScroll: true })
                   }
@@ -260,12 +269,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
               }
             } else if (wasInert) {
               element.removeAttribute('inert')
-              if (adminIslandFocusStolenRef.current) {
-                adminIslandFocusStolenRef.current = false
-                if (useAppStore.getState().modalDepth === 0 && !useAppStore.getState().adminNavDrawerOpen) {
+              if (panelIslandFocusStolenRef.current) {
+                panelIslandFocusStolenRef.current = false
+                const liveState = useAppStore.getState()
+                if (liveState.modalDepth === 0 && !liveState.panelNavDrawerOpen && !liveState.adminNavDrawerOpen) {
                   const active = document.activeElement
                   if (!active || active === document.body || active === document.documentElement || active === navbarShellRef.current) {
-                    const trigger = element.querySelector<HTMLButtonElement>('[data-testid="admin-island-nav-trigger"]')
+                    const trigger = element.querySelector<HTMLButtonElement>('[data-panel-island-trigger="true"], [data-testid="admin-island-nav-trigger"]')
                     if (trigger?.isConnected && !trigger.disabled && !trigger.closest('[hidden], [inert], [aria-hidden="true"]')) {
                       trigger.focus({ preventScroll: true })
                     }

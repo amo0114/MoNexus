@@ -108,22 +108,30 @@ test.describe('mobile layout verification @375px', () => {
     await page.keyboard.press('Escape')
   })
 
-  test('merchant: horizontal tab strip + 4-tab bar', async ({ page }) => {
+  test('merchant: grouped drawer replaces the old horizontal strip + 4-tab bar', async ({ page }) => {
     await loginAs(page, SEED_ACCOUNTS.merchant)
     await page.goto('/merchant')
     await page.getByText('数据概览').waitFor({ timeout: 10_000 })
     const tabs = page.getByTestId('bottom-tab-bar').getByRole('tab')
     await expect(tabs).toHaveCount(4) // 商家 tab present
-    // Sidebar became a horizontal strip: all nav buttons share one row
-    const navStrip = page.locator('aside nav')
-    const btns = navStrip.getByRole('button')
-    const y0 = (await btns.nth(0).boundingBox())!.y
-    const y1 = (await btns.nth(1).boundingBox())!.y
-    expect(Math.round(y0)).toBe(Math.round(y1))
-    // 数据概览 content visible in first viewport (not pushed 300px down)
+    // Unified PanelNav trigger replaces horizontal strip on <lg; desktop rail is hidden on 375px
+    const trigger = page.getByTestId('merchant-mobile-nav-trigger')
+    await expect(trigger).toBeVisible()
+    await expect(trigger).toContainText('商家中心')
+    await expect(trigger).toContainText('概览')
+    await expect(page.locator('nav[aria-label="商家中心"]')).toBeHidden()
+    // 数据概览 content visible in first viewport (not pushed down or overlapped)
+    const triggerBox = await trigger.boundingBox()
     const overview = await page.getByText('数据概览').boundingBox()
+    expect(overview!.y).toBeGreaterThanOrEqual(triggerBox!.y + triggerBox!.height)
     expect(overview!.y).toBeLessThan(812)
+    await trigger.click()
+    await expect(page.getByTestId('merchant-mobile-nav-drawer')).toBeVisible()
+    await expect(page.getByTestId('merchant-mobile-nav-item-operations')).toBeVisible()
+    await expect(page.getByTestId('merchant-mobile-nav-item-workbench')).toBeVisible()
     await expectNoHorizontalOverflow(page, 'merchant')
+    await page.keyboard.press('Escape')
+    await expect(page.getByTestId('merchant-mobile-nav-drawer')).toBeHidden()
   })
 
   test('admin: grouped drawer replaces the old strip and keeps content above fold', async ({ page }) => {
@@ -222,14 +230,20 @@ test.describe('review fixes @375px', () => {
     expect(rootPb).toBeLessThanOrEqual(96)
   })
 
-  test('R2-P1: sticky strips offset includes safe-top (44px notch simulation)', async ({ page }) => {
+  test('R2-P1: merchant mobile nav stays in-flow (non-sticky) and navbar safe-top updates --navbar-current-h', async ({ page }) => {
     await loginAs(page, SEED_ACCOUNTS.merchant)
     await page.goto('/merchant')
     await page.getByText('数据概览').waitFor({ timeout: 10_000 })
-    // 模拟 iPhone 刘海：覆盖 safe-top 变量后，sticky 偏移必须 = navbar-h + safe-top
+    // 模拟 iPhone 刘海：覆盖 safe-top 变量后，--navbar-current-h 必须包含刘海高度，
+    // 且移动端商家导航触发条保持流内非 sticky，不压标题也不与灵动岛错位。
     await page.addStyleTag({ content: ':root { --safe-top: 44px !important; }' })
-    const top = await page.locator('aside').evaluate((el) => parseFloat(getComputedStyle(el).top))
-    expect(top).toBe(121) // 77 + 44
+    const triggerWrapperPos = await page.getByTestId('merchant-mobile-nav-trigger').evaluate(
+      (el) => getComputedStyle(el.parentElement!).position,
+    )
+    expect(triggerWrapperPos).not.toBe('sticky')
+    await expect.poll(() =>
+      page.evaluate(() => parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--navbar-current-h'))),
+    ).toBeGreaterThanOrEqual(100)
   })
 
   test('R2-P2-3: skeleton and final grid share the exact same origin (zero layout jump)', async ({ page }) => {

@@ -20,6 +20,18 @@ export const MERCHANT_CENTER_ROUTE_PATTERNS = [
   '/merchant/products/:id/edit',
 ] as const
 
+export const MERCHANT_PANEL_ROUTE_PATTERNS = [
+  '/merchant',
+  '/merchant/orders',
+  '/merchant/orders/:orderId',
+  '/merchant/category-applications',
+  '/merchant/dashboard',
+  '/merchant/workbench',
+  '/merchant/reviews',
+  '/merchant/promotions',
+  '/merchant-support',
+] as const
+
 function matchesAny(patterns: readonly string[], pathname: string): boolean {
   return Boolean(
     matchRoutes(
@@ -51,6 +63,25 @@ export function isMerchantCenterRoute(pathname: string): boolean {
 
 export function isMerchantAreaRoute(pathname: string): boolean {
   return isMerchantDashboardRoute(pathname) || isMerchantCenterRoute(pathname)
+}
+
+export function isMerchantPanelRoute(pathname: string, search = ''): boolean {
+  if (matchesAny(MERCHANT_PANEL_ROUTE_PATTERNS, pathname)) return true
+  if (matchesAny(['/support/new'], pathname)) {
+    const params = new URLSearchParams(search)
+    return params.get('as') === 'merchant' && params.get('to') !== 'merchant'
+  }
+  return false
+}
+
+export function isActivePanelNavRoute(
+  scope: 'admin' | 'merchant' | null,
+  pathname: string,
+  search = '',
+): boolean {
+  if (scope === 'admin') return isAdminConsoleRoute(pathname)
+  if (scope === 'merchant') return isMerchantPanelRoute(pathname, search)
+  return false
 }
 
 export function isLeaderboardRoute(pathname: string): boolean {
