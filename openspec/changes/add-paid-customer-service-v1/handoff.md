@@ -24,9 +24,17 @@
       - `P1-09`：抽取纯叶子 `lib/supportCsSync.ts` 供 `support` 与 `orderConversations/events.ts` 共用，三端同步且禁止商家工单非管理员 `assigneeUserId` 收到 `scope='admin'`；
       - `P1-10`：售前建单在全局 `off` 时先行返回 `409 CS_FEATURE_DISABLED`，商品先验存在与公开可见性统一返回 `404` 防枚举；
       - `P2-01`..`P2-04`：售后 `human_active` 追问优先通知有效认领人；售前全部非阅读写入口统一在槽位 7 获锁后按权威 DB 时钟拦截逻辑收尾关闭；槽位 0 跨会话串行化买家每分钟频控并覆盖首次建单；售前建单先重放后验当前商品可见性，支持下架/归档后原键重试。
-- 写入负责人: Neon 主线程（更新时间 2026-12-19）
+    - Round 2（`83feddb8..3b407e4c`，固定 Astra review 线 run 26）：`REQUEST_CHANGES`（Round 1 15 项关闭 12 项，剩余/新增 2 P0 + 2 P1 + 2 P2 = 6 findings）。
+    - Round 2 后修复（增量提交 `5411f188`、`caac5fde`，覆盖全部 6 项）：
+      - `P0-R2-01`（`5411f188`）：`support/merchantTickets.ts` `replyAsMember` 快速重放分支改为按 `Slot 3 -> 3.5 -> 4` 串行化并调用 `assertActiveMerchantMemberWriteInTx` + `requireFreshMerchantMemberRead`（同时校验 `prior.ticketId === ticketId`），并在 `merchantMembers.ts` `requireFreshMerchantMemberRead` 补齐成员自身封禁检查；
+      - `P0-R2-02`（`5411f188`）：拆离 `runMemberWriteTx` 数据库提交、未引用上传清理与提交后重鉴权/读详情（置于清理 `try/catch` 之外），`catch` 仅对确定提交前拒绝（`HttpError` / 明确语句拒绝 Prisma 错误码）调用 `discardUnrecorded`，未知提交结果保守保留文件，并将 `tickets.ts` `discardUnrecorded` 扩展为同时核查 `SupportTicketAttachment` 与 `StoredObject`；实测覆盖提交后撤权、提交后读失败、带图幂等竞争、未知提交结果四分支并验附件字节可读；
+      - `P1-R2-01`（`caac5fde`）：统一 `AdminSupportPanel`（含 `TicketSheet` `command`/`reply`/`loadTicket`）、`SupportTicketPage`（403/404 同步推进 `visitGenRef` 与 `loadRequestRef`，且 `reply`/`act` 403/404 同步清空）、`MerchantSupportPage`（`evictRevokedView` 同步推进 `accessGenRef`/`selfRequestRef`/`listFilterGenRef`/`listRequestRef`，列表 403/404 先验代际与 `committedListSeqRef`/`listRequestRef` 再逐出，`ConversationSheet` 接入共享 `accessGenRef`）；`SupportCsSyncRevocation.test.tsx` 用可控 Promise 覆盖撤权后旧响应、A→B 切换、旧 403 晚于新 200 三类乱序；
+      - `P1-R2-02`（`5411f188`）：`preSales/service.ts` `closePreSalesByBuyer` 锁内补齐店主封禁拒绝（返 `409`，保留 `closeReason=null`），`getBuyerConversation` 的 `aiEnabled` 同步校验 `isOperatingMerchant` 与 `!ownerBanned`；
+      - `P2-R2-01`（`5411f188`）：`lib/supportCsSync.ts` 优先核验并纳入平台工单 `assigneeUserId`，再以剩余名额补齐其余管理员至 50 上限，实测 55 名管理员且分派人居末位仍稳定收到 `cs.sync`；
+      - `P2-R2-02`（`5411f188`）：`cs-m1-review-fixes.test.ts` 以 `pg_backend_pid()` + `pg_blocking_pids()` + `pg_locks` 目标锁匹配（`hashtextextended` 顾问锁高低 32 位 / 表 `RowShareLock`）重构并发测试：单事务持 `Order FOR UPDATE` 阻塞买家回复后再同事务调 `appendOrderEventToConversations` 验零死锁；撤权先提交等待 3 条请求（售后认领 + 售前认领 + 售后快速重放）全部阻塞在 `merchant-staff` 共享锁；认领先提交以 `SupportTicket` 锁阻塞构造 `removeStaff` 真实阻塞在 `claim` 的 `merchant-staff` 共享锁后再释放。
+- 写入负责人: Neon 主线程（antigravity_qiuqiuren 接续，更新时间 2026-12-19）
 - 分支 / worktree: `feat/paid-customer-service-m1` / `/root/projects/worktrees/paid-customer-service-m1`
-- Base: `origin/develop@b9aa3edf453df4a10b7c619f5930edac4911715c`；已验证 revision: M1 分支 HEAD（含 `tasks.md`/`handoff.md` 同步）
+- Base: `origin/develop@b9aa3edf453df4a10b7c619f5930edac4911715c`；已验证 revision: `caac5fde`（工作区无未提交业务修改）
 - 隔离资源: 独立可丢弃 PostgreSQL 测试库 `monexus_test_cs_m1`（单进程串行执行，未启动 dev server，未修改主工作区 `/root/projects/MoNexus-new`）
 
 ## 已完成（附证据）
@@ -90,6 +98,10 @@
 | `npm test`（全量前端单元/组件测试） | PASS（exit 0，302 文件 / 2643 用例全绿） | `f29dbf23` |
 | 后端 M1 14 套件回归（`system-config`、`routesPolicy`、`cs-realtime-and-auth`、`legal-pages`、`pre-sales-conversations`、`support-after-sales-ai`、`support-tickets`、`support-merchant-conversations` + `notifications` 6 套件） | PASS（exit 0，补齐 `system-config.test.ts` 13 键默认值快照后 14/14 文件全绿） | M1 最终 HEAD |
 | `openspec validate add-paid-customer-service-v1 --strict && git diff --check b9aa3edf` | PASS（exit 0） | M1 最终 HEAD |
+| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | PASS（exit 0，22/22 架构测试 + 边界 + 迁移安全全绿） | `caac5fde` |
+| `npm run build && NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build` | PASS（exit 0，含 `check:build`） | `caac5fde` |
+| `npm test -- src/pages/SupportCsSyncRevocation.test.tsx src/pages/MerchantSupportPage.test.tsx src/pages/SupportTicketPage.test.tsx src/pages/MerchantSupportJoinPage.test.tsx src/components/catalog/MerchantSupportModal.test.tsx` | PASS（exit 0，5 文件 / 41 用例全绿） | `caac5fde` |
+| `TEST_DATABASE_URL=.../monexus_test_cs_m1 REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000 npm --prefix server test -- src/__tests__/cs-m1-review-fixes.test.ts src/__tests__/support-tickets.test.ts src/__tests__/support-merchant-conversations.test.ts src/__tests__/support-after-sales-ai.test.ts src/__tests__/pre-sales-conversations.test.ts src/__tests__/cs-realtime-and-auth.test.ts` | PASS（exit 0，6 文件 / 34 用例全绿） | `caac5fde` |
 
 ## 未运行 / 无法验证
 
@@ -98,4 +110,4 @@
 
 ## 下一步
 
-- 推送 `feat/paid-customer-service-m1`、创建带 `run-e2e` 标签的 M1 PR 至 `develop`，交固定 Astra review 线独立审查至 `APPROVE`，并等待 Owner 合入决定。
+- 推送 `feat/paid-customer-service-m1` 更新 PR #493，交固定 Astra review 线执行 Round 3 复核并等待 GitHub Actions `CI OK`；循环至 `APPROVE` 后向 Owner 汇总汇报（不自行合并、不部署）。
