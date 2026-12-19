@@ -95,7 +95,9 @@ export default function SupportTicketPage() {
     try {
       const next = await getMyTicket(reqTicketNo)
       if (
-        reqId !== loadRequestRef.current
+        !mountedRef.current
+        || reqId !== loadRequestRef.current
+        || currentTicketNoRef.current !== reqTicketNo
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
       ) {
         return
@@ -104,14 +106,22 @@ export default function SupportTicketPage() {
       setErrorState(null)
     } catch (err) {
       if (
-        reqId !== loadRequestRef.current
+        !mountedRef.current
+        || reqId !== loadRequestRef.current
+        || currentTicketNoRef.current !== reqTicketNo
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
       ) {
         return
       }
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 403 || status === 404) {
-        // E5: evict cached ticket messages from memory immediately on revocation/not-found.
+        // E5 / P1-R2-01: evict cached ticket immediately AND advance visitGenRef so any
+        // in-flight reply/action started before revocation can never write stale data back.
+        visitGenRef.current += 1
+        loadRequestRef.current += 1
+        intent.current.reset()
+        setBusy(false)
+        setWithdrawOpen(false)
         setTicketState(null)
         setErrorState({
           ticketNo: reqTicketNo,
@@ -162,13 +172,28 @@ export default function SupportTicketPage() {
     try {
       const key = intent.current.for({ visitGen: reqVisitGen, ticketNo: reqTicketNo, body, files: files.map((f) => [f.name, f.size, f.lastModified]) })
       const updated = await replyToTicket(reqTicketNo, body, files, key)
-      if (ownsTicket()) {
-        setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
-        intent.current.reset()
-      }
+      if (!ownsTicket()) return false
+      setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
+      intent.current.reset()
       return true
     } catch (err) {
       if (ownsTicket()) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (status === 403 || status === 404) {
+          visitGenRef.current += 1
+          loadRequestRef.current += 1
+          intent.current.reset()
+          setBusy(false)
+          setWithdrawOpen(false)
+          setTicketState(null)
+          setErrorState({
+            ticketNo: reqTicketNo,
+            sessionKey: reqSessionKey,
+            kind: status === 404 ? 'not_found' : 'error',
+            message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
+          })
+          return false
+        }
         showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
       }
       return false
@@ -192,6 +217,22 @@ export default function SupportTicketPage() {
       }
     } catch (err) {
       if (ownsTicket()) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        if (status === 403 || status === 404) {
+          visitGenRef.current += 1
+          loadRequestRef.current += 1
+          intent.current.reset()
+          setBusy(false)
+          setWithdrawOpen(false)
+          setTicketState(null)
+          setErrorState({
+            ticketNo: reqTicketNo,
+            sessionKey: reqSessionKey,
+            kind: status === 404 ? 'not_found' : 'error',
+            message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
+          })
+          return
+        }
         showToast(getApiErrorMessage(err, failure), 'error')
         void load()
       }

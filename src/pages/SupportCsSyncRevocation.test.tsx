@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import MerchantSupportPage from './MerchantSupportPage'
 import SupportTicketPage from './SupportTicketPage'
@@ -167,6 +167,16 @@ const sampleAdminTicket: AdminTicket = {
   ],
 }
 
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  let reject!: (reason?: unknown) => void
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res
+    reject = rej
+  })
+  return { promise, resolve, reject }
+}
+
 describe('P1-05 / E5 cs.sync live consumers & immediate revocation eviction', () => {
   beforeEach(() => {
     vi.clearAllMocks()
@@ -323,5 +333,251 @@ describe('P1-05 / E5 cs.sync live consumers & immediate revocation eviction', ()
     })
     expect(screen.queryByText('ADMIN-SENSITIVE-BODY')).not.toBeInTheDocument()
     expect(screen.queryByText('管理端工单主体')).not.toBeInTheDocument()
+  })
+
+  it('P1-R2-01: discards in-flight AdminSupportPanel command after revocation and discards late Ticket A reply after switching A -> B', async () => {
+    const ticketA: AdminTicket = {
+      ...sampleAdminTicket,
+      id: 31,
+      ticketNo: 'MNTK20261219-ADMA00000001',
+      subject: '管理工单A',
+      messages: [
+        { ...sampleAdminTicket.messages[0], id: 311, body: 'ADMIN-A-BODY' },
+      ],
+    }
+    const ticketB: AdminTicket = {
+      ...sampleAdminTicket,
+      id: 32,
+      ticketNo: 'MNTK20261219-ADMB00000002',
+      subject: '管理工单B',
+      messages: [
+        { ...sampleAdminTicket.messages[0], id: 321, body: 'ADMIN-B-BODY' },
+      ],
+    }
+
+    // Order 1: A -> B while Ticket A's reply is in-flight -> late reply A must NEVER overwrite Ticket B.
+    supportApi.listAdminTickets.mockResolvedValue({
+      items: [ticketA, ticketB],
+      total: 2,
+      page: 1,
+      pageSize: 20,
+    })
+    supportApi.getAdminTicket.mockImplementation(async (no: string) => (no === ticketA.ticketNo ? ticketA : ticketB))
+    supportApi.listSupportAssignees.mockResolvedValue([])
+
+    const replyADeferred = deferred<AdminTicket>()
+    supportApi.adminReply.mockReturnValueOnce(replyADeferred.promise)
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <AdminSupportPanel />
+      </MemoryRouter>,
+    )
+
+    const rows = await screen.findAllByTestId('admin-support-row')
+    fireEvent.click(rows[0])
+    const sheet = await screen.findByTestId('admin-support-sheet')
+    expect(await within(sheet).findByText('ADMIN-A-BODY')).toBeInTheDocument()
+
+    // Start reply on Ticket A (stays pending).
+    fireEvent.change(within(sheet).getByLabelText('回复内容'), { target: { value: '迟到回复A' } })
+    fireEvent.click(within(sheet).getByRole('button', { name: '回复用户' }))
+    await waitFor(() => expect(supportApi.adminReply).toHaveBeenCalledTimes(1))
+
+    // Switch to Ticket B while A's reply is still in-flight.
+    fireEvent.click(rows[1])
+    expect(await within(sheet).findByText('ADMIN-B-BODY')).toBeInTheDocument()
+
+    // Late reply A resolves -> Ticket B MUST remain intact and A's reply body MUST NOT appear.
+    await act(async () => {
+      replyADeferred.resolve({
+        ...ticketA,
+        messages: [
+          ...ticketA.messages,
+          { ...ticketA.messages[0], id: 312, body: 'LATE-ADMIN-A-REPLY-BODY' },
+        ],
+      })
+    })
+    expect(within(sheet).getByText('ADMIN-B-BODY')).toBeInTheDocument()
+    expect(within(sheet).queryByText('LATE-ADMIN-A-REPLY-BODY')).not.toBeInTheDocument()
+    expect(within(sheet).queryByText('ADMIN-A-BODY')).not.toBeInTheDocument()
+
+    unmount()
+
+    // Order 2: Revocation while admin command (setPriority) is in-flight -> late command resolution MUST NOT restore evicted ticket.
+    vi.clearAllMocks()
+    supportApi.listAdminTickets.mockResolvedValueOnce({
+      items: [ticketA],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+    })
+    supportApi.getAdminTicket.mockResolvedValueOnce(ticketA)
+    supportApi.listSupportAssignees.mockResolvedValue([])
+    const priorityDeferred = deferred<AdminTicket>()
+    supportApi.adminSetPriority.mockReturnValueOnce(priorityDeferred.promise)
+
+    render(
+      <MemoryRouter>
+        <AdminSupportPanel initialTicketNo={ticketA.ticketNo} />
+      </MemoryRouter>,
+    )
+
+    const sheet2 = await screen.findByTestId('admin-support-sheet')
+    expect(await within(sheet2).findByText('ADMIN-A-BODY')).toBeInTheDocument()
+
+    // Start in-flight command on Ticket A.
+    fireEvent.click(within(sheet2).getByRole('button', { name: '标记加急' }))
+    await waitFor(() => expect(supportApi.adminSetPriority).toHaveBeenCalledTimes(1))
+
+    // Revocation arrives via cs.admin -> 403 immediately evicts list & closes sheet.
+    const adminDenied = { response: { status: 403, data: { error: { message: '管理员客服权限已撤销' } } } }
+    supportApi.listAdminTickets.mockRejectedValue(adminDenied)
+    supportApi.getAdminTicket.mockRejectedValue(adminDenied)
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.admin')
+    })
+    await waitFor(() => {
+      expect(screen.getByText('管理员客服权限已撤销')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('ADMIN-A-BODY')).not.toBeInTheDocument()
+
+    // Now the stale in-flight command resolves -> MUST be discarded, evicted state stays intact.
+    await act(async () => {
+      priorityDeferred.resolve({ ...ticketA, priority: 'high' })
+    })
+    expect(screen.getByText('管理员客服权限已撤销')).toBeInTheDocument()
+    expect(screen.queryByText('ADMIN-A-BODY')).not.toBeInTheDocument()
+  })
+
+  it('P1-R2-01: discards in-flight SupportTicketPage reply after 403 revocation evicts the ticket', async () => {
+    supportApi.getMyTicket.mockResolvedValueOnce(sampleRequesterTicket)
+    const replyDeferred = deferred<RequesterTicket>()
+    supportApi.replyToTicket.mockReturnValueOnce(replyDeferred.promise)
+
+    render(
+      <MemoryRouter initialEntries={[`/support/${sampleRequesterTicket.ticketNo}`]}>
+        <Routes>
+          <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('BUYER-OPEN-THREAD-BODY')).toBeInTheDocument()
+
+    // Start buyer reply (stays pending).
+    fireEvent.change(screen.getByLabelText('回复内容'), { target: { value: '买家在途回复' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => expect(supportApi.replyToTicket).toHaveBeenCalledTimes(1))
+
+    // Revocation arrives while reply is still in flight -> 403 evicts ticket & bumps visitGenRef.
+    supportApi.getMyTicket.mockRejectedValueOnce({
+      response: { status: 403, data: { error: { message: '账号已被封禁无法访问' } } },
+    })
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => {
+      expect(screen.getByText('账号已被封禁无法访问')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('BUYER-OPEN-THREAD-BODY')).not.toBeInTheDocument()
+
+    // Late reply resolves -> MUST be discarded so evicted ticket content never reappears.
+    await act(async () => {
+      replyDeferred.resolve({
+        ...sampleRequesterTicket,
+        messages: [
+          ...sampleRequesterTicket.messages,
+          {
+            id: 299,
+            kind: 'message',
+            author: 'requester',
+            body: 'LATE-BUYER-REPLY-RESURRECTED',
+            eventCode: null,
+            createdAt: '2026-12-19T01:12:00Z',
+            attachments: [],
+          },
+        ],
+      })
+    })
+    expect(screen.getByText('账号已被封禁无法访问')).toBeInTheDocument()
+    expect(screen.queryByText('BUYER-OPEN-THREAD-BODY')).not.toBeInTheDocument()
+    expect(screen.queryByText('LATE-BUYER-REPLY-RESURRECTED')).not.toBeInTheDocument()
+  })
+
+  it('P1-R2-01: discards late getMemberSelf after revocation AND ignores stale list 403 arriving after a newer 200', async () => {
+    // Part A: Stale list 403 arrives AFTER a newer list 200 -> newer valid view MUST NOT be wiped.
+    const selfOk = { merchantId: 1, merchantName: '星河小店', memberRole: 'staff' as const, canWrite: true }
+    const staleList1 = deferred<{ items: MemberTicket[]; total: number; page: number; pageSize: number }>()
+    const freshTicket: MemberTicket = {
+      ...sampleMemberTicket,
+      ticketNo: 'MNTK20261219-FRESH000001',
+      order: { ...sampleMemberTicket.order!, productNameSnapshot: 'NEW-VALID-LIST-ITEM' },
+    }
+    merchantApi.getMemberSelf.mockResolvedValue(selfOk)
+    merchantApi.listMemberTickets
+      .mockReturnValueOnce(staleList1.promise)
+      .mockResolvedValueOnce({ items: [freshTicket], total: 1, page: 1, pageSize: 20 })
+
+    const { unmount } = render(
+      <MemoryRouter initialEntries={['/merchant-support']}>
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+
+    await waitFor(() => expect(merchantApi.listMemberTickets).toHaveBeenCalledTimes(1))
+
+    // Newer cs.merchant refresh resolves 200 FIRST.
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    expect(await screen.findByText('NEW-VALID-LIST-ITEM')).toBeInTheDocument()
+
+    // Now the older list request #1 rejects with 403 -> MUST be discarded, valid view remains intact!
+    await act(async () => {
+      staleList1.reject({
+        response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '过期的403拒绝' } } },
+      })
+    })
+    expect(screen.getByText('NEW-VALID-LIST-ITEM')).toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-support-fatal')).not.toBeInTheDocument()
+
+    unmount()
+
+    // Part B: Revocation via list 403 while background getMemberSelf is in-flight -> late getMemberSelf 200 MUST NOT resurrect workbench.
+    vi.clearAllMocks()
+    const lateSelfDeferred = deferred<typeof selfOk>()
+    merchantApi.getMemberSelf
+      .mockResolvedValueOnce(selfOk)
+      .mockReturnValueOnce(lateSelfDeferred.promise)
+    merchantApi.listMemberTickets
+      .mockResolvedValueOnce({ items: [sampleMemberTicket], total: 1, page: 1, pageSize: 20 })
+      .mockRejectedValueOnce({
+        response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '客服资格已被撤销' } } },
+      })
+
+    render(
+      <MemoryRouter initialEntries={['/merchant-support']}>
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('商品A')).toBeInTheDocument()
+
+    // cs.merchant triggers both getMemberSelf (pending) and listMemberTickets (rejects 403 immediately).
+    await act(async () => {
+      getInvalidationScheduler().publishNow('cs.merchant')
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId('merchant-support-fatal')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('商品A')).not.toBeInTheDocument()
+
+    // Late stale getMemberSelf resolves 200 -> MUST be discarded (evictRevokedView bumped selfRequestRef & accessGenRef).
+    await act(async () => {
+      lateSelfDeferred.resolve(selfOk)
+    })
+    expect(screen.getByTestId('merchant-support-fatal')).toBeInTheDocument()
+    expect(screen.queryByText('商品A')).not.toBeInTheDocument()
   })
 })
