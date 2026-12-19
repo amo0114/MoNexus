@@ -9,8 +9,21 @@
   - Round 5（`e121738b..e006d01d`，PR #491 最终定向复核，固定 Astra review 线）：**`APPROVE`**（0 P0 / 0 P1 / 0 P2 / 0 P3）；PR #491 已于 2026-12-19 合入 `develop`（merge `3f90c272`）。
   - **V1 在线体验增补（2026-12-19，PR #492 已合入 `develop` `b9aa3edf`）**：
     - Round 1–4 经固定 Astra review 线复核至 **`APPROVE`**（0 P0 / 0 P1 / 0 P2 / 0 P3），已合入 `origin/develop@b9aa3edf453df4a10b7c619f5930edac4911715c`。
-  - **M1 实施阶段（2026-12-19，本分支 `feat/paid-customer-service-m1`，tasks.md §§1–3，对外开关全关）**：
-    - 已完成 1.1–1.3、2.1–2.3、3.1–3.3 全量小步提交与本地验证，待推 PR（附 `run-e2e` 标签）并送固定 Astra review 线独立复核至 `APPROVE`。
+  - **M1 实施阶段（2026-12-19，本分支 `feat/paid-customer-service-m1`，PR #493，tasks.md §§1–3，对外开关全关）**：
+    - Round 1（`b9aa3edf..83feddb8`，固定 Astra review 线）：`REQUEST_CHANGES`（1 P0 + 10 P1 + 4 P2 = 15 findings）。
+    - Round 1 后修复（本轮增量提交，覆盖全部 15 项）：
+      - `P0-01`：新增槽位 `3.5`（`merchant-staff:${merchantId}` 共享锁，位于槽位 3 `20260727` 与槽位 4 `Merchant` 之间）与事务内成员/封禁/经营能力复核 + 提交后详情重鉴权，彻底串行化 `revokeStaff` 与售前/售后商家写路径；
+      - `P1-01`：保留 `SupportTicketMessage_sync_sender_type_trg` 兼容滚动部署与回滚窗口（删除触发器移至全量升级及回滚窗口结束后的独立发布）；
+      - `P1-02`：修正 `CustomerServicePurchaseOrder_adjustment_check` 的 SQL `NULL` 漏判（`IS NOT DISTINCT FROM 'outage_refund'` 与 `IS TRUE`）；
+      - `P1-03`：在 `portable-backups/service.ts` 补齐 M1 前备份单事务恢复前缀（先拆旧表 5 条反向外键与触发器，再按子→父顺序删除 15 张 CS 表）；
+      - `P1-04`：`support/tickets.ts` `replyAsRequester` 在锁 `SupportTicket` 前先锁 `Order FOR SHARE`，彻底消除 `SupportTicket → Order` 隐式死锁环；
+      - `P1-05`：为既有 `MerchantSupportPage`、`SupportTicketPage`、`SupportPage`、`AdminSupportPanel` 接入 `cs.merchant`/`cs.buyer`/`cs.admin` 订阅与代际保护，403/404 即刻清空列表/详情内存，`suspended` 保留存量人工能力；
+      - `P1-06`：`merchantCustomerService/readConfig.ts` 公开读模型仅返回已发布 `serviceHoursTextSnapshot`，永不回退草稿；
+      - `P1-07`：统一售前买家写资格锁内复核（创建/追问/切商品/转人工均拒管理员与本店成员，保留历史只读）；
+      - `P1-08`：售前追问在槽位 2 获共享锁校验 `csPreSalesMode` 覆盖并同步详情 `aiEnabled`；
+      - `P1-09`：抽取纯叶子 `lib/supportCsSync.ts` 供 `support` 与 `orderConversations/events.ts` 共用，三端同步且禁止商家工单非管理员 `assigneeUserId` 收到 `scope='admin'`；
+      - `P1-10`：售前建单在全局 `off` 时先行返回 `409 CS_FEATURE_DISABLED`，商品先验存在与公开可见性统一返回 `404` 防枚举；
+      - `P2-01`..`P2-04`：售后 `human_active` 追问优先通知有效认领人；售前全部非阅读写入口统一在槽位 7 获锁后按权威 DB 时钟拦截逻辑收尾关闭；槽位 0 跨会话串行化买家每分钟频控并覆盖首次建单；售前建单先重放后验当前商品可见性，支持下架/归档后原键重试。
 - 写入负责人: Neon 主线程（更新时间 2026-12-19）
 - 分支 / worktree: `feat/paid-customer-service-m1` / `/root/projects/worktrees/paid-customer-service-m1`
 - Base: `origin/develop@b9aa3edf453df4a10b7c619f5930edac4911715c`；已验证 revision: M1 分支 HEAD（含 `tasks.md`/`handoff.md` 同步）
@@ -64,7 +77,8 @@
   3. 既有通知链路中 `notifications/realtime/protocol.ts:26` 等 4 处白名单缺失 `'support'` 导致工单通知目前未走 SSE，已纳入本提案任务 2.2 联动修复。
 - **试点留白参数（待 Owner/运营试点前定稿）**：套餐档位定价/天数/有效额度、免费试用时长与额度、默认防抖/优先认领等待与失联超时、免费起草/预览日配额与上游熔断阈值（原 V1 售前图片附件已拍板关闭：V1 纯文本、V1.5 开放私有图片）。
 
-- **本地 8 GB 宿主 `tsc` 内存观察（遵循 AGENTS.md §5，未自行修改 CI/Docker 配置，特此报知 Owner）**：新增 15 个 Prisma model 后 `server` 的 `tsc` 峰值堆内存约 `2.6 GB`，在本 8 GB 宿主上需 `NODE_OPTIONS="--max-old-space-size=4096"` 才能避免 Node 默认 2 GB 上限 OOM（GitHub Actions `ubuntu-latest` 为 16 GB RAM、默认 V8 堆上限 ~4 GB，将在 M1 PR 的 CI 中实际观察验证）。
+- **滚动部署后清理待办（`P1-01`）**：M1 故意保留 `SupportTicketMessage_sync_sender_type_trg` 触发器以兼容新旧混合部署与回滚窗口；待全部 API/worker 实例完成 M1 升级且回滚窗口关闭后，由后续独立发布迁移 `DROP TRIGGER` / `DROP FUNCTION`。
+- **本地 8 GB 宿主 `tsc` 内存观察（遵循 AGENTS.md §5，未自行修改 CI/Docker 配置，特此报知 Owner）**：新增 15 个 Prisma model 后 `server` 的 `tsc` 峰值堆内存约 `2.6 GB`，在本 8 GB 宿主上需 `NODE_OPTIONS="--max-old-space-size=4096"` 才能避免 Node 默认 2 GB 上限 OOM（已在 PR #493 GitHub Actions `ubuntu-latest` 全部 6 个后端 shard 实测通过）。
 
 ## 验证记录
 

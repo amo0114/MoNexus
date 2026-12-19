@@ -22,6 +22,7 @@ import {
 } from '../api/merchantSupport'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { getAuthSessionContext, getAuthSessionScopeKey, matchesAuthSessionContext } from '../auth/sessionContext'
+import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { copyToClipboard } from '../utils/clipboard'
@@ -81,30 +82,75 @@ export default function MerchantSupportPage() {
   const committedListSeqRef = useRef(0)
   const activeFilterRef = useRef({ view, page })
   activeFilterRef.current = { view, page }
+  const selfRef = useRef<MerchantMemberSelf | null>(self)
+  selfRef.current = self
 
   // Render-time filter/page gate: switching tabs immediately hides the prior
   // filter's rows so users never see actionable items from another tab while loading.
   const data = dataState && dataState.view === view && dataState.page === page ? dataState.data : null
   const error = errorState && errorState.view === view && errorState.page === page ? errorState.message : null
 
-  const loadSelf = useCallback(async () => {
+  const setOpenNo = useCallback((ticketNo: string | null) => {
+    setParams((prev) => {
+      if (!ticketNo && !prev.has('ticket')) return prev
+      if (ticketNo && prev.get('ticket') === ticketNo) return prev
+      const next = new URLSearchParams(prev)
+      if (ticketNo) next.set('ticket', ticketNo)
+      else next.delete('ticket')
+      return next
+    }, { replace: true })
+  }, [setParams])
+  const setOpenNoRef = useRef(setOpenNo)
+  setOpenNoRef.current = setOpenNo
+
+  // E5: immediately clear all cached list/detail/member data on 403/404 revocation
+  // and bump generation counters so any stale in-flight response is discarded.
+  const evictRevokedView = useCallback((message: string) => {
+    listFilterGenRef.current += 1
+    listRequestRef.current += 1
+    foregroundListRequestRef.current += 1
+    committedListSeqRef.current = 0
+    setSelf(null)
+    setDataState(null)
+    setErrorState(null)
+    setOpenNoRef.current(null)
+    setFatal({ message, retryable: false })
+  }, [])
+
+  const loadSelf = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++selfRequestRef.current
-    setFatal(null)
+    const background = opts?.background === true
+    if (!background) setFatal(null)
     try {
       const next = await getMemberSelf()
       if (reqId !== selfRequestRef.current) return
-      setSelf(next)
+      setSelf((prev) => (
+        prev
+        && prev.merchantId === next.merchantId
+        && prev.merchantName === next.merchantName
+        && prev.memberRole === next.memberRole
+        && prev.canWrite === next.canWrite
+          ? prev
+          : next
+      ))
+      setFatal(null)
     } catch (err) {
       if (reqId !== selfRequestRef.current) return
       const status = (err as { response?: { status?: number } })?.response?.status
       const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code
       const denied = status === 403 || status === 404 || code === 'FORBIDDEN'
-      setFatal({
-        message: getApiErrorMessage(err, '无法进入店铺工作台'),
-        retryable: !denied,
-      })
+      if (denied) {
+        evictRevokedView(getApiErrorMessage(err, '无法进入店铺工作台'))
+        return
+      }
+      if (!background) {
+        setFatal({
+          message: getApiErrorMessage(err, '无法进入店铺工作台'),
+          retryable: true,
+        })
+      }
     }
-  }, [])
+  }, [evictRevokedView])
 
   useEffect(() => {
     void loadSelf()
@@ -135,6 +181,12 @@ export default function MerchantSupportPage() {
       setDataState({ view: reqView, page: reqPage, data: next })
       setErrorState(null)
     } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code
+      if (status === 403 || status === 404 || code === 'FORBIDDEN') {
+        evictRevokedView(getApiErrorMessage(err, '无法进入店铺工作台'))
+        return
+      }
       if (
         background
         || listFilterGenRef.current !== reqFilterGen
@@ -147,13 +199,23 @@ export default function MerchantSupportPage() {
       }
       setErrorState({ view: reqView, page: reqPage, message: getApiErrorMessage(err, '会话加载失败') })
     }
-  }, [view, page])
+  }, [view, page, evictRevokedView])
 
   const loadRef = useRef(load)
   loadRef.current = load
   const refreshCurrentList = useCallback(() => {
     void loadRef.current({ background: true })
   }, [])
+
+  // E1 / E5: cs.sync(merchant) proactively re-authenticates membership and refreshes active views.
+  const handleMerchantSync = useCallback(() => {
+    void loadSelf({ background: true })
+    if (selfRef.current) {
+      void loadRef.current({ background: true })
+    }
+  }, [loadSelf])
+  useNotificationInvalidation('cs.merchant', handleMerchantSync)
+  useNotificationInvalidation('all.visible', handleMerchantSync)
 
   useEffect(() => {
     if (!self) return
@@ -166,13 +228,6 @@ export default function MerchantSupportPage() {
       foregroundListRequestRef.current += 1
     }
   }, [self, load])
-
-  const setOpenNo = (ticketNo: string | null) => {
-    const next = new URLSearchParams(params)
-    if (ticketNo) next.set('ticket', ticketNo)
-    else next.delete('ticket')
-    setParams(next, { replace: true })
-  }
 
   const leaveDialog = (
     <ConfirmDialog
@@ -314,18 +369,25 @@ export default function MerchantSupportPage() {
         </div>
       )}
 
-      <ConversationSheet self={self} ticketNo={openNo} onClose={() => setOpenNo(null)} onChanged={refreshCurrentList} />
+      <ConversationSheet
+        self={self}
+        ticketNo={openNo}
+        onClose={() => setOpenNo(null)}
+        onChanged={refreshCurrentList}
+        onAccessDenied={evictRevokedView}
+      />
       {self.memberRole === 'owner' && self.canWrite && <StaffSheet open={staffOpen} onOpenChange={setStaffOpen} />}
       {leaveDialog}
     </div>
   )
 }
 
-function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
+function ConversationSheet({ self, ticketNo, onClose, onChanged, onAccessDenied }: {
   self: MerchantMemberSelf
   ticketNo: string | null
   onClose: () => void
   onChanged: () => void
+  onAccessDenied: (message: string) => void
 }) {
   const showToast = useAppStore((s) => s.showToast)
   const [ticketState, setTicketState] = useState<{ ticketNo: string; ticket: MemberTicket } | null>(null)
@@ -349,10 +411,13 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
   const ticket = ticketNo && ticketState?.ticketNo === ticketNo ? ticketState.ticket : null
   const error = ticketNo && errorState?.ticketNo === ticketNo ? errorState : null
 
-  const loadDetail = useCallback(async () => {
+  const loadDetail = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++detailRequestRef.current
     const reqOpenGen = openGenRef.current
-    setErrorState((prev) => (prev?.ticketNo === ticketNo ? null : prev))
+    const background = opts?.background === true
+    if (!background) {
+      setErrorState((prev) => (prev?.ticketNo === ticketNo ? null : prev))
+    }
     if (!ticketNo) {
       setTicketState(null)
       return
@@ -366,16 +431,42 @@ function ConversationSheet({ self, ticketNo, onClose, onChanged }: {
     } catch (err) {
       if (reqId !== detailRequestRef.current || openGenRef.current !== reqOpenGen || activeTicketNoRef.current !== targetNo) return
       const status = (err as { response?: { status?: number } })?.response?.status
-      setErrorState({
-        ticketNo: targetNo,
-        message: getApiErrorMessage(err, status === 404 ? '该会话不存在或无权查看' : '会话加载失败'),
-        notFound: status === 404,
-      })
+      const code = (err as { response?: { data?: { error?: { code?: string } } } })?.response?.data?.error?.code
+      if (status === 403 || code === 'FORBIDDEN') {
+        setTicketState(null)
+        setMembers([])
+        onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
+        return
+      }
+      if (status === 404) {
+        setTicketState(null)
+        setMembers([])
+        setErrorState({
+          ticketNo: targetNo,
+          message: getApiErrorMessage(err, '该会话不存在或无权查看'),
+          notFound: true,
+        })
+        return
+      }
+      if (!background) {
+        setErrorState({
+          ticketNo: targetNo,
+          message: getApiErrorMessage(err, '会话加载失败'),
+          notFound: false,
+        })
+      }
     }
     listAssignableMembers()
       .then((list) => { if (reqId === detailRequestRef.current && openGenRef.current === reqOpenGen && activeTicketNoRef.current === targetNo) setMembers(list) })
       .catch(() => { if (reqId === detailRequestRef.current && openGenRef.current === reqOpenGen && activeTicketNoRef.current === targetNo) setMembers([]) })
-  }, [ticketNo])
+  }, [ticketNo, onAccessDenied])
+
+  const handleDetailSync = useCallback(() => {
+    if (!activeTicketNoRef.current) return
+    void loadDetail({ background: true })
+  }, [loadDetail])
+  useNotificationInvalidation('cs.merchant', handleDetailSync)
+  useNotificationInvalidation('all.visible', handleDetailSync)
 
   useEffect(() => {
     openGenRef.current += 1

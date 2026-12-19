@@ -13,6 +13,7 @@ import {
 } from '../../api/support'
 import { getApiErrorMessage } from '../../api/error'
 import { useTabActions } from '../../auth/adminAccess'
+import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
 import { IntentKey } from '../../utils/governance'
@@ -42,17 +43,47 @@ export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
   const [data, setData] = useState<Page<AdminTicketSummary> | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [openNo, setOpenNo] = useState<string | null>(initialTicketNo ?? null)
+  const listReqRef = useRef(0)
 
-  const load = useCallback(async () => {
-    setError(null)
+  const evictDeniedAdminView = useCallback((message: string) => {
+    listReqRef.current += 1
+    setData(null)
+    setOpenNo(null)
+    setError(message)
+  }, [])
+
+  const load = useCallback(async (opts?: { background?: boolean }) => {
+    const reqId = ++listReqRef.current
+    const background = opts?.background === true
+    if (!background) setError(null)
     try {
-      setData(await listAdminTickets(query))
+      const next = await listAdminTickets(query)
+      if (reqId !== listReqRef.current) return
+      setData(next)
+      setError(null)
     } catch (err) {
-      setError(getApiErrorMessage(err, '工单加载失败'))
+      if (reqId !== listReqRef.current) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 403 || status === 404) {
+        evictDeniedAdminView(getApiErrorMessage(err, '无权查看工单列表'))
+        return
+      }
+      if (!background) {
+        setError(getApiErrorMessage(err, '工单加载失败'))
+      }
     }
-  }, [query])
+  }, [query, evictDeniedAdminView])
 
-  useEffect(() => { void load() }, [load])
+  useEffect(() => {
+    void load()
+    return () => { listReqRef.current += 1 }
+  }, [load])
+
+  const handleAdminSync = useCallback(() => {
+    void load({ background: true })
+  }, [load])
+  useNotificationInvalidation('cs.admin', handleAdminSync)
+  useNotificationInvalidation('all.visible', handleAdminSync)
 
   const update = (patch: Partial<AdminTicketQuery>) => setQuery((q) => ({ ...q, ...patch, page: patch.page ?? 1 }))
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
@@ -170,12 +201,18 @@ export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
         ticketNo={openNo}
         onClose={() => setOpenNo(null)}
         onChanged={() => { void load(); onQueueChange?.() }}
+        onAccessDenied={evictDeniedAdminView}
       />
     </div>
   )
 }
 
-function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null; onClose: () => void; onChanged: () => void }) {
+function TicketSheet({ ticketNo, onClose, onChanged, onAccessDenied }: {
+  ticketNo: string | null
+  onClose: () => void
+  onChanged: () => void
+  onAccessDenied: (message: string) => void
+}) {
   const can = useTabActions('support')
   const canHandle = can('handle')
   const me = useAuthStore((s) => s.user)
@@ -188,14 +225,64 @@ function TicketSheet({ ticketNo, onClose, onChanged }: { ticketNo: string | null
   const [closeReason, setCloseReason] = useState('')
   const [resolveNote, setResolveNote] = useState('')
   const intents = useRef({ reply: new IntentKey(), command: new IntentKey() })
+  const detailReqRef = useRef(0)
+  const activeTicketNoRef = useRef<string | null>(ticketNo)
+  activeTicketNoRef.current = ticketNo
+
+  const loadTicket = useCallback(async (opts?: { background?: boolean }) => {
+    const reqId = ++detailReqRef.current
+    const background = opts?.background === true
+    if (!ticketNo) {
+      setTicket(null)
+      setError(null)
+      return
+    }
+    const targetNo = ticketNo
+    if (!background) {
+      setTicket(null)
+      setError(null)
+    }
+    try {
+      const next = await getAdminTicket(targetNo)
+      if (reqId !== detailReqRef.current || activeTicketNoRef.current !== targetNo) return
+      setTicket(next)
+      setError(null)
+    } catch (err) {
+      if (reqId !== detailReqRef.current || activeTicketNoRef.current !== targetNo) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 403) {
+        setTicket(null)
+        setAssignees([])
+        onAccessDenied(getApiErrorMessage(err, '无权查看工单详情'))
+        return
+      }
+      if (status === 404) {
+        setTicket(null)
+        setError(getApiErrorMessage(err, '工单不存在或无权查看'))
+        return
+      }
+      if (!background) {
+        setError(getApiErrorMessage(err, '工单加载失败'))
+      }
+    }
+    if (canHandle) {
+      listSupportAssignees()
+        .then((list) => { if (reqId === detailReqRef.current && activeTicketNoRef.current === targetNo) setAssignees(list) })
+        .catch(() => { if (reqId === detailReqRef.current && activeTicketNoRef.current === targetNo) setAssignees([]) })
+    }
+  }, [ticketNo, canHandle, onAccessDenied])
 
   useEffect(() => {
-    setTicket(null)
-    setError(null)
-    if (!ticketNo) return
-    getAdminTicket(ticketNo).then(setTicket).catch((err) => setError(getApiErrorMessage(err, '工单加载失败')))
-    if (canHandle) listSupportAssignees().then(setAssignees).catch(() => setAssignees([]))
-  }, [ticketNo, canHandle])
+    void loadTicket()
+    return () => { detailReqRef.current += 1 }
+  }, [loadTicket])
+
+  const handleDetailSync = useCallback(() => {
+    if (!activeTicketNoRef.current) return
+    void loadTicket({ background: true })
+  }, [loadTicket])
+  useNotificationInvalidation('cs.admin', handleDetailSync)
+  useNotificationInvalidation('all.visible', handleDetailSync)
 
   async function command(intent: unknown, run: (key: string) => Promise<AdminTicket>, failure: string) {
     setBusy(true)

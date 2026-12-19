@@ -4,6 +4,7 @@ import { ArrowLeft, Headset } from 'lucide-react'
 import { confirmTicket, escalateTicket, getMyTicket, replyToTicket, withdrawTicket } from '../api/support'
 import { getApiErrorMessage } from '../api/error'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { IntentKey } from '../utils/governance'
@@ -83,11 +84,14 @@ export default function SupportTicketPage() {
       ? errorState
       : null
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++loadRequestRef.current
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
-    setErrorState((prev) => (prev?.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey ? null : prev))
+    const background = opts?.background === true
+    if (!background) {
+      setErrorState((prev) => (prev?.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey ? null : prev))
+    }
     try {
       const next = await getMyTicket(reqTicketNo)
       if (
@@ -106,14 +110,33 @@ export default function SupportTicketPage() {
         return
       }
       const status = (err as { response?: { status?: number } })?.response?.status
-      setErrorState({
-        ticketNo: reqTicketNo,
-        sessionKey: reqSessionKey,
-        kind: status === 404 ? 'not_found' : 'error',
-        message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '工单加载失败'),
-      })
+      if (status === 403 || status === 404) {
+        // E5: evict cached ticket messages from memory immediately on revocation/not-found.
+        setTicketState(null)
+        setErrorState({
+          ticketNo: reqTicketNo,
+          sessionKey: reqSessionKey,
+          kind: status === 404 ? 'not_found' : 'error',
+          message: getApiErrorMessage(err, status === 404 ? '该工单不存在或无权查看' : '无权查看该工单'),
+        })
+        return
+      }
+      if (!background) {
+        setErrorState({
+          ticketNo: reqTicketNo,
+          sessionKey: reqSessionKey,
+          kind: 'error',
+          message: getApiErrorMessage(err, '工单加载失败'),
+        })
+      }
     }
   }, [ticketNo])
+
+  const handleBuyerSync = useCallback(() => {
+    void load({ background: true })
+  }, [load])
+  useNotificationInvalidation('cs.buyer', handleBuyerSync)
+  useNotificationInvalidation('all.visible', handleBuyerSync)
 
   useEffect(() => {
     visitGenRef.current += 1
