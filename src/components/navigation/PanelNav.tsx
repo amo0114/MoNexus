@@ -64,6 +64,8 @@ export interface PanelNavProps<T extends string = string> {
   islandScope?: PanelNavScope
   /** Accessible label for the Dynamic Island quick-switcher button. */
   islandTriggerLabel?: string
+  /** Optional predicate identifying items that navigate to another route (remounting a new PanelNav). */
+  willNavigateAway?: (id: T) => boolean
 }
 
 const MOBILE_WRAPPER_CLASS: Record<PanelDesktopBreakpoint, string> = {
@@ -319,6 +321,7 @@ export default function PanelNav<T extends string = string>({
   mobileTriggerAriaLabel,
   islandScope,
   islandTriggerLabel,
+  willNavigateAway,
 }: PanelNavProps<T>) {
   const groups = useMemo(
     () =>
@@ -353,9 +356,11 @@ export default function PanelNav<T extends string = string>({
 
   const inlineTriggerRef = useRef<HTMLButtonElement>(null)
   const desktopNavRef = useRef<HTMLElement>(null)
+  const mountedRef = useRef(false)
   const activeItemRef = useRef(activeItem)
   activeItemRef.current = activeItem
   const itemSwitchedDuringOpenRef = useRef(false)
+  const pendingCrossRouteRef = useRef(false)
   const pendingFocusRestoreRef = useRef<'island' | 'inline' | 'desktop' | null>(null)
   const inertObserverRef = useRef<MutationObserver | null>(null)
   const [focusRestoreTick, setFocusRestoreTick] = useState(0)
@@ -367,18 +372,21 @@ export default function PanelNav<T extends string = string>({
   const resolvedIslandLabel = islandTriggerLabel ?? drawerTitle
 
   useLayoutEffect(() => {
+    mountedRef.current = true
     if (!islandScope || ownerId === null) {
       return () => {
+        mountedRef.current = false
         inertObserverRef.current?.disconnect()
         inertObserverRef.current = null
       }
     }
     registerPanelNav(islandScope, ownerId, resolvedIslandLabel)
-    if (useAppStore.getState().consumePanelNavPendingFocus(islandScope)) {
+    if (useAppStore.getState().consumePanelNavPendingFocus(islandScope, ownerId)) {
       pendingFocusRestoreRef.current = 'inline'
       setFocusRestoreTick((tick) => tick + 1)
     }
     return () => {
+      mountedRef.current = false
       inertObserverRef.current?.disconnect()
       inertObserverRef.current = null
       unregisterPanelNav(ownerId)
@@ -393,6 +401,7 @@ export default function PanelNav<T extends string = string>({
   useEffect(() => {
     if (mobileOpen) {
       itemSwitchedDuringOpenRef.current = false
+      pendingCrossRouteRef.current = false
       pendingFocusRestoreRef.current = null
       inertObserverRef.current?.disconnect()
       inertObserverRef.current = null
@@ -420,22 +429,32 @@ export default function PanelNav<T extends string = string>({
   }, [islandScope, ownerId, setPanelNavDrawerOpen])
 
   const handleDrawerSelect = useCallback((id: string) => {
-    const switched = id !== activeItem
+    const typedId = id as T
+    const switched = typedId !== activeItem
+    const crossesRoute = switched && (willNavigateAway ? willNavigateAway(typedId) : true)
     if (switched) {
       itemSwitchedDuringOpenRef.current = true
-      if (islandScope) {
-        requestPanelNavFocusRestore(islandScope)
+      pendingCrossRouteRef.current = crossesRoute
+      if (islandScope && ownerId !== null && crossesRoute) {
+        requestPanelNavFocusRestore(islandScope, ownerId)
       }
     }
-    onSelect(id as T)
+    onSelect(typedId)
     if (switched && typeof window !== 'undefined' && window.scrollY > 0) {
       window.scrollTo({ top: 0, behavior: 'auto' })
     }
-  }, [activeItem, islandScope, onSelect, requestPanelNavFocusRestore])
+  }, [activeItem, islandScope, ownerId, willNavigateAway, onSelect, requestPanelNavFocusRestore])
 
   const handleCloseAutoFocus = useCallback((event: Event) => {
-    if (islandScope) {
-      clearPanelNavFocusRestore()
+    const stillOwnsActiveNav = mountedRef.current
+      && (!islandScope || (ownerId !== null && useAppStore.getState().panelNavOwnerId === ownerId))
+    if (!stillOwnsActiveNav) {
+      // Old drawer is unmounting during a route transition (including lazy Suspense or
+      // async auth confirmation): preserve the cross-route focus intent for the new shell.
+      return
+    }
+    if (islandScope && ownerId !== null && !pendingCrossRouteRef.current) {
+      clearPanelNavFocusRestore(ownerId)
     }
     if (islandScope && useAppStore.getState().panelNavDrawerSource === 'island') {
       event.preventDefault()
@@ -449,7 +468,7 @@ export default function PanelNav<T extends string = string>({
       pendingFocusRestoreRef.current = 'desktop'
       setFocusRestoreTick((tick) => tick + 1)
     }
-  }, [islandScope, clearPanelNavFocusRestore])
+  }, [islandScope, ownerId, clearPanelNavFocusRestore])
 
   useEffect(() => {
     const targetKind = pendingFocusRestoreRef.current

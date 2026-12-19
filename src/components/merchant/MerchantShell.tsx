@@ -95,7 +95,16 @@ export function isHistoricalMerchantTab(tab: MerchantTabKey) {
   return HISTORICAL_TABS.has(tab)
 }
 
-export function MerchantNav({ activeKey, onSelect }: { activeKey: MerchantTabKey | null; onSelect: (tab: MerchantTab) => void }) {
+export function MerchantNav({
+  activeKey,
+  onSelect,
+  willNavigateAway,
+}: {
+  activeKey: MerchantTabKey | null
+  onSelect: (tab: MerchantTab) => void
+  /** Marks items that trigger a route change so cross-route focus handoff survives async unmount/mount. */
+  willNavigateAway?: (key: MerchantTabKey) => boolean
+}) {
   const user = useAuthStore((s) => s.user)
 
   const isTabAvailable = useCallback(
@@ -136,6 +145,7 @@ export function MerchantNav({ activeKey, onSelect }: { activeKey: MerchantTabKey
       mobileTriggerAriaLabel="商家中心导航菜单"
       islandScope="merchant"
       islandTriggerLabel="切换商家面板"
+      willNavigateAway={willNavigateAway}
     />
   )
 }
@@ -165,10 +175,15 @@ export default function MerchantShell({
     [navigate, onSelectLocalTab],
   )
 
+  const willNavigateAway = useCallback(
+    (key: MerchantTabKey) => Boolean(MERCHANT_TAB_MAP.get(key)?.path) || !onSelectLocalTab,
+    [onSelectLocalTab],
+  )
+
   return (
     <PanelShell
       desktopBreakpoint="lg"
-      nav={<MerchantNav activeKey={active} onSelect={handleSelect} />}
+      nav={<MerchantNav activeKey={active} onSelect={handleSelect} willNavigateAway={willNavigateAway} />}
       banner={<MerchantReadOnlyBanner />}
       contentClassName="flex-1 min-w-0"
     >

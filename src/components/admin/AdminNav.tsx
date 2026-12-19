@@ -147,6 +147,7 @@ export default function AdminNav({ activeTab, onTabChange, isTabAvailable, badge
       mobileTriggerAriaLabel="管理后台导航菜单"
       islandScope="admin"
       islandTriggerLabel="切换后台面板"
+      willNavigateAway={() => false}
     />
   )
 }

@@ -373,7 +373,12 @@ describe('mobile feedback routing', () => {
 
     // Logout clears generic panelNav state and pending cross-route focus intent atomically
     useAppStore.getState().setPanelNavDrawerOpen(true, 'island', 102)
-    useAppStore.getState().requestPanelNavFocusRestore('merchant')
+    useAppStore.getState().requestPanelNavFocusRestore('merchant', 102)
+    // Clearing with an older sourceOwnerId must NOT wipe a newer owner's intent; same ownerId cannot self-consume
+    useAppStore.getState().clearPanelNavFocusRestore(101)
+    expect(useAppStore.getState().panelNavPendingFocus?.sourceOwnerId).toBe(102)
+    expect(useAppStore.getState().consumePanelNavPendingFocus('merchant', 102)).toBe(false)
+    expect(useAppStore.getState().panelNavPendingFocus?.sourceOwnerId).toBe(102)
     useAuthStore.setState({ user: null, accessToken: null, isLoggedIn: false })
     expect(useAppStore.getState().panelNavAvailable).toBe(false)
     expect(useAppStore.getState().panelNavScope).toBeNull()

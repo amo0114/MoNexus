@@ -13,6 +13,7 @@ export type PanelNavScope = 'admin' | 'merchant'
 
 export interface PanelNavPendingFocus {
   scope: PanelNavScope
+  sourceOwnerId: number
   expiresAt: number
 }
 
@@ -200,9 +201,9 @@ interface AppState {
   unregisterPanelNav: (ownerId: number) => void
   setPanelNavDrawerOpen: (open: boolean, source?: 'inline' | 'island', ownerId?: number) => void
   setPanelNavHasPending: (hasPending: boolean, ownerId?: number) => void
-  requestPanelNavFocusRestore: (scope: PanelNavScope) => void
-  consumePanelNavPendingFocus: (scope: PanelNavScope) => boolean
-  clearPanelNavFocusRestore: () => void
+  requestPanelNavFocusRestore: (scope: PanelNavScope, sourceOwnerId: number) => void
+  consumePanelNavPendingFocus: (scope: PanelNavScope, consumerOwnerId: number) => boolean
+  clearPanelNavFocusRestore: (sourceOwnerId?: number) => void
   setAdminNavAvailable: (available: boolean) => void
   setAdminNavDrawerOpen: (open: boolean, source?: 'inline' | 'island') => void
   setAdminNavHasPending: (hasPending: boolean) => void
@@ -381,23 +382,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
       ...(state.panelNavScope === 'admin' ? { adminNavHasPending: hasPending } : {}),
     }
   }),
-  requestPanelNavFocusRestore: (scope) => set({
-    panelNavPendingFocus: { scope, expiresAt: Date.now() + PANEL_NAV_PENDING_FOCUS_TTL_MS },
+  requestPanelNavFocusRestore: (scope, sourceOwnerId) => set({
+    panelNavPendingFocus: { scope, sourceOwnerId, expiresAt: Date.now() + PANEL_NAV_PENDING_FOCUS_TTL_MS },
   }),
-  consumePanelNavPendingFocus: (scope) => {
+  consumePanelNavPendingFocus: (scope, consumerOwnerId) => {
     const pending = get().panelNavPendingFocus
     if (!pending) return false
     if (pending.expiresAt < Date.now()) {
       set({ panelNavPendingFocus: null })
       return false
     }
-    if (pending.scope !== scope) return false
+    if (pending.scope !== scope || pending.sourceOwnerId === consumerOwnerId) return false
     set({ panelNavPendingFocus: null })
     return true
   },
-  clearPanelNavFocusRestore: () => set((state) => (
-    state.panelNavPendingFocus ? { panelNavPendingFocus: null } : {}
-  )),
+  clearPanelNavFocusRestore: (sourceOwnerId) => set((state) => {
+    if (!state.panelNavPendingFocus) return {}
+    if (sourceOwnerId !== undefined && state.panelNavPendingFocus.sourceOwnerId !== sourceOwnerId) return {}
+    return { panelNavPendingFocus: null }
+  }),
   setAdminNavAvailable: (available) => set((state) => (
     available
       ? state.panelNavScope === 'admin'

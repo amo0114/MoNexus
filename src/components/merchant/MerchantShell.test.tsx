@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -462,5 +463,124 @@ describe('MerchantShell & unified merchant navigation', () => {
     } finally {
       rafSpy.mockRestore()
     }
+  })
+
+  it('P2-01 (async): preserves cross-route focus intent across delayed getMemberSelf() confirmation and React.lazy Suspense loading', async () => {
+    useAuthStore.setState({ user: activeOwner, isLoggedIn: true })
+
+    function OverviewRoutePage() {
+      return (
+        <MerchantShell active="dashboard">
+          <div data-testid="page-overview">概览页</div>
+        </MerchantShell>
+      )
+    }
+
+    // 1. Delayed getMemberSelf() on /merchant-support: old drawer unmounts while self is pending,
+    //    then MerchantShell mounts once owner membership resolves -> focus restores to new trigger.
+    let resolveSelf!: (value: { merchantId: number; merchantName: string; memberRole: 'owner'; canWrite: boolean }) => void
+    supportApi.getMemberSelf.mockReturnValueOnce(new Promise((resolve) => { resolveSelf = resolve }))
+
+    const supportView = render(
+      <MemoryRouter initialEntries={['/merchant']}>
+        <Routes>
+          <Route path="/merchant" element={<OverviewRoutePage />} />
+          <Route path="/merchant-support" element={<MerchantSupportPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByTestId('merchant-mobile-nav-trigger'))
+    fireEvent.click(await screen.findByTestId('merchant-mobile-nav-item-conversations'))
+
+    // Old drawer closed and unmounted while /merchant-support waits on getMemberSelf(); pending focus MUST survive.
+    await waitFor(() => {
+      expect(screen.queryByTestId('merchant-mobile-nav-drawer')).not.toBeInTheDocument()
+      expect(screen.queryByTestId('merchant-mobile-nav-trigger')).not.toBeInTheDocument()
+    })
+    expect(useAppStore.getState().panelNavPendingFocus?.scope).toBe('merchant')
+
+    await act(async () => {
+      resolveSelf({ merchantId: 7, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    })
+
+    const supportTrigger = await screen.findByTestId('merchant-mobile-nav-trigger')
+    expect(supportTrigger).toHaveTextContent('订单会话')
+    await waitFor(() => {
+      expect(document.activeElement).toBe(supportTrigger)
+    })
+    supportView.unmount()
+
+    // 2. React.lazy + Suspense delayed chunk load on /merchant/workbench
+    let resolveLazy!: (mod: { default: React.ComponentType }) => void
+    const LazyWorkbench = lazy(() => new Promise<{ default: React.ComponentType }>((resolve) => { resolveLazy = resolve }))
+
+    const lazyView = render(
+      <MemoryRouter initialEntries={['/merchant']} useTransitions={false}>
+        <Suspense fallback={<div data-testid="lazy-fallback">加载中…</div>}>
+          <Routes>
+            <Route path="/merchant" element={<OverviewRoutePage />} />
+            <Route path="/merchant/workbench" element={<LazyWorkbench />} />
+          </Routes>
+        </Suspense>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByTestId('merchant-mobile-nav-trigger'))
+    fireEvent.click(await screen.findByTestId('merchant-mobile-nav-item-workbench'))
+
+    expect(await screen.findByTestId('lazy-fallback')).toBeInTheDocument()
+    expect(useAppStore.getState().panelNavPendingFocus?.scope).toBe('merchant')
+
+    await act(async () => {
+      resolveLazy({
+        default: function LoadedWorkbench() {
+          return (
+            <MerchantShell active="workbench">
+              <div data-testid="lazy-workbench-ready">商家待办就绪</div>
+            </MerchantShell>
+          )
+        },
+      })
+    })
+
+    expect(await screen.findByTestId('lazy-workbench-ready')).toBeInTheDocument()
+    const lazyTrigger = screen.getByTestId('merchant-mobile-nav-trigger')
+    expect(lazyTrigger).toHaveTextContent('商家待办')
+    await waitFor(() => {
+      expect(document.activeElement).toBe(lazyTrigger)
+    })
+    lazyView.unmount()
+
+    // 3. User focuses a control while async load is still in progress: arriving Shell must NOT steal focus.
+    let resolveDelayedSelf!: (value: { merchantId: number; merchantName: string; memberRole: 'owner'; canWrite: boolean }) => void
+    supportApi.getMemberSelf.mockReturnValueOnce(new Promise((resolve) => { resolveDelayedSelf = resolve }))
+
+    render(
+      <MemoryRouter initialEntries={['/merchant']}>
+        <button type="button" data-testid="persistent-header-btn">用户主动焦点</button>
+        <Routes>
+          <Route path="/merchant" element={<OverviewRoutePage />} />
+          <Route path="/merchant-support" element={<MerchantSupportPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByTestId('merchant-mobile-nav-trigger'))
+    fireEvent.click(await screen.findByTestId('merchant-mobile-nav-item-conversations'))
+    await waitFor(() => {
+      expect(screen.queryByTestId('merchant-mobile-nav-trigger')).not.toBeInTheDocument()
+    })
+
+    const headerBtn = screen.getByTestId('persistent-header-btn')
+    headerBtn.focus()
+    expect(document.activeElement).toBe(headerBtn)
+
+    await act(async () => {
+      resolveDelayedSelf({ merchantId: 7, merchantName: '星河小店', memberRole: 'owner', canWrite: true })
+    })
+    await screen.findByTestId('merchant-mobile-nav-trigger')
+    await new Promise((r) => window.requestAnimationFrame(() => r(undefined)))
+    expect(document.activeElement).toBe(headerBtn)
   })
 })
