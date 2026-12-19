@@ -171,8 +171,21 @@ for (const width of [320, 390, 1280]) {
       }
       await page.getByRole('link', { name: '查看历史订单' }).click()
       await expect(page).toHaveURL(/\/merchant\/orders$/)
-      await expect(page.getByRole('button', { name: '订单管理', exact: true })).toBeVisible()
-      await expect(page.getByRole('button', { name: '商品管理', exact: true })).toHaveCount(0)
+      if (mobile) {
+        const trigger = page.getByTestId('merchant-mobile-nav-trigger')
+        await expect(trigger).toBeVisible()
+        await expect(trigger).toContainText('商家中心')
+        await expect(trigger).toContainText('订单管理')
+        await trigger.click()
+        await expect(page.getByTestId('merchant-mobile-nav-drawer')).toBeVisible()
+        await expect(page.getByTestId('merchant-mobile-nav-item-orders')).toBeVisible()
+        await expect(page.getByTestId('merchant-mobile-nav-item-products')).toHaveCount(0)
+        await page.getByTestId('merchant-mobile-nav-close').click()
+        await expect(page.getByTestId('merchant-mobile-nav-drawer')).toBeHidden()
+      } else {
+        await expect(page.getByRole('button', { name: '订单管理', exact: true })).toBeVisible()
+        await expect(page.getByRole('button', { name: '商品管理', exact: true })).toHaveCount(0)
+      }
       expect(operatingReads).toBe(0)
       await checkLayout(page, mobile)
     })
@@ -211,7 +224,13 @@ for (const width of [320, 390, 1280]) {
         return route.fulfill({ status: 404, json: { error: { message: 'mock unavailable' } } })
       })
       await page.goto('/merchant')
-      await page.getByRole('button', { name: '商品管理', exact: true }).click()
+      if (mobile) {
+        await page.getByTestId('merchant-mobile-nav-trigger').click()
+        await page.getByTestId('merchant-mobile-nav-item-products').click()
+        await expect(page.getByTestId('merchant-mobile-nav-drawer')).toBeHidden()
+      } else {
+        await page.getByRole('button', { name: '商品管理', exact: true }).click()
+      }
       await page.getByTestId('merchant-product-toggle-status-42').click()
       await expect(page.getByTestId('merchant-product-toggle-status-42')).toHaveText('上架')
       expect(writeCalls).toBe(1)

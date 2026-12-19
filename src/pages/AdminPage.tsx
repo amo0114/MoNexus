@@ -1,6 +1,7 @@
 import { Suspense, useCallback, useEffect, useState } from 'react'
 import { Loader2, ShieldOff } from 'lucide-react'
 import AdminNav, { AdminTab, ADMIN_NAV_GROUPS } from '../components/admin/AdminNav'
+import PanelShell from '../components/navigation/PanelShell'
 import { getSupportQueueSummary } from '../api/support'
 import { useAdminCapabilities } from '../stores/adminCapabilities'
 import { useAdminAccess } from '../auth/adminAccess'
@@ -108,16 +109,16 @@ export default function AdminPage() {
     )
   }
   return (
-    <div className="fade-in">
-      <div className="flex flex-col xl:flex-row gap-3 xl:gap-6 w-full">
-        {/* Navigation Rail / Drawer */}
-        <AdminNav activeTab={activeTab} onTabChange={handleTabChange} isTabAvailable={canEnter} badges={{ support: supportBadge }} />
-        {/* Main Content */}
-        <div className="flex-grow min-w-0 card p-4 xl:p-6 min-h-[600px]">
-          {access.mode === 'legacy' && (
-            <p className="card mb-4 text-sm" role="status">暂时无法验证完整权限。只显示兼容的只读页面，管理操作不可用。</p>
-          )}
-          {/* Stateless / self-managed panels: conditional mount */}
+    <PanelShell
+      className="fade-in"
+      desktopBreakpoint="xl"
+      nav={<AdminNav activeTab={activeTab} onTabChange={handleTabChange} isTabAvailable={canEnter} badges={{ support: supportBadge }} />}
+      banner={access.mode === 'legacy' ? (
+        <p className="card mb-4 text-sm" role="status">暂时无法验证完整权限。只显示兼容的只读页面，管理操作不可用。</p>
+      ) : undefined}
+      contentClassName="flex-grow min-w-0 card p-4 xl:p-6 min-h-[600px]"
+    >
+      {/* Stateless / self-managed panels: conditional mount */}
           <Suspense fallback={<TableSkeleton rows={5} />}>
             {activeTab === 'dashboard' && <AdminDashboardPanel />}
             {activeTab === 'users' && <AdminUserTable />}
@@ -163,8 +164,6 @@ export default function AdminPage() {
               </div>
             )}
           </Suspense>
-        </div>
-      </div>
-    </div>
+    </PanelShell>
   )
 }

@@ -186,14 +186,22 @@ test.describe('mobile 320px', () => {
         await page.evaluate(() => window.scrollTo(0, 60))
       },
     })
-    // 商家后台：默认 dashboard tab + 商品/订单两个含行内操作的子 tab
+    // 商家后台：默认 dashboard tab + 商品/订单两个含行内操作的子 tab（移动端通过统一抽屉切换）
     await expectTouchTargets(page, '/merchant', { ready: page.getByText('数据概览') })
     await expectTouchTargets(page, '/merchant', {
       tab: '商品管理',
+      beforeTab: async () => {
+        await page.getByTestId('merchant-mobile-nav-trigger').click()
+        await expect(page.getByTestId('merchant-mobile-nav-drawer')).toBeVisible()
+      },
       ready: page.getByTestId('merchant-product-filters'),
     })
     await expectTouchTargets(page, '/merchant', {
       tab: '订单管理',
+      beforeTab: async () => {
+        await page.getByTestId('merchant-mobile-nav-trigger').click()
+        await expect(page.getByTestId('merchant-mobile-nav-drawer')).toBeVisible()
+      },
       ready: page.getByTestId('merchant-order-todo'),
     })
     await expectTouchTargets(page, '/merchant/dashboard', { ready: page.getByTestId('merchant-trend-chart') })

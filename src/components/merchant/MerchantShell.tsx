@@ -1,12 +1,38 @@
-import type { ReactNode } from 'react'
+import { useCallback, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { BarChart3, DollarSign, FilePlus2, Headset, Megaphone, MessageSquareText, MessagesSquare, Package, Settings, ShoppingBag, Store } from 'lucide-react'
+import {
+  BarChart3,
+  DollarSign,
+  FilePlus2,
+  Headset,
+  ListTodo,
+  Megaphone,
+  MessageSquareText,
+  MessagesSquare,
+  Package,
+  Settings,
+  ShoppingBag,
+  Store,
+} from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { canReadMerchantOperations, canReadMerchantReviews, isMerchantReadOnly } from '../../auth/merchantAccess'
+import PanelNav, { type PanelNavGroup } from '../navigation/PanelNav'
+import PanelShell from '../navigation/PanelShell'
 import MerchantReadOnlyBanner from './MerchantReadOnlyBanner'
 
 export type MerchantTabKey =
-  | 'dashboard' | 'products' | 'orders' | 'reviews' | 'settlements' | 'profile' | 'operations' | 'promotions' | 'categoryApplications' | 'support' | 'conversations'
+  | 'dashboard'
+  | 'workbench'
+  | 'products'
+  | 'orders'
+  | 'reviews'
+  | 'settlements'
+  | 'profile'
+  | 'operations'
+  | 'promotions'
+  | 'categoryApplications'
+  | 'support'
+  | 'conversations'
 
 export interface MerchantTab {
   key: MerchantTabKey
@@ -18,16 +44,46 @@ export interface MerchantTab {
 
 export const MERCHANT_TABS: MerchantTab[] = [
   { key: 'dashboard', label: '概览', Icon: Store },
+  { key: 'workbench', label: '商家待办', Icon: ListTodo, path: '/merchant/workbench' },
   { key: 'products', label: '商品管理', Icon: Package },
   { key: 'orders', label: '订单管理', Icon: ShoppingBag },
-  { key: 'reviews', label: '评价管理', Icon: MessageSquareText, path: '/merchant/reviews' },
-  { key: 'settlements', label: '结算管理', Icon: DollarSign },
-  { key: 'profile', label: '商家资料', Icon: Settings },
   { key: 'operations', label: '经营数据', Icon: BarChart3, path: '/merchant/dashboard' },
   { key: 'promotions', label: '推广中心', Icon: Megaphone, path: '/merchant/promotions' },
-  { key: 'categoryApplications', label: '分类申请', Icon: FilePlus2 },
   { key: 'conversations', label: '订单会话', Icon: MessagesSquare, path: '/merchant-support' },
+  { key: 'reviews', label: '评价管理', Icon: MessageSquareText, path: '/merchant/reviews' },
   { key: 'support', label: '联系平台', Icon: Headset, path: '/support/new?as=merchant' },
+  { key: 'settlements', label: '结算管理', Icon: DollarSign },
+  { key: 'profile', label: '商家资料', Icon: Settings },
+  { key: 'categoryApplications', label: '分类申请', Icon: FilePlus2 },
+]
+
+const MERCHANT_TAB_MAP: ReadonlyMap<MerchantTabKey, MerchantTab> = new Map(
+  MERCHANT_TABS.map((tab) => [tab.key, tab]),
+)
+
+function navItems(keys: readonly MerchantTabKey[]) {
+  return keys.map((key) => {
+    const tab = MERCHANT_TAB_MAP.get(key)!
+    return { id: tab.key, label: tab.label, icon: tab.Icon }
+  })
+}
+
+export const MERCHANT_NAV_GROUPS: PanelNavGroup<MerchantTabKey>[] = [
+  {
+    id: 'shop_ops',
+    title: '店铺经营',
+    items: navItems(['dashboard', 'workbench', 'products', 'orders', 'operations', 'promotions']),
+  },
+  {
+    id: 'customer_service',
+    title: '客户与评价',
+    items: navItems(['conversations', 'reviews', 'support']),
+  },
+  {
+    id: 'finance_settings',
+    title: '结算与设置',
+    items: navItems(['settlements', 'profile', 'categoryApplications']),
+  },
 ]
 
 /** Router state key used to open a /merchant panel from another merchant route. */
@@ -41,52 +97,82 @@ export function isHistoricalMerchantTab(tab: MerchantTabKey) {
 
 export function MerchantNav({ activeKey, onSelect }: { activeKey: MerchantTabKey | null; onSelect: (tab: MerchantTab) => void }) {
   const user = useAuthStore((s) => s.user)
-  const visibleTabs = MERCHANT_TABS.filter(tab => {
-    if (tab.key === 'operations') return canReadMerchantOperations(user)
-    if (tab.key === 'dashboard') return !user || canReadMerchantOperations(user)
-    if (tab.key === 'reviews') return canReadMerchantReviews(user)
-    return !isMerchantReadOnly(user) || isHistoricalMerchantTab(tab.key)
-  })
+
+  const isTabAvailable = useCallback(
+    (key: MerchantTabKey) => {
+      if (key === 'operations' || key === 'workbench') return canReadMerchantOperations(user)
+      if (key === 'dashboard') return !user || canReadMerchantOperations(user)
+      if (key === 'reviews') return canReadMerchantReviews(user)
+      return !isMerchantReadOnly(user) || isHistoricalMerchantTab(key)
+    },
+    [user],
+  )
+
+  const handleSelect = useCallback(
+    (key: MerchantTabKey) => {
+      const tab = MERCHANT_TAB_MAP.get(key)
+      if (tab) onSelect(tab)
+    },
+    [onSelect],
+  )
+
   return (
-    <aside className="w-full lg:w-56 xl:w-60 flex-shrink-0 max-lg:sticky max-lg:top-[calc(var(--navbar-h)+var(--safe-top))] max-lg:z-20 max-lg:-mx-4 max-lg:px-4 max-lg:py-2 max-lg:bg-[color-mix(in_srgb,var(--color-background)_95%,transparent)] max-lg:backdrop-blur-md lg:sticky lg:top-[calc(var(--navbar-current-h)+1rem)] lg:self-start">
-      <nav aria-label="商家中心" className="lg:card p-0 lg:p-2 flex lg:flex-col gap-1 overflow-x-auto hide-scrollbar scroll-fade-x">
-        {visibleTabs.map((tab) => {
-          const active = tab.key === activeKey
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              aria-current={active ? 'page' : undefined}
-              onClick={() => onSelect(tab)}
-              className={`shrink-0 flex items-center gap-3 px-3.5 py-2.5 lg:px-4 lg:py-3 rounded-lg transition-colors cursor-pointer text-sm whitespace-nowrap ${
-                active
-                  ? 'bg-[var(--color-primary)] text-[var(--color-on-primary)] font-semibold shadow-sm'
-                  : 'text-[var(--color-text-muted)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] hover:text-[var(--color-text)] font-medium'
-              }`}
-            >
-              <tab.Icon className="w-4 h-4 lg:w-5 lg:h-5 shrink-0" />
-              {tab.label}
-            </button>
-          )
-        })}
-      </nav>
-    </aside>
+    <PanelNav<MerchantTabKey>
+      groups={MERCHANT_NAV_GROUPS}
+      activeItem={activeKey}
+      onSelect={handleSelect}
+      isItemAvailable={isTabAvailable}
+      breadcrumbRoot="商家中心"
+      fallbackLabel="选择面板"
+      testIdPrefix="merchant"
+      desktopBreakpoint="lg"
+      collapsibleGroups={false}
+      sidebarWidthClassName="w-56 xl:w-60"
+      sidebarSurface="card"
+      navAriaLabel="商家中心"
+      drawerTitle="商家中心导航"
+      drawerDescription="选择要前往的商家面板"
+      drawerNavAriaLabel="移动端商家导航"
+      mobileTriggerAriaLabel="商家中心导航菜单"
+      islandScope="merchant"
+      islandTriggerLabel="切换商家面板"
+    />
   )
 }
 
-/** Gives routed merchant pages the same navigation rail as the merchant centre. */
-export default function MerchantShell({ active, children }: { active: MerchantTabKey | null; children: ReactNode }) {
+/** Gives all merchant workspace pages the unified PanelShell navigation rail & mobile drawer. */
+export default function MerchantShell({
+  active,
+  onSelectLocalTab,
+  children,
+}: {
+  active: MerchantTabKey | null
+  /** Optional handler for local /merchant panel switching without route navigation. */
+  onSelectLocalTab?: (key: MerchantTabKey) => void
+  children: ReactNode
+}) {
   const navigate = useNavigate()
+  const handleSelect = useCallback(
+    (tab: MerchantTab) => {
+      if (tab.path) {
+        navigate(tab.path)
+      } else if (onSelectLocalTab) {
+        onSelectLocalTab(tab.key)
+      } else {
+        navigate('/merchant', { state: { [MERCHANT_TAB_STATE]: tab.key } })
+      }
+    },
+    [navigate, onSelectLocalTab],
+  )
+
   return (
-    <div className="flex flex-col lg:flex-row gap-5 lg:gap-6">
-      <MerchantNav
-        activeKey={active}
-        onSelect={(tab) => navigate(tab.path ?? '/merchant', tab.path ? undefined : { state: { [MERCHANT_TAB_STATE]: tab.key } })}
-      />
-      <div className="flex-1 min-w-0">
-        <MerchantReadOnlyBanner />
-        {children}
-      </div>
-    </div>
+    <PanelShell
+      desktopBreakpoint="lg"
+      nav={<MerchantNav activeKey={active} onSelect={handleSelect} />}
+      banner={<MerchantReadOnlyBanner />}
+      contentClassName="flex-1 min-w-0"
+    >
+      {children}
+    </PanelShell>
   )
 }

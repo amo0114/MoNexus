@@ -351,4 +351,32 @@ describe('mobile feedback routing', () => {
     expect(useAppStore.getState().adminNavDrawerSource).toBe('inline')
     expect(useAppStore.getState().adminNavHasPending).toBe(false)
   })
+
+  it('guards generic panelNav ownership by ownerId and resets on logout', () => {
+    useAuthStore.setState({ user: userA as never, isLoggedIn: true })
+    useAppStore.getState().registerPanelNav('merchant', 101, '切换商家面板')
+    useAppStore.getState().setPanelNavDrawerOpen(true, 'island', 101)
+    useAppStore.getState().setPanelNavHasPending(true, 101)
+    expect(useAppStore.getState().panelNavScope).toBe('merchant')
+    expect(useAppStore.getState().panelNavAvailable).toBe(true)
+    expect(useAppStore.getState().panelNavDrawerOpen).toBe(true)
+    expect(useAppStore.getState().panelNavHasPending).toBe(true)
+    expect(useAppStore.getState().adminNavAvailable).toBe(false)
+
+    // Registering a newer owner ignores stale unregister/setters from owner 101
+    useAppStore.getState().registerPanelNav('merchant', 102, '切换商家面板')
+    useAppStore.getState().unregisterPanelNav(101)
+    useAppStore.getState().setPanelNavHasPending(true, 101)
+    expect(useAppStore.getState().panelNavOwnerId).toBe(102)
+    expect(useAppStore.getState().panelNavAvailable).toBe(true)
+    expect(useAppStore.getState().panelNavHasPending).toBe(false)
+
+    // Logout clears generic panelNav state atomically
+    useAppStore.getState().setPanelNavDrawerOpen(true, 'island', 102)
+    useAuthStore.setState({ user: null, accessToken: null, isLoggedIn: false })
+    expect(useAppStore.getState().panelNavAvailable).toBe(false)
+    expect(useAppStore.getState().panelNavScope).toBeNull()
+    expect(useAppStore.getState().panelNavOwnerId).toBeNull()
+    expect(useAppStore.getState().panelNavDrawerOpen).toBe(false)
+  })
 })
