@@ -3,8 +3,9 @@
 - **Task Contract**: [feat-unified-panel-shell-nav.contract.md](./feat-unified-panel-shell-nav.contract.md)
 - **Branch**: `feat/unified-panel-shell-nav` (base `origin/develop@95f2b404`)
 - **Worktree**: `/root/projects/worktrees/unified-panel-shell-nav`
-- **Verified Code Commit**: `02dba187eb67b2a2ffbb0780976d49ae51213186`
-- **Status**: Implementation complete & locally verified; pushing PR to `develop` (with `run-e2e`) and submitting to fixed Astra review thread.
+- **PR**: https://github.com/amo0114/MoNexus/pull/494 (`feat/unified-panel-shell-nav` → `develop`, labeled `run-e2e`)
+- **Verified Code Commit**: `27d604842d9b261dbb3a27731d54664117f6207a` (initial implementation `02dba187eb67b2a2ffbb0780976d49ae51213186`, Round 1 CI 16/16 passed on `9a9f1ca7`)
+- **Status**: Astra Round 1 findings (`P1-01`, `P2-01`, `P2-02`, `P3-01`, `P3-02`) all resolved & locally verified; pushing Round 2 for CI and Astra re-review.
 
 ## Summary of Changes
 
@@ -39,7 +40,15 @@
    - Extended `src/components/layout/NavbarActions.test.tsx` and `src/stores/appStore.test.ts` for merchant island routes and `ownerId` transition safety.
    - Updated mobile merchant nav selectors in `e2e/mobile-island-merchant-final.spec.ts`, `e2e/mobile-regression.spec.ts`, and `e2e/mobile-ui-polish.spec.ts`.
 
-## Local Verification (at code commit `02dba187`)
+## Astra Round 1 Fixes (`27d60484`)
+
+- **P1-01**: Changed `MerchantSupportPage.tsx` shell guard to `!fatal && hasMerchantCapability(user, 'history.read') && self?.memberRole === 'owner'`. Revocation (`403`/`404`) immediately unmounts `MerchantShell` and closes any open drawer so `merchant-support-fatal` is unobstructed; dual historical-applicant + active-staff accounts never mount owner nav during loading or revocation. Added 2 targeted regression tests in `MerchantShell.test.tsx`.
+- **P2-01**: Added short-TTL session-scoped `panelNavPendingFocus` handoff in `appStore.ts` (`requestPanelNavFocusRestore` / `consumePanelNavPendingFocus` / `clearPanelNavFocusRestore`), consumed on destination `PanelNav` registration and cleared on same-instance close, navigation outside active panel routes (`Layout.tsx`), or auth identity reset. Restores focus to the destination trigger without overriding user-moved focus. Added cross-route unmount/remount regression test in `MerchantShell.test.tsx`.
+- **P2-02**: Hardened `e2e/mobile-regression.spec.ts` `expectTouchTargets` to wait for `merchant-mobile-nav-drawer` removal (`toHaveCount(0)`), poll until `opts.ready` has no `[inert]` / `[aria-hidden="true"]` ancestor, and assert `<main>` business buttons are actually sampled.
+- **P3-01**: Made legacy `setAdminNavAvailable` / `setAdminNavDrawerOpen` / `setAdminNavHasPending` in `appStore.ts` keep `panelNav*` and `adminNav*` strictly coherent without leaking mixed merchant/admin state. Added regression test in `appStore.test.ts`.
+- **P3-02**: Added `authSessionKey` / `authEpoch` dependencies to `PanelNav`'s registration and pending-badge sync effects so continuously mounted shells cleanly re-register after an in-place identity reset. Added regression test in `PanelNav.test.tsx`.
+
+## Local Verification (at code commit `27d60484`)
 
 All commands ran under Node `v22.23.1` / npm `10.x`:
 
@@ -49,13 +58,13 @@ All commands ran under Node `v22.23.1` / npm `10.x`:
 | `npm run test:architecture` | 0 | 22/22 passed |
 | `npm run check:architecture` | 0 | Passed |
 | `npm run check:migrations` | 0 | 2/2 passed |
-| `npm test` (full frontend Vitest) | 0 | 305/305 files, 2660/2660 tests passed |
-| `npx playwright test --config=playwright.mobile-island.config.ts` | 0 | 50/50 passed (includes `mobile-island-merchant-final.spec.ts` 12/12 across 320/390/1280px) |
-| Isolated Playwright multi-breakpoint visual self-check (375×812 / 390×844 / 768×1024 / 1280×800) | 0 | 5/5 scenarios passed + 10 screenshots visually inspected (zero overlap, zero horizontal overflow, zero pageerrors) |
+| `npm test` (full frontend Vitest) | 0 | 305/305 files, 2665/2665 tests passed |
+| Isolated Playwright multi-breakpoint visual self-check (375×812 / 390×844 / 768×1024 / 1280×800, real `/api/merchant-support/*` mocks) | 0 | 5/5 scenarios passed + screenshots re-verified (zero overlap, zero horizontal overflow, zero pageerrors) |
 | `git diff --check` | 0 | Clean |
 
-### Not Run Locally
-- Full DB-backed Playwright E2E suite (`e2e/mobile-ui-polish.spec.ts`, `e2e/mobile-regression.spec.ts`, `e2e/admin-grouped-nav.spec.ts`, etc.) and backend tests (`server/` untouched): delegated to GitHub Actions CI with `run-e2e` label on PR creation.
+### Previous Verified Run & CI Delegation
+- `npx playwright test --config=playwright.mobile-island.config.ts`: 50/50 passed locally on `02dba187`; Round 1 GitHub Actions CI passed **16/16** checks on `9a9f1ca7` (including `Playwright E2E (1)`, `Playwright E2E (2)`, `Notification realtime Playwright E2E`, `Catalog-ops integration Playwright E2E`, `CodeQL`, `CI OK`).
+- Full DB-backed Playwright E2E suite on `27d60484`: triggered automatically by pushing to PR #494 (`run-e2e`).
 
 ## Next Steps
-- Push `feat/unified-panel-shell-nav`, open PR against `develop` with `run-e2e` label, wait for `CI OK`, and complete independent review on the fixed Astra review thread until `APPROVE`.
+- Push updated branch to PR #494, wait for Round 2 `CI OK` and Astra Round 2 `APPROVE`, then unwatch PR and summarize to Owner.
