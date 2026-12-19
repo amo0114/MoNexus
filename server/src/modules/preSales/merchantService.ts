@@ -6,10 +6,11 @@ import {
 import {
   lockAccountGovernanceSharedAsc,
   lockMerchantRowShared,
+  lockMerchantStaffShared,
   lockPreSalesConversationForUpdate,
   readDbClockTimestamp,
 } from '../../lib/csLocks.js'
-import { conflict, forbidden, notFound } from '../../lib/httpError.js'
+import { conflict, notFound } from '../../lib/httpError.js'
 import { csPreSalesEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
@@ -23,7 +24,11 @@ import {
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
 import { readMerchantCsConfig } from '../merchantCustomerService/index.js'
 import { NotificationDispatcher } from '../notifications/dispatcher.js'
-import type { MerchantMember } from '../support/merchantMembers.js'
+import {
+  assertActiveMerchantMemberWriteInTx,
+  requireFreshMerchantMemberRead,
+  type MerchantMember,
+} from '../support/merchantMembers.js'
 import {
   appendPreSalesEvent,
   contentHash,
@@ -141,11 +146,11 @@ export async function claimPreSalesConversation(member: MerchantMember, conversa
   if (!pointer) throw notFound('售前会话不存在')
 
   await prisma.$transaction(async (tx) => {
+    // P0-01: canonical lock order 3 (account gov SH) -> 3.5 (merchant-staff SH) -> 4 (Merchant SH) -> re-verify -> 5 (conv EX) -> 7 (period SH).
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
-    if ((await isAccountBanned(member.userId, tx)) || (await isAccountBanned(member.ownerUserId, tx))) {
-      throw forbidden('店铺或成员账号已被封禁')
-    }
+    await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
+    await assertActiveMerchantMemberWriteInTx(tx, member)
     await lockPreSalesConversationForUpdate(tx, pointer.id)
 
     const conv = await tx.preSalesConversation.findFirst({
@@ -153,8 +158,9 @@ export async function claimPreSalesConversation(member: MerchantMember, conversa
     })
     if (!conv) throw notFound('售前会话不存在')
 
-    const dbNow = await readDbClockTimestamp(tx)
-    const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, dbNow, { lockShare: true })
+    // P2-02: evaluate logical state using authoritative DB clock strictly AFTER acquiring Slot 7 locks.
+    const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+    const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
     if (conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
       throw conflict('该售前会话已关闭，不能认领')
     }
@@ -195,7 +201,8 @@ export async function claimPreSalesConversation(member: MerchantMember, conversa
     csPreSalesEventsTotal.inc({ event: 'claim', outcome: 'claimed' })
   })
 
-  return getMerchantPreSales(member, conversationNo)
+  const freshMember = await requireFreshMerchantMemberRead(member)
+  return getMerchantPreSales(freshMember, conversationNo)
 }
 
 export async function releasePreSalesConversation(member: MerchantMember, conversationNo: string) {
@@ -207,20 +214,24 @@ export async function releasePreSalesConversation(member: MerchantMember, conver
 
   await prisma.$transaction(async (tx) => {
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
-    if ((await isAccountBanned(member.userId, tx)) || (await isAccountBanned(member.ownerUserId, tx))) {
-      throw forbidden('店铺或成员账号已被封禁')
-    }
+    await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
+    await assertActiveMerchantMemberWriteInTx(tx, member)
     await lockPreSalesConversationForUpdate(tx, pointer.id)
 
     const conv = await tx.preSalesConversation.findFirst({
       where: { id: pointer.id, ...memberPreSalesWhere(member) },
     })
     if (!conv) throw notFound('售前会话不存在')
-    if (conv.status === 'closed') throw conflict('该售前会话已关闭')
+
+    // P2-02: real-time logical grace-close enforcement after Slot 7 lock.
+    const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+    const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
+    if (conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
+      throw conflict('该售前会话已关闭，无法释放接待')
+    }
     if (conv.receptionStatus !== 'human_active') return
 
-    const dbNow = await readDbClockTimestamp(tx)
     await tx.preSalesConversation.update({
       where: { id: conv.id },
       data: {
@@ -245,7 +256,8 @@ export async function releasePreSalesConversation(member: MerchantMember, conver
     csPreSalesEventsTotal.inc({ event: 'release', outcome: 'released' })
   })
 
-  return getMerchantPreSales(member, conversationNo)
+  const freshMember = await requireFreshMerchantMemberRead(member)
+  return getMerchantPreSales(freshMember, conversationNo)
 }
 
 export async function replyAsMerchantPreSales(
@@ -266,22 +278,13 @@ export async function replyAsMerchantPreSales(
     body,
   })
 
-  const prior = await prisma.preSalesMessage.findFirst({
-    where: { authorUserId: member.userId, requestKey },
-    select: { id: true, conversationId: true, requestHash: true },
-  })
-  if (prior) {
-    if (prior.conversationId !== pointer.id || prior.requestHash !== hash) throw idempotencyReused()
-    return getMerchantPreSales(member, conversationNo)
-  }
-
   try {
     await prisma.$transaction(async (tx) => {
+      // P0-01: serialize against revokeStaff & re-verify active membership/bans BEFORE replay or write.
       await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
-      if ((await isAccountBanned(member.userId, tx)) || (await isAccountBanned(member.ownerUserId, tx))) {
-        throw forbidden('店铺或成员账号已被封禁')
-      }
+      await lockMerchantStaffShared(tx, member.merchantId)
       await lockMerchantRowShared(tx, member.merchantId)
+      await assertActiveMerchantMemberWriteInTx(tx, member)
       await lockPreSalesConversationForUpdate(tx, pointer.id)
 
       const raced = await tx.preSalesMessage.findFirst({
@@ -298,8 +301,8 @@ export async function replyAsMerchantPreSales(
       })
       if (!conv) throw notFound('售前会话不存在')
 
-      const dbNow = await readDbClockTimestamp(tx)
-      const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, dbNow, { lockShare: true })
+      const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+      const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
       if (conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
         throw conflict('该售前会话已关闭，无法继续回复')
       }
@@ -360,7 +363,8 @@ export async function replyAsMerchantPreSales(
     throw err
   }
 
-  return getMerchantPreSales(member, conversationNo)
+  const freshMember = await requireFreshMerchantMemberRead(member)
+  return getMerchantPreSales(freshMember, conversationNo)
 }
 
 export async function closeAsMerchantPreSales(member: MerchantMember, conversationNo: string) {
@@ -372,10 +376,9 @@ export async function closeAsMerchantPreSales(member: MerchantMember, conversati
 
   await prisma.$transaction(async (tx) => {
     await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
-    if ((await isAccountBanned(member.userId, tx)) || (await isAccountBanned(member.ownerUserId, tx))) {
-      throw forbidden('店铺或成员账号已被封禁')
-    }
+    await lockMerchantStaffShared(tx, member.merchantId)
     await lockMerchantRowShared(tx, member.merchantId)
+    await assertActiveMerchantMemberWriteInTx(tx, member)
     await lockPreSalesConversationForUpdate(tx, pointer.id)
 
     const conv = await tx.preSalesConversation.findFirst({
@@ -384,7 +387,13 @@ export async function closeAsMerchantPreSales(member: MerchantMember, conversati
     if (!conv) throw notFound('售前会话不存在')
     if (conv.status === 'closed') return
 
-    const dbNow = await readDbClockTimestamp(tx)
+    // P2-02: reject manual close once the 7-day grace window has logically ended so `service_grace_ended` is never overwritten.
+    const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+    const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
+    if (!logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
+      throw conflict('该售前会话已因服务期收尾结束关闭')
+    }
+
     await tx.preSalesConversation.update({
       where: { id: conv.id },
       data: {
@@ -404,7 +413,8 @@ export async function closeAsMerchantPreSales(member: MerchantMember, conversati
     await emitPreSalesCsSyncInTx(tx, conv, 'presales_closed')
   })
 
-  return getMerchantPreSales(member, conversationNo)
+  const freshMember = await requireFreshMerchantMemberRead(member)
+  return getMerchantPreSales(freshMember, conversationNo)
 }
 
 export async function markMerchantPreSalesRead(

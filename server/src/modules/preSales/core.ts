@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from 'express'
 import type { Prisma } from '@prisma/client'
 import { HttpError } from '../../lib/httpError.js'
 import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
+import { isRolloutModeCoveringMerchant, type CustomerServiceRolloutMode } from '../../lib/systemConfig.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import {
   CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT,
@@ -126,6 +127,7 @@ export function isAiAudienceCoveringMerchant(audience: string, isPilotMerchant: 
 export async function checkPreSalesAiEnqueueEligibility(
   tx: Tx,
   input: {
+    rolloutMode: CustomerServiceRolloutMode
     merchantPilot: boolean
     csConfig: MerchantCsConfigReadSnapshot
     remainingReplies: number
@@ -133,6 +135,9 @@ export async function checkPreSalesAiEnqueueEligibility(
     dbNow: Date
   },
 ): Promise<{ eligible: boolean; runtimeVersion: number }> {
+  if (!isRolloutModeCoveringMerchant(input.rolloutMode, input.merchantPilot)) {
+    return { eligible: false, runtimeVersion: 0 }
+  }
   if (!input.csConfig.preSalesEnabled || !input.csConfig.preSalesAiEnabled || input.csConfig.aiPaused) {
     return { eligible: false, runtimeVersion: 0 }
   }

@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import { readDbClockTimestamp } from '../../lib/csLocks.js'
 import { prisma } from '../../lib/prisma.js'
 
 export const CS_GRACE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
@@ -37,6 +38,7 @@ export type LogicalPeriodGroupState = {
   effectiveGraceCloseAt: Date | null
   activeEntitlement: EntitlementSnapshot | null
   hasEffectiveActiveService: boolean
+  evaluatedAt: Date
 }
 
 type DbClient = Prisma.TransactionClient | typeof prisma
@@ -84,6 +86,7 @@ export function evaluateLogicalPeriodGroup(
       effectiveGraceCloseAt: group.graceCloseAt,
       activeEntitlement: null,
       hasEffectiveActiveService: false,
+      evaluatedAt: dbNow,
     }
   }
 
@@ -100,6 +103,7 @@ export function evaluateLogicalPeriodGroup(
       effectiveGraceCloseAt: graceCloseAt,
       activeEntitlement: null,
       hasEffectiveActiveService: false,
+      evaluatedAt: dbNow,
     }
   }
 
@@ -115,6 +119,7 @@ export function evaluateLogicalPeriodGroup(
       effectiveGraceCloseAt: null,
       activeEntitlement,
       hasEffectiveActiveService: true,
+      evaluatedAt: dbNow,
     }
   }
 
@@ -140,6 +145,7 @@ export function evaluateLogicalPeriodGroup(
     effectiveGraceCloseAt,
     activeEntitlement: null,
     hasEffectiveActiveService: false,
+    evaluatedAt: dbNow,
   }
 }
 
@@ -166,7 +172,7 @@ const ENTITLEMENT_SELECT = {
 export async function readMerchantActiveServicePeriod(
   db: DbClient,
   merchantId: number,
-  dbNow: Date,
+  dbNow?: Date,
   options?: { lockShare?: boolean },
 ): Promise<LogicalPeriodGroupState | null> {
   if (options?.lockShare) {
@@ -197,19 +203,22 @@ export async function readMerchantActiveServicePeriod(
     orderBy: { id: 'asc' },
     select: ENTITLEMENT_SELECT,
   })
-  const state = evaluateLogicalPeriodGroup(group, entitlements, dbNow)
+  // Read authoritative clock AFTER acquiring final Slot 7 locks so waiting on locks cannot bypass expiry (P2-02).
+  const effectiveNow = dbNow ?? (await readDbClockTimestamp(db))
+  const state = evaluateLogicalPeriodGroup(group, entitlements, effectiveNow)
   return state.logicalStatus === 'active' ? state : null
 }
 
 /**
  * Read real-time logical state of a specific `CustomerServicePeriodGroup` by id.
  * When `lockShare` is true inside a transaction, locks PeriodGroup then Entitlements
- * (`ORDER BY id ASC FOR SHARE`, slot 7).
+ * (`ORDER BY id ASC FOR SHARE`, slot 7), and reads authoritative `clock_timestamp()`
+ * strictly AFTER holding locks when `dbNow` is omitted (P2-02).
  */
 export async function readPeriodGroupLogicalState(
   db: DbClient,
   periodGroupId: number,
-  dbNow: Date,
+  dbNow?: Date,
   options?: { lockShare?: boolean },
 ): Promise<LogicalPeriodGroupState | null> {
   if (options?.lockShare) {
@@ -238,7 +247,8 @@ export async function readPeriodGroupLogicalState(
     orderBy: { id: 'asc' },
     select: ENTITLEMENT_SELECT,
   })
-  return evaluateLogicalPeriodGroup(group, entitlements, dbNow)
+  const effectiveNow = dbNow ?? (await readDbClockTimestamp(db))
+  return evaluateLogicalPeriodGroup(group, entitlements, effectiveNow)
 }
 
 /** Batched read-only logical state lookup for list views and buyer global open-conversation cap. */

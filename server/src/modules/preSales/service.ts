@@ -50,7 +50,7 @@ import {
   isAiAudienceCoveringMerchant,
   normalizeAiDisclosureVersion,
   notifyPreSalesMerchantSide,
-  readAiRuntimeForCs,
+  type Tx,
 } from './core.js'
 import type { BuyerPreSalesMessageInput, CreatePreSalesInput } from './schema.js'
 import {
@@ -81,6 +81,66 @@ const PRODUCT_VISIBILITY_SELECT = {
   category: { select: { id: true, guestVisibility: true } },
   guestEligibility: { select: { decision: true, reviewedRevision: true } },
 } satisfies Prisma.ProductSelect
+
+/**
+ * Shared in-transaction buyer write eligibility guard (P1-07).
+ * Must be called AFTER holding Slot 3 (`lockAccountGovernanceSharedAsc`) so it
+ * serializes strictly against `createBan` and `acceptInvite` (`20260727`).
+ */
+async function assertBuyerPreSalesWriteEligibleInTx(
+  tx: Tx,
+  input: {
+    buyerUserId: number
+    merchantId: number
+    ownerUserId: number
+    emailRequiredMessage: string
+  },
+): Promise<{ ownerBanned: boolean }> {
+  const [buyer, buyerBanned, ownerBanned, buyerStaffRow] = await Promise.all([
+    tx.user.findUnique({ where: { id: input.buyerUserId }, select: { role: true, emailVerified: true } }),
+    isAccountBanned(input.buyerUserId, tx),
+    isAccountBanned(input.ownerUserId, tx),
+    tx.merchantStaff.findFirst({
+      where: { merchantId: input.merchantId, userId: input.buyerUserId, status: 'active' },
+      select: { id: true },
+    }),
+  ])
+  if (!buyer || buyerBanned) throw forbidden('账号已被封禁')
+  if (buyer.emailVerified == null) {
+    throw new HttpError(403, 'EMAIL_VERIFICATION_REQUIRED', input.emailRequiredMessage)
+  }
+  if (buyer.role === 'admin') {
+    throw forbidden('平台管理员不能发起或参与买家售前咨询')
+  }
+  if (input.buyerUserId === input.ownerUserId || buyerStaffRow) {
+    throw forbidden('店主与本店在职客服不能以买家身份向本店发起或发送售前消息')
+  }
+  return { ownerBanned }
+}
+
+/**
+ * Enforce buyer-wide per-minute pre-sales message limit under Slot 0 lock (P2-03).
+ * Covers BOTH initial conversation messages and follow-up messages; replays never call this.
+ */
+async function assertBuyerPreSalesRateLimitInTx(
+  tx: Tx,
+  buyerUserId: number,
+  limitPerMin: number,
+  dbNow: Date,
+): Promise<void> {
+  const oneMinAgo = new Date(dbNow.getTime() - 60_000)
+  const recentCount = await tx.preSalesMessage.count({
+    where: {
+      authorUserId: buyerUserId,
+      authorRole: 'buyer',
+      kind: 'message',
+      createdAt: { gte: oneMinAgo },
+    },
+  })
+  if (recentCount >= limitPerMin) {
+    throw tooManyRequests('发送过于频繁，请稍后再试', 60)
+  }
+}
 
 function existingPreSalesConflict(conversationNo: string) {
   return new HttpError(409, 'CONFLICT', '你在该店铺已有进行中的售前咨询', [
@@ -284,7 +344,7 @@ export async function getBuyerConversation(
   if (!conv) throw notFound('售前会话不存在')
 
   const dbNow = await readDbClockTimestamp(prisma)
-  const [messages, logicalState, csConfig, unreadMap, runtime, merchantPilot] = await Promise.all([
+  const [messages, logicalState, csConfig, unreadMap, runtime, merchantPilot, rolloutMode] = await Promise.all([
     prisma.preSalesMessage.findMany({
       where: {
         conversationId: conv.id,
@@ -304,12 +364,14 @@ export async function getBuyerConversation(
       where: { id: conv.merchantId },
       select: { customerServiceAiPilot: true, status: true },
     }),
+    getCsRolloutMode('csPreSalesMode'),
   ])
 
   const aiEnabled = Boolean(
     conv.status === 'open'
     && logicalState?.logicalStatus === 'active'
     && merchantPilot?.status === 'active'
+    && isRolloutModeCoveringMerchant(rolloutMode, Boolean(merchantPilot?.customerServiceAiPilot))
     && runtime?.enabled
     && runtime.customerServiceAiEnabled
     && isAiAudienceCoveringMerchant(runtime.customerServiceAiAudience, Boolean(merchantPilot?.customerServiceAiPilot))
@@ -343,73 +405,61 @@ export async function createPreSalesConversation(
 ) {
   const disclosureVersion = normalizeAiDisclosureVersion(input.aiDisclosureVersion)
 
-  // Early structural validation & server-side merchantId derivation (re-verified inside tx under locks).
-  let resolvedMerchantId: number
-  let initialProductId: number | null = null
-
+  // Pure structural validation ONLY (no live product/shop DB visibility checks before replay & rollout check!).
   if (input.sourceType === 'product') {
     if (!input.productId) throw badRequest('从商品页发起售前必须提供 productId')
-    const product = await prisma.product.findUnique({
-      where: { id: input.productId },
-      select: PRODUCT_VISIBILITY_SELECT,
-    })
-    if (!product || product.merchantId == null) {
-      throw notFound('商品不存在或暂不支持商家售前咨询')
-    }
-    if (input.merchantId !== undefined && input.merchantId !== product.merchantId) {
-      throw badRequest('商品与店铺不匹配')
-    }
-    if (!isCurrentlyPubliclyVisible(product, 'member')) {
-      throw notFound('商品已下架或已归档，无法发起售前咨询')
-    }
-    resolvedMerchantId = product.merchantId
-    initialProductId = product.id
   } else {
-    if (input.productId !== undefined) {
-      throw badRequest('从店铺页发起售前不能携带 productId')
-    }
-    if (!input.merchantId) {
-      throw badRequest('从店铺页发起售前必须提供 merchantId')
-    }
-    const merchantExists = await prisma.merchant.findUnique({
-      where: { id: input.merchantId },
-      select: { id: true },
-    })
-    if (!merchantExists) throw notFound('店铺不存在')
-    resolvedMerchantId = merchantExists.id
+    if (input.productId !== undefined) throw badRequest('从店铺页发起售前不能携带 productId')
+    if (!input.merchantId) throw badRequest('从店铺页发起售前必须提供 merchantId')
   }
 
+  // P2-04: compute idempotency hash purely from caller intent so retrying an already-succeeded
+  // creation replays cleanly even if the product was subsequently unpublished or archived.
   const hash = contentHash({
     op: 'pre_sales_create',
     sourceType: input.sourceType,
-    merchantId: resolvedMerchantId,
-    productId: initialProductId,
+    merchantId: input.merchantId ?? null,
+    productId: input.productId ?? null,
     body: input.body,
     aiDisclosureVersion: disclosureVersion,
   })
 
-  // Fast-path replay check before entering transaction.
+  // Fast-path replay check BEFORE rollout/product visibility lookups (P2-04).
   const preReplay = await prisma.preSalesConversation.findUnique({
     where: { buyerUserId_requestKey: { buyerUserId, requestKey } },
-    select: { conversationNo: true, requestHash: true },
+    select: { conversationNo: true, requestHash: true, sourceType: true, initialProductId: true },
   })
   if (preReplay) {
-    if (preReplay.requestHash !== hash) throw idempotencyReused()
+    if (
+      preReplay.requestHash !== hash
+      || preReplay.sourceType !== input.sourceType
+      || preReplay.initialProductId !== (input.productId ?? null)
+    ) {
+      throw idempotencyReused()
+    }
     return getBuyerConversation(buyerUserId, preReplay.conversationNo)
   }
 
+  let resolvedMerchantIdForP2002: number | null = input.merchantId ?? null
+
   try {
     const conversationNo = await prisma.$transaction(async (tx) => {
-      // Slot 0: buyer creation advisory lock.
+      // Slot 0: buyer creation + buyer-wide rate-limit advisory lock (P2-03).
       await lockPreSalesBuyerCreate(tx, buyerUserId)
 
-      // Authoritative replay check under slot 0 lock (protects cross-period same-key replay).
+      // Authoritative replay check under Slot 0 lock BEFORE rollout & live visibility checks (P2-04).
       const raced = await tx.preSalesConversation.findUnique({
         where: { buyerUserId_requestKey: { buyerUserId, requestKey } },
-        select: { conversationNo: true, requestHash: true },
+        select: { conversationNo: true, requestHash: true, sourceType: true, initialProductId: true },
       })
       if (raced) {
-        if (raced.requestHash !== hash) throw idempotencyReused()
+        if (
+          raced.requestHash !== hash
+          || raced.sourceType !== input.sourceType
+          || raced.initialProductId !== (input.productId ?? null)
+        ) {
+          throw idempotencyReused()
+        }
         return raced.conversationNo
       }
 
@@ -417,36 +467,57 @@ export async function createPreSalesConversation(
       await lockPlatformAiConfigShared(tx)
       const [rolloutMode, sysCfg] = await Promise.all([
         getCsRolloutMode('csPreSalesMode', tx),
-        getSystemConfigValues(['csPreSalesMaxOpenPerBuyer', 'csAiDebounceSec'], tx),
+        getSystemConfigValues(['csPreSalesMaxOpenPerBuyer', 'csAiDebounceSec', 'csPreSalesBuyerRateLimitPerMin'], tx),
       ])
 
-      // Resolve shop owner uid so slot 3 locks [buyerUserId, ownerUserId] in strict ASC order.
-      const shopPointer = await tx.merchant.findUnique({
-        where: { id: resolvedMerchantId },
-        select: { id: true, userId: true },
-      })
-      if (!shopPointer) throw notFound('店铺不存在')
+      // P1-10: fail closed on globally disabled feature BEFORE any product/merchant probing.
+      if (rolloutMode === 'off') {
+        throw new HttpError(409, 'CS_FEATURE_DISABLED', '当前暂未开放售前咨询功能')
+      }
+
+      // P1-10: resolve & validate product visibility FIRST; hidden/archived/inactive/platform -> unified 404.
+      let resolvedMerchantId: number
+      let initialProductId: number | null = null
+      let shopOwnerUserId: number
+
+      if (input.sourceType === 'product') {
+        const product = await tx.product.findUnique({
+          where: { id: input.productId! },
+          select: PRODUCT_VISIBILITY_SELECT,
+        })
+        if (
+          !product
+          || product.merchantId == null
+          || !product.merchant
+          || !isCurrentlyPubliclyVisible(product, 'member')
+        ) {
+          throw notFound('商品不存在或已下架')
+        }
+        if (input.merchantId !== undefined && input.merchantId !== product.merchantId) {
+          throw badRequest('商品与店铺不匹配')
+        }
+        resolvedMerchantId = product.merchantId
+        initialProductId = product.id
+        shopOwnerUserId = product.merchant.userId
+      } else {
+        const shopPointer = await tx.merchant.findUnique({
+          where: { id: input.merchantId! },
+          select: { id: true, userId: true },
+        })
+        if (!shopPointer) throw notFound('店铺不存在')
+        resolvedMerchantId = shopPointer.id
+        shopOwnerUserId = shopPointer.userId
+      }
+      resolvedMerchantIdForP2002 = resolvedMerchantId
 
       // Slot 3: account governance shared locks (buyer & shop owner, deduplicated ASC).
-      await lockAccountGovernanceSharedAsc(tx, [buyerUserId, shopPointer.userId])
-
-      const [buyer, buyerBanned, ownerBanned, buyerStaffRow] = await Promise.all([
-        tx.user.findUnique({ where: { id: buyerUserId }, select: { role: true, emailVerified: true } }),
-        isAccountBanned(buyerUserId, tx),
-        isAccountBanned(shopPointer.userId, tx),
-        tx.merchantStaff.findFirst({
-          where: { merchantId: resolvedMerchantId, userId: buyerUserId, status: 'active' },
-          select: { id: true },
-        }),
-      ])
-      if (!buyer || buyerBanned) throw forbidden('账号已被封禁')
-      if (buyer.emailVerified == null) {
-        throw new HttpError(403, 'EMAIL_VERIFICATION_REQUIRED', '请先完成邮箱验证后再发起售前咨询')
-      }
-      if (buyer.role === 'admin') throw forbidden('平台管理员不能发起售前咨询')
-      if (buyerUserId === shopPointer.userId || buyerStaffRow) {
-        throw forbidden('店主与本店客服不能向自己的店铺发起售前咨询')
-      }
+      await lockAccountGovernanceSharedAsc(tx, [buyerUserId, shopOwnerUserId])
+      const { ownerBanned } = await assertBuyerPreSalesWriteEligibleInTx(tx, {
+        buyerUserId,
+        merchantId: resolvedMerchantId,
+        ownerUserId: shopOwnerUserId,
+        emailRequiredMessage: '请先完成邮箱验证后再发起售前咨询',
+      })
 
       // Slot 4: Merchant row FOR SHARE (serializes against suspend/ban/lifecycle).
       await lockMerchantRowShared(tx, resolvedMerchantId)
@@ -467,7 +538,7 @@ export async function createPreSalesConversation(
         throw new HttpError(409, 'CS_FEATURE_DISABLED', '该店铺暂未开放售前咨询功能')
       }
 
-      // Re-verify product visibility inside transaction after locking merchant.
+      // Re-verify product visibility after locking Merchant row (race with product archive/unpublish).
       if (initialProductId != null) {
         const freshProduct = await tx.product.findUnique({
           where: { id: initialProductId },
@@ -478,7 +549,7 @@ export async function createPreSalesConversation(
           || freshProduct.merchantId !== merchant.id
           || !isCurrentlyPubliclyVisible(freshProduct, 'member')
         ) {
-          throw notFound('商品已下架或已归档，无法发起售前咨询')
+          throw notFound('商品不存在或已下架')
         }
       }
 
@@ -488,12 +559,15 @@ export async function createPreSalesConversation(
         throw conflict('店铺尚未开启售前咨询渠道')
       }
 
-      // Slot 7: active PeriodGroup & Entitlement FOR SHARE + real-time logical check.
-      const dbNow = await readDbClockTimestamp(tx)
-      const activePeriod = await readMerchantActiveServicePeriod(tx, merchant.id, dbNow, { lockShare: true })
+      // Slot 7: active PeriodGroup & Entitlement FOR SHARE + post-lock authoritative clock (P2-02).
+      const activePeriod = await readMerchantActiveServicePeriod(tx, merchant.id, undefined, { lockShare: true })
       if (!activePeriod || !activePeriod.activeEntitlement) {
         throw conflict('店铺当前无有效客服服务期，无法发起新售前咨询')
       }
+      const dbNow = activePeriod.evaluatedAt
+
+      // P2-03: buyer-wide per-minute rate limit serialized under Slot 0 (covers initial message too).
+      await assertBuyerPreSalesRateLimitInTx(tx, buyerUserId, sysCfg.csPreSalesBuyerRateLimitPerMin, dbNow)
 
       // Same-shop same-period-group single open conversation check (backed by partial unique index).
       const existingInGroup = await tx.preSalesConversation.findFirst({
@@ -566,8 +640,9 @@ export async function createPreSalesConversation(
         data: { latestBuyerMessageId: message.id },
       })
 
-      // Slot 8: optional AI task enqueue if full AI predicate & disclosure are satisfied.
+      // Slot 8: optional AI task enqueue if full AI predicate (incl. rolloutMode) & disclosure are satisfied.
       const aiCheck = await checkPreSalesAiEnqueueEligibility(tx, {
+        rolloutMode,
         merchantPilot: merchant.customerServiceAiPilot,
         csConfig,
         remainingReplies: activePeriod.activeEntitlement.remainingReplies,
@@ -605,12 +680,14 @@ export async function createPreSalesConversation(
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
       const target = String((err.meta as { target?: unknown } | undefined)?.target ?? '')
       if (target.includes('requestKey')) throw idempotencyReused()
-      const existing = await prisma.preSalesConversation.findFirst({
-        where: { buyerUserId, merchantId: resolvedMerchantId, status: 'open' },
-        orderBy: { id: 'desc' },
-        select: { conversationNo: true },
-      })
-      if (existing) throw existingPreSalesConflict(existing.conversationNo)
+      if (resolvedMerchantIdForP2002 != null) {
+        const existing = await prisma.preSalesConversation.findFirst({
+          where: { buyerUserId, merchantId: resolvedMerchantIdForP2002, status: 'open' },
+          orderBy: { id: 'desc' },
+          select: { conversationNo: true },
+        })
+        if (existing) throw existingPreSalesConflict(existing.conversationNo)
+      }
       throw conflict('当前已有进行中的售前会话')
     }
     throw err
@@ -619,9 +696,10 @@ export async function createPreSalesConversation(
 
 /**
  * Buyer sends a plain-text pre-sales message.
- * Global lock order: 0.5 (presales-idemp EXCLUSIVE) -> 3 (buyer & owner ASC SHARE) ->
- * 4 (Merchant SHARE) -> 5 (PreSalesConversation EXCLUSIVE) -> 6 (MerchantCsConfig SHARE) ->
- * 7 (PeriodGroup/Entitlement SHARE) -> 8 (CustomerServiceAiTask EXCLUSIVE).
+ * Global lock order: 0 (buyer rate-limit EX) -> 0.5 (presales-idemp EX) ->
+ * 2 (platform config SH) -> 3 (buyer & owner ASC SH) -> 4 (Merchant SH) ->
+ * 5 (PreSalesConversation EX) -> 6 (MerchantCsConfig SH) ->
+ * 7 (PeriodGroup/Entitlement SH) -> 8 (CustomerServiceAiTask EX).
  */
 export async function sendBuyerMessage(
   buyerUserId: number,
@@ -645,6 +723,9 @@ export async function sendBuyerMessage(
 
   try {
     await prisma.$transaction(async (tx) => {
+      // Slot 0: serialize buyer-wide per-minute rate limit across concurrent conversations (P2-03).
+      await lockPreSalesBuyerCreate(tx, buyerUserId)
+
       // Slot 0.5: shared cross-table idempotency mutex with context-product switch.
       await lockPreSalesWriteIdempotency(tx, buyerUserId, requestKey)
 
@@ -655,7 +736,7 @@ export async function sendBuyerMessage(
       })
       if (switchConflict) throw idempotencyReused()
 
-      // Replay / conflict check on PreSalesMessage.
+      // Replay / conflict check on PreSalesMessage (replays never consume rate limit).
       const priorMsg = await tx.preSalesMessage.findFirst({
         where: { authorUserId: buyerUserId, requestKey },
         select: { id: true, conversationId: true, requestHash: true },
@@ -667,17 +748,21 @@ export async function sendBuyerMessage(
         return
       }
 
-      // Slot 3: buyer & owner account governance shared locks ASC.
-      await lockAccountGovernanceSharedAsc(tx, [buyerUserId, pointer.merchant.userId])
-      const [buyer, buyerBanned, ownerBanned] = await Promise.all([
-        tx.user.findUnique({ where: { id: buyerUserId }, select: { emailVerified: true } }),
-        isAccountBanned(buyerUserId, tx),
-        isAccountBanned(pointer.merchant.userId, tx),
+      // Slot 2: platform config shared lock so follow-up AI enqueue honors `csPreSalesMode` (P1-08).
+      await lockPlatformAiConfigShared(tx)
+      const [rolloutMode, sysCfg] = await Promise.all([
+        getCsRolloutMode('csPreSalesMode', tx),
+        getSystemConfigValues(['csPreSalesBuyerRateLimitPerMin', 'csReceptionIdleTimeoutMin', 'csAiDebounceSec'], tx),
       ])
-      if (!buyer || buyerBanned) throw forbidden('账号已被封禁')
-      if (buyer.emailVerified == null) {
-        throw new HttpError(403, 'EMAIL_VERIFICATION_REQUIRED', '请先完成邮箱验证后再发送售前消息')
-      }
+
+      // Slot 3: buyer & owner account governance shared locks ASC + full buyer write eligibility (P1-07).
+      await lockAccountGovernanceSharedAsc(tx, [buyerUserId, pointer.merchant.userId])
+      const { ownerBanned } = await assertBuyerPreSalesWriteEligibleInTx(tx, {
+        buyerUserId,
+        merchantId: pointer.merchantId,
+        ownerUserId: pointer.merchant.userId,
+        emailRequiredMessage: '请先完成邮箱验证后再发送售前消息',
+      })
       if (ownerBanned) {
         throw conflict('该店铺已被封禁，当前售前会话仅支持只读查看')
       }
@@ -699,30 +784,15 @@ export async function sendBuyerMessage(
       // Slot 6: MerchantCsConfig FOR SHARE.
       const csConfig = await readMerchantCsConfig(tx, conv.merchantId, { lockShare: true })
 
-      // Slot 7: PeriodGroup/Entitlement FOR SHARE & real-time logical status.
-      const dbNow = await readDbClockTimestamp(tx)
-      const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, dbNow, { lockShare: true })
+      // Slot 7: PeriodGroup/Entitlement FOR SHARE & post-lock authoritative DB clock (P2-02).
+      const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+      const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
       if (conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
         throw conflict('该售前会话已关闭，无法继续发送消息')
       }
 
-      // Buyer per-minute rate limit.
-      const sysCfg = await getSystemConfigValues(
-        ['csPreSalesBuyerRateLimitPerMin', 'csReceptionIdleTimeoutMin', 'csAiDebounceSec'],
-        tx,
-      )
-      const oneMinAgo = new Date(dbNow.getTime() - 60_000)
-      const recentCount = await tx.preSalesMessage.count({
-        where: {
-          authorUserId: buyerUserId,
-          authorRole: 'buyer',
-          kind: 'message',
-          createdAt: { gte: oneMinAgo },
-        },
-      })
-      if (recentCount >= sysCfg.csPreSalesBuyerRateLimitPerMin) {
-        throw tooManyRequests('发送过于频繁，请稍后再试', 60)
-      }
+      // P2-03: buyer-wide per-minute rate limit serialized under Slot 0.
+      await assertBuyerPreSalesRateLimitInTx(tx, buyerUserId, sysCfg.csPreSalesBuyerRateLimitPerMin, dbNow)
 
       const message = await tx.preSalesMessage.create({
         data: {
@@ -763,7 +833,7 @@ export async function sendBuyerMessage(
         },
       })
 
-      // Slot 8: AI task scheduling or invalidation per §3.2 reception table.
+      // Slot 8: AI task scheduling or invalidation per §3.2 reception table & rollout mode (P1-08).
       const isLogicallyOpenAndActiveShop = conv.status === 'open'
         && logicalPeriod.logicalStatus === 'active'
         && Boolean(logicalPeriod.activeEntitlement)
@@ -773,6 +843,7 @@ export async function sendBuyerMessage(
         await supersedeActiveTasksInTx(tx, 'pre_sales', conv.id, 'superseded_by_grace_or_suspended', dbNow)
       } else if (conv.receptionStatus === 'unclaimed' || conv.receptionStatus === 'ai_replied') {
         const aiCheck = await checkPreSalesAiEnqueueEligibility(tx, {
+          rolloutMode,
           merchantPilot: merchant.customerServiceAiPilot,
           csConfig,
           remainingReplies: logicalPeriod.activeEntitlement!.remainingReplies,
@@ -853,17 +924,14 @@ export async function switchContextProduct(
       await lockPlatformAiConfigShared(tx)
       const rolloutMode = await getCsRolloutMode('csPreSalesMode', tx)
 
-      // Slot 3: buyer & owner account governance shared locks ASC.
+      // Slot 3: buyer & owner account governance shared locks ASC + full buyer write eligibility (P1-07).
       await lockAccountGovernanceSharedAsc(tx, [buyerUserId, pointer.merchant.userId])
-      const [buyer, buyerBanned, ownerBanned] = await Promise.all([
-        tx.user.findUnique({ where: { id: buyerUserId }, select: { emailVerified: true } }),
-        isAccountBanned(buyerUserId, tx),
-        isAccountBanned(pointer.merchant.userId, tx),
-      ])
-      if (!buyer || buyerBanned) throw forbidden('账号已被封禁')
-      if (buyer.emailVerified == null) {
-        throw new HttpError(403, 'EMAIL_VERIFICATION_REQUIRED', '请先完成邮箱验证后再切换咨询商品')
-      }
+      const { ownerBanned } = await assertBuyerPreSalesWriteEligibleInTx(tx, {
+        buyerUserId,
+        merchantId: pointer.merchantId,
+        ownerUserId: pointer.merchant.userId,
+        emailRequiredMessage: '请先完成邮箱验证后再切换咨询商品',
+      })
       if (ownerBanned) {
         throw conflict('该店铺已被封禁，无法切换咨询商品')
       }
@@ -907,9 +975,9 @@ export async function switchContextProduct(
       // Slot 6: MerchantCsConfig FOR SHARE.
       const csConfig = await readMerchantCsConfig(tx, conv.merchantId, { lockShare: true })
 
-      // Slot 7: PeriodGroup/Entitlement FOR SHARE & logical open check.
-      const dbNow = await readDbClockTimestamp(tx)
-      const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, dbNow, { lockShare: true })
+      // Slot 7: PeriodGroup/Entitlement FOR SHARE & post-lock authoritative DB clock (P2-02).
+      const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+      const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
 
       if (
         conv.status !== 'open'
@@ -1022,17 +1090,14 @@ export async function handoffPreSalesToHuman(buyerUserId: number, conversationNo
   if (!pointer) throw notFound('售前会话不存在')
 
   const handoffApplied = await prisma.$transaction(async (tx) => {
-    // Slot 3: buyer & owner account governance shared locks ASC.
+    // Slot 3: buyer & owner account governance shared locks ASC + full buyer write eligibility (P1-07).
     await lockAccountGovernanceSharedAsc(tx, [buyerUserId, pointer.merchant.userId])
-    const [buyer, buyerBanned, ownerBanned] = await Promise.all([
-      tx.user.findUnique({ where: { id: buyerUserId }, select: { emailVerified: true } }),
-      isAccountBanned(buyerUserId, tx),
-      isAccountBanned(pointer.merchant.userId, tx),
-    ])
-    if (!buyer || buyerBanned) throw forbidden('账号已被封禁')
-    if (buyer.emailVerified == null) {
-      throw new HttpError(403, 'EMAIL_VERIFICATION_REQUIRED', '请先完成邮箱验证后再操作')
-    }
+    const { ownerBanned } = await assertBuyerPreSalesWriteEligibleInTx(tx, {
+      buyerUserId,
+      merchantId: pointer.merchantId,
+      ownerUserId: pointer.merchant.userId,
+      emailRequiredMessage: '请先完成邮箱验证后再操作',
+    })
     if (ownerBanned) {
       throw conflict('该店铺已被封禁，无法转人工客服')
     }
@@ -1047,9 +1112,9 @@ export async function handoffPreSalesToHuman(buyerUserId: number, conversationNo
     })
     if (!conv) throw notFound('售前会话不存在')
 
-    // Slot 7: verify conversation is not logically closed.
-    const dbNow = await readDbClockTimestamp(tx)
-    const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, dbNow, { lockShare: true })
+    // Slot 7: verify conversation is not logically closed using post-lock DB clock (P2-02).
+    const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+    const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
     if (conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
       throw conflict('该售前会话已关闭，无法转人工')
     }
@@ -1096,19 +1161,29 @@ export async function handoffPreSalesToHuman(buyerUserId: number, conversationNo
 export async function closePreSalesByBuyer(buyerUserId: number, conversationNo: string) {
   const pointer = await prisma.preSalesConversation.findFirst({
     where: { conversationNo, buyerUserId },
-    select: { id: true, merchantId: true },
+    select: { id: true, merchantId: true, merchant: { select: { userId: true } } },
   })
   if (!pointer) throw notFound('售前会话不存在')
 
   await prisma.$transaction(async (tx) => {
+    await lockAccountGovernanceSharedAsc(tx, [buyerUserId, pointer.merchant.userId])
+    if (await isAccountBanned(buyerUserId, tx)) throw forbidden('账号已被封禁')
+    await lockMerchantRowShared(tx, pointer.merchantId)
     await lockPreSalesConversationForUpdate(tx, pointer.id)
+
     const conv = await tx.preSalesConversation.findFirst({
       where: { id: pointer.id, buyerUserId },
     })
     if (!conv) throw notFound('售前会话不存在')
     if (conv.status === 'closed') return
 
-    const dbNow = await readDbClockTimestamp(tx)
+    // P2-02: reject manual buyer close once the 7-day grace window has logically ended so `service_grace_ended` is never overwritten.
+    const logicalPeriod = await readPeriodGroupLogicalState(tx, conv.servicePeriodGroupId, undefined, { lockShare: true })
+    const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
+    if (!logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
+      throw conflict('该售前会话已因服务期收尾结束关闭')
+    }
+
     await tx.preSalesConversation.update({
       where: { id: conv.id },
       data: {

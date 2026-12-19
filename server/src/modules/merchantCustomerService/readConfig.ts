@@ -41,7 +41,6 @@ export async function readMerchantCsConfig(
       aiGraceDelaySec: true,
       activeKnowledgeVersionId: true,
       authEpoch: true,
-      serviceHoursText: true,
       activeKnowledgeVersion: {
         select: {
           versionNo: true,
@@ -76,7 +75,8 @@ export async function readMerchantCsConfig(
     activeKnowledgeVersionId: row.activeKnowledgeVersionId,
     activeKnowledgeVersionNo: row.activeKnowledgeVersion?.versionNo ?? null,
     authEpoch: row.authEpoch,
-    serviceHoursText: row.activeKnowledgeVersion?.serviceHoursTextSnapshot ?? row.serviceHoursText ?? null,
+    // P1-06: public read model MUST ONLY expose the published knowledge snapshot, never unpublished draft `serviceHoursText`.
+    serviceHoursText: row.activeKnowledgeVersion?.serviceHoursTextSnapshot ?? null,
   }
 }
 
@@ -93,12 +93,12 @@ export async function readMerchantCsServiceHoursBatch(
     where: { merchantId: { in: ids } },
     select: {
       merchantId: true,
-      serviceHoursText: true,
       activeKnowledgeVersion: { select: { serviceHoursTextSnapshot: true } },
     },
   })
   for (const row of rows) {
-    result.set(row.merchantId, row.activeKnowledgeVersion?.serviceHoursTextSnapshot ?? row.serviceHoursText ?? null)
+    // P1-06: strictly published snapshot only; null when unpublished or explicitly cleared.
+    result.set(row.merchantId, row.activeKnowledgeVersion?.serviceHoursTextSnapshot ?? null)
   }
   return result
 }
