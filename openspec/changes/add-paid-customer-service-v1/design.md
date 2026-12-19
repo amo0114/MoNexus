@@ -94,16 +94,23 @@
 
 #### 2.2 配置与知识版本域（`merchantCustomerService`）
 
-- **`MerchantCsConfig`**（`merchantId` PK）：`preSalesEnabled`、`preSalesAiEnabled`、`afterSalesAiEnabled`、`aiPaused`、`aiGraceDelaySec`、`activeKnowledgeVersionId?`、单调递增 **`authEpoch Int @default(1)`**；四项草稿字段 + `draftFaqItems` (JsonB，每条含 `itemKey`、问题、`approvedAnswer` 预批准标准答复、`productId?` 及可选结构化 `assertions`（主体/极性/数值限定）)、`draftHash`、`draftUpdatedAt`、`updatedByUserId`。
-- **`MerchantCsKnowledgeVersion`**（不可变）：`id`, `merchantId`, `versionNo`, `snapshotHash`, 四项快照 + `faqItemsSnapshot`（含不可变 `itemId`、`productId?`、`approvedAnswer`、`assertions`）, `publishedByUserId`, `publishedAt`, `previewPassId`, `legalConsentVersion`。`@@unique([merchantId, versionNo])`。
+- **`MerchantCsConfig`**（`merchantId` PK）：`preSalesEnabled`、`preSalesAiEnabled`、`afterSalesAiEnabled`、`aiPaused`、`aiGraceDelaySec`、`activeKnowledgeVersionId?`、单调递增 **`authEpoch Int @default(1)`**；四项草稿字段（第 ① 项含选填纯文本营业时间说明 `serviceHoursText String?`，不做实时在线心跳）+ `draftFaqItems` (JsonB，每条含 `itemKey`、问题、`approvedAnswer` 预批准标准答复、`productId?` 及可选结构化 `assertions`（主体/极性/数值限定）)、`draftHash`、`draftUpdatedAt`、`updatedByUserId`。
+- **`MerchantCsKnowledgeVersion`**（不可变）：`id`, `merchantId`, `versionNo`, `snapshotHash`, 四项快照（含 `serviceHoursTextSnapshot?`）+ `faqItemsSnapshot`（含不可变 `itemId`、`productId?`、`approvedAnswer`、`assertions`）, `publishedByUserId`, `publishedAt`, `previewPassId`, `legalConsentVersion`。`@@unique([merchantId, versionNo])`。
 - **`MerchantCsPreviewPass`**（零未发布正文）：`id`, `merchantId`, `draftHash`, `promptVersion`, `validatorVersion`, `previewSuiteVersion`, `caseResults`（仅 3 类结论码与时间戳）, `allPassed`, `confirmedByUserId?`, `confirmedAt?`, `createdAt`。
 
 #### 2.3 售前会话域（`preSales`）与售后扩展（`support` + `orderConversations`）
 
-- **`PreSalesConversation`**：`id`, `conversationNo` (`MNPS`), `merchantId`, `buyerUserId`, `servicePeriodGroupId`, `sourceType` (`shop | product`), `sourceProductId?`, `status` (`open | grace | closed`), `closeReason?`, `closedAt?`, `graceCloseAt?`, `receptionStatus` (`unclaimed | ai_replied | waiting_human | human_active`), `claimedByUserId?`, `claimedAt?`, `claimExpiresAt?`, `latestBuyerMessageId?`, `buyerMessageEpoch`, `clarifyCountTotal`, `clarifyConsecutive`, `lastActivityAt`, `requestKey`, `requestHash` (`Char(64)`), `version`, `createdAt`, `updatedAt`。
+- **`PreSalesConversation`**：`id`, `conversationNo` (`MNPS`), `merchantId`, `buyerUserId`, `servicePeriodGroupId`, `sourceType` (`shop | product`), `initialProductId?`（建单时不可变冻结初始商品来源，永不覆盖）, `sourceProductId?`（当前有效咨询商品，随切换卡更新）, `status` (`open | grace | closed`), `closeReason?`, `closedAt?`, `graceCloseAt?`, `receptionStatus` (`unclaimed | ai_replied | waiting_human | human_active`), `claimedByUserId?`, `claimedAt?`, `claimExpiresAt?`, `latestBuyerMessageId?`, `buyerMessageEpoch`, `clarifyCountTotal`, `clarifyConsecutive`, `lastActivityAt`, `requestKey`, `requestHash` (`Char(64)`), `version`, `createdAt`, `updatedAt`。
   - 关键唯一约束：`@@unique([buyerUserId, requestKey])`（同买家跨服务段建单防重兜底）；部分唯一索引 `PreSalesConversation_one_open_per_buyer_merchant_group`: `UNIQUE ("buyerUserId", "merchantId", "servicePeriodGroupId") WHERE status = 'open'`。
-- **`PreSalesMessage`**：`id`, `conversationId`, `authorUserId?`, `authorRole`, `senderType` (`human | ai | system`), `kind`, `body`, `eventCode?`, **`aiDisclosureVersion String?`**, `aiTaskId?` (**UNIQUE**), `knowledgeVersionId?`, `citedKnowledgeItemIds`, `aiGenerationId?`, `requestKey?`, `requestHash?` (`Char(64)`), `createdAt`。
-  - 关键唯一约束：部分唯一索引 `PreSalesMessage_author_request_key`（`UNIQUE ("authorUserId", "requestKey") WHERE "authorUserId" IS NOT NULL AND "requestKey" IS NOT NULL`）+ `aiTaskId` UNIQUE。
+- **`PreSalesMessage`**：`id`, `conversationId`, `authorUserId?`, `authorRole` (`buyer | merchant | system`), `senderType` (`human | ai | system`), `kind` (`message | event | product_card`), `body`, `eventCode?`, `contextProductIdSnapshot?`（服务端派生并写入每条 `kind='message'` 与 `kind='product_card'` 行，不可变保存写入当下有效 `sourceProductId`；店铺通用为 `NULL`）, **`aiDisclosureVersion String?`**, `aiTaskId?` (**UNIQUE**), `knowledgeVersionId?`, `citedKnowledgeItemIds`, `aiGenerationId?`, `requestKey?`, `requestHash?` (`Char(64)`), `createdAt`（V1 售前固定纯文本，入口拒绝一切图片/文件附件上传）。
+  - 关键唯一约束与**四分支互斥枚举 CHECK**：部分唯一索引 `PreSalesMessage_author_request_key`（`UNIQUE ("authorUserId", "requestKey") WHERE "authorUserId" IS NOT NULL AND "requestKey" IS NOT NULL`）+ `aiTaskId` UNIQUE；单条四分支互斥 CHECK 保证每行严格命中其一：① 系统事件 `kind='event' AND senderType='system' AND authorRole='system' AND authorUserId IS NULL AND aiTaskId IS NULL`；② 普通人工消息 `kind='message' AND senderType='human' AND authorRole IN ('buyer','merchant') AND authorUserId IS NOT NULL AND aiTaskId IS NULL`；③ 商品上下文切换卡 `kind='product_card' AND senderType='human' AND authorRole='buyer' AND authorUserId IS NOT NULL AND aiTaskId IS NULL AND contextProductIdSnapshot IS NOT NULL`；④ AI 公开回复 `kind='message' AND senderType='ai' AND authorRole='merchant' AND authorUserId IS NULL AND aiTaskId IS NOT NULL`（四分支两两互不相交，合法 `product_card` 可正常插入，所有非法组合均被 DB 拒绝）。
+- **`PreSalesContextSwitchReceipt`**（商品上下文切换独立幂等回执，覆盖实际切换与同商品无操作两类成功结果）：`id`, `buyerUserId`, `conversationId`, `requestKey`, `requestHash` (`Char(64)`), `outcome` (`switched | unchanged`), `messageId?`（`switched` 时非空、`unchanged` 时为空）, `createdAt`；约束 `@@unique([buyerUserId, requestKey])` 与 CHECK `(outcome = 'switched' AND "messageId" IS NOT NULL) OR (outcome = 'unchanged' AND "messageId" IS NULL)`。
+- **`ConversationReadState`**（参与者级会话阅读游标，支持多端单调前进与跨成员未读隔离）：
+  - `id`, `principalUserId`, `participantRole` (`buyer | merchant | admin`), `conversationType` (`pre_sales | support`), `conversationId`, `lastReadMessageId` (`Int @default(0)`), `lastReadAt` (`Timestamptz(3)`), `updatedAt`。
+  - 约束与索引：`@@unique([principalUserId, participantRole, conversationType, conversationId])`；索引 `[principalUserId, participantRole, conversationType]`、`[conversationType, conversationId]`；CHECK：`participantRole IN ('buyer','merchant','admin')`、`conversationType IN ('pre_sales','support')`、`lastReadMessageId >= 0`。
+  - 写入与分通道未读口径：标记已读接口（`POST /api/pre-sales/:conversationNo/read`、`POST /api/support/tickets/:ticketNo/read`、`POST /api/merchant-support/pre-sales/:conversationNo/read`、`POST /api/merchant-support/tickets/:ticketNo/read`、`POST /api/admin/support-tickets/:ticketNo/read`——须在 `adminAuthorization/routesPolicy.ts:104` 通用写匹配前增加精确例外映射为 `support.read`）先核验实时所有权/在职成员/管理员权限（非本人/跨店 404，商家侧排除 `buyerUserId=member.userId`），将入参 `lastReadMessageId` 钳位至本会话该角色可见最大消息 ID 后执行原子 `INSERT ... ON CONFLICT DO UPDATE SET "lastReadMessageId" = GREATEST(..., EXCLUDED."lastReadMessageId")`。未读统计严守 `AG-01`（按会话 ID 集合的 `groupBy` / 参数化 `GROUP BY`，禁用过滤 `_count`），仅计 `kind='message'` 且 `id > COALESCE(lastReadMessageId, 0)`，并按表持久化字段分别定义：
+    - **售前（`PreSalesMessage`，无 `visibility` 列，持久化 `authorRole ∈ {'buyer','merchant','system'}`）**：买家计 `authorRole='merchant'`（含真人与 AI 回复）；商家成员计 `authorRole='buyer'`。
+    - **售后与平台工单（`SupportTicketMessage`，含 `visibility`，持久化 `authorRole ∈ {'user','merchant','admin','system'}`）**：发起人/买家（含 `requesterRole='merchant'` 提交平台工单）计 `visibility='public' AND authorRole <> 'system' AND authorUserId IS DISTINCT FROM principalUserId`（排除本人含商家发起人消息，保留 `authorUserId=NULL` 的 AI 公开回复，严格排除全部内部备注）；商家成员（仅 `channel='merchant'` 且排除 `requesterUserId=principalUserId`）计 `(visibility='public' AND authorRole IN ('user','admin')) OR (visibility='merchant_internal' AND authorUserId IS DISTINCT FROM principalUserId)`（用真实持久化角色 `'admin'` 捕获平台介入公开回复，绝不泄露平台 `internal` 备注）；管理员（仅授权可见工单）计 `authorRole IN ('user','merchant')`。提供全站汇总 `GET /api/support/unread-summary` 与商家汇总 `GET /api/merchant-support/unread-summary`。
 - **`SupportTicket` 新增列**：`receptionStatus`、`claimedByUserId?`、`claimedAt?`、`claimExpiresAt?`、`latestBuyerMessageId?`、`buyerMessageEpoch`、`clarifyCountTotal`、`clarifyConsecutive`；索引 `[channel, receptionStatus, claimExpiresAt]`。
 - **`SupportTicketMessage` 新增列与两步兼容迁移**：新增 `senderType`、`aiDisclosureVersion String?`、`aiTaskId Int? @unique`、`knowledgeVersionId?`、`citedKnowledgeItemIds`、`aiGenerationId?`。
   - 迁移 A（新增列 + 轻 `BEFORE INSERT` 纠正触发器保护滚动部署窗口）+ 同步全仓改造 `support/core.ts`、`orderConversations/events.ts` 及所有系统事件写入口显式传 `senderType='system'`；
@@ -111,7 +118,7 @@
 
 #### 2.4 AI 任务、系统元数据与多副本熔断表
 
-- **`CustomerServiceAiTask`**：`id`, `channel`, `conversationId`, `merchantId`, `triggerMessageId`, `buyerMessageEpoch`, `entitlementId`, `knowledgeVersionIdSnapshot`, `configAuthEpochSnapshot`, `runtimeConfigVersionSnapshot`, `orderId?`, `orderStateDigest?`（`Char(64)`，精确覆盖 `Order` 9 个真实决策列：`status, cancelRequestedAt, resolutionReason, disputeRespondBy, remedyProposedAt, remedyRespondBy, disputeEscalatedAt, acceptanceBy, confirmedAt` + `latestOrderStatusEventId`）, `orderLatestEventIdSnapshot?`, `status` (`pending | leased | published | handoff | superseded | discarded_stale | failed_terminal`), `scheduledRunAt`, `leaseToken?`, `leaseUntil?`, `attemptCount`, `maxAttempts` (`@default(2)`), `lastOutcomeCode?`, `aiGenerationId?`, `createdAt`, `updatedAt`, `completedAt?`。
+- **`CustomerServiceAiTask`**：`id`, `channel`, `conversationId`, `merchantId`, `triggerMessageId`, `buyerMessageEpoch`, `entitlementId`, `knowledgeVersionIdSnapshot`, `configAuthEpochSnapshot`, `runtimeConfigVersionSnapshot`, `sourceProductIdSnapshot?`（售前快照当前 `PreSalesConversation.sourceProductId`，检查点 ② 与 ③ 按 `IS NOT DISTINCT FROM` 复核防同店切换商品泄露）, `orderId?`, `orderStateDigest?`（`Char(64)`，精确覆盖 `Order` 9 个真实决策列：`status, cancelRequestedAt, resolutionReason, disputeRespondBy, remedyProposedAt, remedyRespondBy, disputeEscalatedAt, acceptanceBy, confirmedAt` + `latestOrderStatusEventId`）, `orderLatestEventIdSnapshot?`, `status` (`pending | leased | published | handoff | superseded | discarded_stale | failed_terminal`), `scheduledRunAt`, `leaseToken?`, `leaseUntil?`, `attemptCount`, `maxAttempts` (`@default(2)`), `lastOutcomeCode?`, `aiGenerationId?`, `createdAt`, `updatedAt`, `completedAt?`。
   - `@@unique([channel, conversationId, triggerMessageId])`；部分唯一索引 `UNIQUE ("channel", "conversationId") WHERE status IN ('pending', 'leased')`。
 - **`AiRuntimeConfig` 扩展**：`customerServiceAiEnabled`、`customerServiceAiReasoningMode`、`customerServiceAiAudience`（`pilot | all`，配 `Merchant.customerServiceAiPilot`）。
 - **`AiGeneration` 扩展**：新增可空 `merchantId Int?`（索引 `[merchantId, feature, createdAt]`），扩展 `feature` / `targetType` / `actorRole`（+ `system`）CHECK，零正文列（`AI-R20`）。
@@ -156,6 +163,9 @@
 | AI 发布免扣 `clarify` | `unclaimed \| ai_replied` | `ai_replied` | `null / null` | `null` | **`+1`**（且 `total+1`） | 任务置 `published`；不扣有效额度 |
 | AI 转人工 / 核验拒 / 熔断 / 回收 | `unclaimed \| ai_replied`（且代次最新） | `waiting_human` | `null / null` | `null` | 保持 | 任务置 `handoff`/`failed_terminal`，通知商家 |
 | 真人主动释放 / 客服离职移除 | `human_active` | `waiting_human` | `null / null` | `null` | 保持 | 活跃任务置 `superseded`（若有），通知其他成员，**不触发 AI** |
+| 买家点击「一键转人工」 | `unclaimed \| ai_replied` | `waiting_human` | `null / null` | `null` | 保持 | 全部活跃 AI 任务立即 `superseded`（零扣额度），写 `buyer_requested_human` 事件并通知商家，**后续追问永不恢复 AI**（不改工单状态与 24h 介入计时） |
+| 买家点击「一键转人工」（幂等保护） | `human_active \| waiting_human` | 保持原态（**绝不踢掉已认领真人**） | 保持 | 保持 | 保持 | 幂等返回，零重复事件/通知（若有残留活跃 AI 任务置 `superseded`） |
+| 买家确认「发送此商品」切换售前上下文 | 逻辑 `open` | 保持 | 保持 | 保持 | 保持 | 更新 `sourceProductId`、`buyerMessageEpoch+1`、写 `product_card` 消息，旧商品活跃 AI 任务立即 `superseded`，**不自动入队新 AI** |
 | 认领失联扫描命中 | `human_active` 且 `claimExpiresAt IS NOT NULL AND claimExpiresAt <= dbNow` | `waiting_human` | `null / null` | `null` | 保持 | 通知本店其他成员，**不触发 AI** |
 | 无回复直接 `resolve` / 关闭 / 升级 / `resolved` 重开 | 对应合法态 | 重开→`waiting_human`；关/解保持或清认领 | 关/解清认领 | `null` | `0` | 全部活跃 AI 任务立即置 `superseded`，**不触发 AI** |
 
@@ -163,6 +173,7 @@
 
 ```text
 0. Buyer PreSales Creation Advisory ('presales-buyer:' || buyerUserId)
+0.5 Buyer PreSales Write Idempotency Advisory ('presales-idemp:' || buyerUserId || ':' || requestKey)
 1. Order (FOR SHARE / FOR UPDATE)
 2. AiRuntimeConfig Platform Lock: pg_advisory_xact_lock[_shared](20261008, 1)
 3. Account Governance Lock: pg_advisory_xact_lock[_shared](20260727, uid)  -- 对去重用户集合按 uid ASC
@@ -184,6 +195,10 @@
 - 购买/试用/续费：`2 (SHARE，重读平台配置与三态模式) → 3 (SHARE，店主 uid，获锁后重读店主封禁状态) → 4 (SHARE，重验店铺 active 与店主归属) → 6 (cs-billing) → 7 (id ASC) → 7.5 (PointAccount)` ✅
 - 退款/停服补偿（共同锁序）：`6 (cs-billing → PurchaseOrder EXCLUSIVE) → 7 (id ASC) → 7.5 (仅正退款)` ✅
 - 买家新建售前：`0 → 2 (SHARE，重读三态模式) → 3 (SHARE，买家与店主 uid 去重升序，获锁后重读双方封禁状态) → 4 (SHARE，重验店铺 active 与店主归属) → 6 (MerchantCsConfig SHARE) → 7 (PeriodGroup/Entitlement SHARE)` ✅
+- 买家发送售前普通消息：`0.5 (presales-idemp EXCLUSIVE，单键先取防跨表幂等并发) → 3 (SHARE，买家与店主 uid 去重升序，重读封禁态) → 4 (SHARE) → 5 (PreSalesConversation EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (PeriodGroup/Entitlement SHARE) → 8 (CustomerServiceAiTask EXCLUSIVE)` ✅
+- 买家切换同店售前商品（`context-product`）：`0.5 (presales-idemp EXCLUSIVE，与普通售前发言共用同键互斥) → 2 (SHARE，重读三态模式) → 3 (SHARE，买家与店主 uid 去重升序，获锁后重读双方封禁状态) → 4 (SHARE，重验店铺 active 与店主归属) → 5 (PreSalesConversation EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (PeriodGroup/Entitlement SHARE，校验逻辑仍为 open) → 8 (CustomerServiceAiTask EXCLUSIVE)` ✅
+- 买家一键转人工（售前）：`3 (SHARE，买家与店主 uid 去重升序，重读封禁态) → 4 (SHARE，容忍店铺 suspended 存量人工收尾，仅店主封禁 409) → 5 (PreSalesConversation EXCLUSIVE) → 7 (PeriodGroup/Entitlement SHARE，校验未逻辑关闭) → 8 (CustomerServiceAiTask EXCLUSIVE)` ✅
+- 买家一键转人工（售后）：`5 (SupportTicket EXCLUSIVE) → 8 (CustomerServiceAiTask EXCLUSIVE)` ✅
 - 售后 AI 发布（检查点 ③）：`1 (SHARE) → 2 (SHARE) → 3 (SHARE, uid ASC) → 4 (SHARE) → 5 (EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (EXCLUSIVE) → 8 (EXCLUSIVE)` ✅
 - 售前 AI 发布（检查点 ③）：`2 (SHARE) → 3 (SHARE, uid ASC) → 4 (SHARE) → 5 (EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (EXCLUSIVE) → 8 (EXCLUSIVE)` ✅
 - 正常 Worker 认领（短事务）：仅 `8 (FOR UPDATE SKIP LOCKED)`，提交后事务外调 LLM ✅
@@ -200,9 +215,13 @@
    - 正常 Worker 写回 CAS：`WHERE id = $id AND status = 'leased' AND "leaseToken" = $token AND "leaseUntil" > clock_timestamp()`（超租旧 worker 永远无法写回）。
    - 专用回收器 `cs-ai-task-reaper`（`defineLeasedCron`，每分钟）：扫描 `status = 'leased' AND "leaseUntil" <= clock_timestamp() AND "attemptCount" >= "maxAttempts"`，按 `会话(5) → 任务(8)` 锁序执行独立过期回收 CAS：`WHERE id = $id AND status = 'leased' AND "leaseToken" = $expectedLeaseToken AND "leaseUntil" <= clock_timestamp() AND "attemptCount" >= "maxAttempts"`，置 `status = 'failed_terminal'` 释放唯一活跃任务槽位；仅当 `task.buyerMessageEpoch === conv.buyerMessageEpoch` 且会话处于正向允许态时置 `waiting_human` 并通知商家。
 
+3. **售前商品上下文切换（`POST /api/pre-sales/:conversationNo/context-product`）完整幂等与重放顺序**：
+   - `requestHash = sha256(canonicalJson({ op: 'pre_sales_context_product', conversationId, productId }))`（绑定操作类型、会话 ID 与目标商品，与普通售前发言 `op: 'pre_sales_message'` 摘要严格隔离）。
+   - 事务内按 `0.5→2→3→4→5→6→7→8` 获锁（槽位 `0.5` 与买家发送售前普通消息共用 `pg_advisory_xact_lock(hashtextextended('presales-idemp:' || buyerUserId || ':' || requestKey, 0))` 排他锁直至事务提交，彻底消除跨 `PreSalesContextSwitchReceipt` 与 `PreSalesMessage` 两表的并发幂等竞争）并完成买家所有权（`404`）、无条件验邮与封禁校验后，**优先按 `(buyerUserId, requestKey)` 查询 `PreSalesContextSwitchReceipt` 并交叉核查 `PreSalesMessage`（唯一索引 `P2002` 仍作为兜底防线）**：① 命中 `PreSalesContextSwitchReceipt` 且 `requestHash === hash` 时直接重放既有结果（无论 `switched` 还是 `unchanged`，**绝不重复写卡、绝不把后续已切换的新商品 `C` 覆盖回 `B`、绝不递增 `buyerMessageEpoch`、绝不失效新商品在途 AI 任务**）；② 命中回执但 `requestHash !== hash`（含不同 `productId`、跨会话）或命中 `PreSalesMessage`（与普通发言复用同键）返 `409 IDEMPOTENCY_KEY_REUSED`（普通售前发言同样在槽位 `0.5` 锁内交叉检查 `PreSalesContextSwitchReceipt` 阻断跨操作复用）；③ 未命中时再校验逻辑 `open` 并复用 `lib/productCatalog/visibility.ts` 实时校验目标商品 `status='active' AND archivedAt IS NULL AND merchantId = conversation.merchantId`（跨店或不存在返 `404`，未归档但已下架或已归档返 `409`）；若 `sourceProductId === productId` 持久化 `PreSalesContextSwitchReceipt(outcome='unchanged', messageId=null)` 后返回当前会话快照（不写卡、不改代次、不失效任务），否则更新 `sourceProductId`、`buyerMessageEpoch += 1`、写 `product_card` 消息、写 `PreSalesContextSwitchReceipt(outcome='switched', messageId)` 并立使旧商品活跃 AI 任务 `superseded`。
+
 ### 4. AI-safe Projection、出站敏感阻断、极性/事实核验与预算时钟对齐
 
-- **严格分级与告知边界**：`facts`（仅枚举/系统字段）、`declared`（商品作用域过滤后的已发布声明）、`untrusted`（`Product.name`/`Offer.name`/店铺资料/近期公开消息）。Projection 仅纳入 `aiDisclosureVersion` 匹配有效 `privacy` v1.2 且 `createdAt >= aiDisclosureEffectiveAt` 的公开消息；售前建会话/发消息与既有售后两条路径（`SupportNewPage.tsx → createConversation` 建会话首条消息 + `SupportTicketPage.tsx → replyAsRequester` 详情追加消息）均须展示告知并上报 `aiDisclosureVersion`；老会话历史消息或旧客户端未带告知确认的消息不外发（触发消息无告知确认直走人工）。
+- **严格分级与告知边界**：`facts`（仅枚举/系统字段）、`declared`（商品作用域过滤后的已发布声明）、`untrusted`（`Product.name`/`Offer.name`/店铺资料/近期公开消息）。Projection 仅纳入 `aiDisclosureVersion` 匹配有效 `privacy` v1.2 且 `createdAt >= aiDisclosureEffectiveAt` 的公开消息；售前历史消息进一步按 `kind='message' AND contextProductIdSnapshot IS NOT DISTINCT FROM currentSourceProductId` 隔离，切换前旧商品对话绝不进入新商品上下文（`product_card` 亦不作为自由文本入模型）；售前建会话/发消息与既有售后两条路径（`SupportNewPage.tsx → createConversation` 建会话首条消息 + `SupportTicketPage.tsx → replyAsRequester` 详情追加消息）均须展示告知并上报 `aiDisclosureVersion`；老会话历史消息或旧客户端未带告知确认的消息不外发（触发消息无告知确认直走人工）。
 - **「先扫描原文本 → 再截断 → 再复核最终载荷」**：① 先对**完整未截断**的触发消息、候选历史消息、商品/店铺资料与草稿/知识原文跑敏感扫描（通用高危模式 + 售后内存精确比对本订单真实 `DeliveryRecord`、`purchaseFormAnswers`、买家邮箱）；命中即阻断转 `waiting_human` 不调 provider；② 扫描通过后再截断；③ 对最终 `AiSafe` 载荷二次哨兵/敏感模式复核。诚实声明任意自由文本未知格式漏检风险不可凭规则数学归零，叠加隐私政策与前端防粘贴警示。
 - **结构化校验 + 极性/主体事实一致性核验**：
   - `action='reply'`：`replyText` 非空 1–800 字、`citedKnowledgeItemIds` 非空且均属 `productId IS NULL OR productId=currentProductId`、`handoffReason=null`；
@@ -211,6 +230,15 @@
   - **极性一致性与主体-数值配对校验**：除拦截退款/改价/改单承诺与 HTML/外链外，对候选回复中的肯定/否定限定（如“支持/不支持海外/某平台”）与数值/时长/金额声明对照所引用知识条目的主体、极性与数值配对校验；命中否定反转或跨项数值错配即拒绝（或按条目回退店主预批准标准片段），零扣额度转 `handoff`。
 - **三检查点完整渠道谓词**：售前须 `preSalesEnabled && preSalesAiEnabled && !aiPaused`（且 `csPreSalesMode` 覆盖该店）；售后须 `afterSalesAiEnabled && !aiPaused`。
 - **`runSystemAiTask` 锁内单次 `clock_timestamp()` 对齐（根治 P2-R2-01）**：先取 `平台预算锁(20261219, 1) → 店铺预算锁(20261220, merchantId)`，**获锁后读取单次 `dbNow = SELECT clock_timestamp()`**，以同一个 `dbNow` 计算上海日界 `businessDayStartUtc(businessDateString(dbNow))` 统计 `AiGeneration`（含遗留 `pending` 行）并**显式写入新行 `createdAt = dbNow`**，杜绝跨 23:59:59 → 00:00:01 等锁错账。
+- **实时同步信号（`cs.sync`）、脱敏 `support` SSE 投影、主动撤权失效与降级轮询（Owner 2026-12-19 拍板 A1/E5）**：
+  - 复用既有 `notifications/realtime`（`NOTIFICATION_REALTIME_CHANNEL` 与 `/api/notifications/stream`），**完整保留 `SPEC-NOTIFY-RT-001` §8.2 契约**（`streamController.ts:126` 在 `notificationEnabled !== 1 || !config.notificationRealtime.enabled` 时仍返 `404`）。
+  - **双通道零泄露防线（覆盖 `notification.created(category='support')`、`cs.sync` 及通知列表 REST）**：
+    1. 对 `category='support'` 的 `notification.created` SSE 帧，`notifications/service.ts` `getRealtimeEnvelope` 广播前 MUST 先按具体角色与实际能力复核接收者资格（账号未封禁；`recipientRole='merchant'` 时按 `merchantCapabilities(merchant.status, ownerBanned, ownerRole)` 核验该用户仍为 `relatedMerchantId` 的店主或在职 `MerchantStaff`、店主未封禁且具备 `history.read`——故 `suspended` 店铺存量人工会话通知仍合法放行，被移除成员/店主封禁/非成员返回 `null` 丢弃；`recipientRole='admin'` 时核验仍持 `support.read`/`support.handle` 权限，失效返回 `null`），并执行 **SSE 专用最小脱敏投影**：剥离工单号/会话号，将 `title`/`body` 固定为通用无标识摘要、`deeplink` 归一化为按角色泛入口（`/support`、`/merchant-support`、`/admin?tab=support`）、`relatedOrderId` 强制置 `null`（完整工单号/深链/订单 ID 仅经实时鉴权 REST 返回；`notifications/service.ts:84-137` 的通知列表与归档查询对 `category='support'` 同步按上述当前资格过滤或脱敏已失权通知）。
+    2. 在 `protocol.ts` 新增严格白名单控制载荷 `PgCsSyncPayload = { v: 1, kind: 'cs_sync', recipientUserId, scope: 'buyer' | 'merchant' | 'admin' }` → SSE 控制帧 `event: cs.sync`、`data: { v: 1, scope }`（无 frame id，**零正文、零会话号、零 PII、零内部备注**），`listener.ts` 免查库直路由 `hub.broadcastCsSync`（与现有 `kind='read'` 同构，滚动部署期间旧节点安全丢弃不崩溃）。
+  - **业务变更收件人清单与主动重鉴权失效触发清单**：
+    - 业务变更（消息发布、认领/释放、转人工、商品切换、升级）在同一 DB 事务内调 `pg_notify` 发 `cs.sync`：① **售前会话**——买家侧发给未封禁 `buyerUserId`（`scope='buyer'`），商家侧发给具备 `history.read` 的 `merchantMemberIds` 且排除 `buyerUserId` 与已封禁账号（`scope='merchant'`）；② **商家订单售后会话**——买家侧发给未封禁 `requesterUserId`（`scope='buyer'`），商家侧发给具备 `history.read` 的 `merchantMemberIds` 且排除 `requesterUserId` 与已封禁账号（`scope='merchant'`），已升级（`escalatedAt != null`）时同时发给管理员侧；③ **平台工单**——发起人侧发给未封禁 `requesterUserId`（`scope='buyer'`），管理员侧发给 `assigneeUserId` ∪ 持 `support.read`/`support.handle` 的活跃管理员（有界上限 50，`scope='admin'`）。阅读游标推进后 best-effort 向同 `principalUserId` 发 `cs.sync`。
+    - **主动重鉴权/撤权失效信号**：`revokeStaff`/`leaveShop` 同事务向原成员发 `cs.sync(scope='merchant')`；`accountGovernance.createBan` 同事务向被封禁账号发 `cs.sync(scope='buyer')`（若为店主同时向本店全部在职成员发 `cs.sync(scope='merchant')`）；`merchantGovernance.decideMerchant` 向店主及全体在职成员发 `cs.sync(scope='merchant')`；`adminAuthorization` 回收 `support.read`/`support.handle` 时向该管理员发 `cs.sync(scope='admin')`。该信号语义为**触发客户端立即重鉴权刷新**：真正失权（被移除/封禁/撤权/无 `history.read`）时 REST 返回 `403`/`404` 立即清空内存旧视图；店铺仅 `suspended`（店主未封禁，依据 `accessPolicy.ts:67` 仍具 `history.read` 与 `orders.existing.write`）时保留存量人工会话界面并同步关闭 AI 与新建售前能力。
+  - **前端增量拉取、代际保护与降级轮询**：售前与售后详情/消息接口支持 `afterMessageId`（正整数）增量返回 `id > afterMessageId` 的可见消息及最新会话头。活跃客服页/抽屉在收到 `cs.sync`、`notification.created(category='support')`、`stream.ready` 重连、标签页回前台（`visibilitychange`）、账号切换或健康连接周期校准（`onCalibrationTick`）时，带**会话代际号 + 认证上下文守卫（丢弃晚到旧请求）**增量拉取 REST 并按 `message.id` 去重（浏览历史提示「有新消息」不强制跳底）；SSE 处于 `degraded`/`polling_only`（含 `notificationEnabled=0`）时启用前台可见页轮询兜底（切后台暂停）；REST 返 `401`/`403`/`404` 即刻清空内存会话数据并回收视图。
 
 ### 5. 后台任务与架构守卫登记
 
@@ -228,11 +256,11 @@
 | 阶段 | `csPreSalesMode` | `csTrialMode` | `csPaidPurchaseMode` | `customerServiceAiEnabled` / `Audience` | 免费起草/预览开放 | 对外交付保证 |
 |---|---|---|---|---|---|---|
 | M1 代码部署（人工闭环） | `off` | `off` | `off` | `false` / `pilot` | `off` | 零对外暴露，仅预发验收人工闭环 |
-| M2 代码部署（全套合入） | `off` | `off` | `off` | `false` / `pilot` | `off` | 完成全部 10 条阻断用例 + A1–A3 + L3（编造放行率 0） |
+| M2 代码部署（全套合入） | `off` | `off` | `off` | `false` / `pilot` | `off` | 完成全部 10 条阻断用例 + A1–A3 + E1–E5 + L3（编造放行率 0） |
 | M3 白名单试点 | `pilot` | `pilot` | `off` | `true` / `pilot` | `pilot` | 仅 `customerServiceAiPilot=true` 店铺可领试用、开售前、起草预览并用 AI；不收积分 |
 | M4 正式收费开放 | `all`（或 `pilot` 受限售） | `all`（或 `pilot`） | `all`（或 `pilot`） | `true` / `all`（受限售时 `pilot`） | `all`（或 `pilot`） | 强约束：开启 `csPaidPurchaseMode='all'` 时服务端强制要求 `csPreSalesMode='all' && customerServiceAiEnabled && customerServiceAiAudience='all'`；下单事务二次校验店铺实际交付资格 |
 
-### 7. Astra 10 条阻断验收用例 + A1–A3 回归矩阵
+### 7. Astra 10 条阻断验收用例 + A1–A3 与 E1–E5 回归矩阵
 
 | # | 验收项 | 测试层 | 必测场景与反例清单 |
 |---|---|---|---|
@@ -249,6 +277,11 @@
 | A1 | 订单补救恢复与往返 | 后端集成 | 生成期间 `delivered→disputed→delivered` 往返或同状态 `disputed` 提议补救，发布前 `orderStateDigest` + `latestOrderStatusEventId` 变化拦截不发消息不扣额度 |
 | A2 | 连续追问合并与频控 | 后端集成 | 短时连发 M1/M2/M3 合并推后 `scheduledRunAt`、旧任务 `superseded`；超频转人工；连续 `clarify` 超上限转人工，实质 `reply` 后 `clarifyConsecutive` 归零 |
 | A3 | `resolved` 重开与 `senderType` | 后端集成 | `resolved` 重开进 `waiting_human` 禁 AI；历史回填与新增系统事件 `senderType` 均为 `'system'`，DB CHECK 拒错标 |
+| E1 | 实时上屏、断线补拉与降级轮询 | 后端集成 + 前端单测 | 同事务写消息经 `cs.sync` 无正文信号触发三端增量拉取（`afterMessageId`）自动上屏去重；**无普通通知时（如客服认领、释放、切换商品卡）仅靠 `cs.sync(scope='buyer')` 驱动买家实时看到接待状态/商品上下文变化**；断线重连 `stream.ready` 自动补拉；`notificationEnabled=0` 或 SSE `degraded`/`polling_only` 时前台可见页轮询兜底、切后台暂停 |
+| E2 | 参与者级未读隔离与单调前进 | 后端集成 | 多设备乱序提交 `lastReadMessageId` 经 `GREATEST` 单调前进；超范围/内部备注 ID 被服务端钳位至可见最大 ID；同店客服 A 已读不影响同事 B 未读；内部备注不增买家未读；**平台管理员公开回复已介入订单会话正确计入商家未读（持久化 `authorRole='admin'`）、商家以 `requesterRole='merchant'` 提交平台工单本人消息不计入全站未读、售前普通消息按无 `visibility` 谓词正确计数**；非本人/跨店 `read` 返 `404`；`support.read` 只读管理员可更新本人游标 |
+| E3 | 买家一键转人工与不自动恢复 | 后端集成 + 前端单测 | 售前/售后 AI 生成中点击「转人工客服」立使旧任务 `superseded` 零消息零扣额度，后续追问永不自动恢复 AI；重复点击幂等无重复通知；真人已 `human_active` 时点击保持真人不踢人；售后转人工不改工单 `status` 与 24h 平台介入计时 |
+| E4 | 同店多商品售前切换防跨品引用 | 后端集成 + 前端单测 | ① 商品 A 开放售前存在在途 AI 任务时，在商品 B 确认「发送此商品」→经 `visibility.ts` 重验 `status='active' AND archivedAt IS NULL` 与店铺归属（跨店 404、**未归档但已下架 409**、已归档 409、同键异参 409）、合法 `product_card` 插入通过四分支 CHECK（非法组合被拒）、立使商品 A 任务失效且 `sourceProductIdSnapshot` 拦旧结果，AI Projection 仅纳入商品 B 上下文消息；② **纯人工 `A→B` 历史消息 `contextProductIdSnapshot` 与 `initialProductId` 不可变保留 A**；③ **`A→B→A` 往返仍拦旧 A 任务**；④ **同键并发、`A→B` 后切 `C` 再乱序重放 `A→B`、同商品无操作 `K→B` 后切 `K2→C` 再乱序重放 `K→B` 均命中 `PreSalesContextSwitchReceipt` 幂等重放不覆盖 `C`；跨不同售前会话并发使用同键 `K` 一边提交 `unchanged` 切换、一边提交普通售前发言时，受槽位 `0.5` 排他锁串行保护严格仅一方成功、另一方返 `409 IDEMPOTENCY_KEY_REUSED`**；⑤ **V1 售前附件请求入口直拒** |
+| E5 | 撤权 SSE 零泄露与停用正例 | 后端集成 + 前端单测 | ① 通知落库后、listener 广播前发生客服移除或账号封禁：`getRealtimeEnvelope` 复核失效丢弃，且 `notification.created(category='support')` SSE 脱敏帧与 `cs.sync` 均绝不含工单号/会话号/订单 ID/聊天正文（同步验证通知 REST 列表撤权后过滤/脱敏）；② **真正撤权（`revokeStaff`/`createBan`/管理员撤权）后店铺无任何新消息到来，原健康 SSE 连接收到主动失效 `cs.sync` → 带代际保护触发 REST → `403`/`404` 即刻清空旧视图**；③ **正例：店铺被 `decideMerchant(..., 'suspend')`（店主未封禁）收到 `cs.sync` 重鉴权后保留存量人工售后与截止前存量售前处理能力并同步关闭 AI，不误清人工界面** |
 
 ## Risks / Trade-offs
 
@@ -257,11 +290,16 @@
 - **[Risk] 滚动部署期间旧代码写 `SupportTicketMessage`** → Mitigation：迁移 A 轻触发器保护 + 全入口改造后执行迁移 B 回填与 `VALIDATE CONSTRAINT`。
 - **[Risk] `docs/specs/ai-foundation.md` 少量存量偏差** → Mitigation：严格仅修订 Owner 授权的 §3.4，其余偏差记录于 `handoff.md` 上报 Owner。
 
-## Open Questions
+## Open Questions & V1.5 / V2 路线图边界
 
 以下商业与运营参数不影响本提案的数据契约、状态机、锁序与风控边界，留待试点阶段由 Owner 与运营通过后台数据配置确定：
 1. 付费套餐档位数量、每档定价（通用积分）、服务周期天数与包含的有效 AI 回复额度。
 2. 免费试用的具体试用时长（天）与试用有效回复额度。
-3. 售前/售后默认合并防抖窗口秒数（建议初始 5s）、默认先认领等待秒数、以及真人认领失联默认超时分钟数（建议初始 15 分钟）。
+3. 售前/售后默认合并防抖窗口秒数（建议初始 5s）、默认先认领等待秒数（建议初始 15–30s）、以及真人认领失联默认超时分钟数（建议初始 15 分钟）。
 4. 平台级与单店级免费起草/预览日配额数值、上游日尝试预算与连续失败率熔断阈值。
-5. V1 售前是否开放买家上传图片附件（若开放，本设计已冻结：必须走私有存储且绝不进入模型输入，纯附件直转人工）。
+
+*(原第 5 项已于 2026-12-19 拍板关闭：V1 售前固定纯文本，私有图片附件归 V1.5 且永不进模型。)*
+
+**已拍板的后续路线图（仅作演进边界记录，不纳入本 V1 变更实施）**：
+- **V1.5（两层人工在线客服完整成型，预估 +18–28 人日）**：买家统一消息中心全量三栏聚合、商家专业多会话接待台与上下文侧栏、邀请接收式定向转接同事（2 分钟有效）、店铺常用语与已发布 FAQ 引用快捷回复、售前私有图片附件、平台人工在线接待台（复用 `SupportTicket` 模型）与平台自营商品人工售前（独立活跃上限不占原 5 个平台工单名额）；明确平台不代未付费商家答商品问题，平台介入沿用原商家售后会话两段 24h 机制。
+- **V2（平台 Agent 与治理，预估 +12–20 人日）**：独立提案新增 `docs/specs/ai-foundation.md` `AI-R03-EX2` 授权、平台知识库与发布审核（重要规则双人复核、普通 FAQ 授权发布）、平台 Agent 仅答公开规则与自营公开说明且高危分类（充值异常/退款/封禁申诉/争议裁决/结算等）强制直转人工、平台独立预算与熔断、服务质量统计。
