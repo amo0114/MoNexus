@@ -1,4 +1,6 @@
 import type { Prisma } from '@prisma/client'
+import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
+import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
 
 // A leaf module on purpose: orders calls in here inside its own transaction, so
 // this file imports no other module (the support module sits on the far side of
@@ -24,8 +26,8 @@ export async function appendOrderEventToConversations(
   orderId: number,
   event: OrderConversationEvent,
 ): Promise<void> {
-  const tickets = await tx.$queryRaw<Array<{ id: number; escalatedAt: Date | null }>>`
-    SELECT "id", "escalatedAt" FROM "SupportTicket"
+  const tickets = await tx.$queryRaw<Array<{ id: number; escalatedAt: Date | null; requesterUserId: number }>>`
+    SELECT "id", "escalatedAt", "requesterUserId" FROM "SupportTicket"
     WHERE "orderId" = ${orderId} AND "channel" = 'merchant' AND "status" <> 'closed'
     ORDER BY "id" FOR UPDATE`
   const now = new Date()
@@ -42,5 +44,9 @@ export async function appendOrderEventToConversations(
         ...(escalate ? { escalatedAt: now, escalatedByRole: 'system' } : {}),
       },
     })
+    if (escalate) {
+      await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_order_escalation', now)
+    }
+    await emitCsSyncInTx(tx, ticket.requesterUserId, 'buyer', `order_${event}`)
   }
 }
