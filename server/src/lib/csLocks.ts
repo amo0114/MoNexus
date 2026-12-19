@@ -49,6 +49,15 @@ export async function lockAccountGovernanceSharedAsc(
   }
 }
 
+/**
+ * Slot 3.5 (shared): serialize merchant member writes against `revokeStaff` / `acceptInvite`
+ * (`merchant-staff:${merchantId}` exclusive lock). Must be acquired AFTER Slot 3 (`20260727`)
+ * and BEFORE Slot 4 (`Merchant`) / Slot 5 (`PreSalesConversation` / `SupportTicket`).
+ */
+export async function lockMerchantStaffShared(tx: LockClient, merchantId: number): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended(${`merchant-staff:${merchantId}`}, 0))`
+}
+
 /** Slot 4 (shared): serialize against Merchant lifecycle FOR UPDATE mutations. */
 export async function lockMerchantRowShared(tx: LockClient, merchantId: number): Promise<void> {
   await tx.$queryRaw`SELECT "id" FROM "Merchant" WHERE "id" = ${merchantId} FOR SHARE`

@@ -210,7 +210,15 @@ export async function replyAsRequester(
   const uploads = await uploadImages(images)
   try {
     await prisma.$transaction(async (tx) => {
+      // P1-04: acquire Order FOR SHARE (Slot 4) BEFORE SupportTicket FOR UPDATE (Slot 5)
+      // to keep canonical `Order -> SupportTicket` order whenever an AI task insert validates its Order FK.
+      if (ticket.channel === 'merchant' && ticket.orderId != null) {
+        await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${ticket.orderId} FOR SHARE`
+      }
       const locked = await lockTicket(tx, ticket.id)
+      if (locked.channel === 'merchant' && locked.orderId !== ticket.orderId) {
+        throw conflict('订单会话状态已变更，请刷新后重试')
+      }
       const raced = await tx.supportTicketMessage.findUnique({
         where: { authorUserId_requestKey: { authorUserId: userId, requestKey } },
       })
@@ -289,7 +297,10 @@ export async function replyAsRequester(
       }
 
       if (locked.channel === 'merchant')
-        await notifyMerchantSide(tx, locked, 'support.requester_replied_merchant', message.id, { actorUserId: userId })
+        await notifyMerchantSide(tx, locked, 'support.requester_replied_merchant', message.id, {
+          actorUserId: userId,
+          preferClaimant: true,
+        })
       else if (locked.assigneeUserId)
         await notifySupport(tx, locked, 'support.requester_replied_admin', { userId: locked.assigneeUserId, role: 'admin' }, message.id)
       await emitSupportTicketCsSyncInTx(tx, updated, 'support_requester_reply')

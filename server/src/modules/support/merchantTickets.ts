@@ -1,5 +1,10 @@
 import { Prisma } from '@prisma/client'
 import { countSupportUnreadByTicketIds } from '../../lib/conversationReadState.js'
+import {
+  lockAccountGovernanceSharedAsc,
+  lockMerchantRowShared,
+  lockMerchantStaffShared,
+} from '../../lib/csLocks.js'
 import { maskEmail } from '../../lib/email.js'
 import { conflict, notFound } from '../../lib/httpError.js'
 import { csSupportEventsTotal } from '../../lib/metrics.js'
@@ -21,7 +26,13 @@ import {
   touchData,
   type Tx,
 } from './core.js'
-import { merchantMemberIds, notifyMerchantSide, type MerchantMember } from './merchantMembers.js'
+import {
+  assertActiveMerchantMemberWriteInTx,
+  merchantMemberIds,
+  notifyMerchantSide,
+  requireFreshMerchantMemberRead,
+  type MerchantMember,
+} from './merchantMembers.js'
 import type { merchantListQuerySchema } from './schema.js'
 import { discardUnrecorded } from './tickets.js'
 import type { z } from 'zod'
@@ -162,11 +173,32 @@ export async function findMemberAttachment(member: MerchantMember, ticketNo: str
   return attachment
 }
 
-/** Runs one member command on the locked conversation of this shop. */
+/**
+ * Runs one member command on the locked conversation of this shop.
+ * Canonical lock order (P0-01):
+ *   Slot 3 (account governance SH ASC) -> Slot 3.5 (merchant-staff SH) ->
+ *   Slot 4 (Merchant SH) -> re-verify active membership/bans/capabilities ->
+ *   Slot 5 (SupportTicket EX) -> Slot 8 (CustomerServiceAiTask EX).
+ */
 async function memberCommand<T>(member: MerchantMember, ticketNo: string, run: (tx: Tx, ticket: Awaited<ReturnType<typeof lockTicket>>) => Promise<T>) {
   const id = await memberTicketId(member, ticketNo)
-  await prisma.$transaction(async (tx) => run(tx, await lockTicket(tx, id)))
-  return getForMember(member, ticketNo)
+  await prisma.$transaction(async (tx) => {
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    await assertActiveMerchantMemberWriteInTx(tx, member)
+    const ticket = await lockTicket(tx, id)
+    if (
+      ticket.merchantId !== member.merchantId
+      || ticket.channel !== 'merchant'
+      || ticket.requesterUserId === member.userId
+    ) {
+      throw notFound('会话不存在')
+    }
+    return run(tx, ticket)
+  })
+  const freshMember = await requireFreshMerchantMemberRead(member)
+  return getForMember(freshMember, ticketNo)
 }
 
 function assertNotEscalated(ticket: { escalatedAt: Date | null }) {

@@ -83,6 +83,47 @@ export function requireMerchantMember(access: 'any' | 'read' | 'write' | 'owner'
 
 export const memberOf = (res: Response) => res.locals.merchantMember as MerchantMember
 
+/**
+ * Re-verify active shop membership, live ban status (member & owner), and
+ * `orders.existing.write` capability INSIDE an already-locked transaction
+ * (after holding Slot 3 account governance + Slot 3.5 merchant-staff SH + Slot 4 Merchant SH).
+ * Eliminates the P0-01 race between `revokeStaff` and in-flight merchant writes.
+ */
+export async function assertActiveMerchantMemberWriteInTx(tx: Tx, member: MerchantMember): Promise<void> {
+  const merchant = await tx.merchant.findUnique({
+    where: { id: member.merchantId },
+    select: { id: true, userId: true, status: true, user: { select: { role: true } } },
+  })
+  if (!merchant) throw forbidden('店铺不存在或不可操作')
+  if (member.memberRole === 'owner') {
+    if (merchant.userId !== member.userId) throw forbidden('你不再是该店铺的店主')
+  } else {
+    const activeStaff = await tx.merchantStaff.findFirst({
+      where: { merchantId: member.merchantId, userId: member.userId, status: 'active' },
+      select: { id: true },
+    })
+    if (!activeStaff) throw forbidden('你已不再是该店铺的在职客服')
+  }
+  if (await isAccountBanned(member.userId, tx)) throw forbidden('账号已被封禁')
+  const ownerBanned = merchant.userId === member.userId ? false : await isAccountBanned(merchant.userId, tx)
+  const capabilities = merchantCapabilities(merchant.status, ownerBanned, merchant.user.role)
+  if (!capabilities.includes('orders.existing.write')) {
+    throw forbidden('店铺当前不可处理客服会话')
+  }
+}
+
+/**
+ * Re-verify live membership and read capability before reading post-commit details,
+ * preventing a staff member revoked concurrently from reading details via stale `member`.
+ */
+export async function requireFreshMerchantMemberRead(member: MerchantMember): Promise<MerchantMember> {
+  const fresh = await resolveMerchantMember(member.userId)
+  if (!fresh || fresh.merchantId !== member.merchantId || !fresh.canRead) {
+    throw forbidden('你已失去该店铺客服访问权限')
+  }
+  return fresh
+}
+
 /** Owner plus active staff: the merchant side of every conversation of this shop. */
 export async function merchantMemberIds(db: Tx | typeof prisma, merchantId: number) {
   const merchant = await db.merchant.findUniqueOrThrow({ where: { id: merchantId }, select: { userId: true } })
@@ -99,15 +140,24 @@ export async function notifyMerchantSide(
   ticket: SupportTicket,
   type: SupportNotificationType,
   messageId: number,
-  options: { actorUserId?: number | null; everyone?: boolean; owner?: boolean } = {},
+  options: { actorUserId?: number | null; everyone?: boolean; owner?: boolean; preferClaimant?: boolean } = {},
 ) {
   const members = await merchantMemberIds(tx, ticket.merchantId!)
+  // `preferClaimant`: buyer follow-up on a `human_active` ticket notifies the active claimant first (P2-01).
   // `owner`: the assignee plus the owner, who stays informed of platform involvement.
+  const activeClaimant = options.preferClaimant
+    && ticket.receptionStatus === 'human_active'
+    && ticket.claimedByUserId
+    && members.includes(ticket.claimedByUserId)
+    ? ticket.claimedByUserId
+    : null
   const recipients = options.everyone
     ? members
-    : options.owner
-      ? [members[0], ticket.assigneeUserId]
-      : ticket.assigneeUserId ? [ticket.assigneeUserId] : members
+    : activeClaimant
+      ? [activeClaimant]
+      : options.owner
+        ? [members[0], ticket.assigneeUserId]
+        : ticket.assigneeUserId ? [ticket.assigneeUserId] : members
   for (const userId of new Set(recipients)) {
     if (!userId || userId === options.actorUserId || userId === ticket.requesterUserId) continue
     await notifySupport(tx, ticket, type, { userId, role: 'merchant' }, messageId)

@@ -1,10 +1,11 @@
 import type { Prisma } from '@prisma/client'
-import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
+import { emitSupportTicketCsSyncInTx } from '../../lib/supportCsSync.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
 
 // A leaf module on purpose: orders calls in here inside its own transaction, so
-// this file imports no other module (the support module sits on the far side of
-// auth/governance and would otherwise join the orders dependency cycle, AG-05).
+// this file imports no other domain module outside pure leaf `customerServiceTasks`
+// (the support module sits on the far side of auth/governance and would otherwise
+// join the orders dependency cycle, AG-05).
 
 export type OrderConversationEvent = 'disputed' | 'dispute_escalated' | 'refunded' | 'closed'
 
@@ -18,16 +19,26 @@ const EVENT_TEXT: Record<OrderConversationEvent, string> = {
 /**
  * The only entry point the orders module calls. The caller already holds the
  * Order row lock, so the order is fixed: Order → SupportTicket. Conversation
- * operations never lock Order, so there is no reverse edge. A failure here
- * rolls the order transaction back; it is never skipped.
+ * operations that touch Order also lock Order FOR SHARE before SupportTicket,
+ * so there is no reverse edge. A failure here rolls the order transaction back.
  */
 export async function appendOrderEventToConversations(
   tx: Prisma.TransactionClient,
   orderId: number,
   event: OrderConversationEvent,
 ): Promise<void> {
-  const tickets = await tx.$queryRaw<Array<{ id: number; escalatedAt: Date | null; requesterUserId: number }>>`
-    SELECT "id", "escalatedAt", "requesterUserId" FROM "SupportTicket"
+  const tickets = await tx.$queryRaw<
+    Array<{
+      id: number
+      channel: string
+      requesterUserId: number
+      merchantId: number | null
+      assigneeUserId: number | null
+      escalatedAt: Date | null
+    }>
+  >`
+    SELECT "id", "channel", "requesterUserId", "merchantId", "assigneeUserId", "escalatedAt"
+    FROM "SupportTicket"
     WHERE "orderId" = ${orderId} AND "channel" = 'merchant' AND "status" <> 'closed'
     ORDER BY "id" FOR UPDATE`
   const now = new Date()
@@ -47,6 +58,10 @@ export async function appendOrderEventToConversations(
     if (escalate) {
       await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_order_escalation', now)
     }
-    await emitCsSyncInTx(tx, ticket.requesterUserId, 'buyer', `order_${event}`)
+    await emitSupportTicketCsSyncInTx(
+      tx,
+      { ...ticket, escalatedAt: escalate ? now : ticket.escalatedAt },
+      `order_${event}`,
+    )
   }
 }

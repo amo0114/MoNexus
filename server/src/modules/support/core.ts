@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Prisma, SupportTicket } from '@prisma/client'
 import { conflict, HttpError, notFound } from '../../lib/httpError.js'
-import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
+import { emitSupportTicketCsSyncInTx } from '../../lib/supportCsSync.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import { readMerchantActiveServicePeriod } from '../customerServiceBilling/index.js'
@@ -12,9 +12,11 @@ import {
   isValidCsAiDisclosureVersion,
 } from '../legal/documents.js'
 import { readMerchantCsConfig } from '../merchantCustomerService/index.js'
-import { isOperatingMerchant, merchantCapabilities } from '../merchantGovernance/accessPolicy.js'
+import { isOperatingMerchant } from '../merchantGovernance/accessPolicy.js'
 import { NotificationDispatcher, type SupportNotificationType } from '../notifications/dispatcher.js'
 import { AUTO_CLOSE_AFTER_MS, type TicketStatus } from './schema.js'
+
+export { emitSupportTicketCsSyncInTx }
 
 export type Tx = Prisma.TransactionClient
 
@@ -241,76 +243,6 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     now: input.now,
   })
   return true
-}
-
-/**
- * Emit zero-body `cs.sync` to buyer/requester, eligible merchant members, and
- * active support admins (bounded cap 50) in the same transaction.
- */
-export async function emitSupportTicketCsSyncInTx(
-  tx: Tx,
-  ticket: Pick<SupportTicket, 'channel' | 'requesterUserId' | 'merchantId' | 'assigneeUserId' | 'escalatedAt'>,
-  trigger: string,
-): Promise<void> {
-  if (!(await isAccountBanned(ticket.requesterUserId, tx))) {
-    await emitCsSyncInTx(tx, ticket.requesterUserId, 'buyer', trigger)
-  }
-
-  if (ticket.channel === 'merchant' && ticket.merchantId != null) {
-    const merchant = await tx.merchant.findUnique({
-      where: { id: ticket.merchantId },
-      select: { id: true, userId: true, status: true, user: { select: { role: true } } },
-    })
-    if (merchant) {
-      const ownerBanned = await isAccountBanned(merchant.userId, tx)
-      if (merchantCapabilities(merchant.status, ownerBanned, merchant.user.role).includes('history.read')) {
-        const staff = await tx.merchantStaff.findMany({
-          where: { merchantId: merchant.id, status: 'active' },
-          select: { userId: true },
-        })
-        const eligible: number[] = []
-        for (const uid of new Set([merchant.userId, ...staff.map((s) => s.userId)])) {
-          if (uid === ticket.requesterUserId) continue
-          if (await isAccountBanned(uid, tx)) continue
-          eligible.push(uid)
-        }
-        if (eligible.length > 0) {
-          await emitCsSyncInTx(tx, eligible, 'merchant', trigger)
-        }
-      }
-    }
-  }
-
-  if (ticket.channel === 'platform' || ticket.escalatedAt != null) {
-    const adminRows = await tx.adminAuthorization.findMany({
-      where: {
-        user: { role: 'admin' },
-        OR: [
-          { tier: 'super' },
-          {
-            user: {
-              permissionGrants: {
-                some: { revokedAt: null, permissionCode: { in: ['support.read', 'support.handle'] } },
-              },
-            },
-          },
-        ],
-      },
-      select: { userId: true },
-      orderBy: { userId: 'asc' },
-      take: 50,
-    })
-    const adminIds = new Set<number>(adminRows.map((a) => a.userId))
-    if (ticket.assigneeUserId) adminIds.add(ticket.assigneeUserId)
-    const activeAdminIds: number[] = []
-    for (const aid of adminIds) {
-      if (activeAdminIds.length >= 50) break
-      if (!(await isAccountBanned(aid, tx))) activeAdminIds.push(aid)
-    }
-    if (activeAdminIds.length > 0) {
-      await emitCsSyncInTx(tx, activeAdminIds, 'admin', trigger)
-    }
-  }
 }
 
 export const CATEGORY_LABELS: Record<string, string> = {
