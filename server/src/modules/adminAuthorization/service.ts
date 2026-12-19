@@ -43,6 +43,9 @@ export const PERMISSIONS = [
   'videos.manage',
   'support.read',
   'support.handle',
+  'customer_service.read',
+  'customer_service.manage',
+  'customer_service.billing.adjust',
 ] as const
 export type AdminPermission = (typeof PERMISSIONS)[number]
 export async function authorization(userId: number, db: Prisma.TransactionClient = prisma) {

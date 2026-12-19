@@ -19,7 +19,7 @@ export async function requireMerchantRoute(req: Request, res: Response, next: Ne
     const reviewRead =
       merchant?.status === 'suspended' &&
       req.method === 'GET' &&
-      /^\/reviews(?:\/summary)?$/.test(req.path)
+      /^\/(?:reviews(?:\/summary)?|customer-service\/(?:orders(?:\/[^/]+)?|entitlements(?:\/[^/]+)?))$/.test(req.path)
     const existing =
       merchant?.status === 'suspended' &&
       req.method === 'POST' &&

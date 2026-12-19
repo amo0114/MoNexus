@@ -101,7 +101,27 @@ export function permissionForAdminRoute(
   )
     return read ? 'marketing.read' : 'marketing.write'
   if (/^reviews(\/|$)/.test(p)) return read ? 'catalog.read' : 'catalog.write'
+  // Exact exception BEFORE generic support-tickets write rule: read-only admins can advance their own read cursor.
+  if (method === 'POST' && /^support-tickets\/[^/]+\/read$/.test(p)) return 'support.read'
   if (/^support-tickets(\/|$)/.test(p)) return read ? 'support.read' : 'support.handle'
+  if (/^customer-service(\/|$)/.test(p)) {
+    if (read) {
+      return /^customer-service\/(?:plans(?:\/\d+)?|orders(?:\/[^/]+)?|entitlements(?:\/\d+)?|quota-ledger|merchants(?:\/\d+)?|rollout|circuit-states)$/.test(p)
+        ? 'customer_service.read'
+        : null
+    }
+    if (method === 'POST' && /^customer-service\/orders\/[^/]+\/(?:refund-adjustment|outage-compensation)$/.test(p)) {
+      return 'customer_service.billing.adjust'
+    }
+    if (
+      (method === 'POST' && /^customer-service\/(?:plans(?:\/\d+\/(?:activate|deactivate))?|circuit-states\/[^/]+\/reset)$/.test(p))
+      || ((method === 'PUT' || method === 'PATCH') && /^customer-service\/plans\/\d+$/.test(p))
+      || (method === 'PUT' && /^customer-service\/(?:rollout|merchants\/\d+\/pilot)$/.test(p))
+    ) {
+      return 'customer_service.manage'
+    }
+    return null
+  }
   if (/^exports(\/|$)/.test(p)) {
     const known = read ? /^exports(?:\/[^/]+)?$/.test(p) : method === 'POST' && /^exports(?:\/[^/]+\/download)?$/.test(p)
     return known ? 'exports.create' : null

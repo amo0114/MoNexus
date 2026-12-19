@@ -629,4 +629,44 @@ describe('every system config key has an upper bound', () => {
     const autoClose = res.body.find((item: { key: string }) => item.key === 'autoCloseDays')
     expect(autoClose).toMatchObject({ min: 1, max: 90 })
   })
+
+  it('rejects generic PUT /api/admin/config/:key and admin updateSystemConfig for protected CS rollout switches', async () => {
+    const { user: admin, accessToken } = await loginAdmin('cfg-cs-protected@test.local')
+    const { updateSystemConfig: adminUpdateSystemConfig } = await import('../modules/admin/service.js')
+    const {
+      PROTECTED_CS_ROLLOUT_CONFIG_KEYS,
+      getCsRolloutMode,
+      toCustomerServiceRolloutMode,
+      updateSystemConfig: libUpdateSystemConfig,
+    } = await import('../lib/systemConfig.js')
+
+    expect(PROTECTED_CS_ROLLOUT_CONFIG_KEYS).toEqual([
+      'csPreSalesMode',
+      'csTrialMode',
+      'csPaidPurchaseMode',
+    ])
+
+    for (const key of ['csPreSalesMode', 'csTrialMode', 'csPaidPurchaseMode'] as const) {
+      for (const value of [0, 1, 2]) {
+        const res = await api
+          .put(`/api/admin/config/${key}`)
+          .set(authHeader(accessToken))
+          .send({ value })
+        expect(res.status, `PUT /api/admin/config/${key} with ${value} must be rejected`).toBe(400)
+      }
+      await expect(adminUpdateSystemConfig(admin.id, key, 2)).rejects.toMatchObject({ status: 400 })
+      await expect(libUpdateSystemConfig(admin.id, key, 1)).rejects.toMatchObject({ status: 400 })
+      expect(await prisma.systemConfig.findUnique({ where: { key } })).toBeNull()
+      expect(await getCsRolloutMode(key)).toBe('off')
+    }
+
+    // Fail-closed domain conversion for missing/corrupt DB integers
+    expect(toCustomerServiceRolloutMode(undefined)).toBe('off')
+    expect(toCustomerServiceRolloutMode(null)).toBe('off')
+    expect(toCustomerServiceRolloutMode(0)).toBe('off')
+    expect(toCustomerServiceRolloutMode(1)).toBe('pilot')
+    expect(toCustomerServiceRolloutMode(2)).toBe('all')
+    expect(toCustomerServiceRolloutMode(99)).toBe('off')
+    expect(toCustomerServiceRolloutMode(-1)).toBe('off')
+  })
 })
