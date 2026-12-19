@@ -66,13 +66,13 @@ AI 启用中的售后订单会话顶部与 AI 回复气泡下方 MUST 提供「�
 - **WHEN** 商家订单会话中 AI 任务在途时买家点击「转人工客服」，随后继续追问
 - **THEN** 在途 AI 任务立即失效、零消息零扣额度，会话切 `waiting_human` 且后续追问不恢复 AI；工单 `status`、`firstRespondedAt`、`firstResponseDueAt` 与 `escalatedAt` 保持不变。
 
-### Requirement: 实时同步信号（cs.sync）、脱敏 SSE 投影与主动撤权失效
+### Requirement: 实时同步信号（cs.sync）、脱敏 SSE 投影与主动重鉴权失效
 
-系统 SHALL 复用既有 SSE 扩展零正文控制帧 `cs.sync`（`{ v:1, scope:'buyer'|'merchant'|'admin' }`，保留 `notificationEnabled!=1` 返 `404` 契约）；同时对 `category='support'` 的 `notification.created` SSE 帧在 `getRealtimeEnvelope` 广播前复核接收者实时资格并剥离工单号/会话号/`relatedOrderId`/具体深链（仅发泛入口与无标识摘要）。业务变更及撤权事务（`revokeStaff`/`leaveShop`/`createBan`/`decideMerchant`/管理员撤权）同事务发 `cs.sync`，前端带代际保护增量拉取 `afterMessageId`，降级或通知关时前台轮询兜底，REST 遇 `401`/`403`/`404` 即刻回收视图。
+系统 SHALL 复用既有 SSE 扩展零正文控制帧 `cs.sync`（`{ v:1, scope:'buyer'|'merchant'|'admin' }`，保留 `notificationEnabled!=1` 返 `404`）；`category='support'` 的 `notification.created` 在广播前按实际能力复核资格（未封禁、`merchantCapabilities.history.read` 或 `support.read`/`handle`）并剥离工单号/订单 ID/具体深链（通知 REST 列表亦同步过滤/脱敏）。业务变更同事务向买家、商家与管理员侧发 `cs.sync`；撤权与店铺状态变更同事务主动发 `cs.sync` 触发前端带代际保护重鉴权（失权 `403`/`404` 清视图，停用商家保留存量人工并停 AI）。
 
-#### Scenario: 实时收发、广播前撤权竞态与无新消息主动回收
-- **WHEN** 买家与客服在线互发消息；另在通知落库后广播前发生客服移除，或在无新消息到来时店主移除客服/封禁账号
-- **THEN** 正常会话经 `cs.sync` + 增量 REST 自动上屏；撤权竞态下两种 SSE 帧均不泄露工单号、订单 ID 或正文；健康连接收到主动失效 `cs.sync` 后即刻经 REST `403`/`404` 清空旧画面。
+#### Scenario: 实时收发、广播前撤权竞态、无新消息主动回收与停用正例
+- **WHEN** 客服认领/释放或互发消息（含无普通通知场景）；另在通知落库后广播前或无新消息时发生客服移除/封禁；另店主未封禁的店铺被置为 `suspended`
+- **THEN** 买家与客服经 `cs.sync` + 增量 REST 自动上屏；撤权竞态下两种 SSE 帧零泄露且健康连接主动触发 REST `403`/`404` 清空旧画面；停用店铺重鉴权后保留存量人工会话处理能力并关闭 AI。
 
 ### Requirement: 参与者级会话阅读游标与分通道未读统计
 
