@@ -4,8 +4,8 @@
 - **Branch**: `feat/unified-panel-shell-nav` (base `origin/develop@95f2b404`)
 - **Worktree**: `/root/projects/worktrees/unified-panel-shell-nav`
 - **PR**: https://github.com/amo0114/MoNexus/pull/494 (`feat/unified-panel-shell-nav` → `develop`, labeled `run-e2e`)
-- **Verified Code Commit**: `27d604842d9b261dbb3a27731d54664117f6207a` (initial implementation `02dba187eb67b2a2ffbb0780976d49ae51213186`, Round 1 CI 16/16 passed on `9a9f1ca7`)
-- **Status**: Astra Round 1 findings (`P1-01`, `P2-01`, `P2-02`, `P3-01`, `P3-02`) all resolved & locally verified; pushing Round 2 for CI and Astra re-review.
+- **Verified Code Commit**: `889ad97bd3d63da2bfd098677405e0c11a2f8771` (Round 1 CI 16/16 passed on `9a9f1ca7`; Round 2 CI 16/16 passed on `d988a221`)
+- **Status**: Astra Round 2 remaining finding (`P2-01` async cross-route focus handoff) resolved & locally verified; pushing Round 3 for CI and Astra re-review.
 
 ## Summary of Changes
 
@@ -48,7 +48,14 @@
 - **P3-01**: Made legacy `setAdminNavAvailable` / `setAdminNavDrawerOpen` / `setAdminNavHasPending` in `appStore.ts` keep `panelNav*` and `adminNav*` strictly coherent without leaking mixed merchant/admin state. Added regression test in `appStore.test.ts`.
 - **P3-02**: Added `authSessionKey` / `authEpoch` dependencies to `PanelNav`'s registration and pending-badge sync effects so continuously mounted shells cleanly re-register after an in-place identity reset. Added regression test in `PanelNav.test.tsx`.
 
-## Local Verification (at code commit `27d60484`)
+## Astra Round 2 Fix (`889ad97b`)
+
+- **P2-01 (async cross-route focus preservation)**:
+  - Bound `panelNavPendingFocus` to `sourceOwnerId` in `src/stores/appStore.ts` (`requestPanelNavFocusRestore(scope, sourceOwnerId)`, `consumePanelNavPendingFocus(scope, consumerOwnerId)`, `clearPanelNavFocusRestore(sourceOwnerId?)`) so stale unmount callbacks cannot wipe newer navigation intents and the source owner cannot self-consume.
+  - Added `mountedRef`, active-owner check, and `willNavigateAway` predicate in `src/components/navigation/PanelNav.tsx` (wired in `MerchantShell.tsx` and `AdminNav.tsx`) so Radix unmount `onCloseAutoFocus` preserves cross-route focus intent across both delayed `getMemberSelf()` confirmation and `React.lazy` + `Suspense` chunk loads.
+  - Added delayed `getMemberSelf()`, `React.lazy` + `Suspense`, and async user-focus protection regression tests in `src/components/merchant/MerchantShell.test.tsx` and ownership tests in `src/stores/appStore.test.ts`.
+
+## Local Verification (at code commit `889ad97b`)
 
 All commands ran under Node `v22.23.1` / npm `10.x`:
 
@@ -58,13 +65,13 @@ All commands ran under Node `v22.23.1` / npm `10.x`:
 | `npm run test:architecture` | 0 | 22/22 passed |
 | `npm run check:architecture` | 0 | Passed |
 | `npm run check:migrations` | 0 | 2/2 passed |
-| `npm test` (full frontend Vitest) | 0 | 305/305 files, 2665/2665 tests passed |
-| Isolated Playwright multi-breakpoint visual self-check (375×812 / 390×844 / 768×1024 / 1280×800, real `/api/merchant-support/*` mocks) | 0 | 5/5 scenarios passed + screenshots re-verified (zero overlap, zero horizontal overflow, zero pageerrors) |
+| `npm test` (full frontend Vitest) | 0 | 305/305 files, 2666/2666 tests passed |
 | `git diff --check` | 0 | Clean |
 
-### Previous Verified Run & CI Delegation
-- `npx playwright test --config=playwright.mobile-island.config.ts`: 50/50 passed locally on `02dba187`; Round 1 GitHub Actions CI passed **16/16** checks on `9a9f1ca7` (including `Playwright E2E (1)`, `Playwright E2E (2)`, `Notification realtime Playwright E2E`, `Catalog-ops integration Playwright E2E`, `CodeQL`, `CI OK`).
-- Full DB-backed Playwright E2E suite on `27d60484`: triggered automatically by pushing to PR #494 (`run-e2e`).
+### Previous Verified Runs & CI Delegation
+- Round 1 & Round 2 GitHub Actions CI both passed **16/16** checks (`9a9f1ca7`, `d988a221`) including all 4 Playwright E2E lanes (`Playwright E2E (1)`, `Playwright E2E (2)`, `Notification realtime`, `Catalog-ops`), `CodeQL`, and `CI OK`.
+- Multi-breakpoint visual self-check (375/390/768/1280px) passed 5/5 on `27d60484`; `889ad97b` changes only focus handoff state with zero visual/CSS changes.
+- Full DB-backed Playwright E2E suite on `889ad97b`: triggered automatically on push to PR #494 (`run-e2e`).
 
 ## Next Steps
-- Push updated branch to PR #494, wait for Round 2 `CI OK` and Astra Round 2 `APPROVE`, then unwatch PR and summarize to Owner.
+- Push updated branch to PR #494, wait for Round 3 `CI OK` and Astra Round 3 `APPROVE`, then unwatch PR and deliver final summary to Owner.
