@@ -57,3 +57,23 @@
 #### Scenario: 售后与售前通知通过 SSE 实时送达在线客户端
 - **WHEN** 买家在订单会话或售前会话发言，或 AI/真人发出公开回复（且通知开关开启）
 - **THEN** 同事务写入 `Notification(category='support')` 并触发 `pg_notify`，在线客户端经 `/api/notifications/stream` 收到不含正文的实时事件。
+
+### Requirement: 售后买家一键转人工（解耦平台介入且禁自动恢复 AI）
+
+AI 启用中的售后订单会话顶部与 AI 回复气泡下方 MUST 提供「转人工客服」按钮，调用 `POST /api/support/tickets/:ticketNo/handoff`。服务端校验发起人所有权（`404`）及 `channel='merchant'` 且非 `closed`（否则 `409`）：已 `human_active` 保持真人不踢人、已 `waiting_human` 幂等无重复事件与通知；否则按 `5→8` 锁序置 `waiting_human`、立使在途 AI 任务 `superseded`（零消息零扣额度）、写 `buyer_requested_human` 系统事件并通知商家。该操作 MUST NOT 改变工单 `status`、首响或 24h 平台介入资格，且后续追问禁自动恢复 AI。
+
+#### Scenario: 售后点击转人工阻断在途 AI 且不改变 24h 介入计时
+- **WHEN** 商家订单会话中 AI 任务在途时买家点击「转人工客服」，随后继续追问
+- **THEN** 在途 AI 任务立即失效、零消息零扣额度，会话切 `waiting_human` 且后续追问不恢复 AI；工单 `status`、`firstRespondedAt`、`firstResponseDueAt` 与 `escalatedAt` 保持不变。
+
+### Requirement: 实时同步信号（cs.sync）与参与者级会话未读游标
+
+系统 SHALL 复用既有 SSE 通道扩展零正文控制帧 `cs.sync`（`{ v:1, scope:'buyer'|'merchant'|'admin' }`，严禁含正文/会话号/PII，保留 `notificationEnabled!=1` 返 `404` 契约）；消息与状态变更同事务发 `pg_notify`，三端客户端增量拉取 `afterMessageId` 自动上屏，SSE 降级或通知关闭时前台可见页轮询兜底，撤权后 REST 即刻 `403`/`404` 回收。新增 `ConversationReadState` 维护各参与者独立阅读游标（服务端钳位至可见最大消息 ID 且 `GREATEST` 单调前进、内部备注不增买家未读、同店客服互不覆盖），并提供全站未读汇总及 `support.read` 管理员自读权限。
+
+#### Scenario: 实时收发、断线补拉与撤权 SSE 零泄露
+- **WHEN** 买家与客服同时在线互发消息；随后客服网络断开重连；另一场景下客服被店主移除或店主被封禁瞬间店铺收到新消息
+- **THEN** 双方无需手动刷新即可通过 `cs.sync` + 增量 REST 自动上屏；断线重连自动补拉去重；被移除或封禁的客户端不会经 SSE 收到任何消息正文或会话标识，且同步 REST 即刻 `403`/`404` 回收界面。
+
+#### Scenario: 多设备乱序已读、同店客服未读隔离与内部备注隔离
+- **WHEN** 同一用户在设备 A 读至消息 20 后设备 B 晚到提交消息 12；另客服 A 已读消息 20 而同事 B 尚未打开，且商家写入一条店内内部备注
+- **THEN** 设备游标单调保持 20 不回退；同事 B 未读数不受 A 影响；店内内部备注与平台内部备注不增加买家未读数；持 `support.read` 权限管理员可正常更新本人游标。

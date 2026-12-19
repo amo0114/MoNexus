@@ -15,11 +15,14 @@ MoNexus 目前仅提供买家与商家围绕**已下单订单**的纯人工售�
   - 每店自主维护客服配置与知识库，支持**最低四项配置**（服务说明与接待边界、至少 1 条有效 FAQ 知识条目、售后/履约与退换边界声明、转人工触发与兜底话术），并对草稿与知识条目执行敏感内容预检。
   - 遵循 **草稿 → 免费 AI 引导起草（可选） → 固定 3 类预览测试全部核验通过并确认 → 发布不可变知识版本 → 开启售前/售后渠道开关** 流程；支持一键暂停与版本回滚，每次授权变更单调递增 `authEpoch` 并即时失效在途任务。
 - **售前咨询独立渠道（`preSales`）**：
-  - 新增与 `SupportTicket` 完全隔离的售前咨询会话模型（显式区分 `open | grace | closed` 状态并绑定连续服务段 `servicePeriodGroupId`），不占用工单上限、不引入平台介入。
+  - 新增与 `SupportTicket` 完全隔离的售前咨询会话模型（显式区分 `open | grace | closed` 状态并绑定连续服务段 `servicePeriodGroupId`），不占用工单上限、不引入平台介入；V1 售前固定仅支持纯文本，不开放图片/文件附件上传。
   - 买家**必须登录且无条件强制完成邮箱验证**（不受全局 `emailVerificationRequiredForValue` 开关放宽）方可发起售前会话与发问；买家不付费；由服务端复用登录用户可见性（`status='active'` 且 `archivedAt=null`）校验并派生 `merchantId`，非本人买家与非本店成员一律返回 404，商家侧排除本人发起会话。
+  - 保留同买家同店同服务段最多 1 个 `open` 售前会话，新增**同店多商品上下文切换卡**（从本店另一商品点进已有会话时经「发送此商品」切换 `sourceProductId`、写入 `product_card` 并立即作废旧商品在途 AI 任务）；商品页/店铺页桌面端以轻量侧边抽屉打开、移动端全屏进入，展示店铺营业时间说明与接待状态（不做实时在线绿点）。
   - 未开通或非 `active` 店铺不开新售前；服务期结束后存量售前仅允许 7 天人工收尾且永久禁 AI、不可借续费/追问绕过，续费后可在新服务段开启全新售前会话。
-- **售后订单会话扩展（`support` 扩展）**：
+- **售后订单会话扩展（`support` 扩展）与 V1 在线实时体验增补（Owner 2026-12-19 拍板 A1–A3 / B1–B4 / B7）**：
   - 复用既有订单会话（`channel = 'merchant'`），引入与工单状态解耦的**接待状态与认领机制**（先认领再补位、认领 ≠ 工单分派、真人接管失联自动回待人工 `waiting_human`）。
+  - **买家显式「一键转人工」**：售前与售后 AI 启用对话窗均提供「转人工客服」按钮，幂等切 `waiting_human`、立使在途 AI 失效（零扣额度）、保留已认领真人不踢人，与「联系平台」「申请平台介入」独立解耦，转人工后**禁止自动恢复 AI**。
+  - **三端实时上屏与参与者级会话未读**：复用既有 SSE 通道新增零正文控制帧 `cs.sync`（不改变 `notificationEnabled!=1` 返回 `404` 的既有契约，降级/关闭时前台可见页轮询兜底），配合增量拉取（`afterMessageId`）与参与者级阅读游标表 `ConversationReadState`（多端单调前进、同店客服互不覆盖、内部备注不增买家未读、撤权后 REST 即刻回收防泄露）；全站导航提供常驻「客服消息」快捷入口与未读角标。
   - `SupportTicketMessage` 新增 `senderType`（全系统事件写入口显式写入 `'system'` 并加数据库一致性约束）；AI 公开回复显式标记 AI 身份，**绝不写入 `firstRespondedAt` / `platformRespondedAt`、不改变商家 24h 首响超时或平台介入后 24h 响应 SLA**；`resolved` 买家追加重开沿用既有规则且不触发 AI；保持订单终态 30 天限制仅作用于新建会话。
   - 同步补齐既有通知 SSE 协议及查询白名单缺失 `'support'` 类别的问题，并扩展售前/客服接待安全摘要通知。
 - **客服 AI 受限运行时与 `ai-foundation` §3 专属例外（`customerServiceAi`）**：
@@ -34,8 +37,10 @@ MoNexus 目前仅提供买家与商家围绕**已下单订单**的纯人工售�
 - 平台自营商品/订单（`merchantId = null`）的售前 AI 客服或商家付费套餐购买。
 - 模型直接执行任何交易或治理写动作（退款、补救、改价、调库存、分派、结案、写内部备注、发起平台介入）。
 - 图片/附件的多模态理解、OCR、语音客服、第三方 IM（微信/Telegram）桥接、主动营销群发。
-- 加油包/按量后付费账单、多级自动路由技能组、客服个人绩效考核报表、多模型自动 fallback 链路。
-- 实施阶段的代码编写、数据库迁移执行、分支合并与生产部署（本变更当前处于 OpenSpec 规格提案阶段）。
+- 加油包/按量后付费账单、多级自动路由技能组、客服个人绩效考核报表、多模型自动 fallback 链路、客服实时在线心跳绿点（V1 仅展示营业时间说明与接待状态）。
+- **已拍板但明确不纳入 V1 实施的后续路线图（仅作演进边界记录，须另立独立变更实施）**：
+  - **V1.5（两层人工在线客服完整成型，预估 +18–28 人日）**：买家统一消息中心全量三栏聚合（A4）、商家专业多会话接待台与上下文侧栏、邀请接收式定向转接同事（B5）、店铺常用语与已发布 FAQ 引用快捷回复（B6）、售前私有图片附件（永不进模型，B3）、平台人工在线接待台（复用 `SupportTicket` 模型，C1）与平台自营商品人工售前（独立活跃上限不占原有 5 个平台工单名额，A5/C3）；明确平台不代未付费商家回答商品问题（C2），平台介入继续沿用原商家售后会话两段 24h 机制（C4）。
+  - **V2（平台 Agent 与治理，预估 +12–20 人日）**：单独提案扩展 `docs/specs/ai-foundation.md`（新增 `AI-R03-EX2`，C7）、平台公共知识库与发布审核（重要规则双人复核、普通 FAQ 授权发布，C6）、平台 Agent 仅答公开规则与自营公开说明且个人充值/退款/封禁/争议等高危分类确定性前置直转人工（A6/C5）、平台 Agent 独立预算与熔断隔离、客服质量与效果统计。
 
 ## Capabilities
 
@@ -59,9 +64,9 @@ MoNexus 目前仅提供买家与商家围绕**已下单订单**的纯人工售�
   - 会话层：`server/src/modules/preSales/`（新建）、`server/src/modules/support/` 与 `server/src/modules/orderConversations/events.ts`（扩展接待状态、`senderType` 全入口与 AI 窄发布接口）
   - 运行时：`server/src/modules/customerServiceAi/`（新建，单向消费上述模块与 `server/src/lib/ai/` 系统级运行容器 `runSystemAiTask`）
   - 横切修改：`server/src/middlewares/auth.ts`（无条件强制验邮守卫）、`server/src/modules/merchant/lifecycleGuard.ts`（`suspended` 只读账单查询白名单）、`server/src/app.ts`（路由挂载顺序）、`server/src/modules/adminAuthorization/`（管理路由权限映射）、`server/src/modules/notifications/`（补齐 SSE `'support'` 与新增客服事件）、`server/src/modules/legal/documents.ts`（`privacy` v1.2，`points-rules` v2.1）、`scripts/architecture-rules.mjs`（登记行级租约 worker owner）。
-- **数据库（Prisma + PostgreSQL 增量迁移）**：新增套餐/购买单/连续服务段/权益/额度流水/停服补偿/配置草稿/不可变知识版本/预览记录/售前会话与消息/AI 补位任务/多副本熔断状态表；扩展 `SupportTicket`、`SupportTicketMessage`、`AiRuntimeConfig`、`AiGeneration`、`Merchant`；所有大表索引与部分唯一索引使用独立 `CREATE INDEX CONCURRENTLY` 迁移并在 `schema.prisma` 登记漂移豁免。
-- **前端**：商品详情页（`/product/:id`）与店铺页（`/shops/:merchantId`）售前入口、买家售前会话页、商家中心「付费客服 / 知识配置 / 订阅账单」页面、`/merchant-support` 售前+售后双通道统一接待工作台与认领控制、通知中心类别补齐、管理端套餐/订阅/补偿/AI 客服开关与熔断配置。
-- **交付体量与阶段**：预估 40–60 人日，严格区分**代码部署**与**对外开放准入开关**：先部署人工闭环与底座验证（对外入口关闭）→ 合入计费/配置/AI 运行时并完成全部 10 条阻断用例与 L3 对抗评测 → 开放白名单试点（免费试用 + 人工 + AI 灰度）→ 验证稳定后再开放正式收费。
+- **数据库（Prisma + PostgreSQL 增量迁移）**：新增套餐/购买单/连续服务段/权益/额度流水/停服补偿/配置草稿/不可变知识版本/预览记录/售前会话与消息/参与者级会话阅读游标（`ConversationReadState`）/AI 补位任务/多副本熔断状态表；扩展 `SupportTicket`、`SupportTicketMessage`、`AiRuntimeConfig`、`AiGeneration`、`Merchant`；所有大表索引与部分唯一索引使用独立 `CREATE INDEX CONCURRENTLY` 迁移并在 `schema.prisma` 登记漂移豁免。
+- **前端**：全站导航常驻「客服消息」快捷入口与未读角标、商品详情页（`/product/:id`）与店铺页（`/shops/:merchantId`）售前入口（桌面轻量侧边抽屉 / 移动全屏会话页、同店商品切换卡、营业时间与接待状态展示）、买家售前与售后一键转人工及实时上屏、商家中心「付费客服 / 知识配置 / 订阅账单」页面、`/merchant-support` 售前+售后双通道接待台与实时刷新/未读/认领控制、通知中心类别补齐、管理端套餐/订阅/补偿/AI 客服开关与熔断配置及工单实时刷新。
+- **交付体量与阶段**：预估 **48–73 人日**（原 V1 基线 40–60 人日 + 本次 V1 在线体验增补 8–13 人日），严格区分**代码部署**与**对外开放准入开关**：先部署人工闭环与底座验证（对外入口关闭）→ 合入计费/配置/AI 运行时并完成全部 10 条阻断用例、A1–A3、E1–E5 与 L3 对抗评测 → 开放白名单试点（免费试用 + 人工 + AI 灰度）→ 验证稳定后再开放正式收费。
 
 **AGENTS.md 硬约束对照**
 

@@ -40,7 +40,7 @@
 
 ### Requirement: 按连续服务段唯一会话、并发上限串行与幂等频控
 
-售前会话状态显式区分 `open`、`grace`（7 天人工收尾，永久禁 AI）与 `closed`（终态），并绑定连续服务段 `servicePeriodGroupId`。同一买家对同一店铺在同一连续服务段内 MUST 最多 1 个 `open` 会话（`UNIQUE(buyerUserId, merchantId, servicePeriodGroupId) WHERE status='open'`），并发仅留 1 个、其余返 `409` 附已有 `conversationNo`。新建售前 MUST 先按买家 advisory lock 串行化校验全站逻辑有效 `open` 会话上限（排除已逻辑进入 `grace` 的旧服务段会话，上限如 10 个）。创建与发言强制 `Idempotency-Key` + payload hash 校验，纯文本渲染与防刷频控；若开放图片附件须走私有存储且绝不进模型。
+售前会话状态显式区分 `open`、`grace`（7 天人工收尾，永久禁 AI）与 `closed`（终态），并绑定连续服务段 `servicePeriodGroupId`。同一买家对同一店铺在同一连续服务段内 MUST 最多 1 个 `open` 会话（`UNIQUE(buyerUserId, merchantId, servicePeriodGroupId) WHERE status='open'`），并发仅留 1 个、其余返 `409` 附已有 `conversationNo`。新建售前 MUST 先按买家 advisory lock 串行化校验全站逻辑有效 `open` 会话上限（排除已逻辑进入 `grace` 的旧服务段会话，上限如 10 个）。创建与发言强制 `Idempotency-Key` + payload hash 校验，V1 售前固定仅支持纯文本渲染与防刷频控，不开放图片或文件附件上传（私有图片留待 V1.5 且永不进模型）。
 
 #### Scenario: 同一买家跨店并发建会话不突破全站上限
 - **WHEN** 买家已有 9 个逻辑有效 `open` 售前会话，同时向两家不同已开通店铺并发发起新建售前请求
@@ -83,3 +83,35 @@
 #### Scenario: 店主被封禁后的售前全面阻断
 - **WHEN** 店主账号被封禁
 - **THEN** 全部商家成员访问售前返 `403`，在途 AI 任务丢弃不扣额度，买家无法继续发新消息。
+
+### Requirement: 同店多商品售前上下文切换卡片
+
+同买家在已有开放售前会话的店铺内从另一上架非归档商品发起咨询时，前端 MUST 展示「发送此商品」切换卡而非强建第二个会话。买家确认后调用 `POST /api/pre-sales/:conversationNo/context-product`（必填 `Idempotency-Key`）：服务端按全局偏序加锁，重验买家所有权（`404`）、无条件验邮、会话逻辑 `open`、店铺 `active` 且双方未封禁，并经 `visibility.ts` 重验目标商品归属本店且非归档（跨店 `404`、归档 `409`）。切换时更新 `sourceProductId`、递增 `buyerMessageEpoch`、写入带 `contextProductIdSnapshot` 的 `product_card` 消息、立使旧商品在途 AI 任务失效且不自动触发新 AI。
+
+#### Scenario: 同店从商品 A 切换咨询商品 B
+- **WHEN** 买家已持有店铺 M 关联商品 A 的 `open` 售前会话（期间商品 A 的 AI 任务正在生成），从商品 B 点击咨询并确认「发送此商品」
+- **THEN** 服务端校验商品 B 属于 M 且未归档后更新 `sourceProductId=B`、写入 `product_card` 消息并立使旧商品 A 的在途 AI 任务失效；历史消息保留原商品上下文，后续 AI 仅引用商品 B 或店铺通用知识。
+
+#### Scenario: 跨店商品、已归档商品或幂等键冲突
+- **WHEN** 买家尝试将售前上下文切换到他店商品、已归档商品，或复用了同一 `Idempotency-Key` 提交不同 `productId`
+- **THEN** 他店商品返 `404`，已归档商品返 `409`，同键异参返 `409 IDEMPOTENCY_KEY_REUSED`，原上下文与任务不变。
+
+### Requirement: 售前买家一键转人工（禁止自动恢复 AI）
+
+AI 启用中的售前对话窗顶部与 AI 回复气泡下方 MUST 提供「转人工客服」按钮，调用 `POST /api/pre-sales/:conversationNo/handoff`。服务端校验买家所有权（`404`）、无条件验邮、店主未封禁（`409`）与会话未逻辑关闭（已关 `409`）：若已为 `human_active` 严禁踢掉真人、直接幂等返回；若已 `waiting_human` 幂等无重复事件与通知；若为 `unclaimed`/`ai_replied` 则同事务置 `waiting_human`、立使在途 AI 任务 `superseded`（零消息零扣额度）、写 `buyer_requested_human` 系统事件并通知商家。进入 `waiting_human` 后后续追问 MUST NOT 自动恢复 AI。
+
+#### Scenario: 售前 AI 生成期间买家点击转人工并继续追问
+- **WHEN** 售前 AI 任务正在生成时买家点击「转人工客服」，随后再连点一次并发送一条追问
+- **THEN** 首次点击切 `waiting_human` 并使在途 AI 任务失效（零消息、零扣额度）；重复点击幂等无重复通知；后续追问保持 `waiting_human` 且不再触发 AI。
+
+#### Scenario: 真人已认领时买家点击转人工
+- **WHEN** 客服已在 1 秒前认领售前会话（`human_active`），买家在旧画面点击「转人工客服」
+- **THEN** 服务端保持 `human_active` 与原认领人不变并幂等返回，不踢掉已接待真人。
+
+### Requirement: 售前前端形态与营业时间展示
+
+商品详情页与店铺页的售前咨询入口在桌面端 SHALL 打开轻量右侧聊天抽屉（含展开全页入口），在移动端 SHALL 进入全屏会话页。售前对话头部展示店铺配置的营业时间说明（`serviceHoursText`）与当前接待状态，V1 MUST NOT 建设客服实时在线心跳绿点。
+
+#### Scenario: 桌面抽屉与移动端全屏进入售前会话
+- **WHEN** 买家在桌面端商品详情页点击「联系客服」，另在移动端点击同一入口
+- **THEN** 桌面端在当前页打开右侧售前聊天抽屉并展示店铺营业时间与接待状态，移动端导航至全屏售前会话页。

@@ -16,7 +16,7 @@
 
 ### Requirement: 任务授权快照、完整渠道谓词与三检查点
 
-任务 MUST 不可变绑定 `entitlementId`、`channel`、`knowledgeVersionIdSnapshot`、`configAuthEpochSnapshot`、`runtimeConfigVersionSnapshot` 及售后 `orderStateDigest`。系统 MUST 在**① 入队前、② 调用 LLM 前、③ 最终发布锁内**复核：平台 `enabled && customerServiceAiEnabled`、`customerServiceAiAudience`/`pilot`、Key、未熔断、店铺 `active` 且买卖未封禁、`entitlementId` 有效且 `remainingReplies >= 1`、`authEpoch`/版本一致、`!aiPaused`，及**完整渠道谓词**（售前 `preSalesEnabled && preSalesAiEnabled` 且 `csPreSalesMode` 覆盖；售后 `afterSalesAiEnabled`）。
+任务 MUST 不可变绑定 `entitlementId`、`channel`、`knowledgeVersionIdSnapshot`、`configAuthEpochSnapshot`、`runtimeConfigVersionSnapshot`、售前 `sourceProductIdSnapshot` 及售后 `orderStateDigest`。系统 MUST 在**入队前、调用前、发布锁内三检查点**复核：平台 AI 开关/`Audience`/`pilot`/Key/未熔断、店铺 `active` 且买卖未封禁、权益有效且 `remainingReplies>=1`、`authEpoch`/版本/售前商品一致、`!aiPaused` 及**完整渠道谓词**（售前 `preSalesEnabled && preSalesAiEnabled` 且模式覆盖；售后 `afterSalesAiEnabled`）。
 
 #### Scenario: 仅开人工售前绝不触发 AI
 - **WHEN** 店铺开启 `preSalesEnabled=true` 但保持 `preSalesAiEnabled=false`，买家发起售前咨询
