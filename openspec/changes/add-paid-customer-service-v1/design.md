@@ -173,6 +173,7 @@
 
 ```text
 0. Buyer PreSales Creation Advisory ('presales-buyer:' || buyerUserId)
+0.5 Buyer PreSales Write Idempotency Advisory ('presales-idemp:' || buyerUserId || ':' || requestKey)
 1. Order (FOR SHARE / FOR UPDATE)
 2. AiRuntimeConfig Platform Lock: pg_advisory_xact_lock[_shared](20261008, 1)
 3. Account Governance Lock: pg_advisory_xact_lock[_shared](20260727, uid)  -- 对去重用户集合按 uid ASC
@@ -194,7 +195,8 @@
 - 购买/试用/续费：`2 (SHARE，重读平台配置与三态模式) → 3 (SHARE，店主 uid，获锁后重读店主封禁状态) → 4 (SHARE，重验店铺 active 与店主归属) → 6 (cs-billing) → 7 (id ASC) → 7.5 (PointAccount)` ✅
 - 退款/停服补偿（共同锁序）：`6 (cs-billing → PurchaseOrder EXCLUSIVE) → 7 (id ASC) → 7.5 (仅正退款)` ✅
 - 买家新建售前：`0 → 2 (SHARE，重读三态模式) → 3 (SHARE，买家与店主 uid 去重升序，获锁后重读双方封禁状态) → 4 (SHARE，重验店铺 active 与店主归属) → 6 (MerchantCsConfig SHARE) → 7 (PeriodGroup/Entitlement SHARE)` ✅
-- 买家切换同店售前商品（`context-product`）：`2 (SHARE，重读三态模式) → 3 (SHARE，买家与店主 uid 去重升序，获锁后重读双方封禁状态) → 4 (SHARE，重验店铺 active 与店主归属) → 5 (PreSalesConversation EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (PeriodGroup/Entitlement SHARE，校验逻辑仍为 open) → 8 (CustomerServiceAiTask EXCLUSIVE)` ✅
+- 买家发送售前普通消息：`0.5 (presales-idemp EXCLUSIVE，单键先取防跨表幂等并发) → 3 (SHARE，买家与店主 uid 去重升序，重读封禁态) → 4 (SHARE) → 5 (PreSalesConversation EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (PeriodGroup/Entitlement SHARE) → 8 (CustomerServiceAiTask EXCLUSIVE)` ✅
+- 买家切换同店售前商品（`context-product`）：`0.5 (presales-idemp EXCLUSIVE，与普通售前发言共用同键互斥) → 2 (SHARE，重读三态模式) → 3 (SHARE，买家与店主 uid 去重升序，获锁后重读双方封禁状态) → 4 (SHARE，重验店铺 active 与店主归属) → 5 (PreSalesConversation EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (PeriodGroup/Entitlement SHARE，校验逻辑仍为 open) → 8 (CustomerServiceAiTask EXCLUSIVE)` ✅
 - 买家一键转人工（售前）：`3 (SHARE，买家与店主 uid 去重升序，重读封禁态) → 4 (SHARE，容忍店铺 suspended 存量人工收尾，仅店主封禁 409) → 5 (PreSalesConversation EXCLUSIVE) → 7 (PeriodGroup/Entitlement SHARE，校验未逻辑关闭) → 8 (CustomerServiceAiTask EXCLUSIVE)` ✅
 - 买家一键转人工（售后）：`5 (SupportTicket EXCLUSIVE) → 8 (CustomerServiceAiTask EXCLUSIVE)` ✅
 - 售后 AI 发布（检查点 ③）：`1 (SHARE) → 2 (SHARE) → 3 (SHARE, uid ASC) → 4 (SHARE) → 5 (EXCLUSIVE) → 6 (MerchantCsConfig SHARE) → 7 (EXCLUSIVE) → 8 (EXCLUSIVE)` ✅
@@ -215,7 +217,7 @@
 
 3. **售前商品上下文切换（`POST /api/pre-sales/:conversationNo/context-product`）完整幂等与重放顺序**：
    - `requestHash = sha256(canonicalJson({ op: 'pre_sales_context_product', conversationId, productId }))`（绑定操作类型、会话 ID 与目标商品，与普通售前发言 `op: 'pre_sales_message'` 摘要严格隔离）。
-   - 事务内按 `2→3→4→5→6→7→8` 获锁并完成买家所有权（`404`）、无条件验邮与封禁校验后，**优先按 `(buyerUserId, requestKey)` 查询 `PreSalesContextSwitchReceipt` 并交叉核查 `PreSalesMessage`（并发触唯一约束 `P2002` 时回查恢复）**：① 命中 `PreSalesContextSwitchReceipt` 且 `requestHash === hash` 时直接重放既有结果（无论 `switched` 还是 `unchanged`，**绝不重复写卡、绝不把后续已切换的新商品 `C` 覆盖回 `B`、绝不递增 `buyerMessageEpoch`、绝不失效新商品在途 AI 任务**）；② 命中回执但 `requestHash !== hash`（含不同 `productId`、跨会话）或命中 `PreSalesMessage`（与普通发言复用同键）返 `409 IDEMPOTENCY_KEY_REUSED`（普通售前发言写入前亦交叉检查 `PreSalesContextSwitchReceipt` 阻断跨操作复用）；③ 未命中时再校验逻辑 `open` 并复用 `lib/productCatalog/visibility.ts` 实时校验目标商品 `status='active' AND archivedAt IS NULL AND merchantId = conversation.merchantId`（跨店或不存在返 `404`，未归档但已下架或已归档返 `409`）；若 `sourceProductId === productId` 持久化 `PreSalesContextSwitchReceipt(outcome='unchanged', messageId=null)` 后返回当前会话快照（不写卡、不改代次、不失效任务），否则更新 `sourceProductId`、`buyerMessageEpoch += 1`、写 `product_card` 消息、写 `PreSalesContextSwitchReceipt(outcome='switched', messageId)` 并立使旧商品活跃 AI 任务 `superseded`。
+   - 事务内按 `0.5→2→3→4→5→6→7→8` 获锁（槽位 `0.5` 与买家发送售前普通消息共用 `pg_advisory_xact_lock(hashtextextended('presales-idemp:' || buyerUserId || ':' || requestKey, 0))` 排他锁直至事务提交，彻底消除跨 `PreSalesContextSwitchReceipt` 与 `PreSalesMessage` 两表的并发幂等竞争）并完成买家所有权（`404`）、无条件验邮与封禁校验后，**优先按 `(buyerUserId, requestKey)` 查询 `PreSalesContextSwitchReceipt` 并交叉核查 `PreSalesMessage`（唯一索引 `P2002` 仍作为兜底防线）**：① 命中 `PreSalesContextSwitchReceipt` 且 `requestHash === hash` 时直接重放既有结果（无论 `switched` 还是 `unchanged`，**绝不重复写卡、绝不把后续已切换的新商品 `C` 覆盖回 `B`、绝不递增 `buyerMessageEpoch`、绝不失效新商品在途 AI 任务**）；② 命中回执但 `requestHash !== hash`（含不同 `productId`、跨会话）或命中 `PreSalesMessage`（与普通发言复用同键）返 `409 IDEMPOTENCY_KEY_REUSED`（普通售前发言同样在槽位 `0.5` 锁内交叉检查 `PreSalesContextSwitchReceipt` 阻断跨操作复用）；③ 未命中时再校验逻辑 `open` 并复用 `lib/productCatalog/visibility.ts` 实时校验目标商品 `status='active' AND archivedAt IS NULL AND merchantId = conversation.merchantId`（跨店或不存在返 `404`，未归档但已下架或已归档返 `409`）；若 `sourceProductId === productId` 持久化 `PreSalesContextSwitchReceipt(outcome='unchanged', messageId=null)` 后返回当前会话快照（不写卡、不改代次、不失效任务），否则更新 `sourceProductId`、`buyerMessageEpoch += 1`、写 `product_card` 消息、写 `PreSalesContextSwitchReceipt(outcome='switched', messageId)` 并立使旧商品活跃 AI 任务 `superseded`。
 
 ### 4. AI-safe Projection、出站敏感阻断、极性/事实核验与预算时钟对齐
 
@@ -278,7 +280,7 @@
 | E1 | 实时上屏、断线补拉与降级轮询 | 后端集成 + 前端单测 | 同事务写消息经 `cs.sync` 无正文信号触发三端增量拉取（`afterMessageId`）自动上屏去重；**无普通通知时（如客服认领、释放、切换商品卡）仅靠 `cs.sync(scope='buyer')` 驱动买家实时看到接待状态/商品上下文变化**；断线重连 `stream.ready` 自动补拉；`notificationEnabled=0` 或 SSE `degraded`/`polling_only` 时前台可见页轮询兜底、切后台暂停 |
 | E2 | 参与者级未读隔离与单调前进 | 后端集成 | 多设备乱序提交 `lastReadMessageId` 经 `GREATEST` 单调前进；超范围/内部备注 ID 被服务端钳位至可见最大 ID；同店客服 A 已读不影响同事 B 未读；内部备注不增买家未读；**平台管理员公开回复已介入订单会话正确计入商家未读（持久化 `authorRole='admin'`）、商家以 `requesterRole='merchant'` 提交平台工单本人消息不计入全站未读、售前普通消息按无 `visibility` 谓词正确计数**；非本人/跨店 `read` 返 `404`；`support.read` 只读管理员可更新本人游标 |
 | E3 | 买家一键转人工与不自动恢复 | 后端集成 + 前端单测 | 售前/售后 AI 生成中点击「转人工客服」立使旧任务 `superseded` 零消息零扣额度，后续追问永不自动恢复 AI；重复点击幂等无重复通知；真人已 `human_active` 时点击保持真人不踢人；售后转人工不改工单 `status` 与 24h 平台介入计时 |
-| E4 | 同店多商品售前切换防跨品引用 | 后端集成 + 前端单测 | ① 商品 A 开放售前存在在途 AI 任务时，在商品 B 确认「发送此商品」→经 `visibility.ts` 重验 `status='active' AND archivedAt IS NULL` 与店铺归属（跨店 404、**未归档但已下架 409**、已归档 409、同键异参 409）、合法 `product_card` 插入通过四分支 CHECK（非法组合被拒）、立使商品 A 任务失效且 `sourceProductIdSnapshot` 拦旧结果，AI Projection 仅纳入商品 B 上下文消息；② **纯人工 `A→B` 历史消息 `contextProductIdSnapshot` 与 `initialProductId` 不可变保留 A**；③ **`A→B→A` 往返仍拦旧 A 任务**；④ **同键并发、`A→B` 后切 `C` 再乱序重放 `A→B`、以及同商品无操作 `K→B` 后切 `K2→C` 再乱序重放 `K→B` 均命中 `PreSalesContextSwitchReceipt` 幂等重放不覆盖 `C`（无操作键异参复用及与普通发言跨操作复用均返 `409 IDEMPOTENCY_KEY_REUSED`）**；⑤ **V1 售前附件请求入口直拒** |
+| E4 | 同店多商品售前切换防跨品引用 | 后端集成 + 前端单测 | ① 商品 A 开放售前存在在途 AI 任务时，在商品 B 确认「发送此商品」→经 `visibility.ts` 重验 `status='active' AND archivedAt IS NULL` 与店铺归属（跨店 404、**未归档但已下架 409**、已归档 409、同键异参 409）、合法 `product_card` 插入通过四分支 CHECK（非法组合被拒）、立使商品 A 任务失效且 `sourceProductIdSnapshot` 拦旧结果，AI Projection 仅纳入商品 B 上下文消息；② **纯人工 `A→B` 历史消息 `contextProductIdSnapshot` 与 `initialProductId` 不可变保留 A**；③ **`A→B→A` 往返仍拦旧 A 任务**；④ **同键并发、`A→B` 后切 `C` 再乱序重放 `A→B`、同商品无操作 `K→B` 后切 `K2→C` 再乱序重放 `K→B` 均命中 `PreSalesContextSwitchReceipt` 幂等重放不覆盖 `C`；跨不同售前会话并发使用同键 `K` 一边提交 `unchanged` 切换、一边提交普通售前发言时，受槽位 `0.5` 排他锁串行保护严格仅一方成功、另一方返 `409 IDEMPOTENCY_KEY_REUSED`**；⑤ **V1 售前附件请求入口直拒** |
 | E5 | 撤权 SSE 零泄露与停用正例 | 后端集成 + 前端单测 | ① 通知落库后、listener 广播前发生客服移除或账号封禁：`getRealtimeEnvelope` 复核失效丢弃，且 `notification.created(category='support')` SSE 脱敏帧与 `cs.sync` 均绝不含工单号/会话号/订单 ID/聊天正文（同步验证通知 REST 列表撤权后过滤/脱敏）；② **真正撤权（`revokeStaff`/`createBan`/管理员撤权）后店铺无任何新消息到来，原健康 SSE 连接收到主动失效 `cs.sync` → 带代际保护触发 REST → `403`/`404` 即刻清空旧视图**；③ **正例：店铺被 `decideMerchant(..., 'suspend')`（店主未封禁）收到 `cs.sync` 重鉴权后保留存量人工售后与截止前存量售前处理能力并同步关闭 AI，不误清人工界面** |
 
 ## Risks / Trade-offs

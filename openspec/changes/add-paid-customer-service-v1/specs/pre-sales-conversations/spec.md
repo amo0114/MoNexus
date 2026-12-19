@@ -86,11 +86,11 @@
 
 ### Requirement: 同店多商品售前上下文切换卡片
 
-同买家在已有开放售前会话的店铺内从另一上架非归档商品咨询时，前端 MUST 展示「发送此商品」切换卡，调 `POST /api/pre-sales/:conversationNo/context-product`（`Idempotency-Key` 摘要含 `op/conversationId/productId`）。建单冻结 `initialProductId` 且逐消息存 `contextProductIdSnapshot`；获锁鉴权后先查 `PreSalesContextSwitchReceipt` 重放（含同品无操作 `unchanged`，不覆盖后续商品；异参/跨操作返 `409`），再验逻辑 `open` 并经 `visibility.ts` 验 `status='active' AND archivedAt IS NULL` 且属本店（跨店 `404`、下架或归档 `409`），实际切换更新 `sourceProductId`、递增代次、写 `product_card` 并作废旧品 AI 任务。
+同买家在已有开放售前会话的店铺内从另一上架非归档商品咨询时，前端 MUST 展示「发送此商品」切换卡，调 `POST /api/pre-sales/:conversationNo/context-product`（`Idempotency-Key` 与普通售前发言共用槽位 `0.5` `(buyerUserId, requestKey)` 排他锁防跨表并发竞争）。建单冻结 `initialProductId` 且逐消息存 `contextProductIdSnapshot`；获锁先查 `PreSalesContextSwitchReceipt` 与 `PreSalesMessage` 重放/冲突（含 `unchanged` 回执，异参/跨操作返 `409`），再验逻辑 `open` 并经 `visibility.ts` 验 `status='active' AND archivedAt IS NULL` 且属本店（跨店 `404`、下架或归档 `409`），实际切换更新 `sourceProductId`、递增代次、写 `product_card` 并作废旧品 AI 任务。
 
-#### Scenario: 同店商品切换、无操作乱序重放与下架商品拦截
-- **WHEN** 买家由商品 A 建开放售前后切至 B（期间 A 任务在途）；另先同商品请求 `K→B` 再切 `K2→C` 后重放 `K→B`，或尝试切换至未归档但已下架商品
-- **THEN** 历史消息不可变保留 A 快照，切换至 B 作废旧 A 任务（A→B→A 亦拦旧任务）；重放 `K→B` 命中无操作回执不覆盖 C（同键改目标商品或跨操作复用返 `409 IDEMPOTENCY_KEY_REUSED`）；已下架商品返 `409` 拒绝。
+#### Scenario: 同店商品切换、无操作并发跨表互斥与下架商品拦截
+- **WHEN** 买家由商品 A 建开放售前后切至 B；另先 `K→B(unchanged)` 再切 `K2→C` 后重放 `K→B`；另跨不同售前会话并发以同键 `K` 一边提交 `unchanged` 切换、一边提交普通发言；或尝试切换至未归档已下架商品
+- **THEN** 历史保留 A 快照且作废旧 A 任务；乱序重放不覆盖 C；跨表并发同键严格仅一方成功、另一方返 `409 IDEMPOTENCY_KEY_REUSED`；已下架商品返 `409` 拒绝。
 
 ### Requirement: 售前买家一键转人工（禁止自动恢复 AI）
 

@@ -10,7 +10,8 @@
   - **V1 在线体验增补（2026-12-19，本分支 `docs/paid-customer-service-v1-addendum`）**：
     - Round 1（`3f90c272..56170d46`，固定 Astra review 线）：`REQUEST_CHANGES`（1 P0 + 4 P1 + 2 P2 + 1 P3 = 8 findings）。
     - Round 2（`56170d46..5565eb83`，固定 Astra review 线）：`REQUEST_CHANGES`（**0 P0**；上轮 6 项关闭、2 项部分关闭，剩余/新增 2 P1 + 2 P2 = 4 findings）。
-    - Round 2 后修订（当前提交）：已逐项关闭全部 4 项（`P1-R2-01` 区分真正撤权与 `suspended` 停用商家保留 `history.read`/`orders.existing.write` 人工能力并补 E5 正例、`P1-R2-02` 恢复 `cs.sync` 买家侧收件人规则与无通知状态更新验收、`P2-R2-01` 新增 `PreSalesContextSwitchReceipt` 持久化 `switched`/`unchanged` 幂等回执消除无操作乱序覆盖、`P2-R2-02` 恢复 `visibility.ts` `status='active' AND archivedAt IS NULL` 校验并补已下架拒绝用例），同时落实通知列表 REST 撤权过滤提醒，待 Round 3 复核至 `APPROVE`。
+    - Round 3（`5565eb83..d56f3b99`，固定 Astra review 线）：`REQUEST_CHANGES`（**0 P0**、1 P1 + 0 P2 + 0 P3；上轮全部 4 项及非阻断提醒已关闭，仅新增 `P1-R3-01` 跨表并发幂等互斥）。
+    - Round 3 后修订（当前提交）：在全局锁偏序新增槽位 `0.5`（`'presales-idemp:' || buyerUserId || ':' || requestKey` 排他事务锁，位于槽位 2 之前），由普通售前发言与商品切换共同获取并持有至事务提交，彻底消除跨 `PreSalesContextSwitchReceipt` 与 `PreSalesMessage` 的并发幂等竞争，并在 E4 补齐跨会话同键并发 `unchanged` 与普通发言回归，待定向复核关闭至 `APPROVE`。
 - 写入负责人: Neon 主线程（更新时间 2026-12-19）
 - 分支 / worktree: `docs/paid-customer-service-v1-addendum` / `/root/projects/worktrees/paid-customer-service-v1-addendum`
 - Base: `origin/develop@3f90c27280a24d2f7fd642f223fe60bf9bd5aafb`；已验证 revision: 本次增补提交
@@ -61,8 +62,8 @@
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `openspec validate add-paid-customer-service-v1 --strict` | PASS（exit 0，零 warning） | `e006d01d`（PR #491）、`56170d46`、`5565eb83`、Round 2 修复提交 |
-| `git diff --check 3f90c272..HEAD` | PASS（exit 0） | `56170d46`、`5565eb83`、Round 2 修复提交 |
+| `openspec validate add-paid-customer-service-v1 --strict` | PASS（exit 0，零 warning） | `e006d01d`（PR #491）、`56170d46`、`5565eb83`、`d56f3b99`、Round 3 修复提交 |
+| `git diff --check 3f90c272..HEAD` | PASS（exit 0） | `56170d46`、`5565eb83`、`d56f3b99`、Round 3 修复提交 |
 
 ## 未运行 / 无法验证
 
