@@ -7,15 +7,14 @@
   - Round 3（`da5f13c8..fe7fcea1`，固定 Astra review 线）：`REQUEST_CHANGES`（关闭 7 项，剩余/新增 1 P0 + 3 P1 + 2 P2 = 6 findings）。
   - Round 4（`fe7fcea1..e121738b`，Owner 授权快速复核，固定 Astra review 线）：`REQUEST_CHANGES`（**0 P0**、1 P1 + 1 P2 = 2 findings；Round 3 的 6 项中 5 项完全关闭，`P1-R3-01` 部分关闭）。
   - Round 5（`e121738b..e006d01d`，PR #491 最终定向复核，固定 Astra review 线）：**`APPROVE`**（0 P0 / 0 P1 / 0 P2 / 0 P3）；PR #491 已于 2026-12-19 合入 `develop`（merge `3f90c272`）。
-  - **V1 在线体验增补（2026-12-19，本分支 `docs/paid-customer-service-v1-addendum`）**：
-    - Round 1（`3f90c272..56170d46`，固定 Astra review 线）：`REQUEST_CHANGES`（1 P0 + 4 P1 + 2 P2 + 1 P3 = 8 findings）。
-    - Round 2（`56170d46..5565eb83`，固定 Astra review 线）：`REQUEST_CHANGES`（**0 P0**；上轮 6 项关闭、2 项部分关闭，剩余/新增 2 P1 + 2 P2 = 4 findings）。
-    - Round 3（`5565eb83..d56f3b99`，固定 Astra review 线）：`REQUEST_CHANGES`（**0 P0**、1 P1 + 0 P2 + 0 P3；上轮全部 4 项及非阻断提醒已关闭，仅新增 `P1-R3-01` 跨表并发幂等互斥）。
-    - Round 3 后修订（当前提交）：在全局锁偏序新增槽位 `0.5`（`'presales-idemp:' || buyerUserId || ':' || requestKey` 排他事务锁，位于槽位 2 之前），由普通售前发言与商品切换共同获取并持有至事务提交，彻底消除跨 `PreSalesContextSwitchReceipt` 与 `PreSalesMessage` 的并发幂等竞争，并在 E4 补齐跨会话同键并发 `unchanged` 与普通发言回归，待定向复核关闭至 `APPROVE`。
+  - **V1 在线体验增补（2026-12-19，PR #492 已合入 `develop` `b9aa3edf`）**：
+    - Round 1–4 经固定 Astra review 线复核至 **`APPROVE`**（0 P0 / 0 P1 / 0 P2 / 0 P3），已合入 `origin/develop@b9aa3edf453df4a10b7c619f5930edac4911715c`。
+  - **M1 实施阶段（2026-12-19，本分支 `feat/paid-customer-service-m1`，tasks.md §§1–3，对外开关全关）**：
+    - 已完成 1.1–1.3、2.1–2.3、3.1–3.3 全量小步提交与本地验证，待推 PR（附 `run-e2e` 标签）并送固定 Astra review 线独立复核至 `APPROVE`。
 - 写入负责人: Neon 主线程（更新时间 2026-12-19）
-- 分支 / worktree: `docs/paid-customer-service-v1-addendum` / `/root/projects/worktrees/paid-customer-service-v1-addendum`
-- Base: `origin/develop@3f90c27280a24d2f7fd642f223fe60bf9bd5aafb`；已验证 revision: 本次增补提交
-- 隔离资源: 仅规格提案变更，未连接测试库、未启动开发服务或容器
+- 分支 / worktree: `feat/paid-customer-service-m1` / `/root/projects/worktrees/paid-customer-service-m1`
+- Base: `origin/develop@b9aa3edf453df4a10b7c619f5930edac4911715c`；已验证 revision: M1 分支 HEAD（含 `tasks.md`/`handoff.md` 同步）
+- 隔离资源: 独立可丢弃 PostgreSQL 测试库 `monexus_test_cs_m1`（单进程串行执行，未启动 dev server，未修改主工作区 `/root/projects/MoNexus-new`）
 
 ## 已完成（附证据）
 
@@ -39,11 +38,18 @@
     4. **全站常驻入口 / 桌面抽屉手机全屏 / 售前纯文本 / 营业时间展示（A3/B1/B3/B4）**：冻结 V1 售前纯文本（关闭原 Open Question #5）、新增选填 `serviceHoursText`（不做实时在线心跳）、桌面抽屉/移动全屏与全站快捷入口+未读角标；工时更新为 48–73 人日。
     5. **V1.5 / V2 路线图边界记录**：仅记于 `proposal.md` 与 `design.md` 路线图（不纳入本变更实施，不改动 `docs/specs/ai-foundation.md`）。
 
+- **M1 实施（`feat/paid-customer-service-m1`，tasks.md §§1–3，所有生产开关默认 `0` / `false`）**：
+  1. `805347a8`（Tasks 1.1–1.2）：新增 15 张表、扩展 5 张表，编写 12 份安全迁移（迁移 A + 10 份独立单语句 `CREATE [UNIQUE] INDEX CONCURRENTLY` + 迁移 B 回填/`VALIDATE` CHECK），验证零漂移与 `check:migrations` 通过。
+  2. `4551ec7e`（Task 1.3）：新增 `MNCS`/`MNPS` 业务编号、CS 错误码、13 项 `SystemConfig`（3 项三态开关默认 `0` 且通用 `PUT /api/admin/config/:key` 与 `updateSystemConfig` 显式拒写）、6 项有界标签指标、`suspended` 只读账单放行、3 项管理权限及 `POST /api/admin/support-tickets/:ticketNo/read → support.read` 精确策略映射与 OpenAPI/permissions 同步。
+  3. `8b28a822`（Tasks 2.1–2.3）：新增 `requireVerifiedEmailStrict`（封禁优先、无视 `emailVerificationRequiredForValue=0`）；补齐 `'support'` SSE 通道与零正文 `cs.sync`、广播前实时复核+脱敏、通知列表/归档 SQL 撤权过滤、全撤权路径主动推 `cs.sync` 及前端 `NotificationsPage`/`notificationStream` 联动；升级 `privacy` 至 `1.2`（含可校验 `CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT`）与 `points-rules` 至 `2.1`。
+  4. `a02746b3`（Task 3.1 + 只读基座）：新增纯叶子 `customerServiceTasks`、全局单调锁工具 `csLocks.ts`、AG-01 阅读游标与未读统计 `conversationReadState.ts`，以及 `customerServiceBilling` / `merchantCustomerService` M1 只读查询辅助。
+  5. `0e012c75` & `f0eb24dd`（Task 3.2）：新建独立 `preSales` 模块（`/api/pre-sales` 与 `/api/merchant-support/pre-sales`），覆盖三态模式、严格验邮、V1 纯文本拒附件、Slot 0.5 跨表幂等互斥、同店商品切换卡、一键转人工、阅读游标与未读、逻辑实时收尾与防饥饿 `cs-presales-grace-close` 租约 cron。
+  6. `f29dbf23`（Task 3.3）：扩展 `support` 售后与 `orderConversations/events.ts`（全入口 `senderType='system'`、接待态与分派解耦、AI 窄写入零 SLA 污染、双路径 `aiDisclosureVersion`、`resolved` 重开禁 AI、一键转人工、增量拉取 `afterMessageId`、三端 `/read` 与 `/unread-summary`、`revokeStaff` 双通道释放与统一 `cs-reception-claim-timeout` 租约 cron）。
+
 ## 待完成
 
-- 完成固定 Astra review 线对 V1 增补的独立只读复核并达 `APPROVE`。
-- 推送 `docs/paid-customer-service-v1-addendum` 并创建增补 PR 到 `develop`（不自行合并、不写实现代码）。
-- 增补 PR 获 Owner 合并后，基于最新 `develop` 汇报 M1 拆分计划并按 M1–M4 分阶段实施。
+- 提交 M1 PR 到 `develop`（附 `run-e2e` 标签），经固定 Astra review 线独立审查→修复→复核至 `APPROVE`，等待 Owner 决定合入（不自行合并、不部署）。
+- M1 合入后再按 `tasks.md` 顺序推进 M2（计费账本 + 商家配置与 3 条预览）、M3（AI 运行时 + 试点验证）与 M4（前端工作台/买家入口/管理端 + 跨端 E2E）。
 
 ## 已批准的设计决策
 
@@ -58,17 +64,24 @@
   3. 既有通知链路中 `notifications/realtime/protocol.ts:26` 等 4 处白名单缺失 `'support'` 导致工单通知目前未走 SSE，已纳入本提案任务 2.2 联动修复。
 - **试点留白参数（待 Owner/运营试点前定稿）**：套餐档位定价/天数/有效额度、免费试用时长与额度、默认防抖/优先认领等待与失联超时、免费起草/预览日配额与上游熔断阈值（原 V1 售前图片附件已拍板关闭：V1 纯文本、V1.5 开放私有图片）。
 
+- **本地 8 GB 宿主 `tsc` 内存观察（遵循 AGENTS.md §5，未自行修改 CI/Docker 配置，特此报知 Owner）**：新增 15 个 Prisma model 后 `server` 的 `tsc` 峰值堆内存约 `2.6 GB`，在本 8 GB 宿主上需 `NODE_OPTIONS="--max-old-space-size=4096"` 才能避免 Node 默认 2 GB 上限 OOM（GitHub Actions `ubuntu-latest` 为 16 GB RAM、默认 V8 堆上限 ~4 GB，将在 M1 PR 的 CI 中实际观察验证）。
+
 ## 验证记录
 
 | 命令 | 结果（exit code） | revision |
 |---|---|---|
-| `openspec validate add-paid-customer-service-v1 --strict` | PASS（exit 0，零 warning） | `e006d01d`（PR #491）、`56170d46`、`5565eb83`、`d56f3b99`、Round 3 修复提交 |
-| `git diff --check 3f90c272..HEAD` | PASS（exit 0） | `56170d46`、`5565eb83`、`d56f3b99`、Round 3 修复提交 |
+| `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy` | PASS（exit 0，156 迁移全量应用） | `805347a8` |
+| `npm run test:architecture && npm run check:architecture && npm run check:migrations` | PASS（exit 0，22/22 架构测试 + 边界 + 迁移安全全绿） | `f29dbf23` |
+| `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build && npm run build` | PASS（exit 0） | `f29dbf23` |
+| `npm test`（全量前端单元/组件测试） | PASS（exit 0，302 文件 / 2643 用例全绿） | `f29dbf23` |
+| 后端 M1 14 套件回归（`system-config`、`routesPolicy`、`cs-realtime-and-auth`、`legal-pages`、`pre-sales-conversations`、`support-after-sales-ai`、`support-tickets`、`support-merchant-conversations` + `notifications` 6 套件） | PASS（exit 0，补齐 `system-config.test.ts` 13 键默认值快照后 14/14 文件全绿） | M1 最终 HEAD |
+| `openspec validate add-paid-customer-service-v1 --strict && git diff --check b9aa3edf` | PASS（exit 0） | M1 最终 HEAD |
 
 ## 未运行 / 无法验证
 
-- 本次仅交付 OpenSpec 规格提案与 `docs/specs/ai-foundation.md` §3.4 同步修订，未修改任何业务代码、数据库迁移或前端源码，因此未运行前后端构建、单元测试、PostgreSQL 集成测试、真实模型 L3 评测或 E2E。
+- 未在本地执行 Playwright E2E（`npm run e2e`、`verify-notification-realtime-e2e.sh`）及全仓非受影响后端测试：本阶段为 M1 后端人工闭环基础设施（生产开关默认全关），PR 创建时将附带 `run-e2e` 标签交由 GitHub Actions 完整执行 `CI OK` 门禁。
+- M2/M3/M4 对应模块与测试（`customerServiceBilling` 写入、`merchantCustomerService` 配置发布、`customerServiceAi` 运行时、前端买家/商家/管理端页面、真实模型 L3 评测）不在 M1 范围内，待后续分阶段 PR 实施。
 
 ## 下一步
 
-- 经固定 Astra review 线复核至 `APPROVE` 后，提交 V1 增补 PR 至 `develop` 并等待 Owner 合并决定；合并后再汇报 M1 拆分计划并按 M1–M4 启动实施。
+- 推送 `feat/paid-customer-service-m1`、创建带 `run-e2e` 标签的 M1 PR 至 `develop`，交固定 Astra review 线独立审查至 `APPROVE`，并等待 Owner 合入决定。
