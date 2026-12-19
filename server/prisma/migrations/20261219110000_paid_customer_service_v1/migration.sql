@@ -78,11 +78,14 @@ ALTER TABLE "SupportTicketMessage"
   ADD COLUMN "citedKnowledgeItemIds" TEXT[] NOT NULL DEFAULT ARRAY[]::TEXT[],
   ADD COLUMN "aiGenerationId" INTEGER;
 
--- Rolling-deploy safety trigger (removed in Migration B after backfill & CHECK validation).
+-- Rolling-deploy & rollback compatibility trigger:
+-- Pre-M1 app/worker instances omit `senderType` on system events, so PostgreSQL
+-- applies the column DEFAULT ('human'). Keep this trigger active across M1
+-- deployment & rollback windows; drop it only in a subsequent post-rollout release.
 CREATE OR REPLACE FUNCTION support_ticket_message_sync_sender_type()
 RETURNS TRIGGER AS $$
 BEGIN
-  IF NEW."authorRole" = 'system' AND NEW."senderType" = 'human' THEN
+  IF NEW."kind" = 'event' AND NEW."authorRole" = 'system' AND NEW."senderType" = 'human' THEN
     NEW."senderType" := 'system';
   END IF;
   RETURN NEW;
@@ -192,8 +195,8 @@ CREATE TABLE "CustomerServicePurchaseOrder" (
     ),
     CONSTRAINT "CustomerServicePurchaseOrder_adjustment_check" CHECK (
       ("adjustmentReasonCategory" IS NULL OR "adjustmentReasonCategory" IN ('outage_refund', 'merchant_cancel', 'billing_error', 'goodwill_partial', 'no_refund'))
-      AND (("adjustmentReasonCategory" = 'outage_refund') = ("adjustmentOutageEventId" IS NOT NULL))
-      AND (NOT ("refundedPoints" = "chargedPoints" AND "chargedPoints" > 0) OR "adjustmentRevokedEntitlement" = true)
+      AND (("adjustmentReasonCategory" IS NOT DISTINCT FROM 'outage_refund') = ("adjustmentOutageEventId" IS NOT NULL))
+      AND (NOT ("refundedPoints" = "chargedPoints" AND "chargedPoints" > 0) OR "adjustmentRevokedEntitlement" IS TRUE)
     )
 );
 

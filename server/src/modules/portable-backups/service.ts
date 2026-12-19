@@ -400,11 +400,44 @@ const EXCLUDED_RESTORE_TABLE_DATA_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE DATA\s
 const AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN = /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?AuthNetworkSnapshot"?(?:\s|$)/im
 // Child tables must precede parent tables when dropping target-only tables inside
 // a single-transaction legacy restore before pg_restore's --clean drops parents.
+const CUSTOMER_SERVICE_V1_TABLES = [
+  'PreSalesContextSwitchReceipt',
+  'PreSalesMessage',
+  'CustomerServiceQuotaLedger',
+  'CustomerServiceOutageCompensation',
+  'CustomerServiceAiTask',
+  'PreSalesConversation',
+  'ConversationReadState',
+  'CustomerServiceEntitlement',
+  'CustomerServicePurchaseOrder',
+  'CustomerServicePeriodGroup',
+  'CustomerServicePlan',
+  'MerchantCsConfig',
+  'MerchantCsKnowledgeVersion',
+  'MerchantCsPreviewPass',
+  'CustomerServiceAiCircuitState',
+] as const
+
 const TARGET_ONLY_LEGACY_TABLES = [
+  ...CUSTOMER_SERVICE_V1_TABLES.map((name) => ({
+    name,
+    pattern: new RegExp(`^\\s*\\d+;\\s+\\d+\\s+\\d+\\s+TABLE\\s+public\\s+"?${name}"?(?:\\s|$)`, 'im'),
+  })),
   { name: 'BrowsingHistoryItem', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?BrowsingHistoryItem"?(?:\s|$)/im },
   { name: 'BrowsingHistoryState', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?BrowsingHistoryState"?(?:\s|$)/im },
   { name: 'AuthNetworkSnapshot', pattern: AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN },
 ] as const
+
+const CS_V1_TARGET_ONLY_PREAMBLE = [
+  // Break reverse FKs added onto pre-M1 tables before dropping target-only CS tables or parents.
+  'ALTER TABLE IF EXISTS public."SupportTicketMessage" DROP CONSTRAINT IF EXISTS "SupportTicketMessage_aiTaskId_fkey";',
+  'ALTER TABLE IF EXISTS public."SupportTicketMessage" DROP CONSTRAINT IF EXISTS "SupportTicketMessage_knowledgeVersionId_fkey";',
+  'ALTER TABLE IF EXISTS public."SupportTicketMessage" DROP CONSTRAINT IF EXISTS "SupportTicketMessage_aiGenerationId_fkey";',
+  'ALTER TABLE IF EXISTS public."SupportTicket" DROP CONSTRAINT IF EXISTS "SupportTicket_claimedByUserId_fkey";',
+  'ALTER TABLE IF EXISTS public."AiGeneration" DROP CONSTRAINT IF EXISTS "AiGeneration_merchantId_fkey";',
+  'DROP TRIGGER IF EXISTS "SupportTicketMessage_sync_sender_type_trg" ON public."SupportTicketMessage";',
+  'DROP FUNCTION IF EXISTS public.support_ticket_message_sync_sender_type();',
+].join('\n') + '\n'
 
 /**
  * Removes `TABLE DATA` entries for ephemeral authentication tables from a
@@ -430,11 +463,22 @@ export function archiveIncludesBrowsingHistoryTables(toc: string): boolean {
     .every(table => table.pattern.test(toc))
 }
 
-export function legacyTargetOnlyDropPrefix(toc: string): string {
+export function archiveIncludesCustomerServiceTables(toc: string): boolean {
+  const csNames = new Set<string>(CUSTOMER_SERVICE_V1_TABLES)
   return TARGET_ONLY_LEGACY_TABLES
-    .filter(table => !table.pattern.test(toc))
+    .filter(table => csNames.has(table.name))
+    .every(table => table.pattern.test(toc))
+}
+
+export function legacyTargetOnlyDropPrefix(toc: string): string {
+  const csNames = new Set<string>(CUSTOMER_SERVICE_V1_TABLES)
+  const missingTables = TARGET_ONLY_LEGACY_TABLES.filter(table => !table.pattern.test(toc))
+  const needsCsPreamble = missingTables.some(table => csNames.has(table.name))
+  const preamble = needsCsPreamble ? CS_V1_TARGET_ONLY_PREAMBLE : ''
+  const drops = missingTables
     .map(table => `DROP TABLE IF EXISTS public."${table.name}";\n`)
     .join('')
+  return preamble + drops
 }
 
 export async function writeCombinedRestoreSql(

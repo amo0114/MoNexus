@@ -331,16 +331,16 @@ describe('support after-sales AI extensions (M1 Task 3.3)', () => {
     expect(dispSuperseded.status).toBe('superseded')
     expect(dispSuperseded.lastOutcomeCode).toBe('superseded_by_order_escalation')
 
-    // 7) DB CHECK rejects invalid senderType combinations (kind='event' with human; ai with authorUserId).
+    // 7) DB CHECK rejects invalid senderType combinations (kind='event' with ai or non-system author; ai with authorUserId).
     await expect(
       prisma.supportTicketMessage.create({
         data: {
           ticketId: dispTicket.id,
           authorRole: 'system',
-          senderType: 'human',
+          senderType: 'ai',
           kind: 'event',
           visibility: 'public',
-          body: 'bad event',
+          body: 'bad ai event',
           eventCode: 'bad_test',
         },
       }),
