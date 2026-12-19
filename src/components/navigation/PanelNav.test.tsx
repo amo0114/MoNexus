@@ -4,6 +4,7 @@ import { BarChart3, Package, Settings } from 'lucide-react'
 import PanelNav, { type PanelNavGroup } from './PanelNav'
 import PanelShell from './PanelShell'
 import { useAppStore } from '../../stores/appStore'
+import { useAuthStore } from '../../stores/authStore'
 
 type DemoKey = 'overview' | 'products' | 'analytics' | 'settings'
 
@@ -26,6 +27,7 @@ const DEMO_GROUPS: PanelNavGroup<DemoKey>[] = [
 
 describe('PanelNav & PanelShell', () => {
   afterEach(() => {
+    useAuthStore.setState(useAuthStore.getInitialState())
     useAppStore.setState({
       panelNavScope: null,
       panelNavOwnerId: null,
@@ -34,6 +36,7 @@ describe('PanelNav & PanelShell', () => {
       panelNavDrawerSource: 'inline',
       panelNavHasPending: false,
       panelNavLabel: '',
+      panelNavPendingFocus: null,
       adminNavAvailable: false,
       adminNavDrawerOpen: false,
       adminNavDrawerSource: 'inline',
@@ -190,5 +193,58 @@ describe('PanelNav & PanelShell', () => {
     expect(screen.getByTestId('shell-banner')).toBeInTheDocument()
     const body = screen.getByTestId('shell-body')
     expect(body.parentElement?.className).toContain('min-w-0')
+  })
+
+  it('P3-02: re-registers a continuously mounted PanelNav after an in-place auth identity switch so the trigger stays functional', async () => {
+    useAuthStore.setState({
+      user: { id: 1, email: 'a@test.local', role: 'merchant' } as never,
+      accessToken: 'tok-a',
+      isLoggedIn: true,
+    })
+
+    render(
+      <PanelNav<DemoKey>
+        groups={DEMO_GROUPS}
+        activeItem="overview"
+        onSelect={vi.fn()}
+        badges={{ products: 2 }}
+        testIdPrefix="merchant"
+        islandScope="merchant"
+        islandTriggerLabel="切换商家面板"
+        navAriaLabel="商家导航"
+        drawerTitle="商家导航"
+        drawerDescription="选择面板"
+        drawerNavAriaLabel="移动端商家导航"
+        mobileTriggerAriaLabel="商家导航菜单"
+      />,
+    )
+
+    expect(useAppStore.getState().panelNavAvailable).toBe(true)
+    expect(useAppStore.getState().panelNavHasPending).toBe(true)
+
+    // Open drawer for user A, then swap identity in-place while PanelNav stays mounted
+    fireEvent.click(screen.getByTestId('merchant-mobile-nav-trigger'))
+    expect(await screen.findByTestId('merchant-mobile-nav-drawer')).toBeInTheDocument()
+
+    act(() => {
+      useAuthStore.setState({
+        user: { id: 2, email: 'b@test.local', role: 'merchant' } as never,
+        accessToken: 'tok-b',
+        isLoggedIn: true,
+        authEpoch: useAuthStore.getState().authEpoch + 1,
+      })
+    })
+
+    // Previous user's open drawer was closed by auth reset, and PanelNav cleanly re-registered for user B
+    await waitFor(() => {
+      expect(screen.queryByTestId('merchant-mobile-nav-drawer')).not.toBeInTheDocument()
+    })
+    expect(useAppStore.getState().panelNavAvailable).toBe(true)
+    expect(useAppStore.getState().panelNavOwnerId).not.toBeNull()
+    expect(useAppStore.getState().panelNavHasPending).toBe(true)
+
+    // Clicking the inline trigger still opens the drawer for user B
+    fireEvent.click(screen.getByTestId('merchant-mobile-nav-trigger'))
+    expect(await screen.findByTestId('merchant-mobile-nav-drawer')).toBeInTheDocument()
   })
 })

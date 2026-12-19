@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import MerchantShell, { MERCHANT_NAV_GROUPS, MERCHANT_TAB_STATE, MerchantNav } from './MerchantShell'
@@ -102,6 +102,7 @@ describe('MerchantShell & unified merchant navigation', () => {
       panelNavDrawerSource: 'inline',
       panelNavHasPending: false,
       panelNavLabel: '',
+      panelNavPendingFocus: null,
       modalDepth: 0,
     })
   })
@@ -308,5 +309,158 @@ describe('MerchantShell & unified merchant navigation', () => {
     )
     expect(screen.getByTestId('support-new-page')).toBeInTheDocument()
     expect(screen.queryByTestId('merchant-mobile-nav-trigger')).not.toBeInTheDocument()
+  })
+
+  it('P1-01: unmounts MerchantShell and closes open nav drawer immediately on 403 revocation in /merchant-support', async () => {
+    useAuthStore.setState({ user: activeOwner, isLoggedIn: true })
+    supportApi.getMemberSelf.mockResolvedValue({
+      merchantId: 7,
+      merchantName: '星河小店',
+      memberRole: 'owner',
+      canWrite: true,
+    })
+    let rejectList!: (err: unknown) => void
+    supportApi.listMemberTickets.mockReturnValueOnce(new Promise((_, reject) => { rejectList = reject }))
+
+    render(
+      <MemoryRouter initialEntries={['/merchant-support']}>
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('merchant-support-page')).toBeInTheDocument()
+    // Open the merchant mobile navigation drawer while the list request is in flight
+    fireEvent.click(screen.getByTestId('merchant-mobile-nav-trigger'))
+    expect(await screen.findByTestId('merchant-mobile-nav-drawer')).toBeInTheDocument()
+    expect(useAppStore.getState().panelNavAvailable).toBe(true)
+    expect(useAppStore.getState().panelNavDrawerOpen).toBe(true)
+
+    // In-flight request returns 403 revocation while the drawer is open
+    await act(async () => {
+      rejectList({ response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '店铺权限已撤销' } } } })
+    })
+
+    const fatal = await screen.findByTestId('merchant-support-fatal')
+    expect(fatal).toBeInTheDocument()
+    expect(fatal.closest('[aria-hidden="true"], [inert]')).toBeNull()
+    expect(screen.queryByTestId('merchant-mobile-nav-drawer')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-mobile-nav-trigger')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-nav-item-products')).not.toBeInTheDocument()
+    expect(useAppStore.getState().panelNavAvailable).toBe(false)
+    expect(useAppStore.getState().panelNavDrawerOpen).toBe(false)
+  })
+
+  it('P1-01: never mounts owner MerchantShell during loading or 403 when historical merchant applicant also serves as active staff', async () => {
+    const dualApplicantStaff: AuthUser = {
+      ...staffUser,
+      merchantStatus: 'rejected',
+      merchantCapabilities: ['application.read', 'history.read'],
+      merchant: { id: 99, name: '历史申请店铺', status: 'rejected', commissionRate: '0.1' },
+      merchantStaff: { merchantId: 7, merchantName: '星河小店' },
+    }
+    useAuthStore.setState({ user: dualApplicantStaff, isLoggedIn: true })
+
+    let rejectSelf!: (err: unknown) => void
+    supportApi.getMemberSelf.mockReturnValueOnce(new Promise((_, reject) => { rejectSelf = reject }))
+
+    render(
+      <MemoryRouter initialEntries={['/merchant-support']}>
+        <MerchantSupportPage />
+      </MemoryRouter>,
+    )
+
+    // While loading self: no owner MerchantShell mounted
+    expect(screen.queryByTestId('merchant-mobile-nav-trigger')).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: '商家中心' })).not.toBeInTheDocument()
+    expect(useAppStore.getState().panelNavAvailable).toBe(false)
+
+    // On 403 revocation: error card + leave-shop escape hatch remain unobstructed without MerchantShell
+    await act(async () => {
+      rejectSelf({ response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '已被移出店铺客服团队' } } } })
+    })
+    const fatal = await screen.findByTestId('merchant-support-fatal')
+    expect(fatal).toBeInTheDocument()
+    expect(fatal.closest('[aria-hidden="true"], [inert]')).toBeNull()
+    expect(screen.getByRole('button', { name: '退出店铺' })).toBeInTheDocument()
+    expect(screen.queryByTestId('merchant-mobile-nav-trigger')).not.toBeInTheDocument()
+    expect(useAppStore.getState().panelNavAvailable).toBe(false)
+  })
+
+  it('P2-01: restores keyboard focus to destination MerchantShell trigger after cross-route unmount/remount switch without stealing user-moved focus', async () => {
+    useAuthStore.setState({ user: activeOwner, isLoggedIn: true })
+
+    // Distinct route page components mirror App.tsx so React truly unmounts the old MerchantShell
+    // and mounts a fresh MerchantShell on route transition.
+    function OverviewRoutePage() {
+      return (
+        <MerchantShell active="dashboard">
+          <div data-testid="page-overview">概览页</div>
+        </MerchantShell>
+      )
+    }
+    function WorkbenchRoutePage() {
+      return (
+        <MerchantShell active="workbench">
+          <div data-testid="page-workbench">商家待办页</div>
+          <button type="button" data-testid="workbench-user-btn">手动聚焦目标</button>
+        </MerchantShell>
+      )
+    }
+
+    const view = render(
+      <MemoryRouter initialEntries={['/merchant']}>
+        <Routes>
+          <Route path="/merchant" element={<OverviewRoutePage />} />
+          <Route path="/merchant/workbench" element={<WorkbenchRoutePage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    // Open mobile drawer on /merchant and switch cross-route to /merchant/workbench (unmounts old Shell, mounts new Shell)
+    const initialTrigger = screen.getByTestId('merchant-mobile-nav-trigger')
+    fireEvent.click(initialTrigger)
+    const workbenchItem = await screen.findByTestId('merchant-mobile-nav-item-workbench')
+    fireEvent.click(workbenchItem)
+
+    expect(await screen.findByTestId('page-workbench')).toBeInTheDocument()
+    const newTrigger = screen.getByTestId('merchant-mobile-nav-trigger')
+    expect(newTrigger).not.toBe(initialTrigger)
+    expect(newTrigger).toHaveTextContent('商家待办')
+
+    await waitFor(() => {
+      expect(document.activeElement).toBe(newTrigger)
+    })
+
+    // Second cross-route jump where user manually focuses a destination control before rAF:
+    // focus restoration must NOT overwrite user-moved focus.
+    view.unmount()
+    const rafQueue: FrameRequestCallback[] = []
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafQueue.push(cb)
+      return rafQueue.length
+    })
+    try {
+      render(
+        <MemoryRouter initialEntries={['/merchant']}>
+          <Routes>
+            <Route path="/merchant" element={<OverviewRoutePage />} />
+            <Route path="/merchant/workbench" element={<WorkbenchRoutePage />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      fireEvent.click(screen.getByTestId('merchant-mobile-nav-trigger'))
+      fireEvent.click(await screen.findByTestId('merchant-mobile-nav-item-workbench'))
+      const userTarget = await screen.findByTestId('workbench-user-btn')
+      userTarget.focus()
+      expect(document.activeElement).toBe(userTarget)
+
+      act(() => {
+        for (const cb of rafQueue.splice(0)) cb(16)
+      })
+      expect(document.activeElement).toBe(userTarget)
+    } finally {
+      rafSpy.mockRestore()
+    }
   })
 })

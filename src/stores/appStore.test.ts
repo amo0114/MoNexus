@@ -371,12 +371,40 @@ describe('mobile feedback routing', () => {
     expect(useAppStore.getState().panelNavAvailable).toBe(true)
     expect(useAppStore.getState().panelNavHasPending).toBe(false)
 
-    // Logout clears generic panelNav state atomically
+    // Logout clears generic panelNav state and pending cross-route focus intent atomically
     useAppStore.getState().setPanelNavDrawerOpen(true, 'island', 102)
+    useAppStore.getState().requestPanelNavFocusRestore('merchant')
     useAuthStore.setState({ user: null, accessToken: null, isLoggedIn: false })
     expect(useAppStore.getState().panelNavAvailable).toBe(false)
     expect(useAppStore.getState().panelNavScope).toBeNull()
     expect(useAppStore.getState().panelNavOwnerId).toBeNull()
     expect(useAppStore.getState().panelNavDrawerOpen).toBe(false)
+    expect(useAppStore.getState().panelNavPendingFocus).toBeNull()
+  })
+
+  it('P3-01: keeps panelNav and legacy adminNav state strictly coherent when legacy admin setters are called while merchant nav is active', () => {
+    useAuthStore.setState({ user: userA as never, isLoggedIn: true })
+    useAppStore.getState().registerPanelNav('merchant', 201, '切换商家面板')
+    useAppStore.getState().setPanelNavDrawerOpen(true, 'island', 201)
+    useAppStore.getState().setPanelNavHasPending(true, 201)
+
+    // Legacy admin drawer/pending setters must NOT mutate an active merchant scope
+    useAppStore.getState().setAdminNavDrawerOpen(false)
+    useAppStore.getState().setAdminNavHasPending(false)
+    expect(useAppStore.getState().panelNavScope).toBe('merchant')
+    expect(useAppStore.getState().panelNavDrawerOpen).toBe(true)
+    expect(useAppStore.getState().panelNavHasPending).toBe(true)
+
+    // Switching to legacy admin availability resets ownerId and open/pending atomically (never mixed merchant+admin state)
+    useAppStore.getState().setAdminNavAvailable(true)
+    const state = useAppStore.getState()
+    expect(state.panelNavScope).toBe('admin')
+    expect(state.panelNavOwnerId).toBeNull()
+    expect(state.panelNavAvailable).toBe(true)
+    expect(state.adminNavAvailable).toBe(true)
+    expect(state.panelNavDrawerOpen).toBe(false)
+    expect(state.adminNavDrawerOpen).toBe(false)
+    expect(state.panelNavHasPending).toBe(false)
+    expect(state.adminNavHasPending).toBe(false)
   })
 })

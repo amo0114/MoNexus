@@ -317,9 +317,12 @@ export default function MerchantSupportPage() {
     />
   )
 
-  // Shop owners navigate /merchant-support inside the unified MerchantShell;
-  // plain staff accounts stay on the clean standalone workbench with zero owner-only nav entries.
-  const showMerchantShell = hasMerchantCapability(user, 'history.read') && self?.memberRole !== 'staff'
+  // Shop owners navigate /merchant-support inside the unified MerchantShell only after
+  // server-confirmed owner membership and without a fatal revocation; plain staff and
+  // historical applicants who also serve as staff stay on the standalone workbench.
+  const showMerchantShell = !fatal
+    && hasMerchantCapability(user, 'history.read')
+    && self?.memberRole === 'owner'
   const wrapContent = (content: ReactNode) => (
     showMerchantShell ? <MerchantShell active="conversations">{content}</MerchantShell> : content
   )

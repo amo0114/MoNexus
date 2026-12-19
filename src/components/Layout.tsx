@@ -95,7 +95,11 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const [searchPresent, setSearchPresent] = useState(false)
   useEffect(() => {
     setSearchOpen(false)
-  }, [location.pathname, isMobileViewport])
+    const pendingFocus = useAppStore.getState().panelNavPendingFocus
+    if (pendingFocus && !isActivePanelNavRoute(pendingFocus.scope, location.pathname, location.search)) {
+      useAppStore.getState().clearPanelNavFocusRestore()
+    }
+  }, [location.pathname, location.search, isMobileViewport])
   const searchEligible = isMobileViewport && location.pathname === '/'
   const islandSearch = searchOpen && searchEligible
   const searchBusy = searchEligible && (islandSearch || searchPresent)

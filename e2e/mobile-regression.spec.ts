@@ -56,14 +56,28 @@ async function mockDashboardApi(page: Page) {
 async function expectTouchTargets(
   page: Page,
   path: string,
-  opts: { ready: Locator; tab?: string; role?: 'button' | 'tab'; beforeTab?: () => Promise<void> },
+  opts: {
+    ready: Locator
+    tab?: string
+    role?: 'button' | 'tab'
+    beforeTab?: () => Promise<void>
+    afterTab?: () => Promise<void>
+    expectMainButtons?: boolean
+  },
 ) {
   await page.goto(path, { waitUntil: 'domcontentloaded' })
   if (opts.tab) {
     await opts.beforeTab?.()
     await page.getByRole(opts.role ?? 'button', { name: opts.tab, exact: true }).click()
+    await opts.afterTab?.()
   }
   await expect(opts.ready).toBeVisible({ timeout: 10_000 })
+  // Ensure Radix drawers/sheets have finished their exit animation and released
+  // aria-hidden / inert from the underlying workspace before sampling controls.
+  await expect.poll(
+    () => opts.ready.evaluate((el) => Boolean(el.closest('[inert], [aria-hidden="true"]'))),
+    { timeout: 10_000 },
+  ).toBe(false)
   // Sample one DOM snapshot: loading controls can disappear between count()
   // and nth(), causing a live locator to wait forever for a removed index.
   // An island leaves the hidden/inert navbar mounted at 95% scale. Measure
@@ -75,11 +89,15 @@ async function expectTouchTargets(
       return {
         width: box.width,
         height: box.height,
+        inMain: Boolean(element.closest('main')),
         text: (element as HTMLElement).innerText.trim(),
         ariaLabel: element.getAttribute('aria-label'),
       }
     }))
   expect(buttons.length).toBeGreaterThan(0)
+  if (opts.expectMainButtons) {
+    expect(buttons.some((b) => b.inMain && b.width > 0 && b.height > 0)).toBe(true)
+  }
   const violations: string[] = []
   for (const [i, box] of buttons.entries()) {
     if (box.width === 0 || box.height === 0) continue
@@ -187,14 +205,18 @@ test.describe('mobile 320px', () => {
       },
     })
     // 商家后台：默认 dashboard tab + 商品/订单两个含行内操作的子 tab（移动端通过统一抽屉切换）
-    await expectTouchTargets(page, '/merchant', { ready: page.getByText('数据概览') })
+    await expectTouchTargets(page, '/merchant', { ready: page.getByText('数据概览'), expectMainButtons: true })
     await expectTouchTargets(page, '/merchant', {
       tab: '商品管理',
       beforeTab: async () => {
         await page.getByTestId('merchant-mobile-nav-trigger').click()
         await expect(page.getByTestId('merchant-mobile-nav-drawer')).toBeVisible()
       },
+      afterTab: async () => {
+        await expect(page.getByTestId('merchant-mobile-nav-drawer')).toHaveCount(0)
+      },
       ready: page.getByTestId('merchant-product-filters'),
+      expectMainButtons: true,
     })
     await expectTouchTargets(page, '/merchant', {
       tab: '订单管理',
@@ -202,9 +224,13 @@ test.describe('mobile 320px', () => {
         await page.getByTestId('merchant-mobile-nav-trigger').click()
         await expect(page.getByTestId('merchant-mobile-nav-drawer')).toBeVisible()
       },
+      afterTab: async () => {
+        await expect(page.getByTestId('merchant-mobile-nav-drawer')).toHaveCount(0)
+      },
       ready: page.getByTestId('merchant-order-todo'),
+      expectMainButtons: true,
     })
-    await expectTouchTargets(page, '/merchant/dashboard', { ready: page.getByTestId('merchant-trend-chart') })
+    await expectTouchTargets(page, '/merchant/dashboard', { ready: page.getByTestId('merchant-trend-chart'), expectMainButtons: true })
     await expectTouchTargets(page, '/profile', { tab: '账号设置', role: 'tab', ready: page.getByTestId('nickname-edit') })
   })
 })

@@ -6,6 +6,8 @@ import CountBadge from '../ui/CountBadge'
 import { useIsMobileViewport } from '../../hooks/useMediaQuery'
 import { useMobileVisualViewport } from '../../hooks/useMobileVisualViewport'
 import { allocatePanelNavOwnerId, type PanelNavScope, useAppStore } from '../../stores/appStore'
+import { useAuthStore } from '../../stores/authStore'
+import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import {
   useSheetEntranceInterrupt,
   useSheetSwipeDismiss,
@@ -343,7 +345,11 @@ export default function PanelNav<T extends string = string>({
   const unregisterPanelNav = useAppStore((s) => s.unregisterPanelNav)
   const setPanelNavDrawerOpen = useAppStore((s) => s.setPanelNavDrawerOpen)
   const setPanelNavHasPending = useAppStore((s) => s.setPanelNavHasPending)
+  const requestPanelNavFocusRestore = useAppStore((s) => s.requestPanelNavFocusRestore)
+  const clearPanelNavFocusRestore = useAppStore((s) => s.clearPanelNavFocusRestore)
   const modalDepth = useAppStore((s) => s.modalDepth)
+  const authSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const authEpoch = useAuthStore((s) => s.authEpoch)
 
   const inlineTriggerRef = useRef<HTMLButtonElement>(null)
   const desktopNavRef = useRef<HTMLElement>(null)
@@ -368,17 +374,21 @@ export default function PanelNav<T extends string = string>({
       }
     }
     registerPanelNav(islandScope, ownerId, resolvedIslandLabel)
+    if (useAppStore.getState().consumePanelNavPendingFocus(islandScope)) {
+      pendingFocusRestoreRef.current = 'inline'
+      setFocusRestoreTick((tick) => tick + 1)
+    }
     return () => {
       inertObserverRef.current?.disconnect()
       inertObserverRef.current = null
       unregisterPanelNav(ownerId)
     }
-  }, [islandScope, ownerId, resolvedIslandLabel, registerPanelNav, unregisterPanelNav])
+  }, [islandScope, ownerId, resolvedIslandLabel, authSessionKey, authEpoch, registerPanelNav, unregisterPanelNav])
 
   useEffect(() => {
     if (!islandScope || ownerId === null) return
     setPanelNavHasPending(hasPending, ownerId)
-  }, [islandScope, ownerId, hasPending, setPanelNavHasPending])
+  }, [islandScope, ownerId, hasPending, authSessionKey, authEpoch, setPanelNavHasPending])
 
   useEffect(() => {
     if (mobileOpen) {
@@ -413,14 +423,20 @@ export default function PanelNav<T extends string = string>({
     const switched = id !== activeItem
     if (switched) {
       itemSwitchedDuringOpenRef.current = true
+      if (islandScope) {
+        requestPanelNavFocusRestore(islandScope)
+      }
     }
     onSelect(id as T)
     if (switched && typeof window !== 'undefined' && window.scrollY > 0) {
       window.scrollTo({ top: 0, behavior: 'auto' })
     }
-  }, [activeItem, onSelect])
+  }, [activeItem, islandScope, onSelect, requestPanelNavFocusRestore])
 
   const handleCloseAutoFocus = useCallback((event: Event) => {
+    if (islandScope) {
+      clearPanelNavFocusRestore()
+    }
     if (islandScope && useAppStore.getState().panelNavDrawerSource === 'island') {
       event.preventDefault()
       pendingFocusRestoreRef.current = itemSwitchedDuringOpenRef.current ? 'inline' : 'island'
@@ -433,7 +449,7 @@ export default function PanelNav<T extends string = string>({
       pendingFocusRestoreRef.current = 'desktop'
       setFocusRestoreTick((tick) => tick + 1)
     }
-  }, [islandScope])
+  }, [islandScope, clearPanelNavFocusRestore])
 
   useEffect(() => {
     const targetKind = pendingFocusRestoreRef.current

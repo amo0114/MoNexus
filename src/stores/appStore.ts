@@ -11,6 +11,13 @@ import { isAuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 export type ToastType = 'success' | 'error' | 'info' | 'warning'
 export type PanelNavScope = 'admin' | 'merchant'
 
+export interface PanelNavPendingFocus {
+  scope: PanelNavScope
+  expiresAt: number
+}
+
+const PANEL_NAV_PENDING_FOCUS_TTL_MS = 5_000
+
 let nextPanelNavOwnerId = 0
 export function allocatePanelNavOwnerId() {
   return ++nextPanelNavOwnerId
@@ -169,6 +176,7 @@ interface AppState {
   panelNavDrawerSource: 'inline' | 'island'
   panelNavHasPending: boolean
   panelNavLabel: string
+  panelNavPendingFocus: PanelNavPendingFocus | null
   /** 管理后台移动端面板抽屉：与 panelNav* 双向同步，保持既有测试与调用方兼容 */
   adminNavAvailable: boolean
   adminNavDrawerOpen: boolean
@@ -192,6 +200,9 @@ interface AppState {
   unregisterPanelNav: (ownerId: number) => void
   setPanelNavDrawerOpen: (open: boolean, source?: 'inline' | 'island', ownerId?: number) => void
   setPanelNavHasPending: (hasPending: boolean, ownerId?: number) => void
+  requestPanelNavFocusRestore: (scope: PanelNavScope) => void
+  consumePanelNavPendingFocus: (scope: PanelNavScope) => boolean
+  clearPanelNavFocusRestore: () => void
   setAdminNavAvailable: (available: boolean) => void
   setAdminNavDrawerOpen: (open: boolean, source?: 'inline' | 'island') => void
   setAdminNavHasPending: (hasPending: boolean) => void
@@ -301,6 +312,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   panelNavDrawerSource: 'inline',
   panelNavHasPending: false,
   panelNavLabel: '',
+  panelNavPendingFocus: null,
   adminNavAvailable: false,
   adminNavDrawerOpen: false,
   adminNavDrawerSource: 'inline',
@@ -369,14 +381,44 @@ export const useAppStore = create<AppState>()((set, get) => ({
       ...(state.panelNavScope === 'admin' ? { adminNavHasPending: hasPending } : {}),
     }
   }),
+  requestPanelNavFocusRestore: (scope) => set({
+    panelNavPendingFocus: { scope, expiresAt: Date.now() + PANEL_NAV_PENDING_FOCUS_TTL_MS },
+  }),
+  consumePanelNavPendingFocus: (scope) => {
+    const pending = get().panelNavPendingFocus
+    if (!pending) return false
+    if (pending.expiresAt < Date.now()) {
+      set({ panelNavPendingFocus: null })
+      return false
+    }
+    if (pending.scope !== scope) return false
+    set({ panelNavPendingFocus: null })
+    return true
+  },
+  clearPanelNavFocusRestore: () => set((state) => (
+    state.panelNavPendingFocus ? { panelNavPendingFocus: null } : {}
+  )),
   setAdminNavAvailable: (available) => set((state) => (
     available
-      ? {
-          panelNavScope: 'admin',
-          panelNavAvailable: true,
-          panelNavLabel: state.panelNavScope === 'admin' && state.panelNavLabel ? state.panelNavLabel : '切换后台面板',
-          adminNavAvailable: true,
-        }
+      ? state.panelNavScope === 'admin'
+        ? {
+            panelNavAvailable: true,
+            panelNavLabel: state.panelNavLabel || '切换后台面板',
+            adminNavAvailable: true,
+          }
+        : {
+            panelNavScope: 'admin',
+            panelNavOwnerId: null,
+            panelNavAvailable: true,
+            panelNavDrawerOpen: false,
+            panelNavDrawerSource: 'inline' as const,
+            panelNavHasPending: false,
+            panelNavLabel: '切换后台面板',
+            adminNavAvailable: true,
+            adminNavDrawerOpen: false,
+            adminNavDrawerSource: 'inline' as const,
+            adminNavHasPending: false,
+          }
       : {
           ...(state.panelNavScope === 'admin'
             ? {
@@ -400,7 +442,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     return {
       adminNavDrawerOpen: open,
       adminNavDrawerSource: nextSource,
-      ...(state.panelNavScope === 'admin' || state.panelNavScope === null
+      ...(state.panelNavScope === 'admin'
         ? { panelNavDrawerOpen: open, panelNavDrawerSource: nextSource }
         : {}),
     }
@@ -735,6 +777,7 @@ useAuthStore.subscribe((authState) => {
     panelNavDrawerSource: 'inline',
     panelNavHasPending: false,
     panelNavLabel: '',
+    panelNavPendingFocus: null,
     adminNavAvailable: false,
     adminNavDrawerOpen: false,
     adminNavDrawerSource: 'inline',
