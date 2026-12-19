@@ -1,0 +1,71 @@
+import type { Prisma } from '@prisma/client'
+
+type LockClient = Pick<Prisma.TransactionClient, '$executeRaw' | '$queryRaw'>
+
+/** Platform AI & CS rollout lock class (shared with admin/aiSettings.ts:67). */
+export const CS_PLATFORM_CONFIG_LOCK_CLASS = 20261008
+/** Account governance & session mutation lock class (shared with auth/sessionService.ts:88). */
+export const CS_ACCOUNT_GOVERNANCE_LOCK_CLASS = 20260727
+
+/** Slot 0: serialize global open-conversation cap & creation per buyer. */
+export async function lockPreSalesBuyerCreate(tx: LockClient, buyerUserId: number): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`presales-buyer:${buyerUserId}`}, 0))`
+}
+
+/**
+ * Slot 0.5: serialize ordinary pre-sales messages and context-product switches
+ * sharing the same `(buyerUserId, requestKey)` across PreSalesMessage and
+ * PreSalesContextSwitchReceipt.
+ */
+export async function lockPreSalesWriteIdempotency(
+  tx: LockClient,
+  buyerUserId: number,
+  requestKey: string,
+): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`presales-idemp:${buyerUserId}:${requestKey}`}, 0))`
+}
+
+/** Slot 2 (shared): serialize against concurrent admin AI/rollout switch mutations. */
+export async function lockPlatformAiConfigShared(tx: LockClient): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(${CS_PLATFORM_CONFIG_LOCK_CLASS}::int4, 1::int4)`
+}
+
+/** Slot 2 (exclusive): held by admin AI settings & tri-state rollout updates. */
+export async function lockPlatformAiConfigExclusive(tx: LockClient): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(${CS_PLATFORM_CONFIG_LOCK_CLASS}::int4, 1::int4)`
+}
+
+/**
+ * Slot 3 (shared): acquire account governance shared locks for a deduplicated set
+ * of userIds in strictly ascending order to serialize against createBan/decideMerchant.
+ */
+export async function lockAccountGovernanceSharedAsc(
+  tx: LockClient,
+  userIds: readonly number[],
+): Promise<void> {
+  const sortedUnique = [...new Set(userIds.filter((id) => Number.isSafeInteger(id) && id > 0))].sort((a, b) => a - b)
+  for (const uid of sortedUnique) {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(${CS_ACCOUNT_GOVERNANCE_LOCK_CLASS}::int4, ${uid}::int4)`
+  }
+}
+
+/** Slot 4 (shared): serialize against Merchant lifecycle FOR UPDATE mutations. */
+export async function lockMerchantRowShared(tx: LockClient, merchantId: number): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "Merchant" WHERE "id" = ${merchantId} FOR SHARE`
+}
+
+/** Slot 5 (exclusive): lock one PreSalesConversation row FOR UPDATE. */
+export async function lockPreSalesConversationForUpdate(tx: LockClient, conversationId: number): Promise<void> {
+  await tx.$queryRaw`SELECT "id" FROM "PreSalesConversation" WHERE "id" = ${conversationId} FOR UPDATE`
+}
+
+/** Slot 6 (shared): serialize against MerchantCsConfig FOR UPDATE authEpoch mutations. */
+export async function lockMerchantCsConfigShared(tx: LockClient, merchantId: number): Promise<void> {
+  await tx.$queryRaw`SELECT "merchantId" FROM "MerchantCsConfig" WHERE "merchantId" = ${merchantId} FOR SHARE`
+}
+
+/** Read single authoritative PostgreSQL clock_timestamp() inside a transaction. */
+export async function readDbClockTimestamp(tx: LockClient): Promise<Date> {
+  const rows = await tx.$queryRaw<Array<{ now: Date }>>`SELECT clock_timestamp() AS "now"`
+  return rows[0]?.now ?? new Date()
+}
