@@ -35,6 +35,7 @@ const NULL_HUB: RealtimeHubPort = {
   hasSubscribers: () => false,
   broadcastNotification: (_recipientUserId: number, _envelope: NotificationEnvelope) => {},
   broadcastRead: (_recipientUserId: number) => 0,
+  broadcastCsSync: () => 0,
 }
 
 export interface NotificationRealtimeLifecycleOptions {

@@ -3,6 +3,7 @@ import type { NextFunction, Request, Response } from 'express'
 import { Prisma, type SupportTicket } from '@prisma/client'
 import { conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
+import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import { isOperatingMerchant, merchantCapabilities } from '../merchantGovernance/accessPolicy.js'
 import { lockUserRefreshSessionMutations } from '../auth/sessionService.js'
@@ -224,6 +225,8 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
       where: { merchantId, channel: 'merchant', assigneeUserId: row.userId, status: { not: 'closed' } },
       data: { assigneeUserId: null },
     })
+    // E5: proactively push zero-body cs.sync so active merchant views immediately re-auth and clear on 403/404.
+    await emitCsSyncInTx(tx, row.userId, 'merchant', 'staff_revoked')
   })
 }
 

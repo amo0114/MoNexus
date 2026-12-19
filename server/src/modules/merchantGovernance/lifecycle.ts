@@ -1,5 +1,6 @@
 import type { Prisma, Merchant } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
+import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { forbidden, notFound, badRequest, emailVerificationRequired } from '../../lib/httpError.js'
 import {
@@ -297,6 +298,17 @@ export async function decideMerchant(
       toStatus: nextStatus,
       versionAfter: updated.lifecycleVersion,
     })
+    // E5: proactively signal owner + active staff to re-sync capabilities (suspended keeps manual support, disables AI/new pre-sales).
+    const activeStaff = await tx.merchantStaff.findMany({
+      where: { merchantId: id, status: 'active' },
+      select: { userId: true },
+    })
+    await emitCsSyncInTx(
+      tx,
+      [m.userId, ...activeStaff.map((s) => s.userId)],
+      'merchant',
+      `merchant_${action}`,
+    )
     return adminApplication(m.userId, tx, auth.permissions)
   })
 }

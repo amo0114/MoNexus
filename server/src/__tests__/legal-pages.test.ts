@@ -9,7 +9,11 @@ import {
   resolveLegalDocument,
   type LegalDocumentDefinition,
 } from '../modules/legal/registry.js'
-import { BUILTIN_LEGAL_DOCUMENTS } from '../modules/legal/documents.js'
+import {
+  BUILTIN_LEGAL_DOCUMENTS,
+  CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT,
+  CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION,
+} from '../modules/legal/documents.js'
 import { computeRequestDigest } from '../modules/orders/idempotency.js'
 import { EVIDENCE_RETENTION_DAYS } from '../modules/legal/service.js'
 import { __runLegalRetentionBatchForTests } from '../modules/legal/cron.js'
@@ -52,9 +56,9 @@ function enableLegal(enforcement: 'off' | 'enforce' = 'enforce') {
   config.legalPages.enforcement = enforcement
 }
 
-/** 当前注册表的内置版本（privacy 为 1.1，其余为 1.0）。 */
+/** 当前注册表的内置版本（privacy 为 1.2，points-rules 为 2.1，其余为 1.0）。 */
 function currentRegistrationAgreements() {
-  return { terms: '1.0', privacy: '1.1' }
+  return { terms: '1.0', privacy: '1.2' }
 }
 
 function currentOrderAgreements() {
@@ -116,8 +120,8 @@ describe('registry & public API', () => {
     )
     const expectedVersions: Record<string, string> = {
       about: '1.0',
-      'points-rules': '2.0',
-      privacy: '1.1',
+      'points-rules': '2.1',
+      privacy: '1.2',
       refund: '1.0',
       terms: '1.0',
     }
@@ -125,31 +129,46 @@ describe('registry & public API', () => {
       expect(summary.contentHash).toMatch(/^[0-9a-f]{64}$/)
       expect(summary.version).toBe(expectedVersions[summary.slug])
     }
-    // 历史隐私政策 v1.0 必须继续可查询、原文哈希不可漂移且与 v1.1 哈希不同，保障既有同意记录可审计。
+    // 历史隐私政策 v1.0/v1.1 必须继续可查询、原文哈希不可漂移且与 v1.2 哈希不同，保障既有同意记录可审计。
     const privacyV1 = resolveLegalDocument('privacy', '1.0')
     const privacyV11 = resolveLegalDocument('privacy', '1.1')
+    const privacyV12 = resolveLegalDocument('privacy', '1.2')
     expect(privacyV1).not.toBeNull()
     expect(privacyV11).not.toBeNull()
+    expect(privacyV12).not.toBeNull()
     expect(privacyV1!.contentHash).toBe(
       '75ce5f00520a10cfa706b0280f725dff884e33ccf1a8b618195fc318e9ba034e',
     )
     expect(privacyV1!.contentHash).not.toBe(privacyV11!.contentHash)
+    expect(privacyV11!.contentHash).not.toBe(privacyV12!.contentHash)
+    expect(CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION).toBe('1.2')
+    expect(CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT.toISOString()).toBe('2026-12-18T16:00:00.000Z')
+    const v12Text = privacyV12!.sections.flatMap(s => [s.heading, ...s.paragraphs]).join('\n')
+    expect(v12Text).toContain('第三方大语言模型')
+    expect(v12Text).toContain('图片或文件附件')
+    expect(v12Text).toContain('零留存')
 
-    // 历史积分规则 v1.0 必须继续可查询且哈希不变，v2.0 草案覆盖双积分隔离、滚动有效期与 7 天一次性宽限规则。
+    // 历史积分规则 v1.0/v2.0 必须继续可查询且哈希不变，v2.1 补充商家付费客服仅限通用积分。
     const pointsV1 = resolveLegalDocument('points-rules', '1.0')
     const pointsV2 = resolveLegalDocument('points-rules', '2.0')
+    const pointsV21 = resolveLegalDocument('points-rules', '2.1')
     expect(pointsV1).not.toBeNull()
     expect(pointsV2).not.toBeNull()
+    expect(pointsV21).not.toBeNull()
     expect(pointsV1!.contentHash).toBe(
       'e2681ba1277a4df2a332c84ccb7ae4e756137b43fb47d1d1dcd03126d8ce8b0b',
     )
     expect(pointsV1!.contentHash).not.toBe(pointsV2!.contentHash)
+    expect(pointsV2!.contentHash).not.toBe(pointsV21!.contentHash)
     const v2Text = pointsV2!.sections.flatMap(s => [s.heading, ...s.paragraphs]).join('\n')
     expect(v2Text).toContain('通用积分')
     expect(v2Text).toContain('纽粒')
     expect(v2Text).toContain('NexuDot')
     expect(v2Text).toContain('180 天')
     expect(v2Text).toContain('7 个自然日')
+    const v21Text = pointsV21!.sections.flatMap(s => [s.heading, ...s.paragraphs]).join('\n')
+    expect(v21Text).toContain('付费客服服务套餐')
+    expect(v21Text).toContain('通用积分')
   })
 
   it('returns 404 for unknown slug or version', () => {
@@ -197,7 +216,7 @@ describe('registry & public API', () => {
     const documents = on.body.legalRequirement.required.map((r: { document: string }) => r.document).sort()
     expect(documents).toEqual(['privacy', 'terms'])
     for (const item of on.body.legalRequirement.required) {
-      expect(item.version).toBe(item.document === 'privacy' ? '1.1' : '1.0')
+      expect(item.version).toBe(item.document === 'privacy' ? '1.2' : '1.0')
       expect(item.contentHash).toMatch(/^[0-9a-f]{64}$/)
     }
 
@@ -259,7 +278,7 @@ describe('registration consent', () => {
     })
     expect(consents.map(c => c.document)).toEqual(['privacy', 'terms'])
     for (const consent of consents) {
-      expect(consent.version).toBe(consent.document === 'privacy' ? '1.1' : '1.0')
+      expect(consent.version).toBe(consent.document === 'privacy' ? '1.2' : '1.0')
       const doc = resolveLegalDocument(consent.document, consent.version)
       expect(consent.contentHash).toBe(doc!.contentHash)
       expect(consent.userAgent).toBe('legal-test-agent/1.0')

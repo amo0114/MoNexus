@@ -13,9 +13,16 @@
  *    are rejected. Sensitive fields are never copied into the envelope.
  */
 import {
+  CS_SYNC_SCOPES,
+  isCsSyncScope,
+  serializeCsSyncPgPayload,
+  type CsSyncScope,
+} from '../../../lib/realtimeCsSync.js'
+import {
   NOTIFICATION_REALTIME_MAX_FRAME_BYTES,
   NOTIFICATION_REALTIME_PROTOCOL_VERSION,
   SSE_EVENT_AUTH_EXPIRING,
+  SSE_EVENT_CS_SYNC,
   SSE_EVENT_DEGRADED,
   SSE_EVENT_NOTIFICATION,
   SSE_EVENT_NOTIFICATION_READ,
@@ -23,7 +30,9 @@ import {
   type NotificationRealtimeDegradedReason,
 } from './constants.js'
 
-export const NOTIFICATION_CATEGORIES = ['order', 'provision', 'booking', 'inventory', 'system'] as const
+export { CS_SYNC_SCOPES, serializeCsSyncPgPayload, type CsSyncScope }
+
+export const NOTIFICATION_CATEGORIES = ['order', 'provision', 'booking', 'inventory', 'system', 'support'] as const
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number]
 
 export const NOTIFICATION_LEVELS = ['info', 'success', 'warning', 'critical'] as const
@@ -50,7 +59,15 @@ export interface PgReadPayload {
   recipientUserId: number
 }
 
-export type PgMessagePayload = PgPayload | PgReadPayload
+/** add-paid-customer-service-v1: zero-body customer-service realtime sync / re-auth hint. */
+export interface PgCsSyncPayload {
+  v: 1
+  kind: 'cs_sync'
+  recipientUserId: number
+  scope: CsSyncScope
+}
+
+export type PgMessagePayload = PgPayload | PgReadPayload | PgCsSyncPayload
 
 export interface NotificationEnvelope {
   v: 1
@@ -148,6 +165,17 @@ export function parsePgPayload(raw: string): PgMessagePayload | null {
     const keys = Object.keys(obj).sort()
     if (keys.join(',') !== 'kind,recipientUserId,v') return null
     return { v: NOTIFICATION_REALTIME_PROTOCOL_VERSION, kind: 'read', recipientUserId: obj.recipientUserId }
+  }
+  if (obj.kind === 'cs_sync') {
+    const keys = Object.keys(obj).sort()
+    if (keys.join(',') !== 'kind,recipientUserId,scope,v') return null
+    if (!isCsSyncScope(obj.scope)) return null
+    return {
+      v: NOTIFICATION_REALTIME_PROTOCOL_VERSION,
+      kind: 'cs_sync',
+      recipientUserId: obj.recipientUserId,
+      scope: obj.scope,
+    }
   }
   if (!isPositiveSafeInteger(obj.notificationId)) return null
   // NRT-006: payload is exactly version + two integer IDs — reject any extra keys.
@@ -286,6 +314,18 @@ export function serializeNotificationRead(): string | null {
   return serializeFrame([
     `event: ${SSE_EVENT_NOTIFICATION_READ}`,
     `data: ${JSON.stringify({ v: NOTIFICATION_REALTIME_PROTOCOL_VERSION })}`,
+  ])
+}
+
+/**
+ * `cs.sync` — control event, no id, zero business payload/PII.
+ * Triggers authenticated REST delta/re-auth refresh on active CS views.
+ */
+export function serializeCsSync(scope: CsSyncScope): string | null {
+  if (!isCsSyncScope(scope)) return null
+  return serializeFrame([
+    `event: ${SSE_EVENT_CS_SYNC}`,
+    `data: ${JSON.stringify({ v: NOTIFICATION_REALTIME_PROTOCOL_VERSION, scope })}`,
   ])
 }
 

@@ -4,11 +4,13 @@
  * D-RT-12, spec 6.1/6.5). None of these may come from requests, users, or env.
  */
 
-/** Static PostgreSQL LISTEN/NOTIFY channel. Never derived from user/env input (D-RT-05, NRT-006). */
-export const NOTIFICATION_REALTIME_CHANNEL = 'monexus_notification_created_v1'
+import {
+  NOTIFICATION_REALTIME_CHANNEL,
+  NOTIFICATION_REALTIME_PROTOCOL_VERSION,
+} from '../../../lib/realtimeCsSync.js'
 
-/** Wire protocol version for PG payloads and SSE envelopes (spec 6.1 / 6.5). */
-export const NOTIFICATION_REALTIME_PROTOCOL_VERSION = 1 as const
+/** Static PostgreSQL LISTEN/NOTIFY channel. Never derived from user/env input (D-RT-05, NRT-006). */
+export { NOTIFICATION_REALTIME_CHANNEL, NOTIFICATION_REALTIME_PROTOCOL_VERSION }
 
 /**
  * Lead time (ms) before access-token expiry at which the server emits a single
@@ -20,6 +22,7 @@ export const NOTIFICATION_REALTIME_AUTH_EXPIRING_LEAD_MS = 60_000
 export const SSE_EVENT_READY = 'stream.ready'
 export const SSE_EVENT_NOTIFICATION = 'notification.created'
 export const SSE_EVENT_NOTIFICATION_READ = 'notification.read'
+export const SSE_EVENT_CS_SYNC = 'cs.sync'
 export const SSE_EVENT_AUTH_EXPIRING = 'auth.expiring'
 export const SSE_EVENT_DEGRADED = 'stream.degraded'
 

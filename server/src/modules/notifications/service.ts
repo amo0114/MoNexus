@@ -81,27 +81,193 @@ async function productImagesByOrder(rows: Array<{ relatedOrderId: number | null 
   return images
 }
 
+/**
+ * Local DB-only mirrors of account ban, merchant history.read capability, and
+ * admin support permission checks so `notifications` stays strictly acyclic
+ * under AG-05 (`orders → notifications`, so `notifications` must not import
+ * `accountGovernance` / `merchantGovernance` / `adminAuthorization`).
+ */
+async function isUserBannedLive(userId: number): Promise<boolean> {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      status: true,
+      accountBans: { where: { releasedAt: null }, select: { expiresAt: true } },
+    },
+  })
+  if (!user) return true
+  if (user.accountBans.some((b) => b.expiresAt === null || b.expiresAt.getTime() > Date.now())) {
+    return true
+  }
+  if (user.status === 'active' || user.status === '正常') return false
+  if (!['banned', '已封禁'].includes(user.status)) return true
+  if (user.accountBans.length > 0) return false
+  const historical = await prisma.accountBan.count({ where: { userId } })
+  return historical === 0
+}
+
+/** Matches merchantCapabilities(status, ownerBanned, ownerRole).includes('history.read'). */
+function hasMerchantHistoryRead(status: string | null, ownerBanned: boolean, ownerRole: string | null): boolean {
+  if (ownerBanned || ownerRole === 'admin' || !status) return false
+  return true
+}
+
+async function hasAdminSupportPermissionLive(userId: number): Promise<boolean> {
+  const [user, auth, grant] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { role: true } }),
+    prisma.adminAuthorization.findUnique({ where: { userId }, select: { tier: true } }),
+    prisma.adminPermissionGrant.findFirst({
+      where: { userId, revokedAt: null, permissionCode: { in: ['support.read', 'support.handle'] } },
+      select: { id: true },
+    }),
+  ])
+  if (!user || user.role !== 'admin' || !auth) return false
+  return auth.tier === 'super' || Boolean(grant)
+}
+
+/**
+ * Resolve current live visibility scope for `category='support'` notifications.
+ * Prevents revoked staff, banned owners, or admins who lost support permissions
+ * from viewing sensitive support notifications in inbox/archive or receiving
+ * SSE frames after revocation (E5). Suspended shops with an unbanned owner keep
+ * `history.read`, so existing manual-support notifications remain visible.
+ */
+async function resolveSupportNotificationScope(userId: number): Promise<{
+  banned: boolean
+  allowedMerchantIds: number[]
+  canAdminSupport: boolean
+}> {
+  const banned = await isUserBannedLive(userId)
+  if (banned) {
+    return { banned: true, allowedMerchantIds: [], canAdminSupport: false }
+  }
+
+  const [user, ownedMerchant, activeStaffRows] = await Promise.all([
+    prisma.user.findUnique({ where: { id: userId }, select: { role: true } }),
+    prisma.merchant.findUnique({
+      where: { userId },
+      select: { id: true, userId: true, status: true, user: { select: { role: true } } },
+    }),
+    prisma.merchantStaff.findMany({
+      where: { userId, status: 'active' },
+      select: {
+        merchant: {
+          select: { id: true, userId: true, status: true, user: { select: { role: true } } },
+        },
+      },
+    }),
+  ])
+
+  const candidateMerchants = new Map<number, { id: number; userId: number; status: string; role: string }>()
+  if (ownedMerchant) {
+    candidateMerchants.set(ownedMerchant.id, {
+      id: ownedMerchant.id,
+      userId: ownedMerchant.userId,
+      status: ownedMerchant.status,
+      role: ownedMerchant.user.role,
+    })
+  }
+  for (const row of activeStaffRows) {
+    candidateMerchants.set(row.merchant.id, {
+      id: row.merchant.id,
+      userId: row.merchant.userId,
+      status: row.merchant.status,
+      role: row.merchant.user.role,
+    })
+  }
+
+  const allowedMerchantIds: number[] = []
+  for (const merchant of candidateMerchants.values()) {
+    const ownerBanned = merchant.userId === userId ? false : await isUserBannedLive(merchant.userId)
+    if (hasMerchantHistoryRead(merchant.status, ownerBanned, merchant.role)) {
+      allowedMerchantIds.push(merchant.id)
+    }
+  }
+
+  const canAdminSupport = user?.role === 'admin'
+    ? await hasAdminSupportPermissionLive(userId)
+    : false
+
+  return { banned: false, allowedMerchantIds, canAdminSupport }
+}
+
+function buildSupportVisibilityFilter(scope: {
+  banned: boolean
+  allowedMerchantIds: number[]
+  canAdminSupport: boolean
+}): Prisma.NotificationWhereInput {
+  if (scope.banned) {
+    return { category: { not: 'support' } }
+  }
+  const branches: Prisma.NotificationWhereInput[] = [
+    { category: { not: 'support' } },
+    { category: 'support', recipientRole: 'user' },
+  ]
+  if (scope.allowedMerchantIds.length > 0) {
+    branches.push({
+      category: 'support',
+      recipientRole: 'merchant',
+      relatedMerchantId: { in: scope.allowedMerchantIds },
+    })
+  }
+  if (scope.canAdminSupport) {
+    branches.push({ category: 'support', recipientRole: 'admin' })
+  }
+  return { OR: branches }
+}
+
+async function canReceiveSupportRealtimeNotification(
+  recipientUserId: number,
+  recipientRole: string,
+  relatedMerchantId: number | null,
+): Promise<boolean> {
+  if (await isUserBannedLive(recipientUserId)) return false
+  if (recipientRole === 'user') return true
+  if (recipientRole === 'merchant') {
+    if (relatedMerchantId == null) return false
+    const merchant = await prisma.merchant.findUnique({
+      where: { id: relatedMerchantId },
+      select: { id: true, userId: true, status: true, user: { select: { role: true } } },
+    })
+    if (!merchant) return false
+    const isMember = merchant.userId === recipientUserId
+      || Boolean(await prisma.merchantStaff.findFirst({
+        where: { merchantId: merchant.id, userId: recipientUserId, status: 'active' },
+        select: { id: true },
+      }))
+    if (!isMember) return false
+    const ownerBanned = merchant.userId === recipientUserId ? false : await isUserBannedLive(merchant.userId)
+    return hasMerchantHistoryRead(merchant.status, ownerBanned, merchant.user.role)
+  }
+  if (recipientRole === 'admin') {
+    return hasAdminSupportPermissionLive(recipientUserId)
+  }
+  return false
+}
+
 export async function listNotifications(userId: number, params: ListNotificationsParams = {}) {
   const limit = params.limit ?? 20
-  const where: Prisma.NotificationWhereInput = {
-    recipientUserId: userId,
-  }
+  const supportScope = await resolveSupportNotificationScope(userId)
+  const filters: Prisma.NotificationWhereInput[] = [
+    { recipientUserId: userId },
+    buildSupportVisibilityFilter(supportScope),
+  ]
   if (params.status) {
     // D-05 复审：unread / read 视图同样立即排除逻辑过期行——只有显式
     // status=archived 历史查询允许跨时间读取归档行。
-    where.status = params.status
+    filters.push({ status: params.status })
     if (params.status !== 'archived') {
-      Object.assign(where, notExpired(new Date()))
+      filters.push(notExpired(new Date()))
     }
   } else {
     // 默认视图排除 archived 与逻辑已过期行（D-05）。
-    where.status = { not: 'archived' }
-    Object.assign(where, notExpired(new Date()))
+    filters.push({ status: { not: 'archived' } }, notExpired(new Date()))
   }
-  if (params.category) where.category = params.category
+  if (params.category) filters.push({ category: params.category })
   if (params.cursor != null) {
-    where.id = { lt: params.cursor }
+    filters.push({ id: { lt: params.cursor } })
   }
+  const where: Prisma.NotificationWhereInput = { AND: filters }
 
   const rows = await prisma.notification.findMany({
     where,
@@ -139,9 +305,16 @@ export async function listNotifications(userId: number, params: ListNotification
 }
 
 export async function getUnreadCount(userId: number): Promise<{ count: number }> {
+  const supportScope = await resolveSupportNotificationScope(userId)
   const count = await prisma.notification.count({
-    // D-05：立即排除逻辑已过期行——铃铛角标不依赖归档 cron 是否已跑。
-    where: { recipientUserId: userId, status: 'unread', ...notExpired(new Date()) },
+    // D-05：立即排除逻辑已过期行；E5：同步过滤已失权的 support 通知。
+    where: {
+      AND: [
+        { recipientUserId: userId, status: 'unread' },
+        notExpired(new Date()),
+        buildSupportVisibilityFilter(supportScope),
+      ],
+    },
   })
   return { count }
 }
@@ -256,6 +429,8 @@ export async function getRealtimeEnvelope(
 ): Promise<NotificationEnvelope | null> {
   type ProjectionRow = {
     id: number
+    recipientRole: string
+    relatedMerchantId: number | null
     eventType: string
     category: string
     title: string
@@ -268,7 +443,7 @@ export async function getRealtimeEnvelope(
     deliveryKind: string | null
   }
   const rows = await prisma.$queryRaw<ProjectionRow[]>`
-    SELECT id, "eventType", category, title, body, level, deeplink, "relatedOrderId", "createdAt",
+    SELECT id, "recipientRole", "relatedMerchantId", "eventType", category, title, body, level, deeplink, "relatedOrderId", "createdAt",
            payload->>'deliveryMode' AS "deliveryMode",
            payload->>'deliveryKind' AS "deliveryKind"
     FROM "Notification"
@@ -277,6 +452,37 @@ export async function getRealtimeEnvelope(
   `
   const row = rows[0]
   if (!row) return null
+
+  // E5: live re-authorization & minimal redacted SSE projection for support notifications.
+  if (row.category === 'support') {
+    const allowed = await canReceiveSupportRealtimeNotification(
+      recipientUserId,
+      row.recipientRole,
+      row.relatedMerchantId == null ? null : Number(row.relatedMerchantId),
+    )
+    if (!allowed) return null
+
+    const genericDeeplink = row.recipientRole === 'admin'
+      ? '/admin?tab=support'
+      : row.recipientRole === 'merchant'
+        && !row.eventType.endsWith('_requester')
+        && !row.eventType.endsWith('_buyer')
+        ? '/merchant-support'
+        : '/support'
+
+    return buildNotificationEnvelope({
+      id: Number(row.id),
+      eventType: row.eventType,
+      category: row.category,
+      title: '客服消息更新',
+      body: '你有一条新的客服消息或状态更新，请打开客服页面查看。',
+      level: row.level,
+      deeplink: genericDeeplink,
+      relatedOrderId: null,
+      createdAt: row.createdAt,
+    })
+  }
+
   return buildNotificationEnvelope({
     id: Number(row.id),
     eventType: row.eventType,

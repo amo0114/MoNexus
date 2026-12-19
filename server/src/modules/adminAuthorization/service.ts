@@ -1,5 +1,6 @@
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../../lib/prisma.js'
+import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
 import { HttpError, notFound } from '../../lib/httpError.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import { commandInTx, governanceConflict, writeGovernanceAudit } from '../governance/common.js'
@@ -108,6 +109,10 @@ export async function setAuthorization(
       const user = await tx.user.findUnique({ where: { id: target }, select: { role: true } })
       if (!user || user.role !== 'admin') throw notFound('管理员不存在')
       const previous = await tx.adminAuthorization.findUnique({ where: { userId: target } })
+      const previousAuth = await authorization(target, tx)
+      const previousSupportPerms = new Set(
+        (previousAuth?.permissions ?? []).filter((p) => p === 'support.read' || p === 'support.handle'),
+      )
       if ((previous?.version ?? 0) !== input.expectedVersion)
         throw governanceConflict('STATE_CONFLICT', '权限版本已变化')
       if (previous?.tier === 'super' && input.tier !== 'super') {
@@ -142,7 +147,12 @@ export async function setAuthorization(
         reason: input.reason,
         versionAfter: (previous?.version ?? 0) + 1,
       })
-      return (await authorization(target, tx))!
+      const nextAuth = (await authorization(target, tx))!
+      const lostSupportPerm = [...previousSupportPerms].some((p) => !nextAuth.permissions.includes(p))
+      if (lostSupportPerm) {
+        await emitCsSyncInTx(tx, target, 'admin', 'admin_permission_revoked')
+      }
+      return nextAuth
     })
   })
 }
