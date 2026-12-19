@@ -22,12 +22,43 @@ export async function closeExpiredGracePreSalesConversations(nowOverride?: Date)
   markedGrace: number
 }> {
   const dbNow = nowOverride ?? (await readDbClockTimestamp(prisma))
-  const candidates = await prisma.preSalesConversation.findMany({
-    where: { status: { in: ['open', 'grace'] } },
-    select: { id: true, status: true, servicePeriodGroupId: true },
-    orderBy: { id: 'asc' },
-    take: BATCH_SIZE,
-  })
+  // Filter directly to conversations needing `open -> grace/closed` or `grace -> closed`
+  // so active or not-yet-due grace conversations can never starve the batch.
+  const candidates = await prisma.$queryRaw<
+    Array<{ id: number; status: string; servicePeriodGroupId: number }>
+  >`
+    SELECT c."id", c."status", c."servicePeriodGroupId"
+    FROM "PreSalesConversation" c
+    JOIN "CustomerServicePeriodGroup" g ON g."id" = c."servicePeriodGroupId"
+    WHERE (
+      (
+        c."status" = 'open'
+        AND (
+          g."status" IN ('grace', 'closed')
+          OR NOT EXISTS (
+            SELECT 1
+            FROM "CustomerServiceEntitlement" e
+            WHERE e."periodGroupId" = g."id"
+              AND (
+                (e."status" = 'active' AND e."endsAt" > ${dbNow} AND (e."planType" <> 'trial' OR e."remainingReplies" > 0))
+                OR (e."status" = 'scheduled' AND e."startsAt" <= ${dbNow} AND e."endsAt" > ${dbNow} AND (e."planType" <> 'trial' OR e."remainingReplies" > 0))
+              )
+          )
+        )
+      )
+      OR (
+        c."status" = 'grace'
+        AND (
+          g."status" = 'closed'
+          OR c."graceCloseAt" IS NULL
+          OR c."graceCloseAt" <= ${dbNow}
+          OR (g."graceCloseAt" IS NOT NULL AND g."graceCloseAt" <= ${dbNow})
+        )
+      )
+    )
+    ORDER BY c."id" ASC
+    LIMIT ${BATCH_SIZE}
+  `
   if (candidates.length === 0) return { closed: 0, markedGrace: 0 }
 
   const logicalMap = await readPeriodGroupLogicalStatesBatch(

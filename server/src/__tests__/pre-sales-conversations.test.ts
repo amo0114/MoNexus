@@ -223,7 +223,7 @@ describe('Task 3.2 independent preSales module (#3, #6, #8, #10, E1-E5)', () => 
     const productA = await createTestProduct('店铺A上架品', 100, 10, [], shopA.id)
     const archivedProductA = await createTestProduct('店铺A归档品', 100, 10, [], shopA.id)
     await prisma.product.update({ where: { id: archivedProductA.id }, data: { archivedAt: new Date() } })
-    const selfProduct = await createTestProduct('平台自营品', 100, 10, [], null)
+    const selfProduct = await createTestProduct('平台自营品', 100, 10, [], undefined)
 
     const { accessToken: buyerToken } = await loginAs('ps-iso-buyer@test.local', 'pass1234')
     const { accessToken: otherToken } = await loginAs('ps-iso-other@test.local', 'pass1234')
