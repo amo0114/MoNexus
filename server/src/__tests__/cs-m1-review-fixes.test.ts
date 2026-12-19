@@ -1073,4 +1073,115 @@ describe('M1 Astra Round 1 review fixes', () => {
     expect(adminSyncRecipients.size).toBe(50)
     expect(adminSyncRecipients.has(tailAssigneeId)).toBe(true)
   })
+
+  it('closes P0-R3-01: storedObject.findMany failure in discardUnrecorded preserves committed attachments across ALL 5 other support attachment write paths', async () => {
+    const admin = await verifiedSession('r3-att-admin@test.local', 'admin')
+    const { user: ownerUser, merchant } = await createTestMerchant('r3-att-owner@test.local', 'pass123', {
+      status: 'active',
+      name: '共享清理保真铺',
+    })
+    await prisma.user.update({ where: { id: ownerUser.id }, data: { emailVerified: new Date() } })
+    const buyer = await verifiedSession('r3-att-buyer@test.local')
+    const product = await createTestProduct('共享清理品', 100, 10, undefined, merchant.id)
+    const order = await prisma.order.create({
+      data: { userId: buyer.user.id, merchantId: merchant.id, productId: product.id, price: 100, status: 'delivered', orderNo: 'MN20261219-R3ATT1' },
+    })
+
+    // Fault-inject `prisma.storedObject.findMany` to ALWAYS reject during this test so every
+    // post-commit `discardUnrecorded(uploads)` hits its catch path!
+    const storedObjSpy = vi
+      .spyOn(prisma.storedObject, 'findMany')
+      .mockRejectedValue(new Error('simulated storedObject.findMany failure'))
+
+    try {
+      // 1) createTicket (POST /api/support/tickets)
+      const ticketRes = await api
+        .post('/api/support/tickets')
+        .set(buyer.h)
+        .set('Idempotency-Key', key())
+        .field('requesterRole', 'user')
+        .field('category', 'account')
+        .field('subject', '新建工单带图故障注入')
+        .field('body', '新建工单附件应保真')
+        .attach('files', TINY_PNG, { filename: 'create-ticket.png', contentType: 'image/png' })
+        .expect(201)
+      const ticketNo = ticketRes.body.ticketNo as string
+      const createAttId = ticketRes.body.messages[0].attachments[0].id as number
+      const createAtt = await prisma.supportTicketAttachment.findUniqueOrThrow({ where: { id: createAttId } })
+      expect(await storage.objectExists(createAtt.objectKey)).toBe(true)
+      const dlCreate = await api.get(`/api/support/tickets/${ticketNo}/attachments/${createAttId}`).set(buyer.h).expect(200)
+      expect(Buffer.compare(dlCreate.body, TINY_PNG)).toBe(0)
+
+      // 2) replyAsRequester (POST /api/support/tickets/:ticketNo/messages)
+      const buyerReplyRes = await api
+        .post(`/api/support/tickets/${ticketNo}/messages`)
+        .set(buyer.h)
+        .set('Idempotency-Key', key())
+        .field('body', '买家追问带图故障注入')
+        .attach('files', TINY_PNG, { filename: 'buyer-reply.png', contentType: 'image/png' })
+        .expect(200)
+      const buyerReplyMsg = buyerReplyRes.body.messages.find((m: { body: string }) => m.body === '买家追问带图故障注入')
+      const buyerReplyAttId = buyerReplyMsg.attachments[0].id as number
+      const buyerReplyAtt = await prisma.supportTicketAttachment.findUniqueOrThrow({ where: { id: buyerReplyAttId } })
+      expect(await storage.objectExists(buyerReplyAtt.objectKey)).toBe(true)
+      const dlBuyerReply = await api.get(`/api/support/tickets/${ticketNo}/attachments/${buyerReplyAttId}`).set(buyer.h).expect(200)
+      expect(Buffer.compare(dlBuyerReply.body, TINY_PNG)).toBe(0)
+
+      // 3) adminTickets.reply (POST /api/admin/support-tickets/:ticketNo/messages)
+      const adminReplyRes = await api
+        .post(`/api/admin/support-tickets/${ticketNo}/messages`)
+        .set(admin.h)
+        .set('Idempotency-Key', key())
+        .field('body', '管理员回复带图故障注入')
+        .attach('files', TINY_PNG, { filename: 'admin-reply.png', contentType: 'image/png' })
+        .expect(200)
+      const adminReplyMsg = adminReplyRes.body.messages.find((m: { body: string }) => m.body === '管理员回复带图故障注入')
+      const adminReplyAttId = adminReplyMsg.attachments[0].id as number
+      const adminReplyAtt = await prisma.supportTicketAttachment.findUniqueOrThrow({ where: { id: adminReplyAttId } })
+      expect(await storage.objectExists(adminReplyAtt.objectKey)).toBe(true)
+      const dlAdminReply = await api.get(`/api/admin/support-tickets/${ticketNo}/attachments/${adminReplyAttId}`).set(admin.h).expect(200)
+      expect(Buffer.compare(dlAdminReply.body, TINY_PNG)).toBe(0)
+
+      // 4) createConversation (POST /api/support/conversations)
+      const convRes = await api
+        .post('/api/support/conversations')
+        .set(buyer.h)
+        .set('Idempotency-Key', key())
+        .field('orderId', String(order.id))
+        .field('category', 'delivery')
+        .field('body', '新建订单会话带图故障注入')
+        .attach('files', TINY_PNG, { filename: 'create-conv.png', contentType: 'image/png' })
+        .expect(201)
+      const convNo = convRes.body.ticketNo as string
+      const convAttId = convRes.body.messages[0].attachments[0].id as number
+      const convAtt = await prisma.supportTicketAttachment.findUniqueOrThrow({ where: { id: convAttId } })
+      expect(await storage.objectExists(convAtt.objectKey)).toBe(true)
+      const dlConv = await api.get(`/api/support/tickets/${convNo}/attachments/${convAttId}`).set(buyer.h).expect(200)
+      expect(Buffer.compare(dlConv.body, TINY_PNG)).toBe(0)
+
+      // 5) createAppeal (POST /api/ban-appeal)
+      const { user: bannedAccount } = await createTestUser('r3-att-banned@test.local', 'pass123')
+      await prisma.accountBan.create({
+        data: { userId: bannedAccount.id, reasonCode: 'policy_violation', reason: '申诉附件保真测试', createdByUserId: admin.user.id },
+      })
+      const loginBanned = await api.post('/api/auth/login').send({ email: bannedAccount.email, password: 'pass123' }).expect(400)
+      const appealToken = loginBanned.body.error.details.appealToken as string
+      const appealRes = await api
+        .post('/api/ban-appeal')
+        .set('X-Ban-Appeal-Token', appealToken)
+        .set('Idempotency-Key', key())
+        .field('body', '封禁申诉带图故障注入')
+        .attach('files', TINY_PNG, { filename: 'ban-appeal.png', contentType: 'image/png' })
+        .expect(201)
+      const appealAttId = appealRes.body.messages[0].attachments[0].id as number
+      const appealAtt = await prisma.supportTicketAttachment.findUniqueOrThrow({ where: { id: appealAttId } })
+      expect(await storage.objectExists(appealAtt.objectKey)).toBe(true)
+      const dlAppeal = await api.get(`/api/ban-appeal/attachments/${appealAttId}`).set('X-Ban-Appeal-Token', appealToken).expect(200)
+      expect(Buffer.compare(dlAppeal.body, TINY_PNG)).toBe(0)
+
+      expect(storedObjSpy).toHaveBeenCalledTimes(5)
+    } finally {
+      storedObjSpy.mockRestore()
+    }
+  })
 })

@@ -6,13 +6,19 @@ import {
   lockMerchantStaffShared,
 } from '../../lib/csLocks.js'
 import { maskEmail } from '../../lib/email.js'
-import { conflict, HttpError, notFound } from '../../lib/httpError.js'
+import { conflict, notFound } from '../../lib/httpError.js'
 import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
-import { recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import {
+  discardUnrecorded,
+  discardUploadsOnPreCommitError,
+  recordAttachments,
+  uploadImages,
+  type ValidImage,
+} from './attachments.js'
 import { escalateInTx } from './conversations.js'
 import {
   appendEvent,
@@ -34,7 +40,6 @@ import {
   type MerchantMember,
 } from './merchantMembers.js'
 import type { merchantListQuerySchema } from './schema.js'
-import { discardUnrecorded } from './tickets.js'
 import type { z } from 'zod'
 
 // Summary only: delivery content and files never reach the merchant-side conversation view.
@@ -213,28 +218,6 @@ function assertNotEscalated(ticket: { escalatedAt: Date | null }) {
   if (ticket.escalatedAt) throw conflict('平台已介入，结案由平台处理')
 }
 
-/**
- * True only when an error is a definite pre-commit rejection (application HttpError or
- * explicit PostgreSQL/Prisma statement rejection). Transport/timeout/unknown errors leave
- * the DB commit outcome uncertain, so uploaded blobs must be kept conservatively and
- * left to `lib/fileCleanup.ts` if genuinely orphaned.
- */
-function isDefinitePreCommitRejection(err: unknown): boolean {
-  if (err instanceof HttpError) return true
-  if (err instanceof Prisma.PrismaClientKnownRequestError) {
-    return (
-      err.code === 'P2000'
-      || err.code === 'P2002'
-      || err.code === 'P2003'
-      || err.code === 'P2004'
-      || err.code === 'P2011'
-      || err.code === 'P2014'
-      || err.code === 'P2025'
-    )
-  }
-  return false
-}
-
 export async function replyAsMember(
   member: MerchantMember,
   ticketNo: string,
@@ -311,17 +294,14 @@ export async function replyAsMember(
       await emitSupportTicketCsSyncInTx(tx, ticket, input.internal ? 'support_merchant_note' : 'support_merchant_reply')
     })
   } catch (err) {
-    // P0-R2-02: ONLY delete unreferenced blobs when the DB transaction definitely rejected
-    // pre-commit. On unknown commit outcomes (timeout / dropped connection / unknown error),
-    // keep blobs conservatively so committed attachments are never damaged.
-    if (isDefinitePreCommitRejection(err)) {
-      await discardUnrecorded(uploads).catch(() => undefined)
-    }
+    // P0-R2-02 / P0-R3-01: ONLY delete unreferenced blobs when the DB transaction definitely
+    // rejected pre-commit; unknown commit outcomes preserve blobs conservatively.
+    await discardUploadsOnPreCommitError(uploads, err)
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw idempotencyReused()
     throw err
   }
-  // Transaction committed: clean up only unreferenced blobs (e.g. if a raced replay won).
-  await discardUnrecorded(uploads).catch(() => undefined)
+  // Transaction committed: clean up only blobs confirmed unreferenced in DB (never throws).
+  await discardUnrecorded(uploads)
   // Post-commit re-auth & detail read sits OUTSIDE the upload-cleanup catch so a
   // concurrent revocation after commit can NEVER delete committed attachment files.
   const freshMember = await requireFreshMerchantMemberRead(member)

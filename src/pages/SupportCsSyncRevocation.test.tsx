@@ -580,4 +580,47 @@ describe('P1-05 / E5 cs.sync live consumers & immediate revocation eviction', ()
     expect(screen.getByTestId('merchant-support-fatal')).toBeInTheDocument()
     expect(screen.queryByText('商品A')).not.toBeInTheDocument()
   })
+
+  it('P2-R3-01: keeps readable SupportTicketPage detail & composer draft on 403 EMAIL_VERIFICATION_REQUIRED while still evicting on real 403 revocation', async () => {
+    supportApi.getMyTicket.mockResolvedValue(sampleRequesterTicket)
+    supportApi.replyToTicket
+      .mockRejectedValueOnce({
+        response: {
+          status: 403,
+          data: { error: { code: 'EMAIL_VERIFICATION_REQUIRED', message: '请先验证邮箱后再回复工单' } },
+        },
+      })
+      .mockRejectedValueOnce({
+        response: {
+          status: 403,
+          data: { error: { code: 'FORBIDDEN', message: '账号已被封禁' } },
+        },
+      })
+
+    render(
+      <MemoryRouter initialEntries={[`/support/${sampleRequesterTicket.ticketNo}`]}>
+        <Routes>
+          <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('BUYER-OPEN-THREAD-BODY')).toBeInTheDocument()
+
+    // Business 403 EMAIL_VERIFICATION_REQUIRED on POST reply MUST keep ticket & draft intact.
+    const textarea = screen.getByLabelText('回复内容') as HTMLTextAreaElement
+    fireEvent.change(textarea, { target: { value: '未验邮保留草稿内容' } })
+    fireEvent.click(screen.getByRole('button', { name: '发送回复' }))
+
+    await waitFor(() => expect(supportApi.replyToTicket).toHaveBeenCalledTimes(1))
+    expect(screen.getByText('BUYER-OPEN-THREAD-BODY')).toBeInTheDocument()
+    expect((screen.getByLabelText('回复内容') as HTMLTextAreaElement).value).toBe('未验邮保留草稿内容')
+
+    // Real 403 revocation (non-EMAIL_VERIFICATION_REQUIRED) MUST still evict ticket immediately.
+    fireEvent.click(screen.getByRole('button', { name: '发送回复' }))
+    await waitFor(() => {
+      expect(screen.getByText('账号已被封禁')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('BUYER-OPEN-THREAD-BODY')).not.toBeInTheDocument()
+  })
 })

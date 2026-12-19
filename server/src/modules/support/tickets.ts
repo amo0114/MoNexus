@@ -5,7 +5,13 @@ import { badRequest, conflict, forbidden, notFound } from '../../lib/httpError.j
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
-import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import {
+  discardUnrecorded,
+  discardUploadsOnPreCommitError,
+  recordAttachments,
+  uploadImages,
+  type ValidImage,
+} from './attachments.js'
 import {
   appendEvent,
   assertStatus,
@@ -120,8 +126,9 @@ export async function createTicket(userId: number, input: CreateTicketInput, ima
   }
 
   const uploads = await uploadImages(images)
+  let ticketNo: string
   try {
-    const ticketNo = await prisma.$transaction(async (tx) => {
+    ticketNo = await prisma.$transaction(async (tx) => {
       // Serializes this requester's creates so the open-ticket cap and replay check cannot race.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`support-requester:${userId}`}, 0))`
       const raced = await tx.supportTicket.findUnique({
@@ -164,34 +171,15 @@ export async function createTicket(userId: number, input: CreateTicketInput, ima
       await emitSupportTicketCsSyncInTx(tx, ticket, 'support_ticket_created')
       return ticket.ticketNo
     })
-    await discardUnrecorded(uploads)
-    return getMyTicket(userId, ticketNo)
   } catch (err) {
-    await discardUploads(uploads)
+    await discardUploadsOnPreCommitError(uploads, err)
     throw err
   }
+  await discardUnrecorded(uploads)
+  return getMyTicket(userId, ticketNo)
 }
 
-/** A replay that won the race leaves our fresh uploads unreferenced. */
-export async function discardUnrecorded(uploads: Awaited<ReturnType<typeof uploadImages>>) {
-  if (uploads.length === 0) return
-  const keys = uploads.map((u) => u.objectKey)
-  const [recordedAttachments, recordedObjects] = await Promise.all([
-    prisma.supportTicketAttachment.findMany({
-      where: { objectKey: { in: keys } },
-      select: { objectKey: true },
-    }),
-    prisma.storedObject.findMany({
-      where: { objectKey: { in: keys }, status: { not: 'deleted' } },
-      select: { objectKey: true },
-    }),
-  ])
-  const keep = new Set([
-    ...recordedAttachments.map((r) => r.objectKey),
-    ...recordedObjects.map((r) => r.objectKey),
-  ])
-  await discardUploads(uploads.filter((u) => !keep.has(u.objectKey)))
-}
+export { discardUnrecorded }
 
 export async function replyAsRequester(
   userId: number,
@@ -315,12 +303,12 @@ export async function replyAsRequester(
         await notifySupport(tx, locked, 'support.requester_replied_admin', { userId: locked.assigneeUserId, role: 'admin' }, message.id)
       await emitSupportTicketCsSyncInTx(tx, updated, 'support_requester_reply')
     })
-    await discardUnrecorded(uploads)
   } catch (err) {
-    await discardUploads(uploads)
+    await discardUploadsOnPreCommitError(uploads, err)
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw idempotencyReused()
     throw err
   }
+  await discardUnrecorded(uploads)
   return getMyTicket(userId, ticketNo)
 }
 

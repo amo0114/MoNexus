@@ -6,7 +6,13 @@ import { prisma } from '../../lib/prisma.js'
 import { authorization } from '../adminAuthorization/service.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
 import { commandInTx, writeGovernanceAudit } from '../governance/common.js'
-import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import {
+  discardUnrecorded,
+  discardUploadsOnPreCommitError,
+  recordAttachments,
+  uploadImages,
+  type ValidImage,
+} from './attachments.js'
 import {
   appendEvent,
   assertStatus,
@@ -18,7 +24,6 @@ import {
 } from './core.js'
 import { BAN_APPEAL_CATEGORY, ESCALATION_RESPONSE_MS, type adminListQuerySchema } from './schema.js'
 import { MESSAGE_INCLUDE, serializeAdminListItem, serializeAdminTicket } from './serializers.js'
-import { discardUnrecorded } from './tickets.js'
 import { sendAppealUpdateMail } from './banAppeal.js'
 import { notifyMerchantSide } from './merchantMembers.js'
 import type { z } from 'zod'
@@ -157,8 +162,8 @@ export async function getTicket(
   return { ...serializeAdminTicket(ticket, messages, order, unreadCount), ban }
 }
 
-/** Runs one admin command under the governance receipt, audit log and ticket row lock. */
-async function adminCommand(
+/** Runs one admin command transaction under the governance receipt, audit log and ticket row lock. */
+async function runAdminCommandTx(
   adminId: number,
   ticketNo: string,
   scope: string,
@@ -175,6 +180,17 @@ async function adminCommand(
       return { ticketNo }
     })
   })
+}
+
+async function adminCommand(
+  adminId: number,
+  ticketNo: string,
+  scope: string,
+  key: string,
+  input: Record<string, unknown>,
+  run: (tx: Tx, ticket: Awaited<ReturnType<typeof lockTicket>>) => Promise<Prisma.InputJsonObject>,
+) {
+  await runAdminCommandTx(adminId, ticketNo, scope, key, input, run)
   return getTicket(ticketNo, prisma, { adminId })
 }
 
@@ -188,7 +204,7 @@ export async function reply(
   const uploads = await uploadImages(images)
   let mailAppeal = false
   try {
-    const result = await adminCommand(
+    await runAdminCommandTx(
       adminId,
       ticketNo,
       input.internal ? 'support.ticket.noted' : 'support.ticket.replied',
@@ -229,13 +245,13 @@ export async function reply(
         return { messageId: message.id, internal: input.internal }
       },
     )
-    await discardUnrecorded(uploads)
-    if (mailAppeal) await sendAppealUpdateMail(ticketNo)
-    return result
   } catch (err) {
-    await discardUploads(uploads)
+    await discardUploadsOnPreCommitError(uploads, err)
     throw err
   }
+  await discardUnrecorded(uploads)
+  if (mailAppeal) await sendAppealUpdateMail(ticketNo)
+  return getTicket(ticketNo, prisma, { adminId })
 }
 
 export async function assign(adminId: number, ticketNo: string, assigneeUserId: number | null, key: string) {

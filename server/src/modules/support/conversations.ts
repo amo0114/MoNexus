@@ -4,7 +4,13 @@ import { conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { prisma } from '../../lib/prisma.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
-import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import {
+  discardUnrecorded,
+  discardUploadsOnPreCommitError,
+  recordAttachments,
+  uploadImages,
+  type ValidImage,
+} from './attachments.js'
 import {
   appendEvent,
   assertStatus,
@@ -20,7 +26,7 @@ import {
 } from './core.js'
 import { merchantMemberIds, notifyMerchantSide } from './merchantMembers.js'
 import { CONVERSATION_WINDOW_MS, FIRST_RESPONSE_MS, MAX_OPEN_CONVERSATIONS } from './schema.js'
-import { discardUnrecorded, getMyTicket } from './tickets.js'
+import { getMyTicket } from './tickets.js'
 
 type CreateConversationInput = { orderId: number; category: string; body: string; aiDisclosureVersion?: string }
 
@@ -76,8 +82,9 @@ export async function createConversation(userId: number, input: CreateConversati
   }
 
   const uploads = await uploadImages(images)
+  let ticketNo: string
   try {
-    const ticketNo = await prisma.$transaction(async (tx) => {
+    ticketNo = await prisma.$transaction(async (tx) => {
       // Same per-requester lock as other tickets; the partial unique index is the backstop.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`support-requester:${userId}`}, 0))`
       const raced = await tx.supportTicket.findUnique({
@@ -151,12 +158,12 @@ export async function createConversation(userId: number, input: CreateConversati
       await emitSupportTicketCsSyncInTx(tx, ticket, 'support_conversation_created')
       return ticket.ticketNo
     })
-    await discardUnrecorded(uploads)
-    return getMyTicket(userId, ticketNo)
   } catch (err) {
-    await discardUploads(uploads)
+    await discardUploadsOnPreCommitError(uploads, err)
     throw err
   }
+  await discardUnrecorded(uploads)
+  return getMyTicket(userId, ticketNo)
 }
 
 /**

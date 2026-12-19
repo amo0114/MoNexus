@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { ArrowLeft, Headset } from 'lucide-react'
 import { confirmTicket, escalateTicket, getMyTicket, replyToTicket, withdrawTicket } from '../api/support'
-import { getApiErrorMessage } from '../api/error'
+import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useAppStore } from '../stores/appStore'
@@ -179,7 +179,10 @@ export default function SupportTicketPage() {
     } catch (err) {
       if (ownsTicket()) {
         const status = (err as { response?: { status?: number } })?.response?.status
-        if (status === 403 || status === 404) {
+        const code = getApiErrorCode(err)
+        // P2-R3-01: EMAIL_VERIFICATION_REQUIRED is a write-only business guard; GET remains readable,
+        // so keep ticket details & composer draft intact and show guidance instead of evicting.
+        if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404) {
           visitGenRef.current += 1
           loadRequestRef.current += 1
           intent.current.reset()
@@ -218,7 +221,8 @@ export default function SupportTicketPage() {
     } catch (err) {
       if (ownsTicket()) {
         const status = (err as { response?: { status?: number } })?.response?.status
-        if (status === 403 || status === 404) {
+        const code = getApiErrorCode(err)
+        if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404) {
           visitGenRef.current += 1
           loadRequestRef.current += 1
           intent.current.reset()
