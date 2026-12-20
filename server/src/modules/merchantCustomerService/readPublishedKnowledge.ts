@@ -6,6 +6,7 @@
 // safely default arrays to `[]` without ever mutating immutable DB rows.
 
 import type { Prisma } from '@prisma/client'
+import { conflict } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import {
   computeFaqItemContentHash,
@@ -15,6 +16,7 @@ import {
   normalizeNfcText,
   type PublishedCsFaqItem,
 } from './contentHash.js'
+import { saveMerchantCsDraftSchema } from './schema.js'
 
 type DbClient = Prisma.TransactionClient | typeof prisma
 
@@ -110,6 +112,78 @@ export function parsePublishedFaqItemsSnapshot(raw: unknown, versionNo: number):
     })
   }
   return items
+}
+
+/**
+ * Strict rollback admission parser (`P2-01`):
+ * ONLY tolerates spec-permitted missing optional arrays (`keywords`,
+ * `questionVariants`, `assertions` -> `[]`). Rejects any malformed entry,
+ * invalid `productId` (NEVER coerces bad productId to null), missing required
+ * fields, or draft exceeding current Tier 0-1 schema bounds with `409`.
+ */
+export function parsePublishedDraftForRollback(target: {
+  serviceOverviewSnapshot: string
+  serviceHoursTextSnapshot: string | null
+  policyBoundarySnapshot: string
+  handoffRuleSnapshot: string
+  faqItemsSnapshot: unknown
+}) {
+  if (!Array.isArray(target.faqItemsSnapshot) || target.faqItemsSnapshot.length === 0) {
+    throw conflict('该历史知识版本缺少有效 FAQ 快照，不兼容当前校验器契约，无法回滚')
+  }
+
+  const normalizedEntries: Array<Record<string, unknown>> = []
+  for (const entry of target.faqItemsSnapshot) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      throw conflict('该历史知识版本包含损坏的 FAQ 结构，不兼容当前校验器契约，无法回滚')
+    }
+    const rec = entry as Record<string, unknown>
+    // Do NOT silently coerce malformed productId to null.
+    const rawProductId = rec.productId
+    if (
+      rawProductId !== undefined
+      && rawProductId !== null
+      && (typeof rawProductId !== 'number' || !Number.isSafeInteger(rawProductId) || rawProductId < 1)
+    ) {
+      throw conflict('该历史知识版本包含不兼容的商品作用域字段，无法回滚')
+    }
+    normalizedEntries.push({
+      itemKey: rec.itemKey,
+      productId: rawProductId ?? null,
+      question: rec.question,
+      keywords: rec.keywords === undefined ? [] : rec.keywords,
+      questionVariants: rec.questionVariants === undefined ? [] : rec.questionVariants,
+      approvedAnswer: rec.approvedAnswer,
+      assertions: rec.assertions === undefined ? [] : rec.assertions,
+    })
+  }
+
+  const parsed = saveMerchantCsDraftSchema.safeParse({
+    serviceOverview: target.serviceOverviewSnapshot,
+    serviceHoursText: target.serviceHoursTextSnapshot,
+    policyBoundary: target.policyBoundarySnapshot,
+    handoffRule: target.handoffRuleSnapshot,
+    faqItems: normalizedEntries,
+  })
+  if (!parsed.success) {
+    throw conflict('该历史知识版本不兼容当前配置结构或字符上限契约，无法回滚')
+  }
+
+  return {
+    serviceOverview: normalizeNfcText(parsed.data.serviceOverview),
+    serviceHoursText: parsed.data.serviceHoursText ? normalizeNfcText(parsed.data.serviceHoursText) : null,
+    policyBoundary: normalizeNfcText(parsed.data.policyBoundary),
+    handoffRule: normalizeNfcText(parsed.data.handoffRule),
+    faqItems: parsed.data.faqItems.map((item) => ({
+      itemKey: normalizeNfcText(item.itemKey),
+      productId: item.productId ?? null,
+      question: normalizeNfcText(item.question),
+      keywords: normalizeCanonicalStringList(item.keywords),
+      questionVariants: normalizeCanonicalStringList(item.questionVariants),
+      approvedAnswer: normalizeNfcText(item.approvedAnswer),
+      assertions: normalizeCanonicalAssertions(item.assertions),
+    })),
+  }
 }
 
 /**

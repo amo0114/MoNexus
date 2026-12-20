@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { config } from '../config/index.js'
@@ -10,6 +12,7 @@ import { prisma } from '../lib/prisma.js'
 import {
   consumePaidReplyQuotaInTx,
   DAY_MS,
+  resetCsEntitlementLifecycleCursorForTests,
   runCsEntitlementLifecycleBatch,
 } from '../modules/customerServiceBilling/index.js'
 import { creditInTx, POINT_ACCOUNT_HARD_CAP } from '../modules/wallet/index.js'
@@ -1193,5 +1196,257 @@ describe('M2a customerServiceBilling + AI_OUTBOUND_HARD_DISABLED', () => {
       expect(['PRICE_CHANGED', 'CHECKOUT_CHANGED']).toContain(pRace.body.error.code)
     }
     expect(merchantA.id).not.toBe(merchantB.id)
+  })
+
+  it('closes Round 1 billing findings: post-lock Slot 7 expiry crossing (P1-08), immutable replay without advancing other entitlements (P1-09), logically-active B eligibility (P2-02), cron per-shop fault isolation (P2-03), and OpenAPI list query params (P2-06)', async () => {
+    const { adminToken, merchantA, tokenA, merchantB, tokenB } = await setupAdminAndMerchants()
+    await enableFullCsRollout(adminToken)
+
+    const planRes = await api
+      .post('/api/admin/customer-service/plans')
+      .set(authHeader(adminToken))
+      .send({ code: 'r1-billing-plan', label: 'Round1 测试包', planType: 'paid', durationDays: 10, includedReplies: 5, pricePoints: 100 })
+      .expect(201)
+    const plan = planRes.body
+
+    // P2-06: Verify all 8 new GET list endpoints declare query parameters in OpenAPI & accept real filtered queries.
+    const openapiDoc = JSON.parse(
+      readFileSync(path.resolve(__dirname, '../../../docs/superpowers/specs/monexus-api-openapi.json'), 'utf8'),
+    ) as { paths: Record<string, { get?: { parameters?: Array<{ name: string; in: string }> } }> }
+    const expectedListParams: Record<string, string[]> = {
+      '/api/merchant/customer-service/orders': ['page', 'pageSize', 'status'],
+      '/api/merchant/customer-service/entitlements': ['page', 'pageSize', 'status'],
+      '/api/merchant/customer-service/quota-ledger': ['page', 'pageSize', 'entitlementId', 'kind'],
+      '/api/admin/customer-service/plans': ['status', 'planType'],
+      '/api/admin/customer-service/orders': ['page', 'pageSize', 'merchantId', 'status', 'planType'],
+      '/api/admin/customer-service/entitlements': ['page', 'pageSize', 'merchantId', 'status', 'planType'],
+      '/api/admin/customer-service/quota-ledger': ['page', 'pageSize', 'merchantId', 'entitlementId', 'kind'],
+      '/api/admin/customer-service/merchants': ['page', 'pageSize', 'pilot', 'search'],
+    }
+    for (const [routePath, paramNames] of Object.entries(expectedListParams)) {
+      const documented = (openapiDoc.paths[routePath]?.get?.parameters ?? [])
+        .filter((p) => p.in === 'query')
+        .map((p) => p.name)
+      for (const name of paramNames) {
+        expect(documented).toContain(name)
+      }
+    }
+    await api.get('/api/admin/customer-service/plans?status=active&planType=paid').set(authHeader(adminToken)).expect(200)
+    await api.get('/api/admin/customer-service/merchants?page=1&pageSize=10&pilot=true&search=商家A').set(authHeader(adminToken)).expect(200)
+
+    // P1-09 (Part 1): Purchase replay returns IMMUTABLE initial snapshot even after subsequent consumption & refund!
+    const buyA = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'p109-immutable-buy')
+      .send({ planId: plan.id, expectedPricePoints: 100, expectedPlanVersion: plan.version })
+      .expect(201)
+
+    // Grant outage compensation on A (+2 days, +3 replies), then mutate A further (simulate reply consume + later partial refund).
+    const compA = await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'p109-comp-1')
+      .send({ outageEventId: 'OUTAGE-P109-1', bonusDays: 2, bonusReplies: 3, reason: '补偿测试' })
+      .expect(201)
+    expect(compA.body.entitlement.remainingReplies).toBe(8)
+
+    // Consume 1 reply AFTER compensation via quota ledger + entitlement update.
+    const passA = await prisma.merchantCsPreviewPass.create({
+      data: {
+        merchantId: merchantA.id,
+        draftHash: 'c'.repeat(64),
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        previewSuiteVersion: 'v1',
+        caseResults: [],
+        allPassed: true,
+      },
+    })
+    const kvA = await prisma.merchantCsKnowledgeVersion.create({
+      data: {
+        merchantId: merchantA.id,
+        versionNo: 1,
+        snapshotHash: 'c'.repeat(64),
+        serviceOverviewSnapshot: 'overview',
+        policyBoundarySnapshot: 'boundary',
+        handoffRuleSnapshot: 'handoff',
+        faqItemsSnapshot: [],
+        publishedByUserId: merchantA.userId,
+        previewPassId: passA.id,
+        legalConsentVersion: '1.2',
+      },
+    })
+    const taskA = await prisma.customerServiceAiTask.create({
+      data: {
+        channel: 'pre_sales',
+        conversationId: 801,
+        merchantId: merchantA.id,
+        triggerMessageId: 801,
+        buyerMessageEpoch: 1,
+        entitlementId: buyA.body.entitlement.id,
+        knowledgeVersionIdSnapshot: kvA.id,
+        configAuthEpochSnapshot: 1,
+        runtimeConfigVersionSnapshot: 1,
+        scheduledRunAt: new Date(),
+      },
+    })
+    await prisma.$transaction((tx) =>
+      consumePaidReplyQuotaInTx(tx, {
+        merchantId: merchantA.id,
+        entitlementId: buyA.body.entitlement.id,
+        aiTaskId: taskA.id,
+        channel: 'pre_sales',
+        conversationRef: 'MNPS-P109-1',
+        dbNow: new Date(Date.now() + 50),
+      }),
+    )
+
+    // Partial refund AFTER consumption.
+    const refundA = await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'p109-refund-1')
+      .send({ refundPoints: 30, revokeEntitlement: false, reasonCategory: 'goodwill_partial', reason: '折让测试' })
+      .expect(200)
+    expect(refundA.body.entitlement.remainingReplies).toBe(7)
+
+    // Now artificially move A's endsAt into the past (overdue!) WITHOUT running cron, then replay BOTH compA and refundA:
+    // Replays MUST NOT advance/expire/forfeit A AND MUST return the immutable snapshots!
+    const pastStart = new Date(Date.now() - 12 * DAY_MS)
+    const pastEnd = new Date(Date.now() - 2 * DAY_MS)
+    await prisma.customerServiceEntitlement.update({
+      where: { id: buyA.body.entitlement.id },
+      data: { startsAt: pastStart, originalEndsAt: pastEnd, endsAt: pastEnd },
+    })
+
+    const compReplay = await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'p109-comp-1')
+      .send({ outageEventId: 'OUTAGE-P109-1', bonusDays: 2, bonusReplies: 3, reason: '补偿测试' })
+      .expect(200)
+    expect(compReplay.body.replayed).toBe(true)
+    expect(compReplay.body.entitlement.remainingReplies).toBe(8)
+    expect(compReplay.body.entitlement.endsAt).toBe(compA.body.entitlement.endsAt)
+    // A MUST still NOT have been expired/forfeited by the replay!
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyA.body.entitlement.id } })).status).toBe('active')
+    expect(
+      await prisma.customerServiceQuotaLedger.count({ where: { entitlementId: buyA.body.entitlement.id, kind: 'expire_forfeit' } }),
+    ).toBe(0)
+
+    const refundReplay = await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'p109-refund-1')
+      .send({ refundPoints: 30, revokeEntitlement: false, reasonCategory: 'goodwill_partial', reason: '折让测试' })
+      .expect(200)
+    expect(refundReplay.body.replayed).toBe(true)
+    expect(refundReplay.body.entitlement.remainingReplies).toBe(7)
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyA.body.entitlement.id } })).status).toBe('active')
+
+    // Purchase replay returns original creation snapshot (`status: 'completed'`, `refundedPoints: 0`, `usedReplies: 0`, `remainingReplies: 5`, `version: 0`)!
+    const buyAReplay = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'p109-immutable-buy')
+      .send({ planId: plan.id, expectedPricePoints: 100, expectedPlanVersion: plan.version })
+      .expect(200)
+    expect(buyAReplay.body.replayed).toBe(true)
+    expect(buyAReplay.body.order.status).toBe('completed')
+    expect(buyAReplay.body.order.refundedPoints).toBe(0)
+    expect(buyAReplay.body.entitlement.usedReplies).toBe(0)
+    expect(buyAReplay.body.entitlement.remainingReplies).toBe(5)
+    expect(buyAReplay.body.entitlement.version).toBe(0)
+
+    // P2-02: When A expires (`A.endsAt <= now === B.startsAt`) before cron runs, `GET /plans` reports B as active & eligible to renew!
+    const buyB1 = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'p202-b1')
+      .send({ planId: plan.id, expectedPricePoints: 100, expectedPlanVersion: plan.version })
+      .expect(201)
+    const buyB2 = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'p202-b2')
+      .send({ planId: plan.id, expectedPricePoints: 100, expectedPlanVersion: plan.version })
+      .expect(201)
+    const bTakeoverTime = new Date(Date.now() - 1_000)
+    await prisma.customerServiceEntitlement.update({
+      where: { id: buyB1.body.entitlement.id },
+      data: {
+        startsAt: new Date(bTakeoverTime.getTime() - 10 * DAY_MS),
+        originalEndsAt: bTakeoverTime,
+        endsAt: bTakeoverTime,
+      },
+    })
+    await prisma.customerServiceEntitlement.update({
+      where: { id: buyB2.body.entitlement.id },
+      data: {
+        startsAt: bTakeoverTime,
+        originalEndsAt: new Date(bTakeoverTime.getTime() + 10 * DAY_MS),
+        endsAt: new Date(bTakeoverTime.getTime() + 10 * DAY_MS),
+      },
+    })
+    const plansWhileBTookOver = await api.get('/api/merchant/customer-service/plans').set(authHeader(tokenB)).expect(200)
+    expect(plansWhileBTookOver.body.eligibility.hasActiveService).toBe(true)
+    expect(plansWhileBTookOver.body.eligibility.hasScheduledEntitlement).toBe(false)
+    expect(plansWhileBTookOver.body.eligibility.paidPurchaseEligible).toBe(true)
+
+    // P2-03: Lifecycle cron per-merchant fault isolation — failing low merchantId A MUST NOT block higher merchantId B!
+    resetCsEntitlementLifecycleCursorForTests()
+    const batchResult = await runCsEntitlementLifecycleBatch(undefined, {
+      advanceMerchant: async (mId, nowOverride) => {
+        if (mId === merchantA.id) throw new Error('simulated poison merchant failure')
+        const { advanceSingleMerchantLifecycle } = await import('../modules/customerServiceBilling/index.js')
+        return advanceSingleMerchantLifecycle(mId, nowOverride)
+      },
+    })
+    expect(batchResult.failedMerchants).toBe(1)
+    expect(batchResult.failedMerchantIds).toEqual([merchantA.id])
+    expect(batchResult.processedMerchants).toBeGreaterThanOrEqual(1)
+    // Merchant B STILL advanced cleanly despite Merchant A failing!
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyB1.body.entitlement.id } })).status).toBe('expired')
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyB2.body.entitlement.id } })).status).toBe('active')
+
+    // P1-08 (real two-tx Slot 7 blocking crossing `endsAt`):
+    // Hold `CustomerServiceEntitlement FOR UPDATE` until `endsAt` passes -> `POST /outage-compensation`
+    // blocks before `endsAt`, unblocks AFTER `endsAt`, reads post-lock clock -> expires & returns 409!
+    const soonEndsAt = new Date(Date.now() + 350)
+    await prisma.customerServiceEntitlement.update({
+      where: { id: buyB2.body.entitlement.id },
+      data: {
+        startsAt: new Date(soonEndsAt.getTime() - 60_000),
+        originalEndsAt: soonEndsAt,
+        endsAt: soonEndsAt,
+      },
+    })
+    let releaseEntLock!: () => void
+    const entLocked = new Promise<void>((resolve) => {
+      void prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT "id" FROM "CustomerServiceEntitlement"
+          WHERE "id" = ${buyB2.body.entitlement.id}
+          FOR UPDATE
+        `
+        resolve()
+        await new Promise<void>((r) => {
+          releaseEntLock = r
+        })
+      })
+    })
+    await entLocked
+
+    const compBlockedPromise = api
+      .post(`/api/admin/customer-service/orders/${buyB2.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'p108-cross-expiry-comp')
+      .send({ outageEventId: 'OUTAGE-P108-CROSS', bonusDays: 2, bonusReplies: 0, reason: '跨到期锁等待测试' })
+
+    await new Promise((r) => setTimeout(r, 450)) // cross `endsAt` while holding Slot 7 lock
+    releaseEntLock()
+    const compBlockedRes = await compBlockedPromise
+    expect(compBlockedRes.status).toBe(409)
   })
 })

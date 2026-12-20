@@ -32035,7 +32035,46 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按购买单状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "refunded_partial",
+                "refunded_full"
+              ]
+            }
+          }
+        ]
       }
     },
     "/api/merchant/customer-service/orders/{orderNo}": {
@@ -32157,7 +32196,48 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按服务期权益状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "scheduled",
+                "active",
+                "expired",
+                "superseded_by_paid",
+                "revoked"
+              ]
+            }
+          }
+        ]
       }
     },
     "/api/merchant/customer-service/entitlements/{id}": {
@@ -32275,7 +32355,59 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "entitlementId",
+            "in": "query",
+            "required": false,
+            "description": "按服务期权益 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "按额度流水类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "grant",
+                "ai_reply_consume",
+                "outage_grant",
+                "refund_revoke",
+                "expire_forfeit"
+              ]
+            }
+          }
+        ]
       }
     },
     "/api/merchant/customer-service/config": {
@@ -33370,7 +33502,35 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按套餐上下架状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "inactive"
+              ]
+            }
+          },
+          {
+            "name": "planType",
+            "in": "query",
+            "required": false,
+            "description": "按套餐类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trial",
+                "paid"
+              ]
+            }
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -34055,7 +34215,70 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "merchantId",
+            "in": "query",
+            "required": false,
+            "description": "按商家 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按购买单状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "refunded_partial",
+                "refunded_full"
+              ]
+            }
+          },
+          {
+            "name": "planType",
+            "in": "query",
+            "required": false,
+            "description": "按套餐类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trial",
+                "paid"
+              ]
+            }
+          }
+        ]
       }
     },
     "/api/admin/customer-service/orders/{orderNo}": {
@@ -34441,7 +34664,72 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "merchantId",
+            "in": "query",
+            "required": false,
+            "description": "按商家 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按服务期权益状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "scheduled",
+                "active",
+                "expired",
+                "superseded_by_paid",
+                "revoked"
+              ]
+            }
+          },
+          {
+            "name": "planType",
+            "in": "query",
+            "required": false,
+            "description": "按套餐类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trial",
+                "paid"
+              ]
+            }
+          }
+        ]
       }
     },
     "/api/admin/customer-service/entitlements/{id}": {
@@ -34559,7 +34847,70 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "merchantId",
+            "in": "query",
+            "required": false,
+            "description": "按商家 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "entitlementId",
+            "in": "query",
+            "required": false,
+            "description": "按服务期权益 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "按额度流水类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "grant",
+                "ai_reply_consume",
+                "outage_grant",
+                "refund_revoke",
+                "expire_forfeit"
+              ]
+            }
+          }
+        ]
       }
     },
     "/api/admin/customer-service/merchants": {
@@ -34623,7 +34974,55 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "pilot",
+            "in": "query",
+            "required": false,
+            "description": "按客服 AI 试点白名单状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "按店铺名称模糊搜索（最多 80 字）",
+            "schema": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        ]
       }
     },
     "/api/admin/customer-service/merchants/{merchantId}": {

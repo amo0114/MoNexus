@@ -14,11 +14,14 @@ import {
   type NormalizedCsDraft,
 } from './contentHash.js'
 import { buildDraftAssistAiContext } from './draftAiContext.js'
-import { buildPreviewCaseAiContext } from './previewAiContext.js'
+import {
+  buildPreviewCaseAiContext,
+  PREVIEW_FIXED_OVERHEAD_CHARS,
+} from './previewAiContext.js'
 import { parsePublishedFaqItemsSnapshot } from './readPublishedKnowledge.js'
 
-describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2) & NFC contentHash', () => {
-  it('draftAiContext satisfies sentinel, allowlist, unknown-preserved, and truncation assertions', () => {
+describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2, P1-01/P1-07/P2-05) & NFC contentHash', () => {
+  it('draftAiContext enforces facts/declared/untrusted trust partitioning, sentinel removal, allowlist, and truncation', () => {
     const secretSentinel = 'sk-test-SUPER_SECRET_SENTINEL_999999'
     const emailSentinel = 'owner-private@example.com'
 
@@ -34,7 +37,6 @@ describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2) & NFC 
           categoryName: null,
           description: '自动发货，购买后查看兑换码。',
           templateKey: 'fixed_content',
-          // Extra unlisted field should NEVER be serialized if caller accidentally passed wider object.
           ...({ internalSecret: 'INTERNAL_ENTITY_SENTINEL_ABC' } as object),
         },
       ],
@@ -43,26 +45,34 @@ describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2) & NFC 
     assertNoSentinel(safe, [secretSentinel, emailSentinel, 'INTERNAL_ENTITY_SENTINEL_ABC'])
     assertUnknownPreserved(safe)
     expect(collectKeyPaths(safe)).toEqual([
-      'merchantHint',
-      'products',
-      'products[].category',
-      'products[].id',
-      'products[].name',
-      'products[].summary',
-      'products[].templateKey',
-      'shop',
-      'shop.description',
-      'shop.shopName',
-      'templateKey',
-      'truncated',
+      'declared',
+      'declared.products',
+      'declared.products[].id',
+      'declared.products[].name',
+      'declared.products[].summary',
+      'declared.shopDescription',
+      'declared.shopName',
+      'facts',
+      'facts.products',
+      'facts.products[].category',
+      'facts.products[].id',
+      'facts.products[].templateKey',
+      'facts.templateKey',
+      'untrusted',
+      'untrusted.merchantHint',
+      'untrusted.truncated',
     ])
-    expect(safe.shop.description).toBeNull()
-    expect(safe.products[0].category).toBeNull()
-    expect(safe.truncated).toBe(true)
-    expect(safe.merchantHint!.length).toBeLessThanOrEqual(300)
+    // P2-05: Merchant free-text NEVER appears inside `facts`.
+    expect('shopName' in safe.facts).toBe(false)
+    expect('shopDescription' in safe.facts).toBe(false)
+    expect('merchantHint' in safe.facts).toBe(false)
+    expect(safe.declared.shopDescription).toBeNull()
+    expect(safe.facts.products[0].category).toBeNull()
+    expect(safe.untrusted.truncated).toBe(true)
+    expect(safe.untrusted.merchantHint!.length).toBeLessThanOrEqual(300)
   })
 
-  it('previewAiContext strictly excludes keywords and questionVariants from LLM prompt while keeping itemKey citations and isolating drafts', () => {
+  it('previewAiContext separates merchant declared fields from facts, rejects sensitive itemKey (P1-01), excludes keywords/variants, and enforces exact wire budget (P1-07)', () => {
     const keywordSentinel = 'KEYWORD_NEVER_IN_PROMPT_XYZ'
     const variantSentinel = 'VARIANT_NEVER_IN_PROMPT_777'
     const v1Sentinel = 'OLD_PUBLISHED_V1_NEVER_SEEN'
@@ -85,7 +95,6 @@ describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2) & NFC 
       ],
     }
 
-    // Query matches via variant/keyword -> retrieves faq-activate, yet prompt MUST exclude keywords & questionVariants!
     const built = buildPreviewCaseAiContext({
       shopName: '星辰数字商店',
       draft: v2Draft,
@@ -110,17 +119,70 @@ describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2) & NFC 
       'declared.faqItems[].question',
       'declared.handoffRule',
       'declared.policyBoundary',
+      'declared.serviceHoursText',
       'declared.serviceOverview',
+      'declared.shopName',
       'facts',
       'facts.channel',
       'facts.currentProductId',
-      'facts.serviceHoursText',
-      'facts.shopName',
       'untrusted',
       'untrusted.buyerMessage',
       'untrusted.droppedKnowledgeItems',
       'untrusted.truncated',
     ])
+    // P2-05: Merchant-authored shopName & serviceHoursText live in `declared`, NEVER `facts`.
+    expect('shopName' in built.safeInput.facts).toBe(false)
+    expect('serviceHoursText' in built.safeInput.facts).toBe(false)
+    expect(built.safeInput.declared.shopName).toBe('星辰数字商店')
+    expect(built.safeInput.declared.serviceHoursText).toBe('每日 09:00-22:00')
+
+    // P1-01: Sensitive itemKey (e.g. phone number format) is rejected before reaching prompt.
+    const sensitiveKeyDraft: NormalizedCsDraft = {
+      ...v2Draft,
+      faqItems: [
+        normalizeFaqDraftItem({
+          itemKey: '13800138000',
+          productId: null,
+          question: '会员卡密如何兑换激活',
+          approvedAnswer: '在订单详情查看兑换码后，前往官方客户端输入即可激活。',
+        }),
+      ],
+    }
+    expect(() =>
+      buildPreviewCaseAiContext({
+        shopName: '星辰数字商店',
+        draft: sensitiveKeyDraft,
+        buyerMessage: '如何激活',
+        currentProductId: null,
+      }),
+    ).toThrow(/第 1 条 FAQ 标识未通过安全预检/)
+
+    // P1-07: Astra exact 13-FAQ x 809-char counterexample -> real serialized payload + prompt/schema overhead MUST stay <= 12,000!
+    const largeDraft: NormalizedCsDraft = {
+      serviceOverview: 'Digital goods store standard overview text.',
+      serviceHoursText: null,
+      policyBoundary: 'Submit an official after-sales ticket for any activation issue.',
+      handoffRule: 'Hand off refund or order changes to human staff immediately.',
+      faqItems: Array.from({ length: 13 }, (_, idx) =>
+        normalizeFaqDraftItem({
+          itemKey: `faq-${idx + 1}`,
+          productId: null,
+          question: `delivery question ${idx + 1}`,
+          approvedAnswer: 'x'.repeat(809),
+        }),
+      ),
+    }
+    const largeBuilt = buildPreviewCaseAiContext({
+      shopName: 'Shop',
+      draft: largeDraft,
+      buyerMessage: 'delivery question 1',
+      currentProductId: null,
+    })
+    const actualWireChars = JSON.stringify(largeBuilt.safeInput).length + PREVIEW_FIXED_OVERHEAD_CHARS
+    expect(actualWireChars).toBeLessThanOrEqual(12_000)
+    expect(largeBuilt.budgetReport.finalContextChars).toBe(actualWireChars)
+    expect(largeBuilt.exceedsHardCap).toBe(false)
+    expect(largeBuilt.retainedFaqs.length).toBeLessThan(13)
   })
 
   it('computes stable NFC contentHash, changes on keyword/variant edits, diffs cleanly, and writes zero fake embedding metadata', () => {
@@ -158,9 +220,7 @@ describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2) & NFC 
       approvedAnswer: '激活后 30 天有效。',
     })
 
-    // Reordering identical keywords/variants preserves contentHash & draftHash.
     expect(computeFaqItemContentHash(itemA1)).toBe(computeFaqItemContentHash(itemA1Reordered))
-    // Adding a variant changes BOTH contentHash and draftHash.
     expect(computeFaqItemContentHash(itemA1)).not.toBe(computeFaqItemContentHash(itemA1VariantEdited))
 
     const baseDraft = (faqItems: NormalizedCsDraft['faqItems']): NormalizedCsDraft => ({
@@ -174,15 +234,18 @@ describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2) & NFC 
     expect(computeDraftHash(baseDraft([itemA1]))).not.toBe(computeDraftHash(baseDraft([itemA1VariantEdited])))
 
     const v1 = freezeFaqItemsForVersion(1, [itemA1, itemB])
-    const v2 = freezeFaqItemsForVersion(2, [itemA1VariantEdited, itemB, normalizeFaqDraftItem({
-      itemKey: 'faq-3',
-      question: '支持发票吗',
-      approvedAnswer: '暂不支持开具纸质发票。',
-    })])
+    const v2 = freezeFaqItemsForVersion(2, [
+      itemA1VariantEdited,
+      itemB,
+      normalizeFaqDraftItem({
+        itemKey: 'faq-3',
+        question: '支持发票吗',
+        approvedAnswer: '暂不支持开具纸质发票。',
+      }),
+    ])
 
     expect(v1[0].itemId).toBe('v1:faq-1')
     expect(v1[0].contentHashVersion).toBe(CS_CONTENT_HASH_VERSION)
-    // Zero fake embedding metadata in V1 snapshot.
     const serialized = JSON.stringify(v1)
     expect(serialized).not.toContain('embeddingModel')
     expect(serialized).not.toContain('embeddingDimension')
@@ -195,7 +258,6 @@ describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2) & NFC 
       removed: [],
     })
 
-    // Backward compatibility with legacy snapshots missing keywords/questionVariants/assertions.
     const legacyParsed = parsePublishedFaqItemsSnapshot(
       [{ itemKey: 'old-1', productId: null, question: '旧问题', approvedAnswer: '旧答复' }],
       1,

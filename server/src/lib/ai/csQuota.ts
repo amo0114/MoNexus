@@ -6,22 +6,38 @@
 // Red lines:
 // - ZERO imports from `server/src/modules/*`.
 // - Never deducts paid merchant reply quota.
-// - Honors `AI_OUTBOUND_HARD_DISABLED` BEFORE claiming quota or creating `AiGeneration`.
-// - Checks & reserves shared circuit breaker (`merchant:<id>` -> `platform`, NEVER `merchant_burn:<id>`)
-//   inside the same short permit transaction, then releases ALL DB locks before calling the LLM.
+// - Monotonic global lock order inside permit tx (`P1-06`):
+//     Slot -1 (platform -> merchant quota advisory lock)
+//     -> Slot 2 SH (`pg_advisory_xact_lock_shared(20261008, 1)` platform AI config)
+//     -> Slot 3 SH (`pg_advisory_xact_lock_shared(20260727, actorUserId)` account governance)
+//     -> Slot 4 SH (`Merchant FOR SHARE`)
+//     -> [caller `authorizeInTx(tx, runtime)` re-verifying merchant/ban/pilot/draftHash]
+//     -> Slot 9 EX (`merchant:<id>` -> `platform` circuit breaker, NEVER `merchant_burn:<id>`)
+// - Re-reads authoritative `AiRuntimeConfig` AFTER acquiring Slot 2 SH and constructs
+//   `LlmProvider` AFTER permit commit using the locked snapshot (zero stale pre-lock provider).
+// - Checks `AbortSignal` before lock, inside permit tx after acquiring locks, after permit tx,
+//   and before every upstream model call (`P2-04`).
+// - Honors `AI_OUTBOUND_HARD_DISABLED` BEFORE claiming quota, inside permit tx, and before each call.
 // - Counts ALL today's `AiGeneration` rows (including legacy `pending`) using a single
 //   post-lock `clock_timestamp()` converted to Asia/Shanghai day boundaries.
 // - Deduplicates active in-flight `pending` rows per `(merchantId, feature, targetType, targetId)`
 //   bounded by `deadlineMs + IN_FLIGHT_GRACE_MS` (`409 AI_GENERATION_IN_PROGRESS`).
 
+import type { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import { businessDayRange } from '../businessTime.js'
-import { readDbClockTimestamp } from '../csLocks.js'
+import {
+  lockAccountGovernanceSharedAsc,
+  lockMerchantRowShared,
+  lockPlatformAiConfigShared,
+  readDbClockTimestamp,
+} from '../csLocks.js'
 import { csAiHardDisabled, csCircuitOpen, HttpError } from '../httpError.js'
 import { prisma } from '../prisma.js'
 import { getSystemConfigValue, type SystemConfigKey } from '../systemConfig.js'
 import {
   checkAndReserveCsCircuitInTx,
+  CS_CIRCUIT_DEFAULTS,
   merchantCircuitScope,
   PLATFORM_CIRCUIT_SCOPE,
   recordCsCircuitOutcome,
@@ -29,8 +45,7 @@ import {
 } from './csCircuitBreaker.js'
 import { aiGenerationDuration, aiGenerationTotal, aiOutputCompatTotal, aiTokensTotal } from './metrics.js'
 import { getLlmProvider, LlmError } from './provider.js'
-import { getAiRuntimeConfig, isAiOutboundHardDisabled } from './runtimeConfig.js'
-import type { AiSafe } from './safe.js'
+import { getAiRuntimeConfig, isAiOutboundHardDisabled, type AiRuntimeSettings } from './runtimeConfig.js'
 import { AiTaskBudgetError, AiTaskCancelledError, type AiTaskGenerateRequest } from './task.js'
 
 export type CsFreeAiFeature = 'customer_service_draft' | 'customer_service_preview'
@@ -108,12 +123,24 @@ export interface RunCsFreeAiTaskArgs<T> {
   signal?: AbortSignal
   /** Optional clock override for deterministic Shanghai midnight tests. */
   nowOverride?: Date
+  /**
+   * Caller-supplied authorization check executed INSIDE the permit transaction
+   * AFTER acquiring Slot -1 -> Slot 2 SH -> Slot 3 SH -> Slot 4 SH and re-reading
+   * authoritative `AiRuntimeConfig`. Must throw HttpError on revocation.
+   */
+  authorizeInTx?: (tx: Prisma.TransactionClient, runtime: AiRuntimeSettings) => Promise<void>
+  /**
+   * Optional lightweight pre-call re-verification invoked before each subsequent
+   * model call (e.g. calls 2 & 3 of preview) to abort immediately on mid-suite revocation.
+   */
+  reverifyBeforeCall?: (lockedRuntimeVersion: number) => Promise<void>
   run: (task: CsFreeAiTask) => Promise<{ value: T; stopReason?: string }>
 }
 
 interface ClaimedSlot {
   generationId: number
   dbNow: Date
+  runtime: AiRuntimeSettings
   scopeVersions: Record<string, number>
   halfOpenProbeScopes: CsCircuitScope[]
 }
@@ -121,17 +148,26 @@ interface ClaimedSlot {
 async function claimCsFreeQuotaSlot(
   args: Pick<
     RunCsFreeAiTaskArgs<unknown>,
-    'feature' | 'merchantId' | 'actorUserId' | 'targetType' | 'targetId' | 'promptVersion' | 'validatorVersion' | 'inputHash' | 'deadlineMs' | 'nowOverride'
+    | 'feature'
+    | 'merchantId'
+    | 'actorUserId'
+    | 'targetType'
+    | 'targetId'
+    | 'promptVersion'
+    | 'validatorVersion'
+    | 'inputHash'
+    | 'deadlineMs'
+    | 'signal'
+    | 'nowOverride'
+    | 'authorizeInTx'
   >,
-  providerName: string,
-  model: string,
 ): Promise<ClaimedSlot> {
   const keys = FEATURE_QUOTA_KEYS[args.feature]
   const merchantLockName = `cs-free-quota:${args.feature}:${args.merchantId}`
   const circuitScopes: CsCircuitScope[] = [merchantCircuitScope(args.merchantId), PLATFORM_CIRCUIT_SCOPE]
 
   return prisma.$transaction(async (tx) => {
-    // 1. Platform-level advisory lock -> 2. Merchant-level advisory lock (strictly monotonic).
+    // 1. Slot -1: Platform-level -> Merchant-level quota advisory lock.
     await tx.$executeRaw`
       SELECT pg_advisory_xact_lock(${CS_FREE_QUOTA_PLATFORM_LOCK_CLASS}::int4, ${FEATURE_LOCK_KEY[args.feature]}::int4)
     `
@@ -139,9 +175,28 @@ async function claimCsFreeQuotaSlot(
       SELECT pg_advisory_xact_lock(hashtextextended(${merchantLockName}, 0))
     `
 
-    // Hard kill-switch re-check after acquiring locks.
+    // Re-check disconnect & hard kill-switch immediately after acquiring quota locks (`P2-04`).
+    if (args.signal?.aborted) {
+      throw new AiTaskCancelledError()
+    }
     if (isAiOutboundHardDisabled()) {
       throw csAiHardDisabled('AI 客服已由进程级硬熔断暂停，暂不可使用免费起草或预览')
+    }
+
+    // 2. Monotonic governance & config locks: Slot 2 SH -> Slot 3 SH -> Slot 4 SH (`P1-06`).
+    await lockPlatformAiConfigShared(tx)
+    await lockAccountGovernanceSharedAsc(tx, [args.actorUserId])
+    await lockMerchantRowShared(tx, args.merchantId)
+
+    // Re-read authoritative runtime inside Slot 2 SH.
+    const runtime = await getAiRuntimeConfig(tx)
+    if (!runtime.enabled || !runtime.customerServiceAiEnabled || !runtime.apiKey || runtime.credentialError) {
+      throw new HttpError(404, 'CS_FEATURE_DISABLED', '当前店铺暂未开放客服 AI 起草或预览功能')
+    }
+
+    // Caller re-verifies shop ownership, active status, owner ban, pilot coverage, and (for preview) draftHash.
+    if (args.authorizeInTx) {
+      await args.authorizeInTx(tx, runtime)
     }
 
     // Single authoritative post-lock DB clock -> Asia/Shanghai day boundaries.
@@ -191,7 +246,9 @@ async function claimCsFreeQuotaSlot(
     }
 
     // 3. Slot 9 circuit check & atomic single-probe half_open reservation (`merchant:<id>` -> `platform`).
-    const circuit = await checkAndReserveCsCircuitInTx(tx, circuitScopes, dbNow)
+    //    Probe lease covers the full task deadline + grace so 90s previews never lose their lease mid-run (`P1-05`).
+    const probeLeaseMs = Math.max(CS_CIRCUIT_DEFAULTS.halfOpenProbeLeaseMs, args.deadlineMs + IN_FLIGHT_GRACE_MS)
+    const circuit = await checkAndReserveCsCircuitInTx(tx, circuitScopes, dbNow, { probeLeaseMs })
     if (!circuit.allowed) {
       throw csCircuitOpen('AI 服务当前处于熔断保护状态，请稍后再试或继续手动编辑')
     }
@@ -204,8 +261,8 @@ async function claimCsFreeQuotaSlot(
         actorRole: 'merchant',
         targetType: args.targetType,
         targetId: args.targetId,
-        provider: providerName,
-        model,
+        provider: runtime.protocol,
+        model: runtime.model,
         promptVersion: args.promptVersion,
         validatorVersion: args.validatorVersion,
         inputHash: args.inputHash,
@@ -218,6 +275,7 @@ async function claimCsFreeQuotaSlot(
     return {
       generationId: row.id,
       dbNow,
+      runtime,
       scopeVersions: circuit.scopeVersions,
       halfOpenProbeScopes: circuit.halfOpenProbeScopes,
     }
@@ -229,23 +287,14 @@ async function claimCsFreeQuotaSlot(
  * Supports 1 call (draft) or 3 independent calls (preview suite) billed as 1 `AiGeneration` + 1 daily slot.
  */
 export async function runCsFreeAiTask<T>(args: RunCsFreeAiTaskArgs<T>): Promise<{ generationId: number; value: T }> {
-  // Layer 1 guard: reject before touching quota or AiGeneration.
+  // Fast pre-lock guards before touching any advisory locks or AiGeneration.
   if (isAiOutboundHardDisabled()) {
     throw csAiHardDisabled('AI 客服已由进程级硬熔断暂停，暂不可使用免费起草或预览')
   }
   if (args.signal?.aborted) throw new AiTaskCancelledError()
 
-  const runtime = await getAiRuntimeConfig()
-  if (!runtime.enabled || !runtime.customerServiceAiEnabled || !runtime.apiKey || runtime.credentialError) {
-    throw new HttpError(503, 'CS_FEATURE_DISABLED', '客服 AI 服务当前未启用或凭据不可用')
-  }
-
-  const provider = await getLlmProvider({
-    ...runtime,
-    reasoningMode: runtime.customerServiceAiReasoningMode,
-  })
-
-  const claimed = await claimCsFreeQuotaSlot(args, provider.name, runtime.model)
+  // Permit tx acquires Slot -1 -> 2 SH -> 3 SH -> 4 SH -> authorizeInTx -> Slot 9 EX.
+  const claimed = await claimCsFreeQuotaSlot(args)
   const circuitScopes: CsCircuitScope[] = [merchantCircuitScope(args.merchantId), PLATFORM_CIRCUIT_SCOPE]
 
   const controller = new AbortController()
@@ -254,60 +303,15 @@ export async function runCsFreeAiTask<T>(args: RunCsFreeAiTaskArgs<T>): Promise<
   const deadlineTimer = setTimeout(() => controller.abort('timeout'), args.deadlineMs)
   const onExternalAbort = () => controller.abort('client_disconnected')
   args.signal?.addEventListener('abort', onExternalAbort, { once: true })
+  if (args.signal?.aborted) {
+    controller.abort('client_disconnected')
+  }
 
   let steps = 0
   let inputTokens: number | null = 0
   let outputTokens: number | null = 0
-  let reportedModel = runtime.model
-
-  const remainingMs = () => deadline - Date.now()
-
-  const task: CsFreeAiTask = {
-    generationId: claimed.generationId,
-    signal: controller.signal,
-    remainingMs,
-    async generate(req) {
-      if (isAiOutboundHardDisabled()) throw new LlmError('unavailable')
-      if (controller.signal.aborted) {
-        throw controller.signal.reason === 'client_disconnected' ? new AiTaskCancelledError() : new LlmError('timeout')
-      }
-      const callBudget = Math.min(args.callTimeoutMs ?? config.ai.timeoutMs, remainingMs())
-      if (callBudget <= 0) throw new AiTaskBudgetError()
-
-      steps += 1
-      const call = new AbortController()
-      const callTimer = setTimeout(() => call.abort(), callBudget)
-      const onRunAbort = () => call.abort()
-      controller.signal.addEventListener('abort', onRunAbort, { once: true })
-      try {
-        const result = await provider.generateStructured({
-          model: runtime.model,
-          reasoningEffort: 'none',
-          schemaName: req.schemaName,
-          system: req.system,
-          input: req.input,
-          outputSchema: req.outputSchema,
-          maxOutputTokens: req.maxOutputTokens,
-          signal: call.signal,
-        })
-        inputTokens = inputTokens == null || result.usage.inputTokens == null ? null : inputTokens + result.usage.inputTokens
-        outputTokens = outputTokens == null || result.usage.outputTokens == null ? null : outputTokens + result.usage.outputTokens
-        reportedModel = result.model || runtime.model
-        if (result.outputCompat) aiOutputCompatTotal.inc({ feature: args.feature, kind: result.outputCompat })
-        if (controller.signal.reason === 'client_disconnected') throw new AiTaskCancelledError()
-        return result.output
-      } catch (err) {
-        inputTokens = null
-        outputTokens = null
-        if (controller.signal.reason === 'client_disconnected') throw new AiTaskCancelledError()
-        if (call.signal.aborted) throw new LlmError('timeout')
-        throw err
-      } finally {
-        clearTimeout(callTimer)
-        controller.signal.removeEventListener('abort', onRunAbort)
-      }
-    },
-  }
+  let reportedModel = claimed.runtime.model
+  let reportedProvider: string = claimed.runtime.protocol
 
   type Outcome = { status: 'succeeded' | 'failed'; errorCode: CsFailureCode | null; stopReason: string | null }
 
@@ -318,6 +322,7 @@ export async function runCsFreeAiTask<T>(args: RunCsFreeAiTaskArgs<T>): Promise<
       data: {
         status: data.status,
         errorCode: data.errorCode,
+        provider: reportedProvider,
         model: reportedModel,
         inputTokens: steps === 0 ? null : inputTokens,
         outputTokens: steps === 0 ? null : outputTokens,
@@ -331,7 +336,73 @@ export async function runCsFreeAiTask<T>(args: RunCsFreeAiTaskArgs<T>): Promise<
     if (steps > 0 && outputTokens != null) aiTokensTotal.inc({ feature: args.feature, direction: 'output' }, outputTokens)
   }
 
+  const remainingMs = () => deadline - Date.now()
+
   try {
+    if (controller.signal.aborted) {
+      throw controller.signal.reason === 'client_disconnected' ? new AiTaskCancelledError() : new AiTaskBudgetError()
+    }
+
+    // Construct provider ONLY AFTER permit commit using the locked authoritative runtime snapshot (`P1-06`).
+    const provider = await getLlmProvider({
+      ...claimed.runtime,
+      reasoningMode: claimed.runtime.customerServiceAiReasoningMode,
+    })
+    reportedProvider = provider.name
+
+    const task: CsFreeAiTask = {
+      generationId: claimed.generationId,
+      signal: controller.signal,
+      remainingMs,
+      async generate(req) {
+        if (isAiOutboundHardDisabled()) throw new LlmError('unavailable')
+        if (args.signal?.aborted || controller.signal.aborted) {
+          throw args.signal?.aborted || controller.signal.reason === 'client_disconnected'
+            ? new AiTaskCancelledError()
+            : new LlmError('timeout')
+        }
+        // On subsequent calls inside a multi-call suite (preview calls 2 & 3), re-verify no revocation occurred.
+        if (steps > 0 && args.reverifyBeforeCall) {
+          await args.reverifyBeforeCall(claimed.runtime.version)
+        }
+        const callBudget = Math.min(args.callTimeoutMs ?? config.ai.timeoutMs, remainingMs())
+        if (callBudget <= 0) throw new AiTaskBudgetError()
+
+        steps += 1
+        const call = new AbortController()
+        const callTimer = setTimeout(() => call.abort(), callBudget)
+        const onRunAbort = () => call.abort()
+        controller.signal.addEventListener('abort', onRunAbort, { once: true })
+        try {
+          const result = await provider.generateStructured({
+            model: claimed.runtime.model,
+            reasoningEffort: 'none',
+            schemaName: req.schemaName,
+            system: req.system,
+            input: req.input,
+            outputSchema: req.outputSchema,
+            maxOutputTokens: req.maxOutputTokens,
+            signal: call.signal,
+          })
+          inputTokens = inputTokens == null || result.usage.inputTokens == null ? null : inputTokens + result.usage.inputTokens
+          outputTokens = outputTokens == null || result.usage.outputTokens == null ? null : outputTokens + result.usage.outputTokens
+          reportedModel = result.model || claimed.runtime.model
+          if (result.outputCompat) aiOutputCompatTotal.inc({ feature: args.feature, kind: result.outputCompat })
+          if (args.signal?.aborted || controller.signal.reason === 'client_disconnected') throw new AiTaskCancelledError()
+          return result.output
+        } catch (err) {
+          inputTokens = null
+          outputTokens = null
+          if (args.signal?.aborted || controller.signal.reason === 'client_disconnected') throw new AiTaskCancelledError()
+          if (call.signal.aborted) throw new LlmError('timeout')
+          throw err
+        } finally {
+          clearTimeout(callTimer)
+          controller.signal.removeEventListener('abort', onRunAbort)
+        }
+      },
+    }
+
     const out = await args.run(task)
     await finish({ status: 'succeeded', errorCode: null, stopReason: out.stopReason ?? 'completed' })
     if (steps > 0) {
@@ -362,7 +433,11 @@ export async function runCsFreeAiTask<T>(args: RunCsFreeAiTaskArgs<T>): Promise<
       throw new HttpError(504, 'AI_TIMEOUT', 'AI 处理超出总耗时限制，请稍后重试')
     }
     if (err instanceof HttpError) {
-      await finish({ status: 'failed', errorCode: 'AI_OUTPUT_INVALID', stopReason: 'rejected' })
+      await finish({
+        status: 'failed',
+        errorCode: err.code === 'AI_OUTPUT_INVALID' ? 'AI_OUTPUT_INVALID' : null,
+        stopReason: 'rejected',
+      })
       throw err
     }
     const mapped = failureForCsFree(err)

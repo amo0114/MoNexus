@@ -185,6 +185,20 @@ export async function generateMerchantCsDraftSuggestion(
     deadlineMs: config.ai.timeoutMs,
     callTimeoutMs: config.ai.timeoutMs,
     signal,
+    authorizeInTx: async (tx, lockedRuntime) => {
+      const [freshMerchant, freshBanned] = await Promise.all([
+        tx.merchant.findUnique({
+          where: { id: merchantId },
+          select: { id: true, userId: true, status: true, customerServiceAiPilot: true },
+        }),
+        isAccountBanned(ownerUserId, tx),
+      ])
+      if (!freshMerchant || freshMerchant.userId !== ownerUserId) throw notFound('店铺不存在')
+      if (freshBanned || freshMerchant.status !== 'active') throw forbidden('当前店铺状态不可使用 AI 起草')
+      if (!isRolloutModeCoveringMerchant(lockedRuntime.customerServiceAiAudience, freshMerchant.customerServiceAiPilot)) {
+        throw new HttpError(404, 'CS_FEATURE_DISABLED', '当前店铺暂未开放客服 AI 起草功能')
+      }
+    },
     run: async (task) => {
       const raw = await task.generate({
         schemaName: 'customer_service_draft_suggestion',

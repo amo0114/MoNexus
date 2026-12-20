@@ -218,4 +218,22 @@
   - 5 个 M2 新增测试套件 + 12 个受影响既有回归套件（`csLexicalRetrieval.test.ts`、`csPolicyCore.test.ts`、`aiContext.test.ts`、`customer-service-billing.test.ts`、`merchant-customer-service-config.test.ts`、`admin-ai-settings.test.ts`、`ai-merchant-agent-foundation.test.ts`、`config-ai-guards.test.ts`、`system-config.test.ts`、`routesPolicy.test.ts`、`health-endpoints.test.ts`、`health.test.ts`、`openapi-contract.test.ts`、`pre-sales-conversations.test.ts`、`support-after-sales-ai.test.ts`、`wallet-dual-bucket.test.ts`、`merchant-access-boundaries.test.ts`）：PASS（exit 0，17 文件 / 178 用例全绿）。
   - `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build && npm run build && npm run test:architecture && npm run check:architecture && npm run check:migrations && git diff --check`：PASS（exit 0，含 22/22 架构测试、Production Compose env 覆盖、OpenAPI 引用与迁移安全守卫全绿）。
   - *未运行检查及原因*：本 PR 为纯后端 Phase 1 (M2)（未改前端业务页面、认证/会话/限流中间件或运行时大版本依赖），未运行前端全量单测 `npm test` 与 Playwright E2E；全仓后端分片及构建将由 GitHub Actions `CI OK` 最终门禁覆盖。
-- **Phase 1 (M2) 下一步**：提交本地干净 commit，送交固定 Astra review 线独立审查并循环修复至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。
+- **Phase 1 (M2) 独立审查与修复记录**：
+  - 固定 Astra review 线 Round 1（run 50，`813a1cc1..b715dcd1`）：`REQUEST_CHANGES`（0 P0 + 9 P1 + 6 P2 = 15 findings）。
+  - Round 1 后修复（覆盖全部 15 项并同步推进 `CS_VALIDATOR_VERSION='cs-validator-v2'`、`CS_PREVIEW_PROMPT_VERSION='cs-preview-prompt-v2'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v2:cs-lexical-v1'`、`CS_DRAFT_PROMPT_VERSION='cs-draft-prompt-v2'`）：
+    - **`P1-01`**：`sensitivePrecheck.ts` 与 `previewAiContext.ts` 将 `faq.itemKey` 纳入敏感预检，错误信息仅输出条目序号绝不回显原始 `itemKey`；
+    - **`P1-02`**：`csPolicyCore.ts` 将校验失败原因收敛为封闭联合枚举 `CS_VALIDATION_REASON_CODES`（零动态字段名/非法 ID/数值拼接），`preview.ts` 落库 `MerchantCsPreviewPass.caseResults` 再次执行封闭白名单投影与已保留 `itemKey` 过滤；
+    - **`P1-03`**：`csPolicyCore.ts` 补齐无结构化断言时的自由文本分句极性校验、逐主体-数值配对防互换、实质答复证据锚定校验，以及 `reply` + `clarify` 双通道索要凭据/密码/卡密/验证码拦截（并保留否定前缀免误伤正当安全边界）；`preview.ts` 不再向 `faq_fact` 混入无关政策数字；
+    - **`P1-04`**：将越权承诺（含否定前缀识别）与 `questionVariants` 超边界（未覆盖承诺/数值/地区）校验抽入 `csPolicyCore.ts` 并在 `sensitivePrecheck.ts` 覆盖保存、起草建议、预览、发布与回滚全路径；
+    - **`P1-05`**：`csCircuitBreaker.ts` 对 `half_open` 探测写回严格同时校验 `state==='half_open' && version===expectedVersion && openedUntil > dbNow`（任何旧代探测结果无条件丢弃，绝不落入 `closed` 统计），且 `csQuota.ts` 探测租约覆盖完整 `deadlineMs + 5s`（适配 90s 预览）；
+    - **`P1-06`**：`csQuota.ts` 许可事务严格按全局单调锁序 `Slot -1 → Slot 2 SH (20261008) → Slot 3 SH (20260727) → Slot 4 SH (Merchant) → [caller authorizeInTx 含 Slot 6 SH draftHash] → Slot 9 EX` 在锁内重读权威 `AiRuntimeConfig`、店铺/封禁/试点资格，许可提交后才按锁定快照构造 `LlmProvider`，并在多调用预览第 2/3 次调用前复核授权未变更；
+    - **`P1-07`**：`csPolicyCore.ts` `pruneFaqsToContextBudget` 与 `previewAiContext.ts` 改为基于最终真实序列化 `JSON.stringify(payload)` + `PREVIEW_FIXED_OVERHEAD_CHARS/TOKENS`（系统提示词 + 输出 Schema）逐条计量并在裁切后再次复核硬顶；
+    - **`P1-08`**：`lifecycle.ts` `advanceMerchantLifecycleInTx` 在单条 `id ASC` 查询内锁齐全部 Slot 7 行（含可选历史目标权益）后再单次读取权威 `clock_timestamp()` 并返回 `dbNow`；`purchase.ts`、`adjustments.ts` 与 `configService.ts`（`readMerchantActiveServicePeriod(..., undefined, { lockShare: true })`）全面改为锁后读钟，并补双事务实锁跨 `endsAt` 边界回归；
+    - **`P1-09`**：`adjustments.ts` 退款调整与停服补偿均严格先匹配幂等键重放再决定是否推进生命周期（重放绝不触发他单到期没收）；`purchase.ts` 与 `adjustments.ts` 重放均按不可变购买/补偿/流水记录重建当时结果快照，绝不泄露后续消费/退款/到期变化；
+    - **`P2-01`**：`readPublishedKnowledge.ts` 拆分严格回滚解析器 `parsePublishedDraftForRollback`（仅容许缺省可选数组，拒绝非法 `productId` 静默归空或损坏条目），`configService.ts` 回滚同步复核当前 schema、敏感/合规红线与非归档商品作用域；
+    - **`P2-02`**：`plans.ts` `listMerchantPurchasablePlans` 排除已逻辑生效的 `scheduled` B（`id !== activeEntitlement.id && startsAt > dbNow`），消除 A 到期 B 接管前误锁续费；
+    - **`P2-03`**：`lifecycleCron.ts` 补齐逐店异常隔离、低基数指标 `monexus_cs_entitlement_lifecycle_total`、轮转游标回绕与单店手动重试入口 `advanceSingleMerchantLifecycle`；
+    - **`P2-04`**：`merchantCustomerService/controller.ts` 对齐 `res.close(!res.writableFinished)` + `req.aborted` 及 `finally` 清理，`csQuota.ts` 在锁前、获锁后、提交后与每次调用前复核 `AbortSignal`；
+    - **`P2-05`**：`draftAiContext.ts` 建立 `facts / declared / untrusted` 三分区，`previewAiContext.ts` 将商家自由文本 `shopName` / `serviceHoursText` 从 `facts` 移入 `declared`；
+    - **`P2-06`**：`docs/superpowers/specs/monexus-api-openapi.json` 为全部 8 个新增 GET 列表接口补齐分页与筛选 `parameters` 并增加自动化契约断言（`git diff --patience` 净增量 `+4511/-0`，注：默认 Myers 算法因括号对齐显示约 `+15k/-11k`，语义比较确认既有 0 删除/0 改动）。
+- **Phase 1 (M2) 下一步**：提交 Round 1 修复 commit，送交固定 Astra review 线 Round 2 复审至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。

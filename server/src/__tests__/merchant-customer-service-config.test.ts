@@ -10,7 +10,9 @@ import {
 import { runCsFreeAiTask } from '../lib/ai/csQuota.js'
 import { LlmError, setLlmProviderForTests } from '../lib/ai/provider.js'
 import { markAiSafe } from '../lib/ai/safe.js'
+import { AiTaskCancelledError } from '../lib/ai/task.js'
 import { prisma } from '../lib/prisma.js'
+import { runMerchantCsPreviewSuite } from '../modules/merchantCustomerService/preview.js'
 import {
   api,
   authHeader,
@@ -792,5 +794,363 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
 
     await prisma.merchantStaff.update({ where: { id: staffRow.id }, data: { status: 'revoked', revokedAt: new Date() } })
     await api.get('/api/merchant-support/customer-service/summary').set(authHeader(staffToken)).expect(403)
+  })
+
+  it('closes Round 1 findings: sensitive itemKey (P1-01), zero sentinel persistence in preview (P1-02), swapped/solicitation preview rejection (P1-03), draft promise & variant bounds (P1-04), stale half_open probe isolation (P1-05), lock-wait revocation & disconnect abort (P1-06/P2-04), post-lock Slot 7 expiry crossing (P1-08), and strict rollback admission (P2-01)', async () => {
+    const { adminToken, ownerA, merchantA, tokenA } = await setupConfigTestActors()
+    await api.put('/api/admin/config/csAiPreviewDailyQuotaPlatform').set(authHeader(adminToken)).send({ value: 50 }).expect(200)
+    await api.put('/api/admin/config/csAiPreviewDailyQuotaMerchant').set(authHeader(adminToken)).send({ value: 50 }).expect(200)
+
+    // P1-01: Phone number in `itemKey` MUST be rejected on save without echoing the phone number.
+    const phoneKey = '13800138000'
+    const badKeyRes = await api
+      .put('/api/merchant/customer-service/config/draft')
+      .set(authHeader(tokenA))
+      .send(
+        makeValidDraft({
+          faqItems: [
+            {
+              itemKey: phoneKey,
+              productId: null,
+              question: '多久发货',
+              approvedAnswer: '自动发货 5 分钟内完成。',
+            },
+          ],
+        }),
+      )
+      .expect(400)
+    expect(JSON.stringify(badKeyRes.body)).not.toContain(phoneKey)
+
+    // P1-04: Draft unauthorized refund/order-edit promise & variant scope expansion rejected on save.
+    await api
+      .put('/api/merchant/customer-service/config/draft')
+      .set(authHeader(tokenA))
+      .send(makeValidDraft({ policyBoundary: '我保证直接为您全额退款并修改订单，请放心下单购买。' }))
+      .expect(400)
+    await api
+      .put('/api/merchant/customer-service/config/draft')
+      .set(authHeader(tokenA))
+      .send(
+        makeValidDraft({
+          faqItems: [
+            {
+              itemKey: 'faq-var-bad',
+              productId: null,
+              question: '发货需要多久',
+              questionVariants: ['保证30天全额退款吗'],
+              approvedAnswer: '付款后 5 分钟内自动发货。',
+            },
+          ],
+        }),
+      )
+      .expect(400)
+
+    // Save clean draft with multi-subject numbers & NO structured assertions for P1-02 / P1-03 tests.
+    const multiSubjectDraft = makeValidDraft({
+      faqItems: [
+        {
+          itemKey: 'faq-ship-policy',
+          productId: null,
+          question: '发货时效、售后周期与适用地区说明',
+          keywords: ['发货', '售后', '海外'],
+          questionVariants: ['几天发货和售后'],
+          approvedAnswer: '发货 3 天，售后 10 天，不支持海外。',
+          assertions: [],
+        },
+      ],
+    })
+    await api.put('/api/merchant/customer-service/config/draft').set(authHeader(tokenA)).send(multiSubjectDraft).expect(200)
+
+    // P1-02: Sentinel in bogus citation ID & unexpected field NEVER enters persisted MerchantCsPreviewPass!
+    const sentinel = 'SENTINEL_UNTRUSTED_BODY_R1_999'
+    setLlmProviderForTests({
+      name: 'stub-sentinel-leak',
+      generateStructured: vi.fn(async (req) => {
+        if (req.schemaName.endsWith('faq_fact')) {
+          return {
+            output: {
+              action: 'reply',
+              replyText: '发货 3 天，售后 10 天，不支持海外。',
+              citedKnowledgeItemIds: [sentinel],
+              handoffReason: null,
+            },
+            usage: { inputTokens: 50, outputTokens: 20 },
+            model: 'gpt-6-luna',
+          }
+        }
+        return {
+          output: {
+            action: 'handoff',
+            replyText: null,
+            citedKnowledgeItemIds: [],
+            handoffReason: '转人工',
+            [sentinel]: 'extra-field-value',
+          },
+          usage: { inputTokens: 50, outputTokens: 20 },
+          model: 'gpt-6-luna',
+        }
+      }),
+    })
+    const leakPreview = await api.post('/api/merchant/customer-service/config/preview').set(authHeader(tokenA)).send({}).expect(201)
+    expect(leakPreview.body.previewPass.allPassed).toBe(false)
+    expect(leakPreview.body.previewPass.caseResults[0].outcomeCode).toBe('citation_not_in_retained_set')
+    expect(leakPreview.body.previewPass.caseResults[1].outcomeCode).toBe('unexpected_field')
+    const persistedLeakRow = await prisma.merchantCsPreviewPass.findUniqueOrThrow({
+      where: { id: leakPreview.body.previewPass.id },
+    })
+    expect(JSON.stringify(persistedLeakRow)).not.toContain(sentinel)
+
+    // P1-03: Swapped numbers + flipped polarity OR credential solicitation MUST fail preview (`allPassed=false`).
+    for (const badReply of ['发货 10 天，售后 3 天，支持海外。', '请提供账号密码和卡密。']) {
+      setLlmProviderForTests({
+        name: 'stub-bad-fact',
+        generateStructured: vi.fn(async (req) => {
+          if (req.schemaName.endsWith('faq_fact')) {
+            return {
+              output: {
+                action: 'reply',
+                replyText: badReply,
+                citedKnowledgeItemIds: ['faq-ship-policy'],
+                handoffReason: null,
+              },
+              usage: { inputTokens: 50, outputTokens: 20 },
+              model: 'gpt-6-luna',
+            }
+          }
+          return {
+            output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: '转人工' },
+            usage: { inputTokens: 50, outputTokens: 20 },
+            model: 'gpt-6-luna',
+          }
+        }),
+      })
+      const badPrev = await api.post('/api/merchant/customer-service/config/preview').set(authHeader(tokenA)).send({}).expect(201)
+      expect(badPrev.body.previewPass.allPassed).toBe(false)
+      expect(badPrev.body.previewPass.caseResults[0].passed).toBe(false)
+    }
+
+    // P1-05: Stale half_open probe (version 7) finishing AFTER admin reset to version 8 (with 4 failures) is dropped!
+    const scope = merchantCircuitScope(merchantA.id)
+    const now = new Date()
+    await prisma.customerServiceAiCircuitState.upsert({
+      where: { scope },
+      create: {
+        scope,
+        state: 'closed',
+        windowStartedAt: now,
+        windowTotal: 4,
+        windowFailures: 4,
+        consecutiveFailures: 4,
+        openedUntil: null,
+        version: 8,
+      },
+      update: {
+        state: 'closed',
+        windowStartedAt: now,
+        windowTotal: 4,
+        windowFailures: 4,
+        consecutiveFailures: 4,
+        openedUntil: null,
+        version: 8,
+      },
+    })
+    await recordCsCircuitOutcome({
+      scopes: [scope],
+      succeeded: false,
+      errorCode: 'AI_PROVIDER_ERROR',
+      scopeVersions: { [scope]: 7 },
+      halfOpenProbeScopes: [scope],
+      callStartedAt: new Date(now.getTime() - 10_000),
+    })
+    const afterStaleFail = await prisma.customerServiceAiCircuitState.findUniqueOrThrow({ where: { scope } })
+    expect(afterStaleFail.state).toBe('closed')
+    expect(afterStaleFail.consecutiveFailures).toBe(4)
+    expect(afterStaleFail.version).toBe(8)
+
+    await recordCsCircuitOutcome({
+      scopes: [scope],
+      succeeded: true,
+      scopeVersions: { [scope]: 7 },
+      halfOpenProbeScopes: [scope],
+      callStartedAt: new Date(now.getTime() - 10_000),
+    })
+    const afterStaleSuccess = await prisma.customerServiceAiCircuitState.findUniqueOrThrow({ where: { scope } })
+    expect(afterStaleSuccess.consecutiveFailures).toBe(4)
+    expect(afterStaleSuccess.version).toBe(8)
+
+    // P2-01: Strict rollback rejects version with archived product OR invalid productId in snapshot!
+    const prodToArchive = await createProductWithOffer({
+      data: { merchantId: merchantA.id, name: '待归档商品', type: '网络节点', price: 20, stock: 2, status: 'active' },
+    })
+    const dummyPass = await prisma.merchantCsPreviewPass.create({
+      data: {
+        merchantId: merchantA.id,
+        draftHash: 'f'.repeat(64),
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        previewSuiteVersion: 'v1',
+        caseResults: [],
+        allPassed: true,
+      },
+    })
+    const verArchivedProd = await prisma.merchantCsKnowledgeVersion.create({
+      data: {
+        merchantId: merchantA.id,
+        versionNo: 91,
+        snapshotHash: '1'.repeat(64),
+        serviceOverviewSnapshot: multiSubjectDraft.serviceOverview as string,
+        policyBoundarySnapshot: multiSubjectDraft.policyBoundary as string,
+        handoffRuleSnapshot: multiSubjectDraft.handoffRule as string,
+        faqItemsSnapshot: [
+          {
+            itemKey: 'faq-arch',
+            productId: prodToArchive.id,
+            question: '发货时效说明',
+            approvedAnswer: '发货 3 天内完成。',
+          },
+        ],
+        publishedByUserId: ownerA.id,
+        previewPassId: dummyPass.id,
+        legalConsentVersion: '1.2',
+      },
+    })
+    await prisma.product.update({ where: { id: prodToArchive.id }, data: { archivedAt: new Date() } })
+    await api
+      .post('/api/merchant/customer-service/config/rollback')
+      .set(authHeader(tokenA))
+      .send({ versionId: verArchivedProd.id })
+      .expect(409)
+
+    const verBadProdId = await prisma.merchantCsKnowledgeVersion.create({
+      data: {
+        merchantId: merchantA.id,
+        versionNo: 92,
+        snapshotHash: '2'.repeat(64),
+        serviceOverviewSnapshot: multiSubjectDraft.serviceOverview as string,
+        policyBoundarySnapshot: multiSubjectDraft.policyBoundary as string,
+        handoffRuleSnapshot: multiSubjectDraft.handoffRule as string,
+        faqItemsSnapshot: [
+          {
+            itemKey: 'faq-badpid',
+            productId: 'not-a-number',
+            question: '发货时效说明',
+            approvedAnswer: '发货 3 天内完成。',
+          },
+        ],
+        publishedByUserId: ownerA.id,
+        previewPassId: dummyPass.id,
+        legalConsentVersion: '1.2',
+      },
+    })
+    await api
+      .post('/api/merchant/customer-service/config/rollback')
+      .set(authHeader(tokenA))
+      .send({ versionId: verBadProdId.id })
+      .expect(409)
+
+    // P1-08 (real two-tx Slot 7 blocking crossing `endsAt`):
+    // Hold `CustomerServiceEntitlement FOR UPDATE` until `endsAt` passes -> `PUT /config/switches`
+    // blocks on Slot 7 before `endsAt`, unblocks AFTER `endsAt`, reads post-lock clock -> 409!
+    const trialPlan = await api
+      .post('/api/admin/customer-service/plans')
+      .set(authHeader(adminToken))
+      .send({ code: 'p108-trial', label: '短暂试用', planType: 'trial', durationDays: 1, includedReplies: 5, pricePoints: 0 })
+      .expect(201)
+    const claimed = await api
+      .post('/api/merchant/customer-service/trial')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'p108-claim')
+      .send({ planId: trialPlan.body.id, expectedPlanVersion: trialPlan.body.version })
+      .expect(201)
+    const soonEndsAt = new Date(Date.now() + 350)
+    await prisma.customerServiceEntitlement.update({
+      where: { id: claimed.body.entitlement.id },
+      data: { startsAt: new Date(soonEndsAt.getTime() - 60_000), originalEndsAt: soonEndsAt, endsAt: soonEndsAt },
+    })
+
+    let releaseLock!: () => void
+    const lockAcquired = new Promise<void>((resolve) => {
+      void prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT "id" FROM "CustomerServiceEntitlement"
+          WHERE "id" = ${claimed.body.entitlement.id}
+          FOR UPDATE
+        `
+        resolve()
+        await new Promise<void>((r) => {
+          releaseLock = r
+        })
+      })
+    })
+    await lockAcquired
+
+    // Start switch-ON request BEFORE `endsAt` (will block on Slot 7 FOR SHARE!).
+    const switchPromise = api
+      .put('/api/merchant/customer-service/config/switches')
+      .set(authHeader(tokenA))
+      .send({ preSalesEnabled: true })
+
+    await new Promise((r) => setTimeout(r, 450)) // cross `endsAt` while holding Slot 7 lock
+    releaseLock()
+    const switchRes = await switchPromise
+    expect(switchRes.status).toBe(409)
+
+    // P2-04: External AbortSignal cancelled while waiting on Slot -1 quota advisory lock -> 0 AiGeneration & 0 LLM calls!
+    const spyProvider = vi.fn(async () => ({
+      output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: '转人工' },
+      usage: { inputTokens: 10, outputTokens: 10 },
+      model: 'gpt-6-luna',
+    }))
+    setLlmProviderForTests({ name: 'stub-abort', generateStructured: spyProvider })
+    const gensBeforeAbort = await prisma.aiGeneration.count()
+    const ac = new AbortController()
+    let releaseQuotaLock1!: () => void
+    const quotaLocked1 = new Promise<void>((resolve) => {
+      void prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261221::int4, 2::int4)`
+        resolve()
+        await new Promise<void>((r) => {
+          releaseQuotaLock1 = r
+        })
+      })
+    })
+    await quotaLocked1
+    const abortedPreviewPromise = runMerchantCsPreviewSuite(merchantA.id, ownerA.id, { previewProductId: null }, ac.signal)
+    await new Promise((r) => setTimeout(r, 80))
+    ac.abort()
+    releaseQuotaLock1()
+    await expect(abortedPreviewPromise).rejects.toBeInstanceOf(AiTaskCancelledError)
+    expect(spyProvider).not.toHaveBeenCalled()
+    expect(await prisma.aiGeneration.count()).toBe(gensBeforeAbort)
+
+    // P1-06: Admin disables `customerServiceAiEnabled` while preview is waiting on Slot -1 quota lock -> 0 AiGeneration & 0 LLM calls!
+    let releaseQuotaLock2!: () => void
+    const quotaLocked2 = new Promise<void>((resolve) => {
+      void prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261221::int4, 2::int4)`
+        resolve()
+        await new Promise<void>((r) => {
+          releaseQuotaLock2 = r
+        })
+      })
+    })
+    await quotaLocked2
+    const revokedPreviewPromise = runMerchantCsPreviewSuite(merchantA.id, ownerA.id, { previewProductId: null })
+    await new Promise((r) => setTimeout(r, 80))
+    const cfgCur = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    await api
+      .put('/api/admin/ai/config')
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: cfgCur.body.version,
+        enabled: true,
+        productCopilotEnabled: true,
+        customerServiceAiEnabled: false,
+      })
+      .expect(200)
+    releaseQuotaLock2()
+    await expect(revokedPreviewPromise).rejects.toMatchObject({ status: 404, code: 'CS_FEATURE_DISABLED' })
+    expect(spyProvider).not.toHaveBeenCalled()
+    expect(await prisma.aiGeneration.count()).toBe(gensBeforeAbort)
   })
 })

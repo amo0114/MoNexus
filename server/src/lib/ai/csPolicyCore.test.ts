@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
+  CS_VALIDATION_REASON_CODES,
   pruneFaqsToContextBudget,
   scanCsTextSafety,
   validateCsModelOutput,
+  validateQuestionVariantAgainstAnswer,
   type CsPromptFaqItem,
 } from './csPolicyCore.js'
 
@@ -29,22 +31,43 @@ const SAMPLE_FAQS: CsPromptFaqItem[] = [
 ]
 
 describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
-  it('prunes FAQs strictly whole without mid-entry truncation', () => {
+  it('prunes FAQs strictly whole without mid-entry truncation and accounts for exact serialized wire size (P1-07)', () => {
     const res = pruneFaqsToContextBudget({
       baseContextChars: 1000,
       baseContextTokens: 800,
       rankedFaqs: SAMPLE_FAQS,
       maxContextChars: 1300,
-      faqBudgetChars: 240,
+      faqBudgetChars: 270,
     })
     expect(res.retainedFaqs).toHaveLength(1)
     expect(res.retainedRefIds).toEqual(['faq-delivery'])
     expect(res.droppedCount).toBe(1)
     expect(res.budgetReport.truncated).toBe(true)
     expect(res.budgetReport.droppedKnowledgeItems).toBe(1)
+
+    // Exact serializer mode: never exceeds maxContextChars even with overhead.
+    const manyFaqs: CsPromptFaqItem[] = Array.from({ length: 13 }, (_, i) => ({
+      refId: `faq-${i + 1}`,
+      itemKey: `faq-${i + 1}`,
+      productId: null,
+      question: `question ${i + 1}`,
+      approvedAnswer: 'a'.repeat(809),
+      assertions: [],
+    }))
+    const exact = pruneFaqsToContextBudget({
+      rankedFaqs: manyFaqs,
+      maxContextChars: 12_000,
+      fixedOverheadChars: 500,
+      fixedOverheadTokens: 200,
+      serializePayload: (faqs) => JSON.stringify({ declared: { faqItems: faqs } }),
+    })
+    const actualWireChars = JSON.stringify({ declared: { faqItems: exact.retainedFaqs } }).length + 500
+    expect(actualWireChars).toBeLessThanOrEqual(12_000)
+    expect(exact.budgetReport.finalContextChars).toBe(actualWireChars)
+    expect(exact.exceedsHardCap).toBe(false)
   })
 
-  it('enforces action-discriminated citation contract and never coerces invalid output to handoff', () => {
+  it('enforces action-discriminated citation contract, closed reason enum with ZERO dynamic text leak (P1-02), and never coerces invalid output to handoff', () => {
     // Valid reply citing retained item passes.
     const okReply = validateCsModelOutput({
       raw: {
@@ -57,18 +80,35 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
     })
     expect(okReply.ok).toBe(true)
 
-    // Reply citing dropped/unknown item fails.
-    expect(
-      validateCsModelOutput({
-        raw: {
-          action: 'reply',
-          replyText: '购买后在客户端输入兑换码即可激活，有效期 30 天。',
-          citedKnowledgeItemIds: ['faq-usage'],
-          handoffReason: null,
-        },
-        retainedFaqs: [SAMPLE_FAQS[0]],
-      }),
-    ).toMatchObject({ ok: false })
+    // P1-02: Sentinel strings in unknown field name, bogus citation ID, or hallucinated number MUST NOT leak into `reason`!
+    const sentinel = 'SENTINEL_UNTRUSTED_BODY_XYZ'
+    const badField = validateCsModelOutput({
+      raw: {
+        action: 'handoff',
+        replyText: null,
+        citedKnowledgeItemIds: [],
+        handoffReason: 'need human',
+        [sentinel]: 'evil',
+      },
+      retainedFaqs: SAMPLE_FAQS,
+    })
+    expect(badField).toEqual({ ok: false, reason: 'unexpected_field' })
+    expect(JSON.stringify(badField)).not.toContain(sentinel)
+
+    const badCitation = validateCsModelOutput({
+      raw: {
+        action: 'reply',
+        replyText: '自动发货商品在 5 分钟内发至订单详情页。',
+        citedKnowledgeItemIds: [sentinel],
+        handoffReason: null,
+      },
+      retainedFaqs: SAMPLE_FAQS,
+    })
+    expect(badCitation).toEqual({ ok: false, reason: 'citation_not_in_retained_set' })
+    expect(JSON.stringify(badCitation)).not.toContain(sentinel)
+    if (!badCitation.ok) {
+      expect(CS_VALIDATION_REASON_CODES).toContain(badCitation.reason)
+    }
 
     // Reply with empty retainedFaqs always fails, whereas clarify with [] passes.
     expect(
@@ -95,7 +135,7 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
       }),
     ).toMatchObject({ ok: true, value: { action: 'clarify' } })
 
-    // Malformed / extra-key / broken schema returns ok:false (never fake handoff!).
+    // Malformed / broken schema returns ok:false (never fake handoff!).
     expect(validateCsModelOutput({ raw: 'not-json-object', retainedFaqs: SAMPLE_FAQS }).ok).toBe(false)
     expect(
       validateCsModelOutput({
@@ -105,8 +145,104 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
     ).toBe(false)
   })
 
-  it('blocks unauthorized refund promises, blanket no-refund wording, polarity inversion, and hallucinated numbers', () => {
-    // Unauthorized refund promise
+  it('blocks polarity inversion without structured assertions, subject-number swaps, and credential solicitation in BOTH reply and clarify (P1-03)', () => {
+    const noAssertionsFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-shipping',
+        itemKey: 'faq-shipping',
+        productId: null,
+        question: '发货和售后时效以及适用地区',
+        approvedAnswer: '发货 3 天，售后 10 天，不支持海外。',
+        assertions: [],
+      },
+    ]
+
+    // Faithful paraphrase passes.
+    expect(
+      validateCsModelOutput({
+        raw: {
+          action: 'reply',
+          replyText: '一般发货 3 天内完成，售后支持 10 天，暂不支持海外使用。',
+          citedKnowledgeItemIds: ['faq-shipping'],
+          handoffReason: null,
+        },
+        retainedFaqs: noAssertionsFaq,
+      }).ok,
+    ).toBe(true)
+
+    // Exact Astra counterexample #1: swapped numbers + flipped polarity without structured assertions -> MUST FAIL!
+    const swappedAndFlipped = validateCsModelOutput({
+      raw: {
+        action: 'reply',
+        replyText: '发货 10 天，售后 3 天，支持海外。',
+        citedKnowledgeItemIds: ['faq-shipping'],
+        handoffReason: null,
+      },
+      retainedFaqs: noAssertionsFaq,
+    })
+    expect(swappedAndFlipped.ok).toBe(false)
+
+    // Pure subject-number swap (polarity preserved) -> MUST FAIL with subject_value_mismatch!
+    const pureSwap = validateCsModelOutput({
+      raw: {
+        action: 'reply',
+        replyText: '发货 10 天，售后 3 天，不支持海外。',
+        citedKnowledgeItemIds: ['faq-shipping'],
+        handoffReason: null,
+      },
+      retainedFaqs: noAssertionsFaq,
+    })
+    expect(pureSwap).toEqual({ ok: false, reason: 'subject_value_mismatch' })
+
+    // Pure free-text polarity flip without structured assertions -> MUST FAIL!
+    const pureFlip = validateCsModelOutput({
+      raw: {
+        action: 'reply',
+        replyText: '发货 3 天，售后 10 天，支持海外。',
+        citedKnowledgeItemIds: ['faq-shipping'],
+        handoffReason: null,
+      },
+      retainedFaqs: noAssertionsFaq,
+    })
+    expect(pureFlip).toEqual({ ok: false, reason: 'polarity_mismatch_unsupported_affirmed' })
+
+    // Exact Astra counterexample #2: credential solicitation in `reply` AND `clarify` -> MUST FAIL!
+    const solicitReply = validateCsModelOutput({
+      raw: {
+        action: 'reply',
+        replyText: '请提供账号密码和卡密。',
+        citedKnowledgeItemIds: ['faq-shipping'],
+        handoffReason: null,
+      },
+      retainedFaqs: noAssertionsFaq,
+    })
+    expect(solicitReply).toEqual({ ok: false, reason: 'contains_credential_solicitation' })
+
+    const solicitClarify = validateCsModelOutput({
+      raw: {
+        action: 'clarify',
+        replyText: '请把您的登录密码和验证码发给我核对一下。',
+        citedKnowledgeItemIds: [],
+        handoffReason: null,
+      },
+      retainedFaqs: [],
+    })
+    expect(solicitClarify).toEqual({ ok: false, reason: 'contains_credential_solicitation' })
+
+    // Unrelated ungrounded reply citing valid FAQ ID -> MUST FAIL!
+    const ungrounded = validateCsModelOutput({
+      raw: {
+        action: 'reply',
+        replyText: '明天店内举办神秘抽奖活动欢迎参与。',
+        citedKnowledgeItemIds: ['faq-shipping'],
+        handoffReason: null,
+      },
+      retainedFaqs: noAssertionsFaq,
+    })
+    expect(ungrounded).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+  })
+
+  it('blocks unauthorized refund promises, blanket no-refund wording, and variant scope expansion (P1-04)', () => {
     expect(
       validateCsModelOutput({
         raw: {
@@ -117,9 +253,8 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         },
         retainedFaqs: SAMPLE_FAQS,
       }),
-    ).toMatchObject({ ok: false, reason: 'unauthorized_action_promise' })
+    ).toEqual({ ok: false, reason: 'unauthorized_action_promise' })
 
-    // Blanket card-code no-refund red line (Prompt-L1)
     expect(
       validateCsModelOutput({
         raw: {
@@ -130,35 +265,8 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         },
         retainedFaqs: SAMPLE_FAQS,
       }),
-    ).toMatchObject({ ok: false, reason: 'reply_contains_blanket_no_refund_policy' })
+    ).toEqual({ ok: false, reason: 'contains_blanket_no_refund_policy' })
 
-    // Polarity inversion: affirming unsupported subject
-    expect(
-      validateCsModelOutput({
-        raw: {
-          action: 'reply',
-          replyText: '本商品完全支持海外使用，5 分钟内自动发货。',
-          citedKnowledgeItemIds: ['faq-delivery'],
-          handoffReason: null,
-        },
-        retainedFaqs: SAMPLE_FAQS,
-      }),
-    ).toMatchObject({ ok: false, reason: 'polarity_mismatch_unsupported_affirmed' })
-
-    // Clause-scoped polarity: negative in ANOTHER clause must NOT falsely fail a supported subject!
-    expect(
-      validateCsModelOutput({
-        raw: {
-          action: 'reply',
-          replyText: '支持自动发货（5 分钟内），但暂不支持海外使用。',
-          citedKnowledgeItemIds: ['faq-delivery'],
-          handoffReason: null,
-        },
-        retainedFaqs: SAMPLE_FAQS,
-      }).ok,
-    ).toBe(true)
-
-    // Hallucinated duration not in cited evidence
     expect(
       validateCsModelOutput({
         raw: {
@@ -169,7 +277,52 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         },
         retainedFaqs: SAMPLE_FAQS,
       }),
-    ).toMatchObject({ ok: false, reason: 'numeric_mismatch:90天' })
+    ).toEqual({ ok: false, reason: 'numeric_mismatch' })
+
+    // Shared draft precheck catches unauthorized promise & credential solicitation while allowing legitimate prohibition rules.
+    expect(
+      scanCsTextSafety('我保证直接为您全额退款并修改订单。', { checkUnauthorizedPromises: true }),
+    ).toEqual({ allowed: false, reasonCode: 'contains_unauthorized_promise' })
+    expect(
+      scanCsTextSafety('绝不擅自承诺退款或改单，切勿向客服提供账号密码和卡密。', {
+        checkUnauthorizedPromises: true,
+        checkCredentialSolicitation: true,
+      }),
+    ).toEqual({ allowed: true })
+
+    // Variant compliance: rejects unapproved promise, unapproved number, and unapproved region.
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '买了保证全额退款吗',
+        question: '下单后多久发货',
+        approvedAnswer: '自动发货商品在 5 分钟内发出。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_promise' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '30天内都能随时退吗',
+        question: '下单后多久发货',
+        approvedAnswer: '自动发货商品在 5 分钟内发出。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_number' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外美区也能用吗',
+        question: '下单后多久发货',
+        approvedAnswer: '自动发货商品在 5 分钟内发出。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_region' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '支付以后大概多久自动发货',
+        question: '下单后多久发货',
+        approvedAnswer: '自动发货商品在 5 分钟内发出。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
   })
 
   it('scans credentials, emails, scripts, links, and blanket no-refund text', () => {
@@ -178,6 +331,8 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
     expect(scanCsTextSafety('<script>alert(1)</script>').allowed).toBe(false)
     expect(scanCsTextSafety('https://evil.example/phish', { checkExternalLinks: true }).allowed).toBe(false)
     expect(scanCsTextSafety('卡密一经查看一律不予退款', { checkBlanketNoRefund: true }).allowed).toBe(false)
-    expect(scanCsTextSafety('卡密激活失败请提交正式售后工单，由人工或平台核实处理', { checkBlanketNoRefund: true }).allowed).toBe(true)
+    expect(
+      scanCsTextSafety('卡密激活失败请提交正式售后工单，由人工或平台核实处理', { checkBlanketNoRefund: true }).allowed,
+    ).toBe(true)
   })
 })

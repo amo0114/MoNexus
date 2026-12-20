@@ -213,12 +213,16 @@ export async function listMerchantPurchasablePlans(merchantId: number) {
   if (!merchant) throw notFound('商家不存在')
 
   const activePeriod = await readMerchantActiveServicePeriod(prisma, merchantId, dbNow)
-  const scheduled = activePeriod
+  // Exclude any `scheduled` row that is ALREADY logically active (`startsAt <= dbNow < endsAt`,
+  // cron not yet run) so merchants can renew immediately once B takes over (`P2-02`).
+  const scheduled = activePeriod?.hasEffectiveActiveService
     ? await prisma.customerServiceEntitlement.findFirst({
         where: {
           merchantId,
           periodGroupId: activePeriod.periodGroupId,
           status: 'scheduled',
+          ...(activePeriod.activeEntitlement ? { id: { not: activePeriod.activeEntitlement.id } } : {}),
+          startsAt: { gt: dbNow },
           endsAt: { gt: dbNow },
         },
         select: { id: true },

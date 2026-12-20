@@ -170,7 +170,12 @@ export async function checkAndReserveCsCircuitInTx(
   tx: Prisma.TransactionClient,
   scopes: readonly CsCircuitScope[],
   dbNow: Date,
+  options: { probeLeaseMs?: number } = {},
 ): Promise<CsCircuitPermitResult> {
+  const probeLeaseMs = Math.min(
+    120_000,
+    Math.max(CS_CIRCUIT_DEFAULTS.halfOpenProbeLeaseMs, options.probeLeaseMs ?? CS_CIRCUIT_DEFAULTS.halfOpenProbeLeaseMs),
+  )
   const ordered = sortCsCircuitScopes(scopes)
   await lockCsCircuitScopesInTx(
     tx,
@@ -211,7 +216,7 @@ export async function checkAndReserveCsCircuitInTx(
     if (!row) continue
     if (row.state === 'open' || row.state === 'half_open') {
       // Cooldown (or stale probe lease) elapsed -> transition to half_open with a single-probe lease window.
-      const probeUntil = new Date(dbNow.getTime() + CS_CIRCUIT_DEFAULTS.halfOpenProbeLeaseMs)
+      const probeUntil = new Date(dbNow.getTime() + probeLeaseMs)
       const updated = await tx.customerServiceAiCircuitState.update({
         where: { scope },
         data: {
@@ -272,56 +277,42 @@ export async function recordCsCircuitOutcome(params: {
       const expectedVersion = params.scopeVersions?.[scope]
       const isProbe = probeSet.has(scope)
 
-      // Guard against stale results arriving after an admin reset (`windowStartedAt > callStartedAt`).
-      if (row.windowStartedAt.getTime() > params.callStartedAt.getTime() && !isProbe) {
-        continue
-      }
-
       const cooldownMs =
         scope === PLATFORM_CIRCUIT_SCOPE
           ? CS_CIRCUIT_DEFAULTS.platformCooldownMs
           : CS_CIRCUIT_DEFAULTS.merchantCooldownMs
 
-      if (params.succeeded) {
-        if (row.state === 'half_open') {
-          // Only the matching single-probe holder can close a half_open circuit.
-          if (isProbe && expectedVersion !== undefined && row.version === expectedVersion) {
-            await tx.customerServiceAiCircuitState.update({
-              where: { scope },
-              data: {
-                state: 'closed',
-                windowStartedAt: dbNow,
-                windowTotal: 1,
-                windowFailures: 0,
-                consecutiveFailures: 0,
-                openedUntil: null,
-                lastErrorCode: null,
-                version: { increment: 1 },
-              },
-            })
-          }
+      // Strict generation guard for `half_open` probes (`P1-05`):
+      // A probe may ONLY mutate the row if it STILL matches `half_open`, its exact claimed
+      // `version`, and its active probe lease (`openedUntil > dbNow`). If an admin reset or
+      // a newer probe already moved the breaker to `closed` or `open` (or bumped `version`),
+      // the stale probe result MUST be dropped completely (never fall through to `closed`!).
+      if (isProbe) {
+        const leaseStillHeld = row.openedUntil === null || row.openedUntil.getTime() > dbNow.getTime()
+        if (
+          row.state !== 'half_open'
+          || expectedVersion === undefined
+          || row.version !== expectedVersion
+          || !leaseStillHeld
+        ) {
           continue
         }
-        // NEVER let a late success close an `open` circuit.
-        if (row.state === 'open') continue
 
-        // Closed state: update rolling window stats.
-        const windowExpired = dbNow.getTime() - row.windowStartedAt.getTime() >= CS_CIRCUIT_DEFAULTS.windowMs
-        await tx.customerServiceAiCircuitState.update({
-          where: { scope },
-          data: {
-            windowStartedAt: windowExpired ? dbNow : row.windowStartedAt,
-            windowTotal: windowExpired ? 1 : row.windowTotal + 1,
-            windowFailures: windowExpired ? 0 : row.windowFailures,
-            consecutiveFailures: 0,
-          },
-        })
-        continue
-      }
-
-      // Failure path:
-      if (row.state === 'half_open') {
-        if (isProbe && expectedVersion !== undefined && row.version === expectedVersion) {
+        if (params.succeeded) {
+          await tx.customerServiceAiCircuitState.update({
+            where: { scope },
+            data: {
+              state: 'closed',
+              windowStartedAt: dbNow,
+              windowTotal: 1,
+              windowFailures: 0,
+              consecutiveFailures: 0,
+              openedUntil: null,
+              lastErrorCode: null,
+              version: { increment: 1 },
+            },
+          })
+        } else {
           await tx.customerServiceAiCircuitState.update({
             where: { scope },
             data: {
@@ -338,8 +329,23 @@ export async function recordCsCircuitOutcome(params: {
         continue
       }
 
-      if (row.state === 'open') {
-        // Already open; do not overwrite admin/newer state if version moved forward.
+      // Non-probe call started in `closed` state: drop stale results if an admin reset
+      // advanced `windowStartedAt` or bumped `version`, or if breaker is no longer `closed`.
+      if (row.state !== 'closed') continue
+      if (expectedVersion !== undefined && row.version !== expectedVersion) continue
+      if (row.windowStartedAt.getTime() > params.callStartedAt.getTime()) continue
+
+      if (params.succeeded) {
+        const windowExpired = dbNow.getTime() - row.windowStartedAt.getTime() >= CS_CIRCUIT_DEFAULTS.windowMs
+        await tx.customerServiceAiCircuitState.update({
+          where: { scope },
+          data: {
+            windowStartedAt: windowExpired ? dbNow : row.windowStartedAt,
+            windowTotal: windowExpired ? 1 : row.windowTotal + 1,
+            windowFailures: windowExpired ? 0 : row.windowFailures,
+            consecutiveFailures: 0,
+          },
+        })
         continue
       }
 

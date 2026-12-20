@@ -1,4 +1,5 @@
 import type { CustomerServiceEntitlement, CustomerServicePeriodGroup, Prisma } from '@prisma/client'
+import { readDbClockTimestamp } from '../../lib/csLocks.js'
 import { HttpError } from '../../lib/httpError.js'
 import { CS_GRACE_WINDOW_MS } from './readEntitlement.js'
 
@@ -11,6 +12,8 @@ export interface MerchantLifecycleState {
   activeEntitlement: CustomerServiceEntitlement | null
   scheduledEntitlement: CustomerServiceEntitlement | null
   transitionedCount: number
+  /** Authoritative post-Slot-7-lock DB timestamp used for all transitions. */
+  dbNow: Date
 }
 
 /**
@@ -30,7 +33,8 @@ export interface MerchantLifecycleState {
 export async function advanceMerchantLifecycleInTx(
   tx: BillingTx,
   merchantId: number,
-  dbNow: Date,
+  dbNowOverride?: Date,
+  targetEntitlementId?: number,
 ): Promise<MerchantLifecycleState> {
   let transitionedCount = 0
 
@@ -41,13 +45,27 @@ export async function advanceMerchantLifecycleInTx(
     ORDER BY "id" ASC
     FOR UPDATE
   `
-  // Lock all non-terminal entitlements for this merchant in id ASC order (Slot 7).
-  await tx.$queryRaw`
-    SELECT "id" FROM "CustomerServiceEntitlement"
-    WHERE "merchantId" = ${merchantId} AND "status" IN ('active', 'scheduled')
-    ORDER BY "id" ASC
-    FOR UPDATE
-  `
+  // Lock all non-terminal entitlements (plus optional historical target entitlement)
+  // in ONE atomic id ASC query (Slot 7) BEFORE reading `clock_timestamp()` (`P1-08`).
+  if (targetEntitlementId !== undefined) {
+    await tx.$queryRaw`
+      SELECT "id" FROM "CustomerServiceEntitlement"
+      WHERE "merchantId" = ${merchantId}
+        AND ("status" IN ('active', 'scheduled') OR "id" = ${targetEntitlementId})
+      ORDER BY "id" ASC
+      FOR UPDATE
+    `
+  } else {
+    await tx.$queryRaw`
+      SELECT "id" FROM "CustomerServiceEntitlement"
+      WHERE "merchantId" = ${merchantId} AND "status" IN ('active', 'scheduled')
+      ORDER BY "id" ASC
+      FOR UPDATE
+    `
+  }
+
+  // Single authoritative post-Slot-7-lock DB clock read (`P1-08`).
+  const dbNow = dbNowOverride ?? (await readDbClockTimestamp(tx))
 
   // 1. Close any existing `grace` groups whose graceCloseAt <= dbNow.
   const overdueGrace = await tx.customerServicePeriodGroup.findMany({
@@ -78,6 +96,7 @@ export async function advanceMerchantLifecycleInTx(
       activeEntitlement: null,
       scheduledEntitlement: null,
       transitionedCount,
+      dbNow,
     }
   }
 
@@ -105,6 +124,7 @@ export async function advanceMerchantLifecycleInTx(
           activeEntitlement: active,
           scheduledEntitlement: scheduled,
           transitionedCount,
+          dbNow,
         }
       }
 
@@ -169,6 +189,7 @@ export async function advanceMerchantLifecycleInTx(
           activeEntitlement: null,
           scheduledEntitlement: null,
           transitionedCount,
+          dbNow,
         }
       }
 
@@ -178,6 +199,7 @@ export async function advanceMerchantLifecycleInTx(
         activeEntitlement: null,
         scheduledEntitlement: scheduled,
         transitionedCount,
+        dbNow,
       }
     }
 
@@ -225,6 +247,7 @@ export async function advanceMerchantLifecycleInTx(
         activeEntitlement: null,
         scheduledEntitlement: null,
         transitionedCount,
+        dbNow,
       }
     }
 
@@ -233,6 +256,7 @@ export async function advanceMerchantLifecycleInTx(
       activeEntitlement: null,
       scheduledEntitlement: scheduled,
       transitionedCount,
+      dbNow,
     }
   }
 
@@ -242,7 +266,7 @@ export async function advanceMerchantLifecycleInTx(
     orderBy: { id: 'asc' },
   })
   if (!activeGroup) {
-    return { activeGroup: null, activeEntitlement: null, scheduledEntitlement: null, transitionedCount }
+    return { activeGroup: null, activeEntitlement: null, scheduledEntitlement: null, transitionedCount, dbNow }
   }
   const finalEnts = await tx.customerServiceEntitlement.findMany({
     where: { merchantId, periodGroupId: activeGroup.id, status: { in: ['active', 'scheduled'] } },
@@ -253,6 +277,7 @@ export async function advanceMerchantLifecycleInTx(
     activeEntitlement: finalEnts.find((e) => e.status === 'active') ?? null,
     scheduledEntitlement: finalEnts.find((e) => e.status === 'scheduled') ?? null,
     transitionedCount,
+    dbNow,
   }
 }
 

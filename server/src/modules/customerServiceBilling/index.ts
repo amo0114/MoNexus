@@ -20,6 +20,8 @@ export {
 } from './lifecycle.js'
 
 export {
+  advanceSingleMerchantLifecycle,
+  resetCsEntitlementLifecycleCursorForTests,
   runCsEntitlementLifecycleBatch,
   startCsEntitlementLifecycleCron,
   stopCsEntitlementLifecycleCron,

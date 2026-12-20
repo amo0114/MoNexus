@@ -6,7 +6,6 @@ import {
   lockCsBillingMerchant,
   lockMerchantRowShared,
   lockPlatformAiConfigShared,
-  readDbClockTimestamp,
 } from '../../lib/csLocks.js'
 import {
   badRequest,
@@ -137,6 +136,92 @@ export function formatEntitlementSummary(entitlement: {
   }
 }
 
+async function reconstructInitialPurchaseReplayInTx(
+  tx: Prisma.TransactionClient,
+  existingOrder: Parameters<typeof formatMerchantPurchaseOrder>[0] & {
+    entitlement: Parameters<typeof formatEntitlementSummary>[0] | null
+  },
+) {
+  const initialOrder = formatMerchantPurchaseOrder({
+    ...existingOrder,
+    status: 'completed',
+    refundedPoints: 0,
+    refundPointLogId: null,
+    adjustmentDecidedAt: null,
+    adjustmentReasonCategory: null,
+    adjustmentReason: null,
+    adjustmentOutageEventId: null,
+    adjustmentRevokedEntitlement: null,
+    updatedAt: existingOrder.createdAt,
+  })
+
+  if (!existingOrder.entitlement) {
+    return { replayed: true, order: initialOrder, entitlement: null }
+  }
+
+  const ent = existingOrder.entitlement
+  let initialStatus: 'active' | 'scheduled' = 'active'
+  let initialStartsAt = ent.startsAt
+
+  if (ent.planType === 'paid') {
+    const priorInGroup = await tx.customerServiceEntitlement.findFirst({
+      where: {
+        periodGroupId: ent.periodGroupId,
+        id: { lt: ent.id },
+        OR: [{ endReason: null }, { endReason: { not: 'superseded_by_paid' } }],
+      },
+      orderBy: { id: 'desc' },
+      select: { id: true, endsAt: true, endReason: true },
+    })
+    if (priorInGroup) {
+      initialStatus = 'scheduled'
+      const firstShift = await tx.customerServiceOutageCompensation.findFirst({
+        where: {
+          entitlementId: priorInGroup.id,
+          scheduledPreviousStartsAt: { not: null },
+        },
+        orderBy: { id: 'asc' },
+        select: { scheduledPreviousStartsAt: true },
+      })
+      if (firstShift?.scheduledPreviousStartsAt) {
+        initialStartsAt = firstShift.scheduledPreviousStartsAt
+      } else if (priorInGroup.endReason === 'admin_revoked') {
+        initialStartsAt = priorInGroup.endsAt
+      }
+    }
+  }
+
+  const initialEndsAt = new Date(initialStartsAt.getTime() + existingOrder.durationDaysSnapshot * DAY_MS)
+  const initialEntitlement = formatEntitlementSummary({
+    id: ent.id,
+    merchantId: ent.merchantId,
+    periodGroupId: ent.periodGroupId,
+    purchaseOrderId: ent.purchaseOrderId,
+    planType: ent.planType,
+    status: initialStatus,
+    startsAt: initialStartsAt,
+    originalEndsAt: initialEndsAt,
+    endsAt: initialEndsAt,
+    endedAt: null,
+    endReason: null,
+    includedReplies: existingOrder.includedRepliesSnapshot,
+    bonusReplies: 0,
+    usedReplies: 0,
+    revokedReplies: 0,
+    forfeitedReplies: 0,
+    remainingReplies: existingOrder.includedRepliesSnapshot,
+    version: 0,
+    createdAt: ent.createdAt,
+    updatedAt: ent.createdAt,
+  })
+
+  return {
+    replayed: true,
+    order: initialOrder,
+    entitlement: initialEntitlement,
+  }
+}
+
 async function assertActiveOwnerInTx(
   tx: Prisma.TransactionClient,
   merchantId: number,
@@ -196,6 +281,7 @@ export async function purchasePaidPlan(
       await lockCsBillingMerchant(tx, merchantId) // Slot 6 EX
 
       // S2 Step 2: Idempotent replay BEFORE hard-disable / current plan price or status checks.
+      // Reconstructs immutable initial creation snapshot (never leaks post-commit mutations, `P1-09`).
       const existingOrder = await tx.customerServicePurchaseOrder.findUnique({
         where: { merchantId_idempotencyKey: { merchantId, idempotencyKey } },
         include: { entitlement: true },
@@ -204,11 +290,7 @@ export async function purchasePaidPlan(
         if (existingOrder.requestPayloadHash !== payloadHash) {
           throw new HttpError(409, 'IDEMPOTENCY_KEY_REUSED', '同一幂等键不能用于不同的购买参数')
         }
-        return {
-          replayed: true,
-          order: formatMerchantPurchaseOrder(existingOrder),
-          entitlement: existingOrder.entitlement ? formatEntitlementSummary(existingOrder.entitlement) : null,
-        }
+        return reconstructInitialPurchaseReplayInTx(tx, existingOrder)
       }
 
       // S2 Step 3: Process-level hard kill-switch BEFORE any wallet debit or mutation.
@@ -245,9 +327,9 @@ export async function purchasePaidPlan(
         throw new HttpError(409, 'CHECKOUT_CHANGED', '套餐条款或版本已更新，请刷新后重新确认')
       }
 
-      // Advance existing lifecycle lazily under Slot 6/7 EX before deciding slot transition.
-      const dbNow = await readDbClockTimestamp(tx)
-      const lifecycle = await advanceMerchantLifecycleInTx(tx, merchantId, dbNow)
+      // Advance existing lifecycle lazily under Slot 6/7 EX; `dbNow` is read AFTER Slot 7 locks (`P1-08`).
+      const lifecycle = await advanceMerchantLifecycleInTx(tx, merchantId)
+      const dbNow = lifecycle.dbNow
 
       let periodGroupId: number
       let entitlementStatus: 'active' | 'scheduled'
@@ -436,7 +518,7 @@ export async function claimFreeTrial(
 
       await lockCsBillingMerchant(tx, merchantId) // Slot 6 EX
 
-      // S2 Step 2: Replay BEFORE hard-disable / plan version checks.
+      // S2 Step 2: Replay BEFORE hard-disable / plan version checks (`P1-09` immutable snapshot).
       const existingOrder = await tx.customerServicePurchaseOrder.findUnique({
         where: { merchantId_idempotencyKey: { merchantId, idempotencyKey } },
         include: { entitlement: true },
@@ -445,11 +527,7 @@ export async function claimFreeTrial(
         if (existingOrder.requestPayloadHash !== payloadHash) {
           throw new HttpError(409, 'IDEMPOTENCY_KEY_REUSED', '同一幂等键不能用于不同的试用请求参数')
         }
-        return {
-          replayed: true,
-          order: formatMerchantPurchaseOrder(existingOrder),
-          entitlement: existingOrder.entitlement ? formatEntitlementSummary(existingOrder.entitlement) : null,
-        }
+        return reconstructInitialPurchaseReplayInTx(tx, existingOrder)
       }
 
       // S2 Step 3: Process-level hard kill-switch.
@@ -485,8 +563,8 @@ export async function claimFreeTrial(
         throw new HttpError(409, 'CHECKOUT_CHANGED', '试用套餐内容已更新，请刷新后重新确认')
       }
 
-      const dbNow = await readDbClockTimestamp(tx)
-      await advanceMerchantLifecycleInTx(tx, merchantId, dbNow)
+      const lifecycle = await advanceMerchantLifecycleInTx(tx, merchantId)
+      const dbNow = lifecycle.dbNow
 
       // Strictly one-time trial: reject if shop has ANY prior trial OR paid purchase order.
       const priorOrder = await tx.customerServicePurchaseOrder.findFirst({

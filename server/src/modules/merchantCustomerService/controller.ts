@@ -1,5 +1,6 @@
 import type { NextFunction, Request, Response } from 'express'
 import { listCsCircuitStates, resetCsCircuitState } from '../../lib/ai/csCircuitBreaker.js'
+import { AiTaskCancelledError } from '../../lib/ai/task.js'
 import { forbidden } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
@@ -63,28 +64,54 @@ export async function saveDraft(req: Request, res: Response, next: NextFunction)
 }
 
 export async function draftAssist(req: Request, res: Response, next: NextFunction) {
+  const ac = new AbortController()
+  const onResponseClose = () => {
+    if (!res.writableFinished) ac.abort()
+  }
+  const onRequestAborted = () => ac.abort()
+  res.on('close', onResponseClose)
+  req.on('aborted', onRequestAborted)
   try {
     const { merchantId, userId } = await resolveOwnerMerchant(req, false)
-    const ac = new AbortController()
-    req.on('close', () => {
-      if (!res.writableEnded) ac.abort()
-    })
-    res.json(await generateMerchantCsDraftSuggestion(merchantId, userId, req.body as DraftAssistInput, ac.signal))
+    const result = await generateMerchantCsDraftSuggestion(
+      merchantId,
+      userId,
+      req.body as DraftAssistInput,
+      ac.signal,
+    )
+    if (!ac.signal.aborted) res.json(result)
   } catch (err) {
+    if (err instanceof AiTaskCancelledError || ac.signal.aborted) return
     next(err)
+  } finally {
+    res.off('close', onResponseClose)
+    req.off('aborted', onRequestAborted)
   }
 }
 
 export async function runPreview(req: Request, res: Response, next: NextFunction) {
+  const ac = new AbortController()
+  const onResponseClose = () => {
+    if (!res.writableFinished) ac.abort()
+  }
+  const onRequestAborted = () => ac.abort()
+  res.on('close', onResponseClose)
+  req.on('aborted', onRequestAborted)
   try {
     const { merchantId, userId } = await resolveOwnerMerchant(req, false)
-    const ac = new AbortController()
-    req.on('close', () => {
-      if (!res.writableEnded) ac.abort()
-    })
-    res.status(201).json(await runMerchantCsPreviewSuite(merchantId, userId, req.body as RunPreviewInput, ac.signal))
+    const result = await runMerchantCsPreviewSuite(
+      merchantId,
+      userId,
+      req.body as RunPreviewInput,
+      ac.signal,
+    )
+    if (!ac.signal.aborted) res.status(201).json(result)
   } catch (err) {
+    if (err instanceof AiTaskCancelledError || ac.signal.aborted) return
     next(err)
+  } finally {
+    res.off('close', onResponseClose)
+    req.off('aborted', onRequestAborted)
   }
 }
 

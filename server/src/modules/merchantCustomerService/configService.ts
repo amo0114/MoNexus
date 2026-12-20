@@ -32,6 +32,7 @@ import {
 } from './previewAiContext.js'
 import { readMerchantCsConfig } from './readConfig.js'
 import {
+  parsePublishedDraftForRollback,
   parsePublishedFaqItemsSnapshot,
   readPublishedKnowledgeSnapshot,
 } from './readPublishedKnowledge.js'
@@ -361,10 +362,12 @@ export async function updateMerchantCsSwitches(
     await assertOwnerInTx(tx, merchantId, ownerUserId, { requireActiveMerchant: turningAnyOn })
 
     const existing = await ensureConfigRowLocked(tx, merchantId) // Slot 6 EX
-    const dbNow = await readDbClockTimestamp(tx)
 
+    // P1-08: Pass `undefined` for dbNow so `readMerchantActiveServicePeriod` reads
+    // `clock_timestamp()` strictly AFTER acquiring Slot 7 `FOR SHARE` locks.
+    let dbNow: Date
     if (turningAnyOn) {
-      const activePeriod = await readMerchantActiveServicePeriod(tx, merchantId, dbNow, {
+      const activePeriod = await readMerchantActiveServicePeriod(tx, merchantId, undefined, {
         lockShare: true, // Slot 7 SH
       })
       if (!activePeriod || !activePeriod.hasEffectiveActiveService) {
@@ -373,6 +376,9 @@ export async function updateMerchantCsSwitches(
       if (turningAiOn && existing.activeKnowledgeVersionId === null) {
         throw conflict('开启客服 AI 开关前，请先完成 3 类预览确认并发布知识版本')
       }
+      dbNow = activePeriod.evaluatedAt
+    } else {
+      dbNow = await readDbClockTimestamp(tx)
     }
 
     const updated = await tx.merchantCsConfig.update({
@@ -419,13 +425,17 @@ export async function setMerchantCsAiPaused(
     await assertOwnerInTx(tx, merchantId, ownerUserId, { requireActiveMerchant: !aiPaused })
 
     const existing = await ensureConfigRowLocked(tx, merchantId) // Slot 6 EX
-    const dbNow = await readDbClockTimestamp(tx)
 
+    // P1-08: Read `clock_timestamp()` strictly AFTER acquiring Slot 7 `FOR SHARE` locks.
+    let dbNow: Date
     if (!aiPaused && existing.activeKnowledgeVersionId !== null) {
-      const activePeriod = await readMerchantActiveServicePeriod(tx, merchantId, dbNow, { lockShare: true })
+      const activePeriod = await readMerchantActiveServicePeriod(tx, merchantId, undefined, { lockShare: true })
       if (!activePeriod || !activePeriod.hasEffectiveActiveService) {
         throw conflict('当前无有效服务期，无法恢复 AI 自动回复')
       }
+      dbNow = activePeriod.evaluatedAt
+    } else {
+      dbNow = await readDbClockTimestamp(tx)
     }
 
     const updated = await tx.merchantCsConfig.update({
@@ -479,20 +489,23 @@ export async function rollbackMerchantCsKnowledgeVersion(
       throw notFound('历史知识版本不存在')
     }
 
-    const parsedFaqs = parsePublishedFaqItemsSnapshot(target.faqItemsSnapshot, target.versionNo)
-    if (parsedFaqs.length === 0) {
-      throw conflict('该历史知识版本不兼容当前校验器契约，无法回滚')
-    }
+    // Strict rollback admission (`P2-01`): only spec-permitted missing optional arrays
+    // default to `[]`; rejects malformed entries, invalid/archived product scopes, and
+    // policy/safety violations with 409.
+    const rollbackDraft = parsePublishedDraftForRollback(target)
     try {
-      assertDraftPassesSensitivePrecheck({
-        serviceOverview: target.serviceOverviewSnapshot,
-        serviceHoursText: target.serviceHoursTextSnapshot,
-        policyBoundary: target.policyBoundarySnapshot,
-        handoffRule: target.handoffRuleSnapshot,
-        faqItems: parsedFaqs,
-      })
+      assertDraftPassesSensitivePrecheck(rollbackDraft)
     } catch {
       throw conflict('该历史知识版本不再满足当前平台安全与合规红线，无法回滚')
+    }
+    try {
+      await assertDraftProductScopesValid(
+        merchantId,
+        rollbackDraft.faqItems.map((f) => f.productId),
+        tx,
+      )
+    } catch {
+      throw conflict('该历史知识版本包含已归档或不可用的关联商品，无法回滚')
     }
 
     const dbNow = await readDbClockTimestamp(tx)
