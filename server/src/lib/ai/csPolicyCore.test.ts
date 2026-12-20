@@ -672,6 +672,98 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
       }),
     ).toEqual({ ok: false, reason: 'polarity_mismatch_unsupported_affirmed' })
 
+    // P1-R2-01 (Round 7 — ALL 4 Astra Round 6 counterexamples: case-sensitive units, superscripts, qualified unsupported assertions!):
+    const r6UnitFaqs: CsPromptFaqItem[] = [
+      { refId: 'faq-mbs', itemKey: 'faq-mbs', productId: null, question: '下载限速', approvedAnswer: '下载限速 100 Mb/s。', assertions: [] },
+      { refId: 'faq-mbps', itemKey: 'faq-mbps', productId: null, question: '最高速率', approvedAnswer: '最高速率 100 Mbps。', assertions: [] },
+      { refId: 'faq-sup', itemKey: 'faq-sup', productId: null, question: '调用上限', approvedAnswer: '最多支持 10² 次调用。', assertions: [] },
+      {
+        refId: 'faq-qual-neg',
+        itemKey: 'faq-qual-neg',
+        productId: null,
+        question: '退货政策',
+        approvedAnswer: '支持 7 天内退货，不支持 30 天退货。',
+        assertions: [{ subject: '退货', polarity: 'unsupported', value: '30 天' }],
+      },
+      {
+        refId: 'faq-qual-plan',
+        itemKey: 'faq-qual-plan',
+        productId: null,
+        question: '海外支持',
+        approvedAnswer: '基础版不支持海外使用，专业版支持海外使用。',
+        assertions: [{ subject: '海外使用', polarity: 'unsupported', value: '基础版' }],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '下载限速 100 MB/s。', citedKnowledgeItemIds: ['faq-mbs'], handoffReason: null },
+        retainedFaqs: r6UnitFaqs,
+      }),
+    ).toEqual({ ok: false, reason: 'numeric_mismatch' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '最高速率 100 MBps。', citedKnowledgeItemIds: ['faq-mbps'], handoffReason: null },
+        retainedFaqs: r6UnitFaqs,
+      }),
+    ).toEqual({ ok: false, reason: 'numeric_mismatch' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '最多支持 102 次调用。', citedKnowledgeItemIds: ['faq-sup'], handoffReason: null },
+        retainedFaqs: r6UnitFaqs,
+      }),
+    ).toEqual({ ok: false, reason: 'numeric_mismatch' })
+    // Qualified `unsupported` assertions MUST NEVER expand to unconditional negation!
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '不支持退货。', citedKnowledgeItemIds: ['faq-qual-neg'], handoffReason: null },
+        retainedFaqs: r6UnitFaqs,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '不支持海外使用。', citedKnowledgeItemIds: ['faq-qual-plan'], handoffReason: null },
+        retainedFaqs: r6UnitFaqs,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+    // Positive controls pass verbatim!
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '下载限速 100 Mb/s。', citedKnowledgeItemIds: ['faq-mbs'], handoffReason: null },
+        retainedFaqs: r6UnitFaqs,
+      }).ok,
+    ).toBe(true)
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '最多支持 10² 次调用。', citedKnowledgeItemIds: ['faq-sup'], handoffReason: null },
+        retainedFaqs: r6UnitFaqs,
+      }).ok,
+    ).toBe(true)
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '支持 7 天内退货，不支持 30 天退货。', citedKnowledgeItemIds: ['faq-qual-neg'], handoffReason: null },
+        retainedFaqs: r6UnitFaqs,
+      }).ok,
+    ).toBe(true)
+
+    // P2-R6-01: Multi-FAQ composition MUST pass with ALL 4 separators (`。`, `\n`, `；`, `;`)!
+    const multiComposeFaqs: CsPromptFaqItem[] = [
+      { refId: 'faq-c1', itemKey: 'faq-c1', productId: null, question: '发货时间', approvedAnswer: '发货时间为 3 天。', assertions: [] },
+      { refId: 'faq-c2', itemKey: 'faq-c2', productId: null, question: '售后期限', approvedAnswer: '售后期限为 10 天。', assertions: [] },
+    ]
+    for (const sep of ['。', '\n', '；', ';']) {
+      expect(
+        validateCsModelOutput({
+          raw: {
+            action: 'reply',
+            replyText: `发货时间为 3 天${sep}售后期限为 10 天。`,
+            citedKnowledgeItemIds: ['faq-c1', 'faq-c2'],
+            handoffReason: null,
+          },
+          retainedFaqs: multiComposeFaqs,
+        }).ok,
+      ).toBe(true)
+    }
+
     // 4. Shared topic word `售后` MUST NOT mask added unapproved promise `售后免费换新`!
     expect(
       validateCsModelOutput({
@@ -1067,6 +1159,43 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
     expect(
       validateQuestionVariantAgainstAnswer({
         variant: '海外可以用吗？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+
+    // P1-R2-02 (Round 7 — ALL 6 Astra Round 6 correlative promo & embedded `是否` / `、` counterexamples!):
+    for (const promoVariant of ['买多少送多少', '充多少送多少', '买多少返多少', '先免费试用再决定是否购买']) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: promoVariant,
+          question: '提供什么服务？',
+          approvedAnswer: '仅提供基础咨询。',
+          assertions: [],
+        }).allowed,
+      ).toBe(false)
+    }
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用、是否需要激活？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用是否需要激活？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+    // Legitimate pure `是否` question still passes!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外是否可用？',
         question: '支持海外吗？',
         approvedAnswer: '不支持海外。',
         assertions: [],

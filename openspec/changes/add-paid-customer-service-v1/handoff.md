@@ -263,4 +263,9 @@
   - Round 6 后修复（完全无损规范化 + 整条 `approvedAnswer` 原子证据单元 + 封闭完整疑问结构，推进 `CS_VALIDATOR_VERSION='cs-validator-v6'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v6:cs-lexical-v1'`）：
     - **`P1-R2-01`**：`normalizeApprovedFactExact` 100% 保留 `-`/`~`/`<`/`>`/`=`/`+` 及所有句内标点（`1-3 天` ≠ `13 天`、`> 3 天` ≠ `< 3 天`、`不支持海外` ≠ `不，支持海外`），彻底取消 `approvedAnswer` 跨逗号拆分（整条批准答复作为不可分割原子证据单元，局部复用仅经显式结构化 `assertions` 授权，根除「购买专业版后，支持海外使用 → 支持海外使用」等前置条件删减），并补齐单测与完整 3 类预览门禁回归；
     - **`P1-R2-02`**：移除裸单字 `么`，改用封闭完整疑问结构（句尾 `吗/嘛/呢/？` + 多字正反问 + 封闭特殊疑问词，并排除 `那么`/`这么`/`所以`/`购买就` 等陈述起始词）；拆分符补齐非时间冒号 `:`/`：`、破折号 `——`/`—`/`--`、管道与斜杠；补齐 Astra Round 5 全部成对正反例回归。
-- **Phase 1 (M2) 下一步**：提交 Round 6 修复 commit，送交固定 Astra review 线复审至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。
+  - 固定 Astra review 线 Round 6（run 55，`813a1cc1..f376e187`）：`REQUEST_CHANGES`（0 P0 + 2 P1 + 1 P2：`P1-R2-01` NFKC/小写规范化改变 `Mb/s`↔`MB/s` 与 `10²`→`102` 且带 `value` 的 `unsupported` 断言生成无条件否定模板、`P1-R2-02` 疑问词子串放过「买多少送多少」/「先免费试用再决定是否购买」与顿号/无标点嵌入式 `是否`、`P2-R6-01` 多条批准答复分号组合被 NFKC 误拒）。
+  - Round 7 后修复（推进 `CS_VALIDATOR_VERSION='cs-validator-v7'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v7:cs-lexical-v1'`）：
+    - **`P1-R2-01`**：`normalizeApprovedFactExact` 与 `extractAllNumericTokens` 彻底改为 **NFC + 保留大小写与上标**（`100 Mb/s` ≠ `100 MB/s`、`100 Mbps` ≠ `100 MBps`、`10²` ≠ `102`），与检索宽松规范化完全解耦；`buildApprovedFragmentSet` 对携带非空 `value` 限定的 `unsupported` 断言严禁生成无条件否定模板（仅允许完整 `approvedAnswer`）；补齐单测与真实 3 类预览门禁回归；
+    - **`P1-R2-02`**：`isClosedPureInterrogativeClause` 改为严格整句锚定匹配（`^...$`），拦截相关促销结构（`买多少送多少`/`充多少送多少`/`买多少返多少`）、顺承条件句（`先...再...是否...`）；`splitVariantClauses` 补齐顿号 `、` 与嵌入式 `是否`/`能否`/`能不能`/`可不可以`/`有没有`/`是不是` 前置陈述切分；
+    - **`P2-R6-01`**：`stripOuterPoliteFraming` 改为 `NFC` 且多条批准答复组合分隔符同时支持 `。`/`；`/`;`/`\n`，补充四分隔符成对回归。
+- **Phase 1 (M2) 下一步**：提交 Round 7 修复 commit，送交固定 Astra review 线复审至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。

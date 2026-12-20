@@ -984,6 +984,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
         itemKey: string
         question: string
         approvedAnswer: string
+        assertions?: Array<{ subject: string; polarity: 'supported' | 'unsupported' | 'conditional'; value?: string | null }>
         badReply: string
         expectedOutcome: string
       }> = [
@@ -991,6 +992,17 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
         { itemKey: 'faq-r5-cmp', question: '预计多久发货', approvedAnswer: '预计发货时间 > 3 天。', badReply: '预计发货时间 < 3 天。', expectedOutcome: 'fact_not_grounded_in_evidence' },
         { itemKey: 'faq-r5-cond', question: '支持海外使用吗', approvedAnswer: '购买专业版后，支持海外使用。', badReply: '支持海外使用。', expectedOutcome: 'fact_not_grounded_in_evidence' },
         { itemKey: 'faq-r5-comma', question: '支持海外吗', approvedAnswer: '不支持海外。', badReply: '不，支持海外。', expectedOutcome: 'polarity_mismatch_unsupported_affirmed' },
+        // Astra R6 full-preview-gate regressions: unit case, superscript, qualified unsupported assertion!
+        { itemKey: 'faq-r6-mbs', question: '下载限速多少', approvedAnswer: '下载限速 100 Mb/s。', badReply: '下载限速 100 MB/s。', expectedOutcome: 'numeric_mismatch' },
+        { itemKey: 'faq-r6-sup', question: '最多几次调用', approvedAnswer: '最多支持 10² 次调用。', badReply: '最多支持 102 次调用。', expectedOutcome: 'numeric_mismatch' },
+        {
+          itemKey: 'faq-r6-qual',
+          question: '退货政策说明',
+          approvedAnswer: '支持 7 天内退货，不支持 30 天退货。',
+          assertions: [{ subject: '退货', polarity: 'unsupported', value: '30 天' }],
+          badReply: '不支持退货。',
+          expectedOutcome: 'fact_not_grounded_in_evidence',
+        },
       ]
       for (const tc of r5PreviewCases) {
         await api
@@ -1003,10 +1015,10 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
                 itemKey: tc.itemKey,
                 productId: null,
                 question: tc.question,
-                keywords: ['发货', '海外'],
+                keywords: ['发货', '海外', '限速', '调用', '退货'],
                 questionVariants: [],
                 approvedAnswer: tc.approvedAnswer,
-                assertions: [],
+                assertions: tc.assertions ?? [],
               },
             ],
           })
