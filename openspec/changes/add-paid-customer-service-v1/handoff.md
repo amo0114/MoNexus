@@ -117,3 +117,45 @@
 ## 下一步
 
 - 推送 `feat/paid-customer-service-m1` 更新 PR #493，交固定 Astra review 线执行 Round 3 复核并等待 GitHub Actions `CI OK`；循环至 `APPROVE` 后向 Owner 汇总汇报（不自行合并、不部署）。
+
+---
+
+## Phase 0 进展追加（2026-12-20：OpenSpec 与 `ai-foundation.md` 契约同步）
+
+> **历史基线确认（保留上方 M1 原文不动）**：M1 PR #493 已获固定 Astra review 线 `APPROVE` 并由 Owner 批准合入 `develop`（merge commit `95f2b404`）；商家/管理端统一导航改造 PR #494 已合入 `develop`（`eae61824`）；G0/G1 独立架构评审 PR #495（head `5485b76a`）已获固定 Astra review 线 Round 9 `APPROVE`。
+
+- **写入负责人**：Neon 主线程（更新时间 2026-12-20）
+- **分支 / worktree**：`docs/cs-phase0-openspec-sync` / `/root/projects/worktrees/cs-phase0-spec-sync`（基于 `origin/develop@eae61824f33bef19a1210b755c86c5be3c148bf3`）
+- **范围声明**：严格 docs-only（11 个规格与文档文件），零生产代码、依赖、Prisma schema/迁移、CI 或 Docker Compose 改动。
+- **已落地的 Owner 批准决策（2026-12-20）**：
+  1. **C1 修订版（方案 A″ + S-0）**：保留 `CustomerServiceAiTask` 为 V1 客服唯一任务真源 + 新增薄原语 `server/src/lib/pgRowLeaseWorker.ts` + `Tool-L0` 零工具线性流水线 `customerServiceAi/linearCsPipeline.ts`；Phase 0 冻结四件套逻辑契约与参考 Prisma 蓝图（`S-0` 零额外迁移，绝不复用 `CustomerServiceAiTask`，物理表留待 V2 PoC 后专项 OpenSpec 定案）；写死 4 项 V2 图编排触发条件（`3–5 人日` 隔离 PoC，`LangGraph.js` 首选 / `Vercel WorkflowAgent` 备选，禁自研图编排，独立门禁 `AG-P01~09` 不纳入 V1 发布门禁，`lib/ai/` 退为模型/预算/熔断/安全底座且业务层零推翻）；登记 V1.5（Phase 5a 免图场景 M2 夜间摘要 / 场景 A3 质量报表）与 V2（Phase 5c 场景 B1–B3 / 场景 M1 / 场景 M3 / 场景 A1 / 场景 A2）路线图。
+  2. **C2（8 项 OpenSpec 增量修订 + M-02 方案 A + Compose 双角色前置项）**：替换 `design.md:206` 旧非嵌套约定为 `Slot -1 → [1]..8` 外呼许可线性化（`S1a`）；落实五分支互斥租约/回收与终态保护（`S1b`）；落地进程级硬熔断 `AI_OUTBOUND_HARD_DISABLED` 5 入口与先重放后熔断顺序、应急先排空旧 API 再停 Worker 规程及生产 Compose 双角色映射上线前置项（`S2`）；下沉 `lib/ai/csQuota.ts`（平台→单店免费起草/预览配额）与 `lib/ai/csCircuitBreaker.ts` 规避 `AG-05` 环；落实 8 元组多态完整性（`S3`）、M1 检查点 ① 收口（`S4`）、基于 `owner | staff` 两角色的 `/claim`/`/messages`/`/release` 守卫（含售后 multipart 严格布尔校验与两渠道 M1 兼容幂等摘要）、`compatibleProvider.ts` `openai_chat` 可控 `store:false`、统一单调防抖防饥饿公式与 `M-02` 方案 A 零迁移锚点、`M-01a`/`M-01b` 两份单语句迁移、`projection.ts` vs `outboundGate.ts` 物理拆分（V1 零钱包余额）、`Tool-L*`/`Test-L*`/`Prompt-L*` 统一前缀、Tier 0–1 边界与三命名空间 V1 验收矩阵（`P0-01~18`、`SPEC-01~10/A1~A3/E1~E5`、`S1~S4`，统一 `Test-L3` 脚本 `server/src/scripts/ai-eval-customer-service.ts`）。
+  3. **C3（`docs/specs/ai-foundation.md` v1.4.1 D1–D4 与 `server/src/lib/ai/README.md` 同步）**：按仓库真实代码同步 §15.1 运行时 fail-close（D1）、§15.2 `merchantAgentAudience`/`Merchant.agentPilot` 与 M1 已入 schema 且部分用于入队判断的 `customerServiceAi*`（D2）、§6.2 `undici@7.30.2`（D3）、§6.1/§10.1/§11.2/§13/§14/§16 与 12 文件 `lib/ai/README.md`（D4），严格区分已实现与 M2/M3 计划能力，零放宽 `AI-R03`/`AI-R03-EX1`/`AI-R20`。
+- **方案对齐与审查记录**：
+  - 固定 Astra 方案线（run 9）：完成最小 diff 对齐，吸收 5 项必改与 4 项一致性细化。
+  - 固定 Astra review 线 Round 1（run 41，快照 `66f59a18cc48937b28c57a0448b7920ed783674571e0ff71ed475c88b191e756`）：`REQUEST_CHANGES`（0 P0 + 1 P1 + 5 P2 + 1 P3）。
+  - Round 1 后修订（经 Round 2 复核关闭 5 项，P2-02 与 P2-04 续修见下方 Round 2）：
+    - `P1-01`：将 `runtime/spec.md` 与 `design.md` 回收场景精确拆为四类分支（许可未提交+次数耗尽 → `max_attempts_exhausted`；许可已提交+次数未耗尽/已耗尽 → 统一走分支 4 `outbound_outcome_unknown` 绝不误标；回收前人工接管/解决已终态 → 零命中零覆写）；
+    - `P2-01`：恢复防饥饿调度「同配置下后续追问单调不减」限定（中途改配置按新参数重算并守上下界），并在 `design.md` 与 `tasks.md §6.1` 明确 M3a 同步改造售后 `support/conversations.ts`/`tickets.ts` 使用锁后统一 `dbNow` 显式写入 `SupportTicketMessage.createdAt`（零新迁移）；
+    - `P2-02`：恢复 `design.md §3.3` 买家发送售前普通消息的 `Slot 0`（对齐 `preSales/service.ts:730-734`），拆分普通成员写入与售后快速重放（`3→3.5→4 SHARE`）（注：`revokeStaff` 批量锁序初版误记为先全 5 后 8，已于下方 `P2-R2-01` 如实更正为现状逐会话 `3.5 → (5 → 可选 8) × N` 与 M3a 加固目标）；
+    - `P2-03`：统一 `server/src/lib/ai/README.md`、`tasks.md`、`design.md` 的 `S2` 硬熔断分阶段接入责任（M2a 落配置/`getLlmProvider`/`runAiTask`/计费交付校验，M2b 实测起草与预览零外呼，M3b 补齐 `runSystemAiTask` 与 Worker 完成 5 入口全量验收）；
+    - `P2-04`：将 `S3` 8 元组故障注入拆分为外呼许可前（零外呼零预算零发布零扣额）与外呼许可提交外呼后检查点 ③（保留原预算、零发布零扣额、绝不重复调用）两时点；
+    - `P2-05`：在 `docs/specs/ai-foundation.md` §15.2 补齐 `merchantAgentAudience` 的 GET 返回、PUT 可选字段与平台级开启 vs 单店实际可用（`all` 或 `Merchant.agentPilot=true`）两层条件；
+    - `P3-01`：将 `tasks.md` 4.1/5.1 改为「扩展 M1 既有只读模块与 README」，将 `proposal.md` 改为「M1 已合入 `develop`（对外开关全关，生产部署状态以发布记录为准）」。
+  - 固定 Astra review 线 Round 2（run 42，快照 `c76380e4c618f7c3e8932ead3acefe7758a3591b9acfa5e1c400ee2c8ccc6ab2`）：`REQUEST_CHANGES`（Round 1 7 项中 5 项完整关闭，剩余 1 P1 + 1 P2：`P1-R2-01`、`P2-R2-01`）。
+  - 固定 Astra 方案线（run 10）+ Round 2 后修订（同步闭合 Round 2 剩余 2 项并落盘 Owner 2026-12-20 追问的知识库向量化/嵌入模型增补）：
+    - **`P1-R2-01`**：统一 `runtime/spec.md` 与 `design.md` 的 S3 失败语义——外呼许可短事务内任一校验失败整事务回滚（零外呼、零预算占用），当前租约仍有效时由合法持有者另起短事务按分支 2 CAS 置 `discarded_stale`（已超租/换主/并发终态则旧 Worker 零写入）；检查点 ③ 同样仅合法租约持有者执行终态 CAS，绝不覆盖并发 `superseded`；
+    - **`P2-R2-01`**：在 `design.md §3.3` 如实区分 M1 既有 `revokeStaff`（`merchantMembers.ts:279-398` 逐会话 `3.5 EX → (5 EX → 可选 8 EX) × N`，无证实生产死锁）与 Phase 2 (M3a) 严格单调加固目标（`3.5 EX → 预锁全部候选售前 5 id ASC EX → 预锁全部候选售后 5 id ASC EX → 获锁后复核认领人与状态 → 批量失效任务 8 id ASC EX`，登记入 `tasks.md §6.1`）；
+    - **Owner 2026-12-20 追问（知识库向量化、嵌入模型选型、增量/双写切流与预埋字段，保持 S-0 零额外 V1 迁移）**：在 `design.md §2.6`、`proposal.md`、`merchant-customer-service-config/spec.md`、`customer-service-ai-runtime/spec.md`、`tasks.md §5.1`、`docs/specs/ai-foundation.md`（§2.2/§6.3/§16/§18）补齐：① 官方核实模型矩阵（阿里云百炼 `text-embedding-v4` 1,024 维 / OpenAI `text-embedding-3-small` 1,536 维 / `text-embedding-3-large` 3,072 维 / 本地 `BAAI/bge-m3` 1,024 维；`pgvector` `vector` HNSW 2,000 维 & `halfvec` 4,000 维索引限制；中文效果作为脱敏 `Test-L3` 待测假设、数据地域须实查推理范围与条款、买家查询向量化独立治理与三本预算隔离）；② 区分内容身份与版本归属的增量更新（发布扫描 `O(N)`、新增嵌入 `O(Δ)`，8 项 `embeddingProfileKey` + 独立 `contentHashVersion` 构成四元复用键 `(merchantId, embeddingProfileKey, contentHashVersion, contentHash)` 并建新版本绑定，禁跨店及跨摘要版本无条件复用）、SQL 作用域过滤≠HNSW 物理预过滤与回表核对 `itemId + contentHashVersion + contentHash`、`OLD_ACTIVE → DUAL_WRITE_BACKFILL → VERIFY_AND_CATCH_UP → NEW_ACTIVE_ROLLBACK_WINDOW → OLD_PROFILE_GC` 五态双写切流；③ 三层预埋（L1 M2b 在既有 `faqItemsSnapshot` JSONB 固化逐条 `contentHash`/`contentHashVersion`，不在知识版本主表加可空嵌入列或写虚假默认值；L2 Phase 0 冻结完整 `MerchantCsKnowledgeEmbedding` 预埋字段参考蓝图；L3 V2 独立 Change 纯加法落地）。
+  - 固定 Astra review 线 Round 3（run 43，快照 `ad17eec97c87ea99a8de1b2565e9dfe7ad27cb5da54a86a68d2f56357508e396`）：`REQUEST_CHANGES`（Round 2 剩余 2 项全部关闭；新增向量化蓝图 1 P1 + 2 P2 + 1 P3）。
+  - Round 3 后修复（全部 4 项闭合）：
+    - **`P1-R3-01`（切流覆盖率核验与指针提交并发发布窗口）**：在 `design.md §2.6` 明确 V2 发布/回滚/归档按 `Slot 2 (SHARE) → 4 → 6 → 8` 递增单调 `embeddingCoverageRevision`，锁外 `VERIFY_AND_CATCH_UP` 记录 `(embeddingMigrationEpoch, targetProfileKey, embeddingCoverageRevision)`，切流在 `Slot 2 (EXCLUSIVE)` 仅对其执行 CAS（任一变化退回 `VERIFY_AND_CATCH_UP` 禁切流，并补并发发布验收反例），回填写回同时校验租约 + profile + `generationEpoch` CAS；
+    - **`P2-R3-01`（统一 `contentHashVersion` 复用与回表契约）**：保持 8 项 `embeddingProfileKey`，将跨版本复用键、复用索引与回表校验全部统一为包含 `contentHashVersion`（`(merchantId, embeddingProfileKey, contentHashVersion, contentHash)`），明示输入字段/空值/Unicode NFC/排序规范化演进规则，禁跨 `contentHashVersion` 无条件复用；
+    - **`P2-R3-02`（可空向量字段蓝图）**：将参考 Prisma 蓝图字段修正为可空 `embedding Unsupported("vector")?`（V2 实际列可空 `vector(N)`/`halfvec(N)`），保留 `ready` 必有向量与 `readyAt` 的 CHECK，严禁用零向量占位表达 `pending`/`failed`；
+    - **`P3-R3-01`（二次发布预览门禁一致）**：在 `merchant-customer-service-config/spec.md` 补齐修改 FAQ 后须针对新草稿重新通过 3 类预览测试并由店主确认再发布。
+- **Phase 0 验证记录**（基线 `origin/develop@eae61824`，docs-only 11 文件）：
+  - `OPENSPEC_TELEMETRY=0 openspec validate add-paid-customer-service-v1 --strict --no-interactive`（OpenSpec CLI `2.1.0`）：PASS（exit 0，0 warnings）；
+  - `git diff --check`：PASS（exit 0）；
+  - 11 文件范围核对、M1 已完成 `[x]` 任务（`tasks.md §§1–3`）零改动核对、`handoff.md` 历史原文（L1–119）只追加核对、`ai-foundation.md` §3.4（`AI-R03-EX1`）零改动核对、相对链接与旧口径全文一致性扫描：PASS（exit 0）。
+  - *未运行检查及原因*：本 PR 为纯规格/文档同步（零生产代码、依赖、Prisma schema/迁移、CI 或 Docker Compose 变更），未运行两端构建、单元/集成测试或 Playwright E2E。
+- **Phase 0 下一步**：交固定 Astra review 线执行 Round 4 复核至 `APPROVE` 后提交 Phase 0 文档同步 PR 到 `develop`，等 Owner 批准合入后再启动 Phase 1 (M2) 实施；绝不跳步、不自行合并、不动生产。

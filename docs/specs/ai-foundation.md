@@ -3,9 +3,9 @@
 | 字段 | 值 |
 | --- | --- |
 | 文档 ID | SPEC-AI-001 |
-| 版本 | 1.4.0 |
-| 日期 | 2026-12-19 |
-| 状态 | Implementation Ready（全部决策 Frozen；D-AI-01 已裁决，见 §6.3；付费客服自动发言专属例外见 §3.4） |
+| 版本 | 1.4.1 |
+| 日期 | 2026-12-20 |
+| 状态 | Implementation Ready（全部决策 Frozen；D-AI-01 已裁决，见 §6.3；付费客服自动发言专属例外见 §3.4；1.4.1 按代码现实同步 D1–D4 存量偏差） |
 | 产品 | MoNexus |
 | 首个消费方 | SPEC-AI-PRODUCT-001（`docs/specs/ai-product-content-copilot.md`） |
 | 多步消费方 | SPEC-MERCHANT-AGENT-001（`docs/specs/merchant-operations-agent-v1.md`，1.3.0 起；本文只定义共享运行时与元数据，Agent 行为见该 Spec） |
@@ -36,7 +36,7 @@
 
 ### 2.2 非目标（本期明确不做）
 
-Agent / 工具循环、Agent SDK、MCP、Multi-Agent、向量库 / embedding / pgvector、独立 AI 服务（含 Python）、Model Router、多模型负载均衡、fallback chain、动态模型编排、通用审批工作流引擎、AI 写任何业务表。
+Agent / 工具循环、Agent SDK、MCP、Multi-Agent、向量库 / embedding / pgvector（未来若经离线脱敏 `Test-L3` 证实词法召回不足，须另立独立专项 OpenSpec 评审激活，V1 零向量库与零嵌入外呼）、独立 AI 服务（含 Python）、Model Router、多模型负载均衡、fallback chain、动态模型编排、通用审批工作流引擎、AI 写任何业务表。
 
 ## 3. 职责边界与红线（冻结）
 
@@ -145,10 +145,13 @@ export interface LlmStructuredRequest {
   signal: AbortSignal                    // 超时由运行时持有（§9）
 }
 
+export type LlmOutputCompat = 'repeated_json'
+
 export interface LlmStructuredResult {
   output: unknown                        // 未校验，必须经 feature 校验后才可使用
   usage: { inputTokens: number | null; outputTokens: number | null }
   model: string                          // provider 实际返回的模型标识
+  outputCompat?: LlmOutputCompat         // 仅在经 §6.4 有限传输兼容提取时设置
 }
 
 export interface LlmProvider {
@@ -159,8 +162,18 @@ export interface LlmProvider {
 export type LlmErrorCode =
   | 'timeout' | 'rate_limited' | 'unavailable' | 'refused' | 'bad_request' | 'output_unparseable'
 
+export type LlmErrorDetail =
+  | 'body_missing' | 'body_too_large' | 'body_not_json'
+  | 'choices_count' | 'finish_length' | 'finish_other' | 'tool_call' | 'content_not_text' | 'content_blocks'
+  | 'incomplete' | 'not_completed' | 'empty_text' | 'multiple_messages'
+  | 'text_fenced' | 'text_not_json' | 'model_missing'
+
 export class LlmError extends Error {
-  constructor(readonly code: LlmErrorCode, readonly providerStatus?: number) { super(code) }
+  constructor(
+    readonly code: LlmErrorCode,
+    readonly providerStatus?: number,
+    readonly detail?: LlmErrorDetail,
+  ) { super(code) }
 }
 ```
 
@@ -173,7 +186,7 @@ export class LlmError extends Error {
 - **有效推理模式（1.3.0）**：`reasoningMode` 是构造 provider 时传入的线协议设置，不是请求字段。运行时按 feature 选定该次调用的有效模式：商品 Copilot 使用全局 `reasoningMode`；商家经营 Agent 使用 `merchantAgentReasoningMode`。`none` 时三种 adapter 分别发送 `reasoning.effort`/`reasoning_effort` 为 `none` 或 Anthropic `thinking: disabled`；`default` 时一律省略，不追加模型专属参数。provider `name` 含有效模式并写入 `AiGeneration.provider`，元数据记录的是实际生效模式。
 - adapter **禁止**：重试、换模型、换 provider、记录 prompt/output、把 provider 原始错误体放入 `Error.message`（错误消息只能是 `LlmErrorCode`，防止输入回显进日志 / Sentry）。
 - `output_unparseable` 附封闭集合的原因码 `LlmError.detail`（如 `choices_count`、`finish_length`、`tool_call`、`multiple_messages`、`text_fenced`、`text_not_json`），只描述响应结构，不含输出文本或服务商返回的任意字符串；写入运行时告警日志与 eval 报告（1.3.1）。
-- 新增依赖：官方 OpenAI JS SDK（`openai@7.28.0`，精确版本加入 `server/package.json`，见 §6.3）及用于可配置地址连接期 DNS 校验的 `undici@7.29.0`。只有 Responses adapter 文件（`lib/ai/openaiProvider.ts`）可以 import 该 SDK；Chat/Anthropic adapter 使用同一个安全 fetch，不新增 SDK；feature 代码、Projection、校验器只依赖 `LlmProvider` 接口。
+- 新增依赖：官方 OpenAI JS SDK（`openai@7.28.0`，精确版本加入 `server/package.json`，见 §6.3）及用于可配置地址连接期 DNS 校验的 `undici@7.30.2`（`server/package.json` 实际锁定版本，1.4.1 同步对齐）。只有 Responses adapter 文件（`lib/ai/openaiProvider.ts`）可以 import 该 SDK；Chat/Anthropic adapter 使用同一个安全 fetch，不新增 SDK；feature 代码、Projection、校验器只依赖 `LlmProvider` 接口。
 
 ### 6.3 D-AI-01（Frozen，2026-10-06 裁决）
 
@@ -209,7 +222,7 @@ export class LlmError extends Error {
 
 - API 地址是管理员填写的完整基础路径。分别追加 `/responses`、`/chat/completions`、`/messages`，不强行添加 `/v1`、官方域名或模型前缀；UI 明确显示追加的路径。模型 ID 原样发送。切换 UI 协议只把推理参数重置为“服务商默认”，不改写地址、模型或密钥，保存后才生效。
 - Responses 使用原 SDK，`store:false` 始终发送；strict 使用 `text.format.json_schema`，JSON 兼容使用 `text.format.type=json_object`；仅 `reasoningMode=none` 发送 `reasoning.effort=none`。
-- Chat 使用 Bearer 鉴权、`messages[system,user]`、`max_tokens` 或 `max_completion_tokens`（显式选择，只发送一个）、`stream:false`。strict 使用 `response_format={type:json_schema,json_schema:{name,schema,strict:true}}`，兼容模式使用 `response_format={type:json_object}`。仅 none 模式发送 `reasoning_effort=none`，具体支持情况由服务商确认，不按模型名字猜测。
+- Chat 使用 Bearer 鉴权、`messages[system,user]`、`max_tokens` 或 `max_completion_tokens`（显式选择，只发送一个）、`stream:false`。strict 使用 `response_format={type:json_schema,json_schema:{name,schema,strict:true}}`，兼容模式使用 `response_format={type:json_object}`。仅 none 模式发送 `reasoning_effort=none`，具体支持情况由服务商确认，不按模型名字猜测。*（现状核实：当前 `compatibleProvider.ts` 尚未对 `openai_chat` 统一发送 `store: false`，计划于付费客服 Phase 2 (M3) 补齐可控 `store: false` 选项并尊重兼容网关能力，仍遵循下方非 ZDR 保留口径。）*
 - Anthropic 使用 `x-api-key` 与 `anthropic-version:2023-06-01`（协议头，不是模型版本），顶层 system、user messages、max_tokens；strict 使用 `output_config.format={type:json_schema,schema}`，兼容模式不发送 output_config，只靠静态提示约束 JSON。仅 none 模式发送 `thinking.type=disabled`。默认模式的实际推理行为由服务商决定。
 - JSON 兼容模式在固定 system 后追加静态输出 Schema 和 JSON 要求，用户数据仍只在独立 user/input 中；不做响应修复、去围栏或失败重试（唯一例外见 §6.4）。所有模式继续执行原有结构及领域校验。兼容模式不承诺服务商能保证 Schema，格式错误可能增多。
 - Chat 仅接受一个 `finish_reason=stop` 的无工具结果；拒答/content_filter 拒绝。Anthropic 仅接受 `stop_reason=end_turn`，仅读取 text，忽略 thinking/redacted_thinking；工具内容、拒答、截断或无法解析的结果拒绝。usage 只允许可入库的非负整数。
@@ -234,6 +247,7 @@ export class LlmError extends Error {
 - **`store: false` 不等于 Zero Data Retention（ZDR）。** 标准 API 仍会生成 abuse-monitoring 日志（OpenAI 文档：默认最长保留 30 天，法律要求或防护需要时可能更长）。
 - V1 接受 OpenAI 标准 API 的数据处理边界；ZDR / Modified Abuse Monitoring 需 OpenAI 事先审批，**不是**试点上线的硬阻塞条件。
 - 任何文档、UI、对外说明都不得把当前模式描述为「零保留」。若未来业务要求严格零保留，再申请并启用符合条件的 ZDR，并修订本节。
+- **未来 Embedding / 向量检索外呼独立审查边界（1.4.1 补充）**：V1 不引入任何嵌入模型调用；若未来另立独立 V2 Spec 启用第三方或自托管 Embedding Provider，不得仅凭供应商品牌推定数据不出境，必须独立核验实际接入地域、推理部署范围、数据处理协议与隐私披露覆盖范围（现有 `AI-R03-EX1` 不自动授权新增第三方嵌入数据处理），且买家查询向量化须独立执行 `aiDisclosureVersion`、`outboundGate` 敏感扫描、独立预算、`AI_OUTBOUND_HARD_DISABLED` 与零原始查询向量持久化约束。
 
 **上线检查（非实施阻塞）**
 
@@ -315,10 +329,11 @@ export class LlmError extends Error {
 // SPEC-AI-001 §10 — AI 调用元数据。禁止增加任何存放 prompt / input / output 原文的列。
 model AiGeneration {
   id                 Int       @id @default(autoincrement())
-  feature            String    // CHECK: 'product_content_copilot' | 'merchant_operations_agent'
+  feature            String    // CHECK: 'product_content_copilot' | 'merchant_operations_agent' | 'customer_service_draft' | 'customer_service_preview' | 'customer_service_reply'（后三项已于 M1 入 schema，运行时写入计划于 Phase 1 (M2) / Phase 2 (M3) 接入）
   actorUserId        Int?
-  actorRole          String    // CHECK: 'merchant' | 'admin'
-  targetType         String    // CHECK: 'product' | 'product_draft' | 'merchant_agent'（仅且必须用于 Agent）
+  merchantId         Int?      // M1 已入 schema：按店归属客服上游尝试预算与起草/预览配额（写入计划于 M2/M3）
+  actorRole          String    // CHECK: 'merchant' | 'admin' | 'system'（'system' 已于 M1 入 schema，供后台客服自动回复使用）
+  targetType         String    // CHECK: 'product' | 'product_draft' | 'merchant_agent' | 'cs_config' | 'cs_pre_sales' | 'cs_after_sales'（后三项已于 M1 入 schema）
   targetId           Int
   provider           String
   model              String
@@ -339,10 +354,12 @@ model AiGeneration {
   createdAt          DateTime  @default(now()) @db.Timestamptz(3)
   completedAt        DateTime? @db.Timestamptz(3)
 
-  actor User? @relation("AiGenerationActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  actor    User?     @relation("AiGenerationActor", fields: [actorUserId], references: [id], onDelete: SetNull)
+  merchant Merchant? @relation(fields: [merchantId], references: [id], onDelete: SetNull)
 
   @@index([actorUserId, feature, createdAt])
   @@index([feature, createdAt])
+  @@index([merchantId, feature, createdAt])
 }
 ```
 
@@ -408,6 +425,10 @@ runAiGeneration<T>(args: {
 - 语义：每个 actor 每个上海自然日的调用次数上限；`0` = 该角色不可调用（编辑器不显示入口）。
 - **代码默认值为 `0`**（保守默认，同仓库其他开关惯例）。范围上限 `0..1000` 只是防误配置的安全边界，不是业务默认。
 - 试点实际数值由运营依据模型单价、单次 token 用量、试点人数、实际调用频率确定，通过后台配置写入，**不写入本 Spec**。
+- **付费客服专属计量规则（1.4.1 补充，计划于 Phase 1 (M2b) / Phase 2 (M3b) 落地；现有 Copilot 与商家经营 Agent 保持上述按 `actorUserId` 计量不变）**：
+  1. 免费起草（`customer_service_draft`）与免费预览（`customer_service_preview`）各自作为独立 feature，经计划新增的 `lib/ai/csQuota.ts` 采用**平台级 → 单店级（`merchantId`）**双层咨询锁配额预留（获锁后单次 `clock_timestamp()` 计算上海日界，含遗留 `pending` 行，与 `actorUserId` 维度解耦）。
+  2. 后台客服自动回复（`customer_service_reply`）经计划新增的 `runSystemAiTask`（`actorRole='system'`）采用**平台级 → 单店级（`merchantId`）**上游尝试预算外呼许可短事务（`Slot -1 → [1]..8`，获锁后单次 `clock_timestamp()` 统计含遗留 `pending` 行并显式写入 `AiGeneration.createdAt = dbNow`），与服务期付费有效回复权益额度严格分离。
+  3. 客服上游熔断状态由共享基础设施层 `lib/ai/csCircuitBreaker.ts`（计划于 Phase 1 (M2b) 落地，读写 M1 既有 `CustomerServiceAiCircuitState`，严禁反向导入业务模块）统一提供。
 
 ## 12. Prompt 与校验器版本化
 
@@ -417,14 +438,16 @@ runAiGeneration<T>(args: {
 - bump 的 PR 必须附 eval 报告（§13 L3），并在 Spec 修订记录中登记。
 - prompt 与 Schema 源码位于 feature 目录下，代码评审同普通代码；不得从数据库或远程加载 prompt。
 
-## 13. Eval 分层
+## 13. Eval 分层（术语映射：`Test-L1 / Test-L2 / Test-L2.5 / Test-L3`）
+
+> 跨文档存在工具权限等级（`Tool-L0..Tool-L3`）与 Prompt 分层（`Prompt-L0..Prompt-L4`）时，下表四层评测统一可记作 `Test-L1`、`Test-L2`、`Test-L2.5`、`Test-L3`，与原 `L1/L2/L2.5/L3` 等价。
 
 | 层 | 内容 | 是否调用真实 LLM | 是否进 CI |
 | --- | --- | --- | --- |
-| L1 单元 | Projection（§4.2 五项）、校验器、归一化器、错误映射 | 否 | 是 |
-| L2 集成 | 路由权限、flag、配额与日界、并发 in-flight、元数据行内容、超时 / 错误映射；provider 用测试替身 | 否 | 是 |
-| L2.5 录制回放 | 把经人工评审的真实模型输出存为 fixtures，回放给校验器，防校验器回归 | 否 | 是 |
-| L3 模型 eval | `server/src/scripts/` 下 eval 脚本，对脱敏 fixtures 调用真实 provider，输出指标报告 | 是 | **否**（手动；prompt/model/validator bump 时必跑） |
+| L1（`Test-L1`）单元 | Projection（§4.2 五项）、校验器、归一化器、错误映射 | 否 | 是 |
+| L2（`Test-L2`）集成 | 路由权限、flag、配额与日界、并发 in-flight、元数据行内容、超时 / 错误映射；provider 用测试替身 | 否 | 是 |
+| L2.5（`Test-L2.5`）录制回放 | 把经人工评审的真实模型输出存为 fixtures，回放给校验器，防校验器回归 | 否 | 是 |
+| L3（`Test-L3`）模型 eval | `server/src/scripts/` 下 eval 脚本，对脱敏 fixtures 调用真实 provider，输出指标报告 | 是 | **否**（手动；prompt/model/validator bump 时必跑） |
 
 L3 指标至少包含：结构校验通过率、各类 issue 触发率、单元拒绝率、对抗样本拦截率（注入、诱导编造事实、诱导高风险承诺）、p50/p95 延迟、平均 tokens。对抗样本的「编造事实被放行」容忍度为 **0**。L3 未达硬门槛时按 §6.3 停止上线并重新做模型决策，不做运行时切换。
 
@@ -434,45 +457,48 @@ L3 指标至少包含：结构校验通过率、各类 issue 触发率、单元�
 
 - 日志：只记录 `generationId`、feature、status、errorCode、latencyMs、tokens。`requestLogger` 当前不记录 body（已核查），保持；AI 端点不得新增 body 日志。
 - Sentry：`captureException` 当前只附 method/path/userId（`lib/errorReporter.ts`），保持；`LlmError.message` 只能是错误码（§6.2）。
-- 指标（`lib/metrics.ts` registry，前缀 `monexus_`）：
+- 指标（`lib/metrics.ts` registry，前缀 `monexus_`，定义于 `server/src/lib/ai/metrics.ts`）：
   - `monexus_ai_generation_total{feature,status,error_code}`
   - `monexus_ai_generation_duration_seconds{feature}`（Histogram）
   - `monexus_ai_tokens_total{feature,direction}`（direction = input|output）
   - `monexus_ai_validation_rejections_total{feature,kind}`
+  - `monexus_ai_output_compat_total{feature,kind}`（§6.4 有限传输兼容命中计数，如 `kind="repeated_json"`，已实现）
   - 标签只用上述有限枚举，禁止把 productId、userId、模型输出放进标签。
 
 ## 15. Feature Flags 与后台统一配置（1.1.0）
 
-### 15.1 首次接管前的部署配置
+### 15.1 首次接管前的部署配置与进程级硬熔断（1.4.1 按代码现实同步 D1）
 
-| Env | 类型 / 默认 | 约束 |
+| Env | 类型 / 默认 | 约束与实际行为 |
 | --- | --- | --- |
-| `AI_ENABLED` | boolean / `false` | 后台首次保存前的全局开关初值 |
-| `AI_PRODUCT_COPILOT_ENABLED` | boolean / `false` | 为 `true` 时启动校验要求 `AI_ENABLED=true`；`AI_ENABLED=true` 时要求 `OPENAI_API_KEY` 非空；不满足则 `process.exit(1)`（同 `NOTIFICATION_EMAIL_ENABLED` 惯例，`config/index.ts:668`） |
-| `OPENAI_API_KEY` | string / 无 | 首次后台接管前的 Key；环境 `AI_ENABLED=true` 时必填。后台接管后不再作为运行时回退，Key 始终显式传给 SDK；不得出现在日志 / 错误 / 文档 |
+| `AI_ENABLED` | boolean / `false` | 仅在数据库中尚无 `AiRuntimeConfig(id=1)` 单例行时作为全局开关初值；数据库已有行时以数据库为准，过时 env 不会阻断服务启动 |
+| `AI_PRODUCT_COPILOT_ENABLED` | boolean / `false` | 仅在数据库无单例行时作为商品 Copilot 开关初值；不做启动期 `process.exit(1)` 强中止，最终是否可用由运行时配置解析与 `aiProductCopilotEnabled` 统一裁决 |
+| `OPENAI_API_KEY` | string / 无 | 仅在首次后台接管（尚无 DB 单例行）前作为初始 Key；**不做启动期 `process.exit(1)` 校验**（`server/src/config/index.ts:958-960`）。无 DB 行且 `AI_ENABLED=true` 但缺 Key 时，运行时由 `runtimeConfig.ts:10` 置 `credentialError=true` 仅 fail-close 禁用 AI，整站交易与人工服务照常启动；后台接管后不再回退到环境变量，Key 始终显式传给 SDK，不得出现在日志 / 错误 / 文档 |
 | `AI_TIMEOUT_MS` | int / `40000` | `5000..50000` |
 | `AI_CREDENTIALS_ENC_KEY` | 64 位 hex / 无 | 独立 32 字节 AES-256-GCM 主密钥；后台保存 API Key 必需；只放服务器环境，开发与生产均不从 JWT 派生 |
+| `AI_OUTBOUND_HARD_DISABLED` *(计划于付费客服 Phase 1 (M2a) 落地)* | boolean / `false` | 高于数据库 `AiRuntimeConfig` 优先级的进程级硬熔断开关（不依赖后台可达）：置 `true` 时短路阻断 `getLlmProvider`、`runAiTask`、`runSystemAiTask`、客服 AI Worker 外呼以及付费客服新建购买/续费/试用交付资格校验（`503 CS_AI_HARD_DISABLED`，已成功交易的授权幂等重放、只读对账、退款/补偿与人工通道照常）。上线前须经 Owner 批准在生产 Compose 中为 `server`（API）与 `server-worker`（Worker）双角色显式映射并在启动日志/只读健康检查回报布尔态 |
 
-- 全部加入 `config/index.ts` 与 `.env.example`（`.env.example` 中 `OPENAI_API_KEY` 留空）。
+- 实际运行时凭据解析（`server/src/lib/ai/runtimeConfig.ts:8-39`）覆盖四类情形：① 无 DB 行且 env 开启 AI 但缺 Key → `credentialError=true`，AI 不可用，服务继续启动；② 有 DB 行但未配置 `apiKeyCiphertext` → 不回退 env，`credentialError=false` 但 `apiKey=null`，仍因缺少 Key 禁用 AI；③ 有 DB 行但 Key 解密失败 → `credentialError=true`，AI 不可用；④ 有 DB 行且 env 过时 → 整组以 DB 配置为准。
+- 全部已实现变量加入 `config/index.ts` 与 `.env.example`（`.env.example` 中 `OPENAI_API_KEY` 留空；`AI_OUTBOUND_HARD_DISABLED` 随 Phase 1 (M2a) 代码同步加入 `config/index.ts` 与 `.env.example`）。
 - 不设 `AI_PROVIDER` / `AI_MODEL` env：协议、服务地址与模型名在后台配置。
 - 未来 Shopping Agent、Risk Copilot 等在各自 Spec 中新增独立 flag，不提前创建。商家经营 Agent 的开关不设 env，只在后台单例配置中（§15.2）。
 
-### 15.2 管理后台接管
+### 15.2 管理后台接管（1.4.1 按代码现实同步 D2）
 
-- 入口：系统配置 → AI 辅助，包含接口协议、输出模式、推理模式、API 地址、模型名称、Key、全局开关、商品说明 Copilot 开关、连接测试及现有两项角色配额。
-- 新增单例 `AiRuntimeConfig`（id=1）：version、protocol、outputMode、reasoningMode、chatTokenParameter、baseUrl、model、双开关、apiKeyCiphertext、apiKeyLast4、updatedBy、updatedAt。API Key 不存入数值型 `SystemConfig`；配额继续沿用原表和接口。
+- 入口：系统配置 → AI 辅助，包含接口协议、输出模式、推理模式、API 地址、模型名称、Key、全局开关、商品说明 Copilot 开关、商家经营 Agent 开关/推理模式/开放范围（`merchantAgentAudience`）、连接测试及现有角色配额（客服 AI 运行时开关的管理后台写入口计划于 Phase 1 (M2) / Phase 2 (M3) 接入）。
+- 单例 `AiRuntimeConfig`（id=1）：`version`、`protocol`、`outputMode`、`reasoningMode`、`chatTokenParameter`、`baseUrl`、`model`、`enabled`、`productCopilotEnabled`、`merchantAgentEnabled`、`merchantAgentReasoningMode`、`merchantAgentAudience`（`'pilot' | 'all'`，配 `Merchant.agentPilot`，已实现并接入 `runtimeConfig.ts` 与 `admin/aiSettings.ts`）、`customerServiceAiEnabled` / `customerServiceAiReasoningMode` / `customerServiceAiAudience`（配 `Merchant.customerServiceAiPilot`；**已入 `schema.prisma`，M1 已用于 `preSales/core.ts` 与 `support/core.ts` 的部分入队判断，完整运行时消费、reasoning mode 与管理后台写入计划于 Phase 1 (M2) / Phase 2 (M3) 落地**）、`apiKeyCiphertext`、`apiKeyLast4`、`updatedBy`、`updatedAt`。API Key 不存入数值型 `SystemConfig`；配额继续沿用原表和接口。
 - 无单例行时才读取旧环境配置。后台首次保存会接管服务地址、模型、双开关及密钥（未填写新 Key 则将现有环境 Key 加密导入）。单例存在后**整组以数据库为准**；清除 Key 不回退到环境变量，避免凭据复活。
 - 加密：AES-256-GCM，随机 12 字节 nonce、16 字节认证标签，AAD `monexus:ai-api-key:v1`，密文格式 `v1:iv:tag:ciphertext`。主密钥丢失或变更将导致旧 Key 无法解密；应恢复原主密钥或重新录入 Key，不自动使用明文或 JWT 兜底。
-- API 只返回配置版本、双开关、来源、是否配置、尾四位、解密状态、加密就绪状态、服务地址和模型。响应 `Cache-Control: no-store`；前端密钥只保留在表单内存，提交完成（包括失败）后清空，不写浏览器持久存储。
+- API 只返回脱敏配置与状态（含版本、来源、全局/Copilot/经营 Agent 开关、`merchantAgentReasoningMode`、`merchantAgentAudience`、只读 `merchantWorkbenchEnabled`、是否配置、尾四位、解密状态、加密就绪状态、协议/输出/推理/Token 参数、服务地址和模型）。响应 `Cache-Control: no-store`；前端密钥只保留在表单内存，提交完成（包括失败）后清空，不写浏览器持久存储。
 - Key 请求语义：省略=保留，字符串=更换，null=清除并同时关闭全部 AI 开关。开启 AI 必须有可解密 Key，开启 Copilot 或经营 Agent 必须先开启 AI。
-- 1.3.0 单例新增 `merchantAgentEnabled`（默认 false）与 `merchantAgentReasoningMode`（默认 `default`，只作用于 Agent，不改变全局 `reasoningMode`）。PUT 中两字段可省略（省略=保留；关闭 AI 总开关且未显式提交时 Agent 一并关闭），数据库约束保证 Agent 开启时 AI 总开关开启。Agent 有效条件：AI 总开关、Agent 开关、可解密 Key，以及部署环境 `MERCHANT_WORKBENCH_ENABLED`（Agent 复用工作台数据能力）。GET 只读返回该环境开关状态；它需重启后端才生效，而本页开关保存后即对新请求生效，后台须分别说明。
+- 1.3.0 单例新增 `merchantAgentEnabled`（默认 false）、`merchantAgentReasoningMode`（默认 `default`，只作用于 Agent，不改变全局 `reasoningMode`），以及现已合入的 `merchantAgentAudience`（`'pilot' | 'all'`，默认 `'pilot'`，配 `Merchant.agentPilot`）。PUT 中三字段均可省略（省略=保留原值；关闭 AI 总开关且未显式提交时 Agent 一并关闭），数据库约束保证 Agent 开启时 AI 总开关开启。须区分两层有效条件：① **平台级功能开启**：AI 总开关、Agent 开关、可解密 Key 及部署环境 `MERCHANT_WORKBENCH_ENABLED`（`runtimeConfig.ts` `aiMerchantAgentEnabled`；GET 只读返回该环境开关，需重启后端才生效，而本页开关保存后即对新请求生效，后台须分别说明）；② **单店实际可用**（`merchant/agent/service.ts` 强制执行）：在满足平台级功能开启的基础上，还须 `merchantAgentAudience === 'all'` 或该店铺 `Merchant.agentPilot === true`（未入试点且 `audience='pilot'` 时按禁用处理返回不可用/404）。
 - 保存使用 `expectedVersion` + 单例事务锁（类 20261008、键 1）；并发首次保存也串行。版本冲突返回 409，不能静默覆盖。密文更新与安全审计在同一事务提交。
 - 每个新调用从数据库读配置，SDK 不缓存旧 Key；保存后无需重启。已发出的调用使用开始时的配置快照完成。解密失败只关闭 AI 能力，人工编辑路径仍可用。
 
 | 接口（均要求 active admin + 当前 MFA 会话） | 行为 |
 | --- | --- |
-| `GET /api/admin/ai/config` | 脱敏配置与状态 |
-| `PUT /api/admin/ai/config` | `{expectedVersion, enabled, productCopilotEnabled, merchantAgentEnabled?, merchantAgentReasoningMode?, baseUrl?, model?, protocol?, outputMode?, reasoningMode?, chatTokenParameter?, apiKey?}`；保存后立即生效 |
+| `GET /api/admin/ai/config` | 返回脱敏配置与状态（含 `merchantAgentEnabled`、`merchantAgentReasoningMode`、`merchantAgentAudience` 与只读 `merchantWorkbenchEnabled`） |
+| `PUT /api/admin/ai/config` | `{expectedVersion, enabled, productCopilotEnabled, merchantAgentEnabled?, merchantAgentReasoningMode?, merchantAgentAudience?, baseUrl?, model?, protocol?, outputMode?, reasoningMode?, chatTokenParameter?, apiKey?}`；保存后立即生效 |
 | `POST /api/admin/ai/test` | `{expectedVersion}`；只测试已保存配置，版本变化返回 409 |
 
 OpenAI 两种协议的连接测试使用官方 SDK `GET {baseUrl}/models`（[OpenAI 官方文档](https://developers.openai.com/api/reference/resources/models/methods/list)，2026-10-07 核对），核对列表中是否存在配置的 model ID。Anthropic 协议查询单模型信息（§6.3）。地址、模型与生成使用同一配置快照。不传商品或用户内容、不触发 Responses 生成、不写 AiGeneration、不扣角色配额。
@@ -497,7 +523,7 @@ L3 eval 可直接使用后台保存的 Key，允许开关关闭时运行，以�
 5. **事实只来自工具结果**：价格、库存、可售状态等 V 级数据由服务端按工具返回的 ID 渲染（例如商品卡片），模型文字不承载这些数值；模型引用的 ID 必须属于本轮工具结果集合，否则丢弃。
 6. **来源区分**：工具不得把 Sponsored 结果混入 Organic / Related 结果；若未来允许出现推广，必须独立 slot 并强制显示「推广」。
 7. **审计**：每次工具调用只记元数据（工具名、耗时、结果条数），不记参数原文与结果原文。
-8. **单 Agent**：不引入 Multi-Agent；不引入 Agent SDK，除非出现长任务 / 断点续跑的真实需求并另立 Spec。
+8. **单 Agent 与演进预埋边界（1.4.1 补充）**：不引入 Multi-Agent；不引入 Agent SDK，除非出现长任务 / 断点续跑 / 跨请求确认挂起的真实需求并经隔离 PoC 与独立专项 Spec 批准。计划于 Phase 2 (M3a) 在 `server/src/lib/ai/agent/` 落地的纯基础设施 TS 契约端口（`CheckpointSafe<T>`、判别联合 `AgentToolRegistry` 永禁注册 `Tool-L3`、`AgentConfirmationGate` 仅作意图绑定与防重放严守 `AI-R04`、`AgentToolCallAuditPort` 零明文审计与 `AgentOrchestrator`）以及知识库向量化参考蓝图**均不授予任何新的写入、第三方嵌入数据处理或内容留存例外**——`AI-R03`、`AI-R04`、`AI-R20` 全程零放宽，未来 V2 任何新写提案能力、检查点/摘要正文留存例外、物理表或 `EmbeddingProvider` 启用均须另立专项 OpenSpec 审批；V2 引入图编排框架时，`server/src/lib/ai/` 退为统一的模型调用、预算、熔断与出站安全底座。
 
 ## 17. 验收标准
 
@@ -526,6 +552,7 @@ L3 eval 可直接使用后台保存的 Key，允许开关关闭时运行，以�
 | 1.3.1 | 2026-10-13 | §11.1 交付前检查取消与总时限（含成功写入跨过时限），越过即记失败且不返回结果，指标只按最终结果记录；validator bump：`product-content-validator@2`、`product-draft-validator@3`、`merchant-agent-validator@4`（H7 币种覆盖与 Agent 证据/撤权规则），须各自重跑 L3。`output_unparseable` 附封闭集合的原因码（如 `choices_count` / `finish_length` / `multiple_messages` / `text_not_json`），只描述结构、不含输出文本，用于日志与 eval 定位兼容性问题。 |
 | 1.3.2 | 2026-10-13 | 新增 §6.4 有限传输兼容：仅接受「完整开头对象 + 逐字相同结尾对象」的重复输出，丢弃中间文本，单独计数并在 eval 报告标明；属明确放宽，不代表网关严格执行结构化输出。须以最终代码重跑三套 L3。 |
 | 1.4.0 | 2026-12-19 | 依据 Owner 批准新增 §3.4（`AI-R03-EX1`）付费客服自动回复专属受限例外：明确店主预发布知识授权、模型无工具纯候选、确定性服务五重门禁核验后仅写客服公开消息、以及仅已正式发布公开消息正文可作为业务对话留存的最小边界；AI-R01 交易/资金/订单/权限/结案红线、S 级与附件隔离及 AI-R05 降级规则零放宽。 |
+| 1.4.1 | 2026-12-20 | 依据 Owner 批准（C3）按仓库真实代码同步 4 项存量偏差（D1–D4）：① D1 同步 §15.1 缺 Key 不做 `process.exit(1)` 而由 `runtimeConfig.ts` 运行时 fail-close 的真实行为，并登记计划于 Phase 1 (M2a) 落地的进程级硬熔断 `AI_OUTBOUND_HARD_DISABLED`；② D2 同步 §15.2 已实现的 `merchantAgentAudience`/`Merchant.agentPilot`（含 GET/PUT 与两层可用条件）及 M1 已入 schema 且部分用于入队判断的 `customerServiceAi*`/`Merchant.customerServiceAiPilot`；③ D3 将 §6.2 `undici` 版本对齐 `server/package.json` 的 `7.30.2`；④ D4 同步 §6.1 `LlmOutputCompat`/`LlmErrorDetail` 接口、§10.1 `AiGeneration` M1 扩展列、§11.2 客服专属平台→单店配额计划、§13 `Test-L1..L3` 术语映射、§14 已实现的 `monexus_ai_output_compat_total` 指标与 §2.2/§6.3/§16 预埋端口及未来 Embedding 独立评审红线声明。§3.4 `AI-R03-EX1`、`AI-R03` 与 `AI-R20` 保持零放宽。 |
 
 ### 1.2.0 接口资料（2026-10-07 核对）
 

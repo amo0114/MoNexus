@@ -20,11 +20,19 @@
 
 ### Requirement: 生产开放开关与交付资格前置校验
 
-试用领取与付费购买接口 MUST 依次获取平台配置共享锁（`20261008`）与店主账号治理共享锁（`20260727`），获锁后重读店主封禁态、三态开放开关（`csTrialMode`、`csPaidPurchaseMode`、`csPreSalesMode`，于 `SystemConfig` 以整数 `0=off | 1=pilot | 2=all` 存储、缺/非法按 `off` 处理，通用 `PUT /api/admin/config/:key` 及通用更新服务拒写）及店铺交付资格：须未封禁且模式与 AI 交付条件满足才可下单，否则返 `403`/`409` 拒扣；紧急关 AI 时同锁降级受影响销售。
+试用领取与付费购买/续费接口 MUST 依次获取平台配置共享锁（`20261008`）与店主账号治理共享锁（`20260727`），获锁后重读店主封禁态、三态开放开关（`csTrialMode`、`csPaidPurchaseMode`、`csPreSalesMode`，于 `SystemConfig` 以整数 `0=off | 1=pilot | 2=all` 存储、缺/非法按 `off` 处理，通用 `PUT /api/admin/config/:key` 及通用更新服务拒写）及店铺交付资格：须未封禁且模式与 AI 交付条件满足才可下单，否则返 `403`/`409` 拒扣；正常事故止血须首选在 `Slot 2` 排他锁内原子关 AI 并同步降级受影响销售。
 
 #### Scenario: 正式付费开关未覆盖非白名单店铺或 AI 不可交付时拒购
 - **WHEN** `csPaidPurchaseMode=pilot` 或 `customerServiceAiAudience=pilot` 时，非试点店铺调用付费购买接口
 - **THEN** 服务端返回 `409` 拒绝下单，零扣款、零购买单。
+
+### Requirement: 进程级硬熔断停售协同与先重放后熔断顺序（S2）
+
+购买、续费与试用接口 MUST 遵守严格校验顺序：① 核验当前身份与资源访问资格（`active` 未封禁店主）；② 匹配既有 `(merchantId, idempotencyKey)` 幂等记录，允许授权范围内重放**已成功**交易（绝不把已提交交易重放误变为 `503` 未知状态）；③ 对**首次新建购买、续费或试用**优先检查高于 DB 优先级的 `AI_OUTBOUND_HARD_DISABLED`（同步覆盖 `getLlmProvider`、`runAiTask`、`runSystemAiTask`、客服 Worker 与本交付入口 5 处），为 `true` 时在 `wallet.spendInTx` 前返 `503 CS_AI_HARD_DISABLED` 零扣款（只读对账、退款/补偿与人工会话照常）；④ 校验三态交付资格、价格与版本；⑤ 执行扣款与权益创建。仅改 env 应急须先全量滚动排空旧 API 副本再停 Worker（恢复反向），生产 Compose 双角色映射为上线前置项。
+
+#### Scenario: 进程级硬熔断开启时新建购买拒扣且已成功购买原键重放保持幂等
+- **WHEN** 数据库中 `customerServiceAiEnabled=true` 且 `csPaidPurchaseMode='all'`，但运行环境设置 `AI_OUTBOUND_HARD_DISABLED=true`；① 店主发起全新付费购买或试用领取；② 另一已于熔断前提交成功的购买单在店铺仍 `active` 时由店主以原 `Idempotency-Key` 与原参重放
+- **THEN** ① 全新购买与试用请求在扣款前返 `503 CS_AI_HARD_DISABLED`，`wallet.spendInTx` 调用次数为 0、零新购买单与权益；② 已成功购买单在通过当前身份与资源访问校验后正常重放原已提交结果，不变为未知状态也不二次扣款。
 
 ### Requirement: 商家通用积分主动购买与独立购买单
 
