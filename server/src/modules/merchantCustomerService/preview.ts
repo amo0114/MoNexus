@@ -322,6 +322,18 @@ export async function runMerchantCsPreviewSuite(
       if (!freshConfig || freshConfig.draftHash !== draftHash) {
         throw conflict('草稿在等待预览许可期间已被修改，请刷新后重试')
       }
+      // P1-R2-03: Reject BEFORE reserving quota / creating AiGeneration if AI runtime config
+      // (version, model name, protocol, or wire mode) drifted after pre-lock context sizing!
+      if (
+        lockedRuntime.version !== runtime.version
+        || lockedRuntime.model !== runtime.model
+        || lockedRuntime.protocol !== runtime.protocol
+        || lockedRuntime.outputMode !== runtime.outputMode
+        || lockedRuntime.customerServiceAiReasoningMode !== runtime.customerServiceAiReasoningMode
+        || lockedRuntime.chatTokenParameter !== runtime.chatTokenParameter
+      ) {
+        throw conflict('AI 运行时配置在等待预览许可期间已变更，请重新执行预览测试')
+      }
     },
     reverifyBeforeCall: async (lockedRuntimeVersion) => {
       const [freshRuntime, freshMerchant, freshBanned, freshConfig] = await Promise.all([
@@ -342,6 +354,11 @@ export async function runMerchantCsPreviewSuite(
         || !freshRuntime.apiKey
         || freshRuntime.credentialError
         || freshRuntime.version !== lockedRuntimeVersion
+        || freshRuntime.model !== runtime.model
+        || freshRuntime.protocol !== runtime.protocol
+        || freshRuntime.outputMode !== runtime.outputMode
+        || freshRuntime.customerServiceAiReasoningMode !== runtime.customerServiceAiReasoningMode
+        || freshRuntime.chatTokenParameter !== runtime.chatTokenParameter
         || !freshMerchant
         || freshMerchant.userId !== ownerUserId
         || freshBanned

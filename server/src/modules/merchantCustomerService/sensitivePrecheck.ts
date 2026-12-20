@@ -22,9 +22,10 @@ const SENSITIVE_REASON_LABELS: Record<string, string> = {
 const VARIANT_REASON_LABELS: Record<string, string> = {
   variant_unapproved_promise: '问法变体包含标准答复未覆盖的保证或退款/改单承诺',
   variant_unapproved_number: '问法变体包含标准答复或断言未覆盖的新数值承诺',
-  variant_unapproved_region: '问法变体包含原问题与标准答复未覆盖的地区或适用范围声明',
+  variant_unapproved_region: '问法变体包含标准答复未授权的地区或适用范围声明',
   variant_polarity_conflict: '问法变体以陈述方式反转了标准答复的肯定/否定结论',
   variant_subject_value_mismatch: '问法变体与标准答复的主体-数值配对不一致',
+  variant_unapproved_claim: '问法变体包含标准答复未批准的陈述性结论或附加承诺',
 }
 
 function assertFieldSafe(

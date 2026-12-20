@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  buildDeterministicApprovedFallback,
   CS_VALIDATION_REASON_CODES,
   pruneFaqsToContextBudget,
   scanCsTextSafety,
@@ -301,7 +302,8 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
       }),
     ).toEqual({ ok: false, reason: 'numeric_mismatch' })
 
-    // P2-R2-06: raw citedKnowledgeItemIds length > 10 MUST fail BEFORE deduplication!
+    // P2-R2-06: raw citedKnowledgeItemIds length > 10 AND raw item length > 80 (including whitespace padding!)
+    // MUST fail BEFORE trimming & deduplication!
     expect(
       validateCsModelOutput({
         raw: {
@@ -313,6 +315,185 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         retainedFaqs: SAMPLE_FAQS,
       }),
     ).toEqual({ ok: false, reason: 'invalid_cited_ids' })
+
+    const id80 = 'a'.repeat(80)
+    const id81 = 'a'.repeat(81)
+    const longIdFaqs: CsPromptFaqItem[] = [
+      {
+        refId: 'a',
+        itemKey: 'a',
+        productId: null,
+        question: '发货多久',
+        approvedAnswer: '发货 3 天。',
+        assertions: [],
+      },
+      {
+        refId: id80,
+        itemKey: id80,
+        productId: null,
+        question: '发货多久',
+        approvedAnswer: '发货 3 天。',
+        assertions: [],
+      },
+    ]
+    // Exact raw length 80 passes; raw length 81 fails; whitespace-padded `' '.repeat(81) + 'a'` and `' '.repeat(80) + 'a'` fail!
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货 3 天。', citedKnowledgeItemIds: [id80], handoffReason: null },
+        retainedFaqs: longIdFaqs,
+      }).ok,
+    ).toBe(true)
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货 3 天。', citedKnowledgeItemIds: [id81], handoffReason: null },
+        retainedFaqs: longIdFaqs,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_cited_ids' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货 3 天。', citedKnowledgeItemIds: [' '.repeat(81) + 'a'], handoffReason: null },
+        retainedFaqs: longIdFaqs,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_cited_ids' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货 3 天。', citedKnowledgeItemIds: [' '.repeat(80) + 'a'], handoffReason: null },
+        retainedFaqs: longIdFaqs,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_cited_ids' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货 3 天。', citedKnowledgeItemIds: [' '.repeat(79) + 'a'], handoffReason: null },
+        retainedFaqs: longIdFaqs,
+      }),
+    ).toMatchObject({ ok: true, value: { citedKnowledgeItemIds: ['a'] } })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货 3 天。', citedKnowledgeItemIds: ['   '], handoffReason: null },
+        retainedFaqs: longIdFaqs,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_cited_ids' })
+
+    // P1-R2-01 (Option A — ALL 4 Astra Round 3 counterexamples + restrictive weakening + dual-polarity + double negation):
+    // 1. Shared noun token `周期` MUST NOT mask subject-number swap!
+    const sharedNounFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-cycle',
+        itemKey: 'faq-cycle',
+        productId: null,
+        question: '发货和售后周期多久',
+        approvedAnswer: '发货周期 3 天，售后周期 10 天。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货周期 10 天，售后周期 3 天。', citedKnowledgeItemIds: ['faq-cycle'], handoffReason: null },
+        retainedFaqs: sharedNounFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'subject_value_mismatch' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货周期 3 天，售后周期 10 天。', citedKnowledgeItemIds: ['faq-cycle'], handoffReason: null },
+        retainedFaqs: sharedNounFaq,
+      }).ok,
+    ).toBe(true)
+
+    // 2. Subject-before-negation `海外不可用。` -> `海外可用。` MUST FAIL!
+    const subjNegFaq1: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-overseas-1',
+        itemKey: 'faq-overseas-1',
+        productId: null,
+        question: '海外可以用吗',
+        approvedAnswer: '海外不可用。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '海外可用。', citedKnowledgeItemIds: ['faq-overseas-1'], handoffReason: null },
+        retainedFaqs: subjNegFaq1,
+      }),
+    ).toEqual({ ok: false, reason: 'polarity_mismatch_unsupported_affirmed' })
+
+    // 3. `仅限中国大陆，海外不支持。` -> `海外也支持。` MUST FAIL (while faithful paraphrase passes)!
+    const subjNegFaq2: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-overseas-2',
+        itemKey: 'faq-overseas-2',
+        productId: null,
+        question: '适用地区',
+        approvedAnswer: '仅限中国大陆，海外不支持。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '海外也支持。', citedKnowledgeItemIds: ['faq-overseas-2'], handoffReason: null },
+        retainedFaqs: subjNegFaq2,
+      }),
+    ).toEqual({ ok: false, reason: 'polarity_mismatch_unsupported_affirmed' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '不限中国大陆。', citedKnowledgeItemIds: ['faq-overseas-2'], handoffReason: null },
+        retainedFaqs: subjNegFaq2,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '不限海外。', citedKnowledgeItemIds: ['faq-overseas-2'], handoffReason: null },
+        retainedFaqs: subjNegFaq2,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '中国大陆不可用。', citedKnowledgeItemIds: ['faq-overseas-2'], handoffReason: null },
+        retainedFaqs: subjNegFaq2,
+      }),
+    ).toEqual({ ok: false, reason: 'polarity_mismatch_supported_negated' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '支持中国大陆，不支持海外。', citedKnowledgeItemIds: ['faq-overseas-2'], handoffReason: null },
+        retainedFaqs: subjNegFaq2,
+      }).ok,
+    ).toBe(true)
+
+    // 4. Shared topic word `售后` MUST NOT mask added unapproved promise `售后免费换新`!
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货 3 天，售后免费换新。', citedKnowledgeItemIds: ['faq-shipping'], handoffReason: null },
+        retainedFaqs: noAssertionsFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // 5. Unpunctuated dual-polarity (`支持国内不支持海外` -> `国内不支持`) & double negation (`并非不支持海外`) MUST FAIL!
+    const dualPolFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-dual',
+        itemKey: 'faq-dual',
+        productId: null,
+        question: '适用地区',
+        approvedAnswer: '支持国内不支持海外。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '国内不支持。', citedKnowledgeItemIds: ['faq-dual'], handoffReason: null },
+        retainedFaqs: dualPolFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'polarity_mismatch_supported_negated' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '并非不支持海外。', citedKnowledgeItemIds: ['faq-dual'], handoffReason: null },
+        retainedFaqs: dualPolFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // 6. Deterministic pre-approved fallback helper (`spec.md:123`).
+    expect(buildDeterministicApprovedFallback(subjNegFaq2)).toBe('仅限中国大陆，海外不支持。')
+    expect(buildDeterministicApprovedFallback([])).toBeNull()
   })
 
   it('blocks unauthorized refund promises, blanket no-refund wording, and variant scope expansion (P1-04)', () => {
@@ -436,6 +617,73 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         assertions: [],
       }),
     ).toEqual({ allowed: false, reasonCode: 'variant_subject_value_mismatch' })
+
+    // P1-R2-02 (Option A — ALL 3 Astra Round 3 variant counterexamples + mixed interrogative/declarative):
+    // 1. `question` mentions 海外, `approvedAnswer` only mentions 中国大陆 -> declarative `海外也可以使用。` MUST FAIL!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用。',
+        question: '支持海外吗？',
+        approvedAnswer: '仅限中国大陆使用。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_region' })
+
+    // Pure interrogative `海外可以用吗？` asking about question topic MUST still PASS!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外可以用吗？',
+        question: '支持海外吗？',
+        approvedAnswer: '仅限中国大陆使用。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+
+    // 2. Mixed declarative + trailing question `海外也可以使用，怎么购买？` -> leading declarative MUST FAIL!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用，怎么购买？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也能用，对吗？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+
+    // 3. Shared noun `周期` swap in variant -> MUST FAIL (both declarative AND interrogative)!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '发货周期 10 天，售后周期 3 天。',
+        question: '发货和售后多久？',
+        approvedAnswer: '发货周期 3 天，售后周期 10 天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_subject_value_mismatch' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '发货周期 10 天吗？',
+        question: '发货和售后多久？',
+        approvedAnswer: '发货周期 3 天，售后周期 10 天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_subject_value_mismatch' })
+
+    // 4. Unapproved capability claim prefixed before trailing question -> MUST FAIL!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '售后支持上门安装，怎么购买？',
+        question: '售后怎么处理？',
+        approvedAnswer: '发货 3 天，售后 10 天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_claim' })
   })
 
   it('scans credentials, emails, scripts, links, and blanket no-refund text', () => {

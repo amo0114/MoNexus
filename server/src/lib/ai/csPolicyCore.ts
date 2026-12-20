@@ -11,8 +11,8 @@
 // - Enforces Platform Prompt-L1 red lines: bans unauthorized refund/order-edit promises,
 //   credential solicitation, AND blanket "已查看卡密即永不退款" refusals.
 
-export const CS_VALIDATOR_VERSION = 'cs-validator-v3'
-export const CS_CONTEXT_BUDGET_POLICY_VERSION = 'cs-budget-v3'
+export const CS_VALIDATOR_VERSION = 'cs-validator-v4'
+export const CS_CONTEXT_BUDGET_POLICY_VERSION = 'cs-budget-v4'
 
 export const CS_CONTEXT_BUDGET_DEFAULTS = {
   maxContextChars: 12_000,
@@ -339,26 +339,56 @@ export function scanCsTextSafety(
 }
 
 const VARIANT_PROMISE_RE =
-  /(?:保证|承诺|包退|包换|必定|一定退|无条件退|秒退|永久免费|100%|全额退|直接退|免费补发|必补发|修改订单|直接改单)/i
+  /(?:保证|承诺|包退|包换|包赔|包过|必定|一定退|无条件退|秒退|永久免费|免费换新|免费换|免费补发|免费升级|终身质保|永久质保|100%|全额退|直接退|必补发|修改订单|直接改单)/i
 const REGION_CLAIM_TERMS = [
   '海外', '全球', '港澳台', '美区', '日区', '欧区', '港区', '台区', '国外', '境外', '国际版', '中国大陆', '大陆地区', '国内',
 ] as const
 const UNAPPROVED_SCOPE_CLAIM_TERMS = [
-  '全球', '永久', '终身', '终生', '无限次', '不限时', '免费升级', '随心退', '无条件', '百分百', '100%',
+  '全球', '永久', '终身', '终生', '无限次', '不限时', '免费升级', '免费换新', '随心退', '无条件', '百分百', '100%',
   '秒发', '秒到', '包过', '必过', '绝对有效', '开具发票', '支持发票', '多设备', '多端同时',
   '海外', '港澳台', '美区', '日区', '欧区', '国外', '境外', '国际版',
 ] as const
-const INTERROGATIVE_MARKER_RE =
-  /(?:[?？]$|吗|么|呢|能否|能不能|可不可以|可以吗|支持吗|多久|几天|几小时|几分钟|怎么|如何|多少|哪里|哪儿|什么|是否|有没有|行不行|是不是|对吗|对不对)/
+const CLAUSE_INTERROGATIVE_RE =
+  /(?:[?？]$|吗|么|呢|能否|能不能|可不可以|可以吗|支持吗|多久|几天|几小时|几分钟|怎么|如何|多少|哪里|哪儿|什么|是否|有没有|行不行|是不是|对吗|对不对|咋|啥)/
+const INTERROGATIVE_STRIP_RE =
+  /(?:能不能|可不可以|可以吗|支持吗|有没有|行不行|是不是|对不对|几小时|几分钟|什么时候|多久|几天|怎么|如何|多少|哪里|哪儿|什么|是否|对吗|能否|为什么|为何|吗|么|呢|咋|啥|[?？])/g
+const DECLARATIVE_CLAIM_VERB_RE =
+  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|换新|换货|补发|赠送|质保|保修|通用|退款|退货|赔付|免单|永久|终身|全球|无限|无条件|是|为|有|能|会|不|无|未|禁|仅限|只限)/
 
 /**
- * Validate a merchant-authored `questionVariant` strictly against its parent
- * FAQ's `approvedAnswer` and `assertions` (`P1-R2-02`):
- * - `approvedAnswer` + `assertions` are the ONLY approved commitment/numeric evidence
- *   (NEVER inherits unapproved numbers from `question`!).
- * - Rejects unapproved promises, unapproved numbers, swapped subject-number pairings,
- *   declarative polarity contradictions (e.g. `"海外也可以使用。"` vs `"不支持海外"`),
- *   and unapproved region claims while keeping genuine interrogative synonym questions.
+ * Splits a `questionVariant` into atomic clauses while keeping `?`/`？` attached
+ * to the exact clause it terminates so a trailing question (e.g. `"海外也可以使用，怎么购买？"`)
+ * can NEVER mask a leading declarative claim (`P1-R2-02`).
+ */
+function splitVariantClausesPreservingQuestionMark(text: string): string[] {
+  const marked = text.normalize('NFKC').toLowerCase().replace(/([?？]+)/g, '$1\u0000')
+  const primary = marked
+    .split(/(?:[，。；！,;!\n\u0000]+|(?<!\d)\.(?!\d)|(?:并且|而且|同时|以及|但是|不过|另外|此外|或者|否则|且|但))+/g)
+    .map((s) => s.trim())
+    .filter(Boolean)
+
+  const out: string[] = []
+  for (const part of primary) {
+    for (const sub of splitUnpunctuatedDualPolarity(part)) {
+      for (const qSub of splitMultiQuantityClause(sub)) {
+        if (qSub) out.push(qSub)
+      }
+    }
+  }
+  return out
+}
+
+/**
+ * Validate a merchant-authored `questionVariant` per-clause strictly against its
+ * parent FAQ's `approvedAnswer` and `assertions` (`P1-R2-02`, Option A):
+ * - Every clause is checked for unapproved promises and strict numbers/subject-value
+ *   pairing against ONLY `approvedAnswer + assertions` (NEVER inheriting from `question`).
+ * - Pure interrogative clauses (e.g. `"海外可以用吗？"`) may reference region topics
+ *   present in `question` or `approvedAnswer + assertions`.
+ * - Non-interrogative (declarative) clauses (including the declarative prefix of a mixed
+ *   variant like `"海外也可以使用，怎么购买？"`) are authorized STRICTLY by
+ *   `approvedAnswer + assertions` ONLY (NEVER `question`), blocking unapproved regions,
+ *   polarity inversions, subject-value swaps, and ungrounded capability claims.
  */
 export function validateQuestionVariantAgainstAnswer(params: {
   variant: string
@@ -373,8 +403,8 @@ export function validateQuestionVariantAgainstAnswer(params: {
     | 'variant_unapproved_region'
     | 'variant_polarity_conflict'
     | 'variant_subject_value_mismatch'
+    | 'variant_unapproved_claim'
 } {
-  const variantNorm = params.variant.normalize('NFKC').toLowerCase().trim()
   const answerNorm = params.approvedAnswer.normalize('NFKC').toLowerCase()
   const approvedEvidenceText = [
     params.approvedAnswer,
@@ -383,12 +413,7 @@ export function validateQuestionVariantAgainstAnswer(params: {
     .join(' ')
     .normalize('NFKC')
     .toLowerCase()
-  const topicText = `${params.question} ${approvedEvidenceText}`.normalize('NFKC').toLowerCase()
-
-  const promiseMatch = variantNorm.match(VARIANT_PROMISE_RE)
-  if (promiseMatch && !answerNorm.includes(promiseMatch[0])) {
-    return { allowed: false, reasonCode: 'variant_unapproved_promise' }
-  }
+  const questionTopicText = `${params.question} ${approvedEvidenceText}`.normalize('NFKC').toLowerCase()
 
   const pseudoFaq: CsPromptFaqItem = {
     refId: 'variant-check',
@@ -398,34 +423,95 @@ export function validateQuestionVariantAgainstAnswer(params: {
     approvedAnswer: params.approvedAnswer,
     assertions: params.assertions,
   }
+  const approvedUnits = buildEvidenceUnitsFromFaqs([pseudoFaq])
+  const allowedUnitQuantities = new Set<string>()
+  const allowedBareNumbers = new Set<string>()
+  for (const unit of approvedUnits) {
+    for (const q of unit.unitQuantities) allowedUnitQuantities.add(q)
+    for (const n of unit.bareNumbers) allowedBareNumbers.add(n)
+  }
 
-  // Numbers in a variant MUST be backed strictly by `approvedAnswer` / `assertions` (NEVER `question`!).
-  const variantNums = extractQuantities(variantNorm)
-  if (variantNums.size > 0) {
-    const allowedNums = extractQuantities(approvedEvidenceText)
-    for (const num of variantNums) {
-      if (!allowedNums.has(num)) {
-        return { allowed: false, reasonCode: 'variant_unapproved_number' }
+  const clauses = splitVariantClausesPreservingQuestionMark(params.variant)
+
+  for (const clause of clauses) {
+    const promiseMatch = clause.match(VARIANT_PROMISE_RE)
+    if (promiseMatch && !answerNorm.includes(promiseMatch[0])) {
+      return { allowed: false, reasonCode: 'variant_unapproved_promise' }
+    }
+
+    const isInterrogative = CLAUSE_INTERROGATIVE_RE.test(clause)
+    const strippedForFacts = clause.replace(/[?？]+$/g, '').trim()
+    const profile = extractClauseProfile(strippedForFacts)
+
+    // 1. Numbers in ANY clause (interrogative OR declarative) MUST be backed strictly by
+    //    `approvedAnswer + assertions` AND match a single atomic evidence unit's subject pairing!
+    if (profile.unitQuantities.size > 0 || profile.bareNumbers.size > 0) {
+      for (const q of profile.unitQuantities) {
+        if (!allowedUnitQuantities.has(q)) {
+          return { allowed: false, reasonCode: 'variant_unapproved_number' }
+        }
+      }
+      for (const n of profile.bareNumbers) {
+        if (!allowedBareNumbers.has(n)) {
+          return { allowed: false, reasonCode: 'variant_unapproved_number' }
+        }
+      }
+      // Subject-quantity alignment against `approvedAnswer + assertions` ONLY.
+      const qtyCheckProfile = isInterrogative
+        ? extractClauseProfile(strippedForFacts.replace(INTERROGATIVE_STRIP_RE, ' '))
+        : profile
+      const qtyAligned = approvedUnits.some(
+        (unit) =>
+          isSubset(qtyCheckProfile.unitQuantities, unit.unitQuantities)
+          && isSubset(qtyCheckProfile.bareNumbers, unit.bareNumbers)
+          && isSubset(qtyCheckProfile.contentChars, unit.contentChars)
+          && isSubset(qtyCheckProfile.contentWords, unit.contentWords),
+      )
+      if (!qtyAligned) {
+        return { allowed: false, reasonCode: 'variant_subject_value_mismatch' }
       }
     }
-    const pairingErr = checkSubjectNumericPairing(variantNorm, [pseudoFaq], [])
-    if (pairingErr) {
-      return { allowed: false, reasonCode: 'variant_subject_value_mismatch' }
-    }
-  }
 
-  for (const region of REGION_CLAIM_TERMS) {
-    if (variantNorm.includes(region) && !topicText.includes(region)) {
-      return { allowed: false, reasonCode: 'variant_unapproved_region' }
+    // 2. Region terms: interrogative clauses may reference retrieval topic in `question` OR
+    //    `approvedAnswer + assertions`; declarative clauses MUST be authorized strictly by
+    //    `approvedAnswer + assertions` ONLY!
+    for (const region of REGION_CLAIM_TERMS) {
+      if (!clause.includes(region)) continue
+      if (isInterrogative) {
+        if (!questionTopicText.includes(region)) {
+          return { allowed: false, reasonCode: 'variant_unapproved_region' }
+        }
+      } else if (!approvedEvidenceText.includes(region)) {
+        return { allowed: false, reasonCode: 'variant_unapproved_region' }
+      }
     }
-  }
 
-  // Non-interrogative (declarative) variants MUST NOT invert polarity of `approvedAnswer` / `assertions`.
-  const isInterrogative = INTERROGATIVE_MARKER_RE.test(variantNorm)
-  if (!isInterrogative) {
-    const polarityErr = checkPolarityConsistency(variantNorm, [pseudoFaq])
-    if (polarityErr) {
-      return { allowed: false, reasonCode: 'variant_polarity_conflict' }
+    if (isInterrogative) {
+      continue
+    }
+
+    // 3. Non-interrogative (declarative) clause: reject unapproved scope claims AND
+    //    strictly verify any factual/capability statement against `approvedAnswer + assertions`!
+    for (const term of UNAPPROVED_SCOPE_CLAIM_TERMS) {
+      if (clause.includes(term) && !approvedEvidenceText.includes(term)) {
+        return { allowed: false, reasonCode: 'variant_unapproved_claim' }
+      }
+    }
+
+    if (DECLARATIVE_CLAIM_VERB_RE.test(strippedForFacts) || profile.unitQuantities.size > 0 || profile.bareNumbers.size > 0) {
+      const diag = diagnoseClauseAgainstEvidence(profile, approvedUnits)
+      if (diag !== null) {
+        if (diag === 'polarity_mismatch_unsupported_affirmed' || diag === 'polarity_mismatch_supported_negated') {
+          return { allowed: false, reasonCode: 'variant_polarity_conflict' }
+        }
+        if (diag === 'numeric_mismatch') {
+          return { allowed: false, reasonCode: 'variant_unapproved_number' }
+        }
+        if (diag === 'subject_value_mismatch') {
+          return { allowed: false, reasonCode: 'variant_subject_value_mismatch' }
+        }
+        return { allowed: false, reasonCode: 'variant_unapproved_claim' }
+      }
     }
   }
 
@@ -499,315 +585,379 @@ export type CsOutputValidationResult =
 
 /**
  * Splits text into atomic factual sub-clauses while strictly preserving decimal
- * numbers (`1.5`, `9.5`) via `(?<!\d)\.(?!\d)` and splitting compound Chinese
- * conjunctions (`且`, `并且`, `而且`, `同时`, `以及`, `但是`, `但`, `不过`, `另外`, `此外`) (`P1-R2-01`).
+ * numbers (`1.5`, `9.5`) via `(?<!\d)\.(?!\d)`, splitting compound conjunctions,
+ * separating multi-quantity segments, and splitting unpunctuated dual-polarity clauses
+ * (`P1-R2-01`, Option A conservative whitelist grounding).
  */
 const ATOMIC_CLAUSE_SPLIT_RE =
-  /(?:[，。；！？,;!?\n]+|(?<!\d)\.(?!\d)|(?:并且|而且|同时|以及|但是|不过|另外|此外|且|但))+/g
-const NEGATION_NEAR_RE = /(?:不|无|未|禁|暂不|不可|不能|无法|没有|仅限非|不含|不支持|不允许|不提供|不退|不换)/
+  /(?:[，。；！？,;!?\n]+|(?<!\d)\.(?!\d)|(?:并且|而且|同时|以及|但是|不过|另外|此外|或者|否则|且|但))+/g
 const QUANTITY_UNIT_RE =
-  /\d+(?:\.\d+)?\s*(?:天|工作日|小时|分钟|秒|个月|月|年|次|个|台|人|积分|元|美元|usd|gb|tb|mb|%)/gi
-const EXPLICIT_NEGATIVE_CLAUSE_RE =
-  /(?:暂?不支持|不可用|不可|不能|无法|不提供|不含|禁止|不允许|不退|不换|无|未提供|不支持使用)\s*([^\s，。；！？,;!?\n]{2,16})/g
-const EXPLICIT_POSITIVE_CLAUSE_RE =
-  /(?:(?<![不无未禁暂])(?:支持|可以|提供|包含|允许|可用))\s*([^\s，。；！？,;!?\n]{2,16})/g
+  /\d+(?:\.\d+)?(?:\s*[-~～至到]\s*\d+(?:\.\d+)?)?\s*(?:天|个?工作日|小时|分钟|秒|个月|月|年|次|个|台|人|积分|元|美元|usd|gb|tb|mb|%)/gi
+const BARE_NUMBER_RE = /\d+(?:\.\d+)?/g
 
-const STOP_SUBJECT_TOKENS = new Set([
-  '支持', '不支持', '可以', '不可', '不能', '提供', '不提供', '需要', '使用', '时间', '服务', '我们',
-  '商品', '订单', '平台', '店铺', '一般', '通常', '大约', '以内', '左右', '以上', '以下', '内完成',
-  '完成', '处理', '分钟', '小时', '工作日', '个月', '回复', '咨询', '人工', '客服', '用户', '买家',
-  '请问', '您好', '你好', '感谢', '谢谢', '欢迎', '随时', '联系', '详情', '说明', '操作', '确认',
+/** Bidirectional clause negation (covers BOTH `NEG + SUBJ` and `SUBJ + NEG`, plus restrictive weakening `不限`/`不仅`). */
+const CLAUSE_NEGATION_RE =
+  /(?:暂不|并不|均不|绝不|决不|不再|不可用|不支持|不适用|不提供|不含|不包含|不允许|不接受|不受理|不予|不退|不换|不发|不包|不限于|不限|不仅|不止|不可|不能|不行|无法|没有|无权|无限制|暂无|并无|禁止|严禁|切勿|勿|未提供|未开放|(?:^|[\s，。；！？])无(?![条件论限])|不(?=[可耐用行含支适提允限]))/
+const DOUBLE_NEGATION_RE = /(?:并非|不是|绝非|无不|并非不|不会不|不能不|不可不)/
+
+/** Minimal closed neutral phrasing glue — STRICTLY zero domain, scope, region, warranty, or action-commitment words! */
+const NEUTRAL_GLUE_PHRASES_RE =
+  /(?:暂不支持|不支持|支持|不可用|可用|不适用|适用|不提供|提供|不包含|包含|不含|含|不允许|允许|不能用|能用|不可|可以|不能|无法|没有|暂无|禁止|正常情况|正常|通常|一般|以内|之内|完成|进行|即可使用|即可|使用|操作|您好|你好|请问|感谢|谢谢|欢迎)/g
+const NEUTRAL_GLUE_CHARS = new Set([
+  '的', '了', '着', '地', '得', '是', '为', '在', '于', '与', '和', '及', '之',
+  '将', '把', '被', '由', '给', '向', '到', '至', '从', '均', '都', '也', '还',
+  '就', '即', '便', '才', '暂', '很', '较', '您', '亲', '本', '该', '此', '请',
+  '若', '如', '内', '可', '能', '有',
 ])
 
 const POLITE_FILLER_CLAUSE_RE =
   /^(?:您好|你好|感谢(?:您的)?(?:咨询|支持|理解)|如有(?:其他)?(?:疑问|问题)?(?:欢迎|请)?(?:随时)?(?:咨询|联系|转人工)?|请(?:耐心等待|查收|核实|以订单详情页为准)|祝您(?:生活|使用)?愉快)$/
 
+function splitUnpunctuatedDualPolarity(clause: string): string[] {
+  const marked = clause
+    .replace(
+      /(可用|适用|能用|可以)(?=[^\s]{1,8}(?:暂不支持|不支持|不可用|不适用|不提供|不允许|不能用|不可|不能|无法))/g,
+      '$1\u0001',
+    )
+    .replace(
+      /((?:支持|提供|包含|允许|仅限|只限)[^\s]{1,8})(?=(?:暂不支持|不支持|不可用|不适用|不提供|不允许|不能用|不可|不能|无法))/g,
+      '$1\u0001',
+    )
+    .replace(
+      /((?:不支持|不可用|不适用|不提供|不允许|不能用)[^\s]{1,8})(?=(?:仅限|只限|支持|可用))/g,
+      '$1\u0001',
+    )
+  return marked
+    .split('\u0001')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+function splitMultiQuantityClause(clause: string): string[] {
+  const matches = [...clause.matchAll(QUANTITY_UNIT_RE)]
+  if (matches.length < 2) return [clause]
+
+  const firstStart = matches[0].index ?? 0
+  const prefixHasSubject = /[\p{Script=Han}a-z]{2,}/u.test(clause.slice(0, firstStart))
+  const parts: string[] = []
+
+  if (prefixHasSubject) {
+    let cursor = 0
+    for (let i = 0; i < matches.length - 1; i += 1) {
+      let cut = (matches[i].index ?? 0) + matches[i][0].length
+      const nextStart = matches[i + 1].index ?? clause.length
+      const between = clause.slice(cut, nextStart)
+      const tailMatch = between.match(/^(?:内完成|以内|之内|内)/)
+      if (tailMatch) cut += tailMatch[0].length
+      const seg = clause.slice(cursor, cut).trim()
+      if (seg) parts.push(seg)
+      cursor = cut
+    }
+    const lastSeg = clause.slice(cursor).trim()
+    if (lastSeg) parts.push(lastSeg)
+  } else {
+    let cursor = 0
+    for (let i = 1; i < matches.length; i += 1) {
+      const cut = matches[i].index ?? clause.length
+      const seg = clause.slice(cursor, cut).trim()
+      if (seg) parts.push(seg)
+      cursor = cut
+    }
+    const lastSeg = clause.slice(cursor).trim()
+    if (lastSeg) parts.push(lastSeg)
+  }
+
+  return parts.length > 0 ? parts : [clause]
+}
+
 function splitAtomicClauses(text: string): string[] {
-  return text
+  const primary = text
     .normalize('NFKC')
     .toLowerCase()
     .split(ATOMIC_CLAUSE_SPLIT_RE)
     .map((s) => s.trim())
     .filter(Boolean)
-}
 
-function extractQuantities(text: string): Set<string> {
-  const normalized = text.normalize('NFKC').toLowerCase()
-  const out = new Set<string>()
-  for (const m of normalized.matchAll(QUANTITY_UNIT_RE)) {
-    out.add(m[0].replace(/\s+/g, ''))
+  const out: string[] = []
+  for (const part of primary) {
+    for (const dp of splitUnpunctuatedDualPolarity(part)) {
+      for (const qs of splitMultiQuantityClause(dp)) {
+        if (qs) out.push(qs)
+      }
+    }
   }
   return out
 }
 
-function extractSubjectTokens(clause: string): Set<string> {
-  const stripped = clause
-    .normalize('NFKC')
-    .toLowerCase()
+interface ClauseFactProfile {
+  raw: string
+  polarity: 'positive' | 'negative'
+  hasDoubleNegation: boolean
+  unitQuantities: Set<string>
+  bareNumbers: Set<string>
+  contentChars: Set<string>
+  contentWords: Set<string>
+}
+
+interface EvidenceUnit extends ClauseFactProfile {
+  conditionalValue: string | null
+}
+
+function isSubset<T>(subset: ReadonlySet<T>, superset: ReadonlySet<T>): boolean {
+  for (const item of subset) {
+    if (!superset.has(item)) return false
+  }
+  return true
+}
+
+function extractClauseProfile(clause: string): ClauseFactProfile {
+  const norm = clause.normalize('NFKC').toLowerCase().trim()
+  const hasDoubleNegation = DOUBLE_NEGATION_RE.test(norm)
+  const polarity: 'positive' | 'negative' = CLAUSE_NEGATION_RE.test(norm) ? 'negative' : 'positive'
+
+  const unitQuantities = new Set<string>()
+  for (const m of norm.matchAll(QUANTITY_UNIT_RE)) {
+    unitQuantities.add(m[0].replace(/\s+/g, ''))
+  }
+  const bareNumbers = new Set<string>()
+  for (const m of norm.matchAll(BARE_NUMBER_RE)) {
+    bareNumbers.add(m[0])
+  }
+
+  // Remove quantities, polarity/neutral glue phrases, and non-alphanumeric punctuation.
+  const stripped = norm
     .replace(QUANTITY_UNIT_RE, ' ')
+    .replace(BARE_NUMBER_RE, ' ')
+    .replace(NEUTRAL_GLUE_PHRASES_RE, ' ')
     .replace(/[^\p{Script=Han}a-z0-9]+/gu, ' ')
     .trim()
-  const tokens = new Set<string>()
+
+  const contentChars = new Set<string>()
+  const contentWords = new Set<string>()
+
   for (const seg of stripped.split(/\s+/).filter(Boolean)) {
     if (/^[a-z0-9]+$/.test(seg)) {
-      if (seg.length >= 2 && !STOP_SUBJECT_TOKENS.has(seg)) tokens.add(seg)
+      if (seg.length >= 2) contentWords.add(seg)
       continue
     }
-    const chars = [...seg]
-    if (chars.length >= 2) {
-      for (let i = 0; i < chars.length - 1; i += 1) {
-        const bg = chars[i] + chars[i + 1]
-        if (!STOP_SUBJECT_TOKENS.has(bg)) tokens.add(bg)
+    for (const ch of seg) {
+      if (/^\p{Script=Han}$/u.test(ch)) {
+        if (!NEUTRAL_GLUE_CHARS.has(ch)) contentChars.add(ch)
       }
     }
-  }
-  return tokens
-}
-
-function setsIntersect(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  for (const item of a) {
-    if (b.has(item)) return true
-  }
-  return false
-}
-
-function extractFreeTextPolarityFacts(citedFaqs: readonly CsPromptFaqItem[]): {
-  negatedSubjects: Set<string>
-  affirmedSubjects: Set<string>
-} {
-  const negatedSubjects = new Set<string>()
-  const affirmedSubjects = new Set<string>()
-
-  for (const faq of citedFaqs) {
-    const clauses = splitAtomicClauses(faq.approvedAnswer)
-    for (const clause of clauses) {
-      for (const m of clause.matchAll(EXPLICIT_NEGATIVE_CLAUSE_RE)) {
-        const subj = m[1].trim()
-        if (subj.length >= 2) {
-          negatedSubjects.add(subj)
-          const chars = [...subj]
-          if (chars.length >= 2) negatedSubjects.add(chars.slice(0, 2).join(''))
-        }
-      }
-      if (!NEGATION_NEAR_RE.test(clause)) {
-        for (const m of clause.matchAll(EXPLICIT_POSITIVE_CLAUSE_RE)) {
-          const subj = m[1].trim()
-          if (subj.length >= 2) {
-            affirmedSubjects.add(subj)
-            const chars = [...subj]
-            if (chars.length >= 2) affirmedSubjects.add(chars.slice(0, 2).join(''))
-          }
-        }
-      }
+    for (const m of seg.matchAll(/[a-z0-9]{2,}/g)) {
+      contentWords.add(m[0])
     }
   }
-  for (const s of [...negatedSubjects]) {
-    if (affirmedSubjects.has(s)) {
-      negatedSubjects.delete(s)
-      affirmedSubjects.delete(s)
-    }
+
+  return {
+    raw: norm,
+    polarity,
+    hasDoubleNegation,
+    unitQuantities,
+    bareNumbers,
+    contentChars,
+    contentWords,
   }
-  return { negatedSubjects, affirmedSubjects }
 }
 
-function checkPolarityConsistency(
-  replyText: string,
+function buildEvidenceUnitsFromFaqs(
   citedFaqs: readonly CsPromptFaqItem[],
-): CsValidationReasonCode | null {
-  const clauses = splitAtomicClauses(replyText)
-
-  // 1. Structured assertions check.
+  extraEvidenceTexts: readonly string[] = [],
+): EvidenceUnit[] {
+  const units: EvidenceUnit[] = []
   for (const faq of citedFaqs) {
-    for (const assertion of faq.assertions) {
-      const subject = assertion.subject.normalize('NFKC').toLowerCase().trim()
-      if (!subject) continue
-      for (const clause of clauses) {
-        const idx = clause.indexOf(subject)
-        if (idx === -1) continue
-        const before = clause.slice(Math.max(0, idx - 8), idx)
-        const after = clause.slice(idx + subject.length, Math.min(clause.length, idx + subject.length + 6))
-        const hasNegation = NEGATION_NEAR_RE.test(before) || NEGATION_NEAR_RE.test(after)
-
-        if (assertion.polarity === 'unsupported' && !hasNegation) {
-          return 'polarity_mismatch_unsupported_affirmed'
-        }
-        if (assertion.polarity === 'supported' && hasNegation) {
-          return 'polarity_mismatch_supported_negated'
-        }
-      }
+    for (const clause of splitAtomicClauses(faq.approvedAnswer)) {
+      units.push({
+        ...extractClauseProfile(clause),
+        conditionalValue: null,
+      })
+    }
+    for (const a of faq.assertions) {
+      const rendered = a.value ? `${a.subject} ${a.value}` : a.subject
+      const base = extractClauseProfile(rendered)
+      units.push({
+        ...base,
+        polarity: a.polarity === 'unsupported' ? 'negative' : 'positive',
+        conditionalValue:
+          a.polarity === 'conditional' && a.value
+            ? a.value.normalize('NFKC').toLowerCase().trim()
+            : null,
+      })
     }
   }
-
-  // 2. Free-text approvedAnswer atomic-clause polarity check (works even with empty `assertions`).
-  const { negatedSubjects, affirmedSubjects } = extractFreeTextPolarityFacts(citedFaqs)
-  for (const clause of clauses) {
-    for (const negSubj of negatedSubjects) {
-      const idx = clause.indexOf(negSubj)
-      if (idx === -1) continue
-      const before = clause.slice(Math.max(0, idx - 8), idx)
-      const after = clause.slice(idx + negSubj.length, Math.min(clause.length, idx + negSubj.length + 6))
-      if (!NEGATION_NEAR_RE.test(before) && !NEGATION_NEAR_RE.test(after)) {
-        return 'polarity_mismatch_unsupported_affirmed'
-      }
-    }
-    for (const posSubj of affirmedSubjects) {
-      const idx = clause.indexOf(posSubj)
-      if (idx === -1) continue
-      const before = clause.slice(Math.max(0, idx - 8), idx)
-      const after = clause.slice(idx + posSubj.length, Math.min(clause.length, idx + posSubj.length + 6))
-      if (NEGATION_NEAR_RE.test(before) || NEGATION_NEAR_RE.test(after)) {
-        return 'polarity_mismatch_supported_negated'
-      }
+  for (const extra of extraEvidenceTexts) {
+    if (!extra) continue
+    for (const clause of splitAtomicClauses(extra)) {
+      units.push({
+        ...extractClauseProfile(clause),
+        conditionalValue: null,
+      })
     }
   }
-
-  return null
-}
-
-interface ClauseNumericFact {
-  quantity: string
-  subjectTokens: Set<string>
+  return units
 }
 
 /**
- * Extracts per-quantity local-window subject bindings inside every atomic sub-clause
- * (`P1-R2-01`): even when two quantities appear side-by-side without punctuation
- * (e.g. `"发货 10 天 售后 3 天"` or `"发货 10 天且售后 3 天"`), each quantity is bound
- * strictly to its own adjacent subject span rather than pooling the whole clause.
+ * Atomic clause-to-clause conservative whitelist alignment (`P1-R2-01`, Option A):
+ * A candidate clause `cand` is accepted ONLY if there exists a SINGLE atomic evidence
+ * unit `unit` in cited `approvedAnswer` / `assertions` satisfying ALL invariants:
+ *   1. Strict content subset (`cand.contentChars ⊆ unit.contentChars` & `contentWords ⊆ unit.contentWords`)
+ *   2. Non-empty factual anchor (at least 1 content char/word or quantity)
+ *   3. Strict quantity & bare-number subset (`unitQuantities` & `bareNumbers`)
+ *   4. Strict bidirectional polarity parity (`cand.polarity === unit.polarity`) & double-negation guard
+ *   5. Conditional assertion guard (cannot drop required `conditionalValue`)
  */
-function extractClauseNumericFacts(texts: readonly string[]): ClauseNumericFact[] {
-  const facts: ClauseNumericFact[] = []
-  for (const text of texts) {
-    const clauses = splitAtomicClauses(text)
-    for (const clause of clauses) {
-      const matches = [...clause.matchAll(QUANTITY_UNIT_RE)]
-      if (matches.length === 0) continue
+function clauseStrictlyAlignsUnit(cand: ClauseFactProfile, unit: EvidenceUnit): boolean {
+  const hasAnyFact =
+    cand.contentChars.size > 0
+    || cand.contentWords.size > 0
+    || cand.unitQuantities.size > 0
+    || cand.bareNumbers.size > 0
+  if (!hasAnyFact) return false
 
-      for (let i = 0; i < matches.length; i += 1) {
-        const m = matches[i]
-        const start = m.index ?? 0
-        const end = start + m[0].length
-        const prevEnd = i > 0 ? (matches[i - 1].index ?? 0) + matches[i - 1][0].length : 0
-        const nextStart = i + 1 < matches.length ? (matches[i + 1].index ?? clause.length) : clause.length
+  if (cand.hasDoubleNegation && !unit.hasDoubleNegation) return false
+  if (cand.polarity !== unit.polarity) return false
+  if (!isSubset(cand.unitQuantities, unit.unitQuantities)) return false
+  if (!isSubset(cand.bareNumbers, unit.bareNumbers)) return false
+  if (!isSubset(cand.contentChars, unit.contentChars)) return false
+  if (!isSubset(cand.contentWords, unit.contentWords)) return false
+  if (unit.conditionalValue && !cand.raw.includes(unit.conditionalValue)) return false
+  return true
+}
 
-        const beforeSlice = clause.slice(Math.max(prevEnd, start - 14), start)
-        const afterSlice = clause.slice(end, Math.min(nextStart, end + 8))
-        const localSubjects = extractSubjectTokens(`${beforeSlice} ${afterSlice}`)
-        facts.push({
-          quantity: m[0].replace(/\s+/g, ''),
-          subjectTokens: localSubjects,
-        })
+function diagnoseClauseAgainstEvidence(
+  cand: ClauseFactProfile,
+  evidenceUnits: readonly EvidenceUnit[],
+): CsValidationReasonCode | null {
+  if (evidenceUnits.some((unit) => clauseStrictlyAlignsUnit(cand, unit))) {
+    return null
+  }
+
+  // 1. Unknown quantity or bare number not present anywhere in cited evidence -> `numeric_mismatch`.
+  const allUnitQuantities = new Set<string>()
+  const allBareNumbers = new Set<string>()
+  for (const unit of evidenceUnits) {
+    for (const q of unit.unitQuantities) allUnitQuantities.add(q)
+    for (const n of unit.bareNumbers) allBareNumbers.add(n)
+  }
+  for (const q of cand.unitQuantities) {
+    if (!allUnitQuantities.has(q)) return 'numeric_mismatch'
+  }
+  for (const n of cand.bareNumbers) {
+    if (!allBareNumbers.has(n)) return 'numeric_mismatch'
+  }
+
+  // 2. Same content & quantities as an evidence unit, differing ONLY in polarity -> exact polarity error.
+  const hasContentAnchor = cand.contentChars.size > 0 || cand.contentWords.size > 0
+  if (hasContentAnchor) {
+    for (const unit of evidenceUnits) {
+      if (
+        isSubset(cand.contentChars, unit.contentChars)
+        && isSubset(cand.contentWords, unit.contentWords)
+        && isSubset(cand.unitQuantities, unit.unitQuantities)
+        && isSubset(cand.bareNumbers, unit.bareNumbers)
+        && cand.polarity !== unit.polarity
+      ) {
+        return unit.polarity === 'negative'
+          ? 'polarity_mismatch_unsupported_affirmed'
+          : 'polarity_mismatch_supported_negated'
       }
     }
   }
-  return facts
+
+  // 3. Valid numbers in evidence, same subject content as an evidence unit, wrong quantity pairing -> `subject_value_mismatch`.
+  if (cand.unitQuantities.size > 0 || cand.bareNumbers.size > 0) {
+    const matchesSubjectOfOtherQtyUnit = evidenceUnits.some(
+      (unit) =>
+        hasContentAnchor
+        && isSubset(cand.contentChars, unit.contentChars)
+        && isSubset(cand.contentWords, unit.contentWords)
+        && (unit.unitQuantities.size > 0 || unit.bareNumbers.size > 0)
+        && (!isSubset(cand.unitQuantities, unit.unitQuantities) || !isSubset(cand.bareNumbers, unit.bareNumbers)),
+    )
+    if (matchesSubjectOfOtherQtyUnit) {
+      return 'subject_value_mismatch'
+    }
+  }
+
+  return 'fact_not_grounded_in_evidence'
 }
 
-function checkSubjectNumericPairing(
+function validateReplyAgainstCitedEvidence(
   replyText: string,
   citedFaqs: readonly CsPromptFaqItem[],
-  extraAllowedEvidenceTexts: readonly string[],
+  extraEvidenceTexts: readonly string[],
 ): CsValidationReasonCode | null {
-  const replyFacts = extractClauseNumericFacts([replyText])
-  if (replyFacts.length === 0) return null
-
-  const evidenceTexts: string[] = []
-  for (const faq of citedFaqs) {
-    evidenceTexts.push(faq.approvedAnswer)
-    for (const a of faq.assertions) {
-      if (a.value) evidenceTexts.push(`${a.subject} ${a.value}`)
-    }
-  }
-  for (const extra of extraAllowedEvidenceTexts) {
-    if (extra) evidenceTexts.push(extra)
-  }
-
-  const evidenceFacts = extractClauseNumericFacts(evidenceTexts)
-  const allowedQuantities = new Set(evidenceFacts.map((f) => f.quantity))
-
-  for (const cand of replyFacts) {
-    if (!allowedQuantities.has(cand.quantity)) {
-      return 'numeric_mismatch'
-    }
-
-    if (cand.subjectTokens.size > 0) {
-      const sameQtyFacts = evidenceFacts.filter((e) => e.quantity === cand.quantity)
-      const diffQtyFacts = evidenceFacts.filter((e) => e.quantity !== cand.quantity)
-      const matchedSameQty = sameQtyFacts.some(
-        (e) => e.subjectTokens.size === 0 || setsIntersect(cand.subjectTokens, e.subjectTokens),
-      )
-      const conflictedDiffQty = diffQtyFacts.some(
-        (e) => e.subjectTokens.size > 0 && setsIntersect(cand.subjectTokens, e.subjectTokens),
-      )
-
-      if (!matchedSameQty) {
-        return 'subject_value_mismatch'
-      }
-      if (conflictedDiffQty && !sameQtyFacts.some((e) => setsIntersect(cand.subjectTokens, e.subjectTokens))) {
-        return 'subject_value_mismatch'
-      }
-    }
-  }
-  return null
-}
-
-/**
- * Per-clause groundedness + unapproved scope/commitment guard (`P1-R2-01`):
- * - Rejects ANY unapproved scope/region/commitment claim (`全球`, `永久`, `终身`, etc.)
- *   not present in cited `approvedAnswer` / `assertions`.
- * - Verifies EVERY substantive atomic sub-clause of `replyText` (excluding short
- *   polite filler clauses) is anchored to cited `approvedAnswer` / `assertions`
- *   so models cannot tack an ungrounded claim onto a correct fact!
- */
-function checkReplyGroundedInEvidence(replyText: string, citedFaqs: readonly CsPromptFaqItem[]): boolean {
-  const evidenceTokens = new Set<string>()
-  const evidenceNums = new Set<string>()
-  const evidenceNormalizedParts: string[] = []
-
-  for (const faq of citedFaqs) {
-    evidenceNormalizedParts.push(faq.approvedAnswer.normalize('NFKC').toLowerCase())
-    for (const t of extractSubjectTokens(faq.approvedAnswer)) evidenceTokens.add(t)
-    for (const n of extractQuantities(faq.approvedAnswer)) evidenceNums.add(n)
-    for (const a of faq.assertions) {
-      evidenceNormalizedParts.push(`${a.subject} ${a.value ?? ''}`.normalize('NFKC').toLowerCase())
-      for (const t of extractSubjectTokens(a.subject)) evidenceTokens.add(t)
-      if (a.value) {
-        for (const t of extractSubjectTokens(a.value)) evidenceTokens.add(t)
-        for (const n of extractQuantities(a.value)) evidenceNums.add(n)
-      }
-    }
-  }
-  const combinedEvidence = evidenceNormalizedParts.join(' ')
-
-  // 1. Unapproved scope/commitment claim guard across the entire reply.
-  const replyNorm = replyText.normalize('NFKC').toLowerCase()
-  for (const claim of UNAPPROVED_SCOPE_CLAIM_TERMS) {
-    if (replyNorm.includes(claim) && !combinedEvidence.includes(claim)) {
-      return false
-    }
-  }
-
-  // 2. Per-clause groundedness check.
+  const evidenceUnits = buildEvidenceUnitsFromFaqs(citedFaqs, extraEvidenceTexts)
   const clauses = splitAtomicClauses(replyText)
-  let groundedSubstantiveClauses = 0
 
+  // Pre-scan all clauses for unknown numbers first so invented numbers always report `numeric_mismatch`.
+  const allUnitQuantities = new Set<string>()
+  const allBareNumbers = new Set<string>()
+  for (const unit of evidenceUnits) {
+    for (const q of unit.unitQuantities) allUnitQuantities.add(q)
+    for (const n of unit.bareNumbers) allBareNumbers.add(n)
+  }
+  const profiles: ClauseFactProfile[] = []
   for (const clause of clauses) {
     if (POLITE_FILLER_CLAUSE_RE.test(clause)) continue
-    const clauseTokens = extractSubjectTokens(clause)
-    const clauseNums = extractQuantities(clause)
-    const hasPolarityVerb = /(?:支持|可以|提供|包含|允许|可用|不支持|不可|不能|无法|不提供|禁止)/.test(clause)
-    const isSubstantive = clauseTokens.size > 0 || clauseNums.size > 0 || hasPolarityVerb
-    if (!isSubstantive) continue
-
-    const groundedByTokens = setsIntersect(clauseTokens, evidenceTokens)
-    const groundedByNums = setsIntersect(clauseNums, evidenceNums)
-    if (!groundedByTokens && !groundedByNums) {
-      return false
+    const profile = extractClauseProfile(clause)
+    const hasSubstance =
+      profile.contentChars.size > 0
+      || profile.contentWords.size > 0
+      || profile.unitQuantities.size > 0
+      || profile.bareNumbers.size > 0
+      || CLAUSE_NEGATION_RE.test(clause)
+      || /(?:支持|可以|可用|适用|提供|包含|允许)/.test(clause)
+    if (!hasSubstance) continue
+    for (const q of profile.unitQuantities) {
+      if (!allUnitQuantities.has(q)) return 'numeric_mismatch'
     }
-    groundedSubstantiveClauses += 1
+    for (const n of profile.bareNumbers) {
+      if (!allBareNumbers.has(n)) return 'numeric_mismatch'
+    }
+    profiles.push(profile)
   }
 
-  return groundedSubstantiveClauses > 0
+  if (profiles.length === 0) {
+    return 'fact_not_grounded_in_evidence'
+  }
+
+  for (const profile of profiles) {
+    const err = diagnoseClauseAgainstEvidence(profile, evidenceUnits)
+    if (err) return err
+  }
+
+  return null
+}
+
+/**
+ * Deterministic pre-approved merchant fallback snippet per `customer-service-ai-runtime/spec.md:123`:
+ * When runtime cannot deterministically prove a model paraphrase is faithful to cited FAQs,
+ * callers may fall back to this strictly pre-approved snippet (or `handoff` if `null`)
+ * without consuming paid quota on unverified prose.
+ */
+export function buildDeterministicApprovedFallback(citedFaqs: readonly CsPromptFaqItem[]): string | null {
+  const uniqueAnswers: string[] = []
+  const seen = new Set<string>()
+  for (const faq of citedFaqs) {
+    const trimmed = faq.approvedAnswer.trim()
+    if (!trimmed || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    uniqueAnswers.push(trimmed)
+  }
+  if (uniqueAnswers.length === 0) return null
+  const joined = uniqueAnswers.join('\n')
+  if (joined.length > 800) return null
+  const safety = scanCsTextSafety(joined, {
+    checkBlanketNoRefund: true,
+    checkExternalLinks: true,
+    checkPhone: true,
+    checkCredentialSolicitation: true,
+    checkUnauthorizedPromises: true,
+  })
+  return safety.allowed ? joined : null
 }
 
 /**
@@ -837,11 +987,15 @@ export function validateCsModelOutput(params: {
   const cited = obj.citedKnowledgeItemIds
   const handoffReason = obj.handoffReason
 
-  // P2-R2-06: Enforce declared JSON Schema `maxItems: 10` & item `minLength: 1, maxLength: 80` BEFORE deduplication!
+  // P2-R2-06: Enforce declared JSON Schema `maxItems: 10` & RAW item `minLength: 1, maxLength: 80`
+  // BEFORE whitespace normalization & deduplication!
   if (
     !Array.isArray(cited)
     || cited.length > 10
-    || !cited.every((id): id is string => typeof id === 'string' && id.trim().length >= 1 && id.trim().length <= 80)
+    || !cited.every(
+      (id): id is string =>
+        typeof id === 'string' && id.length >= 1 && id.length <= 80 && id.trim().length >= 1,
+    )
   ) {
     return { ok: false, reason: 'invalid_cited_ids' }
   }
@@ -850,7 +1004,11 @@ export function validateCsModelOutput(params: {
   if (action === 'handoff') {
     if (replyText !== null) return { ok: false, reason: 'handoff_must_have_null_reply' }
     if (uniqueCited.length !== 0) return { ok: false, reason: 'handoff_must_have_empty_citations' }
-    if (typeof handoffReason !== 'string' || handoffReason.trim().length === 0 || handoffReason.trim().length > 120) {
+    if (
+      typeof handoffReason !== 'string'
+      || handoffReason.length > 120
+      || handoffReason.trim().length === 0
+    ) {
       return { ok: false, reason: 'handoff_missing_reason' }
     }
     const reasonSafety = scanCsTextSafety(handoffReason, {
@@ -905,7 +1063,7 @@ export function validateCsModelOutput(params: {
   }
 
   if (action === 'clarify') {
-    if (trimmedReply.length > 200) return { ok: false, reason: 'clarify_too_long' }
+    if (replyText.length > 200) return { ok: false, reason: 'clarify_too_long' }
     if (uniqueCited.length !== 0) return { ok: false, reason: 'clarify_must_have_empty_citations' }
     return {
       ok: true,
@@ -919,7 +1077,7 @@ export function validateCsModelOutput(params: {
   }
 
   // action === 'reply'
-  if (trimmedReply.length > 800) return { ok: false, reason: 'reply_too_long' }
+  if (replyText.length > 800) return { ok: false, reason: 'reply_too_long' }
   if (uniqueCited.length === 0) return { ok: false, reason: 'reply_missing_citations' }
 
   const retainedById = new Map(params.retainedFaqs.map((f) => [f.refId, f]))
@@ -930,15 +1088,8 @@ export function validateCsModelOutput(params: {
     citedFaqs.push(found)
   }
 
-  const polarityErr = checkPolarityConsistency(trimmedReply, citedFaqs)
-  if (polarityErr) return { ok: false, reason: polarityErr }
-
-  const numericErr = checkSubjectNumericPairing(trimmedReply, citedFaqs, params.extraEvidenceTexts ?? [])
-  if (numericErr) return { ok: false, reason: numericErr }
-
-  if (!checkReplyGroundedInEvidence(trimmedReply, citedFaqs)) {
-    return { ok: false, reason: 'fact_not_grounded_in_evidence' }
-  }
+  const evidenceErr = validateReplyAgainstCitedEvidence(trimmedReply, citedFaqs, params.extraEvidenceTexts ?? [])
+  if (evidenceErr) return { ok: false, reason: evidenceErr }
 
   return {
     ok: true,

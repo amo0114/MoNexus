@@ -248,4 +248,11 @@
     - **`P2-R2-04`**：`readPublishedKnowledge.ts` `parsePublishedDraftForRollback` 校验冻结 `itemId` 唯一性与版本绑定（`v${versionNo}:${itemKey}`）、`contentHashVersion` 兼容性与 `contentHash` 完整性；
     - **`P2-R2-05`**：`customer-service-billing.test.ts` 移除测试夹具中的 `Date.now() + 50` 未来偏移，统一使用 `readDbClockTimestamp(tx)`；
     - **`P2-R2-06`**：`csPolicyCore.ts` 在去重前强制校验原始 `citedKnowledgeItemIds.length <= 10` 及单元素长度 `1..80`。
-- **Phase 1 (M2) 下一步**：提交 Round 2 修复 commit，送交固定 Astra review 线 Round 3 复审至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。
+  - 固定 Astra review 线 Round 3（run 52，`813a1cc1..df1b4154`）：`REQUEST_CHANGES`（0 P0 + 3 P1 + 1 P2 = 4 项未关闭：`P1-R2-01`、`P1-R2-02`、`P1-R2-03`、`P2-R2-06`；其余 6 项含 `P1-R2-04` 不可变回执全部关闭，零资金/权益 P0）。按 `docs/agent-workflow.md §7` 满 3 轮停止并报 Owner 决策。
+  - **Owner 裁决（2026-12-21）**：选择 **方案 A（保守白名单核验 + 确定性回退）** 并授权 Round 4 修复与复审至 `APPROVE`。
+  - Round 4 后修复（覆盖全部 4 项并推进 `CS_VALIDATOR_VERSION='cs-validator-v4'`、`CS_CONTEXT_BUDGET_POLICY_VERSION='cs-budget-v4'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v4:cs-lexical-v1'`）：
+    - **`P1-R2-01`（方案 A）**：`csPolicyCore.ts` 将回复事实核验重构为原子分句到单一证据单元的**保守白名单对齐**（保留小数点、拆分并列连接词/无标点多数值段/无标点双极性句；双向极性检测同时覆盖主语前置/后置否定、限制词弱化 `不限`/`不仅` 与双重否定；严格内容字符+ASCII 词子集与单位量词+裸数字子集校验，彻底消除共用词元「周期」掩盖数值互换或共用「售后」掩盖「售后免费换新」等新增承诺）；同步导出 `buildDeterministicApprovedFallback` 供 M3b 运行时执行规格 §123 预批准片段回退；
+    - **`P1-R2-02`（方案 A）**：`csPolicyCore.ts` `validateQuestionVariantAgainstAnswer` 改为保留各分句末尾问号的逐分句校验——纯疑问分句允许引用原问题主题地区词（保留「海外可以用吗？」），陈述性分句（含混合句如「海外也可以使用，怎么购买？」前半句）严格仅以 `approvedAnswer + assertions` 授权（彻底移除 `question` 授权），拒绝未批准地区、极性反转、主体-数值错配与未批准声明（`variant_unapproved_claim`），同步更新 `sensitivePrecheck.ts`；
+    - **`P1-R2-03`**：`preview.ts` 在 `authorizeInTx` 内比对锁前与锁内 `runtime.version` 及协议/模型/wire 设置，发生漂移在写入 `AiGeneration` 前立即返 `409`（并在 `reverifyBeforeCall` 同步守卫）；补充真实 PostgreSQL 锁等待期间切换长模型名的回归（断言 409、0 `AiGeneration`、0 模型调用）；
+    - **`P2-R2-06`**：`csPolicyCore.ts` 先对原始 `citedKnowledgeItemIds[i].length`（`1..80`）与 `replyText`/`handoffReason` 原始长度校验，再执行 `trim()` 与去重，补充 80/81/空白填充边界测试。
+- **Phase 1 (M2) 下一步**：提交 Round 4 修复 commit，送交固定 Astra review 线 Round 4 复审至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。

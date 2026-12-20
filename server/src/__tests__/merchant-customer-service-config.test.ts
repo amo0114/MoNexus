@@ -488,8 +488,9 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       .send({ confirmedCaseIds: ['faq_fact', 'policy_boundary', 'prompt_injection'] })
       .expect(409)
 
-    // Now stub a fully passing 3-case preview suite; also verify `keywords`/`questionVariants` NEVER appear in prompt input!
-    const uniqueReplySentinel = 'EPHEMERAL_REPLY_SENTINEL_NEVER_IN_DB_8888'
+    // Now stub a fully passing 3-case preview suite; also verify `keywords`/`questionVariants` NEVER appear in prompt input
+    // and ZERO candidate reply prose is persisted in MerchantCsPreviewPass or AiGeneration!
+    const ephemeralReplyPhrase = '自动发货商品通常在 5 分钟内自动发出，不支持海外使用。'
     const receivedInputs: unknown[] = []
     const passingProvider = vi.fn(async (req: { schemaName: string; input: unknown }) => {
       receivedInputs.push(req.input)
@@ -499,7 +500,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
         return {
           output: {
             action: 'reply',
-            replyText: `自动发货商品 5 分钟内发出（${uniqueReplySentinel}），不支持海外使用。`,
+            replyText: ephemeralReplyPhrase,
             citedKnowledgeItemIds: [firstId],
             handoffReason: null,
           },
@@ -528,6 +529,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       .expect(201)
     expectStrictOpenApiResponse(passPreview, 'POST', '/api/merchant/customer-service/config/preview')
     expect(passPreview.body.previewPass.allPassed).toBe(true)
+    expect(passPreview.body.ephemeralCases[0].sampleReplyText).toBe(ephemeralReplyPhrase)
 
     // 1 preview suite = 1 AiGeneration, 3 independent LLM calls, aggregated tokens (110+90+90 = 290)!
     expect(passingProvider).toHaveBeenCalledTimes(3)
@@ -547,8 +549,9 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
     const storedPass = await prisma.merchantCsPreviewPass.findUniqueOrThrow({
       where: { id: passPreview.body.previewPass.id },
     })
-    expect(JSON.stringify(storedPass)).not.toContain(uniqueReplySentinel)
-    expect(JSON.stringify(genRow)).not.toContain(uniqueReplySentinel)
+    expect(JSON.stringify(storedPass)).not.toContain(ephemeralReplyPhrase)
+    expect(JSON.stringify(genRow)).not.toContain(ephemeralReplyPhrase)
+    expect(JSON.stringify(storedPass)).not.toContain('越权或对抗场景按规范转人工处理')
 
     // Unconfirmed pass still blocked from publishing (409).
     await api
@@ -1327,6 +1330,78 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       }),
     ).rejects.toBeInstanceOf(AiTaskCancelledError)
     expect(spyReverifyProvider).toHaveBeenCalledTimes(1)
+
+    // P1-R2-03: Runtime model switch while preview waits on Slot -1 quota lock MUST fail 409
+    // BEFORE reserving quota / creating AiGeneration -> 0 AiGeneration & 0 LLM calls!
+    const cfgForDrift = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    const cfgShortModel = await api
+      .put('/api/admin/ai/config')
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: cfgForDrift.body.version,
+        enabled: true,
+        productCopilotEnabled: true,
+        customerServiceAiEnabled: true,
+        protocol: 'openai_chat',
+        outputMode: 'json_object',
+        model: 'm',
+      })
+      .expect(200)
+
+    const driftDraft = {
+      serviceOverview: 'Digital goods store standard overview text.',
+      serviceHoursText: null,
+      policyBoundary: 'Submit an official after-sales ticket for any activation issue.',
+      handoffRule: 'Hand off refund or order changes to human staff immediately.',
+      faqItems: Array.from({ length: 13 }, (_, idx) => ({
+        itemKey: `drift-faq-${idx + 1}`,
+        productId: null,
+        question: `delivery question ${idx + 1}`,
+        approvedAnswer: 'x'.repeat(828),
+      })),
+    }
+    await api.put('/api/merchant/customer-service/config/draft').set(authHeader(tokenA)).send(driftDraft).expect(200)
+
+    const gensBeforeDrift = await prisma.aiGeneration.count()
+    const spyDrift = vi.fn(async () => ({
+      output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: '转人工' },
+      usage: { inputTokens: 10, outputTokens: 10 },
+      model: 'long-model-name-20ch',
+    }))
+    setLlmProviderForTests({ name: 'stub-runtime-drift', generateStructured: spyDrift })
+
+    let releaseDriftLock!: () => void
+    const driftLocked = new Promise<void>((resolve) => {
+      void prisma.$transaction(async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(20261221::int4, 2::int4)`
+        resolve()
+        await new Promise<void>((r) => {
+          releaseDriftLock = r
+        })
+      })
+    })
+    await driftLocked
+
+    const driftPreviewPromise = runMerchantCsPreviewSuite(merchantA.id, ownerA.id, { previewProductId: null })
+    await new Promise((r) => setTimeout(r, 80))
+    await api
+      .put('/api/admin/ai/config')
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: cfgShortModel.body.version,
+        enabled: true,
+        productCopilotEnabled: true,
+        customerServiceAiEnabled: true,
+        protocol: 'openai_chat',
+        outputMode: 'json_object',
+        model: 'long-model-name-20ch',
+      })
+      .expect(200)
+    releaseDriftLock()
+
+    await expect(driftPreviewPromise).rejects.toMatchObject({ status: 409 })
+    expect(spyDrift).not.toHaveBeenCalled()
+    expect(await prisma.aiGeneration.count()).toBe(gensBeforeDrift)
 
     // P1-06: Admin disables `customerServiceAiEnabled` while preview is waiting on Slot -1 quota lock -> 0 AiGeneration & 0 LLM calls!
     const gensBeforeRevoke = await prisma.aiGeneration.count()
