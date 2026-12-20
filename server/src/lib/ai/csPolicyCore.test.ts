@@ -1303,6 +1303,16 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
       '能海外使用需要激活吗？',
       '海外使用没问题需要激活吗？',
       '海外直接用需要激活吗？',
+      // P1-R2-02 (Round 9): ALL Astra Round 8 chained `吗` counterexamples + arbitrary unseen 2nd predicates!
+      '海外也可以使用需激活吗？',
+      '海外也可以使用必须激活吗？',
+      '海外也可以使用有限制吗？',
+      '海外也可以使用有额外费用吗？',
+      '海外也可以使用卡顿吗？',
+      '海外也可以使用免费吗？',
+      '海外也可以使用售后吗？',
+      '支持海外使用需激活吗？',
+      '支持海外有限制吗？',
     ]) {
       expect(
         validateQuestionVariantAgainstAnswer({
@@ -1318,6 +1328,11 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
       '售后提供全新定制服务多少钱？',
       '售后提供全新定制服务需要预约吗？',
       '售后提供全新定制服务对吗？',
+      // P1-R2-02 (Round 9): Astra Round 8 ungrounded service-expansion `吗` variants!
+      '售后提供全新定制服务免费吗？',
+      '售后支持线下检修免费吗？',
+      '售后提供全新定制服务吗？',
+      '售后支持线下检修吗？',
     ]) {
       expect(
         validateQuestionVariantAgainstAnswer({
@@ -1327,6 +1342,67 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
           assertions: [],
         }),
       ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_claim' })
+    }
+    // P2-R8-01 (Round 9): Natural validity/warranty topic nouns + Wh linking verbs (`是`/`有`) MUST PASS,
+    // while ungrounded warranty/extra-promise variants on unrelated FAQs MUST STILL FAIL!
+    for (const okValidityVariant of [
+      '有效期多久？',
+      '有效期是多久？',
+      '有效期有多久？',
+      '有效期是多少天？',
+      '有效期有多少天？',
+      '有效期多长时间？',
+      '有效期',
+    ]) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: okValidityVariant,
+          question: '卡密有效期多久？',
+          approvedAnswer: '有效期 30 天。',
+          assertions: [],
+        }),
+      ).toEqual({ allowed: true })
+    }
+    for (const okWarrantyVariant of [
+      '保修多久？',
+      '保修期多久？',
+      '保修多少天？',
+      '保修期是多久？',
+      '保修期有多久？',
+      '保修期是多少天？',
+      '保修几年？',
+      '保修期',
+    ]) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: okWarrantyVariant,
+          question: '保修期多久？',
+          approvedAnswer: '保修期为 1 年。',
+          assertions: [],
+        }),
+      ).toEqual({ allowed: true })
+    }
+    // Negative controls: `保修`/`延保` NOT in `question`/`approvedAnswer` MUST STILL BE REJECTED!
+    for (const ungroundedWarrantyVariant of ['保修多久？', '保修期是多久？', '延保多少钱？']) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: ungroundedWarrantyVariant,
+          question: '下单后多久发货',
+          approvedAnswer: '自动发货商品在 5 分钟内发出。',
+          assertions: [],
+        }).allowed,
+      ).toBe(false)
+    }
+    // Negative controls: middle-of-prefix `是`/`有` assertions MUST STILL BE REJECTED!
+    for (const midCopulaBad of ['海外是支持的多少钱？', '海外有支持多少钱？', '支持海外是多少钱？']) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: midCopulaBad,
+          question: '支持海外吗？',
+          approvedAnswer: '不支持海外。',
+          assertions: [],
+        }).allowed,
+      ).toBe(false)
     }
     // Positive controls for unified polar/wh/yes-no grammar:
     for (const okQuestion of [

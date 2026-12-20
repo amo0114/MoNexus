@@ -875,6 +875,10 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       '海外也可以使用会不会加价？',
       '海外也可以使用多少钱？',
       '海外也可以使用需要激活吗？',
+      '海外也可以使用需激活吗？',
+      '海外也可以使用必须激活吗？',
+      '海外也可以使用有限制吗？',
+      '海外也可以使用有额外费用吗？',
       '海外也可以使用对吗？',
     ]) {
       await api
@@ -895,6 +899,29 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
         )
         .expect(400)
     }
+    for (const badService of [
+      '售后提供全新定制服务需要预约吗？',
+      '售后提供全新定制服务免费吗？',
+      '售后支持线下检修免费吗？',
+    ]) {
+      await api
+        .put('/api/merchant/customer-service/config/draft')
+        .set(authHeader(tokenA))
+        .send(
+          makeValidDraft({
+            faqItems: [
+              {
+                itemKey: 'faq-r9-svc',
+                productId: null,
+                question: '售后怎么处理？',
+                questionVariants: [badService],
+                approvedAnswer: '仅支持线上售后。',
+              },
+            ],
+          }),
+        )
+        .expect(400)
+    }
     await api
       .put('/api/merchant/customer-service/config/draft')
       .set(authHeader(tokenA))
@@ -907,6 +934,20 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
               question: '支持海外吗？',
               questionVariants: ['海外是否可用？', '海外可以用吗？'],
               approvedAnswer: '不支持海外。',
+            },
+            {
+              itemKey: 'faq-r9-validity-ok',
+              productId: null,
+              question: '卡密有效期多久？',
+              questionVariants: ['有效期多久？', '有效期是多久？', '有效期有多久？', '有效期是多少天？'],
+              approvedAnswer: '有效期 30 天。',
+            },
+            {
+              itemKey: 'faq-r9-warranty-ok',
+              productId: null,
+              question: '保修期多久？',
+              questionVariants: ['保修多久？', '保修期多久？', '保修多少天？', '保修期是多久？'],
+              approvedAnswer: '保修期为 1 年。',
             },
           ],
         }),

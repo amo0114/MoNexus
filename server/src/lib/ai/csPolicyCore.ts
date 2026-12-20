@@ -11,7 +11,7 @@
 // - Enforces Platform Prompt-L1 red lines: bans unauthorized refund/order-edit promises,
 //   credential solicitation, AND blanket "已查看卡密即永不退款" refusals.
 
-export const CS_VALIDATOR_VERSION = 'cs-validator-v8'
+export const CS_VALIDATOR_VERSION = 'cs-validator-v9'
 export const CS_CONTEXT_BUDGET_POLICY_VERSION = 'cs-budget-v4'
 
 export const CS_CONTEXT_BUDGET_DEFAULTS = {
@@ -350,12 +350,16 @@ const UNAPPROVED_SCOPE_CLAIM_TERMS = [
 ] as const
 
 /**
- * Unified whole-sentence closed pure-interrogative grammar (`P1-R2-02` Round 8):
+ * Unified whole-sentence closed pure-interrogative grammar (`P1-R2-02`, `P2-R8-01` Round 9):
  * - ONE single source of truth for polar & wh question tokens shared by BOTH
  *   `splitVariantClauses` and `isClosedPureInterrogativeClause` (zero drift!).
- * - Explicitly constrains EVERY prefix before a question token (`isNeutralQuestionPrefix`)
- *   and EVERY suffix after a question token (`isValidQuestionSuffix`), plus chained
- *   hidden assertions before `吗`/`嘛` & tag questions (`对吗`/`是吗`/`行吗`/`好吗`).
+ * - Positive-admission (allowlist, default-deny!) for `吗`/`嘛` questions
+ *   (`isAllowedYesNoQuestionClause`): accepts ONLY approved fact confirmation,
+ *   exact `question` reuse, single grounded capability/inquiry query (zero 2nd predicate),
+ *   or pure neutral grounded topic — NEVER relies on enumerating 2nd predicates!
+ * - Recognizes grounded FAQ topic nouns (`保修`/`保修期`/`有效期`...) and trailing
+ *   Wh-linking verbs (`有效期是多久？`, `有效期有多久？`, `保修期多久？`, `保修多少天？`)
+ *   while rejecting ungrounded claims and middle-of-prefix assertions (`P2-R8-01`).
  * - Preserves rate-unit slashes (`100 Mb/s`, `100 MB/s`, `100 次/天`) before clause
  *   splitting (`P2-R7-01`), while still splitting non-unit statement slashes (`/`/`／`).
  * - Detects full-width (`０-９`) & Unicode decimal/other numbers (`\p{Nd}\p{Nl}\p{No}`)
@@ -374,15 +378,16 @@ const UNIFIED_POLAR_TOKENS = [
 ] as const
 
 const UNIFIED_WH_TOKENS = [
-  '什么时候', '几小时', '几分钟', '多少天', '多少钱',
-  '多久', '几天', '怎么', '如何', '哪里', '哪儿', '哪家', '哪个', '哪种',
+  '什么时候', '多长时间', '多少个月', '几小时', '几分钟', '几个月', '多少天', '多少年', '多少钱',
+  '多久', '多长', '几天', '几年', '几月', '哪些', '怎么', '如何', '哪里', '哪儿', '哪家', '哪个', '哪种',
   '为什么', '为何', '什么', '咋', '啥',
 ] as const
 
 const POLAR_TOKEN_ALT = UNIFIED_POLAR_TOKENS.join('|')
-const WH_TOKEN_ALT = `${UNIFIED_WH_TOKENS.join('|')}|多少(?=[天时分秒个次钱块元积分]|[?？]*$)`
+const WH_TOKEN_ALT = `${UNIFIED_WH_TOKENS.join('|')}|多少(?=[天时分秒个次钱块元积分年月]|[?？]*$)`
 
-const ANY_EMBEDDED_QUESTION_RE = new RegExp(`(?:${POLAR_TOKEN_ALT}|${WH_TOKEN_ALT})`)
+const ANY_EMBEDDED_QUESTION_RE = new RegExp(`(${POLAR_TOKEN_ALT}|${WH_TOKEN_ALT})`)
+const WH_TOKEN_ONLY_RE = new RegExp(`^(?:${WH_TOKEN_ALT})$`)
 const WHOLE_YESNO_QUESTION_RE = /^[^?？。！!]+(?:吗|嘛)[?？]*$/
 const WHOLE_POLAR_QUESTION_RE = new RegExp(
   `^([^?？。！!]{0,12})(${POLAR_TOKEN_ALT})([^?？。！!]{0,20})[?？]*$`,
@@ -397,25 +402,37 @@ const INTERROGATIVE_STRIP_RE = new RegExp(
 )
 
 const NEUTRAL_BUYER_PREFIX_WORDS_RE =
-  /(?:请问一下|请问下|请问|想咨询一下|想咨询|咨询一下|咨询|想问一下|想问下|想问|问一下|问下|已经?下单|已经?购买|已经?付款|已经?支付|已经?到期|已经?过期|已买|买完|买了|下单|购买|付款|支付|到期|过期|续费|激活|发货|使用|以后|之后|后|大概|一般|通常|正常情况下?|这个商品|该商品|本商品|这款商品|这款|这个|商品|产品|订单|卡密|需要|要)/g
+  /(?:请问一下|请问下|请问|想咨询一下|想咨询|咨询一下|咨询|想问一下|想问下|想问|问一下|问下|已经?下单|已经?购买|已经?付款|已经?支付|已经?到期|已经?过期|已买|买完|买了|下单|购买|付款|支付|到期|过期|续费|激活|发货|使用|以后|之后|后|大概|一般|通常|正常情况下?|这个商品|该商品|本商品|这款商品|本店|这款|这个|商品|产品|订单|卡密|需要|要)/g
 
+// Pure grammatical capability/polarity/scope/promise assertion markers (topic nouns like
+// `保修`/`质保`/`有效期`/`退货` are governed strictly by contiguous grounding in `question`/`approvedAnswer`!).
 const PREFIX_DECLARATIVE_MARKER_RE =
-  /(?:支持|可以|可用|能用|适用|通用|有效(?!期)|提供|包含|含有|允许|开放|开通|覆盖|兼容|适配|免费|试用|赠送|(?<![发配传推])送|返现|返积分|返利|享|延保|质保|保修|上门|定制|包退|包换|包赔|包过|包邮|包安装|必定|一定|肯定|绝对|保证|承诺|直接|立即|马上|随时|永久|终身|终生|全球|全额|无条件|也|都|均|就|即|已|已经|能够|(?<![功性智技产动潜无万可])能(?![力源量])|(?<![机学体社误理])会(?![员议话场])|(?<![所拥原自现已])有(?!效期)|(?<![但还只就])是|作为|成为|即为|均为|皆为|属于|不(?!知道)|(?<![绝])无(?!法)|未|禁|非|仅|只|才|再|先|决定|至少|以上|以下|以内|超过)/
+  /(?:支持|可以|可用|能用|适用|通用|有效(?!期)|提供|包含|含有|允许|开放|开通|覆盖|兼容|适配|没问题|直接用|正常用|免费|包退|包换|包赔|包过|包邮|包安装|必定|一定|肯定|绝对|保证|承诺|直接|立即|马上|随时|永久|终身|终生|全球|全额|无条件|也|都|均|就|即|已|已经|能够|(?<![功性智技产动潜无万可])能(?![力源量])|(?<![机学体社误理])会(?![员议话场])|(?<![所拥原自现已])有(?!效期)|(?<![但还只就])是|作为|成为|即为|均为|皆为|属于|不(?!知道)|(?<![绝])无(?!法)|未|禁|非|仅|只|才|再|先|决定|至少|以上|以下|以内|超过)/
+
+const TRAILING_WH_LINKING_RE = /(?:大概是|大概有|一般是|一般有|共有|总共|一共|需要|要|是|有|为)$/
 
 const SUFFIX_EMBEDDED_ADDITIVE_CLAIM_RE =
   /(?:也可以|也能|也支持|也可用|也适用|也提供|也包含|也允许|也开通|也免费|也送|也赠|也返|也退|也换|也行)/
 const SUFFIX_EMBEDDED_CAPABILITY_RE =
   /(?:可以使用|可以用|可用|能用|支持|适用|通用|提供|包含|允许|开通|开放|免费|试用|赠送|延保|上门|定制)/
-const SELF_COMPLETE_WH_TOKENS = new Set(['多少钱', '多少天'])
+const SELF_COMPLETE_WH_TOKENS = new Set(['多少钱', '多少天', '多少年', '多少个月'])
 
+// Positive-admission allowlist patterns for `...吗`/`...嘛` clauses (DEFAULT DENY!).
+const YESNO_TOPIC_FINAL_VERB_RE =
+  /^(.{1,12}?)(?:也)?(?:可以使用|可以用|能用|能使用|可用|适用|支持使用|支持|能买|可以买|行|可以|能)$/
+const YESNO_SINGLE_VERB_OBJECT_RE =
+  /^(.{0,10}?)(?:也)?(可以使用|可以用|可以|能用|能使用|能|支持|适用|会|需要|要)(.{1,12})$/
+const YESNO_COMPOUND_USE_VERBS = new Set(['可以使用', '可以用', '能用', '能使用'])
+const YESNO_OBJECT_FORBIDDEN_RE =
+  /(?:支持|可以|可用|能用|适用|通用|有效(?!期)|提供|包含|含有|允许|开放|开通|覆盖|兼容|没问题|免费|收费|加价|加钱|额外|费用|限制|需要|必须|需|预约|排队|赠送|(?<![发配传推])送|返现|返积分|延保|上门|定制|包邮|包退|包换|也|都|均|就|即|已|已经|不|无|未|禁|非|仅|只|对|是|行|好|真的|没错|(?<![所拥原自现已])有(?!效期))/
+
+// Diagnostic splitters invoked ONLY AFTER a `吗`/`嘛` clause has ALREADY failed the positive allowlist!
 const TAG_QUESTION_SPLIT_RE = /^(.{2,30}?)((?:对吗|是吗|真的吗|没错吗)[?？]*)$/
-const CHAINED_CAPABILITY_YESNO_RE =
-  /^(.{0,12}(?:(?:也可以|也能|可以|(?<![功性智技产动潜无万可])能(?![力源量])|支持|适用|直接|正常)[^?？。！!吗嘛]{0,6}(?:使用|用)|可用|适用|通用|有效(?!期)|没问题))((?:需要|要|会|可以|能|支持|提供|包含|允许|还|顺便|包邮|加价|加钱|收费|扣费|绑|预约|排队|赠送|送|返|退|换|补|对|是|行|好|真的|没错)[^?？。！!吗嘛]{0,20}(?:吗|嘛)[?？]*)$/
-const CHAINED_VERB_OBJ_YESNO_RE =
-  /^(.{0,10}(?:支持|提供|包含|允许|开通|开放)[^?？。！!吗嘛]{1,12})((?:需要|要(?:加|收|扣|绑|填|等|排|预|买|另|额)|会(?:加|涨|扣|收|封|限|卡|慢|掉|影)|还(?:要|需|能|会|可|支|送|赠|包|含|有|带)|可以|能|顺便|包邮|加价|加钱|收费|预约|排队|赠送|对|是|行|好)[^?？。！!吗嘛]{0,16}(?:吗|嘛)[?？]*)$/
+const REJECTED_YESNO_LEAD_SPLIT_RE =
+  /^(.{0,12}(?:(?:也可以|也能|可以|(?<![功性智技产动潜无万可])能(?![力源量])|支持|适用|直接|正常)[^?？。！!吗嘛]{0,6}(?:使用|用)|可用|适用|通用|有效(?!期)|没问题)|.{0,10}(?:支持|提供|包含|允许|开通|开放)[^?？。！!吗嘛]{1,12})([^?？。！!吗嘛]{1,24}(?:吗|嘛)[?？]*)$/
 
 const NON_NEUTRAL_PHRASE_MARKER_RE =
-  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|试用|换|退|补|赠|送|返|保|享|安装|上门|决定|先|是|为|有|能|会|不|无|未|禁|非|仅|只|需|须|才|至少|以上|以下|以内|超过|保证|承诺)/
+  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|试用|赠|(?<![发配传推])送|返现|返积分|延保|保证|承诺|包退|包换|包赔|包过|包邮|享|安装|上门|决定|先|是|为|(?<![所拥原自现已])有(?!效期)|(?<![功性智技产动潜无万可])能(?![力源量])|(?<![机学体社误理])会(?![员议话场])|不|无|未|禁|非|仅|只|需|须|才|至少|以上|以下|以内|超过)/
 
 const RATE_UNIT_SLASH_SENTINEL = '\u0002'
 const ASCII_RATE_UNIT_SLASH_RE =
@@ -434,13 +451,19 @@ function isNeutralQuestionPrefix(
   prefix: string,
   questionNormalized: string,
   answerExact: string,
+  allowTrailingWhLink = false,
 ): boolean {
-  const trimmed = prefix.trim()
-  if (!trimmed) return true
-  if (trimmed.length > 12) return false
-  if (extractAllNumericTokens(trimmed).all.size > 0) return false
+  let working = prefix.trim()
+  if (!working) return true
+  if (working.length > 12) return false
+  if (extractAllNumericTokens(working).all.size > 0) return false
 
-  const stripped = trimmed.replace(NEUTRAL_BUYER_PREFIX_WORDS_RE, '').trim()
+  if (allowTrailingWhLink) {
+    working = working.replace(TRAILING_WH_LINKING_RE, '').trim()
+    if (!working) return true
+  }
+
+  const stripped = working.replace(NEUTRAL_BUYER_PREFIX_WORDS_RE, '').trim()
   if (PREFIX_DECLARATIVE_MARKER_RE.test(stripped)) {
     return false
   }
@@ -453,6 +476,83 @@ function isNeutralQuestionPrefix(
     isUnnegatedContiguousSubstring(residualExact, questionNormalized)
     || isUnnegatedContiguousSubstring(residualExact, answerExact)
   )
+}
+
+function isGroundedYesNoTopic(
+  text: string,
+  questionNormalized: string,
+  answerExact: string,
+): boolean {
+  const trimmed = text.trim()
+  if (!trimmed) return false
+  return isNeutralQuestionPrefix(trimmed, questionNormalized, answerExact, false)
+}
+
+function isAllowedYesNoQuestionClause(
+  clause: string,
+  questionNormalized: string,
+  answerExact: string,
+  approvedFragments: ReadonlySet<string>,
+): boolean {
+  if (!WHOLE_YESNO_QUESTION_RE.test(clause)) return false
+  const body = clause.replace(/(?:吗|嘛)[?？]*$/g, '').trim()
+  if (!body) return false
+
+  const bodyExact = normalizeApprovedFactExact(body)
+
+  // Shape 1: Exact approved fact confirmation (e.g. `下载限速 100 Mb/s吗？`, `A套餐发货 3 天吗？`).
+  if (bodyExact && (approvedFragments.has(bodyExact) || isExactClauseSpanInAnswer(bodyExact, answerExact))) {
+    return true
+  }
+
+  // Shape 2: Exact reuse of `question` (stripped of trailing question particle).
+  const questionCoreExact = normalizeApprovedFactExact(questionNormalized.replace(/(?:吗|嘛|呢)?[?？]*$/g, ''))
+  if (bodyExact && questionCoreExact && bodyExact === questionCoreExact) {
+    return true
+  }
+
+  // Shape 3a: `<grounded_topic> + [也] + <single_capability_verb>` with ZERO trailing second predicate!
+  const topicVerbMatch = body.match(YESNO_TOPIC_FINAL_VERB_RE)
+  if (topicVerbMatch) {
+    const [, topicPart = ''] = topicVerbMatch
+    if (isGroundedYesNoTopic(topicPart, questionNormalized, answerExact)) {
+      return true
+    }
+  }
+
+  // Shape 3b: `<optional_neutral_prefix> + [也] + <single_inquiry_verb> + <grounded_object>` with ZERO second predicate!
+  const verbObjMatch = body.match(YESNO_SINGLE_VERB_OBJECT_RE)
+  if (verbObjMatch) {
+    const [fullMatch, prefixPart = '', verb = '', objPart = ''] = verbObjMatch
+    const prefixTrim = prefixPart.trim()
+    const prefixAfterNeutral = prefixTrim.replace(NEUTRAL_BUYER_PREFIX_WORDS_RE, '').trim()
+    const hasAlsoBeforeVerb = fullMatch.slice(prefixPart.length).startsWith('也')
+    // Compound `可以使用`/`可以用`/`能用`/`能使用` or `也+verb` with a subject prefix belongs ONLY to Shape 3a (nothing after verb!).
+    const prefixOk =
+      prefixTrim.length === 0
+      || (YESNO_COMPOUND_USE_VERBS.has(verb) || hasAlsoBeforeVerb
+        ? prefixAfterNeutral.length === 0 && !PREFIX_DECLARATIVE_MARKER_RE.test(prefixTrim)
+        : isNeutralQuestionPrefix(prefixTrim, questionNormalized, answerExact, false))
+    if (prefixOk && !YESNO_OBJECT_FORBIDDEN_RE.test(objPart) && extractAllNumericTokens(objPart).all.size === 0) {
+      const objStripped = objPart.replace(/(?:使用|用|操作|买|购买)$/g, '').trim() || objPart.trim()
+      const objExact = normalizeApprovedFactExact(objStripped)
+      const objGrounded =
+        objExact.length > 0
+        && (isUnnegatedContiguousSubstring(objExact, questionNormalized)
+          || isUnnegatedContiguousSubstring(objExact, answerExact))
+      if (objGrounded) {
+        return true
+      }
+    }
+  }
+
+  // Shape 4: Pure neutral grounded topic + `吗`/`嘛` (ZERO capability/assertion verbs, e.g. `自动发货吗？`).
+  if (isGroundedYesNoTopic(body, questionNormalized, answerExact)) {
+    return true
+  }
+
+  // DEFAULT DENY!
+  return false
 }
 
 function isValidQuestionSuffix(
@@ -496,16 +596,14 @@ function isValidQuestionSuffix(
   return true
 }
 
-function splitChainedYesNoAssertion(
+function splitRejectedYesNoAssertion(
   part: string,
   approvedFragments: ReadonlySet<string>,
   questionNormalized: string,
   answerExact: string,
 ): [string, string] | null {
   if (!WHOLE_YESNO_QUESTION_RE.test(part)) return null
-  const bodyWithoutParticle = part.replace(/(?:吗|嘛)[?？]*$/g, '').trim()
-  const bodyExact = normalizeApprovedFactExact(bodyWithoutParticle)
-  if (bodyExact && (approvedFragments.has(bodyExact) || isExactClauseSpanInAnswer(bodyExact, answerExact))) {
+  if (isAllowedYesNoQuestionClause(part, questionNormalized, answerExact, approvedFragments)) {
     return null
   }
 
@@ -513,24 +611,18 @@ function splitChainedYesNoAssertion(
   if (tagMatch) {
     const [, lead = '', tail = ''] = tagMatch
     const leadTrim = lead.trim()
-    const leadExact = normalizeApprovedFactExact(leadTrim)
-    if (
-      leadTrim
-      && !(leadExact && approvedFragments.has(leadExact))
-      && !isNeutralQuestionPrefix(leadTrim, questionNormalized, answerExact)
-    ) {
+    if (leadTrim) {
       return [leadTrim, tail.trim()]
     }
   }
 
-  const capChain = part.match(CHAINED_CAPABILITY_YESNO_RE)
-  if (capChain) {
-    return [capChain[1].trim(), capChain[2].trim()]
-  }
-
-  const verbObjChain = part.match(CHAINED_VERB_OBJ_YESNO_RE)
-  if (verbObjChain) {
-    return [verbObjChain[1].trim(), verbObjChain[2].trim()]
+  const leadMatch = part.match(REJECTED_YESNO_LEAD_SPLIT_RE)
+  if (leadMatch) {
+    const leadTrim = leadMatch[1].trim()
+    const tailTrim = leadMatch[2].trim()
+    if (leadTrim && tailTrim) {
+      return [leadTrim, tailTrim]
+    }
   }
 
   return null
@@ -552,7 +644,7 @@ function isClosedPureInterrogativeClause(
   if (polarMatch) {
     const [, prefix = '', token = '', suffix = ''] = polarMatch
     return (
-      isNeutralQuestionPrefix(prefix, questionNormalized, answerExact)
+      isNeutralQuestionPrefix(prefix, questionNormalized, answerExact, false)
       && isValidQuestionSuffix(token, suffix, questionNormalized, answerExact, approvedFragments)
     )
   }
@@ -561,16 +653,13 @@ function isClosedPureInterrogativeClause(
   if (whMatch) {
     const [, prefix = '', token = '', suffix = ''] = whMatch
     return (
-      isNeutralQuestionPrefix(prefix, questionNormalized, answerExact)
+      isNeutralQuestionPrefix(prefix, questionNormalized, answerExact, true)
       && isValidQuestionSuffix(token, suffix, questionNormalized, answerExact, approvedFragments)
     )
   }
 
   if (WHOLE_YESNO_QUESTION_RE.test(trimmed)) {
-    if (splitChainedYesNoAssertion(trimmed, approvedFragments, questionNormalized, answerExact) !== null) {
-      return false
-    }
-    return true
+    return isAllowedYesNoQuestionClause(trimmed, questionNormalized, answerExact, approvedFragments)
   }
 
   return false
@@ -582,7 +671,7 @@ function isClosedPureInterrogativeClause(
  * trailing `?`/`？`/`。`/`！`/`!` markers, splitting on ALL separators (commas,
  * enumeration comma `、`, semicolons, non-time colons `:`/`：`, dashes, pipes/non-unit
  * slashes, Han-space-Han), and splitting non-neutral declarative prefixes before ANY
- * unified polar/wh/yes-no/tag question marker (`P1-R2-02`, `P2-R7-01`).
+ * unified polar/wh question marker or rejected `吗`/`嘛` assertion (`P1-R2-02`, `P2-R7-01`, `P2-R8-01`).
  */
 function splitVariantClauses(
   variant: string,
@@ -610,15 +699,16 @@ function splitVariantClauses(
     if (qMatch && typeof qMatch.index === 'number' && qMatch.index > 0) {
       const prefix = part.slice(0, qMatch.index).trim()
       const suffix = part.slice(qMatch.index).trim()
-      if (prefix && !isNeutralQuestionPrefix(prefix, questionNormalized, answerExact)) {
+      const isWhToken = WH_TOKEN_ONLY_RE.test(qMatch[1] ?? '')
+      if (prefix && !isNeutralQuestionPrefix(prefix, questionNormalized, answerExact, isWhToken)) {
         out.push(prefix)
         if (suffix) out.push(suffix)
         continue
       }
     }
-    const chainedYesNo = splitChainedYesNoAssertion(part, approvedFragments, questionNormalized, answerExact)
-    if (chainedYesNo) {
-      out.push(chainedYesNo[0], chainedYesNo[1])
+    const rejectedYesNoSplit = splitRejectedYesNoAssertion(part, approvedFragments, questionNormalized, answerExact)
+    if (rejectedYesNoSplit) {
+      out.push(rejectedYesNoSplit[0], rejectedYesNoSplit[1])
       continue
     }
     out.push(part)
