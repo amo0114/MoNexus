@@ -6,8 +6,8 @@
 
 ## 1. OpenSpec 修订策略判定：直接增量修订既有 Change
 
-- **结论**：**直接增量修订既有 `openspec/changes/add-paid-customer-service-v1/`**，不另起架构重构 Change。
-- **核心理由**：方案 A′ 100% 兼容 M1（PR #493）已合入的 15 张表、12 份迁移、`preSales/`、`support/` 扩展、`customerServiceTasks/`、`cs.sync` SSE 与 `portable-backups` 兼容逻辑；不删任何已完成能力，保留 `tasks.md §§1–3` 历史完成记录不篡改，仅将本评审新增的架构约束与补强作为增量任务写入 `tasks.md §6` 与对应规格。
+- **结论**：**直接增量修订既有 `openspec/changes/add-paid-customer-service-v1/`**，不另起架构重构 Change；**未来 V2 三角色高级 Agent 写入能力、内容留存例外（`AI-R20`）与独立数据表须另立专项 OpenSpec Change 批准**，绝不夹带在 V1 变更中。
+- **核心理由**：方案 A″ + S-0 100% 兼容 M1（PR #493）已合入的 15 张表、12 份迁移、`preSales/`、`support/` 扩展、`customerServiceTasks/`、`cs.sync` SSE 与 `portable-backups` 兼容逻辑；不删任何已完成能力，保留 `tasks.md §§1–3` 历史完成记录不篡改，仅将本评审新增的架构约束、补强与 V1 四件套 TS 契约预埋作为增量任务写入现有 8 项修订草案。
 
 ---
 
@@ -30,6 +30,26 @@
   - **应急仅改 env 严格顺序（严禁同步停止 API 与 Worker）**：① **先**阻断购买/试用入口并将**全部 API 副本**滚至 `AI_OUTBOUND_HARD_DISABLED=true`，**排空在途写请求并确认 0 台旧 API 仍在接流**；② **后**停止或滚动 Worker 副本至 `AI_OUTBOUND_HARD_DISABLED=true`；恢复时严格**反向执行**（先确认 Worker 恢复交付健康，再放行 API 售卖）；
   - **灾备恢复**：恢复前停止全部 API 与 `server-worker` 副本，两端均以 `AI_OUTBOUND_HARD_DISABLED=true` + 出口隔离启动；恢复后将历史 `pending/leased` 批量置 `discarded_stale(post_restore_cleanup)`，核对授权/三态开关/预算/版本/披露生效时间后按反向顺序恢复。
 
+### 2.3 预埋四件套对 M2/M3 数据模型与工期影响评估（S-0 零额外迁移 vs S-1 提前建表，2026-12-20 C1 修订）
+
+1. **为什么绝不复用 `CustomerServiceAiTask`（也不推荐加无用 `workflowRunId` 列）**：
+   - 核查 [`server/prisma/schema.prisma:4316-4355`](../../../server/prisma/schema.prisma)：`CustomerServiceAiTask` 强绑定非空 `entitlementId`、`knowledgeVersionIdSnapshot`、`triggerMessageId`、`channel` 以及与 `QuotaLedger`/`PreSalesMessage`/`SupportTicketMessage` 的 1:1 关系。买家代下单、商家上架、平台风控巡检等跨角色工作流**不存在客服权益或知识版本**，强塞进客服任务表会破坏外键与部分唯一索引；未来若需关联客服任务，通过独立关联记录或 workflow 的来源引用即可，无需污染 V1 客服任务生命周期。
+2. **四件套定位：Phase 0 冻结「四项逻辑能力契约 + 参考 Prisma 蓝图」，不提前冻结物理 DDL**：
+   - LangGraph.js 的 [`BaseCheckpointSaver`](https://reference.langchain.com/javascript/langchain-langgraph-checkpoint/index/BaseCheckpointSaver) 包含 **`put()`/`getTuple()`/`list()`/`putWrites()`**（`pendingWrites`、命名空间、父检查点、版本与 CAS）；提前把存储写死为固定四张物理表可能迫使未来适配器重造框架内部持久化层。因此 Phase 0 冻结以下 **4 项逻辑能力与参考 Prisma 蓝图**，最终物理表数量与索引在 V2 PoC 后由专项 OpenSpec 拍板：
+     - **`AgentWorkflowRun`**：`workflowType`、`workflowVersion`、发起者、执行主体、租户作用域、状态、运行版本、截止时间、取消原因、恢复代次；
+     - **`AgentWorkflowCheckpoint`**：`runId`、namespace、checkpoint ID、parent ID、`schemaVersion`、并发 CAS、严格受 **`CheckpointSafe<T>`** 守卫的状态与 `pendingWrites` 兼容能力；
+     - **`AgentConfirmation`**：由确定性服务端独立签发节点按 `(workflowRunId, stepId, intentVersion)` 唯一稳定签发（与挂起节点分离），绑定业务域唯一权威摘要（如订单域 `IdempotencyFingerprint` + `computeRequestDigest`）、操作类型、工具与策略版本、分离建模的 `initiatorUserId`/`approverUserId`/`effectiveRole`、目标与业务乐观锁版本、二次认证强度、`confirmationNonce`（V2 计划扩展字段）、`expiresAt`/`revokedAt`、`businessOperationKey`、`businessResultRef`、`status`/`consumedAt`（消费与结果引用须与业务提交原子一致，且保留期覆盖工作流最大恢复期限，不依赖 24h 清理的订单幂等表）；
+     - **`AgentToolCallAudit`**：工具名与版本、步骤序号、逻辑调用 ID、尝试次数、确认引用、脱敏结果码、耗时、受控 HMAC 摘要与业务结果引用（与 `Test-L2/Test-L2.5` 夹具回放分离）。
+3. **两种落盘策略对比（强烈推荐 `S-0`：V1 零额外迁移达成）**：
+
+| 维度 | **策略 S-0（推荐：V1 零额外迁移预埋）** | 策略 S-1（备选：M3 提前物理建表） |
+|---|---|---|
+| **M2 迁移与工期影响** | **0 新增迁移 / `+0 人日`**（完全零扰动） | 0 新增迁移 / `+0 人日` |
+| **M3 迁移影响** | **0 新增额外迁移**（仍仅保留既定 `M-01a/M-01b` 两份单语句迁移；M-02 选默认方案 A 则无新增列） | **+1 份建表迁移**（提前建 4 张独立空表）+ 须同步核验备份恢复兼容 |
+| **V1 实际落盘内容** | Phase 0 冻结逻辑契约与参考蓝图（`+0.5 人日`）；M3 仅落 `server/src/lib/ai/agent/` 纯 TS 契约接口、`modules/customerServiceAi/linearCsPipeline.ts` 线性适配器、`Tool-L0` 零工具守卫与 `architecture-rules.mjs` 边界检查（`+1.5–2 人日`）；V1 继续复用 `CustomerServiceAiTask.id` & `AiGeneration` | 在 S-0 基础上额外建 4 张 0 行空表/仓储及旧备份恢复前处理逻辑，M3 增 **`+3.5–5 人日`** |
+| **V2 触发时平滑性** | 首个写工具（买家代下单）专项 OpenSpec + PoC 通过后，**纯加法迁移**落地经 PoC 验证的物理表；零破坏 M1–M3，零提前猜错框架检查点 schema 风险 | 若 V2 PoC 选型（如 LangGraph `putWrites` 语义）与提前建的表结构不吻合，还需二次返工改表 |
+| **备份恢复核验口径** | 核查 [`portable-backups/service.ts:384`](../../../server/src/modules/portable-backups/service.ts) 实际采用全库 dump，现存 CS 表清单用于旧备份恢复兼容；V2 物理建表时须核验**目标端新增表、外键、旧备份恢复前处理及恢复后禁止陈旧工作流自动执行（`AG-P08`）** | M3 即须提前承担空表的备份恢复兼容与外键测试 |
+
 ---
 
 ## 3. 分层回滚与应急止血方案
@@ -47,14 +67,14 @@
 
 待 Owner 批准后于 Phase 0 精准写入（最小 diff）：
 
-1. **`design.md` §3.4 & §5 + `tasks.md` §6.1（方案 A′）**：登记 `server/src/lib/pgRowLeaseWorker.ts` 职责边界与 5 条硬约束（`TIMESTAMPTZ` 直比 `clock_timestamp()`、重认领/回收统一 `<=` 与写回 `>`、`leased` 非空 CHECK 拆 `M-01a`/`M-01b` 两份单语句迁移、接入 `main.ts` 20s 优雅停机、`PG LISTEN` 仅作可选优化非硬门禁）。
+1. **`design.md` §3.4 & §5 + `tasks.md` §6.1（方案 A″ + S-0 预埋四件套）**：登记 `server/src/lib/pgRowLeaseWorker.ts` 职责边界与 5 条硬约束（`TIMESTAMPTZ` 直比 `clock_timestamp()`、重认领/回收统一 `<=` 与写回 `>`、`leased` 非空 CHECK 拆 `M-01a`/`M-01b` 两份单语句迁移、接入 `main.ts` 20s 优雅停机、`PG LISTEN` 仅作可选优化非硬门禁）；**同步登记 Phase 0 预埋四件套逻辑契约与参考 Prisma 蓝图（S-0 零额外迁移）**——`server/src/lib/ai/agent/` 纯基础设施 TS 端口（`CheckpointSafe<T>`、判别联合 `AgentToolRegistry`、`AgentConfirmationGate`、`AgentToolCallAuditPort`、`AgentOrchestrator`，严禁反向导入业务模块）及 `server/src/modules/customerServiceAi/linearCsPipeline.ts`（V1 `Tool-L0` 零工具线性适配器与启动断言）。
 2. **`design.md` §3.3 & `specs/customer-service-ai-runtime/spec.md`（外呼许可线性化，闭合 `P1-02`）**：**显式替换原 `design.md:206`「系统预算预留不与 0–8 嵌套」的旧规定**，改为新增 **Slot -1（外呼许可线性化短事务：`AI_CS_PLATFORM_BUDGET_LOCK(1) → AI_CS_MERCHANT_BUDGET_LOCK(merchantId)` → `[1]..8`）**，在锁内单次读取 `clock_timestamp()` 重验授权/版本/8 元组/`status='leased'`/`leaseUntil > dbNow`/`aiGenerationId IS NULL` 并原子写入 `AiGeneration.pending` + `task.aiGenerationId`，提交释放全部锁后再发 HTTPS；CAS 失败整事务回滚禁外呼。
 3. **`specs/customer-service-ai-runtime/spec.md`（五分支互斥回收，严格以 [`05 §3.2`](05-data-consistency-and-security.md) 认领/CAS 谓词为唯一准则，闭合 `P1-03` / `P1-R3-01` / `P2-R4-02`）**：严格区分**两类不同 SQL 谓词**——① **首次 `pending` 认领（尚无租约，`leaseToken IS NULL`）**：仅按 `status = 'pending' AND "scheduledRunAt" <= clock_timestamp() AND "aiGenerationId" IS NULL AND "attemptCount" < "maxAttempts"`（`SKIP LOCKED`）选中并签发新 `leaseToken` 与 `leaseUntil`，**严禁对 `pending` 行附加 `leaseToken = $expected`**；② **超租重认领与已有租约写回/回收 CAS**：全部强制带 `status = 'leased'` 杜绝命中已终态（`superseded`/`discarded_stale`/`published`）行，其中超租重认领（分支 3）为 `status = 'leased' AND "leaseUntil" <= clock_timestamp() AND "aiGenerationId" IS NULL AND "attemptCount" < "maxAttempts"` 换发新 token，当前合法持有者写回（分支 2）须匹配 `status = 'leased' AND "leaseToken" = $token AND "leaseUntil" > clock_timestamp()`（失配/过期/终态的旧 Worker 按分支 1 无条件停止零写入），**回收器 `cs-ai-task-reaper`（分支 4 `aiGenerationId IS NOT NULL` 无论 `attemptCount`、分支 5 `aiGenerationId IS NULL AND attemptCount >= maxAttempts`）均须匹配 `status = 'leased' AND "leaseToken" = $expectedLeaseToken AND "leaseUntil" <= clock_timestamp()`** 后 CAS 置 `failed_terminal`。
 4. **`specs/customer-service-ai-runtime/spec.md` + `specs/customer-service-billing/spec.md` + `tasks.md` §§4–6（硬熔断部署与停售协同 `S2`/`P1-R3-02`/`P1-R4-02`、下沉共享熔断至 `lib/ai` 消除 `AG-05` 环 `P1-R4-01`、M2 共享平台配额 `P2-R3-06` & `S3` 8 元组）**：① Phase 1 (M2) 即落地进程级硬开关 `AI_OUTBOUND_HARD_DISABLED`（同时拦截自动回复、免费起草、免费预览及新建购买/试用零扣款），将 `docker-compose.prod.yml`（或生产覆盖配置）对 `server` 与 `server-worker` 双角色的环境变量映射与启动生效核验登记为上线前置项（需 Owner 批准部署配置），正常止血先 `Slot 2` 原子停售停 AI，应急仅改 env 严格按「先全量滚动排空旧 API → 再停/滚 Worker；恢复先启 Worker → 再放 API」执行；② M2b 落地免费起草/预览的**平台级→单店级**共享配额预留（`server/src/lib/ai/csQuota.ts`，锁后单次 `clock_timestamp()` 上海日界，含 `pending`）与**下沉至基础设施层的共享熔断模块 `server/src/lib/ai/csCircuitBreaker.ts`**（零反向依赖业务模块，供 `merchantCustomerService` / `preSales` / `support` / `customerServiceAi` / `admin` 共同单向调用，消除 `AG-05` 环）；③ 强制检查点 ②/③ 校验 8 元组多态完整性。
 5. **`tasks.md` §6.1（M1 遗留收口 `S4` & `P2-01`/`P2-R3-05`/`P2-R4-01`/`P1-R5-01`/`P2-R5-01`）**：① 闭合 `preSales/core.ts:100-162` 与 `support/core.ts:149-223` 检查点 ① 缺失的 Key/共享 `lib/ai/csCircuitBreaker.ts` 熔断校验（售后补锁严禁持 Slot 5 后逆序拿 Slot 2/3）；② 基于既有 `owner | staff` 两角色统一收口 **`/claim`（状态幂等）+ 公开 `/messages`（请求键幂等）+ `/release` 的服务与 HTTP/DTO/OpenAPI 契约**（纳入 `preSales` 与 `support` 的 `routes.ts`/`schema.ts`/`merchantController.ts`：已被他人认领时 `staff` 返 `409`、传 `takeover: true` 返 `403`，`owner` 缺省返 `409`、显式 `takeover: true` 接管并写系统事件；售后 `multipart/form-data` 对 `takeover` 仅接受精确 `true`/`false`/`"true"`/`"false"` 缺省 `false` 其余拒返 `400`，严禁 `Boolean("false")`；公开 `/messages` 幂等摘要严格采用向后兼容编码 `{ ...legacyPayload, ...(takeover === true ? { takeover: true } : {}) }` 保留 M1 原字段/顺序/算法、绝不把 `takeover: false` 写入 `legacyPayload`；仅当前认领人或 `owner` 可释放其余 `staff` 返 `403`）；③ `compatibleProvider.ts` 核实并补齐 `openai_chat` 可控 `store:false`。
 6. **`design.md` §3.4 & `tasks.md` §6.1（首条与追问统一的防饥饿公式，闭合 `P1-06` / `P2-R3-02`）**：写入管理端配置校验 `csAiMaxDebounceWaitSec >= csAiDebounceSec` + 运行时保护 `effectiveMaxWait = max(csAiMaxDebounceWaitSec, debounceSec)` 与统一公式 `scheduledRunAt = max(humanGraceFloor, min(dbNow + debounceSec, max(humanGraceFloor, burstStartedAt + effectiveMaxWait)))`、`burstStartedAt` 锚点重置规则与 Phase 0 选定 M-02 实现方式（默认零迁移方案 A）。
-7. **`specs/customer-service-ai-runtime/spec.md` & `specs/merchant-customer-service-config/spec.md`（安全与分层，闭合 `P2-02`）**：拆清 `projection.ts`（零 S 级、V1 默认不投影钱包余额）与 `outboundGate.ts`（独立敏感指纹比对器仅返判定）；L0 为 V1 客服唯一允许工具等级（免费起草/预览定性为无工具结构化文本生成，非 L2 工具）；写明 5 层 Prompt（L0–L4）、Tier 0–3（Tier 0 仍须四指纹门禁，禁 Tier 2/3）、禁「已查卡密即永不退款」与买家侧禁未验流式输出。
-8. **`design.md` §7 + `tasks.md` §§6.4, 8（验收命名空间、统一 L3 脚本名与选型复评阈值）**：采用三套无冲突命名空间（Owner `P0-01~18` + 完整继承 `design.md §7` 的 `SPEC-01~10/A1~A3/E1~E5` + `S1~S4`）；统一 L3 脚本名为原 `tasks.md:39` 的 **`server/src/scripts/ai-eval-customer-service.ts`**（保留开关关闭可运行、零配额消耗、零 `AiGeneration` 写入要求）；严格维持「全部验收 + M4 前端告知 + L3 = 0 通过后才开放白名单试点」原规格门禁，并记录 `pg-boss`/`Vercel AI SDK`/`pgvector` 的客观复评触发条件。
+7. **`specs/customer-service-ai-runtime/spec.md` & `specs/merchant-customer-service-config/spec.md`（安全与分层，闭合 `P2-02`）**：拆清 `projection.ts`（零 S 级、V1 默认不投影钱包余额）与 `outboundGate.ts`（独立敏感指纹比对器仅返判定）；`Tool-L0` 为 V1 客服唯一允许工具等级（免费起草/预览定性为无工具结构化文本生成，非 `Tool-L2` 工具）；写明 5 层 Prompt（`Prompt-L0 ~ Prompt-L4`）、Tier 0–3（Tier 0 仍须四指纹门禁，禁 Tier 2/3）、禁「已查卡密即永不退款」与买家侧禁未验流式输出。
+8. **`design.md` §7 + `tasks.md` §§6.4, 8（验收命名空间、统一 `Test-L3` 脚本名与远期框架触发门禁）**：采用三套无冲突 V1 验收命名空间（Owner `P0-01~18` + 完整继承 `design.md §7` 的 `SPEC-01~10/A1~A3/E1~E5` + `S1~S4`），并将 V2 独立门禁 **`AG-P01 ~ AG-P09`** 登记为未来隔离 PoC 验收基准（不纳入 V1 发布门禁）；统一 `Test-L3` 脚本名为原 `tasks.md:39` 的 **`server/src/scripts/ai-eval-customer-service.ts`**（保留开关关闭可运行、零配额消耗、零 `AiGeneration` 写入要求）；严格维持「全部 V1 验收 + M4 前端告知 + `Test-L3` = 0 通过后才开放白名单试点」原规格门禁；写死 V2 图编排触发条件（首个写工具/代下单、跨进程/跨天挂起、分支循环工具链、二模块重复恢复机制 → 首选 `LangGraph.js`、备选 `Vercel WorkflowAgent`，禁自研图编排，所有未来写入与 `AI-R20` 留存例外须另立独立 OpenSpec 批准）及 `pg-boss`/`Vercel AI SDK Core`/`pgvector` 客观复评阈值。
 
 ---
 

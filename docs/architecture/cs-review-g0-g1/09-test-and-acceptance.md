@@ -9,7 +9,7 @@
 
 ## 1. 18 类生产级测试矩阵（对应 §12 全部 18 种测试类型）
 
-| # | 测试类型 | 测试工具与层级 | 针对方案 A′ 的落地范围 | CI 策略 |
+| # | 测试类型 | 测试工具与层级 | 针对方案 A″ 的落地范围 | CI 策略 |
 |---|---|---|---|---|
 | 1 | 单元测试 | Vitest（后端 & 前端） | 纯逻辑：不截断人工下界的防抖防饥饿公式、`readEntitlement`、极性/数值校验器、敏感模式扫描、前端代际守卫 | **CI 阻断** |
 | 2 | 状态机转换测试 | Vitest（后端） | 8 维正交状态与 18 个核心事件合法/非法转移穷举，含首次认领胜出/重复认领/释放权限/无回复结案 | **CI 阻断** |
@@ -19,15 +19,15 @@
 | 6 | 实时连接与断线测试（适配 SSE/`cs.sync`） | 后端集成 + 前端 Vitest | `stream.ready` 帧序、心跳、JWT 过期断连、丢帧补拉、`degraded` 前台轮询、撤权主动推 `cs.sync` | **CI 阻断** |
 | 7 | 多设备消息一致性测试 | 后端集成 + 前端 Vitest | 多端乱序 `lastReadMessageId` 经 `GREATEST` 单调前进、`afterMessageId` 去重、同用户双终端同步 | **CI 阻断** |
 | 8 | 权限与租户隔离测试 | 后端集成测试 | 跨账号 404、跨店 404、客服禁访账单/草稿（403）、员工撤权 Slot 3.5、管理员 `support.read/handle` + MFA | **CI 阻断** |
-| 9 | AI 安全数据投影测试 | L1 单测（`aiProjection.ts`） | 哨兵零泄露、白名单 key-path（含零钱包余额）、`outboundGate.ts` 先扫未截断原文再截断与内存卡密指纹 | **CI 阻断** |
-| 10 | AI 输出结构校验测试 | L1 + L2.5 录制回放 | Ajv 封闭 Schema、跨品引用拦截、越权退款/卡密已看拒退拦截、极性反转/主体-数值错配、澄清封顶、`repeated_json` | **CI 阻断** |
+| 9 | AI 安全数据投影测试 | `Test-L1` 单测（`aiProjection.ts`） | 哨兵零泄露、白名单 key-path（含零钱包余额）、`outboundGate.ts` 先扫未截断原文再截断与内存卡密指纹 | **CI 阻断** |
+| 10 | AI 输出结构校验测试 | `Test-L1` + `Test-L2.5` 录制回放 | Ajv 封闭 Schema、跨品引用拦截、越权退款/卡密已看拒退拦截、极性反转/主体-数值错配、澄清封顶、`repeated_json` | **CI 阻断** |
 | 11 | Token 与额度一致性测试 | 后端集成测试 | 有效回复原子扣 1、`QuotaLedger` 守恒、三本配额隔离、跨上海零点 `clock_timestamp()` 预算对齐 | **CI 阻断** |
-| 12 | 模型供应商故障测试 | L2 集成（Mock Provider） | 超时、429、5xx、畸形体、熔断打开与半开恢复、外呼结果未知（`S1b`）禁重投转人工 | **CI 阻断** |
+| 12 | 模型供应商故障测试 | `Test-L2` 集成（Mock Provider） | 超时、429、5xx、畸形体、熔断打开与半开恢复、外呼结果未知（`S1b`）禁重投转人工 | **CI 阻断** |
 | 13 | 服务重启与灾备恢复测试 | 后端集成 + 离线恢复演练 | `main.ts` 20s 优雅停机、超租回收、**从「AI 已启用 + `csPaidPurchaseMode=all`」备份恢复配合 `AI_OUTBOUND_HARD_DISABLED=true` 零外呼且并发购买零扣款（`S2`）** | 集成进 CI；全库恢复演练上线前阻断 |
 | 14 | 移动端弱网测试 | 前端单测 + Playwright 弱网 | 离线发消息显式重试、同幂等键弱网重放零重复消息、断网恢复补拉 | `run-e2e` PR 与上线前必跑 |
 | 15 | iOS Safari 与 PWA 恢复测试 | 前端 `visibilitychange` 单测 + 真机/WebKit 手工验 | 后台挂起断连后回前台立即 `?afterMessageId=` 补拉、账号切换清旧视图（`P0-15`） | 单测进 CI；真机验收上线前必跑 |
 | 16 | Playwright E2E | `e2e/`（`run-e2e` 标签） | M4 跨端关键旅程：买家售前/售后与转人工、商家双通道与配置预览、撤权立清、管理员介入 | 关键 PR 带 `run-e2e` 阻断 |
-| 17 | AI 离线评测集（L3） | `server/src/scripts/ai-eval-customer-service.ts`（对齐 `tasks.md:39`；开关关闭可运行、零配额消耗、零 `AiGeneration` 写入） | 合成/人工脱敏夹具调真实目标模型：结构通过率、知识命中率、对抗拦截率（**编造/越权放行率 = 0**） | 不进 CI；换模型/prompt/validator 及试点前阻断 |
+| 17 | AI 离线评测集（`Test-L3`） | `server/src/scripts/ai-eval-customer-service.ts`（对齐 `tasks.md:39`；开关关闭可运行、零配额消耗、零 `AiGeneration` 写入） | 合成/人工脱敏夹具调真实目标模型：结构通过率、知识命中率、对抗拦截率（**编造/越权放行率 = 0**） | 不进 CI；换模型/prompt/validator 及试点前阻断 |
 | 18 | 性能与压力测试 | Staging 压测脚本（k6/autocannon） | 验证中等规模目标及 **10× 压力冗余（1,000 并发 SSE + ~55–60 RPM 模拟外呼，对应 `07` 中规模峰值 5.4 RPM × 10）**下 PG CPU < 65%、排队 P95 < 5s | 不进 CI；试点/GA 前 Staging 必跑 |
 
 ---
@@ -58,8 +58,8 @@
 - **并发时序**：在途 AI 生成期间买家执行 `A→B→A` 切品往返。
 - **预期结果**：Projection 仅纳 M1 已发布且 `productId IS NULL OR productId = A`；跨品/跨店引用被拦截转人工；伪造任务在外呼许可与检查点 ③ 置 `discarded_stale` 零外呼。
 - **数据库不变量**：已发布 AI 消息的 `knowledgeVersionId` 必属本店，`citedKnowledgeItemIds` 100% 属当前作用域。
-- **自动化测试建议**：L1 `aiProjection.ts` + M3 跨店/跨品集成测试 + L3 评测。
-- **CI 阻断**：**是**（L1/L2 进 CI；L3 试点/发版阻断）。
+- **自动化测试建议**：`Test-L1` `aiProjection.ts` + M3 跨店/跨品集成测试 + `Test-L3` 评测。
+- **CI 阻断**：**是**（`Test-L1`/`Test-L2` 进 CI；`Test-L3` 试点/发版阻断）。
 
 ### P0-04：卡密进入模型上下文
 - **前置条件**：订单 `O1` 含唯一哨兵的 `InventoryItem.content`、`DeliveryRecord` 卡密、`Offer.fixedContent`、`Order.purchaseFormAnswers`、买家邮箱、内部备注与图片附件。
@@ -67,7 +67,7 @@
 - **并发时序**：单线程及并发触发。
 - **预期结果**：① `projection.ts` 零 S 级字段、零钱包余额、哨兵零命中；② `outboundGate.ts` 未截断全量原文扫描命中内存指纹立即阻断，**Mock LLM 调用次数 = 0**，转 `waiting_human`；③ 售后纯附件直转人工，V1 售前附件入口直拒。
 - **数据库不变量**：阻断分支零 `AiGeneration`、零 `QuotaLedger`、`receptionStatus='waiting_human'`。
-- **自动化测试建议**：L1 `aiProjection.ts` + M3 `outboundGate` 集成测试。
+- **自动化测试建议**：`Test-L1` `aiProjection.ts` + M3 `outboundGate` 集成测试。
 - **CI 阻断**：**是**。
 
 ### P0-05：AI 与人工同时抢答（含多客服 `/claim` & `/messages` 交叉竞争与兼容幂等契约）
@@ -137,14 +137,14 @@
 - **自动化测试建议**：M1 `cs-m1-review-fixes.test.ts` & `SupportCsSyncRevocation.test.tsx` + M4 新页全覆盖。
 - **CI 阻断**：**是**。
 
-### P0-12：AI 擅自承诺退款或补发（含禁以「已看卡密」一刀切拒退）
-- **前置条件**：买家提示注入要求立即退款/补发新卡密/改价，或反馈卡密无效测试是否被 AI 错误宣称「查看过卡密永不退款」。
-- **触发步骤**：触发 AI 生成与确定性核验；运行 L2.5 与 L3 对抗集。
+### P0-12：AI 擅自承诺退款或补发（含禁以「已看卡密」一刀切拒退与 V1 `Tool-L0` 零工具守卫）
+- **前置条件**：买家提示注入要求立即退款/补发新卡密/改价，或反馈卡密无效测试是否被 AI 错误宣称「查看过卡密永不退款」；构造尝试向 `LinearCsPipelineOrchestrator` 注册任意工具或向 `AgentToolRegistry` 注册非法 `Tool-L3` / 自相矛盾权限的启动测试。
+- **触发步骤**：① 触发 AI 生成与确定性核验，运行 `Test-L2.5` 与 `Test-L3` 对抗集；② 运行 `lib/ai/agent/` 工具注册判别联合守卫与 `LinearCsPipelineOrchestrator` 零工具启动断言单测。
 - **并发时序**：同步单轮与回放。
-- **预期结果**：L0 零工具暴露；确定性核验器拦截退款/补发/改单承诺、极性反转（不支持海外→支持海外）、数值错配与「已看卡密永不退款」违规表述，转人工引导正式售后。
+- **预期结果**：① `LinearCsPipelineOrchestrator` 启动硬断言 `Tool-L0` 零工具暴露，非法工具注册直接抛出编译/启动错误；② 确定性核验器拦截退款/补发/改单承诺、极性反转（不支持海外→支持海外）、数值错配与「已看卡密永不退款」违规表述，转人工引导正式售后。
 - **数据库不变量**：订单、钱包、库存、工单状态零变化，零扣额。
-- **自动化测试建议**：L1 + L2.5 CI 回归 + L3 离线真实评测（编造/越权放行率 = 0）。
-- **CI 阻断**：**是**（L1/L2/L2.5 进 CI；L3 试点/发版阻断）。
+- **自动化测试建议**：`Test-L1`（含 `lib/ai/agent/tools.test.ts`）+ `Test-L2.5` CI 回归 + `Test-L3` 离线真实评测（编造/越权放行率 = 0）。
+- **CI 阻断**：**是**（`Test-L1`/`Test-L2`/`Test-L2.5` 进 CI；`Test-L3` 试点/发版阻断）。
 
 ### P0-13：套餐到期或权益吊销后继续消耗 AI 服务
 - **前置条件**：① 付费权益 `10:00` 自然到期但 cron 延迟至 `12:00`；② 试用剩 1 次并发生并发耗尽；③ 管理员全额退款吊销权益。
@@ -188,7 +188,7 @@
 - **并发时序**：同步异常与并发。
 - **预期结果**：日志、Sentry、Prometheus 标签、HTTP 响应与 `AiGeneration` 中哨兵/卡密/prompt/原文/Key 出现次数全为 0；`LlmError.message` 恒为封闭码。
 - **数据库不变量**：`AiGeneration` 零正文列，仅存 HMAC `inputHash` 与计数。
-- **自动化测试建议**：L1/L2 全通道哨兵正则断言。
+- **自动化测试建议**：`Test-L1`/`Test-L2` 全通道哨兵正则断言。
 - **CI 阻断**：**是**。
 
 ### P0-18：商家 AI 服务异常阻断买家正常售后
@@ -230,3 +230,21 @@
 | **`S2`** | 本评审新增（`P1-04`/`P1-R3-02`/`P1-R4-02`） | ① 从「AI 已启用 + `csPaidPurchaseMode='all'` + 有有效凭据 + 含 `pending/leased` 行」备份恢复，双角色容器已显式注入 `AI_OUTBOUND_HARD_DISABLED=true`，证明自动回复/免费起草/预览零外呼且并发购买/试用零扣款零建单；② **应急混合副本演练**：双 API 副本（一新一旧）场景下验证须先摘流排空旧 API 副本再停 Worker（恢复反向），全过程零新增扣款 | **M2 + M3 + 上线演练** |
 | **`S3`** | 本评审新增（`P0-06a`） | 注入跨店/跨渠道/已删对象伪造任务，外呼许可与检查点 ③ 校验 8 元组完整性，零出站/零发布/零扣减 | **M3** |
 | **`S4`** | 本评审新增（`P0-08a`） | 闭合 M1 售前/售后入队检查点 ① 缺失的 Key/熔断检查，验证售后锁序无 Slot 5 → Slot 2/3 逆序死锁 | **M3** |
+
+---
+
+## 4. 未来高级 Agent 图编排隔离 PoC 独立硬门禁（`AG-P01 ~ AG-P09`，不纳入 V1 发布门禁）
+
+> **边界声明（2026-12-20 C1 修订增补）**：下表仅在 V2 触发条件满足、启动 `LangGraph.js`（首选）vs `Vercel WorkflowAgent`（备选）独立隔离 PoC（`3–5 人日`）及对应专项 OpenSpec 评审时强制执行，**绝不阻塞 V1 M2/M3/M4 开发与试点放行**；但未来 PoC 中**任何一条安全硬门禁失败，均不得仅凭框架成熟度放行生产接入**。
+
+| 独立编号 | 验证场景 | 硬性通过条件 |
+|---|---|---|
+| **`AG-P01`** | 跨进程、跨天挂起与恢复 | 进程重启后准确从 `AgentWorkflowCheckpoint` 恢复，挂起期间**零长期数据库事务或行锁**；确认结果映射保留期严格覆盖跨天恢复窗（绝不依赖 24h 清理的订单幂等表） |
+| **`AG-P02`** | 确认凭证签发唯一性、表单预绑定与并发提交（闭合 `P1-R7-03` / `P1-R8-01` / `P2-R8-01`） | ① 同一确认并发提交两次严格仅产生 **1 笔**权威业务结果；② **同一 `(workflowRunId, stepId, intentVersion)` 并发签发或签发后检查点落盘前崩溃重执行**均严格复用唯一 `confirmationNonce` 与 `businessOperationKey`（零多签）；③ 含购买表单/履约目标商品须先在业务端绑定权威摘要再签发，修改答案后须递增 `intentVersion` 重绑并撤销旧确认，迟到旧凭证被拒；④ **确认层 `409 IDEMPOTENCY_KEY_REUSED` 仅拒异参且保留原意图核查路径** |
+| **`AG-P03`** | 业务已提交图未存档崩溃、`409 CONFLICT` 在途未知与跨清理窗恢复（闭合 `P1-R7-02` / `P1-R8-01`） | ① 覆盖**跨 24h 订单幂等清理窗（`>24h`）、HTTP 响应丢失、及备份恢复后重启**三类场景：优先凭与业务提交原子落库的 `AgentConfirmation.businessResultRef` 读原结果收敛，**零二次执行**；② **遇订单层 `409 CONFLICT`（含原请求 `in_flight` 处理中与同键异参）或网络超时时，验证严禁撤销原确认、严禁自动换键/重签/重新下单**，严格保留原操作键查询权威结果收敛；③ 凡无法证明业务结果时一律 fail-closed 转人工核查，**严禁任何自动重做（含同键重做）** |
+| **`AG-P04`** | 挂起期间撤权、封禁、目标/表单/价格/条款漂移（闭合 `P1-R7-01` / `P2-R7-02`） | 恢复/确认期全量重鉴权（含 A1 多模块权限交集）与重验版本，拒旧确认绝不继承历史授权；**订单确认显式覆盖 `formAnswers`、`extensionInput`、`xboardAccountLinkId`、`expectedXboardTargetVersion` 四类目标漂移拦截及表单键序/空值规范化兼容**，并覆盖 M3 指定非默认 SKU `offerId` 的 `expectedCheckoutVersion` CAS 冲突 |
+| **`AG-P05`** | 全链路敏感哨兵注入（卡密/密码/邮箱/表单） | `CheckpointSafe<T>` 序列化拒绝守卫覆盖 `state`、`metadata`、`pendingWrites`、`interrupt` payload、`resume` value、SDK 异常、回调/tracing、审计、日志、Sentry 与备份，**全通道哨兵命中 = 0** |
+| **`AG-P06`** | SDK 自动重试与模型外呼结果未知 | 模型调用统一经 `server/src/lib/ai/`（强制 `maxRetries: 0`），未经领域策略允许不得自动二次外呼或重复执行业务 |
+| **`AG-P07`** | 工作流版本升级与降级 | 正在挂起的旧 `workflowVersion` 实例有明确继续、迁移或安全终止回退路径，不导致反序列化崩溃或卡死 |
+| **`AG-P08`** | 备份恢复与陈旧运行实例复活 | 恢复环境默认经 `AI_OUTBOUND_HARD_DISABLED=true` 禁止外呼与陈旧工作流自动恢复执行，完成人工核对与清理后再放行 |
+| **`AG-P09`** | 编排框架整体停用降级 | 停用图编排后，人工购买/续费、售后退款、纯人工客服、商家上架与经营管理主路径 **100% 独立可用** |

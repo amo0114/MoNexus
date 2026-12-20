@@ -63,11 +63,12 @@
 | 类别 | 候选 | 核实版本 | 许可证 | 关键事实、已知局限与官方来源 |
 |---|---|---|---|---|
 | **§5.3 状态机** | **XState** (`xstate`) | `5.33.5` | MIT | 成熟 Statechart/Actor 库；支持纯 `transition(state, event)` 不造内存双真源，但 PG 并发仍靠行锁与 CHECK。来源：[statelyai/xstate](https://github.com/statelyai/xstate) |
-| **§5.4 模型适配** | **Vercel AI SDK** (`ai` / `@ai-sdk/{openai,anthropic,openai-compatible}`) | `7.1.15` / `4.0.141` / `4.0.125` / `3.0.109` | Apache-2.0 | `node >=22`，兼容 Zod v4；支持 custom `fetch`、`providerOptions.openai.store:false`、`maxRetries:0`（**默认 `maxRetries: 2`**）；**`AI_APICallError` 含 `requestBodyValues` 与 `responseBody`** 须包裹清洗防泄密。来源：[ai-sdk.dev](https://ai-sdk.dev/docs)、[AI_APICallError](https://ai-sdk.dev/docs/reference/ai-sdk-errors/ai-api-call-error) |
+| **§5.4 模型适配** | **Vercel AI SDK Core** (`ai` / `@ai-sdk/{openai,anthropic,openai-compatible}`) | `7.1.15` / `4.0.141` / `4.0.125` / `3.0.109` | Apache-2.0 | `node >=22`，兼容 Zod v4；支持 custom `fetch`、`providerOptions.openai.store:false`、`maxRetries:0`（**默认 `maxRetries: 2`**）；**`AI_APICallError` 含 `requestBodyValues` 与 `responseBody`** 须包裹清洗防泄密。**定位校准（2026-12-20）**：AI SDK Core 负责模型调用与单轮/多步工具循环，**不自带跨进程持久化挂起恢复**。来源：[ai-sdk.dev](https://ai-sdk.dev/docs)、[AI_APICallError](https://ai-sdk.dev/docs/reference/ai-sdk-errors/ai-api-call-error) |
+| **§5.5 持久编排** | **Vercel `WorkflowAgent` + Workflow**（`@ai-sdk/workflow` + Postgres World） | 独立 Workflow 运行时（2026-12 核验） | Apache-2.0 | Vercel 官方提供的独立持久化 Agent 编排方案，支持审批挂起与恢复；**关键限制**：需引入 `@ai-sdk/workflow` 及 Workflow 运行时，其官方 [Postgres World](https://workflow-sdk.dev/worlds/postgres) 底层依赖 PostgreSQL + **Graphile Worker**，引入成本与队列影响独立于 AI SDK Core，定位为 V2 图编排**第二候选（备选）**。来源：[Vercel WorkflowAgent](https://ai-sdk.dev/docs/agents/workflow-agent)、[Workflow Postgres World](https://workflow-sdk.dev/worlds/postgres) |
 | **§5.4 模型适配** | **OpenAI Node SDK** (`openai`) | 仓库已锁 `7.28.0` | Apache-2.0 | 已在 `lib/ai/openaiProvider.ts` 单点隔离使用。来源：[openai/openai-node](https://github.com/openai/openai-node) |
 | **§5.4 / §5.6** | **LangChain.js** (`langchain` / `@langchain/core`) | `1.6.13` / `1.5.6` | MIT | 依赖链重、抽象厚、升级频繁。来源：[langchain-ai/langchainjs](https://github.com/langchain-ai/langchainjs) |
-| **§5.4 / §5.5** | **OpenAI Agents SDK** (`@openai/agents`) | `0.24.0` | MIT | 0.x 快速迭代，面向多 Agent Handoff/工具循环/语音；V1 客服禁工具且需兼容多协议。来源：[openai/openai-agents-js](https://github.com/openai/openai-agents-js) |
-| **§5.5 编排** | **LangGraph.js** (`@langchain/langgraph`) | `1.8.1` | MIT | 有状态图编排 + `PostgresSaver`（支持定制存储但默认存完整 checkpoint 状态）；强依赖 `@langchain/core`，V1 零工具完全过度设计。来源：[LangGraph.js Persistence](https://docs.langchain.com/oss/javascript/langgraph/persistence) |
+| **§5.4 / §5.5** | **OpenAI Agents SDK** (`@openai/agents`) | `0.24.0` | MIT | 0.x 快速迭代，面向多 Agent Handoff/工具循环/语音；缺乏跨天持久化 PG 检查点与多协议原生兼容。来源：[openai/openai-agents-js](https://github.com/openai/openai-agents-js) |
+| **§5.5 图编排** | **LangGraph.js** (`@langchain/langgraph`) | `1.8.1` | MIT | 成熟 v1.x 有状态图编排，原生支持条件分支、循环、跨请求/跨天 `interrupt()`/`Command({ resume })` 人工确认挂起恢复与可插拔 `BaseCheckpointSaver`（含 **`put()`/`getTuple()`/`list()`/`putWrites()`** 完整协议）。**关键工程坑**：① 恢复时会从被中断节点的**开头重新执行**，严禁在 `interrupt()` 前放置扣款/写库副作用，且确认凭证签发须与挂起节点分离并具备同意图幂等性；② 默认 `PostgresSaver` 会持久化完整 state，MoNexus 必须实现零原文 `CheckpointSafe<T>` 自定义 saver；③ 依赖 `@langchain/core`。定位：V1 零工具不引入，**命中 [`03 §2.2`](03-architecture-decision.md) 任一触发条件时首选隔离 PoC**。来源：[LangGraph Persistence](https://docs.langchain.com/oss/javascript/langgraph/persistence)、[LangGraph Interrupts](https://docs.langchain.com/oss/javascript/langgraph/interrupts)、[BaseCheckpointSaver](https://reference.langchain.com/javascript/langchain-langgraph-checkpoint/index/BaseCheckpointSaver) |
 | **§5.5 编排** | **Mastra** (`@mastra/core`) | `1.91.0` | Apache-2.0 核 + **`ee/` 商业许可** | 迭代极快、重框架锁定、依赖 `@json-render/chat`，企业目录受商业许可约束。来源：[Mastra License](https://mastra.ai/docs/get-started/license) |
 | **§5.5 持久流** | **Temporal** (`@temporalio/client`) | `1.28.0` | MIT | 工业级持久工作流，但自托管需 Frontend + History（`numHistoryShards` 不可变）+ Matching + Worker 四服务 + 数据库/Elasticsearch，严重过度设计。来源：[Temporal Self-Hosted](https://docs.temporal.io/self-hosted-guide) |
 | **§5.6 向量** | **pgvector**（PG 扩展 / npm） | `0.8.7`（修 CVE-2026-103484）/ `0.3.1` | PostgreSQL / MIT | 须替换生产镜像 `postgres:16-alpine` → `pgvector/pgvector:0.8.7-pg16`，Prisma 需 `Unsupported("vector")` raw SQL + Embedding 管道 + 备份重演。来源：[pgvector/pgvector](https://github.com/pgvector/pgvector) |
@@ -90,7 +91,7 @@
 
 ### 三条技术路线完整 20 维对比（严格对齐 §6 全部 20 项）
 
-| # | 比较维度 | 路线 A：完全自建（无治理复制轮子） | **路线 B：成熟基础组件 + 方案 A′ 薄业务自建（推荐）** | 路线 C：集成 Chatwoot / SaaS / IM SDK |
+| # | 比较维度 | 路线 A：完全自建（无治理复制轮子） | **路线 B：成熟基础组件 + 方案 A″ 薄业务自建与演进预埋（推荐）** | 路线 C：集成 Chatwoot / SaaS / IM SDK |
 |---|---|---|---|---|
 | 1 | 多商家租户隔离 | 原生 `merchantId` | **原生 `merchantId` + 404 防枚举** | 需映射外部多租户 Account / AppKey |
 | 2 | 商家独立客服工作台 | 原生 | **原生（复用 PR #494 `MerchantShell`）** | SaaS 难嵌站内；IM SDK 仍全自建 UI |
@@ -128,3 +129,4 @@
 | **7. XState 纯状态转换与 Prisma 事务 PoC** | **未执行（标注未验证）** | 状态分支数少且由 PG 锁守卫，架构层决定后端不引入 |
 | **8. Vercel AI SDK + Structured Output 安全校验 PoC** | **未执行（标注未验证）** | V1 保留 `lib/ai/`；列为 V2 重评 `Vercel AI SDK` 的必备前置 PoC |
 | **9. Worker 崩溃恢复与并发竞争集成验证** | **未执行（留待 M3 实施阶段）** | 本轮严禁 G2 编码，纳入 [`09-test-and-acceptance.md`](09-test-and-acceptance.md) 作为 M3 强制 CI 阻断用例 |
+| **10. V2 图编排（LangGraph.js 首选 vs Vercel WorkflowAgent 备选）隔离 PoC** | **未执行（写死触发条件，留待 V2 触发时独立执行）** | 命中 [`03-architecture-decision.md §2.2`](03-architecture-decision.md) 全部 4 项触发条件中任意一项时启动独立 `3–5 人日` 隔离 PoC；全部通过 [`09 §4`](09-test-and-acceptance.md) `AG-P01 ~ AG-P09` 硬门禁方可放行 V2 框架接入（不计入 V1 工期、不阻塞 V1.5 免图场景） |

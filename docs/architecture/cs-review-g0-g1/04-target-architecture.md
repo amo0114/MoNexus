@@ -1,7 +1,7 @@
 # 04 — 完整目标架构、产品分期映射、8 维状态机与 20 项可观测指标
 
-> **目标架构定位**：在 M1 既成底座（`eae61824`）之上实施**方案 A′（唯一 PG 域任务真源 + 薄执行循环 `lib/pgRowLeaseWorker.ts` + SSE 零正文 `cs.sync` + L0 零工具确定性核验）**。
-> **关联架构图**：详见 [`12-mermaid-diagrams.md`](12-mermaid-diagrams.md) 中的图 1–5、图 8–9、图 12。
+> **目标架构定位（2026-12-20 C1 修订版）**：在 M1 既成底座（`eae61824`）之上实施**方案 A″ + S-0（V1 零新外部依赖线性客服流水线 + `lib/pgRowLeaseWorker.ts` 薄执行循环 + SSE 零正文 `cs.sync` + Phase 0 预埋通用 Agent 四件套契约 + 写工具/挂起恢复触发图编排）**。
+> **关联架构图**：详见 [`12-mermaid-diagrams.md`](12-mermaid-diagrams.md) 中的图 1–5、图 8–9、图 12 及附录图 B。
 
 ---
 
@@ -11,15 +11,49 @@
 |---|---|---|---|
 | **前端（`src/`）** | React 18 + Vite 6 + Zustand + `src/api/client.ts` + `PanelShell`/`MerchantShell` + `notificationStream.ts` | 买家售前抽屉/售后页、商家双通道接待台与配置/计费页、管理端控制台；M4 接入 `?afterMessageId=` 增量收敛与代际撤权清空 | 禁绕过 `client.ts`；禁把未验流式 token 直接推给买家 |
 | **API 进程（`PROCESS_ROLE=api`）** | Express 4 + Zod 4 + `notifications/realtime/` SSE + `preSales/` + `support/` + `customerServiceBilling/` + `merchantCustomerService/` | 同步 REST 事务、零正文 `cs.sync`、404 防枚举、严格验邮、**M2 商家免费 AI 引导起草与 3 条预览（经下沉至 `lib/ai/` 的共享 `csQuota.ts`/`csCircuitBreaker.ts`/SSRF/硬开关治理，杜绝模块依赖环）** | 禁启动后台自动回复消费 Worker 或 Cron |
-| **Worker 进程（`PROCESS_ROLE=worker`）** | **`lib/pgRowLeaseWorker.ts`（新增薄原语）** + `customerServiceAi/` 领域适配器 + 4 个 `defineLeasedCron` 周期任务 | 认领待执行 `CustomerServiceAiTask`、事务外调 LLM、确定性核验、单事务发布/扣额、超租与未知结果回收 | `pgRowLeaseWorker` **禁动态表名/动态 SQL**；任何步骤**禁持 DB 锁调模型** |
+| **Worker 进程（`PROCESS_ROLE=worker`）** | **`lib/pgRowLeaseWorker.ts`（新增薄原语）** + `lib/ai/agent/` 四件套契约端口 + `customerServiceAi/linearCsPipeline.ts` 线性适配器 + 4 个 `defineLeasedCron` 周期任务 | 认领待执行 `CustomerServiceAiTask`、通过线性编排端口事务外调 LLM、确定性核验、单事务发布/扣额、超租与未知结果回收 | `pgRowLeaseWorker` **禁动态表名/动态 SQL**；`lib/ai/agent/` **禁反向导入任何业务模块**；任何步骤**禁持 DB 锁调模型** |
 | **数据与基础设施** | `postgres:16-alpine`（ACID 真源 + 锁 + `LISTEN/NOTIFY` + 内置 `pg_trgm`）、共享 `redis:7-alpine`（仅限流缓存）、私有 MinIO/S3（仅售后附件） | 权威持久化、唯一约束防重、零内容 `AiGeneration` | 不换 PG 镜像、不新增 ClickHouse / 独立 Redis / Rails 集群 |
 
-### 方案 A′ 五项硬实现约束（M3 必守）
+### 方案 A″ 五项 V1 硬实现约束（M3 必守）
 1. **直比 `clock_timestamp()`**：`scheduledRunAt` / `leaseUntil` 为 `TIMESTAMPTZ(3)`，直接与 `clock_timestamp()` 比较，禁用旧无时区 `AT TIME ZONE 'UTC'` 转换。
-2. **互补租约边界 + 非空 CHECK + 5 分支互斥收口**：写回与外呼许可严格要求 `leaseUntil > clock_timestamp()`；重认领与回收统一 **`leaseUntil <= clock_timestamp()`**；M3 前置迁移补齐 `(status <> 'leased') OR ("leaseToken" IS NOT NULL AND "leaseUntil" IS NOT NULL)`；过期旧 Worker 无条件停止零写入（详见 [`05-data-consistency-and-security.md`](05-data-consistency-and-security.md) §3）。
+2. **互补租约边界 + 非空 CHECK + 5 分支互斥收口**：写回与外呼许可严格要求 `leaseUntil > clock_timestamp()`；重认领与回收统一 **`leaseUntil <= clock_timestamp()`**；M3 前置迁移（`M-01a/M-01b`）补齐 `(status <> 'leased') OR ("leaseToken" IS NOT NULL AND "leaseUntil" IS NOT NULL)`；过期旧 Worker 无条件停止零写入（详见 [`05-data-consistency-and-security.md`](05-data-consistency-and-security.md) §3）。
 3. **单调锁序与外呼许可线性化**：认领仅锁任务行；外呼前经短事务原子线性化许可提交并释放全部锁再发 HTTPS；发布严格按全局单调锁序；回收严格 `Slot 5 → Slot 8`。
 4. **20 秒优雅停机链**：接入 [`server/src/main.ts:128`](../../../server/src/main.ts)（`forceExitTimer=20s`），`stop()` 立即停接新单、向在途请求发 `AbortSignal` 并限时 drain（≤12s）。
 5. **`PG LISTEN` 唤醒是优化项非硬门禁**：因存在未来 `scheduledRunAt` 任务，必须始终保留带随机抖动的兜底轮询与启动/重连立即扫描。
+
+### 1.2 预埋四件套契约、零环代码归属与编排层演进端口（2026-12-20 C1 修订核心）
+
+为支撑 Owner 已确定的三角色 9 大高级 Agent 场景（见 [`06`](06-ai-agent-and-knowledge.md) §1.2 与 [`10`](10-implementation-roadmap.md) §3）并坚持**不造轮子、不推翻业务层、零新增 `AG-05` 模块环**，在 Phase 0 冻结以下逻辑契约与归属边界，在 M3 仅落地被真实消费的 TypeScript 端口、客服线性适配器与 `Tool-L0` 守卫（**策略 S-0：V1 零新外部包、零额外数据库迁移**）：
+
+```text
+server/src/
+├── lib/
+│   ├── pgRowLeaseWorker.ts                # M3a：无状态薄行租约执行循环（零业务导入）
+│   └── ai/                                # V1 既有安全底座 → V2 退为统一模型/预算/熔断/安全层
+│       ├── {provider,openaiProvider,compatibleProvider,task,runtimeConfig,csQuota,csCircuitBreaker,...}.ts
+│       └── agent/                         # M3a（纯基础设施契约与通用校验，严禁导入 modules/*！）
+│           ├── contracts.ts               # CheckpointSafe<T> 品牌、AgentRole、RunContext、StopCode
+│           ├── checkpoint.ts              # AgentCheckpointStore 逻辑端口（对齐 BaseCheckpointSaver 语义）
+│           ├── tools.ts                   # AgentToolRegistry 判别联合注册表（Tool-L0/Tool-L1/Tool-L2，禁注册 Tool-L3）
+│           ├── confirmation.ts            # AgentConfirmationGate 意图绑定与防重放凭证契约
+│           ├── audit.ts                   # AgentToolCallAuditPort 零明文生产审计契约
+│           └── orchestrator.ts            # AgentOrchestrator 编排端口（V1 线性，V2 接 LangGraph 适配器）
+└── modules/
+    ├── customerServiceAi/
+    │   └── linearCsPipeline.ts            # M3b（业务层实现 AgentOrchestrator：V1 客服 Tool-L0 零工具线性流水线）
+    ├── merchant/agent/                    # 既有：有界只读经营助手（Tool-L1，V2 演进时平滑迁入注册表）
+    ├── buyerAgent/                        # 未来 V2：代下单/续费、卡密排查、退款申请图工作流
+    └── platformAgent/                     # 未来 V2：纠纷证据包、风控巡检、质量报表工作流
+```
+
+> **架构检查强守卫**：[`scripts/architecture-rules.mjs:244`](../../../scripts/architecture-rules.mjs) 禁止 `lib/` 导入业务模块，`AG-05`（`:286`）拦截新增模块环。因此 **`LinearCsPipelineOrchestrator` 必须归属 `modules/customerServiceAi/linearCsPipeline.ts`**（向下单向依赖 `lib/ai/agent/`），而 V2 的 `LangGraph` 运行时适配包放在基础设施侧并仅通过注入的注册表与回调驱动业务服务——引入图编排时，**`server/src/lib/ai/` 平滑退为模型/预算/熔断/硬开关底座，既有 `orders`/`wallet`/`catalog`/`preSales`/`support`/`customerServiceBilling` 零推翻！**
+
+| 预埋件 | Phase 0 冻结的四项逻辑能力（物理 DDL 留待 V2 PoC 后定案） | V1 (M3) 实际落盘 | V2 触发后激活形态 |
+|---|---|---|---|
+| **1. 工作流与检查点（任务表演进）** | 独立逻辑模型 `AgentWorkflowRun`（`workflowType`/`workflowVersion`/发起者/执行主体/租户/状态/运行版本/截止/取消原因/恢复代次）+ `AgentWorkflowCheckpoint`（`runId`/namespace/checkpointId/parentId/schemaVersion/CAS/`CheckpointSafe<T>` 状态/`pendingWrites` 兼容）。**绝不复用或污染 `CustomerServiceAiTask`！** | `lib/ai/agent/checkpoint.ts` 端口 + `CheckpointSafe<T>` 序列化拒绝守卫单测（V1 无物理新表） | 经 V2 PoC 确认后落地零原文 `AiSafePgCheckpointSaver`（实现 `put()`/`getTuple()`/`list()`/`putWrites()` 完整协议） |
+| **2. 工具注册表（Tool Registry）** | 判别联合类型强制消除非法权限组合：`Tool-L0`（空目录）、`Tool-L1`（`read_only`）、`Tool-L2`（`propose_action`，产生待确认意图）、**`Tool-L3` 禁止注册**；每工具强制声明 `allowedRoles`、审计策略、幂等域、双投影 `{ observation, evidenceCard }` 与**服务端注入身份上下文** | `lib/ai/agent/tools.ts` 契约 + `LinearCsPipelineOrchestrator` 启动硬断言 `registeredTools.length === 0`（`Tool-L0` 零工具守卫） | 买家/商家/平台各场景工具按专项 OpenSpec 分批注册，统一经注册表校验角色与脱敏投影 |
+| **3. 确认点机制（Confirmation Gate）** | 逻辑模型 `AgentConfirmation`（定位为**业务意图绑定与防重放凭证，绝不成为第二套审批系统**，遵守 `AI-R04`）：由**确定性服务端独立签发节点**按 `(workflowRunId, stepId, intentVersion)` 唯一稳定签发（含 `actionType`/`toolVersion`/`policyVersion`/`initiatorUserId`/`approverUserId`/`effectiveRole`/`confirmationNonce`/`expiresAt`/`revokedAt`/`businessOperationKey`/`businessResultRef`/`status`/`consumedAt` + 认证强度），**与挂起节点分离以防 `interrupt()` 重执行多签**；重新报价则递增 `intentVersion` 并原子撤销旧凭证；消费与权威结果引用须与业务提交具备原子一致性且保留期覆盖恢复窗 | `lib/ai/agent/confirmation.ts` 契约 + 确认签发幂等/重放/漂移状态机纯函数单测（V1 不建确认 API 或表） | 跨请求确认写操作经 V2 计划扩展参数与既有业务接口在单事务内原子消费并落库结果引用，图恢复后仅只读收敛 |
+| **4. 调用审计链（Tool Call Audit）** | 逻辑模型 `AgentToolCallAudit`（`toolName`/`toolVersion`/`stepSeq`/`logicalCallId`/`attemptCount`/`confirmationId`/`outcomeCode`/`latencyMs`/受控脱敏摘要/`businessResultRef`）；**严格拆分生产零明文审计与 `Test-L2/Test-L2.5` 合成/脱敏夹具回放** | `lib/ai/agent/audit.ts` 契约 + 复用既有 `CustomerServiceAiTask.id` & `AiGeneration`（V1 无工具调用故不建空审计表） | 工具循环每次调用写入零明文审计链，支持按 `workflowRunId` 追溯全链路且零卡密/PII 落盘 |
 
 ---
 
@@ -27,9 +61,9 @@
 
 | 角色端 | V1 首版必备落点（M1–M4） | V1.5 增强落点 | V2+ 远期落点 |
 |---|---|---|---|
-| **买家端（§4.1）** | 商品详情页/店铺主页/订单详情页/全站入口、历史会话、未读角标、同店商品卡切换、订单上下文摘要、文本消息（售后含图片附件，V1 售前纯文本）、发送失败显式重试与状态、单调已读游标、AI 身份标识与 `privacy` v1.2 防粘贴提示、一键转人工、满 24h 申请平台介入、会话关闭与售后重开、多设备同步与断线/iOS Safari 回前台 `?afterMessageId=` 补拉、移动抽屉/全屏适配 | 售前私有图片附件（永不进模型）、统一三栏消息中心、平台自营商品人工售前、正在输入提示（仅在明确验证双工收益后评估） | 平台公开规则 AI 咨询（须独立授权 `AI-R03-EX2`） |
-| **商家端（§4.2）** | 统一双通道接待台（复用 `MerchantShell` 处理售前+售后）、多会话并行、搜索筛选、未读角标、营业时间纯文本展示（`serviceHoursText`）、人工认领/接管/释放与员工权限（`history.read`/`orders.existing.write`）、AI 自动接待与一键暂停、Tier 1 四项结构化配置 + 商品作用域 FAQ + 免费 AI 引导起草 + 3 条固定预览门禁 + 版本发布/回滚、付费套餐/一次性免费试用/剩余额度/续费/消耗流水 | 坐席实时在线态与 `OFFLINE_ONLY`、定向转接同事（2 分钟邀请）、常用语/FAQ 快捷回复、`COPILOT_ONLY` 会话摘要与实时回复建议（L2 人审草稿）、自定义 AI 名称/头像/受限语气模板、基础效果统计看板 | 复杂多维经营分析联动 |
-| **管理端（§4.3）** | 商家客服服务管理、AI 全局与三态开放开关（共锁 `20261008`）、商家试点与使用权限、套餐管理、额度与试用查询、模型配置（统一 `AiRuntimeConfig`）、AI 安全规则与敏感指标监控、纠纷 24h 介入与平台仲裁、一次性幂等退款调整与停服补偿（MFA + `AdminLog`）、单店/全局熔断查看与复位、零正文 `AiGeneration` 调用审计与商家成本汇总 | 质检抽样工作流、可视化 Grafana 经营/质量看板 | 平台知识库双人复核发布、平台 Agent 独立预算与熔断 |
+| **买家端（§4.1）** | 商品详情页/店铺主页/订单详情页/全站入口、历史会话、未读角标、同店商品卡切换、订单上下文摘要、文本消息（售后含图片附件，V1 售前纯文本）、发送失败显式重试与状态、单调已读游标、AI 身份标识与 `privacy` v1.2 防粘贴提示、一键转人工、满 24h 申请平台介入、会话关闭与售后重开、多设备同步与断线/iOS Safari 回前台 `?afterMessageId=` 补拉、移动抽屉/全屏适配 | 售前私有图片附件（永不进模型）、统一三栏消息中心、平台自营商品人工售前、正在输入提示（验证双工收益后评估） | **已确认高级场景（见 [`06 §1.2`](06-ai-agent-and-knowledge.md)）**：B1 代下单/代续费（触发图编排 PoC）、B2 卡密激活排查、B3 退款申请流程；平台公开规则 AI 咨询（须专项规格） |
+| **商家端（§4.2）** | 统一双通道接待台（复用 `MerchantShell` 处理售前+售后）、多会话并行、搜索筛选、未读角标、营业时间纯文本展示（`serviceHoursText`）、人工认领/接管/释放与员工权限（`history.read`/`orders.existing.write`）、AI 自动接待与一键暂停、Tier 1 四项结构化配置 + 商品作用域 FAQ + 免费 AI 引导起草 + 3 条固定预览门禁 + 版本发布/回滚、付费套餐/一次性免费试用/剩余额度/续费/消耗流水 | 坐席实时在线态与 `OFFLINE_ONLY`、定向转接同事（2 分钟邀请）、常用语/FAQ 快捷回复、`COPILOT_ONLY` 回复建议、**M2 夜间无人值守接待摘要（单轮即用，见 `06 §1.2`）**、自定义 AI 名称/头像/受限语气模板 | **已确认高级场景（见 [`06 §1.2`](06-ai-agent-and-knowledge.md)）**：M1 AI 引导上架（确认后上架）、M3 经营助手升级（查数据→补货/调价/上下架逐项确认提案） |
+| **管理端（§4.3）** | 商家客服服务管理、AI 全局与三态开放开关（共锁 `20261008`）、商家试点与使用权限、套餐管理、额度与试用查询、模型配置（统一 `AiRuntimeConfig`）、AI 安全规则与敏感指标监控、纠纷 24h 介入与平台仲裁、一次性幂等退款调整与停服补偿（MFA + `AdminLog`）、单店/全局熔断查看与复位、零正文 `AiGeneration` 调用审计与商家成本汇总 | **A3 客服质量报表（确定性聚合 + 异常脱敏抽样归因）**、可视化 Grafana 经营/质量看板 | **已确认高级场景（见 [`06 §1.2`](06-ai-agent-and-knowledge.md)）**：A1 纠纷调解证据包（只读中立聚合 + 人工 MFA 裁决）、A2 风控巡检标记（待审建议，禁自动处罚）、平台知识库双人复核发布 |
 
 ---
 
@@ -134,8 +168,8 @@
 | 5 | AI 有效解决率（保守代理） | V1 仅计算**保守离线代理**：实质答复后 24h 未转人工且未升级争议 ÷ 实质答复会话数（明确标为代理，**非真实解决率**）；买家显式点踩/「已解决」按钮与售前下单归因窗口留待 **V1.5 拟新增事件** | V1：离线 SQL 代理 + 人工抽检；V1.5：新增显式反馈事件 |
 | 6 | 人工转接率 | 进入 `waiting_human` 会话数 ÷ 触发过 AI 评估的会话数 | **现有指标/表**：`monexus_cs_presales_events_total` / `monexus_cs_support_events_total` + 会话表 |
 | 7 | 商家接管率 | AI 参与后转入 `human_active` 的会话数 ÷ AI 参与会话数 | **现有表**：会话表 + 消息表 |
-| 8 | 知识命中率 | `published_reply` 且 `citedKnowledgeItemIds` 非空通过校验次数 ÷ 知识问答类任务数 | **现有列**（`citedKnowledgeItemIds`）+ L3 离线标注集 |
-| 9 | 无依据回答率（编造放行率） | L3 对抗/抽样评测中无依据或事实冲突仍放行比例（**上线硬门槛 = 0**） | **M3 新增**：L3 离线脱敏评测脚本 |
+| 8 | 知识命中率 | `published_reply` 且 `citedKnowledgeItemIds` 非空通过校验次数 ÷ 知识问答类任务数 | **现有列**（`citedKnowledgeItemIds`）+ `Test-L3` 离线标注集 |
+| 9 | 无依据回答率（编造放行率） | `Test-L3` 对抗/抽样评测中无依据或事实冲突仍放行比例（**上线硬门槛 = 0**） | **M3 新增**：`Test-L3` 离线脱敏评测脚本 |
 | 10 | AI 错误率 | 按 `feature` 跨全部副本与 `status/error_code` 先聚合再相除：`(sum by (feature) (rate(monexus_ai_generation_total{status="failed"}[5m])) or on(feature) 0 * sum by (feature) (rate(monexus_ai_generation_total[5m]))) / sum by (feature) (rate(monexus_ai_generation_total[5m]))`；**边界展示与告警规则**：① 无请求分母为 0 时看板显 `No data`、告警附加最小样本门槛 `and sum by (feature) (increase(monexus_ai_generation_total[5m])) >= 20` 防低流量误报；② 有请求零失败序列时 `or on(feature) 0 * ...` 显 `0%`；③ 多副本跨 `instance` 汇总后再除，99 成功 + 1 失败恒为 `1%`（M3 补规则单测） | **现有指标**：`monexus_ai_generation_total{feature,status,error_code}`（[`lib/ai/metrics.ts:7-11`](../../../server/src/lib/ai/metrics.ts)） |
 | 11 | Token 使用量 | 按 `feature` 与 `direction(input\|output)` 累计 Token | **现有指标**：`monexus_ai_tokens_total{feature,direction}`（`:23`）+ `AiGeneration` |
 | 12 | 单次有效回复成本 | `(已知 Token 估算费 + 未知 pending 待对账区间上界)` ÷ `ai_reply_consume` 次数 | `AiGeneration` + `CustomerServiceQuotaLedger`（**未知 `pending` 绝不按 0 计，单列待对账区间**） |

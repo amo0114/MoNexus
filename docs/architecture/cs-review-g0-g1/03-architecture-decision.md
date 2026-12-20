@@ -21,30 +21,30 @@
 
 ---
 
-## 2. 主评分矩阵：MoNexus 智能客服 V1 实际采用价值（27 行全算术核验）
+## 2. 主评分矩阵：MoNexus 智能客服 V1 实际采用价值（保留原 V1 评分，绝不因未来演进回改 V1 收益）
 
-> 按 Astra `P3-01` 建议，将方案 A′ 清晰拆分为**「既有 CS 领域任务表（`KEEP EXISTING`）」**与**「新增薄执行循环原语 `lib/pgRowLeaseWorker.ts`（`ADOPT NOW`）」**两项，绝不把尚未实现的原语计入现有成熟资产。
+> 按 Astra `P3-01` 与 2026-12-20 C1 修订（**方案 A″ + S-0**）要求：① 将基础执行层清晰拆分为**「既有 CS 领域任务表（`KEEP EXISTING`）」**与**「新增薄执行循环原语 `lib/pgRowLeaseWorker.ts`（`ADOPT NOW`）」**；② 保持 V1 客服零工具单轮场景的客观原分，**将未来多角色高级 Agent 图编排另列 §2.2 专项评估**，清晰区分 V1 采用价值与 V2 演进触发价值。
 
-| 候选技术 / 方案 | 成熟 (15) | 适配 (20) | 安全 (20) | 维护 (15) | 兼容 (10) | 部署 (10) | 可测 (5) | 扩展 (5) | **总分** | **推荐等级** |
+| 候选技术 / 方案 | 成熟 (15) | 适配 (20) | 安全 (20) | 维护 (15) | 兼容 (10) | 部署 (10) | 可测 (5) | 扩展 (5) | **总分** | **推荐等级（区分 V1 vs V2）** |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| **既有：CS 领域任务表 (`CustomerServiceAiTask`)** | 3 | 5 | 5 | 4 | 5 | 5 | 4 | 3 | **88** | **`KEEP EXISTING`** |
-| **新增：薄执行循环原语 (`lib/pgRowLeaseWorker.ts`)** | 2 | 5 | 5 | 4 | 5 | 5 | 4 | 3 | **85** | **`ADOPT NOW`**（仓库内薄抽象，非新外部包） |
+| **既有：CS 领域任务表 (`CustomerServiceAiTask`)** | 3 | 5 | 5 | 4 | 5 | 5 | 4 | 3 | **88** | **`KEEP EXISTING`**（V1 CS 唯一任务真源，不塞入通用图检查点） |
+| **新增：薄执行循环原语 (`lib/pgRowLeaseWorker.ts`)** | 2 | 5 | 5 | 4 | 5 | 5 | 4 | 3 | **85** | **`ADOPT NOW`**（仓库内薄抽象，非新外部包；搭配 `lib/ai/agent/` 四件套契约预埋） |
 | **既有：实时通知与 `cs.sync` SSE** | 4 | 5 | 5 | 4 | 5 | 5 | 4 | 3 | **91** | **`KEEP EXISTING`** |
-| **既有：模型适配层 `server/src/lib/ai/`** | 4 | 5 | 5 | 4 | 5 | 5 | 4 | 3 | **91** | **`KEEP EXISTING`** |
+| **既有：模型适配层 `server/src/lib/ai/`** | 4 | 5 | 5 | 4 | 5 | 5 | 4 | 3 | **91** | **`KEEP EXISTING`**（V2 引入图编排时平滑退为模型/预算/熔断/安全底座） |
 | **Socket.IO**（`4.8.4` + Redis/Streams/PG Adapter） | 5 | 2 | 3 | 3 | 3 | 2 | 4 | 4 | **62** | **`REJECT`**（V1；仅 V1.5/V2 双向 presence 再评） |
 | **原生 `ws`**（`8.23.4`） | 5 | 2 | 2 | 2 | 3 | 2 | 3 | 4 | **54** | **`REJECT`** |
 | **BullMQ（Redis 后端）**（`6.9.0` + Bull Board） | 5 | 2 | 2 | 3 | 2 | 2 | 4 | 4 | **56** | **`REJECT`** |
 | **BullMQ（v6 PostgreSQL 后端）**（`6.9.0`） | 2 | 3 | 3 | 3 | 3 | 3 | 3 | 4 | **58** | **`REJECT`**（V1；新架构待观察） |
-| **pg-boss**（`12.43.0`） | 4 | 3 | 3 | 4 | 4 | 3 | 4 | 5 | **71** | **`ADOPT LATER`**（达触发条件后先做隔离 PoC 复评） |
-| **Graphile Worker**（`0.18.1`） | 4 | 3 | 3 | 4 | 3 | 3 | 4 | 5 | **69** | **`ADOPT LATER`**（达触发条件后先做隔离 PoC 复评） |
+| **pg-boss**（`12.43.0`） | 4 | 3 | 3 | 4 | 4 | 3 | 4 | 5 | **71** | **`ADOPT LATER`**（达通用异步触发条件后先做隔离 PoC 复评） |
+| **Graphile Worker**（`0.18.1`） | 4 | 3 | 3 | 4 | 3 | 3 | 4 | 5 | **69** | **`ADOPT LATER`**（达触发条件后复评；若 V2 选 Vercel WorkflowAgent 需联动评估） |
 | **XState**（`5.33.5`） | 5 | 2 | 3 | 3 | 4 | 5 | 5 | 4 | **71** | **`REJECT`**（后端 V1；前端 V1.5 复杂工作台按需评） |
-| **Vercel AI SDK**（`ai@7.1.15`） | 4 | 3 | 2 | 3 | 3 | 4 | 4 | 5 | **64** | **`ADOPT LATER`**（V2 增新 Provider/流式时隔离 PoC 复评） |
+| **Vercel AI SDK Core**（`ai@7.1.15`） | 4 | 3 | 2 | 3 | 3 | 4 | 4 | 5 | **64** | **`ADOPT LATER`**（V1 不引入；V2 模型层多 Provider/流式候补；持久化图编排备选评估独立 `WorkflowAgent`） |
 | **LangChain.js**（`1.6.13`） | 4 | 1 | 2 | 2 | 3 | 4 | 3 | 4 | **51** | **`REJECT`** |
 | **OpenAI Agents SDK**（`0.24.0`） | 2 | 1 | 2 | 2 | 3 | 4 | 3 | 4 | **45** | **`REJECT`** |
-| **LangGraph.js**（`1.8.1`） | 4 | 1 | 2 | 2 | 3 | 3 | 3 | 5 | **50** | **`REJECT`**（V1；V2 多步可恢复 Agent 若需再单评） |
+| **LangGraph.js**（`1.8.1`） | 4 | 1 | 2 | 2 | 3 | 3 | 3 | 5 | **50** | **`ADOPT LATER（V1 不引入；V2 首个写工具/持久化挂起触发时首选隔离 PoC，见 §2.2）`** |
 | **Mastra**（`1.91.0`） | 3 | 1 | 2 | 2 | 3 | 3 | 3 | 4 | **46** | **`REJECT`** |
 | **Temporal**（`1.28.0`） | 5 | 1 | 4 | 2 | 2 | 1 | 3 | 5 | **55** | **`REJECT`**（严重过度设计） |
-| **pgvector**（`0.8.7-pg16`） | 4 | 2 | 3 | 3 | 2 | 2 | 4 | 5 | **58** | **`ADOPT LATER`**（仅当脱敏 L3 证实词法召回不足时复评） |
+| **pgvector**（`0.8.7-pg16`） | 4 | 2 | 3 | 3 | 2 | 2 | 4 | 5 | **58** | **`ADOPT LATER`**（仅当脱敏 Test-L3 证实词法召回不足时复评） |
 | **LlamaIndex.TS**（`0.12.1`） | 3 | 1 | 2 | 2 | 3 | 4 | 3 | 4 | **48** | **`REJECT`** |
 | **Langfuse**（v3/v4 自托管） | 4 | 2 | 2 | 2 | 2 | 1 | 3 | 4 | **47** | **`REJECT`** |
 | **Chatwoot**（v4.20–4.21 完整产品） | 5 | 1 | 2 | 1 | 1 | 1 | 2 | 3 | **39** | **`REJECT`** |
@@ -53,7 +53,7 @@
 | **Stream Chat / Sendbird**（海外 IM SDK） | 5 | 2 | 2 | 2 | 2 | 3 | 3 | 4 | **54** | **`REJECT`** |
 | **腾讯云 IM / 融云 / 环信**（国内 IM SDK） | 5 | 2 | 2 | 2 | 2 | 3 | 3 | 4 | **54** | **`REJECT`** |
 
-### 专项对比：未来「平台级通用异步队列」选型（剥离 CS 域表耦合）
+### 2.1 专项对比：未来「平台级通用异步队列」选型（剥离 CS 域表耦合）
 
 > **触发条件明确化（关闭 `P3-01`）**：当平台出现 **≥2 个新增低风险通用异步业务**（例如知识库异步向量索引、离线批量评测），或明确计划整合**既有 `productVideos` + `adminExports` 与至少 1 个新通用业务**时，启动隔离 PoC 对比故障恢复、重复率、数据库成本与运维开销，**当前不提前承诺选型**。
 
@@ -61,6 +61,24 @@
 |---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
 | **`pg-boss` (`12.43.0`)** | 4 | 5 | 4 | 4 | 4 | 3 | 4 | 5 | **83** | **首选（先 PoC）**：Prisma 事务适配、DLQ、内建 cron 与 schema drift 检测 |
 | **`Graphile Worker` (`0.18.1`)** | 4 | 5 | 4 | 4 | 3 | 3 | 4 | 5 | **81** | **备选**：SQL `add_job` 与 `LISTEN/NOTIFY` 强，但 `replace` 不覆盖运行中锁任务 |
+
+### 2.2 专项对比：未来「多角色高级 Agent 图编排」选型（2026-12-20 C1 修订增补）
+
+> **写死触发条件（以下 4 项任一首次出现时，必须启动 `3–5 人日` 独立隔离 PoC 并通过 [`09`](09-test-and-acceptance.md) `AG-P01 ~ AG-P09` 硬门禁，严禁自研通用图编排引擎）**：
+> 1. **第一个写操作提案工具 / 需要跨请求确认后继续执行的业务操作**（以 Owner 明确规划的**买家代下单/代续费**为代表）；
+> 2. **第一个需要跨进程或跨天挂起、恢复的工作流**（如买家退款申请审批挂起与超时唤醒）；
+> 3. **第一个具有条件分支、循环、取消、补偿的多步骤工具链**（如卡密激活多步排查或经营助手多商品提案）；
+> 4. **第二个业务模块准备重复实现相同的工作流持久化恢复机制**。
+> *注：单轮摘要、普通只读分析、确定性页面跳转不触发强制引入图编排框架。*
+
+| 未来图编排候选（针对三角色 9 个高级场景） | 成熟 (15) | 适配 (20) | 安全 (20) | 维护 (15) | 兼容 (10) | 部署 (10) | 可测 (5) | 扩展 (5) | **总分** | 推荐顺位与关键约束 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| **`LangGraph.js` (`1.8.1`)** | 4 | 5 | 3 | 3 | 4 | 4 | 4 | 5 | **78** | **`ADOPT LATER（触发首选评估）`**：原生分支/循环/`interrupt()`-`resume()` + 可插拔 `BaseCheckpointSaver`；PoC 必验零原文 `CheckpointSafe` 完整协议（`put()`/`getTuple()`/`list()`/`putWrites()`）与 `interrupt()` 节点首行重执行零副作用 |
+| **Vercel `WorkflowAgent` + `@ai-sdk/workflow`** | 3 | 4 | 3 | 3 | 3 | 3 | 4 | 5 | **67** | **`ADOPT LATER（触发备选）`**：原生支持持久化审批挂起恢复；**但区别于 AI SDK Core**，其官方 Postgres World 绑定 Graphile Worker，引入成本与队列策略须联动评估 |
+| **Temporal (`1.28.0`)** | 5 | 3 | 4 | 2 | 2 | 1 | 3 | 5 | **63** | **`REJECT`**：自托管四服务 + ES/DB 集群运维过重，远超电商平台维护边界 |
+| **Mastra (`1.91.0`)** | 3 | 3 | 2 | 2 | 2 | 3 | 3 | 4 | **52** | **`REJECT`**：高频迭代 + 重框架侵入 + `ee/` 商业许可边界，暂无新增采用理由 |
+| **OpenAI Agents SDK (`0.24.0`)** | 2 | 2 | 2 | 2 | 3 | 4 | 3 | 4 | **49** | **`REJECT`**：0.x 阶段且缺乏跨天 PG 持久化挂起检查点与多协议原生兼容 |
+| **自研通用图编排引擎** | 1 | 3 | 2 | 1 | 4 | 4 | 2 | 2 | **46** | **`REJECT（严禁自研！）`**：持久化检查点/挂起恢复/分支循环属典型通用轮子，禁止内部重造 |
 
 ---
 
@@ -75,10 +93,12 @@
 | **pg-boss** | **`ADOPT LATER`** | 3–4 人日 + `pg ^8.23.1` + 恢复演练 | 未来整合通用异步任务（不可替 V1 CS 域表） | `pgboss` 外部 schema 迁移与恢复清旧任务 | 排空 `pgboss` 后切回模块原循环 |
 | **Graphile Worker** | **`ADOPT LATER`** | 3–4 人日 + 恢复演练 | 同上 | `graphile_worker` schema 管理与指标桥接 | 排空后停 runner 切回原循环 |
 | **XState** | **`REJECT`** | 1–2 人日 | `orders/statusPolicy.ts` 等少量枚举守卫 | 状态机 DSL 升级与事件版本对齐 | 还原为纯 TS 转移表函数 |
-| **Vercel AI SDK** | **`ADOPT LATER`** | 2–3 人日 + 错误脱敏 & L1–L3 回归 | `lib/ai/{openaiProvider,compatibleProvider}.ts`（222L） | 追踪 SDK 主版本、`AI_APICallError` 脱敏回归 | 保持 `LlmProvider` 门面切回原实现 |
+| **Vercel AI SDK Core** | **`ADOPT LATER`** | 2–3 人日 + 错误脱敏 & `Test-L1`–`Test-L3` 回归 | `lib/ai/{openaiProvider,compatibleProvider}.ts`（222L，仅模型层） | 追踪 SDK 主版本、`AI_APICallError` 脱敏回归 | 保持 `LlmProvider` 门面切回原实现 |
+| **Vercel `WorkflowAgent`** | **`ADOPT LATER`（图编排备选）** | 3–5 人日 PoC + `@ai-sdk/workflow` & Graphile Worker 联动接入 | 承接 V2 持久化挂起工作流（不替 V1 CS 域表） | Workflow 运行时 + Graphile Worker schema 与零原文状态约束 | 保持 `AgentOrchestrator` 端口切回或改用 LangGraph |
 | **LangChain.js** | **`REJECT`** | 3–5 人日 | 无正面替换对象（徒增依赖链） | 追踪高频更新的 `@langchain/*` 依赖树 | 移除封装恢复显式 TS 调用 |
-| **OpenAI Agents SDK** | **`REJECT`** | 3–5 人日 | V1 零工具无可替代码 | 追踪 0.x 破坏性变更与多协议适配 | 移除 SDK 回归 `LlmProvider` |
-| **LangGraph.js** | **`REJECT`** | 3–5 人日 | V1 无可替代码（`merchant/agent` 仅 222L） | 定制零原文 checkpointer + LangChain 依赖链 | 移除图编排恢复显式控制流 |
+| **OpenAI Agents SDK** | **`REJECT`** | 3–5 人日 | 缺持久化跨天检查点，无可替代码 | 追踪 0.x 破坏性变更与多协议适配 | 移除 SDK 回归 `LlmProvider` |
+| **LangGraph.js** | **`ADOPT LATER`（图编排首选）** | 3–5 人日隔离 PoC + 完整 `CheckpointSafe` saver & 专项接入 | 承接 V2 多角色有状态分支/挂起工作流（`lib/ai` 退为模型层，不替 V1 CS 域表与既有业务服务） | 维护零原文 `BaseCheckpointSaver`、`interrupt()` 幂等边界与 `@langchain/core` 升级 | 保持 `AgentOrchestrator` 端口，下线图运行不损人工购买/退款/客服主路径（`AG-P09`） |
+| **自研通用图编排引擎** | **`REJECT`** | 15+ 人日（持续膨胀） | 重复造轮子，严禁替代成熟图框架 | 自维检查点并发 CAS、挂起唤醒、分支回溯、版本迁移全套轮子 | 禁止启动 |
 | **Mastra** | **`REJECT`** | 5–10 人日 | 侵入性过高，无可平滑替换项 | 追踪剧烈迭代与 `ee/` 商业许可边界 | 强绑定极难回滚，故直接否决 |
 | **Temporal** | **`REJECT`** | 10–15 人日 + 四服务集群 | 远超客服需求，无合理替换对象 | Temporal 4 服务 + 独立库/ES 集群运维 | 极重基础设施，不可轻回滚 |
 | **pgvector** | **`ADOPT LATER`** | 4–6 人日 + 换 PG 镜像 & 灾备演练 | 增强或替代 V1 作用域/词法 FAQ 选择器 | `pgvector:0.8.7-pg16` 镜像、Embedding 管道与重索引 | 切回作用域 + `pg_trgm`，删除向量列 |
@@ -91,11 +111,15 @@
 
 ---
 
-## 4. 架构决策记录（ADR-001 ~ ADR-006）
+## 4. 架构决策记录（ADR-001 ~ ADR-007）
 
-- **ADR-001（任务执行，方案 A′）**：保留 `CustomerServiceAiTask` 为唯一业务任务真源（`KEEP EXISTING`），新建类型化薄原语 `server/src/lib/pgRowLeaseWorker.ts`（`ADOPT NOW`）承载并发/退避/唤醒/20s 优雅停机/指标，独立 `cs-ai-task-reaper` 走 `defineLeasedCron`；V1 不引入外部队列框架，未来满足通用异步触发条件时首选 `pg-boss` 做隔离 PoC。
+- **ADR-001（任务执行，方案 A″ + S-0）**：保留 `CustomerServiceAiTask` 为 V1 客服唯一业务任务真源（`KEEP EXISTING`，绝不塞入跨角色图检查点或无用预留外键），新建类型化薄原语 `server/src/lib/pgRowLeaseWorker.ts`（`ADOPT NOW`）承载并发/退避/唤醒/20s 优雅停机/指标，独立 `cs-ai-task-reaper` 走 `defineLeasedCron`；V1 零外部队列框架，未来满足通用异步触发条件时首选 `pg-boss` 做隔离 PoC。
 - **ADR-002（实时通信）**：V1 坚持既有 SSE + PG `LISTEN/NOTIFY` + 零正文 `cs.sync` + REST `?afterMessageId=`（M4 补齐前端增量收敛），拒引 Socket.IO、原生 `ws` 与商业 IM SDK，严防两套长连接并行。
-- **ADR-003（模型接入层）**：V1 保留既有 `server/src/lib/ai/`（1,034 LOC），增量扩展 `runSystemAiTask` 与 `compatibleProvider` `store:false` 治理；V2 增新模型生态/流式/工具时在 `LlmProvider` 边界后做 `Vercel AI SDK` 隔离 PoC。
+- **ADR-003（模型接入层与未来角色定位）**：V1 保留既有 `server/src/lib/ai/`（1,034 LOC），增量扩展 `runSystemAiTask`、`csQuota.ts`、`csCircuitBreaker.ts`、`AI_OUTBOUND_HARD_DISABLED` 与 `compatibleProvider` `store:false` 治理；**当 V2 引入图编排框架时，`server/src/lib/ai/` 平滑退为统一的模型调用、预算、熔断与出站安全底座，绝不推翻业务层**；V2 增新模型生态/流式时在 `LlmProvider` 边界后做 `Vercel AI SDK Core` 隔离 PoC。
 - **ADR-004（状态管理）**：坚持 8 个正交 DB 状态列 + 纯 TS 转移守卫 + DB CHECK + 全局单调锁序，后端拒引 XState，严禁内存 Actor 充当业务真源。
-- **ADR-005（Agent 与知识检索）**：V1 客服严格 L0 零工具单轮结构化调用 + 商品作用域 JSONB（可选内置 `pg_trgm`），拒引 LangGraph/Mastra/Temporal/LlamaIndex；仅在脱敏 L3 评测证实词法召回不足后启动 `pgvector` 隔离 PoC。
-- **ADR-006（可观测性）**：坚持零正文 `AiGeneration` + Prometheus（精确既有指标名）+ Pino + Sentry + 可选 Grafana + 离线脱敏 L3 评测，拒引自托管 Langfuse。
+- **ADR-005（V1 客服执行范式与知识检索）**：V1 客服严格 `Tool-L0` 零工具单轮线性确定性流水线 + 商品作用域 JSONB（可选内置 `pg_trgm`），V1 零新增外部编排或检索框架；仅在脱敏 `Test-L3` 评测证实词法召回不足后启动 `pgvector` 隔离 PoC。
+- **ADR-006（可观测性）**：坚持零正文 `AiGeneration` + Prometheus（精确既有指标名）+ Pino + Sentry + 可选 Grafana + 离线脱敏 `Test-L3` 评测，拒引自托管 Langfuse。
+- **ADR-007（2026-12-20 新增：多角色高级 Agent 预埋四件套与图编排演进边界）**：
+  1. **V1 预埋（S-0 策略，零额外迁移）**：Phase 0 冻结四项逻辑能力契约与参考 Prisma 蓝图（工作流/检查点 `CheckpointSafe<T>`、判别联合工具注册表、防重放确认凭证、生产零明文调用审计），M3 在 `server/src/lib/ai/agent/` 落纯基础设施 TS 契约接口并在 `server/src/modules/customerServiceAi/linearCsPipeline.ts` 实现 V1 线性适配器与 `Tool-L0` 零工具架构守卫，不提前冻结物理检查点表结构；
+  2. **V2 触发引入成熟图框架（严禁自研图编排）**：满足 §2.2 任一触发条件（首要代表为首个写操作提案工具——**买家代下单**）时，启动 `3–5 人日` 隔离 PoC，**首选评估 `LangGraph.js`**，**备选评估 `Vercel WorkflowAgent`（独立于 AI SDK Core）**，必须全部通过 `AG-P01 ~ AG-P09` 硬门禁；
+  3. **不可动摇的业务主权红线**：编排框架与模型**永远不拥有业务资金、卡密凭据、订单审批、权限或裁决的直接执行权**；`Tool-L3` 绝不注册进模型工具目录，既有业务模块（`orders`/`wallet`/`catalog`/`support`/`admin`）持续作为事务、审批、幂等与授权的唯一权威真源，所有未来写操作能力、内容留存例外（`AI-R20`）与独立数据表须经专项 OpenSpec 批准。

@@ -1,6 +1,6 @@
 # 12 — 智能客服架构独立评审 12 张 Mermaid 架构图总汇（严格对齐 §15 清单）
 
-> **合规说明**：严格按 Owner §15 清单交付全部 **12 张指定编号架构图**（加 1 张三规模成本对比附录图，共 13 张），全部采用标准支持类型（`flowchart` / `sequenceDiagram` / `stateDiagram-v2` / `xychart-beta`），特殊字符节点均用双引号包裹、零 HTML 标签。已同步修复 `P1-01/02/03/04/06` 与 `P2-07`（补 `API → LLM` 免费起草/预览路径、修正 `web` 仅监听端口 `80`、修正图 4 防饥饿公式、图 5 `Slot -1` 外呼许可线性化、图 7 五分支互斥与图 11 `AI_OUTBOUND_HARD_DISABLED` 独立硬开关）。
+> **合规说明**：严格按 Owner §15 清单交付全部 **12 张指定编号架构图**，加 **2 张附录图（三规模成本趋势 + V2 高级 Agent 确认挂起/恢复时序图，共 14 张）**，全部采用标准支持类型（`flowchart` / `sequenceDiagram` / `stateDiagram-v2` / `xychart-beta`），特殊字符节点均用双引号包裹、零 HTML 标签。已同步 2026-12-20 C1 修订（**方案 A″ + S-0**，`lib/ai/agent/` 四件套契约归属、`customerServiceAi/linearCsPipeline.ts` 与未来图编排安全边界）。
 
 ---
 
@@ -21,7 +21,7 @@ flowchart TB
   subgraph DesignOnly["仅设计 / 仓库零代码 (M2 / M3 / M4 暂停待放行)"]
     M2_BILL["M2 计费写链路 (套餐/试用/通用积分购买/退款/停服补偿)"]
     M2_CFG["M2 商家配置写链路 (四项草稿/无工具免费起草/3条预览/不可变发布)"]
-    M3_AI["M3 customerServiceAi 运行时 (pgRowLeaseWorker / 外呼许可 / 独立敏感比对器 / L0 核验 / 熔断 / 回收)"]
+    M3_AI["M3 customerServiceAi 运行时 (pgRowLeaseWorker / 外呼许可 / 独立敏感比对器 / Tool-L0 核验 / 熔断 / 回收)"]
     M4_FE["M4 前端新界面 (买家全站入口/售前抽屉/前端 afterMessageId/商家配置计费/管理端面板)"]
   end
 
@@ -39,7 +39,7 @@ flowchart TB
 
 ---
 
-## 图 2：推荐目标架构图（路线 B · 方案 A′，含 API 免费起草/预览与 Worker 共享出站治理）
+## 图 2：推荐目标架构图（路线 B · 方案 A″ + S-0，含预埋四件套端口与共享出站治理）
 
 ```mermaid
 flowchart TB
@@ -60,13 +60,14 @@ flowchart TB
 
   subgraph WorkerNode["Worker 进程 (PROCESS_ROLE=worker)"]
     PGW["lib/pgRowLeaseWorker (薄执行循环: 并发/退避/20s 优雅停机/指标)"]
-    CSAI["customerServiceAi 适配器 (外呼许可线性化 + 独立敏感比对器 + L0 核验 + 熔断)"]
+    CSAI["customerServiceAi/linearCsPipeline (实现 AgentOrchestrator 端口: 外呼许可 + 独立敏感比对器 + Tool-L0 零工具核验)"]
     CRONS["4 个 Leased Crons (entitlement-lifecycle / grace-close / claim-timeout / ai-reaper)"]
     PGW --> CSAI
   end
 
-  subgraph SharedOut["共享 lib/ai 出站治理 (AI_OUTBOUND_HARD_DISABLED + SSRF + 熔断 + 零正文错误)"]
-    LLM["第三方 LLM Provider (无工具, 零正文 AiGeneration)"]
+  subgraph SharedOut["共享 lib/ai 出站治理与 lib/ai/agent 四件套契约 (V2 引入图框架时退为模型/安全底座)"]
+    AGENT_PORT["lib/ai/agent 纯契约 (CheckpointSafe / ToolRegistry / ConfirmationGate / ToolAudit / Orchestrator)"]
+    LLM["第三方 LLM Provider (V1 无工具, 零正文 AiGeneration, AI_OUTBOUND_HARD_DISABLED + SSRF + 熔断)"]
   end
 
   subgraph Infra["数据存储"]
@@ -85,6 +86,7 @@ flowchart TB
   REST --> S3
   REST -- "M2 免费起草/3条预览 (runAiTask)" --> LLM
   PG -. "pg_notify(cs.sync 零正文)" .-> SSE
+  CSAI --> AGENT_PORT
   CSAI --> PG
   CRONS --> PG
   CSAI -- "M3 事务外自动回复 (runSystemAiTask)" --> LLM
@@ -96,7 +98,7 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-  LIB["server/src/lib (csLocks / realtimeCsSync / supportCsSync / businessTime / leasedCron / pgRowLeaseWorker / ai + csQuota + csCircuitBreaker)"]
+  LIB["server/src/lib (csLocks / realtimeCsSync / supportCsSync / businessTime / leasedCron / pgRowLeaseWorker / ai + csQuota + csCircuitBreaker + agent 纯契约)"]
   WALLET["wallet 模块 (全仓唯一积分与 PointLog 写入者, Slot 7.5)"]
   GOV["accountGovernance & merchantGovernance (封禁/停店/撤员)"]
   TASKS["customerServiceTasks (纯叶子: 入队 / 防抖防饥饿 / supersede / 失效)"]
@@ -105,7 +107,7 @@ flowchart TD
   PRE["preSales (售前人工 CRUD / 切品 / 转人工 / 窄 aiPublish)"]
   SUP["support (售后工单 / 接待态 / 转人工 / 窄 aiPublish)"]
   ORD_DB[("Order & OrderStatusEvent 数据库只读投影 (仅经 Prisma tx 读库，support 不 import orders 模块)")]
-  CSAI["customerServiceAi (顶层消费者，不被其他业务模块导入: Worker 适配 / projection / outboundGate / validator / 回收)"]
+  CSAI["customerServiceAi (顶层消费者，不被其他业务模块导入: linearCsPipeline / projection / outboundGate / validator / 回收)"]
 
   TASKS --> LIB
   BILL --> LIB
@@ -200,7 +202,7 @@ sequenceDiagram
       PG-->>Adapter: "整事务 ROLLBACK (零 AiGeneration / 零外呼，过期旧 Worker 立即停止零写入)"
     else "全部通过"
       Adapter->>PG: "原子写 AiGeneration(pending, createdAt=dbNow) + 更新 task.aiGenerationId -> COMMIT 释放全部 DB 锁"
-      Adapter->>LLM: "事务外 HTTPS 调用 (AI_OUTBOUND_HARD_DISABLED 守卫 + L0 零工具 + maxRetries=0)"
+      Adapter->>LLM: "事务外 HTTPS 调用 (AI_OUTBOUND_HARD_DISABLED 守卫 + Tool-L0 零工具 + maxRetries=0)"
       LLM-->>Adapter: "返回候选 JSON (更新 AiGeneration 零正文元数据)"
       Adapter->>Adapter: "Ajv + 商品作用域 + 禁越权退款/禁卡密已看拒退 + 极性/主体-数值核验"
       Adapter->>PG: "进入图 7 检查点③原子发布与五分支互斥收口"
@@ -340,12 +342,12 @@ flowchart TD
   subgraph Retrieval["2. V1 运行时最小白名单投影与确定性检索 (零 pgvector / 零跨店泄露)"]
     SYNC["实时权威源仅查白名单字段: 商品公开上下架态/交付类型 + 脱敏订单状态摘要 (绝不向量化, V1 默认绝不投影钱包余额)"]
     FILTER["硬前置过滤: merchantId = 本店 AND (productId IS NULL OR productId = currentProductId), 自动排除下架/归档商品 FAQ"]
-    RANK["小规模全量注入 或 内置 pg_trgm 词法排序 -> 标为 declared 进入 5 层 Prompt (L0->L4)"]
+    RANK["小规模全量注入 或 内置 pg_trgm 词法排序 -> 标为 declared 进入 5 层 Prompt (Prompt-L0->Prompt-L4)"]
     CITE["模型必须引用本作用域合法 itemId; 无法可靠核验即转人工"]
   end
 
   subgraph Future["3. V2 升级触发门禁 (仅评测驱动)"]
-    V2_GATE["仅当离线脱敏 L3 评测证实词法/作用域召回不足 -> 隔离 PoC 验证 pgvector 净提升 + 租户硬过滤 + 备份演练"]
+    V2_GATE["仅当离线脱敏 Test-L3 评测证实词法/作用域召回不足 -> 隔离 PoC 验证 pgvector 净提升 + 租户硬过滤 + 备份演练"]
   end
 
   EDIT --> PRECHECK
@@ -438,13 +440,63 @@ flowchart TB
 
 ---
 
-## 附录图 A：三规模架构月度成本对比（方案 A′ vs 叠加 Langfuse/独立 Redis，均衡模型档估算）
+## 附录图 A：三规模架构月度成本对比（方案 A″ V1 vs 叠加 Langfuse/独立 Redis，均衡模型档估算）
 
 ```mermaid
 xychart-beta
-  title "三规模月度总成本对比 (USD/月: 柱=方案A'推荐, 线=叠加Langfuse与独立Redis)"
+  title "V1 三规模月度总成本对比 (USD/月: 柱=方案A''推荐, 线=叠加Langfuse与独立Redis)"
   x-axis ["小规模(100店/1k DAU)", "中等规模(1k店/10k DAU)", "较大规模(10k店/100k DAU)"]
   y-axis "月度总成本 (USD)" 0 --> 1800
   bar [4, 102, 967]
   line [240, 390, 1700]
+```
+
+---
+
+## 附录图 B：未来 V2 高级 Agent 图编排、表单预绑定与确认点挂起/恢复时序图（买家代下单 B1 范例）
+
+```mermaid
+sequenceDiagram
+  autonumber
+  participant Buyer as "买家前端 (鉴权会话与业务表单)"
+  participant Graph as "图编排器 (V2 PoC 首选 LangGraph.js)"
+  participant LibAI as "lib/ai 模型与安全底座 (maxRetries=0)"
+  participant Ckpt as "CheckpointSafe 存储 + AgentConfirmation"
+  participant OrderSvc as "既有 orders/checkout/wallet 权威服务"
+
+  Buyer->>Graph: "发起代下单或代续费意图 (服务端注入 buyerUserId)"
+  Graph->>OrderSvc: "Tool-L1 只读查询商品/库存/续费预检/结算预览 (checkout 预览不含 formAnswers)"
+  OrderSvc-->>Graph: "返回脱敏报价与双投影 (observation 进图，evidenceCard 供前端)"
+  Graph->>LibAI: "经 lib/ai 预算/熔断/硬开关调用模型生成 Tool-L2 结构化意图提案"
+  LibAI-->>Graph: "返回结构化购买意图提案 (零 Tool-L3 执行权)"
+  opt "商品需要购买表单答案或外部履约目标"
+    Buyer->>OrderSvc: "买家在确定性业务表单填写 formAnswers / extensionInput / xboardAccountLinkId (原值永不进模型/图/检查点)"
+    OrderSvc-->>Graph: "确定性服务校验通过，仅向图返回订单域唯一权威 IdempotencyFingerprint 安全摘要引用 (改表单须重绑)"
+  end
+  Graph->>Ckpt: "独立确定性签发节点: 按 (workflowRunId, stepId, intentVersion) 幂等签发/复用唯一 AgentConfirmation (绑定权威摘要 + 稳定 confirmationNonce/businessOperationKey)"
+  Note over Graph,Ckpt: "独立挂起节点执行 interrupt() 并释放全部 DB 事务与行锁 (签发与挂起分离，重执行零多签、零前置写库副作用)"
+  Graph-->>Buyer: "展示待确认订单卡片 (最终提交时收集必要登录密码，密码永不进图/检查点)"
+
+  Buyer->>OrderSvc: "真人点击确认，直连既有 POST /api/orders (V2 计划扩展 confirmationNonce + Idempotency-Key + 表单/目标原值 + 必要登录密码)"
+  alt "已证明未提交拒绝: 400(售罄) / 409 PRICE_CHANGED / CHECKOUT_CHANGED / LEGAL_AGREEMENT_STALE"
+    OrderSvc-->>Buyer: "零扣款，撤销旧确认并递增 intentVersion，回退重报价或重绑表单后由确定性服务重签"
+  else "409 CONFLICT (含原请求 in_flight 处理中与订单层同键异参) / 超时 / 结果未知"
+    OrderSvc-->>Buyer: "严格保留原确认与原操作键，禁止自动换键/重签/重下，查询 businessResultRef 收敛，无法证明则 fail-closed 转人工"
+  else "确认层 409 IDEMPOTENCY_KEY_REUSED"
+    OrderSvc-->>Buyer: "拒绝本次异参请求，保留原有效确认意图的独立结果核查路径"
+  else "即时自动交付单 -> 既有单事务提交成功"
+    OrderSvc->>OrderSvc: "单事务原子消费 AgentConfirmation 并落持久化 businessResultRef (覆盖跨天恢复窗，不依赖 24h 订单幂等表) + 双桶扣款/锁库/发卡密/结算"
+    OrderSvc-->>Buyer: "201 Created (前端在鉴权订单页查看真实卡密，卡密绝不回流图或模型)"
+    Buyer->>Graph: "确认提交成功后恢复图执行 (Command resume)"
+    Graph->>Ckpt: "恢复节点仅只读查询原子绑定的 businessResultRef (重执行零二次扣款)"
+    Ckpt-->>Graph: "返回脱敏回执 (订单号/已交付标记，零卡密/密码)"
+    Graph->>Ckpt: "写入零明文 AgentToolCallAudit 与终态 CheckpointSafe"
+    Graph-->>Buyer: "输出脱敏下单完成回执"
+  else "人工履约或事务后外部开通单 -> 单事务冻结/创建成功"
+    OrderSvc->>OrderSvc: "单事务原子消费 AgentConfirmation + 写 businessResultRef + 冻结积分/创建 processing 订单 (外部开通在事务提交后异步执行)"
+    OrderSvc-->>Buyer: "201 Created (processing/冻结等待履约，不宣称即时发卡)"
+    Buyer->>Graph: "确认提交成功后恢复图执行 (Command resume)"
+    Graph->>Ckpt: "恢复节点只读查询 businessResultRef 并写入零明文审计与终态 CheckpointSafe"
+    Graph-->>Buyer: "输出脱敏等待履约回执"
+  end
 ```

@@ -1,8 +1,8 @@
 # 00 — 当前代码、Worktree 与开发进度基线（G0-A）
 
 > **评审定位**：G0（独立调研与现状审计）+ G1（架构重设计与 OpenSpec 修订草案）；**本轮禁止进入大规模 G2 编码，M2 实施暂停等待 Owner 放行**。
-> **基线日期**：2026-12-19
-> **主笔与协同**：Neon 主线程（`gemini-4-neon xhigh`）主笔，已与固定 Astra 方案线（run 7）达成方案 A′ 共识，并按固定 Astra Review 线（run 32/33）全部 P1/P2/P3 逐项修订。
+> **基线日期与修订记录**：2026-12-19 首次基线（方案 A′ 于固定 Astra Review 线 Round 6 获 `APPROVE`，提交 `e4192bb7`）；**2026-12-20 按 Owner C1 修订决策升级为「方案 A″ + S-0」**（V1 保持零新外部依赖线性客服流水线，Phase 0 预埋四件套契约与 9 个三角色高级场景演进依据，写死写工具/挂起恢复触发图编排 PoC 条件）。
+> **主笔与协同**：Neon 主线程（`gemini-4-neon xhigh`）主笔，已与固定 Astra 方案线（run 7 对齐 A′、run 8 对齐 A″ + S-0）达成共识，并经固定 Astra Review 线独立复核。
 
 ---
 
@@ -74,7 +74,7 @@
 | **计费与配置只读辅助** | `readEntitlement.ts`（286L）、`readConfig.ts`（104L） | **`已实现`** | [`customerServiceBilling/readEntitlement.ts`](../../../server/src/modules/customerServiceBilling/readEntitlement.ts)、[`merchantCustomerService/readConfig.ts`](../../../server/src/modules/merchantCustomerService/readConfig.ts) | 纯只读辅助，无任何写入 API |
 | **商业化计费写链路** | 套餐 CRUD、试用、通用积分购买、续费、退款调整、停服补偿、`cs-entitlement-lifecycle` | **`仅设计`** | [`specs/customer-service-billing/spec.md`](../../../openspec/changes/add-paid-customer-service-v1/specs/customer-service-billing/spec.md) | 仓库零代码（M2） |
 | **商家配置与发布门禁** | 四项草稿、敏感预检、免费起草、3 条预览四指纹门禁、发布/回滚、`authEpoch` 递增 | **`仅设计`** | [`specs/merchant-customer-service-config/spec.md`](../../../openspec/changes/add-paid-customer-service-v1/specs/merchant-customer-service-config/spec.md) | 仓库零代码（M2） |
-| **客服 AI 运行时** | `customerServiceAi/` 整个目录、`runSystemAiTask`、Worker、回收器、敏感闸门、极性核验器、熔断器、L3 评测 | **`仅设计`** | [`specs/customer-service-ai-runtime/spec.md`](../../../openspec/changes/add-paid-customer-service-v1/specs/customer-service-ai-runtime/spec.md) | `server/src/modules/customerServiceAi/` 目录不存在（M3） |
+| **客服 AI 运行时** | `customerServiceAi/` 整个目录、`runSystemAiTask`、Worker、回收器、敏感闸门、极性核验器、熔断器、`Test-L3` 评测 | **`仅设计`** | [`specs/customer-service-ai-runtime/spec.md`](../../../openspec/changes/add-paid-customer-service-v1/specs/customer-service-ai-runtime/spec.md) | `server/src/modules/customerServiceAi/` 目录不存在（M3） |
 | **前端 M4 客服界面** | 买家全站入口/售前抽屉、前端 `afterMessageId` 增量拉取、商家配置与计费页、双通道售前工作台、管理端 CS 面板 | **`仅设计`** | [`openspec/changes/add-paid-customer-service-v1/tasks.md`](../../../openspec/changes/add-paid-customer-service-v1/tasks.md)（§7） | 仓库零代码（M4） |
-| **远期演进能力** | V1.5（三栏工作台、转接邀请、常用语、售前图片、平台自营售前）；V2（平台 Agent `AI-R03-EX2`） | **`仅设计`** | [`openspec/changes/add-paid-customer-service-v1/design.md`](../../../openspec/changes/add-paid-customer-service-v1/design.md)（`:303-305`） | 明确排除在 V1 外 |
+| **远期演进能力** | V1.5（三栏工作台、转接邀请、常用语、售前图片、平台自营售前）；V2+（三角色 9 个高级 Agent 场景、通用图编排端口、持久化检查点、确认凭证与调用审计运行时） | **`仅设计`** | [`openspec/changes/add-paid-customer-service-v1/design.md`](../../../openspec/changes/add-paid-customer-service-v1/design.md)（`:303-305`）、本评审 [`04`](04-target-architecture.md) / [`06`](06-ai-agent-and-knowledge.md) | 仓库零通用图编排/检查点/确认凭证代码；V1 仅在 Phase 0 冻结契约、M3 落 TS 接口与线性适配器，V2 触发后再按独立规格实装 |
 | **裸 `setInterval` 后台任务** | 未经 `CronLease` 或行租约的裸定时器 | **`已废弃`** | [`scripts/architecture-rules.mjs`](../../../scripts/architecture-rules.mjs)（`:80-92, :227-228`） | 被 `AG-03` 架构检查禁止 |
