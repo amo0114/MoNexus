@@ -946,8 +946,73 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
               itemKey: 'faq-r9-warranty-ok',
               productId: null,
               question: '保修期多久？',
-              questionVariants: ['保修多久？', '保修期多久？', '保修多少天？', '保修期是多久？'],
+              questionVariants: ['保修多久？', '保修期多久？', '保修多少天？', '保修期是多久？', '有保修吗？', '有保修期吗？'],
               approvedAnswer: '保修期为 1 年。',
+            },
+            {
+              itemKey: 'faq-r10-autoship-ok',
+              productId: null,
+              question: '下单后多久发货？',
+              questionVariants: ['是自动发货吗？', '请问是自动发货吗？', '是自动发货的吗？', '自动发货吗？'],
+              approvedAnswer: '本商品支持自动发货。',
+            },
+          ],
+        }),
+      )
+      .expect(200)
+    // 2b. P1-R9-01: Questioned after-sales actions turned into statements MUST fail while original questions pass.
+    for (const r10Bad of [
+      { question: '降价后补差价吗？', approvedAnswer: '本店不补差价。', variant: '降价后补差价。' },
+      { question: '降价后补差价吗？', approvedAnswer: '本店不补差价。', variant: '降价后补差价，怎么申请？' },
+      { question: '激活后退货吗？', approvedAnswer: '激活后不接受退货。', variant: '激活后退货。' },
+      { question: '激活后退货吗？', approvedAnswer: '激活后不接受退货。', variant: '激活后退货，怎么提交？' },
+      { question: '损坏后换新吗？', approvedAnswer: '本店不提供换新服务。', variant: '损坏后换新。' },
+      { question: '损坏后换新吗？', approvedAnswer: '本店不提供换新服务。', variant: '损坏后换新，怎么办理？' },
+    ]) {
+      await api
+        .put('/api/merchant/customer-service/config/draft')
+        .set(authHeader(tokenA))
+        .send(
+          makeValidDraft({
+            faqItems: [
+              {
+                itemKey: 'faq-r10-after-sales-bad',
+                productId: null,
+                question: r10Bad.question,
+                questionVariants: [r10Bad.variant],
+                approvedAnswer: r10Bad.approvedAnswer,
+              },
+            ],
+          }),
+        )
+        .expect(400)
+    }
+    await api
+      .put('/api/merchant/customer-service/config/draft')
+      .set(authHeader(tokenA))
+      .send(
+        makeValidDraft({
+          faqItems: [
+            {
+              itemKey: 'faq-r10-after-sales-ok-1',
+              productId: null,
+              question: '降价后补差价吗？',
+              questionVariants: ['降价后补差价吗？'],
+              approvedAnswer: '本店不补差价。',
+            },
+            {
+              itemKey: 'faq-r10-after-sales-ok-2',
+              productId: null,
+              question: '激活后退货吗？',
+              questionVariants: ['激活后退货吗？'],
+              approvedAnswer: '激活后不接受退货。',
+            },
+            {
+              itemKey: 'faq-r10-after-sales-ok-3',
+              productId: null,
+              question: '损坏后换新吗？',
+              questionVariants: ['损坏后换新吗？'],
+              approvedAnswer: '本店不提供换新服务。',
             },
           ],
         }),

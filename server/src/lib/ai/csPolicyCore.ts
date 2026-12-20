@@ -11,7 +11,7 @@
 // - Enforces Platform Prompt-L1 red lines: bans unauthorized refund/order-edit promises,
 //   credential solicitation, AND blanket "已查看卡密即永不退款" refusals.
 
-export const CS_VALIDATOR_VERSION = 'cs-validator-v9'
+export const CS_VALIDATOR_VERSION = 'cs-validator-v10'
 export const CS_CONTEXT_BUDGET_POLICY_VERSION = 'cs-budget-v4'
 
 export const CS_CONTEXT_BUDGET_DEFAULTS = {
@@ -422,6 +422,8 @@ const YESNO_TOPIC_FINAL_VERB_RE =
   /^(.{1,12}?)(?:也)?(?:可以使用|可以用|能用|能使用|可用|适用|支持使用|支持|能买|可以买|行|可以|能)$/
 const YESNO_SINGLE_VERB_OBJECT_RE =
   /^(.{0,10}?)(?:也)?(可以使用|可以用|可以|能用|能使用|能|支持|适用|会|需要|要)(.{1,12})$/
+// Shape 3c (`P2-R9-01`): `[中性前缀/请问] + 有 + <已锚定纯主题名词> + 吗` / `[中性前缀/请问] + 是 + <已锚定纯属性> + [的] + 吗`
+const YESNO_COPULA_OR_EXIST_RE = /^(.{0,10}?)(有|是)(.{1,12}?)(的)?$/
 const YESNO_COMPOUND_USE_VERBS = new Set(['可以使用', '可以用', '能用', '能使用'])
 const YESNO_OBJECT_FORBIDDEN_RE =
   /(?:支持|可以|可用|能用|适用|通用|有效(?!期)|提供|包含|含有|允许|开放|开通|覆盖|兼容|没问题|免费|收费|加价|加钱|额外|费用|限制|需要|必须|需|预约|排队|赠送|(?<![发配传推])送|返现|返积分|延保|上门|定制|包邮|包退|包换|也|都|均|就|即|已|已经|不|无|未|禁|非|仅|只|对|是|行|好|真的|没错|(?<![所拥原自现已])有(?!效期))/
@@ -431,8 +433,13 @@ const TAG_QUESTION_SPLIT_RE = /^(.{2,30}?)((?:对吗|是吗|真的吗|没错吗)
 const REJECTED_YESNO_LEAD_SPLIT_RE =
   /^(.{0,12}(?:(?:也可以|也能|可以|(?<![功性智技产动潜无万可])能(?![力源量])|支持|适用|直接|正常)[^?？。！!吗嘛]{0,6}(?:使用|用)|可用|适用|通用|有效(?!期)|没问题)|.{0,10}(?:支持|提供|包含|允许|开通|开放)[^?？。！!吗嘛]{1,12})([^?？。！!吗嘛]{1,24}(?:吗|嘛)[?？]*)$/
 
+// Non-interrogative short topic guard (`P1-R9-01`): blocks conditional clauses (`后`/`前`/`时(?!间|效)`),
+// after-sales action verbs (`退`/`换`/`补`/`赔`/`差价`/`修(?!期)`), and assertions while preserving
+// neutral noun topics like `有效期`, `保修期`, `发货时间`.
 const NON_NEUTRAL_PHRASE_MARKER_RE =
-  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|试用|赠|(?<![发配传推])送|返现|返积分|延保|保证|承诺|包退|包换|包赔|包过|包邮|享|安装|上门|决定|先|是|为|(?<![所拥原自现已])有(?!效期)|(?<![功性智技产动潜无万可])能(?![力源量])|(?<![机学体社误理])会(?![员议话场])|不|无|未|禁|非|仅|只|需|须|才|至少|以上|以下|以内|超过)/
+  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|试用|退|换|补|赔|差价|降价|损坏|赠|(?<![发配传推])送|返现|返积分|延保|保证|承诺|包退|包换|包赔|包过|包邮|享|安装|上门|检修|决定|先|后|前|时(?!间|效)|若|如|一旦|一经|就|即|直接|是|为|(?<![所拥原自现已])有(?!效期)|(?<![功性智技产动潜无万可])能(?![力源量])|(?<![机学体社误理])会(?![员议话场])|(?<!质)保(?!修)|不|无|未|禁|非|仅|只|需|须|才|至少|以上|以下|以内|超过)/
+const NEUTRAL_TOPIC_NOUN_SUFFIX_RE =
+  /(?:时间|时效|周期|期限|说明|规则|流程|政策|方式|步骤|条件|范围|标准|有效期|保修期|质保期)$/
 
 const RATE_UNIT_SLASH_SENTINEL = '\u0002'
 const ASCII_RATE_UNIT_SLASH_RE =
@@ -541,6 +548,37 @@ function isAllowedYesNoQuestionClause(
         && (isUnnegatedContiguousSubstring(objExact, questionNormalized)
           || isUnnegatedContiguousSubstring(objExact, answerExact))
       if (objGrounded) {
+        return true
+      }
+    }
+  }
+
+  // Shape 3c (`P2-R9-01`): `[中性前缀/请问] + 有 + <已锚定纯主题名词> + 吗`
+  // OR `[中性前缀/请问] + 是 + <已锚定纯属性> + [的] + 吗` (zero numbers, zero 2nd predicate!).
+  const copulaExistMatch = body.match(YESNO_COPULA_OR_EXIST_RE)
+  if (copulaExistMatch) {
+    const [, leadPart = '', verb = '', targetPart = '', deSuffix = ''] = copulaExistMatch
+    const leadTrim = leadPart.trim()
+    const leadPureNeutral =
+      leadTrim.length === 0
+      || (leadTrim.replace(NEUTRAL_BUYER_PREFIX_WORDS_RE, '').trim().length === 0
+        && !PREFIX_DECLARATIVE_MARKER_RE.test(leadTrim))
+    const deAllowed = !deSuffix || verb === '是'
+    const targetTrim = targetPart.trim()
+    if (
+      leadPureNeutral
+      && deAllowed
+      && targetTrim.length >= 1
+      && extractAllNumericTokens(targetTrim).all.size === 0
+      && !YESNO_OBJECT_FORBIDDEN_RE.test(targetTrim)
+      && !NON_NEUTRAL_PHRASE_MARKER_RE.test(targetTrim)
+    ) {
+      const targetExact = normalizeApprovedFactExact(targetTrim)
+      const targetGrounded =
+        targetExact.length > 0
+        && (isUnnegatedContiguousSubstring(targetExact, questionNormalized)
+          || isUnnegatedContiguousSubstring(targetExact, answerExact))
+      if (targetGrounded) {
         return true
       }
     }
@@ -831,14 +869,21 @@ export function validateQuestionVariantAgainstAnswer(params: {
       continue
     }
 
-    //    (b) Short neutral search noun phrase appearing as an un-negated contiguous substring of `question`
-    //        (zero claim/polarity/condition words, zero numbers, zero unapproved scope claims).
+    //    (b) Short neutral search noun phrase (`P1-R9-01`):
+    //        - NEVER accepts declarative sentences ending with `。`/`！`/`!`.
+    //        - Zero conditional/action/after-sales/polarity markers, zero numbers.
+    //        - MUST be grounded un-negated in `approvedAnswer` (or explicitly end with a neutral
+    //          category noun suffix like `时间`/`时效`/`周期`/`政策` appearing un-negated in `question`).
+    const hasDeclarativeTerminalPunct = /[。！!]$/.test(clause.trim())
     const isShortNeutralQuestionTopic =
-      exactClause.length >= 2
-      && exactClause.length <= 12
+      !hasDeclarativeTerminalPunct
+      && exactClause.length >= 2
+      && exactClause.length <= 8
       && clauseNumeric.all.size === 0
       && !NON_NEUTRAL_PHRASE_MARKER_RE.test(strippedForFacts)
       && isUnnegatedContiguousSubstring(exactClause, questionNormalized)
+      && (isUnnegatedContiguousSubstring(exactClause, answerExact)
+        || NEUTRAL_TOPIC_NOUN_SUFFIX_RE.test(exactClause))
     if (isShortNeutralQuestionTopic) {
       continue
     }
@@ -967,12 +1012,15 @@ function isExactClauseSpanInAnswer(needle: string, answerExact: string): boolean
   return false
 }
 
+const PRECEDING_NEGATION_RE =
+  /(?:暂不|并不|均不|绝不|决不|不接受|不提供|不支持|不可用|不允许|不受理|不予|无法|没有|暂无|并无|禁止|严禁|未|不|无|禁|非)$/
+
 function isUnnegatedContiguousSubstring(needle: string, haystack: string): boolean {
   if (!needle || !haystack) return false
   let idx = haystack.indexOf(needle)
   while (idx !== -1) {
-    const prevChar = idx > 0 ? haystack[idx - 1] : ''
-    if (!/[未不无禁非]/.test(prevChar)) {
+    const beforeWindow = haystack.slice(Math.max(0, idx - 4), idx)
+    if (!PRECEDING_NEGATION_RE.test(beforeWindow)) {
       return true
     }
     idx = haystack.indexOf(needle, idx + 1)

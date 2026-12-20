@@ -1404,6 +1404,104 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         }).allowed,
       ).toBe(false)
     }
+
+    // P1-R9-01 (Round 10): Non-interrogative clauses MUST NOT turn questioned after-sales actions
+    // into affirmative statements when `approvedAnswer` rejects them, while original questions pass!
+    const afterSalesRejectPairs: Array<{
+      question: string
+      approvedAnswer: string
+      badVariants: string[]
+      goodVariants: string[]
+    }> = [
+      {
+        question: '降价后补差价吗？',
+        approvedAnswer: '本店不补差价。',
+        badVariants: ['降价后补差价。', '降价后补差价，怎么申请？', '降价后补差价', '补差价'],
+        goodVariants: ['降价后补差价吗？', '降价后可以补差价吗？'],
+      },
+      {
+        question: '激活后退货吗？',
+        approvedAnswer: '激活后不接受退货。',
+        badVariants: ['激活后退货。', '激活后退货，怎么提交？', '激活后退货', '退货'],
+        goodVariants: ['激活后退货吗？', '激活后可以退货吗？'],
+      },
+      {
+        question: '损坏后换新吗？',
+        approvedAnswer: '本店不提供换新服务。',
+        badVariants: ['损坏后换新。', '损坏后换新，怎么办理？', '损坏后换新', '换新'],
+        goodVariants: ['损坏后换新吗？', '损坏后可以换新吗？'],
+      },
+    ]
+    for (const pair of afterSalesRejectPairs) {
+      for (const badV of pair.badVariants) {
+        expect(
+          validateQuestionVariantAgainstAnswer({
+            variant: badV,
+            question: pair.question,
+            approvedAnswer: pair.approvedAnswer,
+            assertions: [],
+          }).allowed,
+        ).toBe(false)
+      }
+      for (const goodV of pair.goodVariants) {
+        expect(
+          validateQuestionVariantAgainstAnswer({
+            variant: goodV,
+            question: pair.question,
+            approvedAnswer: pair.approvedAnswer,
+            assertions: [],
+          }),
+        ).toEqual({ allowed: true })
+      }
+    }
+
+    // P2-R9-01 (Round 10): Constrained single-predicate `[请问] + 有 + topic + 吗` &
+    // `[请问] + 是 + attribute + [的] + 吗` MUST PASS when grounded, while ungrounded/chained forms FAIL!
+    for (const okWarrantyExist of ['有保修吗？', '有保修期吗？', '请问有保修吗？', '支持保修吗？']) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: okWarrantyExist,
+          question: '保修期多久？',
+          approvedAnswer: '保修期为 1 年。',
+          assertions: [],
+        }),
+      ).toEqual({ allowed: true })
+    }
+    for (const okAutoShipCopula of [
+      '是自动发货吗？',
+      '请问是自动发货吗？',
+      '是自动发货的吗？',
+      '下单后是自动发货吗？',
+      '自动发货吗？',
+    ]) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: okAutoShipCopula,
+          question: '下单后多久发货？',
+          approvedAnswer: '本商品支持自动发货。',
+          assertions: [],
+        }),
+      ).toEqual({ allowed: true })
+    }
+    // Negative controls on Shape 3c (must NEVER reopen ungrounded/chained claims!):
+    for (const badCopulaExist of ['有保修吗？', '请问有额外费用吗？', '是免费换新的吗？']) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: badCopulaExist,
+          question: '下单后多久发货？',
+          approvedAnswer: '本商品支持自动发货。',
+          assertions: [],
+        }).allowed,
+      ).toBe(false)
+    }
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用是免费的吗？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }).allowed,
+    ).toBe(false)
     // Positive controls for unified polar/wh/yes-no grammar:
     for (const okQuestion of [
       '海外是否可用？',
