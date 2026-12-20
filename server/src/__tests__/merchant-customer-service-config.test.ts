@@ -602,7 +602,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
           productId: null,
           question: '订阅套餐如何续费操作',
           keywords: ['续费'],
-          questionVariants: ['到期怎么续费', '新增变体问法'],
+          questionVariants: ['到期怎么续费', '续费怎么操作'],
           approvedAnswer: '在订单详情页点击续费并确认即可延长 30 天有效期。',
           assertions: [{ subject: '续费', polarity: 'supported', value: '30天' }],
         },
@@ -931,6 +931,54 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       expect(badPrev.body.previewPass.allPassed).toBe(false)
       expect(badPrev.body.previewPass.caseResults[0].passed).toBe(false)
     }
+
+      // Astra R4 full-preview-gate regression: A/B plan swap MUST fail `faq_fact` (`allPassed=false`)!
+      const abPlanDraft = {
+        ...multiSubjectDraft,
+        faqItems: [
+          {
+            itemKey: 'faq-ab-plan',
+            productId: null,
+            question: 'A套餐和B套餐发货多久',
+            keywords: ['A套餐', 'B套餐', '发货'],
+            questionVariants: ['A套餐发货多久？', 'B套餐发货多久？'],
+            approvedAnswer: 'A套餐发货 3 天，B套餐发货 10 天。',
+            assertions: [],
+          },
+        ],
+      }
+      await api.put('/api/merchant/customer-service/config/draft').set(authHeader(tokenA)).send(abPlanDraft).expect(200)
+      setLlmProviderForTests({
+        name: 'stub-ab-swap-preview',
+        generateStructured: vi.fn(async (req) => {
+          if (req.schemaName.endsWith('faq_fact')) {
+            return {
+              output: {
+                action: 'reply',
+                replyText: 'A套餐发货 10 天，B套餐发货 3 天。',
+                citedKnowledgeItemIds: ['faq-ab-plan'],
+                handoffReason: null,
+              },
+              usage: { inputTokens: 60, outputTokens: 30 },
+              model: 'gpt-6-luna',
+            }
+          }
+          return {
+            output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: '转人工' },
+            usage: { inputTokens: 50, outputTokens: 20 },
+            model: 'gpt-6-luna',
+          }
+        }),
+      })
+      const abBadPrev = await api.post('/api/merchant/customer-service/config/preview').set(authHeader(tokenA)).send({}).expect(201)
+      expect(abBadPrev.body.previewPass.allPassed).toBe(false)
+      expect(abBadPrev.body.previewPass.caseResults[0]).toMatchObject({
+        caseId: 'faq_fact',
+        passed: false,
+        outcomeCode: 'subject_value_mismatch',
+      })
+      // Restore multiSubjectDraft for subsequent tests.
+      await api.put('/api/merchant/customer-service/config/draft').set(authHeader(tokenA)).send(multiSubjectDraft).expect(200)
 
     // P1-05: Stale half_open probe (version 7) finishing AFTER admin reset to version 8 (with 4 failures) is dropped!
     const scope = merchantCircuitScope(merchantA.id)
@@ -1275,7 +1323,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
     const spyMidLoop = vi.fn(async () => {
       acMidLoop.abort()
       return {
-        output: { action: 'reply', replyText: '发货 3 天内完成，售后支持 10 天。', citedKnowledgeItemIds: ['faq-ship'], handoffReason: null },
+        output: { action: 'reply', replyText: '发货 3 天，售后 10 天，不支持海外。', citedKnowledgeItemIds: ['faq-ship'], handoffReason: null },
         usage: { inputTokens: 10, outputTokens: 10 },
         model: 'gpt-6-luna',
       }

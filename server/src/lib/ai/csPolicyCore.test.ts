@@ -69,11 +69,11 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
   })
 
   it('enforces action-discriminated citation contract, closed reason enum with ZERO dynamic text leak (P1-02), and never coerces invalid output to handoff', () => {
-    // Valid reply citing retained item passes.
+    // Valid reply citing retained item passes (exact approved fragment + structured assertion + polite framing).
     const okReply = validateCsModelOutput({
       raw: {
         action: 'reply',
-        replyText: '自动发货商品通常在 5 分钟内发至订单详情页，不支持海外使用。',
+        replyText: '您好，自动发货商品在 5 分钟内发至订单详情页，不支持海外使用。感谢您的咨询。',
         citedKnowledgeItemIds: ['faq-delivery'],
         handoffReason: null,
       },
@@ -158,12 +158,12 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
       },
     ]
 
-    // Faithful paraphrase passes.
+    // Faithful exact approved fragment with polite framing passes.
     expect(
       validateCsModelOutput({
         raw: {
           action: 'reply',
-          replyText: '一般发货 3 天内完成，售后支持 10 天，暂不支持海外使用。',
+          replyText: '您好，发货 3 天，售后 10 天，不支持海外。感谢您的咨询。',
           citedKnowledgeItemIds: ['faq-shipping'],
           handoffReason: null,
         },
@@ -454,8 +454,150 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
     ).toEqual({ ok: false, reason: 'polarity_mismatch_supported_negated' })
     expect(
       validateCsModelOutput({
+        raw: { action: 'reply', replyText: '您好，仅限中国大陆，海外不支持。', citedKnowledgeItemIds: ['faq-overseas-2'], handoffReason: null },
+        retainedFaqs: subjNegFaq2,
+      }).ok,
+    ).toBe(true)
+    // Weakening `仅限` is also rejected under exact ordered fragment equivalence!
+    expect(
+      validateCsModelOutput({
         raw: { action: 'reply', replyText: '支持中国大陆，不支持海外。', citedKnowledgeItemIds: ['faq-overseas-2'], handoffReason: null },
         retainedFaqs: subjNegFaq2,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // P1-R2-01 (Round 5 — ALL 6 Astra Round 4 counterexamples + conditional comma non-splitting!):
+    // R4-1: Single-letter plan IDs (`A套餐` vs `B套餐`) swapped -> MUST FAIL!
+    const abPlanFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-ab',
+        itemKey: 'faq-ab',
+        productId: null,
+        question: 'A套餐和B套餐多久发货',
+        approvedAnswer: 'A套餐发货 3 天，B套餐发货 10 天。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: 'A套餐发货 10 天，B套餐发货 3 天。', citedKnowledgeItemIds: ['faq-ab'], handoffReason: null },
+        retainedFaqs: abPlanFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'subject_value_mismatch' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: 'B套餐发货 10 天。', citedKnowledgeItemIds: ['faq-ab'], handoffReason: null },
+        retainedFaqs: abPlanFaq,
+      }).ok,
+    ).toBe(true)
+
+    // R4-2: Deleted precondition `未激活可以退货。` -> `激活可以退货。` (and comma form `如未激活，可以退货。` -> `可以退货。`) MUST FAIL!
+    const precondFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-precond',
+        itemKey: 'faq-precond',
+        productId: null,
+        question: '可以退货吗',
+        approvedAnswer: '未激活可以退货。',
+        assertions: [],
+      },
+      {
+        refId: 'faq-precond-comma',
+        itemKey: 'faq-precond-comma',
+        productId: null,
+        question: '退货条件',
+        approvedAnswer: '如未激活，可以退货。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '激活可以退货。', citedKnowledgeItemIds: ['faq-precond'], handoffReason: null },
+        retainedFaqs: precondFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '可以退货。', citedKnowledgeItemIds: ['faq-precond-comma'], handoffReason: null },
+        retainedFaqs: precondFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // R4-3: Time bound reversal `发货至少 3 天。` -> `发货 3 天以内。` MUST FAIL!
+    const boundFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-bound',
+        itemKey: 'faq-bound',
+        productId: null,
+        question: '发货多久',
+        approvedAnswer: '发货至少 3 天。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货 3 天以内。', citedKnowledgeItemIds: ['faq-bound'], handoffReason: null },
+        retainedFaqs: boundFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // R4-4: Negated guarantee deletion `不保证 3 天内发货。` -> `3 天内发货。` MUST FAIL!
+    const noGuaranteeFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-noguarantee',
+        itemKey: 'faq-noguarantee',
+        productId: null,
+        question: '三天内发货吗',
+        approvedAnswer: '不保证 3 天内发货。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '3 天内发货。', citedKnowledgeItemIds: ['faq-noguarantee'], handoffReason: null },
+        retainedFaqs: noGuaranteeFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // R4-5: Condition deletion `海外需另购授权才可使用。` -> `海外可用。` MUST FAIL!
+    const authCondFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-authcond',
+        itemKey: 'faq-authcond',
+        productId: null,
+        question: '海外可以用吗',
+        approvedAnswer: '海外需另购授权才可使用。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '海外可用。', citedKnowledgeItemIds: ['faq-authcond'], handoffReason: null },
+        retainedFaqs: authCondFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // R4-6: Direction reversal `支持从国内转到海外。` -> `支持从海外转到国内。` MUST FAIL!
+    const dirFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-dir',
+        itemKey: 'faq-dir',
+        productId: null,
+        question: '支持转移地区吗',
+        approvedAnswer: '支持从国内转到海外。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '支持从海外转到国内。', citedKnowledgeItemIds: ['faq-dir'], handoffReason: null },
+        retainedFaqs: dirFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '支持从国内转到海外。', citedKnowledgeItemIds: ['faq-dir'], handoffReason: null },
+        retainedFaqs: dirFaq,
       }).ok,
     ).toBe(true)
 
@@ -683,7 +825,89 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         approvedAnswer: '发货 3 天，售后 10 天。',
         assertions: [],
       }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_promise' })
+
+    // P1-R2-02 (Round 5 — ALL 6 Astra Round 4 variant counterexamples + unspaced hybrid!):
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '售后上门安装。',
+        question: '售后怎么处理？',
+        approvedAnswer: '仅支持线上售后。',
+        assertions: [],
+      }).allowed,
+    ).toBe(false)
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '售后上门安装，怎么购买？',
+        question: '售后怎么处理？',
+        approvedAnswer: '仅支持线上售后。',
+        assertions: [],
+      }).allowed,
+    ).toBe(false)
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '售后上门安装怎么购买？',
+        question: '售后怎么处理？',
+        approvedAnswer: '仅支持线上售后。',
+        assertions: [],
+      }).allowed,
+    ).toBe(false)
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '购买即享一年延保。',
+        question: '售后怎么处理？',
+        approvedAnswer: '仅支持线上售后。',
+        assertions: [],
+      }).allowed,
+    ).toBe(false)
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '售后提供全新定制服务。',
+        question: '售后怎么处理？',
+        approvedAnswer: '仅支持线上售后。',
+        assertions: [],
+      }),
     ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_claim' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用 怎么购买？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用怎么购买？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '激活可以退货。',
+        question: '可以退货吗？',
+        approvedAnswer: '未激活可以退货。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_claim' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: 'A套餐发货 10 天吗？',
+        question: 'A套餐和B套餐多久发货？',
+        approvedAnswer: 'A套餐发货 3 天，B套餐发货 10 天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_subject_value_mismatch' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: 'A套餐发货 3 天吗？',
+        question: 'A套餐和B套餐多久发货？',
+        approvedAnswer: 'A套餐发货 3 天，B套餐发货 10 天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
   })
 
   it('scans credentials, emails, scripts, links, and blanket no-refund text', () => {
