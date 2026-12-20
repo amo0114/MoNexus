@@ -848,6 +848,113 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       )
       .expect(400)
 
+    // Astra Round 7 -> Round 8 HTTP PUT /draft end-to-end precheck regressions (Zod + normalize + sensitivePrecheck):
+    // 1. P1-R7-01: Full-width & mixed digits MUST be rejected identically to half-width digits.
+    for (const fullWidthBad of ['支持３０天退货吗？', '送１００积分吗？', '享受９折优惠吗？', '支持3０天退货吗？']) {
+      await api
+        .put('/api/merchant/customer-service/config/draft')
+        .set(authHeader(tokenA))
+        .send(
+          makeValidDraft({
+            faqItems: [
+              {
+                itemKey: 'faq-r8-fw',
+                productId: null,
+                question: '提供什么服务？',
+                questionVariants: [fullWidthBad],
+                approvedAnswer: '仅提供基础咨询。',
+              },
+            ],
+          }),
+        )
+        .expect(400)
+    }
+    // 2. P1-R2-02: Embedded polar/wh/yes-no/tag questions hiding unapproved prefix MUST be rejected; clean questions pass.
+    for (const badEmbedded of [
+      '海外也可以使用要不要激活？',
+      '海外也可以使用会不会加价？',
+      '海外也可以使用多少钱？',
+      '海外也可以使用需要激活吗？',
+      '海外也可以使用对吗？',
+    ]) {
+      await api
+        .put('/api/merchant/customer-service/config/draft')
+        .set(authHeader(tokenA))
+        .send(
+          makeValidDraft({
+            faqItems: [
+              {
+                itemKey: 'faq-r8-emb',
+                productId: null,
+                question: '支持海外吗？',
+                questionVariants: [badEmbedded],
+                approvedAnswer: '不支持海外。',
+              },
+            ],
+          }),
+        )
+        .expect(400)
+    }
+    await api
+      .put('/api/merchant/customer-service/config/draft')
+      .set(authHeader(tokenA))
+      .send(
+        makeValidDraft({
+          faqItems: [
+            {
+              itemKey: 'faq-r8-emb-ok',
+              productId: null,
+              question: '支持海外吗？',
+              questionVariants: ['海外是否可用？', '海外可以用吗？'],
+              approvedAnswer: '不支持海外。',
+            },
+          ],
+        }),
+      )
+      .expect(200)
+    // 3. P2-R7-01: Rate-unit slash variants (`Mb/s`, `MB/s`) pass when case-exact and fail when case-mismatched.
+    await api
+      .put('/api/merchant/customer-service/config/draft')
+      .set(authHeader(tokenA))
+      .send(
+        makeValidDraft({
+          faqItems: [
+            {
+              itemKey: 'faq-r8-rate-mbs',
+              productId: null,
+              question: '下载限速多少？',
+              questionVariants: ['下载限速 100 Mb/s吗？'],
+              approvedAnswer: '下载限速 100 Mb/s。',
+            },
+            {
+              itemKey: 'faq-r8-rate-MBs',
+              productId: null,
+              question: '峰值限速多少？',
+              questionVariants: ['下载限速 100 MB/s吗？'],
+              approvedAnswer: '下载限速 100 MB/s。',
+            },
+          ],
+        }),
+      )
+      .expect(200)
+    await api
+      .put('/api/merchant/customer-service/config/draft')
+      .set(authHeader(tokenA))
+      .send(
+        makeValidDraft({
+          faqItems: [
+            {
+              itemKey: 'faq-r8-rate-bad',
+              productId: null,
+              question: '下载限速多少？',
+              questionVariants: ['下载限速 100 MB/s吗？'],
+              approvedAnswer: '下载限速 100 Mb/s。',
+            },
+          ],
+        }),
+      )
+      .expect(400)
+
     // Save clean draft with multi-subject numbers & NO structured assertions for P1-02 / P1-03 tests.
     const multiSubjectDraft = makeValidDraft({
       faqItems: [

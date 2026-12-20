@@ -11,7 +11,7 @@
 // - Enforces Platform Prompt-L1 red lines: bans unauthorized refund/order-edit promises,
 //   credential solicitation, AND blanket "已查看卡密即永不退款" refusals.
 
-export const CS_VALIDATOR_VERSION = 'cs-validator-v7'
+export const CS_VALIDATOR_VERSION = 'cs-validator-v8'
 export const CS_CONTEXT_BUDGET_POLICY_VERSION = 'cs-budget-v4'
 
 export const CS_CONTEXT_BUDGET_DEFAULTS = {
@@ -350,89 +350,276 @@ const UNAPPROVED_SCOPE_CLAIM_TERMS = [
 ] as const
 
 /**
- * Whole-sentence closed pure-interrogative grammar (`P1-R2-02` Round 7):
- * - ZERO arbitrary-position substring matching on `多少`/`是否`/`么`.
- * - Rejects correlative promotions (`买多少送多少`, `充多少送多少`, `买多少返多少`),
- *   sequential/conditional statements (`先免费试用再决定是否购买`), universal declaratives
- *   (`无论哪里都能用`, `什么地区都支持`), and declarative starters (`那么`, `这么`, etc.).
- * - Requires the ENTIRE atomic clause to match an anchored (`^...$`) interrogative form.
+ * Unified whole-sentence closed pure-interrogative grammar (`P1-R2-02` Round 8):
+ * - ONE single source of truth for polar & wh question tokens shared by BOTH
+ *   `splitVariantClauses` and `isClosedPureInterrogativeClause` (zero drift!).
+ * - Explicitly constrains EVERY prefix before a question token (`isNeutralQuestionPrefix`)
+ *   and EVERY suffix after a question token (`isValidQuestionSuffix`), plus chained
+ *   hidden assertions before `吗`/`嘛` & tag questions (`对吗`/`是吗`/`行吗`/`好吗`).
+ * - Preserves rate-unit slashes (`100 Mb/s`, `100 MB/s`, `100 次/天`) before clause
+ *   splitting (`P2-R7-01`), while still splitting non-unit statement slashes (`/`/`／`).
+ * - Detects full-width (`０-９`) & Unicode decimal/other numbers (`\p{Nd}\p{Nl}\p{No}`)
+ *   inside `extractAllNumericTokens` while keeping NFC + case + superscript lossless
+ *   exact fact verification untouched (`P1-R7-01`, `P1-R2-01`).
  */
 const DECLARATIVE_STARTER_RE =
   /^(?:那么|这么|所以|因此|于是|可见|说明|总之|其实|显然|确实|当然|肯定|必定|一定|绝对|无论|不管|不论|凡是|只要|先|购买就|买就|下单就|付款就)/
 const CORRELATIVE_OR_SEQUENTIAL_DECLARATIVE_RE =
   /(?:(多少|什么|哪里|哪儿|多久|怎么|如何|几[天个次]).*\1|先[^?？]{1,16}再|决定是否|看是否|确认是否|判断是否|(?:买|充|满)[^?？]{1,8}(?:送|返|减)|无论|不管|不论|凡是|只要|(?:什么|哪里|哪儿|哪个|哪种|多久|几天|多少|怎么|如何|什么时候)[^?？]{0,8}(?:都|均|一律|通通|全部|就|也(?:可以|能|支持|可用|行|送|退|换)))/
 
-const WHOLE_YESNO_QUESTION_RE = /^[^?？。！!]+(?:吗|嘛)[?？]*$/
-const WHOLE_POLAR_QUESTION_RE =
-  /^[^?？。！!]{0,12}(?:能否|能不能|可不可以|是否|有没有|行不行|是不是|对不对|好不好|要不要|会不会|能不能用|可不可用)[^?？。！!]{0,20}[?？]*$/
-const WHOLE_WH_QUESTION_RE =
-  /^[^?？。！!]{0,12}(?:什么时候|几小时|几分钟|多少天|多少钱|多久|几天|怎么|如何|哪里|哪儿|哪家|哪个|哪种|什么|为什么|为何|咋|啥|多少(?=[天时分秒个次钱块元积分]|[?？]*$))[^?？。！!]{0,20}[?？]*$/
+const UNIFIED_POLAR_TOKENS = [
+  '可不可以', '能不能用', '可不可用', '需不需要', '支不支持', '包不包括',
+  '能不能', '行不行', '是不是', '对不对', '好不好', '要不要', '会不会', '有没有',
+  '用不用', '算不算', '含不含', '能否', '是否',
+] as const
 
-const INTERROGATIVE_STRIP_RE =
-  /(?:能不能|可不可以|可以吗|支持吗|有没有|行不行|是不是|对不对|好不好|要不要|会不会|几小时|几分钟|什么时候|多久|几天|怎么|如何|多少|哪里|哪儿|什么|是否|对吗|能否|为什么|为何|(?:吗|嘛|呢)(?=[?？]*$)|咋|啥|[?？])/g
-const EMBEDDED_QUESTION_START_RE =
-  /(?:什么时候|为什么|为何|怎么|如何|多久|几天|几小时|几分钟|哪里|哪儿|是否|能否|能不能|可不可以|有没有|是不是)/
-const EMBEDDED_PREFIX_ASSERTION_RE =
-  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|试用|换新|换货|延保|安装|退货|退款|赠送|送|返|享受|享|决定|先|包|必|不|无|未|禁|仅|只|至少|以内|以上|以下)/
+const UNIFIED_WH_TOKENS = [
+  '什么时候', '几小时', '几分钟', '多少天', '多少钱',
+  '多久', '几天', '怎么', '如何', '哪里', '哪儿', '哪家', '哪个', '哪种',
+  '为什么', '为何', '什么', '咋', '啥',
+] as const
+
+const POLAR_TOKEN_ALT = UNIFIED_POLAR_TOKENS.join('|')
+const WH_TOKEN_ALT = `${UNIFIED_WH_TOKENS.join('|')}|多少(?=[天时分秒个次钱块元积分]|[?？]*$)`
+
+const ANY_EMBEDDED_QUESTION_RE = new RegExp(`(?:${POLAR_TOKEN_ALT}|${WH_TOKEN_ALT})`)
+const WHOLE_YESNO_QUESTION_RE = /^[^?？。！!]+(?:吗|嘛)[?？]*$/
+const WHOLE_POLAR_QUESTION_RE = new RegExp(
+  `^([^?？。！!]{0,12})(${POLAR_TOKEN_ALT})([^?？。！!]{0,20})[?？]*$`,
+)
+const WHOLE_WH_QUESTION_RE = new RegExp(
+  `^([^?？。！!]{0,12})(${WH_TOKEN_ALT})([^?？。！!]{0,20})[?？]*$`,
+)
+
+const INTERROGATIVE_STRIP_RE = new RegExp(
+  `(?:${POLAR_TOKEN_ALT}|${WH_TOKEN_ALT}|可以吗|支持吗|对吗|是吗|行吗|好吗|真的吗|没错吗|(?:吗|嘛|呢)(?=[?？]*$)|[?？])`,
+  'g',
+)
+
 const NEUTRAL_BUYER_PREFIX_WORDS_RE =
-  /(?:下单|购买|买完|买了|付款|支付|到期|续费|激活|以后|之后|后|大概|一般|正常|请问|想问|咨询)/g
+  /(?:请问一下|请问下|请问|想咨询一下|想咨询|咨询一下|咨询|想问一下|想问下|想问|问一下|问下|已经?下单|已经?购买|已经?付款|已经?支付|已经?到期|已经?过期|已买|买完|买了|下单|购买|付款|支付|到期|过期|续费|激活|发货|使用|以后|之后|后|大概|一般|通常|正常情况下?|这个商品|该商品|本商品|这款商品|这款|这个|商品|产品|订单|卡密|需要|要)/g
+
+const PREFIX_DECLARATIVE_MARKER_RE =
+  /(?:支持|可以|可用|能用|适用|通用|有效(?!期)|提供|包含|含有|允许|开放|开通|覆盖|兼容|适配|免费|试用|赠送|(?<![发配传推])送|返现|返积分|返利|享|延保|质保|保修|上门|定制|包退|包换|包赔|包过|包邮|包安装|必定|一定|肯定|绝对|保证|承诺|直接|立即|马上|随时|永久|终身|终生|全球|全额|无条件|也|都|均|就|即|已|已经|能够|(?<![功性智技产动潜无万可])能(?![力源量])|(?<![机学体社误理])会(?![员议话场])|(?<![所拥原自现已])有(?!效期)|(?<![但还只就])是|作为|成为|即为|均为|皆为|属于|不(?!知道)|(?<![绝])无(?!法)|未|禁|非|仅|只|才|再|先|决定|至少|以上|以下|以内|超过)/
+
+const SUFFIX_EMBEDDED_ADDITIVE_CLAIM_RE =
+  /(?:也可以|也能|也支持|也可用|也适用|也提供|也包含|也允许|也开通|也免费|也送|也赠|也返|也退|也换|也行)/
+const SUFFIX_EMBEDDED_CAPABILITY_RE =
+  /(?:可以使用|可以用|可用|能用|支持|适用|通用|提供|包含|允许|开通|开放|免费|试用|赠送|延保|上门|定制)/
+const SELF_COMPLETE_WH_TOKENS = new Set(['多少钱', '多少天'])
+
+const TAG_QUESTION_SPLIT_RE = /^(.{2,30}?)((?:对吗|是吗|真的吗|没错吗)[?？]*)$/
+const CHAINED_CAPABILITY_YESNO_RE =
+  /^(.{0,12}(?:(?:也可以|也能|可以|(?<![功性智技产动潜无万可])能(?![力源量])|支持|适用|直接|正常)[^?？。！!吗嘛]{0,6}(?:使用|用)|可用|适用|通用|有效(?!期)|没问题))((?:需要|要|会|可以|能|支持|提供|包含|允许|还|顺便|包邮|加价|加钱|收费|扣费|绑|预约|排队|赠送|送|返|退|换|补|对|是|行|好|真的|没错)[^?？。！!吗嘛]{0,20}(?:吗|嘛)[?？]*)$/
+const CHAINED_VERB_OBJ_YESNO_RE =
+  /^(.{0,10}(?:支持|提供|包含|允许|开通|开放)[^?？。！!吗嘛]{1,12})((?:需要|要(?:加|收|扣|绑|填|等|排|预|买|另|额)|会(?:加|涨|扣|收|封|限|卡|慢|掉|影)|还(?:要|需|能|会|可|支|送|赠|包|含|有|带)|可以|能|顺便|包邮|加价|加钱|收费|预约|排队|赠送|对|是|行|好)[^?？。！!吗嘛]{0,16}(?:吗|嘛)[?？]*)$/
+
 const NON_NEUTRAL_PHRASE_MARKER_RE =
   /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|试用|换|退|补|赠|送|返|保|享|安装|上门|决定|先|是|为|有|能|会|不|无|未|禁|非|仅|只|需|须|才|至少|以上|以下|以内|超过|保证|承诺)/
 
-const ARABIC_QUANTITY_UNIT_RE =
-  /\d+(?:\.\d+)?[²³¹⁰⁴⁵⁶⁷⁸⁹]*(?:\s*[-~～至到]\s*\d+(?:\.\d+)?[²³¹⁰⁴⁵⁶⁷⁸⁹]*)?\s*(?:天|个?工作日|小时|分钟|秒|个月|月|年|次|个|台|人|积分|元|美元|USD|usd|MB\/s|Mb\/s|GB\/s|Gb\/s|KB\/s|Kb\/s|MBps|Mbps|GBps|Gbps|KBps|Kbps|GB|TB|MB|KB|Mb|Gb|Kb|%)/g
-const CHINESE_QUANTITY_UNIT_RE =
-  /[零一二两三四五六七八九十百千万半]+\s*(?:天|个?工作日|小时|分钟|秒|个月|月|年|次|个|台|人)/g
-const BARE_NUMBER_RE = /\d+(?:\.\d+)?[²³¹⁰⁴⁵⁶⁷⁸⁹]*/g
+const RATE_UNIT_SLASH_SENTINEL = '\u0002'
+const ASCII_RATE_UNIT_SLASH_RE =
+  /(?<=(?<![A-Za-z])(?:[KMGT]?[Bb]))\/(?=(?:s|sec|min|h|hr|d|day)(?![A-Za-z]))/g
+const CN_RATE_UNIT_SLASH_RE =
+  /(?<=[0-9０-９]\s*(?:次|个|台|人|积分|元|块|美元|USD|usd|GB|TB|MB|KB|Mb|Gb|Kb|条|单|份|张))\/(?=(?:秒|分钟|小时|天|日|周|个月|月|年|人|台|次|单|账号|设备))/g
 
-function isClosedPureInterrogativeClause(clause: string): boolean {
+const ARABIC_QUANTITY_UNIT_RE =
+  /\d+(?:\.\d+)?[²³¹⁰⁴⁵⁶⁷⁸⁹]*(?:\s*[-~～至到]\s*\d+(?:\.\d+)?[²³¹⁰⁴⁵⁶⁷⁸⁹]*)?\s*(?:天|个?工作日|小时|分钟|秒|个月|月|年|周|星期|日|次|个|台|人|积分|元|块|折|倍|单|件|份|张|套|美元|USD|usd|MB\/s|Mb\/s|GB\/s|Gb\/s|KB\/s|Kb\/s|TB\/s|Tb\/s|MBps|Mbps|GBps|Gbps|KBps|Kbps|TBps|Tbps|GB|TB|MB|KB|Mb|Gb|Kb|%)(?:\/(?:秒|分钟|小时|天|日|周|个月|月|年|人|台|次|单|账号|设备))?/g
+const CHINESE_QUANTITY_UNIT_RE =
+  /[零〇一二两三四五六七八九十百千万亿半壹贰叁肆伍陆柒捌玖拾佰仟萬]+\s*(?:天|个?工作日|小时|分钟|秒|个月|月|年|周|星期|日|次|个|台|人|折|积分|元|块|单|件|份|张|套|倍)/g
+const BARE_NUMBER_RE = /\d+(?:\.\d+)?[²³¹⁰⁴⁵⁶⁷⁸⁹]*/g
+const RESIDUAL_UNICODE_NUMBER_RE = /[\p{Nd}\p{Nl}\p{No}]+/gu
+
+function isNeutralQuestionPrefix(
+  prefix: string,
+  questionNormalized: string,
+  answerExact: string,
+): boolean {
+  const trimmed = prefix.trim()
+  if (!trimmed) return true
+  if (trimmed.length > 12) return false
+  if (extractAllNumericTokens(trimmed).all.size > 0) return false
+
+  const stripped = trimmed.replace(NEUTRAL_BUYER_PREFIX_WORDS_RE, '').trim()
+  if (PREFIX_DECLARATIVE_MARKER_RE.test(stripped)) {
+    return false
+  }
+  if (!stripped) {
+    return true
+  }
+  const residualExact = normalizeApprovedFactExact(stripped)
+  if (!residualExact) return true
+  return (
+    isUnnegatedContiguousSubstring(residualExact, questionNormalized)
+    || isUnnegatedContiguousSubstring(residualExact, answerExact)
+  )
+}
+
+function isValidQuestionSuffix(
+  token: string,
+  suffix: string,
+  questionNormalized: string,
+  answerExact: string,
+  approvedFragments: ReadonlySet<string>,
+): boolean {
+  const trimmed = suffix.replace(/[?？]+$/g, '').trim()
+  if (!trimmed) return true
+
+  const trimmedExact = normalizeApprovedFactExact(trimmed)
+  if (trimmedExact && approvedFragments.has(trimmedExact)) {
+    return true
+  }
+
+  if (SUFFIX_EMBEDDED_ADDITIVE_CLAIM_RE.test(trimmed)) {
+    return false
+  }
+  if (SELF_COMPLETE_WH_TOKENS.has(token) && SUFFIX_EMBEDDED_CAPABILITY_RE.test(trimmed)) {
+    return false
+  }
+
+  const capMatch = trimmed.match(SUFFIX_EMBEDDED_CAPABILITY_RE)
+  if (capMatch && typeof capMatch.index === 'number' && capMatch.index > 0) {
+    const beforeCap = trimmed.slice(0, capMatch.index).trim()
+    if (/^(?:正常|直接|继续)/.test(beforeCap)) return false
+    const beforeExact = normalizeApprovedFactExact(beforeCap)
+    const isBareTopic =
+      beforeExact.length > 0
+      && beforeExact.length <= 8
+      && !PREFIX_DECLARATIVE_MARKER_RE.test(beforeCap)
+      && (isUnnegatedContiguousSubstring(beforeExact, questionNormalized)
+        || isUnnegatedContiguousSubstring(beforeExact, answerExact))
+    if (!isBareTopic) {
+      return false
+    }
+  }
+
+  return true
+}
+
+function splitChainedYesNoAssertion(
+  part: string,
+  approvedFragments: ReadonlySet<string>,
+  questionNormalized: string,
+  answerExact: string,
+): [string, string] | null {
+  if (!WHOLE_YESNO_QUESTION_RE.test(part)) return null
+  const bodyWithoutParticle = part.replace(/(?:吗|嘛)[?？]*$/g, '').trim()
+  const bodyExact = normalizeApprovedFactExact(bodyWithoutParticle)
+  if (bodyExact && (approvedFragments.has(bodyExact) || isExactClauseSpanInAnswer(bodyExact, answerExact))) {
+    return null
+  }
+
+  const tagMatch = part.match(TAG_QUESTION_SPLIT_RE)
+  if (tagMatch) {
+    const [, lead = '', tail = ''] = tagMatch
+    const leadTrim = lead.trim()
+    const leadExact = normalizeApprovedFactExact(leadTrim)
+    if (
+      leadTrim
+      && !(leadExact && approvedFragments.has(leadExact))
+      && !isNeutralQuestionPrefix(leadTrim, questionNormalized, answerExact)
+    ) {
+      return [leadTrim, tail.trim()]
+    }
+  }
+
+  const capChain = part.match(CHAINED_CAPABILITY_YESNO_RE)
+  if (capChain) {
+    return [capChain[1].trim(), capChain[2].trim()]
+  }
+
+  const verbObjChain = part.match(CHAINED_VERB_OBJ_YESNO_RE)
+  if (verbObjChain) {
+    return [verbObjChain[1].trim(), verbObjChain[2].trim()]
+  }
+
+  return null
+}
+
+function isClosedPureInterrogativeClause(
+  clause: string,
+  questionNormalized: string,
+  answerExact: string,
+  approvedFragments: ReadonlySet<string>,
+): boolean {
   const trimmed = clause.trim()
   if (!trimmed) return false
   if (/[。！!]$/.test(trimmed)) return false
   if (DECLARATIVE_STARTER_RE.test(trimmed)) return false
   if (CORRELATIVE_OR_SEQUENTIAL_DECLARATIVE_RE.test(trimmed)) return false
-  return (
-    WHOLE_YESNO_QUESTION_RE.test(trimmed)
-    || WHOLE_POLAR_QUESTION_RE.test(trimmed)
-    || WHOLE_WH_QUESTION_RE.test(trimmed)
-  )
+
+  const polarMatch = trimmed.match(WHOLE_POLAR_QUESTION_RE)
+  if (polarMatch) {
+    const [, prefix = '', token = '', suffix = ''] = polarMatch
+    return (
+      isNeutralQuestionPrefix(prefix, questionNormalized, answerExact)
+      && isValidQuestionSuffix(token, suffix, questionNormalized, answerExact, approvedFragments)
+    )
+  }
+
+  const whMatch = trimmed.match(WHOLE_WH_QUESTION_RE)
+  if (whMatch) {
+    const [, prefix = '', token = '', suffix = ''] = whMatch
+    return (
+      isNeutralQuestionPrefix(prefix, questionNormalized, answerExact)
+      && isValidQuestionSuffix(token, suffix, questionNormalized, answerExact, approvedFragments)
+    )
+  }
+
+  if (WHOLE_YESNO_QUESTION_RE.test(trimmed)) {
+    if (splitChainedYesNoAssertion(trimmed, approvedFragments, questionNormalized, answerExact) !== null) {
+      return false
+    }
+    return true
+  }
+
+  return false
 }
 
 /**
- * Splits a `questionVariant` into atomic clauses while preserving case & NFC,
- * preserving trailing `?`/`？`/`。`/`！`/`!` markers, splitting on ALL separators
- * (commas, enumeration comma `、`, semicolons, non-time colons `:`/`：`, dashes,
- * pipes/slashes, Han-space-Han, and declarative prefixes before embedded question markers) (`P1-R2-02`).
+ * Splits a `questionVariant` into atomic clauses while preserving case, NFC, and
+ * recognized rate-unit slashes (`100 Mb/s`, `100 MB/s`, `100 次/天`), preserving
+ * trailing `?`/`？`/`。`/`！`/`!` markers, splitting on ALL separators (commas,
+ * enumeration comma `、`, semicolons, non-time colons `:`/`：`, dashes, pipes/non-unit
+ * slashes, Han-space-Han), and splitting non-neutral declarative prefixes before ANY
+ * unified polar/wh/yes-no/tag question marker (`P1-R2-02`, `P2-R7-01`).
  */
 function splitVariantClauses(
   variant: string,
-  topicNormalized: string,
+  questionNormalized: string,
+  answerExact: string,
+  approvedFragments: ReadonlySet<string>,
 ): string[] {
   const marked = variant
     .normalize('NFC')
+    .replace(ASCII_RATE_UNIT_SLASH_RE, RATE_UNIT_SLASH_SENTINEL)
+    .replace(CN_RATE_UNIT_SLASH_RE, RATE_UNIT_SLASH_SENTINEL)
     .replace(/([?？。！!]+)/g, '$1\u0000')
     .replace(/(?<=[\p{Script=Han}])\s+(?=[\p{Script=Han}])/gu, '\u0000')
 
   const primary = marked
     .split(
-      /(?:[，、；：,;\n\u0000]+|(?<!\d):(?!\d)|(?<!\d)\.(?!\d)|(?:——|—|--|[|｜／/])+|(?:并且|而且|同时|以及|但是|不过|另外|此外|或者|否则|且|但))+/g,
+      /(?:[，、；：,;\n\u0000]+|(?<![0-9０-９]):(?![0-9０-９])|(?<![0-9０-９])\.(?![0-9０-９])|(?:——|—|--|[|｜／/])+|(?:并且|而且|同时|以及|但是|不过|另外|此外|或者|否则|且|但))+/g,
     )
-    .map((s) => s.trim())
+    .map((s) => s.replaceAll(RATE_UNIT_SLASH_SENTINEL, '/').trim())
     .filter(Boolean)
 
   const out: string[] = []
   for (const part of primary) {
-    const qMatch = part.match(EMBEDDED_QUESTION_START_RE)
+    const qMatch = part.match(ANY_EMBEDDED_QUESTION_RE)
     if (qMatch && typeof qMatch.index === 'number' && qMatch.index > 0) {
       const prefix = part.slice(0, qMatch.index).trim()
       const suffix = part.slice(qMatch.index).trim()
-      const prefixCleaned = normalizeApprovedFactExact(prefix.replace(NEUTRAL_BUYER_PREFIX_WORDS_RE, ''))
-      const hasUnknownPrefixChars = [...prefixCleaned].filter((ch) => !topicNormalized.includes(ch)).length >= 2
-      if (prefix && (EMBEDDED_PREFIX_ASSERTION_RE.test(prefix) || hasUnknownPrefixChars)) {
+      if (prefix && !isNeutralQuestionPrefix(prefix, questionNormalized, answerExact)) {
         out.push(prefix)
         if (suffix) out.push(suffix)
         continue
       }
+    }
+    const chainedYesNo = splitChainedYesNoAssertion(part, approvedFragments, questionNormalized, answerExact)
+    if (chainedYesNo) {
+      out.push(chainedYesNo[0], chainedYesNo[1])
+      continue
     }
     out.push(part)
   }
@@ -474,7 +661,6 @@ export function validateQuestionVariantAgainstAnswer(params: {
   const questionTopicText = `${questionNorm} ${approvedEvidenceText}`
   const questionNormalized = normalizeApprovedFactExact(params.question)
   const answerExact = normalizeApprovedFactExact(params.approvedAnswer)
-  const topicNormalized = normalizeApprovedFactExact(questionTopicText)
 
   const pseudoFaq: CsPromptFaqItem = {
     refId: 'variant-check',
@@ -486,7 +672,7 @@ export function validateQuestionVariantAgainstAnswer(params: {
   }
   const approvedFragments = buildApprovedFragmentSet([pseudoFaq])
   const approvedNumeric = extractAllNumericTokens(approvedEvidenceText)
-  const clauses = splitVariantClauses(params.variant, topicNormalized)
+  const clauses = splitVariantClauses(params.variant, questionNormalized, answerExact, approvedFragments)
   if (clauses.length === 0) {
     return { allowed: false, reasonCode: 'variant_unapproved_claim' }
   }
@@ -497,7 +683,12 @@ export function validateQuestionVariantAgainstAnswer(params: {
       return { allowed: false, reasonCode: 'variant_unapproved_promise' }
     }
 
-    const isInterrogative = isClosedPureInterrogativeClause(clause)
+    const isInterrogative = isClosedPureInterrogativeClause(
+      clause,
+      questionNormalized,
+      answerExact,
+      approvedFragments,
+    )
     const strippedForFacts = clause.replace(/[?？。！!]+$/g, '').trim()
 
     // 1. Arabic/Chinese numbers, superscripts, and case-sensitive units in ANY clause MUST exist
@@ -707,13 +898,26 @@ const TRAILING_POLITE_RE =
 const CLAUSE_NEGATION_RE =
   /(?:暂不|并不|均不|绝不|决不|不再|不可用|不支持|不适用|不提供|不含|不包含|不允许|不接受|不受理|不予|不退|不换|不发|不包|不限于|不限|不仅|不止|不保证|不承诺|不可|不能|不行|无法|没有|无权|无限制|暂无|并无|禁止|严禁|切勿|勿|未提供|未开放|未激活|未|(?<=^|[\s，。；！？])无(?![条件论限]))/
 
+function normalizeDecimalDigitsForNumericScan(text: string): string {
+  return text
+    .normalize('NFC')
+    // Map ONLY full-width Arabic digits `０-９` (U+FF10..U+FF19) to ASCII `0-9`
+    // and full-width numeric punctuation between digits (`P1-R7-01`).
+    // Preserves ASCII case (`Mb/s` ≠ `MB/s`) and superscripts (`10²` ≠ `102`) 100%!
+    .replace(/[０-９]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+    .replace(/(?<=\d)．(?=\d)/g, '.')
+    .replace(/(?<=\d)\s*－\s*(?=\d)/g, '-')
+    .replace(/(?<=\d)\s*％/g, '%')
+}
+
 function extractAllNumericTokens(text: string): {
   unitQuantities: Set<string>
   bareNumbers: Set<string>
   all: Set<string>
 } {
-  // NFC + case-preserving so `10²` !== `102` and `100 Mb/s` !== `100 MB/s` (`P1-R2-01` Round 7).
-  const norm = text.normalize('NFC')
+  // NFC + case/superscript-preserving (`10²` !== `102`, `100 Mb/s` !== `100 MB/s`, `P1-R2-01`)
+  // + full-width digit mapping & residual Unicode number detection (`P1-R7-01`).
+  const norm = normalizeDecimalDigitsForNumericScan(text)
   const unitQuantities = new Set<string>()
   const bareNumbers = new Set<string>()
   const all = new Set<string>()
@@ -728,6 +932,14 @@ function extractAllNumericTokens(text: string): {
     all.add(q)
   }
   for (const m of norm.matchAll(BARE_NUMBER_RE)) {
+    bareNumbers.add(m[0])
+    all.add(m[0])
+  }
+  // Conservatively capture any residual non-ASCII Unicode numbers (`\p{Nd}`, `\p{Nl}`, `\p{No}`,
+  // e.g. math bold digits `𝟑𝟎`, Arabic-Indic `٣٠`, circled `①`, Roman `Ⅲ`, fractions `½`)
+  // after masking recognized ASCII+superscript numbers so `10²` stays intact as ONE token.
+  const residual = norm.replace(BARE_NUMBER_RE, ' ')
+  for (const m of residual.matchAll(RESIDUAL_UNICODE_NUMBER_RE)) {
     bareNumbers.add(m[0])
     all.add(m[0])
   }

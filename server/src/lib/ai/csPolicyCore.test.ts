@@ -1201,6 +1201,233 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         assertions: [],
       }),
     ).toEqual({ allowed: true })
+
+    // P1-R7-01 (Round 8): Full-width, half-width, mixed, Chinese, and non-ASCII Unicode digits
+    // MUST ALL be rejected symmetrically under NFC without regressing `10²` ≠ `102` or `Mb/s` ≠ `MB/s`!
+    for (const badNumVariant of [
+      '支持30天退货吗？',
+      '支持３０天退货吗？',
+      '支持3０天退货吗？',
+      '支持３0天退货吗？',
+      '送100积分吗？',
+      '送１００积分吗？',
+      '送1０0积分吗？',
+      '享受9折优惠吗？',
+      '享受９折优惠吗？',
+      '享受九折优惠吗？',
+      '享受玖折优惠吗？',
+      '支持 ３.５ 天退货吗？',
+      '支持 ３．５ 天退货吗？',
+      '支持 １－３ 天退货吗？',
+      '支持 ３０％ 优惠吗？',
+      '支持 𝟑𝟎 天退货吗？',
+      '支持 ٣٠ 天退货吗？',
+      '支持 ① 天退货吗？',
+      '支持 Ⅲ 天退货吗？',
+      '享受 ½ 优惠吗？',
+    ]) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: badNumVariant,
+          question: '提供什么服务？',
+          approvedAnswer: '仅提供基础咨询。',
+          assertions: [],
+        }),
+      ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_number' })
+    }
+    // Positive & conservative-rejection numeric pairs:
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '最多支持 10² 次调用吗？',
+        question: '最多几次调用？',
+        approvedAnswer: '最多支持 10² 次调用。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '最多支持 102 次调用吗？',
+        question: '最多几次调用？',
+        approvedAnswer: '最多支持 10² 次调用。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_number' })
+
+    // P1-R2-02 (Round 8): Unified polar/wh/yes-no/tag interrogative grammar — ALL Astra Round 7
+    // counterexamples + additional embedded forms, chained `吗`, tag questions, and suffix attacks!
+    for (const badEmbeddedVariant of [
+      '海外也可以使用是否需要激活？',
+      '海外也可以使用是不是要激活？',
+      '海外也可以使用要不要激活？',
+      '海外也可以使用会不会加价？',
+      '海外也可以使用多少钱？',
+      '海外也可以使用行不行？',
+      '海外也可以使用好不好？',
+      '海外也可以使用对不对？',
+      '海外也可以使用能不能用？',
+      '海外也可以使用可不可用？',
+      '海外也可以使用哪家发货？',
+      '海外也可以使用什么时间发货？',
+      '海外也可以使用咋激活？',
+      '海外也可以使用多少天？',
+      '海外也可以使用需要激活吗？',
+      '海外也可以使用会加价吗？',
+      '海外也可以使用对吗？',
+      '海外也可以使用是吗？',
+      '支持海外使用需要激活吗？',
+      '支持海外要不要激活？',
+      '海外可用多少钱？',
+      '海外也能用多少钱？',
+      '海外也可以使用/几天发货？',
+      '海外也可以使用 / 几天发货？',
+      '海外也可以使用／几天发货？',
+    ]) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: badEmbeddedVariant,
+          question: '支持海外吗？',
+          approvedAnswer: '不支持海外。',
+          assertions: [],
+        }),
+      ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+    }
+    for (const badSuffixOrExtra of [
+      '怎么购买海外也可以使用？',
+      '多少钱海外也能用？',
+      '是否需要激活海外也可以使用？',
+      '海外正常怎么买？',
+      '海外也可以使用请问怎么购买？',
+      '海外也可以直接用需要激活吗？',
+      '海外也可以正常用需要激活吗？',
+      '可以海外使用需要激活吗？',
+      '能海外使用需要激活吗？',
+      '海外使用没问题需要激活吗？',
+      '海外直接用需要激活吗？',
+    ]) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: badSuffixOrExtra,
+          question: '支持海外吗？',
+          approvedAnswer: '不支持海外。',
+          assertions: [],
+        }).allowed,
+      ).toBe(false)
+    }
+    for (const badServiceVariant of [
+      '售后提供全新定制服务要不要加钱？',
+      '售后提供全新定制服务多少钱？',
+      '售后提供全新定制服务需要预约吗？',
+      '售后提供全新定制服务对吗？',
+    ]) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: badServiceVariant,
+          question: '售后怎么处理？',
+          approvedAnswer: '仅支持线上售后。',
+          assertions: [],
+        }),
+      ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_claim' })
+    }
+    // Positive controls for unified polar/wh/yes-no grammar:
+    for (const okQuestion of [
+      '海外是否可用？',
+      '海外能不能用？',
+      '海外可以用吗？',
+      '可以海外使用吗？',
+      '海外使用是否需要激活？',
+    ]) {
+      expect(
+        validateQuestionVariantAgainstAnswer({
+          variant: okQuestion,
+          question: '支持海外吗？',
+          approvedAnswer: '不支持海外。',
+          assertions: [],
+        }),
+      ).toEqual({ allowed: true })
+    }
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '下单后会不会自动发货？',
+        question: '下单后多久发货',
+        approvedAnswer: '自动发货商品在 5 分钟内发出。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '有效期多久？',
+        question: '卡密有效期多久？',
+        approvedAnswer: '有效期 30 天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '会员卡密怎么激活？',
+        question: '如何激活会员卡密',
+        approvedAnswer: '购买后在客户端输入兑换码即可激活。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+
+    // P2-R7-01 (Round 8): Rate-unit slashes (`Mb/s`, `MB/s`, `GB/s`, `次/天`) MUST NOT be split
+    // into broken clauses, while case mismatches MUST STILL be rejected!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '下载限速 100 Mb/s吗？',
+        question: '下载限速多少？',
+        approvedAnswer: '下载限速 100 Mb/s。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '下载限速 100 MB/s吗？',
+        question: '下载限速多少？',
+        approvedAnswer: '下载限速 100 MB/s。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '下载限速 100 Mbps吗？',
+        question: '下载限速多少？',
+        approvedAnswer: '下载限速 100 Mbps。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '下载限速 100 MB/s吗？',
+        question: '下载限速多少？',
+        approvedAnswer: '下载限速 100 Mb/s。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_number' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '下载限速 100 Mb/s吗？',
+        question: '下载限速多少？',
+        approvedAnswer: '下载限速 100 MB/s。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_number' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '限额 100 次/天吗？',
+        question: '调用限额多少？',
+        approvedAnswer: '限额 100 次/天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '限额 100 次/小时吗？',
+        question: '调用限额多少？',
+        approvedAnswer: '限额 100 次/天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_number' })
   })
 
   it('scans credentials, emails, scripts, links, and blanket no-refund text', () => {
