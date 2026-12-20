@@ -41,6 +41,9 @@ export type AdminPermission =
   | 'videos.manage'
   | 'support.read'
   | 'support.handle'
+  | 'customer_service.read'
+  | 'customer_service.manage'
+  | 'customer_service.billing.adjust'
 
 export type ManagedAdminCapability =
   | 'settlements.preview'

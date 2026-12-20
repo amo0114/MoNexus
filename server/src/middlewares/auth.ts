@@ -291,6 +291,46 @@ export async function requireVerifiedEmail(req: Request, _res: Response, next: N
   }
 }
 
+/**
+ * Unconditional email verification guard required by Owner decision #1 for
+ * pre-sales customer service: ignores `emailVerificationRequiredForValue=0`,
+ * checks account ban FIRST, and rejects unverified accounts with 403
+ * `EMAIL_VERIFICATION_REQUIRED`.
+ */
+export async function requireVerifiedEmailStrict(req: Request, _res: Response, next: NextFunction) {
+  if (!req.user) {
+    next(unauthenticated('未登录'))
+    return
+  }
+
+  try {
+    const user = await prisma.user.findUnique({
+      where: { id: req.user.userId },
+      select: { status: true, emailVerified: true },
+    })
+
+    if (!user) {
+      next(unauthenticated('未登录'))
+      return
+    }
+
+    // Preserve ban precedence before exposing email verification state.
+    if (await isAccountBanned(req.user.userId)) {
+      next(forbidden('账号已被封禁'))
+      return
+    }
+
+    if (user.emailVerified != null) {
+      next()
+      return
+    }
+
+    next(emailVerificationRequired('请先完成邮箱验证后再发起售前咨询'))
+  } catch (err) {
+    next(err)
+  }
+}
+
 export async function requireMerchant(req: Request, _res: Response, next: NextFunction) {
   if (!req.user || req.user.role !== 'merchant') {
     next(forbidden('需要商家权限'))

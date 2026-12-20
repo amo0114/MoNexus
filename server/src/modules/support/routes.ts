@@ -18,7 +18,9 @@ import {
   attachmentParamSchema,
   createConversationSchema,
   createTicketSchema,
+  detailQuerySchema,
   joinStaffSchema,
+  markReadSchema,
   merchantAssignSchema,
   merchantListQuerySchema,
   merchantReplySchema,
@@ -36,10 +38,13 @@ const params = { params: ticketNoParamSchema }
 
 // Authorization runs before multer so unauthenticated uploads are never buffered.
 router.use(authenticate, requireActiveUser)
+router.get('/unread-summary', controller.unreadSummary)
 router.get('/tickets', validate({ query: listMineQuerySchema }), controller.list)
 router.post('/tickets', requireVerifiedEmail, parseAttachments, validate({ body: createTicketSchema }), controller.create)
-router.get('/tickets/:ticketNo', validate(params), controller.detail)
+router.get('/tickets/:ticketNo', validate({ ...params, query: detailQuerySchema }), controller.detail)
 router.post('/tickets/:ticketNo/messages', requireVerifiedEmail, validate(params), parseAttachments, validate({ body: messageSchema }), controller.reply)
+router.post('/tickets/:ticketNo/handoff', validate(params), controller.handoff)
+router.post('/tickets/:ticketNo/read', validate({ ...params, body: markReadSchema }), controller.markRead)
 router.post('/tickets/:ticketNo/confirm', validate(params), controller.confirm)
 router.post('/tickets/:ticketNo/escalate', validate(params), controller.escalate)
 router.get('/orders/:orderId/conversation', validate({ params: orderIdParamSchema }), controller.openConversation)
@@ -70,11 +75,15 @@ memberRouter.use(authenticate, requireActiveUser, requireVerifiedEmail)
 memberRouter.post('/join', validate({ body: joinStaffSchema }), merchantController.join)
 memberRouter.post('/leave', requireMerchantMember('any'), merchantController.leave)
 memberRouter.get('/self', read, merchantController.self)
+memberRouter.get('/unread-summary', read, merchantController.unreadSummary)
 memberRouter.get('/tickets', read, validate({ query: merchantListQuerySchema }), merchantController.list)
 memberRouter.get('/members', read, merchantController.assignable)
-memberRouter.get('/tickets/:ticketNo', read, validate(params), merchantController.detail)
+memberRouter.get('/tickets/:ticketNo', read, validate({ ...params, query: detailQuerySchema }), merchantController.detail)
 memberRouter.get('/tickets/:ticketNo/attachments/:attachmentId', read, validate({ params: attachmentParamSchema }), merchantController.attachment)
 memberRouter.post('/tickets/:ticketNo/messages', write, validate(params), parseAttachments, validate({ body: merchantReplySchema }), merchantController.reply)
+memberRouter.post('/tickets/:ticketNo/claim', write, validate(params), merchantController.claim)
+memberRouter.post('/tickets/:ticketNo/release', write, validate(params), merchantController.release)
+memberRouter.post('/tickets/:ticketNo/read', read, validate({ ...params, body: markReadSchema }), merchantController.markRead)
 memberRouter.post('/tickets/:ticketNo/assign', write, validate({ ...params, body: merchantAssignSchema }), merchantController.assign)
 memberRouter.post('/tickets/:ticketNo/resolve', write, validate({ ...params, body: merchantResolveSchema }), merchantController.resolve)
 memberRouter.post('/tickets/:ticketNo/close', write, validate({ ...params, body: adminCloseSchema }), merchantController.close)
@@ -92,7 +101,8 @@ const adminRouter = Router()
 adminRouter.get('/', validate({ query: adminListQuerySchema }), adminController.list)
 adminRouter.get('/summary', adminController.summary)
 adminRouter.get('/assignees', adminController.assignees)
-adminRouter.get('/:ticketNo', validate(params), adminController.detail)
+adminRouter.get('/:ticketNo', validate({ ...params, query: detailQuerySchema }), adminController.detail)
+adminRouter.post('/:ticketNo/read', validate({ ...params, body: markReadSchema }), adminController.markRead)
 adminRouter.get('/:ticketNo/attachments/:attachmentId', validate({ params: attachmentParamSchema }), adminController.attachment)
 adminRouter.post('/:ticketNo/messages', validate(params), parseAttachments, validate({ body: adminReplySchema }), adminController.reply)
 adminRouter.post('/:ticketNo/assign', validate({ ...params, body: adminAssignSchema }), adminController.assign)

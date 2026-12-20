@@ -9,6 +9,20 @@ import { getAuthSessionScopeKey, readAccessTokenIdentity } from '../auth/session
 import { isAuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
 
 export type ToastType = 'success' | 'error' | 'info' | 'warning'
+export type PanelNavScope = 'admin' | 'merchant'
+
+export interface PanelNavPendingFocus {
+  scope: PanelNavScope
+  sourceOwnerId: number
+  expiresAt: number
+}
+
+const PANEL_NAV_PENDING_FOCUS_TTL_MS = 5_000
+
+let nextPanelNavOwnerId = 0
+export function allocatePanelNavOwnerId() {
+  return ++nextPanelNavOwnerId
+}
 
 export interface Toast {
   id: number
@@ -155,7 +169,16 @@ interface AppState {
   checkinModalOpen: boolean
   /** 顶栏桌面浮层互斥状态（主题菜单与头像悬浮卡不同时叠盖） */
   activeNavbarPopover: 'avatar' | 'theme' | null
-  /** 管理后台移动端面板抽屉：页内触发条与灵动岛入口共用 */
+  /** 通用多面板导航抽屉：页内触发条与灵动岛入口共用（admin / merchant 等） */
+  panelNavScope: PanelNavScope | null
+  panelNavOwnerId: number | null
+  panelNavAvailable: boolean
+  panelNavDrawerOpen: boolean
+  panelNavDrawerSource: 'inline' | 'island'
+  panelNavHasPending: boolean
+  panelNavLabel: string
+  panelNavPendingFocus: PanelNavPendingFocus | null
+  /** 管理后台移动端面板抽屉：与 panelNav* 双向同步，保持既有测试与调用方兼容 */
   adminNavAvailable: boolean
   adminNavDrawerOpen: boolean
   adminNavDrawerSource: 'inline' | 'island'
@@ -174,6 +197,13 @@ interface AppState {
   setPointsHistoryOpen: (open: boolean) => void
   setCheckinModalOpen: (open: boolean) => void
   setActiveNavbarPopover: (popover: 'avatar' | 'theme' | null) => void
+  registerPanelNav: (scope: PanelNavScope, ownerId: number, label: string) => void
+  unregisterPanelNav: (ownerId: number) => void
+  setPanelNavDrawerOpen: (open: boolean, source?: 'inline' | 'island', ownerId?: number) => void
+  setPanelNavHasPending: (hasPending: boolean, ownerId?: number) => void
+  requestPanelNavFocusRestore: (scope: PanelNavScope, sourceOwnerId: number) => void
+  consumePanelNavPendingFocus: (scope: PanelNavScope, consumerOwnerId: number) => boolean
+  clearPanelNavFocusRestore: (sourceOwnerId?: number) => void
   setAdminNavAvailable: (available: boolean) => void
   setAdminNavDrawerOpen: (open: boolean, source?: 'inline' | 'island') => void
   setAdminNavHasPending: (hasPending: boolean) => void
@@ -276,6 +306,14 @@ export const useAppStore = create<AppState>()((set, get) => ({
   pointsHistoryOpen: false,
   checkinModalOpen: false,
   activeNavbarPopover: null,
+  panelNavScope: null,
+  panelNavOwnerId: null,
+  panelNavAvailable: false,
+  panelNavDrawerOpen: false,
+  panelNavDrawerSource: 'inline',
+  panelNavHasPending: false,
+  panelNavLabel: '',
+  panelNavPendingFocus: null,
   adminNavAvailable: false,
   adminNavDrawerOpen: false,
   adminNavDrawerSource: 'inline',
@@ -293,21 +331,129 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setPointsHistoryOpen: (open) => set({ pointsHistoryOpen: open }),
   setCheckinModalOpen: (open) => set({ checkinModalOpen: open }),
   setActiveNavbarPopover: (popover) => set({ activeNavbarPopover: popover }),
-  setAdminNavAvailable: (available) => set(
+  registerPanelNav: (scope, ownerId, label) => set({
+    panelNavScope: scope,
+    panelNavOwnerId: ownerId,
+    panelNavAvailable: true,
+    panelNavDrawerOpen: false,
+    panelNavDrawerSource: 'inline',
+    panelNavHasPending: false,
+    panelNavLabel: label,
+    adminNavAvailable: scope === 'admin',
+    adminNavDrawerOpen: false,
+    adminNavDrawerSource: 'inline',
+    adminNavHasPending: false,
+  }),
+  unregisterPanelNav: (ownerId) => set((state) => {
+    if (state.panelNavOwnerId !== ownerId) return {}
+    return {
+      panelNavScope: null,
+      panelNavOwnerId: null,
+      panelNavAvailable: false,
+      panelNavDrawerOpen: false,
+      panelNavDrawerSource: 'inline',
+      panelNavHasPending: false,
+      panelNavLabel: '',
+      ...(state.panelNavScope === 'admin'
+        ? {
+            adminNavAvailable: false,
+            adminNavDrawerOpen: false,
+            adminNavDrawerSource: 'inline' as const,
+            adminNavHasPending: false,
+          }
+        : {}),
+    }
+  }),
+  setPanelNavDrawerOpen: (open, source, ownerId) => set((state) => {
+    if (ownerId !== undefined && state.panelNavOwnerId !== ownerId) return {}
+    const nextSource = open ? (source ?? 'inline') : (source ?? state.panelNavDrawerSource)
+    return {
+      panelNavDrawerOpen: open,
+      panelNavDrawerSource: nextSource,
+      ...(state.panelNavScope === 'admin'
+        ? { adminNavDrawerOpen: open, adminNavDrawerSource: nextSource }
+        : {}),
+    }
+  }),
+  setPanelNavHasPending: (hasPending, ownerId) => set((state) => {
+    if (ownerId !== undefined && state.panelNavOwnerId !== ownerId) return {}
+    return {
+      panelNavHasPending: hasPending,
+      ...(state.panelNavScope === 'admin' ? { adminNavHasPending: hasPending } : {}),
+    }
+  }),
+  requestPanelNavFocusRestore: (scope, sourceOwnerId) => set({
+    panelNavPendingFocus: { scope, sourceOwnerId, expiresAt: Date.now() + PANEL_NAV_PENDING_FOCUS_TTL_MS },
+  }),
+  consumePanelNavPendingFocus: (scope, consumerOwnerId) => {
+    const pending = get().panelNavPendingFocus
+    if (!pending) return false
+    if (pending.expiresAt < Date.now()) {
+      set({ panelNavPendingFocus: null })
+      return false
+    }
+    if (pending.scope !== scope || pending.sourceOwnerId === consumerOwnerId) return false
+    set({ panelNavPendingFocus: null })
+    return true
+  },
+  clearPanelNavFocusRestore: (sourceOwnerId) => set((state) => {
+    if (!state.panelNavPendingFocus) return {}
+    if (sourceOwnerId !== undefined && state.panelNavPendingFocus.sourceOwnerId !== sourceOwnerId) return {}
+    return { panelNavPendingFocus: null }
+  }),
+  setAdminNavAvailable: (available) => set((state) => (
     available
-      ? { adminNavAvailable: true }
+      ? state.panelNavScope === 'admin'
+        ? {
+            panelNavAvailable: true,
+            panelNavLabel: state.panelNavLabel || '切换后台面板',
+            adminNavAvailable: true,
+          }
+        : {
+            panelNavScope: 'admin',
+            panelNavOwnerId: null,
+            panelNavAvailable: true,
+            panelNavDrawerOpen: false,
+            panelNavDrawerSource: 'inline' as const,
+            panelNavHasPending: false,
+            panelNavLabel: '切换后台面板',
+            adminNavAvailable: true,
+            adminNavDrawerOpen: false,
+            adminNavDrawerSource: 'inline' as const,
+            adminNavHasPending: false,
+          }
       : {
+          ...(state.panelNavScope === 'admin'
+            ? {
+                panelNavScope: null,
+                panelNavOwnerId: null,
+                panelNavAvailable: false,
+                panelNavDrawerOpen: false,
+                panelNavDrawerSource: 'inline' as const,
+                panelNavHasPending: false,
+                panelNavLabel: '',
+              }
+            : {}),
           adminNavAvailable: false,
           adminNavDrawerOpen: false,
           adminNavDrawerSource: 'inline',
           adminNavHasPending: false,
-        },
-  ),
-  setAdminNavDrawerOpen: (open, source) => set((state) => ({
-    adminNavDrawerOpen: open,
-    adminNavDrawerSource: open ? (source ?? 'inline') : (source ?? state.adminNavDrawerSource),
+        }
+  )),
+  setAdminNavDrawerOpen: (open, source) => set((state) => {
+    const nextSource = open ? (source ?? 'inline') : (source ?? state.adminNavDrawerSource)
+    return {
+      adminNavDrawerOpen: open,
+      adminNavDrawerSource: nextSource,
+      ...(state.panelNavScope === 'admin'
+        ? { panelNavDrawerOpen: open, panelNavDrawerSource: nextSource }
+        : {}),
+    }
+  }),
+  setAdminNavHasPending: (hasPending) => set((state) => ({
+    adminNavHasPending: hasPending,
+    ...(state.panelNavScope === 'admin' ? { panelNavHasPending: hasPending } : {}),
   })),
-  setAdminNavHasPending: (hasPending) => set({ adminNavHasPending: hasPending }),
   setTabbarHidden: (hidden) => set({ tabbarHidden: hidden }),
   setOrderAttentionCount: (n) => set({ orderAttentionCount: Math.max(0, n) }),
   refreshOrderAttention: async () => {
@@ -627,6 +773,14 @@ useAuthStore.subscribe((authState) => {
     pointsHistoryOpen: authState.user ? state.pointsHistoryOpen : false,
     checkinModalOpen: false,
     activeNavbarPopover: null,
+    panelNavScope: null,
+    panelNavOwnerId: null,
+    panelNavAvailable: false,
+    panelNavDrawerOpen: false,
+    panelNavDrawerSource: 'inline',
+    panelNavHasPending: false,
+    panelNavLabel: '',
+    panelNavPendingFocus: null,
     adminNavAvailable: false,
     adminNavDrawerOpen: false,
     adminNavDrawerSource: 'inline',

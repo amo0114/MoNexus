@@ -293,7 +293,7 @@ export default function App() {
                 path="/merchant/workbench"
                 element={
                   <RoleGuard allowedRoles={['merchant']} requireActiveMerchant merchantCapability="operations.read">
-                    <MerchantShell active="dashboard">
+                    <MerchantShell active="workbench">
                       <WorkbenchPage />
                     </MerchantShell>
                   </RoleGuard>

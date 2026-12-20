@@ -6738,7 +6738,10 @@
                 "backups.manage",
                 "ai.manage",
                 "videos.read",
-                "videos.manage"
+                "videos.manage",
+                "customer_service.read",
+                "customer_service.manage",
+                "customer_service.billing.adjust"
               ]
             }
           },
@@ -9020,7 +9023,10 @@
                 "backups.manage",
                 "ai.manage",
                 "videos.read",
-                "videos.manage"
+                "videos.manage",
+                "customer_service.read",
+                "customer_service.manage",
+                "customer_service.billing.adjust"
               ]
             }
           },
@@ -9091,7 +9097,10 @@
                 "backups.manage",
                 "ai.manage",
                 "videos.read",
-                "videos.manage"
+                "videos.manage",
+                "customer_service.read",
+                "customer_service.manage",
+                "customer_service.billing.adjust"
               ]
             }
           },

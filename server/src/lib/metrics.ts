@@ -469,3 +469,49 @@ export const adminNetworkAccessTotal = new client.Counter({
   labelNames: ['target', 'outcome'] as const,
   registers: [registry],
 })
+
+// ===========================================================================
+// Paid pre-sales & after-sales customer service (add-paid-customer-service-v1):
+// Strictly bounded finite enum labels only — never include merchantId/userId/text.
+// ===========================================================================
+
+export const csAiTasksTotal = new client.Counter({
+  name: 'monexus_cs_ai_tasks_total',
+  help: 'Customer service AI task transitions by channel and bounded outcome',
+  labelNames: ['channel', 'outcome'] as const,
+  registers: [registry],
+})
+
+export const csPreSalesEventsTotal = new client.Counter({
+  name: 'monexus_cs_presales_events_total',
+  help: 'Pre-sales conversation lifecycle and write events by event and outcome',
+  labelNames: ['event', 'outcome'] as const,
+  registers: [registry],
+})
+
+export const csSupportEventsTotal = new client.Counter({
+  name: 'monexus_cs_support_events_total',
+  help: 'After-sales support reception/handoff events by event and outcome',
+  labelNames: ['event', 'outcome'] as const,
+  registers: [registry],
+})
+
+export const csReceptionClaimTimeoutsTotal = new client.Counter({
+  name: 'monexus_cs_reception_claim_timeouts_total',
+  help: 'Human reception claims released due to idle timeout by channel',
+  labelNames: ['channel'] as const,
+  registers: [registry],
+})
+
+export const csPreSalesGraceClosedTotal = new client.Counter({
+  name: 'monexus_cs_presales_grace_closed_total',
+  help: 'Pre-sales conversations closed after the 7-day grace window',
+  registers: [registry],
+})
+
+export const csSyncSignalsTotal = new client.Counter({
+  name: 'monexus_cs_sync_signals_total',
+  help: 'Customer service cs.sync realtime signals emitted by scope and trigger',
+  labelNames: ['scope', 'trigger'] as const,
+  registers: [registry],
+})

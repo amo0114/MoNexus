@@ -11,6 +11,7 @@ import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValues } from '../../lib/systemConfig.js'
 import {
   renderNotification,
+  renderPreSalesNotification,
   renderReviewNotification,
   renderSupportNotification,
   type NotificationRenderContext,
@@ -19,6 +20,7 @@ import {
 } from './templates.js'
 import { NOTIFICATION_REALTIME_CHANNEL } from './realtime/constants.js'
 import { serializePgPayload, serializeReadPgPayload } from './realtime/protocol.js'
+export { emitCsSyncInTx, publishCsSyncBestEffort, type CsSyncScope } from '../../lib/realtimeCsSync.js'
 
 /**
  * PR-5：已读失效提示（best-effort）。与 created 提示不同：它不锚定任何
@@ -197,6 +199,10 @@ export type SupportNotificationType =
   | 'support.assigned_merchant'
   | 'support.escalated_requester'
   | 'support.escalated_merchant'
+  | 'support.ai_replied_requester'
+  | 'support.ai_handoff_merchant'
+  | 'support.buyer_handoff_merchant'
+  | 'support.claim_timeout_merchant'
 
 export type SupportNotificationEvent = {
   type: SupportNotificationType
@@ -205,6 +211,24 @@ export type SupportNotificationEvent = {
   ticket: { id: number; ticketNo: string; category: string; orderId: number | null; merchantId: number | null }
   /** The message that caused the notification; repeated replies notify again. */
   messageId: number
+}
+
+export type PreSalesNotificationType =
+  | 'presales.created_merchant'
+  | 'presales.buyer_replied_merchant'
+  | 'presales.merchant_replied_buyer'
+  | 'presales.ai_replied_buyer'
+  | 'presales.ai_handoff_merchant'
+  | 'presales.buyer_handoff_merchant'
+  | 'presales.claim_timeout_merchant'
+
+export type PreSalesNotificationEvent = {
+  type: PreSalesNotificationType
+  recipientUserId: number
+  recipientRole: 'user' | 'merchant'
+  conversation: { id: number; conversationNo: string; merchantId: number }
+  /** Message or event id anchoring deduplication for this occurrence. */
+  occurrenceId: number | string
 }
 
 type NotificationRow = {
@@ -339,5 +363,22 @@ export class NotificationDispatcher {
       relatedOrderId: event.ticket.orderId,
       relatedMerchantId: event.ticket.merchantId,
     }, expiryDays, tx, { ticketId: event.ticket.id })
+  }
+
+  /** Pre-sales conversation notifications share the support category, expiry and realtime hint. */
+  static async emitPreSales(event: PreSalesNotificationEvent, tx: NotificationWriter): Promise<void> {
+    const expiryDays = await notificationsEnabled(tx)
+    if (expiryDays === null) return
+    if (!Number.isInteger(event.recipientUserId) || event.recipientUserId <= 0) return
+
+    await persistNotification({
+      recipientUserId: event.recipientUserId,
+      recipientRole: event.recipientRole,
+      eventType: event.type,
+      template: renderPreSalesNotification(event.type, event.conversation),
+      dedupeKey: `presales:${event.conversation.id}:${event.type}:${event.occurrenceId}`,
+      relatedOrderId: null,
+      relatedMerchantId: event.conversation.merchantId,
+    }, expiryDays, tx, { preSalesConversationId: event.conversation.id })
   }
 }

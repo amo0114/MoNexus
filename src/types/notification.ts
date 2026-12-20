@@ -1,5 +1,5 @@
 export type NotificationStatus = 'unread' | 'read' | 'archived'
-export type NotificationCategory = 'order' | 'provision' | 'booking' | 'inventory' | 'system'
+export type NotificationCategory = 'order' | 'provision' | 'booking' | 'inventory' | 'system' | 'support'
 export type NotificationLevel = 'info' | 'success' | 'warning' | 'critical'
 
 export interface Notification {
@@ -84,4 +84,11 @@ export interface RealtimeDegradedPayload {
   v: 1
   reason: 'listener_unavailable' | 'server_shutdown' | 'slow_consumer'
   retryAfterMs: number
+}
+
+export type CsSyncScope = 'buyer' | 'merchant' | 'admin'
+
+export interface RealtimeCsSyncPayload {
+  v: 1
+  scope: CsSyncScope
 }

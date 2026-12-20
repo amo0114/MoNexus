@@ -17,7 +17,7 @@ import {
   NOTIFICATION_REALTIME_MAX_INFLIGHT_ENVELOPE_QUERIES,
   type NotificationRealtimePgOutcome,
 } from './constants.js'
-import { parsePgPayload, type NotificationEnvelope } from './protocol.js'
+import { parsePgPayload, type CsSyncScope, type NotificationEnvelope } from './protocol.js'
 
 /** Port the local hub implements (T-BE-004). The listener never owns responses. */
 export interface RealtimeHubPort {
@@ -27,6 +27,8 @@ export interface RealtimeHubPort {
   broadcastNotification(recipientUserId: number, envelope: NotificationEnvelope): void
   /** PR-5：路由已读失效控制帧（无业务 payload）到该用户本机连接，返回送达数。 */
   broadcastRead(recipientUserId: number): number
+  /** add-paid-customer-service-v1: route zero-body cs.sync control frame without DB lookup. */
+  broadcastCsSync?(recipientUserId: number, scope: CsSyncScope): number
 }
 
 /** Reads the safe envelope from the primary by id + recipientUserId. */
@@ -198,6 +200,11 @@ export class NotificationRealtimeListener {
     // PR-5：已读失效提示——不查信封（不锚定任何通知行），直接路由控制帧。
     if (payload.kind === 'read') {
       this.options.hub.broadcastRead(payload.recipientUserId)
+      this.options.reportOutcome('routed')
+      return
+    }
+    if (payload.kind === 'cs_sync') {
+      this.options.hub.broadcastCsSync?.(payload.recipientUserId, payload.scope)
       this.options.reportOutcome('routed')
       return
     }

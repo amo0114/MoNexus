@@ -1,14 +1,26 @@
 import { Prisma, type SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
+import { countSupportUnreadByTicketIds } from '../../lib/conversationReadState.js'
 import { badRequest, conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
-import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import { getSystemConfigValue } from '../../lib/systemConfig.js'
+import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import {
+  discardUnrecorded,
+  discardUploadsOnPreCommitError,
+  recordAttachments,
+  uploadImages,
+  type ValidImage,
+} from './attachments.js'
 import {
   appendEvent,
   assertStatus,
   contentHash,
+  emitSupportTicketCsSyncInTx,
   idempotencyReused,
   lockTicket,
+  maybeEnqueueAfterSalesAiTaskInTx,
+  normalizeSupportAiDisclosureVersion,
   notifySupport,
   touchData,
   type Tx,
@@ -33,19 +45,31 @@ async function ownedTicket(db: Tx | typeof prisma, userId: number, ticketNo: str
   return ticket
 }
 
-export async function getMyTicket(userId: number, ticketNo: string, db: Tx | typeof prisma = prisma) {
+export async function getMyTicket(
+  userId: number,
+  ticketNo: string,
+  db: Tx | typeof prisma = prisma,
+  afterMessageId?: number,
+) {
   const ticket = await db.supportTicket.findFirst({
     where: { ticketNo, requesterUserId: userId },
     include: ORDER_SUMMARY,
   })
   if (!ticket) throw notFound('工单不存在')
   // Internal notes are excluded by the query itself, never filtered after loading.
-  const messages = await db.supportTicketMessage.findMany({
-    where: { ticketId: ticket.id, visibility: 'public' },
-    include: MESSAGE_INCLUDE,
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-  })
-  return serializeRequesterTicket(ticket, messages)
+  const [messages, unreadMap] = await Promise.all([
+    db.supportTicketMessage.findMany({
+      where: {
+        ticketId: ticket.id,
+        visibility: 'public',
+        ...(afterMessageId != null ? { id: { gt: afterMessageId } } : {}),
+      },
+      include: MESSAGE_INCLUDE,
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    }),
+    countSupportUnreadByTicketIds(db, userId, 'buyer', [ticket.id]),
+  ])
+  return serializeRequesterTicket(ticket, messages, { unreadCount: unreadMap.get(ticket.id) ?? 0 })
 }
 
 export async function listMyTickets(userId: number, query: { status: 'active' | 'closed' | 'all'; page?: number; pageSize?: number }) {
@@ -64,7 +88,8 @@ export async function listMyTickets(userId: number, query: { status: 'active' | 
     }),
     prisma.supportTicket.count({ where }),
   ])
-  return { items: items.map(serializeRequesterListItem), total, page, pageSize }
+  const unreadMap = await countSupportUnreadByTicketIds(prisma, userId, 'buyer', items.map((t) => t.id))
+  return { items: items.map((t) => serializeRequesterListItem(t, unreadMap.get(t.id) ?? 0)), total, page, pageSize }
 }
 
 async function resolveRequester(userId: number, input: CreateTicketInput) {
@@ -101,8 +126,9 @@ export async function createTicket(userId: number, input: CreateTicketInput, ima
   }
 
   const uploads = await uploadImages(images)
+  let ticketNo: string
   try {
-    const ticketNo = await prisma.$transaction(async (tx) => {
+    ticketNo = await prisma.$transaction(async (tx) => {
       // Serializes this requester's creates so the open-ticket cap and replay check cannot race.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`support-requester:${userId}`}, 0))`
       const raced = await tx.supportTicket.findUnique({
@@ -142,26 +168,18 @@ export async function createTicket(userId: number, input: CreateTicketInput, ima
         },
       })
       await recordAttachments(tx, ticket.id, message.id, uploads)
+      await emitSupportTicketCsSyncInTx(tx, ticket, 'support_ticket_created')
       return ticket.ticketNo
     })
-    await discardUnrecorded(uploads)
-    return getMyTicket(userId, ticketNo)
   } catch (err) {
-    await discardUploads(uploads)
+    await discardUploadsOnPreCommitError(uploads, err)
     throw err
   }
+  await discardUnrecorded(uploads)
+  return getMyTicket(userId, ticketNo)
 }
 
-/** A replay that won the race leaves our fresh uploads unreferenced. */
-export async function discardUnrecorded(uploads: Awaited<ReturnType<typeof uploadImages>>) {
-  if (uploads.length === 0) return
-  const recorded = await prisma.supportTicketAttachment.findMany({
-    where: { objectKey: { in: uploads.map((u) => u.objectKey) } },
-    select: { objectKey: true },
-  })
-  const keep = new Set(recorded.map((r) => r.objectKey))
-  await discardUploads(uploads.filter((u) => !keep.has(u.objectKey)))
-}
+export { discardUnrecorded }
 
 export async function replyAsRequester(
   userId: number,
@@ -169,9 +187,16 @@ export async function replyAsRequester(
   body: string,
   images: ValidImage[],
   requestKey: string,
+  aiDisclosureVersionRaw?: string,
 ) {
+  const disclosureVersion = normalizeSupportAiDisclosureVersion(aiDisclosureVersionRaw)
   const ticket = await ownedTicket(prisma, userId, ticketNo)
-  const hash = contentHash({ ticketNo, body, images: images.map((i) => i.sha256) })
+  const hash = contentHash({
+    ticketNo,
+    body,
+    ...(disclosureVersion ? { aiDisclosureVersion: disclosureVersion } : {}),
+    images: images.map((i) => i.sha256),
+  })
   const prior = await prisma.supportTicketMessage.findUnique({
     where: { authorUserId_requestKey: { authorUserId: userId, requestKey } },
   })
@@ -183,7 +208,15 @@ export async function replyAsRequester(
   const uploads = await uploadImages(images)
   try {
     await prisma.$transaction(async (tx) => {
+      // P1-04: acquire Order FOR SHARE (Slot 4) BEFORE SupportTicket FOR UPDATE (Slot 5)
+      // to keep canonical `Order -> SupportTicket` order whenever an AI task insert validates its Order FK.
+      if (ticket.channel === 'merchant' && ticket.orderId != null) {
+        await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${ticket.orderId} FOR SHARE`
+      }
       const locked = await lockTicket(tx, ticket.id)
+      if (locked.channel === 'merchant' && locked.orderId !== ticket.orderId) {
+        throw conflict('订单会话状态已变更，请刷新后重试')
+      }
       const raced = await tx.supportTicketMessage.findUnique({
         where: { authorUserId_requestKey: { authorUserId: userId, requestKey } },
       })
@@ -193,35 +226,89 @@ export async function replyAsRequester(
       }
       if (locked.category === BAN_APPEAL_CATEGORY) await assertAppealSupplement(tx, locked, userId)
       else assertStatus(locked, ['open', 'waiting_requester', 'resolved'], '当前状态不能回复')
+      const now = new Date()
       const message = await tx.supportTicketMessage.create({
         data: {
           ticketId: locked.id,
           authorUserId: userId,
           authorRole: locked.requesterRole,
+          senderType: 'human',
           kind: 'message',
           visibility: 'public',
           body,
+          aiDisclosureVersion: disclosureVersion,
           requestKey,
           requestHash: hash,
         },
       })
       await recordAttachments(tx, locked.id, message.id, uploads)
-      if (locked.status === 'resolved') await appendEvent(tx, locked.id, 'reopened', '发起人追加了回复，工单已重新打开')
-      await tx.supportTicket.update({
+      const wasResolved = locked.status === 'resolved'
+      if (wasResolved) await appendEvent(tx, locked.id, 'reopened', '发起人追加了回复，工单已重新打开')
+
+      const nextEpoch = locked.buyerMessageEpoch + 1
+      let receptionUpdate: Prisma.SupportTicketUncheckedUpdateInput = {}
+      if (locked.channel === 'merchant') {
+        if (wasResolved) {
+          // A3: resolved reopen forces waiting_human and NEVER triggers AI.
+          receptionUpdate = {
+            receptionStatus: 'waiting_human',
+            claimedByUserId: null,
+            claimedAt: null,
+            claimExpiresAt: null,
+            latestBuyerMessageId: message.id,
+            buyerMessageEpoch: nextEpoch,
+          }
+        } else if (locked.receptionStatus === 'human_active') {
+          const idleTimeoutMin = await getSystemConfigValue('csReceptionIdleTimeoutMin', tx)
+          receptionUpdate = {
+            claimExpiresAt: locked.claimExpiresAt ?? new Date(now.getTime() + idleTimeoutMin * 60_000),
+            latestBuyerMessageId: message.id,
+            buyerMessageEpoch: nextEpoch,
+          }
+        } else {
+          receptionUpdate = {
+            latestBuyerMessageId: message.id,
+            buyerMessageEpoch: nextEpoch,
+          }
+        }
+      }
+
+      const updated = await tx.supportTicket.update({
         where: { id: locked.id },
-        data: { ...touchData(), status: 'open', resolvedAt: null },
+        data: { ...touchData(now), status: 'open', resolvedAt: null, ...receptionUpdate },
       })
+
+      if (locked.channel === 'merchant') {
+        if (wasResolved) {
+          await supersedeActiveTasksInTx(tx, 'after_sales', locked.id, 'superseded_by_reopen', now)
+        } else if (updated.receptionStatus === 'unclaimed' || updated.receptionStatus === 'ai_replied') {
+          await maybeEnqueueAfterSalesAiTaskInTx(tx, {
+            ticket: updated,
+            triggerMessageId: message.id,
+            buyerMessageEpoch: nextEpoch,
+            aiDisclosureVersion: disclosureVersion,
+            hasAttachments: uploads.length > 0,
+            isFollowUp: true,
+            now,
+          })
+        }
+      }
+
       if (locked.channel === 'merchant')
-        await notifyMerchantSide(tx, locked, 'support.requester_replied_merchant', message.id, { actorUserId: userId })
+        await notifyMerchantSide(tx, locked, 'support.requester_replied_merchant', message.id, {
+          actorUserId: userId,
+          preferClaimant: true,
+        })
       else if (locked.assigneeUserId)
         await notifySupport(tx, locked, 'support.requester_replied_admin', { userId: locked.assigneeUserId, role: 'admin' }, message.id)
+      await emitSupportTicketCsSyncInTx(tx, updated, 'support_requester_reply')
     })
-    await discardUnrecorded(uploads)
   } catch (err) {
-    await discardUploads(uploads)
+    await discardUploadsOnPreCommitError(uploads, err)
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw idempotencyReused()
     throw err
   }
+  await discardUnrecorded(uploads)
   return getMyTicket(userId, ticketNo)
 }
 
@@ -256,8 +343,15 @@ async function closeByRequester(userId: number, ticketNo: string, mode: 'confirm
         status: 'closed',
         closedAt: now,
         closeReason: mode === 'confirm' ? 'requester_confirmed' : 'requester_withdrawn',
+        receptionStatus: locked.receptionStatus === 'human_active' ? 'waiting_human' : locked.receptionStatus,
+        claimedByUserId: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        clarifyConsecutive: 0,
       },
     })
+    await supersedeActiveTasksInTx(tx, 'after_sales', locked.id, 'superseded_by_close', now)
+    await emitSupportTicketCsSyncInTx(tx, locked, 'support_closed')
   })
   return getMyTicket(userId, ticketNo)
 }

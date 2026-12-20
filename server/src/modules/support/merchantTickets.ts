@@ -1,15 +1,45 @@
 import { Prisma } from '@prisma/client'
+import { countSupportUnreadByTicketIds } from '../../lib/conversationReadState.js'
+import {
+  lockAccountGovernanceSharedAsc,
+  lockMerchantRowShared,
+  lockMerchantStaffShared,
+} from '../../lib/csLocks.js'
 import { maskEmail } from '../../lib/email.js'
 import { conflict, notFound } from '../../lib/httpError.js'
+import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
-import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
+import { getSystemConfigValue } from '../../lib/systemConfig.js'
+import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import {
+  discardUnrecorded,
+  discardUploadsOnPreCommitError,
+  recordAttachments,
+  uploadImages,
+  type ValidImage,
+} from './attachments.js'
 import { escalateInTx } from './conversations.js'
-import { appendEvent, assertStatus, contentHash, idempotencyReused, lockTicket, notifySupport, touchData, type Tx } from './core.js'
-import { merchantMemberIds, type MerchantMember } from './merchantMembers.js'
+import {
+  appendEvent,
+  assertStatus,
+  autoCloseAt,
+  contentHash,
+  emitSupportTicketCsSyncInTx,
+  idempotencyReused,
+  lockTicket,
+  notifySupport,
+  touchData,
+  type Tx,
+} from './core.js'
+import {
+  assertActiveMerchantMemberWriteInTx,
+  merchantMemberIds,
+  notifyMerchantSide,
+  requireFreshMerchantMemberRead,
+  type MerchantMember,
+} from './merchantMembers.js'
 import type { merchantListQuerySchema } from './schema.js'
-import { autoCloseAt } from './core.js'
-import { discardUnrecorded } from './tickets.js'
 import type { z } from 'zod'
 
 // Summary only: delivery content and files never reach the merchant-side conversation view.
@@ -23,6 +53,7 @@ const INCLUDE = {
   order: ORDER_SUMMARY,
   requester: { select: { email: true, nickname: true } },
   assignee: { select: { id: true, nickname: true } },
+  claimedBy: { select: { id: true, nickname: true } },
 } satisfies Prisma.SupportTicketInclude
 type Row = Prisma.SupportTicketGetPayload<{ include: typeof INCLUDE }>
 
@@ -31,7 +62,7 @@ function memberWhere(member: MerchantMember): Prisma.SupportTicketWhereInput {
   return { merchantId: member.merchantId, channel: 'merchant', requesterUserId: { not: member.userId } }
 }
 
-function serializeItem(t: Row, now = new Date()) {
+function serializeItem(t: Row, now = new Date(), unreadCount?: number) {
   return {
     ticketNo: t.ticketNo,
     category: t.category,
@@ -40,6 +71,10 @@ function serializeItem(t: Row, now = new Date()) {
     order: t.order,
     buyer: { email: maskEmail(t.requester.email), nickname: t.requester.nickname },
     assignee: t.assignee,
+    receptionStatus: t.receptionStatus,
+    claimedBy: t.claimedBy,
+    claimedAt: t.claimedAt,
+    claimExpiresAt: t.claimExpiresAt,
     escalatedAt: t.escalatedAt,
     firstResponseDueAt: t.firstResponseDueAt,
     firstRespondedAt: t.firstRespondedAt,
@@ -49,6 +84,7 @@ function serializeItem(t: Row, now = new Date()) {
     resolvedAt: t.resolvedAt,
     autoCloseAt: t.status === 'resolved' ? autoCloseAt(t.resolvedAt) : null,
     closedAt: t.closedAt,
+    ...(unreadCount !== undefined ? { unreadCount } : {}),
   }
 }
 
@@ -56,6 +92,7 @@ export async function listForMember(member: MerchantMember, query: z.infer<typeo
   const { page, pageSize } = await resolvePagination(query.page, query.pageSize)
   const views: Record<typeof query.view, Prisma.SupportTicketWhereInput> = {
     active: { status: { not: 'closed' } },
+    waiting_human: { status: { not: 'closed' }, receptionStatus: 'waiting_human' },
     mine: { status: { not: 'closed' }, assigneeUserId: member.userId },
     unassigned: { status: { not: 'closed' }, assigneeUserId: null },
     escalated: { status: { not: 'closed' }, escalatedAt: { not: null } },
@@ -76,7 +113,8 @@ export async function listForMember(member: MerchantMember, query: z.infer<typeo
     prisma.supportTicket.count({ where }),
   ])
   const now = new Date()
-  return { items: items.map((t) => serializeItem(t, now)), total, page, pageSize }
+  const unreadMap = await countSupportUnreadByTicketIds(prisma, member.userId, 'merchant', items.map((t) => t.id))
+  return { items: items.map((t) => serializeItem(t, now, unreadMap.get(t.id) ?? 0)), total, page, pageSize }
 }
 
 async function memberTicketId(member: MerchantMember, ticketNo: string, db: Tx | typeof prisma = prisma) {
@@ -85,31 +123,46 @@ async function memberTicketId(member: MerchantMember, ticketNo: string, db: Tx |
   return ticket.id
 }
 
-export async function getForMember(member: MerchantMember, ticketNo: string) {
+export async function getForMember(member: MerchantMember, ticketNo: string, afterMessageId?: number) {
   const id = await memberTicketId(member, ticketNo)
   const ticket = await prisma.supportTicket.findUniqueOrThrow({ where: { id }, include: INCLUDE })
   // Platform internal notes are excluded by the query itself.
-  const messages = await prisma.supportTicketMessage.findMany({
-    where: { ticketId: id, visibility: { in: ['public', 'merchant_internal'] } },
-    include: {
-      attachments: { select: { id: true, mimeType: true, size: true }, orderBy: { id: 'asc' } },
-      author: { select: { id: true, nickname: true } },
-    },
-    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-  })
+  const [messages, unreadMap] = await Promise.all([
+    prisma.supportTicketMessage.findMany({
+      where: {
+        ticketId: id,
+        visibility: { in: ['public', 'merchant_internal'] },
+        ...(afterMessageId != null ? { id: { gt: afterMessageId } } : {}),
+      },
+      include: {
+        attachments: { select: { id: true, mimeType: true, size: true }, orderBy: { id: 'asc' } },
+        author: { select: { id: true, nickname: true } },
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    }),
+    countSupportUnreadByTicketIds(prisma, member.userId, 'merchant', [id]),
+  ])
   return {
-    ...serializeItem(ticket),
+    ...serializeItem(ticket, new Date(), unreadMap.get(id) ?? 0),
     messages: messages.map((m) => ({
       id: m.id,
       kind: m.kind,
       visibility: m.visibility,
+      senderType: m.senderType,
       author: m.authorUserId === ticket.requesterUserId
         ? 'buyer'
         : m.authorRole === 'admin' ? 'platform' : m.authorRole === 'system' ? 'system' : 'merchant',
-      // Colleagues are named by nickname only; the platform stays anonymous.
-      authorName: m.authorRole === 'merchant' ? m.author?.nickname ?? `成员 #${m.authorUserId}` : null,
+      // Colleagues are named by nickname only; AI replies identify as AI; platform stays anonymous.
+      authorName: m.authorRole === 'merchant'
+        ? m.senderType === 'ai'
+          ? 'AI 客服'
+          : m.author?.nickname ?? `成员 #${m.authorUserId}`
+        : null,
       body: m.body,
       eventCode: m.eventCode,
+      aiDisclosureVersion: m.aiDisclosureVersion,
+      knowledgeVersionId: m.knowledgeVersionId,
+      citedKnowledgeItemIds: m.citedKnowledgeItemIds,
       createdAt: m.createdAt,
       attachments: m.attachments,
     })),
@@ -125,11 +178,40 @@ export async function findMemberAttachment(member: MerchantMember, ticketNo: str
   return attachment
 }
 
-/** Runs one member command on the locked conversation of this shop. */
+/**
+ * Runs one member write transaction on the locked conversation of this shop.
+ * Canonical lock order (P0-01):
+ *   Slot 3 (account governance SH ASC) -> Slot 3.5 (merchant-staff SH) ->
+ *   Slot 4 (Merchant SH) -> re-verify active membership/bans/capabilities ->
+ *   Slot 5 (SupportTicket EX) -> Slot 8 (CustomerServiceAiTask EX).
+ */
+async function runMemberWriteTx<T>(
+  member: MerchantMember,
+  ticketId: number,
+  run: (tx: Tx, ticket: Awaited<ReturnType<typeof lockTicket>>) => Promise<T>,
+): Promise<T> {
+  return prisma.$transaction(async (tx) => {
+    await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+    await lockMerchantStaffShared(tx, member.merchantId)
+    await lockMerchantRowShared(tx, member.merchantId)
+    await assertActiveMerchantMemberWriteInTx(tx, member)
+    const ticket = await lockTicket(tx, ticketId)
+    if (
+      ticket.merchantId !== member.merchantId
+      || ticket.channel !== 'merchant'
+      || ticket.requesterUserId === member.userId
+    ) {
+      throw notFound('会话不存在')
+    }
+    return run(tx, ticket)
+  })
+}
+
 async function memberCommand<T>(member: MerchantMember, ticketNo: string, run: (tx: Tx, ticket: Awaited<ReturnType<typeof lockTicket>>) => Promise<T>) {
   const id = await memberTicketId(member, ticketNo)
-  await prisma.$transaction(async (tx) => run(tx, await lockTicket(tx, id)))
-  return getForMember(member, ticketNo)
+  await runMemberWriteTx(member, id, run)
+  const freshMember = await requireFreshMerchantMemberRead(member)
+  return getForMember(freshMember, ticketNo)
 }
 
 function assertNotEscalated(ticket: { escalatedAt: Date | null }) {
@@ -143,22 +225,34 @@ export async function replyAsMember(
   images: ValidImage[],
   requestKey: string,
 ) {
+  const ticketId = await memberTicketId(member, ticketNo)
   const hash = contentHash({ ticketNo, ...input, images: images.map((i) => i.sha256) })
   const prior = await prisma.supportTicketMessage.findUnique({
     where: { authorUserId_requestKey: { authorUserId: member.userId, requestKey } },
   })
   if (prior) {
-    if (prior.requestHash !== hash) throw idempotencyReused()
-    return getForMember(member, ticketNo)
+    // P0-R2-01: fast-path replay MUST serialize against revokeStaff/ban (Slot 3 -> 3.5 -> 4)
+    // and re-verify live membership/capabilities before returning any conversation details.
+    await prisma.$transaction(async (tx) => {
+      await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
+      await lockMerchantStaffShared(tx, member.merchantId)
+      await lockMerchantRowShared(tx, member.merchantId)
+      await assertActiveMerchantMemberWriteInTx(tx, member)
+    })
+    if (prior.ticketId !== ticketId || prior.requestHash !== hash) throw idempotencyReused()
+    const freshMember = await requireFreshMerchantMemberRead(member)
+    return getForMember(freshMember, ticketNo)
   }
+
   const uploads = await uploadImages(images)
   try {
-    const result = await memberCommand(member, ticketNo, async (tx, ticket) => {
+    // P0-R2-02: separate DB transaction commit from post-commit re-auth & detail read.
+    await runMemberWriteTx(member, ticketId, async (tx, ticket) => {
       const raced = await tx.supportTicketMessage.findUnique({
         where: { authorUserId_requestKey: { authorUserId: member.userId, requestKey } },
       })
       if (raced) {
-        if (raced.requestHash !== hash) throw idempotencyReused()
+        if (raced.ticketId !== ticketId || raced.requestHash !== hash) throw idempotencyReused()
         return
       }
       if (input.internal) assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能备注')
@@ -181,18 +275,121 @@ export async function replyAsMember(
         where: { id: ticket.id },
         data: input.internal
           ? touchData(now)
-          : { ...touchData(now), status: 'waiting_requester', firstRespondedAt: ticket.firstRespondedAt ?? now },
+          : {
+              ...touchData(now),
+              status: 'waiting_requester',
+              firstRespondedAt: ticket.firstRespondedAt ?? now,
+              receptionStatus: 'human_active',
+              claimedByUserId: member.userId,
+              claimedAt: ticket.claimedAt ?? now,
+              // Human public reply clears idle timeout (design.md §3.2).
+              claimExpiresAt: null,
+              clarifyConsecutive: 0,
+            },
       })
-      if (!input.internal)
+      if (!input.internal) {
+        await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_human_reply', now)
         await notifySupport(tx, ticket, 'support.merchant_replied_requester', { userId: ticket.requesterUserId, role: 'user' }, message.id)
+      }
+      await emitSupportTicketCsSyncInTx(tx, ticket, input.internal ? 'support_merchant_note' : 'support_merchant_reply')
     })
-    await discardUnrecorded(uploads)
-    return result
   } catch (err) {
-    await discardUploads(uploads)
+    // P0-R2-02 / P0-R3-01: ONLY delete unreferenced blobs when the DB transaction definitely
+    // rejected pre-commit; unknown commit outcomes preserve blobs conservatively.
+    await discardUploadsOnPreCommitError(uploads, err)
     if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw idempotencyReused()
     throw err
   }
+  // Transaction committed: clean up only blobs confirmed unreferenced in DB (never throws).
+  await discardUnrecorded(uploads)
+  // Post-commit re-auth & detail read sits OUTSIDE the upload-cleanup catch so a
+  // concurrent revocation after commit can NEVER delete committed attachment files.
+  const freshMember = await requireFreshMerchantMemberRead(member)
+  return getForMember(freshMember, ticketNo)
+}
+
+/** Claim human reception (explicitly decoupled from `assigneeUserId`). */
+export function claimAsMember(member: MerchantMember, ticketNo: string) {
+  return memberCommand(member, ticketNo, async (tx, ticket) => {
+    assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能认领接待')
+    const now = new Date()
+
+    let hasUnansweredBuyerMessage = false
+    if (ticket.latestBuyerMessageId != null) {
+      const humanReplyAfter = await tx.supportTicketMessage.findFirst({
+        where: {
+          ticketId: ticket.id,
+          kind: 'message',
+          visibility: 'public',
+          authorRole: { in: ['merchant', 'admin'] },
+          senderType: 'human',
+          id: { gt: ticket.latestBuyerMessageId },
+        },
+        select: { id: true },
+      })
+      hasUnansweredBuyerMessage = !humanReplyAfter
+    } else {
+      const latestPublic = await tx.supportTicketMessage.findFirst({
+        where: { ticketId: ticket.id, kind: 'message', visibility: 'public' },
+        orderBy: { id: 'desc' },
+        select: { authorUserId: true },
+      })
+      hasUnansweredBuyerMessage = latestPublic?.authorUserId === ticket.requesterUserId
+    }
+
+    const idleTimeoutMin = await getSystemConfigValue('csReceptionIdleTimeoutMin', tx)
+    const claimExpiresAt = hasUnansweredBuyerMessage
+      ? new Date(now.getTime() + idleTimeoutMin * 60_000)
+      : null
+
+    await tx.supportTicket.update({
+      where: { id: ticket.id },
+      data: {
+        ...touchData(now),
+        receptionStatus: 'human_active',
+        claimedByUserId: member.userId,
+        claimedAt: now,
+        claimExpiresAt,
+        clarifyConsecutive: 0,
+      },
+    })
+    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_human_claim', now)
+    await emitSupportTicketCsSyncInTx(tx, ticket, 'support_claimed')
+    csSupportEventsTotal.inc({ event: 'claim', outcome: 'claimed' })
+  })
+}
+
+/** Release human reception back to `waiting_human` (never returns to AI). */
+export function releaseAsMember(member: MerchantMember, ticketNo: string) {
+  return memberCommand(member, ticketNo, async (tx, ticket) => {
+    assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能释放接待')
+    if (ticket.receptionStatus !== 'human_active') return
+    const now = new Date()
+    await tx.supportTicket.update({
+      where: { id: ticket.id },
+      data: {
+        ...touchData(now),
+        receptionStatus: 'waiting_human',
+        claimedByUserId: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+      },
+    })
+    const event = await appendEvent(
+      tx,
+      ticket.id,
+      'human_released',
+      '客服已释放接待，等待其他人工接手',
+      'merchant_internal',
+    )
+    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_human_release', now)
+    await notifyMerchantSide(tx, ticket, 'support.buyer_handoff_merchant', event.id, {
+      actorUserId: member.userId,
+      everyone: true,
+    })
+    await emitSupportTicketCsSyncInTx(tx, ticket, 'support_released')
+    csSupportEventsTotal.inc({ event: 'release', outcome: 'released' })
+  })
 }
 
 export function assignAsMember(member: MerchantMember, ticketNo: string, assigneeUserId: number | null) {
@@ -204,9 +401,11 @@ export function assignAsMember(member: MerchantMember, ticketNo: string, assigne
         throw conflict('只能分派给本店的店主或客服')
     }
     const event = await appendEvent(tx, ticket.id, 'assigned', assigneeUserId === null ? '已取消分派' : '已分派处理人', 'merchant_internal')
+    // Deliberately does NOT modify receptionStatus / claimedByUserId (claim != assign).
     await tx.supportTicket.update({ where: { id: ticket.id }, data: { ...touchData(), assigneeUserId } })
     if (assigneeUserId !== null && assigneeUserId !== member.userId)
       await notifySupport(tx, ticket, 'support.assigned_merchant', { userId: assigneeUserId, role: 'merchant' }, event.id)
+    await emitSupportTicketCsSyncInTx(tx, ticket, 'support_assigned')
   })
 }
 
@@ -223,9 +422,22 @@ export function resolveAsMember(member: MerchantMember, ticketNo: string, note: 
     const event = await appendEvent(tx, ticket.id, 'resolved', '商家已标记为已解决，3 天内无回复将自动关闭')
     await tx.supportTicket.update({
       where: { id: ticket.id },
-      data: { ...touchData(now), status: 'resolved', resolvedAt: now, firstRespondedAt: ticket.firstRespondedAt ?? now },
+      data: {
+        ...touchData(now),
+        status: 'resolved',
+        resolvedAt: now,
+        firstRespondedAt: ticket.firstRespondedAt ?? now,
+        receptionStatus: ticket.receptionStatus === 'human_active' ? 'waiting_human' : ticket.receptionStatus,
+        claimedByUserId: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        clarifyConsecutive: 0,
+      },
     })
+    // Immediately invalidate any in-flight AI task even when resolving without a public note (#2).
+    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_resolve', now)
     await notifySupport(tx, ticket, 'support.resolved_requester', { userId: ticket.requesterUserId, role: 'user' }, event.id)
+    await emitSupportTicketCsSyncInTx(tx, ticket, 'support_resolved')
   })
 }
 
@@ -240,8 +452,20 @@ export function closeAsMember(member: MerchantMember, ticketNo: string, reason: 
     await appendEvent(tx, ticket.id, 'closed_by_merchant', '商家已关闭该会话')
     await tx.supportTicket.update({
       where: { id: ticket.id },
-      data: { ...touchData(now), status: 'closed', closedAt: now, closeReason: 'merchant_closed' },
+      data: {
+        ...touchData(now),
+        status: 'closed',
+        closedAt: now,
+        closeReason: 'merchant_closed',
+        receptionStatus: ticket.receptionStatus === 'human_active' ? 'waiting_human' : ticket.receptionStatus,
+        claimedByUserId: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+        clarifyConsecutive: 0,
+      },
     })
+    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_close', now)
+    await emitSupportTicketCsSyncInTx(tx, ticket, 'support_closed')
   })
 }
 

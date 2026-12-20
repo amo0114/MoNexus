@@ -10,6 +10,7 @@
  */
 import { SseParser, type SseFrame } from './sseParser.js'
 import type { RealtimeNotificationData } from './notificationInvalidation.js'
+import type { CsSyncScope } from '../types/notification.js'
 import type { AuthSessionContext } from '../auth/sessionContext.js'
 import {
   AUTH_REFRESH_RELEASED_EVENT,
@@ -36,6 +37,8 @@ export interface NotificationStreamEvents {
   onNotification?: (n: RealtimeNotificationData) => void
   /** PR-5：同用户其他连接已读失效提示（control event，无业务 payload）。 */
   onReadInvalidation?: () => void
+  /** add-paid-customer-service-v1：零正文客服实时同步与重鉴权控制帧。 */
+  onCsSync?: (scope: CsSyncScope) => void
   onAuthExpiring?: (context: AuthSessionContext | null, token: string | null) => void
   onDegraded?: (reason: string) => void
   onFallbackTick?: () => void
@@ -587,6 +590,15 @@ export class NotificationStream {
       this.events.onReadInvalidation?.()
       return
     }
+    if (frame.event === 'cs.sync') {
+      const scope = parseCsSyncScope(frame.data)
+      if (!scope) {
+        this.enterDegraded(0, 'invalid_cs_sync')
+        return
+      }
+      this.events.onCsSync?.(scope)
+      return
+    }
     if (frame.event === 'stream.degraded') {
       const { reason, retryAfterMs } = parseDegradedFrame(frame.data)
       this.enterDegraded(retryAfterMs, reason)
@@ -680,6 +692,20 @@ function parseRetryAfter(value: string | null): number | null {
  * (`{ v, reason, retryAfterMs }`). Falls back to `'server'` + no floor when the
  * payload is missing, not JSON, or carries a non-string reason.
  */
+function parseCsSyncScope(data: string | undefined): CsSyncScope | null {
+  if (!data) return null
+  try {
+    const parsed = JSON.parse(data) as { v?: unknown; scope?: unknown }
+    if (parsed.v !== 1) return null
+    if (parsed.scope === 'buyer' || parsed.scope === 'merchant' || parsed.scope === 'admin') {
+      return parsed.scope
+    }
+  } catch {
+    // Fall through to null.
+  }
+  return null
+}
+
 function parseDegradedFrame(data: string | undefined): { reason: string; retryAfterMs: number } {
   if (data) {
     try {

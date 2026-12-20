@@ -123,10 +123,11 @@ interface EventLog {
   calibration: number
   expiring: number
   readInvalidation: number
+  csSync: string[]
 }
 
 function makeLog(): EventLog {
-  return { states: [], notifications: [], ready: 0, degraded: [], fallback: 0, calibration: 0, expiring: 0, readInvalidation: 0 }
+  return { states: [], notifications: [], ready: 0, degraded: [], fallback: 0, calibration: 0, expiring: 0, readInvalidation: 0, csSync: [] }
 }
 
 function makeStream(log: EventLog): NotificationStream {
@@ -141,6 +142,9 @@ function makeStream(log: EventLog): NotificationStream {
     },
     onReadInvalidation: () => {
       log.readInvalidation += 1
+    },
+    onCsSync: (scope) => {
+      log.csSync.push(scope)
     },
     onDegraded: (r) => log.degraded.push(r),
     onFallbackTick: () => {
@@ -907,5 +911,31 @@ describe('NotificationStream (SPEC-NOTIFY-RT-001 / CHK-FE-004/014)', () => {
     expect(streamUncertain.getState()).toBe('auth_blocked')
     streamUncertain.stop()
     localStorage.clear()
+  })
+
+  it('routes zero-body cs.sync control frames without firing notifications and degrades on invalid scope', async () => {
+    const log = makeLog()
+    const stream = makeStream(log)
+    const transport = controlledReaderResponse()
+    vi.stubGlobal('fetch', vi.fn(async () => transport.response))
+
+    stream.start(1, 'tok-cs-sync')
+    await flushMicrotasks()
+    transport.enqueue('event: stream.ready\ndata: {"v":1,"serverTime":"2026-12-19T00:00:00.000Z","heartbeatMs":25000,"resyncRequired":true}\n\n')
+    await flushMicrotasks()
+    expect(stream.getState()).toBe('healthy')
+
+    transport.enqueue('event: cs.sync\ndata: {"v":1,"scope":"buyer"}\n\n')
+    transport.enqueue('event: cs.sync\ndata: {"v":1,"scope":"merchant"}\n\n')
+    await flushMicrotasks()
+    expect(log.csSync).toEqual(['buyer', 'merchant'])
+    expect(log.notifications).toEqual([])
+    expect(stream.getState()).toBe('healthy')
+
+    transport.enqueue('event: cs.sync\ndata: {"v":1,"scope":"bogus"}\n\n')
+    await flushMicrotasks()
+    expect(log.degraded).toContain('invalid_cs_sync')
+    expect(stream.getState()).toBe('degraded')
+    stream.stop()
   })
 })

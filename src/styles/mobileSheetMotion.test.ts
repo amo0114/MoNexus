@@ -29,10 +29,12 @@ describe('mobile sheet motion & structure guard', () => {
     expect(islandCss).toMatch(/\.drawer-enter\[data-instant-close='true'\]\[data-state='closed'\]\s*\{[\s\S]*animation:\s*none\s*!important/)
   })
 
-  it('uses vertical sheet-enter on mobile while preserving md+ slideInRight for AdminNav', () => {
-    const source = readFileSync(resolve(ROOT, 'src/components/admin/AdminNav.tsx'), 'utf8')
-    expect(source).toContain('max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards]')
-    expect(source).toContain('data-exit-mode={exitMode}')
+  it('uses vertical sheet-enter on mobile while preserving md+ slideInRight for shared PanelNav (AdminNav / MerchantNav)', () => {
+    const panelNavSource = readFileSync(resolve(ROOT, 'src/components/navigation/PanelNav.tsx'), 'utf8')
+    const adminNavSource = readFileSync(resolve(ROOT, 'src/components/admin/AdminNav.tsx'), 'utf8')
+    expect(panelNavSource).toContain('max-md:sheet-enter md:data-[state=open]:[animation:slideInRight_0.3s_cubic-bezier(0.16,1,0.3,1)_forwards]')
+    expect(panelNavSource).toContain('data-exit-mode={exitMode}')
+    expect(adminNavSource).toContain('PanelNav')
   })
 
   it('applies dvh height, safe-area padding, and instant check-in handoff on MobileNavDrawer', () => {

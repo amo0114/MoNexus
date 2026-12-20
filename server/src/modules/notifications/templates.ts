@@ -405,7 +405,48 @@ export function renderSupportNotification(
       return { title: '订单会话已申请平台介入', body: `${label}已申请平台介入，平台客服会加入会话。`, payload, deeplink: requesterLink, level: 'info', category }
     case 'support.escalated_merchant':
       return { title: '订单会话已申请平台介入', body: `${label}已申请平台介入，结案改由平台处理。`, payload, deeplink: merchantLink, level: 'warning', category }
+    case 'support.ai_replied_requester':
+      return { title: '商家 AI 客服回复了你的订单会话', body: `${label}有新的 AI 客服回复，请查看。`, payload, deeplink: requesterLink, level: 'info', category }
+    case 'support.ai_handoff_merchant':
+      return { title: '订单会话已转人工处理', body: `${label}需要商家人工介入处理。`, payload, deeplink: merchantLink, level: 'warning', category }
+    case 'support.buyer_handoff_merchant':
+      return { title: '买家在订单会话请求人工客服', body: `${label}的买家请求转人工客服接待。`, payload, deeplink: merchantLink, level: 'warning', category }
+    case 'support.claim_timeout_merchant':
+      return { title: '订单会话认领超时已释放', body: `${label}因超时未回应已重新回到待人工队列，请及时处理。`, payload, deeplink: merchantLink, level: 'warning', category }
     default:
       throw new Error(`Unknown support notification event: ${eventType}`)
+  }
+}
+
+/**
+ * Pre-sales notifications carry only the conversationNo (never message body or PII).
+ */
+export function renderPreSalesNotification(
+  eventType: string,
+  conversation: { conversationNo: string },
+): NotificationTemplate {
+  const safeNo = plainText(conversation.conversationNo, 40)
+  const label = `售前会话 ${safeNo}`
+  const payload = { conversationNo: safeNo }
+  const buyerLink = assertRelativeDeeplink(`/pre-sales/${encodeURIComponent(conversation.conversationNo)}`)
+  const merchantLink = assertRelativeDeeplink(`/merchant-support?channel=pre_sales&conversation=${encodeURIComponent(conversation.conversationNo)}`)
+  const category = 'support'
+  switch (eventType) {
+    case 'presales.created_merchant':
+      return { title: '买家发起了售前咨询', body: `${label}等待店铺回复。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'presales.buyer_replied_merchant':
+      return { title: '售前咨询有新的买家消息', body: `${label}收到新的买家提问。`, payload, deeplink: merchantLink, level: 'info', category }
+    case 'presales.merchant_replied_buyer':
+      return { title: '商家回复了你的售前咨询', body: `${label}有新的商家客服回复，请查看。`, payload, deeplink: buyerLink, level: 'info', category }
+    case 'presales.ai_replied_buyer':
+      return { title: '商家 AI 客服回复了你的售前咨询', body: `${label}有新的 AI 客服回复，请查看。`, payload, deeplink: buyerLink, level: 'info', category }
+    case 'presales.ai_handoff_merchant':
+      return { title: '售前咨询已转人工处理', body: `${label}需要商家人工接待。`, payload, deeplink: merchantLink, level: 'warning', category }
+    case 'presales.buyer_handoff_merchant':
+      return { title: '买家在售前咨询请求人工客服', body: `${label}的买家请求转人工客服接待。`, payload, deeplink: merchantLink, level: 'warning', category }
+    case 'presales.claim_timeout_merchant':
+      return { title: '售前咨询认领超时已释放', body: `${label}因超时未回应已重新回到待人工队列，请及时处理。`, payload, deeplink: merchantLink, level: 'warning', category }
+    default:
+      throw new Error(`Unknown pre-sales notification event: ${eventType}`)
   }
 }

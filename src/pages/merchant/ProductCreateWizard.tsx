@@ -794,7 +794,7 @@ export default function ProductCreateWizard({ adapter = catalogApi }: Props) {
     </div>
 
         {/* Right Column: Read-Only Buyer Preview Sandbox (REQ-P7 §4.3) */}
-        <aside className={`mt-6 lg:mt-0 lg:sticky lg:top-20 space-y-6 ${activeViewTab === 'wizard' ? 'hidden lg:block' : 'block'}`}>
+        <aside className={`mt-6 lg:mt-0 lg:sticky lg:top-[calc(var(--navbar-current-h)+1rem)] space-y-6 ${activeViewTab === 'wizard' ? 'hidden lg:block' : 'block'}`}>
           <LivePreviewSandbox product={previewData} />
         </aside>
       </div>

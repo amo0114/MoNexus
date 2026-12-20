@@ -1,14 +1,34 @@
 import type { SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
 import { conflict, HttpError, notFound } from '../../lib/httpError.js'
+import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { prisma } from '../../lib/prisma.js'
-import { discardUploads, recordAttachments, uploadImages, type ValidImage } from './attachments.js'
-import { appendEvent, assertStatus, contentHash, idempotencyReused, lockTicket, notifySupport, touchData, type Tx } from './core.js'
+import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import {
+  discardUnrecorded,
+  discardUploadsOnPreCommitError,
+  recordAttachments,
+  uploadImages,
+  type ValidImage,
+} from './attachments.js'
+import {
+  appendEvent,
+  assertStatus,
+  contentHash,
+  emitSupportTicketCsSyncInTx,
+  idempotencyReused,
+  lockTicket,
+  maybeEnqueueAfterSalesAiTaskInTx,
+  normalizeSupportAiDisclosureVersion,
+  notifySupport,
+  touchData,
+  type Tx,
+} from './core.js'
 import { merchantMemberIds, notifyMerchantSide } from './merchantMembers.js'
 import { CONVERSATION_WINDOW_MS, FIRST_RESPONSE_MS, MAX_OPEN_CONVERSATIONS } from './schema.js'
-import { discardUnrecorded, getMyTicket } from './tickets.js'
+import { getMyTicket } from './tickets.js'
 
-type CreateConversationInput = { orderId: number; category: string; body: string }
+type CreateConversationInput = { orderId: number; category: string; body: string; aiDisclosureVersion?: string }
 
 export async function findOpenConversation(userId: number, orderId: number) {
   const ticket = await prisma.supportTicket.findFirst({
@@ -43,8 +63,16 @@ async function conversationOrder(userId: number, orderId: number) {
 }
 
 export async function createConversation(userId: number, input: CreateConversationInput, images: ValidImage[], requestKey: string) {
+  const disclosureVersion = normalizeSupportAiDisclosureVersion(input.aiDisclosureVersion)
   const order = await conversationOrder(userId, input.orderId)
-  const hash = contentHash({ channel: 'merchant', ...input, images: images.map((i) => i.sha256) })
+  const hash = contentHash({
+    channel: 'merchant',
+    orderId: input.orderId,
+    category: input.category,
+    body: input.body,
+    ...(disclosureVersion ? { aiDisclosureVersion: disclosureVersion } : {}),
+    images: images.map((i) => i.sha256),
+  })
   const replayed = await prisma.supportTicket.findUnique({
     where: { requesterUserId_requestKey: { requesterUserId: userId, requestKey } },
   })
@@ -54,8 +82,9 @@ export async function createConversation(userId: number, input: CreateConversati
   }
 
   const uploads = await uploadImages(images)
+  let ticketNo: string
   try {
-    const ticketNo = await prisma.$transaction(async (tx) => {
+    ticketNo = await prisma.$transaction(async (tx) => {
       // Same per-requester lock as other tickets; the partial unique index is the backstop.
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`support-requester:${userId}`}, 0))`
       const raced = await tx.supportTicket.findUnique({
@@ -89,6 +118,8 @@ export async function createConversation(userId: number, input: CreateConversati
           subject: `订单 ${order.orderNo ?? `#${order.id}`}`,
           firstResponseDueAt: new Date(now.getTime() + FIRST_RESPONSE_MS),
           lastActivityAt: now,
+          receptionStatus: 'unclaimed',
+          buyerMessageEpoch: 1,
           requestKey,
           requestHash: hash,
           // A dispute already before the platform brings the platform in from the start.
@@ -96,20 +127,43 @@ export async function createConversation(userId: number, input: CreateConversati
         },
       })
       const message = await tx.supportTicketMessage.create({
-        data: { ticketId: ticket.id, authorUserId: userId, authorRole: 'user', kind: 'message', visibility: 'public', body: input.body },
+        data: {
+          ticketId: ticket.id,
+          authorUserId: userId,
+          authorRole: 'user',
+          senderType: 'human',
+          kind: 'message',
+          visibility: 'public',
+          body: input.body,
+          aiDisclosureVersion: disclosureVersion,
+        },
+      })
+      await tx.supportTicket.update({
+        where: { id: ticket.id },
+        data: { latestBuyerMessageId: message.id },
       })
       await recordAttachments(tx, ticket.id, message.id, uploads)
       if (orderState?.disputeEscalatedAt)
         await appendEvent(tx, ticket.id, 'order_dispute_escalated', '订单争议已在平台裁决中，平台已介入本会话')
+      await maybeEnqueueAfterSalesAiTaskInTx(tx, {
+        ticket,
+        triggerMessageId: message.id,
+        buyerMessageEpoch: 1,
+        aiDisclosureVersion: disclosureVersion,
+        hasAttachments: uploads.length > 0,
+        isFollowUp: false,
+        now,
+      })
       await notifyMerchantSide(tx, ticket, 'support.conversation_created_merchant', message.id, { everyone: true })
+      await emitSupportTicketCsSyncInTx(tx, ticket, 'support_conversation_created')
       return ticket.ticketNo
     })
-    await discardUnrecorded(uploads)
-    return getMyTicket(userId, ticketNo)
   } catch (err) {
-    await discardUploads(uploads)
+    await discardUploadsOnPreCommitError(uploads, err)
     throw err
   }
+  await discardUnrecorded(uploads)
+  return getMyTicket(userId, ticketNo)
 }
 
 /**
@@ -129,12 +183,14 @@ export async function escalateInTx(tx: Tx, ticket: SupportTicket, by: { role: 'u
     where: { id: ticket.id },
     data: { ...touchData(now), escalatedAt: now, escalatedByRole: by.role },
   })
+  await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_escalation', now)
   if (by.role !== 'user')
     await notifySupport(tx, ticket, 'support.escalated_requester', { userId: ticket.requesterUserId, role: 'user' }, event.id)
   const owner = (await merchantMemberIds(tx, ticket.merchantId!))[0]
   for (const userId of new Set([owner, ticket.assigneeUserId])) {
     if (userId && userId !== by.userId) await notifySupport(tx, ticket, 'support.escalated_merchant', { userId, role: 'merchant' }, event.id)
   }
+  await emitSupportTicketCsSyncInTx(tx, updated, 'support_escalated')
   return updated
 }
 
@@ -143,4 +199,53 @@ export async function escalateAsRequester(userId: number, ticketNo: string) {
   if (!ticket) throw notFound('工单不存在')
   await prisma.$transaction(async (tx) => escalateInTx(tx, await lockTicket(tx, ticket.id), { role: 'user', userId }))
   return getMyTicket(userId, ticketNo)
+}
+
+/**
+ * Buyer one-click handoff to human on an after-sales merchant conversation (E3).
+ * Lock order: 5 (SupportTicket FOR UPDATE) -> 8 (CustomerServiceAiTask FOR UPDATE).
+ * NEVER kicks `human_active`; NEVER alters `status`, `firstRespondedAt`,
+ * `firstResponseDueAt`, `escalatedAt`, or `platformRespondedAt`.
+ */
+export async function handoffAsRequester(userId: number, ticketNo: string) {
+  const ticket = await prisma.supportTicket.findFirst({
+    where: { ticketNo, requesterUserId: userId },
+    select: { id: true },
+  })
+  if (!ticket) throw notFound('工单不存在')
+
+  const handoffApplied = await prisma.$transaction(async (tx) => {
+    const locked = await lockTicket(tx, ticket.id)
+    if (locked.channel !== 'merchant') throw conflict('只有商家订单会话支持转人工客服')
+    if (locked.status === 'closed') throw conflict('会话已关闭，无法转人工客服')
+    const now = new Date()
+
+    await supersedeActiveTasksInTx(tx, 'after_sales', locked.id, 'superseded_by_buyer_handoff', now)
+
+    if (locked.receptionStatus === 'human_active' || locked.receptionStatus === 'waiting_human') {
+      return false
+    }
+
+    await tx.supportTicket.update({
+      where: { id: locked.id },
+      data: {
+        ...touchData(now),
+        receptionStatus: 'waiting_human',
+        claimedByUserId: null,
+        claimedAt: null,
+        claimExpiresAt: null,
+      },
+    })
+    const event = await appendEvent(tx, locked.id, 'buyer_requested_human', '买家已申请转人工客服接待')
+    await notifyMerchantSide(tx, locked, 'support.buyer_handoff_merchant', event.id, {
+      actorUserId: userId,
+      everyone: true,
+    })
+    await emitSupportTicketCsSyncInTx(tx, locked, 'support_buyer_handoff')
+    csSupportEventsTotal.inc({ event: 'buyer_handoff', outcome: 'applied' })
+    return true
+  })
+
+  const detail = await getMyTicket(userId, ticketNo)
+  return { ...detail, handoffApplied }
 }

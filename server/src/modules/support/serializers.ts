@@ -39,32 +39,56 @@ function baseTicket(ticket: TicketRow) {
     escalatedAt: ticket.escalatedAt,
     firstResponseDueAt: ticket.firstResponseDueAt,
     firstRespondedAt: ticket.firstRespondedAt,
+    receptionStatus: ticket.receptionStatus,
   }
 }
 
-/** Requester view: staff identity is never exposed, only "平台客服" or "店铺名 · 客服". */
-export function serializeRequesterTicket(ticket: TicketRow, messages: MessageRow[]) {
+/** Requester view: staff identity is never exposed, only "平台客服" or "店铺名 · 客服" / "店铺名 · AI 客服". */
+export function serializeRequesterTicket(
+  ticket: TicketRow,
+  messages: MessageRow[],
+  options?: { unreadCount?: number },
+) {
+  const merchantName = ticket.channel === 'merchant' ? ticket.merchant?.name ?? null : null
   return {
     ...baseTicket(ticket),
-    merchantName: ticket.channel === 'merchant' ? ticket.merchant?.name ?? null : null,
-    messages: messages.map((m) => ({
-      id: m.id,
-      kind: m.kind,
-      author: m.authorRole === 'admin'
+    merchantName,
+    ...(options?.unreadCount !== undefined ? { unreadCount: options.unreadCount } : {}),
+    messages: messages.map((m) => {
+      const author = m.authorRole === 'admin'
         ? 'platform'
         : m.authorRole === 'system'
           ? 'system'
-          : m.authorUserId === ticket.requesterUserId ? 'requester' : 'merchant',
-      body: m.body,
-      eventCode: m.eventCode,
-      createdAt: m.createdAt,
-      attachments: m.attachments,
-    })),
+          : m.authorUserId === ticket.requesterUserId ? 'requester' : 'merchant'
+      const authorDisplayName = author === 'merchant'
+        ? m.senderType === 'ai'
+          ? `${merchantName ?? '商家'} · AI 客服`
+          : `${merchantName ?? '商家'} · 客服`
+        : author === 'platform'
+          ? '平台客服'
+          : null
+      return {
+        id: m.id,
+        kind: m.kind,
+        author,
+        senderType: m.senderType,
+        authorDisplayName,
+        body: m.body,
+        eventCode: m.eventCode,
+        aiDisclosureVersion: m.aiDisclosureVersion,
+        knowledgeVersionId: m.knowledgeVersionId,
+        createdAt: m.createdAt,
+        attachments: m.attachments,
+      }
+    }),
   }
 }
 
-export function serializeRequesterListItem(ticket: TicketRow) {
-  return baseTicket(ticket)
+export function serializeRequesterListItem(ticket: TicketRow, unreadCount?: number) {
+  return {
+    ...baseTicket(ticket),
+    ...(unreadCount !== undefined ? { unreadCount } : {}),
+  }
 }
 
 type AdminTicketRow = TicketRow & {
@@ -73,7 +97,7 @@ type AdminTicketRow = TicketRow & {
   merchant: { id: number; name: string; status: string } | null
 }
 
-export function serializeAdminListItem(ticket: AdminTicketRow, now = new Date()) {
+export function serializeAdminListItem(ticket: AdminTicketRow, now = new Date(), unreadCount?: number) {
   return {
     ...baseTicket(ticket),
     id: ticket.id,
@@ -86,6 +110,7 @@ export function serializeAdminListItem(ticket: AdminTicketRow, now = new Date())
     platformRespondedAt: ticket.platformRespondedAt,
     overdue: isOverdue(ticket, now),
     version: ticket.version,
+    ...(unreadCount !== undefined ? { unreadCount } : {}),
   }
 }
 
@@ -93,18 +118,23 @@ export function serializeAdminTicket(
   ticket: AdminTicketRow,
   messages: MessageRow[],
   order: { id: number; orderNo: string | null; status: string; productNameSnapshot: string | null } | null,
+  unreadCount?: number,
 ) {
   return {
-    ...serializeAdminListItem(ticket),
+    ...serializeAdminListItem(ticket, new Date(), unreadCount),
     order,
     messages: messages.map((m) => ({
       id: m.id,
       kind: m.kind,
       visibility: m.visibility,
       authorRole: m.authorRole,
+      senderType: m.senderType,
       author: m.author,
       body: m.body,
       eventCode: m.eventCode,
+      aiDisclosureVersion: m.aiDisclosureVersion,
+      knowledgeVersionId: m.knowledgeVersionId,
+      citedKnowledgeItemIds: m.citedKnowledgeItemIds,
       createdAt: m.createdAt,
       attachments: m.attachments,
     })),

@@ -2,6 +2,7 @@ import type { NextFunction, Request, Response } from 'express'
 import { sendAttachment, validateImages } from './attachments.js'
 import * as admin from './adminTickets.js'
 import { requestKey, ticketNo } from './controller.js'
+import * as readState from './readState.js'
 
 type Handler = (req: Request, res: Response) => Promise<unknown>
 const handle = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
@@ -21,7 +22,12 @@ export const assignees = handle(async (_req, res) => {
 })
 
 export const detail = handle(async (req, res) => {
-  res.json(await admin.getTicket(ticketNo(req)))
+  const afterMessageId = (req.query as { afterMessageId?: number }).afterMessageId
+  res.json(await admin.getTicket(ticketNo(req), undefined, { afterMessageId, adminId: req.user!.userId }))
+})
+
+export const markRead = handle(async (req, res) => {
+  res.json(await readState.markAdminTicketRead(req.user!.userId, ticketNo(req), req.body.lastReadMessageId))
 })
 
 export const reply = handle(async (req, res) => {

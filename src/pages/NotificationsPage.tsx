@@ -18,7 +18,7 @@ import { appendUniqueNotifications, mergeNotificationFirstPage } from '../utils/
 import { groupNotificationsByOrder, markGroupRead, type NotificationGroup } from '../utils/notificationGroups'
 import NotificationCard from '../components/NotificationCard'
 
-type FilterTab = 'all' | 'order' | 'system'
+type FilterTab = 'all' | 'order' | 'support' | 'system'
 
 export default function NotificationsPage() {
   const navigate = useNavigate()
@@ -206,6 +206,7 @@ export default function NotificationsPage() {
   const tabs: { id: FilterTab; label: string }[] = [
     { id: 'all', label: '全部' },
     { id: 'order', label: '订单' },
+    { id: 'support', label: '客服与工单' },
     { id: 'system', label: '系统' },
   ]
 

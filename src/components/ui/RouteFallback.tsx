@@ -221,16 +221,8 @@ function ListShape() {
 
 function WorkspaceShape({ isAdmin }: { isAdmin: boolean }) {
   return (
-    <div className={isAdmin ? 'flex flex-col xl:flex-row gap-6' : 'flex flex-col lg:flex-row gap-5 lg:gap-6'}>
-      {isAdmin ? (
-        <Skeleton className="xl:hidden h-11 w-full rounded-xl" />
-      ) : (
-        <div className="lg:hidden flex gap-2 overflow-hidden">
-          {Array.from({ length: 5 }).map((_, i) => (
-            <Skeleton key={i} className="h-10 w-24 rounded-lg shrink-0" />
-          ))}
-        </div>
-      )}
+    <div className={isAdmin ? 'flex flex-col xl:flex-row gap-3 xl:gap-6' : 'flex flex-col lg:flex-row gap-4 lg:gap-6'}>
+      <Skeleton className={isAdmin ? 'xl:hidden h-11 w-full rounded-xl' : 'lg:hidden h-11 w-full rounded-xl'} />
       <div
         className={isAdmin ? 'hidden xl:block w-56 shrink-0 space-y-2' : 'hidden lg:block w-56 xl:w-60 shrink-0 space-y-2'}
         data-testid="route-fallback-nav"

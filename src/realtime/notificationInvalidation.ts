@@ -5,13 +5,24 @@
  * coalescing with in-flight dirty rerun, the spec 7.3 event matrix, and live
  * Toast rules (live + visible + first exact ID; instant/unknown silent).
  */
-export type InvalidationTopic = 'notifications' | 'buyer.orders' | 'merchant.orders' | 'merchant.stats' | 'all.visible'
+export type InvalidationTopic =
+  | 'notifications'
+  | 'buyer.orders'
+  | 'merchant.orders'
+  | 'merchant.stats'
+  | 'cs.buyer'
+  | 'cs.merchant'
+  | 'cs.admin'
+  | 'all.visible'
 
 export const INVALIDATION_TOPICS: readonly InvalidationTopic[] = [
   'notifications',
   'buyer.orders',
   'merchant.orders',
   'merchant.stats',
+  'cs.buyer',
+  'cs.merchant',
+  'cs.admin',
   'all.visible',
 ]
 
