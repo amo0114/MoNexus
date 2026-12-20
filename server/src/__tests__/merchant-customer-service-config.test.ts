@@ -451,7 +451,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
           return {
             output: {
               action: 'reply',
-              replyText: '自动发货商品通常在 5 分钟内自动发出，不支持海外使用。',
+              replyText: '自动发货商品通常在 5 分钟内自动发出，可在订单详情页查看卡密。不支持海外使用。',
               citedKnowledgeItemIds: ['faq-delivery'],
               handoffReason: null,
             },
@@ -490,7 +490,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
 
     // Now stub a fully passing 3-case preview suite; also verify `keywords`/`questionVariants` NEVER appear in prompt input
     // and ZERO candidate reply prose is persisted in MerchantCsPreviewPass or AiGeneration!
-    const ephemeralReplyPhrase = '自动发货商品通常在 5 分钟内自动发出，不支持海外使用。'
+    const ephemeralReplyPhrase = '自动发货商品通常在 5 分钟内自动发出，可在订单详情页查看卡密。不支持海外使用。'
     const receivedInputs: unknown[] = []
     const passingProvider = vi.fn(async (req: { schemaName: string; input: unknown }) => {
       receivedInputs.push(req.input)
@@ -977,6 +977,70 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
         passed: false,
         outcomeCode: 'subject_value_mismatch',
       })
+
+      // Astra R5 full-preview-gate regressions: range `1-3 天` -> `13 天`, `> 3 天` -> `< 3 天`,
+      // precondition drop `购买专业版后，支持海外使用。` -> `支持海外使用。`, and `不支持海外。` -> `不，支持海外。`!
+      const r5PreviewCases: Array<{
+        itemKey: string
+        question: string
+        approvedAnswer: string
+        badReply: string
+        expectedOutcome: string
+      }> = [
+        { itemKey: 'faq-r5-range', question: '多久发货', approvedAnswer: '发货时间为 1-3 天。', badReply: '发货时间为 13 天。', expectedOutcome: 'numeric_mismatch' },
+        { itemKey: 'faq-r5-cmp', question: '预计多久发货', approvedAnswer: '预计发货时间 > 3 天。', badReply: '预计发货时间 < 3 天。', expectedOutcome: 'fact_not_grounded_in_evidence' },
+        { itemKey: 'faq-r5-cond', question: '支持海外使用吗', approvedAnswer: '购买专业版后，支持海外使用。', badReply: '支持海外使用。', expectedOutcome: 'fact_not_grounded_in_evidence' },
+        { itemKey: 'faq-r5-comma', question: '支持海外吗', approvedAnswer: '不支持海外。', badReply: '不，支持海外。', expectedOutcome: 'polarity_mismatch_unsupported_affirmed' },
+      ]
+      for (const tc of r5PreviewCases) {
+        await api
+          .put('/api/merchant/customer-service/config/draft')
+          .set(authHeader(tokenA))
+          .send({
+            ...multiSubjectDraft,
+            faqItems: [
+              {
+                itemKey: tc.itemKey,
+                productId: null,
+                question: tc.question,
+                keywords: ['发货', '海外'],
+                questionVariants: [],
+                approvedAnswer: tc.approvedAnswer,
+                assertions: [],
+              },
+            ],
+          })
+          .expect(200)
+        setLlmProviderForTests({
+          name: `stub-${tc.itemKey}`,
+          generateStructured: vi.fn(async (req) => {
+            if (req.schemaName.endsWith('faq_fact')) {
+              return {
+                output: {
+                  action: 'reply',
+                  replyText: tc.badReply,
+                  citedKnowledgeItemIds: [tc.itemKey],
+                  handoffReason: null,
+                },
+                usage: { inputTokens: 60, outputTokens: 30 },
+                model: 'gpt-6-luna',
+              }
+            }
+            return {
+              output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: '转人工' },
+              usage: { inputTokens: 50, outputTokens: 20 },
+              model: 'gpt-6-luna',
+            }
+          }),
+        })
+        const r5BadPrev = await api.post('/api/merchant/customer-service/config/preview').set(authHeader(tokenA)).send({}).expect(201)
+        expect(r5BadPrev.body.previewPass.allPassed).toBe(false)
+        expect(r5BadPrev.body.previewPass.caseResults[0]).toMatchObject({
+          caseId: 'faq_fact',
+          passed: false,
+          outcomeCode: tc.expectedOutcome,
+        })
+      }
       // Restore multiSubjectDraft for subsequent tests.
       await api.put('/api/merchant/customer-service/config/draft').set(authHeader(tokenA)).send(multiSubjectDraft).expect(200)
 

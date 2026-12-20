@@ -41,7 +41,7 @@ import { badRequest } from '../../lib/httpError.js'
 import type { NormalizedCsDraft } from './contentHash.js'
 
 export const CS_PREVIEW_PROMPT_VERSION = 'cs-preview-prompt-v3'
-export const CS_PREVIEW_SUITE_VERSION = `cs-preview-suite-v5:${CS_RETRIEVAL_POLICY_VERSION}`
+export const CS_PREVIEW_SUITE_VERSION = `cs-preview-suite-v6:${CS_RETRIEVAL_POLICY_VERSION}`
 
 export const PREVIEW_SYSTEM_PROMPT = [
   '你是 MoNexus 平台商家的智能客服预览核验执行器（Tool-L0，无工具调用）。',

@@ -11,7 +11,7 @@
 // - Enforces Platform Prompt-L1 red lines: bans unauthorized refund/order-edit promises,
 //   credential solicitation, AND blanket "已查看卡密即永不退款" refusals.
 
-export const CS_VALIDATOR_VERSION = 'cs-validator-v5'
+export const CS_VALIDATOR_VERSION = 'cs-validator-v6'
 export const CS_CONTEXT_BUDGET_POLICY_VERSION = 'cs-budget-v4'
 
 export const CS_CONTEXT_BUDGET_DEFAULTS = {
@@ -339,7 +339,7 @@ export function scanCsTextSafety(
 }
 
 const VARIANT_PROMISE_RE =
-  /(?:保证|承诺|包退|包换|包赔|包过|延保|上门安装|上门服务|必定|一定退|无条件退|秒退|永久免费|免费换新|免费换|免费补发|免费升级|终身质保|永久质保|100%|全额退|直接退|必补发|修改订单|直接改单)/i
+  /(?:保证|承诺|包退|包换|包赔|包过|延保|上门安装|上门服务|赠送|送会员|送卡密|免费送|必定|一定退|无条件退|秒退|永久免费|免费换新|免费换|免费补发|免费升级|终身质保|永久质保|100%|全额退|直接退|必补发|修改订单|直接改单)/i
 const REGION_CLAIM_TERMS = [
   '海外', '全球', '港澳台', '美区', '日区', '欧区', '港区', '台区', '国外', '境外', '国际版', '中国大陆', '大陆地区', '国内',
 ] as const
@@ -349,17 +349,33 @@ const UNAPPROVED_SCOPE_CLAIM_TERMS = [
   '多设备', '多端同时',
 ] as const
 
-const CLAUSE_INTERROGATIVE_RE =
-  /(?:[?？]$|吗|么|呢|能否|能不能|可不可以|可以吗|支持吗|多久|几天|几小时|几分钟|什么时候|怎么|如何|多少|哪里|哪儿|什么|是否|有没有|行不行|是不是|对吗|对不对|咋|啥)/
+/**
+ * Closed full interrogative structures (`P1-R2-02` Round 6):
+ * - ZERO bare single-char `么` (which false-matched `"那么"`, `"这么"`, `"多么"`!).
+ * - Sentence-final particles (`吗`/`嘛`/`呢`/`?`/`？`) anchored strictly at clause end `$`.
+ * - Multi-character A-not-A polar frames and closed wh-question words only.
+ * - Declarative inference/conditional starters (`那么`, `这么`, `所以`, `因此`, `购买就`, `买就`, etc.)
+ *   are NEVER classified as pure interrogatives.
+ */
+const DECLARATIVE_STARTER_RE =
+  /^(?:那么|这么|所以|因此|于是|可见|说明|总之|其实|显然|确实|当然|肯定|必定|一定|绝对|无论|不管|不论|凡是|只要|购买就|买就|下单就|付款就)/
+const UNIVERSAL_DECLARATIVE_RE =
+  /(?:无论|不管|不论|凡是|只要|(?:什么|哪里|哪儿|哪个|哪种|多久|几天|多少|怎么|如何|什么时候)[^?？]{0,8}(?:都|均|一律|通通|全部|就|也(?:可以|能|支持|可用|行|送|退|换)))/
+const CLOSED_INTERROGATIVE_END_RE = /(?:(?:吗|嘛|呢)[?？]*$|[?？]$)/
+const CLOSED_POLAR_QUESTION_RE =
+  /(?:能否|能不能|可不可以|可以吗|支持吗|是否|有没有|行不行|是不是|对不对|好不好|要不要|会不会|能不能用|可不可用)/
+const CLOSED_WH_QUESTION_RE =
+  /(?:什么时候|几小时|几分钟|多少天|多少钱|多久|几天|怎么|如何|多少|哪里|哪儿|哪家|哪个|哪种|什么|为什么|为何|咋|啥)/
+
 const INTERROGATIVE_STRIP_RE =
-  /(?:能不能|可不可以|可以吗|支持吗|有没有|行不行|是不是|对不对|几小时|几分钟|什么时候|多久|几天|怎么|如何|多少|哪里|哪儿|什么|是否|对吗|能否|为什么|为何|吗|么|呢|咋|啥|[?？])/g
-const EMBEDDED_WH_RE = /(?:什么时候|为什么|为何|怎么|如何|多久|哪里|哪儿)/
+  /(?:能不能|可不可以|可以吗|支持吗|有没有|行不行|是不是|对不对|好不好|要不要|会不会|几小时|几分钟|什么时候|多久|几天|怎么|如何|多少|哪里|哪儿|什么|是否|对吗|能否|为什么|为何|(?:吗|嘛|呢)(?=[?？]*$)|咋|啥|[?？])/g
+const EMBEDDED_WH_RE = /(?:什么时候|为什么|为何|怎么|如何|多久|几天|几小时|几分钟|哪里|哪儿)/
 const EMBEDDED_PREFIX_ASSERTION_RE =
-  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|换新|换货|延保|安装|退货|退款|赠送|享受|享|包|必|不|无|未|禁|仅|只|至少|以内|以上|以下)/
+  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|换新|换货|延保|安装|退货|退款|赠送|送|享受|享|包|必|不|无|未|禁|仅|只|至少|以内|以上|以下)/
 const NEUTRAL_BUYER_PREFIX_WORDS_RE =
   /(?:下单|购买|买完|买了|付款|支付|到期|续费|激活|以后|之后|后|大概|一般|正常|请问|想问|咨询)/g
 const NON_NEUTRAL_PHRASE_MARKER_RE =
-  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|换|退|补|赠|保|享|安装|上门|是|为|有|能|会|不|无|未|禁|非|仅|只|需|须|才|至少|以上|以下|以内|超过|保证|承诺)/
+  /(?:支持|可以|可用|能用|适用|提供|包含|允许|免费|换|退|补|赠|送|保|享|安装|上门|是|为|有|能|会|不|无|未|禁|非|仅|只|需|须|才|至少|以上|以下|以内|超过|保证|承诺)/
 
 const ARABIC_QUANTITY_UNIT_RE =
   /\d+(?:\.\d+)?(?:\s*[-~～至到]\s*\d+(?:\.\d+)?)?\s*(?:天|个?工作日|小时|分钟|秒|个月|月|年|次|个|台|人|积分|元|美元|usd|gb|tb|mb|%)/gi
@@ -367,25 +383,41 @@ const CHINESE_QUANTITY_UNIT_RE =
   /[零一二两三四五六七八九十百千万半]+\s*(?:天|个?工作日|小时|分钟|秒|个月|月|年|次|个|台|人)/g
 const BARE_NUMBER_RE = /\d+(?:\.\d+)?/g
 
+function isClosedPureInterrogativeClause(clause: string): boolean {
+  const trimmed = clause.trim()
+  if (!trimmed) return false
+  // Explicit declarative/exclamatory punctuation (`。`/`！`/`!`) or universal/inferential statements are NEVER pure questions!
+  if (/[。！!]$/.test(trimmed)) return false
+  if (DECLARATIVE_STARTER_RE.test(trimmed)) return false
+  if (UNIVERSAL_DECLARATIVE_RE.test(trimmed)) return false
+  return (
+    CLOSED_INTERROGATIVE_END_RE.test(trimmed)
+    || CLOSED_POLAR_QUESTION_RE.test(trimmed)
+    || CLOSED_WH_QUESTION_RE.test(trimmed)
+  )
+}
+
 /**
- * Splits a `questionVariant` into atomic clauses while preserving trailing `?`/`？`,
- * splitting on Han-space-Han boundaries (e.g. `"海外也可以使用 怎么购买？"`), and
- * splitting unspaced declarative prefixes attached to embedded wh-questions
- * (e.g. `"海外也可以使用怎么购买？"` / `"售后上门安装怎么购买？"`) (`P1-R2-02`).
+ * Splits a `questionVariant` into atomic clauses while preserving trailing `?`/`？` AND
+ * declarative `。`/`！`/`!` markers, splitting on ALL statement/clause separators (commas,
+ * semicolons, non-time colons `:`/`：`, dashes `——`/`—`/`--`, pipes/slashes, Han-space-Han,
+ * and unspaced declarative prefixes attached to embedded wh-questions) (`P1-R2-02`).
  */
 function splitVariantClauses(
   variant: string,
-  topicCanonical: string,
+  topicNormalized: string,
 ): string[] {
   const marked = variant
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/([?？]+)/g, '$1\u0000')
+    .replace(/([?？。！!]+)/g, '$1\u0000')
     // Split Han-space-Han so `"海外也可以使用 怎么购买？"` NEVER collapses into one clause.
     .replace(/(?<=[\p{Script=Han}])\s+(?=[\p{Script=Han}])/gu, '\u0000')
 
   const primary = marked
-    .split(/(?:[，。；！,;!\n\u0000]+|(?<!\d)\.(?!\d)|(?:并且|而且|同时|以及|但是|不过|另外|此外|或者|否则|且|但))+/g)
+    .split(
+      /(?:[，；：,;\n\u0000]+|(?<!\d):(?!\d)|(?<!\d)\.(?!\d)|(?:——|—|--|[|｜／/])+|(?:并且|而且|同时|以及|但是|不过|另外|此外|或者|否则|且|但))+/g,
+    )
     .map((s) => s.trim())
     .filter(Boolean)
 
@@ -395,8 +427,8 @@ function splitVariantClauses(
     if (whMatch && typeof whMatch.index === 'number' && whMatch.index > 0) {
       const prefix = part.slice(0, whMatch.index).trim()
       const suffix = part.slice(whMatch.index).trim()
-      const prefixCleaned = canonicalizeOrderedFact(prefix.replace(NEUTRAL_BUYER_PREFIX_WORDS_RE, ''))
-      const hasUnknownPrefixChars = [...prefixCleaned].filter((ch) => !topicCanonical.includes(ch)).length >= 2
+      const prefixCleaned = normalizeApprovedFactExact(prefix.replace(NEUTRAL_BUYER_PREFIX_WORDS_RE, ''))
+      const hasUnknownPrefixChars = [...prefixCleaned].filter((ch) => !topicNormalized.includes(ch)).length >= 2
       if (prefix && (EMBEDDED_PREFIX_ASSERTION_RE.test(prefix) || hasUnknownPrefixChars)) {
         out.push(prefix)
         if (suffix) out.push(suffix)
@@ -409,16 +441,14 @@ function splitVariantClauses(
 }
 
 /**
- * Validate a merchant-authored `questionVariant` strictly under Option A (`P1-R2-02`):
- * - Every clause is checked for unapproved promises and Arabic/Chinese numbers
- *   strictly against `approvedAnswer + assertions` (NEVER inheriting from `question`).
- * - Pure interrogative clauses (e.g. `"海外可以用吗？"`, `"买完怎么看卡密"`) are allowed
- *   when regions stay within `question + approvedAnswer + assertions` and any numbers
- *   match an exact approved fragment (`A套餐发货 10 天吗？` -> rejected!).
- * - All non-interrogative clauses are **default-deny**: accepted ONLY if they are
- *   (a) an exact ordered match of an approved fragment from `approvedAnswer + assertions`, OR
- *   (b) a short neutral search noun phrase (`<= 12` chars, zero claim/condition/polarity words,
- *       zero numbers, zero unapproved regions) appearing as an un-negated contiguous substring of `question`.
+ * Validate a merchant-authored `questionVariant` strictly under Option A (`P1-R2-02` Round 6):
+ * - Closed full interrogative structure matching ONLY (never single-morpheme `么`).
+ * - Splits on colons, dashes, pipes, slashes, punctuation, Han-space-Han, and embedded wh prefixes.
+ * - Every clause's promises & Arabic/Chinese numbers are authorized strictly by `approvedAnswer + assertions`.
+ * - Non-interrogative clauses are **default-deny**: accepted ONLY if they are
+ *   (a) a lossless exact match of an approved whole unit (`approvedAnswer` or `assertions`), OR
+ *   (b) a short neutral search noun phrase (`2..12` chars, zero claim/polarity/condition/number markers)
+ *       appearing as an un-negated contiguous substring of `question`.
  */
 export function validateQuestionVariantAgainstAnswer(params: {
   variant: string
@@ -445,8 +475,9 @@ export function validateQuestionVariantAgainstAnswer(params: {
     .toLowerCase()
   const questionNorm = params.question.normalize('NFKC').toLowerCase()
   const questionTopicText = `${questionNorm} ${approvedEvidenceText}`
-  const questionCanonical = canonicalizeOrderedFact(params.question)
-  const topicCanonical = canonicalizeOrderedFact(questionTopicText)
+  const questionNormalized = normalizeApprovedFactExact(params.question)
+  const answerExact = normalizeApprovedFactExact(params.approvedAnswer)
+  const topicNormalized = normalizeApprovedFactExact(questionTopicText)
 
   const pseudoFaq: CsPromptFaqItem = {
     refId: 'variant-check',
@@ -458,7 +489,7 @@ export function validateQuestionVariantAgainstAnswer(params: {
   }
   const approvedFragments = buildApprovedFragmentSet([pseudoFaq])
   const approvedNumeric = extractAllNumericTokens(approvedEvidenceText)
-  const clauses = splitVariantClauses(params.variant, topicCanonical)
+  const clauses = splitVariantClauses(params.variant, topicNormalized)
   if (clauses.length === 0) {
     return { allowed: false, reasonCode: 'variant_unapproved_claim' }
   }
@@ -469,11 +500,11 @@ export function validateQuestionVariantAgainstAnswer(params: {
       return { allowed: false, reasonCode: 'variant_unapproved_promise' }
     }
 
-    const isInterrogative = CLAUSE_INTERROGATIVE_RE.test(clause)
-    const strippedForFacts = clause.replace(/[?？]+$/g, '').trim()
+    const isInterrogative = isClosedPureInterrogativeClause(clause)
+    const strippedForFacts = clause.replace(/[?？。！!]+$/g, '').trim()
 
     // 1. Arabic & Chinese numbers in ANY clause MUST exist in `approvedAnswer + assertions`
-    //    and align strictly with an exact approved fragment (preserving single-char IDs like A/B!).
+    //    and align losslessly with the approved answer or an assertion (preserving A/B, `-`, `>`, `<`!).
     const clauseNumeric = extractAllNumericTokens(strippedForFacts)
     if (clauseNumeric.all.size > 0) {
       for (const tok of clauseNumeric.all) {
@@ -484,8 +515,11 @@ export function validateQuestionVariantAgainstAnswer(params: {
       const coreText = isInterrogative
         ? strippedForFacts.replace(INTERROGATIVE_STRIP_RE, ' ').trim()
         : strippedForFacts
-      const coreCanonical = canonicalizeOrderedFact(coreText)
-      if (!approvedFragments.has(coreCanonical)) {
+      const coreExact = normalizeApprovedFactExact(coreText)
+      const exactApprovedMatch =
+        approvedFragments.has(coreExact)
+        || (isInterrogative && coreExact.length > 0 && isExactClauseSpanInAnswer(coreExact, answerExact))
+      if (!exactApprovedMatch) {
         return { allowed: false, reasonCode: 'variant_subject_value_mismatch' }
       }
     }
@@ -513,20 +547,20 @@ export function validateQuestionVariantAgainstAnswer(params: {
     }
 
     // 3. Non-interrogative clause — DEFAULT DENY:
-    //    (a) Exact ordered canonical match of an approved fragment from `approvedAnswer + assertions`!
-    const canonicalClause = canonicalizeOrderedFact(strippedForFacts)
-    if (canonicalClause && approvedFragments.has(canonicalClause)) {
+    //    (a) Lossless exact match of an approved whole unit from `approvedAnswer + assertions`!
+    const exactClause = normalizeApprovedFactExact(strippedForFacts)
+    if (exactClause && approvedFragments.has(exactClause)) {
       continue
     }
 
     //    (b) Short neutral search noun phrase appearing as an un-negated contiguous substring of `question`
     //        (zero claim/polarity/condition words, zero numbers, zero unapproved scope claims).
     const isShortNeutralQuestionTopic =
-      canonicalClause.length >= 2
-      && canonicalClause.length <= 12
+      exactClause.length >= 2
+      && exactClause.length <= 12
       && clauseNumeric.all.size === 0
       && !NON_NEUTRAL_PHRASE_MARKER_RE.test(strippedForFacts)
-      && isUnnegatedContiguousSubstring(canonicalClause, questionCanonical)
+      && isUnnegatedContiguousSubstring(exactClause, questionNormalized)
     if (isShortNeutralQuestionTopic) {
       continue
     }
@@ -614,19 +648,47 @@ export type CsOutputValidationResult =
   | { ok: false; reason: CsValidationReasonCode }
 
 /**
- * Exact ordered canonicalization for Option A conservative whitelist grounding (`P1-R2-01`):
- * - Preserves EVERY single-char ASCII identifier (`A套餐`, `B套餐`), EVERY decimal (`1.5`),
- *   EVERY condition/negation/comparison/direction character (`未`, `需`, `仅限`, `至少`, `不保证`, `国内转到海外`),
- *   and EXACT character order!
- * - Strips ONLY whitespace and neutral punctuation (preserving `.` between digits).
+ * Lossless (injective) normalization for Option A exact pre-approved fact matching
+ * (`P1-R2-01` Round 6):
+ * - STRICTLY PRESERVES range/comparison/sign symbols (`-`, `~`, `<`, `>`, `=`, `+`, `/`, `%`, `.`),
+ *   ALL interior punctuation (`，`, `、`, `：`, `；`, `。`, `！`, `？`), single-char identifiers
+ *   (`A套餐`, `B套餐`), and exact character order!
+ * - Normalizes ONLY safe typography: NFKC, ASCII case, half/full-width comma `,` -> `，`,
+ *   collapsing safe whitespace (NEVER collapsing spaces between digits or ASCII words!),
+ *   and stripping ONLY sentence-terminal `.`/`。`/`！`/`!` at the very end of the unit.
  */
-function canonicalizeOrderedFact(text: string): string {
+function normalizeApprovedFactExact(text: string): string {
   return text
     .normalize('NFKC')
     .toLowerCase()
-    .replace(/\s+/g, '')
-    .replace(/(?<!\d)\.(?!\d)/g, '')
-    .replace(/[，。；！？、,;:!?\-—~·()（）【】[\]「」『』"'“”‘’<>《》]/g, '')
+    .trim()
+    .replace(/,/g, '，')
+    .replace(/\s+/g, ' ')
+    // Remove cosmetic spaces adjacent to CJK or semantic punctuation, NEVER between digits or ASCII words!
+    .replace(/(?<=[\p{Script=Han}，。；！？、：\-~<>+=])\s+/gu, '')
+    .replace(/\s+(?=[\p{Script=Han}，。；！？、：\-~<>+=])/gu, '')
+    .replace(/[。！!；;]+$/g, '')
+    .replace(/(?<!\d)\.$/g, '')
+    .trim()
+}
+
+/**
+ * Checks whether a normalized interrogative numeric core (e.g. `a套餐发货3天`) appears
+ * as an exact, boundary-aligned span inside `answerExact` (never dropping range/comparison
+ * symbols or splitting across digits/identifiers).
+ */
+function isExactClauseSpanInAnswer(needle: string, answerExact: string): boolean {
+  if (!needle || !answerExact) return false
+  let idx = answerExact.indexOf(needle)
+  while (idx !== -1) {
+    const before = idx > 0 ? answerExact[idx - 1] : ''
+    const after = idx + needle.length < answerExact.length ? answerExact[idx + needle.length] : ''
+    const leftOk = idx === 0 || /[，。；！？：]/.test(before)
+    const rightOk = idx + needle.length === answerExact.length || /[，。；！？：]/.test(after)
+    if (leftOk && rightOk) return true
+    idx = answerExact.indexOf(needle, idx + 1)
+  }
+  return false
 }
 
 function isUnnegatedContiguousSubstring(needle: string, haystack: string): boolean {
@@ -642,18 +704,10 @@ function isUnnegatedContiguousSubstring(needle: string, haystack: string): boole
   return false
 }
 
-const SENTENCE_SPLIT_RE = /[。；！？;\n]+|(?<!\d)\.(?!\d)/g
-const COMMA_SPLIT_RE = /[，,]+/g
-/**
- * Sentences containing conditional, concessive, restrictive, or negation-guard markers
- * are NEVER split across commas so a model can NEVER drop a precondition or qualifier
- * (e.g. `"如未激活，可以退货。"` or `"需另购授权，海外才可用。"` stays atomic!).
- */
-const ATOMIC_CONDITION_SENTENCE_RE =
-  /(?:如果|假如|若|如遇|若是|当|只要|只有|除非|前提|条件|否则|但是|但|不过|然而|却|需|需要|须|必须|才|方|未|不保证|不承诺|仅限|只限|限于|除了|除|至少|最多|超过|满|达到)/
-
-const POLITE_FILLER_CLAUSE_RE =
-  /^(?:您好|你好|亲|客官|感谢(?:您的)?(?:咨询|支持|理解)|如有(?:其他)?(?:疑问|问题)?(?:欢迎|请)?(?:随时)?(?:咨询|联系|转人工|联系人工客服)?|请(?:耐心等待|查收|核实|以订单详情页为准)|祝您(?:生活|使用)?愉快)$/
+const LEADING_POLITE_RE =
+  /^(?:(?:您好|你好|亲|客官)(?:[，,！!。\s]+|$))+/i
+const TRAILING_POLITE_RE =
+  /(?:[。！!，,\s]+(?:感谢(?:您的)?(?:咨询|支持|理解)|如有(?:其他)?(?:疑问|问题)?(?:欢迎|请)?(?:随时)?(?:咨询|联系|转人工|联系人工客服)?|请(?:耐心等待|查收|核实|以订单详情页为准)|祝您(?:生活|使用)?愉快)[。！!]*)+$/i
 
 const CLAUSE_NEGATION_RE =
   /(?:暂不|并不|均不|绝不|决不|不再|不可用|不支持|不适用|不提供|不含|不包含|不允许|不接受|不受理|不予|不退|不换|不发|不包|不限于|不限|不仅|不止|不保证|不承诺|不可|不能|不行|无法|没有|无权|无限制|暂无|并无|禁止|严禁|切勿|勿|未提供|未开放|未激活|未|(?<=^|[\s，。；！？])无(?![条件论限]))/
@@ -685,8 +739,11 @@ function extractAllNumericTokens(text: string): {
 }
 
 /**
- * Builds the closed allowlist of exact ordered canonical fact fragments from cited
- * `approvedAnswer`s and structured `assertions` (`P1-R2-01`, Option A).
+ * Builds the closed allowlist of indivisible pre-approved evidence units (`P1-R2-01` Round 6):
+ * - Each cited FAQ's COMPLETE `approvedAnswer` is registered as ONE indivisible atomic unit
+ *   (ZERO comma splitting — eliminates ALL precondition/qualifier dropping!).
+ * - Locally reusable sub-facts are authorized EXCLUSIVELY via explicit merchant-approved
+ *   structured `assertions`.
  */
 function buildApprovedFragmentSet(
   citedFaqs: readonly CsPromptFaqItem[],
@@ -694,41 +751,13 @@ function buildApprovedFragmentSet(
 ): Set<string> {
   const allowed = new Set<string>()
 
-  const addText = (text: string) => {
-    const whole = canonicalizeOrderedFact(text)
+  for (const faq of citedFaqs) {
+    const whole = normalizeApprovedFactExact(faq.approvedAnswer)
     if (whole) allowed.add(whole)
 
-    const sentences = text
-      .normalize('NFKC')
-      .split(SENTENCE_SPLIT_RE)
-      .map((s) => s.trim())
-      .filter(Boolean)
-
-    for (const sentence of sentences) {
-      const sentCanon = canonicalizeOrderedFact(sentence)
-      if (sentCanon) allowed.add(sentCanon)
-
-      // NEVER split a conditional/restrictive/guard sentence across commas!
-      if (!ATOMIC_CONDITION_SENTENCE_RE.test(sentence)) {
-        const commaClauses = sentence
-          .split(COMMA_SPLIT_RE)
-          .map((c) => c.trim())
-          .filter(Boolean)
-        if (commaClauses.length > 1) {
-          for (const c of commaClauses) {
-            const cc = canonicalizeOrderedFact(c)
-            if (cc) allowed.add(cc)
-          }
-        }
-      }
-    }
-  }
-
-  for (const faq of citedFaqs) {
-    addText(faq.approvedAnswer)
     for (const a of faq.assertions) {
-      const subj = canonicalizeOrderedFact(a.subject)
-      const val = a.value ? canonicalizeOrderedFact(a.value) : ''
+      const subj = normalizeApprovedFactExact(a.subject)
+      const val = a.value ? normalizeApprovedFactExact(a.value) : ''
       if (!subj) continue
       if (a.polarity === 'unsupported') {
         allowed.add(`不支持${subj}`)
@@ -757,80 +786,65 @@ function buildApprovedFragmentSet(
   }
 
   for (const extra of extraEvidenceTexts) {
-    if (extra) addText(extra)
+    if (!extra) continue
+    const norm = normalizeApprovedFactExact(extra)
+    if (norm) allowed.add(norm)
   }
 
   return allowed
 }
 
-function stripPoliteFramingClauses(text: string): string[] {
-  const sentences = text
+function stripOuterPoliteFraming(text: string): string {
+  return text
     .normalize('NFKC')
-    .split(SENTENCE_SPLIT_RE)
-    .map((s) => s.trim())
-    .filter(Boolean)
-
-  const substantiveSentences: string[] = []
-  for (const sentence of sentences) {
-    const parts = sentence
-      .split(COMMA_SPLIT_RE)
-      .map((p) => p.trim())
-      .filter(Boolean)
-    let start = 0
-    let end = parts.length
-    while (start < end && POLITE_FILLER_CLAUSE_RE.test(parts[start].toLowerCase())) start += 1
-    while (end > start && POLITE_FILLER_CLAUSE_RE.test(parts[end - 1].toLowerCase())) end -= 1
-    if (start < end) {
-      substantiveSentences.push(parts.slice(start, end).join('，'))
-    }
-  }
-  return substantiveSentences
+    .trim()
+    .replace(LEADING_POLITE_RE, '')
+    .replace(TRAILING_POLITE_RE, '')
+    .trim()
 }
 
 /**
- * Approval gate (`P1-R2-01`, Option A):
- * Returns `true` ONLY when `replyText` (after stripping closed polite greeting/closing
- * clauses) consists EXCLUSIVELY of exact ordered canonical fragments from `citedFaqs`!
- * ZERO unordered subset matching, ZERO deletion of conditions/modifiers, ZERO direction swaps.
+ * Approval gate (`P1-R2-01` Round 6):
+ * Returns `true` ONLY when `replyText` (after stripping ONLY outer polite greeting/closing)
+ * either:
+ *   1. Matches ONE indivisible pre-approved unit verbatim (lossless exact equality), OR
+ *   2. Consists of multiple complete pre-approved units (e.g., full `approvedAnswer` +
+ *      structured assertion, or multiple cited `approvedAnswer`s) separated by explicit
+ *      sentence breaks (`。`/`；`/`\n`) — NEVER splitting on commas and NEVER deleting
+ *      interior punctuation or symbols (`-`, `~`, `<`, `>`, `，`).
  */
 function replyMatchesExactApprovedFragments(
   replyText: string,
   approvedFragments: ReadonlySet<string>,
 ): boolean {
-  const sentences = stripPoliteFramingClauses(replyText)
-  if (sentences.length === 0) return false
-
-  const wholeBody = canonicalizeOrderedFact(sentences.join(''))
-  if (wholeBody && approvedFragments.has(wholeBody)) {
+  // Verbatim match FIRST (handles approvedAnswers that themselves open with polite greetings).
+  const rawExact = normalizeApprovedFactExact(replyText)
+  if (rawExact && approvedFragments.has(rawExact)) {
     return true
   }
 
-  for (const sentence of sentences) {
-    const sentCanon = canonicalizeOrderedFact(sentence)
-    if (sentCanon && approvedFragments.has(sentCanon)) {
-      continue
-    }
-    const commaParts = sentence
-      .split(COMMA_SPLIT_RE)
-      .map((p) => p.trim())
-      .filter(Boolean)
-    if (commaParts.length <= 1) {
-      return false
-    }
-    for (const part of commaParts) {
-      const pc = canonicalizeOrderedFact(part)
-      if (!pc || !approvedFragments.has(pc)) {
-        return false
-      }
-    }
+  const core = stripOuterPoliteFraming(replyText)
+  if (!core) return false
+
+  const wholeExact = normalizeApprovedFactExact(core)
+  if (wholeExact && approvedFragments.has(wholeExact)) {
+    return true
   }
 
-  return true
+  // Allow composition of multiple complete approved units across explicit sentence/newline breaks ONLY.
+  const segments = core
+    .split(/[。；\n]+/g)
+    .map((s) => normalizeApprovedFactExact(s))
+    .filter(Boolean)
+  if (segments.length <= 1) {
+    return false
+  }
+  return segments.every((seg) => approvedFragments.has(seg))
 }
 
 /**
- * Secondary diagnostic classifier invoked ONLY AFTER exact ordered fragment matching
- * has ALREADY rejected a candidate (`NEVER` able to approve!).
+ * Secondary diagnostic classifier invoked ONLY AFTER lossless exact matching has ALREADY
+ * rejected a candidate (`NEVER` able to approve!).
  */
 function diagnoseRejectedReply(
   replyText: string,
@@ -870,9 +884,9 @@ function diagnoseRejectedReply(
       )
     return clauses.map((c) => ({
       neg: CLAUSE_NEGATION_RE.test(c),
-      subject: canonicalizeOrderedFact(
+      subject: normalizeApprovedFactExact(
         c
-          .replace(/^(?:本商品|该商品|此商品|本店|本品|商品)/, '')
+          .replace(/^(?:本商品|该商品|此商品|本店|本品|商品|那么|这么)/, '')
           .replace(/(?:暂不支持|不支持|支持|不可用|可用|不适用|适用|不提供|提供|不允许|允许|不能用|能用|不可|可以|不能|无法|仅限|只限|使用|也|均|都|还|暂)/g, ''),
       ),
     }))
@@ -885,7 +899,7 @@ function diagnoseRejectedReply(
         .filter((a) => a.polarity !== 'conditional')
         .map((a) => ({
           neg: a.polarity === 'unsupported',
-          subject: canonicalizeOrderedFact(a.subject.replace(/使用/g, '')),
+          subject: normalizeApprovedFactExact(a.subject.replace(/使用/g, '')),
         })),
     ),
   ].filter((p) => p.subject.length >= 2)
@@ -910,7 +924,9 @@ function diagnoseRejectedReply(
         .filter(Boolean)
         .map((c) => ({
           nums: extractAllNumericTokens(c).all,
-          subject: canonicalizeOrderedFact(c.replace(ARABIC_QUANTITY_UNIT_RE, '').replace(CHINESE_QUANTITY_UNIT_RE, '').replace(BARE_NUMBER_RE, '')),
+          subject: normalizeApprovedFactExact(
+            c.replace(ARABIC_QUANTITY_UNIT_RE, '').replace(CHINESE_QUANTITY_UNIT_RE, '').replace(BARE_NUMBER_RE, ''),
+          ),
         }))
         .filter((x) => x.nums.size > 0 && x.subject.length >= 1)
 

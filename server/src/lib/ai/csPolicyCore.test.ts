@@ -69,11 +69,11 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
   })
 
   it('enforces action-discriminated citation contract, closed reason enum with ZERO dynamic text leak (P1-02), and never coerces invalid output to handoff', () => {
-    // Valid reply citing retained item passes (exact approved fragment + structured assertion + polite framing).
+    // Valid reply citing retained item passes (complete approvedAnswer + structured assertion + polite framing).
     const okReply = validateCsModelOutput({
       raw: {
         action: 'reply',
-        replyText: '您好，自动发货商品在 5 分钟内发至订单详情页，不支持海外使用。感谢您的咨询。',
+        replyText: '您好，自动发货商品在 5 分钟内发至订单详情页，人工服务在 24 小时内交付。不支持海外使用。感谢您的咨询。',
         citedKnowledgeItemIds: ['faq-delivery'],
         handoffReason: null,
       },
@@ -486,10 +486,17 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
     ).toEqual({ ok: false, reason: 'subject_value_mismatch' })
     expect(
       validateCsModelOutput({
-        raw: { action: 'reply', replyText: 'B套餐发货 10 天。', citedKnowledgeItemIds: ['faq-ab'], handoffReason: null },
+        raw: { action: 'reply', replyText: '您好，A套餐发货 3 天，B套餐发货 10 天。感谢您的咨询。', citedKnowledgeItemIds: ['faq-ab'], handoffReason: null },
         retainedFaqs: abPlanFaq,
       }).ok,
     ).toBe(true)
+    // Partial comma sub-clause without structured assertion is REJECTED (whole approvedAnswer is atomic!).
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: 'B套餐发货 10 天。', citedKnowledgeItemIds: ['faq-ab'], handoffReason: null },
+        retainedFaqs: abPlanFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
 
     // R4-2: Deleted precondition `未激活可以退货。` -> `激活可以退货。` (and comma form `如未激活，可以退货。` -> `可以退货。`) MUST FAIL!
     const precondFaq: CsPromptFaqItem[] = [
@@ -600,6 +607,70 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         retainedFaqs: dirFaq,
       }).ok,
     ).toBe(true)
+
+    // P1-R2-01 (Round 6 — ALL 5 Astra Round 5 lossless-normalization & atomic-unit counterexamples!):
+    // R5-1 & R5-2: Range `1-3 天` vs `13 天` MUST NOT equate in either direction!
+    const rangeFaq: CsPromptFaqItem[] = [
+      { refId: 'faq-range', itemKey: 'faq-range', productId: null, question: '发货时间', approvedAnswer: '发货时间为 1-3 天。', assertions: [] },
+      { refId: 'faq-13d', itemKey: 'faq-13d', productId: null, question: '发货时间', approvedAnswer: '发货时间为 13 天。', assertions: [] },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货时间为 13 天。', citedKnowledgeItemIds: ['faq-range'], handoffReason: null },
+        retainedFaqs: rangeFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'numeric_mismatch' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '发货时间为 1-3 天。', citedKnowledgeItemIds: ['faq-13d'], handoffReason: null },
+        retainedFaqs: rangeFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'numeric_mismatch' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '您好，发货时间为 1-3 天。感谢您的咨询。', citedKnowledgeItemIds: ['faq-range'], handoffReason: null },
+        retainedFaqs: rangeFaq,
+      }).ok,
+    ).toBe(true)
+
+    // R5-3: Comparison operator `>` vs `<` MUST be preserved!
+    const cmpFaq: CsPromptFaqItem[] = [
+      { refId: 'faq-cmp', itemKey: 'faq-cmp', productId: null, question: '发货时间', approvedAnswer: '预计发货时间 > 3 天。', assertions: [] },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '预计发货时间 < 3 天。', citedKnowledgeItemIds: ['faq-cmp'], handoffReason: null },
+        retainedFaqs: cmpFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '预计发货时间 > 3 天。', citedKnowledgeItemIds: ['faq-cmp'], handoffReason: null },
+        retainedFaqs: cmpFaq,
+      }).ok,
+    ).toBe(true)
+
+    // R5-4: Precondition comma clause `购买专业版后，支持海外使用。` -> `支持海外使用。` MUST FAIL!
+    const proFaq: CsPromptFaqItem[] = [
+      { refId: 'faq-pro', itemKey: 'faq-pro', productId: null, question: '海外使用', approvedAnswer: '购买专业版后，支持海外使用。', assertions: [] },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '支持海外使用。', citedKnowledgeItemIds: ['faq-pro'], handoffReason: null },
+        retainedFaqs: proFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // R5-5: Interior comma insertion `不支持海外。` -> `不，支持海外。` MUST FAIL with polarity mismatch!
+    const noOverseasFaq: CsPromptFaqItem[] = [
+      { refId: 'faq-no-os', itemKey: 'faq-no-os', productId: null, question: '海外', approvedAnswer: '不支持海外。', assertions: [] },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: { action: 'reply', replyText: '不，支持海外。', citedKnowledgeItemIds: ['faq-no-os'], handoffReason: null },
+        retainedFaqs: noOverseasFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'polarity_mismatch_unsupported_affirmed' })
 
     // 4. Shared topic word `售后` MUST NOT mask added unapproved promise `售后免费换新`!
     expect(
@@ -905,6 +976,99 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         variant: 'A套餐发货 3 天吗？',
         question: 'A套餐和B套餐多久发货？',
         approvedAnswer: 'A套餐发货 3 天，B套餐发货 10 天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+
+    // P1-R2-02 (Round 6 — ALL Astra Round 5 paired counterexamples: `那么`/`这么`, colons, dashes!):
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '那么海外也可以使用。',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用：几天发货？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用——几天发货？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '购买就赠送会员。',
+        question: '提供什么服务？',
+        approvedAnswer: '仅提供基础咨询。',
+        assertions: [],
+      }).allowed,
+    ).toBe(false)
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '那么购买就赠送会员。',
+        question: '提供什么服务？',
+        approvedAnswer: '仅提供基础咨询。',
+        assertions: [],
+      }).allowed,
+    ).toBe(false)
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '这么买就送会员。',
+        question: '提供什么服务？',
+        approvedAnswer: '仅提供基础咨询。',
+        assertions: [],
+      }).allowed,
+    ).toBe(false)
+    // Pure declarative with `那么`/`这么` without promise keywords ALSO fails default-deny!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '那么支持线下检修。',
+        question: '提供什么服务？',
+        approvedAnswer: '仅提供基础咨询。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_claim' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '这么操作就升级专业版。',
+        question: '提供什么服务？',
+        approvedAnswer: '仅提供基础咨询。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_claim' })
+    // Universal-quantifier declarative statements (`无论哪里都能用` / `什么地区都支持海外`) MUST NOT pass as questions!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '无论哪里都能用',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_claim' })
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '什么地区都支持海外',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
+        assertions: [],
+      }).allowed,
+    ).toBe(false)
+    // Positive control: `海外可以用吗？` still passes!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外可以用吗？',
+        question: '支持海外吗？',
+        approvedAnswer: '不支持海外。',
         assertions: [],
       }),
     ).toEqual({ allowed: true })
