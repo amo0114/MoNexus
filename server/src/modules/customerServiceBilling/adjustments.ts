@@ -7,8 +7,6 @@ import { refundInTx } from '../wallet/index.js'
 import { advanceMerchantLifecycleInTx, DAY_MS } from './lifecycle.js'
 import {
   CS_REFUND_POINT_LOG_REASON,
-  formatEntitlementSummary,
-  formatMerchantPurchaseOrder,
   walletChargeOperationKey,
   walletRefundOperationKey,
 } from './purchase.js'
@@ -21,16 +19,61 @@ import {
 
 const FULL_REFUND_ALLOWED_CATEGORIES = new Set(['outage_refund', 'merchant_cancel', 'billing_error'])
 
-function formatAdminPurchaseOrderResult(
-  order: Parameters<typeof formatMerchantPurchaseOrder>[0] & {
-    buyerUserId: number
-    adjustmentByUserId: number | null
-  },
-) {
+/**
+ * Strictly write-once immutable refund-adjustment receipt (`P1-R2-04`).
+ * Once `adjustmentDecidedAt` is written, `CustomerServicePurchaseOrder` is NEVER updated
+ * again; omitting `updatedAt` and live mutable `CustomerServiceEntitlement` guarantees
+ * `replayed: false` and `replayed: true` are bit-for-bit identical across all future mutations.
+ */
+function formatImmutableRefundAdjustmentReceipt(order: {
+  id: number
+  orderNo: string
+  merchantId: number
+  buyerUserId: number
+  planId: number
+  planCodeSnapshot: string
+  planTypeSnapshot: string
+  planVersionSnapshot: number
+  durationDaysSnapshot: number
+  includedRepliesSnapshot: number
+  pricePointsSnapshot: number
+  status: string
+  chargedPoints: number
+  refundedPoints: number
+  chargePointLogId: number | null
+  refundPointLogId: number | null
+  adjustmentDecidedAt: Date | null
+  adjustmentByUserId: number | null
+  adjustmentReasonCategory: string | null
+  adjustmentReason: string | null
+  adjustmentOutageEventId: string | null
+  adjustmentRevokedEntitlement: boolean | null
+  createdAt: Date
+}) {
   return {
-    ...formatMerchantPurchaseOrder(order),
+    id: order.id,
+    orderNo: order.orderNo,
+    merchantId: order.merchantId,
     buyerUserId: order.buyerUserId,
+    planId: order.planId,
+    planCode: order.planCodeSnapshot,
+    planType: order.planTypeSnapshot,
+    planVersion: order.planVersionSnapshot,
+    durationDays: order.durationDaysSnapshot,
+    includedReplies: order.includedRepliesSnapshot,
+    pricePoints: order.pricePointsSnapshot,
+    status: order.status,
+    chargedPoints: order.chargedPoints,
+    refundedPoints: order.refundedPoints,
+    chargePointLogId: order.chargePointLogId,
+    refundPointLogId: order.refundPointLogId,
+    adjustmentDecidedAt: order.adjustmentDecidedAt,
     adjustmentByUserId: order.adjustmentByUserId,
+    adjustmentReasonCategory: order.adjustmentReasonCategory,
+    adjustmentReason: order.adjustmentReason,
+    adjustmentOutageEventId: order.adjustmentOutageEventId,
+    adjustmentRevokedEntitlement: order.adjustmentRevokedEntitlement,
+    createdAt: order.createdAt,
   }
 }
 
@@ -66,164 +109,6 @@ function formatOutageCompensationResult(c: {
     adminUserId: c.adminUserId,
     createdAt: c.createdAt,
   }
-}
-
-/**
- * Reconstruct immutable entitlement state right after a committed outage compensation
- * (`P1-09`) WITHOUT advancing lifecycle or leaking post-commit mutations.
- */
-async function reconstructEntitlementAtCompensationInTx(
-  tx: Prisma.TransactionClient,
-  order: { durationDaysSnapshot: number; includedRepliesSnapshot: number },
-  entitlement: Parameters<typeof formatEntitlementSummary>[0],
-  comp: { id: number; newEndsAt: Date; createdAt: Date },
-) {
-  const [compsUpTo, ledgersUpTo] = await Promise.all([
-    tx.customerServiceOutageCompensation.findMany({
-      where: { entitlementId: entitlement.id, id: { lte: comp.id } },
-      select: { bonusDays: true, bonusReplies: true },
-    }),
-    tx.customerServiceQuotaLedger.findMany({
-      where: {
-        entitlementId: entitlement.id,
-        OR: [{ compensationId: comp.id }, { createdAt: { lte: comp.createdAt } }],
-      },
-      select: { kind: true, delta: true, compensationId: true },
-    }),
-  ])
-
-  const bonusDaysAtComp = compsUpTo.reduce((acc, c) => acc + c.bonusDays, 0)
-  const bonusRepliesAtComp = compsUpTo.reduce((acc, c) => acc + c.bonusReplies, 0)
-  let usedRepliesAtComp = 0
-  for (const l of ledgersUpTo) {
-    if (l.kind === 'ai_reply_consume') usedRepliesAtComp += -l.delta
-  }
-  const remainingAtComp = Math.max(0, order.includedRepliesSnapshot + bonusRepliesAtComp - usedRepliesAtComp)
-
-  const originalEndsAtAtComp = new Date(comp.newEndsAt.getTime() - bonusDaysAtComp * DAY_MS)
-  const startsAtAtComp = new Date(originalEndsAtAtComp.getTime() - order.durationDaysSnapshot * DAY_MS)
-  const statusAtComp = startsAtAtComp.getTime() > comp.createdAt.getTime() ? 'scheduled' : 'active'
-
-  const priorShiftCount = await tx.customerServiceOutageCompensation.count({
-    where: {
-      merchantId: entitlement.merchantId,
-      entitlementId: { lt: entitlement.id },
-      scheduledPreviousStartsAt: { not: null },
-      createdAt: { lte: comp.createdAt },
-    },
-  })
-  const versionAtComp = compsUpTo.length + usedRepliesAtComp + priorShiftCount
-
-  return formatEntitlementSummary({
-    ...entitlement,
-    status: statusAtComp,
-    startsAt: startsAtAtComp,
-    originalEndsAt: originalEndsAtAtComp,
-    endsAt: comp.newEndsAt,
-    endedAt: null,
-    endReason: null,
-    includedReplies: order.includedRepliesSnapshot,
-    bonusReplies: bonusRepliesAtComp,
-    usedReplies: usedRepliesAtComp,
-    revokedReplies: 0,
-    forfeitedReplies: 0,
-    remainingReplies: remainingAtComp,
-    version: versionAtComp,
-    updatedAt: comp.createdAt,
-  })
-}
-
-/**
- * Reconstruct immutable entitlement state right after a committed one-time refund adjustment
- * (`P1-09`) WITHOUT advancing lifecycle or leaking post-commit mutations.
- */
-async function reconstructEntitlementAtRefundDecisionInTx(
-  tx: Prisma.TransactionClient,
-  order: {
-    durationDaysSnapshot: number
-    includedRepliesSnapshot: number
-    adjustmentDecidedAt: Date | null
-    adjustmentRevokedEntitlement: boolean | null
-  },
-  entitlement: Parameters<typeof formatEntitlementSummary>[0],
-) {
-  const decidedAt = order.adjustmentDecidedAt ?? entitlement.updatedAt
-  const [compsUpTo, ledgersUpTo] = await Promise.all([
-    tx.customerServiceOutageCompensation.findMany({
-      where: { entitlementId: entitlement.id, createdAt: { lte: decidedAt } },
-      orderBy: { id: 'asc' },
-      select: { bonusDays: true, bonusReplies: true, newEndsAt: true },
-    }),
-    tx.customerServiceQuotaLedger.findMany({
-      where: { entitlementId: entitlement.id, createdAt: { lte: decidedAt } },
-      select: { kind: true, delta: true },
-    }),
-  ])
-
-  const bonusRepliesAtDec = compsUpTo.reduce((acc, c) => acc + c.bonusReplies, 0)
-  const bonusDaysAtDec = compsUpTo.reduce((acc, c) => acc + c.bonusDays, 0)
-  let usedRepliesAtDec = 0
-  let revokedRepliesAtDec = 0
-  let forfeitedRepliesAtDec = 0
-  for (const l of ledgersUpTo) {
-    if (l.kind === 'ai_reply_consume') usedRepliesAtDec += -l.delta
-    else if (l.kind === 'refund_revoke') revokedRepliesAtDec += -l.delta
-    else if (l.kind === 'expire_forfeit') forfeitedRepliesAtDec += -l.delta
-  }
-  const remainingAtDec = Math.max(
-    0,
-    order.includedRepliesSnapshot + bonusRepliesAtDec - usedRepliesAtDec - revokedRepliesAtDec - forfeitedRepliesAtDec,
-  )
-
-  const lastComp = compsUpTo.length > 0 ? compsUpTo[compsUpTo.length - 1] : null
-  const endsAtAtDec = lastComp
-    ? lastComp.newEndsAt
-    : new Date(entitlement.originalEndsAt.getTime() + bonusDaysAtDec * DAY_MS)
-  const originalEndsAtAtDec = new Date(endsAtAtDec.getTime() - bonusDaysAtDec * DAY_MS)
-  const startsAtAtDec = new Date(originalEndsAtAtDec.getTime() - order.durationDaysSnapshot * DAY_MS)
-
-  let statusAtDec = entitlement.status
-  let endedAtAtDec = entitlement.endedAt
-  let endReasonAtDec = entitlement.endReason
-
-  if (order.adjustmentRevokedEntitlement && entitlement.endReason === 'admin_revoked') {
-    statusAtDec = 'revoked'
-    endedAtAtDec = decidedAt
-    endReasonAtDec = 'admin_revoked'
-  } else if (!entitlement.endedAt || entitlement.endedAt.getTime() > decidedAt.getTime()) {
-    statusAtDec = startsAtAtDec.getTime() > decidedAt.getTime() ? 'scheduled' : 'active'
-    endedAtAtDec = null
-    endReasonAtDec = null
-  }
-
-  const priorShiftCount = await tx.customerServiceOutageCompensation.count({
-    where: {
-      merchantId: entitlement.merchantId,
-      entitlementId: { lt: entitlement.id },
-      scheduledPreviousStartsAt: { not: null },
-      createdAt: { lte: decidedAt },
-    },
-  })
-  const terminalBump = statusAtDec === 'revoked' || statusAtDec === 'expired' || statusAtDec === 'superseded_by_paid' ? 1 : 0
-  const versionAtDec = compsUpTo.length + usedRepliesAtDec + priorShiftCount + terminalBump
-
-  return formatEntitlementSummary({
-    ...entitlement,
-    status: statusAtDec,
-    startsAt: startsAtAtDec,
-    originalEndsAt: originalEndsAtAtDec,
-    endsAt: endsAtAtDec,
-    endedAt: endedAtAtDec,
-    endReason: endReasonAtDec,
-    includedReplies: order.includedRepliesSnapshot,
-    bonusReplies: bonusRepliesAtDec,
-    usedReplies: usedRepliesAtDec,
-    revokedReplies: revokedRepliesAtDec,
-    forfeitedReplies: forfeitedRepliesAtDec,
-    remainingReplies: remainingAtDec,
-    version: versionAtDec,
-    updatedAt: decidedAt,
-  })
 }
 
 /**
@@ -276,19 +161,21 @@ export async function applyAdminRefundAdjustment(
       throw notFound('购买单不存在')
     }
 
-    // 1. Replay FIRST — BEFORE advancing lifecycle or mutating any other shop entitlement (`P1-09`).
+    // 1. Replay FIRST — BEFORE advancing lifecycle or mutating any other shop entitlement (`P1-R2-04`).
     if (order.adjustmentIdempotencyKey === idempotencyKey) {
       if (order.adjustmentPayloadHash !== payloadHash) {
         throw new HttpError(409, 'IDEMPOTENCY_KEY_REUSED', '同一幂等键不能用于不同的退款调整参数')
       }
-      const entitlement = await tx.customerServiceEntitlement.findUnique({
+      const entitlementRef = await tx.customerServiceEntitlement.findUnique({
         where: { purchaseOrderId: order.id },
+        select: { id: true, periodGroupId: true },
       })
-      if (!entitlement) throw conflict('购买单缺少对应权益记录')
+      if (!entitlementRef) throw conflict('购买单缺少对应权益记录')
       return {
         replayed: true,
-        order: formatAdminPurchaseOrderResult(order),
-        entitlement: await reconstructEntitlementAtRefundDecisionInTx(tx, order, entitlement),
+        order: formatImmutableRefundAdjustmentReceipt(order),
+        entitlementId: entitlementRef.id,
+        periodGroupId: entitlementRef.periodGroupId,
       }
     }
 
@@ -397,7 +284,6 @@ export async function applyAdminRefundAdjustment(
     }
 
     // 5. Single-order entitlement revocation (NEVER cascade-revokes another paid order B!).
-    let updatedEntitlement = entitlement
     let promotedScheduledId: number | null = null
     let revokedActive = false
 
@@ -407,7 +293,7 @@ export async function applyAdminRefundAdjustment(
         const revokedCount = entitlement.remainingReplies
 
         // Release `one_active_per_merchant` slot FIRST before promoting any scheduled B.
-        updatedEntitlement = await tx.customerServiceEntitlement.update({
+        await tx.customerServiceEntitlement.update({
           where: { id: entitlement.id },
           data: {
             status: 'revoked',
@@ -478,7 +364,7 @@ export async function applyAdminRefundAdjustment(
       } else if (entitlement.status === 'scheduled') {
         // Revoke ONLY scheduled B; current active A and PeriodGroup stay completely untouched.
         const revokedCount = entitlement.remainingReplies
-        updatedEntitlement = await tx.customerServiceEntitlement.update({
+        await tx.customerServiceEntitlement.update({
           where: { id: entitlement.id },
           data: {
             status: 'revoked',
@@ -557,8 +443,9 @@ export async function applyAdminRefundAdjustment(
 
     return {
       replayed: false,
-      order: formatAdminPurchaseOrderResult(updatedOrder),
-      entitlement: formatEntitlementSummary({ ...updatedEntitlement, updatedAt: dbNow }),
+      order: formatImmutableRefundAdjustmentReceipt(updatedOrder),
+      entitlementId: entitlement.id,
+      periodGroupId: entitlement.periodGroupId,
     }
   })
 }
@@ -609,7 +496,7 @@ export async function applyAdminOutageCompensation(
         throw notFound('购买单不存在')
       }
 
-      // 1. Replay FIRST — BEFORE advancing lifecycle or mutating any other entitlement (`P1-09`).
+      // 1. Replay FIRST — BEFORE advancing lifecycle or mutating any other entitlement (`P1-R2-04`).
       const existingByKey = await tx.customerServiceOutageCompensation.findUnique({
         where: {
           purchaseOrderId_idempotencyKey: {
@@ -617,19 +504,18 @@ export async function applyAdminOutageCompensation(
             idempotencyKey,
           },
         },
+        include: {
+          quotaLedger: { select: { id: true } },
+        },
       })
       if (existingByKey) {
         if (existingByKey.requestPayloadHash !== payloadHash) {
           throw new HttpError(409, 'IDEMPOTENCY_KEY_REUSED', '同一幂等键不能用于不同的停服补偿参数')
         }
-        const entitlement = await tx.customerServiceEntitlement.findUnique({
-          where: { purchaseOrderId: order.id },
-        })
-        if (!entitlement) throw conflict('购买单缺少对应权益记录')
         return {
           replayed: true,
           compensation: formatOutageCompensationResult(existingByKey),
-          entitlement: await reconstructEntitlementAtCompensationInTx(tx, order, entitlement, existingByKey),
+          quotaLedgerId: existingByKey.quotaLedger?.id ?? null,
         }
       }
 
@@ -740,8 +626,9 @@ export async function applyAdminOutageCompensation(
       })
 
       // Pure-days compensation (`bonusReplies === 0`) MUST NOT write a zero-delta ledger row.
+      let quotaLedgerId: number | null = null
       if (input.bonusReplies > 0) {
-        await tx.customerServiceQuotaLedger.create({
+        const createdLedger = await tx.customerServiceQuotaLedger.create({
           data: {
             merchantId: order.merchantId,
             entitlementId: entitlement.id,
@@ -751,7 +638,9 @@ export async function applyAdminOutageCompensation(
             compensationId: compensation.id,
             createdAt: dbNow,
           },
+          select: { id: true },
         })
+        quotaLedgerId = createdLedger.id
       }
 
       await tx.adminLog.create({
@@ -775,7 +664,7 @@ export async function applyAdminOutageCompensation(
       return {
         replayed: false,
         compensation: formatOutageCompensationResult(compensation),
-        entitlement: formatEntitlementSummary({ ...updatedEntitlement, updatedAt: dbNow }),
+        quotaLedgerId,
       }
     })
   } catch (err) {

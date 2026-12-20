@@ -1,6 +1,6 @@
 import { createAiFetch, normalizeAiBaseUrl } from './endpoint.js'
 import { LlmError, parseStructuredText, type LlmProvider, type LlmStructuredRequest } from './provider.js'
-import { structuredSystem, type AiWireSettings } from './protocol.js'
+import { buildCompatibleWireBody, type AiWireSettings } from './protocol.js'
 
 type Protocol = 'openai_chat' | 'anthropic_messages'
 type JsonObject = Record<string, unknown>
@@ -53,20 +53,7 @@ export function createCompatibleProvider(protocol: Protocol, apiKey: string, bas
   return {
     name: `${protocol}:${settings.outputMode}:${settings.reasoningMode}${anthropic ? '' : ':' + (settings.chatTokenParameter ?? 'max_tokens')}`,
     async generateStructured(req: LlmStructuredRequest) {
-      const system = structuredSystem(req, settings.outputMode)
-      const body = anthropic ? {
-        model: req.model, system, messages: [{ role: 'user', content: JSON.stringify(req.input) }],
-        max_tokens: req.maxOutputTokens,
-        ...(settings.outputMode === 'json_schema' ? { output_config: { format: { type: 'json_schema', schema: req.outputSchema } } } : {}),
-        ...(settings.reasoningMode === 'none' ? { thinking: { type: 'disabled' } } : {}),
-      } : {
-        model: req.model, messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(req.input) }],
-        [settings.chatTokenParameter ?? 'max_tokens']: req.maxOutputTokens, stream: false,
-        response_format: settings.outputMode === 'json_schema'
-          ? { type: 'json_schema', json_schema: { name: req.schemaName, schema: req.outputSchema, strict: true } }
-          : { type: 'json_object' },
-        ...(settings.reasoningMode === 'none' ? { reasoning_effort: 'none' } : {}),
-      }
+      const body = buildCompatibleWireBody(protocol, settings, req)
       const response = await fetchJson(fetcher, `${base}/${anthropic ? 'messages' : 'chat/completions'}`, {
         method: 'POST', headers: headers(protocol, apiKey), body: JSON.stringify(body), signal: req.signal,
       })

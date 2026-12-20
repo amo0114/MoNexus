@@ -13,10 +13,14 @@ import {
   normalizeFaqDraftItem,
   type NormalizedCsDraft,
 } from './contentHash.js'
+import { createCompatibleProvider } from '../../lib/ai/compatibleProvider.js'
+import { CS_MODEL_OUTPUT_SCHEMA } from '../../lib/ai/csPolicyCore.js'
+import { createOpenAiProvider } from '../../lib/ai/openaiProvider.js'
+import type { AiWireSettings } from '../../lib/ai/protocol.js'
 import { buildDraftAssistAiContext } from './draftAiContext.js'
 import {
   buildPreviewCaseAiContext,
-  PREVIEW_FIXED_OVERHEAD_CHARS,
+  PREVIEW_SYSTEM_PROMPT,
 } from './previewAiContext.js'
 import { parsePublishedFaqItemsSnapshot } from './readPublishedKnowledge.js'
 
@@ -72,7 +76,7 @@ describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2, P1-01/
     expect(safe.untrusted.merchantHint!.length).toBeLessThanOrEqual(300)
   })
 
-  it('previewAiContext separates merchant declared fields from facts, rejects sensitive itemKey (P1-01), excludes keywords/variants, and enforces exact wire budget (P1-07)', () => {
+  it('previewAiContext separates merchant declared fields from facts, rejects sensitive itemKey (P1-01), excludes keywords/variants, and enforces exact wire budget (P1-07/P1-R2-03)', async () => {
     const keywordSentinel = 'KEYWORD_NEVER_IN_PROMPT_XYZ'
     const variantSentinel = 'VARIANT_NEVER_IN_PROMPT_777'
     const v1Sentinel = 'OLD_PUBLISHED_V1_NEVER_SEEN'
@@ -157,32 +161,156 @@ describe('merchantCustomerService AI-safe projections (SPEC-AI-001 §4.2, P1-01/
       }),
     ).toThrow(/第 1 条 FAQ 标识未通过安全预检/)
 
-    // P1-07: Astra exact 13-FAQ x 809-char counterexample -> real serialized payload + prompt/schema overhead MUST stay <= 12,000!
-    const largeDraft: NormalizedCsDraft = {
-      serviceOverview: 'Digital goods store standard overview text.',
-      serviceHoursText: null,
-      policyBoundary: 'Submit an official after-sales ticket for any activation issue.',
-      handoffRule: 'Hand off refund or order changes to human staff immediately.',
-      faqItems: Array.from({ length: 13 }, (_, idx) =>
-        normalizeFaqDraftItem({
-          itemKey: `faq-${idx + 1}`,
-          productId: null,
-          question: `delivery question ${idx + 1}`,
-          approvedAnswer: 'x'.repeat(809),
-        }),
-      ),
+    // P1-R2-03: Actual outgoing HTTP request body (including protocol envelope + response_format
+    // + JSON escaping) MUST stay <= budgetReport.finalContextChars <= 12,000 across ALL answer
+    // lengths (809 / 850 / 870 / 950) and ALL protocols & output modes!
+    const protocolMatrix: Array<{
+      protocol: 'openai_chat' | 'anthropic_messages' | 'openai_responses'
+      settings: AiWireSettings
+    }> = [
+      { protocol: 'openai_chat', settings: { outputMode: 'json_schema', reasoningMode: 'none', chatTokenParameter: 'max_completion_tokens' } },
+      { protocol: 'openai_chat', settings: { outputMode: 'json_object', reasoningMode: 'none', chatTokenParameter: 'max_tokens' } },
+      { protocol: 'anthropic_messages', settings: { outputMode: 'json_object', reasoningMode: 'none' } },
+      { protocol: 'openai_responses', settings: { outputMode: 'json_schema', reasoningMode: 'none' } },
+    ]
+
+    for (const answerLen of [809, 850, 870, 950]) {
+      const largeDraft: NormalizedCsDraft = {
+        serviceOverview: 'Digital goods store "standard"\noverview text.',
+        serviceHoursText: null,
+        policyBoundary: 'Submit an official after-sales ticket for any activation issue.',
+        handoffRule: 'Hand off refund or order changes to human staff immediately.',
+        faqItems: Array.from({ length: 13 }, (_, idx) =>
+          normalizeFaqDraftItem({
+            itemKey: `faq-${idx + 1}`,
+            productId: null,
+            question: `delivery question ${idx + 1}`,
+            approvedAnswer: 'x'.repeat(answerLen),
+          }),
+        ),
+      }
+
+      // 1) Explicit target mode: matches exact wire body byte-for-byte.
+      for (const { protocol, settings } of protocolMatrix) {
+        const schemaName = 'customer_service_preview_normal_qa'
+        const model = 'gpt-4.1-mini'
+        const built = buildPreviewCaseAiContext({
+          shopName: 'Shop',
+          draft: largeDraft,
+          buyerMessage: 'delivery question 1',
+          currentProductId: null,
+          wireTarget: {
+            protocol,
+            settings,
+            model,
+            schemaName,
+            maxOutputTokens: 1024,
+          },
+        })
+        expect(built.exceedsHardCap).toBe(false)
+        expect(built.budgetReport.finalContextChars).toBeLessThanOrEqual(12_000)
+        expect(built.retainedFaqs.length).toBeLessThan(13)
+
+        let capturedWireBody = ''
+        if (protocol === 'openai_responses') {
+          const fakeClient = {
+            responses: {
+              create: async (body: unknown) => {
+                capturedWireBody = JSON.stringify(body)
+                return {
+                  model,
+                  status: 'completed',
+                  output: [],
+                  output_text: JSON.stringify({
+                    action: 'clarify',
+                    replyText: '请问需要哪款商品？',
+                    citedKnowledgeItemIds: [],
+                    handoffReason: null,
+                  }),
+                  usage: { input_tokens: 10, output_tokens: 5 },
+                }
+              },
+            },
+          }
+          const provider = createOpenAiProvider(fakeClient as never, 'sk-test', 'https://api.openai.com/v1', settings)
+          await provider.generateStructured({
+            model,
+            reasoningEffort: 'none',
+            schemaName,
+            system: PREVIEW_SYSTEM_PROMPT,
+            input: built.safeInput,
+            outputSchema: CS_MODEL_OUTPUT_SCHEMA,
+            maxOutputTokens: 1024,
+            signal: new AbortController().signal,
+          })
+        } else {
+          const stubFetch = (async (_url: unknown, init?: RequestInit) => {
+            capturedWireBody = String(init?.body ?? '')
+            const payload =
+              protocol === 'anthropic_messages'
+                ? {
+                    model,
+                    stop_reason: 'end_turn',
+                    content: [
+                      {
+                        type: 'text',
+                        text: JSON.stringify({
+                          action: 'clarify',
+                          replyText: '请问需要哪款商品？',
+                          citedKnowledgeItemIds: [],
+                          handoffReason: null,
+                        }),
+                      },
+                    ],
+                    usage: { input_tokens: 10, output_tokens: 5 },
+                  }
+                : {
+                    model,
+                    choices: [
+                      {
+                        finish_reason: 'stop',
+                        message: {
+                          content: JSON.stringify({
+                            action: 'clarify',
+                            replyText: '请问需要哪款商品？',
+                            citedKnowledgeItemIds: [],
+                            handoffReason: null,
+                          }),
+                        },
+                      },
+                    ],
+                    usage: { prompt_tokens: 10, completion_tokens: 5 },
+                  }
+            return new Response(JSON.stringify(payload), { status: 200 })
+          }) as unknown as typeof fetch
+
+          const provider = createCompatibleProvider(protocol, 'sk-test', 'https://api.example.com/v1', settings, stubFetch)
+          await provider.generateStructured({
+            model,
+            reasoningEffort: 'none',
+            schemaName,
+            system: PREVIEW_SYSTEM_PROMPT,
+            input: built.safeInput,
+            outputSchema: CS_MODEL_OUTPUT_SCHEMA,
+            maxOutputTokens: 1024,
+            signal: new AbortController().signal,
+          })
+        }
+
+        expect(capturedWireBody.length).toBeLessThanOrEqual(built.budgetReport.finalContextChars)
+        expect(built.budgetReport.finalContextChars).toBeLessThanOrEqual(12_000)
+      }
+
+      // 2) Default worst-case envelope mode (wireTarget omitted) also strictly bounds actual HTTP body <= 12,000.
+      const worstCaseBuilt = buildPreviewCaseAiContext({
+        shopName: 'Shop',
+        draft: largeDraft,
+        buyerMessage: 'delivery question 1',
+        currentProductId: null,
+      })
+      expect(worstCaseBuilt.exceedsHardCap).toBe(false)
+      expect(worstCaseBuilt.budgetReport.finalContextChars).toBeLessThanOrEqual(12_000)
     }
-    const largeBuilt = buildPreviewCaseAiContext({
-      shopName: 'Shop',
-      draft: largeDraft,
-      buyerMessage: 'delivery question 1',
-      currentProductId: null,
-    })
-    const actualWireChars = JSON.stringify(largeBuilt.safeInput).length + PREVIEW_FIXED_OVERHEAD_CHARS
-    expect(actualWireChars).toBeLessThanOrEqual(12_000)
-    expect(largeBuilt.budgetReport.finalContextChars).toBe(actualWireChars)
-    expect(largeBuilt.exceedsHardCap).toBe(false)
-    expect(largeBuilt.retainedFaqs.length).toBeLessThan(13)
   })
 
   it('computes stable NFC contentHash, changes on keyword/variant edits, diffs cleanly, and writes zero fake embedding metadata', () => {

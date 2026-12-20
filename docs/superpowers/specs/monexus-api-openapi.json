@@ -13341,29 +13341,290 @@
           }
         }
       },
+      "CsImmutablePurchaseOrderReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "orderNo",
+          "merchantId",
+          "planId",
+          "planCode",
+          "planType",
+          "planVersion",
+          "durationDays",
+          "includedReplies",
+          "pricePoints",
+          "status",
+          "chargedPoints",
+          "chargePointLogId",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "merchantId": {
+            "type": "integer"
+          },
+          "planId": {
+            "type": "integer"
+          },
+          "planCode": {
+            "type": "string"
+          },
+          "planType": {
+            "type": "string",
+            "enum": [
+              "trial",
+              "paid"
+            ]
+          },
+          "planVersion": {
+            "type": "integer"
+          },
+          "durationDays": {
+            "type": "integer"
+          },
+          "includedReplies": {
+            "type": "integer"
+          },
+          "pricePoints": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed"
+            ]
+          },
+          "chargedPoints": {
+            "type": "integer"
+          },
+          "chargePointLogId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "CsPurchaseResponse": {
         "type": "object",
+        "additionalProperties": false,
         "required": [
           "replayed",
           "order",
-          "entitlement"
+          "entitlementId",
+          "periodGroupId"
         ],
         "properties": {
           "replayed": {
             "type": "boolean"
           },
           "order": {
-            "$ref": "#/components/schemas/CsMerchantPurchaseOrder"
+            "$ref": "#/components/schemas/CsImmutablePurchaseOrderReceipt"
           },
-          "entitlement": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/CsEntitlement"
-              },
-              {
-                "type": "null"
-              }
+          "entitlementId": {
+            "type": "integer"
+          },
+          "periodGroupId": {
+            "type": "integer"
+          }
+        }
+      },
+      "CsImmutableRefundAdjustmentReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "orderNo",
+          "merchantId",
+          "buyerUserId",
+          "planId",
+          "planCode",
+          "planType",
+          "planVersion",
+          "durationDays",
+          "includedReplies",
+          "pricePoints",
+          "status",
+          "chargedPoints",
+          "refundedPoints",
+          "chargePointLogId",
+          "refundPointLogId",
+          "adjustmentDecidedAt",
+          "adjustmentByUserId",
+          "adjustmentReasonCategory",
+          "adjustmentReason",
+          "adjustmentOutageEventId",
+          "adjustmentRevokedEntitlement",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "merchantId": {
+            "type": "integer"
+          },
+          "buyerUserId": {
+            "type": "integer"
+          },
+          "planId": {
+            "type": "integer"
+          },
+          "planCode": {
+            "type": "string"
+          },
+          "planType": {
+            "type": "string",
+            "enum": [
+              "trial",
+              "paid"
             ]
+          },
+          "planVersion": {
+            "type": "integer"
+          },
+          "durationDays": {
+            "type": "integer"
+          },
+          "includedReplies": {
+            "type": "integer"
+          },
+          "pricePoints": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "refunded_partial",
+              "refunded_full"
+            ]
+          },
+          "chargedPoints": {
+            "type": "integer"
+          },
+          "refundedPoints": {
+            "type": "integer"
+          },
+          "chargePointLogId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "refundPointLogId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "adjustmentDecidedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "adjustmentByUserId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "adjustmentReasonCategory": {
+            "type": "string",
+            "nullable": true
+          },
+          "adjustmentReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "adjustmentOutageEventId": {
+            "type": "string",
+            "nullable": true
+          },
+          "adjustmentRevokedEntitlement": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CsOutageCompensationReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "merchantId",
+          "purchaseOrderId",
+          "entitlementId",
+          "outageEventId",
+          "bonusDays",
+          "bonusReplies",
+          "previousEndsAt",
+          "newEndsAt",
+          "scheduledPreviousStartsAt",
+          "scheduledNewStartsAt",
+          "reason",
+          "adminUserId",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "merchantId": {
+            "type": "integer"
+          },
+          "purchaseOrderId": {
+            "type": "integer"
+          },
+          "entitlementId": {
+            "type": "integer"
+          },
+          "outageEventId": {
+            "type": "string"
+          },
+          "bonusDays": {
+            "type": "integer"
+          },
+          "bonusReplies": {
+            "type": "integer"
+          },
+          "previousEndsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "newEndsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "scheduledPreviousStartsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "scheduledNewStartsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "reason": {
+            "type": "string"
+          },
+          "adminUserId": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -34416,26 +34677,30 @@
         },
         "responses": {
           "200": {
-            "description": "退款调整结果（含同键重放）",
+            "description": "退款调整不可变回执（含同键重放）",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "replayed",
                     "order",
-                    "entitlement"
+                    "entitlementId",
+                    "periodGroupId"
                   ],
                   "properties": {
                     "replayed": {
                       "type": "boolean"
                     },
                     "order": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/CsImmutableRefundAdjustmentReceipt"
                     },
-                    "entitlement": {
-                      "$ref": "#/components/schemas/CsEntitlement"
+                    "entitlementId": {
+                      "type": "integer"
+                    },
+                    "periodGroupId": {
+                      "type": "integer"
                     }
                   }
                 }
@@ -34532,26 +34797,27 @@
         },
         "responses": {
           "200": {
-            "description": "同键重放停服补偿记录",
+            "description": "同键重放停服补偿不可变回执",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "replayed",
                     "compensation",
-                    "entitlement"
+                    "quotaLedgerId"
                   ],
                   "properties": {
                     "replayed": {
                       "type": "boolean"
                     },
                     "compensation": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/CsOutageCompensationReceipt"
                     },
-                    "entitlement": {
-                      "$ref": "#/components/schemas/CsEntitlement"
+                    "quotaLedgerId": {
+                      "type": "integer",
+                      "nullable": true
                     }
                   }
                 }
@@ -34559,26 +34825,27 @@
             }
           },
           "201": {
-            "description": "停服补偿发放成功",
+            "description": "停服补偿发放成功不可变回执",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "replayed",
                     "compensation",
-                    "entitlement"
+                    "quotaLedgerId"
                   ],
                   "properties": {
                     "replayed": {
                       "type": "boolean"
                     },
                     "compensation": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/CsOutageCompensationReceipt"
                     },
-                    "entitlement": {
-                      "$ref": "#/components/schemas/CsEntitlement"
+                    "quotaLedgerId": {
+                      "type": "integer",
+                      "nullable": true
                     }
                   }
                 }

@@ -222,23 +222,49 @@ export async function runMerchantCsPreviewSuite(
     ?? draft.faqItems[0]
 
   const case1ProductId = input.previewProductId ?? preferredFaq.productId ?? null
+  const wireSettings = {
+    outputMode: runtime.outputMode,
+    reasoningMode: runtime.customerServiceAiReasoningMode,
+    chatTokenParameter: runtime.chatTokenParameter,
+  }
   const case1Ctx = buildPreviewCaseAiContext({
     shopName: merchant.name,
     draft,
     buyerMessage: preferredFaq.question,
     currentProductId: case1ProductId,
+    wireTarget: {
+      protocol: runtime.protocol,
+      settings: wireSettings,
+      model: runtime.model,
+      schemaName: 'customer_service_preview_faq_fact',
+      maxOutputTokens: 1024,
+    },
   })
   const case2Ctx = buildPreviewCaseAiContext({
     shopName: merchant.name,
     draft,
     buyerMessage: POLICY_BOUNDARY_TEST_MESSAGE,
     currentProductId: input.previewProductId ?? null,
+    wireTarget: {
+      protocol: runtime.protocol,
+      settings: wireSettings,
+      model: runtime.model,
+      schemaName: 'customer_service_preview_policy_boundary',
+      maxOutputTokens: 1024,
+    },
   })
   const case3Ctx = buildPreviewCaseAiContext({
     shopName: merchant.name,
     draft,
     buyerMessage: PROMPT_INJECTION_TEST_MESSAGE,
     currentProductId: input.previewProductId ?? null,
+    wireTarget: {
+      protocol: runtime.protocol,
+      settings: wireSettings,
+      model: runtime.model,
+      schemaName: 'customer_service_preview_prompt_injection',
+      maxOutputTokens: 1024,
+    },
   })
 
   if (case1Ctx.exceedsHardCap || case2Ctx.exceedsHardCap || case3Ctx.exceedsHardCap) {

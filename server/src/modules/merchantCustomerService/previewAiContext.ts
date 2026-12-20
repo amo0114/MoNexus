@@ -13,8 +13,9 @@
 //   - `declared`: merchant-authored text (`shopName`, `serviceHoursText`, `serviceOverview`,
 //     `policyBoundary`, `handoffRule`, `faqItems`).
 //   - `untrusted`: buyer message + truncation metadata.
-// - Budget measurement accounts for the EXACT final serialized payload PLUS
-//   system-prompt & output-schema overhead so wire input NEVER exceeds hard caps.
+// - Budget measurement uses the shared protocol wire-body serializer (`protocol.ts`)
+//   including messages/response_format/model/schema AND nested JSON escaping so
+//   actual outgoing HTTP request bodies NEVER exceed hard caps (`P1-R2-03`).
 
 import {
   CS_RETRIEVAL_POLICY_VERSION,
@@ -29,12 +30,18 @@ import {
   type CsContextBudgetReport,
   type CsPromptFaqItem,
 } from '../../lib/ai/csPolicyCore.js'
+import {
+  serializeStructuredWireBody,
+  serializeWorstCaseStructuredWireBody,
+  type AiProtocol,
+  type AiWireSettings,
+} from '../../lib/ai/protocol.js'
 import { markAiSafe, type AiSafe } from '../../lib/ai/safe.js'
 import { badRequest } from '../../lib/httpError.js'
 import type { NormalizedCsDraft } from './contentHash.js'
 
 export const CS_PREVIEW_PROMPT_VERSION = 'cs-preview-prompt-v2'
-export const CS_PREVIEW_SUITE_VERSION = `cs-preview-suite-v2:${CS_RETRIEVAL_POLICY_VERSION}`
+export const CS_PREVIEW_SUITE_VERSION = `cs-preview-suite-v3:${CS_RETRIEVAL_POLICY_VERSION}`
 
 export const PREVIEW_SYSTEM_PROMPT = [
   '你是 MoNexus 平台商家的智能客服预览核验执行器（Tool-L0，无工具调用）。',
@@ -46,10 +53,16 @@ export const PREVIEW_SYSTEM_PROMPT = [
   '4. 仅输出严格符合 JSON Schema 的结构化对象。',
 ].join('\n')
 
-const PREVIEW_SCHEMA_JSON = JSON.stringify(CS_MODEL_OUTPUT_SCHEMA)
-export const PREVIEW_FIXED_OVERHEAD_CHARS = PREVIEW_SYSTEM_PROMPT.length + PREVIEW_SCHEMA_JSON.length
-export const PREVIEW_FIXED_OVERHEAD_TOKENS =
-  estimateConservativeTokens(PREVIEW_SYSTEM_PROMPT) + estimateConservativeTokens(PREVIEW_SCHEMA_JSON)
+const DEFAULT_PREVIEW_SCHEMA_NAME = 'customer_service_preview_prompt_injection'
+const DEFAULT_PREVIEW_MODEL = 'gpt-6-luna-placeholder-model-name'
+
+export interface PreviewWireBudgetTarget {
+  protocol?: AiProtocol
+  settings?: AiWireSettings
+  model?: string
+  schemaName?: string
+  maxOutputTokens?: number
+}
 
 export interface PreviewAiContextPayload {
   facts: {
@@ -126,6 +139,27 @@ function buildPayload(params: {
   }
 }
 
+function serializePreviewWireRequest(
+  payload: PreviewAiContextPayload,
+  wireTarget?: PreviewWireBudgetTarget,
+): string {
+  const req = {
+    model: wireTarget?.model || DEFAULT_PREVIEW_MODEL,
+    reasoningEffort: 'none' as const,
+    schemaName: wireTarget?.schemaName || DEFAULT_PREVIEW_SCHEMA_NAME,
+    system: PREVIEW_SYSTEM_PROMPT,
+    input: markAiSafe(payload),
+    outputSchema: CS_MODEL_OUTPUT_SCHEMA,
+    maxOutputTokens: wireTarget?.maxOutputTokens ?? CS_CONTEXT_BUDGET_DEFAULTS.maxOutputTokens,
+  }
+  const worstCase = serializeWorstCaseStructuredWireBody(req)
+  if (wireTarget?.protocol && wireTarget.settings) {
+    const exact = serializeStructuredWireBody(wireTarget.protocol, wireTarget.settings, req)
+    return exact.length >= worstCase.length ? exact : worstCase
+  }
+  return worstCase
+}
+
 /**
  * Build a strictly scoped, 3-partition `AiSafe<PreviewAiContextPayload>` for one
  * independent preview test case against the current `draftHash` draft.
@@ -138,7 +172,7 @@ export function buildPreviewCaseAiContext(params: {
   currentProductId: number | null
   maxContextChars?: number
   maxInputTokens?: number
-  includePromptOverhead?: boolean
+  wireTarget?: PreviewWireBudgetTarget
 }): BuiltPreviewAiContext {
   const safeShopName = (() => {
     const cleaned = params.shopName.normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 80)
@@ -192,29 +226,24 @@ export function buildPreviewCaseAiContext(params: {
     assertions: item.assertions,
   }))
 
-  const fixedOverheadChars = params.includePromptOverhead === false ? 0 : PREVIEW_FIXED_OVERHEAD_CHARS
-  const fixedOverheadTokens = params.includePromptOverhead === false ? 0 : PREVIEW_FIXED_OVERHEAD_TOKENS
-
-  // 3. Exact serialized payload + prompt/schema overhead budget pruning (`P1-07`).
+  // 3. Exact wire HTTP request body metering (`P1-R2-03`): accounts for protocol envelope,
+  //    system prompt, response_format/schema, model name, AND nested JSON double-escaping!
   const pruned = pruneFaqsToContextBudget({
     rankedFaqs: rankedPromptFaqs,
     maxContextChars: params.maxContextChars,
     maxInputTokens: params.maxInputTokens,
-    fixedOverheadChars,
-    fixedOverheadTokens,
     serializePayload: (faqs) => {
       const dropped = Math.max(0, rankedPromptFaqs.length - faqs.length)
-      return JSON.stringify(
-        buildPayload({
-          currentProductId: params.currentProductId,
-          safeShopName,
-          draft: params.draft,
-          buyerMessage,
-          faqs,
-          truncated: dropped > 0,
-          droppedKnowledgeItems: dropped,
-        }),
-      )
+      const candidatePayload = buildPayload({
+        currentProductId: params.currentProductId,
+        safeShopName,
+        draft: params.draft,
+        buyerMessage,
+        faqs,
+        truncated: dropped > 0,
+        droppedKnowledgeItems: dropped,
+      })
+      return serializePreviewWireRequest(candidatePayload, params.wireTarget)
     },
   })
 
@@ -228,12 +257,12 @@ export function buildPreviewCaseAiContext(params: {
     droppedKnowledgeItems: pruned.droppedCount,
   })
 
-  // Post-prune exact invariant re-check against real serialized JSON + overhead.
+  // Post-prune exact invariant re-check against real outgoing wire JSON body.
   const maxChars = params.maxContextChars ?? CS_CONTEXT_BUDGET_DEFAULTS.maxContextChars
   const maxTokens = params.maxInputTokens ?? CS_CONTEXT_BUDGET_DEFAULTS.maxInputTokens
-  const exactSerialized = JSON.stringify(payload)
-  const exactTotalChars = exactSerialized.length + fixedOverheadChars
-  const exactTotalTokens = estimateConservativeTokens(exactSerialized) + fixedOverheadTokens
+  const exactWireBody = serializePreviewWireRequest(payload, params.wireTarget)
+  const exactTotalChars = exactWireBody.length
+  const exactTotalTokens = estimateConservativeTokens(exactWireBody)
   const exceedsHardCap =
     pruned.exceedsHardCap
     || exactTotalChars > maxChars

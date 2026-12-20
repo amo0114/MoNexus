@@ -111,7 +111,7 @@ export const saveMerchantCsDraftSchema = z
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['faqItems', i, 'itemKey'],
-          message: `存在重复的 FAQ itemKey：${k}`,
+          message: 'FAQ 条目 itemKey 不能重复',
         })
       }
       keys.add(k)

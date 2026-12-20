@@ -136,89 +136,46 @@ export function formatEntitlementSummary(entitlement: {
   }
 }
 
-async function reconstructInitialPurchaseReplayInTx(
-  tx: Prisma.TransactionClient,
-  existingOrder: Parameters<typeof formatMerchantPurchaseOrder>[0] & {
-    entitlement: Parameters<typeof formatEntitlementSummary>[0] | null
-  },
-) {
-  const initialOrder = formatMerchantPurchaseOrder({
-    ...existingOrder,
-    status: 'completed',
-    refundedPoints: 0,
-    refundPointLogId: null,
-    adjustmentDecidedAt: null,
-    adjustmentReasonCategory: null,
-    adjustmentReason: null,
-    adjustmentOutageEventId: null,
-    adjustmentRevokedEntitlement: null,
-    updatedAt: existingOrder.createdAt,
-  })
-
-  if (!existingOrder.entitlement) {
-    return { replayed: true, order: initialOrder, entitlement: null }
-  }
-
-  const ent = existingOrder.entitlement
-  let initialStatus: 'active' | 'scheduled' = 'active'
-  let initialStartsAt = ent.startsAt
-
-  if (ent.planType === 'paid') {
-    const priorInGroup = await tx.customerServiceEntitlement.findFirst({
-      where: {
-        periodGroupId: ent.periodGroupId,
-        id: { lt: ent.id },
-        OR: [{ endReason: null }, { endReason: { not: 'superseded_by_paid' } }],
-      },
-      orderBy: { id: 'desc' },
-      select: { id: true, endsAt: true, endReason: true },
-    })
-    if (priorInGroup) {
-      initialStatus = 'scheduled'
-      const firstShift = await tx.customerServiceOutageCompensation.findFirst({
-        where: {
-          entitlementId: priorInGroup.id,
-          scheduledPreviousStartsAt: { not: null },
-        },
-        orderBy: { id: 'asc' },
-        select: { scheduledPreviousStartsAt: true },
-      })
-      if (firstShift?.scheduledPreviousStartsAt) {
-        initialStartsAt = firstShift.scheduledPreviousStartsAt
-      } else if (priorInGroup.endReason === 'admin_revoked') {
-        initialStartsAt = priorInGroup.endsAt
-      }
-    }
-  }
-
-  const initialEndsAt = new Date(initialStartsAt.getTime() + existingOrder.durationDaysSnapshot * DAY_MS)
-  const initialEntitlement = formatEntitlementSummary({
-    id: ent.id,
-    merchantId: ent.merchantId,
-    periodGroupId: ent.periodGroupId,
-    purchaseOrderId: ent.purchaseOrderId,
-    planType: ent.planType,
-    status: initialStatus,
-    startsAt: initialStartsAt,
-    originalEndsAt: initialEndsAt,
-    endsAt: initialEndsAt,
-    endedAt: null,
-    endReason: null,
-    includedReplies: existingOrder.includedRepliesSnapshot,
-    bonusReplies: 0,
-    usedReplies: 0,
-    revokedReplies: 0,
-    forfeitedReplies: 0,
-    remainingReplies: existingOrder.includedRepliesSnapshot,
-    version: 0,
-    createdAt: ent.createdAt,
-    updatedAt: ent.createdAt,
-  })
-
+/**
+ * Strictly write-once immutable purchase/trial receipt returned by idempotent POST
+ * `/purchase` and `/trial` endpoints (`P1-R2-04`).
+ *
+ * Omits all mutable post-creation columns (`refundedPoints`, `adjustment*`, `updatedAt`)
+ * and mutable `CustomerServiceEntitlement` live state so `replayed: false` and
+ * `replayed: true` are mathematically bit-for-bit identical across any later lifecycle
+ * progression, outage compensation, or refund adjustment.
+ * Live entitlement state is queried via `GET /entitlements/:id`.
+ */
+export function formatImmutablePurchaseReceipt(order: {
+  id: number
+  orderNo: string
+  merchantId: number
+  planId: number
+  planCodeSnapshot: string
+  planTypeSnapshot: string
+  planVersionSnapshot: number
+  durationDaysSnapshot: number
+  includedRepliesSnapshot: number
+  pricePointsSnapshot: number
+  chargedPoints: number
+  chargePointLogId: number | null
+  createdAt: Date
+}) {
   return {
-    replayed: true,
-    order: initialOrder,
-    entitlement: initialEntitlement,
+    id: order.id,
+    orderNo: order.orderNo,
+    merchantId: order.merchantId,
+    planId: order.planId,
+    planCode: order.planCodeSnapshot,
+    planType: order.planTypeSnapshot,
+    planVersion: order.planVersionSnapshot,
+    durationDays: order.durationDaysSnapshot,
+    includedReplies: order.includedRepliesSnapshot,
+    pricePoints: order.pricePointsSnapshot,
+    status: 'completed' as const,
+    chargedPoints: order.chargedPoints,
+    chargePointLogId: order.chargePointLogId,
+    createdAt: order.createdAt,
   }
 }
 
@@ -281,16 +238,26 @@ export async function purchasePaidPlan(
       await lockCsBillingMerchant(tx, merchantId) // Slot 6 EX
 
       // S2 Step 2: Idempotent replay BEFORE hard-disable / current plan price or status checks.
-      // Reconstructs immutable initial creation snapshot (never leaks post-commit mutations, `P1-09`).
+      // Returns strictly write-once immutable purchase receipt (`P1-R2-04`).
       const existingOrder = await tx.customerServicePurchaseOrder.findUnique({
         where: { merchantId_idempotencyKey: { merchantId, idempotencyKey } },
-        include: { entitlement: true },
+        include: {
+          entitlement: { select: { id: true, periodGroupId: true } },
+        },
       })
       if (existingOrder) {
         if (existingOrder.requestPayloadHash !== payloadHash) {
           throw new HttpError(409, 'IDEMPOTENCY_KEY_REUSED', '同一幂等键不能用于不同的购买参数')
         }
-        return reconstructInitialPurchaseReplayInTx(tx, existingOrder)
+        if (!existingOrder.entitlement) {
+          throw conflict('购买单缺少对应权益记录')
+        }
+        return {
+          replayed: true,
+          order: formatImmutablePurchaseReceipt(existingOrder),
+          entitlementId: existingOrder.entitlement.id,
+          periodGroupId: existingOrder.entitlement.periodGroupId,
+        }
       }
 
       // S2 Step 3: Process-level hard kill-switch BEFORE any wallet debit or mutation.
@@ -478,8 +445,9 @@ export async function purchasePaidPlan(
 
       return {
         replayed: false,
-        order: formatMerchantPurchaseOrder(order),
-        entitlement: formatEntitlementSummary(entitlement),
+        order: formatImmutablePurchaseReceipt(order),
+        entitlementId: entitlement.id,
+        periodGroupId: entitlement.periodGroupId,
       }
     })
   } catch (err) {
@@ -518,16 +486,26 @@ export async function claimFreeTrial(
 
       await lockCsBillingMerchant(tx, merchantId) // Slot 6 EX
 
-      // S2 Step 2: Replay BEFORE hard-disable / plan version checks (`P1-09` immutable snapshot).
+      // S2 Step 2: Replay BEFORE hard-disable / plan version checks (`P1-R2-04` immutable receipt).
       const existingOrder = await tx.customerServicePurchaseOrder.findUnique({
         where: { merchantId_idempotencyKey: { merchantId, idempotencyKey } },
-        include: { entitlement: true },
+        include: {
+          entitlement: { select: { id: true, periodGroupId: true } },
+        },
       })
       if (existingOrder) {
         if (existingOrder.requestPayloadHash !== payloadHash) {
           throw new HttpError(409, 'IDEMPOTENCY_KEY_REUSED', '同一幂等键不能用于不同的试用请求参数')
         }
-        return reconstructInitialPurchaseReplayInTx(tx, existingOrder)
+        if (!existingOrder.entitlement) {
+          throw conflict('购买单缺少对应权益记录')
+        }
+        return {
+          replayed: true,
+          order: formatImmutablePurchaseReceipt(existingOrder),
+          entitlementId: existingOrder.entitlement.id,
+          periodGroupId: existingOrder.entitlement.periodGroupId,
+        }
       }
 
       // S2 Step 3: Process-level hard kill-switch.
@@ -634,8 +612,9 @@ export async function claimFreeTrial(
 
       return {
         replayed: false,
-        order: formatMerchantPurchaseOrder(order),
-        entitlement: formatEntitlementSummary(entitlement),
+        order: formatImmutablePurchaseReceipt(order),
+        entitlementId: entitlement.id,
+        periodGroupId: entitlement.periodGroupId,
       }
     })
   } catch (err) {

@@ -236,4 +236,16 @@
     - **`P2-04`**：`merchantCustomerService/controller.ts` 对齐 `res.close(!res.writableFinished)` + `req.aborted` 及 `finally` 清理，`csQuota.ts` 在锁前、获锁后、提交后与每次调用前复核 `AbortSignal`；
     - **`P2-05`**：`draftAiContext.ts` 建立 `facts / declared / untrusted` 三分区，`previewAiContext.ts` 将商家自由文本 `shopName` / `serviceHoursText` 从 `facts` 移入 `declared`；
     - **`P2-06`**：`docs/superpowers/specs/monexus-api-openapi.json` 为全部 8 个新增 GET 列表接口补齐分页与筛选 `parameters` 并增加自动化契约断言（`git diff --patience` 净增量 `+4511/-0`，注：默认 Myers 算法因括号对齐显示约 `+15k/-11k`，语义比较确认既有 0 删除/0 改动）。
-- **Phase 1 (M2) 下一步**：提交 Round 1 修复 commit，送交固定 Astra review 线 Round 2 复审至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。
+  - 固定 Astra review 线 Round 2（run 51，`813a1cc1..07640916`）：`REQUEST_CHANGES`（0 P0 + 4 P1 + 6 P2 = 10 findings；已关闭 Round 1 中的 `P1-02`/`P1-06`/`P1-08`/`P2-02`/`P2-03`/`P2-05`/`P2-06`）。
+  - Round 2 后修复（覆盖全部 10 项并推进 `CS_VALIDATOR_VERSION='cs-validator-v3'`、`CS_CONTEXT_BUDGET_POLICY_VERSION='cs-budget-v3'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v3:cs-lexical-v1'`）：
+    - **`P1-R2-01`**：`csPolicyCore.ts` 修复 `ATOMIC_CLAUSE_SPLIT_RE`（保留小数点 `(?<!\d)\.(?!\d)` 防 `1.5` 被拆断、新增 `且`/`并且` 等并列连接词拆句），改为局部窗口逐量词主体绑定，补齐逐分句证据锚定与未覆盖承诺/范围词拦截（`全球`/`永久` 等）；
+    - **`P1-R2-02`**：`csPolicyCore.ts` `validateQuestionVariantAgainstAnswer` 严格只以 `approvedAnswer` + `assertions` 为证据源（绝不继承 `question` 中的未批准数值），新增陈述句极性翻转（`variant_polarity_conflict`，保留合法疑问句）与主体-数值互换（`variant_subject_value_mismatch`）拦截，`sensitivePrecheck.ts` 同步补齐中文错误文案；
+    - **`P1-R2-03`**：在 `server/src/lib/ai/protocol.ts` 抽出共享 wire body 构建器（`compatibleProvider.ts` 与 `openaiProvider.ts` 共享复用），`previewAiContext.ts` 改为直接计量实际协议 HTTP 请求体（含 `messages`/`response_format`/`model`/Schema 与嵌套 JSON 双重转义）并在裁切后再次复核 `<= 12,000`；`preview.ts` 传入 `wireTarget`；
+    - **`P1-R2-04`**：`purchase.ts` 与 `adjustments.ts` 将 4 个幂等写接口（`POST /purchase`、`POST /trial`、`POST /refund-adjustment`、`POST /outage-compensation`）改为返回严格一次性写入（write-once）不可变回执（`order`/`compensation` + 不可变外键 `entitlementId`/`periodGroupId`/`quotaLedgerId`），移除脆弱的可变 `CustomerServiceEntitlement` 历史回推；同步更新 `monexus-api-openapi.json` 严格回执 Schema（`additionalProperties: false`，`git diff --patience` 相对 `origin/develop` 净增 `+4778/-0`）及 `customerServiceBilling/README.md`，并在测试覆盖 Astra 给出的全部 3 条复杂时序深相等重放断言；
+    - **`P2-R2-01`**：`merchantCustomerService/schema.ts` 移除重复 `itemKey` 校验文案中的原始 `${k}` 插值；
+    - **`P2-R2-02`**：`csCircuitBreaker.ts` 将 `leaseStillHeld` 收紧为 `row.openedUntil !== null && row.openedUntil.getTime() > dbNow.getTime()`；
+    - **`P2-R2-03`**：`csQuota.ts` 在 `authorizeInTx` 后、Slot 9 锁后写 `AiGeneration` 前、每次 `reverifyBeforeCall` 后及发起 `provider.generateStructured` 前全部补齐 `AbortSignal` 复核；
+    - **`P2-R2-04`**：`readPublishedKnowledge.ts` `parsePublishedDraftForRollback` 校验冻结 `itemId` 唯一性与版本绑定（`v${versionNo}:${itemKey}`）、`contentHashVersion` 兼容性与 `contentHash` 完整性；
+    - **`P2-R2-05`**：`customer-service-billing.test.ts` 移除测试夹具中的 `Date.now() + 50` 未来偏移，统一使用 `readDbClockTimestamp(tx)`；
+    - **`P2-R2-06`**：`csPolicyCore.ts` 在去重前强制校验原始 `citedKnowledgeItemIds.length <= 10` 及单元素长度 `1..80`。
+- **Phase 1 (M2) 下一步**：提交 Round 2 修复 commit，送交固定 Astra review 线 Round 3 复审至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。

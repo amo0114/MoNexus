@@ -240,6 +240,79 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
       retainedFaqs: noAssertionsFaq,
     })
     expect(ungrounded).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // P1-R2-01 counterexample #1: compound-clause swap connected by 且 -> MUST FAIL!
+    expect(
+      validateCsModelOutput({
+        raw: {
+          action: 'reply',
+          replyText: '发货 10 天且售后 3 天。',
+          citedKnowledgeItemIds: ['faq-shipping'],
+          handoffReason: null,
+        },
+        retainedFaqs: noAssertionsFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'subject_value_mismatch' })
+
+    // P1-R2-01 counterexample #2: grounded prefix + unapproved scope/commitment claim -> MUST FAIL!
+    expect(
+      validateCsModelOutput({
+        raw: {
+          action: 'reply',
+          replyText: '发货 3 天，支持全球永久使用。',
+          citedKnowledgeItemIds: ['faq-shipping'],
+          handoffReason: null,
+        },
+        retainedFaqs: noAssertionsFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'fact_not_grounded_in_evidence' })
+
+    // P1-R2-01 counterexample #3: decimal numbers MUST NOT be split on `.`!
+    const decimalFaq: CsPromptFaqItem[] = [
+      {
+        refId: 'faq-decimal',
+        itemKey: 'faq-decimal',
+        productId: null,
+        question: '发货多久到',
+        approvedAnswer: '一般发货 1.5 天内完成。',
+        assertions: [],
+      },
+    ]
+    expect(
+      validateCsModelOutput({
+        raw: {
+          action: 'reply',
+          replyText: '一般发货 1.5 天内完成。',
+          citedKnowledgeItemIds: ['faq-decimal'],
+          handoffReason: null,
+        },
+        retainedFaqs: decimalFaq,
+      }).ok,
+    ).toBe(true)
+    expect(
+      validateCsModelOutput({
+        raw: {
+          action: 'reply',
+          replyText: '一般发货 9.5 天内完成。',
+          citedKnowledgeItemIds: ['faq-decimal'],
+          handoffReason: null,
+        },
+        retainedFaqs: decimalFaq,
+      }),
+    ).toEqual({ ok: false, reason: 'numeric_mismatch' })
+
+    // P2-R2-06: raw citedKnowledgeItemIds length > 10 MUST fail BEFORE deduplication!
+    expect(
+      validateCsModelOutput({
+        raw: {
+          action: 'reply',
+          replyText: '自动发货商品在 5 分钟内发至订单详情页。',
+          citedKnowledgeItemIds: Array.from({ length: 11 }, () => 'faq-delivery'),
+          handoffReason: null,
+        },
+        retainedFaqs: SAMPLE_FAQS,
+      }),
+    ).toEqual({ ok: false, reason: 'invalid_cited_ids' })
   })
 
   it('blocks unauthorized refund promises, blanket no-refund wording, and variant scope expansion (P1-04)', () => {
@@ -323,6 +396,46 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
         assertions: [],
       }),
     ).toEqual({ allowed: true })
+
+    // P1-R2-02 counterexample #1: declarative polarity flip against unsupported answer -> MUST FAIL!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外也可以使用。',
+        question: '支持海外使用吗？',
+        approvedAnswer: '本商品不支持海外使用。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_polarity_conflict' })
+
+    // Legitimate interrogative variant asking about an unsupported scope -> MUST PASS!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '海外可以用吗？',
+        question: '支持海外使用吗？',
+        approvedAnswer: '本商品不支持海外使用。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: true })
+
+    // P1-R2-02 counterexample #2: variant MUST NOT inherit unapproved numbers from `question`!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '有效期为 30 天。',
+        question: '30 天有效吗？',
+        approvedAnswer: '实际有效期为 7 天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_unapproved_number' })
+
+    // P1-R2-02 counterexample #3: variant swapping subject-number pairs -> MUST FAIL!
+    expect(
+      validateQuestionVariantAgainstAnswer({
+        variant: '发货 10 天，售后 3 天。',
+        question: '发货和售后时效多久？',
+        approvedAnswer: '发货 3 天，售后 10 天。',
+        assertions: [],
+      }),
+    ).toEqual({ allowed: false, reasonCode: 'variant_subject_value_mismatch' })
   })
 
   it('scans credentials, emails, scripts, links, and blanket no-refund text', () => {

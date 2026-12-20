@@ -718,7 +718,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
         merchantId: merchantA.id,
         triggerMessageId: 101,
         buyerMessageEpoch: 1,
-        entitlementId: claimed.body.entitlement.id,
+        entitlementId: claimed.body.entitlementId,
         knowledgeVersionIdSnapshot: pubV2.body.version.id,
         configAuthEpochSnapshot: swOn.body.authEpoch,
         runtimeConfigVersionSnapshot: 1,
@@ -749,7 +749,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
         merchantId: merchantA.id,
         triggerMessageId: 102,
         buyerMessageEpoch: 1,
-        entitlementId: claimed.body.entitlement.id,
+        entitlementId: claimed.body.entitlementId,
         knowledgeVersionIdSnapshot: pubV2.body.version.id,
         configAuthEpochSnapshot: resumeRes.body.authEpoch,
         runtimeConfigVersionSnapshot: 1,
@@ -1064,7 +1064,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       .expect(201)
     const soonEndsAt = new Date(Date.now() + 350)
     await prisma.customerServiceEntitlement.update({
-      where: { id: claimed.body.entitlement.id },
+      where: { id: claimed.body.entitlementId },
       data: { startsAt: new Date(soonEndsAt.getTime() - 60_000), originalEndsAt: soonEndsAt, endsAt: soonEndsAt },
     })
 
@@ -1073,7 +1073,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       void prisma.$transaction(async (tx) => {
         await tx.$queryRaw`
           SELECT "id" FROM "CustomerServiceEntitlement"
-          WHERE "id" = ${claimed.body.entitlement.id}
+          WHERE "id" = ${claimed.body.entitlementId}
           FOR UPDATE
         `
         resolve()
@@ -1123,7 +1123,219 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
     expect(spyProvider).not.toHaveBeenCalled()
     expect(await prisma.aiGeneration.count()).toBe(gensBeforeAbort)
 
+    // P2-R2-01: Duplicate sensitive itemKey MUST NOT echo raw key in 400 validation message!
+    const dupSensitiveKey = '13800138000'
+    const dupKeyRes = await api
+      .put('/api/merchant/customer-service/config/draft')
+      .set(authHeader(tokenA))
+      .send({
+        ...multiSubjectDraft,
+        faqItems: [
+          {
+            itemKey: dupSensitiveKey,
+            productId: null,
+            question: '发货时效说明',
+            approvedAnswer: '发货 3 天内完成。',
+          },
+          {
+            itemKey: dupSensitiveKey,
+            productId: null,
+            question: '售后时效说明',
+            approvedAnswer: '售后支持 10 天。',
+          },
+        ],
+      })
+      .expect(400)
+    expect(JSON.stringify(dupKeyRes.body)).not.toContain(dupSensitiveKey)
+
+    // P2-R2-02: half_open row with `openedUntil: null` MUST NOT be treated as active lease!
+    await prisma.customerServiceAiCircuitState.update({
+      where: { scope },
+      data: { state: 'half_open', openedUntil: null, version: 9 },
+    })
+    await recordCsCircuitOutcome({
+      scopes: [scope],
+      succeeded: true,
+      scopeVersions: { [scope]: 9 },
+      halfOpenProbeScopes: [scope],
+      callStartedAt: new Date(),
+    })
+    const afterNullLease = await prisma.customerServiceAiCircuitState.findUniqueOrThrow({ where: { scope } })
+    expect(afterNullLease.state).toBe('half_open')
+    expect(afterNullLease.version).toBe(9)
+    // Reset circuit back to closed for subsequent abort tests.
+    await prisma.customerServiceAiCircuitState.update({
+      where: { scope },
+      data: { state: 'closed', openedUntil: null, consecutiveFailures: 0, version: 10 },
+    })
+
+    // P2-R2-04: Rollback rejects duplicate frozen `itemId`, version-mismatched `itemId`, and tampered `contentHash`!
+    const verDupItemId = await prisma.merchantCsKnowledgeVersion.create({
+      data: {
+        merchantId: merchantA.id,
+        versionNo: 93,
+        snapshotHash: '3'.repeat(64),
+        serviceOverviewSnapshot: multiSubjectDraft.serviceOverview as string,
+        policyBoundarySnapshot: multiSubjectDraft.policyBoundary as string,
+        handoffRuleSnapshot: multiSubjectDraft.handoffRule as string,
+        faqItemsSnapshot: [
+          {
+            itemId: 'v93:faq-a',
+            itemKey: 'faq-a',
+            productId: null,
+            question: '发货时效说明',
+            approvedAnswer: '发货 3 天内完成。',
+          },
+          {
+            itemId: 'v93:faq-a',
+            itemKey: 'faq-b',
+            productId: null,
+            question: '售后时效说明',
+            approvedAnswer: '售后支持 10 天。',
+          },
+        ],
+        publishedByUserId: ownerA.id,
+        previewPassId: dummyPass.id,
+        legalConsentVersion: '1.2',
+      },
+    })
+    await api
+      .post('/api/merchant/customer-service/config/rollback')
+      .set(authHeader(tokenA))
+      .send({ versionId: verDupItemId.id })
+      .expect(409)
+
+    const verTamperedHash = await prisma.merchantCsKnowledgeVersion.create({
+      data: {
+        merchantId: merchantA.id,
+        versionNo: 94,
+        snapshotHash: '4'.repeat(64),
+        serviceOverviewSnapshot: multiSubjectDraft.serviceOverview as string,
+        policyBoundarySnapshot: multiSubjectDraft.policyBoundary as string,
+        handoffRuleSnapshot: multiSubjectDraft.handoffRule as string,
+        faqItemsSnapshot: [
+          {
+            itemId: 'v94:faq-a',
+            itemKey: 'faq-a',
+            productId: null,
+            question: '发货时效说明',
+            approvedAnswer: '发货 3 天内完成。',
+            contentHash: '0'.repeat(64),
+            contentHashVersion: 'cs-faq-hash-v1',
+          },
+        ],
+        publishedByUserId: ownerA.id,
+        previewPassId: dummyPass.id,
+        legalConsentVersion: '1.2',
+      },
+    })
+    await api
+      .post('/api/merchant/customer-service/config/rollback')
+      .set(authHeader(tokenA))
+      .send({ versionId: verTamperedHash.id })
+      .expect(409)
+
+    // P2-R2-03 (a): External AbortSignal cancelled while waiting on Slot 9 circuit row lock -> 0 AiGeneration & 0 LLM calls!
+    const gensBeforeSlot9Abort = await prisma.aiGeneration.count()
+    const spySlot9 = vi.fn(async () => ({
+      output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: '转人工' },
+      usage: { inputTokens: 10, outputTokens: 10 },
+      model: 'gpt-6-luna',
+    }))
+    setLlmProviderForTests({ name: 'stub-slot9-abort', generateStructured: spySlot9 })
+    const acSlot9 = new AbortController()
+    let releaseSlot9Lock!: () => void
+    const slot9Locked = new Promise<void>((resolve) => {
+      void prisma.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT "scope" FROM "CustomerServiceAiCircuitState"
+          WHERE "scope" = ${scope}
+          FOR UPDATE
+        `
+        resolve()
+        await new Promise<void>((r) => {
+          releaseSlot9Lock = r
+        })
+      })
+    })
+    await slot9Locked
+    const slot9AbortedPromise = runMerchantCsPreviewSuite(merchantA.id, ownerA.id, { previewProductId: null }, acSlot9.signal)
+    await new Promise((r) => setTimeout(r, 80))
+    acSlot9.abort()
+    releaseSlot9Lock()
+    await expect(slot9AbortedPromise).rejects.toBeInstanceOf(AiTaskCancelledError)
+    expect(spySlot9).not.toHaveBeenCalled()
+    expect(await prisma.aiGeneration.count()).toBe(gensBeforeSlot9Abort)
+
+    // P2-R2-03 (b): External AbortSignal cancelled right after call 1 (before call 2/3) -> strictly 1 LLM call!
+    const acMidLoop = new AbortController()
+    const spyMidLoop = vi.fn(async () => {
+      acMidLoop.abort()
+      return {
+        output: { action: 'reply', replyText: '发货 3 天内完成，售后支持 10 天。', citedKnowledgeItemIds: ['faq-ship'], handoffReason: null },
+        usage: { inputTokens: 10, outputTokens: 10 },
+        model: 'gpt-6-luna',
+      }
+    })
+    setLlmProviderForTests({ name: 'stub-midloop-abort', generateStructured: spyMidLoop })
+    await expect(
+      runMerchantCsPreviewSuite(merchantA.id, ownerA.id, { previewProductId: null }, acMidLoop.signal),
+    ).rejects.toBeInstanceOf(AiTaskCancelledError)
+    expect(spyMidLoop).toHaveBeenCalledTimes(1)
+
+    // P2-R2-03 (c): External AbortSignal arrives DURING async `reverifyBeforeCall` -> 0 provider call on call 2!
+    const acReverify = new AbortController()
+    const spyReverifyProvider = vi.fn(async () => ({
+      output: { ok: true },
+      usage: { inputTokens: 10, outputTokens: 5 },
+      model: 'gpt-6-luna',
+    }))
+    setLlmProviderForTests({ name: 'stub-reverify-abort', generateStructured: spyReverifyProvider })
+    await expect(
+      runCsFreeAiTask({
+        feature: 'customer_service_preview',
+        merchantId: merchantA.id,
+        actorUserId: ownerA.id,
+        targetType: 'cs_config',
+        targetId: merchantA.id,
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        inputHash: '5'.repeat(64),
+        deadlineMs: 5000,
+        signal: acReverify.signal,
+        reverifyBeforeCall: async () => {
+          await new Promise((r) => setTimeout(r, 15))
+          acReverify.abort()
+        },
+        run: async ({ generate }) => {
+          await generate({
+            system: 'sys',
+            input: { facts: {}, declared: {}, untrusted: {} } as never,
+            schemaName: 'test_reverify_1',
+            outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
+            maxOutputTokens: 32,
+          })
+          await generate({
+            system: 'sys',
+            input: { facts: {}, declared: {}, untrusted: {} } as never,
+            schemaName: 'test_reverify_2',
+            outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
+            maxOutputTokens: 32,
+          })
+          return { value: 'unreachable' }
+        },
+      }),
+    ).rejects.toBeInstanceOf(AiTaskCancelledError)
+    expect(spyReverifyProvider).toHaveBeenCalledTimes(1)
+
     // P1-06: Admin disables `customerServiceAiEnabled` while preview is waiting on Slot -1 quota lock -> 0 AiGeneration & 0 LLM calls!
+    const gensBeforeRevoke = await prisma.aiGeneration.count()
+    const spyRevoke = vi.fn(async () => ({
+      output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: '转人工' },
+      usage: { inputTokens: 10, outputTokens: 10 },
+      model: 'gpt-6-luna',
+    }))
+    setLlmProviderForTests({ name: 'stub-revoke', generateStructured: spyRevoke })
     let releaseQuotaLock2!: () => void
     const quotaLocked2 = new Promise<void>((resolve) => {
       void prisma.$transaction(async (tx) => {
@@ -1150,7 +1362,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       .expect(200)
     releaseQuotaLock2()
     await expect(revokedPreviewPromise).rejects.toMatchObject({ status: 404, code: 'CS_FEATURE_DISABLED' })
-    expect(spyProvider).not.toHaveBeenCalled()
-    expect(await prisma.aiGeneration.count()).toBe(gensBeforeAbort)
+    expect(spyRevoke).not.toHaveBeenCalled()
+    expect(await prisma.aiGeneration.count()).toBe(gensBeforeRevoke)
   })
 })

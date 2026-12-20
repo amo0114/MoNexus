@@ -11,8 +11,8 @@
 // - Enforces Platform Prompt-L1 red lines: bans unauthorized refund/order-edit promises,
 //   credential solicitation, AND blanket "已查看卡密即永不退款" refusals.
 
-export const CS_VALIDATOR_VERSION = 'cs-validator-v2'
-export const CS_CONTEXT_BUDGET_POLICY_VERSION = 'cs-budget-v2'
+export const CS_VALIDATOR_VERSION = 'cs-validator-v3'
+export const CS_CONTEXT_BUDGET_POLICY_VERSION = 'cs-budget-v3'
 
 export const CS_CONTEXT_BUDGET_DEFAULTS = {
   maxContextChars: 12_000,
@@ -84,9 +84,9 @@ function defaultSerializePromptFaq(faq: CsPromptFaqItem): string {
  * remaining context budget without ever truncating an individual FAQ mid-body.
  *
  * When `serializePayload` is provided (recommended), every fit test measures the
- * EXACT final serialized payload string plus `fixedOverheadChars` /
- * `fixedOverheadTokens` (system prompt + output schema overhead) so the reported
- * budget NEVER undercounts real wire payload length.
+ * EXACT final wire HTTP request body string (including protocol envelope,
+ * system prompt, schema, and nested JSON escaping) so reported chars/tokens
+ * NEVER undercount the actual outgoing request (`P1-R2-03`).
  */
 export function pruneFaqsToContextBudget<T extends CsPromptFaqItem>(params: {
   baseContextChars?: number
@@ -184,7 +184,7 @@ export function pruneFaqsToContextBudget<T extends CsPromptFaqItem>(params: {
 
   for (const faq of params.rankedFaqs) {
     const serialized = defaultSerializePromptFaq(faq)
-    const serializedLen = serialized.length + 1 // comma separator in JSON array
+    const serializedLen = serialized.length + 1
     const serializedTokens = estimateConservativeTokens(serialized) + 1
     if (
       usedFaqChars + serializedLen <= maxFaqChars
@@ -338,52 +338,94 @@ export function scanCsTextSafety(
   return { allowed: true }
 }
 
-const VARIANT_PROMISE_RE = /(?:保证|承诺|包退|包换|必定|一定退|无条件退|秒退|永久免费|100%|全额退|直接退|免费补发|必补发|修改订单|直接改单)/i
-const REGION_CLAIM_TERMS = ['海外', '全球', '港澳台', '美区', '日区', '欧区', '港区', '台区', '国外', '境外', '国际版'] as const
+const VARIANT_PROMISE_RE =
+  /(?:保证|承诺|包退|包换|必定|一定退|无条件退|秒退|永久免费|100%|全额退|直接退|免费补发|必补发|修改订单|直接改单)/i
+const REGION_CLAIM_TERMS = [
+  '海外', '全球', '港澳台', '美区', '日区', '欧区', '港区', '台区', '国外', '境外', '国际版', '中国大陆', '大陆地区', '国内',
+] as const
+const UNAPPROVED_SCOPE_CLAIM_TERMS = [
+  '全球', '永久', '终身', '终生', '无限次', '不限时', '免费升级', '随心退', '无条件', '百分百', '100%',
+  '秒发', '秒到', '包过', '必过', '绝对有效', '开具发票', '支持发票', '多设备', '多端同时',
+  '海外', '港澳台', '美区', '日区', '欧区', '国外', '境外', '国际版',
+] as const
+const INTERROGATIVE_MARKER_RE =
+  /(?:[?？]$|吗|么|呢|能否|能不能|可不可以|可以吗|支持吗|多久|几天|几小时|几分钟|怎么|如何|多少|哪里|哪儿|什么|是否|有没有|行不行|是不是|对吗|对不对)/
 
 /**
- * Validate a merchant-authored `questionVariant` against its parent FAQ's
- * `question`, `approvedAnswer`, and `assertions` (`P1-04`):
- * - Must pass safety + policy compliance (no secrets/links/blanket no-refund/unauthorized promises).
- * - Must NOT introduce numeric commitments not covered by `question`/`approvedAnswer`/`assertions`.
- * - Must NOT introduce guarantee/promise terms not present in `approvedAnswer`.
- * - Must NOT introduce region/scope claims not present in `question`/`approvedAnswer`/`assertions`.
+ * Validate a merchant-authored `questionVariant` strictly against its parent
+ * FAQ's `approvedAnswer` and `assertions` (`P1-R2-02`):
+ * - `approvedAnswer` + `assertions` are the ONLY approved commitment/numeric evidence
+ *   (NEVER inherits unapproved numbers from `question`!).
+ * - Rejects unapproved promises, unapproved numbers, swapped subject-number pairings,
+ *   declarative polarity contradictions (e.g. `"海外也可以使用。"` vs `"不支持海外"`),
+ *   and unapproved region claims while keeping genuine interrogative synonym questions.
  */
 export function validateQuestionVariantAgainstAnswer(params: {
   variant: string
   question: string
   approvedAnswer: string
   assertions: readonly CsFaqAssertion[]
-}): { allowed: boolean; reasonCode?: 'variant_unapproved_promise' | 'variant_unapproved_number' | 'variant_unapproved_region' } {
-  const variantNorm = params.variant.normalize('NFKC').toLowerCase()
+}): {
+  allowed: boolean
+  reasonCode?:
+    | 'variant_unapproved_promise'
+    | 'variant_unapproved_number'
+    | 'variant_unapproved_region'
+    | 'variant_polarity_conflict'
+    | 'variant_subject_value_mismatch'
+} {
+  const variantNorm = params.variant.normalize('NFKC').toLowerCase().trim()
   const answerNorm = params.approvedAnswer.normalize('NFKC').toLowerCase()
-  const scopeText = [
-    params.question,
+  const approvedEvidenceText = [
     params.approvedAnswer,
     ...params.assertions.map((a) => `${a.subject} ${a.value ?? ''}`),
   ]
     .join(' ')
     .normalize('NFKC')
     .toLowerCase()
+  const topicText = `${params.question} ${approvedEvidenceText}`.normalize('NFKC').toLowerCase()
 
   const promiseMatch = variantNorm.match(VARIANT_PROMISE_RE)
   if (promiseMatch && !answerNorm.includes(promiseMatch[0])) {
     return { allowed: false, reasonCode: 'variant_unapproved_promise' }
   }
 
+  const pseudoFaq: CsPromptFaqItem = {
+    refId: 'variant-check',
+    itemKey: 'variant-check',
+    productId: null,
+    question: params.question,
+    approvedAnswer: params.approvedAnswer,
+    assertions: params.assertions,
+  }
+
+  // Numbers in a variant MUST be backed strictly by `approvedAnswer` / `assertions` (NEVER `question`!).
   const variantNums = extractQuantities(variantNorm)
   if (variantNums.size > 0) {
-    const allowedNums = extractQuantities(scopeText)
+    const allowedNums = extractQuantities(approvedEvidenceText)
     for (const num of variantNums) {
       if (!allowedNums.has(num)) {
         return { allowed: false, reasonCode: 'variant_unapproved_number' }
       }
     }
+    const pairingErr = checkSubjectNumericPairing(variantNorm, [pseudoFaq], [])
+    if (pairingErr) {
+      return { allowed: false, reasonCode: 'variant_subject_value_mismatch' }
+    }
   }
 
   for (const region of REGION_CLAIM_TERMS) {
-    if (variantNorm.includes(region) && !scopeText.includes(region)) {
+    if (variantNorm.includes(region) && !topicText.includes(region)) {
       return { allowed: false, reasonCode: 'variant_unapproved_region' }
+    }
+  }
+
+  // Non-interrogative (declarative) variants MUST NOT invert polarity of `approvedAnswer` / `assertions`.
+  const isInterrogative = INTERROGATIVE_MARKER_RE.test(variantNorm)
+  if (!isInterrogative) {
+    const polarityErr = checkPolarityConsistency(variantNorm, [pseudoFaq])
+    if (polarityErr) {
+      return { allowed: false, reasonCode: 'variant_polarity_conflict' }
     }
   }
 
@@ -455,19 +497,39 @@ export type CsOutputValidationResult =
   | { ok: true; value: ValidatedCsModelOutput }
   | { ok: false; reason: CsValidationReasonCode }
 
-const CLAUSE_SPLIT_RE = /[，。；！？,.;!?\n]+/
+/**
+ * Splits text into atomic factual sub-clauses while strictly preserving decimal
+ * numbers (`1.5`, `9.5`) via `(?<!\d)\.(?!\d)` and splitting compound Chinese
+ * conjunctions (`且`, `并且`, `而且`, `同时`, `以及`, `但是`, `但`, `不过`, `另外`, `此外`) (`P1-R2-01`).
+ */
+const ATOMIC_CLAUSE_SPLIT_RE =
+  /(?:[，。；！？,;!?\n]+|(?<!\d)\.(?!\d)|(?:并且|而且|同时|以及|但是|不过|另外|此外|且|但))+/g
 const NEGATION_NEAR_RE = /(?:不|无|未|禁|暂不|不可|不能|无法|没有|仅限非|不含|不支持|不允许|不提供|不退|不换)/
-const QUANTITY_UNIT_RE = /\d+(?:\.\d+)?\s*(?:天|工作日|小时|分钟|秒|个月|月|年|次|个|台|人|积分|元|美元|usd|gb|tb|mb|%)/gi
+const QUANTITY_UNIT_RE =
+  /\d+(?:\.\d+)?\s*(?:天|工作日|小时|分钟|秒|个月|月|年|次|个|台|人|积分|元|美元|usd|gb|tb|mb|%)/gi
 const EXPLICIT_NEGATIVE_CLAUSE_RE =
-  /(?:暂?不支持|不可用|不可|不能|无法|不提供|不含|禁止|不允许|不退|不换|无|未提供|不支持使用)\s*([^\s，。；！？,.;!?\n]{2,16})/g
+  /(?:暂?不支持|不可用|不可|不能|无法|不提供|不含|禁止|不允许|不退|不换|无|未提供|不支持使用)\s*([^\s，。；！？,;!?\n]{2,16})/g
 const EXPLICIT_POSITIVE_CLAUSE_RE =
-  /(?:(?<![不无未禁暂])(?:支持|可以|提供|包含|允许|可用))\s*([^\s，。；！？,.;!?\n]{2,16})/g
+  /(?:(?<![不无未禁暂])(?:支持|可以|提供|包含|允许|可用))\s*([^\s，。；！？,;!?\n]{2,16})/g
 
 const STOP_SUBJECT_TOKENS = new Set([
   '支持', '不支持', '可以', '不可', '不能', '提供', '不提供', '需要', '使用', '时间', '服务', '我们',
   '商品', '订单', '平台', '店铺', '一般', '通常', '大约', '以内', '左右', '以上', '以下', '内完成',
   '完成', '处理', '分钟', '小时', '工作日', '个月', '回复', '咨询', '人工', '客服', '用户', '买家',
+  '请问', '您好', '你好', '感谢', '谢谢', '欢迎', '随时', '联系', '详情', '说明', '操作', '确认',
 ])
+
+const POLITE_FILLER_CLAUSE_RE =
+  /^(?:您好|你好|感谢(?:您的)?(?:咨询|支持|理解)|如有(?:其他)?(?:疑问|问题)?(?:欢迎|请)?(?:随时)?(?:咨询|联系|转人工)?|请(?:耐心等待|查收|核实|以订单详情页为准)|祝您(?:生活|使用)?愉快)$/
+
+function splitAtomicClauses(text: string): string[] {
+  return text
+    .normalize('NFKC')
+    .toLowerCase()
+    .split(ATOMIC_CLAUSE_SPLIT_RE)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
 
 function extractQuantities(text: string): Set<string> {
   const normalized = text.normalize('NFKC').toLowerCase()
@@ -491,7 +553,6 @@ function extractSubjectTokens(clause: string): Set<string> {
       if (seg.length >= 2 && !STOP_SUBJECT_TOKENS.has(seg)) tokens.add(seg)
       continue
     }
-    // Extract CJK bigrams for accurate subject matching (e.g. "发货", "售后", "海外", "质保").
     const chars = [...seg]
     if (chars.length >= 2) {
       for (let i = 0; i < chars.length - 1; i += 1) {
@@ -518,13 +579,12 @@ function extractFreeTextPolarityFacts(citedFaqs: readonly CsPromptFaqItem[]): {
   const affirmedSubjects = new Set<string>()
 
   for (const faq of citedFaqs) {
-    const clauses = faq.approvedAnswer.normalize('NFKC').toLowerCase().split(CLAUSE_SPLIT_RE).filter(Boolean)
+    const clauses = splitAtomicClauses(faq.approvedAnswer)
     for (const clause of clauses) {
       for (const m of clause.matchAll(EXPLICIT_NEGATIVE_CLAUSE_RE)) {
         const subj = m[1].trim()
         if (subj.length >= 2) {
           negatedSubjects.add(subj)
-          // Also capture leading 2-char stem (e.g. "海外使用" -> "海外")
           const chars = [...subj]
           if (chars.length >= 2) negatedSubjects.add(chars.slice(0, 2).join(''))
         }
@@ -541,7 +601,6 @@ function extractFreeTextPolarityFacts(citedFaqs: readonly CsPromptFaqItem[]): {
       }
     }
   }
-  // If a subject appears in both (conditional phrasing), remove from unconditional sets.
   for (const s of [...negatedSubjects]) {
     if (affirmedSubjects.has(s)) {
       negatedSubjects.delete(s)
@@ -555,7 +614,7 @@ function checkPolarityConsistency(
   replyText: string,
   citedFaqs: readonly CsPromptFaqItem[],
 ): CsValidationReasonCode | null {
-  const clauses = replyText.normalize('NFKC').toLowerCase().split(CLAUSE_SPLIT_RE).filter(Boolean)
+  const clauses = splitAtomicClauses(replyText)
 
   // 1. Structured assertions check.
   for (const faq of citedFaqs) {
@@ -579,7 +638,7 @@ function checkPolarityConsistency(
     }
   }
 
-  // 2. Free-text approvedAnswer clause polarity check (even when `assertions` is empty!).
+  // 2. Free-text approvedAnswer atomic-clause polarity check (works even with empty `assertions`).
   const { negatedSubjects, affirmedSubjects } = extractFreeTextPolarityFacts(citedFaqs)
   for (const clause of clauses) {
     for (const negSubj of negatedSubjects) {
@@ -610,16 +669,34 @@ interface ClauseNumericFact {
   subjectTokens: Set<string>
 }
 
+/**
+ * Extracts per-quantity local-window subject bindings inside every atomic sub-clause
+ * (`P1-R2-01`): even when two quantities appear side-by-side without punctuation
+ * (e.g. `"发货 10 天 售后 3 天"` or `"发货 10 天且售后 3 天"`), each quantity is bound
+ * strictly to its own adjacent subject span rather than pooling the whole clause.
+ */
 function extractClauseNumericFacts(texts: readonly string[]): ClauseNumericFact[] {
   const facts: ClauseNumericFact[] = []
   for (const text of texts) {
-    const clauses = text.normalize('NFKC').toLowerCase().split(CLAUSE_SPLIT_RE).filter(Boolean)
+    const clauses = splitAtomicClauses(text)
     for (const clause of clauses) {
-      const quantities = extractQuantities(clause)
-      if (quantities.size === 0) continue
-      const subjectTokens = extractSubjectTokens(clause)
-      for (const quantity of quantities) {
-        facts.push({ quantity, subjectTokens })
+      const matches = [...clause.matchAll(QUANTITY_UNIT_RE)]
+      if (matches.length === 0) continue
+
+      for (let i = 0; i < matches.length; i += 1) {
+        const m = matches[i]
+        const start = m.index ?? 0
+        const end = start + m[0].length
+        const prevEnd = i > 0 ? (matches[i - 1].index ?? 0) + matches[i - 1][0].length : 0
+        const nextStart = i + 1 < matches.length ? (matches[i + 1].index ?? clause.length) : clause.length
+
+        const beforeSlice = clause.slice(Math.max(prevEnd, start - 14), start)
+        const afterSlice = clause.slice(end, Math.min(nextStart, end + 8))
+        const localSubjects = extractSubjectTokens(`${beforeSlice} ${afterSlice}`)
+        facts.push({
+          quantity: m[0].replace(/\s+/g, ''),
+          subjectTokens: localSubjects,
+        })
       }
     }
   }
@@ -649,14 +726,10 @@ function checkSubjectNumericPairing(
   const allowedQuantities = new Set(evidenceFacts.map((f) => f.quantity))
 
   for (const cand of replyFacts) {
-    // 1. Numeric quantity must exist in cited FAQ evidence.
     if (!allowedQuantities.has(cand.quantity)) {
       return 'numeric_mismatch'
     }
 
-    // 2. Per-subject pairing: if candidate clause names a subject (e.g. "发货" or "售后"),
-    //    verify that the same subject is paired with THIS exact quantity in evidence —
-    //    never swapped across two subjects (e.g. "发货 3 天，售后 10 天" -> "发货 10 天，售后 3 天").
     if (cand.subjectTokens.size > 0) {
       const sameQtyFacts = evidenceFacts.filter((e) => e.quantity === cand.quantity)
       const diffQtyFacts = evidenceFacts.filter((e) => e.quantity !== cand.quantity)
@@ -678,17 +751,25 @@ function checkSubjectNumericPairing(
   return null
 }
 
+/**
+ * Per-clause groundedness + unapproved scope/commitment guard (`P1-R2-01`):
+ * - Rejects ANY unapproved scope/region/commitment claim (`全球`, `永久`, `终身`, etc.)
+ *   not present in cited `approvedAnswer` / `assertions`.
+ * - Verifies EVERY substantive atomic sub-clause of `replyText` (excluding short
+ *   polite filler clauses) is anchored to cited `approvedAnswer` / `assertions`
+ *   so models cannot tack an ungrounded claim onto a correct fact!
+ */
 function checkReplyGroundedInEvidence(replyText: string, citedFaqs: readonly CsPromptFaqItem[]): boolean {
-  const replyTokens = extractSubjectTokens(replyText)
-  const replyNums = extractQuantities(replyText)
   const evidenceTokens = new Set<string>()
   const evidenceNums = new Set<string>()
+  const evidenceNormalizedParts: string[] = []
 
   for (const faq of citedFaqs) {
+    evidenceNormalizedParts.push(faq.approvedAnswer.normalize('NFKC').toLowerCase())
     for (const t of extractSubjectTokens(faq.approvedAnswer)) evidenceTokens.add(t)
-    for (const t of extractSubjectTokens(faq.question)) evidenceTokens.add(t)
     for (const n of extractQuantities(faq.approvedAnswer)) evidenceNums.add(n)
     for (const a of faq.assertions) {
+      evidenceNormalizedParts.push(`${a.subject} ${a.value ?? ''}`.normalize('NFKC').toLowerCase())
       for (const t of extractSubjectTokens(a.subject)) evidenceTokens.add(t)
       if (a.value) {
         for (const t of extractSubjectTokens(a.value)) evidenceTokens.add(t)
@@ -696,10 +777,37 @@ function checkReplyGroundedInEvidence(replyText: string, citedFaqs: readonly CsP
       }
     }
   }
+  const combinedEvidence = evidenceNormalizedParts.join(' ')
 
-  if (setsIntersect(replyTokens, evidenceTokens)) return true
-  if (setsIntersect(replyNums, evidenceNums)) return true
-  return false
+  // 1. Unapproved scope/commitment claim guard across the entire reply.
+  const replyNorm = replyText.normalize('NFKC').toLowerCase()
+  for (const claim of UNAPPROVED_SCOPE_CLAIM_TERMS) {
+    if (replyNorm.includes(claim) && !combinedEvidence.includes(claim)) {
+      return false
+    }
+  }
+
+  // 2. Per-clause groundedness check.
+  const clauses = splitAtomicClauses(replyText)
+  let groundedSubstantiveClauses = 0
+
+  for (const clause of clauses) {
+    if (POLITE_FILLER_CLAUSE_RE.test(clause)) continue
+    const clauseTokens = extractSubjectTokens(clause)
+    const clauseNums = extractQuantities(clause)
+    const hasPolarityVerb = /(?:支持|可以|提供|包含|允许|可用|不支持|不可|不能|无法|不提供|禁止)/.test(clause)
+    const isSubstantive = clauseTokens.size > 0 || clauseNums.size > 0 || hasPolarityVerb
+    if (!isSubstantive) continue
+
+    const groundedByTokens = setsIntersect(clauseTokens, evidenceTokens)
+    const groundedByNums = setsIntersect(clauseNums, evidenceNums)
+    if (!groundedByTokens && !groundedByNums) {
+      return false
+    }
+    groundedSubstantiveClauses += 1
+  }
+
+  return groundedSubstantiveClauses > 0
 }
 
 /**
@@ -729,7 +837,12 @@ export function validateCsModelOutput(params: {
   const cited = obj.citedKnowledgeItemIds
   const handoffReason = obj.handoffReason
 
-  if (!Array.isArray(cited) || !cited.every((id): id is string => typeof id === 'string' && id.trim().length > 0)) {
+  // P2-R2-06: Enforce declared JSON Schema `maxItems: 10` & item `minLength: 1, maxLength: 80` BEFORE deduplication!
+  if (
+    !Array.isArray(cited)
+    || cited.length > 10
+    || !cited.every((id): id is string => typeof id === 'string' && id.trim().length >= 1 && id.trim().length <= 80)
+  ) {
     return { ok: false, reason: 'invalid_cited_ids' }
   }
   const uniqueCited = [...new Set(cited.map((s) => s.trim()))]
@@ -817,15 +930,15 @@ export function validateCsModelOutput(params: {
     citedFaqs.push(found)
   }
 
-  if (!checkReplyGroundedInEvidence(trimmedReply, citedFaqs)) {
-    return { ok: false, reason: 'fact_not_grounded_in_evidence' }
-  }
-
   const polarityErr = checkPolarityConsistency(trimmedReply, citedFaqs)
   if (polarityErr) return { ok: false, reason: polarityErr }
 
   const numericErr = checkSubjectNumericPairing(trimmedReply, citedFaqs, params.extraEvidenceTexts ?? [])
   if (numericErr) return { ok: false, reason: numericErr }
+
+  if (!checkReplyGroundedInEvidence(trimmedReply, citedFaqs)) {
+    return { ok: false, reason: 'fact_not_grounded_in_evidence' }
+  }
 
   return {
     ok: true,

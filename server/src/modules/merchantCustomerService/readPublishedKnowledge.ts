@@ -122,6 +122,7 @@ export function parsePublishedFaqItemsSnapshot(raw: unknown, versionNo: number):
  * fields, or draft exceeding current Tier 0-1 schema bounds with `409`.
  */
 export function parsePublishedDraftForRollback(target: {
+  versionNo: number
   serviceOverviewSnapshot: string
   serviceHoursTextSnapshot: string | null
   policyBoundarySnapshot: string
@@ -132,7 +133,10 @@ export function parsePublishedDraftForRollback(target: {
     throw conflict('该历史知识版本缺少有效 FAQ 快照，不兼容当前校验器契约，无法回滚')
   }
 
+  const seenItemIds = new Set<string>()
   const normalizedEntries: Array<Record<string, unknown>> = []
+  const rawMeta: Array<{ itemId?: unknown; contentHash?: unknown; contentHashVersion?: unknown }> = []
+
   for (const entry of target.faqItemsSnapshot) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
       throw conflict('该历史知识版本包含损坏的 FAQ 结构，不兼容当前校验器契约，无法回滚')
@@ -156,6 +160,11 @@ export function parsePublishedDraftForRollback(target: {
       approvedAnswer: rec.approvedAnswer,
       assertions: rec.assertions === undefined ? [] : rec.assertions,
     })
+    rawMeta.push({
+      itemId: rec.itemId,
+      contentHash: rec.contentHash,
+      contentHashVersion: rec.contentHashVersion,
+    })
   }
 
   const parsed = saveMerchantCsDraftSchema.safeParse({
@@ -169,12 +178,8 @@ export function parsePublishedDraftForRollback(target: {
     throw conflict('该历史知识版本不兼容当前配置结构或字符上限契约，无法回滚')
   }
 
-  return {
-    serviceOverview: normalizeNfcText(parsed.data.serviceOverview),
-    serviceHoursText: parsed.data.serviceHoursText ? normalizeNfcText(parsed.data.serviceHoursText) : null,
-    policyBoundary: normalizeNfcText(parsed.data.policyBoundary),
-    handoffRule: normalizeNfcText(parsed.data.handoffRule),
-    faqItems: parsed.data.faqItems.map((item) => ({
+  const faqItems = parsed.data.faqItems.map((item, idx) => {
+    const normalized = {
       itemKey: normalizeNfcText(item.itemKey),
       productId: item.productId ?? null,
       question: normalizeNfcText(item.question),
@@ -182,7 +187,50 @@ export function parsePublishedDraftForRollback(target: {
       questionVariants: normalizeCanonicalStringList(item.questionVariants),
       approvedAnswer: normalizeNfcText(item.approvedAnswer),
       assertions: normalizeCanonicalAssertions(item.assertions),
-    })),
+    }
+
+    // P2-R2-04: Verify frozen `itemId` uniqueness + version binding AND verify `contentHash` integrity!
+    const expectedItemId = `v${target.versionNo}:${normalized.itemKey}`
+    const meta = rawMeta[idx]
+    if (meta.itemId !== undefined) {
+      if (typeof meta.itemId !== 'string' || meta.itemId.trim() !== expectedItemId) {
+        throw conflict('该历史知识版本存在无效或与版本不匹配的冻结条目标识（itemId），无法回滚')
+      }
+      if (seenItemIds.has(meta.itemId.trim())) {
+        throw conflict('该历史知识版本存在重复的冻结条目标识（itemId），无法回滚')
+      }
+      seenItemIds.add(meta.itemId.trim())
+    } else {
+      if (seenItemIds.has(expectedItemId)) {
+        throw conflict('该历史知识版本存在重复的条目标识，无法回滚')
+      }
+      seenItemIds.add(expectedItemId)
+    }
+
+    if (meta.contentHashVersion !== undefined) {
+      if (typeof meta.contentHashVersion !== 'string' || meta.contentHashVersion.trim() !== CS_CONTENT_HASH_VERSION) {
+        throw conflict('该历史知识版本的内容指纹版本不兼容当前契约，无法回滚')
+      }
+    }
+    if (meta.contentHash !== undefined) {
+      if (typeof meta.contentHash !== 'string' || !/^[a-f0-9]{64}$/.test(meta.contentHash)) {
+        throw conflict('该历史知识版本的内容指纹格式损坏，无法回滚')
+      }
+      const expectedHash = computeFaqItemContentHash(normalized)
+      if (meta.contentHash !== expectedHash) {
+        throw conflict('该历史知识版本的内容指纹校验不一致，无法回滚')
+      }
+    }
+
+    return normalized
+  })
+
+  return {
+    serviceOverview: normalizeNfcText(parsed.data.serviceOverview),
+    serviceHoursText: parsed.data.serviceHoursText ? normalizeNfcText(parsed.data.serviceHoursText) : null,
+    policyBoundary: normalizeNfcText(parsed.data.policyBoundary),
+    handoffRule: normalizeNfcText(parsed.data.handoffRule),
+    faqItems,
   }
 }
 

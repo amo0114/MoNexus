@@ -199,6 +199,11 @@ async function claimCsFreeQuotaSlot(
       await args.authorizeInTx(tx, runtime)
     }
 
+    // Re-check cancellation after governance locks & caller re-authorization (`P2-R2-03`).
+    if (args.signal?.aborted) {
+      throw new AiTaskCancelledError()
+    }
+
     // Single authoritative post-lock DB clock -> Asia/Shanghai day boundaries.
     const dbNow = args.nowOverride ?? (await readDbClockTimestamp(tx))
     const { gte: dayStart, lt: nextDayStart } = businessDayRange(dbNow)
@@ -251,6 +256,12 @@ async function claimCsFreeQuotaSlot(
     const circuit = await checkAndReserveCsCircuitInTx(tx, circuitScopes, dbNow, { probeLeaseMs })
     if (!circuit.allowed) {
       throw csCircuitOpen('AI 服务当前处于熔断保护状态，请稍后再试或继续手动编辑')
+    }
+
+    // Final cancellation check AFTER Slot 9 lock wait and BEFORE inserting AiGeneration (`P2-R2-03`):
+    // throwing here cleanly rolls back the entire permit tx (0 AiGeneration rows, 0 half_open promotion).
+    if (args.signal?.aborted) {
+      throw new AiTaskCancelledError()
     }
 
     const row = await tx.aiGeneration.create({
@@ -364,6 +375,12 @@ export async function runCsFreeAiTask<T>(args: RunCsFreeAiTaskArgs<T>): Promise<
         // On subsequent calls inside a multi-call suite (preview calls 2 & 3), re-verify no revocation occurred.
         if (steps > 0 && args.reverifyBeforeCall) {
           await args.reverifyBeforeCall(claimed.runtime.version)
+          // Re-check cancellation immediately AFTER async reverifyBeforeCall (`P2-R2-03`).
+          if (args.signal?.aborted || controller.signal.aborted) {
+            throw args.signal?.aborted || controller.signal.reason === 'client_disconnected'
+              ? new AiTaskCancelledError()
+              : new LlmError('timeout')
+          }
         }
         const callBudget = Math.min(args.callTimeoutMs ?? config.ai.timeoutMs, remainingMs())
         if (callBudget <= 0) throw new AiTaskBudgetError()
@@ -373,6 +390,15 @@ export async function runCsFreeAiTask<T>(args: RunCsFreeAiTaskArgs<T>): Promise<
         const callTimer = setTimeout(() => call.abort(), callBudget)
         const onRunAbort = () => call.abort()
         controller.signal.addEventListener('abort', onRunAbort, { once: true })
+        // Sync abort state after listener registration so an abort racing right before registration is never missed (`P2-R2-03`).
+        if (args.signal?.aborted || controller.signal.aborted) {
+          call.abort()
+          clearTimeout(callTimer)
+          controller.signal.removeEventListener('abort', onRunAbort)
+          throw args.signal?.aborted || controller.signal.reason === 'client_disconnected'
+            ? new AiTaskCancelledError()
+            : new LlmError('timeout')
+        }
         try {
           const result = await provider.generateStructured({
             model: claimed.runtime.model,

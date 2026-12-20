@@ -288,7 +288,8 @@ export async function recordCsCircuitOutcome(params: {
       // a newer probe already moved the breaker to `closed` or `open` (or bumped `version`),
       // the stale probe result MUST be dropped completely (never fall through to `closed`!).
       if (isProbe) {
-        const leaseStillHeld = row.openedUntil === null || row.openedUntil.getTime() > dbNow.getTime()
+        // P2-R2-02: Require non-null `openedUntil` strictly after `dbNow` (null lease is NEVER valid).
+        const leaseStillHeld = row.openedUntil !== null && row.openedUntil.getTime() > dbNow.getTime()
         if (
           row.state !== 'half_open'
           || expectedVersion === undefined
