@@ -184,3 +184,38 @@
   - 11 文件范围核对、M1 已完成 `[x]` 任务（`tasks.md §§1–3`）零改动核对、`handoff.md` 历史原文（L1–119）只追加核对、`ai-foundation.md` §3.4（`AI-R03-EX1`）与 §8 零改动核对、全量 Requirement 正文长度 `<= 500` 字符、相对链接与旧口径全文一致性扫描：PASS（exit 0）。
   - *未运行检查及原因*：本 PR 为纯规格/文档同步（零生产代码、依赖、Prisma schema/迁移、CI 或 Docker Compose 变更），未运行两端构建、单元/集成测试或 Playwright E2E。
 - **Phase 0 下一步**：交固定 Astra review 线执行 Round 9 独立复审至 `APPROVE` 后提交并推送更新 PR #497（`docs/cs-phase0-openspec-sync` → `develop`），等 Owner 批准合入后再启动 Phase 1 (M2) 实施；绝不跳步、不自行合并、不动生产。
+
+
+---
+
+## Phase 1 (M2) 进展追加（2026-12-20：M2a 商业化计费与硬熔断 + M2b 共享 AI 治理原语与商家配置/3 类预览门禁）
+
+> **历史基线确认（保留上方 M1 与 Phase 0 原文不动）**：Phase 0 文档同步 PR #497 已于 `813a1cc1` 合入 `develop`；本阶段按 `tasks.md §§4–5` 在独立 worktree 落地 Phase 1 (M2)，严守零新增 Prisma 迁移、零新增外部依赖、零 `AG-05` 环扩展、零 `lib/ → modules/*` 反向导入与 `wallet` 唯一写入约束，所有生产三态开关保持默认关闭（`0=off`）。
+
+- **写入负责人**：Neon 主线程（更新时间 2026-12-20）
+- **分支 / worktree**：`feat/paid-customer-service-m2` / `/root/projects/worktrees/paid-customer-service-m2`（基于 `origin/develop@813a1cc1`）
+- **隔离资源**：独立可丢弃 PostgreSQL 测试库 `monexus_test_cs_m2`（owner `monexus`，已应用全部 156 份既有迁移，单进程串行执行，未改动主工作区 `/root/projects/MoNexus-new`）
+- **方案对齐与 Owner 专项授权**：
+  - 固定 Astra 方案线（run 14）：完成 M2a/M2b 实施细化对齐（「有条件通过，可以开工 M2a」），全量吸纳锁序/防枚举/`AiGeneration` 字段约束/3-case 计费与不误将解析失败算作通过/Compose 映射等前置条件。
+  - **Owner 明确授权（2026-12-20）**：针对 `scripts/check-compose-env.mjs` 与 `AGENTS.md §5` 冲突，Owner 明确授权在本 M2 PR 内于 `docker-compose.prod.yml` 的 `&server-env`（供 `server` 与 `server-worker` 双角色共享）仅追加 1 行 `AI_OUTBOUND_HARD_DISABLED: ${AI_OUTBOUND_HARD_DISABLED:-false}`（合入 `develop`，默认 `false`，不动生产环境）。
+- **已完成能力（附代码位置）**：
+  1. **M2a 进程级硬熔断与 AI 设置联动（`tasks.md §4.1`）**：
+     - 在 `.env.example`、`docker-compose.prod.yml`（Owner 授权 1 行）、`server/src/config/index.ts`、`server/src/lib/httpError.ts`（`CS_AI_HARD_DISABLED` / `CS_CIRCUIT_OPEN`）、`server/src/lib/ai/{runtimeConfig,provider,endpoint,task}.ts`、`server/src/main.ts` 与 `server/src/modules/admin/aiSettings.ts` 落地高于 DB 优先级的 `AI_OUTBOUND_HARD_DISABLED`（拦截 `getLlmProvider` 含 `providerOverride`、`createAiFetch`、`runAiTask`、管理员 `/api/admin/ai/test` 零探活并沿用 `{ ok: false, code: 'unavailable' }` 契约；启动日志记录 `aiOutboundHardDisabled` 与 `processRole`，不破坏既有 `/api/health/ready` 公共响应结构）；
+     - `updateAiSettings` 在 `Slot 2 EX (20261008)` 内合入客服 AI 运行时字段并在停用 AI/清 Key/收窄 `customerServiceAiAudience: all → pilot` 时原子降级 `csPaidPurchaseMode`（绝不自动升级商业开关）。
+  2. **M2a 商业化计费、连续服务段与双向互斥退款/补偿（`tasks.md §§4.1–4.3`）**：
+     - 扩展 `server/src/modules/customerServiceBilling/`（`schema.ts`、`plans.ts`、`rollout.ts`、`lifecycle.ts`、`lifecycleCron.ts`、`purchase.ts`、`adjustments.ts`、`queries.ts`、`controller.ts`、`routes.ts`、`index.ts`、`README.md`）与 `server/src/lib/csLocks.ts`；在 `server/src/main.ts` 挂载 `cs-entitlement-lifecycle` `defineLeasedCron`；
+     - 实现套餐 CRUD（递增 `version`、Slot 2 EX）、受保护三态模式写接口（Slot 2 EX + 强交叉校验）与白名单开关、严格 S2 顺序（身份/访问 → 既有幂等重放优先于硬熔断/改价 → `AI_OUTBOUND_HARD_DISABLED` 返 `503 CS_AI_HARD_DISABLED` 零扣款 → 交付资格/`PRICE_CHANGED`/`CHECKOUT_CHANGED` → `assertSpendingNotRestricted` + `wallet.spendInTx({ buckets: ['general'] })`）、一次性免费试用（并发双领仅 1 胜）、试用升级付费（`confirmOverrideTrial=true`）、续费 `scheduled`、`consumePaidReplyQuotaInTx` 供 M3b 调用、多周期延迟严格锚定原 `endsAt + 7d`、共用锁序先重放后互斥的一次性退款调整（零退款 `no_refund` 零钱包调用、`outage_refund` 必填事件号、全退强吊销且仅吊销本单并保留 B 自身 `bonusDuration` 提前激活、FIFO 已消耗补偿禁全退、`POINT_BALANCE_HARD_CAP` 整回滚）及双唯一约束停服补偿（纯天数零流水且顺延 `scheduled`、`expired` 不复活）。
+  3. **M2b 共享基础设施 AI 治理原语（`tasks.md §5.2`，零 `modules/*` 导入）**：
+     - 新建 `server/src/lib/ai/csCircuitBreaker.ts`（`platform`/`merchant:<id>`/`merchant_burn:<id>` 固定三域锁序、单探测 `half_open` 租约 CAS、版本守卫写回防迟到成功误关熔断、管理 MFA 复位推进 `windowStartedAt = dbNow`）；
+     - 新建 `server/src/lib/ai/csQuota.ts`（`customer_service_draft` / `customer_service_preview` 平台→单店双层咨询锁日配额、获锁单次 `clock_timestamp()` 上海日界、计入遗留 `pending`、在途去重 `409`、Slot 9 熔断联动，不写 `stepCount`/`stopReason` 遵守 `AiGeneration_run_fields_check`）；
+     - 新建纯函数 `server/src/lib/ai/csLexicalRetrieval.ts`（`cs-lexical-v1` CJK `unigram(1)+bigram(3)` + ASCII `(3)` 整数基点覆盖率，零跨字段虚假 bigram、零词频堆叠加权、同分 `商品专属 → itemKey ASC`）与 `server/src/lib/ai/csPolicyCore.ts`（`cs-validator-v1` 整条 FAQ 预算裁切、敏感/一刀切拒退/越权承诺扫描、按 `action` 判别的分句极性与主体-数值配对后校验）；更新 `server/src/lib/ai/README.md`。
+  4. **M2b 商家配置、无工具免费起草/3 类预览门禁与在职客服只读摘要（`tasks.md §§5.1–5.2`）**：
+     - 扩展 `server/src/modules/merchantCustomerService/`（`contentHash.ts`、`schema.ts`、`draftAiContext.ts`、`previewAiContext.ts`、`readPublishedKnowledge.ts`、`sensitivePrecheck.ts`、`draftAssist.ts`、`preview.ts`、`configService.ts`、`controller.ts`、`routes.ts`、`index.ts`、`README.md`），并在 `server/src/modules/support/{routes,merchantController}.ts` 挂载 `/api/merchant-support/customer-service/summary`（零 `AG-05` 环）；
+     - 严守 Tier 0–1 边界、敏感与商品归属预检（跨店 404、已归档 409）、NFC 规范化 `draftHash` 与逐条 `contentHash`（零虚假嵌入元数据、零嵌入外呼）、免费起草零持久化、固定 3 类预览（1 `AiGeneration` / 1 预览额度 / 3 次独立调用、`keywords`/`questionVariants` 物理禁入 Prompt、零候选正文落库、解析/校验失败绝不视作通过 `handoff`、首次 `activeKnowledgeVersionId=null` 及 v2 隔离旧 v1）、四指纹门禁不可变发布、渠道开关/暂停/回滚防 ABA（`authEpoch+1` + `discardActiveTasksForMerchantInTx`）；
+     - 按承重顺序挂载 `server/src/app.ts`（`adminCsBillingRouter`/`adminCsConfigRouter` 在 `adminRoutes` 前；`merchantCsBillingRouter` 在 `merchantCsConfigRouter`/`merchantPromotionRouter` 前以放行 `suspended` 只读账单 GET），并同步更新 `docs/superpowers/specs/monexus-api-openapi.json`。
+- **Phase 1 (M2) 本地验证记录（进入 Astra Review 前基线）**：
+  - `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy`（`monexus_test_cs_m2`）：PASS（exit 0，156 既有迁移全量应用，M2 零新增迁移）。
+  - 5 个 M2 新增测试套件 + 12 个受影响既有回归套件（`csLexicalRetrieval.test.ts`、`csPolicyCore.test.ts`、`aiContext.test.ts`、`customer-service-billing.test.ts`、`merchant-customer-service-config.test.ts`、`admin-ai-settings.test.ts`、`ai-merchant-agent-foundation.test.ts`、`config-ai-guards.test.ts`、`system-config.test.ts`、`routesPolicy.test.ts`、`health-endpoints.test.ts`、`health.test.ts`、`openapi-contract.test.ts`、`pre-sales-conversations.test.ts`、`support-after-sales-ai.test.ts`、`wallet-dual-bucket.test.ts`、`merchant-access-boundaries.test.ts`）：PASS（exit 0，17 文件 / 178 用例全绿）。
+  - `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build && npm run build && npm run test:architecture && npm run check:architecture && npm run check:migrations && git diff --check`：PASS（exit 0，含 22/22 架构测试、Production Compose env 覆盖、OpenAPI 引用与迁移安全守卫全绿）。
+  - *未运行检查及原因*：本 PR 为纯后端 Phase 1 (M2)（未改前端业务页面、认证/会话/限流中间件或运行时大版本依赖），未运行前端全量单测 `npm test` 与 Playwright E2E；全仓后端分片及构建将由 GitHub Actions `CI OK` 最终门禁覆盖。
+- **Phase 1 (M2) 下一步**：提交本地干净 commit，送交固定 Astra review 线独立审查并循环修复至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。

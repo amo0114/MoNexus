@@ -1,0 +1,1197 @@
+import { randomUUID } from 'node:crypto'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { config } from '../config/index.js'
+import { createAiFetch } from '../lib/ai/endpoint.js'
+import * as openaiAdapter from '../lib/ai/openaiProvider.js'
+import { getLlmProvider, setLlmProviderForTests } from '../lib/ai/provider.js'
+import { markAiSafe } from '../lib/ai/safe.js'
+import { runAiTask } from '../lib/ai/task.js'
+import { prisma } from '../lib/prisma.js'
+import {
+  consumePaidReplyQuotaInTx,
+  DAY_MS,
+  runCsEntitlementLifecycleBatch,
+} from '../modules/customerServiceBilling/index.js'
+import { creditInTx, POINT_ACCOUNT_HARD_CAP } from '../modules/wallet/index.js'
+import {
+  api,
+  authHeader,
+  createProductWithOffer,
+  createTestUser,
+  loginAs,
+} from './helpers.js'
+import { expectOpenApiRequest, expectStrictOpenApiResponse } from './openapiContract.js'
+
+const TEST_AI_KEY = 'sk-test-CS_BILLING_KEY_1234567890'
+const originalAi = { ...config.ai }
+
+async function setupAdminAndMerchants() {
+  const { user: admin, password: adminPassword } = await createTestUser(
+    'cs-billing-admin@test.local',
+    'pass123',
+    'admin',
+    0,
+  )
+  const adminToken = (await loginAs(admin.email, adminPassword)).accessToken
+
+  const { user: ownerA, password: passA } = await createTestUser(
+    'cs-owner-a@test.local',
+    'pass123',
+    'merchant',
+    2000,
+  )
+  await prisma.user.update({ where: { id: ownerA.id }, data: { emailVerified: new Date() } })
+  const merchantA = await prisma.merchant.create({
+    data: { userId: ownerA.id, name: '商家A旗舰店', status: 'active', customerServiceAiPilot: true },
+  })
+  const tokenA = (await loginAs(ownerA.email, passA)).accessToken
+
+  const { user: ownerB, password: passB } = await createTestUser(
+    'cs-owner-b@test.local',
+    'pass123',
+    'merchant',
+    2000,
+  )
+  await prisma.user.update({ where: { id: ownerB.id }, data: { emailVerified: new Date() } })
+  const merchantB = await prisma.merchant.create({
+    data: { userId: ownerB.id, name: '商家B精品店', status: 'active', customerServiceAiPilot: false },
+  })
+  const tokenB = (await loginAs(ownerB.email, passB)).accessToken
+
+  const { user: staffUser, password: staffPass } = await createTestUser(
+    'cs-staff-a@test.local',
+    'pass123',
+    'user',
+    100,
+  )
+  await prisma.user.update({ where: { id: staffUser.id }, data: { emailVerified: new Date() } })
+  await prisma.merchantStaff.create({
+    data: {
+      merchantId: merchantA.id,
+      userId: staffUser.id,
+      invitedByUserId: ownerA.id,
+      status: 'active',
+    },
+  })
+  const staffToken = (await loginAs(staffUser.email, staffPass)).accessToken
+
+  return {
+    admin,
+    adminToken,
+    ownerA,
+    merchantA,
+    tokenA,
+    ownerB,
+    merchantB,
+    tokenB,
+    staffUser,
+    staffToken,
+  }
+}
+
+async function enableFullCsRollout(adminToken: string) {
+  // Enable AI + CS AI with audience=all first.
+  const currentAi = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+  expectStrictOpenApiResponse(currentAi, 'GET', '/api/admin/ai/config')
+
+  const putAiBody = {
+    expectedVersion: currentAi.body.version,
+    enabled: true,
+    productCopilotEnabled: true,
+    customerServiceAiEnabled: true,
+    customerServiceAiAudience: 'all',
+    apiKey: TEST_AI_KEY,
+  }
+  expectOpenApiRequest(putAiBody, 'PUT', '/api/admin/ai/config')
+  await api.put('/api/admin/ai/config').set(authHeader(adminToken)).send(putAiBody).expect(200)
+
+  const rolloutBody = {
+    csPreSalesMode: 'all',
+    csTrialMode: 'all',
+    csPaidPurchaseMode: 'all',
+  }
+  expectOpenApiRequest(rolloutBody, 'PUT', '/api/admin/customer-service/rollout')
+  const rollout = await api
+    .put('/api/admin/customer-service/rollout')
+    .set(authHeader(adminToken))
+    .send(rolloutBody)
+    .expect(200)
+  expectStrictOpenApiResponse(rollout, 'GET', '/api/admin/customer-service/rollout')
+}
+
+async function createPlans(adminToken: string) {
+  const trialPayload = {
+    code: 'cs-trial-7d',
+    label: '7 天免费试用',
+    planType: 'trial',
+    durationDays: 7,
+    includedReplies: 5,
+    pricePoints: 0,
+    sortOrder: 1,
+  }
+  expectOpenApiRequest(trialPayload, 'POST', '/api/admin/customer-service/plans')
+  const trialRes = await api
+    .post('/api/admin/customer-service/plans')
+    .set(authHeader(adminToken))
+    .send(trialPayload)
+    .expect(201)
+  expectStrictOpenApiResponse(trialRes, 'POST', '/api/admin/customer-service/plans')
+
+  const paidPayload = {
+    code: 'cs-pro-30d',
+    label: '30 天专业版',
+    planType: 'paid',
+    durationDays: 30,
+    includedReplies: 100,
+    pricePoints: 300,
+    sortOrder: 2,
+  }
+  const paidRes = await api
+    .post('/api/admin/customer-service/plans')
+    .set(authHeader(adminToken))
+    .send(paidPayload)
+    .expect(201)
+  expectStrictOpenApiResponse(paidRes, 'POST', '/api/admin/customer-service/plans')
+
+  return { trialPlan: trialRes.body, paidPlan: paidRes.body }
+}
+
+beforeEach(() => {
+  Object.assign(config.ai, {
+    enabled: false,
+    productCopilotEnabled: false,
+    openaiApiKey: undefined,
+    credentialsEncKey: 'ab'.repeat(32),
+    outboundHardDisabled: false,
+  })
+  setLlmProviderForTests(null)
+})
+
+afterEach(() => {
+  Object.assign(config.ai, originalAi)
+  setLlmProviderForTests(null)
+  vi.restoreAllMocks()
+})
+
+describe('M2a customerServiceBilling + AI_OUTBOUND_HARD_DISABLED', () => {
+  it('enforces 3-layer AI_OUTBOUND_HARD_DISABLED (provider, fetch, runAiTask, admin probe) and S2 replay-before-503 on purchase/trial', async () => {
+    const { admin, adminToken, ownerA, tokenA } = await setupAdminAndMerchants()
+    await enableFullCsRollout(adminToken)
+    const { trialPlan, paidPlan } = await createPlans(adminToken)
+
+    // Pre-commit one paid purchase BEFORE hard-disable turns on.
+    const preBuyBody = {
+      planId: paidPlan.id,
+      expectedPricePoints: 300,
+      expectedPlanVersion: paidPlan.version,
+    }
+    expectOpenApiRequest(preBuyBody, 'POST', '/api/merchant/customer-service/purchase')
+    const preBuy = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'pre-hard-disable-buy-1')
+      .send(preBuyBody)
+      .expect(201)
+    expectStrictOpenApiResponse(preBuy, 'POST', '/api/merchant/customer-service/purchase')
+
+    const balanceAfterPreBuy = (await prisma.pointAccount.findUniqueOrThrow({ where: { userId: ownerA.id } }))
+      .generalBalance
+    expect(balanceAfterPreBuy).toBe(1700)
+
+    // Activate process-level hard kill-switch above DB config!
+    config.ai.outboundHardDisabled = true
+
+    // Layer 1 & 2: getLlmProvider rejects even with providerOverride set!
+    setLlmProviderForTests({ name: 'stub', generateStructured: vi.fn() })
+    await expect(getLlmProvider()).rejects.toMatchObject({ code: 'unavailable' })
+
+    // Layer 3: createAiFetch refuses network exit!
+    const guardedFetch = createAiFetch('https://api.openai.com/v1')
+    await expect(guardedFetch('https://api.openai.com/v1/models')).rejects.toThrow(/hard disabled/i)
+
+    // runAiTask fails closed with 404 (preserving existing Copilot/Agent contract) & 0 AiGeneration rows.
+    await expect(
+      runAiTask({
+        feature: 'product_content_copilot',
+        actor: { userId: admin.id, role: 'admin' },
+        target: { type: 'product', id: 1 },
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        inputHash: 'a'.repeat(64),
+        deadlineMs: 5000,
+        run: async () => ({ value: 'nope' }),
+      }),
+    ).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
+    expect(await prisma.aiGeneration.count()).toBe(0)
+
+    // Admin connection probe returns existing failure contract without invoking upstream probe.
+    const openaiProbeSpy = vi.spyOn(openaiAdapter, 'probeOpenAiConnection')
+    const aiCfg = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    expect(aiCfg.body.aiOutboundHardDisabled).toBe(true)
+    const probeRes = await api
+      .post('/api/admin/ai/test')
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: aiCfg.body.version })
+      .expect(200)
+    expect(probeRes.body).toMatchObject({ ok: false, code: 'unavailable' })
+    expect(openaiProbeSpy).not.toHaveBeenCalled()
+
+    // Readiness public JSON contract stays unchanged (does not break existing health contract).
+    const ready = await api.get('/api/health/ready').expect(200)
+    expect(Object.keys(ready.body).sort()).toEqual(['checks', 'status', 'timestamp'])
+
+    // Admin rollout reports process-local aiOutboundHardDisabled=true.
+    const rolloutRead = await api.get('/api/admin/customer-service/rollout').set(authHeader(adminToken)).expect(200)
+    expect(rolloutRead.body.aiOutboundHardDisabled).toBe(true)
+
+    // S2 Step ③: brand-new purchase & trial fail closed with 503 CS_AI_HARD_DISABLED and 0 wallet debit!
+    const newBuyRes = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'new-buy-during-hard-disable')
+      .send(preBuyBody)
+      .expect(503)
+    expect(newBuyRes.body.error.code).toBe('CS_AI_HARD_DISABLED')
+    expectStrictOpenApiResponse(newBuyRes, 'POST', '/api/merchant/customer-service/purchase')
+
+    const newTrialRes = await api
+      .post('/api/merchant/customer-service/trial')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'new-trial-during-hard-disable')
+      .send({ planId: trialPlan.id, expectedPlanVersion: trialPlan.version })
+      .expect(503)
+    expect(newTrialRes.body.error.code).toBe('CS_AI_HARD_DISABLED')
+
+    const balanceAfterBlocked = (await prisma.pointAccount.findUniqueOrThrow({ where: { userId: ownerA.id } }))
+      .generalBalance
+    expect(balanceAfterBlocked).toBe(1700)
+    expect(await prisma.customerServicePurchaseOrder.count()).toBe(1)
+
+    // S2 Step ②: replaying the pre-existing committed purchase STILL returns 200 idempotently!
+    const replayRes = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'pre-hard-disable-buy-1')
+      .send(preBuyBody)
+      .expect(200)
+    expect(replayRes.body.replayed).toBe(true)
+    expect(replayRes.body.order.orderNo).toBe(preBuy.body.order.orderNo)
+    expectStrictOpenApiResponse(replayRes, 'POST', '/api/merchant/customer-service/purchase')
+  })
+
+  it('cross-validates rollout writes and atomically downgrades csPaidPurchaseMode when AI audience narrows or disables', async () => {
+    const { adminToken, tokenA, tokenB } = await setupAdminAndMerchants()
+    const { paidPlan } = await createPlans(adminToken)
+
+    // Cannot enable paid purchase before AI is enabled.
+    await api
+      .put('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .send({ csPreSalesMode: 'all', csPaidPurchaseMode: 'all' })
+      .expect(409)
+
+    await enableFullCsRollout(adminToken)
+
+    // Narrowing customerServiceAiAudience: all -> pilot MUST atomically downgrade csPaidPurchaseMode: all -> pilot!
+    const cfg1 = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    await api
+      .put('/api/admin/ai/config')
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: cfg1.body.version,
+        enabled: true,
+        productCopilotEnabled: true,
+        customerServiceAiEnabled: true,
+        customerServiceAiAudience: 'pilot',
+      })
+      .expect(200)
+
+    const rolloutAfterNarrow = await api
+      .get('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .expect(200)
+    expect(rolloutAfterNarrow.body.csPaidPurchaseMode).toBe('pilot')
+
+    // Non-pilot merchant B is now rejected with 409, zero debit.
+    await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'non-pilot-blocked-1')
+      .send({ planId: paidPlan.id, expectedPricePoints: 300, expectedPlanVersion: paidPlan.version })
+      .expect(409)
+
+    // Disabling AI atomically downgrades csPaidPurchaseMode -> off; re-enabling AI does NOT auto-restore paid mode!
+    const cfg2 = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    await api
+      .put('/api/admin/ai/config')
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: cfg2.body.version, enabled: false, productCopilotEnabled: false })
+      .expect(200)
+
+    const rolloutAfterDisable = await api
+      .get('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .expect(200)
+    expect(rolloutAfterDisable.body.csPaidPurchaseMode).toBe('off')
+
+    const cfg3 = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    await api
+      .put('/api/admin/ai/config')
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: cfg3.body.version,
+        enabled: true,
+        productCopilotEnabled: true,
+        customerServiceAiEnabled: true,
+        customerServiceAiAudience: 'all',
+      })
+      .expect(200)
+
+    const rolloutAfterReenable = await api
+      .get('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .expect(200)
+    expect(rolloutAfterReenable.body.csPaidPurchaseMode).toBe('off')
+
+    // Pilot merchant A also cannot purchase while paid mode remains off.
+    await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'off-mode-blocked-1')
+      .send({ planId: paidPlan.id, expectedPricePoints: 300, expectedPlanVersion: paidPlan.version })
+      .expect(409)
+  })
+
+  it('handles concurrent double-trial race, trial upgrade override, renewal, dual-bucket/restriction rollback, and plan-change replay (SPEC-03)', async () => {
+    const { adminToken, ownerA, merchantA, tokenA, ownerB, tokenB } = await setupAdminAndMerchants()
+    await enableFullCsRollout(adminToken)
+    const { trialPlan, paidPlan } = await createPlans(adminToken)
+
+    // Merchant plans list exposes version & eligibility.
+    const plansView = await api.get('/api/merchant/customer-service/plans').set(authHeader(tokenA)).expect(200)
+    expectStrictOpenApiResponse(plansView, 'GET', '/api/merchant/customer-service/plans')
+    expect(plansView.body.eligibility.trialEligible).toBe(true)
+
+    // Concurrent double-trial claim with two distinct keys -> strictly 1 succeeds (201) and 1 fails (409)!
+    const [t1, t2] = await Promise.all([
+      api
+        .post('/api/merchant/customer-service/trial')
+        .set(authHeader(tokenA))
+        .set('Idempotency-Key', 'trial-race-1')
+        .send({ planId: trialPlan.id, expectedPlanVersion: trialPlan.version }),
+      api
+        .post('/api/merchant/customer-service/trial')
+        .set(authHeader(tokenA))
+        .set('Idempotency-Key', 'trial-race-2')
+        .send({ planId: trialPlan.id, expectedPlanVersion: trialPlan.version }),
+    ])
+    expect([t1.status, t2.status].sort()).toEqual([201, 409])
+    const wonTrial = t1.status === 201 ? t1 : t2
+    expect(wonTrial.body.order.chargedPoints).toBe(0)
+    expect(wonTrial.body.order.chargePointLogId).toBeNull()
+
+    // Upgrade trial to paid requires confirmOverrideTrial=true.
+    await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'upgrade-no-confirm')
+      .send({ planId: paidPlan.id, expectedPricePoints: 300, expectedPlanVersion: paidPlan.version })
+      .expect(409)
+
+    const upgrade = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'upgrade-confirmed-1')
+      .send({
+        planId: paidPlan.id,
+        expectedPricePoints: 300,
+        expectedPlanVersion: paidPlan.version,
+        confirmOverrideTrial: true,
+      })
+      .expect(201)
+    expect(upgrade.body.entitlement.status).toBe('active')
+    expect(upgrade.body.entitlement.periodGroupId).toBe(wonTrial.body.entitlement.periodGroupId)
+
+    // Old trial was superseded & forfeited remaining replies.
+    const oldTrialEnt = await prisma.customerServiceEntitlement.findUniqueOrThrow({
+      where: { id: wonTrial.body.entitlement.id },
+    })
+    expect(oldTrialEnt.status).toBe('superseded_by_paid')
+    expect(oldTrialEnt.forfeitedReplies).toBe(5)
+    expect(oldTrialEnt.remainingReplies).toBe(0)
+
+    // Admin reprices & deactivates plan -> replaying upgrade-confirmed-1 STILL returns original snapshot (200)!
+    const updatedPlan = await api
+      .put(`/api/admin/customer-service/plans/${paidPlan.id}`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: paidPlan.version, pricePoints: 450 })
+      .expect(200)
+    expect(updatedPlan.body.version).toBe(paidPlan.version + 1)
+    await api.post(`/api/admin/customer-service/plans/${paidPlan.id}/deactivate`).set(authHeader(adminToken)).expect(200)
+
+    const replayUpgrade = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'upgrade-confirmed-1')
+      .send({
+        planId: paidPlan.id,
+        expectedPricePoints: 300,
+        expectedPlanVersion: paidPlan.version,
+        confirmOverrideTrial: true,
+      })
+      .expect(200)
+    expect(replayUpgrade.body.replayed).toBe(true)
+    expect(replayUpgrade.body.order.pricePoints).toBe(300)
+
+    // Same idempotency key with different payload -> 409 IDEMPOTENCY_KEY_REUSED.
+    const reused = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'upgrade-confirmed-1')
+      .send({
+        planId: paidPlan.id,
+        expectedPricePoints: 450,
+        expectedPlanVersion: paidPlan.version,
+        confirmOverrideTrial: true,
+      })
+      .expect(409)
+    expect(reused.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED')
+
+    // Re-activate plan; stale price -> 409 PRICE_CHANGED; stale version -> 409 CHECKOUT_CHANGED.
+    const reactivated = await api
+      .post(`/api/admin/customer-service/plans/${paidPlan.id}/activate`)
+      .set(authHeader(adminToken))
+      .expect(200)
+
+    const priceChanged = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'renew-price-mismatch')
+      .send({ planId: paidPlan.id, expectedPricePoints: 300, expectedPlanVersion: reactivated.body.version })
+      .expect(409)
+    expect(priceChanged.body.error.code).toBe('PRICE_CHANGED')
+
+    const verChanged = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'renew-ver-mismatch')
+      .send({ planId: paidPlan.id, expectedPricePoints: 450, expectedPlanVersion: paidPlan.version })
+      .expect(409)
+    expect(verChanged.body.error.code).toBe('CHECKOUT_CHANGED')
+
+    // Valid renewal creates `scheduled` in same PeriodGroup; 2nd renewal rejected (409).
+    const renew = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'renew-valid-1')
+      .send({ planId: paidPlan.id, expectedPricePoints: 450, expectedPlanVersion: reactivated.body.version })
+      .expect(201)
+    expect(renew.body.entitlement.status).toBe('scheduled')
+    expect(renew.body.entitlement.periodGroupId).toBe(upgrade.body.entitlement.periodGroupId)
+    expect(new Date(renew.body.entitlement.startsAt).getTime()).toBe(new Date(upgrade.body.entitlement.endsAt).getTime())
+
+    await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'renew-valid-2-blocked')
+      .send({ planId: paidPlan.id, expectedPricePoints: 450, expectedPlanVersion: reactivated.body.version })
+      .expect(409)
+
+    // Checkin-only balance (general=0, checkin=1000) -> 400 POINT_INSUFFICIENT, zero orders/logs!
+    await prisma.pointAccount.update({
+      where: { userId: ownerB.id },
+      data: { balance: 0, generalBalance: 0, checkinBalance: 0, walletInitializedAt: new Date() },
+    })
+    await prisma.$transaction((tx) =>
+      creditInTx(
+        tx,
+        {
+          operationKey: 'test-b-checkin-only',
+          userId: ownerB.id,
+          source: { kind: 'test', id: 'checkin-only' },
+          reasonCode: 'checkin_reward',
+          log: { reason: '测试签到纽粒' },
+        },
+        { amount: 1000, origin: 'reward', bucket: 'checkin' },
+      ),
+    )
+    const insuffRes = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-checkin-only-1')
+      .send({ planId: paidPlan.id, expectedPricePoints: 450, expectedPlanVersion: reactivated.body.version })
+      .expect(400)
+    expect(insuffRes.body.error.code).toBe('POINT_INSUFFICIENT')
+
+    // Account spending restriction -> 403 ACCOUNT_SPENDING_RESTRICTED, zero debit!
+    await prisma.accountRestriction.create({
+      data: {
+        userId: ownerB.id,
+        sourceType: 'payment_dispute',
+        sourceId: randomUUID(),
+        status: 'active',
+        blocksPointSpending: true,
+        blocksRecharge: false,
+      },
+    })
+    const restrictedRes = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-restricted-1')
+      .send({ planId: paidPlan.id, expectedPricePoints: 450, expectedPlanVersion: reactivated.body.version })
+      .expect(403)
+    expect(restrictedRes.body.error.code).toBe('ACCOUNT_SPENDING_RESTRICTED')
+
+    // Verify paid-history merchant B cannot claim trial later.
+    await prisma.accountRestriction.deleteMany({ where: { userId: ownerB.id } })
+    await prisma.$transaction((tx) =>
+      creditInTx(
+        tx,
+        {
+          operationKey: 'test-b-general-topup',
+          userId: ownerB.id,
+          source: { kind: 'test', id: 'general-topup' },
+          reasonCode: 'admin_adjustment',
+          log: { reason: '测试充值通用积分' },
+        },
+        { amount: 1000, origin: 'recharge', bucket: 'general' },
+      ),
+    )
+    await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-paid-first-1')
+      .send({ planId: paidPlan.id, expectedPricePoints: 450, expectedPlanVersion: reactivated.body.version })
+      .expect(201)
+    await api
+      .post('/api/merchant/customer-service/trial')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-trial-after-paid')
+      .send({ planId: trialPlan.id, expectedPlanVersion: trialPlan.version })
+      .expect(409)
+  })
+
+  it('enforces paid-vs-trial zero-quota semantics and multi-period delayed lifecycle cron anchored strictly to original endsAt (P0-13, SPEC-05)', async () => {
+    const { adminToken, merchantA, tokenA, merchantB, tokenB } = await setupAdminAndMerchants()
+    await enableFullCsRollout(adminToken)
+
+    const trialRes = await api
+      .post('/api/admin/customer-service/plans')
+      .set(authHeader(adminToken))
+      .send({ code: 'trial-1', label: '1 次试用', planType: 'trial', durationDays: 7, includedReplies: 1, pricePoints: 0 })
+      .expect(201)
+    const paidRes = await api
+      .post('/api/admin/customer-service/plans')
+      .set(authHeader(adminToken))
+      .send({ code: 'paid-1', label: '1 次付费', planType: 'paid', durationDays: 10, includedReplies: 1, pricePoints: 100 })
+      .expect(201)
+
+    // Merchant A: trial with 1 reply -> consuming last reply synchronously ends trial & sets PeriodGroup -> grace!
+    const tClaim = await api
+      .post('/api/merchant/customer-service/trial')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'trial-1-claim')
+      .send({ planId: trialRes.body.id, expectedPlanVersion: trialRes.body.version })
+      .expect(201)
+
+    // Create a minimal dummy published knowledge version + AI task to satisfy FK on CustomerServiceQuotaLedger.aiTaskId.
+    const passA = await prisma.merchantCsPreviewPass.create({
+      data: {
+        merchantId: merchantA.id,
+        draftHash: 'a'.repeat(64),
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        previewSuiteVersion: 'v1',
+        caseResults: [],
+        allPassed: true,
+      },
+    })
+    const kvA = await prisma.merchantCsKnowledgeVersion.create({
+      data: {
+        merchantId: merchantA.id,
+        versionNo: 1,
+        snapshotHash: 'a'.repeat(64),
+        serviceOverviewSnapshot: 'overview',
+        policyBoundarySnapshot: 'boundary',
+        handoffRuleSnapshot: 'handoff',
+        faqItemsSnapshot: [],
+        publishedByUserId: merchantA.userId,
+        previewPassId: passA.id,
+        legalConsentVersion: '1.2',
+      },
+    })
+    const taskTrial = await prisma.customerServiceAiTask.create({
+      data: {
+        channel: 'pre_sales',
+        conversationId: 1,
+        merchantId: merchantA.id,
+        triggerMessageId: 1,
+        buyerMessageEpoch: 1,
+        entitlementId: tClaim.body.entitlement.id,
+        knowledgeVersionIdSnapshot: kvA.id,
+        configAuthEpochSnapshot: 1,
+        runtimeConfigVersionSnapshot: 1,
+        scheduledRunAt: new Date(),
+      },
+    })
+
+    const consumeNow = new Date()
+    const trialConsume = await prisma.$transaction((tx) =>
+      consumePaidReplyQuotaInTx(tx, {
+        merchantId: merchantA.id,
+        entitlementId: tClaim.body.entitlement.id,
+        aiTaskId: taskTrial.id,
+        channel: 'pre_sales',
+        conversationRef: 'MNPS-TEST-1',
+        dbNow: consumeNow,
+      }),
+    )
+    expect(trialConsume.afterRemaining).toBe(0)
+    expect(trialConsume.trialExhaustedToGrace).toBe(true)
+
+    const trialEntAfter = await prisma.customerServiceEntitlement.findUniqueOrThrow({
+      where: { id: tClaim.body.entitlement.id },
+    })
+    expect(trialEntAfter.status).toBe('expired')
+    expect(trialEntAfter.endReason).toBe('trial_quota_exhausted')
+    const trialGroupAfter = await prisma.customerServicePeriodGroup.findUniqueOrThrow({
+      where: { id: tClaim.body.entitlement.periodGroupId },
+    })
+    expect(trialGroupAfter.status).toBe('grace')
+    expect(trialGroupAfter.serviceEndedAt?.getTime()).toBe(consumeNow.getTime())
+
+    // Merchant B: paid A (1 reply) + scheduled B (1 reply)
+    const buyA = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-paid-a')
+      .send({ planId: paidRes.body.id, expectedPricePoints: 100, expectedPlanVersion: paidRes.body.version })
+      .expect(201)
+    const buyB = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-paid-b')
+      .send({ planId: paidRes.body.id, expectedPricePoints: 100, expectedPlanVersion: paidRes.body.version })
+      .expect(201)
+
+    const passB = await prisma.merchantCsPreviewPass.create({
+      data: {
+        merchantId: merchantB.id,
+        draftHash: 'b'.repeat(64),
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        previewSuiteVersion: 'v1',
+        caseResults: [],
+        allPassed: true,
+      },
+    })
+    const kvB = await prisma.merchantCsKnowledgeVersion.create({
+      data: {
+        merchantId: merchantB.id,
+        versionNo: 1,
+        snapshotHash: 'b'.repeat(64),
+        serviceOverviewSnapshot: 'overview',
+        policyBoundarySnapshot: 'boundary',
+        handoffRuleSnapshot: 'handoff',
+        faqItemsSnapshot: [],
+        publishedByUserId: merchantB.userId,
+        previewPassId: passB.id,
+        legalConsentVersion: '1.2',
+      },
+    })
+    const taskPaid = await prisma.customerServiceAiTask.create({
+      data: {
+        channel: 'pre_sales',
+        conversationId: 2,
+        merchantId: merchantB.id,
+        triggerMessageId: 2,
+        buyerMessageEpoch: 1,
+        entitlementId: buyA.body.entitlement.id,
+        knowledgeVersionIdSnapshot: kvB.id,
+        configAuthEpochSnapshot: 1,
+        runtimeConfigVersionSnapshot: 1,
+        scheduledRunAt: new Date(),
+      },
+    })
+
+    // Paid hitting 0 stays `active` and does NOT promote scheduled B!
+    const paidConsume = await prisma.$transaction((tx) =>
+      consumePaidReplyQuotaInTx(tx, {
+        merchantId: merchantB.id,
+        entitlementId: buyA.body.entitlement.id,
+        aiTaskId: taskPaid.id,
+        channel: 'pre_sales',
+        conversationRef: 'MNPS-TEST-2',
+        dbNow: new Date(),
+      }),
+    )
+    expect(paidConsume.afterRemaining).toBe(0)
+    expect(paidConsume.trialExhaustedToGrace).toBe(false)
+    expect(
+      (await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyA.body.entitlement.id } })).status,
+    ).toBe('active')
+    expect(
+      (await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyB.body.entitlement.id } })).status,
+    ).toBe('scheduled')
+
+    // Cron delayed past BOTH A and B (B.endsAt + 2 hours): advances both A and B cleanly,
+    // skips zero-delta forfeit for A (remaining=0), forfeits B (remaining=1), and anchors grace strictly to B.endsAt!
+    const bEndsAt = new Date(buyB.body.entitlement.endsAt)
+    const lateCronNow = new Date(bEndsAt.getTime() + 2 * 60 * 60 * 1000)
+    await runCsEntitlementLifecycleBatch(lateCronNow)
+
+    const aFinal = await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyA.body.entitlement.id } })
+    const bFinal = await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyB.body.entitlement.id } })
+    const groupB = await prisma.customerServicePeriodGroup.findUniqueOrThrow({
+      where: { id: buyA.body.entitlement.periodGroupId },
+    })
+
+    expect(aFinal.status).toBe('expired')
+    expect(bFinal.status).toBe('expired')
+    expect(bFinal.forfeitedReplies).toBe(1)
+    expect(groupB.status).toBe('grace')
+    // Strictly anchored to original B.endsAt, NOT lateCronNow!
+    expect(groupB.serviceEndedAt?.getTime()).toBe(bEndsAt.getTime())
+    expect(groupB.graceCloseAt?.getTime()).toBe(bEndsAt.getTime() + 7 * DAY_MS)
+
+    // Zero-delta forfeit must NOT exist for A.
+    const aForfeits = await prisma.customerServiceQuotaLedger.count({
+      where: { entitlementId: buyA.body.entitlement.id, kind: 'expire_forfeit' },
+    })
+    expect(aForfeits).toBe(0)
+
+    // Advancing past graceCloseAt closes groupB.
+    await runCsEntitlementLifecycleBatch(new Date(bEndsAt.getTime() + 7 * DAY_MS))
+    expect((await prisma.customerServicePeriodGroup.findUniqueOrThrow({ where: { id: groupB.id } })).status).toBe(
+      'closed',
+    )
+  })
+
+  it('enforces refund adjustment & outage compensation mutex, B bonusDuration preservation, zero-refund, hard-cap rollback, and suspended/cross-shop isolation (P0-02, SPEC-05, SPEC-08)', async () => {
+    const { adminToken, ownerA, merchantA, tokenA, ownerB, merchantB, tokenB, staffToken } =
+      await setupAdminAndMerchants()
+    await enableFullCsRollout(adminToken)
+    const { paidPlan } = await createPlans(adminToken)
+
+    // Merchant A purchases active A (30d) + renewal scheduled B (30d).
+    const buyA = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'a-buy-1')
+      .send({ planId: paidPlan.id, expectedPricePoints: 300, expectedPlanVersion: paidPlan.version })
+      .expect(201)
+    const buyB = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'a-buy-2')
+      .send({ planId: paidPlan.id, expectedPricePoints: 300, expectedPlanVersion: paidPlan.version })
+      .expect(201)
+
+    // Give scheduled B a pure-days outage compensation (+2 days, 0 replies) -> ZERO quota ledger rows!
+    const compB = await api
+      .post(`/api/admin/customer-service/orders/${buyB.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'comp-b-1')
+      .send({ outageEventId: 'OUTAGE-2026-01', bonusDays: 2, bonusReplies: 0, reason: '平台停服 2 天补偿' })
+      .expect(201)
+    expectStrictOpenApiResponse(compB, 'POST', '/api/admin/customer-service/orders/{orderNo}/outage-compensation')
+    expect(
+      await prisma.customerServiceQuotaLedger.count({
+        where: { entitlementId: buyB.body.entitlement.id, kind: 'outage_grant' },
+      }),
+    ).toBe(0)
+
+    // Replay same key same payload -> 200; same key diff payload -> 409 IDEMPOTENCY_KEY_REUSED; diff key same event -> 409!
+    const compBReplay = await api
+      .post(`/api/admin/customer-service/orders/${buyB.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'comp-b-1')
+      .send({ outageEventId: 'OUTAGE-2026-01', bonusDays: 2, bonusReplies: 0, reason: '平台停服 2 天补偿' })
+      .expect(200)
+    expect(compBReplay.body.replayed).toBe(true)
+
+    const compBReused = await api
+      .post(`/api/admin/customer-service/orders/${buyB.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'comp-b-1')
+      .send({ outageEventId: 'OUTAGE-2026-01', bonusDays: 3, bonusReplies: 0, reason: '平台停服 2 天补偿' })
+      .expect(409)
+    expect(compBReused.body.error.code).toBe('IDEMPOTENCY_KEY_REUSED')
+
+    await api
+      .post(`/api/admin/customer-service/orders/${buyB.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'comp-b-diff-key-same-event')
+      .send({ outageEventId: 'OUTAGE-2026-01', bonusDays: 1, bonusReplies: 0, reason: '重复补偿同事件' })
+      .expect(409)
+
+    // Full refund on A with revokeEntitlement=false -> 400 (does NOT consume one-time chance!).
+    await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'refund-a-bad')
+      .send({ refundPoints: 300, revokeEntitlement: false, reasonCategory: 'merchant_cancel', reason: '非法保留权益' })
+      .expect(400)
+
+    // Valid full refund on A -> revokes ONLY A, refunds 300 pts, AND promotes B immediately preserving 30d + 2d = 32d!
+    const refundA = await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'refund-a-full')
+      .send({
+        refundPoints: 300,
+        revokeEntitlement: true,
+        reasonCategory: 'outage_refund',
+        outageEventId: 'OUTAGE-2026-A',
+        reason: '停服全额退款',
+      })
+      .expect(200)
+    expectStrictOpenApiResponse(refundA, 'POST', '/api/admin/customer-service/orders/{orderNo}/refund-adjustment')
+    expect(refundA.body.order.status).toBe('refunded_full')
+    expect(refundA.body.entitlement.status).toBe('revoked')
+
+    const promotedB = await prisma.customerServiceEntitlement.findUniqueOrThrow({
+      where: { id: buyB.body.entitlement.id },
+    })
+    expect(promotedB.status).toBe('active')
+    expect(promotedB.remainingReplies).toBe(100)
+    // Exact preservation of B's 30d snapshot + 2d bonusDuration = 32 days!
+    expect(promotedB.originalEndsAt.getTime() - promotedB.startsAt.getTime()).toBe(30 * DAY_MS)
+    expect(promotedB.endsAt.getTime() - promotedB.originalEndsAt.getTime()).toBe(2 * DAY_MS)
+
+    // Bidirectional mutex: A is refunded_full -> any outage compensation on A returns 409!
+    await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'comp-a-after-full-refund')
+      .send({ outageEventId: 'OUTAGE-2026-X', bonusDays: 1, bonusReplies: 0, reason: '全退后禁补偿' })
+      .expect(409)
+
+    // Bidirectional mutex on B: outage_refund with same OUTAGE-2026-01 -> 409!
+    await api
+      .post(`/api/admin/customer-service/orders/${buyB.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'refund-b-same-outage')
+      .send({
+        refundPoints: 100,
+        revokeEntitlement: false,
+        reasonCategory: 'outage_refund',
+        outageEventId: 'OUTAGE-2026-01',
+        reason: '同停服事件禁双重赔付',
+      })
+      .expect(409)
+
+    // Zero-refund decision (`no_refund`) on Merchant B's order: NEVER calls wallet, writes null refundPointLogId, consumes chance.
+    const buyM2 = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-zero-refund-order')
+      .send({ planId: paidPlan.id, expectedPricePoints: 300, expectedPlanVersion: paidPlan.version })
+      .expect(201)
+
+    const zeroRefund = await api
+      .post(`/api/admin/customer-service/orders/${buyM2.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'b-zero-refund-1')
+      .send({ refundPoints: 0, revokeEntitlement: false, reasonCategory: 'no_refund', reason: '经核实无异常不予退款' })
+      .expect(200)
+    expect(zeroRefund.body.order.refundPointLogId).toBeNull()
+    expect(zeroRefund.body.order.refundedPoints).toBe(0)
+    // Subsequent adjustment with new key -> 409 (chance consumed).
+    await api
+      .post(`/api/admin/customer-service/orders/${buyM2.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'b-zero-refund-2')
+      .send({ refundPoints: 100, revokeEntitlement: false, reasonCategory: 'goodwill_partial', reason: '二次尝试' })
+      .expect(409)
+
+    // POINT_BALANCE_HARD_CAP rollback on refund: bump ownerA near hard cap so refunding B fails and rolls back atomically!
+    const acctA = await prisma.pointAccount.findUniqueOrThrow({ where: { userId: ownerA.id } })
+    const topUpToNearCap = POINT_ACCOUNT_HARD_CAP - acctA.balance - 10
+    await prisma.$transaction((tx) =>
+      creditInTx(
+        tx,
+        {
+          operationKey: 'test-near-hard-cap',
+          userId: ownerA.id,
+          source: { kind: 'test', id: 'cap' },
+          reasonCode: 'admin_adjustment',
+          log: { reason: '测试逼近硬上限' },
+        },
+        { amount: topUpToNearCap, origin: 'admin_adjustment', bucket: 'general' },
+      ),
+    )
+
+    const capRes = await api
+      .post(`/api/admin/customer-service/orders/${buyB.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'refund-b-hard-cap')
+      .send({ refundPoints: 300, revokeEntitlement: true, reasonCategory: 'billing_error', reason: '触达硬上限回滚测试' })
+      .expect(400)
+    expect(capRes.body.error.code).toBe('POINT_BALANCE_HARD_CAP')
+    const orderBAfterCap = await prisma.customerServicePurchaseOrder.findUniqueOrThrow({
+      where: { orderNo: buyB.body.order.orderNo },
+    })
+    expect(orderBAfterCap.adjustmentDecidedAt).toBeNull()
+    expect(
+      (await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyB.body.entitlement.id } })).status,
+    ).toBe('active')
+
+    // Ownership, staff 403, suspended GET reconciliation (no raw idempotencyKey echoed!), and P0-02 cross-shop 404!
+    await prisma.merchant.update({ where: { id: merchantA.id }, data: { status: 'suspended' } })
+
+    const suspOrders = await api.get('/api/merchant/customer-service/orders').set(authHeader(tokenA)).expect(200)
+    expectStrictOpenApiResponse(suspOrders, 'GET', '/api/merchant/customer-service/orders')
+    expect(JSON.stringify(suspOrders.body)).not.toContain('a-buy-1')
+
+    const suspOrderDetail = await api
+      .get(`/api/merchant/customer-service/orders/${buyA.body.order.orderNo}`)
+      .set(authHeader(tokenA))
+      .expect(200)
+    expectStrictOpenApiResponse(suspOrderDetail, 'GET', '/api/merchant/customer-service/orders/{orderNo}')
+
+    const suspEnts = await api.get('/api/merchant/customer-service/entitlements').set(authHeader(tokenA)).expect(200)
+    expectStrictOpenApiResponse(suspEnts, 'GET', '/api/merchant/customer-service/entitlements')
+
+    await api
+      .get(`/api/merchant/customer-service/entitlements/${buyB.body.entitlement.id}`)
+      .set(authHeader(tokenA))
+      .expect(200)
+
+    // Suspended write / non-whitelisted routes -> 403.
+    await api.get('/api/merchant/customer-service/plans').set(authHeader(tokenA)).expect(403)
+    await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'susp-buy-blocked')
+      .send({ planId: paidPlan.id, expectedPricePoints: 300, expectedPlanVersion: paidPlan.version })
+      .expect(403)
+
+    // Staff gets 403 on all merchant billing routes, 200 on merchant-support summary.
+    await api.get('/api/merchant/customer-service/orders').set(authHeader(staffToken)).expect(403)
+    await api.get('/api/merchant/customer-service/entitlements').set(authHeader(staffToken)).expect(403)
+    const staffSummary = await api
+      .get('/api/merchant-support/customer-service/summary')
+      .set(authHeader(staffToken))
+      .expect(200)
+    expectStrictOpenApiResponse(staffSummary, 'GET', '/api/merchant-support/customer-service/summary')
+
+    // Cross-shop anti-enumeration 404 (CS billing + P0-02 trade order GET /api/merchant/orders/:O1).
+    await api.get(`/api/merchant/customer-service/orders/${buyA.body.order.orderNo}`).set(authHeader(tokenB)).expect(404)
+    await api.get(`/api/merchant/customer-service/entitlements/${buyB.body.entitlement.id}`).set(authHeader(tokenB)).expect(404)
+
+    // Malformed orderNo / encoded slash / PG int32 overflow -> 400 or 404.
+    await api.get('/api/merchant/customer-service/orders/bad-order-no').set(authHeader(tokenB)).expect(400)
+    await api.get('/api/merchant/customer-service/orders/MNCS20260101-AAA%2FBBB').set(authHeader(tokenB)).expect(400)
+    await api.get('/api/merchant/customer-service/entitlements/9999999999').set(authHeader(tokenB)).expect(400)
+
+    // P0-02: Merchant B cannot read Merchant A's trade order via GET /api/merchant/orders/:O1 (404).
+    const prodA = await createProductWithOffer({
+      data: { merchantId: merchantA.id, name: 'A商品', type: '网络节点', price: 10, stock: 5, status: 'active' },
+    })
+    const tradeOrder = await prisma.order.create({
+      data: {
+        orderNo: 'MN20261220-TESTP0020001',
+        userId: ownerB.id,
+        productId: prodA.id,
+        merchantId: merchantA.id,
+        price: 10,
+        status: 'delivered',
+      },
+    })
+    await api.get(`/api/merchant/orders/${tradeOrder.id}`).set(authHeader(tokenB)).expect(404)
+  })
+
+  it('enforces concurrent refund-vs-compensation mutex, consumed compensation full-refund guard, active-A shift of scheduled-B, scheduled-only revocation, expired-order refund isolation, and purchase-vs-reprice serialization', async () => {
+    const { adminToken, merchantA, tokenA, merchantB, tokenB } = await setupAdminAndMerchants()
+    await enableFullCsRollout(adminToken)
+
+    const smallPlanRes = await api
+      .post('/api/admin/customer-service/plans')
+      .set(authHeader(adminToken))
+      .send({ code: 'cs-small-10d', label: '10 天小包', planType: 'paid', durationDays: 10, includedReplies: 2, pricePoints: 100 })
+      .expect(201)
+    const smallPlan = smallPlanRes.body
+
+    // 1. Active A + scheduled B: pure-days compensation on A shifts B's startsAt/originalEndsAt/endsAt by +3d.
+    const buyA = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'race-a-1')
+      .send({ planId: smallPlan.id, expectedPricePoints: 100, expectedPlanVersion: smallPlan.version })
+      .expect(201)
+    const buyB = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'race-a-2')
+      .send({ planId: smallPlan.id, expectedPricePoints: 100, expectedPlanVersion: smallPlan.version })
+      .expect(201)
+
+    const bBeforeShift = await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyB.body.entitlement.id } })
+    await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'shift-a-3d')
+      .send({ outageEventId: 'OUTAGE-SHIFT-1', bonusDays: 3, bonusReplies: 2, reason: '停服延长 3 天并赠 2 次' })
+      .expect(201)
+
+    const bAfterShift = await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyB.body.entitlement.id } })
+    expect(bAfterShift.startsAt.getTime() - bBeforeShift.startsAt.getTime()).toBe(3 * DAY_MS)
+    expect(bAfterShift.originalEndsAt.getTime() - bBeforeShift.originalEndsAt.getTime()).toBe(3 * DAY_MS)
+    expect(bAfterShift.endsAt.getTime() - bBeforeShift.endsAt.getTime()).toBe(3 * DAY_MS)
+
+    // 2. Revoking scheduled B leaves active A completely untouched; replay returns identical shape without raw idempotencyKey.
+    const revokeB = await api
+      .post(`/api/admin/customer-service/orders/${buyB.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'revoke-b-only')
+      .send({ refundPoints: 100, revokeEntitlement: true, reasonCategory: 'merchant_cancel', reason: '取消未生效续费单' })
+      .expect(200)
+    expect(revokeB.body.replayed).toBe(false)
+    expect(revokeB.body.entitlement.status).toBe('revoked')
+    expect(JSON.stringify(revokeB.body)).not.toContain('revoke-b-only')
+    const revokeBReplay = await api
+      .post(`/api/admin/customer-service/orders/${buyB.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'revoke-b-only')
+      .send({ refundPoints: 100, revokeEntitlement: true, reasonCategory: 'merchant_cancel', reason: '取消未生效续费单' })
+      .expect(200)
+    expect(revokeBReplay.body.replayed).toBe(true)
+    expect(Object.keys(revokeBReplay.body.order).sort()).toEqual(Object.keys(revokeB.body.order).sort())
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyA.body.entitlement.id } })).status).toBe('active')
+
+    // 3. FIFO consumed bonus replies on A -> blocks full refund (409), allows partial refund (200).
+    await prisma.customerServiceEntitlement.update({
+      where: { id: buyA.body.entitlement.id },
+      data: { usedReplies: 3, remainingReplies: 1 }, // included=2, bonus=2 -> usedBonusReplies=1 > 0
+    })
+    await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'a-full-blocked-consumed')
+      .send({ refundPoints: 100, revokeEntitlement: true, reasonCategory: 'billing_error', reason: '已消耗补偿禁全退' })
+      .expect(409)
+    await api
+      .post(`/api/admin/customer-service/orders/${buyA.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'a-partial-ok')
+      .send({ refundPoints: 40, revokeEntitlement: false, reasonCategory: 'goodwill_partial', reason: '部分折让退款' })
+      .expect(200)
+
+    // 4. Concurrent refund-adjustment vs outage-compensation on the SAME purchaseOrderId + SAME outageEventId -> strictly 1 wins, 1 gets 409!
+    const buyM2 = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-mutex-order')
+      .send({ planId: smallPlan.id, expectedPricePoints: 100, expectedPlanVersion: smallPlan.version })
+      .expect(201)
+
+    const [rRace, cRace] = await Promise.all([
+      api
+        .post(`/api/admin/customer-service/orders/${buyM2.body.order.orderNo}/refund-adjustment`)
+        .set(authHeader(adminToken))
+        .set('Idempotency-Key', 'race-outage-refund')
+        .send({
+          refundPoints: 50,
+          revokeEntitlement: false,
+          reasonCategory: 'outage_refund',
+          outageEventId: 'OUTAGE-RACE-1',
+          reason: '并发停服退款',
+        }),
+      api
+        .post(`/api/admin/customer-service/orders/${buyM2.body.order.orderNo}/outage-compensation`)
+        .set(authHeader(adminToken))
+        .set('Idempotency-Key', 'race-outage-comp')
+        .send({
+          outageEventId: 'OUTAGE-RACE-1',
+          bonusDays: 1,
+          bonusReplies: 5,
+          reason: '并发停服补偿',
+        }),
+    ])
+    const raceStatuses = [rRace.status, cRace.status].sort((a, b) => a - b)
+    expect(raceStatuses[1]).toBe(409)
+    expect([200, 201]).toContain(raceStatuses[0])
+
+    // 5. Refunding historical expired order leaves a newer PeriodGroup untouched and writes zero `refund_revoke` ledger rows.
+    const pastStart = new Date(Date.now() - 12 * DAY_MS)
+    const pastEnd = new Date(Date.now() - 2 * DAY_MS)
+    await prisma.customerServiceEntitlement.update({
+      where: { id: buyM2.body.entitlement.id },
+      data: { startsAt: pastStart, endsAt: pastEnd, originalEndsAt: pastEnd },
+    })
+    await runCsEntitlementLifecycleBatch(new Date())
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyM2.body.entitlement.id } })).status).toBe('expired')
+
+    // Outage compensation on expired historical order MUST fail (never revives).
+    await api
+      .post(`/api/admin/customer-service/orders/${buyM2.body.order.orderNo}/outage-compensation`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'b-expired-comp-blocked')
+      .send({ outageEventId: 'OUTAGE-EXPIRED-NO-REVIVE', bonusDays: 2, bonusReplies: 0, reason: '过期单禁复活' })
+      .expect(409)
+
+    // Create a fresh order that expires naturally, then start a newer PeriodGroup and refund the expired order.
+    const buyM2Hist = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-hist-order')
+      .send({ planId: smallPlan.id, expectedPricePoints: 100, expectedPlanVersion: smallPlan.version })
+      .expect(201)
+    await prisma.customerServiceEntitlement.update({
+      where: { id: buyM2Hist.body.entitlement.id },
+      data: { startsAt: pastStart, endsAt: pastEnd, originalEndsAt: pastEnd },
+    })
+    await runCsEntitlementLifecycleBatch(new Date())
+
+    const buyM2New = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'b-new-period-order')
+      .send({ planId: smallPlan.id, expectedPricePoints: 100, expectedPlanVersion: smallPlan.version })
+      .expect(201)
+    expect(buyM2New.body.entitlement.periodGroupId).not.toBe(buyM2Hist.body.entitlement.periodGroupId)
+
+    await api
+      .post(`/api/admin/customer-service/orders/${buyM2Hist.body.order.orderNo}/refund-adjustment`)
+      .set(authHeader(adminToken))
+      .set('Idempotency-Key', 'b-hist-full-refund')
+      .send({ refundPoints: 100, revokeEntitlement: true, reasonCategory: 'billing_error', reason: '历史过期单账单更正退款' })
+      .expect(200)
+    // Newer PeriodGroup & active entitlement untouched; zero `refund_revoke` rows written for already-expired order.
+    expect(
+      (await prisma.customerServicePeriodGroup.findUniqueOrThrow({ where: { id: buyM2New.body.entitlement.periodGroupId } })).status,
+    ).toBe('active')
+    expect(
+      (await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: buyM2New.body.entitlement.id } })).status,
+    ).toBe('active')
+    expect(
+      await prisma.customerServiceQuotaLedger.count({
+        where: { entitlementId: buyM2Hist.body.entitlement.id, kind: 'refund_revoke' },
+      }),
+    ).toBe(0)
+
+    // 6. Concurrent purchase vs admin plan reprice (Slot 2 SH vs EX): zero TOCTOU!
+    const [pRace, uRace] = await Promise.all([
+      api
+        .post('/api/merchant/customer-service/purchase')
+        .set(authHeader(tokenB))
+        .set('Idempotency-Key', 'b-reprice-race')
+        .send({ planId: smallPlan.id, expectedPricePoints: 100, expectedPlanVersion: smallPlan.version }),
+      api
+        .put(`/api/admin/customer-service/plans/${smallPlan.id}`)
+        .set(authHeader(adminToken))
+        .send({ expectedVersion: smallPlan.version, pricePoints: 180 }),
+    ])
+    expect(uRace.status).toBe(200)
+    expect([201, 409]).toContain(pRace.status)
+    if (pRace.status === 201) {
+      // Won before reprice -> strictly charged old price 100, never 180.
+      expect(pRace.body.order.chargedPoints).toBe(100)
+      expect(pRace.body.order.planVersion).toBe(smallPlan.version)
+    } else {
+      expect(['PRICE_CHANGED', 'CHECKOUT_CHANGED']).toContain(pRace.body.error.code)
+    }
+    expect(merchantA.id).not.toBe(merchantB.id)
+  })
+})

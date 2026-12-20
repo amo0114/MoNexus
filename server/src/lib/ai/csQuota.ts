@@ -1,0 +1,385 @@
+// add-paid-customer-service-v1 (M2b): Platform -> merchant two-tier advisory-lock
+// daily quota & controlled run container for free CS features:
+//   - `customer_service_draft`
+//   - `customer_service_preview`
+//
+// Red lines:
+// - ZERO imports from `server/src/modules/*`.
+// - Never deducts paid merchant reply quota.
+// - Honors `AI_OUTBOUND_HARD_DISABLED` BEFORE claiming quota or creating `AiGeneration`.
+// - Checks & reserves shared circuit breaker (`merchant:<id>` -> `platform`, NEVER `merchant_burn:<id>`)
+//   inside the same short permit transaction, then releases ALL DB locks before calling the LLM.
+// - Counts ALL today's `AiGeneration` rows (including legacy `pending`) using a single
+//   post-lock `clock_timestamp()` converted to Asia/Shanghai day boundaries.
+// - Deduplicates active in-flight `pending` rows per `(merchantId, feature, targetType, targetId)`
+//   bounded by `deadlineMs + IN_FLIGHT_GRACE_MS` (`409 AI_GENERATION_IN_PROGRESS`).
+
+import { config } from '../../config/index.js'
+import { businessDayRange } from '../businessTime.js'
+import { readDbClockTimestamp } from '../csLocks.js'
+import { csAiHardDisabled, csCircuitOpen, HttpError } from '../httpError.js'
+import { prisma } from '../prisma.js'
+import { getSystemConfigValue, type SystemConfigKey } from '../systemConfig.js'
+import {
+  checkAndReserveCsCircuitInTx,
+  merchantCircuitScope,
+  PLATFORM_CIRCUIT_SCOPE,
+  recordCsCircuitOutcome,
+  type CsCircuitScope,
+} from './csCircuitBreaker.js'
+import { aiGenerationDuration, aiGenerationTotal, aiOutputCompatTotal, aiTokensTotal } from './metrics.js'
+import { getLlmProvider, LlmError } from './provider.js'
+import { getAiRuntimeConfig, isAiOutboundHardDisabled } from './runtimeConfig.js'
+import type { AiSafe } from './safe.js'
+import { AiTaskBudgetError, AiTaskCancelledError, type AiTaskGenerateRequest } from './task.js'
+
+export type CsFreeAiFeature = 'customer_service_draft' | 'customer_service_preview'
+
+const CS_FREE_QUOTA_PLATFORM_LOCK_CLASS = 20261221
+const IN_FLIGHT_GRACE_MS = 5_000
+
+const FEATURE_LOCK_KEY: Record<CsFreeAiFeature, number> = {
+  customer_service_draft: 1,
+  customer_service_preview: 2,
+}
+
+const FEATURE_QUOTA_KEYS: Record<CsFreeAiFeature, { platform: SystemConfigKey; merchant: SystemConfigKey }> = {
+  customer_service_draft: {
+    platform: 'csAiDraftDailyQuotaPlatform',
+    merchant: 'csAiDraftDailyQuotaMerchant',
+  },
+  customer_service_preview: {
+    platform: 'csAiPreviewDailyQuotaPlatform',
+    merchant: 'csAiPreviewDailyQuotaMerchant',
+  },
+}
+
+type CsFailureCode = 'AI_TIMEOUT' | 'AI_PROVIDER_ERROR' | 'AI_OUTPUT_INVALID'
+
+function failureForCsFree(err: unknown): { code: CsFailureCode; httpError: HttpError; countsAsUpstreamFailure: boolean } {
+  if (err instanceof LlmError) {
+    if (err.code === 'timeout') {
+      return {
+        code: 'AI_TIMEOUT',
+        httpError: new HttpError(504, 'AI_TIMEOUT', 'AI 响应超时，请稍后重试或继续手动编辑'),
+        countsAsUpstreamFailure: true,
+      }
+    }
+    if (err.code === 'output_unparseable') {
+      return {
+        code: 'AI_OUTPUT_INVALID',
+        httpError: new HttpError(502, 'AI_OUTPUT_INVALID', 'AI 返回内容格式无效，请稍后重试'),
+        countsAsUpstreamFailure: false,
+      }
+    }
+    return {
+      code: 'AI_PROVIDER_ERROR',
+      httpError: new HttpError(502, 'AI_PROVIDER_ERROR', 'AI 服务暂时不可用，请稍后重试或继续手动编辑'),
+      countsAsUpstreamFailure: err.code === 'unavailable' || err.code === 'rate_limited',
+    }
+  }
+  return {
+    code: 'AI_OUTPUT_INVALID',
+    httpError: new HttpError(502, 'AI_OUTPUT_INVALID', 'AI 返回内容未能通过校验，请稍后重试'),
+    countsAsUpstreamFailure: false,
+  }
+}
+
+export interface CsFreeAiTask {
+  readonly generationId: number
+  readonly signal: AbortSignal
+  remainingMs(): number
+  generate(req: AiTaskGenerateRequest): Promise<unknown>
+}
+
+export interface RunCsFreeAiTaskArgs<T> {
+  feature: CsFreeAiFeature
+  merchantId: number
+  actorUserId: number
+  targetType: 'cs_config'
+  targetId: number
+  promptVersion: string
+  validatorVersion: string
+  inputHash: string
+  /** Whole-run deadline shared by all model calls in this generation (e.g. 1 call for draft, 3 for preview). */
+  deadlineMs: number
+  /** Single-call timeout cap inside the shared deadline. */
+  callTimeoutMs?: number
+  signal?: AbortSignal
+  /** Optional clock override for deterministic Shanghai midnight tests. */
+  nowOverride?: Date
+  run: (task: CsFreeAiTask) => Promise<{ value: T; stopReason?: string }>
+}
+
+interface ClaimedSlot {
+  generationId: number
+  dbNow: Date
+  scopeVersions: Record<string, number>
+  halfOpenProbeScopes: CsCircuitScope[]
+}
+
+async function claimCsFreeQuotaSlot(
+  args: Pick<
+    RunCsFreeAiTaskArgs<unknown>,
+    'feature' | 'merchantId' | 'actorUserId' | 'targetType' | 'targetId' | 'promptVersion' | 'validatorVersion' | 'inputHash' | 'deadlineMs' | 'nowOverride'
+  >,
+  providerName: string,
+  model: string,
+): Promise<ClaimedSlot> {
+  const keys = FEATURE_QUOTA_KEYS[args.feature]
+  const merchantLockName = `cs-free-quota:${args.feature}:${args.merchantId}`
+  const circuitScopes: CsCircuitScope[] = [merchantCircuitScope(args.merchantId), PLATFORM_CIRCUIT_SCOPE]
+
+  return prisma.$transaction(async (tx) => {
+    // 1. Platform-level advisory lock -> 2. Merchant-level advisory lock (strictly monotonic).
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(${CS_FREE_QUOTA_PLATFORM_LOCK_CLASS}::int4, ${FEATURE_LOCK_KEY[args.feature]}::int4)
+    `
+    await tx.$executeRaw`
+      SELECT pg_advisory_xact_lock(hashtextextended(${merchantLockName}, 0))
+    `
+
+    // Hard kill-switch re-check after acquiring locks.
+    if (isAiOutboundHardDisabled()) {
+      throw csAiHardDisabled('AI 客服已由进程级硬熔断暂停，暂不可使用免费起草或预览')
+    }
+
+    // Single authoritative post-lock DB clock -> Asia/Shanghai day boundaries.
+    const dbNow = args.nowOverride ?? (await readDbClockTimestamp(tx))
+    const { gte: dayStart, lt: nextDayStart } = businessDayRange(dbNow)
+    const inFlightSince = new Date(dbNow.getTime() - args.deadlineMs - IN_FLIGHT_GRACE_MS)
+
+    // In-flight deduplication per (merchantId, feature, targetType, targetId).
+    const inFlight = await tx.aiGeneration.count({
+      where: {
+        merchantId: args.merchantId,
+        feature: args.feature,
+        targetType: args.targetType,
+        targetId: args.targetId,
+        status: 'pending',
+        createdAt: { gt: inFlightSince },
+      },
+    })
+    if (inFlight > 0) {
+      throw new HttpError(409, 'AI_GENERATION_IN_PROGRESS', '上一次客服 AI 生成或预览仍在进行中，请稍后重试')
+    }
+
+    // Two-tier daily quota check (platform -> merchant); intentionally counts legacy `pending` rows too.
+    const [platformQuota, merchantQuota, platformUsed, merchantUsed] = await Promise.all([
+      getSystemConfigValue(keys.platform, tx),
+      getSystemConfigValue(keys.merchant, tx),
+      tx.aiGeneration.count({
+        where: {
+          feature: args.feature,
+          createdAt: { gte: dayStart, lt: nextDayStart },
+        },
+      }),
+      tx.aiGeneration.count({
+        where: {
+          merchantId: args.merchantId,
+          feature: args.feature,
+          createdAt: { gte: dayStart, lt: nextDayStart },
+        },
+      }),
+    ])
+
+    if (platformQuota <= 0 || platformUsed >= platformQuota) {
+      throw new HttpError(429, 'AI_QUOTA_EXCEEDED', '平台今日免费客服 AI 配额已用完，请明天再试')
+    }
+    if (merchantQuota <= 0 || merchantUsed >= merchantQuota) {
+      throw new HttpError(429, 'AI_QUOTA_EXCEEDED', '店铺今日免费客服 AI 配额已用完，请明天再试')
+    }
+
+    // 3. Slot 9 circuit check & atomic single-probe half_open reservation (`merchant:<id>` -> `platform`).
+    const circuit = await checkAndReserveCsCircuitInTx(tx, circuitScopes, dbNow)
+    if (!circuit.allowed) {
+      throw csCircuitOpen('AI 服务当前处于熔断保护状态，请稍后再试或继续手动编辑')
+    }
+
+    const row = await tx.aiGeneration.create({
+      data: {
+        feature: args.feature,
+        actorUserId: args.actorUserId,
+        merchantId: args.merchantId,
+        actorRole: 'merchant',
+        targetType: args.targetType,
+        targetId: args.targetId,
+        provider: providerName,
+        model,
+        promptVersion: args.promptVersion,
+        validatorVersion: args.validatorVersion,
+        inputHash: args.inputHash,
+        status: 'pending',
+        createdAt: dbNow,
+      },
+      select: { id: true },
+    })
+
+    return {
+      generationId: row.id,
+      dbNow,
+      scopeVersions: circuit.scopeVersions,
+      halfOpenProbeScopes: circuit.halfOpenProbeScopes,
+    }
+  })
+}
+
+/**
+ * Controlled run container for free CS features (`customer_service_draft` & `customer_service_preview`).
+ * Supports 1 call (draft) or 3 independent calls (preview suite) billed as 1 `AiGeneration` + 1 daily slot.
+ */
+export async function runCsFreeAiTask<T>(args: RunCsFreeAiTaskArgs<T>): Promise<{ generationId: number; value: T }> {
+  // Layer 1 guard: reject before touching quota or AiGeneration.
+  if (isAiOutboundHardDisabled()) {
+    throw csAiHardDisabled('AI 客服已由进程级硬熔断暂停，暂不可使用免费起草或预览')
+  }
+  if (args.signal?.aborted) throw new AiTaskCancelledError()
+
+  const runtime = await getAiRuntimeConfig()
+  if (!runtime.enabled || !runtime.customerServiceAiEnabled || !runtime.apiKey || runtime.credentialError) {
+    throw new HttpError(503, 'CS_FEATURE_DISABLED', '客服 AI 服务当前未启用或凭据不可用')
+  }
+
+  const provider = await getLlmProvider({
+    ...runtime,
+    reasoningMode: runtime.customerServiceAiReasoningMode,
+  })
+
+  const claimed = await claimCsFreeQuotaSlot(args, provider.name, runtime.model)
+  const circuitScopes: CsCircuitScope[] = [merchantCircuitScope(args.merchantId), PLATFORM_CIRCUIT_SCOPE]
+
+  const controller = new AbortController()
+  const startedAt = Date.now()
+  const deadline = startedAt + args.deadlineMs
+  const deadlineTimer = setTimeout(() => controller.abort('timeout'), args.deadlineMs)
+  const onExternalAbort = () => controller.abort('client_disconnected')
+  args.signal?.addEventListener('abort', onExternalAbort, { once: true })
+
+  let steps = 0
+  let inputTokens: number | null = 0
+  let outputTokens: number | null = 0
+  let reportedModel = runtime.model
+
+  const remainingMs = () => deadline - Date.now()
+
+  const task: CsFreeAiTask = {
+    generationId: claimed.generationId,
+    signal: controller.signal,
+    remainingMs,
+    async generate(req) {
+      if (isAiOutboundHardDisabled()) throw new LlmError('unavailable')
+      if (controller.signal.aborted) {
+        throw controller.signal.reason === 'client_disconnected' ? new AiTaskCancelledError() : new LlmError('timeout')
+      }
+      const callBudget = Math.min(args.callTimeoutMs ?? config.ai.timeoutMs, remainingMs())
+      if (callBudget <= 0) throw new AiTaskBudgetError()
+
+      steps += 1
+      const call = new AbortController()
+      const callTimer = setTimeout(() => call.abort(), callBudget)
+      const onRunAbort = () => call.abort()
+      controller.signal.addEventListener('abort', onRunAbort, { once: true })
+      try {
+        const result = await provider.generateStructured({
+          model: runtime.model,
+          reasoningEffort: 'none',
+          schemaName: req.schemaName,
+          system: req.system,
+          input: req.input,
+          outputSchema: req.outputSchema,
+          maxOutputTokens: req.maxOutputTokens,
+          signal: call.signal,
+        })
+        inputTokens = inputTokens == null || result.usage.inputTokens == null ? null : inputTokens + result.usage.inputTokens
+        outputTokens = outputTokens == null || result.usage.outputTokens == null ? null : outputTokens + result.usage.outputTokens
+        reportedModel = result.model || runtime.model
+        if (result.outputCompat) aiOutputCompatTotal.inc({ feature: args.feature, kind: result.outputCompat })
+        if (controller.signal.reason === 'client_disconnected') throw new AiTaskCancelledError()
+        return result.output
+      } catch (err) {
+        inputTokens = null
+        outputTokens = null
+        if (controller.signal.reason === 'client_disconnected') throw new AiTaskCancelledError()
+        if (call.signal.aborted) throw new LlmError('timeout')
+        throw err
+      } finally {
+        clearTimeout(callTimer)
+        controller.signal.removeEventListener('abort', onRunAbort)
+      }
+    },
+  }
+
+  type Outcome = { status: 'succeeded' | 'failed'; errorCode: CsFailureCode | null; stopReason: string | null }
+
+  const finish = async (data: Outcome) => {
+    const latencyMs = Date.now() - startedAt
+    await prisma.aiGeneration.update({
+      where: { id: claimed.generationId },
+      data: {
+        status: data.status,
+        errorCode: data.errorCode,
+        model: reportedModel,
+        inputTokens: steps === 0 ? null : inputTokens,
+        outputTokens: steps === 0 ? null : outputTokens,
+        latencyMs,
+        completedAt: new Date(),
+      },
+    })
+    aiGenerationTotal.inc({ feature: args.feature, status: data.status, error_code: data.errorCode ?? 'none' })
+    aiGenerationDuration.observe({ feature: args.feature }, latencyMs / 1000)
+    if (steps > 0 && inputTokens != null) aiTokensTotal.inc({ feature: args.feature, direction: 'input' }, inputTokens)
+    if (steps > 0 && outputTokens != null) aiTokensTotal.inc({ feature: args.feature, direction: 'output' }, outputTokens)
+  }
+
+  try {
+    const out = await args.run(task)
+    await finish({ status: 'succeeded', errorCode: null, stopReason: out.stopReason ?? 'completed' })
+    if (steps > 0) {
+      await recordCsCircuitOutcome({
+        scopes: circuitScopes,
+        succeeded: true,
+        scopeVersions: claimed.scopeVersions,
+        halfOpenProbeScopes: claimed.halfOpenProbeScopes,
+        callStartedAt: claimed.dbNow,
+      })
+    }
+    return { generationId: claimed.generationId, value: out.value }
+  } catch (err) {
+    if (err instanceof AiTaskCancelledError) {
+      await finish({ status: 'failed', errorCode: null, stopReason: 'cancelled' })
+      throw err
+    }
+    if (err instanceof AiTaskBudgetError) {
+      await finish({ status: 'failed', errorCode: 'AI_TIMEOUT', stopReason: 'timeout' })
+      await recordCsCircuitOutcome({
+        scopes: circuitScopes,
+        succeeded: false,
+        errorCode: 'AI_TIMEOUT',
+        scopeVersions: claimed.scopeVersions,
+        halfOpenProbeScopes: claimed.halfOpenProbeScopes,
+        callStartedAt: claimed.dbNow,
+      })
+      throw new HttpError(504, 'AI_TIMEOUT', 'AI 处理超出总耗时限制，请稍后重试')
+    }
+    if (err instanceof HttpError) {
+      await finish({ status: 'failed', errorCode: 'AI_OUTPUT_INVALID', stopReason: 'rejected' })
+      throw err
+    }
+    const mapped = failureForCsFree(err)
+    await finish({ status: 'failed', errorCode: mapped.code, stopReason: mapped.code.toLowerCase() })
+    if (mapped.countsAsUpstreamFailure) {
+      await recordCsCircuitOutcome({
+        scopes: circuitScopes,
+        succeeded: false,
+        errorCode: mapped.code,
+        scopeVersions: claimed.scopeVersions,
+        halfOpenProbeScopes: claimed.halfOpenProbeScopes,
+        callStartedAt: claimed.dbNow,
+      })
+    }
+    throw mapped.httpError
+  } finally {
+    clearTimeout(deadlineTimer)
+    args.signal?.removeEventListener('abort', onExternalAbort)
+  }
+}

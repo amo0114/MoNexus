@@ -3,7 +3,7 @@
 
 import type { AiSafe } from './safe.js'
 import type { AiWireSettings, AiProtocol } from './protocol.js'
-import { getAiRuntimeConfig } from './runtimeConfig.js'
+import { getAiRuntimeConfig, isAiOutboundHardDisabled } from './runtimeConfig.js'
 
 export interface LlmStructuredRequest {
   model: string
@@ -117,6 +117,7 @@ export function setLlmProviderForTests(provider: LlmProvider | null): void {
 }
 
 export async function getLlmProvider(settings?: { apiKey: string | null; baseUrl: string; protocol: AiProtocol } & AiWireSettings): Promise<LlmProvider> {
+  if (isAiOutboundHardDisabled()) throw new LlmError('unavailable')
   if (providerOverride) return providerOverride
   const runtime = settings ?? await getAiRuntimeConfig()
   if (!runtime.apiKey) throw new LlmError('unavailable')
