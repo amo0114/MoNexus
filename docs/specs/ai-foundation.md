@@ -36,7 +36,7 @@
 
 ### 2.2 非目标（本期明确不做）
 
-Agent / 工具循环、Agent SDK、MCP、Multi-Agent、向量库 / embedding / pgvector（未来若经离线脱敏 `Test-L3` 证实词法召回不足，须另立独立专项 OpenSpec 评审激活，V1 零向量库与零嵌入外呼）、独立 AI 服务（含 Python）、Model Router、多模型负载均衡、fallback chain、动态模型编排、通用审批工作流引擎、AI 写任何业务表。
+Agent / 工具循环、Agent SDK、MCP、Multi-Agent、向量库 / embedding / pgvector（V1 写死应用层零扩展 unigram+bigram 查询覆盖率词法基线，不用 `pg_trgm`；未来仅当脱敏离线 `Test-L3` 证实该应用层基线召回不足且嵌入带来净增益、跨店/跨品误引为 0 时另立独立专项 OpenSpec 评审激活，V1 零向量库与零嵌入外呼）、长会话滚动摘要调用与持久化、跨会话长期记忆写入与持久化（上述摘要与记忆能力 V1 均零启用，未来激活须另立独立专项 OpenSpec 同步审批 `AI-R20` 与 §8 边界并升级隐私披露）、独立 AI 服务（含 Python）、Model Router、多模型负载均衡、fallback chain、动态模型编排、通用审批工作流引擎、AI 写任何业务表。
 
 ## 3. 职责边界与红线（冻结）
 
@@ -94,7 +94,7 @@ Domain Service（现有，含权限 / ownership / visibility）
 - **AI-R10**：LLM 输入**只能**来自 AI-safe Projection。禁止把 Prisma Entity、数据库原始行、完整 API DTO（含 `getProductEditor`、admin order detail 等）、`JSON.stringify(entity)` 或其片段直接放入 prompt。
 - **AI-R11**：Projection 是纯函数 `build<Feature>AiContext(domainInput) → <Feature>AiContext`，**逐字段显式构造**；禁止对源对象使用对象展开（`...entity`）、`Object.assign`、`pick` 之外的反射式复制。
 - **AI-R12**：每个 Context 类型必须把字段分到以下分区之一（§5 的分级）：`facts`（可信结构化事实）、`declared`（商家在结构化字段中的声明）、`untrusted`（用户/商家/上游自由文本）。**`sensitive` 分级的数据不得出现在任何分区**。
-- **AI-R13**：Context 必须有大小上限（每个 feature 声明字符上限），超限由 Projection 截断并在 context 内标记 `truncated: true`，不得静默丢弃整个分区。截断全部可截断字段后仍超限时必须拒绝本次调用（fail-closed，不调用 provider、不计配额），**不得**发送超限 context。
+- **AI-R13**：Context 必须有大小上限（每个 feature 声明明确字符上限与计量口径；既有商品 Copilot 保持 `facts`/`untrusted` 与 `JSON.stringify(context)` 上限、商家经营 Agent 保持 `request`/`observations`/`remaining` 口径，付费客服的固定三分区与最终序列化请求体硬上限由其 feature Spec 专门约束），超限由 Projection 按 feature 规则裁切可截断字段、可选槽位或整条可裁切条目并在 context 内标记 `truncated: true`（不得通过裁切标记泄露未授权或已关闭数据的存在性），不得静默丢弃整个分区。截断全部可截断项后仍超限（或必要分区及 feature 要求保持语义完整的必填输入无法容纳）时必须拒绝本次调用（fail-closed，不调用 provider、不计配额），**不得**发送超限 context。
 - **AI-R14**：Projection 输出用类型品牌标记为 AI-safe：
 
   ```ts
@@ -367,7 +367,7 @@ model AiGeneration {
 
 ### 10.2 规则
 
-- **AI-R20**：任何表、日志、Sentry 事件、指标标签都不得存 prompt、`input`、`output`、`issues` 文案或建议文本。`issueCounts` 只存计数。
+- **AI-R20**：任何表、日志、Sentry 事件、指标标签都不得存 prompt、`input`、`output`、`issues` 文案或建议文本。`issueCounts` 只存计数。未来若拟持久化 AI 生成的滚动摘要、AI 提取的结构化槽位或经人确认的 AI 记忆提案文本，**均不因结构化编码或 `CheckpointSafe<T>` 类型品牌自动获得 `AI-R20` 豁免**——必须另立独立专项 Spec 明确受限留存例外、TTL、隐私升级与用户删除权，且 `AiGeneration`、应用日志、Sentry、指标与未确认候选始终维持零正文红线（不得修改 §3.4 既有边界）。
 - **AI-R21**：`inputHash = HMAC-SHA256(config.jwtSecret, "monexus:ai-input-hash:v1\0" + canonicalJson(input))`，输出 hex。复用现有 secret（不新增 `AI_HASH_SECRET`），HMAC 防止低熵输入被字典还原（同 `orders/idempotency.ts:104` 的动机）；固定的用途域前缀（含 `\0` 分隔）保证该 HMAC 的消息空间与同一 secret 的其他 HMAC 用途（如 checkout `requestDigest`、JWT 签名）不重叠。前缀版本号 `v1` 随 canonical 规则变化 bump。用途仅限去重统计与 eval 关联；JWT secret 轮换导致 hash 不连续是可接受的。`canonicalJson`：对象键按 Unicode 码点排序、无多余空白、数组保持顺序。
 - **AI-R21a（1.3.0）**：Agent run 只在占槽前计算一次 run 初始输入指纹 `HMAC-SHA256(config.jwtSecret, "monexus:ai-agent-run-input:v1\0" + canonicalJson(runInput))`，算法与 canonical 规则同 AI-R21，用途域独立；不记录逐步输入或工具结果的 hash。白名单输入对象的组成见 SPEC-MERCHANT-AGENT-001 §9.1。
 - **Agent 行约束（数据库 CHECK）**：`feature='merchant_operations_agent'` 当且仅当 `targetType='merchant_agent'`，且 `actorRole='merchant'`；`acceptedFieldCount` 必须为空；`suggestedFieldCount` 为空或 0..6；`issueCounts` 为空或恰为四个非负整数计数；`stopReason` 为小写下划线码。非 Agent 行的三个 run 计数列必须为空。
@@ -427,7 +427,7 @@ runAiGeneration<T>(args: {
 - 试点实际数值由运营依据模型单价、单次 token 用量、试点人数、实际调用频率确定，通过后台配置写入，**不写入本 Spec**。
 - **付费客服专属计量规则（1.4.1 补充，计划于 Phase 1 (M2b) / Phase 2 (M3b) 落地；现有 Copilot 与商家经营 Agent 保持上述按 `actorUserId` 计量不变）**：
   1. 免费起草（`customer_service_draft`）与免费预览（`customer_service_preview`）各自作为独立 feature，经计划新增的 `lib/ai/csQuota.ts` 采用**平台级 → 单店级（`merchantId`）**双层咨询锁配额预留（获锁后单次 `clock_timestamp()` 计算上海日界，含遗留 `pending` 行，与 `actorUserId` 维度解耦）。
-  2. 后台客服自动回复（`customer_service_reply`）经计划新增的 `runSystemAiTask`（`actorRole='system'`）采用**平台级 → 单店级（`merchantId`）**上游尝试预算外呼许可短事务（`Slot -1 → [1]..8`，获锁后单次 `clock_timestamp()` 统计含遗留 `pending` 行并显式写入 `AiGeneration.createdAt = dbNow`），与服务期付费有效回复权益额度严格分离。
+  2. 后台客服自动回复（`customer_service_reply`）经计划新增的 `runSystemAiTask`（`actorRole='system'`）采用**平台级 → 单店级（`merchantId`）**上游尝试预算外呼许可短事务（`Slot -1 → [1]..9`，含三域熔断核验与 `half_open` 探测认领，获锁后单次 `clock_timestamp()` 统计含遗留 `pending` 行并显式写入 `AiGeneration.createdAt = dbNow`），与服务期付费有效回复权益额度严格分离。
   3. 客服上游熔断状态由共享基础设施层 `lib/ai/csCircuitBreaker.ts`（计划于 Phase 1 (M2b) 落地，读写 M1 既有 `CustomerServiceAiCircuitState`，严禁反向导入业务模块）统一提供。
 
 ## 12. Prompt 与校验器版本化
@@ -463,7 +463,13 @@ L3 指标至少包含：结构校验通过率、各类 issue 触发率、单元�
   - `monexus_ai_tokens_total{feature,direction}`（direction = input|output）
   - `monexus_ai_validation_rejections_total{feature,kind}`
   - `monexus_ai_output_compat_total{feature,kind}`（§6.4 有限传输兼容命中计数，如 `kind="repeated_json"`，已实现）
-  - 标签只用上述有限枚举，禁止把 productId、userId、模型输出放进标签。
+  - 付费客服运行时计划新增的低基数防滥用与成本观测指标（*计划于 Phase 2 (M3b) 落地，未实现*）：
+    - `monexus_cs_ai_guard_rejections_total{channel,reason}`（单买家渠道日限额、上下文硬顶拒调、频控等确定性拒绝计数）
+    - `monexus_cs_ai_suppressions_total{channel,reason}`（重复/无意义消息模板降级计数，`reason` 限封闭枚举）
+    - `monexus_cs_ai_burn_breaker_trips_total`（商家异常消耗熔断 `merchant_burn` 打开次数）
+    - `monexus_cs_ai_usage_missing_total{feature}`（`AiGeneration.inputTokens/outputTokens` 缺失次数，防止将 `NULL` 误算为零成本）
+    - `monexus_cs_ai_context_estimated_tokens{channel}`（Histogram，观测上下文估算长尾分布）
+  - 标签只用上述有限枚举，禁止把 `productId`、`merchantId`、`userId`、`conversationId` 或模型输出放进标签。
 
 ## 15. Feature Flags 与后台统一配置（1.1.0）
 
@@ -523,7 +529,7 @@ L3 eval 可直接使用后台保存的 Key，允许开关关闭时运行，以�
 5. **事实只来自工具结果**：价格、库存、可售状态等 V 级数据由服务端按工具返回的 ID 渲染（例如商品卡片），模型文字不承载这些数值；模型引用的 ID 必须属于本轮工具结果集合，否则丢弃。
 6. **来源区分**：工具不得把 Sponsored 结果混入 Organic / Related 结果；若未来允许出现推广，必须独立 slot 并强制显示「推广」。
 7. **审计**：每次工具调用只记元数据（工具名、耗时、结果条数），不记参数原文与结果原文。
-8. **单 Agent 与演进预埋边界（1.4.1 补充）**：不引入 Multi-Agent；不引入 Agent SDK，除非出现长任务 / 断点续跑 / 跨请求确认挂起的真实需求并经隔离 PoC 与独立专项 Spec 批准。计划于 Phase 2 (M3a) 在 `server/src/lib/ai/agent/` 落地的纯基础设施 TS 契约端口（`CheckpointSafe<T>`、判别联合 `AgentToolRegistry` 永禁注册 `Tool-L3`、`AgentConfirmationGate` 仅作意图绑定与防重放严守 `AI-R04`、`AgentToolCallAuditPort` 零明文审计与 `AgentOrchestrator`）以及知识库向量化参考蓝图**均不授予任何新的写入、第三方嵌入数据处理或内容留存例外**——`AI-R03`、`AI-R04`、`AI-R20` 全程零放宽，未来 V2 任何新写提案能力、检查点/摘要正文留存例外、物理表或 `EmbeddingProvider` 启用均须另立专项 OpenSpec 审批；V2 引入图编排框架时，`server/src/lib/ai/` 退为统一的模型调用、预算、熔断与出站安全底座。
+8. **单 Agent 与演进预埋边界（1.4.1 补充）**：不引入 Multi-Agent；不引入 Agent SDK，除非出现长任务 / 断点续跑 / 跨请求确认挂起的真实需求并经隔离 PoC 与独立专项 Spec 批准。计划于 Phase 2 (M3a) 在 `server/src/lib/ai/agent/` 落地的纯基础设施 TS 契约端口（`CheckpointSafe<T>`、判别联合 `AgentToolRegistry` 永禁注册 `Tool-L3`、`AgentConfirmationGate` 仅作意图绑定与防重放严守 `AI-R04`、`AgentToolCallAuditPort`、`AgentOrchestrator` 及领域无关的通用上下文/记忆端口类型）以及知识库向量化、滚动摘要与长短期记忆参考蓝图**均不授予任何新的写入、第三方嵌入数据处理、模型输出回灌或内容留存例外**——`AI-R03`、`AI-R04`、`AI-R20` 与 §8 第 3 条（禁止模型输出作为其他调用参数）全程零放宽：V1 严禁调用滚动摘要模型（含即时无落库摘要再喂给客服模型）或持久化长期记忆，未来 V1.5/V2 任何新写提案能力、滚动摘要持久化与再入模型（须同时审批 `AI-R20` 与 §8）、长期记忆控制面、检查点留存例外、物理表或 `EmbeddingProvider` 启用均须另立专项 OpenSpec 审批；V2 引入图编排框架时，`server/src/lib/ai/` 退为统一的模型调用、预算、熔断与出站安全底座。
 
 ## 17. 验收标准
 
@@ -552,7 +558,7 @@ L3 eval 可直接使用后台保存的 Key，允许开关关闭时运行，以�
 | 1.3.1 | 2026-10-13 | §11.1 交付前检查取消与总时限（含成功写入跨过时限），越过即记失败且不返回结果，指标只按最终结果记录；validator bump：`product-content-validator@2`、`product-draft-validator@3`、`merchant-agent-validator@4`（H7 币种覆盖与 Agent 证据/撤权规则），须各自重跑 L3。`output_unparseable` 附封闭集合的原因码（如 `choices_count` / `finish_length` / `multiple_messages` / `text_not_json`），只描述结构、不含输出文本，用于日志与 eval 定位兼容性问题。 |
 | 1.3.2 | 2026-10-13 | 新增 §6.4 有限传输兼容：仅接受「完整开头对象 + 逐字相同结尾对象」的重复输出，丢弃中间文本，单独计数并在 eval 报告标明；属明确放宽，不代表网关严格执行结构化输出。须以最终代码重跑三套 L3。 |
 | 1.4.0 | 2026-12-19 | 依据 Owner 批准新增 §3.4（`AI-R03-EX1`）付费客服自动回复专属受限例外：明确店主预发布知识授权、模型无工具纯候选、确定性服务五重门禁核验后仅写客服公开消息、以及仅已正式发布公开消息正文可作为业务对话留存的最小边界；AI-R01 交易/资金/订单/权限/结案红线、S 级与附件隔离及 AI-R05 降级规则零放宽。 |
-| 1.4.1 | 2026-12-20 | 依据 Owner 批准（C3）按仓库真实代码同步 4 项存量偏差（D1–D4）：① D1 同步 §15.1 缺 Key 不做 `process.exit(1)` 而由 `runtimeConfig.ts` 运行时 fail-close 的真实行为，并登记计划于 Phase 1 (M2a) 落地的进程级硬熔断 `AI_OUTBOUND_HARD_DISABLED`；② D2 同步 §15.2 已实现的 `merchantAgentAudience`/`Merchant.agentPilot`（含 GET/PUT 与两层可用条件）及 M1 已入 schema 且部分用于入队判断的 `customerServiceAi*`/`Merchant.customerServiceAiPilot`；③ D3 将 §6.2 `undici` 版本对齐 `server/package.json` 的 `7.30.2`；④ D4 同步 §6.1 `LlmOutputCompat`/`LlmErrorDetail` 接口、§10.1 `AiGeneration` M1 扩展列、§11.2 客服专属平台→单店配额计划、§13 `Test-L1..L3` 术语映射、§14 已实现的 `monexus_ai_output_compat_total` 指标与 §2.2/§6.3/§16 预埋端口及未来 Embedding 独立评审红线声明。§3.4 `AI-R03-EX1`、`AI-R03` 与 `AI-R20` 保持零放宽。 |
+| 1.4.1 | 2026-12-20 | 依据 Owner 批准（C3）及 Phase 0 增补按仓库真实代码同步 4 项存量偏差（D1–D4）与演进红线：① D1 同步 §15.1 缺 Key 不做 `process.exit(1)` 而由 `runtimeConfig.ts` 运行时 fail-close 的真实行为，并登记计划于 Phase 1 (M2a) 落地的进程级硬熔断 `AI_OUTBOUND_HARD_DISABLED`；② D2 同步 §15.2 已实现的 `merchantAgentAudience`/`Merchant.agentPilot`（含 GET/PUT 与两层可用条件）及 M1 已入 schema 且部分用于入队判断的 `customerServiceAi*`/`Merchant.customerServiceAiPilot`；③ D3 将 §6.2 `undici` 版本对齐 `server/package.json` 的 `7.30.2`；④ D4 同步 §6.1 `LlmOutputCompat`/`LlmErrorDetail` 接口、§10.1 `AiGeneration` M1 扩展列、§11.2 客服专属平台→单店配额计划、§13 `Test-L1..L3` 术语映射、§14 已实现的 `monexus_ai_output_compat_total` 及付费客服计划低基数防滥用/成本指标、与 §2.2/§4.1/§6.3/§10.2/§16 预埋端口、V1 应用层词法基线对照的未来 Embedding 独立审查及上下文压缩/滚动摘要/长短期记忆边界声明（明确未来滚动摘要同时受 `AI-R20` 与 §8 双重审查约束）。§3.4 `AI-R03-EX1`、§8、`AI-R03` 与 `AI-R20` 保持零放宽。 |
 
 ### 1.2.0 接口资料（2026-10-07 核对）
 

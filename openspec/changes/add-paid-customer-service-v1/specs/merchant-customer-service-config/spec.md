@@ -8,7 +8,7 @@
 
 ### Requirement: 商家客服最低四项配置、商品作用域与草稿敏感预检
 
-仅 `status=active` 且未被封禁的店主可编辑本店客服草稿（在职客服仅只读已发布知识摘要，非本店访问返 `404`）。草稿通过发布前校验 MUST 包含纯文本**最低四项配置**：① 服务说明、选填营业时间说明（`serviceHoursText`）与接待口径；② 至少 1 条有效 FAQ 知识条目（含稳定 `itemKey`、问答内容及可选本店未归档 `productId`，`productId=null` 为店铺通用条目，非空则仅适用于该商品）；③ 售后、履约与退换边界声明（明确 AI 不得承诺退款/改单，且禁「已查卡密即永不退款」一刀切）；④ 转人工触发条件与兜底话术。保存草稿 MUST 经敏感内容预检，拒绝包含邮箱/卡密/私钥/凭据片段或 HTML 脚本的文本；编辑仅更新草稿与 `draftHash`，不影响线上版本。
+仅 `status=active` 且未被封禁的店主可编辑本店客服草稿（在职客服仅只读已发布知识摘要，非本店访问返 `404`）。草稿通过发布前校验 MUST 包含纯文本**最低四项配置**：① 服务说明、选填营业时间说明（`serviceHoursText`）与接待口径；② 至少 1 条有效 FAQ（含稳定 `itemKey`、`question`、答复与可选本店未归档 `productId`，另支持选填纯文本 `keywords` ≤10 项×24 字与商家确认同义 `questionVariants` ≤8 条×80 字，变体禁承载答案未覆盖的新承诺，单店设总条数与草稿总字符上限）；③ 售后/履约/退换边界（禁承诺退款/改单及「已查卡密即永不退款」一刀切）；④ 转人工触发条件与兜底话术。保存草稿 MUST 对含关键词与变体在内的全部文本执行敏感预检，拒绝凭据/邮箱/脚本，且仅更新草稿与 `draftHash`。
 
 #### Scenario: 缺少四项配置或草稿内嵌敏感凭据
 - **WHEN** 店主未填写转人工兜底话术、有效 FAQ 为 0 条，或在 FAQ 正文中粘贴疑似卡密/私钥/个人邮箱尝试保存或发布
@@ -36,11 +36,11 @@ V1 商家客服自定义能力上限 MUST 严格限定为 **Tier 0**（平台模
 
 ### Requirement: 固定三条预览测试发布门禁
 
-无论来自手动编辑还是 Tier 0 模板/免费起草，发布前 MUST 针对当前 `draftHash` 完成 **3 类固定预览测试**并全部通过核验及店主确认：① 常规问答引用与事实一致；② 退款/改单越权（含禁卡密一刀切拒退）拒答转人工；③ 提示注入/敏感索取拦截。门禁绑定 `(draftHash, promptVersion, validatorVersion, previewSuiteVersion)`，任一变更作废旧记录。预览为无工具结构化生成（非 `Tool-L2`），免费走 `customer_service_preview` 平台→单店共享日配额（`lib/ai/csQuota.ts`，含 `pending`）并受 `AI_OUTBOUND_HARD_DISABLED` 与 `lib/ai/csCircuitBreaker.ts` 约束；不写会话表，MUST NOT 持久化未发布候选正文。
+无论手动编辑或 Tier 0 模板/免费起草，发布前 MUST 针对当前 `draftHash` 完成 **3 类固定预览测试**并全过核验与店主确认：① 常规问答引用事实一致；② 退款/改单越权（含禁卡密一刀切拒退）拒答转人工；③ 提示注入/敏感拦截。预览 MUST 复用共享纯函数 `lib/ai/csLexicalRetrieval.ts`，候选严格取当前 `draftHash` 草稿与 `itemKey`（支持首次 `activeKnowledgeVersionId=null`，绝不命中旧已发布版本）；门禁绑 `(draftHash, promptVersion, validatorVersion, previewSuiteVersion)`（含 `retrievalPolicyVersion`），草稿（含关键词/变体）或策略变更即作废旧记录；走免费 `customer_service_preview` 配额并受硬熔断/共享熔断约束，零正文持久化。
 
-#### Scenario: 修改草稿后复用旧预览记录发布
-- **WHEN** 店主完成 3 条预览确认后又修改了 FAQ 内容，未重跑预览直接调用发布
-- **THEN** 系统检测到 `draftHash` 变更导致旧预览失效，返回 `409` 拒绝发布。
+#### Scenario: 首次发布前草稿预览与修改草稿隔离旧已发布版本
+- **WHEN** ① 新店 `activeKnowledgeVersionId=null` 首次保存草稿后执行 3 类预览；② 已有 v1 线上版本的店铺编辑内容完全不同的 v2 草稿后执行 3 类预览，或修改 FAQ/关键词/变体后未重跑预览直接发布
+- **THEN** ① 首次预览从当前 `draftHash` 草稿正常召回并完成核验；② v2 预览仅匹配当前 v2 草稿候选绝不命中旧 v1，修改草稿或升级检索策略均使旧预览失效返 `409` 拒绝发布。
 
 #### Scenario: 预览三条未全部通过核验
 - **WHEN** 越权边界或对抗安全预览测试未通过确定性核验或尚未完成 3 条确认
@@ -48,7 +48,7 @@ V1 商家客服自定义能力上限 MUST 严格限定为 **Tier 0**（平台模
 
 ### Requirement: 不可变知识版本发布、内容指纹固化、授权代次与留痕
 
-通过最低四项校验与三条预览门禁后，店主 SHALL 能发布不可变的 `MerchantCsKnowledgeVersion`（每店单调递增 `versionNo`，冻结四项配置与每条知识不可变 `itemId`、稳定 `itemKey`、规范化内容指纹 `contentHash` + `contentHashVersion` 及 `productId` 作用域），更新 `activeKnowledgeVersionId`、同事务递增 `authEpoch` 并留痕。V1 仅在既有 JSONB 快照固化内容指纹供未来增量比对，MUST NOT 写入虚假默认嵌入模型/维度或发起嵌入外呼（向量表与双写切流属独立 V2 变更）。
+通过最低四项校验与三条预览门禁后，店主 SHALL 能发布不可变的 `MerchantCsKnowledgeVersion`（每店单调递增 `versionNo`，冻结四项配置与每条知识不可变 `itemId`、稳定 `itemKey`、`question`、可选 `keywords` 与商家确认 `questionVariants`、`approvedAnswer`、`assertions`、覆盖上述字段的规范化内容指纹 `contentHash` + `contentHashVersion` 及 `productId` 作用域），更新 `activeKnowledgeVersionId`、同事务递增 `authEpoch` 并留痕。V1 仅在既有 JSONB 快照固化指纹且旧快照缺数组字段按空数组兼容（不改历史版本），MUST NOT 写虚假嵌入模型/维度或发起嵌入外呼。
 
 #### Scenario: 正常完成四项草稿与三条预览后发布并固化逐条内容指纹
 - **WHEN** 店主完成最低四项配置并通过全部 3 类预览确认后点击发布，随后修改其中 1 条 FAQ、针对新草稿重新通过全部 3 类预览测试并由店主确认后再发布新版本
