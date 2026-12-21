@@ -106,6 +106,12 @@ async function openGallery(
       await route.fulfill({ json: [] })
     } else if (path === apiPath('/orders/attention-count')) {
       await route.fulfill({ json: { count: 0 } })
+    } else if (path === apiPath('/support/unread-summary')) {
+      // Layout badge sync queries buyer support unread summary on authenticated pages.
+      await route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 } })
+    } else if (path === apiPath('/pre-sales/entry')) {
+      // Product detail probes shop pre-sales availability when a merchant is attached.
+      await route.fulfill({ json: { available: false, reason: 'service_unavailable' } })
     } else if (path === apiPath('/points/tier')) {
       // The navbar avatar hover card shows the member tier on every page.
       await route.fulfill({ json: { tier: 'bronze', label: '普通会员', tone: 'neutral', lifetimeEarnedPoints: 0, bonusBps: 0, thresholds: { silver: 1000, gold: 5000, platinum: 20000 }, nextTier: 'silver', nextTierLabel: '银卡', pointsToNextTier: 1000 } })
@@ -442,6 +448,8 @@ test.describe('mobile mixed PDP media hierarchy and narrow-screen resilience', (
       else if (path === apiPath('/notifications/stream')) await route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: '页面不存在' } } })
       else if (path === apiPath('/orders')) await route.fulfill({ json: [] })
       else if (path === apiPath('/orders/attention-count')) await route.fulfill({ json: { count: 0 } })
+      else if (path === apiPath('/support/unread-summary')) await route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 } })
+      else if (path === apiPath('/pre-sales/entry')) await route.fulfill({ json: { available: false, reason: 'service_unavailable' } })
       else if (path === apiPath('/points/tier')) await route.fulfill({ json: { tier: 'bronze', label: '普通会员', tone: 'neutral', lifetimeEarnedPoints: 0, bonusBps: 0, thresholds: { silver: 1000, gold: 5000, platinum: 20000 }, nextTier: 'silver', nextTierLabel: '银卡', pointsToNextTier: 1000 } })
       else if (path === apiPath('/points/checkin/status')) await route.fulfill({ json: { hasCheckedIn: false, streak: 0, totalDays: 0, points: 10 } })
       else if (path === apiPath('/products/4242/video-playback')) await route.fulfill({ json: { videoAssetId: 'gallery-video', playbackUrl: '/gallery-fixture.mp4', posterUrl: '', expiresAt: new Date(Date.now() + 180_000).toISOString() } })
