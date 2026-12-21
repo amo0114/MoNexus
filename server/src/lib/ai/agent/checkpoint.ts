@@ -1,17 +1,19 @@
-// add-paid-customer-service-v1 (M3a / S-0 / P1-10): CheckpointSafe<T> brand &
+// add-paid-customer-service-v1 (M3a / S-0 / P1-10 / P1-R2-06): CheckpointSafe<T> brand &
 // strict default-deny full-channel serialization rejection guard (design.md §2.5 & §2.7).
 //
 // Red lines:
 // - Passing AiSafe<T> does NOT imply checkpoint-safe.
 // - True default-deny: ONLY explicitly approved field schemas and closed value domains
-//   are accepted:
+//   are accepted — EVEN when the field's value is `null` or `undefined`!
 //   1. Closed status/domain enums (explicit enum membership, NEVER arbitrary strings);
 //   2. Non-negative safe integers for approved version/epoch/ID/counter fields (NEVER arbitrary numbers);
-//   3. Strict structural opaque refs / versioned knowledge IDs / SHA-256 hashes (MUST match
-//      structured delimiter or hex/UUID format — NEVER bare prose words like 'hello');
-//   4. Closed ASCII field key regex `^[a-z][A-Za-z0-9_]{0,63}$` (NEVER CJK/whitespace/sentinel keys);
-//   5. Any unknown/unapproved key or value is REJECTED by default unless explicitly registered
-//      in a V2 approved field schema (`approvedFieldSchemas`).
+//   3. Strict 64-hex SHA-256 hashes for digest/hash keys (NEVER `"hello-world"`!);
+//   4. Strict colon-scoped opaque refs (`domain:id` / `v1:...`) or UUIDs for ref keys (NEVER bare prose!);
+//   5. Closed ASCII field key regex `^[a-z][A-Za-z0-9_]{0,63}$` (NEVER CJK/whitespace/sentinel keys);
+//   6. Rejects symbol keys, non-enumerable own properties, getters/setters, and `toJSON`;
+//   7. Rebuilds & freezes a clean plain-data clone during validation and serializes ONLY that clone
+//      so `markCheckpointSafe` and `serializeCheckpointSafe` can NEVER diverge;
+//   8. Error messages NEVER interpolate raw untrusted key names into logs/Sentry.
 
 import { AgentPolicyViolationError } from './contracts.js'
 
@@ -37,10 +39,16 @@ export type CheckpointChannel = (typeof CHECKPOINT_CHANNELS)[number]
 /** Strict closed ASCII object key identifier — rejects CJK, whitespace, punctuation, and sentinel keys. */
 const SAFE_OBJECT_KEY_RE = /^[a-z][A-Za-z0-9_]{0,63}$/
 
-/** Closed structural opaque-reference formats (UUID, SHA-256 hex, versioned `v1:...`, or scoped `prefix:id` / `a/b` / `a-b` containing a delimiter or digit). */
+/** Strict UUID and 64-hex SHA-256 formats. */
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/i
-const STRUCTURED_OPAQUE_REF_RE = /^(?:[a-z][a-z0-9_]{0,31}:[A-Za-z0-9._:/-]{1,95}|v\d+(?:\.\d+){0,2}(?::[A-Za-z0-9._:/-]{1,95})?|[a-z][a-z0-9_]{1,31}-[A-Za-z0-9._-]{1,64}|[a-z][a-z0-9_]{1,31}\/[A-Za-z0-9._/-]{1,64})$/
+
+/**
+ * Strict domain-scoped opaque reference format (`domain:id` or `v1:...` or UUID).
+ * Deliberately rejects arbitrary hyphenated prose like `"hello-world"`.
+ */
+const STRUCTURED_OPAQUE_REF_RE =
+  /^(?:[a-z][a-z0-9_]{0,31}:[A-Za-z0-9._:/-]{1,95}|v\d+(?:\.\d+){0,2}(?::[A-Za-z0-9._:/-]{1,95})?)$/
 
 const CLOSED_ENUM_SETS: Readonly<Record<string, ReadonlySet<string>>> = {
   status: new Set([
@@ -165,7 +173,17 @@ const APPROVED_INT_KEYS = new Set([
   'rollCount',
 ])
 
-/** Approved structured opaque-ref / hash / versioned-ID string keys. */
+/** Approved cryptographic digest/hash keys — STRICTLY 64-hex SHA-256 ONLY (`P1-R2-06`). */
+const APPROVED_HASH_KEYS = new Set([
+  'intentDigest',
+  'payloadDigest',
+  'orderStateDigest',
+  'snapshotHash',
+  'contentHash',
+  'draftHash',
+])
+
+/** Approved structured opaque-ref / UUID / versioned-ID string keys (`domain:id` or UUID). */
 const APPROVED_OPAQUE_REF_KEYS = new Set([
   'runId',
   'checkpointId',
@@ -182,12 +200,6 @@ const APPROVED_OPAQUE_REF_KEYS = new Set([
   'confirmationId',
   'targetRef',
   'businessResultRef',
-  'intentDigest',
-  'payloadDigest',
-  'orderStateDigest',
-  'snapshotHash',
-  'contentHash',
-  'draftHash',
   'knowledgeItemId',
   'memoryKey',
   'slotKey',
@@ -265,6 +277,7 @@ const FORBIDDEN_CHECKPOINT_KEYS = new Set([
   'answers',
   'mobile',
   'idcard',
+  'tojson',
 ])
 
 const SECRET_SENTINEL_RE = /(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9_-]{8,}|ghp_[A-Za-z0-9]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|Bearer\s+[A-Za-z0-9._-]{8,}|BEGIN\s+(?:RSA\s+)?PRIVATE\s+KEY)/i
@@ -273,6 +286,7 @@ export type ApprovedCheckpointFieldRule =
   | { kind: 'enum'; values: ReadonlySet<string> }
   | { kind: 'int'; min?: number; max?: number }
   | { kind: 'opaque_ref' }
+  | { kind: 'sha256_hash' }
   | { kind: 'boolean' }
 
 export interface CheckpointSafeValidationOptions {
@@ -298,38 +312,64 @@ function normalizeKey(key: string): string {
   return key.replace(/[_-]/g, '').toLowerCase()
 }
 
+function isStrictSha256Hash(value: string): boolean {
+  return SHA256_HEX_RE.test(value)
+}
+
 function isStructuredOpaqueRef(value: string): boolean {
   if (value.length === 0 || value.length > 128) return false
   if (SECRET_SENTINEL_RE.test(value)) return false
-  return UUID_RE.test(value) || SHA256_HEX_RE.test(value) || STRUCTURED_OPAQUE_REF_RE.test(value)
+  return UUID_RE.test(value) || STRUCTURED_OPAQUE_REF_RE.test(value)
 }
 
-function fail(channel: CheckpointChannel, path: string, reason: string): never {
+function fail(channel: CheckpointChannel, safePath: string, reason: string): never {
   throw new AgentPolicyViolationError(
     'AGENT_CHECKPOINT_UNSAFE',
-    `Checkpoint payload on channel "${channel}" rejected at ${path}: ${reason}`,
+    `Checkpoint payload on channel "${channel}" rejected at ${safePath}: ${reason}`,
   )
 }
 
-function validateLeafValue(
+function isApprovedKey(
   key: string,
-  value: unknown,
-  channel: CheckpointChannel,
-  path: string,
   opts: {
     approvedBooleanKeys: ReadonlySet<string>
     approvedFieldSchemas?: Readonly<Record<string, ApprovedCheckpointFieldRule>>
   },
-): void {
-  if (value === null || value === undefined) return
+): boolean {
+  return Boolean(
+    opts.approvedFieldSchemas?.[key]
+    || opts.approvedBooleanKeys.has(key)
+    || CLOSED_ENUM_SETS[key]
+    || APPROVED_INT_KEYS.has(key)
+    || APPROVED_HASH_KEYS.has(key)
+    || APPROVED_OPAQUE_REF_KEYS.has(key)
+    || APPROVED_CONTAINER_KEYS.has(key),
+  )
+}
+
+function validateAndCloneLeafValue(
+  key: string,
+  value: unknown,
+  channel: CheckpointChannel,
+  safePath: string,
+  opts: {
+    approvedBooleanKeys: ReadonlySet<string>
+    approvedFieldSchemas?: Readonly<Record<string, ApprovedCheckpointFieldRule>>
+  },
+): unknown {
+  // P1-R2-06: Key approval runs EVEN WHEN value is `null` or `undefined` (default-deny)!
+  if (!isApprovedKey(key, opts)) {
+    fail(channel, safePath, 'unapproved checkpoint field (default-deny)')
+  }
+  if (value === null || value === undefined) return value
 
   const customRule = opts.approvedFieldSchemas?.[key]
   if (customRule) {
     if (customRule.kind === 'enum') {
       if (typeof value !== 'string' || SECRET_SENTINEL_RE.test(value) || !customRule.values.has(value)) {
-        fail(channel, path, `value for "${key}" is not in approved closed enum`)
+        fail(channel, safePath, `value for "${key}" is not in approved closed enum`)
       }
-      return
+      return value
     }
     if (customRule.kind === 'int') {
       if (
@@ -338,61 +378,74 @@ function validateLeafValue(
         || (customRule.min !== undefined && value < customRule.min)
         || (customRule.max !== undefined && value > customRule.max)
       ) {
-        fail(channel, path, `value for "${key}" is not within approved integer bounds`)
+        fail(channel, safePath, `value for "${key}" is not within approved integer bounds`)
       }
-      return
+      return value
+    }
+    if (customRule.kind === 'sha256_hash') {
+      if (typeof value !== 'string' || !isStrictSha256Hash(value)) {
+        fail(channel, safePath, `value for "${key}" is not a valid 64-hex SHA-256 digest`)
+      }
+      return value
     }
     if (customRule.kind === 'opaque_ref') {
       if (typeof value !== 'string' || !isStructuredOpaqueRef(value)) {
-        fail(channel, path, `value for "${key}" is not a valid structured opaque reference`)
+        fail(channel, safePath, `value for "${key}" is not a valid structured opaque reference`)
       }
-      return
+      return value
     }
     if (customRule.kind === 'boolean') {
       if (typeof value !== 'boolean') {
-        fail(channel, path, `value for "${key}" must be boolean`)
+        fail(channel, safePath, `value for "${key}" must be boolean`)
       }
-      return
+      return value
     }
   }
 
   if (typeof value === 'boolean') {
     if (!opts.approvedBooleanKeys.has(key)) {
-      fail(channel, path, `unapproved boolean field "${key}"`)
+      fail(channel, safePath, `unapproved boolean field "${key}"`)
     }
-    return
+    return value
   }
 
   const enumSet = CLOSED_ENUM_SETS[key]
   if (enumSet) {
     if (typeof value !== 'string' || SECRET_SENTINEL_RE.test(value) || !enumSet.has(value)) {
-      fail(channel, path, `invalid enum value for "${key}"`)
+      fail(channel, safePath, `invalid enum value for "${key}"`)
     }
-    return
+    return value
   }
 
   if (APPROVED_INT_KEYS.has(key)) {
     if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-      fail(channel, path, `expected non-negative safe integer for "${key}"`)
+      fail(channel, safePath, `expected non-negative safe integer for "${key}"`)
     }
-    return
+    return value
+  }
+
+  if (APPROVED_HASH_KEYS.has(key)) {
+    if (typeof value !== 'string' || !isStrictSha256Hash(value)) {
+      fail(channel, safePath, `expected 64-hex SHA-256 digest for "${key}"`)
+    }
+    return value
   }
 
   if (APPROVED_OPAQUE_REF_KEYS.has(key)) {
     if (typeof value !== 'string' || !isStructuredOpaqueRef(value)) {
-      fail(channel, path, `expected structured opaque reference for "${key}"`)
+      fail(channel, safePath, `expected structured opaque reference for "${key}"`)
     }
-    return
+    return value
   }
 
-  // Default-deny: any key not in closed enum / approved int / approved opaque ref / approved schema is REJECTED!
-  fail(channel, path, `unapproved checkpoint field "${key}" (default-deny)`)
+  // Container key received a non-object primitive (not null/undefined):
+  fail(channel, safePath, `expected structured container for "${key}"`)
 }
 
-function validateCheckpointNode(
+function validateAndCloneCheckpointNode(
   value: unknown,
   channel: CheckpointChannel,
-  path: string,
+  safePath: string,
   depth: number,
   state: {
     nodes: number
@@ -402,63 +455,106 @@ function validateCheckpointNode(
     approvedFieldSchemas?: Readonly<Record<string, ApprovedCheckpointFieldRule>>
   },
   parentKey?: string,
-): void {
+): unknown {
   state.nodes += 1
-  if (state.nodes > state.maxNodes) fail(channel, path, 'exceeds max node limit')
-  if (depth > state.maxDepth) fail(channel, path, 'exceeds max depth')
+  if (state.nodes > state.maxNodes) fail(channel, safePath, 'exceeds max node limit')
+  if (depth > state.maxDepth) fail(channel, safePath, 'exceeds max depth')
 
-  if (value === null || value === undefined) return
-  if (value instanceof Error) fail(channel, path, 'raw Error instance forbidden')
+  if (value === null || value === undefined) return value
+  if (value instanceof Error) fail(channel, safePath, 'raw Error instance forbidden')
 
   if (Array.isArray(value)) {
     if (parentKey && !APPROVED_CONTAINER_KEYS.has(parentKey)) {
-      fail(channel, path, `unapproved array field "${parentKey}"`)
+      fail(channel, safePath, 'unapproved array field')
     }
+    // Reject custom non-index properties (e.g. non-enumerable `toJSON`) attached to arrays.
+    for (const symOrKey of Reflect.ownKeys(value)) {
+      if (typeof symOrKey === 'symbol') {
+        fail(channel, safePath, 'symbol properties forbidden on array')
+      }
+      if (symOrKey === 'length') continue
+      const idxNum = Number(symOrKey)
+      if (!Number.isInteger(idxNum) || idxNum < 0 || String(idxNum) !== symOrKey) {
+        fail(channel, safePath, 'custom properties forbidden on array')
+      }
+      const desc = Object.getOwnPropertyDescriptor(value, symOrKey)
+      if (!desc || !desc.enumerable || desc.get || desc.set) {
+        fail(channel, safePath, 'accessor or non-enumerable element forbidden on array')
+      }
+    }
+
     const expectsOpaqueRefElement = Boolean(parentKey && APPROVED_OPAQUE_REF_ARRAY_KEYS.has(parentKey))
+    const clonedArr: unknown[] = []
     for (let i = 0; i < value.length; i += 1) {
       const elem = value[i]
       if (expectsOpaqueRefElement) {
         if (typeof elem !== 'string' || !isStructuredOpaqueRef(elem)) {
-          fail(channel, `${path}[${i}]`, 'array element must be a structured opaque reference')
+          fail(channel, `${safePath}[${i}]`, 'array element must be a structured opaque reference')
         }
+        clonedArr.push(elem)
       } else if (elem && typeof elem === 'object' && !Array.isArray(elem)) {
-        validateCheckpointNode(elem, channel, `${path}[${i}]`, depth + 1, state)
+        clonedArr.push(validateAndCloneCheckpointNode(elem, channel, `${safePath}[${i}]`, depth + 1, state))
       } else {
-        fail(channel, `${path}[${i}]`, 'unapproved scalar/nested array element')
+        fail(channel, `${safePath}[${i}]`, 'unapproved scalar/nested array element')
       }
     }
-    return
+    return Object.freeze(clonedArr)
   }
 
   if (typeof value === 'object') {
     const proto = Object.getPrototypeOf(value)
     if (proto !== Object.prototype && proto !== null) {
-      fail(channel, path, 'non-plain object forbidden')
+      fail(channel, safePath, 'non-plain object forbidden')
+    }
+    if ('toJSON' in (value as Record<string, unknown>)) {
+      fail(channel, safePath, 'custom toJSON serializer forbidden')
     }
     if (parentKey && !APPROVED_CONTAINER_KEYS.has(parentKey)) {
-      fail(channel, path, `unapproved nested object field "${parentKey}"`)
+      fail(channel, safePath, 'unapproved nested object field')
     }
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      if (!SAFE_OBJECT_KEY_RE.test(k)) {
-        fail(channel, `${path}.${k}`, 'object key violates closed ASCII identifier format')
+
+    const clonedObj: Record<string, unknown> = {}
+    const ownKeys = Reflect.ownKeys(value)
+    for (const rawKey of ownKeys) {
+      if (typeof rawKey === 'symbol') {
+        fail(channel, `${safePath}.<symbol>`, 'symbol keys forbidden')
       }
-      if (FORBIDDEN_CHECKPOINT_KEYS.has(normalizeKey(k))) {
-        fail(channel, `${path}.${k}`, `forbidden checkpoint key "${k}"`)
+      const desc = Object.getOwnPropertyDescriptor(value, rawKey)
+      if (!desc || !desc.enumerable || desc.get || desc.set) {
+        fail(channel, `${safePath}.<untrusted_key>`, 'non-enumerable or accessor properties forbidden')
       }
+      // P1-R2-06: NEVER echo raw untrusted key names in error messages!
+      if (!SAFE_OBJECT_KEY_RE.test(rawKey)) {
+        fail(channel, `${safePath}.<untrusted_key>`, 'object key violates closed ASCII identifier format')
+      }
+      if (FORBIDDEN_CHECKPOINT_KEYS.has(normalizeKey(rawKey))) {
+        fail(channel, `${safePath}.<forbidden_key>`, 'forbidden checkpoint key')
+      }
+      if (!isApprovedKey(rawKey, state)) {
+        fail(channel, `${safePath}.<unapproved_key>`, 'unapproved checkpoint field (default-deny)')
+      }
+
+      const v = desc.value
+      const childPath = `${safePath}.${rawKey}`
       if (v !== null && v !== undefined && typeof v === 'object') {
-        validateCheckpointNode(v, channel, `${path}.${k}`, depth + 1, state, k)
+        clonedObj[rawKey] = validateAndCloneCheckpointNode(v, channel, childPath, depth + 1, state, rawKey)
       } else {
-        validateLeafValue(k, v, channel, `${path}.${k}`, state)
+        const clonedLeaf = validateAndCloneLeafValue(rawKey, v, channel, childPath, state)
+        if (clonedLeaf !== undefined) {
+          clonedObj[rawKey] = clonedLeaf
+        }
       }
     }
-    return
+    return Object.freeze(clonedObj)
   }
 
-  // Root scalar values are rejected (checkpoints must be structured plain objects).
-  fail(channel, path, `unsupported root/value type "${typeof value}"`)
+  fail(channel, safePath, `unsupported root/value type "${typeof value}"`)
 }
 
-/** Assert and brand a payload as `CheckpointSafe<T>` for a specific channel (default-deny). */
+/**
+ * Validate, rebuild a clean frozen plain-data clone, and brand as `CheckpointSafe<T>`
+ * for a specific channel (default-deny, immune to `toJSON`/accessor/post-validation mutation).
+ */
 export function markCheckpointSafe<T>(
   value: T,
   options: CheckpointSafeValidationOptions = {},
@@ -467,23 +563,23 @@ export function markCheckpointSafe<T>(
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     fail(channel, '$', 'checkpoint root must be a plain object')
   }
-  validateCheckpointNode(value, channel, '$', 0, {
+  const cloned = validateAndCloneCheckpointNode(value, channel, '$', 0, {
     nodes: 0,
     maxDepth: options.maxDepth ?? 8,
     maxNodes: options.maxNodes ?? 500,
     approvedBooleanKeys: options.approvedBooleanKeys ?? new Set<string>(),
     approvedFieldSchemas: options.approvedFieldSchemas,
   })
-  return value as CheckpointSafe<T>
+  return cloned as CheckpointSafe<T>
 }
 
-/** Safe JSON serialization wrapper enforcing `CheckpointSafe` across any channel. */
+/** Safe JSON serialization wrapper serializing strictly the validated clean plain-data clone. */
 export function serializeCheckpointSafe<T>(
   value: T,
   options: CheckpointSafeValidationOptions = {},
 ): string {
-  const safe = markCheckpointSafe(value, options)
-  return JSON.stringify(safe)
+  const safeClone = markCheckpointSafe(value, options)
+  return JSON.stringify(safeClone)
 }
 
 export interface AgentWorkflowRunDescriptor {

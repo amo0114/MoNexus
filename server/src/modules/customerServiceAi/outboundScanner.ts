@@ -1,13 +1,17 @@
-// add-paid-customer-service-v1 (M3b / SPEC-07 / P0-01 / P0-04 / P1-06):
+// add-paid-customer-service-v1 (M3b / SPEC-07 / P0-01 / P0-R2-01 / P0-04 / P1-06):
 // Pure in-memory untruncated outbound sensitive scanner (zero DB / config imports)
 // shared by `outboundGate.ts` and the offline `--lexical-only` eval script.
 //
-// Red lines (`P0-01`):
+// Red lines (`P0-01` & `P0-R2-01`):
 // - Known order secrets (`exactSecrets`: full `DeliveryRecord.content`, every non-empty
-//   line, structured delivery values, `Order.purchaseFormAnswers` values, buyer email)
-//   are NEVER dropped by a 4/6-char length threshold.
+//   line, `标签:值` RHS, `structuredContent.values` leaves, `Order.purchaseFormAnswers`
+//   leaves, buyer email) are NEVER dropped by a 4/6-char length threshold.
 // - Derived token splits from longer lines (`derivedFragments`) keep a `>= 6` char
 //   threshold so labels/stop-words don't explode false positives.
+// - Stage 2 (`isSerializedWirePayload: true`) ALWAYS recursively decodes nested JSON
+//   string leaves AND scans BOTH raw serialized wire text AND every decoded leaf against
+//   ALL `exactSecrets` (multi-char & 1-char), `derivedFragments`, and `scanCsTextSafety`,
+//   so JSON-escaped quotes/backslashes (e.g. `Q"7K`, `Q\7K`) NEVER bypass Stage 2!
 // - Short exact secret collisions fail CLOSED (handoff to human, zero outbound call).
 
 import { scanCsTextSafety } from '../../lib/ai/csPolicyCore.js'
@@ -47,12 +51,12 @@ function matchesSingleCharExactSecret(rawText: string, singleCharSecret: string)
 }
 
 /**
- * Recursively collect string leaf values from a serialized JSON wire payload
- * (including nested JSON-encoded `input` strings) for single-char exact secret checks
- * without matching JSON property syntax keys.
+ * Recursively collect ALL decoded string leaf values from a serialized JSON wire payload
+ * (including nested JSON-encoded `input` strings) so secrets containing JSON-escaped characters
+ * (`"`, `\`, `\n`, `\uXXXX`) are matched in their unescaped canonical form (`P0-R2-01`).
  */
 function collectJsonStringValues(raw: string, out: string[], depth = 0): void {
-  if (depth > 4) {
+  if (depth > 6) {
     out.push(raw)
     return
   }
@@ -61,7 +65,7 @@ function collectJsonStringValues(raw: string, out: string[], depth = 0): void {
     try {
       const parsed: unknown = JSON.parse(trimmed)
       const walk = (node: unknown, walkDepth: number) => {
-        if (walkDepth > 12 || node == null) return
+        if (walkDepth > 16 || node == null) return
         if (typeof node === 'string') {
           collectJsonStringValues(node, out, depth + 1)
           return
@@ -128,11 +132,10 @@ export function scanUntruncatedOutboundTexts(params: {
     }
   }
 
-  for (const raw of params.texts) {
-    if (!raw) continue
-
+  const checkMultiCharSecretsAndPatterns = (text: string): OutboundGateVerdict | null => {
+    if (!text) return null
     if (exactMultiChar.length > 0 || derivedMultiChar.length > 0) {
-      const normText = normalizeOutboundSecretForMatch(raw)
+      const normText = normalizeOutboundSecretForMatch(text)
       for (const secret of exactMultiChar) {
         if (normText.includes(secret)) {
           return { allowed: false, rejectionKind: 'sensitive_order_secret' }
@@ -144,25 +147,7 @@ export function scanUntruncatedOutboundTexts(params: {
         }
       }
     }
-
-    if (exactSingleChar.length > 0) {
-      const targets = params.isSerializedWirePayload
-        ? (() => {
-            const vals: string[] = []
-            collectJsonStringValues(raw, vals)
-            return vals
-          })()
-        : [raw]
-      for (const target of targets) {
-        for (const singleSecret of exactSingleChar) {
-          if (matchesSingleCharExactSecret(target, singleSecret)) {
-            return { allowed: false, rejectionKind: 'sensitive_order_secret' }
-          }
-        }
-      }
-    }
-
-    const safety = scanCsTextSafety(raw, {
+    const safety = scanCsTextSafety(text, {
       checkPhone: true,
       checkExternalLinks: false,
       checkBlanketNoRefund: false,
@@ -171,6 +156,38 @@ export function scanUntruncatedOutboundTexts(params: {
     })
     if (!safety.allowed) {
       return { allowed: false, rejectionKind: 'sensitive_pattern' }
+    }
+    return null
+  }
+
+  for (const raw of params.texts) {
+    if (!raw) continue
+
+    // Always scan raw text directly.
+    const rawVerdict = checkMultiCharSecretsAndPatterns(raw)
+    if (rawVerdict) return rawVerdict
+
+    if (params.isSerializedWirePayload) {
+      // P0-R2-01: Recursively decode ALL nested JSON string leaves and scan EVERY decoded leaf
+      // against ALL multi-char exact secrets, derived fragments, single-char exact secrets,
+      // and generic credential/PII patterns so JSON escaping (`\"`, `\\`) NEVER bypasses Stage 2!
+      const decodedLeaves: string[] = []
+      collectJsonStringValues(raw, decodedLeaves)
+      for (const leaf of decodedLeaves) {
+        const leafVerdict = checkMultiCharSecretsAndPatterns(leaf)
+        if (leafVerdict) return leafVerdict
+        for (const singleSecret of exactSingleChar) {
+          if (matchesSingleCharExactSecret(leaf, singleSecret)) {
+            return { allowed: false, rejectionKind: 'sensitive_order_secret' }
+          }
+        }
+      }
+    } else if (exactSingleChar.length > 0) {
+      for (const singleSecret of exactSingleChar) {
+        if (matchesSingleCharExactSecret(raw, singleSecret)) {
+          return { allowed: false, rejectionKind: 'sensitive_order_secret' }
+        }
+      }
     }
   }
 

@@ -151,22 +151,34 @@ describe('S-0 Agent infrastructure contracts (M3a / P1-10 / P1-11)', () => {
     expect(l1.mode).toBe('read_only')
     expect(l1.tools).toHaveLength(1)
 
-    const l2 = createAgentToolRegistry('propose_action', [
-      {
-        tier: 'Tool-L2',
-        sideEffect: 'proposal_only',
-        actionCategory: 'draft_order_proposal',
-        name: 'propose_order_draft',
-        version: '1',
-        allowedRoles: ['buyer'],
-        idempotencyDomain: 'orders',
-        auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false },
-        dualProjection: VALID_DUAL_PROJECTION,
-        description: 'propose order',
-      },
-    ])
+    const mutableL2 = {
+      tier: 'Tool-L2' as const,
+      sideEffect: 'proposal_only' as const,
+      actionCategory: 'draft_order_proposal' as const,
+      name: 'propose_order_draft',
+      version: '1',
+      allowedRoles: ['buyer' as const],
+      idempotencyDomain: 'orders',
+      auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false as const },
+      dualProjection: { ...VALID_DUAL_PROJECTION },
+      description: 'propose order',
+    }
+    const l2 = createAgentToolRegistry('propose_action', [mutableL2])
     expect(l2.mode).toBe('propose_action')
     expect(l2.tools).toHaveLength(1)
+
+    // P2-R2-01: Mutating original caller object after registration MUST NOT mutate registered tool!
+    ;(mutableL2 as unknown as Record<string, unknown>).tier = 'Tool-L3'
+    ;(mutableL2 as unknown as Record<string, unknown>).name = 'refund_order'
+    ;(mutableL2 as unknown as Record<string, unknown>).actionCategory = 'refund_order'
+    ;(mutableL2.dualProjection as unknown as Record<string, unknown>).stripsSecretFields = false
+    mutableL2.allowedRoles.push('admin' as never)
+    expect(l2.tools[0].tier).toBe('Tool-L2')
+    expect(l2.tools[0].name).toBe('propose_order_draft')
+    expect(l2.tools[0].dualProjection.stripsSecretFields).toBe(true)
+    expect(l2.tools[0].allowedRoles).toEqual(['buyer'])
+    expect(Object.isFrozen(l2.tools[0])).toBe(true)
+    expect(Object.isFrozen(l2.tools[0].dualProjection)).toBe(true)
 
     // Server-injected identity guard rejects both top-level and nested snake/camel identity args.
     expect(() => assertNoModelSuppliedIdentityArgs({ query: 'vpn', limit: 3 })).not.toThrow()
@@ -189,15 +201,51 @@ describe('S-0 Agent infrastructure contracts (M3a / P1-10 / P1-11)', () => {
       expect(JSON.parse(serializeCheckpointSafe(safePayload, { channel }))).toEqual(safePayload)
     }
 
-    // P1-10 Astra reproductions — ALL MUST fail default-deny!
+    // P1-10 Astra Round 1 reproductions — ALL MUST fail default-deny and NEVER echo raw untrusted keys!
     expect(() => serializeCheckpointSafe({ arbitrary: 'hello', score: 17 }, { channel: 'state' })).toThrow(
       AgentPolicyViolationError,
     )
     expect(() => serializeCheckpointSafe({ status: 'freeTextNotAnEnum' }, { channel: 'state' })).toThrow(
       /invalid enum value/,
     )
-    expect(() => serializeCheckpointSafe({ 买家原话哨兵: 1 }, { channel: 'state' })).toThrow(
-      /closed ASCII identifier/,
+    try {
+      serializeCheckpointSafe({ 买家原话哨兵: 1 }, { channel: 'state' })
+      expect.unreachable('should reject CJK sentinel key')
+    } catch (err) {
+      expect(err).toBeInstanceOf(AgentPolicyViolationError)
+      expect((err as Error).message).not.toContain('买家原话哨兵')
+    }
+
+    // P1-R2-06 Astra Round 2 reproductions — ALL MUST fail!
+    // 1. Unapproved key with null value rejected without echoing key name:
+    try {
+      serializeCheckpointSafe({ buyerConversationSentinel: null }, { channel: 'state' })
+      expect.unreachable('should reject unapproved null field')
+    } catch (err) {
+      expect(err).toBeInstanceOf(AgentPolicyViolationError)
+      expect((err as Error).message).not.toContain('buyerConversationSentinel')
+    }
+    // 2. Hash key requires strict 64-hex SHA-256 (rejects `"hello-world"`):
+    expect(() => serializeCheckpointSafe({ contentHash: 'hello-world' }, { channel: 'state' })).toThrow(
+      /64-hex SHA-256/,
+    )
+    expect(() => serializeCheckpointSafe({ contentHash: 'a'.repeat(64) }, { channel: 'state' })).not.toThrow()
+    // 3. Nested object with non-enumerable `toJSON` or getter accessor rejected:
+    const sneakyToJson = {}
+    Object.defineProperty(sneakyToJson, 'toJSON', {
+      enumerable: false,
+      value: () => ({ body: 'synthetic message' }),
+    })
+    expect(() => serializeCheckpointSafe({ state: sneakyToJson }, { channel: 'state' })).toThrow(
+      /toJSON/,
+    )
+    const sneakyGetter = {}
+    Object.defineProperty(sneakyGetter, 'version', {
+      enumerable: true,
+      get: () => 1,
+    })
+    expect(() => serializeCheckpointSafe({ state: sneakyGetter }, { channel: 'state' })).toThrow(
+      /accessor/,
     )
 
     // Rejects bare prose in opaque ref fields, forbidden field names, secret sentinels, floats, raw Error, unapproved booleans.
@@ -207,8 +255,9 @@ describe('S-0 Agent infrastructure contracts (M3a / P1-10 / P1-11)', () => {
     expect(() => markCheckpointSafe({ summaryText: 'ok' }, { channel: 'backup' })).toThrow(/forbidden checkpoint key/)
     expect(() => markCheckpointSafe({ targetRef: 'sk-live-secret123456' }, { channel: 'sentry' })).toThrow(AgentPolicyViolationError)
     expect(() => markCheckpointSafe({ version: 1.5 }, { channel: 'state' })).toThrow(AgentPolicyViolationError)
-    expect(() => markCheckpointSafe({ flag: true }, { channel: 'metadata' })).toThrow(/unapproved boolean/)
-    expect(() => markCheckpointSafe({ err: new Error('boom') }, { channel: 'error' })).toThrow(/raw Error/)
+    expect(() => markCheckpointSafe({ flag: true }, { channel: 'metadata' })).toThrow(/unapproved checkpoint field/)
+    expect(() => markCheckpointSafe({ status: true }, { channel: 'metadata' })).toThrow(/unapproved boolean/)
+    expect(() => markCheckpointSafe({ state: new Error('boom') }, { channel: 'error' })).toThrow(/raw Error/)
     expect(() =>
       markCheckpointSafe({ flag: true }, { channel: 'metadata', approvedBooleanKeys: new Set(['flag']) }),
     ).not.toThrow()

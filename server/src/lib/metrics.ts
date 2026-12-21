@@ -538,6 +538,24 @@ export const csAiQueueOldestDueAgeSeconds = new client.Gauge({
   registers: [registry],
 })
 
+export const csAiQueueSnapshotTimestampSeconds = new client.Gauge({
+  name: 'monexus_cs_ai_queue_snapshot_timestamp_seconds',
+  help: 'Unix timestamp of the last successful customer service AI queue snapshot refresh on this instance',
+  registers: [registry],
+})
+
+export const csAiWorkerExpected = new client.Gauge({
+  name: 'monexus_cs_ai_worker_expected',
+  help: '1 when customer service AI is enabled and outbound is not hard-disabled (worker replicas expected), else 0',
+  registers: [registry],
+})
+
+export const csAiWorkerHeartbeatTimestampSeconds = new client.Gauge({
+  name: 'monexus_cs_ai_worker_heartbeat_timestamp_seconds',
+  help: 'Unix timestamp of the last active PROCESS_ROLE=worker poll heartbeat',
+  registers: [registry],
+})
+
 export const csAiQueueWaitSeconds = new client.Histogram({
   name: 'monexus_cs_ai_queue_wait_seconds',
   help: 'Seconds between CustomerServiceAiTask.scheduledRunAt and claim timestamp',

@@ -214,13 +214,16 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
   }
 
   if (input.hasAttachments) {
-    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_attachment_handoff', input.now)
+    // P1-R2-05: Strictly honor canonical `Slot 5 (EX) -> Slot 6 (SH) -> Slot 8 (EX)` lock order!
+    // Acquire Slot 6 (`MerchantCsConfig FOR SHARE`) BEFORE Slot 8 (`supersedeActiveTasksInTx`)
+    // so concurrent `pauseAi` / `publishKnowledge` (`Slot 6 EX -> Slot 8 EX`) can NEVER deadlock!
     const hasTextBody = input.hasTextBody ?? true
     let shouldHandoff = !hasTextBody || ticket.receptionStatus === 'ai_replied'
     if (!shouldHandoff) {
       const csConfig = await readMerchantCsConfig(tx, ticket.merchantId, { lockShare: true })
       shouldHandoff = csConfig.afterSalesAiEnabled && !csConfig.aiPaused
     }
+    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_attachment_handoff', input.now)
     if (shouldHandoff) {
       await tx.supportTicket.update({
         where: { id: ticket.id },

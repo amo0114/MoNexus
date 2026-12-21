@@ -15,7 +15,11 @@ import { randomUUID } from 'node:crypto'
 import { config } from '../../config/index.js'
 import { isAiOutboundHardDisabled } from '../../lib/ai/runtimeConfig.js'
 import { readDbClockTimestamp } from '../../lib/csLocks.js'
-import { csAiQueueWaitSeconds, csAiWorkerInflight } from '../../lib/metrics.js'
+import {
+  csAiQueueWaitSeconds,
+  csAiWorkerHeartbeatTimestampSeconds,
+  csAiWorkerInflight,
+} from '../../lib/metrics.js'
 import { createPgRowLeaseWorker } from '../../lib/pgRowLeaseWorker.js'
 import { prisma } from '../../lib/prisma.js'
 import { defaultLinearCsPipelineOrchestrator, type LinearCsPipelineOutput } from './linearCsPipeline.js'
@@ -137,7 +141,13 @@ const csAiWorker = createPgRowLeaseWorker<ClaimedCsAiTask>({
   jitterRatio: 0.2,
   concurrency: CS_AI_WORKER_CONCURRENCY,
   shutdownDrainMs: CS_AI_WORKER_SHUTDOWN_DRAIN_MS,
-  claimNext: (signal) => claimNextCsAiTask({ signal }),
+  claimNext: async (signal) => {
+    const claimed = await claimNextCsAiTask({ signal })
+    if (!isAiOutboundHardDisabled() && !signal.aborted) {
+      csAiWorkerHeartbeatTimestampSeconds.set(Math.floor(Date.now() / 1000))
+    }
+    return claimed
+  },
   process: async (item, signal) => {
     await defaultLinearCsPipelineOrchestrator.execute(
       {
@@ -155,6 +165,9 @@ const csAiWorker = createPgRowLeaseWorker<ClaimedCsAiTask>({
 /** Start the CS AI worker strictly under `PROCESS_ROLE=worker` (Astra Decision #1). */
 export function startCsAiWorker(): void {
   if (config.processRole !== 'worker') return
+  if (!isAiOutboundHardDisabled()) {
+    csAiWorkerHeartbeatTimestampSeconds.set(Math.floor(Date.now() / 1000))
+  }
   csAiWorker.start()
 }
 

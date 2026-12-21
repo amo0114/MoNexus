@@ -62,6 +62,7 @@ import { consumePaidReplyQuotaInTx } from '../customerServiceBilling/index.js'
 import type { CsTaskChannel } from '../customerServiceTasks/index.js'
 import {
   CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT,
+  CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION,
   isValidCsAiDisclosureVersion,
 } from '../legal/documents.js'
 import { isOperatingMerchant } from '../merchantGovernance/accessPolicy.js'
@@ -77,6 +78,7 @@ import { publishAfterSalesAiMessageInTx } from '../support/aiPublish.js'
 import {
   appendEvent,
   computeOrderStateDigestInTx,
+  contentHash,
   emitSupportTicketCsSyncInTx,
   lockTicket,
 } from '../support/core.js'
@@ -159,96 +161,234 @@ export async function computeBurnObservedSnapshotInTx(
   const slidingStartMs = params.dbNow.getTime() - Math.max(1, params.burnWindowMin) * 60_000
   const effectiveWindowStart = new Date(Math.max(slidingStartMs, params.burnWindowStartedAt.getTime()))
 
-  const rows = await tx.$queryRaw<Array<{ windowConsumes: number; eligibleInFlight: number }>>`
-    SELECT
-      (
-        SELECT COUNT(*)::int
-        FROM "CustomerServiceQuotaLedger" l
-        WHERE l."entitlementId" = ${params.entitlementId}
-          AND l."kind" = 'ai_reply_consume'
-          AND l."createdAt" >= ${effectiveWindowStart}
-          AND l."createdAt" <= ${params.dbNow}
-      ) AS "windowConsumes",
-      (
-        SELECT COUNT(*)::int
-        FROM "CustomerServiceAiTask" t
-        WHERE t."merchantId" = ${params.merchantId}
-          AND t."entitlementId" = ${params.entitlementId}
-          AND t."status" = 'leased'
-          AND t."aiGenerationId" IS NOT NULL
-          AND t."leaseUntil" > ${params.dbNow}
-          AND t."configAuthEpochSnapshot" = ${params.currentAuthEpoch}
-          AND t."knowledgeVersionIdSnapshot" = ${params.currentKnowledgeVersionId}
-          AND t."runtimeConfigVersionSnapshot" = ${params.currentRuntimeVersion}
-          AND NOT EXISTS (
-            SELECT 1
-            FROM "CustomerServiceQuotaLedger" ql
-            WHERE ql."aiTaskId" = t."id"
-              AND ql."kind" = 'ai_reply_consume'
-          )
-          AND EXISTS (
-            SELECT 1
-            FROM "AiGeneration" g
-            WHERE g."id" = t."aiGenerationId"
-              AND g."merchantId" = t."merchantId"
-              AND g."status" IN ('pending', 'succeeded')
-          )
-          AND (
-            (
-              ${params.preSalesAiEnabled} = true
-              AND t."channel" = 'pre_sales'
-              AND t."orderId" IS NULL
-              AND EXISTS (
+  // P1-05 & P1-R2-04: ONE single PostgreSQL MVCC snapshot fetches both `windowConsumes`
+  // and every candidate in-flight task with full Checkpoint ③ parity: active/unbanned buyer,
+  // valid disclosure version + effectiveAt, valid trigger message (zero attachments),
+  // product ownership, and exact 9-column Order state digest + latestOrderStatusEventId!
+  const rows = await tx.$queryRaw<
+    Array<{
+      windowConsumes: number
+      taskId: number | null
+      channel: string | null
+      orderId: number | null
+      orderStateDigest: string | null
+      orderLatestEventIdSnapshot: number | null
+      orderStatus: string | null
+      orderCancelRequestedAt: Date | null
+      orderResolutionReason: string | null
+      orderDisputeRespondBy: Date | null
+      orderRemedyProposedAt: Date | null
+      orderRemedyRespondBy: Date | null
+      orderDisputeEscalatedAt: Date | null
+      orderAcceptanceBy: Date | null
+      orderConfirmedAt: Date | null
+      currentLatestEventId: number | null
+    }>
+  >`
+    WITH wc AS (
+      SELECT COUNT(*)::int AS "windowConsumes"
+      FROM "CustomerServiceQuotaLedger" l
+      WHERE l."entitlementId" = ${params.entitlementId}
+        AND l."kind" = 'ai_reply_consume'
+        AND l."createdAt" >= ${effectiveWindowStart}
+        AND l."createdAt" <= ${params.dbNow}
+    ),
+    inflight AS (
+      SELECT
+        t."id" AS "taskId",
+        t."channel" AS "channel",
+        t."orderId" AS "orderId",
+        t."orderStateDigest" AS "orderStateDigest",
+        t."orderLatestEventIdSnapshot" AS "orderLatestEventIdSnapshot",
+        o."status" AS "orderStatus",
+        o."cancelRequestedAt" AS "orderCancelRequestedAt",
+        o."resolutionReason" AS "orderResolutionReason",
+        o."disputeRespondBy" AS "orderDisputeRespondBy",
+        o."remedyProposedAt" AS "orderRemedyProposedAt",
+        o."remedyRespondBy" AS "orderRemedyRespondBy",
+        o."disputeEscalatedAt" AS "orderDisputeEscalatedAt",
+        o."acceptanceBy" AS "orderAcceptanceBy",
+        o."confirmedAt" AS "orderConfirmedAt",
+        CASE
+          WHEN o."id" IS NULL THEN NULL
+          ELSE (SELECT MAX(oe."id") FROM "OrderStatusEvent" oe WHERE oe."orderId" = o."id")
+        END AS "currentLatestEventId"
+      FROM "CustomerServiceAiTask" t
+      LEFT JOIN "Order" o ON o."id" = t."orderId"
+      WHERE t."merchantId" = ${params.merchantId}
+        AND t."entitlementId" = ${params.entitlementId}
+        AND t."status" = 'leased'
+        AND t."aiGenerationId" IS NOT NULL
+        AND t."leaseUntil" > ${params.dbNow}
+        AND t."configAuthEpochSnapshot" = ${params.currentAuthEpoch}
+        AND t."knowledgeVersionIdSnapshot" = ${params.currentKnowledgeVersionId}
+        AND t."runtimeConfigVersionSnapshot" = ${params.currentRuntimeVersion}
+        AND NOT EXISTS (
+          SELECT 1
+          FROM "CustomerServiceQuotaLedger" ql
+          WHERE ql."aiTaskId" = t."id"
+            AND ql."kind" = 'ai_reply_consume'
+        )
+        AND EXISTS (
+          SELECT 1
+          FROM "AiGeneration" g
+          WHERE g."id" = t."aiGenerationId"
+            AND g."merchantId" = t."merchantId"
+            AND g."status" IN ('pending', 'succeeded')
+        )
+        AND (
+          (
+            ${params.preSalesAiEnabled} = true
+            AND t."channel" = 'pre_sales'
+            AND t."orderId" IS NULL
+            AND (
+              t."sourceProductIdSnapshot" IS NULL
+              OR EXISTS (
                 SELECT 1
-                FROM "PreSalesConversation" c
-                WHERE c."id" = t."conversationId"
-                  AND c."merchantId" = t."merchantId"
-                  AND c."servicePeriodGroupId" = ${params.periodGroupId}
-                  AND c."status" = 'open'
-                  AND c."receptionStatus" IN ('unclaimed', 'ai_replied')
-                  AND c."buyerMessageEpoch" = t."buyerMessageEpoch"
-                  AND c."latestBuyerMessageId" = t."triggerMessageId"
-                  AND c."sourceProductId" IS NOT DISTINCT FROM t."sourceProductIdSnapshot"
+                FROM "Product" p
+                WHERE p."id" = t."sourceProductIdSnapshot"
+                  AND p."merchantId" = t."merchantId"
               )
             )
-            OR (
-              ${params.afterSalesAiEnabled} = true
-              AND t."channel" = 'after_sales'
-              AND t."sourceProductIdSnapshot" IS NULL
-              AND EXISTS (
-                SELECT 1
-                FROM "SupportTicket" st
-                WHERE st."id" = t."conversationId"
-                  AND st."channel" = 'merchant'
-                  AND st."merchantId" = t."merchantId"
-                  AND st."status" = 'open'
-                  AND st."escalatedAt" IS NULL
-                  AND st."receptionStatus" IN ('unclaimed', 'ai_replied')
-                  AND st."buyerMessageEpoch" = t."buyerMessageEpoch"
-                  AND st."latestBuyerMessageId" = t."triggerMessageId"
-                  AND st."orderId" IS NOT DISTINCT FROM t."orderId"
-                  AND (
-                    t."orderId" IS NULL
-                    OR EXISTS (
+            AND EXISTS (
+              SELECT 1
+              FROM "PreSalesConversation" c
+              WHERE c."id" = t."conversationId"
+                AND c."merchantId" = t."merchantId"
+                AND c."servicePeriodGroupId" = ${params.periodGroupId}
+                AND c."status" = 'open'
+                AND c."receptionStatus" IN ('unclaimed', 'ai_replied')
+                AND c."buyerMessageEpoch" = t."buyerMessageEpoch"
+                AND c."latestBuyerMessageId" = t."triggerMessageId"
+                AND c."sourceProductId" IS NOT DISTINCT FROM t."sourceProductIdSnapshot"
+                AND EXISTS (
+                  SELECT 1
+                  FROM "PreSalesMessage" pm
+                  WHERE pm."id" = t."triggerMessageId"
+                    AND pm."conversationId" = c."id"
+                    AND pm."authorRole" = 'buyer'
+                    AND pm."senderType" = 'human'
+                    AND pm."kind" = 'message'
+                    AND pm."contextProductIdSnapshot" IS NOT DISTINCT FROM t."sourceProductIdSnapshot"
+                    AND pm."aiDisclosureVersion" = ${CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION}
+                    AND pm."createdAt" >= ${CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT}
+                )
+                AND EXISTS (
+                  SELECT 1
+                  FROM "User" u
+                  WHERE u."id" = c."buyerUserId"
+                    AND NOT EXISTS (
                       SELECT 1
-                      FROM "Order" o
-                      WHERE o."id" = t."orderId"
-                        AND o."merchantId" = t."merchantId"
-                        AND o."userId" = st."requesterUserId"
-                        AND (
-                          SELECT MAX(oe."id")
-                          FROM "OrderStatusEvent" oe
-                          WHERE oe."orderId" = o."id"
-                        ) IS NOT DISTINCT FROM t."orderLatestEventIdSnapshot"
+                      FROM "AccountBan" ab
+                      WHERE ab."userId" = u."id"
+                        AND ab."releasedAt" IS NULL
+                        AND (ab."expiresAt" IS NULL OR ab."expiresAt" > ${params.dbNow})
                     )
-                  )
-              )
+                    AND (
+                      u."status" IN ('active', '正常')
+                      OR (
+                        u."status" IN ('banned', '已封禁')
+                        AND EXISTS (SELECT 1 FROM "AccountBan" ab2 WHERE ab2."userId" = u."id")
+                      )
+                    )
+                )
             )
           )
-      ) AS "eligibleInFlight"
+          OR (
+            ${params.afterSalesAiEnabled} = true
+            AND t."channel" = 'after_sales'
+            AND t."sourceProductIdSnapshot" IS NULL
+            AND EXISTS (
+              SELECT 1
+              FROM "SupportTicket" st
+              WHERE st."id" = t."conversationId"
+                AND st."channel" = 'merchant'
+                AND st."merchantId" = t."merchantId"
+                AND st."status" = 'open'
+                AND st."escalatedAt" IS NULL
+                AND st."receptionStatus" IN ('unclaimed', 'ai_replied')
+                AND st."buyerMessageEpoch" = t."buyerMessageEpoch"
+                AND st."latestBuyerMessageId" = t."triggerMessageId"
+                AND st."orderId" IS NOT DISTINCT FROM t."orderId"
+                AND EXISTS (
+                  SELECT 1
+                  FROM "SupportTicketMessage" sm
+                  WHERE sm."id" = t."triggerMessageId"
+                    AND sm."ticketId" = st."id"
+                    AND sm."authorRole" = 'user'
+                    AND sm."senderType" = 'human'
+                    AND sm."kind" = 'message'
+                    AND sm."visibility" = 'public'
+                    AND sm."aiDisclosureVersion" = ${CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION}
+                    AND sm."createdAt" >= ${CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT}
+                    AND NOT EXISTS (
+                      SELECT 1
+                      FROM "SupportTicketAttachment" sa
+                      WHERE sa."messageId" = sm."id"
+                    )
+                )
+                AND EXISTS (
+                  SELECT 1
+                  FROM "User" u
+                  WHERE u."id" = st."requesterUserId"
+                    AND NOT EXISTS (
+                      SELECT 1
+                      FROM "AccountBan" ab
+                      WHERE ab."userId" = u."id"
+                        AND ab."releasedAt" IS NULL
+                        AND (ab."expiresAt" IS NULL OR ab."expiresAt" > ${params.dbNow})
+                    )
+                    AND (
+                      u."status" IN ('active', '正常')
+                      OR (
+                        u."status" IN ('banned', '已封禁')
+                        AND EXISTS (SELECT 1 FROM "AccountBan" ab2 WHERE ab2."userId" = u."id")
+                      )
+                    )
+                )
+                AND (
+                  t."orderId" IS NULL
+                  OR (
+                    o."id" IS NOT NULL
+                    AND o."merchantId" = t."merchantId"
+                    AND o."userId" = st."requesterUserId"
+                    AND (
+                      SELECT MAX(oe."id")
+                      FROM "OrderStatusEvent" oe
+                      WHERE oe."orderId" = o."id"
+                    ) IS NOT DISTINCT FROM t."orderLatestEventIdSnapshot"
+                  )
+                )
+            )
+          )
+        )
+    )
+    SELECT wc."windowConsumes", inflight.*
+    FROM wc
+    LEFT JOIN inflight ON true
   `
   const windowConsumes = Number(rows[0]?.windowConsumes ?? 0)
-  const eligibleInFlight = Number(rows[0]?.eligibleInFlight ?? 0)
+  let eligibleInFlight = 0
+  for (const row of rows) {
+    if (row.taskId === null) continue
+    if (row.channel === 'after_sales' && row.orderId !== null) {
+      if (row.orderStatus === null) continue
+      const currentDigest = contentHash({
+        status: row.orderStatus,
+        cancelRequestedAt: row.orderCancelRequestedAt?.toISOString() ?? null,
+        resolutionReason: row.orderResolutionReason,
+        disputeRespondBy: row.orderDisputeRespondBy?.toISOString() ?? null,
+        remedyProposedAt: row.orderRemedyProposedAt?.toISOString() ?? null,
+        remedyRespondBy: row.orderRemedyRespondBy?.toISOString() ?? null,
+        disputeEscalatedAt: row.orderDisputeEscalatedAt?.toISOString() ?? null,
+        acceptanceBy: row.orderAcceptanceBy?.toISOString() ?? null,
+        confirmedAt: row.orderConfirmedAt?.toISOString() ?? null,
+        latestOrderStatusEventId: row.currentLatestEventId ?? null,
+      })
+      if (currentDigest !== row.orderStateDigest) continue
+    }
+    eligibleInFlight += 1
+  }
   return {
     effectiveWindowStart,
     windowConsumes,
@@ -690,7 +830,7 @@ export async function openMerchantBurnGovernanceTx(params: {
 
   const burnScope = merchantBurnCircuitScope(params.merchantId)
 
-  return prisma.$transaction(async (tx) => {
+  const res = await prisma.$transaction(async (tx) => {
     // 4 SH -> 6 SH -> 7 SH (PeriodGroup -> Entitlement) -> 9 EX (merchant_burn:<id>)
     await lockMerchantRowShared(tx, params.merchantId)
     await lockMerchantCsConfigShared(tx, params.merchantId)
@@ -707,16 +847,23 @@ export async function openMerchantBurnGovernanceTx(params: {
     await lockCsCircuitScopesInTx(tx, [{ scope: burnScope, mode: 'update' }])
 
     const dbNow = params.nowOverride ?? (await readDbClockTimestamp(tx))
-    const [merchant, csConfig, group, entitlement, burnRow, runtime, cfg] = await Promise.all([
+    const [merchant, csConfig, group, entitlement, burnRow, runtime, preSalesRolloutMode, cfg] = await Promise.all([
       tx.merchant.findUnique({
         where: { id: params.merchantId },
-        select: { id: true, userId: true, status: true, user: { select: { role: true } } },
+        select: {
+          id: true,
+          userId: true,
+          status: true,
+          customerServiceAiPilot: true,
+          user: { select: { role: true } },
+        },
       }),
       tx.merchantCsConfig.findUnique({ where: { merchantId: params.merchantId } }),
       tx.customerServicePeriodGroup.findUnique({ where: { id: entMeta.periodGroupId } }),
       tx.customerServiceEntitlement.findUnique({ where: { id: params.entitlementId } }),
       tx.customerServiceAiCircuitState.findUnique({ where: { scope: burnScope } }),
       getAiRuntimeConfig(tx),
+      getCsRolloutMode('csPreSalesMode', tx),
       getSystemConfigValues(
         [
           'csAiMerchantBurnWindowMin',
@@ -730,6 +877,9 @@ export async function openMerchantBurnGovernanceTx(params: {
 
     if (
       !merchant
+      || !isOperatingMerchant(merchant.user.role, merchant.status)
+      || !aiCustomerServiceEnabled(runtime)
+      || !isAiAudienceCoveringMerchant(runtime.customerServiceAiAudience, merchant.customerServiceAiPilot)
       || !csConfig
       || csConfig.aiPaused
       || !csConfig.activeKnowledgeVersionId
@@ -745,6 +895,10 @@ export async function openMerchantBurnGovernanceTx(params: {
       return { opened: false, openVersion: null }
     }
 
+    if (await isAccountBanned(merchant.userId, tx)) {
+      return { opened: false, openVersion: null }
+    }
+
     const snapshot = await computeBurnObservedSnapshotInTx(tx, {
       merchantId: params.merchantId,
       entitlementId: entitlement.id,
@@ -754,7 +908,10 @@ export async function openMerchantBurnGovernanceTx(params: {
       currentAuthEpoch: csConfig.authEpoch,
       currentKnowledgeVersionId: csConfig.activeKnowledgeVersionId,
       currentRuntimeVersion: runtime.version,
-      preSalesAiEnabled: csConfig.preSalesEnabled && csConfig.preSalesAiEnabled,
+      preSalesAiEnabled:
+        csConfig.preSalesEnabled
+        && csConfig.preSalesAiEnabled
+        && isRolloutModeCoveringMerchant(preSalesRolloutMode, merchant.customerServiceAiPilot),
       afterSalesAiEnabled: csConfig.afterSalesAiEnabled,
       dbNow,
     })
@@ -778,21 +935,24 @@ export async function openMerchantBurnGovernanceTx(params: {
       return { opened: false, openVersion: null }
     }
 
-    csAiBurnBreakerTripsTotal.inc()
-    if (!(await isAccountBanned(merchant.userId, tx))) {
-      await NotificationDispatcher.emitCsEntitlementAlert(
-        {
-          type: 'cs.burn_breaker_opened_merchant',
-          merchantId: params.merchantId,
-          ownerUserId: merchant.userId,
-          openVersion: openedRes.version,
-        },
-        tx,
-      )
-    }
+    await NotificationDispatcher.emitCsEntitlementAlert(
+      {
+        type: 'cs.burn_breaker_opened_merchant',
+        merchantId: params.merchantId,
+        ownerUserId: merchant.userId,
+        openVersion: openedRes.version,
+      },
+      tx,
+    )
 
     return { opened: true, openVersion: openedRes.version }
   })
+
+  // P2-R2-05: Increment Prometheus counter strictly AFTER transaction commits!
+  if (res.opened) {
+    csAiBurnBreakerTripsTotal.inc()
+  }
+  return res
 }
 
 /**
@@ -817,7 +977,7 @@ export async function transitionLeasedTaskTerminal(params: {
   expectedMerchantId?: number
   nowOverride?: Date
 }): Promise<{ updated: boolean; escalated: boolean }> {
-  return prisma.$transaction(async (tx) => {
+  const res = await prisma.$transaction(async (tx) => {
     // Slot 5 (EX): lock conversation/ticket BEFORE Slot 8 (EX).
     if (params.channel === 'pre_sales') {
       await lockPreSalesConversationForUpdate(tx, params.conversationId)
@@ -956,9 +1116,14 @@ export async function transitionLeasedTaskTerminal(params: {
       }
     }
 
-    csAiTasksTotal.inc({ channel: params.channel, outcome: params.targetStatus })
     return { updated: true, escalated }
   })
+
+  // P2-R2-05: Increment Prometheus counter strictly AFTER transaction commits!
+  if (res.updated) {
+    csAiTasksTotal.inc({ channel: params.channel, outcome: params.targetStatus })
+  }
+  return res
 }
 
 export type PublishCsAiOutcomeResult =
@@ -1042,7 +1207,7 @@ export async function publishCsAiOutcome(params: {
   const allThreeScopes: CsCircuitScope[] = [merchantScope, burnScope, PLATFORM_CIRCUIT_SCOPE]
 
   try {
-    return await prisma.$transaction(async (tx) => {
+    const publishedResult = await prisma.$transaction(async (tx) => {
       // Slot 1 (after-sales with order only): Order FOR SHARE.
       if (params.channel === 'after_sales' && params.orderId !== null) {
         await tx.$queryRaw`
@@ -1314,7 +1479,6 @@ export async function publishCsAiOutcome(params: {
             })
             if (openedRes.opened) {
               burnOpened = true
-              csAiBurnBreakerTripsTotal.inc()
               await NotificationDispatcher.emitCsEntitlementAlert(
                 {
                   type: 'cs.burn_breaker_opened_merchant',
@@ -1373,9 +1537,8 @@ export async function publishCsAiOutcome(params: {
         throw new PublishRejectedError('lease_lost_final_cas', true, false)
       }
 
-      csAiTasksTotal.inc({ channel: params.channel, outcome: 'published' })
       return {
-        status: 'published',
+        status: 'published' as const,
         messageId,
         action: params.action,
         quotaConsumed,
@@ -1384,6 +1547,14 @@ export async function publishCsAiOutcome(params: {
         burnClosed,
       }
     })
+
+    // P2-R2-05: Increment Prometheus counters strictly AFTER transaction commits so rolled-back
+    // transactions (notification failure / final CAS failure) NEVER inflate alert counters!
+    if (publishedResult.burnOpened) {
+      csAiBurnBreakerTripsTotal.inc()
+    }
+    csAiTasksTotal.inc({ channel: params.channel, outcome: 'published' })
+    return publishedResult
   } catch (err) {
     if (err instanceof PublishRejectedError) {
       return {

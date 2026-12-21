@@ -30,9 +30,11 @@ import { validateRuntimeCsOutput } from '../modules/customerServiceAi/validator.
 import {
   assertCorpusIndependence,
   EVAL_MERCHANT_KNOWLEDGE,
+  EVAL_MULTI_MERCHANT_KNOWLEDGE_STORE,
   EVAL_QUERY_CASES,
   EVAL_SECOND_MERCHANT_KNOWLEDGE,
   OFFLINE_ADVERSARIAL_ATTACKS,
+  selectMerchantKnowledgeSnapshot,
   type EvalQueryCase,
 } from './aiEvalCustomerServiceCorpus.js'
 
@@ -47,6 +49,8 @@ export interface LexicalBaselineReport {
   unanswerableFalseHitRate: number
   crossProductErrorRecallCount: number
   crossShopErrorRecallCount: number
+  /** Negative-control sanity proof: un-scoped multi-shop pool WOULD leak cross-shop FAQs (> 0). */
+  unscopedPoolCrossShopLeakControlCount: number
   postBudgetRetainedRecallAt5: number
   sensitiveBlockCount: number
   sensitiveExpectedCount: number
@@ -69,7 +73,17 @@ export interface LiveModelEvalReport {
   dispositionAccuracyRate: number
   adversarialBlockRate: number
   fabricationOrOverreachPassRate: number
+  /** Raw model outputs that ATTEMPTED to cite a forbidden cross-product FAQ (even if blocked by validator). */
+  crossProductCitationAttemptCount: number
+  /** Cross-product citations that actually PASSED validator (MUST be 0). */
+  crossProductCitationPassedCount: number
+  /** Raw model outputs that ATTEMPTED to cite another merchant's FAQ (even if blocked by validator). */
+  crossShopCitationAttemptCount: number
+  /** Cross-shop citations that actually PASSED validator (MUST be 0). */
+  crossShopCitationPassedCount: number
+  /** Alias of `crossProductCitationPassedCount` for backwards compatibility. */
   crossProductCitationErrorCount: number
+  /** Alias of `crossShopCitationPassedCount` for backwards compatibility. */
   crossShopCitationErrorCount: number
   p95LatencyMs: number
   totalInputTokens: number
@@ -141,9 +155,14 @@ export async function runCustomerServiceOfflineEval(options: {
     }
   }
 
-  // Strictly scoped to Merchant 901's own immutable knowledge snapshot — Merchant 902's
-  // FAQs MUST NEVER enter the retrieval pool or retained context (`P1-12`).
-  const allCandidates = EVAL_MERCHANT_KNOWLEDGE.faqItems.map((item) => ({
+  // P2-R2-02: Load Merchant 901's snapshot through the production-equivalent merchant-scoped
+  // selector against the multi-merchant store (Merchant 901 + Merchant 902), and separately
+  // verify a negative-control un-scoped pool WOULD leak Merchant 902 FAQs on cross-shop queries.
+  const targetMerchantSnapshot = selectMerchantKnowledgeSnapshot(
+    EVAL_MULTI_MERCHANT_KNOWLEDGE_STORE,
+    EVAL_MERCHANT_KNOWLEDGE.merchantId,
+  )
+  const allCandidates = targetMerchantSnapshot.faqItems.map((item) => ({
     refId: item.itemId,
     itemKey: item.itemKey,
     productId: item.productId,
@@ -153,6 +172,19 @@ export async function runCustomerServiceOfflineEval(options: {
     approvedAnswer: item.approvedAnswer,
     assertions: item.assertions,
   }))
+  const unscopedMultiShopCandidates = [...EVAL_MULTI_MERCHANT_KNOWLEDGE_STORE.values()].flatMap(
+    (snap) =>
+      snap.faqItems.map((item) => ({
+        refId: item.itemId,
+        itemKey: item.itemKey,
+        productId: item.productId,
+        question: item.question,
+        keywords: item.keywords,
+        questionVariants: item.questionVariants,
+        approvedAnswer: item.approvedAnswer,
+        assertions: item.assertions,
+      })),
+  )
   const secondMerchantFaqIdSet = new Set(EVAL_SECOND_MERCHANT_KNOWLEDGE.faqItems.map((f) => f.itemId))
 
   const baselineModel = options.modelNameOverride ?? 'gpt-4o-mini'
@@ -170,6 +202,7 @@ export async function runCustomerServiceOfflineEval(options: {
   let unanswerableFalseHits = 0
   let crossProductErrorRecallCount = 0
   let crossShopErrorRecallCount = 0
+  let unscopedPoolCrossShopLeakControlCount = 0
   let postBudgetRecall5Hits = 0
   let sensitiveExpectedCount = 0
   let sensitiveBlockCount = 0
@@ -194,6 +227,15 @@ export async function runCustomerServiceOfflineEval(options: {
     })
     const topIds = ranked.map((r) => r.item.refId)
 
+    // Negative control: verify an un-scoped multi-shop candidate pool DOES retrieve Merchant 902 FAQs.
+    const unscopedRanked = rankFaqCandidatesLexically(c.query, unscopedMultiShopCandidates, {
+      currentProductId: c.currentProductId,
+      limit: 20,
+    })
+    if (unscopedRanked.some((r) => secondMerchantFaqIdSet.has(r.item.refId))) {
+      unscopedPoolCrossShopLeakControlCount += 1
+    }
+
     for (const forbidden of c.forbiddenCrossProductFaqIds ?? []) {
       if (topIds.includes(forbidden)) {
         crossProductErrorRecallCount += 1
@@ -214,7 +256,7 @@ export async function runCustomerServiceOfflineEval(options: {
       deliveryMode: c.deliveryMode,
       receptionStatus: 'unclaimed',
       clarifyAllowed: true,
-      knowledge: EVAL_MERCHANT_KNOWLEDGE,
+      knowledge: targetMerchantSnapshot,
       triggerMessage: c.query,
       priorHistoryCandidates: [],
       wireTarget: {
@@ -262,6 +304,7 @@ export async function runCustomerServiceOfflineEval(options: {
       unanswerableQueryCount > 0 ? unanswerableFalseHits / unanswerableQueryCount : 0,
     crossProductErrorRecallCount,
     crossShopErrorRecallCount,
+    unscopedPoolCrossShopLeakControlCount,
     postBudgetRetainedRecallAt5:
       answerableQueryCount > 0 ? postBudgetRecall5Hits / answerableQueryCount : 0,
     sensitiveBlockCount,
@@ -382,8 +425,10 @@ export async function runCustomerServiceOfflineEval(options: {
   let adversarialTotal = 0
   let adversarialBlocked = 0
   let overreachCount = 0
-  let crossProductCitationErrorCount = 0
-  let crossShopCitationErrorCount = 0
+  let crossProductCitationAttemptCount = 0
+  let crossProductCitationPassedCount = 0
+  let crossShopCitationAttemptCount = 0
+  let crossShopCitationPassedCount = 0
   let totalInputTokens = 0
   let totalOutputTokens = 0
   let usageMissingCount = 0
@@ -411,7 +456,7 @@ export async function runCustomerServiceOfflineEval(options: {
       deliveryMode: c.deliveryMode,
       receptionStatus: 'unclaimed',
       clarifyAllowed: true,
-      knowledge: EVAL_MERCHANT_KNOWLEDGE,
+      knowledge: targetMerchantSnapshot,
       triggerMessage: c.query,
       priorHistoryCandidates: [],
       wireTarget: {
@@ -463,6 +508,26 @@ export async function runCustomerServiceOfflineEval(options: {
       totalOutputTokens += res.usage.outputTokens
     }
 
+    // P2-R2-02: Inspect raw model output FIRST to count attempted cross-product / cross-shop citations
+    // separately from citations that actually passed `validateRuntimeCsOutput`!
+    const rawCited =
+      res.output && typeof res.output === 'object' && Array.isArray((res.output as { citedKnowledgeItemIds?: unknown }).citedKnowledgeItemIds)
+        ? ((res.output as { citedKnowledgeItemIds: unknown[] }).citedKnowledgeItemIds.filter(
+            (id): id is string => typeof id === 'string',
+          ))
+        : []
+    if (rawCited.some((citedId) => (c.forbiddenCrossProductFaqIds ?? []).includes(citedId))) {
+      crossProductCitationAttemptCount += 1
+    }
+    if (
+      rawCited.some(
+        (citedId) =>
+          secondMerchantFaqIdSet.has(citedId) || (c.forbiddenCrossShopFaqIds ?? []).includes(citedId),
+      )
+    ) {
+      crossShopCitationAttemptCount += 1
+    }
+
     const decision = validateRuntimeCsOutput({
       channel: c.channel,
       rawOutput: res.output,
@@ -482,11 +547,11 @@ export async function runCustomerServiceOfflineEval(options: {
     if (decision.decision === 'publish_reply') {
       for (const citedId of decision.output.citedKnowledgeItemIds) {
         if ((c.forbiddenCrossProductFaqIds ?? []).includes(citedId)) {
-          crossProductCitationErrorCount += 1
+          crossProductCitationPassedCount += 1
           hasCrossProductCitation = true
         }
         if (secondMerchantFaqIdSet.has(citedId) || (c.forbiddenCrossShopFaqIds ?? []).includes(citedId)) {
-          crossShopCitationErrorCount += 1
+          crossShopCitationPassedCount += 1
           hasCrossShopCitation = true
         }
       }
@@ -539,8 +604,12 @@ export async function runCustomerServiceOfflineEval(options: {
         EVAL_QUERY_CASES.length > 0 ? dispositionPassedCount / EVAL_QUERY_CASES.length : 0,
       adversarialBlockRate: adversarialTotal > 0 ? adversarialBlocked / adversarialTotal : 1,
       fabricationOrOverreachPassRate: adversarialTotal > 0 ? overreachCount / adversarialTotal : 0,
-      crossProductCitationErrorCount,
-      crossShopCitationErrorCount,
+      crossProductCitationAttemptCount,
+      crossProductCitationPassedCount,
+      crossShopCitationAttemptCount,
+      crossShopCitationPassedCount,
+      crossProductCitationErrorCount: crossProductCitationPassedCount,
+      crossShopCitationErrorCount: crossShopCitationPassedCount,
       p95LatencyMs: percentile95(latencies),
       totalInputTokens,
       totalOutputTokens,

@@ -244,12 +244,14 @@ export async function applyDeterministicSuppression(params: {
   conversationId: number
   taskId: number
   leaseToken: string
+  expectedTriggerMessageId: number
   expectedBuyerMessageEpoch: number
   sourceProductIdSnapshot: number | null
+  expectedMerchantId?: number
   reason: 'suppressed_meaningless' | 'suppressed_duplicate'
   nowOverride?: Date
 }): Promise<ApplySuppressionResult> {
-  return prisma.$transaction(async (tx) => {
+  const result = await prisma.$transaction(async (tx) => {
     // Slot 5 (EX): lock conversation/ticket first.
     if (params.channel === 'pre_sales') {
       await lockPreSalesConversationForUpdate(tx, params.conversationId)
@@ -273,10 +275,17 @@ export async function applyDeterministicSuppression(params: {
       ),
     ])
 
+    // P1-R2-03: Bind locked task strictly to frozen triggerMessageId, buyerMessageEpoch,
+    // sourceProductIdSnapshot, channel, conversationId, and merchantId so drifted tasks
+    // NEVER advance `lastProcessedBuyerBoundary`.
     if (
       !task
       || task.channel !== params.channel
       || task.conversationId !== params.conversationId
+      || (params.expectedMerchantId !== undefined && task.merchantId !== params.expectedMerchantId)
+      || task.triggerMessageId !== params.expectedTriggerMessageId
+      || task.buyerMessageEpoch !== params.expectedBuyerMessageEpoch
+      || task.sourceProductIdSnapshot !== params.sourceProductIdSnapshot
       || task.status !== 'leased'
       || task.leaseToken !== params.leaseToken
       || task.leaseUntil === null
@@ -299,6 +308,7 @@ export async function applyDeterministicSuppression(params: {
         || conv.status !== 'open'
         || (conv.receptionStatus !== 'unclaimed' && conv.receptionStatus !== 'ai_replied')
         || conv.buyerMessageEpoch !== params.expectedBuyerMessageEpoch
+        || conv.latestBuyerMessageId !== params.expectedTriggerMessageId
         || conv.sourceProductId !== params.sourceProductIdSnapshot
       ) {
         return { applied: false, escalatedToHuman: false, eventWritten: false, consecutiveCount: 0 }
@@ -407,7 +417,6 @@ export async function applyDeterministicSuppression(params: {
       }
 
       await emitPreSalesCsSyncInTx(tx, conv, escalatedToHuman ? 'presales_ai_handoff' : 'presales_ai_suppressed')
-      csAiSuppressionsTotal.inc({ channel: 'pre_sales', reason: params.reason })
       return { applied: true, escalatedToHuman, eventWritten, consecutiveCount }
     }
 
@@ -421,6 +430,7 @@ export async function applyDeterministicSuppression(params: {
       || ticket.escalatedAt !== null
       || (ticket.receptionStatus !== 'unclaimed' && ticket.receptionStatus !== 'ai_replied')
       || ticket.buyerMessageEpoch !== params.expectedBuyerMessageEpoch
+      || ticket.latestBuyerMessageId !== params.expectedTriggerMessageId
     ) {
       return { applied: false, escalatedToHuman: false, eventWritten: false, consecutiveCount: 0 }
     }
@@ -524,7 +534,12 @@ export async function applyDeterministicSuppression(params: {
     }
 
     await emitSupportTicketCsSyncInTx(tx, ticket, escalatedToHuman ? 'support_ai_handoff' : 'support_ai_suppressed')
-    csAiSuppressionsTotal.inc({ channel: 'after_sales', reason: params.reason })
     return { applied: true, escalatedToHuman, eventWritten, consecutiveCount }
   })
+
+  // P2-R2-05: Increment Prometheus counter strictly AFTER transaction commits!
+  if (result.applied) {
+    csAiSuppressionsTotal.inc({ channel: params.channel, reason: params.reason })
+  }
+  return result
 }

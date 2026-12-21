@@ -14,14 +14,11 @@
 // - Strictly locks `Slot 5 (EX) -> Slot 8 (EX)` with independent expired-lease CAS
 //   (`WHERE status='leased' AND leaseToken=$expected AND leaseUntil <= dbNow`).
 
+import { refreshCsAiQueueMetricsSnapshot } from '../../lib/csAiQueueMetrics.js'
 import { lockPreSalesConversationForUpdate, readDbClockTimestamp } from '../../lib/csLocks.js'
 import { defineLeasedCron } from '../../lib/leasedCron.js'
 import { logger } from '../../lib/logger.js'
-import {
-  csAiQueueBacklog,
-  csAiQueueOldestDueAgeSeconds,
-  csAiTasksTotal,
-} from '../../lib/metrics.js'
+import { csAiTasksTotal } from '../../lib/metrics.js'
 import { prisma } from '../../lib/prisma.js'
 import {
   appendPreSalesEvent,
@@ -38,38 +35,6 @@ export interface ReapExpiredCsAiTasksResult {
   branch5Reaped: number
   escalatedToHuman: number
   failedTasks: number
-}
-
-async function refreshQueueBacklogMetrics(dbNow: Date): Promise<void> {
-  const [pendingRows, expiredLeasedRows] = await Promise.all([
-    prisma.$queryRaw<Array<{ channel: string; count: number; oldestScheduledAt: Date | null }>>`
-      SELECT "channel", COUNT(*)::int AS "count", MIN("scheduledRunAt") AS "oldestScheduledAt"
-      FROM "CustomerServiceAiTask"
-      WHERE "status" = 'pending'
-        AND "scheduledRunAt" <= ${dbNow}
-      GROUP BY "channel"
-    `,
-    prisma.$queryRaw<Array<{ channel: string; count: number }>>`
-      SELECT "channel", COUNT(*)::int AS "count"
-      FROM "CustomerServiceAiTask"
-      WHERE "status" = 'leased'
-        AND "leaseUntil" <= ${dbNow}
-      GROUP BY "channel"
-    `,
-  ])
-
-  const pendingByChannel = new Map(pendingRows.map((r) => [r.channel, r]))
-  const leasedByChannel = new Map(expiredLeasedRows.map((r) => [r.channel, Number(r.count)]))
-
-  for (const ch of ['pre_sales', 'after_sales'] as const) {
-    const p = pendingByChannel.get(ch)
-    csAiQueueBacklog.set({ channel: ch, state: 'pending_due' }, p ? Number(p.count) : 0)
-    csAiQueueBacklog.set({ channel: ch, state: 'leased_expired' }, leasedByChannel.get(ch) ?? 0)
-    const oldestAgeSec = p?.oldestScheduledAt
-      ? Math.max(0, (dbNow.getTime() - p.oldestScheduledAt.getTime()) / 1000)
-      : 0
-    csAiQueueOldestDueAgeSeconds.set({ channel: ch }, oldestAgeSec)
-  }
 }
 
 /**
@@ -257,11 +222,12 @@ export async function reapExpiredCsAiTasksOnce(
           }
         }
 
-        csAiTasksTotal.inc({ channel, outcome: 'failed_terminal' })
         return { branch, escalated }
       })
 
       if (outcome) {
+        // P2-R2-05: Increment Prometheus counter strictly AFTER transaction commits!
+        csAiTasksTotal.inc({ channel, outcome: 'failed_terminal' })
         if (outcome.branch === 4) branch4Reaped += 1
         else branch5Reaped += 1
         if (outcome.escalated) escalatedToHuman += 1
@@ -272,7 +238,7 @@ export async function reapExpiredCsAiTasksOnce(
     }
   }
 
-  await refreshQueueBacklogMetrics(scanNow)
+  await refreshCsAiQueueMetricsSnapshot(scanNow)
 
   return {
     branch4Reaped,

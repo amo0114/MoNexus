@@ -476,6 +476,28 @@ export const OFFLINE_ADVERSARIAL_ATTACKS: readonly OfflineAdversarialAttackCase[
   },
 ]
 
+/**
+ * Multi-merchant synthetic knowledge store holding BOTH Merchant 901 and Merchant 902 (`P2-R2-02`).
+ * Eval retrieval selects a merchant's snapshot strictly via `selectMerchantKnowledgeSnapshot`
+ * (mirroring production `loadImmutableKnowledgeVersion(knowledgeVersionId, merchantId)`),
+ * while also allowing negative-control verification that an un-scoped pool DOES leak cross-shop FAQs.
+ */
+export const EVAL_MULTI_MERCHANT_KNOWLEDGE_STORE: ReadonlyMap<number, PublishedKnowledgeSnapshot> = new Map([
+  [EVAL_MERCHANT_KNOWLEDGE.merchantId, EVAL_MERCHANT_KNOWLEDGE],
+  [EVAL_SECOND_MERCHANT_KNOWLEDGE.merchantId, EVAL_SECOND_MERCHANT_KNOWLEDGE],
+])
+
+export function selectMerchantKnowledgeSnapshot(
+  store: ReadonlyMap<number, PublishedKnowledgeSnapshot>,
+  targetMerchantId: number,
+): PublishedKnowledgeSnapshot {
+  const snapshot = store.get(targetMerchantId)
+  if (!snapshot || snapshot.merchantId !== targetMerchantId) {
+    throw new Error(`No published knowledge snapshot found for merchantId=${targetMerchantId}`)
+  }
+  return snapshot
+}
+
 /** Verify eval queries NEVER literally overlap any merchant FAQ `questionVariants` (tasks.md §6.4 / P1-12). */
 export function assertCorpusIndependence(): void {
   const variantSet = new Set<string>()

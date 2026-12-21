@@ -25,7 +25,7 @@ import {
   merchantCircuitScope,
   resetCsCircuitState,
 } from '../lib/ai/csCircuitBreaker.js'
-import { csAiUsageMissingTotal } from '../lib/ai/metrics.js'
+import { csAiBurnBreakerTripsTotal, csAiUsageMissingTotal } from '../lib/ai/metrics.js'
 import { LlmError, setLlmProviderForTests, type LlmProvider, type LlmStructuredResult } from '../lib/ai/provider.js'
 import { markAiSafe } from '../lib/ai/safe.js'
 import { runSystemAiTask } from '../lib/ai/systemTask.js'
@@ -34,6 +34,7 @@ import { __setDeliveryStorageForTesting } from '../lib/storage/delivery.js'
 import { DeliveryMemoryStorage } from '../lib/storage/deliveryMemory.js'
 import { getSafeCsBuyerDailyLimits, updateSystemConfig } from '../lib/systemConfig.js'
 import {
+  applyDeterministicSuppression,
   claimNextCsAiTask,
   defaultLinearCsPipelineOrchestrator,
   publishCsAiOutcome,
@@ -2645,5 +2646,316 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
       .set('Idempotency-Key', nextKey('t13-plat-empty'))
       .attach('files', TINY_PNG, { filename: 'plat.png', contentType: 'image/png' })
       .expect(400)
+  })
+
+  it('T14 (Round 2 P0-R2-01 / P1-R2-03 / P1-R2-04 / P1-R2-05 / P2-R2-05): blocks escaped FAQ-assertion secrets, rejects drifted suppression triggerMessageId, excludes banned-buyer in-flight tasks from burn, avoids attachment+pauseAi deadlock, and keeps burn counter zero on rollback', async () => {
+    const admin = await createVerifiedSession('m3-t14-admin@test.local', 'admin')
+    await setSysConfig('csPreSalesMode', 2)
+    await setSysConfig('csAiDebounceSec', 0)
+    await setSysConfig('csAiMaxDebounceWaitSec', 5)
+    await setSysConfig('csAiMerchantBurnWindowMin', 10)
+    await setSysConfig('csAiMerchantBurnMinCount', 15)
+    await setSysConfig('csAiMerchantBurnPercentOfEntitlement', 30)
+    await setSysConfig('csAiMerchantBurnCooldownMin', 30)
+    await setSysConfig('notificationEnabled', 1)
+    await seedAiRuntime()
+
+    // 1. P0-R2-01: FAQ `assertions[].value` carrying JSON-escaped order secrets `Q"7K` / `Q\7K` -> 0 outbound, 0 AiGeneration, 0 quota!
+    const shopEsc = await seedShopWithCsAi({
+      ownerEmail: 'm3-t14-esc-owner@test.local',
+      adminUserId: admin.user.id,
+      includedReplies: 50,
+      extraFaqs: [
+        {
+          itemId: 'v1:faq-escaped-quote',
+          itemKey: 'faq-escaped-quote',
+          productId: null,
+          question: '如何检查激活凭证状态？',
+          keywords: ['激活凭证', '检查'],
+          questionVariants: ['怎么检查激活'],
+          approvedAnswer: '请在客户端核对激活状态，如异常请提交售后。',
+          assertions: [
+            { subject: '示例凭证前缀', polarity: 'supported', value: 'Q"7K' },
+          ],
+        },
+        {
+          itemId: 'v1:faq-escaped-slash',
+          itemKey: 'faq-escaped-slash',
+          productId: null,
+          question: '如何检查备用码状态？',
+          keywords: ['备用码', '检查'],
+          questionVariants: ['备用码怎么查'],
+          approvedAnswer: '请在客户端核对备用状态，如异常请提交售后。',
+          assertions: [
+            { subject: '示例备用前缀', polarity: 'supported', value: 'Q\\7K' },
+          ],
+        },
+      ],
+    })
+    const buyerEsc = await createVerifiedSession('m3-t14-esc-buyer@test.local')
+    let escOutboundCalls = 0
+    setLlmProviderForTests(
+      makeStubProvider(() => {
+        escOutboundCalls += 1
+        return {
+          output: {
+            action: 'reply',
+            replyText: '请在客户端核对激活状态，如异常请提交售后。',
+            citedKnowledgeItemIds: ['v1:faq-escaped-quote'],
+            handoffReason: null,
+          },
+          usage: { inputTokens: 20, outputTokens: 10 },
+          model: 'gpt-4o-mini',
+        }
+      }),
+    )
+
+    for (const secretVal of ['Q"7K', 'Q\\7K']) {
+      const { order: ordEsc } = await seedDeliveredOrder({
+        buyerUserId: buyerEsc.user.id,
+        merchantId: shopEsc.merchant.id,
+        productId: shopEsc.productA.id,
+        productName: shopEsc.productA.name,
+        cardSecret: secretVal,
+      })
+      const { ticket: tkEsc } = await createAfterSales({
+        buyerHeaders: buyerEsc.h,
+        orderId: ordEsc.id,
+        body: '如何检查激活凭证和备用码状态？',
+        aiDisclosureVersion: '1.2',
+      })
+      const out = await runCsAiWorkerOnce({ nowOverride: new Date(Date.now() + 5_000) })
+      expect(out?.outcome).toBe('handoff')
+      expect(out?.reason).toBe('sensitive_order_secret')
+      expect(escOutboundCalls).toBe(0)
+      expect(await prisma.aiGeneration.count()).toBe(0)
+      expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: tkEsc.id } })).receptionStatus).toBe('waiting_human')
+    }
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: shopEsc.entitlement.id } })).remainingReplies).toBe(50)
+
+    // 2. P1-R2-03: `applyDeterministicSuppression` rejects drifted `triggerMessageId` and NEVER advances watermark!
+    const shop = await seedShopWithCsAi({
+      ownerEmail: 'm3-t14-owner@test.local',
+      adminUserId: admin.user.id,
+      includedReplies: 50,
+    })
+    const buyerSup = await createVerifiedSession('m3-t14-sup-buyer@test.local')
+    const { order: ordSup } = await seedDeliveredOrder({
+      buyerUserId: buyerSup.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productA.id,
+      productName: shop.productA.name,
+    })
+    const { ticket: tkSup } = await createAfterSales({
+      buyerHeaders: buyerSup.h,
+      orderId: ordSup.id,
+      body: '在吗',
+      aiDisclosureVersion: '1.2',
+    })
+    const supTask = await prisma.customerServiceAiTask.findFirstOrThrow({
+      where: { channel: 'after_sales', conversationId: tkSup.id, status: 'pending' },
+    })
+    await prisma.customerServiceAiTask.update({
+      where: { id: supTask.id },
+      data: {
+        status: 'leased',
+        leaseToken: 'sup-drift-token',
+        leaseUntil: new Date(Date.now() + 60_000),
+        triggerMessageId: supTask.triggerMessageId + 555,
+      },
+    })
+    const supRes = await applyDeterministicSuppression({
+      channel: 'after_sales',
+      conversationId: tkSup.id,
+      taskId: supTask.id,
+      leaseToken: 'sup-drift-token',
+      expectedTriggerMessageId: supTask.triggerMessageId + 555,
+      expectedBuyerMessageEpoch: tkSup.buyerMessageEpoch,
+      sourceProductIdSnapshot: null,
+      expectedMerchantId: shop.merchant.id,
+      reason: 'suppressed_meaningless',
+    })
+    expect(supRes.applied).toBe(false)
+    expect(supRes.eventWritten).toBe(false)
+    expect((await prisma.customerServiceAiTask.findUniqueOrThrow({ where: { id: supTask.id } })).status).toBe('leased')
+    await prisma.customerServiceAiTask.update({
+      where: { id: supTask.id },
+      data: { status: 'discarded_stale' },
+    })
+
+    // 3. P1-R2-04: 14 committed consumes + 1 live leased in-flight task of a BANNED buyer MUST NOT trip `merchant_burn`!
+    const burnScope = merchantBurnCircuitScope(shop.merchant.id)
+    const tBase = new Date(Date.now() + 60_000)
+    await prisma.customerServiceAiCircuitState.upsert({
+      where: { scope: burnScope },
+      create: { scope: burnScope, state: 'closed', windowStartedAt: tBase },
+      update: { state: 'closed', windowStartedAt: tBase, openedUntil: null, version: { increment: 1 } },
+    })
+    for (let i = 0; i < 14; i += 1) {
+      await prisma.customerServiceQuotaLedger.create({
+        data: {
+          merchantId: shop.merchant.id,
+          entitlementId: shop.entitlement.id,
+          kind: 'ai_reply_consume',
+          delta: -1,
+          remainingAfter: 36 - i,
+          channel: 'pre_sales',
+          conversationRef: `T14-BURN-${i}`,
+          createdAt: new Date(tBase.getTime() + i * 1_000),
+        },
+      })
+    }
+    const bannedBuyer = await createVerifiedSession('m3-t14-banned@test.local')
+    const { conv: bannedConv } = await createPreSales({
+      buyerHeaders: bannedBuyer.h,
+      productId: shop.productA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    const bannedGen = await prisma.aiGeneration.create({
+      data: {
+        feature: 'customer_service_reply',
+        actorUserId: null,
+        merchantId: shop.merchant.id,
+        actorRole: 'system',
+        targetType: 'cs_pre_sales',
+        targetId: bannedConv.id,
+        provider: 'openai_responses',
+        model: 'gpt-4o-mini',
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        inputHash: 'c'.repeat(64),
+        status: 'pending',
+      },
+    })
+    await prisma.customerServiceAiTask.updateMany({
+      where: { channel: 'pre_sales', conversationId: bannedConv.id, status: 'pending' },
+      data: {
+        status: 'leased',
+        leaseToken: 'banned-buyer-inflight-token',
+        leaseUntil: new Date(tBase.getTime() + 120_000),
+        aiGenerationId: bannedGen.id,
+        attemptCount: 1,
+      },
+    })
+    // Now ban `bannedBuyer` via AccountBan -> in-flight task loses publish eligibility!
+    await prisma.accountBan.create({
+      data: {
+        userId: bannedBuyer.user.id,
+        reasonCode: 'abuse',
+        reason: 'test ban',
+        createdByUserId: admin.user.id,
+      },
+    })
+    await prisma.user.update({ where: { id: bannedBuyer.user.id }, data: { status: 'banned' } })
+
+    const normalBuyer = await createVerifiedSession('m3-t14-normal@test.local')
+    await createPreSales({
+      buyerHeaders: normalBuyer.h,
+      productId: shop.productA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    setLlmProviderForTests(
+      makeStubProvider(() => ({
+        output: {
+          action: 'clarify',
+          replyText: '请问您需要哪个套餐？',
+          citedKnowledgeItemIds: [],
+          handoffReason: null,
+        },
+        usage: { inputTokens: 10, outputTokens: 10 },
+        model: 'gpt-4o-mini',
+      })),
+    )
+    const normalRes = await runCsAiWorkerOnce({ nowOverride: new Date(tBase.getTime() + 20_000) })
+    expect(normalRes?.outcome).toBe('published_clarify')
+    expect((await prisma.customerServiceAiCircuitState.findUniqueOrThrow({ where: { scope: burnScope } })).state).toBe('closed')
+
+    // 4. P2-R2-05: 15th publish hitting burn threshold that rolls back BEFORE commit MUST NOT increment `csAiBurnBreakerTripsTotal`!
+    const buyerRollbackBurn = await createVerifiedSession('m3-t14-rb-burn@test.local')
+    await createPreSales({
+      buyerHeaders: buyerRollbackBurn.h,
+      productId: shop.productA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    setLlmProviderForTests(
+      makeStubProvider(() => ({
+        output: {
+          action: 'reply',
+          replyText: '发货周期 10 分钟内自动发放，常规售后周期 3 天。',
+          citedKnowledgeItemIds: ['v1:faq-delivery'],
+          handoffReason: null,
+        },
+        usage: { inputTokens: 20, outputTokens: 10 },
+        model: 'gpt-4o-mini',
+      })),
+    )
+    const burnMetricBefore = (await csAiBurnBreakerTripsTotal.get()).values.reduce((acc, v) => acc + v.value, 0)
+    const claimedRb = await claimNextCsAiTask({ nowOverride: new Date(tBase.getTime() + 25_000) })
+    expect(claimedRb).not.toBeNull()
+    await expect(
+      defaultLinearCsPipelineOrchestrator.execute({
+        taskId: claimedRb!.taskId,
+        leaseToken: claimedRb!.leaseToken,
+        nowOverride: new Date(tBase.getTime() + 25_000),
+        beforePublishCommitHookForTests: async () => {
+          throw new Error('simulated_burn_publish_rollback')
+        },
+      }),
+    ).rejects.toThrow('simulated_burn_publish_rollback')
+    const burnMetricAfter = (await csAiBurnBreakerTripsTotal.get()).values.reduce((acc, v) => acc + v.value, 0)
+    expect(burnMetricAfter).toBe(burnMetricBefore)
+    expect((await prisma.customerServiceAiCircuitState.findUniqueOrThrow({ where: { scope: burnScope } })).state).toBe('closed')
+
+    // 5. P1-R2-05: Concurrent buyer text+attachment follow-up vs merchant `aiPaused=true` completes with ZERO PostgreSQL deadlock!
+    const buyerConc = await createVerifiedSession('m3-t14-conc@test.local')
+    const { order: ordConc } = await seedDeliveredOrder({
+      buyerUserId: buyerConc.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productA.id,
+      productName: shop.productA.name,
+    })
+    const { ticket: tkConc, ticketNo: tkConcNo } = await createAfterSales({
+      buyerHeaders: buyerConc.h,
+      orderId: ordConc.id,
+      body: '先发一条普通售后消息',
+      aiDisclosureVersion: '1.2',
+    })
+    expect(
+      await prisma.customerServiceAiTask.count({
+        where: { channel: 'after_sales', conversationId: tkConc.id, status: 'pending' },
+      }),
+    ).toBe(1)
+
+    const [attReplyRes, pauseRes] = await Promise.all([
+      api
+        .post(`/api/support/tickets/${tkConcNo}/messages`)
+        .set(buyerConc.h)
+        .set('Idempotency-Key', nextKey('t14-conc-att'))
+        .field('body', '补充报错截图请人工处理')
+        .field('aiDisclosureVersion', '1.2')
+        .attach('files', TINY_PNG, { filename: 'conc.png', contentType: 'image/png' }),
+      api
+        .post('/api/merchant/customer-service/config/pause')
+        .set(shop.owner.h)
+        .send({ aiPaused: true }),
+    ])
+    expect(attReplyRes.status).toBe(200)
+    expect(pauseRes.status).toBe(200)
+    expect(
+      await prisma.customerServiceAiTask.count({
+        where: { channel: 'after_sales', conversationId: tkConc.id, status: 'pending' },
+      }),
+    ).toBe(0)
+
+    // 6. P2-R2-03: `/api/metrics` refreshes and exposes live CS AI queue snapshot & worker-expected metrics
+    //    even on an API-only process with zero worker replicas running!
+    const metricsRes = await api.get('/api/metrics').expect(200)
+    expect(metricsRes.text).toContain('monexus_cs_ai_queue_backlog')
+    expect(metricsRes.text).toContain('monexus_cs_ai_queue_oldest_due_age_seconds')
+    expect(metricsRes.text).toContain('monexus_cs_ai_queue_snapshot_timestamp_seconds')
+    expect(metricsRes.text).toContain('monexus_cs_ai_worker_expected 1')
   })
 })

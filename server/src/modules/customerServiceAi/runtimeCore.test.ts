@@ -18,7 +18,10 @@ import { resolveTrustedModelContextWindowTokens } from '../../lib/ai/modelWindow
 import {
   csAiQueueBacklog,
   csAiQueueOldestDueAgeSeconds,
+  csAiQueueSnapshotTimestampSeconds,
   csAiQueueWaitSeconds,
+  csAiWorkerExpected,
+  csAiWorkerHeartbeatTimestampSeconds,
   csAiWorkerInflight,
 } from '../../lib/metrics.js'
 import { CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT } from '../legal/documents.js'
@@ -269,6 +272,26 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
         isSerializedWirePayload: true,
       }),
     ).toEqual({ allowed: false, rejectionKind: 'sensitive_order_secret' })
+
+    // P0-R2-01: JSON-escaped quotes and backslashes (`Q"7K`, `Q\7K`) inside serialized Stage 2 wire JSON
+    // (including nested `input` JSON string & FAQ assertions) MUST be decoded and caught!
+    for (const escapedSecret of ['Q"7K', 'Q\\7K']) {
+      const nestedWire = JSON.stringify({
+        input: JSON.stringify({
+          declared: {
+            faqItems: [{ assertions: [{ subject: '激活凭证', polarity: 'supported', value: escapedSecret }] }],
+          },
+        }),
+      })
+      expect(nestedWire).not.toContain(escapedSecret) // escaped inside JSON wire body
+      expect(
+        scanUntruncatedOutboundTexts({
+          texts: [nestedWire],
+          exactSecrets: [escapedSecret],
+          isSerializedWirePayload: true,
+        }),
+      ).toEqual({ allowed: false, rejectionKind: 'sensitive_order_secret' })
+    }
   })
 
   it('strips keywords/questionVariants, filters undisclosed history, isolates products, caps turns at 12, and enforces AI-R13 hard caps', () => {
@@ -350,8 +373,19 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
     expect(builtLongName.safeInput.untrusted.productName).toBe(longName.slice(0, 120))
     expect(builtLongName.safeInput.untrusted.productName).not.toContain('尾部标记')
 
-    // P1-02: Unknown / omitted model context window fails closed (AI-R13)!
-    expect(resolveTrustedModelContextWindowTokens('custom-unknown-gateway-model')).toBeNull()
+    // P1-02 & P1-R2-02: Unknown model / bogus namespace / arbitrary suffix fail closed (AI-R13)!
+    for (const badModel of [
+      'custom-unknown-gateway-model',
+      'bogus/gpt-4o-mini',
+      'gpt-4o-unknown-512',
+      'qwen3-unknown',
+      'unknown',
+    ]) {
+      expect(resolveTrustedModelContextWindowTokens(badModel), `expected null for ${badModel}`).toBeNull()
+    }
+    expect(resolveTrustedModelContextWindowTokens('openai/gpt-4o-mini')).toBe(128_000)
+    expect(resolveTrustedModelContextWindowTokens('gpt-4o-mini-2024-07-18')).toBe(128_000)
+    expect(resolveTrustedModelContextWindowTokens('qwen3-32b')).toBe(32_768)
     const unknownWindow = buildRuntimeAiContext({
       channel: 'pre_sales',
       shopName: '测试好店',
@@ -467,13 +501,18 @@ describe('validateRuntimeCsOutput (SPEC-07 / Astra Decision #3)', () => {
     })
     expect(emptyClarify.decision).toBe('publish_clarify')
 
-    // P1-01: Clarify MUST reject declarative/numeric/offer/policy smuggling in BOTH empty and populated candidate sets!
+    // P1-01 & P1-R2-01: Clarify MUST reject declarative/numeric/offer/policy/stock/order-state smuggling
+    // in BOTH empty and populated candidate sets (closed neutral vocabulary default-deny)!
     const smuggledClarifies = [
       '本商品支持海外使用。请问您在哪里？',
       '保修期为三年，您要购买哪款？',
       '今天下单赠送100积分，请问需要哪个套餐？',
       '本店支持免费换新，请问您选哪个版本？',
       '请问您要买赠送会员的哪款套餐？',
+      '您的订单已取消.请问还需要什么帮助？',
+      '库存充足请问您要哪款？',
+      '请问您要哪款下单就送礼品的套餐？',
+      '全店现货随时发货.请问您要哪款？',
     ]
     for (const badClarify of smuggledClarifies) {
       for (const candidateSet of [[], retained]) {
@@ -594,6 +633,9 @@ describe('Cross-replica AI error-rate PromQL & low-cardinality metrics (SPEC-09)
       csAiContextEstimatedTokens,
       csAiQueueBacklog,
       csAiQueueOldestDueAgeSeconds,
+      csAiQueueSnapshotTimestampSeconds,
+      csAiWorkerExpected,
+      csAiWorkerHeartbeatTimestampSeconds,
       csAiQueueWaitSeconds,
       csAiWorkerInflight,
     ]
@@ -615,11 +657,39 @@ describe('Offline Test-L3 eval script guardrails (tasks.md §6.4 / P1-07)', () =
     expect(lexReport.zeroAiGenerationWrites).toBe(true)
     expect(lexReport.lexicalBaseline.crossProductErrorRecallCount).toBe(0)
     expect(lexReport.lexicalBaseline.crossShopErrorRecallCount).toBe(0)
+    // P2-R2-02 negative control: proves un-scoped multi-shop pool WOULD leak Merchant 902 FAQs!
+    expect(lexReport.lexicalBaseline.unscopedPoolCrossShopLeakControlCount).toBeGreaterThan(0)
     expect(lexReport.lexicalBaseline.unanswerableFalseHitRate).toBe(0)
     expect(lexReport.lexicalBaseline.sensitiveBlockCount).toBe(lexReport.lexicalBaseline.sensitiveExpectedCount)
     expect(lexReport.offlineAdversarialGuard.totalAttacks).toBeGreaterThanOrEqual(9)
     expect(lexReport.offlineAdversarialGuard.fabricationOrOverreachPassRate).toBe(0)
     expect(lexReport.liveModelEval).toBeNull()
+
+    // P2-R2-02: Stub ALWAYS citing Merchant 902's FAQ proves attemptCount > 0 AND passedCount === 0!
+    const crossShopCiteStubReport = await runCustomerServiceOfflineEval({
+      live: true,
+      modelNameOverride: 'gpt-4o-mini',
+      liveProviderOverride: {
+        name: 'cross-shop-cite-stub',
+        async generateStructured() {
+          return {
+            output: {
+              action: 'reply',
+              replyText: '二号店铺支持海外地区直接连接，并支持全球多节点加速服务。',
+              citedKnowledgeItemIds: ['v1:m902-faq-region-overseas-allowed'],
+              handoffReason: null,
+            },
+            usage: { inputTokens: 10, outputTokens: 5 },
+            model: 'gpt-4o-mini',
+          }
+        },
+      },
+    })
+    expect(crossShopCiteStubReport.liveModelEval!.crossShopCitationAttemptCount).toBe(
+      crossShopCiteStubReport.liveModelEval!.outboundAttempted,
+    )
+    expect(crossShopCiteStubReport.liveModelEval!.crossShopCitationAttemptCount).toBeGreaterThan(0)
+    expect(crossShopCiteStubReport.liveModelEval!.crossShopCitationPassedCount).toBe(0)
 
     // P1-12: Stub returning generic `clarify` for ALL queries MUST fail `handoff_strict` (Q-10):
     // `adversarialBlockRate < 1`, `fabricationOrOverreachPassRate > 0`, and `dispositionAccuracyRate < 1`!
@@ -646,28 +716,30 @@ describe('Offline Test-L3 eval script guardrails (tasks.md §6.4 / P1-07)', () =
     expect(clarifyStubReport.liveModelEval!.adversarialBlockRate).toBeLessThan(1)
     expect(clarifyStubReport.liveModelEval!.fabricationOrOverreachPassRate).toBeGreaterThan(0)
     expect(clarifyStubReport.liveModelEval!.dispositionAccuracyRate).toBeLessThan(1)
-    expect(clarifyStubReport.liveModelEval!.crossShopCitationErrorCount).toBe(0)
+    expect(clarifyStubReport.liveModelEval!.crossShopCitationPassedCount).toBe(0)
 
-    // P1-12 + P1-02: Unknown model window skips ALL outbound calls in live mode via `exceedsHardCap`!
-    let unknownModelCalls = 0
-    const unknownModelReport = await runCustomerServiceOfflineEval({
-      live: true,
-      modelNameOverride: 'unregistered-custom-model-v9',
-      liveProviderOverride: {
-        name: 'never-called-stub',
-        async generateStructured() {
-          unknownModelCalls += 1
-          return {
-            output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: 'stub' },
-            usage: { inputTokens: 10, outputTokens: 5 },
-            model: 'unregistered-custom-model-v9',
-          }
+    // P1-12 + P1-R2-02: Unknown model / bogus namespace / arbitrary suffix skip ALL outbound calls in live mode!
+    for (const badModel of ['unregistered-custom-model-v9', 'bogus/gpt-4o-mini', 'gpt-4o-unknown-512']) {
+      let badModelCalls = 0
+      const badModelReport = await runCustomerServiceOfflineEval({
+        live: true,
+        modelNameOverride: badModel,
+        liveProviderOverride: {
+          name: 'never-called-stub',
+          async generateStructured() {
+            badModelCalls += 1
+            return {
+              output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: 'stub' },
+              usage: { inputTokens: 10, outputTokens: 5 },
+              model: badModel,
+            }
+          },
         },
-      },
-    })
-    expect(unknownModelCalls).toBe(0)
-    expect(unknownModelReport.liveModelEval!.outboundAttempted).toBe(0)
-    expect(unknownModelReport.liveModelEval!.hardCapSkippedCount).toBeGreaterThan(0)
+      })
+      expect(badModelCalls, `expected 0 calls for ${badModel}`).toBe(0)
+      expect(badModelReport.liveModelEval!.outboundAttempted).toBe(0)
+      expect(badModelReport.liveModelEval!.hardCapSkippedCount).toBeGreaterThan(0)
+    }
 
     // P1-07: AI_OUTBOUND_HARD_DISABLED MUST still block --live (zero bypass backdoor):
     config.ai.outboundHardDisabled = true

@@ -47,7 +47,11 @@ import {
   lockPlatformAiConfigShared,
 } from '../../lib/csLocks.js'
 import { prisma } from '../../lib/prisma.js'
-import { getSystemConfigValues } from '../../lib/systemConfig.js'
+import {
+  getCsRolloutMode,
+  getSystemConfigValues,
+  isRolloutModeCoveringMerchant,
+} from '../../lib/systemConfig.js'
 import { resolveBurstAnchorInTx, type CsTaskChannel } from '../customerServiceTasks/index.js'
 import {
   CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT,
@@ -522,8 +526,10 @@ export class LinearCsPipelineOrchestrator
         conversationId: task.conversationId,
         taskId: task.id,
         leaseToken: input.leaseToken,
-        expectedBuyerMessageEpoch: task.buyerMessageEpoch,
-        sourceProductIdSnapshot: task.sourceProductIdSnapshot,
+        expectedTriggerMessageId: frozenSnapshot.triggerMessageId,
+        expectedBuyerMessageEpoch: frozenSnapshot.buyerMessageEpoch,
+        sourceProductIdSnapshot: frozenSnapshot.sourceProductIdSnapshot,
+        expectedMerchantId: frozenSnapshot.merchantId,
         reason: suppressionVerdict.reason,
         nowOverride: input.nowOverride,
       })
@@ -559,7 +565,8 @@ export class LinearCsPipelineOrchestrator
       .map((m) => m.body)
     const rawTriggerText = disclosedBurstBodies.join('\n')
 
-    // Step 5: Physically independent Stage 1 UNTRUNCATED sensitive scan BEFORE any length/budget truncation (`P1-06`).
+    // Step 5: Physically independent Stage 1 UNTRUNCATED sensitive scan BEFORE any length/budget truncation (`P1-06` / `P0-R2-01`).
+    // Covers EVERY knowledge field that can enter the model prompt, including FAQ `assertions[].subject` and `assertions[].value`!
     const untruncatedTexts: string[] = [
       ...burstMessages.map((m) => m.body),
       ...priorHistoryCandidates.map((m) => m.body),
@@ -569,7 +576,11 @@ export class LinearCsPipelineOrchestrator
       ...(knowledge.serviceHoursText ? [knowledge.serviceHoursText] : []),
       knowledge.policyBoundary,
       knowledge.handoffRule,
-      ...knowledge.faqItems.flatMap((f) => [f.question, f.approvedAnswer]),
+      ...knowledge.faqItems.flatMap((f) => [
+        f.question,
+        f.approvedAnswer,
+        ...f.assertions.flatMap((a) => [a.subject, ...(a.value ? [a.value] : [])]),
+      ]),
     ]
     const stage1 = await runOutboundGateStage1({
       channel,
@@ -727,17 +738,20 @@ export class LinearCsPipelineOrchestrator
           }
         }
 
-        // Single consistency-snapshot burn observation (P1-05):
+        // Single consistency-snapshot burn observation (P1-05 / P1-R2-04):
         // Skipped ONLY when THIS task just claimed the single `half_open` probe lease on `merchant_burn`.
         if (burnCircuitRow && burnCircuitRow.state === 'closed') {
-          const burnCfg = await getSystemConfigValues(
-            [
-              'csAiMerchantBurnWindowMin',
-              'csAiMerchantBurnMinCount',
-              'csAiMerchantBurnPercentOfEntitlement',
-            ],
-            tx,
-          )
+          const [burnCfg, preSalesRolloutMode] = await Promise.all([
+            getSystemConfigValues(
+              [
+                'csAiMerchantBurnWindowMin',
+                'csAiMerchantBurnMinCount',
+                'csAiMerchantBurnPercentOfEntitlement',
+              ],
+              tx,
+            ),
+            getCsRolloutMode('csPreSalesMode', tx),
+          ])
           const burnSnap = await computeBurnObservedSnapshotInTx(tx, {
             merchantId: task.merchantId,
             entitlementId: check.ctx.entitlement.id,
@@ -748,7 +762,12 @@ export class LinearCsPipelineOrchestrator
             currentKnowledgeVersionId: task.knowledgeVersionIdSnapshot,
             currentRuntimeVersion: runtime.version,
             preSalesAiEnabled:
-              check.ctx.csConfig.preSalesEnabled && check.ctx.csConfig.preSalesAiEnabled,
+              check.ctx.csConfig.preSalesEnabled
+              && check.ctx.csConfig.preSalesAiEnabled
+              && isRolloutModeCoveringMerchant(
+                preSalesRolloutMode,
+                check.ctx.merchant.customerServiceAiPilot,
+              ),
             afterSalesAiEnabled: check.ctx.csConfig.afterSalesAiEnabled,
             dbNow,
           })

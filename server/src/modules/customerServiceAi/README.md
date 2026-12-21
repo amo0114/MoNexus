@@ -47,8 +47,9 @@ For local development with the AI worker active, start a dedicated worker proces
 
 | Alert | Signal | Primary Cause & First Check |
 |---|---|---|
-| `MoNexusCsAiQueueBacklog` | `monexus_cs_ai_queue_backlog{state="pending_due"} >= 50` (5m) | Surge in buyer messages, slow upstream LLM responses, or insufficient `PROCESS_ROLE=worker` concurrency. |
-| `MoNexusCsAiQueueUnclaimed` | `monexus_cs_ai_queue_oldest_due_age_seconds > 120` with `pending_due > 0` (3m) | `PROCESS_ROLE=worker` replica absent/stopped, DB connectivity issue, or `AI_OUTBOUND_HARD_DISABLED=true` while old pending tasks remain. |
+| `MoNexusCsAiQueueBacklog` | Fresh (`<180s`) `monexus_cs_ai_queue_backlog{state="pending_due"} >= 50` (5m) | Surge in buyer messages, slow upstream LLM responses, or insufficient `PROCESS_ROLE=worker` concurrency. Refreshed on BOTH reaper cron and `/api/metrics` (10s cache). |
+| `MoNexusCsAiQueueUnclaimed` | Fresh (`<180s`) `monexus_cs_ai_queue_oldest_due_age_seconds > 120` with `pending_due > 0` (3m) | `PROCESS_ROLE=worker` replica absent/stopped, DB connectivity issue, or `AI_OUTBOUND_HARD_DISABLED=true` while old pending tasks remain. |
+| `MoNexusCsAiWorkerAbsent` | `monexus_cs_ai_worker_expected == 1` and `monexus_cs_ai_worker_heartbeat_timestamp_seconds` absent or stale `> 120s` (2m) | All `PROCESS_ROLE=worker` replicas missing or stuck while CS AI is enabled and not hard-disabled. |
 | `MoNexusCsAiHighErrorRate` | Cross-replica `AI_ERROR_RATE_PROMQL > 0.2` with `>= 20` calls (5m) | Upstream AI provider outage, invalid key/model, or gateway misconfiguration. |
 | `MoNexusCsAiUsageMissing` | `monexus_cs_ai_usage_missing_total` `>= 5` (15m) | Provider returned completions with `NULL` input/output tokens (recorded separately; never treated as zero cost). |
 | `MoNexusCsAiBurnBreakerTripped` | `monexus_cs_ai_burn_breaker_trips_total` `> 0` (15m) | A merchant hit abnormal sliding-window quota burn; owner alert emitted and AI paused for that shop. |
@@ -68,7 +69,7 @@ For local development with the AI worker active, start a dedicated worker proces
    - Any `CustomerServiceAiTask` in `failed_terminal` with `lastOutcomeCode = 'outbound_outcome_unknown'` (Branch 4) ALREADY persisted an `AiGeneration` before the crash/timeout/shutdown. The upstream provider may have accepted and billed that request.
    - Operators MUST NOT reset its `status` back to `pending` or manually resend it; the reaper has already transitioned eligible open conversations to `waiting_human` for human agent takeover.
 2. **`merchant_burn:<merchantId>` Circuit Reset**:
-   - Confirm the spike was legitimate (not bot abuse or misconfigured client loops) via `CustomerServiceQuotaLedger` and admin metrics.
-   - Reset ONLY through the MFA-protected admin endpoint (`POST /api/admin/ai/circuits/merchant-burn/:merchantId/reset`); resetting the circuit NEVER auto-reopens `csPaidPurchaseMode` or overrides `aiPaused`.
+   - Confirm the spike was legitimate (not bot abuse or misconfigured client loops) via `CustomerServiceQuotaLedger` and admin metrics (`GET /api/admin/customer-service/circuit-states`).
+   - Reset ONLY through the MFA-protected admin endpoint `POST /api/admin/customer-service/circuit-states/:scope/reset` (with `:scope` set to `merchant_burn:<merchantId>`, URL-encoded as `merchant_burn%3A<merchantId>`, and JSON body `{ "reason": "<operator audit reason>" }`); resetting the circuit NEVER auto-reopens `csPaidPurchaseMode` or overrides `aiPaused`.
 3. **Emergency Outbound Stop**:
    - Set `AI_OUTBOUND_HARD_DISABLED=true` on BOTH `server` (`PROCESS_ROLE=api`) and `server-worker` (`PROCESS_ROLE=worker`) and restart; keep `server-worker` alive so `cs-ai-task-reaper` finishes draining expired leases into `waiting_human`.

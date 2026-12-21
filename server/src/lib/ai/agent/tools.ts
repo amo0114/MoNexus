@@ -293,7 +293,52 @@ export function createAgentToolRegistry(
       )
     }
     seenNames.add(tool.name)
-    validated.push(tool)
+
+    // P2-R2-01: Deeply copy and recursively freeze every registered tool definition and nested
+    // contract so caller-side mutation after registration can NEVER alter tier/action/dualProjection!
+    const frozenRoles = Object.freeze([...tool.allowedRoles])
+    const frozenAudit: AgentToolAuditPolicy = Object.freeze({
+      recordLatency: Boolean(tool.auditPolicy.recordLatency),
+      recordControlledDigest: Boolean(tool.auditPolicy.recordControlledDigest),
+      persistPlaintext: false as const,
+    })
+    const frozenDualProjection: AgentToolDualProjectionContract = Object.freeze({
+      observationSchemaId: dp.observationSchemaId,
+      evidenceCardSchemaId: dp.evidenceCardSchemaId,
+      stripsSecretFields: true as const,
+    })
+
+    if (tool.tier === 'Tool-L1') {
+      validated.push(
+        Object.freeze({
+          tier: 'Tool-L1' as const,
+          sideEffect: 'none' as const,
+          readDomain: tool.readDomain,
+          name: tool.name,
+          version: tool.version,
+          allowedRoles: frozenRoles,
+          idempotencyDomain: tool.idempotencyDomain,
+          auditPolicy: frozenAudit,
+          dualProjection: frozenDualProjection,
+          description: tool.description,
+        }),
+      )
+    } else {
+      validated.push(
+        Object.freeze({
+          tier: 'Tool-L2' as const,
+          sideEffect: 'proposal_only' as const,
+          actionCategory: tool.actionCategory,
+          name: tool.name,
+          version: tool.version,
+          allowedRoles: frozenRoles,
+          idempotencyDomain: tool.idempotencyDomain,
+          auditPolicy: frozenAudit,
+          dualProjection: frozenDualProjection,
+          description: tool.description,
+        }),
+      )
+    }
   }
 
   if (mode === 'read_only') {
