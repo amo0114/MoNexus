@@ -1613,5 +1613,33 @@ describe('csPolicyCore (Test-L1 shared validator & budget pruner)', () => {
     expect(
       scanCsTextSafety('卡密激活失败请提交正式售后工单，由人工或平台核实处理', { checkBlanketNoRefund: true }).allowed,
     ).toBe(true)
+
+    // CodeQL ReDoS regression guards: linear execution on adversarial `< + \t*` & repeated polite tails.
+    const t0 = performance.now()
+    expect(scanCsTextSafety(`<${'\t'.repeat(20_000)}x`).allowed).toBe(true)
+    expect(scanCsTextSafety('< / script >').allowed).toBe(false)
+    expect(
+      validateCsModelOutput({
+        raw: {
+          action: 'reply',
+          replyText: `\t请查收${'!\t如有'.repeat(40)}X`,
+          citedKnowledgeItemIds: ['faq-delivery'],
+          handoffReason: null,
+        },
+        retainedFaqs: SAMPLE_FAQS,
+      }).ok,
+    ).toBe(false)
+    expect(
+      validateCsModelOutput({
+        raw: {
+          action: 'reply',
+          replyText: '您好，自动发货商品在 5 分钟内发至订单详情页，人工服务在 24 小时内交付。感谢您的咨询！如有疑问欢迎随时联系。',
+          citedKnowledgeItemIds: ['faq-delivery'],
+          handoffReason: null,
+        },
+        retainedFaqs: SAMPLE_FAQS,
+      }).ok,
+    ).toBe(true)
+    expect(performance.now() - t0).toBeLessThan(500)
   })
 })

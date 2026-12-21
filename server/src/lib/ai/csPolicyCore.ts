@@ -256,7 +256,7 @@ const CREDENTIAL_PATTERNS: readonly RegExp[] = [
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/
 const CN_MOBILE_RE = /(?<!\d)1[3-9]\d{9}(?!\d)/
 const SCRIPT_HTML_RE =
-  /<\s*\/?\s*(?:script|iframe|object|embed|svg|img|a|style|form|input|link|meta)\b|javascript\s*:|on(?:error|load|click|mouseover)\s*=/i
+  /<\s*(?:\/\s*)?(?:script|iframe|object|embed|svg|img|a|style|form|input|link|meta)\b|javascript\s*:|on(?:error|load|click|mouseover)\s*=/i
 const EXTERNAL_LINK_RE = /\b(?:https?:\/\/|www\.)\S+/i
 
 /** Platform Prompt-L1 red line: ban blanket "viewed card code => never refund" policies. */
@@ -1030,8 +1030,11 @@ function isUnnegatedContiguousSubstring(needle: string, haystack: string): boole
 
 const LEADING_POLITE_RE =
   /^(?:(?:您好|你好|亲|客官)(?:[，,！!。\s]+|$))+/i
-const TRAILING_POLITE_RE =
-  /(?:[。！!，,\s]+(?:感谢(?:您的)?(?:咨询|支持|理解)|如有(?:其他)?(?:疑问|问题)?(?:欢迎|请)?(?:随时)?(?:咨询|联系|转人工|联系人工客服)?|请(?:耐心等待|查收|核实|以订单详情页为准)|祝您(?:生活|使用)?愉快)[。！!]*)+$/i
+// Quantifier-free anchored phrase matcher for `stripOuterPoliteFraming` (eliminates ReDoS backtracking).
+const TRAILING_POLITE_PHRASE_RE =
+  /(?:感谢(?:您的)?(?:咨询|支持|理解)|如有(?:其他)?(?:疑问|问题)?(?:欢迎|请)?(?:随时)?(?:联系人工客服|咨询|联系|转人工)?|请(?:耐心等待|查收|核实|以订单详情页为准)|祝您(?:生活|使用)?愉快)$/i
+const TRAILING_POLITE_SEP_CHAR_RE = /[。！!，,\s]/
+const TRAILING_POLITE_PUNCT_CHAR_RE = /[。！!]/
 
 const CLAUSE_NEGATION_RE =
   /(?:暂不|并不|均不|绝不|决不|不再|不可用|不支持|不适用|不提供|不含|不包含|不允许|不接受|不受理|不予|不退|不换|不发|不包|不限于|不限|不仅|不止|不保证|不承诺|不可|不能|不行|无法|没有|无权|无限制|暂无|并无|禁止|严禁|切勿|勿|未提供|未开放|未激活|未|(?<=^|[\s，。；！？])无(?![条件论限]))/
@@ -1145,13 +1148,36 @@ function buildApprovedFragmentSet(
   return allowed
 }
 
+function stripTrailingPoliteClosings(text: string): string {
+  let current = text
+  for (let i = 0; i < 8; i += 1) {
+    let end = current.length
+    while (end > 0 && TRAILING_POLITE_PUNCT_CHAR_RE.test(current[end - 1])) {
+      end -= 1
+    }
+    const candidate = current.slice(0, end)
+    const match = candidate.match(TRAILING_POLITE_PHRASE_RE)
+    if (!match || typeof match.index !== 'number' || match.index === 0) {
+      break
+    }
+    if (!TRAILING_POLITE_SEP_CHAR_RE.test(candidate[match.index - 1])) {
+      break
+    }
+    let cut = match.index
+    while (cut > 0 && TRAILING_POLITE_SEP_CHAR_RE.test(candidate[cut - 1])) {
+      cut -= 1
+    }
+    current = candidate.slice(0, cut)
+  }
+  return current
+}
+
 function stripOuterPoliteFraming(text: string): string {
-  return text
+  const withoutLeading = text
     .normalize('NFC')
     .trim()
     .replace(LEADING_POLITE_RE, '')
-    .replace(TRAILING_POLITE_RE, '')
-    .trim()
+  return stripTrailingPoliteClosings(withoutLeading).trim()
 }
 
 /**
