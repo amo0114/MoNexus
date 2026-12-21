@@ -86,7 +86,7 @@ export default function PreSalesPage() {
 
   return (
     <div
-      className="fade-in max-w-3xl mx-auto flex flex-col gap-3 max-md:h-[calc(100dvh-var(--navbar-current-h,4rem)-var(--safe-bottom)-1.75rem)] max-md:min-h-[26rem]"
+      className="fade-in max-w-3xl mx-auto flex flex-col gap-3 max-md:min-h-[calc(100dvh-var(--navbar-current-h,4rem)-var(--safe-bottom)-1.75rem)]"
       data-testid="presales-page"
     >
       <Link to="/support?tab=pre-sales" className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)] shrink-0">

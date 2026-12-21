@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
+import { createMockAccessToken } from './auth-fixtures'
 import { API_BASE, SEED_ACCOUNTS, loginAs, loginAsApi, publishMerchantProduct } from './helpers'
 
 interface SavedState {
@@ -292,11 +293,14 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await expect(buyerPage.getByTestId('presales-message-list')).toContainText('店主已接管，请放心下单。', { timeout: 20_000 })
     await expect(buyerPage.getByTestId('presales-reception-badge')).toContainText('人工客服接待中')
 
-    // Mobile 390x844 full-screen pre-sales chat: floating BottomTabBar is hidden and composer stays unobstructed in viewport.
+    // Mobile 390x844 full-screen pre-sales chat: floating BottomTabBar is hidden, message list keeps usable height,
+    // and composer stays unobstructed in viewport.
     await buyerPage.setViewportSize({ width: 390, height: 844 })
     await buyerPage.goto(`/pre-sales/${encodeURIComponent(createdConv.conversationNo)}`)
     await expect(buyerPage.getByTestId('presales-page')).toBeVisible()
     await expect(buyerPage.getByTestId('bottom-tab-bar')).toHaveCount(0)
+    const realListHeight = await buyerPage.getByTestId('presales-message-list').evaluate((el) => el.clientHeight)
+    expect(realListHeight).toBeGreaterThanOrEqual(180)
     const mobileComposer = buyerPage.getByTestId('presales-composer-input')
     await expect(mobileComposer).toBeVisible()
     const composerBox = await mobileComposer.boundingBox()
@@ -387,5 +391,204 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await merchantContext.close()
   } finally {
     runHelper('restore-state', { saved, createdPlanId })
+  }
+})
+
+test('mobile full-screen pre-sales chat preserves readable scrollable message pane and interactive composer across compact, landscape, long-hours, and product-switch viewports', async ({ page }) => {
+  const buyerProfile = {
+    id: 4901,
+    email: 'mobile-presales@test.local',
+    nickname: '小屏测试买家',
+    role: 'user',
+    status: '正常',
+    points: 500,
+    emailVerified: '2026-08-01T00:00:00.000Z',
+    merchant: null,
+  }
+  const convNo = 'MNPS20261221-MOBILELAYOUT'
+  const longHours =
+    '工作日 09:00-23:00（北京时间），周末及法定节假日 10:00-22:00 值守；夜间时段由 AI 辅助先行解答常见问题，紧急订单异常请点击转人工并留下订单编号以便次日优先跟进处理。'
+  const messages = Array.from({ length: 8 }, (_, idx) => ({
+    id: idx + 1,
+    kind: 'message' as const,
+    author: idx % 2 === 0 ? ('buyer' as const) : ('merchant' as const),
+    senderType: idx % 2 === 0 ? ('human' as const) : ('ai' as const),
+    authorDisplayName: idx % 2 === 0 ? null : '示例店铺 · AI 客服',
+    body: `第 ${idx + 1} 条测试对话内容：用于验证小屏、横屏、长营业时间说明与同店切换商品确认卡下，消息列表保持可读高度且可真实上下滚动，不会塌陷为 0px。`,
+    eventCode: null,
+    contextProductIdSnapshot: null,
+    contextProduct: null,
+    aiDisclosureVersion: '1.2',
+    knowledgeVersionId: idx % 2 === 0 ? null : 1,
+    createdAt: '2026-12-21T10:00:00.000Z',
+  }))
+
+  let currentHours = '每日 09:00-23:00（北京时间）'
+  let sentCount = 0
+
+  await page.addInitScript(({ user, accessToken }) => {
+    localStorage.setItem('monexus-auth', JSON.stringify({ state: { user, accessToken, isLoggedIn: true }, version: 0 }))
+  }, { user: buyerProfile, accessToken: createMockAccessToken(buyerProfile) })
+
+  await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    if (path === '/api/auth/me') return route.fulfill({ json: buyerProfile })
+    if (path === '/api/config/registry') {
+      return route.fulfill({
+        json: {
+          productTypes: [],
+          deliveryModes: [],
+          orderStatuses: [],
+          settlementStatuses: [],
+          pagination: { defaultPageSize: 20, maxPageSize: 100 },
+          inventory: { lowStockThreshold: 5 },
+          memberTiers: [],
+          memberTierThresholds: { silver: 1000, gold: 5000, platinum: 10000 },
+          memberTierBonusBps: { bronze: 0, silver: 0, gold: 0, platinum: 0 },
+        },
+      })
+    }
+    if (path === '/api/announcements') return route.fulfill({ json: [] })
+    if (path === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+    if (path === '/api/notifications') return route.fulfill({ json: { notifications: [], nextCursor: null, hasMore: false } })
+    if (path === '/api/notifications/stream') return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'off' } } })
+    if (path === '/api/orders/attention-count') return route.fulfill({ json: { count: 0 } })
+    if (path === '/api/support/unread-summary') {
+      return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 } })
+    }
+    if (path === '/api/products/202') {
+      return route.fulfill({
+        json: {
+          id: 202,
+          name: '同店另一款季度企业专线节点包 (90天)',
+          description: '同店测试商品',
+          type: '网络节点',
+          icon: 'wifi',
+          imageUrl: null,
+          price: 1500,
+          stock: 10,
+          stockMode: 'limited',
+          sales: 10,
+          merchant: { id: 10, name: '示例店铺' },
+          offers: [],
+        },
+      })
+    }
+    if (path === `/api/pre-sales/${convNo}` && req.method() === 'GET') {
+      return route.fulfill({
+        json: {
+          conversationNo: convNo,
+          merchantId: 10,
+          merchantName: '示例店铺',
+          merchantStatus: 'active',
+          sourceType: 'product',
+          initialProduct: { id: 101, name: '原咨询商品月卡', imageUrl: null, price: 600 },
+          sourceProduct: { id: 101, name: '原咨询商品月卡', imageUrl: null, price: 600 },
+          status: 'open',
+          storedStatus: 'open',
+          closeReason: null,
+          closedAt: null,
+          graceCloseAt: null,
+          receptionStatus: 'ai_replied',
+          serviceHoursText: currentHours,
+          unreadCount: 0,
+          lastActivityAt: '2026-12-21T10:05:00.000Z',
+          createdAt: '2026-12-21T10:00:00.000Z',
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          buyerMessageEpoch: 4,
+          messages,
+        },
+      })
+    }
+    if (path === `/api/pre-sales/${convNo}/messages` && req.method() === 'POST') {
+      sentCount += 1
+      const body = (req.postDataJSON() as { body?: string })?.body ?? ''
+      const nextMsg = {
+        ...messages[0],
+        id: 100 + sentCount,
+        body,
+      }
+      return route.fulfill({
+        status: 201,
+        json: {
+          conversationNo: convNo,
+          merchantId: 10,
+          merchantName: '示例店铺',
+          merchantStatus: 'active',
+          sourceType: 'product',
+          initialProduct: { id: 101, name: '原咨询商品月卡', imageUrl: null, price: 600 },
+          sourceProduct: { id: 101, name: '原咨询商品月卡', imageUrl: null, price: 600 },
+          status: 'open',
+          storedStatus: 'open',
+          closeReason: null,
+          closedAt: null,
+          graceCloseAt: null,
+          receptionStatus: 'ai_replied',
+          serviceHoursText: currentHours,
+          unreadCount: 0,
+          lastActivityAt: '2026-12-21T10:06:00.000Z',
+          createdAt: '2026-12-21T10:00:00.000Z',
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          buyerMessageEpoch: 4 + sentCount,
+          messages: [...messages, nextMsg],
+        },
+      })
+    }
+    if (path === `/api/pre-sales/${convNo}/read` && req.method() === 'POST') {
+      return route.fulfill({ json: { conversationNo: convNo, lastReadMessageId: 8, lastReadAt: '2026-12-21T10:05:00.000Z' } })
+    }
+    return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'unused fixture route' } } })
+  })
+
+  const cases = [
+    { name: '320x568 normal AI chat', width: 320, height: 568, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0 },
+    { name: '360x640 switch-product card', width: 360, height: 640, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0 },
+    { name: '375x667 long serviceHoursText', width: 375, height: 667, withSwitch: false, hours: longHours, safeBottomPx: 0 },
+    { name: '667x375 landscape switch-product card', width: 667, height: 375, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0 },
+    { name: '390x844 safe-area 34px', width: 390, height: 844, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 34 },
+  ] as const
+
+  for (const scenario of cases) {
+    currentHours = scenario.hours
+    await page.setViewportSize({ width: scenario.width, height: scenario.height })
+    await page.goto(`/pre-sales/${convNo}${scenario.withSwitch ? '?productId=202' : ''}`)
+    await expect(page.getByTestId('presales-page')).toBeVisible()
+    await expect(page.getByTestId('bottom-tab-bar'), scenario.name).toHaveCount(0)
+    if (scenario.withSwitch) {
+      await expect(page.getByTestId('presales-switch-product-card'), scenario.name).toBeVisible()
+    }
+    if (scenario.safeBottomPx > 0) {
+      await page.evaluate((px) => {
+        document.documentElement.style.setProperty('--safe-bottom', `${px}px`)
+      }, scenario.safeBottomPx)
+    }
+
+    const metrics = await page.getByTestId('presales-message-list').evaluate((el) => {
+      const before = el.scrollTop
+      el.scrollTop = el.scrollHeight
+      const after = el.scrollTop
+      return {
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+        scrolled: after > before,
+        docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      }
+    })
+    expect(metrics.clientHeight, `${scenario.name}: message list clientHeight`).toBeGreaterThanOrEqual(180)
+    expect(metrics.scrollHeight, `${scenario.name}: message list scrollHeight > clientHeight`).toBeGreaterThan(metrics.clientHeight)
+    expect(metrics.scrolled, `${scenario.name}: message list actually scrolls`).toBe(true)
+    expect(metrics.docOverflow, `${scenario.name}: zero horizontal overflow`).toBeLessThanOrEqual(0)
+
+    const composer = page.getByTestId('presales-composer-input')
+    const sendBtn = page.getByTestId('presales-composer-send')
+    await composer.scrollIntoViewIfNeeded()
+    await composer.fill(`测试发送-${scenario.name}`)
+    await expect(sendBtn, `${scenario.name}: send button enabled`).toBeEnabled()
+    const prevSent = sentCount
+    await sendBtn.click()
+    await expect.poll(() => sentCount, { message: `${scenario.name}: send request delivered` }).toBe(prevSent + 1)
   }
 })

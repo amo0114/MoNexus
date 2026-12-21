@@ -579,7 +579,7 @@ export default function PreSalesChatPanel({
   }
 
   return (
-    <div className="flex flex-col gap-3 h-full min-h-0 md:min-h-[360px]" data-testid="presales-chat-panel">
+    <div className="flex flex-col gap-3 flex-1 h-full min-h-0 md:min-h-[360px]" data-testid="presales-chat-panel">
       {/* Header status & top handoff bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2.5">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
@@ -670,7 +670,7 @@ export default function PreSalesChatPanel({
       {/* Message list */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-0 overflow-y-auto space-y-3 pr-1 md:max-h-[55dvh]"
+        className="flex-1 min-h-[12rem] overflow-y-auto space-y-3 pr-1 max-h-[max(12rem,calc(100dvh-30rem))] md:max-h-[55dvh]"
         onScroll={(e) => {
           const el = e.currentTarget
           setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)

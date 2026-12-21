@@ -189,7 +189,7 @@ export interface CsPreviewPassRecord {
 
 export interface CsKnowledgeVersionSummary {
   id: number
-  merchantId?: number
+  merchantId: number
   versionNo: number
   snapshotHash: string
   serviceHoursTextSnapshot: string | null
