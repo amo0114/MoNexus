@@ -531,6 +531,13 @@ export const csAiQueueBacklog = new client.Gauge({
   registers: [registry],
 })
 
+export const csAiQueueOldestDueAgeSeconds = new client.Gauge({
+  name: 'monexus_cs_ai_queue_oldest_due_age_seconds',
+  help: 'Age in seconds of the oldest due pending customer service AI task by channel (0 when none)',
+  labelNames: ['channel'] as const,
+  registers: [registry],
+})
+
 export const csAiQueueWaitSeconds = new client.Histogram({
   name: 'monexus_cs_ai_queue_wait_seconds',
   help: 'Seconds between CustomerServiceAiTask.scheduledRunAt and claim timestamp',

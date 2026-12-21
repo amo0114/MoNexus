@@ -37,6 +37,7 @@ import {
   CS_VALIDATOR_VERSION,
 } from '../../lib/ai/csPolicyCore.js'
 import { csAiContextEstimatedTokens, csAiGuardRejectionsTotal } from '../../lib/ai/metrics.js'
+import { resolveTrustedModelContextWindowTokens } from '../../lib/ai/modelWindows.js'
 import { getAiRuntimeConfig, isAiOutboundHardDisabled } from '../../lib/ai/runtimeConfig.js'
 import { runSystemAiTask } from '../../lib/ai/systemTask.js'
 import {
@@ -68,6 +69,7 @@ import {
   transitionLeasedTaskTerminal,
   validateTaskCheckpointInTx,
   type ExpectedWireFingerprint,
+  type FrozenTaskS3Snapshot,
   type PublishTx,
 } from './publish.js'
 import { applyDeterministicSuppression, evaluateDeterministicSuppression } from './suppression.js'
@@ -219,6 +221,7 @@ export class LinearCsPipelineOrchestrator
         escalateToWaitingHuman,
         expectedBuyerMessageEpoch: task.buyerMessageEpoch,
         expectedSourceProductId: task.sourceProductIdSnapshot,
+        expectedMerchantId: task.merchantId,
         nowOverride: input.nowOverride,
       })
       if (!res.updated) {
@@ -243,6 +246,25 @@ export class LinearCsPipelineOrchestrator
     if (!merchant || !entitlement || entitlement.merchantId !== task.merchantId || !knowledge) {
       return terminate('discarded_stale', 's3_precheck_missing_snapshot', false)
     }
+
+    // P1-03: Freeze the authoritative pre-preparation S3 8-tuple + order digest + auth epoch + periodGroupId
+    // so Checkpoints ② and ③ both verify exact equality against the locked task & entitlement rows.
+    const frozenSnapshot: FrozenTaskS3Snapshot = Object.freeze({
+      channel,
+      merchantId: task.merchantId,
+      conversationId: task.conversationId,
+      triggerMessageId: task.triggerMessageId,
+      buyerMessageEpoch: task.buyerMessageEpoch,
+      entitlementId: task.entitlementId,
+      periodGroupId: entitlement.periodGroupId,
+      knowledgeVersionIdSnapshot: task.knowledgeVersionIdSnapshot,
+      configAuthEpochSnapshot: task.configAuthEpochSnapshot,
+      runtimeConfigVersionSnapshot: task.runtimeConfigVersionSnapshot,
+      sourceProductIdSnapshot: task.sourceProductIdSnapshot,
+      orderId: task.orderId,
+      orderStateDigest: task.orderStateDigest,
+      orderLatestEventIdSnapshot: task.orderLatestEventIdSnapshot,
+    })
 
     // Load conversation/ticket, segment boundary, unprocessed burst, and candidate history.
     let buyerUserId: number
@@ -587,6 +609,7 @@ export class LinearCsPipelineOrchestrator
       chatSendStoreFalse: wireSettings.chatSendStoreFalse,
     }
 
+    const modelContextWindowTokens = resolveTrustedModelContextWindowTokens(runtimePre.model)
     const clarifyAllowed = clarifyConsecutive < 1 && clarifyCountTotal < 2 && entitlement.remainingReplies >= 1
 
     const builtContext = buildRuntimeAiContext({
@@ -607,13 +630,18 @@ export class LinearCsPipelineOrchestrator
         model: runtimePre.model,
         schemaName: 'customer_service_reply',
         maxOutputTokens: CS_CONTEXT_BUDGET_DEFAULTS.maxOutputTokens,
+        modelContextWindowTokens,
       },
     })
 
     csAiContextEstimatedTokens.observe({ channel }, builtContext.budgetReport.estimatedInputTokens)
 
     if (builtContext.exceedsHardCap) {
-      const reason = builtContext.triggerTooLong ? 'trigger_too_long' : 'context_hard_cap_exceeded'
+      const reason = builtContext.modelWindowUnknown
+        ? 'model_context_window_unknown'
+        : builtContext.triggerTooLong
+          ? 'trigger_too_long'
+          : 'context_hard_cap_exceeded'
       csAiGuardRejectionsTotal.inc({ channel, reason })
       return terminate('handoff', reason, true)
     }
@@ -680,6 +708,7 @@ export class LinearCsPipelineOrchestrator
           taskId: task.id,
           leaseToken: input.leaseToken,
           expectedAiGenerationId: null,
+          expectedSnapshot: frozenSnapshot,
           lockedOwnerUserId: ownerUserId,
           lockedBuyerUserId: buyerUserId,
           dbNow,
@@ -712,10 +741,15 @@ export class LinearCsPipelineOrchestrator
           const burnSnap = await computeBurnObservedSnapshotInTx(tx, {
             merchantId: task.merchantId,
             entitlementId: check.ctx.entitlement.id,
+            periodGroupId: check.ctx.periodGroup.id,
             burnWindowStartedAt: burnCircuitRow.windowStartedAt,
             burnWindowMin: burnCfg.csAiMerchantBurnWindowMin,
             currentAuthEpoch: check.ctx.csConfig.authEpoch,
             currentKnowledgeVersionId: task.knowledgeVersionIdSnapshot,
+            currentRuntimeVersion: runtime.version,
+            preSalesAiEnabled:
+              check.ctx.csConfig.preSalesEnabled && check.ctx.csConfig.preSalesAiEnabled,
+            afterSalesAiEnabled: check.ctx.csConfig.afterSalesAiEnabled,
             dbNow,
           })
           const burnThreshold = computeMerchantBurnThreshold(
@@ -824,6 +858,7 @@ export class LinearCsPipelineOrchestrator
       taskId: task.id,
       leaseToken: input.leaseToken,
       aiGenerationId: callResult.generationId,
+      expectedSnapshot: frozenSnapshot,
       burnProbeVersion: callResult.burnProbeVersion,
       action,
       replyText: validated.output.replyText,

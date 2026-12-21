@@ -35,6 +35,7 @@ import {
   type LockedCsCircuitRow,
 } from '../../lib/ai/csCircuitBreaker.js'
 import { csAiBurnBreakerTripsTotal, csAiGuardRejectionsTotal } from '../../lib/ai/metrics.js'
+import { resolveTrustedModelContextWindowTokens } from '../../lib/ai/modelWindows.js'
 import {
   aiCustomerServiceEnabled,
   getAiRuntimeConfig,
@@ -112,21 +113,46 @@ export interface BurnObservedSnapshot {
   burnObserved: number
 }
 
+export interface FrozenTaskS3Snapshot {
+  readonly channel: CsTaskChannel
+  readonly merchantId: number
+  readonly conversationId: number
+  readonly triggerMessageId: number
+  readonly buyerMessageEpoch: number
+  readonly entitlementId: number
+  readonly periodGroupId: number
+  readonly knowledgeVersionIdSnapshot: number
+  readonly configAuthEpochSnapshot: number
+  readonly runtimeConfigVersionSnapshot: number
+  readonly sourceProductIdSnapshot: number | null
+  readonly orderId: number | null
+  readonly orderStateDigest: string | null
+  readonly orderLatestEventIdSnapshot: number | null
+}
+
 /**
  * Single-statement consistency-snapshot burn observation (`P1-05`):
  * Computes `windowConsumes` + `eligibleInFlight` in ONE PostgreSQL SQL statement
  * so both subqueries observe the exact same MVCC snapshot. Pure anomaly signal;
  * NEVER reserves or deducts quota.
+ *
+ * `eligibleInFlight` strictly excludes tasks that are already consumed, have failed/missing
+ * `AiGeneration`, drifted runtime/config/knowledge versions, or point to closed/escalated/
+ * non-positive/epoch-advanced/product-switched/order-changed conversations (`design.md:361`).
  */
 export async function computeBurnObservedSnapshotInTx(
   tx: PublishTx,
   params: {
     merchantId: number
     entitlementId: number
+    periodGroupId: number
     burnWindowStartedAt: Date
     burnWindowMin: number
     currentAuthEpoch: number
     currentKnowledgeVersionId: number
+    currentRuntimeVersion: number
+    preSalesAiEnabled: boolean
+    afterSalesAiEnabled: boolean
     dbNow: Date
   },
 ): Promise<BurnObservedSnapshot> {
@@ -137,22 +163,88 @@ export async function computeBurnObservedSnapshotInTx(
     SELECT
       (
         SELECT COUNT(*)::int
-        FROM "CustomerServiceQuotaLedger"
-        WHERE "entitlementId" = ${params.entitlementId}
-          AND "kind" = 'ai_reply_consume'
-          AND "createdAt" >= ${effectiveWindowStart}
-          AND "createdAt" <= ${params.dbNow}
+        FROM "CustomerServiceQuotaLedger" l
+        WHERE l."entitlementId" = ${params.entitlementId}
+          AND l."kind" = 'ai_reply_consume'
+          AND l."createdAt" >= ${effectiveWindowStart}
+          AND l."createdAt" <= ${params.dbNow}
       ) AS "windowConsumes",
       (
         SELECT COUNT(*)::int
-        FROM "CustomerServiceAiTask"
-        WHERE "merchantId" = ${params.merchantId}
-          AND "entitlementId" = ${params.entitlementId}
-          AND "status" = 'leased'
-          AND "aiGenerationId" IS NOT NULL
-          AND "leaseUntil" > ${params.dbNow}
-          AND "configAuthEpochSnapshot" = ${params.currentAuthEpoch}
-          AND "knowledgeVersionIdSnapshot" = ${params.currentKnowledgeVersionId}
+        FROM "CustomerServiceAiTask" t
+        WHERE t."merchantId" = ${params.merchantId}
+          AND t."entitlementId" = ${params.entitlementId}
+          AND t."status" = 'leased'
+          AND t."aiGenerationId" IS NOT NULL
+          AND t."leaseUntil" > ${params.dbNow}
+          AND t."configAuthEpochSnapshot" = ${params.currentAuthEpoch}
+          AND t."knowledgeVersionIdSnapshot" = ${params.currentKnowledgeVersionId}
+          AND t."runtimeConfigVersionSnapshot" = ${params.currentRuntimeVersion}
+          AND NOT EXISTS (
+            SELECT 1
+            FROM "CustomerServiceQuotaLedger" ql
+            WHERE ql."aiTaskId" = t."id"
+              AND ql."kind" = 'ai_reply_consume'
+          )
+          AND EXISTS (
+            SELECT 1
+            FROM "AiGeneration" g
+            WHERE g."id" = t."aiGenerationId"
+              AND g."merchantId" = t."merchantId"
+              AND g."status" IN ('pending', 'succeeded')
+          )
+          AND (
+            (
+              ${params.preSalesAiEnabled} = true
+              AND t."channel" = 'pre_sales'
+              AND t."orderId" IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM "PreSalesConversation" c
+                WHERE c."id" = t."conversationId"
+                  AND c."merchantId" = t."merchantId"
+                  AND c."servicePeriodGroupId" = ${params.periodGroupId}
+                  AND c."status" = 'open'
+                  AND c."receptionStatus" IN ('unclaimed', 'ai_replied')
+                  AND c."buyerMessageEpoch" = t."buyerMessageEpoch"
+                  AND c."latestBuyerMessageId" = t."triggerMessageId"
+                  AND c."sourceProductId" IS NOT DISTINCT FROM t."sourceProductIdSnapshot"
+              )
+            )
+            OR (
+              ${params.afterSalesAiEnabled} = true
+              AND t."channel" = 'after_sales'
+              AND t."sourceProductIdSnapshot" IS NULL
+              AND EXISTS (
+                SELECT 1
+                FROM "SupportTicket" st
+                WHERE st."id" = t."conversationId"
+                  AND st."channel" = 'merchant'
+                  AND st."merchantId" = t."merchantId"
+                  AND st."status" = 'open'
+                  AND st."escalatedAt" IS NULL
+                  AND st."receptionStatus" IN ('unclaimed', 'ai_replied')
+                  AND st."buyerMessageEpoch" = t."buyerMessageEpoch"
+                  AND st."latestBuyerMessageId" = t."triggerMessageId"
+                  AND st."orderId" IS NOT DISTINCT FROM t."orderId"
+                  AND (
+                    t."orderId" IS NULL
+                    OR EXISTS (
+                      SELECT 1
+                      FROM "Order" o
+                      WHERE o."id" = t."orderId"
+                        AND o."merchantId" = t."merchantId"
+                        AND o."userId" = st."requesterUserId"
+                        AND (
+                          SELECT MAX(oe."id")
+                          FROM "OrderStatusEvent" oe
+                          WHERE oe."orderId" = o."id"
+                        ) IS NOT DISTINCT FROM t."orderLatestEventIdSnapshot"
+                    )
+                  )
+              )
+            )
+          )
       ) AS "eligibleInFlight"
   `
   const windowConsumes = Number(rows[0]?.windowConsumes ?? 0)
@@ -210,6 +302,7 @@ export async function validateTaskCheckpointInTx(
     taskId: number
     leaseToken: string
     expectedAiGenerationId: number | null
+    expectedSnapshot: FrozenTaskS3Snapshot
     lockedOwnerUserId: number
     lockedBuyerUserId: number
     dbNow: Date
@@ -249,14 +342,38 @@ export async function validateTaskCheckpointInTx(
     return fail('generation_mismatch', { leaseLost: true })
   }
 
+  // P1-03: Bind the locked task row strictly to the frozen pre-preparation S3 8-tuple,
+  // order digest, auth epoch, runtime version, and entitlement snapshot!
+  const snap = params.expectedSnapshot
+  if (
+    task.channel !== snap.channel
+    || task.merchantId !== snap.merchantId
+    || task.conversationId !== snap.conversationId
+    || task.triggerMessageId !== snap.triggerMessageId
+    || task.buyerMessageEpoch !== snap.buyerMessageEpoch
+    || task.entitlementId !== snap.entitlementId
+    || task.knowledgeVersionIdSnapshot !== snap.knowledgeVersionIdSnapshot
+    || task.configAuthEpochSnapshot !== snap.configAuthEpochSnapshot
+    || task.runtimeConfigVersionSnapshot !== snap.runtimeConfigVersionSnapshot
+    || task.sourceProductIdSnapshot !== snap.sourceProductIdSnapshot
+    || task.orderId !== snap.orderId
+    || task.orderStateDigest !== snap.orderStateDigest
+    || task.orderLatestEventIdSnapshot !== snap.orderLatestEventIdSnapshot
+  ) {
+    return fail('s3_task_snapshot_drifted')
+  }
+
   const channel = task.channel as CsTaskChannel
   if (channel !== 'pre_sales' && channel !== 'after_sales') {
     return fail('s3_invalid_channel')
   }
 
-  // Runtime & wire config freshness.
+  // Runtime & wire config freshness + trusted model context window binding (`P1-02`).
   if (!aiCustomerServiceEnabled(params.runtime)) {
     return fail('runtime_disabled_or_missing_key', { escalateToWaitingHuman: true })
+  }
+  if (resolveTrustedModelContextWindowTokens(params.runtime.model) === null) {
+    return fail('model_context_window_unknown', { escalateToWaitingHuman: true })
   }
   if (params.runtime.version !== task.runtimeConfigVersionSnapshot) {
     return fail('runtime_config_version_changed')
@@ -322,9 +439,12 @@ export async function validateTaskCheckpointInTx(
     return fail('s3_knowledge_version_mismatch')
   }
 
-  // S3 entitlement & periodGroup validity.
+  // S3 entitlement & periodGroup validity (must match frozen periodGroupId locked at Slot 7).
   if (!entitlement || entitlement.merchantId !== task.merchantId) {
     return fail('s3_entitlement_mismatch')
+  }
+  if (entitlement.periodGroupId !== snap.periodGroupId) {
+    return fail('s3_period_group_drifted')
   }
   const periodGroup = await tx.customerServicePeriodGroup.findUnique({
     where: { id: entitlement.periodGroupId },
@@ -587,7 +707,7 @@ export async function openMerchantBurnGovernanceTx(params: {
     await lockCsCircuitScopesInTx(tx, [{ scope: burnScope, mode: 'update' }])
 
     const dbNow = params.nowOverride ?? (await readDbClockTimestamp(tx))
-    const [merchant, csConfig, group, entitlement, burnRow, cfg] = await Promise.all([
+    const [merchant, csConfig, group, entitlement, burnRow, runtime, cfg] = await Promise.all([
       tx.merchant.findUnique({
         where: { id: params.merchantId },
         select: { id: true, userId: true, status: true, user: { select: { role: true } } },
@@ -596,6 +716,7 @@ export async function openMerchantBurnGovernanceTx(params: {
       tx.customerServicePeriodGroup.findUnique({ where: { id: entMeta.periodGroupId } }),
       tx.customerServiceEntitlement.findUnique({ where: { id: params.entitlementId } }),
       tx.customerServiceAiCircuitState.findUnique({ where: { scope: burnScope } }),
+      getAiRuntimeConfig(tx),
       getSystemConfigValues(
         [
           'csAiMerchantBurnWindowMin',
@@ -610,6 +731,7 @@ export async function openMerchantBurnGovernanceTx(params: {
     if (
       !merchant
       || !csConfig
+      || csConfig.aiPaused
       || !csConfig.activeKnowledgeVersionId
       || !group
       || group.status !== 'active'
@@ -626,10 +748,14 @@ export async function openMerchantBurnGovernanceTx(params: {
     const snapshot = await computeBurnObservedSnapshotInTx(tx, {
       merchantId: params.merchantId,
       entitlementId: entitlement.id,
+      periodGroupId: group.id,
       burnWindowStartedAt: burnRow.windowStartedAt,
       burnWindowMin: cfg.csAiMerchantBurnWindowMin,
       currentAuthEpoch: csConfig.authEpoch,
       currentKnowledgeVersionId: csConfig.activeKnowledgeVersionId,
+      currentRuntimeVersion: runtime.version,
+      preSalesAiEnabled: csConfig.preSalesEnabled && csConfig.preSalesAiEnabled,
+      afterSalesAiEnabled: csConfig.afterSalesAiEnabled,
       dbNow,
     })
 
@@ -688,6 +814,7 @@ export async function transitionLeasedTaskTerminal(params: {
   escalateToWaitingHuman: boolean
   expectedBuyerMessageEpoch: number
   expectedSourceProductId: number | null
+  expectedMerchantId?: number
   nowOverride?: Date
 }): Promise<{ updated: boolean; escalated: boolean }> {
   return prisma.$transaction(async (tx) => {
@@ -710,19 +837,44 @@ export async function transitionLeasedTaskTerminal(params: {
     `
 
     const dbNow = params.nowOverride ?? (await readDbClockTimestamp(tx))
+    const lockedTask = await tx.customerServiceAiTask.findUnique({
+      where: { id: params.taskId },
+      select: { id: true, channel: true, conversationId: true, merchantId: true },
+    })
+    if (
+      !lockedTask
+      || lockedTask.channel !== params.channel
+      || lockedTask.conversationId !== params.conversationId
+      || (params.expectedMerchantId !== undefined && lockedTask.merchantId !== params.expectedMerchantId)
+    ) {
+      return { updated: false, escalated: false }
+    }
 
-    // Atomic Branch 2 lease-conditioned CAS (strictly `leaseUntil > dbNow`).
-    const affected = await tx.$executeRaw`
-      UPDATE "CustomerServiceAiTask"
-      SET "status" = ${params.targetStatus},
-          "lastOutcomeCode" = ${params.outcomeCode},
-          "completedAt" = ${dbNow},
-          "updatedAt" = ${dbNow}
-      WHERE "id" = ${params.taskId}
-        AND "status" = 'leased'
-        AND "leaseToken" = ${params.leaseToken}
-        AND "leaseUntil" > ${dbNow}
-    `
+    // Atomic Branch 2 lease-conditioned CAS (strictly `leaseUntil > clock_timestamp()` when no test override — P1-04).
+    const affected = params.nowOverride
+      ? await tx.$executeRaw`
+          UPDATE "CustomerServiceAiTask"
+          SET "status" = ${params.targetStatus},
+              "lastOutcomeCode" = ${params.outcomeCode},
+              "completedAt" = ${dbNow},
+              "updatedAt" = ${dbNow}
+          WHERE "id" = ${params.taskId}
+            AND "status" = 'leased'
+            AND "leaseToken" = ${params.leaseToken}
+            AND "leaseUntil" > ${dbNow}
+        `
+      : await tx.$executeRaw`
+          UPDATE "CustomerServiceAiTask"
+          SET "status" = ${params.targetStatus},
+              "lastOutcomeCode" = ${params.outcomeCode},
+              "completedAt" = ${dbNow},
+              "updatedAt" = ${dbNow}
+          WHERE "id" = ${params.taskId}
+            AND "status" = 'leased'
+            AND "leaseToken" = ${params.leaseToken}
+            AND "leaseUntil" > ${dbNow}
+            AND "leaseUntil" > clock_timestamp()
+        `
     if (Number(affected) !== 1) {
       return { updated: false, escalated: false }
     }
@@ -733,6 +885,7 @@ export async function transitionLeasedTaskTerminal(params: {
         const conv = await tx.preSalesConversation.findUnique({ where: { id: params.conversationId } })
         if (
           conv
+          && conv.merchantId === lockedTask.merchantId
           && conv.status === 'open'
           && (conv.receptionStatus === 'unclaimed' || conv.receptionStatus === 'ai_replied')
           && conv.buyerMessageEpoch === params.expectedBuyerMessageEpoch
@@ -771,6 +924,7 @@ export async function transitionLeasedTaskTerminal(params: {
         if (
           ticket
           && ticket.channel === 'merchant'
+          && ticket.merchantId === lockedTask.merchantId
           && ticket.status === 'open'
           && ticket.escalatedAt === null
           && (ticket.receptionStatus === 'unclaimed' || ticket.receptionStatus === 'ai_replied')
@@ -858,14 +1012,31 @@ export async function publishCsAiOutcome(params: {
   taskId: number
   leaseToken: string
   aiGenerationId: number
+  expectedSnapshot: FrozenTaskS3Snapshot
   burnProbeVersion: number | null
   action: 'reply' | 'clarify'
   replyText: string
   citedKnowledgeItemIds: string[]
   nowOverride?: Date
-  /** Optional test-only hook invoked inside Checkpoint ③ right before final task CAS (e.g. notification failure rollback test). */
+  /** Optional test-only hook invoked inside Checkpoint ③ right before final task CAS (e.g. notification failure or lease expiry rollback test). */
   beforeCommitHookForTests?: (tx: PublishTx) => Promise<void>
 }): Promise<PublishCsAiOutcomeResult> {
+  if (
+    params.channel !== params.expectedSnapshot.channel
+    || params.conversationId !== params.expectedSnapshot.conversationId
+    || params.merchantId !== params.expectedSnapshot.merchantId
+    || params.entitlementId !== params.expectedSnapshot.entitlementId
+    || params.periodGroupId !== params.expectedSnapshot.periodGroupId
+    || params.orderId !== params.expectedSnapshot.orderId
+  ) {
+    return {
+      status: 'rejected',
+      reason: 's3_task_snapshot_drifted',
+      leaseLost: false,
+      escalateToWaitingHuman: false,
+    }
+  }
+
   const merchantScope = merchantCircuitScope(params.merchantId)
   const burnScope = merchantBurnCircuitScope(params.merchantId)
   const allThreeScopes: CsCircuitScope[] = [merchantScope, burnScope, PLATFORM_CIRCUIT_SCOPE]
@@ -930,12 +1101,13 @@ export async function publishCsAiOutcome(params: {
       const dbNow = params.nowOverride ?? (await readDbClockTimestamp(tx))
       const runtime = await getAiRuntimeConfig(tx)
 
-      // Full Checkpoint ③ S3 8-tuple + auth + freshness + order digest validation.
+      // Full Checkpoint ③ S3 8-tuple + frozen snapshot + auth + freshness + order digest validation.
       const validation = await validateTaskCheckpointInTx(tx, {
         checkpoint: 3,
         taskId: params.taskId,
         leaseToken: params.leaseToken,
         expectedAiGenerationId: params.aiGenerationId,
+        expectedSnapshot: params.expectedSnapshot,
         lockedOwnerUserId: params.ownerUserId,
         lockedBuyerUserId: params.buyerUserId,
         dbNow,
@@ -1168,20 +1340,35 @@ export async function publishCsAiOutcome(params: {
         await params.beforeCommitHookForTests(tx)
       }
 
-      // Step C: Final lease-conditioned task CAS (`leaseUntil > dbNow`); MUST roll back ENTIRE tx if affected !== 1 (P1-04).
+      // Step C: Final lease-conditioned task CAS (`leaseUntil > clock_timestamp()` in production /
+      // non-override tests so lease expiry during transaction execution ALWAYS rolls back ENTIRE tx — S1b / P1-04).
       const finalOutcomeCode = params.action === 'reply' ? 'published_reply' : 'published_clarify'
-      const updatedTask = await tx.$executeRaw`
-        UPDATE "CustomerServiceAiTask"
-        SET "status" = 'published',
-            "lastOutcomeCode" = ${finalOutcomeCode},
-            "completedAt" = ${dbNow},
-            "updatedAt" = ${dbNow}
-        WHERE "id" = ${task.id}
-          AND "status" = 'leased'
-          AND "leaseToken" = ${params.leaseToken}
-          AND "leaseUntil" > ${dbNow}
-          AND "aiGenerationId" = ${params.aiGenerationId}
-      `
+      const updatedTask = params.nowOverride
+        ? await tx.$executeRaw`
+            UPDATE "CustomerServiceAiTask"
+            SET "status" = 'published',
+                "lastOutcomeCode" = ${finalOutcomeCode},
+                "completedAt" = ${dbNow},
+                "updatedAt" = ${dbNow}
+            WHERE "id" = ${task.id}
+              AND "status" = 'leased'
+              AND "leaseToken" = ${params.leaseToken}
+              AND "leaseUntil" > ${dbNow}
+              AND "aiGenerationId" = ${params.aiGenerationId}
+          `
+        : await tx.$executeRaw`
+            UPDATE "CustomerServiceAiTask"
+            SET "status" = 'published',
+                "lastOutcomeCode" = ${finalOutcomeCode},
+                "completedAt" = ${dbNow},
+                "updatedAt" = ${dbNow}
+            WHERE "id" = ${task.id}
+              AND "status" = 'leased'
+              AND "leaseToken" = ${params.leaseToken}
+              AND "leaseUntil" > ${dbNow}
+              AND "leaseUntil" > clock_timestamp()
+              AND "aiGenerationId" = ${params.aiGenerationId}
+          `
       if (Number(updatedTask) !== 1) {
         throw new PublishRejectedError('lease_lost_final_cas', true, false)
       }

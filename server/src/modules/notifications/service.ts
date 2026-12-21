@@ -433,10 +433,17 @@ export async function markAsRead(userId: number, notificationId: number) {
 
 export async function markAllAsRead(userId: number): Promise<{ updated: number }> {
   const now = new Date()
+  const supportScope = await resolveSupportNotificationScope(userId)
   const result = await prisma.notification.updateMany({
-    // D-05：过期未读行归档 cron 会收走，「全部已读」不处理它们
-    // （既不读也不复活——它们对用户已不可见）。
-    where: { recipientUserId: userId, status: 'unread', ...notExpired(now) },
+    // D-05 + P2-02：过期未读行与无权查看的 support/店主专属告警行均不参与批量已读，
+    // 防止原店主换主或降级 staff 后篡改已不可见告警或通过 updated 数量推断存在性。
+    where: {
+      AND: [
+        { recipientUserId: userId, status: 'unread' },
+        notExpired(now),
+        buildSupportVisibilityFilter(supportScope),
+      ],
+    },
     data: { status: 'read', readAt: now },
   })
   if (result.count > 0) {

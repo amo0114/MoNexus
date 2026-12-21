@@ -148,39 +148,47 @@ export function evaluateDeterministicSuppression(
   const mergedRaw = input.burstMessages.map((m) => m.body.trim()).filter(Boolean).join('\n')
   const normalizedMerged = normalizeSuppressionText(mergedRaw)
 
-  // 1. Negative / after-sales intent is NEVER suppressed.
-  if (NEGATIVE_OR_AFTER_SALES_RE.test(mergedRaw)) {
-    return { decision: 'pass' }
-  }
-
-  // 2. Short answer immediately after an AI `clarify` message is NEVER suppressed.
-  const latestWasAiClarify =
-    input.latestNonBuyerPublicMessage?.senderType === 'ai'
-    && input.latestNonBuyerPublicMessage.citedKnowledgeItemIds.length === 0
-  if (latestWasAiClarify && normalizedMerged.length > 0 && CLARIFY_SHORT_ANSWER_SET.has(normalizedMerged)) {
-    return { decision: 'pass' }
-  }
-
-  // 3. Error codes / SKUs / model numbers are NEVER suppressed.
-  if (CODE_OR_SKU_OR_MODEL_RE.test(mergedRaw)) {
-    return { decision: 'pass' }
-  }
-
-  // 4. Repeat of a substantive question immediately after an AI reply -> handoff directly (never dismiss with template).
   const latestWasAiReply =
     input.latestNonBuyerPublicMessage?.senderType === 'ai'
     && input.latestNonBuyerPublicMessage.citedKnowledgeItemIds.length > 0
-  if (latestWasAiReply && normalizedMerged.length >= 4 && !PURE_MEANINGLESS_SET.has(normalizedMerged)) {
+  const latestWasAiClarify =
+    input.latestNonBuyerPublicMessage?.senderType === 'ai'
+    && input.latestNonBuyerPublicMessage.citedKnowledgeItemIds.length === 0
+
+  // 1. Repeat of a substantive question immediately after a cited AI reply -> handoff directly
+  //    (runs BEFORE negative/error-code exemptions so repeating "E404怎么处理", "卡密怎么使用",
+  //     or short "能用吗" never loops back into another model call — P1-08!).
+  if (latestWasAiReply && normalizedMerged.length >= 2 && !PURE_MEANINGLESS_SET.has(normalizedMerged)) {
     const latestAiId = input.latestNonBuyerPublicMessage!.id
     const priorBeforeAi = input.priorSegmentBuyerMessages
       .filter((m) => m.id < latestAiId)
       .slice(-5)
     for (const prev of priorBeforeAi) {
       const normPrev = normalizeSuppressionText(prev.body)
-      if (normPrev.length >= 4 && (normPrev === normalizedMerged || normPrev.includes(normalizedMerged) || normalizedMerged.includes(normPrev))) {
+      const exactRepeat = normPrev.length >= 2 && normPrev === normalizedMerged
+      const longContainmentRepeat =
+        normPrev.length >= 4
+        && normalizedMerged.length >= 4
+        && (normPrev.includes(normalizedMerged) || normalizedMerged.includes(normPrev))
+      if (exactRepeat || longContainmentRepeat) {
         return { decision: 'repeat_after_ai_handoff' }
       }
     }
+  }
+
+  // 2. Negative / after-sales intent is NEVER suppressed with a template.
+  if (NEGATIVE_OR_AFTER_SALES_RE.test(mergedRaw)) {
+    return { decision: 'pass' }
+  }
+
+  // 3. Short answer immediately after an AI `clarify` message (citedKnowledgeItemIds = []) is NEVER suppressed.
+  if (latestWasAiClarify && normalizedMerged.length > 0 && CLARIFY_SHORT_ANSWER_SET.has(normalizedMerged)) {
+    return { decision: 'pass' }
+  }
+
+  // 4. Error codes / SKUs / model numbers are NEVER suppressed with a template.
+  if (CODE_OR_SKU_OR_MODEL_RE.test(mergedRaw)) {
+    return { decision: 'pass' }
   }
 
   // 5. Pure meaningless / greeting / empty-punctuation check across the ENTIRE merged burst.
@@ -267,6 +275,8 @@ export async function applyDeterministicSuppression(params: {
 
     if (
       !task
+      || task.channel !== params.channel
+      || task.conversationId !== params.conversationId
       || task.status !== 'leased'
       || task.leaseToken !== params.leaseToken
       || task.leaseUntil === null
@@ -285,6 +295,7 @@ export async function applyDeterministicSuppression(params: {
       const conv = await tx.preSalesConversation.findUnique({ where: { id: params.conversationId } })
       if (
         !conv
+        || conv.merchantId !== task.merchantId
         || conv.status !== 'open'
         || (conv.receptionStatus !== 'unclaimed' && conv.receptionStatus !== 'ai_replied')
         || conv.buyerMessageEpoch !== params.expectedBuyerMessageEpoch
@@ -293,19 +304,33 @@ export async function applyDeterministicSuppression(params: {
         return { applied: false, escalatedToHuman: false, eventWritten: false, consecutiveCount: 0 }
       }
 
-      // Atomic lease-guarded CAS on task.
-      const updatedTaskCount = await tx.$executeRaw`
-        UPDATE "CustomerServiceAiTask"
-        SET "status" = 'discarded_stale',
-            "lastOutcomeCode" = ${params.reason},
-            "completedAt" = ${dbNow},
-            "updatedAt" = ${dbNow}
-        WHERE "id" = ${params.taskId}
-          AND "status" = 'leased'
-          AND "leaseToken" = ${params.leaseToken}
-          AND "leaseUntil" > ${dbNow}
-          AND "aiGenerationId" IS NULL
-      `
+      // Atomic lease-guarded CAS on task (S1b / P1-04: real-time clock_timestamp() when no test override).
+      const updatedTaskCount = params.nowOverride
+        ? await tx.$executeRaw`
+            UPDATE "CustomerServiceAiTask"
+            SET "status" = 'discarded_stale',
+                "lastOutcomeCode" = ${params.reason},
+                "completedAt" = ${dbNow},
+                "updatedAt" = ${dbNow}
+            WHERE "id" = ${params.taskId}
+              AND "status" = 'leased'
+              AND "leaseToken" = ${params.leaseToken}
+              AND "leaseUntil" > ${dbNow}
+              AND "aiGenerationId" IS NULL
+          `
+        : await tx.$executeRaw`
+            UPDATE "CustomerServiceAiTask"
+            SET "status" = 'discarded_stale',
+                "lastOutcomeCode" = ${params.reason},
+                "completedAt" = ${dbNow},
+                "updatedAt" = ${dbNow}
+            WHERE "id" = ${params.taskId}
+              AND "status" = 'leased'
+              AND "leaseToken" = ${params.leaseToken}
+              AND "leaseUntil" > ${dbNow}
+              AND "leaseUntil" > clock_timestamp()
+              AND "aiGenerationId" IS NULL
+          `
       if (Number(updatedTaskCount) !== 1) {
         return { applied: false, escalatedToHuman: false, eventWritten: false, consecutiveCount: 0 }
       }
@@ -391,6 +416,7 @@ export async function applyDeterministicSuppression(params: {
     if (
       !ticket
       || ticket.channel !== 'merchant'
+      || ticket.merchantId !== task.merchantId
       || ticket.status !== 'open'
       || ticket.escalatedAt !== null
       || (ticket.receptionStatus !== 'unclaimed' && ticket.receptionStatus !== 'ai_replied')
@@ -399,18 +425,32 @@ export async function applyDeterministicSuppression(params: {
       return { applied: false, escalatedToHuman: false, eventWritten: false, consecutiveCount: 0 }
     }
 
-    const updatedTaskCount = await tx.$executeRaw`
-      UPDATE "CustomerServiceAiTask"
-      SET "status" = 'discarded_stale',
-          "lastOutcomeCode" = ${params.reason},
-          "completedAt" = ${dbNow},
-          "updatedAt" = ${dbNow}
-      WHERE "id" = ${params.taskId}
-        AND "status" = 'leased'
-        AND "leaseToken" = ${params.leaseToken}
-        AND "leaseUntil" > ${dbNow}
-        AND "aiGenerationId" IS NULL
-    `
+    const updatedTaskCount = params.nowOverride
+      ? await tx.$executeRaw`
+          UPDATE "CustomerServiceAiTask"
+          SET "status" = 'discarded_stale',
+              "lastOutcomeCode" = ${params.reason},
+              "completedAt" = ${dbNow},
+              "updatedAt" = ${dbNow}
+          WHERE "id" = ${params.taskId}
+            AND "status" = 'leased'
+            AND "leaseToken" = ${params.leaseToken}
+            AND "leaseUntil" > ${dbNow}
+            AND "aiGenerationId" IS NULL
+        `
+      : await tx.$executeRaw`
+          UPDATE "CustomerServiceAiTask"
+          SET "status" = 'discarded_stale',
+              "lastOutcomeCode" = ${params.reason},
+              "completedAt" = ${dbNow},
+              "updatedAt" = ${dbNow}
+          WHERE "id" = ${params.taskId}
+            AND "status" = 'leased'
+            AND "leaseToken" = ${params.leaseToken}
+            AND "leaseUntil" > ${dbNow}
+            AND "leaseUntil" > clock_timestamp()
+            AND "aiGenerationId" IS NULL
+        `
     if (Number(updatedTaskCount) !== 1) {
       return { applied: false, escalatedToHuman: false, eventWritten: false, consecutiveCount: 0 }
     }

@@ -1,5 +1,6 @@
-// add-paid-customer-service-v1 (M3a / S-0): Discriminated-union AgentToolRegistry
-// permanently banning Tool-L3 and enforcing server-injected identity (design.md §2.5).
+// add-paid-customer-service-v1 (M3a / S-0 / P1-11): Discriminated-union AgentToolRegistry
+// permanently banning Tool-L3 via closed positive capability allowlists, requiring dual-projection
+// declarations, and enforcing recursive server-injected identity (design.md §2.5).
 
 import { AgentPolicyViolationError, type AgentActorRole } from './contracts.js'
 
@@ -10,11 +11,57 @@ export interface AgentToolDualProjection<TObservation = unknown, TEvidenceCard =
   readonly evidenceCard: TEvidenceCard
 }
 
+/** Mandatory registration contract proving every tool separates model observation from human evidence card. */
+export interface AgentToolDualProjectionContract {
+  readonly observationSchemaId: string
+  readonly evidenceCardSchemaId: string
+  readonly stripsSecretFields: true
+}
+
 export interface AgentToolAuditPolicy {
   readonly recordLatency: boolean
   readonly recordControlledDigest: boolean
   readonly persistPlaintext: false
 }
+
+/**
+ * Closed positive allowlist of read-only domains permitted for Tool-L1 (default-deny).
+ * Excludes raw delivery secrets, inventory codes, wallet ledgers, and private credentials.
+ */
+export const ALLOWED_TOOL_L1_READ_DOMAINS = [
+  'catalog_public',
+  'knowledge_published',
+  'order_summary_redacted',
+  'merchant_metrics_summary',
+  'conversation_metadata',
+  'quality_report_aggregate',
+] as const
+
+export type AllowedToolL1ReadDomain = (typeof ALLOWED_TOOL_L1_READ_DOMAINS)[number]
+
+/**
+ * Closed positive allowlist of proposal-only action categories permitted for Tool-L2 (default-deny).
+ * High-risk Tool-L3 domains (wallet/points mutation, refund execution, card/inventory delivery,
+ * order price override, settlement payout, user ban, permission grant, dispute adjudication)
+ * are unrepresentable here and rejected by default.
+ */
+export const ALLOWED_TOOL_L2_ACTION_CATEGORIES = [
+  'draft_order_proposal',
+  'draft_renewal_proposal',
+  'draft_refund_request_proposal',
+  'draft_listing_proposal',
+  'draft_price_proposal',
+  'draft_restock_proposal',
+  'draft_dispute_evidence_pack',
+  'draft_risk_flag_proposal',
+] as const
+
+export type AllowedToolL2ActionCategory = (typeof ALLOWED_TOOL_L2_ACTION_CATEGORIES)[number]
+
+const ALLOWED_TOOL_L1_SET = new Set<string>(ALLOWED_TOOL_L1_READ_DOMAINS)
+const ALLOWED_TOOL_L2_SET = new Set<string>(ALLOWED_TOOL_L2_ACTION_CATEGORIES)
+const SAFE_TOOL_NAME_RE = /^[a-z][a-z0-9_]{1,63}$/
+const SAFE_SCHEMA_ID_RE = /^[a-z][a-z0-9._:/-]{1,63}$/
 
 export interface AgentToolDefinitionBase {
   readonly name: string
@@ -22,19 +69,21 @@ export interface AgentToolDefinitionBase {
   readonly allowedRoles: readonly AgentActorRole[]
   readonly idempotencyDomain: string
   readonly auditPolicy: AgentToolAuditPolicy
+  readonly dualProjection: AgentToolDualProjectionContract
   readonly description: string
 }
 
 export interface AgentReadOnlyToolDefinition extends AgentToolDefinitionBase {
   readonly tier: 'Tool-L1'
   readonly sideEffect: 'none'
+  readonly readDomain: AllowedToolL1ReadDomain
 }
 
 export interface AgentProposeActionToolDefinition extends AgentToolDefinitionBase {
   readonly tier: 'Tool-L2'
   readonly sideEffect: 'proposal_only'
-  /** Domain actions that belong to Tool-L3 can NEVER be downgraded to Tool-L2. */
-  readonly actionCategory: string
+  /** Must belong to the closed positive `ALLOWED_TOOL_L2_ACTION_CATEGORIES` allowlist. */
+  readonly actionCategory: AllowedToolL2ActionCategory
 }
 
 export type RegistrableAgentTool = AgentReadOnlyToolDefinition | AgentProposeActionToolDefinition
@@ -52,15 +101,40 @@ export type AgentToolRegistry =
   | { readonly mode: 'propose_action'; readonly tools: readonly RegistrableAgentTool[] }
 
 /**
- * High-risk Tool-L3 action categories that may NEVER be registered in any model tool
- * catalog, even if wrapped behind a single confirmation flag.
+ * Defense-in-depth forbidden token segments on tool names (split on `_`/`-`/whitespace so
+ * aliases like `refund_order`, `direct_credit`, `issue_card`, `mutate_wallet` are ALWAYS caught!).
  */
-const FORBIDDEN_TOOL_L3_PATTERNS: readonly RegExp[] = [
-  /wallet|point_?(?:spend|deduct|refund|adjust|credit|debit)|balance_?mutate/i,
-  /deliver_?card|issue_?secret|card_?code|inventory_?(?:write|consume|release)/i,
-  /order_?(?:refund|cancel_?direct|edit|price_?override)|direct_?refund|\brefund\b|chargeback|revoke_?entitlement/i,
-  /settlement_?(?:execute|payout)|ban_?user|unban_?user|permission_?grant|dispute_?adjudicate/i,
-]
+const FORBIDDEN_TOOL_L3_NAME_TOKENS = new Set([
+  'wallet',
+  'point',
+  'points',
+  'balance',
+  'spend',
+  'deduct',
+  'credit',
+  'debit',
+  'refund',
+  'chargeback',
+  'payout',
+  'settlement',
+  'deliver',
+  'delivery',
+  'card',
+  'secret',
+  'inventory',
+  'revoke',
+  'ban',
+  'unban',
+  'permission',
+  'privilege',
+  'adjudicate',
+  'override',
+  'close',
+  'cancel',
+  'execute',
+  'mutate',
+  'write',
+])
 
 const SERVER_IDENTITY_FIELDS_NORMALIZED = new Set([
   'actoruserid',
@@ -80,11 +154,18 @@ function normalizeFieldName(key: string): string {
   return key.replace(/[_-]/g, '').toLowerCase()
 }
 
+function hasForbiddenToolL3NameToken(name: string): boolean {
+  const segments = name.toLowerCase().split(/[_\-\s.]+/).filter(Boolean)
+  return segments.some((seg) => FORBIDDEN_TOOL_L3_NAME_TOKENS.has(seg))
+}
+
 export function createToolL0EmptyRegistry(): Extract<AgentToolRegistry, { mode: 'none' }> {
   return Object.freeze({ mode: 'none' as const, tools: Object.freeze([]) as readonly [] })
 }
 
-export function assertToolL0EmptyRegistry(registry: AgentToolRegistry): asserts registry is Extract<AgentToolRegistry, { mode: 'none' }> {
+export function assertToolL0EmptyRegistry(
+  registry: AgentToolRegistry,
+): asserts registry is Extract<AgentToolRegistry, { mode: 'none' }> {
   if (registry.mode !== 'none' || registry.tools.length !== 0) {
     throw new AgentPolicyViolationError(
       'AGENT_TOOL_L0_MUST_BE_EMPTY',
@@ -94,12 +175,21 @@ export function assertToolL0EmptyRegistry(registry: AgentToolRegistry): asserts 
 }
 
 /**
- * Validate and register a tool list into a target mode, permanently blocking Tool-L3
- * and any Tool-L3 action disguised as Tool-L2.
+ * Validate and register a tool list into a target mode using closed positive allowlists,
+ * permanently blocking Tool-L3, unknown categories/aliases, and missing dual-projection contracts.
  */
 export function createAgentToolRegistry(
   mode: AgentToolRegistry['mode'],
-  tools: readonly (RegistrableAgentTool | { tier: string; name: string; actionCategory?: string })[] = [],
+  tools: readonly (
+    | RegistrableAgentTool
+    | (Partial<AgentToolDefinitionBase> & {
+        tier: string
+        name: string
+        sideEffect?: string
+        readDomain?: string
+        actionCategory?: string
+      })
+  )[] = [],
 ): AgentToolRegistry {
   if (mode === 'none') {
     if (tools.length > 0) {
@@ -127,24 +217,73 @@ export function createAgentToolRegistry(
         `Tool "${raw.name}" (${raw.tier}) cannot be registered in a read_only (Tool-L1) registry`,
       )
     }
-    const tool = raw as RegistrableAgentTool
-    const probeText = `${tool.name} ${tool.tier === 'Tool-L2' ? tool.actionCategory : ''}`
-    if (FORBIDDEN_TOOL_L3_PATTERNS.some((re) => re.test(probeText))) {
+    if (!SAFE_TOOL_NAME_RE.test(raw.name)) {
       throw new AgentPolicyViolationError(
         'AGENT_TOOL_L3_FORBIDDEN',
-        `Tool "${tool.name}" touches a permanently forbidden Tool-L3 domain and cannot be downgraded to ${tool.tier}`,
+        `Tool name "${raw.name}" must match snake_case identifier format`,
       )
     }
-    if (!tool.allowedRoles.length) {
+    if (hasForbiddenToolL3NameToken(raw.name)) {
+      throw new AgentPolicyViolationError(
+        'AGENT_TOOL_L3_FORBIDDEN',
+        `Tool "${raw.name}" contains a permanently forbidden Tool-L3 action token`,
+      )
+    }
+
+    if (raw.tier === 'Tool-L1') {
+      if (raw.sideEffect !== 'none') {
+        throw new AgentPolicyViolationError(
+          'AGENT_TOOL_L3_FORBIDDEN',
+          `Tool-L1 "${raw.name}" must declare sideEffect="none"`,
+        )
+      }
+      if (!raw.readDomain || !ALLOWED_TOOL_L1_SET.has(raw.readDomain)) {
+        throw new AgentPolicyViolationError(
+          'AGENT_TOOL_L3_FORBIDDEN',
+          `Tool-L1 "${raw.name}" readDomain "${raw.readDomain ?? ''}" is not in closed positive allowlist`,
+        )
+      }
+    } else {
+      if (raw.sideEffect !== 'proposal_only') {
+        throw new AgentPolicyViolationError(
+          'AGENT_TOOL_L3_FORBIDDEN',
+          `Tool-L2 "${raw.name}" must declare sideEffect="proposal_only"`,
+        )
+      }
+      if (!raw.actionCategory || !ALLOWED_TOOL_L2_SET.has(raw.actionCategory)) {
+        throw new AgentPolicyViolationError(
+          'AGENT_TOOL_L3_FORBIDDEN',
+          `Tool-L2 "${raw.name}" actionCategory "${raw.actionCategory ?? ''}" is not in closed positive allowlist`,
+        )
+      }
+    }
+
+    const tool = raw as RegistrableAgentTool
+    if (!Array.isArray(tool.allowedRoles) || !tool.allowedRoles.length) {
       throw new AgentPolicyViolationError(
         'AGENT_TOOL_L3_FORBIDDEN',
         `Tool "${tool.name}" must declare non-empty allowedRoles`,
       )
     }
-    if (!tool.idempotencyDomain.trim() || tool.auditPolicy.persistPlaintext !== false) {
+    if (!tool.idempotencyDomain?.trim() || tool.auditPolicy?.persistPlaintext !== false) {
       throw new AgentPolicyViolationError(
         'AGENT_AUDIT_PLAINTEXT_FORBIDDEN',
         `Tool "${tool.name}" must declare idempotencyDomain and persistPlaintext=false`,
+      )
+    }
+    // Mandatory dual-projection contract validation (P1-11):
+    const dp = tool.dualProjection as Partial<AgentToolDualProjectionContract> | undefined
+    if (
+      !dp
+      || dp.stripsSecretFields !== true
+      || typeof dp.observationSchemaId !== 'string'
+      || !SAFE_SCHEMA_ID_RE.test(dp.observationSchemaId)
+      || typeof dp.evidenceCardSchemaId !== 'string'
+      || !SAFE_SCHEMA_ID_RE.test(dp.evidenceCardSchemaId)
+    ) {
+      throw new AgentPolicyViolationError(
+        'AGENT_TOOL_L3_FORBIDDEN',
+        `Tool "${tool.name}" must declare a valid AgentToolDualProjectionContract with stripsSecretFields=true`,
       )
     }
     if (seenNames.has(tool.name)) {

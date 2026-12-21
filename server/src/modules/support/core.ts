@@ -165,12 +165,23 @@ export async function computeOrderStateDigestInTx(
   return { orderStateDigest, latestOrderStatusEventId }
 }
 
+export interface AfterSalesAiEnqueueOutcome {
+  enqueued: boolean
+  /** Non-null when an attachment-bearing buyer message deterministically transitioned reception to `waiting_human`. */
+  attachmentHandoffEventId: number | null
+}
+
 /**
  * Enqueue an after-sales AI reply task iff ALL Checkpoint ① (S4) eligibility predicates pass.
  *
  * Lock-order safety: caller holds Slot 5 (`SupportTicket FOR UPDATE`), so this function
  * ONLY performs unlocked reads on Slots 2/3/9 and ONLY acquires Slot 6 SH -> Slot 7 SH -> Slot 8 EX.
  * NEVER acquires Slot 2 or Slot 3 advisory locks after Slot 5.
+ *
+ * Attachment-bearing messages (`P1-09` / SPEC `customer-service-ai-runtime:53-55`):
+ * Pure-attachment messages (or attachment messages while AI is enabled / previously active on the ticket)
+ * deterministically transition `receptionStatus -> waiting_human`, supersede active AI tasks, and append
+ * a public handoff event WITHOUT altering `firstRespondedAt`, `firstResponseDueAt`, `status`, or `escalatedAt`.
  *
  * After-sales minute rate limit (`csAfterSalesBuyerRateLimitPerMin`) ONLY suppresses AI
  * enqueue/active tasks and NEVER throws HTTP 429 or blocks buyer messages/evidence/escalation.
@@ -186,10 +197,11 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     buyerMessageEpoch: number
     aiDisclosureVersion: string | null
     hasAttachments: boolean
+    hasTextBody?: boolean
     isFollowUp: boolean
     now: Date
   },
-): Promise<boolean> {
+): Promise<AfterSalesAiEnqueueOutcome> {
   const { ticket } = input
   if (
     ticket.channel !== 'merchant'
@@ -198,18 +210,51 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     || ticket.escalatedAt != null
     || (ticket.receptionStatus !== 'unclaimed' && ticket.receptionStatus !== 'ai_replied')
   ) {
-    return false
+    return { enqueued: false, attachmentHandoffEventId: null }
   }
+
+  if (input.hasAttachments) {
+    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_attachment_handoff', input.now)
+    const hasTextBody = input.hasTextBody ?? true
+    let shouldHandoff = !hasTextBody || ticket.receptionStatus === 'ai_replied'
+    if (!shouldHandoff) {
+      const csConfig = await readMerchantCsConfig(tx, ticket.merchantId, { lockShare: true })
+      shouldHandoff = csConfig.afterSalesAiEnabled && !csConfig.aiPaused
+    }
+    if (shouldHandoff) {
+      await tx.supportTicket.update({
+        where: { id: ticket.id },
+        data: {
+          receptionStatus: 'waiting_human',
+          claimedByUserId: null,
+          claimedAt: null,
+          claimExpiresAt: null,
+          lastActivityAt: input.now,
+          version: { increment: 1 },
+        },
+      })
+      const ev = await appendEvent(
+        tx,
+        ticket.id,
+        'ai_handoff_attachment',
+        '买家发送了图片附件，会话已转交人工客服接待，请稍候。',
+        'public',
+        input.now,
+      )
+      return { enqueued: false, attachmentHandoffEventId: ev.id }
+    }
+    return { enqueued: false, attachmentHandoffEventId: null }
+  }
+
   if (
     isAiOutboundHardDisabled()
-    || input.hasAttachments
     || !isValidCsAiDisclosureVersion(input.aiDisclosureVersion)
     || input.now.getTime() < CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT.getTime()
   ) {
     if (input.isFollowUp) {
       await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_ai_ineligible', input.now)
     }
-    return false
+    return { enqueued: false, attachmentHandoffEventId: null }
   }
 
   const [runtime, merchant, sysCfg] = await Promise.all([
@@ -248,7 +293,7 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     if (input.isFollowUp) {
       await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_ai_ineligible', input.now)
     }
-    return false
+    return { enqueued: false, attachmentHandoffEventId: null }
   }
 
   // S4 fast pre-checks (unlocked reads):
@@ -300,7 +345,7 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
         input.now,
       )
     }
-    return false
+    return { enqueued: false, attachmentHandoffEventId: null }
   }
 
   const digest = ticket.orderId ? await computeOrderStateDigestInTx(tx, ticket.orderId) : null
@@ -324,7 +369,7 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     maxDebounceWaitSec: sysCfg.csAiMaxDebounceWaitSec,
     now: input.now,
   })
-  return true
+  return { enqueued: true, attachmentHandoffEventId: null }
 }
 
 export const CATEGORY_LABELS: Record<string, string> = {

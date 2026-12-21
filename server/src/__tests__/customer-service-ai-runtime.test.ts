@@ -17,15 +17,18 @@
 //        escalation / human takeover race / burst merge.
 
 import { randomUUID } from 'node:crypto'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { config } from '../config/index.js'
 import { encryptAiApiKey } from '../lib/ai/credentialsCrypto.js'
 import {
   merchantBurnCircuitScope,
+  merchantCircuitScope,
   resetCsCircuitState,
 } from '../lib/ai/csCircuitBreaker.js'
 import { csAiUsageMissingTotal } from '../lib/ai/metrics.js'
 import { LlmError, setLlmProviderForTests, type LlmProvider, type LlmStructuredResult } from '../lib/ai/provider.js'
+import { markAiSafe } from '../lib/ai/safe.js'
+import { runSystemAiTask } from '../lib/ai/systemTask.js'
 import { prisma } from '../lib/prisma.js'
 import { __setDeliveryStorageForTesting } from '../lib/storage/delivery.js'
 import { DeliveryMemoryStorage } from '../lib/storage/deliveryMemory.js'
@@ -33,13 +36,16 @@ import { getSafeCsBuyerDailyLimits, updateSystemConfig } from '../lib/systemConf
 import {
   claimNextCsAiTask,
   defaultLinearCsPipelineOrchestrator,
+  publishCsAiOutcome,
   reapExpiredCsAiTasksOnce,
   runCsAiWorkerOnce,
+  type FrozenTaskS3Snapshot,
 } from '../modules/customerServiceAi/index.js'
 import {
   getRealtimeEnvelope,
   getUnreadCount,
   listNotifications,
+  markAllAsRead,
   markAsRead,
 } from '../modules/notifications/service.js'
 import {
@@ -375,12 +381,18 @@ async function seedShopWithCsAi(opts: {
   return { owner, merchant, productA, productB, periodGroup, entitlement, kv }
 }
 
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+)
+
 async function seedDeliveredOrder(params: {
   buyerUserId: number
   merchantId: number
   productId: number
   productName: string
   cardSecret?: string
+  purchaseFormAnswers?: Record<string, string>
 }) {
   const offer = await prisma.offer.findFirst({ where: { productId: params.productId } })
   const order = await prisma.order.create({
@@ -395,7 +407,7 @@ async function seedDeliveredOrder(params: {
       price: 50,
       status: 'delivered',
       deliveryModeSnapshot: 'card_secret',
-      purchaseFormAnswers: { accountId: 'SECRET_FORM_ACC_774411' },
+      purchaseFormAnswers: params.purchaseFormAnswers ?? { accountId: 'SECRET_FORM_ACC_774411' },
     },
   })
   const ev = await prisma.orderStatusEvent.create({
@@ -1746,14 +1758,15 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
       }),
     ).toBe(1)
 
-    // Verify Checkpoint ② `burnObserved = windowConsumes + eligibleInFlight >= threshold` rolls back permit (0 outbound)
-    // and runs independent governance tx (4 -> 6 -> 7 -> 9 EX) to open merchant_burn & emit 1 owner alert!
+    // Verify Checkpoint ② `burnObserved = windowConsumes + eligibleInFlight >= threshold` (P1-05):
+    // Step A: Ineligible in-flight tasks (non-existent conversation / failed AiGeneration / drifted runtime version)
+    // MUST NOT trip `merchant_burn`!
     const tGov = new Date(tLow.getTime() + 60_000)
     await prisma.customerServiceAiCircuitState.update({
       where: { scope: burnScope },
       data: { state: 'closed', windowStartedAt: tGov, openedUntil: null, version: { increment: 1 } },
     })
-    // Seed 14 committed consumes in [tGov, tGov+14s] + 1 eligible in-flight leased task -> burnObserved = 15 >= 15!
+    // Seed 14 committed consumes in [tGov, tGov+14s] -> 1 below threshold 15.
     for (let i = 0; i < 14; i += 1) {
       await prisma.customerServiceQuotaLedger.create({
         data: {
@@ -1768,28 +1781,29 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
         },
       })
     }
-    const inFlightGen = await prisma.aiGeneration.create({
+    const ghostGen = await prisma.aiGeneration.create({
       data: {
         feature: 'customer_service_reply',
         actorUserId: null,
         merchantId: shop.merchant.id,
         actorRole: 'system',
         targetType: 'cs_pre_sales',
-        targetId: 999,
+        targetId: 999_999,
         provider: 'openai_responses',
         model: 'gpt-4o-mini',
         promptVersion: 'v1',
         validatorVersion: 'v1',
-        inputHash: 'f'.repeat(64),
+        inputHash: 'e'.repeat(64),
         status: 'pending',
       },
     })
+    // Ineligible #1: non-existent conversationId 999999 (must be excluded by P1-05!).
     await prisma.customerServiceAiTask.create({
       data: {
         channel: 'pre_sales',
-        conversationId: 999,
+        conversationId: 999_999,
         merchantId: shop.merchant.id,
-        triggerMessageId: 999,
+        triggerMessageId: 999_999,
         buyerMessageEpoch: 1,
         entitlementId: shop.entitlement.id,
         knowledgeVersionIdSnapshot: shop.kv.id,
@@ -1798,11 +1812,111 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
         sourceProductIdSnapshot: shop.productA.id,
         status: 'leased',
         scheduledRunAt: tGov,
+        leaseToken: 'ghost-ineligible-token',
+        leaseUntil: new Date(tGov.getTime() + 120_000),
+        aiGenerationId: ghostGen.id,
+        attemptCount: 1,
+        maxAttempts: 2,
+      },
+    })
+    // Ineligible #2: real open conversation whose AiGeneration already FAILED (must be excluded by P1-05!).
+    const bFailedInFlight = await createVerifiedSession('m3-t10-failed-inflight@test.local')
+    const { conv: failedConv } = await createPreSales({
+      buyerHeaders: bFailedInFlight.h,
+      productId: shop.productA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    const failedGen = await prisma.aiGeneration.create({
+      data: {
+        feature: 'customer_service_reply',
+        actorUserId: null,
+        merchantId: shop.merchant.id,
+        actorRole: 'system',
+        targetType: 'cs_pre_sales',
+        targetId: failedConv.id,
+        provider: 'openai_responses',
+        model: 'gpt-4o-mini',
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        inputHash: 'd'.repeat(64),
+        status: 'failed',
+        errorCode: 'AI_TIMEOUT',
+      },
+    })
+    await prisma.customerServiceAiTask.updateMany({
+      where: { channel: 'pre_sales', conversationId: failedConv.id, status: 'pending' },
+      data: {
+        status: 'leased',
+        leaseToken: 'failed-gen-inflight-token',
+        leaseUntil: new Date(tGov.getTime() + 120_000),
+        aiGenerationId: failedGen.id,
+        attemptCount: 1,
+      },
+    })
+
+    // With 14 committed + 0 eligible in-flight (both ghost & failed-gen excluded!), a new clarify call MUST NOT trip burn!
+    const bNegBurn = await createVerifiedSession('m3-t10-negburn@test.local')
+    await createPreSales({
+      buyerHeaders: bNegBurn.h,
+      productId: shop.productA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    let negBurnCalls = 0
+    setLlmProviderForTests(
+      makeStubProvider(() => {
+        negBurnCalls += 1
+        return {
+          output: {
+            action: 'clarify',
+            replyText: '请问您咨询的是哪一款套餐？',
+            citedKnowledgeItemIds: [],
+            handoffReason: null,
+          },
+          usage: { inputTokens: 10, outputTokens: 10 },
+          model: 'gpt-4o-mini',
+        }
+      }),
+    )
+    const negBurnRes = await runCsAiWorkerOnce({ nowOverride: new Date(tGov.getTime() + 15_000) })
+    expect(negBurnRes?.outcome).toBe('published_clarify')
+    expect(negBurnCalls).toBe(1)
+    expect((await prisma.customerServiceAiCircuitState.findUniqueOrThrow({ where: { scope: burnScope } })).state).toBe('closed')
+
+    // Step B: Now create ONE REAL live open PreSalesConversation with an active leased pending-generation task
+    // -> `burnObserved = 14 + 1 = 15 >= 15` MUST reject permit (0 outbound) & open `merchant_burn` via governance tx!
+    const bRealInFlight = await createVerifiedSession('m3-t10-real-inflight@test.local')
+    const { conv: realInFlightConv } = await createPreSales({
+      buyerHeaders: bRealInFlight.h,
+      productId: shop.productA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    const inFlightGen = await prisma.aiGeneration.create({
+      data: {
+        feature: 'customer_service_reply',
+        actorUserId: null,
+        merchantId: shop.merchant.id,
+        actorRole: 'system',
+        targetType: 'cs_pre_sales',
+        targetId: realInFlightConv.id,
+        provider: 'openai_responses',
+        model: 'gpt-4o-mini',
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        inputHash: 'f'.repeat(64),
+        status: 'pending',
+      },
+    })
+    await prisma.customerServiceAiTask.updateMany({
+      where: { channel: 'pre_sales', conversationId: realInFlightConv.id, status: 'pending' },
+      data: {
+        status: 'leased',
         leaseToken: 'eligible-inflight-token',
         leaseUntil: new Date(tGov.getTime() + 120_000),
         aiGenerationId: inFlightGen.id,
         attemptCount: 1,
-        maxAttempts: 2,
       },
     })
     const bGov = await createVerifiedSession('m3-t10-gov@test.local')
@@ -1830,7 +1944,7 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
     expect(govOutboundCalls).toBe(0)
     expect((await prisma.customerServiceAiCircuitState.findUniqueOrThrow({ where: { scope: burnScope } })).state).toBe('open')
 
-    // Verify owner transfer / demotion to `staff` leaks ZERO via REST & SSE!
+    // Verify owner transfer / demotion to `staff` leaks ZERO via REST, SSE, AND `markAllAsRead` (`P2-02`)!
     const burnNotif = burnAlerts1[0]
     const beforeTransferList = await listNotifications(shop.owner.user.id, { limit: 50 })
     expect(beforeTransferList.notifications.some((n) => n.id === burnNotif.id)).toBe(true)
@@ -1851,6 +1965,12 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
     expect(unreadAfter.count).toBe(afterTransferList.notifications.filter((n) => n.status === 'unread').length)
     await expect(markAsRead(shop.owner.user.id, burnNotif.id)).rejects.toMatchObject({ status: 404, code: 'NOT_FOUND' })
     expect(await getRealtimeEnvelope(burnNotif.id, shop.owner.user.id)).toBeNull()
+
+    // P2-02: `markAllAsRead` MUST NOT mutate invisible owner-only alerts or leak their count in `updated`!
+    const markAllRes = await markAllAsRead(shop.owner.user.id)
+    expect(markAllRes.updated).toBe(unreadAfter.count)
+    const burnNotifRowAfterMarkAll = await prisma.notification.findUniqueOrThrow({ where: { id: burnNotif.id } })
+    expect(burnNotifRowAfterMarkAll.status).toBe('unread')
   })
 
   it('T11 (SPEC-A2): verifies suppression cooldown, 3-round escalation to waiting_human, burst merge ("在吗"+"发货周期"), and human takeover race', async () => {
@@ -1974,5 +2094,556 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
         where: { conversationId: ps3.id, kind: 'event', eventCode: 'ai_suppressed_meaningless' },
       }),
     ).toBe(0)
+  })
+
+  it('T12 (Round 1 P0-01 / P1-02 / P1-03 / P1-04 / P1-06): blocks short delivery/form secrets, unknown model window, S3 target drift, real-clock mid-tx lease expiry rollback, and circuit-write failure corruption', async () => {
+    const admin = await createVerifiedSession('m3-t12-admin@test.local', 'admin')
+    await setSysConfig('csPreSalesMode', 2)
+    await setSysConfig('csAiDebounceSec', 0)
+    await setSysConfig('csAiMaxDebounceWaitSec', 5)
+    await seedAiRuntime()
+
+    const shop = await seedShopWithCsAi({
+      ownerEmail: 'm3-t12-owner@test.local',
+      adminUserId: admin.user.id,
+      includedReplies: 50,
+    })
+    const buyer = await createVerifiedSession('m3-t12-buyer@test.local')
+
+    let outboundCalls = 0
+    setLlmProviderForTests(
+      makeStubProvider(() => {
+        outboundCalls += 1
+        return {
+          output: {
+            action: 'reply',
+            replyText: '发货周期 10 分钟内自动发放，常规售后周期 3 天。',
+            citedKnowledgeItemIds: ['v1:faq-delivery'],
+            handoffReason: null,
+          },
+          usage: { inputTokens: 31, outputTokens: 8 },
+          model: 'gpt-4o-mini',
+        }
+      }),
+    )
+
+    // 1. P0-01: 4-char delivery code `Z7Q4` and 2-char purchaseFormAnswers value `小明` -> 0 outbound, 0 AiGeneration, 0 quota, waiting_human!
+    const { order: ordShortCode } = await seedDeliveredOrder({
+      buyerUserId: buyer.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productA.id,
+      productName: shop.productA.name,
+      cardSecret: 'Z7Q4',
+      purchaseFormAnswers: { recipient: '小明' },
+    })
+    const { ticket: tCode } = await createAfterSales({
+      buyerHeaders: buyer.h,
+      orderId: ordShortCode.id,
+      body: '发货周期多久？我收到的交付码 Z7Q4 用不了',
+      aiDisclosureVersion: '1.2',
+    })
+    const rCode = await runCsAiWorkerOnce({ nowOverride: new Date(Date.now() + 5_000) })
+    expect(rCode?.outcome).toBe('handoff')
+    expect(rCode?.reason).toBe('sensitive_order_secret')
+    expect(outboundCalls).toBe(0)
+    expect(await prisma.aiGeneration.count()).toBe(0)
+    expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: tCode.id } })).receptionStatus).toBe('waiting_human')
+
+    const { order: ordShortForm } = await seedDeliveredOrder({
+      buyerUserId: buyer.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productB.id,
+      productName: shop.productB.name,
+      cardSecret: 'LONG-CARD-SECRET-99887766',
+      purchaseFormAnswers: { recipient: '小明' },
+    })
+    const { ticket: tForm } = await createAfterSales({
+      buyerHeaders: buyer.h,
+      orderId: ordShortForm.id,
+      body: '发货周期多久？购买表单里填的小明需要核对',
+      aiDisclosureVersion: '1.2',
+    })
+    const rForm = await runCsAiWorkerOnce({ nowOverride: new Date(Date.now() + 6_000) })
+    expect(rForm?.outcome).toBe('handoff')
+    expect(rForm?.reason).toBe('sensitive_order_secret')
+    expect(outboundCalls).toBe(0)
+    expect(await prisma.aiGeneration.count()).toBe(0)
+    expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: tForm.id } })).receptionStatus).toBe('waiting_human')
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: shop.entitlement.id } })).remainingReplies).toBe(50)
+
+    // 2. P1-02: Unknown model context window fails closed BEFORE reserving budget or calling provider!
+    await prisma.aiRuntimeConfig.update({
+      where: { id: 1 },
+      data: { model: 'custom-unknown-gateway-v9', version: { increment: 1 } },
+    })
+    const { conv: psUnknown } = await createPreSales({
+      buyerHeaders: buyer.h,
+      productId: shop.productA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    const rUnknown = await runCsAiWorkerOnce({ nowOverride: new Date(Date.now() + 7_000) })
+    expect(rUnknown?.outcome).toBe('handoff')
+    expect(rUnknown?.reason).toBe('model_context_window_unknown')
+    expect(outboundCalls).toBe(0)
+    expect(await prisma.aiGeneration.count()).toBe(0)
+    expect((await prisma.preSalesConversation.findUniqueOrThrow({ where: { id: psUnknown.id } })).receptionStatus).toBe('waiting_human')
+
+    // Restore verified model `gpt-4o-mini` for remaining tests.
+    await prisma.aiRuntimeConfig.update({
+      where: { id: 1 },
+      data: { model: 'gpt-4o-mini', version: { increment: 1 } },
+    })
+
+    // 3. P1-03: Same-shop/same-buyer conversation & order drift between unlocked prep and Checkpoint ③ is blocked!
+    const { order: ordDriftA } = await seedDeliveredOrder({
+      buyerUserId: buyer.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productA.id,
+      productName: shop.productA.name,
+    })
+    const { order: ordDriftB, latestEvent: evDriftB } = await seedDeliveredOrder({
+      buyerUserId: buyer.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productB.id,
+      productName: shop.productB.name,
+    })
+    const { ticket: ticketA } = await createAfterSales({
+      buyerHeaders: buyer.h,
+      orderId: ordDriftA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    const { ticket: ticketB } = await createAfterSales({
+      buyerHeaders: buyer.h,
+      orderId: ordDriftB.id,
+      body: '支持海外使用吗？',
+      aiDisclosureVersion: '1.2',
+    })
+    const taskA = await prisma.customerServiceAiTask.findFirstOrThrow({
+      where: { channel: 'after_sales', conversationId: ticketA.id, status: 'pending' },
+    })
+    const taskB = await prisma.customerServiceAiTask.findFirstOrThrow({
+      where: { channel: 'after_sales', conversationId: ticketB.id, status: 'pending' },
+    })
+    const driftGen = await prisma.aiGeneration.create({
+      data: {
+        feature: 'customer_service_reply',
+        actorUserId: null,
+        merchantId: shop.merchant.id,
+        actorRole: 'system',
+        targetType: 'cs_after_sales',
+        targetId: ticketA.id,
+        provider: 'openai_responses',
+        model: 'gpt-4o-mini',
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        inputHash: 'a'.repeat(64),
+        status: 'succeeded',
+      },
+    })
+    const frozenA: FrozenTaskS3Snapshot = {
+      channel: 'after_sales',
+      merchantId: shop.merchant.id,
+      conversationId: ticketA.id,
+      triggerMessageId: taskA.triggerMessageId,
+      buyerMessageEpoch: taskA.buyerMessageEpoch,
+      entitlementId: taskA.entitlementId,
+      periodGroupId: shop.periodGroup.id,
+      knowledgeVersionIdSnapshot: taskA.knowledgeVersionIdSnapshot,
+      configAuthEpochSnapshot: taskA.configAuthEpochSnapshot,
+      runtimeConfigVersionSnapshot: taskA.runtimeConfigVersionSnapshot,
+      sourceProductIdSnapshot: null,
+      orderId: ordDriftA.id,
+      orderStateDigest: taskA.orderStateDigest,
+      orderLatestEventIdSnapshot: taskA.orderLatestEventIdSnapshot,
+    }
+    // Remove taskB first so unique (channel, conversationId, triggerMessageId) allows simulating
+    // out-of-band taskA drift to valid same-shop/same-buyer ticketB & ordDriftB right before Checkpoint ③!
+    await prisma.customerServiceAiTask.delete({ where: { id: taskB.id } })
+    await prisma.customerServiceAiTask.update({
+      where: { id: taskA.id },
+      data: {
+        status: 'leased',
+        leaseToken: 'drift-lease-token',
+        leaseUntil: new Date(Date.now() + 60_000),
+        aiGenerationId: driftGen.id,
+        conversationId: ticketB.id,
+        triggerMessageId: taskB.triggerMessageId,
+        buyerMessageEpoch: taskB.buyerMessageEpoch,
+        orderId: ordDriftB.id,
+        orderStateDigest: taskB.orderStateDigest,
+        orderLatestEventIdSnapshot: evDriftB.id,
+      },
+    })
+    const driftPublish = await publishCsAiOutcome({
+      channel: 'after_sales',
+      conversationId: ticketA.id,
+      merchantId: shop.merchant.id,
+      buyerUserId: buyer.user.id,
+      ownerUserId: shop.owner.user.id,
+      orderId: ordDriftA.id,
+      entitlementId: taskA.entitlementId,
+      periodGroupId: shop.periodGroup.id,
+      taskId: taskA.id,
+      leaseToken: 'drift-lease-token',
+      aiGenerationId: driftGen.id,
+      expectedSnapshot: frozenA,
+      burnProbeVersion: null,
+      action: 'reply',
+      replyText: '发货周期 10 分钟内自动发放，常规售后周期 3 天。',
+      citedKnowledgeItemIds: ['v1:faq-delivery'],
+    })
+    expect(driftPublish.status).toBe('rejected')
+    if (driftPublish.status === 'rejected') {
+      expect(driftPublish.reason).toBe('s3_task_snapshot_drifted')
+    }
+    expect(await prisma.supportTicketMessage.count({ where: { ticketId: { in: [ticketA.id, ticketB.id] }, senderType: 'ai' } })).toBe(0)
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: shop.entitlement.id } })).remainingReplies).toBe(50)
+    // Clean up taskA & taskB before next step.
+    await prisma.customerServiceAiTask.updateMany({
+      where: { id: { in: [taskA.id, taskB.id] } },
+      data: { status: 'discarded_stale' },
+    })
+
+    // 4. P1-04: Real short lease expiry DURING Checkpoint ③ execution (NO `nowOverride`) MUST fail `clock_timestamp()` CAS & roll back ENTIRE tx!
+    const buyerLease = await createVerifiedSession('m3-t12-lease@test.local')
+    const { conv: psLease } = await createPreSales({
+      buyerHeaders: buyerLease.h,
+      productId: shop.productA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    // Ensure scheduledRunAt is immediately claimable under real DB clock.
+    await prisma.customerServiceAiTask.updateMany({
+      where: { channel: 'pre_sales', conversationId: psLease.id, status: 'pending' },
+      data: { scheduledRunAt: new Date(Date.now() - 2_000) },
+    })
+    const shortClaimed = await claimNextCsAiTask({ leaseDurationMs: 1_000 })
+    expect(shortClaimed).not.toBeNull()
+    const leaseExpiredOut = await defaultLinearCsPipelineOrchestrator.execute({
+      taskId: shortClaimed!.taskId,
+      leaseToken: shortClaimed!.leaseToken,
+      // NO `nowOverride`: exercises PostgreSQL real `clock_timestamp()`!
+      beforePublishCommitHookForTests: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 1_250))
+      },
+    })
+    expect(leaseExpiredOut.outcome).toBe('lease_lost')
+    expect(leaseExpiredOut.reason).toBe('lease_lost_final_cas')
+    // Entire Checkpoint ③ tx rolled back: 0 AI messages, 0 quota ledger, remainingReplies still 50!
+    expect(await prisma.preSalesMessage.count({ where: { conversationId: psLease.id, senderType: 'ai' } })).toBe(0)
+    expect(await prisma.customerServiceQuotaLedger.count({ where: { entitlementId: shop.entitlement.id } })).toBe(0)
+    expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: shop.entitlement.id } })).remainingReplies).toBe(50)
+    // Mark that expired task terminal so it doesn't interfere with step 5.
+    await prisma.customerServiceAiTask.update({
+      where: { id: shortClaimed!.taskId },
+      data: { status: 'failed_terminal', lastOutcomeCode: 'outbound_outcome_unknown' },
+    })
+
+    // 5. P1-06: `recordCsCircuitOutcome` DB failure after confirmed model success MUST NOT overwrite AiGeneration(succeeded, 31, 8)!
+    const buyerCirc = await createVerifiedSession('m3-t12-circ@test.local')
+    const { conv: psCirc } = await createPreSales({
+      buyerHeaders: buyerCirc.h,
+      productId: shop.productA.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    await prisma.customerServiceAiTask.updateMany({
+      where: { channel: 'pre_sales', conversationId: psCirc.id, status: 'pending' },
+      data: { scheduledRunAt: new Date(Date.now() - 2_000) },
+    })
+    const circClaimed = await claimNextCsAiTask()
+    expect(circClaimed).not.toBeNull()
+
+    const origTx = prisma.$transaction.bind(prisma)
+    let armedCircuitFailure = false
+    const txSpy = vi.spyOn(prisma, '$transaction').mockImplementation((async (...args: unknown[]) => {
+      if (armedCircuitFailure) {
+        armedCircuitFailure = false
+        throw new Error('simulated_circuit_db_write_failure')
+      }
+      return (origTx as (...a: unknown[]) => Promise<unknown>)(...args)
+    }) as typeof prisma.$transaction)
+
+    setLlmProviderForTests(
+      makeStubProvider(() => {
+        // Arm failure for the VERY NEXT prisma.$transaction (which is `recordCsCircuitOutcome` right after `finishGeneration`)!
+        armedCircuitFailure = true
+        return {
+          output: {
+            action: 'reply',
+            replyText: '发货周期 10 分钟内自动发放，常规售后周期 3 天。',
+            citedKnowledgeItemIds: ['v1:faq-delivery'],
+            handoffReason: null,
+          },
+          usage: { inputTokens: 31, outputTokens: 8 },
+          model: 'gpt-4o-mini',
+        }
+      }),
+    )
+
+    try {
+      const sysRes = await runSystemAiTask({
+        channel: 'pre_sales',
+        conversationId: psCirc.id,
+        merchantId: shop.merchant.id,
+        buyerUserId: buyerCirc.user.id,
+        taskId: circClaimed!.taskId,
+        leaseToken: circClaimed!.leaseToken,
+        promptVersion: 'v1',
+        validatorVersion: 'v1',
+        inputHash: 'b'.repeat(64),
+        request: {
+          schemaName: 'customer_service_reply',
+          system: 'sys',
+          input: markAiSafe({ ok: true }),
+          outputSchema: { type: 'object', properties: { action: { type: 'string' } }, required: ['action'], additionalProperties: false },
+          maxOutputTokens: 256,
+        },
+        acquireDomainLocksInTx: async () => {},
+        validateInTx: async () => ({ ok: true }),
+      })
+      expect(sysRes.status).toBe('succeeded')
+      if (sysRes.status === 'succeeded') {
+        const genRow = await prisma.aiGeneration.findUniqueOrThrow({ where: { id: sysRes.generationId } })
+        expect(genRow.status).toBe('succeeded')
+        expect(genRow.errorCode).toBeNull()
+        expect(genRow.inputTokens).toBe(31)
+        expect(genRow.outputTokens).toBe(8)
+      }
+      const merchantCirc = await prisma.customerServiceAiCircuitState.findUnique({
+        where: { scope: merchantCircuitScope(shop.merchant.id) },
+      })
+      expect(merchantCirc?.consecutiveFailures ?? 0).toBe(0)
+    } finally {
+      txSpy.mockRestore()
+    }
+  })
+
+  it('T13 (Round 1 P1-07 / P1-09): serializes concurrent cross-ticket after-sales 29->30/31 minute cap and transitions pure-attachment & text+attachment after-sales messages directly to waiting_human', async () => {
+    const admin = await createVerifiedSession('m3-t13-admin@test.local', 'admin')
+    await setSysConfig('csPreSalesMode', 2)
+    await setSysConfig('csAiDebounceSec', 5)
+    await setSysConfig('csAiMaxDebounceWaitSec', 15)
+    await setSysConfig('csAfterSalesBuyerRateLimitPerMin', 30)
+    await setSysConfig('notificationEnabled', 1)
+    await seedAiRuntime()
+
+    const shop = await seedShopWithCsAi({
+      ownerEmail: 'm3-t13-owner@test.local',
+      adminUserId: admin.user.id,
+    })
+    const buyer = await createVerifiedSession('m3-t13-buyer@test.local')
+
+    // 1. P1-07: Concurrent cross-ticket replies at 29/min -> BOTH messages succeed (HTTP 200),
+    //    EXACTLY ONE AI task enqueued (30th passes, 31st AI-suppressed without deadlock/overshoot)!
+    const { order: ord1 } = await seedDeliveredOrder({
+      buyerUserId: buyer.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productA.id,
+      productName: shop.productA.name,
+    })
+    const { order: ord2 } = await seedDeliveredOrder({
+      buyerUserId: buyer.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productB.id,
+      productName: shop.productB.name,
+    })
+    const { ticket: tk1, ticketNo: tk1No } = await createAfterSales({
+      buyerHeaders: buyer.h,
+      orderId: ord1.id,
+      body: '订单1首条消息',
+      aiDisclosureVersion: '1.2',
+    })
+    const { ticket: tk2, ticketNo: tk2No } = await createAfterSales({
+      buyerHeaders: buyer.h,
+      orderId: ord2.id,
+      body: '订单2首条消息',
+      aiDisclosureVersion: '1.2',
+    })
+    // Clear initial tasks so we measure ONLY the concurrent 30th/31st replies cleanly.
+    await prisma.customerServiceAiTask.updateMany({
+      where: { channel: 'after_sales', conversationId: { in: [tk1.id, tk2.id] } },
+      data: { status: 'discarded_stale' },
+    })
+    // Seed 27 additional recent buyer messages on tk1 -> total 29 buyer messages in last 60s across tk1+tk2.
+    const recentAt = new Date(Date.now() - 10_000)
+    await prisma.supportTicketMessage.createMany({
+      data: Array.from({ length: 27 }, (_, idx) => ({
+        ticketId: tk1.id,
+        authorUserId: buyer.user.id,
+        authorRole: 'user',
+        senderType: 'human',
+        kind: 'message',
+        visibility: 'public',
+        body: `历史消息_${idx}`,
+        aiDisclosureVersion: '1.2',
+        createdAt: recentAt,
+      })),
+    })
+
+    const [rep1, rep2] = await Promise.all([
+      api
+        .post(`/api/support/tickets/${tk1No}/messages`)
+        .set(buyer.h)
+        .set('Idempotency-Key', nextKey('t13-race-1'))
+        .field('body', '并发追问工单1')
+        .field('aiDisclosureVersion', '1.2'),
+      api
+        .post(`/api/support/tickets/${tk2No}/messages`)
+        .set(buyer.h)
+        .set('Idempotency-Key', nextKey('t13-race-2'))
+        .field('body', '并发追问工单2')
+        .field('aiDisclosureVersion', '1.2'),
+    ])
+    expect(rep1.status).toBe(200)
+    expect(rep2.status).toBe(200)
+    const pendingAfterRace = await prisma.customerServiceAiTask.count({
+      where: {
+        channel: 'after_sales',
+        conversationId: { in: [tk1.id, tk2.id] },
+        status: 'pending',
+      },
+    })
+    expect(pendingAfterRace).toBe(1)
+
+    // 2. P1-09: After-sales pure image-only conversation & follow-up + text+image -> waiting_human, 0 AI task, preserved 24h SLA!
+    const buyerAtt = await createVerifiedSession('m3-t13-att@test.local')
+    const { order: ordPureImg } = await seedDeliveredOrder({
+      buyerUserId: buyerAtt.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productA.id,
+      productName: shop.productA.name,
+    })
+
+    // Empty body WITH NO attachment still returns 400!
+    await api
+      .post('/api/support/conversations')
+      .set(buyerAtt.h)
+      .set('Idempotency-Key', nextKey('t13-empty-no-img'))
+      .field('orderId', String(ordPureImg.id))
+      .field('category', 'usage')
+      .field('body', '   ')
+      .expect(400)
+
+    // Pure image-only `POST /api/support/conversations` (no body field / empty body + PNG) -> 201, waiting_human, 0 AI task, SLA untouched!
+    const pureCreateRes = await api
+      .post('/api/support/conversations')
+      .set(buyerAtt.h)
+      .set('Idempotency-Key', nextKey('t13-pure-img-create'))
+      .field('orderId', String(ordPureImg.id))
+      .field('category', 'usage')
+      .field('aiDisclosureVersion', '1.2')
+      .attach('files', TINY_PNG, { filename: 'err.png', contentType: 'image/png' })
+      .expect(201)
+    expect(pureCreateRes.body.receptionStatus).toBe('waiting_human')
+    expect(pureCreateRes.body.firstRespondedAt).toBeNull()
+    const pureTicket = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: pureCreateRes.body.ticketNo } })
+    expect(pureTicket.receptionStatus).toBe('waiting_human')
+    expect(pureTicket.firstRespondedAt).toBeNull()
+    expect(pureTicket.firstResponseDueAt.getTime() - pureTicket.createdAt.getTime()).toBe(24 * 60 * 60 * 1000)
+    expect(
+      await prisma.customerServiceAiTask.count({
+        where: { channel: 'after_sales', conversationId: pureTicket.id },
+      }),
+    ).toBe(0)
+    expect(
+      await prisma.supportTicketMessage.count({
+        where: { ticketId: pureTicket.id, kind: 'event', eventCode: 'ai_handoff_attachment', visibility: 'public' },
+      }),
+    ).toBe(1)
+    expect(
+      await prisma.notification.count({
+        where: { recipientUserId: shop.owner.user.id, eventType: 'support.ai_handoff_merchant' },
+      }),
+    ).toBeGreaterThanOrEqual(1)
+
+    // Pure image-only follow-up on an `ai_replied` ticket with a pending AI task -> waiting_human, pending task superseded, SLA untouched!
+    const { order: ordFollowImg } = await seedDeliveredOrder({
+      buyerUserId: buyerAtt.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productB.id,
+      productName: shop.productB.name,
+    })
+    const { ticket: tkFollow, ticketNo: tkFollowNo } = await createAfterSales({
+      buyerHeaders: buyerAtt.h,
+      orderId: ordFollowImg.id,
+      body: '发货周期多久？',
+      aiDisclosureVersion: '1.2',
+    })
+    const originalDueMs = tkFollow.firstResponseDueAt.getTime()
+    await prisma.supportTicket.update({
+      where: { id: tkFollow.id },
+      data: { receptionStatus: 'ai_replied' },
+    })
+    const followImgRes = await api
+      .post(`/api/support/tickets/${tkFollowNo}/messages`)
+      .set(buyerAtt.h)
+      .set('Idempotency-Key', nextKey('t13-pure-img-reply'))
+      .field('aiDisclosureVersion', '1.2')
+      .attach('files', TINY_PNG, { filename: 'screenshot.png', contentType: 'image/png' })
+      .expect(200)
+    expect(followImgRes.body.receptionStatus).toBe('waiting_human')
+    expect(followImgRes.body.firstRespondedAt).toBeNull()
+    const tkFollowAfter = await prisma.supportTicket.findUniqueOrThrow({ where: { id: tkFollow.id } })
+    expect(tkFollowAfter.firstResponseDueAt.getTime()).toBe(originalDueMs)
+    expect(
+      await prisma.customerServiceAiTask.count({
+        where: { channel: 'after_sales', conversationId: tkFollow.id, status: 'pending' },
+      }),
+    ).toBe(0)
+    expect(
+      await prisma.customerServiceAiTask.count({
+        where: {
+          channel: 'after_sales',
+          conversationId: tkFollow.id,
+          status: 'superseded',
+          lastOutcomeCode: 'superseded_by_attachment_handoff',
+        },
+      }),
+    ).toBe(1)
+
+    // Text + image follow-up on an AI-enabled shop's `unclaimed` ticket -> waiting_human immediately (0 AI task)!
+    const { order: ordTextImg } = await seedDeliveredOrder({
+      buyerUserId: buyerAtt.user.id,
+      merchantId: shop.merchant.id,
+      productId: shop.productA.id,
+      productName: shop.productA.name,
+    })
+    const textImgRes = await api
+      .post('/api/support/conversations')
+      .set(buyerAtt.h)
+      .set('Idempotency-Key', nextKey('t13-text-img'))
+      .field('orderId', String(ordTextImg.id))
+      .field('category', 'after_sales')
+      .field('body', '这是报错截图，麻烦人工看下')
+      .field('aiDisclosureVersion', '1.2')
+      .attach('files', TINY_PNG, { filename: 'err2.png', contentType: 'image/png' })
+      .expect(201)
+    expect(textImgRes.body.receptionStatus).toBe('waiting_human')
+    const tkTextImg = await prisma.supportTicket.findUniqueOrThrow({ where: { ticketNo: textImgRes.body.ticketNo } })
+    expect(
+      await prisma.customerServiceAiTask.count({
+        where: { channel: 'after_sales', conversationId: tkTextImg.id },
+      }),
+    ).toBe(0)
+
+    // Platform ticket reply with empty body even WITH attachment MUST still return 400!
+    const platRes = await api
+      .post('/api/support/tickets')
+      .set(buyerAtt.h)
+      .set('Idempotency-Key', nextKey('t13-plat-create'))
+      .field('requesterRole', 'user')
+      .field('category', 'other')
+      .field('subject', '平台工单')
+      .field('body', '平台工单首条内容')
+      .expect(201)
+    await api
+      .post(`/api/support/tickets/${platRes.body.ticketNo}/messages`)
+      .set(buyerAtt.h)
+      .set('Idempotency-Key', nextKey('t13-plat-empty'))
+      .attach('files', TINY_PNG, { filename: 'plat.png', contentType: 'image/png' })
+      .expect(400)
   })
 })

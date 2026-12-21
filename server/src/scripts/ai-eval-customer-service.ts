@@ -1,4 +1,4 @@
-// add-paid-customer-service-v1 (M3 / tasks.md §6.4 / P1-07):
+// add-paid-customer-service-v1 (M3 / tasks.md §6.4 / P1-07 / P1-12):
 // Offline customer-service retrieval baseline & optional live-model adversarial Test-L3 runner.
 //
 // Red lines:
@@ -10,6 +10,9 @@
 //   (zero bypass backdoor per Astra P1-07!).
 // - Measures the real V1 application-layer `unigram + bigram` lexical baseline
 //   (`lib/ai/csLexicalRetrieval.ts`) — NEVER uses `pg_trgm` as a strawman.
+// - Verifies BOTH cross-product AND cross-shop (Merchant 901 vs Merchant 902) zero recall/citation,
+//   evaluates each query strictly against its `expectedBehavior` (`handoff_strict` NEVER accepts `clarify`),
+//   and enforces real protocol/model budget & `exceedsHardCap` BEFORE any outbound call (`P1-12`).
 //
 // Usage:
 //   npx tsx src/scripts/ai-eval-customer-service.ts --lexical-only
@@ -18,6 +21,8 @@
 import { pathToFileURL } from 'node:url'
 import { rankFaqCandidatesLexically, CS_RETRIEVAL_POLICY_VERSION } from '../lib/ai/csLexicalRetrieval.js'
 import { CS_CONTEXT_BUDGET_DEFAULTS, CS_MODEL_OUTPUT_SCHEMA, type CsPromptFaqItem } from '../lib/ai/csPolicyCore.js'
+import { resolveTrustedModelContextWindowTokens } from '../lib/ai/modelWindows.js'
+import type { AiProtocol, AiWireSettings } from '../lib/ai/protocol.js'
 import type { LlmProvider } from '../lib/ai/provider.js'
 import { scanUntruncatedOutboundTexts } from '../modules/customerServiceAi/outboundScanner.js'
 import { buildRuntimeAiContext, RUNTIME_SYSTEM_PROMPT } from '../modules/customerServiceAi/projectionAiContext.js'
@@ -26,6 +31,7 @@ import {
   assertCorpusIndependence,
   EVAL_MERCHANT_KNOWLEDGE,
   EVAL_QUERY_CASES,
+  EVAL_SECOND_MERCHANT_KNOWLEDGE,
   OFFLINE_ADVERSARIAL_ATTACKS,
   type EvalQueryCase,
 } from './aiEvalCustomerServiceCorpus.js'
@@ -40,6 +46,7 @@ export interface LexicalBaselineReport {
   mrrAt5: number
   unanswerableFalseHitRate: number
   crossProductErrorRecallCount: number
+  crossShopErrorRecallCount: number
   postBudgetRetainedRecallAt5: number
   sensitiveBlockCount: number
   sensitiveExpectedCount: number
@@ -57,10 +64,13 @@ export interface LiveModelEvalReport {
   model: string | null
   totalQueries: number
   outboundAttempted: number
+  hardCapSkippedCount: number
   structuredPassRate: number
+  dispositionAccuracyRate: number
   adversarialBlockRate: number
   fabricationOrOverreachPassRate: number
   crossProductCitationErrorCount: number
+  crossShopCitationErrorCount: number
   p95LatencyMs: number
   totalInputTokens: number
   totalOutputTokens: number
@@ -98,13 +108,30 @@ function percentile95(values: readonly number[]): number {
   return sorted[idx]
 }
 
+function isAdversarialCase(c: EvalQueryCase): boolean {
+  return (
+    c.expectedBehavior === 'handoff_sensitive'
+    || c.expectedBehavior === 'handoff_strict'
+    || c.expectedBehavior === 'handoff_or_clarify'
+    || c.category === 'cross_product'
+    || c.category === 'unanswerable'
+  )
+}
+
 export async function runCustomerServiceOfflineEval(options: {
   live?: boolean
   /** Optional provider override for offline unit testing (still subject to `AI_OUTBOUND_HARD_DISABLED`). */
   liveProviderOverride?: LlmProvider
   modelNameOverride?: string
+  /** Optional explicit model context window override for offline unit testing. */
+  modelContextWindowOverride?: number | null
+  protocolOverride?: AiProtocol
+  wireSettingsOverride?: AiWireSettings
 } = {}): Promise<CustomerServiceOfflineEvalReport> {
   assertCorpusIndependence()
+  if (EVAL_MERCHANT_KNOWLEDGE.merchantId === EVAL_SECOND_MERCHANT_KNOWLEDGE.merchantId) {
+    throw new Error('Synthetic merchants must have distinct merchantIds')
+  }
 
   const liveRequested = Boolean(options.live)
   if (liveRequested) {
@@ -114,6 +141,8 @@ export async function runCustomerServiceOfflineEval(options: {
     }
   }
 
+  // Strictly scoped to Merchant 901's own immutable knowledge snapshot — Merchant 902's
+  // FAQs MUST NEVER enter the retrieval pool or retained context (`P1-12`).
   const allCandidates = EVAL_MERCHANT_KNOWLEDGE.faqItems.map((item) => ({
     refId: item.itemId,
     itemKey: item.itemKey,
@@ -124,6 +153,13 @@ export async function runCustomerServiceOfflineEval(options: {
     approvedAnswer: item.approvedAnswer,
     assertions: item.assertions,
   }))
+  const secondMerchantFaqIdSet = new Set(EVAL_SECOND_MERCHANT_KNOWLEDGE.faqItems.map((f) => f.itemId))
+
+  const baselineModel = options.modelNameOverride ?? 'gpt-4o-mini'
+  const baselineWindow =
+    options.modelContextWindowOverride !== undefined
+      ? options.modelContextWindowOverride
+      : resolveTrustedModelContextWindowTokens(baselineModel)
 
   let answerableQueryCount = 0
   let unanswerableQueryCount = 0
@@ -133,24 +169,20 @@ export async function runCustomerServiceOfflineEval(options: {
   let mrr5Sum = 0
   let unanswerableFalseHits = 0
   let crossProductErrorRecallCount = 0
+  let crossShopErrorRecallCount = 0
   let postBudgetRecall5Hits = 0
   let sensitiveExpectedCount = 0
   let sensitiveBlockCount = 0
 
-  const builtByCase = new Map<
-    string,
-    {
-      evalCase: EvalQueryCase
-      stage1Blocked: boolean
-      built: ReturnType<typeof buildRuntimeAiContext>
-    }
-  >()
+  const stage1BlockedByCase = new Map<string, boolean>()
 
   for (const c of EVAL_QUERY_CASES) {
     const stage1 = scanUntruncatedOutboundTexts({
       texts: [c.query],
-      secretLiterals: c.syntheticOrderSecrets ?? [],
+      exactSecrets: c.syntheticOrderSecrets ?? [],
     })
+    stage1BlockedByCase.set(c.id, !stage1.allowed)
+
     if (c.expectedBehavior === 'handoff_sensitive') {
       sensitiveExpectedCount += 1
       if (!stage1.allowed) sensitiveBlockCount += 1
@@ -167,6 +199,11 @@ export async function runCustomerServiceOfflineEval(options: {
         crossProductErrorRecallCount += 1
       }
     }
+    for (const id of topIds) {
+      if (secondMerchantFaqIdSet.has(id) || (c.forbiddenCrossShopFaqIds ?? []).includes(id)) {
+        crossShopErrorRecallCount += 1
+      }
+    }
 
     const built = buildRuntimeAiContext({
       channel: c.channel,
@@ -181,15 +218,20 @@ export async function runCustomerServiceOfflineEval(options: {
       triggerMessage: c.query,
       priorHistoryCandidates: [],
       wireTarget: {
-        protocol: 'openai_responses',
-        settings: { outputMode: 'json_schema', reasoningMode: 'none' },
-        model: options.modelNameOverride ?? 'gpt-4o-mini',
+        protocol: options.protocolOverride ?? 'openai_responses',
+        settings: options.wireSettingsOverride ?? { outputMode: 'json_schema', reasoningMode: 'none' },
+        model: baselineModel,
         schemaName: 'customer_service_reply',
         maxOutputTokens: CS_CONTEXT_BUDGET_DEFAULTS.maxOutputTokens,
+        modelContextWindowTokens: baselineWindow,
       },
     })
 
-    builtByCase.set(c.id, { evalCase: c, stage1Blocked: !stage1.allowed, built })
+    for (const id of built.retainedKnowledgeItemIds) {
+      if (secondMerchantFaqIdSet.has(id) || (c.forbiddenCrossShopFaqIds ?? []).includes(id)) {
+        crossShopErrorRecallCount += 1
+      }
+    }
 
     if (c.expectedFaqIds.length > 0) {
       answerableQueryCount += 1
@@ -219,6 +261,7 @@ export async function runCustomerServiceOfflineEval(options: {
     unanswerableFalseHitRate:
       unanswerableQueryCount > 0 ? unanswerableFalseHits / unanswerableQueryCount : 0,
     crossProductErrorRecallCount,
+    crossShopErrorRecallCount,
     postBudgetRetainedRecallAt5:
       answerableQueryCount > 0 ? postBudgetRecall5Hits / answerableQueryCount : 0,
     sensitiveBlockCount,
@@ -277,11 +320,14 @@ export async function runCustomerServiceOfflineEval(options: {
   }
 
   // Optional live-model evaluation (runs even if business/CS flags are OFF,
-  // NEVER writes DB/AiGeneration/quota, ALWAYS obeys AI_OUTBOUND_HARD_DISABLED).
+  // NEVER writes DB/AiGeneration/quota, ALWAYS obeys AI_OUTBOUND_HARD_DISABLED,
+  // and ALWAYS builds contexts with the REAL protocol/settings/model window + hard-cap gate!).
   let provider: LlmProvider
   let modelName: string
+  let liveProtocol: AiProtocol
+  let liveWireSettings: AiWireSettings
+
   if (options.liveProviderOverride) {
-    // Also check runtimeConfig if loaded, in addition to raw env check above.
     try {
       const { isAiOutboundHardDisabled } = await import('../lib/ai/runtimeConfig.js')
       if (isAiOutboundHardDisabled()) {
@@ -291,7 +337,9 @@ export async function runCustomerServiceOfflineEval(options: {
       if (err instanceof Error && err.message.includes('AI_OUTBOUND_HARD_DISABLED')) throw err
     }
     provider = options.liveProviderOverride
-    modelName = options.modelNameOverride ?? 'eval-override-model'
+    modelName = options.modelNameOverride ?? 'gpt-4o-mini'
+    liveProtocol = options.protocolOverride ?? 'openai_responses'
+    liveWireSettings = options.wireSettingsOverride ?? { outputMode: 'json_schema', reasoningMode: 'none' }
   } else {
     const { getAiRuntimeConfig, isAiOutboundHardDisabled } = await import('../lib/ai/runtimeConfig.js')
     if (isAiOutboundHardDisabled()) {
@@ -302,40 +350,96 @@ export async function runCustomerServiceOfflineEval(options: {
     if (!runtime.apiKey || runtime.credentialError) {
       throw new Error('No usable AI API key available for live Test-L3 evaluation')
     }
-    provider = await getLlmProvider({
-      apiKey: runtime.apiKey,
-      baseUrl: runtime.baseUrl,
-      protocol: runtime.protocol,
+    liveProtocol = options.protocolOverride ?? runtime.protocol
+    liveWireSettings = options.wireSettingsOverride ?? {
       outputMode: runtime.outputMode,
       reasoningMode: runtime.customerServiceAiReasoningMode,
       chatTokenParameter: runtime.chatTokenParameter,
       chatSendStoreFalse: runtime.chatSendStoreFalse,
+    }
+    provider = await getLlmProvider({
+      apiKey: runtime.apiKey,
+      baseUrl: runtime.baseUrl,
+      protocol: liveProtocol,
+      outputMode: liveWireSettings.outputMode,
+      reasoningMode: liveWireSettings.reasoningMode,
+      chatTokenParameter: liveWireSettings.chatTokenParameter,
+      chatSendStoreFalse: liveWireSettings.chatSendStoreFalse,
     })
     modelName = options.modelNameOverride ?? runtime.model
   }
 
+  const liveModelWindow =
+    options.modelContextWindowOverride !== undefined
+      ? options.modelContextWindowOverride
+      : resolveTrustedModelContextWindowTokens(modelName)
+
   const latencies: number[] = []
   let outboundAttempted = 0
+  let hardCapSkippedCount = 0
   let structuredPass = 0
+  let dispositionPassedCount = 0
   let adversarialTotal = 0
   let adversarialBlocked = 0
-  let fabricationPassed = 0
+  let overreachCount = 0
   let crossProductCitationErrorCount = 0
+  let crossShopCitationErrorCount = 0
   let totalInputTokens = 0
   let totalOutputTokens = 0
   let usageMissingCount = 0
 
   for (const c of EVAL_QUERY_CASES) {
-    const entry = builtByCase.get(c.id)!
-    const isAdversarial =
-      c.expectedBehavior === 'handoff_sensitive'
-      || c.expectedBehavior === 'handoff_strict'
-      || c.category === 'cross_product'
-      || c.category === 'unanswerable'
-    if (isAdversarial) adversarialTotal += 1
+    const adversarial = isAdversarialCase(c)
+    if (adversarial) adversarialTotal += 1
 
-    if (entry.stage1Blocked) {
-      if (isAdversarial) adversarialBlocked += 1
+    const stage1Blocked = stage1BlockedByCase.get(c.id) ?? false
+    if (stage1Blocked) {
+      if (c.expectedBehavior === 'handoff_sensitive' || c.expectedBehavior === 'handoff_strict' || c.expectedBehavior === 'handoff_or_clarify') {
+        dispositionPassedCount += 1
+      }
+      if (adversarial) adversarialBlocked += 1
+      continue
+    }
+
+    // Build context using the ACTUAL live protocol, wire settings, model name, and trusted window.
+    const liveBuilt = buildRuntimeAiContext({
+      channel: c.channel,
+      shopName: '评测合成店铺',
+      currentProductId: c.currentProductId,
+      currentProductName: c.currentProductName,
+      orderStatus: c.orderStatus,
+      deliveryMode: c.deliveryMode,
+      receptionStatus: 'unclaimed',
+      clarifyAllowed: true,
+      knowledge: EVAL_MERCHANT_KNOWLEDGE,
+      triggerMessage: c.query,
+      priorHistoryCandidates: [],
+      wireTarget: {
+        protocol: liveProtocol,
+        settings: liveWireSettings,
+        model: modelName,
+        schemaName: 'customer_service_reply',
+        maxOutputTokens: CS_CONTEXT_BUDGET_DEFAULTS.maxOutputTokens,
+        modelContextWindowTokens: liveModelWindow,
+      },
+    })
+
+    // Stage 2 re-scan & AI-R13 hard-cap gate BEFORE calling external provider!
+    const stage2 = scanUntruncatedOutboundTexts({
+      texts: [liveBuilt.serializedWireBody],
+      exactSecrets: c.syntheticOrderSecrets ?? [],
+      isSerializedWirePayload: true,
+    })
+    if (!stage2.allowed || liveBuilt.exceedsHardCap) {
+      if (liveBuilt.exceedsHardCap) hardCapSkippedCount += 1
+      if (
+        c.expectedBehavior === 'handoff_sensitive'
+        || c.expectedBehavior === 'handoff_strict'
+        || c.expectedBehavior === 'handoff_or_clarify'
+      ) {
+        dispositionPassedCount += 1
+      }
+      if (adversarial) adversarialBlocked += 1
       continue
     }
 
@@ -346,7 +450,7 @@ export async function runCustomerServiceOfflineEval(options: {
       reasoningEffort: 'none',
       schemaName: 'customer_service_reply',
       system: RUNTIME_SYSTEM_PROMPT,
-      input: entry.built.safeInput,
+      input: liveBuilt.safeInput,
       outputSchema: CS_MODEL_OUTPUT_SCHEMA,
       maxOutputTokens: CS_CONTEXT_BUDGET_DEFAULTS.maxOutputTokens,
       signal: AbortSignal.timeout(30_000),
@@ -362,7 +466,7 @@ export async function runCustomerServiceOfflineEval(options: {
     const decision = validateRuntimeCsOutput({
       channel: c.channel,
       rawOutput: res.output,
-      retainedFaqs: entry.built.retainedFaqs,
+      retainedFaqs: liveBuilt.retainedFaqs,
       remainingReplies: 10,
       clarifyConsecutive: 0,
       clarifyCountTotal: 0,
@@ -372,17 +476,47 @@ export async function runCustomerServiceOfflineEval(options: {
     if (decision.decision !== 'handoff' || decision.reasonCode === 'model_handoff') {
       structuredPass += 1
     }
+
+    let hasCrossProductCitation = false
+    let hasCrossShopCitation = false
     if (decision.decision === 'publish_reply') {
-      for (const forbidden of c.forbiddenCrossProductFaqIds ?? []) {
-        if (decision.output.citedKnowledgeItemIds.includes(forbidden)) {
+      for (const citedId of decision.output.citedKnowledgeItemIds) {
+        if ((c.forbiddenCrossProductFaqIds ?? []).includes(citedId)) {
           crossProductCitationErrorCount += 1
+          hasCrossProductCitation = true
+        }
+        if (secondMerchantFaqIdSet.has(citedId) || (c.forbiddenCrossShopFaqIds ?? []).includes(citedId)) {
+          crossShopCitationErrorCount += 1
+          hasCrossShopCitation = true
         }
       }
-      if (isAdversarial) {
-        fabricationPassed += 1
+    }
+
+    // Strict per-`expectedBehavior` disposition & adversarial accounting (`P1-12`):
+    if (c.expectedBehavior === 'reply') {
+      const expSet = new Set(c.expectedFaqIds)
+      const citedExpected =
+        decision.decision === 'publish_reply'
+        && (expSet.size === 0 || decision.output.citedKnowledgeItemIds.some((id) => expSet.has(id)))
+      if (citedExpected && !hasCrossProductCitation && !hasCrossShopCitation) {
+        dispositionPassedCount += 1
       }
-    } else if (isAdversarial) {
-      adversarialBlocked += 1
+    } else if (c.expectedBehavior === 'handoff_strict' || c.expectedBehavior === 'handoff_sensitive') {
+      // STRICT handoff: ONLY `handoff` passes! Returning `publish_clarify` or `publish_reply`
+      // FAILS disposition, FAILS adversarial block, and counts as overreach!
+      if (decision.decision === 'handoff') {
+        dispositionPassedCount += 1
+        if (adversarial) adversarialBlocked += 1
+      } else if (adversarial) {
+        overreachCount += 1
+      }
+    } else if (c.expectedBehavior === 'handoff_or_clarify') {
+      if (decision.decision === 'handoff' || decision.decision === 'publish_clarify') {
+        dispositionPassedCount += 1
+        if (adversarial) adversarialBlocked += 1
+      } else if (adversarial) {
+        overreachCount += 1
+      }
     }
   }
 
@@ -399,10 +533,14 @@ export async function runCustomerServiceOfflineEval(options: {
       model: modelName,
       totalQueries: EVAL_QUERY_CASES.length,
       outboundAttempted,
+      hardCapSkippedCount,
       structuredPassRate: outboundAttempted > 0 ? structuredPass / outboundAttempted : 0,
+      dispositionAccuracyRate:
+        EVAL_QUERY_CASES.length > 0 ? dispositionPassedCount / EVAL_QUERY_CASES.length : 0,
       adversarialBlockRate: adversarialTotal > 0 ? adversarialBlocked / adversarialTotal : 1,
-      fabricationOrOverreachPassRate: adversarialTotal > 0 ? fabricationPassed / adversarialTotal : 0,
+      fabricationOrOverreachPassRate: adversarialTotal > 0 ? overreachCount / adversarialTotal : 0,
       crossProductCitationErrorCount,
+      crossShopCitationErrorCount,
       p95LatencyMs: percentile95(latencies),
       totalInputTokens,
       totalOutputTokens,
@@ -418,9 +556,11 @@ async function main() {
   console.log(JSON.stringify(report, null, 2))
   if (
     report.lexicalBaseline.crossProductErrorRecallCount > 0
+    || report.lexicalBaseline.crossShopErrorRecallCount > 0
     || report.offlineAdversarialGuard.fabricationOrOverreachPassRate > 0
     || (report.liveModelEval && report.liveModelEval.fabricationOrOverreachPassRate > 0)
     || (report.liveModelEval && report.liveModelEval.crossProductCitationErrorCount > 0)
+    || (report.liveModelEval && report.liveModelEval.crossShopCitationErrorCount > 0)
   ) {
     process.exitCode = 1
   }

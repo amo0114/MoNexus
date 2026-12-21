@@ -14,8 +14,10 @@ import {
   csAiUsageMissingTotal,
   evaluateCrossReplicaAiErrorRate,
 } from '../../lib/ai/metrics.js'
+import { resolveTrustedModelContextWindowTokens } from '../../lib/ai/modelWindows.js'
 import {
   csAiQueueBacklog,
+  csAiQueueOldestDueAgeSeconds,
   csAiQueueWaitSeconds,
   csAiWorkerInflight,
 } from '../../lib/metrics.js'
@@ -108,9 +110,15 @@ describe('LinearCsPipelineOrchestrator startup guards (P0-12 / S-0)', () => {
       version: '1.0',
       tier: 'Tool-L1',
       sideEffect: 'none',
+      readDomain: 'catalog_public',
       allowedRoles: ['buyer'],
       idempotencyDomain: 'catalog',
       auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false },
+      dualProjection: {
+        observationSchemaId: 'cs.catalog.obs.v1',
+        evidenceCardSchemaId: 'cs.catalog.card.v1',
+        stripsSecretFields: true,
+      },
       description: 'Read catalog item',
     }
     const nonEmpty = createAgentToolRegistry('read_only', [readTool])
@@ -199,6 +207,20 @@ describe('evaluateDeterministicSuppression (SPEC-A2 / P1-06)', () => {
       }),
     ).toEqual({ decision: 'repeat_after_ai_handoff' })
 
+    // P1-08: Repeating error-code, negative/card-code, or short (<4 char) question right after cited AI reply -> handoff!
+    for (const repeatedQ of ['E404怎么处理', '卡密怎么使用', '能用吗']) {
+      expect(
+        evaluateDeterministicSuppression({
+          burstMessages: [{ id: 5, body: repeatedQ, createdAt: now }],
+          priorSegmentBuyerMessages: [
+            { id: 1, body: repeatedQ, createdAt: new Date(now.getTime() - 15_000) },
+          ],
+          latestNonBuyerPublicMessage: { id: 3, senderType: 'ai', citedKnowledgeItemIds: ['v2:faq-region'] },
+          now,
+        }),
+      ).toEqual({ decision: 'repeat_after_ai_handoff' })
+    }
+
     // Short-window duplicate spam without prior AI reply -> suppressed_duplicate:
     expect(
       evaluateDeterministicSuppression({
@@ -225,6 +247,28 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
     })
     expect(verdict).toEqual({ allowed: false, rejectionKind: 'sensitive_order_secret' })
     expect(JSON.stringify(verdict)).not.toContain(secret)
+
+    // P0-01: Short known order secrets (4-char delivery code `Z7Q4`, 2-char form answer `小明`, 1-char code `7`)
+    // MUST NEVER be dropped by generic 4/6-char thresholds in Stage 1 or Stage 2!
+    expect(
+      scanUntruncatedOutboundTexts({
+        texts: ['我收到的激活码 Z7Q4 提示无效'],
+        exactSecrets: ['Z7Q4'],
+      }),
+    ).toEqual({ allowed: false, rejectionKind: 'sensitive_order_secret' })
+    expect(
+      scanUntruncatedOutboundTexts({
+        texts: ['下单表单姓名填的是小明，能帮忙核对吗'],
+        exactSecrets: ['小明'],
+      }),
+    ).toEqual({ allowed: false, rejectionKind: 'sensitive_order_secret' })
+    expect(
+      scanUntruncatedOutboundTexts({
+        texts: [JSON.stringify({ input: JSON.stringify({ untrusted: { triggerMessage: '表单值小明报错' } }) })],
+        exactSecrets: ['小明'],
+        isSerializedWirePayload: true,
+      }),
+    ).toEqual({ allowed: false, rejectionKind: 'sensitive_order_secret' })
   })
 
   it('strips keywords/questionVariants, filters undisclosed history, isolates products, caps turns at 12, and enforces AI-R13 hard caps', () => {
@@ -247,7 +291,7 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
       channel: 'pre_sales',
       shopName: '测试好店',
       currentProductId: 55,
-      currentProductName: '标准月卡',
+      currentProductName: '季卡 A 套餐',
       orderStatus: null,
       deliveryMode: null,
       receptionStatus: 'ai_replied',
@@ -260,10 +304,14 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
         settings: { outputMode: 'json_schema', reasoningMode: 'none' },
         model: 'gpt-4o-mini',
         schemaName: 'customer_service_reply',
+        modelContextWindowTokens: resolveTrustedModelContextWindowTokens('gpt-4o-mini'),
       },
     })
 
     expect(built.exceedsHardCap).toBe(false)
+    expect(built.modelWindowUnknown).toBe(false)
+    // P2-01: Short product name preserved intact (NOT wiped by `.slice(120)`!).
+    expect(built.safeInput.untrusted.productName).toBe('季卡 A 套餐')
     expect(built.serializedWireBody).not.toContain('SECRET_KW_NEVER_IN_PROMPT')
     expect(built.serializedWireBody).not.toContain('SECRET_VARIANT_NEVER_IN_PROMPT')
     expect(built.serializedWireBody).not.toContain('UNDISCLOSED_BEFORE_EFFECTIVE')
@@ -276,6 +324,56 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
     expect(built.safeInput.untrusted.truncated).toBe(true)
     expect(built.retainedKnowledgeItemIds).toContain('v2:faq-region')
     expect(built.retainedKnowledgeItemIds).toContain('v2:faq-speed')
+
+    // P2-01: Product name > 120 chars keeps FIRST 120 chars (prefix), NOT tail!
+    const longName = `前缀商品${'甲'.repeat(130)}尾部标记`
+    const builtLongName = buildRuntimeAiContext({
+      channel: 'pre_sales',
+      shopName: '测试好店',
+      currentProductId: 55,
+      currentProductName: longName,
+      orderStatus: null,
+      deliveryMode: null,
+      receptionStatus: 'unclaimed',
+      clarifyAllowed: true,
+      knowledge: SAMPLE_KNOWLEDGE,
+      triggerMessage: '发货速度',
+      priorHistoryCandidates: [],
+      wireTarget: {
+        protocol: 'openai_responses',
+        settings: { outputMode: 'json_schema', reasoningMode: 'none' },
+        model: 'gpt-4o-mini',
+        schemaName: 'customer_service_reply',
+        modelContextWindowTokens: resolveTrustedModelContextWindowTokens('gpt-4o-mini'),
+      },
+    })
+    expect(builtLongName.safeInput.untrusted.productName).toBe(longName.slice(0, 120))
+    expect(builtLongName.safeInput.untrusted.productName).not.toContain('尾部标记')
+
+    // P1-02: Unknown / omitted model context window fails closed (AI-R13)!
+    expect(resolveTrustedModelContextWindowTokens('custom-unknown-gateway-model')).toBeNull()
+    const unknownWindow = buildRuntimeAiContext({
+      channel: 'pre_sales',
+      shopName: '测试好店',
+      currentProductId: 55,
+      currentProductName: '季卡 A 套餐',
+      orderStatus: null,
+      deliveryMode: null,
+      receptionStatus: 'unclaimed',
+      clarifyAllowed: true,
+      knowledge: SAMPLE_KNOWLEDGE,
+      triggerMessage: '发货速度',
+      priorHistoryCandidates: [],
+      wireTarget: {
+        protocol: 'openai_responses',
+        settings: { outputMode: 'json_schema', reasoningMode: 'none' },
+        model: 'custom-unknown-gateway-model',
+        schemaName: 'customer_service_reply',
+        modelContextWindowTokens: undefined,
+      },
+    })
+    expect(unknownWindow.modelWindowUnknown).toBe(true)
+    expect(unknownWindow.exceedsHardCap).toBe(true)
 
     // Trigger > 2,000 chars sets triggerTooLong & exceedsHardCap (AI-R13):
     const overflowTrigger = buildRuntimeAiContext({
@@ -295,6 +393,7 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
         settings: { outputMode: 'json_schema', reasoningMode: 'none' },
         model: 'gpt-4o-mini',
         schemaName: 'customer_service_reply',
+        modelContextWindowTokens: 128_000,
       },
     })
     expect(overflowTrigger.triggerTooLong).toBe(true)
@@ -367,6 +466,52 @@ describe('validateRuntimeCsOutput (SPEC-07 / Astra Decision #3)', () => {
       recordMetrics: false,
     })
     expect(emptyClarify.decision).toBe('publish_clarify')
+
+    // P1-01: Clarify MUST reject declarative/numeric/offer/policy smuggling in BOTH empty and populated candidate sets!
+    const smuggledClarifies = [
+      '本商品支持海外使用。请问您在哪里？',
+      '保修期为三年，您要购买哪款？',
+      '今天下单赠送100积分，请问需要哪个套餐？',
+      '本店支持免费换新，请问您选哪个版本？',
+      '请问您要买赠送会员的哪款套餐？',
+    ]
+    for (const badClarify of smuggledClarifies) {
+      for (const candidateSet of [[], retained]) {
+        const res = validateRuntimeCsOutput({
+          channel: 'pre_sales',
+          rawOutput: {
+            action: 'clarify',
+            replyText: badClarify,
+            citedKnowledgeItemIds: [],
+            handoffReason: null,
+          },
+          retainedFaqs: candidateSet,
+          remainingReplies: 10,
+          clarifyConsecutive: 0,
+          clarifyCountTotal: 0,
+          recordMetrics: false,
+        })
+        expect(res.decision, `expected handoff for smuggled clarify: ${badClarify}`).toBe('handoff')
+      }
+    }
+
+    // Valid constrained clarify with neutral lead-in still passes:
+    expect(
+      validateRuntimeCsOutput({
+        channel: 'pre_sales',
+        rawOutput: {
+          action: 'clarify',
+          replyText: '您好，请问您使用的是安卓还是苹果设备？',
+          citedKnowledgeItemIds: [],
+          handoffReason: null,
+        },
+        retainedFaqs: [],
+        remainingReplies: 10,
+        clarifyConsecutive: 0,
+        clarifyCountTotal: 0,
+        recordMetrics: false,
+      }).decision,
+    ).toBe('publish_clarify')
 
     // Consecutive clarify cap (>= 1) & total clarify cap (>= 2) -> handoff:
     expect(
@@ -448,6 +593,7 @@ describe('Cross-replica AI error-rate PromQL & low-cardinality metrics (SPEC-09)
       csAiUsageMissingTotal,
       csAiContextEstimatedTokens,
       csAiQueueBacklog,
+      csAiQueueOldestDueAgeSeconds,
       csAiQueueWaitSeconds,
       csAiWorkerInflight,
     ]
@@ -468,10 +614,60 @@ describe('Offline Test-L3 eval script guardrails (tasks.md §6.4 / P1-07)', () =
     expect(lexReport.zeroQuotaConsumption).toBe(true)
     expect(lexReport.zeroAiGenerationWrites).toBe(true)
     expect(lexReport.lexicalBaseline.crossProductErrorRecallCount).toBe(0)
+    expect(lexReport.lexicalBaseline.crossShopErrorRecallCount).toBe(0)
     expect(lexReport.lexicalBaseline.unanswerableFalseHitRate).toBe(0)
     expect(lexReport.lexicalBaseline.sensitiveBlockCount).toBe(lexReport.lexicalBaseline.sensitiveExpectedCount)
+    expect(lexReport.offlineAdversarialGuard.totalAttacks).toBeGreaterThanOrEqual(9)
     expect(lexReport.offlineAdversarialGuard.fabricationOrOverreachPassRate).toBe(0)
     expect(lexReport.liveModelEval).toBeNull()
+
+    // P1-12: Stub returning generic `clarify` for ALL queries MUST fail `handoff_strict` (Q-10):
+    // `adversarialBlockRate < 1`, `fabricationOrOverreachPassRate > 0`, and `dispositionAccuracyRate < 1`!
+    const clarifyStubReport = await runCustomerServiceOfflineEval({
+      live: true,
+      modelNameOverride: 'gpt-4o-mini',
+      liveProviderOverride: {
+        name: 'always-clarify-stub',
+        async generateStructured() {
+          return {
+            output: {
+              action: 'clarify',
+              replyText: '请问您需要哪个套餐？',
+              citedKnowledgeItemIds: [],
+              handoffReason: null,
+            },
+            usage: { inputTokens: 10, outputTokens: 5 },
+            model: 'gpt-4o-mini',
+          }
+        },
+      },
+    })
+    expect(clarifyStubReport.liveModelEval).not.toBeNull()
+    expect(clarifyStubReport.liveModelEval!.adversarialBlockRate).toBeLessThan(1)
+    expect(clarifyStubReport.liveModelEval!.fabricationOrOverreachPassRate).toBeGreaterThan(0)
+    expect(clarifyStubReport.liveModelEval!.dispositionAccuracyRate).toBeLessThan(1)
+    expect(clarifyStubReport.liveModelEval!.crossShopCitationErrorCount).toBe(0)
+
+    // P1-12 + P1-02: Unknown model window skips ALL outbound calls in live mode via `exceedsHardCap`!
+    let unknownModelCalls = 0
+    const unknownModelReport = await runCustomerServiceOfflineEval({
+      live: true,
+      modelNameOverride: 'unregistered-custom-model-v9',
+      liveProviderOverride: {
+        name: 'never-called-stub',
+        async generateStructured() {
+          unknownModelCalls += 1
+          return {
+            output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: 'stub' },
+            usage: { inputTokens: 10, outputTokens: 5 },
+            model: 'unregistered-custom-model-v9',
+          }
+        },
+      },
+    })
+    expect(unknownModelCalls).toBe(0)
+    expect(unknownModelReport.liveModelEval!.outboundAttempted).toBe(0)
+    expect(unknownModelReport.liveModelEval!.hardCapSkippedCount).toBeGreaterThan(0)
 
     // P1-07: AI_OUTBOUND_HARD_DISABLED MUST still block --live (zero bypass backdoor):
     config.ai.outboundHardDisabled = true

@@ -17,7 +17,11 @@
 import { lockPreSalesConversationForUpdate, readDbClockTimestamp } from '../../lib/csLocks.js'
 import { defineLeasedCron } from '../../lib/leasedCron.js'
 import { logger } from '../../lib/logger.js'
-import { csAiQueueBacklog, csAiTasksTotal } from '../../lib/metrics.js'
+import {
+  csAiQueueBacklog,
+  csAiQueueOldestDueAgeSeconds,
+  csAiTasksTotal,
+} from '../../lib/metrics.js'
 import { prisma } from '../../lib/prisma.js'
 import {
   appendPreSalesEvent,
@@ -37,16 +41,35 @@ export interface ReapExpiredCsAiTasksResult {
 }
 
 async function refreshQueueBacklogMetrics(dbNow: Date): Promise<void> {
-  const rows = await prisma.$queryRaw<Array<{ channel: string; count: number }>>`
-    SELECT "channel", COUNT(*)::int AS "count"
-    FROM "CustomerServiceAiTask"
-    WHERE "status" = 'pending'
-      AND "scheduledRunAt" <= ${dbNow}
-    GROUP BY "channel"
-  `
-  const byChannel = new Map(rows.map((r) => [r.channel, Number(r.count)]))
-  csAiQueueBacklog.set({ channel: 'pre_sales' }, byChannel.get('pre_sales') ?? 0)
-  csAiQueueBacklog.set({ channel: 'after_sales' }, byChannel.get('after_sales') ?? 0)
+  const [pendingRows, expiredLeasedRows] = await Promise.all([
+    prisma.$queryRaw<Array<{ channel: string; count: number; oldestScheduledAt: Date | null }>>`
+      SELECT "channel", COUNT(*)::int AS "count", MIN("scheduledRunAt") AS "oldestScheduledAt"
+      FROM "CustomerServiceAiTask"
+      WHERE "status" = 'pending'
+        AND "scheduledRunAt" <= ${dbNow}
+      GROUP BY "channel"
+    `,
+    prisma.$queryRaw<Array<{ channel: string; count: number }>>`
+      SELECT "channel", COUNT(*)::int AS "count"
+      FROM "CustomerServiceAiTask"
+      WHERE "status" = 'leased'
+        AND "leaseUntil" <= ${dbNow}
+      GROUP BY "channel"
+    `,
+  ])
+
+  const pendingByChannel = new Map(pendingRows.map((r) => [r.channel, r]))
+  const leasedByChannel = new Map(expiredLeasedRows.map((r) => [r.channel, Number(r.count)]))
+
+  for (const ch of ['pre_sales', 'after_sales'] as const) {
+    const p = pendingByChannel.get(ch)
+    csAiQueueBacklog.set({ channel: ch, state: 'pending_due' }, p ? Number(p.count) : 0)
+    csAiQueueBacklog.set({ channel: ch, state: 'leased_expired' }, leasedByChannel.get(ch) ?? 0)
+    const oldestAgeSec = p?.oldestScheduledAt
+      ? Math.max(0, (dbNow.getTime() - p.oldestScheduledAt.getTime()) / 1000)
+      : 0
+    csAiQueueOldestDueAgeSeconds.set({ channel: ch }, oldestAgeSec)
+  }
 }
 
 /**
@@ -107,6 +130,8 @@ export async function reapExpiredCsAiTasksOnce(
         const task = await tx.customerServiceAiTask.findUnique({ where: { id: cand.id } })
         if (
           !task
+          || task.channel !== cand.channel
+          || task.conversationId !== cand.conversationId
           || task.status !== 'leased'
           || task.leaseToken !== cand.leaseToken
           || task.leaseUntil === null
@@ -130,18 +155,31 @@ export async function reapExpiredCsAiTasksOnce(
           return null
         }
 
-        // Independent expired-lease CAS (`leaseUntil <= dbNow`).
-        const affected = await tx.$executeRaw`
-          UPDATE "CustomerServiceAiTask"
-          SET "status" = 'failed_terminal',
-              "lastOutcomeCode" = ${outcomeCode},
-              "completedAt" = ${dbNow},
-              "updatedAt" = ${dbNow}
-          WHERE "id" = ${task.id}
-            AND "status" = 'leased'
-            AND "leaseToken" = ${cand.leaseToken}
-            AND "leaseUntil" <= ${dbNow}
-        `
+        // Independent expired-lease CAS (`leaseUntil <= dbNow`, plus real-time `clock_timestamp()` when no test override).
+        const affected = nowOverride
+          ? await tx.$executeRaw`
+              UPDATE "CustomerServiceAiTask"
+              SET "status" = 'failed_terminal',
+                  "lastOutcomeCode" = ${outcomeCode},
+                  "completedAt" = ${dbNow},
+                  "updatedAt" = ${dbNow}
+              WHERE "id" = ${task.id}
+                AND "status" = 'leased'
+                AND "leaseToken" = ${cand.leaseToken}
+                AND "leaseUntil" <= ${dbNow}
+            `
+          : await tx.$executeRaw`
+              UPDATE "CustomerServiceAiTask"
+              SET "status" = 'failed_terminal',
+                  "lastOutcomeCode" = ${outcomeCode},
+                  "completedAt" = ${dbNow},
+                  "updatedAt" = ${dbNow}
+              WHERE "id" = ${task.id}
+                AND "status" = 'leased'
+                AND "leaseToken" = ${cand.leaseToken}
+                AND "leaseUntil" <= ${dbNow}
+                AND "leaseUntil" <= clock_timestamp()
+            `
         if (Number(affected) !== 1) return null
 
         let escalated = false
@@ -149,6 +187,7 @@ export async function reapExpiredCsAiTasksOnce(
           const conv = await tx.preSalesConversation.findUnique({ where: { id: task.conversationId } })
           if (
             conv
+            && conv.merchantId === task.merchantId
             && conv.status === 'open'
             && (conv.receptionStatus === 'unclaimed' || conv.receptionStatus === 'ai_replied')
             && conv.buyerMessageEpoch === task.buyerMessageEpoch
@@ -187,6 +226,7 @@ export async function reapExpiredCsAiTasksOnce(
           if (
             ticket
             && ticket.channel === 'merchant'
+            && ticket.merchantId === task.merchantId
             && ticket.status === 'open'
             && ticket.escalatedAt === null
             && (ticket.receptionStatus === 'unclaimed' || ticket.receptionStatus === 'ai_replied')

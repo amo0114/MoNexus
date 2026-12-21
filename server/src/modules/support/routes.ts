@@ -15,6 +15,7 @@ import {
   adminReplySchema,
   adminResolveSchema,
   appealAttachmentParamSchema,
+  appealMessageSchema,
   attachmentParamSchema,
   createConversationSchema,
   createTicketSchema,
@@ -59,8 +60,8 @@ export { router as supportRoutes }
 const appealRouter = Router()
 appealRouter.use(requireBanAppealToken)
 appealRouter.get('/', controller.appealOverview)
-appealRouter.post('/', parseAttachments, validate({ body: messageSchema }), controller.appealCreate)
-appealRouter.post('/messages', parseAttachments, validate({ body: messageSchema }), controller.appealReply)
+appealRouter.post('/', parseAttachments, validate({ body: appealMessageSchema }), controller.appealCreate)
+appealRouter.post('/messages', parseAttachments, validate({ body: appealMessageSchema }), controller.appealReply)
 appealRouter.post('/withdraw', controller.appealWithdraw)
 appealRouter.get('/attachments/:attachmentId', validate({ params: appealAttachmentParamSchema }), controller.appealAttachment)
 

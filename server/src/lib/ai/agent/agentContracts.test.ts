@@ -14,10 +14,17 @@ import {
   markCheckpointSafe,
   routeConfirmationExecutionError,
   serializeCheckpointSafe,
+  type AgentToolDualProjectionContract,
 } from './index.js'
 
-describe('S-0 Agent infrastructure contracts (M3a)', () => {
-  it('enforces Tool-L0 empty registry, permanently bans Tool-L3, and blocks nested model-supplied identity args', () => {
+const VALID_DUAL_PROJECTION: AgentToolDualProjectionContract = {
+  observationSchemaId: 'cs.tool.obs.v1',
+  evidenceCardSchemaId: 'cs.tool.card.v1',
+  stripsSecretFields: true,
+}
+
+describe('S-0 Agent infrastructure contracts (M3a / P1-10 / P1-11)', () => {
+  it('enforces Tool-L0 empty registry, closed positive allowlists, mandatory dualProjection, bans Tool-L3 aliases (incl. refund_order), and blocks nested identity args', () => {
     const l0 = createToolL0EmptyRegistry()
     expect(() => assertToolL0EmptyRegistry(l0)).not.toThrow()
     expect(() =>
@@ -25,24 +32,36 @@ describe('S-0 Agent infrastructure contracts (M3a)', () => {
         {
           tier: 'Tool-L1',
           sideEffect: 'none',
+          readDomain: 'catalog_public',
           name: 'read_product',
           version: '1',
           allowedRoles: ['buyer'],
           idempotencyDomain: 'read',
           auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false },
+          dualProjection: VALID_DUAL_PROJECTION,
           description: 'read',
         },
       ]),
     ).toThrow(AgentPolicyViolationError)
 
-    // Tool-L3 direct registration and Tool-L3 domain disguised as Tool-L2 are BOTH rejected.
+    // Tool-L3 direct registration rejected.
     expect(() =>
       createAgentToolRegistry('propose_action', [
         { tier: 'Tool-L3', name: 'direct_charge' },
       ]),
     ).toThrow(/permanently forbidden/)
 
-    for (const badName of ['wallet_spend', 'deliver_card_code', 'order_refund', 'ban_user', 'revoke_entitlement']) {
+    // P1-11: Tool-L3 aliases disguised as Tool-L2 (including Astra's exact `refund_order` bypass) are ALWAYS rejected.
+    for (const badName of [
+      'refund_order',
+      'order_refund',
+      'wallet_spend',
+      'deliver_card_code',
+      'ban_user',
+      'revoke_entitlement',
+      'direct_payout',
+      'mutate_points',
+    ]) {
       expect(() =>
         createAgentToolRegistry('propose_action', [
           {
@@ -54,27 +73,100 @@ describe('S-0 Agent infrastructure contracts (M3a)', () => {
             allowedRoles: ['buyer'],
             idempotencyDomain: 'orders',
             auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false },
+            dualProjection: VALID_DUAL_PROJECTION,
             description: 'disguised L3',
           },
         ]),
-      ).toThrow(/permanently forbidden/)
+      ).toThrow(AgentPolicyViolationError)
     }
 
-    // Valid Tool-L1 passes.
+    // P1-11: Unknown actionCategory even with benign tool name rejected by closed positive allowlist (default-deny).
+    expect(() =>
+      createAgentToolRegistry('propose_action', [
+        {
+          tier: 'Tool-L2',
+          sideEffect: 'proposal_only',
+          actionCategory: 'custom_unapproved_action',
+          name: 'helper_action',
+          version: '1',
+          allowedRoles: ['buyer'],
+          idempotencyDomain: 'orders',
+          auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false },
+          dualProjection: VALID_DUAL_PROJECTION,
+          description: 'unknown category',
+        },
+      ]),
+    ).toThrow(/closed positive allowlist/)
+
+    // P1-11: Unknown Tool-L1 readDomain rejected by closed positive allowlist.
+    expect(() =>
+      createAgentToolRegistry('read_only', [
+        {
+          tier: 'Tool-L1',
+          sideEffect: 'none',
+          readDomain: 'delivery_secrets',
+          name: 'lookup_item',
+          version: '1',
+          allowedRoles: ['buyer'],
+          idempotencyDomain: 'catalog',
+          auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false },
+          dualProjection: VALID_DUAL_PROJECTION,
+          description: 'unknown read domain',
+        },
+      ]),
+    ).toThrow(/closed positive allowlist/)
+
+    // P1-11: Missing or invalid dualProjection contract rejected.
+    expect(() =>
+      createAgentToolRegistry('read_only', [
+        {
+          tier: 'Tool-L1',
+          sideEffect: 'none',
+          readDomain: 'catalog_public',
+          name: 'catalog_lookup',
+          version: '1',
+          allowedRoles: ['buyer'],
+          idempotencyDomain: 'catalog',
+          auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false },
+          description: 'missing dualProjection',
+        } as never,
+      ]),
+    ).toThrow(/AgentToolDualProjectionContract/)
+
+    // Valid Tool-L1 & Tool-L2 with closed allowlists + dualProjection pass.
     const l1 = createAgentToolRegistry('read_only', [
       {
         tier: 'Tool-L1',
         sideEffect: 'none',
+        readDomain: 'catalog_public',
         name: 'catalog_lookup',
         version: '1',
         allowedRoles: ['buyer'],
         idempotencyDomain: 'catalog',
         auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false },
+        dualProjection: VALID_DUAL_PROJECTION,
         description: 'safe read',
       },
     ])
     expect(l1.mode).toBe('read_only')
     expect(l1.tools).toHaveLength(1)
+
+    const l2 = createAgentToolRegistry('propose_action', [
+      {
+        tier: 'Tool-L2',
+        sideEffect: 'proposal_only',
+        actionCategory: 'draft_order_proposal',
+        name: 'propose_order_draft',
+        version: '1',
+        allowedRoles: ['buyer'],
+        idempotencyDomain: 'orders',
+        auditPolicy: { recordLatency: true, recordControlledDigest: true, persistPlaintext: false },
+        dualProjection: VALID_DUAL_PROJECTION,
+        description: 'propose order',
+      },
+    ])
+    expect(l2.mode).toBe('propose_action')
+    expect(l2.tools).toHaveLength(1)
 
     // Server-injected identity guard rejects both top-level and nested snake/camel identity args.
     expect(() => assertNoModelSuppliedIdentityArgs({ query: 'vpn', limit: 3 })).not.toThrow()
@@ -83,29 +175,56 @@ describe('S-0 Agent infrastructure contracts (M3a)', () => {
     expect(() => assertNoModelSuppliedIdentityArgs({ items: [{ buyerUserId: 7 }] })).toThrow(/server-owned identity/)
   })
 
-  it('enforces CheckpointSafe<T> across all 10 channels (rejects prose, formAnswers, secrets, unapproved booleans)', () => {
+  it('enforces default-deny CheckpointSafe<T> across all 10 channels (rejects arbitrary keys/numbers, non-enum status, CJK sentinel keys, secrets)', () => {
     const safePayload = {
       status: 'waiting_confirmation',
       version: 3,
       knowledgeVersionId: 42,
       targetRef: 'order:MN20261221-ABCD1234',
-      nested: { stepId: 'issue_quote', intentVersion: 1 },
+      state: { stepId: 'step:issue_quote', intentVersion: 1 },
+      citedKnowledgeItemIds: ['v1:faq-delivery'],
     }
     for (const channel of CHECKPOINT_CHANNELS) {
       expect(() => markCheckpointSafe(safePayload, { channel })).not.toThrow()
       expect(JSON.parse(serializeCheckpointSafe(safePayload, { channel }))).toEqual(safePayload)
     }
 
-    // Rejects free prose, forbidden field names, secret sentinels, floats, raw Error, unapproved booleans.
+    // P1-10 Astra reproductions — ALL MUST fail default-deny!
+    expect(() => serializeCheckpointSafe({ arbitrary: 'hello', score: 17 }, { channel: 'state' })).toThrow(
+      AgentPolicyViolationError,
+    )
+    expect(() => serializeCheckpointSafe({ status: 'freeTextNotAnEnum' }, { channel: 'state' })).toThrow(
+      /invalid enum value/,
+    )
+    expect(() => serializeCheckpointSafe({ 买家原话哨兵: 1 }, { channel: 'state' })).toThrow(
+      /closed ASCII identifier/,
+    )
+
+    // Rejects bare prose in opaque ref fields, forbidden field names, secret sentinels, floats, raw Error, unapproved booleans.
+    expect(() => markCheckpointSafe({ stepId: 'hello' }, { channel: 'state' })).toThrow(AgentPolicyViolationError)
     expect(() => markCheckpointSafe({ status: '买家说想退款' }, { channel: 'state' })).toThrow(AgentPolicyViolationError)
-    expect(() => markCheckpointSafe({ formAnswers: { a: '1' } }, { channel: 'interrupt' })).toThrow(/forbids key/)
-    expect(() => markCheckpointSafe({ summaryText: 'ok' }, { channel: 'backup' })).toThrow(/forbids key/)
-    expect(() => markCheckpointSafe({ ref: 'sk-live-secret123456' }, { channel: 'sentry' })).toThrow(AgentPolicyViolationError)
+    expect(() => markCheckpointSafe({ formAnswers: { a: '1' } }, { channel: 'interrupt' })).toThrow(/forbidden checkpoint key/)
+    expect(() => markCheckpointSafe({ summaryText: 'ok' }, { channel: 'backup' })).toThrow(/forbidden checkpoint key/)
+    expect(() => markCheckpointSafe({ targetRef: 'sk-live-secret123456' }, { channel: 'sentry' })).toThrow(AgentPolicyViolationError)
+    expect(() => markCheckpointSafe({ version: 1.5 }, { channel: 'state' })).toThrow(AgentPolicyViolationError)
     expect(() => markCheckpointSafe({ flag: true }, { channel: 'metadata' })).toThrow(/unapproved boolean/)
     expect(() => markCheckpointSafe({ err: new Error('boom') }, { channel: 'error' })).toThrow(/raw Error/)
     expect(() =>
       markCheckpointSafe({ flag: true }, { channel: 'metadata', approvedBooleanKeys: new Set(['flag']) }),
     ).not.toThrow()
+    // Approved custom V2 schema works for closed enum / int, still rejects unapproved values.
+    expect(() =>
+      markCheckpointSafe(
+        { retryTier: 'fast' },
+        { channel: 'metadata', approvedFieldSchemas: { retryTier: { kind: 'enum', values: new Set(['fast', 'slow']) } } },
+      ),
+    ).not.toThrow()
+    expect(() =>
+      markCheckpointSafe(
+        { retryTier: 'prose' },
+        { channel: 'metadata', approvedFieldSchemas: { retryTier: { kind: 'enum', values: new Set(['fast', 'slow']) } } },
+      ),
+    ).toThrow(/approved closed enum/)
   })
 
   it('implements AgentConfirmationGate 4-class error routing preventing double spend on unknown/in_flight', () => {

@@ -1051,7 +1051,7 @@ function normalizeDecimalDigitsForNumericScan(text: string): string {
     .replace(/(?<=\d)\s*％/g, '%')
 }
 
-function extractAllNumericTokens(text: string): {
+export function extractAllNumericTokens(text: string): {
   unitQuantities: Set<string>
   bareNumbers: Set<string>
   all: Set<string>

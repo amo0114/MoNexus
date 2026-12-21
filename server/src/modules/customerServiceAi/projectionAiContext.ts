@@ -139,6 +139,7 @@ export interface BuiltRuntimeAiContext {
   budgetReport: AgentContextBudgetReport
   exceedsHardCap: boolean
   triggerTooLong: boolean
+  modelWindowUnknown: boolean
 }
 
 function buildPayload(params: {
@@ -212,11 +213,16 @@ export function buildRuntimeAiContext(input: BuildRuntimeAiContextInput): BuiltR
   const reservedOutputTokens = input.wireTarget.maxOutputTokens ?? CS_CONTEXT_BUDGET_DEFAULTS.maxOutputTokens
   const safetyMarginTokens = CS_CONTEXT_BUDGET_DEFAULTS.safetyMarginTokens
   const featureMaxInputTokens = input.maxInputTokens ?? CS_CONTEXT_BUDGET_DEFAULTS.maxInputTokens
-  const modelWindowInputCap =
-    input.wireTarget.modelContextWindowTokens != null
-      ? input.wireTarget.modelContextWindowTokens - reservedOutputTokens - safetyMarginTokens
-      : featureMaxInputTokens
-  const effectiveMaxInputTokens = Math.min(featureMaxInputTokens, modelWindowInputCap)
+  const rawWindow = input.wireTarget.modelContextWindowTokens
+  const hasKnownModelWindow =
+    typeof rawWindow === 'number' && Number.isFinite(rawWindow) && rawWindow > 0
+  const modelWindowUnknown = !hasKnownModelWindow
+  const modelWindowInputCap = hasKnownModelWindow
+    ? rawWindow - reservedOutputTokens - safetyMarginTokens
+    : 0
+  const effectiveMaxInputTokens = hasKnownModelWindow
+    ? Math.min(featureMaxInputTokens, modelWindowInputCap)
+    : 0
 
   const normalizedTrigger = input.triggerMessage.normalize('NFC').replace(/\s+/g, ' ').trim()
   const triggerTooLong = normalizedTrigger.length > CS_CONTEXT_BUDGET_DEFAULTS.maxTriggerChars
@@ -229,7 +235,7 @@ export function buildRuntimeAiContext(input: BuildRuntimeAiContextInput): BuiltR
 
   const safeProductName = (() => {
     if (!input.currentProductName) return null
-    const cleaned = input.currentProductName.normalize('NFC').replace(/\s+/g, ' ').trim().slice(120)
+    const cleaned = input.currentProductName.normalize('NFC').replace(/\s+/g, ' ').trim().slice(0, 120)
     if (!cleaned) return null
     return scanCsTextSafety(cleaned, { checkPhone: true, checkExternalLinks: true }).allowed ? cleaned : null
   })()
@@ -385,7 +391,8 @@ export function buildRuntimeAiContext(input: BuildRuntimeAiContextInput): BuiltR
   if (prunedFaqs.droppedCount > 0) omittedSections.push('faqItems')
 
   const exceedsHardCap =
-    triggerTooLong
+    modelWindowUnknown
+    || triggerTooLong
     || effectiveMaxInputTokens <= 0
     || prunedFaqs.exceedsHardCap
     || finalContextChars > maxContextChars
@@ -399,6 +406,7 @@ export function buildRuntimeAiContext(input: BuildRuntimeAiContextInput): BuiltR
     retrievedCount: ranked.length,
     exceedsHardCap,
     triggerTooLong,
+    modelWindowUnknown,
     budgetReport: {
       policyVersion: prunedFaqs.budgetReport.policyVersion,
       maxContextChars,

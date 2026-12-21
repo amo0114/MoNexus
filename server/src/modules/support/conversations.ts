@@ -1,7 +1,7 @@
 import type { SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
 import { readDbClockTimestamp } from '../../lib/csLocks.js'
-import { conflict, HttpError, notFound } from '../../lib/httpError.js'
+import { badRequest, conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { prisma } from '../../lib/prisma.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
@@ -64,6 +64,9 @@ async function conversationOrder(userId: number, orderId: number) {
 }
 
 export async function createConversation(userId: number, input: CreateConversationInput, images: ValidImage[], requestKey: string) {
+  if (input.body.length === 0 && images.length === 0) {
+    throw badRequest('内容或附件至少填写一项')
+  }
   const disclosureVersion = normalizeSupportAiDisclosureVersion(input.aiDisclosureVersion)
   const order = await conversationOrder(userId, input.orderId)
   const hash = contentHash({
@@ -149,15 +152,25 @@ export async function createConversation(userId: number, input: CreateConversati
       await recordAttachments(tx, ticket.id, message.id, uploads)
       if (orderState?.disputeEscalatedAt)
         await appendEvent(tx, ticket.id, 'order_dispute_escalated', '订单争议已在平台裁决中，平台已介入本会话', 'public', now)
-      await maybeEnqueueAfterSalesAiTaskInTx(tx, {
+      const aiOutcome = await maybeEnqueueAfterSalesAiTaskInTx(tx, {
         ticket,
         triggerMessageId: message.id,
         buyerMessageEpoch: 1,
         aiDisclosureVersion: disclosureVersion,
         hasAttachments: uploads.length > 0,
+        hasTextBody: input.body.length > 0,
         isFollowUp: false,
         now,
       })
+      if (aiOutcome.attachmentHandoffEventId !== null) {
+        await notifyMerchantSide(
+          tx,
+          ticket,
+          'support.ai_handoff_merchant',
+          aiOutcome.attachmentHandoffEventId,
+          { everyone: true },
+        )
+      }
       await notifyMerchantSide(tx, ticket, 'support.conversation_created_merchant', message.id, { everyone: true })
       await emitSupportTicketCsSyncInTx(tx, ticket, 'support_conversation_created')
       return ticket.ticketNo

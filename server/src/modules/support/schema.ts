@@ -33,6 +33,7 @@ export const FIRST_RESPONSE_MS = 24 * 60 * 60 * 1000
 export const AUTO_CLOSE_AFTER_MS = 3 * 24 * 60 * 60 * 1000
 
 const body = z.string().trim().min(1, '内容不能为空').max(BODY_MAX, `内容最多 ${BODY_MAX} 字`)
+const optionalAttachmentBody = z.string().trim().max(BODY_MAX, `内容最多 ${BODY_MAX} 字`).optional().default('')
 const aiDisclosureVersion = z.string().trim().min(1).max(20).optional()
 
 // Multipart fields arrive as strings; numbers are coerced here.
@@ -47,13 +48,14 @@ export const createTicketSchema = z
   .strict()
 export type CreateTicketInput = z.infer<typeof createTicketSchema>
 
-export const messageSchema = z.object({ body, aiDisclosureVersion }).strict()
+export const appealMessageSchema = z.object({ body }).strict()
+export const messageSchema = z.object({ body: optionalAttachmentBody, aiDisclosureVersion }).strict()
 
 export const createConversationSchema = z
   .object({
     orderId: z.coerce.number().int().positive(),
     category: z.enum(CONVERSATION_CATEGORIES),
-    body,
+    body: optionalAttachmentBody,
     aiDisclosureVersion,
   })
   .strict()

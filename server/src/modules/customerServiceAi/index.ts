@@ -27,6 +27,7 @@ export {
 } from './projectionAiContext.js'
 
 export {
+  isSafePureClarifyQuestion,
   validateRuntimeCsOutput,
   type RuntimeValidationDecision,
   type RuntimeValidationReason,
@@ -43,6 +44,7 @@ export {
   type BurnObservedSnapshot,
   type CheckpointValidationResult,
   type ExpectedWireFingerprint,
+  type FrozenTaskS3Snapshot,
   type PublishCsAiOutcomeResult,
   type ValidatedTaskContext,
 } from './publish.js'

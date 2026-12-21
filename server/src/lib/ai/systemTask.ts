@@ -21,6 +21,7 @@ import type { Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import { businessDayRange } from '../businessTime.js'
 import { readDbClockTimestamp } from '../csLocks.js'
+import { logger } from '../logger.js'
 import { prisma } from '../prisma.js'
 import { getSystemConfigValues } from '../systemConfig.js'
 import { checkBuyerChannelDailyLimit, type CsBuyerChannel } from './csBuyerDailyLimit.js'
@@ -336,16 +337,28 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
           select: { id: true },
         })
 
-        // Atomic lease-conditioned CAS binding `task.aiGenerationId` (S1a).
-        const bound = await tx.$executeRaw`
-          UPDATE "CustomerServiceAiTask"
-          SET "aiGenerationId" = ${gen.id}, "updatedAt" = ${dbNow}
-          WHERE "id" = ${args.taskId}
-            AND "status" = 'leased'
-            AND "leaseToken" = ${args.leaseToken}
-            AND "leaseUntil" > ${dbNow}
-            AND "aiGenerationId" IS NULL
-        `
+        // Atomic lease-conditioned CAS binding `task.aiGenerationId` (S1a / P1-04).
+        // Compare against live `clock_timestamp()` when no deterministic test clock override is active.
+        const bound = args.nowOverride
+          ? await tx.$executeRaw`
+              UPDATE "CustomerServiceAiTask"
+              SET "aiGenerationId" = ${gen.id}, "updatedAt" = ${dbNow}
+              WHERE "id" = ${args.taskId}
+                AND "status" = 'leased'
+                AND "leaseToken" = ${args.leaseToken}
+                AND "leaseUntil" > ${dbNow}
+                AND "aiGenerationId" IS NULL
+            `
+          : await tx.$executeRaw`
+              UPDATE "CustomerServiceAiTask"
+              SET "aiGenerationId" = ${gen.id}, "updatedAt" = ${dbNow}
+              WHERE "id" = ${args.taskId}
+                AND "status" = 'leased'
+                AND "leaseToken" = ${args.leaseToken}
+                AND "leaseUntil" > ${dbNow}
+                AND "leaseUntil" > clock_timestamp()
+                AND "aiGenerationId" IS NULL
+            `
         if (Number(bound) !== 1) {
           throw new PermitRejectedError('lease_lost')
         }
@@ -390,6 +403,9 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
   const startedAt = Date.now()
   const upstreamProbeScopes = permit.halfOpenProbeScopes.filter((s) => !s.startsWith('merchant_burn:'))
 
+  // Write-once completion guard (`P1-06`): only transitions `pending -> succeeded | failed` ONCE.
+  // Prevents any downstream governance/circuit write failure from clobbering a confirmed generation or double-counting metrics.
+  let generationFinalized = false
   const finishGeneration = async (data: {
     status: 'succeeded' | 'failed'
     errorCode: string | null
@@ -398,9 +414,10 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
     inputTokens: number | null
     outputTokens: number | null
   }) => {
+    if (generationFinalized) return
     const latencyMs = Date.now() - startedAt
-    await prisma.aiGeneration.update({
-      where: { id: permit.generationId },
+    const updated = await prisma.aiGeneration.updateMany({
+      where: { id: permit.generationId, status: 'pending' },
       data: {
         status: data.status,
         errorCode: data.errorCode,
@@ -412,6 +429,8 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
         completedAt: new Date(),
       },
     })
+    generationFinalized = true
+    if (updated.count === 0) return
     aiGenerationTotal.inc({
       feature: 'customer_service_reply',
       status: data.status,
@@ -426,6 +445,18 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
     }
     if (data.status === 'succeeded' && (data.inputTokens == null || data.outputTokens == null)) {
       csAiUsageMissingTotal.inc({ feature: 'customer_service_reply' })
+    }
+  }
+
+  const recordCircuitSafe = async (params: Parameters<typeof recordCsCircuitOutcome>[0]) => {
+    try {
+      await recordCsCircuitOutcome(params)
+    } catch (circuitErr) {
+      // P1-06: Governance/circuit persistence failure MUST NEVER overwrite a confirmed model result or usage!
+      logger.error(
+        { err: circuitErr, generationId: permit.generationId, scopes: params.scopes, succeeded: params.succeeded },
+        'failed to record CS circuit outcome; preserving confirmed generation result',
+      )
     }
   }
 
@@ -458,6 +489,10 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
   }
 
   let providerName: string = permit.runtime.protocol
+  let providerOutcome:
+    | { ok: true; result: Awaited<ReturnType<Awaited<ReturnType<typeof getLlmProvider>>['generateStructured']>> }
+    | { ok: false; err: unknown }
+
   try {
     const provider = await getLlmProvider({
       ...permit.runtime,
@@ -475,7 +510,18 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
       maxOutputTokens: args.request.maxOutputTokens,
       signal: callController.signal,
     })
+    providerOutcome = { ok: true, result }
+  } catch (err) {
+    providerOutcome = { ok: false, err }
+  } finally {
+    clearTimeout(timer)
+    args.signal?.removeEventListener('abort', onExternalAbort)
+  }
 
+  // Strictly separated from provider try/catch (P1-06):
+  // Local DB/circuit write failures NEVER mutate a confirmed model outcome or token usage.
+  if (providerOutcome.ok) {
+    const { result } = providerOutcome
     if (result.outputCompat) {
       aiOutputCompatTotal.inc({ feature: 'customer_service_reply', kind: result.outputCompat })
     }
@@ -490,7 +536,7 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
     })
 
     // Record ONLY upstream provider scopes (`merchant:<id>`, `platform`), NEVER `merchant_burn:<id>`.
-    await recordCsCircuitOutcome({
+    await recordCircuitSafe({
       scopes: upstreamScopes,
       succeeded: true,
       scopeVersions: permit.scopeVersions,
@@ -508,61 +554,58 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
       usage: result.usage,
       burnProbeVersion: permit.burnProbeVersion,
     }
-  } catch (err) {
-    const abortedByShutdown = Boolean(args.signal?.aborted) || callController.signal.reason === 'worker_shutdown'
-    if (abortedByShutdown) {
-      await finishGeneration({
-        status: 'failed',
-        errorCode: null,
-        provider: providerName,
-        model: permit.runtime.model,
-        inputTokens: null,
-        outputTokens: null,
-      })
-      return {
-        status: 'call_failed',
-        generationId: permit.generationId,
-        errorCode: 'CANCELLED',
-        dbNow: permit.dbNow,
-        runtime: permit.runtime,
-        burnProbeVersion: permit.burnProbeVersion,
-      }
-    }
+  }
 
-    const mapped = callController.signal.aborted
-      ? { code: 'AI_TIMEOUT' as const, countsAsUpstreamFailure: true }
-      : classifyProviderFailure(err)
-
+  const abortedByShutdown = Boolean(args.signal?.aborted) || callController.signal.reason === 'worker_shutdown'
+  if (abortedByShutdown) {
     await finishGeneration({
       status: 'failed',
-      errorCode: mapped.code,
+      errorCode: null,
       provider: providerName,
       model: permit.runtime.model,
       inputTokens: null,
       outputTokens: null,
     })
-
-    if (mapped.countsAsUpstreamFailure) {
-      await recordCsCircuitOutcome({
-        scopes: upstreamScopes,
-        succeeded: false,
-        errorCode: mapped.code,
-        scopeVersions: permit.scopeVersions,
-        halfOpenProbeScopes: upstreamProbeScopes,
-        callStartedAt: permit.dbNow,
-      })
-    }
-
     return {
       status: 'call_failed',
       generationId: permit.generationId,
-      errorCode: mapped.code,
+      errorCode: 'CANCELLED',
       dbNow: permit.dbNow,
       runtime: permit.runtime,
       burnProbeVersion: permit.burnProbeVersion,
     }
-  } finally {
-    clearTimeout(timer)
-    args.signal?.removeEventListener('abort', onExternalAbort)
+  }
+
+  const mapped = callController.signal.aborted
+    ? { code: 'AI_TIMEOUT' as const, countsAsUpstreamFailure: true }
+    : classifyProviderFailure(providerOutcome.err)
+
+  await finishGeneration({
+    status: 'failed',
+    errorCode: mapped.code,
+    provider: providerName,
+    model: permit.runtime.model,
+    inputTokens: null,
+    outputTokens: null,
+  })
+
+  if (mapped.countsAsUpstreamFailure) {
+    await recordCircuitSafe({
+      scopes: upstreamScopes,
+      succeeded: false,
+      errorCode: mapped.code,
+      scopeVersions: permit.scopeVersions,
+      halfOpenProbeScopes: upstreamProbeScopes,
+      callStartedAt: permit.dbNow,
+    })
+  }
+
+  return {
+    status: 'call_failed',
+    generationId: permit.generationId,
+    errorCode: mapped.code,
+    dbNow: permit.dbNow,
+    runtime: permit.runtime,
+    burnProbeVersion: permit.burnProbeVersion,
   }
 }
