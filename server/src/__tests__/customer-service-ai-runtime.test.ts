@@ -2172,10 +2172,30 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
     expect((await prisma.supportTicket.findUniqueOrThrow({ where: { id: tForm.id } })).receptionStatus).toBe('waiting_human')
     expect((await prisma.customerServiceEntitlement.findUniqueOrThrow({ where: { id: shop.entitlement.id } })).remainingReplies).toBe(50)
 
-    // 2. P1-02: Unknown model context window fails closed BEFORE reserving budget or calling provider!
+    // 2. P1-02 + P1-R4-01: Unknown model context window blocks BOTH Checkpoint ① enqueue AND runtime worker!
+    //    (a) When model is already unknown, Checkpoint ① refuses to enqueue any dead-on-arrival AI task.
     await prisma.aiRuntimeConfig.update({
       where: { id: 1 },
       data: { model: 'custom-unknown-gateway-v9', version: { increment: 1 } },
+    })
+    const { conv: psNoEnqueue } = await createPreSales({
+      buyerHeaders: buyer.h,
+      productId: shop.productA.id,
+      body: '未知模型时不入队测试',
+      aiDisclosureVersion: '1.2',
+    })
+    expect(
+      await prisma.customerServiceAiTask.count({
+        where: { channel: 'pre_sales', conversationId: psNoEnqueue.id },
+      }),
+    ).toBe(0)
+    await api.post(`/api/pre-sales/${psNoEnqueue.conversationNo}/close`).set(buyer.h).expect(200)
+
+    //    (b) For a task already enqueued while a verified model was active, if the model later becomes unknown
+    //        (defense-in-depth), the runtime worker fails closed BEFORE reserving budget or calling provider!
+    await prisma.aiRuntimeConfig.update({
+      where: { id: 1 },
+      data: { model: 'gpt-4o-mini', version: { increment: 1 } },
     })
     const { conv: psUnknown } = await createPreSales({
       buyerHeaders: buyer.h,
@@ -2183,6 +2203,15 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
       body: '发货周期多久？',
       aiDisclosureVersion: '1.2',
     })
+    const enqueuedUnknownTask = await prisma.customerServiceAiTask.findFirstOrThrow({
+      where: { channel: 'pre_sales', conversationId: psUnknown.id },
+    })
+    // Simulate unregistered model in runtime row with matching version so Step 7 window check runs directly.
+    await prisma.aiRuntimeConfig.update({
+      where: { id: 1 },
+      data: { model: 'custom-unknown-gateway-v9' },
+    })
+    expect(enqueuedUnknownTask.status).toBe('pending')
     const rUnknown = await runCsAiWorkerOnce({ nowOverride: new Date(Date.now() + 7_000) })
     expect(rUnknown?.outcome).toBe('handoff')
     expect(rUnknown?.reason).toBe('model_context_window_unknown')

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Client } from 'pg'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { config } from '../config/index.js'
+import { encryptAiApiKey } from '../lib/ai/credentialsCrypto.js'
 import { prisma } from '../lib/prisma.js'
 import { __setDeliveryStorageForTesting } from '../lib/storage/delivery.js'
 import { DeliveryMemoryStorage } from '../lib/storage/deliveryMemory.js'
@@ -27,6 +28,7 @@ const TINY_PNG = Buffer.from(
 let seq = 0
 const key = () => `cs-r1-fix-${++seq}`
 const origRealtimeEnabled = config.notificationRealtime.enabled
+const origCredentialsEncKey = config.ai.credentialsEncKey
 let storage: DeliveryMemoryStorage
 
 beforeEach(() => {
@@ -37,6 +39,7 @@ afterEach(() => {
   vi.restoreAllMocks()
   __setDeliveryStorageForTesting(null)
   config.notificationRealtime.enabled = origRealtimeEnabled
+  config.ai.credentialsEncKey = origCredentialsEncKey
 })
 
 async function verifiedSession(email: string, role: 'user' | 'admin' = 'user') {
@@ -266,6 +269,8 @@ async function provisionShopCs(opts: {
     },
   })
 
+  config.ai.credentialsEncKey = 'ab'.repeat(32)
+  const encryptedTestKey = encryptAiApiKey('sk-test-m1-review-fixes-key-0001')
   await prisma.aiRuntimeConfig.upsert({
     where: { id: 1 },
     create: {
@@ -273,7 +278,8 @@ async function provisionShopCs(opts: {
       enabled: true,
       customerServiceAiEnabled: true,
       customerServiceAiAudience: 'all',
-      apiKeyCiphertext: 'test-cipher',
+      model: 'gpt-4o-mini',
+      apiKeyCiphertext: encryptedTestKey,
       apiKeyLast4: '0001',
       version: 1,
     },
@@ -281,7 +287,8 @@ async function provisionShopCs(opts: {
       enabled: true,
       customerServiceAiEnabled: true,
       customerServiceAiAudience: 'all',
-      apiKeyCiphertext: 'test-cipher',
+      model: 'gpt-4o-mini',
+      apiKeyCiphertext: encryptedTestKey,
       apiKeyLast4: '0001',
     },
   })
@@ -828,6 +835,10 @@ describe('M1 Astra Round 1 review fixes', () => {
     expect(Buffer.compare(dl1Buyer.body, TINY_PNG)).toBe(0)
     const dl1Owner = await api.get(`/api/merchant-support/tickets/${ticketNo}/attachments/${msg1.attachments[0].id}`).set(owner.h).expect(200)
     expect(Buffer.compare(dl1Owner.body, TINY_PNG)).toBe(0)
+
+    // Release staff1's claim (Case 1 updated merchantStaff directly in DB to simulate post-commit revocation)
+    // so staff2 can legitimately reply and claim under M3a's multi-staff takeover guard (`SPEC-02`).
+    await api.post(`/api/merchant-support/tickets/${ticketNo}/release`).set(owner.h).expect(200)
 
     // Case 2: Post-commit detail read failure (`getForMember` throws) MUST preserve the committed attachment file!
     const origTicketFind = prisma.supportTicket.findUniqueOrThrow.bind(prisma.supportTicket)

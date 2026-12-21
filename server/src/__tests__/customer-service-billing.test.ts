@@ -16,6 +16,7 @@ import {
   resetCsEntitlementLifecycleCursorForTests,
   runCsEntitlementLifecycleBatch,
 } from '../modules/customerServiceBilling/index.js'
+import * as walletModule from '../modules/wallet/index.js'
 import { creditInTx, POINT_ACCOUNT_HARD_CAP } from '../modules/wallet/index.js'
 import {
   api,
@@ -104,6 +105,7 @@ async function enableFullCsRollout(adminToken: string) {
     productCopilotEnabled: true,
     customerServiceAiEnabled: true,
     customerServiceAiAudience: 'all',
+    model: 'gpt-4o-mini',
     apiKey: TEST_AI_KEY,
   }
   expectOpenApiRequest(putAiBody, 'PUT', '/api/admin/ai/config')
@@ -1555,5 +1557,239 @@ describe('M2a customerServiceBilling + AI_OUTBOUND_HARD_DISABLED', () => {
     releaseEntLock()
     const compBlockedRes = await compBlockedPromise
     expect(compBlockedRes.status).toBe(409)
+  })
+
+  it('blocks rollout, purchase, renewal, and trial when model context window is unregistered, auto-downgrades on model switch, and preserves committed idempotent replays (P1-R4-01)', async () => {
+    const { adminToken, ownerA, merchantA, tokenA, ownerB, merchantB, tokenB } = await setupAdminAndMerchants()
+    const { trialPlan, paidPlan } = await createPlans(adminToken)
+
+    // 1. Default placeholder model (`gpt-6-luna`) and removed alias (`claude-sonnet-4`) MUST block opening
+    //    both `csPaidPurchaseMode` and `csTrialMode` in admin rollout even when AI + CS AI + API key are enabled.
+    const initAi = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    expect(initAi.body.model).toBe('gpt-6-luna')
+    const cfgDefaultModel = await api
+      .put('/api/admin/ai/config')
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: initAi.body.version,
+        enabled: true,
+        productCopilotEnabled: true,
+        customerServiceAiEnabled: true,
+        customerServiceAiAudience: 'all',
+        apiKey: TEST_AI_KEY,
+      })
+      .expect(200)
+    expect(cfgDefaultModel.body.model).toBe('gpt-6-luna')
+
+    await api
+      .put('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .send({ csPreSalesMode: 'all', csPaidPurchaseMode: 'all' })
+      .expect(409)
+    await api
+      .put('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .send({ csPreSalesMode: 'all', csTrialMode: 'all' })
+      .expect(409)
+    await api
+      .put('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .send({ csPreSalesMode: 'pilot', csPaidPurchaseMode: 'pilot' })
+      .expect(409)
+    await api
+      .put('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .send({ csPreSalesMode: 'pilot', csTrialMode: 'pilot' })
+      .expect(409)
+
+    // Switch to verified `gpt-4o-mini` and open full rollout -> commit one paid order (merchantA) + one trial (merchantB)
+    // to verify idempotent replay remains unaffected when model later becomes unverified.
+    await enableFullCsRollout(adminToken)
+
+    const paidBuyBody = {
+      planId: paidPlan.id,
+      expectedPricePoints: paidPlan.pricePoints,
+      expectedPlanVersion: paidPlan.version,
+    }
+    const committedBuy = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'p1-r4-01-committed-buy-1')
+      .send(paidBuyBody)
+      .expect(201)
+
+    const trialClaimBody = {
+      planId: trialPlan.id,
+      expectedPlanVersion: trialPlan.version,
+    }
+    const committedTrial = await api
+      .post('/api/merchant/customer-service/trial')
+      .set(authHeader(tokenB))
+      .set('Idempotency-Key', 'p1-r4-01-committed-trial-1')
+      .send(trialClaimBody)
+      .expect(201)
+
+    // Provision a fresh 3rd merchant (merchantC) with points & zero order history to test fresh purchase & trial blocks.
+    const { user: ownerC, password: passC } = await createTestUser('cs-billing-owner-c@test.local', 'pass123', 'merchant', 1500)
+    await prisma.user.update({ where: { id: ownerC.id }, data: { emailVerified: new Date() } })
+    const merchantC = await prisma.merchant.create({
+      data: { userId: ownerC.id, name: '未登记模型校验店', status: 'active', customerServiceAiPilot: true },
+    })
+    const tokenC = (await loginAs(ownerC.email, passC)).accessToken
+
+    // 2. Switching model from verified `gpt-4o-mini` -> unregistered `claude-sonnet-4` MUST atomically
+    //    auto-downgrade BOTH `csPaidPurchaseMode` and `csTrialMode` to `off` under Slot 2 EX!
+    const cfgBeforeSwitch = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    await api
+      .put('/api/admin/ai/config')
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: cfgBeforeSwitch.body.version,
+        enabled: true,
+        productCopilotEnabled: true,
+        customerServiceAiEnabled: true,
+        customerServiceAiAudience: 'all',
+        model: 'claude-sonnet-4',
+      })
+      .expect(200)
+
+    const rolloutAfterBadModel = await api
+      .get('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .expect(200)
+    expect(rolloutAfterBadModel.body.csPaidPurchaseMode).toBe('off')
+    expect(rolloutAfterBadModel.body.csTrialMode).toBe('off')
+
+    // Admin rollout MUST reject reopening while `claude-sonnet-4` is configured.
+    await api
+      .put('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .send({ csPreSalesMode: 'all', csTrialMode: 'all', csPaidPurchaseMode: 'all' })
+      .expect(409)
+
+    // 3. Even if rollout flags were forced open directly in DB (e.g. legacy DB state / out-of-band update),
+    //    purchase, renewal, trial, and plans eligibility MUST all fail closed for both `claude-sonnet-4` and `gpt-6-luna`!
+    for (const key of ['csPreSalesMode', 'csTrialMode', 'csPaidPurchaseMode'] as const) {
+      await prisma.systemConfig.upsert({
+        where: { key },
+        create: { key, value: 2 },
+        update: { value: 2 },
+      })
+    }
+
+    const spendSpy = vi.spyOn(walletModule, 'spendInTx')
+    for (const badModel of ['claude-sonnet-4', 'gpt-6-luna'] as const) {
+      await prisma.aiRuntimeConfig.update({
+        where: { id: 1 },
+        data: { model: badModel, version: { increment: 1 } },
+      })
+
+      // Plans eligibility hides both trial & paid purchase.
+      const plansRes = await api.get('/api/merchant/customer-service/plans').set(authHeader(tokenC)).expect(200)
+      expect(plansRes.body.eligibility.paidPurchaseEligible, badModel).toBe(false)
+      expect(plansRes.body.eligibility.trialEligible, badModel).toBe(false)
+
+      // Fresh paid purchase rejected 409, ZERO wallet calls, ZERO balance change, ZERO orders/entitlements.
+      await api
+        .post('/api/merchant/customer-service/purchase')
+        .set(authHeader(tokenC))
+        .set('Idempotency-Key', `p1-r4-01-blocked-buy-${badModel}`)
+        .send(paidBuyBody)
+        .expect(409)
+
+      // Renewal for merchantA (who already has an active paid entitlement) also rejected 409, ZERO wallet calls.
+      await api
+        .post('/api/merchant/customer-service/purchase')
+        .set(authHeader(tokenA))
+        .set('Idempotency-Key', `p1-r4-01-blocked-renew-${badModel}`)
+        .send(paidBuyBody)
+        .expect(409)
+
+      // Fresh trial claim rejected 409, ZERO order/entitlement, one-time trial NOT consumed.
+      await api
+        .post('/api/merchant/customer-service/trial')
+        .set(authHeader(tokenC))
+        .set('Idempotency-Key', `p1-r4-01-blocked-trial-${badModel}`)
+        .send(trialClaimBody)
+        .expect(409)
+
+      // Pre-existing committed purchase & trial STILL replay idempotently (200, replayed=true)!
+      const replayBuy = await api
+        .post('/api/merchant/customer-service/purchase')
+        .set(authHeader(tokenA))
+        .set('Idempotency-Key', 'p1-r4-01-committed-buy-1')
+        .send(paidBuyBody)
+        .expect(200)
+      expect(replayBuy.body.replayed).toBe(true)
+      expect(replayBuy.body.order.orderNo).toBe(committedBuy.body.order.orderNo)
+
+      const replayTrial = await api
+        .post('/api/merchant/customer-service/trial')
+        .set(authHeader(tokenB))
+        .set('Idempotency-Key', 'p1-r4-01-committed-trial-1')
+        .send(trialClaimBody)
+        .expect(200)
+      expect(replayTrial.body.replayed).toBe(true)
+      expect(replayTrial.body.order.orderNo).toBe(committedTrial.body.order.orderNo)
+    }
+
+    expect(spendSpy).not.toHaveBeenCalled()
+    expect((await prisma.pointAccount.findUniqueOrThrow({ where: { userId: ownerC.id } })).generalBalance).toBe(1500)
+    expect((await prisma.pointAccount.findUniqueOrThrow({ where: { userId: ownerA.id } })).generalBalance).toBe(1700)
+    expect(await prisma.customerServicePurchaseOrder.count({ where: { merchantId: merchantC.id } })).toBe(0)
+    expect(await prisma.customerServiceEntitlement.count({ where: { merchantId: merchantC.id } })).toBe(0)
+    expect(await prisma.customerServiceEntitlement.count({ where: { merchantId: merchantA.id } })).toBe(1)
+    expect(await prisma.customerServiceEntitlement.count({ where: { merchantId: merchantB.id } })).toBe(1)
+    expect(ownerB.id).toBeGreaterThan(0)
+
+    // 4. Positive control: restoring verified `anthropic/claude-sonnet-4-20250514` via `PUT /api/admin/ai/config`
+    //    does NOT auto-reopen downgraded rollout modes; after explicit admin rollout reopen, merchantC can claim
+    //    its untouched one-time trial (201) and merchantA can renew (201).
+    await prisma.systemConfig.update({ where: { key: 'csPaidPurchaseMode' }, data: { value: 0 } })
+    await prisma.systemConfig.update({ where: { key: 'csTrialMode' }, data: { value: 0 } })
+    const cfgBeforeRestore = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    await api
+      .put('/api/admin/ai/config')
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: cfgBeforeRestore.body.version,
+        enabled: true,
+        productCopilotEnabled: true,
+        customerServiceAiEnabled: true,
+        customerServiceAiAudience: 'all',
+        model: 'anthropic/claude-sonnet-4-20250514',
+      })
+      .expect(200)
+
+    const rolloutStillOff = await api.get('/api/admin/customer-service/rollout').set(authHeader(adminToken)).expect(200)
+    expect(rolloutStillOff.body.csPaidPurchaseMode).toBe('off')
+    expect(rolloutStillOff.body.csTrialMode).toBe('off')
+
+    await api
+      .put('/api/admin/customer-service/rollout')
+      .set(authHeader(adminToken))
+      .send({ csPreSalesMode: 'all', csTrialMode: 'all', csPaidPurchaseMode: 'all' })
+      .expect(200)
+
+    const plansRestored = await api.get('/api/merchant/customer-service/plans').set(authHeader(tokenC)).expect(200)
+    expect(plansRestored.body.eligibility.trialEligible).toBe(true)
+    expect(plansRestored.body.eligibility.paidPurchaseEligible).toBe(true)
+
+    const trialSuccess = await api
+      .post('/api/merchant/customer-service/trial')
+      .set(authHeader(tokenC))
+      .set('Idempotency-Key', 'p1-r4-01-trial-after-verified-model')
+      .send(trialClaimBody)
+      .expect(201)
+    expect(trialSuccess.body.order.chargedPoints).toBe(0)
+
+    const renewSuccess = await api
+      .post('/api/merchant/customer-service/purchase')
+      .set(authHeader(tokenA))
+      .set('Idempotency-Key', 'p1-r4-01-renew-after-verified-model')
+      .send(paidBuyBody)
+      .expect(201)
+    expect(renewSuccess.body.order.chargedPoints).toBe(300)
+    expect(spendSpy).toHaveBeenCalledTimes(1)
   })
 })

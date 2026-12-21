@@ -508,12 +508,20 @@ export async function validateTaskCheckpointInTx(
     return fail('s3_invalid_channel')
   }
 
-  // Runtime & wire config freshness + trusted model context window binding (`P1-02`).
+  // Runtime & wire config freshness + trusted model context window binding (`P1-02` / `P1-R4-01`).
   if (!aiCustomerServiceEnabled(params.runtime)) {
-    return fail('runtime_disabled_or_missing_key', { escalateToWaitingHuman: true })
-  }
-  if (resolveTrustedModelContextWindowTokens(params.runtime.model) === null) {
-    return fail('model_context_window_unknown', { escalateToWaitingHuman: true })
+    const unknownModelOnly =
+      !isAiOutboundHardDisabled()
+      && !params.runtime.outboundHardDisabled
+      && params.runtime.enabled
+      && params.runtime.customerServiceAiEnabled
+      && Boolean(params.runtime.apiKey)
+      && !params.runtime.credentialError
+      && resolveTrustedModelContextWindowTokens(params.runtime.model) === null
+    return fail(
+      unknownModelOnly ? 'model_context_window_unknown' : 'runtime_disabled_or_missing_key',
+      { escalateToWaitingHuman: true },
+    )
   }
   if (params.runtime.version !== task.runtimeConfigVersionSnapshot) {
     return fail('runtime_config_version_changed')

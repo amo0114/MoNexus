@@ -28,7 +28,7 @@ Paid customer service (`openspec/changes/add-paid-customer-service-v1/`) now inc
 | `protocol.ts` | Wire protocol enums (`openai_responses`, `openai_chat`, `anthropic_messages`), output/reasoning modes, static `structuredSystem` builder |
 | `endpoint.ts` | HTTPS base URL validation, DNS pinning + public-IP SSRF guard (`undici@7.30.2` dispatcher), no redirects, `AI_OUTBOUND_HARD_DISABLED` network stop |
 | `credentialsCrypto.ts` | AES-256-GCM encryption/decryption for `AiRuntimeConfig` API keys using `AI_CREDENTIALS_ENC_KEY` |
-| `runtimeConfig.ts` | `isAiOutboundHardDisabled`, `resolveAiRuntimeConfig`, `getAiRuntimeConfig` (DB-over-env with fail-closed `credentialError`), `aiProductCopilotEnabled`, `aiMerchantAgentEnabled`, `aiCustomerServiceEnabled` |
+| `runtimeConfig.ts` | `isAiOutboundHardDisabled`, `resolveAiRuntimeConfig`, `getAiRuntimeConfig` (DB-over-env with fail-closed `credentialError`), `aiProductCopilotEnabled`, `aiMerchantAgentEnabled`, `aiCustomerServiceModelSupported`, `aiCustomerServiceConfigReady`, `aiCustomerServiceEnabled` |
 | `provider.ts` | `LlmProvider` interface, `LlmError` / `LlmErrorDetail`, bounded `repeated_json` `parseStructuredText`, `getLlmProvider` (enforcing hard kill-switch before test override) |
 | `openaiProvider.ts` | OpenAI Responses adapter (`store: false`, `maxRetries: 0`); the only file allowed to import `openai@7.28.0` |
 | `compatibleProvider.ts` | OpenAI Chat Completions & Anthropic Messages adapters over guarded fetch (2 MiB cap, `maxRetries: 0`) + Anthropic connection probe |

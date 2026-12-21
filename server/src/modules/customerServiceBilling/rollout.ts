@@ -1,5 +1,5 @@
 import { config } from '../../config/index.js'
-import { getAiRuntimeConfig } from '../../lib/ai/runtimeConfig.js'
+import { aiCustomerServiceConfigReady, getAiRuntimeConfig } from '../../lib/ai/runtimeConfig.js'
 import { lockPlatformAiConfigExclusive } from '../../lib/csLocks.js'
 import { conflict, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
@@ -60,27 +60,28 @@ export async function updateAdminRollout(adminUserId: number, input: UpdateRollo
     const nextTrial = input.csTrialMode ?? currentTrial
     const nextPaid = input.csPaidPurchaseMode ?? currentPaid
 
-    const csAiReady = runtime.enabled
-      && runtime.customerServiceAiEnabled
-      && Boolean(runtime.apiKey)
-      && !runtime.credentialError
+    const csAiReady = aiCustomerServiceConfigReady(runtime)
 
-    // Cross-validation matrix (design.md §6): every merchant allowed to pay or claim trial
-    // must be guaranteed complete delivery capability.
-    if (nextTrial === 'all' && nextPreSales !== 'all') {
-      throw conflict('开启全量免费试用前，必须先将售前开放模式（csPreSalesMode）设为 all')
+    // Cross-validation matrix (design.md §6 / P1-R4-01): every merchant allowed to pay or claim trial
+    // must be guaranteed complete delivery capability (including a verified model context window).
+    if (nextTrial === 'all') {
+      if (nextPreSales !== 'all' || !csAiReady || runtime.customerServiceAiAudience !== 'all') {
+        throw conflict('开启全量免费试用前，必须满足 csPreSalesMode=all、AI 总开关与客服 AI 已启用且 API Key 可用、当前模型已登记受信任上下文窗口、且 customerServiceAiAudience=all')
+      }
     }
-    if (nextTrial === 'pilot' && nextPreSales === 'off') {
-      throw conflict('开启试点免费试用前，必须先将售前开放模式（csPreSalesMode）设为 pilot 或 all')
+    if (nextTrial === 'pilot') {
+      if (nextPreSales === 'off' || !csAiReady) {
+        throw conflict('开启试点免费试用前，必须满足 csPreSalesMode 为 pilot/all 且 AI 总开关、客服 AI、可用 API Key 及受信任模型上下文窗口均已就绪')
+      }
     }
     if (nextPaid === 'all') {
       if (nextPreSales !== 'all' || !csAiReady || runtime.customerServiceAiAudience !== 'all') {
-        throw conflict('开启全量付费购买前，必须满足 csPreSalesMode=all、AI 总开关与客服 AI 已启用且 API Key 可用、且 customerServiceAiAudience=all')
+        throw conflict('开启全量付费购买前，必须满足 csPreSalesMode=all、AI 总开关与客服 AI 已启用且 API Key 可用、当前模型已登记受信任上下文窗口、且 customerServiceAiAudience=all')
       }
     }
     if (nextPaid === 'pilot') {
       if (nextPreSales === 'off' || !csAiReady) {
-        throw conflict('开启试点付费购买前，必须满足 csPreSalesMode 为 pilot/all 且 AI 总开关、客服 AI 与可用 API Key 已就绪')
+        throw conflict('开启试点付费购买前，必须满足 csPreSalesMode 为 pilot/all 且 AI 总开关、客服 AI、可用 API Key 及受信任模型上下文窗口均已就绪')
       }
     }
 

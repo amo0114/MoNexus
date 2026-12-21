@@ -16,6 +16,12 @@ import {
 } from '../../lib/ai/metrics.js'
 import { resolveTrustedModelContextWindowTokens } from '../../lib/ai/modelWindows.js'
 import {
+  aiCustomerServiceConfigReady,
+  aiCustomerServiceEnabled,
+  aiCustomerServiceModelSupported,
+  resolveAiRuntimeConfig,
+} from '../../lib/ai/runtimeConfig.js'
+import {
   refreshCsAiQueueMetricsForScrape,
   resetCsAiQueueMetricsScrapeStateForTests,
 } from '../../lib/csAiQueueMetrics.js'
@@ -953,5 +959,52 @@ describe('refreshCsAiQueueMetricsForScrape bounded wait & singleflight (P2-R3-03
       },
     })
     expect(recoveredCalls).toBe(1)
+  })
+})
+
+describe('CS runtime delivery capability predicate aligns with modelWindows (P1-R4-01)', () => {
+  it('requires a verified model context window for both persisted readiness and live enabled checks', () => {
+    const base = {
+      ...resolveAiRuntimeConfig(null),
+      outboundHardDisabled: false,
+      enabled: true,
+      customerServiceAiEnabled: true,
+      apiKey: 'sk-test-valid-key-123456',
+      credentialError: false,
+    }
+
+    // Unregistered / removed / default placeholder models MUST fail closed.
+    for (const badModel of [
+      'claude-sonnet-4',
+      'gpt-6-luna',
+      'google/gpt-4o-mini',
+      'gpt-4o-mini-9999-99-99',
+      'vendor/custom',
+    ]) {
+      const settings = { ...base, model: badModel }
+      expect(aiCustomerServiceModelSupported(badModel), badModel).toBe(false)
+      expect(aiCustomerServiceConfigReady(settings), badModel).toBe(false)
+      expect(aiCustomerServiceEnabled(settings), badModel).toBe(false)
+    }
+
+    // Verified models succeed when enabled and not hard-disabled.
+    for (const goodModel of [
+      'gpt-4o-mini',
+      'openai/gpt-4o-mini-2024-07-18',
+      'anthropic/claude-sonnet-4-20250514',
+      'claude-sonnet-4-0',
+      'qwen/qwen3-32b',
+    ]) {
+      const settings = { ...base, model: goodModel }
+      expect(aiCustomerServiceModelSupported(goodModel), goodModel).toBe(true)
+      expect(aiCustomerServiceConfigReady(settings), goodModel).toBe(true)
+      expect(aiCustomerServiceEnabled(settings), goodModel).toBe(true)
+    }
+
+    // Process-local hard kill-switch blocks live enablement while persisted config readiness reflects DB state.
+    config.ai.outboundHardDisabled = true
+    const verified = { ...base, model: 'gpt-4o-mini' }
+    expect(aiCustomerServiceConfigReady(verified)).toBe(true)
+    expect(aiCustomerServiceEnabled(verified)).toBe(false)
   })
 })

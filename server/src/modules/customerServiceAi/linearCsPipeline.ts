@@ -826,6 +826,7 @@ export class LinearCsPipelineOrchestrator
         'disclosure_missing',
         'attachment_present_handoff',
         'runtime_disabled_or_missing_key',
+        'model_context_window_unknown',
       ])
       const shouldHandoff =
         handoffPermitReasons.has(reason) || callResult.details?.escalateToWaitingHuman === true

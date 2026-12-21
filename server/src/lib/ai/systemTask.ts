@@ -44,6 +44,7 @@ import {
   aiTokensTotal,
   csAiUsageMissingTotal,
 } from './metrics.js'
+import { resolveTrustedModelContextWindowTokens } from './modelWindows.js'
 import { getLlmProvider, LlmError } from './provider.js'
 import {
   aiCustomerServiceEnabled,
@@ -235,7 +236,17 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
 
         const runtime = await getAiRuntimeConfig(tx)
         if (!aiCustomerServiceEnabled(runtime)) {
-          throw new PermitRejectedError('runtime_disabled_or_missing_key')
+          const unknownModelOnly =
+            !isAiOutboundHardDisabled()
+            && !runtime.outboundHardDisabled
+            && runtime.enabled
+            && runtime.customerServiceAiEnabled
+            && Boolean(runtime.apiKey)
+            && !runtime.credentialError
+            && resolveTrustedModelContextWindowTokens(runtime.model) === null
+          throw new PermitRejectedError(
+            unknownModelOnly ? 'model_context_window_unknown' : 'runtime_disabled_or_missing_key',
+          )
         }
 
         // Evaluate already-locked Slot 9 rows (NEVER upgrades SH -> EX in-place).

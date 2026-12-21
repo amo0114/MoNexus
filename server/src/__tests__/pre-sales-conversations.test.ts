@@ -184,6 +184,7 @@ async function enableGlobalCsAi(audience: 'pilot' | 'all' = 'all') {
       customerServiceAiEnabled: true,
       customerServiceAiAudience: audience,
       customerServiceAiReasoningMode: 'default',
+      model: 'gpt-4o-mini',
     },
     update: {
       enabled: true,
@@ -191,6 +192,7 @@ async function enableGlobalCsAi(audience: 'pilot' | 'all' = 'all') {
       apiKeyLast4: '9999',
       customerServiceAiEnabled: true,
       customerServiceAiAudience: audience,
+      model: 'gpt-4o-mini',
     },
   })
 }
