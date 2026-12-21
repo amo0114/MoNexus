@@ -6,12 +6,18 @@ import { prisma } from '../../lib/prisma.js'
 import { badRequest, conflict, forbidden, tooManyRequests } from '../../lib/httpError.js'
 import { validate } from '../../middlewares/validate.js'
 import { encryptAiApiKey } from '../../lib/ai/credentialsCrypto.js'
-import { getAiRuntimeConfig, resolveAiRuntimeConfig, type AiRuntimeSettings } from '../../lib/ai/runtimeConfig.js'
+import { getAiRuntimeConfig, isAiOutboundHardDisabled, resolveAiRuntimeConfig, type AiRuntimeSettings } from '../../lib/ai/runtimeConfig.js'
 import { LlmError } from '../../lib/ai/provider.js'
 import { AI_PROTOCOLS, AI_OUTPUT_MODES, AI_REASONING_MODES, AI_CHAT_TOKEN_PARAMETERS } from '../../lib/ai/protocol.js'
 import { probeAnthropicConnection } from '../../lib/ai/compatibleProvider.js'
 import { probeOpenAiConnection } from '../../lib/ai/openaiProvider.js'
 import { normalizeAiBaseUrl } from '../../lib/ai/endpoint.js'
+import {
+  fromCustomerServiceRolloutMode,
+  getCsRolloutMode,
+  systemConfigDescriptions,
+  type CustomerServiceRolloutMode,
+} from '../../lib/systemConfig.js'
 
 const CONFIG_LOCK_CLASS = 20261008
 const versionSchema = z.number().int().min(0).max(2147483646)
@@ -23,6 +29,9 @@ const updateSchema = z.object({
   merchantAgentEnabled: z.boolean().optional(),
   merchantAgentReasoningMode: z.enum(AI_REASONING_MODES).optional(),
   merchantAgentAudience: z.enum(['pilot', 'all']).optional(),
+  customerServiceAiEnabled: z.boolean().optional(),
+  customerServiceAiReasoningMode: z.enum(AI_REASONING_MODES).optional(),
+  customerServiceAiAudience: z.enum(['pilot', 'all']).optional(),
   chatTokenParameter: z.enum(AI_CHAT_TOKEN_PARAMETERS).optional(),
   protocol: z.enum(AI_PROTOCOLS).optional(),
   outputMode: z.enum(AI_OUTPUT_MODES).optional(),
@@ -42,6 +51,11 @@ function publicSettings(settings: AiRuntimeSettings) {
     merchantAgentEnabled: settings.merchantAgentEnabled,
     merchantAgentReasoningMode: settings.merchantAgentReasoningMode,
     merchantAgentAudience: settings.merchantAgentAudience,
+    customerServiceAiEnabled: settings.customerServiceAiEnabled,
+    customerServiceAiReasoningMode: settings.customerServiceAiReasoningMode,
+    customerServiceAiAudience: settings.customerServiceAiAudience,
+    // Deployment env of this API process, read-only here (does not represent remote worker replicas).
+    aiOutboundHardDisabled: settings.outboundHardDisabled,
     // Deployment env, read-only here: changing it requires a backend restart.
     merchantWorkbenchEnabled: config.merchantWorkbenchEnabled,
     apiKeyConfigured: settings.apiKeyConfigured,
@@ -76,6 +90,8 @@ export async function updateAiSettings(adminUserId: number, input: z.infer<typeo
     const reasoningMode = input.reasoningMode ?? previous.reasoningMode
     const merchantAgentReasoningMode = input.merchantAgentReasoningMode ?? previous.merchantAgentReasoningMode
     const merchantAgentAudience = input.merchantAgentAudience ?? previous.merchantAgentAudience
+    const customerServiceAiReasoningMode = input.customerServiceAiReasoningMode ?? previous.customerServiceAiReasoningMode
+    const customerServiceAiAudience = input.customerServiceAiAudience ?? previous.customerServiceAiAudience
     if (baseUrl !== previous.baseUrl && previous.apiKeyConfigured && input.apiKey === undefined) {
       throw badRequest('更换 API 地址时，请同时填写该服务的 API Key，或清除旧密钥')
     }
@@ -94,25 +110,95 @@ export async function updateAiSettings(adminUserId: number, input: z.infer<typeo
     }
     const enabled = input.apiKey === null ? false : input.enabled
     const productCopilotEnabled = input.apiKey === null ? false : input.productCopilotEnabled
-    // Turning AI off (or clearing the key) also switches the agent off unless the client said otherwise.
+    // Turning AI off (or clearing the key) also switches sub-features off unless the client said otherwise.
     const merchantAgentEnabled = input.apiKey === null ? false
       : input.merchantAgentEnabled ?? (enabled ? previous.merchantAgentEnabled : false)
-    if ((productCopilotEnabled || merchantAgentEnabled) && !enabled) throw badRequest('请先开启 AI 总开关')
+    const customerServiceAiEnabled = input.apiKey === null ? false
+      : input.customerServiceAiEnabled ?? (enabled ? previous.customerServiceAiEnabled : false)
+    if ((productCopilotEnabled || merchantAgentEnabled || customerServiceAiEnabled) && !enabled) throw badRequest('请先开启 AI 总开关')
     if (enabled && (!ciphertext || (!keyToEncrypt && previous.credentialError))) {
       throw badRequest('请先配置可用的 API Key')
     }
-    const data = { enabled, productCopilotEnabled, merchantAgentEnabled, merchantAgentReasoningMode, merchantAgentAudience, baseUrl, model, protocol, outputMode, reasoningMode, chatTokenParameter, apiKeyCiphertext: ciphertext, apiKeyLast4: last4, updatedBy: adminUserId }
+    const data = {
+      enabled,
+      productCopilotEnabled,
+      merchantAgentEnabled,
+      merchantAgentReasoningMode,
+      merchantAgentAudience,
+      customerServiceAiEnabled,
+      customerServiceAiReasoningMode,
+      customerServiceAiAudience,
+      baseUrl,
+      model,
+      protocol,
+      outputMode,
+      reasoningMode,
+      chatTokenParameter,
+      apiKeyCiphertext: ciphertext,
+      apiKeyLast4: last4,
+      updatedBy: adminUserId,
+    }
     const updated = await tx.aiRuntimeConfig.upsert({
       where: { id: 1 },
       create: { id: 1, version: 1, ...data },
       update: { version: { increment: 1 }, ...data },
     })
+
+    // Under Slot 2 EX (20261008): atomically downgrade csPaidPurchaseMode if the
+    // resulting AI configuration can no longer deliver paid CS coverage.
+    // Never auto-upgrade or re-enable commercial modes from ai.manage.
+    const nextHasUsableKey = Boolean(ciphertext) && (Boolean(keyToEncrypt) || !previous.credentialError)
+    const nextCsAiReady = enabled && customerServiceAiEnabled && nextHasUsableKey
+    const currentPaidMode = await getCsRolloutMode('csPaidPurchaseMode', tx)
+    const currentPreSalesMode = await getCsRolloutMode('csPreSalesMode', tx)
+    let downgradedCsPaidPurchaseMode: { from: CustomerServiceRolloutMode; to: CustomerServiceRolloutMode } | null = null
+    let targetPaidMode: CustomerServiceRolloutMode = currentPaidMode
+    if (!nextCsAiReady && currentPaidMode !== 'off') {
+      targetPaidMode = 'off'
+    } else if (nextCsAiReady && customerServiceAiAudience === 'pilot' && currentPaidMode === 'all') {
+      targetPaidMode = currentPreSalesMode === 'off' ? 'off' : 'pilot'
+    }
+    if (targetPaidMode !== currentPaidMode) {
+      const nextValue = fromCustomerServiceRolloutMode(targetPaidMode)
+      await tx.systemConfig.upsert({
+        where: { key: 'csPaidPurchaseMode' },
+        create: {
+          key: 'csPaidPurchaseMode',
+          value: nextValue,
+          description: systemConfigDescriptions.csPaidPurchaseMode,
+          updatedBy: adminUserId,
+        },
+        update: {
+          value: nextValue,
+          description: systemConfigDescriptions.csPaidPurchaseMode,
+          updatedBy: adminUserId,
+        },
+      })
+      downgradedCsPaidPurchaseMode = { from: currentPaidMode, to: targetPaidMode }
+    }
+
     // Only operation metadata; neither plaintext, ciphertext nor even key suffixes.
     await tx.adminLog.create({ data: {
       adminUserId, action: '更新 AI 配置', targetType: 'aiRuntimeConfig', targetId: 1,
-      detail: JSON.stringify({ version: updated.version, enabled, productCopilotEnabled, merchantAgentEnabled, merchantAgentReasoningMode, merchantAgentAudience,
-        protocol, outputMode, reasoningMode, chatTokenParameter, endpointChanged: baseUrl !== previous.baseUrl, modelChanged: model !== previous.model,
-        keyAction: input.apiKey === null ? 'clear' : keyToEncrypt ? 'replace' : 'preserve' }),
+      detail: JSON.stringify({
+        version: updated.version,
+        enabled,
+        productCopilotEnabled,
+        merchantAgentEnabled,
+        merchantAgentReasoningMode,
+        merchantAgentAudience,
+        customerServiceAiEnabled,
+        customerServiceAiReasoningMode,
+        customerServiceAiAudience,
+        protocol,
+        outputMode,
+        reasoningMode,
+        chatTokenParameter,
+        endpointChanged: baseUrl !== previous.baseUrl,
+        modelChanged: model !== previous.model,
+        keyAction: input.apiKey === null ? 'clear' : keyToEncrypt ? 'replace' : 'preserve',
+        ...(downgradedCsPaidPurchaseMode ? { downgradedCsPaidPurchaseMode } : {}),
+      }),
     } })
     return publicSettings(resolveAiRuntimeConfig(updated))
   })
@@ -133,6 +219,18 @@ export async function testAiConnection(adminUserId: number, expectedVersion: num
   const settings = await getAiRuntimeConfig()
   requireVersion(settings.version, expectedVersion)
   if (!settings.apiKey || settings.credentialError) throw badRequest('请先保存可用的 API Key')
+  if (isAiOutboundHardDisabled()) {
+    const result = {
+      ok: false,
+      code: 'unavailable',
+      message: 'AI 外呼已由进程级硬熔断开关（AI_OUTBOUND_HARD_DISABLED）禁用，暂不发起连接测试。',
+    }
+    await prisma.adminLog.create({ data: {
+      adminUserId, action: '测试 AI 连接', targetType: 'aiRuntimeConfig', targetId: 1,
+      detail: JSON.stringify({ version: settings.version, code: result.code, hardDisabled: true, latencyMs: 0 }),
+    } })
+    return { ...result, testedVersion: settings.version, latencyMs: 0 }
+  }
   const started = Date.now()
   let result
   try {

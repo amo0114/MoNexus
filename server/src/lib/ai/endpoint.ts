@@ -2,6 +2,7 @@ import { lookup } from 'node:dns'
 import type { LookupAddress } from 'node:dns'
 import { isIP } from 'node:net'
 import { Agent } from 'undici'
+import { config } from '../../config/index.js'
 import { badRequest } from '../httpError.js'
 import { isPubliclyRoutableIp } from '../outboundWebhook.js'
 
@@ -43,6 +44,9 @@ export function createAiFetch(baseUrl: string): typeof globalThis.fetch {
   const normalized = normalizeAiBaseUrl(baseUrl)
   const base = new URL(normalized)
   return async (input, init) => {
+    if (config.ai.outboundHardDisabled) {
+      throw new Error('AI outbound is hard disabled')
+    }
     const url = new URL(input instanceof Request ? input.url : String(input))
     normalizeAiBaseUrl(url.toString())
     if (url.origin !== base.origin || !url.pathname.startsWith(`${base.pathname.replace(/\/+$/, '')}/`)) {

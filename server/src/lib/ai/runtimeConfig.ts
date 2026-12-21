@@ -5,6 +5,10 @@ import { decryptAiApiKey } from './credentialsCrypto.js'
 import type { AiProtocol, AiOutputMode, AiReasoningMode, AiChatTokenParameter } from './protocol.js'
 import { DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL } from './endpoint.js'
 
+export function isAiOutboundHardDisabled(): boolean {
+  return config.ai.outboundHardDisabled
+}
+
 export function resolveAiRuntimeConfig(row: AiRuntimeConfig | null) {
   let apiKey = row ? null : config.ai.openaiApiKey ?? null
   let credentialError = !row && config.ai.enabled && !apiKey
@@ -19,12 +23,16 @@ export function resolveAiRuntimeConfig(row: AiRuntimeConfig | null) {
   return {
     version: row?.version ?? 0,
     source: row ? 'database' as const : 'environment' as const,
+    outboundHardDisabled: config.ai.outboundHardDisabled,
     enabled: row?.enabled ?? config.ai.enabled,
     productCopilotEnabled: row?.productCopilotEnabled ?? config.ai.productCopilotEnabled,
-    // No env bootstrap: the agent can only be switched on from admin settings.
+    // No env bootstrap: the agent and customer service AI can only be switched on from admin settings.
     merchantAgentEnabled: row?.merchantAgentEnabled ?? false,
     merchantAgentReasoningMode: (row?.merchantAgentReasoningMode ?? 'default') as AiReasoningMode,
     merchantAgentAudience: (row?.merchantAgentAudience ?? 'pilot') as 'pilot' | 'all',
+    customerServiceAiEnabled: row?.customerServiceAiEnabled ?? false,
+    customerServiceAiReasoningMode: (row?.customerServiceAiReasoningMode ?? 'default') as AiReasoningMode,
+    customerServiceAiAudience: (row?.customerServiceAiAudience ?? 'pilot') as 'pilot' | 'all',
     baseUrl: row?.baseUrl ?? DEFAULT_AI_BASE_URL,
     chatTokenParameter: (row?.chatTokenParameter ?? 'max_tokens') as AiChatTokenParameter,
     protocol: (row?.protocol ?? 'openai_responses') as AiProtocol,
@@ -47,11 +55,18 @@ export async function getAiRuntimeConfig(tx?: Prisma.TransactionClient) {
 export type AiRuntimeSettings = Awaited<ReturnType<typeof getAiRuntimeConfig>>
 
 export function aiProductCopilotEnabled(settings: AiRuntimeSettings): boolean {
-  return settings.enabled && settings.productCopilotEnabled && Boolean(settings.apiKey) && !settings.credentialError
+  return !isAiOutboundHardDisabled() && !settings.outboundHardDisabled
+    && settings.enabled && settings.productCopilotEnabled && Boolean(settings.apiKey) && !settings.credentialError
 }
 
 /** The agent reads workbench facts, so it also needs MERCHANT_WORKBENCH_ENABLED (env, restart to change). */
 export function aiMerchantAgentEnabled(settings: AiRuntimeSettings): boolean {
-  return settings.enabled && settings.merchantAgentEnabled && Boolean(settings.apiKey) && !settings.credentialError
+  return !isAiOutboundHardDisabled() && !settings.outboundHardDisabled
+    && settings.enabled && settings.merchantAgentEnabled && Boolean(settings.apiKey) && !settings.credentialError
     && config.merchantWorkbenchEnabled
+}
+
+export function aiCustomerServiceEnabled(settings: AiRuntimeSettings): boolean {
+  return !isAiOutboundHardDisabled() && !settings.outboundHardDisabled
+    && settings.enabled && settings.customerServiceAiEnabled && Boolean(settings.apiKey) && !settings.credentialError
 }

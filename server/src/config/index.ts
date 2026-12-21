@@ -645,6 +645,8 @@ const envSchema = z.object({
     "AI_CREDENTIALS_ENC_KEY must be 64 hex characters",
   ),
   AI_TIMEOUT_MS: z.coerce.number().int().min(5_000).max(50_000).default(40_000),
+  // add-paid-customer-service-v1 (S2): process-level hard kill-switch above DB AiRuntimeConfig.
+  AI_OUTBOUND_HARD_DISABLED: booleanEnvSchema.default(false),
 })
 
 const parsed = envSchema.safeParse(process.env)
@@ -1328,6 +1330,7 @@ export const config = {
     openaiApiKey: env.OPENAI_API_KEY,
     credentialsEncKey: env.AI_CREDENTIALS_ENC_KEY ?? null,
     timeoutMs: env.AI_TIMEOUT_MS,
+    outboundHardDisabled: env.AI_OUTBOUND_HARD_DISABLED,
   },
   notificationRealtime: {
     enabled: env.NOTIFICATION_REALTIME_ENABLED,

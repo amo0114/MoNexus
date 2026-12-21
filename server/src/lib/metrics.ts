@@ -515,3 +515,10 @@ export const csSyncSignalsTotal = new client.Counter({
   labelNames: ['scope', 'trigger'] as const,
   registers: [registry],
 })
+
+export const csEntitlementLifecycleTotal = new client.Counter({
+  name: 'monexus_cs_entitlement_lifecycle_total',
+  help: 'Customer service entitlement lifecycle per-merchant batch outcomes',
+  labelNames: ['outcome'] as const,
+  registers: [registry],
+})

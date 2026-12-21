@@ -39,6 +39,8 @@ import { configRoutes } from './modules/config/routes.js'
 import { announcementRoutes } from './modules/announcements/routes.js'
 import { notificationRoutes } from './modules/notifications/routes.js'
 import { banAppealRoutes, merchantSupportRoutes, supportRoutes } from './modules/support/routes.js'
+import { adminCsBillingRouter, merchantCsBillingRouter } from './modules/customerServiceBilling/index.js'
+import { adminCsConfigRouter, merchantCsConfigRouter } from './modules/merchantCustomerService/index.js'
 import { merchantPreSalesRoutes, preSalesRoutes } from './modules/preSales/routes.js'
 import { pushRoutes } from './modules/push/routes.js'
 import { portableRestoreBootstrapRoutes } from './modules/portable-backups/bootstrap-routes.js'
@@ -237,12 +239,18 @@ app.use('/api/admin', adminPromotionRouter)
 app.use('/api/admin', adminEditorialRouter)
 app.use('/api/admin', adminEntitlementRouter)
 app.use('/api/admin', merchandisingAdminRouter)
+app.use('/api/admin/customer-service', adminCsBillingRouter)
+app.use('/api/admin/customer-service', adminCsConfigRouter)
 app.use('/api/admin', adminRoutes)
 app.use('/api/merchant/dashboard', dashboardRoutes)
 // Registration is intentionally outside the merchant-only subtree in
 // merchantRoutes; it must reach its own authenticated/value-gate chain before
 // the merchandising routers apply requireMerchant.
 app.use('/api/merchant', merchantRoutes)
+// Billing mounts BEFORE config and merchandising routers so suspended owners
+// reach whitelisted read-only `/orders*` and `/entitlements*` reconciliation routes.
+app.use('/api/merchant/customer-service', merchantCsBillingRouter)
+app.use('/api/merchant/customer-service', merchantCsConfigRouter)
 app.use('/api/merchant', merchantPromotionRouter)
 app.use('/api/merchant', merchantEntitlementRouter)
 // P5：交付文件路由先挂——uploads 里的 GET /:key 是贪婪参数路由，后挂会吞掉

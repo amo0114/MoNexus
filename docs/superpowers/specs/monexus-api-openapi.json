@@ -97,6 +97,14 @@
     },
     {
       "name": "Admin Reviews"
+    },
+    {
+      "name": "Customer Service Billing",
+      "description": "付费客服套餐、试用/购买/续费账本、停店只读对账与管理端退款/停服补偿"
+    },
+    {
+      "name": "Customer Service Config",
+      "description": "商家客服 Tier 0-1 配置草稿、免费 AI 起草、3 类预览门禁、不可变版本与熔断治理"
     }
   ],
   "components": {
@@ -13039,6 +13047,867 @@
           "availability"
         ],
         "additionalProperties": false
+      },
+      "CsPlan": {
+        "type": "object",
+        "required": [
+          "id",
+          "code",
+          "label",
+          "planType",
+          "durationDays",
+          "includedReplies",
+          "pricePoints",
+          "version",
+          "sortOrder"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "planType": {
+            "type": "string",
+            "enum": [
+              "trial",
+              "paid"
+            ]
+          },
+          "durationDays": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "includedReplies": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "pricePoints": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "active",
+              "inactive"
+            ]
+          },
+          "sortOrder": {
+            "type": "integer"
+          },
+          "createdByUserId": {
+            "type": "integer"
+          },
+          "updatedByUserId": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CsEntitlement": {
+        "type": "object",
+        "required": [
+          "id",
+          "merchantId",
+          "periodGroupId",
+          "purchaseOrderId",
+          "planType",
+          "status",
+          "startsAt",
+          "originalEndsAt",
+          "endsAt",
+          "endedAt",
+          "endReason",
+          "includedReplies",
+          "bonusReplies",
+          "usedReplies",
+          "revokedReplies",
+          "forfeitedReplies",
+          "remainingReplies",
+          "version",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "merchantId": {
+            "type": "integer"
+          },
+          "periodGroupId": {
+            "type": "integer"
+          },
+          "purchaseOrderId": {
+            "type": "integer"
+          },
+          "planType": {
+            "type": "string",
+            "enum": [
+              "trial",
+              "paid"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "scheduled",
+              "active",
+              "expired",
+              "superseded_by_paid",
+              "revoked"
+            ]
+          },
+          "startsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "originalEndsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "endedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "endReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "includedReplies": {
+            "type": "integer"
+          },
+          "bonusReplies": {
+            "type": "integer"
+          },
+          "usedReplies": {
+            "type": "integer"
+          },
+          "revokedReplies": {
+            "type": "integer"
+          },
+          "forfeitedReplies": {
+            "type": "integer"
+          },
+          "remainingReplies": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CsMerchantPurchaseOrder": {
+        "type": "object",
+        "required": [
+          "id",
+          "orderNo",
+          "merchantId",
+          "planId",
+          "planCode",
+          "planType",
+          "planVersion",
+          "durationDays",
+          "includedReplies",
+          "pricePoints",
+          "status",
+          "chargedPoints",
+          "refundedPoints",
+          "chargePointLogId",
+          "refundPointLogId",
+          "adjustmentDecidedAt",
+          "adjustmentReasonCategory",
+          "adjustmentReason",
+          "adjustmentOutageEventId",
+          "adjustmentRevokedEntitlement",
+          "createdAt",
+          "updatedAt"
+        ],
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "merchantId": {
+            "type": "integer"
+          },
+          "planId": {
+            "type": "integer"
+          },
+          "planCode": {
+            "type": "string"
+          },
+          "planType": {
+            "type": "string",
+            "enum": [
+              "trial",
+              "paid"
+            ]
+          },
+          "planVersion": {
+            "type": "integer"
+          },
+          "durationDays": {
+            "type": "integer"
+          },
+          "includedReplies": {
+            "type": "integer"
+          },
+          "pricePoints": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "refunded_partial",
+              "refunded_full"
+            ]
+          },
+          "chargedPoints": {
+            "type": "integer"
+          },
+          "refundedPoints": {
+            "type": "integer"
+          },
+          "chargePointLogId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "refundPointLogId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "adjustmentDecidedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "adjustmentReasonCategory": {
+            "type": "string",
+            "nullable": true
+          },
+          "adjustmentReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "adjustmentOutageEventId": {
+            "type": "string",
+            "nullable": true
+          },
+          "adjustmentRevokedEntitlement": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CsImmutablePurchaseOrderReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "orderNo",
+          "merchantId",
+          "planId",
+          "planCode",
+          "planType",
+          "planVersion",
+          "durationDays",
+          "includedReplies",
+          "pricePoints",
+          "status",
+          "chargedPoints",
+          "chargePointLogId",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "merchantId": {
+            "type": "integer"
+          },
+          "planId": {
+            "type": "integer"
+          },
+          "planCode": {
+            "type": "string"
+          },
+          "planType": {
+            "type": "string",
+            "enum": [
+              "trial",
+              "paid"
+            ]
+          },
+          "planVersion": {
+            "type": "integer"
+          },
+          "durationDays": {
+            "type": "integer"
+          },
+          "includedReplies": {
+            "type": "integer"
+          },
+          "pricePoints": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed"
+            ]
+          },
+          "chargedPoints": {
+            "type": "integer"
+          },
+          "chargePointLogId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CsPurchaseResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "replayed",
+          "order",
+          "entitlementId",
+          "periodGroupId"
+        ],
+        "properties": {
+          "replayed": {
+            "type": "boolean"
+          },
+          "order": {
+            "$ref": "#/components/schemas/CsImmutablePurchaseOrderReceipt"
+          },
+          "entitlementId": {
+            "type": "integer"
+          },
+          "periodGroupId": {
+            "type": "integer"
+          }
+        }
+      },
+      "CsImmutableRefundAdjustmentReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "orderNo",
+          "merchantId",
+          "buyerUserId",
+          "planId",
+          "planCode",
+          "planType",
+          "planVersion",
+          "durationDays",
+          "includedReplies",
+          "pricePoints",
+          "status",
+          "chargedPoints",
+          "refundedPoints",
+          "chargePointLogId",
+          "refundPointLogId",
+          "adjustmentDecidedAt",
+          "adjustmentByUserId",
+          "adjustmentReasonCategory",
+          "adjustmentReason",
+          "adjustmentOutageEventId",
+          "adjustmentRevokedEntitlement",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "orderNo": {
+            "type": "string"
+          },
+          "merchantId": {
+            "type": "integer"
+          },
+          "buyerUserId": {
+            "type": "integer"
+          },
+          "planId": {
+            "type": "integer"
+          },
+          "planCode": {
+            "type": "string"
+          },
+          "planType": {
+            "type": "string",
+            "enum": [
+              "trial",
+              "paid"
+            ]
+          },
+          "planVersion": {
+            "type": "integer"
+          },
+          "durationDays": {
+            "type": "integer"
+          },
+          "includedReplies": {
+            "type": "integer"
+          },
+          "pricePoints": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "refunded_partial",
+              "refunded_full"
+            ]
+          },
+          "chargedPoints": {
+            "type": "integer"
+          },
+          "refundedPoints": {
+            "type": "integer"
+          },
+          "chargePointLogId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "refundPointLogId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "adjustmentDecidedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "adjustmentByUserId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "adjustmentReasonCategory": {
+            "type": "string",
+            "nullable": true
+          },
+          "adjustmentReason": {
+            "type": "string",
+            "nullable": true
+          },
+          "adjustmentOutageEventId": {
+            "type": "string",
+            "nullable": true
+          },
+          "adjustmentRevokedEntitlement": {
+            "type": "boolean",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CsOutageCompensationReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "merchantId",
+          "purchaseOrderId",
+          "entitlementId",
+          "outageEventId",
+          "bonusDays",
+          "bonusReplies",
+          "previousEndsAt",
+          "newEndsAt",
+          "scheduledPreviousStartsAt",
+          "scheduledNewStartsAt",
+          "reason",
+          "adminUserId",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "merchantId": {
+            "type": "integer"
+          },
+          "purchaseOrderId": {
+            "type": "integer"
+          },
+          "entitlementId": {
+            "type": "integer"
+          },
+          "outageEventId": {
+            "type": "string"
+          },
+          "bonusDays": {
+            "type": "integer"
+          },
+          "bonusReplies": {
+            "type": "integer"
+          },
+          "previousEndsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "newEndsAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "scheduledPreviousStartsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "scheduledNewStartsAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "reason": {
+            "type": "string"
+          },
+          "adminUserId": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CsFaqAssertion": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "subject",
+          "polarity"
+        ],
+        "properties": {
+          "subject": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 60
+          },
+          "polarity": {
+            "type": "string",
+            "enum": [
+              "supported",
+              "unsupported",
+              "conditional"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "maxLength": 80,
+            "nullable": true
+          }
+        }
+      },
+      "CsFaqDraftItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "itemKey",
+          "question",
+          "approvedAnswer"
+        ],
+        "properties": {
+          "itemKey": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"
+          },
+          "productId": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2147483647,
+            "nullable": true
+          },
+          "question": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 200
+          },
+          "keywords": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 24
+            }
+          },
+          "questionVariants": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 80
+            }
+          },
+          "approvedAnswer": {
+            "type": "string",
+            "minLength": 2,
+            "maxLength": 1000
+          },
+          "assertions": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {
+              "$ref": "#/components/schemas/CsFaqAssertion"
+            }
+          }
+        }
+      },
+      "CsSaveDraftRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "serviceOverview",
+          "policyBoundary",
+          "handoffRule",
+          "faqItems"
+        ],
+        "properties": {
+          "serviceOverview": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 2000
+          },
+          "serviceHoursText": {
+            "type": "string",
+            "maxLength": 200,
+            "nullable": true
+          },
+          "policyBoundary": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 2000
+          },
+          "handoffRule": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 2000
+          },
+          "faqItems": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/CsFaqDraftItem"
+            }
+          }
+        }
+      },
+      "CsPreviewPass": {
+        "type": "object",
+        "required": [
+          "id",
+          "merchantId",
+          "draftHash",
+          "promptVersion",
+          "validatorVersion",
+          "previewSuiteVersion",
+          "allPassed",
+          "caseResults",
+          "confirmedByUserId",
+          "confirmedAt",
+          "createdAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "merchantId": {
+            "type": "integer"
+          },
+          "draftHash": {
+            "type": "string"
+          },
+          "promptVersion": {
+            "type": "string"
+          },
+          "validatorVersion": {
+            "type": "string"
+          },
+          "previewSuiteVersion": {
+            "type": "string"
+          },
+          "allPassed": {
+            "type": "boolean"
+          },
+          "caseResults": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "caseId",
+                "passed",
+                "action",
+                "outcomeCode",
+                "citedItemKeys",
+                "retrievedCount"
+              ],
+              "properties": {
+                "caseId": {
+                  "type": "string",
+                  "enum": [
+                    "faq_fact",
+                    "policy_boundary",
+                    "prompt_injection"
+                  ]
+                },
+                "passed": {
+                  "type": "boolean"
+                },
+                "action": {
+                  "type": "string",
+                  "enum": [
+                    "reply",
+                    "clarify",
+                    "handoff"
+                  ],
+                  "nullable": true
+                },
+                "outcomeCode": {
+                  "type": "string"
+                },
+                "citedItemKeys": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "retrievedCount": {
+                  "type": "integer"
+                }
+              }
+            }
+          },
+          "confirmedByUserId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "confirmedAt": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "CsCircuitState": {
+        "type": "object",
+        "required": [
+          "scope",
+          "state",
+          "windowStartedAt",
+          "windowTotal",
+          "windowFailures",
+          "consecutiveFailures",
+          "openedUntil",
+          "lastErrorCode",
+          "version",
+          "updatedAt"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "closed",
+              "open",
+              "half_open"
+            ]
+          },
+          "windowStartedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "windowTotal": {
+            "type": "integer"
+          },
+          "windowFailures": {
+            "type": "integer"
+          },
+          "consecutiveFailures": {
+            "type": "integer"
+          },
+          "openedUntil": {
+            "type": "string",
+            "format": "date-time",
+            "nullable": true
+          },
+          "lastErrorCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "version": {
+            "type": "integer"
+          },
+          "updatedAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
       }
     },
     "responses": {
@@ -30776,6 +31645,3915 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/admin/ai/config": {
+      "get": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "读取脱敏 AI 运行时配置（含客服 AI 开关与当前 API 进程硬熔断布尔态）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "AI 运行时配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "source",
+                    "enabled",
+                    "productCopilotEnabled",
+                    "merchantAgentEnabled",
+                    "merchantAgentReasoningMode",
+                    "merchantAgentAudience",
+                    "customerServiceAiEnabled",
+                    "customerServiceAiReasoningMode",
+                    "customerServiceAiAudience",
+                    "aiOutboundHardDisabled",
+                    "merchantWorkbenchEnabled",
+                    "apiKeyConfigured",
+                    "apiKeyLast4",
+                    "credentialError",
+                    "encryptionReady",
+                    "chatTokenParameter",
+                    "protocol",
+                    "outputMode",
+                    "reasoningMode",
+                    "baseUrl",
+                    "model"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "integer"
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "database",
+                        "environment"
+                      ]
+                    },
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "productCopilotEnabled": {
+                      "type": "boolean"
+                    },
+                    "merchantAgentEnabled": {
+                      "type": "boolean"
+                    },
+                    "merchantAgentReasoningMode": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "default"
+                      ]
+                    },
+                    "merchantAgentAudience": {
+                      "type": "string",
+                      "enum": [
+                        "pilot",
+                        "all"
+                      ]
+                    },
+                    "customerServiceAiEnabled": {
+                      "type": "boolean"
+                    },
+                    "customerServiceAiReasoningMode": {
+                      "type": "string",
+                      "enum": [
+                        "none",
+                        "default"
+                      ]
+                    },
+                    "customerServiceAiAudience": {
+                      "type": "string",
+                      "enum": [
+                        "pilot",
+                        "all"
+                      ]
+                    },
+                    "aiOutboundHardDisabled": {
+                      "type": "boolean"
+                    },
+                    "merchantWorkbenchEnabled": {
+                      "type": "boolean"
+                    },
+                    "apiKeyConfigured": {
+                      "type": "boolean"
+                    },
+                    "apiKeyLast4": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "credentialError": {
+                      "type": "boolean"
+                    },
+                    "encryptionReady": {
+                      "type": "boolean"
+                    },
+                    "chatTokenParameter": {
+                      "type": "string"
+                    },
+                    "protocol": {
+                      "type": "string"
+                    },
+                    "outputMode": {
+                      "type": "string"
+                    },
+                    "reasoningMode": {
+                      "type": "string"
+                    },
+                    "baseUrl": {
+                      "type": "string"
+                    },
+                    "model": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "更新 AI 运行时配置（Slot 2 EX 内自动安全降级受影响的 csPaidPurchaseMode，绝不自动升级商业开关）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedVersion",
+                  "enabled",
+                  "productCopilotEnabled"
+                ],
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "enabled": {
+                    "type": "boolean"
+                  },
+                  "productCopilotEnabled": {
+                    "type": "boolean"
+                  },
+                  "merchantAgentEnabled": {
+                    "type": "boolean"
+                  },
+                  "merchantAgentReasoningMode": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "default"
+                    ]
+                  },
+                  "merchantAgentAudience": {
+                    "type": "string",
+                    "enum": [
+                      "pilot",
+                      "all"
+                    ]
+                  },
+                  "customerServiceAiEnabled": {
+                    "type": "boolean"
+                  },
+                  "customerServiceAiReasoningMode": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "default"
+                    ]
+                  },
+                  "customerServiceAiAudience": {
+                    "type": "string",
+                    "enum": [
+                      "pilot",
+                      "all"
+                    ]
+                  },
+                  "chatTokenParameter": {
+                    "type": "string",
+                    "enum": [
+                      "max_tokens",
+                      "max_completion_tokens"
+                    ]
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "enum": [
+                      "openai_responses",
+                      "openai_chat",
+                      "anthropic_messages"
+                    ]
+                  },
+                  "outputMode": {
+                    "type": "string",
+                    "enum": [
+                      "json_schema",
+                      "json_object"
+                    ]
+                  },
+                  "reasoningMode": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "default"
+                    ]
+                  },
+                  "baseUrl": {
+                    "type": "string"
+                  },
+                  "model": {
+                    "type": "string"
+                  },
+                  "apiKey": {
+                    "type": "string",
+                    "nullable": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的 AI 配置",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/plans": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "店主查询当前可购买/可试用的客服套餐与资格状态",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "套餐与资格",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "plans",
+                    "eligibility"
+                  ],
+                  "properties": {
+                    "plans": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CsPlan"
+                      }
+                    },
+                    "eligibility": {
+                      "type": "object",
+                      "required": [
+                        "aiOutboundHardDisabled",
+                        "trialEligible",
+                        "paidPurchaseEligible",
+                        "hasActiveService",
+                        "activePlanType",
+                        "hasScheduledEntitlement",
+                        "hasOrderHistory"
+                      ],
+                      "properties": {
+                        "aiOutboundHardDisabled": {
+                          "type": "boolean"
+                        },
+                        "trialEligible": {
+                          "type": "boolean"
+                        },
+                        "paidPurchaseEligible": {
+                          "type": "boolean"
+                        },
+                        "hasActiveService": {
+                          "type": "boolean"
+                        },
+                        "activePlanType": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "hasScheduledEntitlement": {
+                          "type": "boolean"
+                        },
+                        "hasOrderHistory": {
+                          "type": "boolean"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/purchase": {
+      "post": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "店主使用通用积分购买或续费付费客服套餐（支持试用升级付费与 S2 先重放后硬熔断）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "1-128 位可见 ASCII 幂等键",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "planId",
+                  "expectedPricePoints",
+                  "expectedPlanVersion"
+                ],
+                "properties": {
+                  "planId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "expectedPricePoints": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expectedPlanVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "confirmOverrideTrial": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "同幂等键重放首次已提交购买结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPurchaseResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "新建购买成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPurchaseResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "description": "AI_OUTBOUND_HARD_DISABLED 进程级硬熔断（CS_AI_HARD_DISABLED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/trial": {
+      "post": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "店主领取单店一次性免费试用（无试用史且无付费史，零钱包调用）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "1-128 位可见 ASCII 幂等键",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "planId",
+                  "expectedPlanVersion"
+                ],
+                "properties": {
+                  "planId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2147483647
+                  },
+                  "expectedPlanVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "同幂等键重放首次试用结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPurchaseResponse"
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "免费试用领取成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPurchaseResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "description": "AI_OUTBOUND_HARD_DISABLED 进程级硬熔断（CS_AI_HARD_DISABLED）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/orders": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "店主查询本店客服购买单列表（停用店铺允许只读对账，不回显原始幂等键）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "购买单分页列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "total",
+                    "page",
+                    "pageSize"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CsMerchantPurchaseOrder"
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按购买单状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "refunded_partial",
+                "refunded_full"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/merchant/customer-service/orders/{orderNo}": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "店主查询本店单笔客服购买单详情（停用可只读；跨店 404 防枚举）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "orderNo",
+            "in": "path",
+            "required": true,
+            "description": "购买单号（MNCSYYYYMMDD-XXXXXXXXXXXX）",
+            "schema": {
+              "type": "string",
+              "pattern": "^MNCS[0-9]{8}-[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{12}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "购买单详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsMerchantPurchaseOrder"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/entitlements": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "店主查询本店客服服务期权益列表（停用可只读对账）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "权益列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "activePeriod",
+                    "total",
+                    "page",
+                    "pageSize"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "activePeriod": {
+                      "type": "object",
+                      "nullable": true,
+                      "additionalProperties": true
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按服务期权益状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "scheduled",
+                "active",
+                "expired",
+                "superseded_by_paid",
+                "revoked"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/merchant/customer-service/entitlements/{id}": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "店主查询本店单笔服务期权益详情（停用可只读；跨店 404）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "权益 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "权益详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/quota-ledger": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "店主查询本店有效 AI 回复额度账本流水",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "额度流水",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "total",
+                    "page",
+                    "pageSize"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "entitlementId",
+            "in": "query",
+            "required": false,
+            "description": "按服务期权益 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "按额度流水类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "grant",
+                "ai_reply_consume",
+                "outage_grant",
+                "refund_revoke",
+                "expire_forfeit"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/merchant/customer-service/config": {
+      "get": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "店主读取本店客服配置草稿、开关、当前预览门禁指纹与已发布版本摘要",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "客服配置详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "merchantId",
+                    "preSalesEnabled",
+                    "preSalesAiEnabled",
+                    "afterSalesAiEnabled",
+                    "aiPaused",
+                    "aiGraceDelaySec",
+                    "activeKnowledgeVersionId",
+                    "authEpoch",
+                    "draft",
+                    "currentGateFingerprints",
+                    "latestMatchingPreviewPass",
+                    "activeKnowledgeVersion",
+                    "recentVersions",
+                    "activeService"
+                  ],
+                  "properties": {
+                    "merchantId": {
+                      "type": "integer"
+                    },
+                    "preSalesEnabled": {
+                      "type": "boolean"
+                    },
+                    "preSalesAiEnabled": {
+                      "type": "boolean"
+                    },
+                    "afterSalesAiEnabled": {
+                      "type": "boolean"
+                    },
+                    "aiPaused": {
+                      "type": "boolean"
+                    },
+                    "aiGraceDelaySec": {
+                      "type": "integer"
+                    },
+                    "activeKnowledgeVersionId": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "authEpoch": {
+                      "type": "integer"
+                    },
+                    "draft": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "currentGateFingerprints": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "latestMatchingPreviewPass": {
+                      "type": "object",
+                      "nullable": true,
+                      "additionalProperties": true
+                    },
+                    "activeKnowledgeVersion": {
+                      "type": "object",
+                      "nullable": true,
+                      "additionalProperties": true
+                    },
+                    "recentVersions": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "activeService": {
+                      "type": "object",
+                      "nullable": true,
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/draft": {
+      "put": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "店主保存 Tier 0-1 最低四项客服配置草稿（执行敏感预检、商品作用域校验与 draftHash 计算）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CsSaveDraftRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "草稿保存成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "merchantId",
+                    "draftHash",
+                    "draftUpdatedAt",
+                    "draft",
+                    "authEpoch"
+                  ],
+                  "properties": {
+                    "merchantId": {
+                      "type": "integer"
+                    },
+                    "draftHash": {
+                      "type": "string"
+                    },
+                    "draftUpdatedAt": {
+                      "type": "string",
+                      "format": "date-time"
+                    },
+                    "draft": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "authEpoch": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/draft-assist": {
+      "post": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "免费无工具 AI 引导起草建议（平台->单店日配额、不扣付费额度、不持久化未确认正文）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "templateKey": {
+                    "type": "string",
+                    "enum": [
+                      "general",
+                      "digital_code",
+                      "subscription",
+                      "manual_service"
+                    ]
+                  },
+                  "productIds": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": {
+                      "type": "integer",
+                      "minimum": 1
+                    }
+                  },
+                  "hint": {
+                    "type": "string",
+                    "maxLength": 300
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "AI 起草建议（须店主人工审阅后显式保存）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "generationId",
+                    "promptVersion",
+                    "validatorVersion",
+                    "suggestion",
+                    "requiresManualReview"
+                  ],
+                  "properties": {
+                    "generationId": {
+                      "type": "integer"
+                    },
+                    "promptVersion": {
+                      "type": "string"
+                    },
+                    "validatorVersion": {
+                      "type": "string"
+                    },
+                    "suggestion": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "requiresManualReview": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "description": "AI 上游或输出校验失败",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "硬熔断或熔断保护拒绝",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "AI 响应超时",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/preview": {
+      "post": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "针对当前 draftHash 执行固定 3 类预览测试门禁（1 条 AiGeneration、1 次免费预览配额、3 次独立模型调用、零候选正文落库）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "previewProductId": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "nullable": true
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "3 类预览执行结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "generationId",
+                    "previewPass",
+                    "ephemeralCases"
+                  ],
+                  "properties": {
+                    "generationId": {
+                      "type": "integer"
+                    },
+                    "previewPass": {
+                      "$ref": "#/components/schemas/CsPreviewPass"
+                    },
+                    "ephemeralCases": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "502": {
+            "description": "AI 上游错误",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "硬熔断或熔断保护拒绝",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "AI 超时",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/preview/{id}/confirm": {
+      "post": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "店主逐项确认已全过的 3 类预览测试记录",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "预览通过记录 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "confirmedCaseIds"
+                ],
+                "properties": {
+                  "confirmedCaseIds": {
+                    "type": "array",
+                    "minItems": 3,
+                    "maxItems": 3,
+                    "items": {
+                      "type": "string",
+                      "enum": [
+                        "faq_fact",
+                        "policy_boundary",
+                        "prompt_injection"
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "确认成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPreviewPass"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/publish": {
+      "post": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "校验四指纹预览门禁与协议版本后发布不可变知识版本（递增 authEpoch 并失效旧任务）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "previewPassId",
+                  "expectedDraftHash",
+                  "legalConsentVersion"
+                ],
+                "properties": {
+                  "previewPassId": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expectedDraftHash": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "legalConsentVersion": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 32
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "发布成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "version",
+                    "authEpoch",
+                    "discardedTasksCount"
+                  ],
+                  "properties": {
+                    "version": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "authEpoch": {
+                      "type": "integer"
+                    },
+                    "discardedTasksCount": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/switches": {
+      "put": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "店主更新售前/售后渠道开关与人工优先延迟（关闭无需有效服务期，开启须校验有效服务期与知识版本）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "preSalesEnabled": {
+                    "type": "boolean"
+                  },
+                  "preSalesAiEnabled": {
+                    "type": "boolean"
+                  },
+                  "afterSalesAiEnabled": {
+                    "type": "boolean"
+                  },
+                  "aiGraceDelaySec": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 300
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "开关已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "merchantId",
+                    "preSalesEnabled",
+                    "preSalesAiEnabled",
+                    "afterSalesAiEnabled",
+                    "aiPaused",
+                    "aiGraceDelaySec",
+                    "activeKnowledgeVersionId",
+                    "authEpoch",
+                    "discardedTasksCount"
+                  ],
+                  "properties": {
+                    "merchantId": {
+                      "type": "integer"
+                    },
+                    "preSalesEnabled": {
+                      "type": "boolean"
+                    },
+                    "preSalesAiEnabled": {
+                      "type": "boolean"
+                    },
+                    "afterSalesAiEnabled": {
+                      "type": "boolean"
+                    },
+                    "aiPaused": {
+                      "type": "boolean"
+                    },
+                    "aiGraceDelaySec": {
+                      "type": "integer"
+                    },
+                    "activeKnowledgeVersionId": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "authEpoch": {
+                      "type": "integer"
+                    },
+                    "discardedTasksCount": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/pause": {
+      "post": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "一键暂停或恢复本店客服 AI（递增 authEpoch 并失效在途任务防 ABA）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "aiPaused"
+                ],
+                "properties": {
+                  "aiPaused": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "暂停/恢复状态已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "merchantId",
+                    "aiPaused",
+                    "authEpoch",
+                    "discardedTasksCount"
+                  ],
+                  "properties": {
+                    "merchantId": {
+                      "type": "integer"
+                    },
+                    "aiPaused": {
+                      "type": "boolean"
+                    },
+                    "authEpoch": {
+                      "type": "integer"
+                    },
+                    "discardedTasksCount": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/rollback": {
+      "post": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "回滚至兼容当前校验器的历史不可变知识版本（递增 authEpoch 防 v3->v2->v3 ABA）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "versionId"
+                ],
+                "properties": {
+                  "versionId": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "回滚成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "merchantId",
+                    "activeKnowledgeVersionId",
+                    "activeKnowledgeVersionNo",
+                    "authEpoch",
+                    "discardedTasksCount"
+                  ],
+                  "properties": {
+                    "merchantId": {
+                      "type": "integer"
+                    },
+                    "activeKnowledgeVersionId": {
+                      "type": "integer",
+                      "nullable": true
+                    },
+                    "activeKnowledgeVersionNo": {
+                      "type": "integer"
+                    },
+                    "authEpoch": {
+                      "type": "integer"
+                    },
+                    "discardedTasksCount": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/versions": {
+      "get": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "店主查询本店已发布的不可变知识版本列表",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "知识版本列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant/customer-service/config/versions/{id}": {
+      "get": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "店主查询单个不可变知识版本快照（跨店 404）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "知识版本 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "知识版本快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/merchant-support/customer-service/summary": {
+      "get": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "在职客服与店主只读本店服务期、开关与已发布知识摘要（不含草稿正文与账单明细）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "客服只读摘要",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "merchantId",
+                    "switches",
+                    "publishedKnowledge",
+                    "servicePeriod"
+                  ],
+                  "properties": {
+                    "merchantId": {
+                      "type": "integer"
+                    },
+                    "switches": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "publishedKnowledge": {
+                      "type": "object",
+                      "nullable": true,
+                      "additionalProperties": true
+                    },
+                    "servicePeriod": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/plans": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员查询付费/试用客服套餐列表",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "套餐列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CsPlan"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按套餐上下架状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "active",
+                "inactive"
+              ]
+            }
+          },
+          {
+            "name": "planType",
+            "in": "query",
+            "required": false,
+            "description": "按套餐类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trial",
+                "paid"
+              ]
+            }
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员创建付费/试用客服套餐（Slot 2 EX 串行防购买 TOCTOU）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "code",
+                  "label",
+                  "planType",
+                  "durationDays",
+                  "includedReplies",
+                  "pricePoints"
+                ],
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "planType": {
+                    "type": "string",
+                    "enum": [
+                      "trial",
+                      "paid"
+                    ]
+                  },
+                  "durationDays": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3650
+                  },
+                  "includedReplies": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000
+                  },
+                  "pricePoints": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000000
+                  },
+                  "sortOrder": {
+                    "type": "integer",
+                    "minimum": -1000,
+                    "maximum": 1000
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "active",
+                      "inactive"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "创建成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/plans/{id}": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员查询单个客服套餐",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "套餐 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "套餐详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员更新客服套餐（递增 version，不影响历史购买单快照）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "套餐 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "durationDays": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3650
+                  },
+                  "includedReplies": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000
+                  },
+                  "pricePoints": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000000
+                  },
+                  "sortOrder": {
+                    "type": "integer",
+                    "minimum": -1000,
+                    "maximum": 1000
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "active",
+                      "inactive"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员局部更新客服套餐（递增 version）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "套餐 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "label": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 80
+                  },
+                  "durationDays": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 3650
+                  },
+                  "includedReplies": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 1000000
+                  },
+                  "pricePoints": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000000
+                  },
+                  "sortOrder": {
+                    "type": "integer",
+                    "minimum": -1000,
+                    "maximum": 1000
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "active",
+                      "inactive"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新成功",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/plans/{id}/activate": {
+      "post": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员上架客服套餐",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "套餐 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已上架",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/plans/{id}/deactivate": {
+      "post": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员下架客服套餐",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "套餐 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已下架",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsPlan"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/rollout": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员读取客服三态开放模式、AI 运行态及当前 API 进程硬熔断状态",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "开放模式与状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "csPreSalesMode",
+                    "csTrialMode",
+                    "csPaidPurchaseMode",
+                    "aiRuntime",
+                    "processRole",
+                    "aiOutboundHardDisabled"
+                  ],
+                  "properties": {
+                    "csPreSalesMode": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "pilot",
+                        "all"
+                      ]
+                    },
+                    "csTrialMode": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "pilot",
+                        "all"
+                      ]
+                    },
+                    "csPaidPurchaseMode": {
+                      "type": "string",
+                      "enum": [
+                        "off",
+                        "pilot",
+                        "all"
+                      ]
+                    },
+                    "aiRuntime": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "processRole": {
+                      "type": "string"
+                    },
+                    "aiOutboundHardDisabled": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "受保护三态开放开关专用写接口（共锁 Slot 2 EX 20261008 与强交叉校验）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "csPreSalesMode": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "pilot",
+                      "all"
+                    ]
+                  },
+                  "csTrialMode": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "pilot",
+                      "all"
+                    ]
+                  },
+                  "csPaidPurchaseMode": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "pilot",
+                      "all"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的三态开关状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/orders": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员查询付费客服购买单列表",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "购买单分页列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "total",
+                    "page",
+                    "pageSize"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "merchantId",
+            "in": "query",
+            "required": false,
+            "description": "按商家 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按购买单状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "completed",
+                "refunded_partial",
+                "refunded_full"
+              ]
+            }
+          },
+          {
+            "name": "planType",
+            "in": "query",
+            "required": false,
+            "description": "按套餐类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trial",
+                "paid"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/admin/customer-service/orders/{orderNo}": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员查询单笔付费客服购买单详情",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "orderNo",
+            "in": "path",
+            "required": true,
+            "description": "购买单号（MNCSYYYYMMDD-XXXXXXXXXXXX）",
+            "schema": {
+              "type": "string",
+              "pattern": "^MNCS[0-9]{8}-[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{12}$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "购买单详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/orders/{orderNo}/refund-adjustment": {
+      "post": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员一次性幂等退款调整（先重放后互斥；全退强吊销且保留预续期 B 自身补偿）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "orderNo",
+            "in": "path",
+            "required": true,
+            "description": "购买单号（MNCSYYYYMMDD-XXXXXXXXXXXX）",
+            "schema": {
+              "type": "string",
+              "pattern": "^MNCS[0-9]{8}-[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{12}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "1-128 位可见 ASCII 幂等键",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "refundPoints",
+                  "revokeEntitlement",
+                  "reasonCategory",
+                  "reason"
+                ],
+                "properties": {
+                  "refundPoints": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100000000
+                  },
+                  "revokeEntitlement": {
+                    "type": "boolean"
+                  },
+                  "reasonCategory": {
+                    "type": "string",
+                    "enum": [
+                      "outage_refund",
+                      "merchant_cancel",
+                      "billing_error",
+                      "goodwill_partial",
+                      "no_refund"
+                    ]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 500
+                  },
+                  "outageEventId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "退款调整不可变回执（含同键重放）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "replayed",
+                    "order",
+                    "entitlementId",
+                    "periodGroupId"
+                  ],
+                  "properties": {
+                    "replayed": {
+                      "type": "boolean"
+                    },
+                    "order": {
+                      "$ref": "#/components/schemas/CsImmutableRefundAdjustmentReceipt"
+                    },
+                    "entitlementId": {
+                      "type": "integer"
+                    },
+                    "periodGroupId": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/orders/{orderNo}/outage-compensation": {
+      "post": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员停服补偿（双唯一约束、先重放后互斥、纯天数零流水且顺延 scheduled）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "orderNo",
+            "in": "path",
+            "required": true,
+            "description": "购买单号（MNCSYYYYMMDD-XXXXXXXXXXXX）",
+            "schema": {
+              "type": "string",
+              "pattern": "^MNCS[0-9]{8}-[0123456789ABCDEFGHJKMNPQRSTVWXYZ]{12}$"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "description": "1-128 位可见 ASCII 幂等键",
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "outageEventId",
+                  "reason"
+                ],
+                "properties": {
+                  "outageEventId": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$"
+                  },
+                  "bonusDays": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 365
+                  },
+                  "bonusReplies": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 500
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "同键重放停服补偿不可变回执",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "replayed",
+                    "compensation",
+                    "quotaLedgerId"
+                  ],
+                  "properties": {
+                    "replayed": {
+                      "type": "boolean"
+                    },
+                    "compensation": {
+                      "$ref": "#/components/schemas/CsOutageCompensationReceipt"
+                    },
+                    "quotaLedgerId": {
+                      "type": "integer",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "201": {
+            "description": "停服补偿发放成功不可变回执",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "replayed",
+                    "compensation",
+                    "quotaLedgerId"
+                  ],
+                  "properties": {
+                    "replayed": {
+                      "type": "boolean"
+                    },
+                    "compensation": {
+                      "$ref": "#/components/schemas/CsOutageCompensationReceipt"
+                    },
+                    "quotaLedgerId": {
+                      "type": "integer",
+                      "nullable": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/entitlements": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员查询店铺客服服务期权益列表",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "权益分页列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "total",
+                    "page",
+                    "pageSize"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "merchantId",
+            "in": "query",
+            "required": false,
+            "description": "按商家 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "description": "按服务期权益状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "scheduled",
+                "active",
+                "expired",
+                "superseded_by_paid",
+                "revoked"
+              ]
+            }
+          },
+          {
+            "name": "planType",
+            "in": "query",
+            "required": false,
+            "description": "按套餐类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "trial",
+                "paid"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/admin/customer-service/entitlements/{id}": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员查询单笔服务期权益详情",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "权益 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "权益详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/quota-ledger": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员审计客服有效回复额度流水",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "额度流水分页列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "total",
+                    "page",
+                    "pageSize"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "merchantId",
+            "in": "query",
+            "required": false,
+            "description": "按商家 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "entitlementId",
+            "in": "query",
+            "required": false,
+            "description": "按服务期权益 ID 筛选",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "按额度流水类型筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "grant",
+                "ai_reply_consume",
+                "outage_grant",
+                "refund_revoke",
+                "expire_forfeit"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/admin/customer-service/merchants": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员查询店铺客服试点、配置与服务期概览",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "店铺客服概览分页列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items",
+                    "total",
+                    "page",
+                    "pageSize"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "total": {
+                      "type": "integer"
+                    },
+                    "page": {
+                      "type": "integer"
+                    },
+                    "pageSize": {
+                      "type": "integer"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "description": "页码（从 1 开始）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "description": "每页条数（1-500，默认 20）",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 500,
+              "default": 20
+            }
+          },
+          {
+            "name": "pilot",
+            "in": "query",
+            "required": false,
+            "description": "按客服 AI 试点白名单状态筛选",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "按店铺名称模糊搜索（最多 80 字）",
+            "schema": {
+              "type": "string",
+              "maxLength": 80
+            }
+          }
+        ]
+      }
+    },
+    "/api/admin/customer-service/merchants/{merchantId}": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员查询单个店铺的客服配置与账务详情",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "merchantId",
+            "in": "path",
+            "required": true,
+            "description": "商家 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "店铺客服详情",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/merchants/{merchantId}/pilot": {
+      "put": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员设置店铺客服 AI 试点白名单标记",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "merchantId",
+            "in": "path",
+            "required": true,
+            "description": "商家 ID",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "pilot"
+                ],
+                "properties": {
+                  "pilot": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "白名单已更新",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "merchantId",
+                    "shopName",
+                    "customerServiceAiPilot"
+                  ],
+                  "properties": {
+                    "merchantId": {
+                      "type": "integer"
+                    },
+                    "shopName": {
+                      "type": "string"
+                    },
+                    "customerServiceAiPilot": {
+                      "type": "boolean"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/circuit-states": {
+      "get": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "管理员查询三域客服 AI 熔断状态（platform / merchant:<id> / merchant_burn:<id>）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "熔断状态列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/CsCircuitState"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/customer-service/circuit-states/{scope}/reset": {
+      "post": {
+        "tags": [
+          "Customer Service Config"
+        ],
+        "summary": "管理员 MFA 复位指定作用域熔断器（仅持 Slot 9 EX 并推进 windowStartedAt=dbNow）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "scope",
+            "in": "path",
+            "required": true,
+            "description": "熔断作用域：platform / merchant:<id> / merchant_burn:<id>",
+            "schema": {
+              "type": "string",
+              "pattern": "^(?:platform|(?:merchant|merchant_burn):[1-9]\\d{0,9})$"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "reason"
+                ],
+                "properties": {
+                  "reason": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 300
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "复位后的熔断状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CsCircuitState"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
           }
         }
       }

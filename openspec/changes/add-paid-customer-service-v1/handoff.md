@@ -184,3 +184,101 @@
   - 11 文件范围核对、M1 已完成 `[x]` 任务（`tasks.md §§1–3`）零改动核对、`handoff.md` 历史原文（L1–119）只追加核对、`ai-foundation.md` §3.4（`AI-R03-EX1`）与 §8 零改动核对、全量 Requirement 正文长度 `<= 500` 字符、相对链接与旧口径全文一致性扫描：PASS（exit 0）。
   - *未运行检查及原因*：本 PR 为纯规格/文档同步（零生产代码、依赖、Prisma schema/迁移、CI 或 Docker Compose 变更），未运行两端构建、单元/集成测试或 Playwright E2E。
 - **Phase 0 下一步**：交固定 Astra review 线执行 Round 9 独立复审至 `APPROVE` 后提交并推送更新 PR #497（`docs/cs-phase0-openspec-sync` → `develop`），等 Owner 批准合入后再启动 Phase 1 (M2) 实施；绝不跳步、不自行合并、不动生产。
+
+
+---
+
+## Phase 1 (M2) 进展追加（2026-12-20：M2a 商业化计费与硬熔断 + M2b 共享 AI 治理原语与商家配置/3 类预览门禁）
+
+> **历史基线确认（保留上方 M1 与 Phase 0 原文不动）**：Phase 0 文档同步 PR #497 已于 `813a1cc1` 合入 `develop`；本阶段按 `tasks.md §§4–5` 在独立 worktree 落地 Phase 1 (M2)，严守零新增 Prisma 迁移、零新增外部依赖、零 `AG-05` 环扩展、零 `lib/ → modules/*` 反向导入与 `wallet` 唯一写入约束，所有生产三态开关保持默认关闭（`0=off`）。
+
+- **写入负责人**：Neon 主线程（更新时间 2026-12-20）
+- **分支 / worktree**：`feat/paid-customer-service-m2` / `/root/projects/worktrees/paid-customer-service-m2`（基于 `origin/develop@813a1cc1`）
+- **隔离资源**：独立可丢弃 PostgreSQL 测试库 `monexus_test_cs_m2`（owner `monexus`，已应用全部 156 份既有迁移，单进程串行执行，未改动主工作区 `/root/projects/MoNexus-new`）
+- **方案对齐与 Owner 专项授权**：
+  - 固定 Astra 方案线（run 14）：完成 M2a/M2b 实施细化对齐（「有条件通过，可以开工 M2a」），全量吸纳锁序/防枚举/`AiGeneration` 字段约束/3-case 计费与不误将解析失败算作通过/Compose 映射等前置条件。
+  - **Owner 明确授权（2026-12-20）**：针对 `scripts/check-compose-env.mjs` 与 `AGENTS.md §5` 冲突，Owner 明确授权在本 M2 PR 内于 `docker-compose.prod.yml` 的 `&server-env`（供 `server` 与 `server-worker` 双角色共享）仅追加 1 行 `AI_OUTBOUND_HARD_DISABLED: ${AI_OUTBOUND_HARD_DISABLED:-false}`（合入 `develop`，默认 `false`，不动生产环境）。
+- **已完成能力（附代码位置）**：
+  1. **M2a 进程级硬熔断与 AI 设置联动（`tasks.md §4.1`）**：
+     - 在 `.env.example`、`docker-compose.prod.yml`（Owner 授权 1 行）、`server/src/config/index.ts`、`server/src/lib/httpError.ts`（`CS_AI_HARD_DISABLED` / `CS_CIRCUIT_OPEN`）、`server/src/lib/ai/{runtimeConfig,provider,endpoint,task}.ts`、`server/src/main.ts` 与 `server/src/modules/admin/aiSettings.ts` 落地高于 DB 优先级的 `AI_OUTBOUND_HARD_DISABLED`（拦截 `getLlmProvider` 含 `providerOverride`、`createAiFetch`、`runAiTask`、管理员 `/api/admin/ai/test` 零探活并沿用 `{ ok: false, code: 'unavailable' }` 契约；启动日志记录 `aiOutboundHardDisabled` 与 `processRole`，不破坏既有 `/api/health/ready` 公共响应结构）；
+     - `updateAiSettings` 在 `Slot 2 EX (20261008)` 内合入客服 AI 运行时字段并在停用 AI/清 Key/收窄 `customerServiceAiAudience: all → pilot` 时原子降级 `csPaidPurchaseMode`（绝不自动升级商业开关）。
+  2. **M2a 商业化计费、连续服务段与双向互斥退款/补偿（`tasks.md §§4.1–4.3`）**：
+     - 扩展 `server/src/modules/customerServiceBilling/`（`schema.ts`、`plans.ts`、`rollout.ts`、`lifecycle.ts`、`lifecycleCron.ts`、`purchase.ts`、`adjustments.ts`、`queries.ts`、`controller.ts`、`routes.ts`、`index.ts`、`README.md`）与 `server/src/lib/csLocks.ts`；在 `server/src/main.ts` 挂载 `cs-entitlement-lifecycle` `defineLeasedCron`；
+     - 实现套餐 CRUD（递增 `version`、Slot 2 EX）、受保护三态模式写接口（Slot 2 EX + 强交叉校验）与白名单开关、严格 S2 顺序（身份/访问 → 既有幂等重放优先于硬熔断/改价 → `AI_OUTBOUND_HARD_DISABLED` 返 `503 CS_AI_HARD_DISABLED` 零扣款 → 交付资格/`PRICE_CHANGED`/`CHECKOUT_CHANGED` → `assertSpendingNotRestricted` + `wallet.spendInTx({ buckets: ['general'] })`）、一次性免费试用（并发双领仅 1 胜）、试用升级付费（`confirmOverrideTrial=true`）、续费 `scheduled`、`consumePaidReplyQuotaInTx` 供 M3b 调用、多周期延迟严格锚定原 `endsAt + 7d`、共用锁序先重放后互斥的一次性退款调整（零退款 `no_refund` 零钱包调用、`outage_refund` 必填事件号、全退强吊销且仅吊销本单并保留 B 自身 `bonusDuration` 提前激活、FIFO 已消耗补偿禁全退、`POINT_BALANCE_HARD_CAP` 整回滚）及双唯一约束停服补偿（纯天数零流水且顺延 `scheduled`、`expired` 不复活）。
+  3. **M2b 共享基础设施 AI 治理原语（`tasks.md §5.2`，零 `modules/*` 导入）**：
+     - 新建 `server/src/lib/ai/csCircuitBreaker.ts`（`platform`/`merchant:<id>`/`merchant_burn:<id>` 固定三域锁序、单探测 `half_open` 租约 CAS、版本守卫写回防迟到成功误关熔断、管理 MFA 复位推进 `windowStartedAt = dbNow`）；
+     - 新建 `server/src/lib/ai/csQuota.ts`（`customer_service_draft` / `customer_service_preview` 平台→单店双层咨询锁日配额、获锁单次 `clock_timestamp()` 上海日界、计入遗留 `pending`、在途去重 `409`、Slot 9 熔断联动，不写 `stepCount`/`stopReason` 遵守 `AiGeneration_run_fields_check`）；
+     - 新建纯函数 `server/src/lib/ai/csLexicalRetrieval.ts`（`cs-lexical-v1` CJK `unigram(1)+bigram(3)` + ASCII `(3)` 整数基点覆盖率，零跨字段虚假 bigram、零词频堆叠加权、同分 `商品专属 → itemKey ASC`）与 `server/src/lib/ai/csPolicyCore.ts`（`cs-validator-v1` 整条 FAQ 预算裁切、敏感/一刀切拒退/越权承诺扫描、按 `action` 判别的分句极性与主体-数值配对后校验）；更新 `server/src/lib/ai/README.md`。
+  4. **M2b 商家配置、无工具免费起草/3 类预览门禁与在职客服只读摘要（`tasks.md §§5.1–5.2`）**：
+     - 扩展 `server/src/modules/merchantCustomerService/`（`contentHash.ts`、`schema.ts`、`draftAiContext.ts`、`previewAiContext.ts`、`readPublishedKnowledge.ts`、`sensitivePrecheck.ts`、`draftAssist.ts`、`preview.ts`、`configService.ts`、`controller.ts`、`routes.ts`、`index.ts`、`README.md`），并在 `server/src/modules/support/{routes,merchantController}.ts` 挂载 `/api/merchant-support/customer-service/summary`（零 `AG-05` 环）；
+     - 严守 Tier 0–1 边界、敏感与商品归属预检（跨店 404、已归档 409）、NFC 规范化 `draftHash` 与逐条 `contentHash`（零虚假嵌入元数据、零嵌入外呼）、免费起草零持久化、固定 3 类预览（1 `AiGeneration` / 1 预览额度 / 3 次独立调用、`keywords`/`questionVariants` 物理禁入 Prompt、零候选正文落库、解析/校验失败绝不视作通过 `handoff`、首次 `activeKnowledgeVersionId=null` 及 v2 隔离旧 v1）、四指纹门禁不可变发布、渠道开关/暂停/回滚防 ABA（`authEpoch+1` + `discardActiveTasksForMerchantInTx`）；
+     - 按承重顺序挂载 `server/src/app.ts`（`adminCsBillingRouter`/`adminCsConfigRouter` 在 `adminRoutes` 前；`merchantCsBillingRouter` 在 `merchantCsConfigRouter`/`merchantPromotionRouter` 前以放行 `suspended` 只读账单 GET），并同步更新 `docs/superpowers/specs/monexus-api-openapi.json`。
+- **Phase 1 (M2) 本地验证记录（进入 Astra Review 前基线）**：
+  - `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy`（`monexus_test_cs_m2`）：PASS（exit 0，156 既有迁移全量应用，M2 零新增迁移）。
+  - 5 个 M2 新增测试套件 + 12 个受影响既有回归套件（`csLexicalRetrieval.test.ts`、`csPolicyCore.test.ts`、`aiContext.test.ts`、`customer-service-billing.test.ts`、`merchant-customer-service-config.test.ts`、`admin-ai-settings.test.ts`、`ai-merchant-agent-foundation.test.ts`、`config-ai-guards.test.ts`、`system-config.test.ts`、`routesPolicy.test.ts`、`health-endpoints.test.ts`、`health.test.ts`、`openapi-contract.test.ts`、`pre-sales-conversations.test.ts`、`support-after-sales-ai.test.ts`、`wallet-dual-bucket.test.ts`、`merchant-access-boundaries.test.ts`）：PASS（exit 0，17 文件 / 178 用例全绿）。
+  - `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build && npm run build && npm run test:architecture && npm run check:architecture && npm run check:migrations && git diff --check`：PASS（exit 0，含 22/22 架构测试、Production Compose env 覆盖、OpenAPI 引用与迁移安全守卫全绿）。
+  - *未运行检查及原因*：本 PR 为纯后端 Phase 1 (M2)（未改前端业务页面、认证/会话/限流中间件或运行时大版本依赖），未运行前端全量单测 `npm test` 与 Playwright E2E；全仓后端分片及构建将由 GitHub Actions `CI OK` 最终门禁覆盖。
+- **Phase 1 (M2) 独立审查与修复记录**：
+  - 固定 Astra review 线 Round 1（run 50，`813a1cc1..b715dcd1`）：`REQUEST_CHANGES`（0 P0 + 9 P1 + 6 P2 = 15 findings）。
+  - Round 1 后修复（覆盖全部 15 项并同步推进 `CS_VALIDATOR_VERSION='cs-validator-v2'`、`CS_PREVIEW_PROMPT_VERSION='cs-preview-prompt-v2'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v2:cs-lexical-v1'`、`CS_DRAFT_PROMPT_VERSION='cs-draft-prompt-v2'`）：
+    - **`P1-01`**：`sensitivePrecheck.ts` 与 `previewAiContext.ts` 将 `faq.itemKey` 纳入敏感预检，错误信息仅输出条目序号绝不回显原始 `itemKey`；
+    - **`P1-02`**：`csPolicyCore.ts` 将校验失败原因收敛为封闭联合枚举 `CS_VALIDATION_REASON_CODES`（零动态字段名/非法 ID/数值拼接），`preview.ts` 落库 `MerchantCsPreviewPass.caseResults` 再次执行封闭白名单投影与已保留 `itemKey` 过滤；
+    - **`P1-03`**：`csPolicyCore.ts` 补齐无结构化断言时的自由文本分句极性校验、逐主体-数值配对防互换、实质答复证据锚定校验，以及 `reply` + `clarify` 双通道索要凭据/密码/卡密/验证码拦截（并保留否定前缀免误伤正当安全边界）；`preview.ts` 不再向 `faq_fact` 混入无关政策数字；
+    - **`P1-04`**：将越权承诺（含否定前缀识别）与 `questionVariants` 超边界（未覆盖承诺/数值/地区）校验抽入 `csPolicyCore.ts` 并在 `sensitivePrecheck.ts` 覆盖保存、起草建议、预览、发布与回滚全路径；
+    - **`P1-05`**：`csCircuitBreaker.ts` 对 `half_open` 探测写回严格同时校验 `state==='half_open' && version===expectedVersion && openedUntil > dbNow`（任何旧代探测结果无条件丢弃，绝不落入 `closed` 统计），且 `csQuota.ts` 探测租约覆盖完整 `deadlineMs + 5s`（适配 90s 预览）；
+    - **`P1-06`**：`csQuota.ts` 许可事务严格按全局单调锁序 `Slot -1 → Slot 2 SH (20261008) → Slot 3 SH (20260727) → Slot 4 SH (Merchant) → [caller authorizeInTx 含 Slot 6 SH draftHash] → Slot 9 EX` 在锁内重读权威 `AiRuntimeConfig`、店铺/封禁/试点资格，许可提交后才按锁定快照构造 `LlmProvider`，并在多调用预览第 2/3 次调用前复核授权未变更；
+    - **`P1-07`**：`csPolicyCore.ts` `pruneFaqsToContextBudget` 与 `previewAiContext.ts` 改为基于最终真实序列化 `JSON.stringify(payload)` + `PREVIEW_FIXED_OVERHEAD_CHARS/TOKENS`（系统提示词 + 输出 Schema）逐条计量并在裁切后再次复核硬顶；
+    - **`P1-08`**：`lifecycle.ts` `advanceMerchantLifecycleInTx` 在单条 `id ASC` 查询内锁齐全部 Slot 7 行（含可选历史目标权益）后再单次读取权威 `clock_timestamp()` 并返回 `dbNow`；`purchase.ts`、`adjustments.ts` 与 `configService.ts`（`readMerchantActiveServicePeriod(..., undefined, { lockShare: true })`）全面改为锁后读钟，并补双事务实锁跨 `endsAt` 边界回归；
+    - **`P1-09`**：`adjustments.ts` 退款调整与停服补偿均严格先匹配幂等键重放再决定是否推进生命周期（重放绝不触发他单到期没收）；`purchase.ts` 与 `adjustments.ts` 重放均按不可变购买/补偿/流水记录重建当时结果快照，绝不泄露后续消费/退款/到期变化；
+    - **`P2-01`**：`readPublishedKnowledge.ts` 拆分严格回滚解析器 `parsePublishedDraftForRollback`（仅容许缺省可选数组，拒绝非法 `productId` 静默归空或损坏条目），`configService.ts` 回滚同步复核当前 schema、敏感/合规红线与非归档商品作用域；
+    - **`P2-02`**：`plans.ts` `listMerchantPurchasablePlans` 排除已逻辑生效的 `scheduled` B（`id !== activeEntitlement.id && startsAt > dbNow`），消除 A 到期 B 接管前误锁续费；
+    - **`P2-03`**：`lifecycleCron.ts` 补齐逐店异常隔离、低基数指标 `monexus_cs_entitlement_lifecycle_total`、轮转游标回绕与单店手动重试入口 `advanceSingleMerchantLifecycle`；
+    - **`P2-04`**：`merchantCustomerService/controller.ts` 对齐 `res.close(!res.writableFinished)` + `req.aborted` 及 `finally` 清理，`csQuota.ts` 在锁前、获锁后、提交后与每次调用前复核 `AbortSignal`；
+    - **`P2-05`**：`draftAiContext.ts` 建立 `facts / declared / untrusted` 三分区，`previewAiContext.ts` 将商家自由文本 `shopName` / `serviceHoursText` 从 `facts` 移入 `declared`；
+    - **`P2-06`**：`docs/superpowers/specs/monexus-api-openapi.json` 为全部 8 个新增 GET 列表接口补齐分页与筛选 `parameters` 并增加自动化契约断言（`git diff --patience` 净增量 `+4511/-0`，注：默认 Myers 算法因括号对齐显示约 `+15k/-11k`，语义比较确认既有 0 删除/0 改动）。
+  - 固定 Astra review 线 Round 2（run 51，`813a1cc1..07640916`）：`REQUEST_CHANGES`（0 P0 + 4 P1 + 6 P2 = 10 findings；已关闭 Round 1 中的 `P1-02`/`P1-06`/`P1-08`/`P2-02`/`P2-03`/`P2-05`/`P2-06`）。
+  - Round 2 后修复（覆盖全部 10 项并推进 `CS_VALIDATOR_VERSION='cs-validator-v3'`、`CS_CONTEXT_BUDGET_POLICY_VERSION='cs-budget-v3'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v3:cs-lexical-v1'`）：
+    - **`P1-R2-01`**：`csPolicyCore.ts` 修复 `ATOMIC_CLAUSE_SPLIT_RE`（保留小数点 `(?<!\d)\.(?!\d)` 防 `1.5` 被拆断、新增 `且`/`并且` 等并列连接词拆句），改为局部窗口逐量词主体绑定，补齐逐分句证据锚定与未覆盖承诺/范围词拦截（`全球`/`永久` 等）；
+    - **`P1-R2-02`**：`csPolicyCore.ts` `validateQuestionVariantAgainstAnswer` 严格只以 `approvedAnswer` + `assertions` 为证据源（绝不继承 `question` 中的未批准数值），新增陈述句极性翻转（`variant_polarity_conflict`，保留合法疑问句）与主体-数值互换（`variant_subject_value_mismatch`）拦截，`sensitivePrecheck.ts` 同步补齐中文错误文案；
+    - **`P1-R2-03`**：在 `server/src/lib/ai/protocol.ts` 抽出共享 wire body 构建器（`compatibleProvider.ts` 与 `openaiProvider.ts` 共享复用），`previewAiContext.ts` 改为直接计量实际协议 HTTP 请求体（含 `messages`/`response_format`/`model`/Schema 与嵌套 JSON 双重转义）并在裁切后再次复核 `<= 12,000`；`preview.ts` 传入 `wireTarget`；
+    - **`P1-R2-04`**：`purchase.ts` 与 `adjustments.ts` 将 4 个幂等写接口（`POST /purchase`、`POST /trial`、`POST /refund-adjustment`、`POST /outage-compensation`）改为返回严格一次性写入（write-once）不可变回执（`order`/`compensation` + 不可变外键 `entitlementId`/`periodGroupId`/`quotaLedgerId`），移除脆弱的可变 `CustomerServiceEntitlement` 历史回推；同步更新 `monexus-api-openapi.json` 严格回执 Schema（`additionalProperties: false`，`git diff --patience` 相对 `origin/develop` 净增 `+4778/-0`）及 `customerServiceBilling/README.md`，并在测试覆盖 Astra 给出的全部 3 条复杂时序深相等重放断言；
+    - **`P2-R2-01`**：`merchantCustomerService/schema.ts` 移除重复 `itemKey` 校验文案中的原始 `${k}` 插值；
+    - **`P2-R2-02`**：`csCircuitBreaker.ts` 将 `leaseStillHeld` 收紧为 `row.openedUntil !== null && row.openedUntil.getTime() > dbNow.getTime()`；
+    - **`P2-R2-03`**：`csQuota.ts` 在 `authorizeInTx` 后、Slot 9 锁后写 `AiGeneration` 前、每次 `reverifyBeforeCall` 后及发起 `provider.generateStructured` 前全部补齐 `AbortSignal` 复核；
+    - **`P2-R2-04`**：`readPublishedKnowledge.ts` `parsePublishedDraftForRollback` 校验冻结 `itemId` 唯一性与版本绑定（`v${versionNo}:${itemKey}`）、`contentHashVersion` 兼容性与 `contentHash` 完整性；
+    - **`P2-R2-05`**：`customer-service-billing.test.ts` 移除测试夹具中的 `Date.now() + 50` 未来偏移，统一使用 `readDbClockTimestamp(tx)`；
+    - **`P2-R2-06`**：`csPolicyCore.ts` 在去重前强制校验原始 `citedKnowledgeItemIds.length <= 10` 及单元素长度 `1..80`。
+  - 固定 Astra review 线 Round 3（run 52，`813a1cc1..df1b4154`）：`REQUEST_CHANGES`（0 P0 + 3 P1 + 1 P2 = 4 项未关闭：`P1-R2-01`、`P1-R2-02`、`P1-R2-03`、`P2-R2-06`；其余 6 项含 `P1-R2-04` 不可变回执全部关闭，零资金/权益 P0）。按 `docs/agent-workflow.md §7` 满 3 轮停止并报 Owner 决策。
+  - **Owner 裁决（2026-12-21）**：选择 **方案 A（保守白名单核验 + 确定性回退）** 并授权 Round 4 修复与复审至 `APPROVE`。
+  - Round 4 后修复（覆盖全部 4 项并推进 `CS_VALIDATOR_VERSION='cs-validator-v4'`、`CS_CONTEXT_BUDGET_POLICY_VERSION='cs-budget-v4'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v4:cs-lexical-v1'`）：
+    - **`P1-R2-01`（方案 A）**：`csPolicyCore.ts` 将回复事实核验重构为原子分句到单一证据单元的**保守白名单对齐**（保留小数点、拆分并列连接词/无标点多数值段/无标点双极性句；双向极性检测同时覆盖主语前置/后置否定、限制词弱化 `不限`/`不仅` 与双重否定；严格内容字符+ASCII 词子集与单位量词+裸数字子集校验，彻底消除共用词元「周期」掩盖数值互换或共用「售后」掩盖「售后免费换新」等新增承诺）；同步导出 `buildDeterministicApprovedFallback` 供 M3b 运行时执行规格 §123 预批准片段回退；
+    - **`P1-R2-02`（方案 A）**：`csPolicyCore.ts` `validateQuestionVariantAgainstAnswer` 改为保留各分句末尾问号的逐分句校验——纯疑问分句允许引用原问题主题地区词（保留「海外可以用吗？」），陈述性分句（含混合句如「海外也可以使用，怎么购买？」前半句）严格仅以 `approvedAnswer + assertions` 授权（彻底移除 `question` 授权），拒绝未批准地区、极性反转、主体-数值错配与未批准声明（`variant_unapproved_claim`），同步更新 `sensitivePrecheck.ts`；
+    - **`P1-R2-03`**：`preview.ts` 在 `authorizeInTx` 内比对锁前与锁内 `runtime.version` 及协议/模型/wire 设置，发生漂移在写入 `AiGeneration` 前立即返 `409`（并在 `reverifyBeforeCall` 同步守卫）；补充真实 PostgreSQL 锁等待期间切换长模型名的回归（断言 409、0 `AiGeneration`、0 模型调用）；
+    - **`P2-R2-06`**：`csPolicyCore.ts` 先对原始 `citedKnowledgeItemIds[i].length`（`1..80`）与 `replyText`/`handoffReason` 原始长度校验，再执行 `trim()` 与去重，补充 80/81/空白填充边界测试。
+  - 固定 Astra review 线 Round 4（run 53，`813a1cc1..a8ff2131`）：`REQUEST_CHANGES`（0 P0 + 2 P1 + 0 P2；`P1-R2-03` 与 `P2-R2-06` 正式关闭，剩余 `P1-R2-01` 字符子集放过单字母套餐/条件删减/时间上下界/方向反转与 `P1-R2-02` 未知陈述/无标点混合疑问）。
+  - Round 5 后修复（收敛至「完整预批准事实片段有序等价匹配 + 未知非疑问变体默认拒绝」，推进 `CS_VALIDATOR_VERSION='cs-validator-v5'`、`CS_PREVIEW_PROMPT_VERSION='cs-preview-prompt-v3'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v5:cs-lexical-v1'`）：
+    - **`P1-R2-01`**：`csPolicyCore.ts` 放行条件完全收敛为**有序规范化完整预批准片段等价匹配**（仅剥离空白、中性标点与封闭礼貌首尾句，保留单字母 `A`/`B` 型号、小数、全部前置条件/比较关系/方向/否定词及原序；含条件/限制/转折/否定守卫的句子绝不跨逗号拆分；仅接受 `approvedAnswer` 完整句/无条件独立逗号句与结构化 `assertions` 封闭标准模板），拒绝后二次诊断仅负责分类关闭原因码绝无权放行；同步更新 `PREVIEW_SYSTEM_PROMPT` 要求模型原样复用预批准片段；
+    - **`P1-R2-02`**：`csPolicyCore.ts` `validateQuestionVariantAgainstAnswer` 改为纯疑问白名单 + 未知非疑问陈述**默认拒绝**——补齐中文数字量词（如「一年」）、汉字间空白切分（「海外也可以使用 怎么购买？」）与无标点前置陈述切分；任何非疑问分句仅放行「精确匹配批准片段」或「不带任何陈述/条件/数值/未授权地区的 `question` 无否定连续主题子串」；补齐 Astra Round 4 全部 12 组反例及完整 3 类预览门禁 `A/B` 套餐互换回归。
+  - 固定 Astra review 线 Round 5（run 54，`813a1cc1..3ebeb750`）：`REQUEST_CHANGES`（0 P0 + 2 P1 + 0 P2；`P1-R2-01` 规范化删除 `-`/`<`/`>` 与句内标点及逗号拆分前置条件、`P1-R2-02` 单字 `么` 误将「那么/这么」判为疑问句且未拆分冒号/破折号）。
+  - Round 6 后修复（完全无损规范化 + 整条 `approvedAnswer` 原子证据单元 + 封闭完整疑问结构，推进 `CS_VALIDATOR_VERSION='cs-validator-v6'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v6:cs-lexical-v1'`）：
+    - **`P1-R2-01`**：`normalizeApprovedFactExact` 100% 保留 `-`/`~`/`<`/`>`/`=`/`+` 及所有句内标点（`1-3 天` ≠ `13 天`、`> 3 天` ≠ `< 3 天`、`不支持海外` ≠ `不，支持海外`），彻底取消 `approvedAnswer` 跨逗号拆分（整条批准答复作为不可分割原子证据单元，局部复用仅经显式结构化 `assertions` 授权，根除「购买专业版后，支持海外使用 → 支持海外使用」等前置条件删减），并补齐单测与完整 3 类预览门禁回归；
+    - **`P1-R2-02`**：移除裸单字 `么`，改用封闭完整疑问结构（句尾 `吗/嘛/呢/？` + 多字正反问 + 封闭特殊疑问词，并排除 `那么`/`这么`/`所以`/`购买就` 等陈述起始词）；拆分符补齐非时间冒号 `:`/`：`、破折号 `——`/`—`/`--`、管道与斜杠；补齐 Astra Round 5 全部成对正反例回归。
+  - 固定 Astra review 线 Round 6（run 55，`813a1cc1..f376e187`）：`REQUEST_CHANGES`（0 P0 + 2 P1 + 1 P2：`P1-R2-01` NFKC/小写规范化改变 `Mb/s`↔`MB/s` 与 `10²`→`102` 且带 `value` 的 `unsupported` 断言生成无条件否定模板、`P1-R2-02` 疑问词子串放过「买多少送多少」/「先免费试用再决定是否购买」与顿号/无标点嵌入式 `是否`、`P2-R6-01` 多条批准答复分号组合被 NFKC 误拒）。
+  - Round 7 后修复（推进 `CS_VALIDATOR_VERSION='cs-validator-v7'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v7:cs-lexical-v1'`）：
+    - **`P1-R2-01`**：`normalizeApprovedFactExact` 与 `extractAllNumericTokens` 彻底改为 **NFC + 保留大小写与上标**（`100 Mb/s` ≠ `100 MB/s`、`100 Mbps` ≠ `100 MBps`、`10²` ≠ `102`），与检索宽松规范化完全解耦；`buildApprovedFragmentSet` 对携带非空 `value` 限定的 `unsupported` 断言严禁生成无条件否定模板（仅允许完整 `approvedAnswer`）；补齐单测与真实 3 类预览门禁回归；
+    - **`P1-R2-02`**：`isClosedPureInterrogativeClause` 改为严格整句锚定匹配（`^...$`），拦截相关促销结构（`买多少送多少`/`充多少送多少`/`买多少返多少`）、顺承条件句（`先...再...是否...`）；`splitVariantClauses` 补齐顿号 `、` 与嵌入式 `是否`/`能否`/`能不能`/`可不可以`/`有没有`/`是不是` 前置陈述切分；
+    - **`P2-R6-01`**：`stripOuterPoliteFraming` 改为 `NFC` 且多条批准答复组合分隔符同时支持 `。`/`；`/`;`/`\n`，补充四分隔符成对回归。
+  - 固定 Astra review 线 Round 7（run 56，`813a1cc1..997e8632`）：`REQUEST_CHANGES`（0 P0 + 2 P1 + 1 P2；`P1-R2-01` 回复事实核验与 `P2-R6-01` 组合分隔符**正式关闭**，剩余 3 项集中于 `questionVariants` 预检：`P1-R7-01` 全角数字回归、`P1-R2-02` 嵌入式疑问词与前置约束、`P2-R7-01` 速率单位斜杠误拆分）。
+  - Round 8 后修复（严格限定 `questionVariants` 预检与数值提取路径，**零改动已关闭的 `normalizeApprovedFactExact`/`buildApprovedFragmentSet`/`replyMatchesExactApprovedFragments`**，推进 `CS_VALIDATOR_VERSION='cs-validator-v8'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v8:cs-lexical-v1'`）：
+    - **`P1-R7-01`**：在 `extractAllNumericTokens` 内增设 `normalizeDecimalDigitsForNumericScan`（仅映射全角阿拉伯数字 `０-９` 及数字间全角小数点/连字符/百分号，100% 保留大小写与上标），扩展中文量词（含 `折`/`积分`/`元`/`块`/财务大写数字）并在剥离已知数字后保守捕获全部残留 Unicode 数字字符（`\p{Nd}`/`\p{Nl}`/`\p{No}`），补齐半角/全角/混合/中文/Unicode 成对单测与 HTTP `PUT /draft` 集成回归；
+    - **`P1-R2-02`**：统一 `UNIFIED_POLAR_TOKENS` 与 `UNIFIED_WH_TOKENS` 为分句器 `ANY_EMBEDDED_QUESTION_RE` 与整句识别 `WHOLE_POLAR_QUESTION_RE`/`WHOLE_WH_QUESTION_RE` 的唯一真源（覆盖 `要不要`/`会不会`/`多少钱`/`行不行`/`好不好`/`对不对` 等全量表达，消除漂移）；在分句与整句核验双侧显式约束疑问词前缀 `isNeutralQuestionPrefix`（禁止数值与能力/极性/承诺/状态声明，残留主题词必须为 `question`/`approvedAnswer` 无否定连续子串）、后缀 `isValidQuestionSuffix`（禁止后置叠加陈述）以及 `吗`/`嘛` 链式前置陈述与反问尾标（`对吗`/`是吗`/`真的吗`）拆分；补齐 Astra R7 全部反例、红队自测反例与正例对照单测及 HTTP `PUT /draft` 回归；
+    - **`P2-R7-01`**：`splitVariantClauses` 分句前对已识别速率单位斜杠（`Mb/s`/`MB/s`/`GB/s`/`Gb/s`/`KB/s`/`Kb/s` 及中文 `次/天` 等）以占位符保护、分句后还原，普通陈述斜杠（`海外也可以使用/几天发货？`）仍正常拆分拒绝；补充 `Mb/s`/`MB/s`/`次/天` 正反成对单测与 HTTP `PUT /draft` 回归。
+  - 固定 Astra review 线 Round 8（run 57，`813a1cc1..f10820b5`）：`REQUEST_CHANGES`（0 P0 + 1 P1 + 1 P2；`P1-R7-01` 全角/Unicode 数字与 `P2-R7-01` 速率单位斜杠**正式关闭**，剩余 `P1-R2-02` 链式 `吗` 问句依赖黑名单穷举与 `P2-R8-01` 正常有效期/保修问法误拒）。
+  - Round 9 后修复（严格限定 `questionVariants` 疑问准入路径，**零改动已关闭的回复事实核验、全角/Unicode 数字提取与速率单位斜杠保护**，推进 `CS_VALIDATOR_VERSION='cs-validator-v9'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v9:cs-lexical-v1'`）：
+    - **`P1-R2-02`**：废弃「穷举第二个谓词」黑名单思路，为 `吗`/`嘛` 问句建立**正向准入白名单 + 默认拒绝** `isAllowedYesNoQuestionClause`——仅放行 ① 精确批准事实确认（如 `下载限速 100 Mb/s吗？`）、② 与 `question` 一致的同句复用、③ 锚定单一能力/询问谓词且零后置第二谓词的已锚定主题句（`海外可以用吗？`/`可以海外使用吗？`/`支持自动发货吗？`）、④ 零能力动词的中性已锚定主题问句（`自动发货吗？`）；任何附加第二谓词（`需激活`/`必须激活`/`有限制`/`有额外费用`/`免费`/任意未见词）默认拒绝，彻底根除链式 `吗` 绕过；
+    - **`P2-R8-01`**：区分语法能力/极性声明与 FAQ 自身主题名词（`保修`/`保修期`/`有效期` 等由原问题/答复连续子串锚定授权，非本 FAQ 主题仍拒绝），在特殊疑问词前支持剥离单个句末疑问连接词（`有效期是多久？`/`有效期有多久？`/`有效期是多少天？`/`保修多久？`/`保修期多久？`/`保修多少天？`），并同步调整 `NON_NEUTRAL_PHRASE_MARKER_RE` 避免单字 `保`/`有`/`会` 误伤独立已锚定主题短语；补充全部 Astra R8 正反例单测与 HTTP `PUT /draft` 回归。
+  - 固定 Astra review 线 Round 9（run 58，`813a1cc1..b4726b4f`）：`REQUEST_CHANGES`（0 P0 + 1 P1 + 1 P2；`P1-R2-02` 链式 `吗` 问句与 `P2-R8-01` 有效期/保修问法**正式关闭**，6 项已关闭函数经 AST 逐字核对零改动，新增 2 项回归：`P1-R9-01` 非疑问主题短语放过原问题中的售后否定动作陈述、`P2-R9-01` `有保修吗？`/`是自动发货吗？` 正常单谓词问句误拒）。
+  - Round 10 后修复（严格限定 `isShortNeutralQuestionTopic` 与 `isAllowedYesNoQuestionClause` 两处，**零改动全部 6 项 AST 核对已关闭函数**，推进 `CS_VALIDATOR_VERSION='cs-validator-v10'`、`CS_PREVIEW_SUITE_VERSION='cs-preview-suite-v10:cs-lexical-v1'`）：
+    - **`P1-R9-01`**：收紧非疑问短语准入——禁止句末陈述标点（`。`/`！`/`!`），恢复 `NON_NEUTRAL_PHRASE_MARKER_RE` 售后动作与条件时间标记（`退`/`换`/`补`/`赔`/`差价`/`降价`/`损坏`/`后`/`前`/`时(?!间|效)`/`(?<!质)保(?!修)` 等），将 `isUnnegatedContiguousSubstring` 强化为 4 字否定前窗（拦截 `不接受`/`不提供`/`不支持`/`不`），并要求独立非疑问短语须同时获 `approvedAnswer` 无否定锚定（或明确以中性类别名词后缀 `时间`/`时效`/`周期`/`政策` 等结尾）；补充 Astra R9 全部 6 组反例与 3 组原疑问句正例单测及 HTTP `PUT /draft` 回归；
+    - **`P2-R9-01`**：在 `isAllowedYesNoQuestionClause` 新增受约束 Shape 3c（`[中性前缀/请问] + 有 + <已锚定纯主题名词> + 吗` 与 `[中性前缀/请问] + 是 + <已锚定纯属性> + [的] + 吗`），严守纯中性前缀、零新增数字、零第二谓词及无否定连续主题锚定，恢复 `有保修吗？`/`有保修期吗？`/`是自动发货吗？`/`请问是自动发货吗？`/`是自动发货的吗？` 并补充负例回归防重开链式声明。
+- **Phase 1 (M2) 下一步**：提交 Round 10 修复 commit，送交固定 Astra review 线复审至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。

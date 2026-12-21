@@ -76,6 +76,7 @@ memberRouter.post('/join', validate({ body: joinStaffSchema }), merchantControll
 memberRouter.post('/leave', requireMerchantMember('any'), merchantController.leave)
 memberRouter.get('/self', read, merchantController.self)
 memberRouter.get('/unread-summary', read, merchantController.unreadSummary)
+memberRouter.get('/customer-service/summary', read, merchantController.customerServiceSummary)
 memberRouter.get('/tickets', read, validate({ query: merchantListQuerySchema }), merchantController.list)
 memberRouter.get('/members', read, merchantController.assignable)
 memberRouter.get('/tickets/:ticketNo', read, validate({ ...params, query: detailQuerySchema }), merchantController.detail)

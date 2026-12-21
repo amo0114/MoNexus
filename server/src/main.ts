@@ -38,6 +38,10 @@ import { startTrafficCron, stopTrafficCron } from './modules/traffic/cron.js'
 import { startSupportAutoCloseCron, stopSupportAutoCloseCron } from './modules/support/autoCloseCron.js'
 import { startReceptionClaimTimeoutCron, stopReceptionClaimTimeoutCron } from './modules/support/claimTimeoutCron.js'
 import { startPreSalesGraceCloseCron, stopPreSalesGraceCloseCron } from './modules/preSales/graceCloseCron.js'
+import {
+  startCsEntitlementLifecycleCron,
+  stopCsEntitlementLifecycleCron,
+} from './modules/customerServiceBilling/lifecycleCron.js'
 import { initHistoryMetrics } from './modules/browsingHistory/metrics.js'
 import { getHistoryQueue, startHistoryWorker, stopHistoryWorker } from './modules/browsingHistory/worker.js'
 
@@ -52,6 +56,7 @@ const server = app.listen(config.port, () => {
       deployTopology: config.deployTopology,
       trustProxy: config.trustProxy,
       processRole: config.processRole,
+      aiOutboundHardDisabled: config.ai.outboundHardDisabled,
     },
     `MoNexus API running at http://localhost:${config.port}`,
   )
@@ -87,6 +92,7 @@ const server = app.listen(config.port, () => {
     startSupportAutoCloseCron()
     startReceptionClaimTimeoutCron()
     startPreSalesGraceCloseCron()
+    startCsEntitlementLifecycleCron()
     startRecommendationEventsCron()
     startHistoryWorker()
   }
@@ -155,6 +161,7 @@ async function shutdown(signal: NodeJS.Signals) {
   stopSupportAutoCloseCron()
   stopReceptionClaimTimeoutCron()
   stopPreSalesGraceCloseCron()
+  stopCsEntitlementLifecycleCron()
   stopRecommendationEventsCron()
   const historyStopPromise = stopHistoryWorker()
 
