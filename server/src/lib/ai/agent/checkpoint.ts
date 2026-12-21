@@ -50,8 +50,8 @@ const SHA256_HEX_RE = /^[a-f0-9]{64}$/i
 const STRUCTURED_OPAQUE_REF_RE =
   /^(?:[a-z][a-z0-9_]{0,31}:[A-Za-z0-9._:/-]{1,95}|v\d+(?:\.\d+){0,2}(?::[A-Za-z0-9._:/-]{1,95})?)$/
 
-const CLOSED_ENUM_SETS: Readonly<Record<string, ReadonlySet<string>>> = {
-  status: new Set([
+const CLOSED_ENUM_SETS: ReadonlyMap<string, ReadonlySet<string>> = new Map<string, ReadonlySet<string>>([
+  ['status', new Set([
     'running',
     'waiting_confirmation',
     'completed',
@@ -74,23 +74,23 @@ const CLOSED_ENUM_SETS: Readonly<Record<string, ReadonlySet<string>>> = {
     'active',
     'invalidated',
     'deleted',
-  ]),
-  channel: new Set(['pre_sales', 'after_sales']),
-  role: new Set(['buyer', 'merchant_owner', 'merchant_staff', 'admin', 'system']),
-  effectiveRole: new Set(['buyer', 'merchant_owner', 'merchant_staff', 'admin', 'system']),
-  actorRole: new Set(['buyer', 'merchant_owner', 'merchant_staff', 'admin', 'system']),
-  action: new Set(['reply', 'clarify', 'handoff']),
-  tier: new Set(['Tool-L0', 'Tool-L1', 'Tool-L2']),
-  verificationKind: new Set(['system_verified', 'user_reported']),
-  scope: new Set(['buyer_global', 'buyer_shop', 'merchant_shop', 'merchant_owner_personal']),
-  purpose: new Set(['buyer_assistant', 'buyer_chat_style', 'merchant_cs_style', 'merchant_ops_pref']),
-  allowedAudience: new Set([
+  ])],
+  ['channel', new Set(['pre_sales', 'after_sales'])],
+  ['role', new Set(['buyer', 'merchant_owner', 'merchant_staff', 'admin', 'system'])],
+  ['effectiveRole', new Set(['buyer', 'merchant_owner', 'merchant_staff', 'admin', 'system'])],
+  ['actorRole', new Set(['buyer', 'merchant_owner', 'merchant_staff', 'admin', 'system'])],
+  ['action', new Set(['reply', 'clarify', 'handoff'])],
+  ['tier', new Set(['Tool-L0', 'Tool-L1', 'Tool-L2'])],
+  ['verificationKind', new Set(['system_verified', 'user_reported'])],
+  ['scope', new Set(['buyer_global', 'buyer_shop', 'merchant_shop', 'merchant_owner_personal'])],
+  ['purpose', new Set(['buyer_assistant', 'buyer_chat_style', 'merchant_cs_style', 'merchant_ops_pref'])],
+  ['allowedAudience', new Set([
     'buyer_self_assistant_only',
     'buyer_shop_cs_runtime_only',
     'merchant_cs_runtime_and_owner_staff_readonly',
     'owner_self_workbench_only',
-  ]),
-  category: new Set([
+  ])],
+  ['category', new Set([
     'tone',
     'verbosity',
     'language',
@@ -100,8 +100,8 @@ const CLOSED_ENUM_SETS: Readonly<Record<string, ReadonlySet<string>>> = {
     'usage',
     'after_sales',
     'other',
-  ]),
-  stage: new Set([
+  ])],
+  ['stage', new Set([
     'init',
     'retrieve',
     'propose',
@@ -109,8 +109,8 @@ const CLOSED_ENUM_SETS: Readonly<Record<string, ReadonlySet<string>>> = {
     'execute',
     'completed',
     'handoff',
-  ]),
-  activeTaskStage: new Set([
+  ])],
+  ['activeTaskStage', new Set([
     'init',
     'retrieve',
     'propose',
@@ -118,8 +118,8 @@ const CLOSED_ENUM_SETS: Readonly<Record<string, ReadonlySet<string>>> = {
     'execute',
     'completed',
     'handoff',
-  ]),
-  activeTaskType: new Set([
+  ])],
+  ['activeTaskType', new Set([
     'buyer_assisted_order',
     'buyer_card_troubleshoot',
     'buyer_refund_assist',
@@ -127,8 +127,8 @@ const CLOSED_ENUM_SETS: Readonly<Record<string, ReadonlySet<string>>> = {
     'merchant_ops_assist',
     'platform_dispute_pack',
     'platform_risk_flag',
-  ]),
-}
+  ])],
+])
 
 /** Approved non-negative safe integer keys (versions, epochs, DB IDs, bounded counters). */
 const APPROVED_INT_KEYS = new Set([
@@ -329,6 +329,14 @@ function fail(channel: CheckpointChannel, safePath: string, reason: string): nev
   )
 }
 
+function getApprovedCustomFieldRule(
+  schemas: Readonly<Record<string, ApprovedCheckpointFieldRule>> | undefined,
+  key: string,
+): ApprovedCheckpointFieldRule | undefined {
+  if (!schemas || !Object.hasOwn(schemas, key)) return undefined
+  return schemas[key]
+}
+
 function isApprovedKey(
   key: string,
   opts: {
@@ -337,9 +345,9 @@ function isApprovedKey(
   },
 ): boolean {
   return Boolean(
-    opts.approvedFieldSchemas?.[key]
+    getApprovedCustomFieldRule(opts.approvedFieldSchemas, key)
     || opts.approvedBooleanKeys.has(key)
-    || CLOSED_ENUM_SETS[key]
+    || CLOSED_ENUM_SETS.has(key)
     || APPROVED_INT_KEYS.has(key)
     || APPROVED_HASH_KEYS.has(key)
     || APPROVED_OPAQUE_REF_KEYS.has(key)
@@ -363,7 +371,7 @@ function validateAndCloneLeafValue(
   }
   if (value === null || value === undefined) return value
 
-  const customRule = opts.approvedFieldSchemas?.[key]
+  const customRule = getApprovedCustomFieldRule(opts.approvedFieldSchemas, key)
   if (customRule) {
     if (customRule.kind === 'enum') {
       if (typeof value !== 'string' || SECRET_SENTINEL_RE.test(value) || !customRule.values.has(value)) {
@@ -409,7 +417,7 @@ function validateAndCloneLeafValue(
     return value
   }
 
-  const enumSet = CLOSED_ENUM_SETS[key]
+  const enumSet = CLOSED_ENUM_SETS.get(key)
   if (enumSet) {
     if (typeof value !== 'string' || SECRET_SENTINEL_RE.test(value) || !enumSet.has(value)) {
       fail(channel, safePath, `invalid enum value for "${key}"`)
@@ -467,6 +475,10 @@ function validateAndCloneCheckpointNode(
     if (parentKey && !APPROVED_CONTAINER_KEYS.has(parentKey)) {
       fail(channel, safePath, 'unapproved array field')
     }
+    // P2-R3-01: Fast bound check before enumerating huge arrays; every element counts toward `maxNodes`.
+    if (state.nodes + value.length > state.maxNodes) {
+      fail(channel, safePath, 'exceeds max node limit')
+    }
     // Reject custom non-index properties (e.g. non-enumerable `toJSON`) attached to arrays.
     for (const symOrKey of Reflect.ownKeys(value)) {
       if (typeof symOrKey === 'symbol') {
@@ -488,6 +500,9 @@ function validateAndCloneCheckpointNode(
     for (let i = 0; i < value.length; i += 1) {
       const elem = value[i]
       if (expectsOpaqueRefElement) {
+        state.nodes += 1
+        if (state.nodes > state.maxNodes) fail(channel, `${safePath}[${i}]`, 'exceeds max node limit')
+        if (depth + 1 > state.maxDepth) fail(channel, `${safePath}[${i}]`, 'exceeds max depth')
         if (typeof elem !== 'string' || !isStructuredOpaqueRef(elem)) {
           fail(channel, `${safePath}[${i}]`, 'array element must be a structured opaque reference')
         }
@@ -537,11 +552,24 @@ function validateAndCloneCheckpointNode(
       const v = desc.value
       const childPath = `${safePath}.${rawKey}`
       if (v !== null && v !== undefined && typeof v === 'object') {
-        clonedObj[rawKey] = validateAndCloneCheckpointNode(v, channel, childPath, depth + 1, state, rawKey)
+        Object.defineProperty(clonedObj, rawKey, {
+          value: validateAndCloneCheckpointNode(v, channel, childPath, depth + 1, state, rawKey),
+          enumerable: true,
+          writable: false,
+          configurable: false,
+        })
       } else {
+        // P2-R3-01: Count every scalar leaf toward `maxNodes` as well.
+        state.nodes += 1
+        if (state.nodes > state.maxNodes) fail(channel, childPath, 'exceeds max node limit')
         const clonedLeaf = validateAndCloneLeafValue(rawKey, v, channel, childPath, state)
         if (clonedLeaf !== undefined) {
-          clonedObj[rawKey] = clonedLeaf
+          Object.defineProperty(clonedObj, rawKey, {
+            value: clonedLeaf,
+            enumerable: true,
+            writable: false,
+            configurable: false,
+          })
         }
       }
     }

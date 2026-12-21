@@ -1,25 +1,22 @@
-// add-paid-customer-service-v1 (M3b / SPEC-07 / P1-01 / P1-R2-01 / Astra Decision #3):
+// add-paid-customer-service-v1 (M3b / SPEC-07 / P1-01 / P1-R2-01 / P1-R3-01 / Astra Decision #3):
 // Deterministic runtime post-validator wrapping M2b `lib/ai/csPolicyCore.ts`.
 //
-// Red lines (Astra run 15 Decision #3 & Round 1/2 P1-01 / P1-R2-01):
+// Red lines (Astra run 15 Decision #3 & Rounds 1–3 P1-01 / P1-R2-01 / P1-R3-01):
 // - Reuses `validateCsModelOutput` verbatim (`reply` requires non-empty citations subset
 //   of `retainedKnowledgeItemIds`, strict groundedness, polarity & subject-number matching,
 //   no blanket "已查卡密即永不退款", no refund/order-edit promises, no external links/HTML).
 // - Enforces runtime deterministic `clarify` abuse guards:
 //   `remainingReplies >= 1`, `clarifyConsecutive < 1`, `clarifyCountTotal < 2`,
-//   1..200 chars CLOSED POSITIVE NEUTRAL CLARIFY GRAMMAR (default-deny: 100% of characters
-//   must be covered by the closed neutral greeting/interrogative/topic-facet token set,
-//   zero numbers, zero `.`/`。`/`！`/`!`/`；`/`;`/newlines/mid-text `?`, strictly ONE pure
-//   question ending in `?`/`？` with ZERO arbitrary words — physically impossible to smuggle
-//   unverified order status, stock, promo, gift, shipping, warranty, region, or policy claims!),
+//   1..200 chars CLOSED COMPLETE NEUTRAL CLARIFY TEMPLATE CATALOG (default-deny: ONLY exact
+//   hand-audited complete neutral question templates, with optional closed greeting `您好，`/`你好，`,
+//   and canonicalized to the server-owned template string — ZERO free-form token concatenation,
+//   physically impossible to prepend unverified premises or emit empty `请问？`!),
 //   `citedKnowledgeItemIds = []`.
 // - On ANY validation failure (including `fact_not_grounded_in_evidence` / unverified paraphrase):
 //   UNCONDITIONALLY routes to `handoff` with ZERO paid quota deduction.
 //   NEVER falls back to `buildDeterministicApprovedFallback` to bill 1 quota.
 
 import {
-  extractAllNumericTokens,
-  scanCsTextSafety,
   validateCsModelOutput,
   type CsPromptFaqItem,
   type CsValidationReasonCode,
@@ -60,109 +57,77 @@ export type RuntimeValidationDecision =
       modelHandoffReason: string | null
     }
 
-/** Closed pure-neutral greeting/framing lead-in allowlist (zero factual assertions allowed). */
-const CLARIFY_ALLOWED_NEUTRAL_LEAD_RE =
-  /^(?:您好|你好|抱歉|不好意思|麻烦您?|为了(?:更准确地?|更好地?|方便)?(?:为您|帮您)?(?:解答|核实|确认|处理|排查)|方便的话|若方便的话|如果方便的话|关于您咨询的问题|关于这个问题)$/
-
-/** Question clause MUST begin with a closed neutral inquiry starter (never a declarative subject). */
-const CLARIFY_ALLOWED_QUESTION_START_RE =
-  /^(?:请问|能否|可否|是否|方便|请(?:补充|说明|确认|告知|提供|描述)|(?:您|你)(?:咨询|想咨询|想了解|需要|还需要|要|目前|当前|具体|使用|遇到|碰到|希望))/
-
-const CLARIFY_QUESTION_SIGNAL_RE =
-  /请问|能否|可否|是否|方便|哪一款|哪一种|哪一个|哪一方面|哪方面|哪个|哪款|哪种|哪一|哪些|哪里|什么样|什么|怎么|如何|还是|吗[?？]$|呢[?？]$/i
+const CLOSED_CLARIFY_GREETING_PREFIXES: readonly string[] = ['您好', '你好']
 
 /**
- * Closed positive token allowlist for `action='clarify'` (`P1-R2-01` default-deny).
- * Sorted longest-first for greedy exact consumption: ANY character not covered by this
- * closed neutral inquiry vocabulary immediately rejects the clarify text!
- * Deliberately excludes ALL order-state, stock, shipping, gift, promo, price, refund,
- * warranty, region-claim, credential, and merchant-promise words.
+ * Closed catalog of hand-audited, complete, neutral pure-question clarify templates (`P1-R3-01`).
+ * Covers strictly neutral clarifications: product/plan, version/spec, device/OS, error/symptom,
+ * usage scenario, and general requirement — ZERO unverified premises, ZERO free-form word assembly.
  */
-const CLARIFY_CLOSED_NEUTRAL_TOKENS: readonly string[] = [
-  // Multi-char inquiry phrases & connectors
-  '哪一方面', '哪一款', '哪一种', '哪一个', '哪方面', '什么样', '操作系统', '网络环境', '使用场景',
-  '报错提示', '报错信息', '补充一下', '说明一下', '确认一下', '告知一下', '描述一下', '还需要',
-  '客户端', '网页端', '桌面端', '移动端', 'windows', 'android', 'macos', 'linux', 'ios',
-  '请问', '能否', '可否', '是否', '方便', '麻烦', '具体', '主要', '目前', '当前', '这里', '这边',
-  '希望', '需要', '正在', '一下', '哪个', '哪款', '哪种', '哪一', '哪些', '哪里', '什么', '怎么',
-  '如何', '还是', '或者', '以及', '关于', '针对', '的是', '是不是', '有没有', '有什么', '有哪些',
-  '可以告诉', '可以说明', '可以补充', '可以确认', '可以描述', '可以提供',
-  // Neutral user-side inquiry verbs
-  '咨询', '了解', '选择', '选购', '购买', '使用', '遇到', '碰到', '出现', '说明', '补充', '确认',
-  '核实', '告诉', '告知', '排查', '处理', '解答', '帮助', '查看', '描述', '提供',
-  // Neutral generic topic-facet nouns (ZERO stock/order/gift/shipping/warranty/region/policy claims)
-  '商品', '产品', '套餐', '版本', '规格', '型号', '配置', '服务', '功能', '设备', '系统', '平台',
-  '软件', '终端', '环境', '地区', '区域', '场景', '用途', '需求', '问题', '报错', '提示', '现象',
-  '步骤', '环节', '操作', '方式', '方面', '细节', '情况', '类型', '渠道', '内容', '信息',
-  '安卓', '苹果', '电脑', '手机',
-  // Closed single-char particles/pronouns/connectors ONLY
-  '您', '你', '想', '要', '的', '在', '对', '和', '与', '或', '跟', '吗', '呢', '、', ' ',
-].sort((a, b) => b.length - a.length)
+export const CLOSED_CLARIFY_QUESTION_TEMPLATES: readonly string[] = [
+  // Product / plan clarification
+  '请问您想咨询哪个商品？',
+  '请问您想咨询哪款商品？',
+  '请问您咨询的是哪一款商品？',
+  '请问您咨询的是哪一款套餐？',
+  '请问您想了解哪个套餐或规格？',
+  '请问您需要哪个套餐？',
+  // Version / spec clarification
+  '请问您想了解哪个版本或规格？',
+  '请问您咨询的是哪一款套餐以及使用的操作系统？',
+  // Device / OS clarification
+  '请问您使用的是哪种设备或操作系统？',
+  '请问您使用的是安卓还是苹果设备？',
+  // Error message / symptom clarification
+  '请问您具体遇到了什么报错提示或问题现象？',
+  '请问方便补充一下具体的报错提示吗？',
+  // Usage scenario / requirement clarification
+  '请问您具体想咨询哪一方面的使用场景？',
+  '请问方便补充说明一下您的具体使用场景吗？',
+  '请问您具体想了解哪一方面的内容？',
+] as const
 
-function isCoveredByClosedNeutralClarifyVocabulary(questionBodyWithoutTrailingQ: string): boolean {
-  const lower = questionBodyWithoutTrailingQ.toLowerCase()
-  let idx = 0
-  while (idx < lower.length) {
-    let matchedLen = 0
-    for (const tok of CLARIFY_CLOSED_NEUTRAL_TOKENS) {
-      if (lower.startsWith(tok, idx)) {
-        matchedLen = tok.length
-        break
+const CLOSED_CLARIFY_TEMPLATE_SET = new Set<string>(CLOSED_CLARIFY_QUESTION_TEMPLATES)
+
+/**
+ * Exact closed-template matcher for `action='clarify'` (`P1-R3-01` default-deny).
+ * Accepts ONLY an exact template in `CLOSED_CLARIFY_QUESTION_TEMPLATES`, optionally preceded by
+ * the closed greeting `您好，` / `你好，` (allowing trailing ASCII `?` normalized to `？`).
+ * Returns the canonical server-owned question string, or `null` on any deviation.
+ */
+export function matchCanonicalClarifyTemplate(rawText: string): string | null {
+  if (typeof rawText !== 'string') return null
+  const trimmed = rawText.normalize('NFC').trim()
+  if (trimmed.length === 0 || trimmed.length > 200) return null
+  if (/[\r\n]/.test(trimmed)) return null
+  if (!/[?？]$/.test(trimmed)) return null
+
+  // Canonicalize ONLY a trailing ASCII `?` to fullwidth `？`; zero other mutations allowed.
+  const canonical = trimmed.endsWith('?') ? `${trimmed.slice(0, -1)}？` : trimmed
+  if (CLOSED_CLARIFY_TEMPLATE_SET.has(canonical)) {
+    return canonical
+  }
+
+  for (const greeting of CLOSED_CLARIFY_GREETING_PREFIXES) {
+    for (const sep of ['，', ',']) {
+      const prefix = `${greeting}${sep}`
+      if (canonical.startsWith(prefix)) {
+        const rest = canonical.slice(prefix.length).replace(/^ +/, '')
+        if (CLOSED_CLARIFY_TEMPLATE_SET.has(rest)) {
+          return `${greeting}，${rest}`
+        }
       }
     }
-    if (matchedLen === 0) return false
-    idx += matchedLen
   }
-  return lower.length > 0
+
+  return null
 }
 
 /**
- * Constrained closed-vocabulary pure-question validator for `action='clarify'` (`P1-01` & `P1-R2-01`).
- * Default-deny: rejects ANY multi-sentence utterance (including ASCII `.`), ANY numeric/quantity token,
- * ANY unapproved lead-in clause, and ANY single word/character outside the closed neutral inquiry vocabulary.
+ * Closed complete-template pure-question validator for `action='clarify'` (`P1-01` / `P1-R2-01` / `P1-R3-01`).
  */
 export function isSafePureClarifyQuestion(rawText: string): boolean {
-  const trimmed = rawText.normalize('NFC').trim()
-  if (trimmed.length === 0 || trimmed.length > 200) return false
-
-  // Must end with a question mark and contain ZERO internal sentence-ending punctuation
-  // (including ASCII `.`), colons, line breaks, or mid-text question marks.
-  if (!/[?？]$/.test(trimmed)) return false
-  const withoutTrailingQ = trimmed.slice(0, -1)
-  if (/[.。！!；;：:？?\r\n]/.test(withoutTrailingQ)) return false
-
-  // ZERO numbers / quantities (Arabic, Chinese numerals, Unicode digits, percentages, units).
-  if (extractAllNumericTokens(trimmed).all.size > 0) return false
-
-  // Full safety scan (credentials, email, phone, HTML, external links, credential solicitation, promises).
-  const safety = scanCsTextSafety(trimmed, {
-    checkPhone: true,
-    checkExternalLinks: true,
-    checkBlanketNoRefund: true,
-    checkCredentialSolicitation: true,
-    checkUnauthorizedPromises: true,
-  })
-  if (!safety.allowed) return false
-
-  // Split by top-level comma clauses: at most 2 parts (`[closed neutral lead], <pure question>`).
-  const clauses = withoutTrailingQ
-    .split(/[，,]/)
-    .map((c) => c.trim())
-    .filter((c) => c.length > 0)
-  if (clauses.length === 0 || clauses.length > 2) return false
-
-  if (clauses.length === 2) {
-    const [lead] = clauses
-    if (!CLARIFY_ALLOWED_NEUTRAL_LEAD_RE.test(lead)) return false
-  }
-
-  const questionClauseBody = clauses[clauses.length - 1]
-  const questionClauseWithQ = `${questionClauseBody}？`
-  if (!CLARIFY_ALLOWED_QUESTION_START_RE.test(questionClauseBody)) return false
-  if (!CLARIFY_QUESTION_SIGNAL_RE.test(questionClauseWithQ)) return false
-
-  // Closed positive token coverage: 100% of characters MUST belong to the neutral inquiry vocabulary!
-  return isCoveredByClosedNeutralClarifyVocabulary(questionClauseBody)
+  return matchCanonicalClarifyTemplate(rawText) !== null
 }
 
 export function validateRuntimeCsOutput(params: {
@@ -218,7 +183,8 @@ export function validateRuntimeCsOutput(params: {
       recordReject('clarify_total_limit_reached')
       return { decision: 'handoff', reasonCode: 'clarify_total_limit_reached', modelHandoffReason: null }
     }
-    if (!value.replyText || !isSafePureClarifyQuestion(value.replyText)) {
+    const canonicalClarify = value.replyText ? matchCanonicalClarifyTemplate(value.replyText) : null
+    if (!canonicalClarify) {
       recordReject('clarify_not_question')
       return { decision: 'handoff', reasonCode: 'clarify_not_question', modelHandoffReason: null }
     }
@@ -226,7 +192,7 @@ export function validateRuntimeCsOutput(params: {
       decision: 'publish_clarify',
       output: {
         action: 'clarify',
-        replyText: value.replyText,
+        replyText: canonicalClarify,
         citedKnowledgeItemIds: [],
         handoffReason: null,
       },

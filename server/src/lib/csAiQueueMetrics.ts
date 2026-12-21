@@ -19,8 +19,24 @@ import {
 import { prisma } from './prisma.js'
 
 const SCRAPE_CACHE_TTL_MS = 10_000
+/** Independent bounded wait ceiling for `/api/metrics` scrape (well below Prometheus scrape timeout). */
+export const CS_AI_METRICS_SCRAPE_WAIT_TIMEOUT_MS = 1_500
+
 let lastScrapeRefreshAtMs = 0
 let inflightRefresh: Promise<void> | null = null
+
+export interface CsAiQueueMetricsScrapeOptions {
+  /** Bounded wait timeout in ms before returning previously cached gauges & stale snapshot timestamp. */
+  waitTimeoutMs?: number
+  /** Optional refresh function override for deterministic unit testing. */
+  refreshFn?: () => Promise<void>
+}
+
+/** Reset scrape singleflight/TTL state strictly for isolated unit tests. */
+export function resetCsAiQueueMetricsScrapeStateForTests(): void {
+  lastScrapeRefreshAtMs = 0
+  inflightRefresh = null
+}
 
 /**
  * Uncached DB snapshot refresh used by `reaperCron.ts` and scrape refresh.
@@ -70,21 +86,48 @@ export async function refreshCsAiQueueMetricsSnapshot(dbNowOverride?: Date): Pro
 }
 
 /**
- * Bounded 10-second singleflight scrape refresh invoked from `/api/metrics`.
- * Non-fatal on DB errors so Prometheus scrape never fails during transient DB blips.
+ * Bounded 10-second singleflight scrape refresh invoked from `/api/metrics` (`P2-R3-03`).
+ * - Caps scrape wait at `waitTimeoutMs` (default `1500ms`) so a hung DB query NEVER stalls
+ *   other Prometheus metrics; timed-out scrapes immediately serve previous cached gauges and
+ *   preserve the stale snapshot timestamp.
+ * - Preserves singleflight deduplication while an existing refresh is still pending (never
+ *   spawns duplicate DB queries on subsequent scrapes).
+ * - Non-fatal on DB errors so Prometheus scrape never fails during transient DB blips.
  */
-export async function refreshCsAiQueueMetricsForScrape(): Promise<void> {
+export async function refreshCsAiQueueMetricsForScrape(
+  options?: CsAiQueueMetricsScrapeOptions,
+): Promise<void> {
   if (Date.now() - lastScrapeRefreshAtMs < SCRAPE_CACHE_TTL_MS) return
-  if (inflightRefresh) {
-    await inflightRefresh
-    return
+
+  if (!inflightRefresh) {
+    const runRefresh = options?.refreshFn ?? refreshCsAiQueueMetricsSnapshot
+    const pending = Promise.resolve()
+      .then(() => runRefresh())
+      .catch(() => {
+        // Never break /api/metrics scrape on transient DB failure; snapshot timestamp stays stale.
+      })
+      .finally(() => {
+        if (inflightRefresh === pending) {
+          inflightRefresh = null
+        }
+      })
+    inflightRefresh = pending
   }
-  inflightRefresh = refreshCsAiQueueMetricsSnapshot()
-    .catch(() => {
-      // Never break /api/metrics scrape on transient DB failure; snapshot timestamp stays stale.
-    })
-    .finally(() => {
-      inflightRefresh = null
-    })
-  await inflightRefresh
+
+  const target = inflightRefresh
+  const waitTimeoutMs = Math.max(1, options?.waitTimeoutMs ?? CS_AI_METRICS_SCRAPE_WAIT_TIMEOUT_MS)
+  let timer: ReturnType<typeof setTimeout> | null = null
+  try {
+    await Promise.race([
+      target,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, waitTimeoutMs)
+        timer.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer !== null) {
+      clearTimeout(timer)
+    }
+  }
 }

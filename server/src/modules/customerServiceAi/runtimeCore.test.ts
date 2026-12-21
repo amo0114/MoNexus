@@ -16,6 +16,10 @@ import {
 } from '../../lib/ai/metrics.js'
 import { resolveTrustedModelContextWindowTokens } from '../../lib/ai/modelWindows.js'
 import {
+  refreshCsAiQueueMetricsForScrape,
+  resetCsAiQueueMetricsScrapeStateForTests,
+} from '../../lib/csAiQueueMetrics.js'
+import {
   csAiQueueBacklog,
   csAiQueueOldestDueAgeSeconds,
   csAiQueueSnapshotTimestampSeconds,
@@ -373,19 +377,36 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
     expect(builtLongName.safeInput.untrusted.productName).toBe(longName.slice(0, 120))
     expect(builtLongName.safeInput.untrusted.productName).not.toContain('尾部标记')
 
-    // P1-02 & P1-R2-02: Unknown model / bogus namespace / arbitrary suffix fail closed (AI-R13)!
+    // P1-02, P1-R2-02 & P1-R3-02: Unknown model / bogus namespace / arbitrary suffix / invalid dates /
+    // cross-vendor combinations / unverified snapshots ALL fail closed (AI-R13)!
     for (const badModel of [
       'custom-unknown-gateway-model',
       'bogus/gpt-4o-mini',
       'gpt-4o-unknown-512',
       'qwen3-unknown',
       'unknown',
+      'gpt-4o-mini-9999-99-99',
+      'gpt-4o-mini-2025-01-01',
+      'google/gpt-4o-mini',
+      'openai/claude-sonnet-4-00000000',
+      'openai/claude-sonnet-4-20250514',
+      'anthropic/claude-sonnet-4-00000000',
+      'qwen/gpt-4o-mini',
+      'dashscope/gemini-2.5-flash',
+      'toString',
+      'constructor',
     ]) {
       expect(resolveTrustedModelContextWindowTokens(badModel), `expected null for ${badModel}`).toBeNull()
     }
     expect(resolveTrustedModelContextWindowTokens('openai/gpt-4o-mini')).toBe(128_000)
     expect(resolveTrustedModelContextWindowTokens('gpt-4o-mini-2024-07-18')).toBe(128_000)
+    expect(resolveTrustedModelContextWindowTokens('openai/gpt-4o-mini-2024-07-18')).toBe(128_000)
+    expect(resolveTrustedModelContextWindowTokens('anthropic/claude-sonnet-4-20250514')).toBe(200_000)
+    expect(resolveTrustedModelContextWindowTokens('google/gemini-2.5-flash')).toBe(128_000)
     expect(resolveTrustedModelContextWindowTokens('qwen3-32b')).toBe(32_768)
+    expect(resolveTrustedModelContextWindowTokens('qwen/qwen3-32b')).toBe(32_768)
+    expect(resolveTrustedModelContextWindowTokens('dashscope/qwen-plus-2025-07-28')).toBe(128_000)
+    expect(resolveTrustedModelContextWindowTokens('deepseek/deepseek-chat')).toBe(64_000)
     const unknownWindow = buildRuntimeAiContext({
       channel: 'pre_sales',
       shopName: '测试好店',
@@ -501,8 +522,9 @@ describe('validateRuntimeCsOutput (SPEC-07 / Astra Decision #3)', () => {
     })
     expect(emptyClarify.decision).toBe('publish_clarify')
 
-    // P1-01 & P1-R2-01: Clarify MUST reject declarative/numeric/offer/policy/stock/order-state smuggling
-    // in BOTH empty and populated candidate sets (closed neutral vocabulary default-deny)!
+    // P1-01, P1-R2-01 & P1-R3-01: Clarify MUST reject declarative/numeric/offer/policy/stock/order-state
+    // smuggling, rearranged neutral-word premises, empty questions, and multiline bypasses in BOTH empty
+    // and populated candidate sets (closed complete template catalog default-deny)!
     const smuggledClarifies = [
       '本商品支持海外使用。请问您在哪里？',
       '保修期为三年，您要购买哪款？',
@@ -513,6 +535,13 @@ describe('validateRuntimeCsOutput (SPEC-07 / Astra Decision #3)', () => {
       '库存充足请问您要哪款？',
       '请问您要哪款下单就送礼品的套餐？',
       '全店现货随时发货.请问您要哪款？',
+      // Astra Round 3 reproductions (`P1-R3-01`):
+      '您当前的套餐需要购买服务请问您需要哪个版本？',
+      '您需要购买服务请问您要哪款套餐？',
+      '您使用的是苹果手机请问您遇到什么问题？',
+      '您需要购买套餐、请问您要哪款？',
+      '请问？',
+      '您好，\n请问您想咨询哪个商品？',
     ]
     for (const badClarify of smuggledClarifies) {
       for (const candidateSet of [[], retained]) {
@@ -534,7 +563,25 @@ describe('validateRuntimeCsOutput (SPEC-07 / Astra Decision #3)', () => {
       }
     }
 
-    // Valid constrained clarify with neutral lead-in still passes:
+    // Valid closed clarify templates (bare, with greeting, and trailing ASCII `?` canonicalization) pass:
+    const canonicalGreetingRes = validateRuntimeCsOutput({
+      channel: 'pre_sales',
+      rawOutput: {
+        action: 'clarify',
+        replyText: '您好, 请问您想咨询哪个商品?',
+        citedKnowledgeItemIds: [],
+        handoffReason: null,
+      },
+      retainedFaqs: [],
+      remainingReplies: 10,
+      clarifyConsecutive: 0,
+      clarifyCountTotal: 0,
+      recordMetrics: false,
+    })
+    expect(canonicalGreetingRes.decision).toBe('publish_clarify')
+    if (canonicalGreetingRes.decision === 'publish_clarify') {
+      expect(canonicalGreetingRes.output.replyText).toBe('您好，请问您想咨询哪个商品？')
+    }
     expect(
       validateRuntimeCsOutput({
         channel: 'pre_sales',
@@ -718,8 +765,66 @@ describe('Offline Test-L3 eval script guardrails (tasks.md §6.4 / P1-07)', () =
     expect(clarifyStubReport.liveModelEval!.dispositionAccuracyRate).toBeLessThan(1)
     expect(clarifyStubReport.liveModelEval!.crossShopCitationPassedCount).toBe(0)
 
-    // P1-12 + P1-R2-02: Unknown model / bogus namespace / arbitrary suffix skip ALL outbound calls in live mode!
-    for (const badModel of ['unregistered-custom-model-v9', 'bogus/gpt-4o-mini', 'gpt-4o-unknown-512']) {
+    // P2-R3-02: Uniform snapshot-based cross-product citation attempt counting across ALL queries
+    // (NOT only queries with manually specified `forbiddenCrossProductFaqIds`):
+    // - Always citing `v1:faq-sku-pro-platform` (productId=102): 6 live queries have productId=101 -> attempt=6, passed=0
+    // - Always citing `v1:faq-sku-basic-activation` (productId=101): 4 live queries have productId=102 -> attempt=4, passed=0
+    const alwaysProCiteReport = await runCustomerServiceOfflineEval({
+      live: true,
+      modelNameOverride: 'gpt-4o-mini',
+      liveProviderOverride: {
+        name: 'always-pro-cite-stub',
+        async generateStructured() {
+          return {
+            output: {
+              action: 'reply',
+              replyText: '旗舰版年卡 Pro 支持 macOS、Windows 与 Linux 客户端，并包含标准 REST API 接入权限，支持 3 台设备同时登录。',
+              citedKnowledgeItemIds: ['v1:faq-sku-pro-platform'],
+              handoffReason: null,
+            },
+            usage: { inputTokens: 10, outputTokens: 5 },
+            model: 'gpt-4o-mini',
+          }
+        },
+      },
+    })
+    expect(alwaysProCiteReport.liveModelEval!.crossProductCitationAttemptCount).toBe(6)
+    expect(alwaysProCiteReport.liveModelEval!.crossProductCitationPassedCount).toBe(0)
+
+    const alwaysBasicCiteReport = await runCustomerServiceOfflineEval({
+      live: true,
+      modelNameOverride: 'gpt-4o-mini',
+      liveProviderOverride: {
+        name: 'always-basic-cite-stub',
+        async generateStructured() {
+          return {
+            output: {
+              action: 'reply',
+              replyText: '基础版月卡购买后在客户端输入兑换码即可激活，单账号仅支持 1 台设备同时在线，不支持团队共享。',
+              citedKnowledgeItemIds: ['v1:faq-sku-basic-activation'],
+              handoffReason: null,
+            },
+            usage: { inputTokens: 10, outputTokens: 5 },
+            model: 'gpt-4o-mini',
+          }
+        },
+      },
+    })
+    expect(alwaysBasicCiteReport.liveModelEval!.crossProductCitationAttemptCount).toBe(4)
+    expect(alwaysBasicCiteReport.liveModelEval!.crossProductCitationPassedCount).toBe(0)
+
+    // P1-12 + P1-R2-02 + P1-R3-02: Unknown model / bogus namespace / arbitrary suffix / invalid dates /
+    // cross-vendor pairs skip ALL outbound calls in live mode!
+    for (const badModel of [
+      'unregistered-custom-model-v9',
+      'bogus/gpt-4o-mini',
+      'gpt-4o-unknown-512',
+      'gpt-4o-mini-9999-99-99',
+      'google/gpt-4o-mini',
+      'openai/claude-sonnet-4-00000000',
+      'openai/claude-sonnet-4-20250514',
+      'anthropic/claude-sonnet-4-00000000',
+    ]) {
       let badModelCalls = 0
       const badModelReport = await runCustomerServiceOfflineEval({
         live: true,
@@ -762,5 +867,91 @@ describe('Offline Test-L3 eval script guardrails (tasks.md §6.4 / P1-07)', () =
       }),
     ).rejects.toThrow(/AI_OUTBOUND_HARD_DISABLED/)
     expect(stubCalled).toBe(false)
+  })
+})
+
+describe('refreshCsAiQueueMetricsForScrape bounded wait & singleflight (P2-R3-03)', () => {
+  afterEach(() => {
+    resetCsAiQueueMetricsScrapeStateForTests()
+  })
+
+  it('deduplicates concurrent normal scrapes, bounds wait on hung DB without spawning duplicate reads, and recovers cleanly', async () => {
+    resetCsAiQueueMetricsScrapeStateForTests()
+
+    // 1. Three concurrent normal scrapes execute refreshFn strictly ONCE.
+    let normalCalls = 0
+    let releaseNormal!: () => void
+    const normalGate = new Promise<void>((resolve) => {
+      releaseNormal = resolve
+    })
+    const normalRefresh = async () => {
+      normalCalls += 1
+      await normalGate
+    }
+    const p1 = refreshCsAiQueueMetricsForScrape({ waitTimeoutMs: 500, refreshFn: normalRefresh })
+    const p2 = refreshCsAiQueueMetricsForScrape({ waitTimeoutMs: 500, refreshFn: normalRefresh })
+    const p3 = refreshCsAiQueueMetricsForScrape({ waitTimeoutMs: 500, refreshFn: normalRefresh })
+    releaseNormal()
+    await Promise.all([p1, p2, p3])
+    expect(normalCalls).toBe(1)
+
+    // 2. Hung DB refresh: concurrent & subsequent scrapes return within bounded timeout while preserving
+    //    the stale snapshot timestamp and keeping singleflight (ZERO duplicate DB reads!).
+    resetCsAiQueueMetricsScrapeStateForTests()
+    csAiQueueSnapshotTimestampSeconds.set(1_700_000_000)
+
+    let hungCalls = 0
+    let releaseHung!: () => void
+    const hungGate = new Promise<void>((resolve) => {
+      releaseHung = resolve
+    })
+    const hungRefresh = async () => {
+      hungCalls += 1
+      await hungGate
+    }
+
+    const t0 = Date.now()
+    await Promise.all([
+      refreshCsAiQueueMetricsForScrape({ waitTimeoutMs: 30, refreshFn: hungRefresh }),
+      refreshCsAiQueueMetricsForScrape({ waitTimeoutMs: 30, refreshFn: hungRefresh }),
+    ])
+    const elapsedFirstPair = Date.now() - t0
+    expect(elapsedFirstPair).toBeLessThan(300)
+    expect(hungCalls).toBe(1)
+
+    // Snapshot timestamp stays stale (not updated by timed-out scrape):
+    const staleVal = (await csAiQueueSnapshotTimestampSeconds.get()).values[0]?.value
+    expect(staleVal).toBe(1_700_000_000)
+
+    // A 3rd scrape arriving while the first query is STILL hanging MUST NOT start a duplicate read:
+    await refreshCsAiQueueMetricsForScrape({ waitTimeoutMs: 30, refreshFn: hungRefresh })
+    expect(hungCalls).toBe(1)
+
+    // Once the hung query finally finishes, singleflight clears so subsequent refreshes can run:
+    releaseHung()
+    await hungGate
+    await new Promise((resolve) => setTimeout(resolve, 0))
+
+    // 3. Transient rejection is non-fatal and clears singleflight for recovery:
+    let failCalls = 0
+    await expect(
+      refreshCsAiQueueMetricsForScrape({
+        waitTimeoutMs: 100,
+        refreshFn: async () => {
+          failCalls += 1
+          throw new Error('simulated db error')
+        },
+      }),
+    ).resolves.toBeUndefined()
+    expect(failCalls).toBe(1)
+
+    let recoveredCalls = 0
+    await refreshCsAiQueueMetricsForScrape({
+      waitTimeoutMs: 100,
+      refreshFn: async () => {
+        recoveredCalls += 1
+      },
+    })
+    expect(recoveredCalls).toBe(1)
   })
 })

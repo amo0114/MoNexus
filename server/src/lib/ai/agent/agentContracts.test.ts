@@ -262,18 +262,48 @@ describe('S-0 Agent infrastructure contracts (M3a / P1-10 / P1-11)', () => {
       markCheckpointSafe({ flag: true }, { channel: 'metadata', approvedBooleanKeys: new Set(['flag']) }),
     ).not.toThrow()
     // Approved custom V2 schema works for closed enum / int, still rejects unapproved values.
+    const customSchemas = { retryTier: { kind: 'enum' as const, values: new Set(['fast', 'slow']) } }
     expect(() =>
-      markCheckpointSafe(
-        { retryTier: 'fast' },
-        { channel: 'metadata', approvedFieldSchemas: { retryTier: { kind: 'enum', values: new Set(['fast', 'slow']) } } },
-      ),
+      markCheckpointSafe({ retryTier: 'fast' }, { channel: 'metadata', approvedFieldSchemas: customSchemas }),
     ).not.toThrow()
     expect(() =>
-      markCheckpointSafe(
-        { retryTier: 'prose' },
-        { channel: 'metadata', approvedFieldSchemas: { retryTier: { kind: 'enum', values: new Set(['fast', 'slow']) } } },
-      ),
+      markCheckpointSafe({ retryTier: 'prose' }, { channel: 'metadata', approvedFieldSchemas: customSchemas }),
     ).toThrow(/approved closed enum/)
+
+    // P2-R3-01 Astra Round 3 reproductions:
+    // 1. Prototype-inherited keys (`constructor`, `toString`, `hasOwnProperty`, `valueOf`) MUST ALWAYS
+    //    fail with `AgentPolicyViolationError` (NEVER pass when `null`, NEVER throw raw `TypeError`,
+    //    NEVER echo raw key names — both with and without custom `approvedFieldSchemas`)!
+    for (const protoPayload of [
+      { constructor: null },
+      { toString: null },
+      { hasOwnProperty: 'test' },
+      { valueOf: 'test' },
+    ]) {
+      for (const opts of [{ channel: 'state' as const }, { channel: 'state' as const, approvedFieldSchemas: customSchemas }]) {
+        try {
+          serializeCheckpointSafe(protoPayload, opts)
+          expect.unreachable(`should reject prototype key payload ${JSON.stringify(protoPayload)}`)
+        } catch (err) {
+          expect(err).toBeInstanceOf(AgentPolicyViolationError)
+          expect((err as AgentPolicyViolationError).code).toBe('AGENT_CHECKPOINT_UNSAFE')
+          expect((err as Error).message).not.toMatch(/constructor|toString|hasOwnProperty|valueOf/)
+        }
+      }
+    }
+
+    // 2. Uniform `maxNodes` counting across BOTH array scalar elements (600 valid opaque refs > 500)
+    //    AND scalar object leaves!
+    const oversizedQuestionCodes = Array.from({ length: 600 }, (_, i) => `q:code_${i}`)
+    expect(() =>
+      serializeCheckpointSafe({ questionCodes: oversizedQuestionCodes }, { channel: 'state' }),
+    ).toThrow(/exceeds max node limit/)
+    expect(() =>
+      markCheckpointSafe(
+        { status: 'pending', version: 1, merchantId: 2, orderId: 3 },
+        { channel: 'state', maxNodes: 3 },
+      ),
+    ).toThrow(/exceeds max node limit/)
   })
 
   it('implements AgentConfirmationGate 4-class error routing preventing double spend on unknown/in_flight', () => {

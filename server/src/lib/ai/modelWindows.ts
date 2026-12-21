@@ -1,14 +1,16 @@
-// add-paid-customer-service-v1 (M3b / P1-02 / P1-R2-02 / AI-R13 / design.md §2.7):
-// Pure-infrastructure registry of verified model context windows.
+// add-paid-customer-service-v1 (M3b / P1-02 / P1-R2-02 / P1-R3-02 / AI-R13 / design.md §2.7):
+// Pure-infrastructure exact registry of vendor-bound verified model & official snapshot context windows.
 //
 // Red lines:
 // - ZERO imports from `server/src/modules/*`.
 // - Closed approved provider namespaces ONLY (`openai`, `anthropic`, `google`, `deepseek`,
-//   `qwen`, `dashscope`); unknown namespaces like `bogus/gpt-4o-mini` return `null`.
-// - Exact verified model IDs + strict official date/revision snapshot formats ONLY;
-//   arbitrary suffixes like `gpt-4o-unknown-512` or `qwen3-unknown` return `null` (fail-closed!).
+//   `qwen`, `dashscope`), strictly bound to each vendor's OWN verified model IDs and official
+//   verified snapshot IDs (ZERO open-ended regex suffixes, ZERO cross-vendor mixing!).
+// - Any unverified snapshot date (`gpt-4o-mini-9999-99-99`, `claude-sonnet-4-00000000`),
+//   cross-vendor combination (`google/gpt-4o-mini`, `openai/claude-sonnet-4-20250514`),
+//   bogus namespace (`bogus/gpt-4o-mini`), or unknown model returns `null` (AI-R13 fail-closed!).
 
-export const APPROVED_MODEL_PROVIDER_NAMESPACES = new Set([
+export const APPROVED_MODEL_PROVIDER_NAMESPACES: ReadonlySet<string> = new Set([
   'openai',
   'anthropic',
   'google',
@@ -17,101 +19,157 @@ export const APPROVED_MODEL_PROVIDER_NAMESPACES = new Set([
   'dashscope',
 ])
 
-interface ExactModelWindowSpec {
-  readonly baseId: string
+interface VendorVerifiedModelSpec {
+  /** Closed provider namespace(s) that genuinely own these models (NEVER cross-vendor). */
+  readonly namespaces: readonly string[]
+  /** Exact verified canonical model IDs & real official snapshot IDs ONLY (ZERO regex wildcards). */
+  readonly exactIds: readonly string[]
+  /** Conservative official context window size in tokens. */
   readonly contextWindowTokens: number
-  /** Optional strict official version/date snapshot suffix regex (NEVER open-ended wildcards). */
-  readonly snapshotSuffixRe?: RegExp
 }
 
-const ISO_DATE_SUFFIX_RE = /^-\d{4}-\d{2}-\d{2}$/
-const COMPACT_DATE_SUFFIX_RE = /^-\d{8}$/
-const GEMINI_REV_SUFFIX_RE = /^-(?:00[1-9]|exp|latest)$/
-const QWEN_DATE_OR_LATEST_SUFFIX_RE = /^(?:-latest|-\d{4}-\d{2}-\d{2})$/
-
 /**
- * Conservative official context window sizes (tokens) for exact verified production models.
+ * Conservative official context window sizes (tokens) strictly enumerated by vendor ownership
+ * and verified official snapshot identifiers (`P1-R3-02`).
  */
-const VERIFIED_MODEL_SPECS: readonly ExactModelWindowSpec[] = [
+const VENDOR_VERIFIED_MODEL_CATALOG: readonly VendorVerifiedModelSpec[] = [
   // OpenAI GPT-5 / GPT-4.1 / GPT-4o / o-series
-  { baseId: 'gpt-5', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'gpt-5-mini', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'gpt-5-nano', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'gpt-4.1', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'gpt-4.1-mini', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'gpt-4.1-nano', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'gpt-4o', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'gpt-4o-mini', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'o4-mini', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'o3-mini', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
-  { baseId: 'o3', contextWindowTokens: 128_000, snapshotSuffixRe: ISO_DATE_SUFFIX_RE },
+  {
+    namespaces: ['openai'],
+    exactIds: [
+      'gpt-5',
+      'gpt-5-2025-08-07',
+      'gpt-5-mini',
+      'gpt-5-mini-2025-08-07',
+      'gpt-5-nano',
+      'gpt-5-nano-2025-08-07',
+      'gpt-4.1',
+      'gpt-4.1-2025-04-14',
+      'gpt-4.1-mini',
+      'gpt-4.1-mini-2025-04-14',
+      'gpt-4.1-nano',
+      'gpt-4.1-nano-2025-04-14',
+      'gpt-4o',
+      'gpt-4o-2024-11-20',
+      'gpt-4o-2024-08-06',
+      'gpt-4o-2024-05-13',
+      'gpt-4o-mini',
+      'gpt-4o-mini-2024-07-18',
+      'o4-mini',
+      'o4-mini-2025-04-16',
+      'o3-mini',
+      'o3-mini-2025-01-31',
+      'o3',
+      'o3-2025-04-16',
+    ],
+    contextWindowTokens: 128_000,
+  },
   // Anthropic Claude 3.5 / 3.7 / 4.x
-  { baseId: 'claude-sonnet-4-0', contextWindowTokens: 200_000 },
-  { baseId: 'claude-sonnet-4', contextWindowTokens: 200_000, snapshotSuffixRe: COMPACT_DATE_SUFFIX_RE },
-  { baseId: 'claude-opus-4-0', contextWindowTokens: 200_000 },
-  { baseId: 'claude-opus-4', contextWindowTokens: 200_000, snapshotSuffixRe: COMPACT_DATE_SUFFIX_RE },
-  { baseId: 'claude-haiku-4-5', contextWindowTokens: 200_000, snapshotSuffixRe: COMPACT_DATE_SUFFIX_RE },
-  { baseId: 'claude-3-7-sonnet-latest', contextWindowTokens: 200_000 },
-  { baseId: 'claude-3-7-sonnet', contextWindowTokens: 200_000, snapshotSuffixRe: COMPACT_DATE_SUFFIX_RE },
-  { baseId: 'claude-3-5-sonnet-latest', contextWindowTokens: 200_000 },
-  { baseId: 'claude-3-5-sonnet', contextWindowTokens: 200_000, snapshotSuffixRe: COMPACT_DATE_SUFFIX_RE },
-  { baseId: 'claude-3-5-haiku-latest', contextWindowTokens: 200_000 },
-  { baseId: 'claude-3-5-haiku', contextWindowTokens: 200_000, snapshotSuffixRe: COMPACT_DATE_SUFFIX_RE },
-  // Alibaba Qwen exact models
-  { baseId: 'qwen-plus', contextWindowTokens: 128_000, snapshotSuffixRe: QWEN_DATE_OR_LATEST_SUFFIX_RE },
-  { baseId: 'qwen-turbo', contextWindowTokens: 128_000, snapshotSuffixRe: QWEN_DATE_OR_LATEST_SUFFIX_RE },
-  { baseId: 'qwen-max', contextWindowTokens: 32_768, snapshotSuffixRe: QWEN_DATE_OR_LATEST_SUFFIX_RE },
-  { baseId: 'qwen3-235b-a22b', contextWindowTokens: 32_768 },
-  { baseId: 'qwen3-32b', contextWindowTokens: 32_768 },
-  { baseId: 'qwen3-14b', contextWindowTokens: 32_768 },
-  { baseId: 'qwen3-8b', contextWindowTokens: 32_768 },
-  { baseId: 'qwen2.5-72b-instruct', contextWindowTokens: 32_768 },
-  { baseId: 'qwen2.5-32b-instruct', contextWindowTokens: 32_768 },
-  { baseId: 'qwen2.5-14b-instruct', contextWindowTokens: 32_768 },
-  { baseId: 'qwen2.5-7b-instruct', contextWindowTokens: 32_768 },
+  {
+    namespaces: ['anthropic'],
+    exactIds: [
+      'claude-sonnet-4-0',
+      'claude-sonnet-4-20250514',
+      'claude-opus-4-0',
+      'claude-opus-4-20250514',
+      'claude-haiku-4-5',
+      'claude-haiku-4-5-20251001',
+      'claude-3-7-sonnet-latest',
+      'claude-3-7-sonnet-20250219',
+      'claude-3-5-sonnet-latest',
+      'claude-3-5-sonnet-20241022',
+      'claude-3-5-sonnet-20240620',
+      'claude-3-5-haiku-latest',
+      'claude-3-5-haiku-20241022',
+    ],
+    contextWindowTokens: 200_000,
+  },
+  // Alibaba Qwen / DashScope exact models & verified snapshots
+  {
+    namespaces: ['qwen', 'dashscope'],
+    exactIds: [
+      'qwen-plus',
+      'qwen-plus-latest',
+      'qwen-plus-2025-01-25',
+      'qwen-plus-2025-04-28',
+      'qwen-plus-2025-07-28',
+      'qwen-turbo',
+      'qwen-turbo-latest',
+      'qwen-turbo-2024-11-01',
+      'qwen-turbo-2025-04-28',
+    ],
+    contextWindowTokens: 128_000,
+  },
+  {
+    namespaces: ['qwen', 'dashscope'],
+    exactIds: [
+      'qwen-max',
+      'qwen-max-latest',
+      'qwen-max-2025-01-25',
+      'qwen3-235b-a22b',
+      'qwen3-32b',
+      'qwen3-14b',
+      'qwen3-8b',
+      'qwen2.5-72b-instruct',
+      'qwen2.5-32b-instruct',
+      'qwen2.5-14b-instruct',
+      'qwen2.5-7b-instruct',
+    ],
+    contextWindowTokens: 32_768,
+  },
   // DeepSeek exact models
-  { baseId: 'deepseek-chat', contextWindowTokens: 64_000 },
-  { baseId: 'deepseek-reasoner', contextWindowTokens: 64_000 },
-  // Google Gemini exact models
-  { baseId: 'gemini-2.5-pro', contextWindowTokens: 128_000, snapshotSuffixRe: GEMINI_REV_SUFFIX_RE },
-  { baseId: 'gemini-2.5-flash', contextWindowTokens: 128_000, snapshotSuffixRe: GEMINI_REV_SUFFIX_RE },
-  { baseId: 'gemini-2.5-flash-lite', contextWindowTokens: 128_000, snapshotSuffixRe: GEMINI_REV_SUFFIX_RE },
-  { baseId: 'gemini-2.0-flash', contextWindowTokens: 128_000, snapshotSuffixRe: GEMINI_REV_SUFFIX_RE },
-  { baseId: 'gemini-2.0-flash-lite', contextWindowTokens: 128_000, snapshotSuffixRe: GEMINI_REV_SUFFIX_RE },
+  {
+    namespaces: ['deepseek'],
+    exactIds: ['deepseek-chat', 'deepseek-reasoner'],
+    contextWindowTokens: 64_000,
+  },
+  // Google Gemini exact models & verified revisions
+  {
+    namespaces: ['google'],
+    exactIds: [
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.0-flash',
+      'gemini-2.0-flash-001',
+      'gemini-2.0-flash-lite',
+      'gemini-2.0-flash-lite-001',
+    ],
+    contextWindowTokens: 128_000,
+  },
 ]
 
+function buildVerifiedModelWindowMap(): ReadonlyMap<string, number> {
+  const map = new Map<string, number>()
+  for (const spec of VENDOR_VERIFIED_MODEL_CATALOG) {
+    for (const ns of spec.namespaces) {
+      if (!APPROVED_MODEL_PROVIDER_NAMESPACES.has(ns)) {
+        throw new Error(`Unapproved namespace "${ns}" in VENDOR_VERIFIED_MODEL_CATALOG`)
+      }
+    }
+    for (const rawId of spec.exactIds) {
+      const id = rawId.toLowerCase()
+      map.set(id, spec.contextWindowTokens)
+      for (const ns of spec.namespaces) {
+        map.set(`${ns}/${id}`, spec.contextWindowTokens)
+      }
+    }
+  }
+  return map
+}
+
+/** Exact prototype-free lookup table of verified bare and vendor-scoped model identifiers. */
+export const VERIFIED_MODEL_CONTEXT_WINDOWS: ReadonlyMap<string, number> = buildVerifiedModelWindowMap()
+
 /**
- * Resolve verified model context window strictly from approved provider namespaces +
- * exact model IDs (plus constrained official date/revision suffixes).
- * Unknown namespaces (`bogus/gpt-4o-mini`) or arbitrary suffixes (`gpt-4o-unknown-512`,
- * `qwen3-unknown`) ALWAYS return `null` (AI-R13 fail-closed!).
+ * Resolve verified model context window strictly from the exact vendor-bound catalog.
+ * Unknown models, unverified snapshot dates (`gpt-4o-mini-9999-99-99`), cross-vendor pairs
+ * (`google/gpt-4o-mini`, `openai/claude-sonnet-4-00000000`), or unapproved namespaces
+ * (`bogus/gpt-4o-mini`) ALWAYS return `null` (AI-R13 fail-closed!).
  */
 export function resolveTrustedModelContextWindowTokens(rawModel: string | null | undefined): number | null {
   if (typeof rawModel !== 'string') return null
   const trimmed = rawModel.trim().toLowerCase()
   if (!trimmed) return null
-
-  let normalized = trimmed
-  const slashIdx = trimmed.indexOf('/')
-  if (slashIdx !== -1) {
-    // Reject multiple slashes or unapproved provider namespace!
-    if (slashIdx === 0 || slashIdx !== trimmed.lastIndexOf('/')) return null
-    const namespace = trimmed.slice(0, slashIdx)
-    if (!APPROVED_MODEL_PROVIDER_NAMESPACES.has(namespace)) return null
-    normalized = trimmed.slice(slashIdx + 1)
-    if (!normalized) return null
-  }
-
-  for (const spec of VERIFIED_MODEL_SPECS) {
-    if (normalized === spec.baseId) {
-      return spec.contextWindowTokens
-    }
-    if (spec.snapshotSuffixRe && normalized.startsWith(spec.baseId)) {
-      const suffix = normalized.slice(spec.baseId.length)
-      if (spec.snapshotSuffixRe.test(suffix)) {
-        return spec.contextWindowTokens
-      }
-    }
-  }
-  return null
+  return VERIFIED_MODEL_CONTEXT_WINDOWS.get(trimmed) ?? null
 }

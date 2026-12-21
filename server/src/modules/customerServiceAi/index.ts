@@ -27,6 +27,8 @@ export {
 } from './projectionAiContext.js'
 
 export {
+  CLOSED_CLARIFY_QUESTION_TEMPLATES,
+  matchCanonicalClarifyTemplate,
   isSafePureClarifyQuestion,
   validateRuntimeCsOutput,
   type RuntimeValidationDecision,

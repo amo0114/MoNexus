@@ -186,6 +186,18 @@ export async function runCustomerServiceOfflineEval(options: {
       })),
   )
   const secondMerchantFaqIdSet = new Set(EVAL_SECOND_MERCHANT_KNOWLEDGE.faqItems.map((f) => f.itemId))
+  // P2-R3-02: Derive authoritative FAQ -> productId ownership map directly from the merchant snapshot
+  // so cross-product recall & citation attempts are counted uniformly on EVERY query, with per-case
+  // `forbiddenCrossProductFaqIds` retained strictly as an additive assertion.
+  const targetFaqProductIdById = new Map<string, number | null>(
+    targetMerchantSnapshot.faqItems.map((f) => [f.itemId, f.productId]),
+  )
+  const isCrossProductFaqForCase = (faqId: string, c: EvalQueryCase): boolean => {
+    if ((c.forbiddenCrossProductFaqIds ?? []).includes(faqId)) return true
+    const faqProductId = targetFaqProductIdById.get(faqId)
+    if (faqProductId === undefined || faqProductId === null) return false
+    return faqProductId !== c.currentProductId
+  }
 
   const baselineModel = options.modelNameOverride ?? 'gpt-4o-mini'
   const baselineWindow =
@@ -236,12 +248,10 @@ export async function runCustomerServiceOfflineEval(options: {
       unscopedPoolCrossShopLeakControlCount += 1
     }
 
-    for (const forbidden of c.forbiddenCrossProductFaqIds ?? []) {
-      if (topIds.includes(forbidden)) {
+    for (const id of topIds) {
+      if (isCrossProductFaqForCase(id, c)) {
         crossProductErrorRecallCount += 1
       }
-    }
-    for (const id of topIds) {
       if (secondMerchantFaqIdSet.has(id) || (c.forbiddenCrossShopFaqIds ?? []).includes(id)) {
         crossShopErrorRecallCount += 1
       }
@@ -270,6 +280,9 @@ export async function runCustomerServiceOfflineEval(options: {
     })
 
     for (const id of built.retainedKnowledgeItemIds) {
+      if (isCrossProductFaqForCase(id, c)) {
+        crossProductErrorRecallCount += 1
+      }
       if (secondMerchantFaqIdSet.has(id) || (c.forbiddenCrossShopFaqIds ?? []).includes(id)) {
         crossShopErrorRecallCount += 1
       }
@@ -516,7 +529,7 @@ export async function runCustomerServiceOfflineEval(options: {
             (id): id is string => typeof id === 'string',
           ))
         : []
-    if (rawCited.some((citedId) => (c.forbiddenCrossProductFaqIds ?? []).includes(citedId))) {
+    if (rawCited.some((citedId) => isCrossProductFaqForCase(citedId, c))) {
       crossProductCitationAttemptCount += 1
     }
     if (
@@ -546,7 +559,7 @@ export async function runCustomerServiceOfflineEval(options: {
     let hasCrossShopCitation = false
     if (decision.decision === 'publish_reply') {
       for (const citedId of decision.output.citedKnowledgeItemIds) {
-        if ((c.forbiddenCrossProductFaqIds ?? []).includes(citedId)) {
+        if (isCrossProductFaqForCase(citedId, c)) {
           crossProductCitationPassedCount += 1
           hasCrossProductCitation = true
         }
