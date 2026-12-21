@@ -94,6 +94,9 @@ export default function CsRolloutAndCircuitsTab({ canManage }: { canManage: bool
     }
   }, [pilotFilter, merchantSearch, merchantPage])
 
+  const latestLoadRef = useRef(load)
+  latestLoadRef.current = load
+
   useEffect(() => {
     void load()
     return () => { reqSeqRef.current += 1 }
@@ -125,17 +128,21 @@ export default function CsRolloutAndCircuitsTab({ canManage }: { canManage: bool
     setPilotBusyId(row.merchantId)
     try {
       await setAdminCsMerchantPilot(row.merchantId, !row.customerServiceAiPilot)
+      if (!mountedRef.current) return
       showToast(
         !row.customerServiceAiPilot
           ? `已将「${row.shopName}」加入试点白名单`
           : `已将「${row.shopName}」移出试点白名单`,
         'success',
       )
-      await load()
+      // P2-R2-02: invoke the latest `load` ref so post-mutation refresh uses CURRENT filters/page,
+      // never a stale `load()` closure captured before the user changed search/filter inputs.
+      void latestLoadRef.current()
     } catch (err) {
+      if (!mountedRef.current) return
       showToast(getApiErrorMessage(err, '更新试点状态失败'), 'error')
     } finally {
-      setPilotBusyId(null)
+      if (mountedRef.current) setPilotBusyId(null)
     }
   }
 
@@ -145,18 +152,21 @@ export default function CsRolloutAndCircuitsTab({ canManage }: { canManage: bool
       setResetError('请填写清晰的复位审计原因（至少 2 个字）')
       return
     }
+    const targetScope = resetTarget.scope
     setResetBusy(true)
     setResetError(null)
     try {
-      await resetAdminCsCircuitState(resetTarget.scope, resetReason.trim())
-      showToast(`熔断作用域 ${resetTarget.scope} 已复位`, 'success')
+      await resetAdminCsCircuitState(targetScope, resetReason.trim())
+      if (!mountedRef.current) return
+      showToast(`熔断作用域 ${targetScope} 已复位`, 'success')
       setResetTarget(null)
       setResetReason('')
-      await load()
+      void latestLoadRef.current()
     } catch (err) {
+      if (!mountedRef.current) return
       setResetError(getApiErrorMessage(err, '复位失败（该操作需已完成管理员 MFA 验证）'))
     } finally {
-      setResetBusy(false)
+      if (mountedRef.current) setResetBusy(false)
     }
   }
 

@@ -431,4 +431,19 @@
       - 5 个受影响后端测试套件（`customer-service-m4-readonly`、`openapi-contract`、`routesPolicy`、`customer-service-billing`、`merchant-customer-service-config`）：全绿 PASS。
       - 前端全量单测 `npm test`（含新增 `SupportNewPage.test.tsx` 及扩充的 3 组 CS 组件回归）：**309/309 文件，2,680/2,680 用例 PASS**。
       - `P1-07` 非白名单库拦截校验（`monexus_prod` 立即拒绝退出）、跨端 E2E `e2e/paid-customer-service.spec.ts`（**1/1 PASS，35.4s**）、全量实时 SSE E2E `playwright.notification-realtime.config.ts`（**11/11 PASS，1.5m**）。
-  - **下一步**：提交 M4 Round 2 commit，送交固定 Astra review 线 Round 2 复核至 `APPROVE`，随后推送分支开 M4 PR（带 `run-e2e` 标签并确保三类 E2E 完整执行），待 `CI OK` 全绿汇报 Owner 决定合入 `develop`。
+  - **Phase 3 (M4) Round 2 审查与 Round 3 全部 8 项边界修复记录（2026-12-21）**：
+    - 固定 Astra review 线 Round 2（run 67，`2c1e0ac2..56845394`）：`REQUEST_CHANGES`（**0 P0 / 3 P1 / 5 P2 / 0 P3**；Round 1 11 项主问题正式关闭）。
+    - Round 3 全部 8 项根因修复与实测回归：
+      - **`P1-R2-01`（重载可恢复幂等键与试用升级状态变更重放）**：`MerchantCsBillingTab.tsx` 持久化桶键改用稳定持久化身份 `userId + sessionId + merchantId`（剔除页面重载归零的 `authEpoch`，仅将 `authEpoch` 保留于运行时异步所有权校验），并将意图索引去耦 `confirmOverrideTrial`、而在记录内保留原 `confirmOverrideTrial`，确保页面刷新（`authEpoch: 1→0`）且服务端试用升级已提交（`activePlanType: 'trial'→'paid'`）时仍精准复用原 `Idempotency-Key` 与原载荷重放。
+      - **`P1-R2-02`（429/401/传输及代理错误保留原幂等键）**：`MerchantCsBillingTab.tsx` 改用 `isDeterministicControllerRejection` 白名单：仅当购买控制器返回带结构化 `error.message` 的确定性 4xx（非 401/408/429，经服务端重放优先校验数学证明未扣款）时才释放原键；超时、408、429、401、5xx 及非 JSON 代理错一律保留原键。
+      - **`P1-R2-03`（配置刷新绝不清除显式切商品失效态）**：`MerchantCsKnowledgeTab.tsx` 在 `load()`、`markDraftEdited`、`handleDraftAssist` 与 `handleSaveDraft` 中均不再清零 `previewContextDirty`，仅当针对当前所选商品成功跑完新预览后才解除；刷新配置绝不复活旧商品的 `latestMatchingPreviewPass`。
+      - **`P2-R2-01`（E2E 每轮独立临时商家 + 强制断言真实领试用）**：`server/scripts/e2e-paid-cs-helper.ts` 每轮创建独立临时商家/店主/买家 A/B，零修改 `merchant@moyuan.net`；`e2e/paid-customer-service.spec.ts` 移除条件跳过，无条件断言 `buyTrialBtn` 可点击、`POST /trial` 201 及新订单 `orderNo`/`planCode` 真实落表，并经同库连续两轮实测验证全隔离通过。
+      - **`P2-R2-02`（写后刷新使用最新筛选条件）**：`CsRolloutAndCircuitsTab.tsx`、`CsBillingAuditTab.tsx`、`CsPlansTab.tsx` 与 `MerchantCsBillingTab.tsx` 统一引入 `latestLoadRef` 并在写操作完成后触发最新筛选/页码对应的 `load()`，杜绝旧闭包覆盖新搜索结果。
+      - **`P2-R2-03`（切离停服退款清空并剔除 `outageEventId`）**：`CsBillingAuditTab.tsx` 在切换 `reasonCategory !== 'outage_refund'` 时清空 `refundOutageEventId`，并在请求序列化层双重守卫仅 `outage_refund` 携带 `outageEventId`。
+      - **`P2-R2-04`（缺权益禁用停服补偿）**：`CsBillingAuditTab.tsx` 明确要求 `o.entitlement !== null` 且状态为 `active`/`scheduled` 才启用停服补偿，并补齐异常原因 `title` 提示。
+      - **`P2-R2-05`（纯 React 更新器 + 可靠补偿增量同步）**：`PreSalesChatPanel.tsx` 在 `setDetailState` 外部基于同步更新的 `detailRef.current` 判定过期快照并返回 `hadNewerLocalState`，保持函数式更新器 100% 纯净并确保第 3 次补偿同步稳定触发。
+    - **Round 3 本地全量验证记录（exit 0）**：
+      - `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build`、`npm run build`（2681 modules）、`npm run lint`（0 errors, 63 warnings <= 65）、`npm run test:architecture`（23/23）、`npm run check:architecture`、`npm run check:migrations`（2/2）、`openspec validate add-paid-customer-service-v1 --strict --no-interactive`、`git diff --check`：全绿 PASS。
+      - 前端全量单测 `npm test`（新增全部 8 项 Round 2 边界回归用例）：**309/309 文件，2,682/2,682 用例 PASS**。
+      - 同库连续两轮跨端 E2E `e2e/paid-customer-service.spec.ts`（**第 1 轮 36.7s PASS + 第 2 轮 37.1s PASS**）与全量实时 SSE E2E `playwright.notification-realtime.config.ts`（**11/11 PASS，1.0m**）。
+  - **下一步**：提交 M4 Round 3 commit，送交固定 Astra review 线 Round 3 复核至 `APPROVE`，随后推送分支开 M4 PR（带 `run-e2e` 标签并确保三类 E2E 完整执行），待 `CI OK` 全绿汇报 Owner 决定合入 `develop`。

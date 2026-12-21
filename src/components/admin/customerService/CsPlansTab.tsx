@@ -68,6 +68,9 @@ export default function CsPlansTab({ canManage }: { canManage: boolean }) {
     }
   }, [statusFilter, typeFilter])
 
+  const latestLoadRef = useRef(load)
+  latestLoadRef.current = load
+
   useEffect(() => {
     void load()
     return () => { reqSeqRef.current += 1 }
@@ -136,12 +139,14 @@ export default function CsPlansTab({ canManage }: { canManage: boolean }) {
         })
         showToast('套餐已创建（默认停用，确认无误后请启用）', 'success')
       }
+      if (!mountedRef.current) return
       setDialogOpen(false)
-      await load()
+      void latestLoadRef.current()
     } catch (err) {
+      if (!mountedRef.current) return
       setFormError(getApiErrorMessage(err, '保存套餐失败'))
     } finally {
-      setSaving(false)
+      if (mountedRef.current) setSaving(false)
     }
   }
 
@@ -151,16 +156,19 @@ export default function CsPlansTab({ canManage }: { canManage: boolean }) {
     try {
       if (plan.status === 'active') {
         await deactivateAdminCsPlan(plan.id)
+        if (!mountedRef.current) return
         showToast(`套餐「${plan.label}」已停用`, 'success')
       } else {
         await activateAdminCsPlan(plan.id)
+        if (!mountedRef.current) return
         showToast(`套餐「${plan.label}」已启用`, 'success')
       }
-      await load()
+      void latestLoadRef.current()
     } catch (err) {
+      if (!mountedRef.current) return
       showToast(getApiErrorMessage(err, '切换套餐状态失败'), 'error')
     } finally {
-      setBusyId(null)
+      if (mountedRef.current) setBusyId(null)
     }
   }
 

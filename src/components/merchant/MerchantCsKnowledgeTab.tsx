@@ -225,7 +225,9 @@ export default function MerchantCsKnowledgeTab() {
       previewGenRef.current += 1
       setRunningPreview(false)
       setConfirmingPreview(false)
-      setPreviewContextDirty(false)
+      // P1-R2-03: NEVER clear `previewContextDirty` during ordinary config refresh (`load()`).
+      // Once the merchant switched `previewProductId`, only running & confirming a fresh preview
+      // for that selected product may restore publish eligibility.
       const nextFp = fingerprintKeyOf(cfg, previewProductIdRef.current)
       setEphemeralPreview((prev) => (prev && prev.fingerprintKey === nextFp ? prev : null))
       setCheckedCaseIds(new Set())
@@ -250,7 +252,7 @@ export default function MerchantCsKnowledgeTab() {
 
   const markDraftEdited = useCallback(() => {
     setDraftDirty(true)
-    invalidatePreviewCycle({ contextDirty: false })
+    invalidatePreviewCycle()
   }, [invalidatePreviewCycle])
 
   const currentFpKey = useMemo(
@@ -349,7 +351,7 @@ export default function MerchantCsKnowledgeTab() {
           : [emptyFaqRow(0)],
       )
       setDraftDirty(true)
-      invalidatePreviewCycle({ contextDirty: false })
+      invalidatePreviewCycle()
       setAssistNotice(true)
       showToast('AI 草稿建议已填入表单，请逐项审核并保存草稿', 'info')
     } catch (err) {
@@ -371,7 +373,7 @@ export default function MerchantCsKnowledgeTab() {
     setSavingDraft(true)
     try {
       await saveMerchantCsDraft(payload)
-      invalidatePreviewCycle({ contextDirty: false })
+      invalidatePreviewCycle()
       showToast('草稿已保存，请运行 3 类预览测试并逐项确认后发布', 'success')
       await load()
     } catch (err) {

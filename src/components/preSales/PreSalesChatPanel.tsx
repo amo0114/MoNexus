@@ -265,14 +265,21 @@ export default function PreSalesChatPanel({
     incoming: PreSalesBuyerDetail,
     opts?: { incremental?: boolean },
   ): boolean => {
-    let hadNewerLocalState = false
+    // P2-R2-05: compute staleness against `detailRef.current` synchronously OUTSIDE React's
+    // functional updater so the updater stays 100% pure and never relies on React invoking
+    // the updater synchronously during batched/concurrent updates.
+    const refPrev = detailRef.current && detailRef.current.conversationNo === targetNo
+      ? detailRef.current
+      : null
+    const { merged: nextForRef, hadNewerLocalState } = mergePreSalesDetail(refPrev, incoming, opts)
+    detailRef.current = nextForRef
+
     setDetailState((prevState) => {
       const prevDetail =
         prevState && prevState.conversationNo === targetNo && prevState.sessionKey === reqSessionKey
           ? prevState.detail
           : null
-      const { merged, hadNewerLocalState: stale } = mergePreSalesDetail(prevDetail, incoming, opts)
-      hadNewerLocalState = stale
+      const { merged } = mergePreSalesDetail(prevDetail, incoming, opts)
       return { conversationNo: targetNo, sessionKey: reqSessionKey, detail: merged }
     })
     return hadNewerLocalState

@@ -29,7 +29,7 @@ const merchantApi = vi.hoisted(() => ({
 }))
 vi.mock('../../api/merchant', () => merchantApi)
 
-function setMerchantUser(status: 'active' | 'suspended') {
+function setMerchantUser(status: 'active' | 'suspended', authEpoch = 1) {
   useAuthStore.setState({
     user: {
       id: 10,
@@ -46,7 +46,7 @@ function setMerchantUser(status: 'active' | 'suspended') {
     accessToken: 'tok-owner',
     isLoggedIn: true,
     sessionId: 'sess-owner',
-    authEpoch: 1,
+    authEpoch,
   })
 }
 
@@ -284,6 +284,74 @@ describe('MerchantCustomerServicePage', () => {
     expect(key3).not.toBe(key1)
   })
 
+  it('P1-R2-01 & P1-R2-02: preserves Idempotency-Key + confirmOverrideTrial across full page reload (authEpoch 1->0) and 429/401 retries', async () => {
+    setMerchantUser('active', 1)
+    csApi.getMerchantCsPlans
+      .mockResolvedValueOnce({
+        plans: [{ id: 1, code: 'paid_30d', label: '标准 30 天', planType: 'paid', durationDays: 30, includedReplies: 200, pricePoints: 100, version: 1, sortOrder: 1 }],
+        eligibility: { aiOutboundHardDisabled: false, trialEligible: false, paidPurchaseEligible: true, hasActiveService: true, activePlanType: 'trial', hasScheduledEntitlement: false, hasOrderHistory: true },
+      })
+      // After reload, server reports activePlanType changed from 'trial' -> 'paid' (first request committed before timeout!)
+      .mockResolvedValue({
+        plans: [{ id: 1, code: 'paid_30d', label: '标准 30 天', planType: 'paid', durationDays: 30, includedReplies: 200, pricePoints: 100, version: 1, sortOrder: 1 }],
+        eligibility: { aiOutboundHardDisabled: false, trialEligible: false, paidPurchaseEligible: true, hasActiveService: true, activePlanType: 'paid', hasScheduledEntitlement: false, hasOrderHistory: true },
+      })
+
+    csApi.purchaseMerchantCsPlan
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockRejectedValueOnce({ response: { status: 429, data: { error: { code: 'RATE_LIMITED', message: '请求过于频繁' } } } })
+      .mockRejectedValueOnce({ response: { status: 401, data: { error: { code: 'UNAUTHORIZED', message: '登录态失效' } } } })
+      .mockResolvedValueOnce({ replayed: true, orderNo: 'ORD-REPLAY-1' })
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <MerchantCustomerServicePage />
+      </MemoryRouter>,
+    )
+
+    // Attempt 1 (trial override): timeout -> stores key1 with confirmOverrideTrial=true.
+    fireEvent.click(await screen.findByTestId('merchant-cs-buy-paid_30d'))
+    const dialog = await screen.findByTestId('merchant-cs-checkout-dialog')
+    fireEvent.click(dialog.querySelector('input[type="checkbox"]')!)
+    fireEvent.click(screen.getByTestId('merchant-cs-checkout-confirm'))
+    await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(1))
+    const [payload1, key1] = csApi.purchaseMerchantCsPlan.mock.calls[0]
+    expect(payload1.confirmOverrideTrial).toBe(true)
+
+    // Simulate full browser reload: unmount + reset non-persisted authEpoch from 1 back to 0 (sessionStorage intact!).
+    unmount()
+    setMerchantUser('active', 0)
+
+    render(
+      <MemoryRouter>
+        <MerchantCustomerServicePage />
+      </MemoryRouter>,
+    )
+
+    // Reconciliation banner MUST survive reload even with authEpoch=0!
+    expect(await screen.findByTestId('merchant-cs-pending-reconcile-banner')).toBeInTheDocument()
+
+    // Reopen same plan (even though server now reports activePlanType='paid') ->
+    // Attempt 2 hits 429 -> MUST preserve key1 + confirmOverrideTrial=true!
+    fireEvent.click(screen.getByTestId('merchant-cs-buy-paid_30d'))
+    expect(await screen.findByTestId('merchant-cs-unknown-outcome-notice')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('merchant-cs-checkout-confirm'))
+    await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(2))
+    expect(csApi.purchaseMerchantCsPlan.mock.calls[1][1]).toBe(key1)
+    expect(csApi.purchaseMerchantCsPlan.mock.calls[1][0].confirmOverrideTrial).toBe(true)
+
+    // Attempt 3 hits 401 -> MUST STILL preserve key1!
+    fireEvent.click(screen.getByTestId('merchant-cs-checkout-confirm'))
+    await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(3))
+    expect(csApi.purchaseMerchantCsPlan.mock.calls[2][1]).toBe(key1)
+
+    // Attempt 4 succeeds -> STILL replays exact key1 + confirmOverrideTrial=true!
+    fireEvent.click(screen.getByTestId('merchant-cs-checkout-confirm'))
+    await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(4))
+    expect(csApi.purchaseMerchantCsPlan.mock.calls[3][1]).toBe(key1)
+    expect(csApi.purchaseMerchantCsPlan.mock.calls[3][0].confirmOverrideTrial).toBe(true)
+  })
+
   it('P1-03: live active -> suspended transition immediately closes an open checkout dialog and blocks submission', async () => {
     setMerchantUser('active')
     render(
@@ -355,9 +423,17 @@ describe('MerchantCustomerServicePage', () => {
     expect(screen.getByTestId('merchant-cs-legal-consent')).not.toBeChecked()
     expect(screen.getByTestId('merchant-cs-publish')).toBeDisabled()
 
+    // P1-R2-03: clicking Refresh while product 10 is selected MUST NOT resurrect old persisted pass #50!
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }))
+    await waitFor(() => expect(csApi.getMerchantCsConfig).toHaveBeenCalledTimes(2))
+    const refreshedProductSelect = await screen.findByLabelText('预览测试商品上下文')
+    expect(screen.queryByTestId('merchant-cs-preview-confirmed')).toBeNull()
+    expect(screen.getByTestId('merchant-cs-legal-consent')).toBeDisabled()
+    expect(screen.getByTestId('merchant-cs-publish')).toBeDisabled()
+
     // Start preview for product 10 (held in flight), then switch to product 20 and run preview #78.
     fireEvent.click(screen.getByTestId('merchant-cs-run-preview'))
-    fireEvent.change(productSelect, { target: { value: '20' } })
+    fireEvent.change(refreshedProductSelect, { target: { value: '20' } })
     fireEvent.click(screen.getByTestId('merchant-cs-run-preview'))
     expect(await screen.findByText('预览#78')).toBeInTheDocument()
 

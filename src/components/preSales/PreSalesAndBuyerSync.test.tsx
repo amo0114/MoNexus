@@ -275,10 +275,12 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       })
     })
 
-    // BOTH messages #3 and #4 MUST be present AND newer receptionStatus '人工客服接待中' MUST NOT revert!
+    // BOTH messages #3 and #4 MUST be present, newer receptionStatus '人工客服接待中' MUST NOT revert,
+    // AND compensatory 3rd incremental GET MUST be reliably triggered (P2-R2-05)!
     expect(screen.getByText('BUYER-DELAYED-POST-MSG')).toBeInTheDocument()
     expect(screen.getByText('MERCHANT-SYNCED-NEWER-REPLY')).toBeInTheDocument()
     expect(screen.getByTestId('presales-reception-badge')).toHaveTextContent('人工客服接待中')
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
   })
 
   it('P2-01: does NOT mark messages read before scroll container is scrolled to bottom on long threads', async () => {

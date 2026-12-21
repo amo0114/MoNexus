@@ -76,9 +76,15 @@ interface PendingCheckout {
   reusingUnknownOutcomeKey: boolean
 }
 
-function buildPendingStorageKey(sessionKey: string | null, merchantId: number | null): string | null {
-  if (!sessionKey || !merchantId) return null
-  return `monexus-cs-pending-checkout-v1:${sessionKey}:${merchantId}`
+function buildPendingStorageKey(
+  userId: number | null,
+  sessionId: string | null,
+  merchantId: number | null,
+): string | null {
+  if (!userId || !merchantId) return null
+  // P1-R2-01: use ONLY persisted identity fields (userId + sessionId + merchantId);
+  // NEVER include ephemeral `authEpoch` which resets to 0 across full browser reloads.
+  return `monexus-cs-pending-checkout-v1:${userId}:${sessionId ?? 'no-session'}:${merchantId}`
 }
 
 function buildCheckoutIntentKey(
@@ -86,9 +92,11 @@ function buildCheckoutIntentKey(
   planId: number,
   planVersion: number,
   pricePoints: number,
-  confirmOverrideTrial: boolean,
 ): string {
-  return `${kind}:${planId}:v${planVersion}:p${pricePoints}:ovr${confirmOverrideTrial ? 1 : 0}`
+  // P1-R2-01: omit mutable `confirmOverrideTrial` from the lookup key so a post-reload
+  // recovery after an unknown-outcome trial-override purchase still finds & replays the
+  // exact original `Idempotency-Key` + original `confirmOverrideTrial` payload.
+  return `${kind}:${planId}:v${planVersion}:p${pricePoints}`
 }
 
 function readPendingCheckouts(storageKey: string | null): Record<string, PendingCheckoutRecord> {
@@ -117,10 +125,22 @@ function writePendingCheckouts(storageKey: string | null, records: Record<string
   }
 }
 
-function isUnknownCheckoutOutcome(err: unknown): boolean {
-  const status = (err as { response?: { status?: number } })?.response?.status
-  if (typeof status !== 'number') return true
-  return status === 408 || status >= 500
+/**
+ * P1-R2-02: Only deterministic business rejections returned by our purchase controller
+ * (where server replay-first check has mathematically proven the Idempotency-Key was NEVER
+ * committed) may release a pending unknown-outcome key. Pre-controller/transport failures
+ * (network drop, timeout/408, 401 auth expiry, 429 global rate-limit, 5xx, or non-JSON
+ * proxy HTML errors) MUST preserve the original Idempotency-Key.
+ */
+function isDeterministicControllerRejection(err: unknown): boolean {
+  const resp = (err as {
+    response?: { status?: number; data?: { error?: { code?: unknown; message?: unknown } } }
+  })?.response
+  if (!resp || typeof resp.status !== 'number') return false
+  if (resp.status === 401 || resp.status === 408 || resp.status === 429) return false
+  if (resp.status < 400 || resp.status >= 500) return false
+  const apiErr = resp.data?.error
+  return Boolean(apiErr && typeof apiErr.message === 'string' && apiErr.message.length > 0)
 }
 
 export interface MerchantCsBillingTabProps {
@@ -134,9 +154,10 @@ export interface MerchantCsBillingTabProps {
 
 export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabProps) {
   const showToast = useAppStore((s) => s.showToast)
-  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const currentUserId = useAuthStore((s) => s.user?.id ?? null)
+  const currentSessionId = useAuthStore((s) => s.sessionId ?? null)
   const merchantId = useAuthStore((s) => s.user?.merchant?.id ?? null)
-  const storageKey = buildPendingStorageKey(currentSessionKey, merchantId)
+  const storageKey = buildPendingStorageKey(currentUserId, currentSessionId, merchantId)
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -272,6 +293,9 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
     }
   }, [readOnly, ordersPage, entitlementsPage, ledgerPage])
 
+  const latestLoadRef = useRef(load)
+  latestLoadRef.current = load
+
   useEffect(() => {
     void load()
     return () => { reqSeqRef.current += 1 }
@@ -284,11 +308,13 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
     }
     const isTrial = plan.planType === 'trial'
     const kind = isTrial ? 'trial' : 'paid'
-    const willOverrideTrial = !isTrial && plansRes?.eligibility.activePlanType === 'trial'
-    const intentKey = buildCheckoutIntentKey(kind, plan.id, plan.version, plan.pricePoints, willOverrideTrial)
+    const intentKey = buildCheckoutIntentKey(kind, plan.id, plan.version, plan.pricePoints)
     const existingPending = pendingIntents[intentKey]
+    const willOverrideTrial = existingPending
+      ? existingPending.confirmOverrideTrial
+      : (!isTrial && plansRes?.eligibility.activePlanType === 'trial')
 
-    setOverrideAccepted(!willOverrideTrial)
+    setOverrideAccepted(!willOverrideTrial || Boolean(existingPending))
     setCheckoutError(null)
     setCheckout({
       intentKey,
@@ -363,12 +389,12 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
         showToast('付费客服套餐开通成功', 'success')
       }
       setCheckout(null)
-      await load()
+      void latestLoadRef.current()
     } catch (err) {
       const code = getApiErrorCode(err)
       if (code === 'PRICE_CHANGED' || code === 'CHECKOUT_CHANGED') {
-        // Server deterministically rejected old terms -> clear old pending key, refresh latest plan,
-        // issue a brand-new Idempotency-Key, and require explicit re-confirmation (NEVER auto-retry).
+        // Server replay-first check proved old key was never committed -> clear old pending key,
+        // refresh latest plan, issue a brand-new Idempotency-Key, and require explicit re-confirmation.
         removePendingIntent(activeCheckout.intentKey)
         if (!ownsCheckout()) return
         try {
@@ -384,7 +410,6 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
               updatedPlan.id,
               updatedPlan.version,
               updatedPlan.pricePoints,
-              willOverrideTrial,
             )
             setOverrideAccepted(!willOverrideTrial)
             setCheckout({
@@ -405,9 +430,9 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
           if (!ownsCheckout()) return
           setCheckoutError(getApiErrorMessage(err, '套餐价格或条款已变更，请关闭弹窗刷新后重试'))
         }
-      } else if (isUnknownCheckoutOutcome(err)) {
-        // Unknown outcome (timeout / network drop / 408 / 5xx): KEEP pending intent & exact Idempotency-Key
-        // across dialog close/reopen so retrying cannot double-charge.
+      } else if (!isDeterministicControllerRejection(err)) {
+        // Unknown outcome or pre-controller rejection (network/timeout/408/401/429/5xx):
+        // KEEP pending intent & exact Idempotency-Key across dialog close, reload, and rate-limit retries.
         if (!ownsCheckout()) return
         setCheckout((prev) => (prev && prev.intentKey === activeCheckout.intentKey
           ? { ...prev, reusingUnknownOutcomeKey: true }
@@ -415,12 +440,12 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
         setCheckoutError(
           getApiErrorMessage(
             err,
-            '请求超时或结果未知，系统已保留同一幂等键。可直接重试防止重复扣费，或点击「刷新订单对账」核对记录。',
+            '请求结果未知或被限流拦截，系统已保留同一幂等键。可直接重试防止重复扣费，或点击「刷新订单对账」核对记录。',
           ),
         )
       } else {
-        // Deterministic 4xx rejection (e.g. insufficient balance / already claimed / conflict):
-        // server confirmed no charge was committed -> release pending unknown-outcome key and rotate key.
+        // Deterministic 4xx business rejection from purchase controller (replay-first already ran -> no charge committed):
+        // release pending intent and rotate Idempotency-Key.
         removePendingIntent(activeCheckout.intentKey)
         if (!ownsCheckout()) return
         setCheckout((prev) => (prev && prev.intentKey === activeCheckout.intentKey
@@ -527,10 +552,9 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
                 const canBuy = !plansRes.eligibility.aiOutboundHardDisabled && (
                   isTrial ? plansRes.eligibility.trialEligible : plansRes.eligibility.paidPurchaseEligible
                 )
-                const willOverrideTrial = !isTrial && plansRes.eligibility.activePlanType === 'trial'
                 const hasPendingUnknown = Boolean(
                   pendingIntents[
-                    buildCheckoutIntentKey(isTrial ? 'trial' : 'paid', plan.id, plan.version, plan.pricePoints, willOverrideTrial)
+                    buildCheckoutIntentKey(isTrial ? 'trial' : 'paid', plan.id, plan.version, plan.pricePoints)
                   ],
                 )
                 return (

@@ -104,6 +104,9 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
     }
   }, [subView, parsedMerchantId, page])
 
+  const latestLoadRef = useRef(load)
+  latestLoadRef.current = load
+
   useEffect(() => {
     void load()
     return () => { reqSeqRef.current += 1 }
@@ -151,14 +154,17 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
           revokeEntitlement,
           reasonCategory,
           reason: refundReason.trim(),
-          ...(refundOutageEventId.trim() ? { outageEventId: refundOutageEventId.trim() } : {}),
+          // P2-R2-03: strictly emit `outageEventId` ONLY when `reasonCategory === 'outage_refund'`.
+          ...(reasonCategory === 'outage_refund' && refundOutageEventId.trim()
+            ? { outageEventId: refundOutageEventId.trim() }
+            : {}),
         },
         refundKey,
       )
       if (!mountedRef.current) return
       showToast('退款调整已执行', 'success')
       setRefundOrder(null)
-      await load()
+      void latestLoadRef.current()
     } catch (err) {
       if (!mountedRef.current) return
       setRefundErr(getApiErrorMessage(err, '退款调整失败（可直接重试，同一幂等键不会重复退款）'))
@@ -190,7 +196,7 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
       if (!mountedRef.current) return
       showToast('停服补偿已发放', 'success')
       setCompOrder(null)
-      await load()
+      void latestLoadRef.current()
     } catch (err) {
       if (!mountedRef.current) return
       setCompErr(getApiErrorMessage(err, '停服补偿失败（可直接重试，同一幂等键不会重复发放）'))
@@ -265,9 +271,11 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
                     || o.chargedPoints <= 0
                     || o.adjustmentDecidedAt !== null
                     || o.status === 'refunded_full'
+                  // P2-R2-04: backend strictly requires an existing entitlement in `active` or `scheduled` state.
                   const compDisabled =
                     o.status === 'refunded_full'
-                    || (o.entitlement !== null && o.entitlement.status !== 'active' && o.entitlement.status !== 'scheduled')
+                    || !o.entitlement
+                    || (o.entitlement.status !== 'active' && o.entitlement.status !== 'scheduled')
                   return (
                     <tr key={o.orderNo}>
                       <td className="py-2.5 pr-3">
@@ -309,6 +317,7 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
                             type="button"
                             className="btn-secondary btn-sm inline-flex items-center gap-1"
                             disabled={compDisabled}
+                            title={!o.entitlement ? '该订单缺少关联服务权益记录，不可发放停服补偿' : undefined}
                             data-testid={`admin-cs-comp-${o.orderNo}`}
                             onClick={() => openCompDialog(o)}
                           >
@@ -412,7 +421,9 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
                 className="input w-full"
                 value={reasonCategory}
                 onChange={(e) => {
-                  setReasonCategory(e.target.value as CsAdjustmentReasonCategory)
+                  const nextCategory = e.target.value as CsAdjustmentReasonCategory
+                  setReasonCategory(nextCategory)
+                  if (nextCategory !== 'outage_refund') setRefundOutageEventId('')
                   setRefundKey(newIdempotencyKey())
                 }}
               >

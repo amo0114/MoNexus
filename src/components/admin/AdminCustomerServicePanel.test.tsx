@@ -197,6 +197,11 @@ describe('AdminCustomerServicePanel permission isolation, real DTOs, pagination 
           pricePoints: 0,
           chargedPoints: 0,
         }),
+        makeRealOrder({
+          id: 4,
+          orderNo: 'MNCS-ORD-NO-ENT',
+          entitlement: null,
+        }),
       ],
       total: 45,
       page: 1,
@@ -248,12 +253,69 @@ describe('AdminCustomerServicePanel permission isolation, real DTOs, pagination 
     // Trial order -> refund disabled, active entitlement compensation allowed.
     expect(screen.getByTestId('admin-cs-refund-MNCS-ORD-TRIAL')).toBeDisabled()
     expect(screen.getByTestId('admin-cs-comp-MNCS-ORD-TRIAL')).toBeEnabled()
+    // P2-R2-04: missing entitlement (`entitlement: null`) -> outage compensation MUST be disabled!
+    expect(screen.getByTestId('admin-cs-comp-MNCS-ORD-NO-ENT')).toBeDisabled()
+
+    // P2-R2-03: switching refund category from `outage_refund` to `billing_error` clears & omits `outageEventId`.
+    csApi.applyAdminCsRefundAdjustment.mockResolvedValue({ replayed: false })
+    fireEvent.click(screen.getByTestId('admin-cs-refund-MNCS-ORD-1'))
+    const categorySelect = await screen.findByDisplayValue('商家取消 (merchant_cancel)')
+    fireEvent.change(categorySelect, { target: { value: 'outage_refund' } })
+    fireEvent.change(screen.getByPlaceholderText(/OUTAGE-/), { target: { value: 'OUTAGE-TEST-01' } })
+    fireEvent.change(categorySelect, { target: { value: 'billing_error' } })
+    const reasonTextarea = document.querySelector('textarea')!
+    fireEvent.change(reasonTextarea, { target: { value: '计费差错部分退款' } })
+    fireEvent.click(screen.getByRole('button', { name: '确认执行退款调整' }))
+    await waitFor(() => expect(csApi.applyAdminCsRefundAdjustment).toHaveBeenCalledTimes(1))
+    const [, refundPayload] = csApi.applyAdminCsRefundAdjustment.mock.calls[0]
+    expect(refundPayload.reasonCategory).toBe('billing_error')
+    expect('outageEventId' in refundPayload).toBe(false)
 
     // Orders pagination -> page 2.
     fireEvent.click(screen.getByTestId('admin-cs-audit-orders-next-page'))
     await waitFor(() =>
       expect(csApi.listAdminCsOrders).toHaveBeenCalledWith(expect.objectContaining({ page: 2, pageSize: 30 })),
     )
+  })
+
+  it('P2-R2-02: delayed togglePilot completion refreshes using CURRENT search filter, never reverting to old filter', async () => {
+    grantedActions = new Set(['manage'])
+    let resolvePilot!: () => void
+    csApi.setAdminCsMerchantPilot.mockImplementation(() => new Promise<void>((resolve) => { resolvePilot = resolve }))
+    csApi.listAdminCsMerchants.mockImplementation(({ search }: { search?: string } = {}) =>
+      Promise.resolve({
+        items: [
+          {
+            merchantId: search === 'New' ? 99 : 2,
+            ownerUserId: 9,
+            shopName: search === 'New' ? 'New 店铺' : '极光旗舰店',
+            status: 'active',
+            customerServiceAiPilot: true,
+            config: null,
+            activeService: null,
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 30,
+      }),
+    )
+
+    render(<AdminCustomerServicePanel />)
+    expect(await screen.findByText('极光旗舰店')).toBeInTheDocument()
+
+    // Click togglePilot (held in flight), then immediately search 'New' so search results load first.
+    fireEvent.click(screen.getByTestId('admin-cs-pilot-toggle-2'))
+    fireEvent.change(screen.getByPlaceholderText('搜索店铺名称'), { target: { value: 'New' } })
+    expect(await screen.findByText('New 店铺')).toBeInTheDocument()
+
+    // Now the older togglePilot POST resolves -> refresh MUST query with `search: 'New'`, NEVER reverting to empty search!
+    await act(async () => {
+      resolvePilot()
+    })
+    await waitFor(() => expect(csApi.listAdminCsMerchants).toHaveBeenCalledTimes(3))
+    expect(csApi.listAdminCsMerchants.mock.calls[2][0]).toMatchObject({ search: 'New', page: 1 })
+    expect(screen.getByText('New 店铺')).toBeInTheDocument()
   })
 
   it('P2-02 & P2-04: observability separates dailyLimitHits vs rateLimitHits, shows coverageNote, and ignores out-of-order responses', async () => {

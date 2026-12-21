@@ -1,11 +1,12 @@
 /**
- * Deterministic backend helper for `e2e/paid-customer-service.spec.ts` (Astra run 16 P1-01 + M4 R1 P1-07).
+ * Deterministic backend helper for `e2e/paid-customer-service.spec.ts` (Astra run 16 P1-01 + R1 P1-07 + R2 P2-R2-01).
  *
  * Security & isolation guarantees:
  * - Refuses to run unless `NODE_ENV === 'test'` AND `DATABASE_URL` pathname is strictly in
  *   `ALLOWED_E2E_DATABASE_PATHNAMES` (reused from `e2eSeedGuard.ts`) BEFORE touching Prisma.
  * - Reads JSON payloads strictly from `stdin` (NEVER positional CLI argv) so configs/keys never leak to `ps`.
- * - Creates unique per-run ephemeral Buyer A / Buyer B accounts; never modifies shared buyers or unrelated conversations.
+ * - Creates unique per-run ephemeral Merchant + Owner + Buyer A + Buyer B accounts so `merchant@moyuan.net`
+ *   and shared users are NEVER mutated, and every repeated run unconditionally executes the full trial claim!
  * - `run-worker-target` atomically claims ONLY `WHERE id = <targetTaskId>` in a short Slot 8 tx and invokes
  *   `defaultLinearCsPipelineOrchestrator.execute()` so it is mathematically impossible to consume unrelated tasks.
  */
@@ -47,22 +48,12 @@ const SNAPSHOT_CONFIG_KEYS = [
   'csAiMaxDebounceWaitSec',
 ] as const
 
-interface SavedMerchantCsConfig {
-  exists: boolean
-  preSalesEnabled: boolean
-  preSalesAiEnabled: boolean
-  afterSalesAiEnabled: boolean
-  aiPaused: boolean
-  aiGraceDelaySec: number
-  activeKnowledgeVersionId: number | null
-}
-
 interface SavedState {
   runId: string
   merchantId: number
   merchantUserId: number
-  merchantPilot: boolean
-  merchantCsConfig: SavedMerchantCsConfig
+  merchantEmail: string
+  merchantPassword: string
   buyerAUserId: number
   buyerAEmail: string
   buyerAPassword: string
@@ -79,14 +70,6 @@ interface RestorePayload {
 }
 
 async function snapshotState(): Promise<SavedState> {
-  const merchantUser = await prisma.user.findUnique({
-    where: { email: 'merchant@moyuan.net' },
-    include: { merchant: true },
-  })
-  if (!merchantUser?.merchant) {
-    throw new Error('Seeded merchant@moyuan.net not found')
-  }
-
   const existingConfigs = await prisma.systemConfig.findMany({
     where: { key: { in: [...SNAPSHOT_CONFIG_KEYS] } },
   })
@@ -98,28 +81,45 @@ async function snapshotState(): Promise<SavedState> {
   }))
 
   const aiConfig = await prisma.aiRuntimeConfig.findUnique({ where: { id: 1 } })
-  const existingMerchantCsConfig = await prisma.merchantCsConfig.findUnique({
-    where: { merchantId: merchantUser.merchant.id },
-    select: {
-      preSalesEnabled: true,
-      preSalesAiEnabled: true,
-      afterSalesAiEnabled: true,
-      aiPaused: true,
-      aiGraceDelaySec: true,
-      activeKnowledgeVersionId: true,
-    },
-  })
 
-  // Create unique per-run ephemeral Buyer A and Buyer B accounts (zero mutation of shared users/conversations).
+  // P2-R2-01: create brand-new per-run ephemeral Merchant + Owner + Buyer A + Buyer B
+  // so repeated runs ALWAYS start with zero order/trial/draft history and NEVER touch seeded accounts!
   const runId = `${Date.now()}-${randomUUID().slice(0, 8)}`
+  const merchantEmail = `merchant-cs-e2e-${runId}@moyuan.net`
+  const merchantPassword = `CsE2eM-${randomUUID().slice(0, 12)}`
   const buyerAEmail = `buyer-a-cs-e2e-${runId}@moyuan.net`
   const buyerAPassword = `CsE2eA-${randomUUID().slice(0, 12)}`
   const buyerBEmail = `buyer-b-cs-e2e-${runId}@moyuan.net`
   const buyerBPassword = `CsE2eB-${randomUUID().slice(0, 12)}`
-  const [passwordHashA, passwordHashB] = await Promise.all([
+
+  const [passwordHashM, passwordHashA, passwordHashB] = await Promise.all([
+    bcrypt.hash(merchantPassword, 10),
     bcrypt.hash(buyerAPassword, 10),
     bcrypt.hash(buyerBPassword, 10),
   ])
+
+  const merchantOwner = await prisma.user.create({
+    data: {
+      email: merchantEmail,
+      password: passwordHashM,
+      nickname: `E2E店主-${runId.slice(-4)}`,
+      role: 'merchant',
+      status: 'active',
+      emailVerified: new Date(),
+      merchant: {
+        create: {
+          name: `E2E付费客服店-${runId.slice(-4)}`,
+          status: 'active',
+          commissionRate: 0.1,
+          customerServiceAiPilot: false,
+        },
+      },
+    },
+    include: { merchant: true },
+  })
+  if (!merchantOwner.merchant) {
+    throw new Error('Failed to create ephemeral E2E merchant')
+  }
 
   const [buyerA, buyerB] = await Promise.all([
     prisma.user.create({
@@ -146,20 +146,10 @@ async function snapshotState(): Promise<SavedState> {
 
   return {
     runId,
-    merchantId: merchantUser.merchant.id,
-    merchantUserId: merchantUser.id,
-    merchantPilot: merchantUser.merchant.customerServiceAiPilot,
-    merchantCsConfig: existingMerchantCsConfig
-      ? { exists: true, ...existingMerchantCsConfig }
-      : {
-          exists: false,
-          preSalesEnabled: false,
-          preSalesAiEnabled: false,
-          afterSalesAiEnabled: false,
-          aiPaused: false,
-          aiGraceDelaySec: 15,
-          activeKnowledgeVersionId: null,
-        },
+    merchantId: merchantOwner.merchant.id,
+    merchantUserId: merchantOwner.id,
+    merchantEmail,
+    merchantPassword,
     buyerAUserId: buyerA.id,
     buyerAEmail,
     buyerAPassword,
@@ -174,7 +164,7 @@ async function snapshotState(): Promise<SavedState> {
 async function restoreState(payload: RestorePayload): Promise<void> {
   const { saved, createdPlanId } = payload
 
-  // Close ONLY this run's ephemeral buyer conversations.
+  // Close ONLY this run's ephemeral buyer conversations and disable this run's ephemeral merchant CS switches/pilot.
   await prisma.preSalesConversation.updateMany({
     where: {
       buyerUserId: { in: [saved.buyerAUserId, saved.buyerBUserId] },
@@ -190,34 +180,19 @@ async function restoreState(payload: RestorePayload): Promise<void> {
     })
   }
 
-  await prisma.merchant.update({
+  await prisma.merchant.updateMany({
     where: { id: saved.merchantId },
-    data: { customerServiceAiPilot: saved.merchantPilot },
+    data: { customerServiceAiPilot: false },
   })
-
-  if (saved.merchantCsConfig.exists) {
-    await prisma.merchantCsConfig.updateMany({
-      where: { merchantId: saved.merchantId },
-      data: {
-        preSalesEnabled: saved.merchantCsConfig.preSalesEnabled,
-        preSalesAiEnabled: saved.merchantCsConfig.preSalesAiEnabled,
-        afterSalesAiEnabled: saved.merchantCsConfig.afterSalesAiEnabled,
-        aiPaused: saved.merchantCsConfig.aiPaused,
-        aiGraceDelaySec: saved.merchantCsConfig.aiGraceDelaySec,
-        activeKnowledgeVersionId: saved.merchantCsConfig.activeKnowledgeVersionId,
-      },
-    })
-  } else {
-    await prisma.merchantCsConfig.updateMany({
-      where: { merchantId: saved.merchantId },
-      data: {
-        preSalesEnabled: false,
-        preSalesAiEnabled: false,
-        afterSalesAiEnabled: false,
-        aiPaused: true,
-      },
-    })
-  }
+  await prisma.merchantCsConfig.updateMany({
+    where: { merchantId: saved.merchantId },
+    data: {
+      preSalesEnabled: false,
+      preSalesAiEnabled: false,
+      afterSalesAiEnabled: false,
+      aiPaused: true,
+    },
+  })
 
   for (const entry of saved.systemConfigs) {
     if (entry.exists && entry.value !== null) {
@@ -333,7 +308,6 @@ async function runWorkerTarget(payload: { conversationNo: string }) {
   })
 
   // Atomically claim ONLY this exact target taskId (Slot 8 row lock, committed before outbound call).
-  // Unrelated conversations' tasks are NEVER read, leased, or executed.
   const leaseToken = randomUUID()
   const claimed = await prisma.$transaction(async (tx) => {
     const dbNow = await readDbClockTimestamp(tx)

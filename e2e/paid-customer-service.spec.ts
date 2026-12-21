@@ -6,8 +6,8 @@ interface SavedState {
   runId: string
   merchantId: number
   merchantUserId: number
-  merchantPilot: boolean
-  merchantCsConfig: Record<string, unknown>
+  merchantEmail: string
+  merchantPassword: string
   buyerAUserId: number
   buyerAEmail: string
   buyerAPassword: string
@@ -134,7 +134,8 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     const createdPlan = await createPlanRes.json() as { id: number }
     createdPlanId = createdPlan.id
 
-    const merchantApi = await loginAsApi(request, SEED_ACCOUNTS.merchant)
+    const ephemeralMerchantCreds = { email: saved.merchantEmail, password: saved.merchantPassword }
+    const merchantApi = await loginAsApi(request, ephemeralMerchantCreds)
     const prodRes = await request.post(`${API_BASE}/api/merchant/products`, {
       headers: { Authorization: `Bearer ${merchantApi.accessToken}` },
       data: {
@@ -149,21 +150,31 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     const productId = (await prodRes.json()).id as number
     await publishMerchantProduct(request, merchantApi.accessToken, productId)
 
-    // 2. Merchant claims trial, configures draft, runs 3-case preview, confirms, publishes & enables switches in browser.
+    // 2. Ephemeral Merchant unconditionally claims fresh trial, configures draft, runs 3-case preview,
+    //    confirms, publishes & enables switches in browser (P2-R2-01: zero shared merchant history).
     const merchantContext = await browser.newContext()
     const merchantPage = await merchantContext.newPage()
-    await loginAs(merchantPage, SEED_ACCOUNTS.merchant)
+    await loginAs(merchantPage, ephemeralMerchantCreds)
     await merchantPage.goto('/merchant/customer-service')
 
     const buyTrialBtn = merchantPage.getByTestId(`merchant-cs-buy-${planCode}`)
     await expect(buyTrialBtn).toBeVisible()
-    if (await buyTrialBtn.isEnabled()) {
-      await buyTrialBtn.click()
-      await merchantPage.getByTestId('merchant-cs-checkout-confirm').click()
-      await expect(merchantPage.getByTestId('merchant-cs-checkout-dialog')).toBeHidden()
-    }
+    await expect(buyTrialBtn).toBeEnabled()
+    await buyTrialBtn.click()
+    const trialClaimPromise = merchantPage.waitForResponse(
+      (r) => r.url().endsWith('/api/merchant/customer-service/trial') && r.request().method() === 'POST',
+    )
+    await merchantPage.getByTestId('merchant-cs-checkout-confirm').click()
+    const trialClaimRes = await trialClaimPromise
+    expect(trialClaimRes.status(), await trialClaimRes.text()).toBe(201)
+    const claimedReceipt = await trialClaimRes.json() as { order?: { orderNo?: string }; orderNo?: string }
+    const claimedOrderNo = claimedReceipt.order?.orderNo ?? claimedReceipt.orderNo
+    expect(claimedOrderNo).toBeTruthy()
+    await expect(merchantPage.getByTestId('merchant-cs-checkout-dialog')).toBeHidden()
     await expect(merchantPage.getByTestId('merchant-cs-health-card')).toContainText('当前剩余有效回复')
-    // Real Order DTO check: merchant orders table renders actual planCode & trial label.
+    // Real Order DTO check: merchant orders table renders the exact newly created orderNo, planCode & trial label.
+    await expect(merchantPage.getByTestId('merchant-cs-orders-section')).toContainText(claimedOrderNo!)
+    await expect(merchantPage.getByTestId('merchant-cs-orders-section')).toContainText(planCode)
     await expect(merchantPage.getByTestId('merchant-cs-orders-section')).toContainText('试用')
 
     await merchantPage.getByTestId('merchant-cs-tab-knowledge').click()
