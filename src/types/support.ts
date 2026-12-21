@@ -1,6 +1,8 @@
 export type TicketStatus = 'open' | 'waiting_requester' | 'resolved' | 'closed'
 export type RequesterRole = 'user' | 'merchant'
 export type AppealOutcome = 'upheld' | 'released'
+export type ReceptionStatus = 'unclaimed' | 'ai_replied' | 'waiting_human' | 'human_active'
+export type SenderType = 'human' | 'ai' | 'system'
 
 export interface TicketAttachment {
   id: number
@@ -26,22 +28,51 @@ export interface TicketSummary {
   escalatedAt: string | null
   firstResponseDueAt: string
   firstRespondedAt: string | null
+  receptionStatus?: ReceptionStatus
+  unreadCount?: number
 }
 
 export interface RequesterMessage {
   id: number
   kind: 'message' | 'event'
   author: 'requester' | 'platform' | 'merchant' | 'system'
+  senderType?: SenderType
+  authorDisplayName?: string | null
   body: string
   eventCode: string | null
+  aiDisclosureVersion?: string | null
+  knowledgeVersionId?: number | null
   createdAt: string
   attachments: TicketAttachment[]
 }
 
 export interface RequesterTicket extends TicketSummary {
-  /** Order conversations only: merchant replies are shown as "店铺名 · 客服". */
+  /** Order conversations only: merchant replies are shown as "店铺名 · 客服" / "店铺名 · AI 客服". */
   merchantName: string | null
+  aiEnabled?: boolean
+  aiDisclosureVersion?: string | null
+  serviceHoursText?: string | null
   messages: RequesterMessage[]
+}
+
+export interface OpenOrderConversationContext {
+  ticketNo: string | null
+  aiEnabled: boolean
+  aiDisclosureVersion: string | null
+  serviceHoursText: string | null
+}
+
+export interface SupportUnreadSummary {
+  preSalesUnread: number
+  afterSalesUnread: number
+  platformTicketUnread: number
+  totalUnread: number
+}
+
+export interface MerchantUnreadSummary {
+  preSalesUnread: number
+  afterSalesUnread: number
+  totalUnread: number
 }
 
 export interface Page<T> {
@@ -73,9 +104,13 @@ export interface AdminMessage {
   kind: 'message' | 'event'
   visibility: 'public' | 'internal' | 'merchant_internal'
   authorRole: 'user' | 'merchant' | 'admin' | 'system'
+  senderType?: SenderType
   author: Person | null
   body: string
   eventCode: string | null
+  aiDisclosureVersion?: string | null
+  knowledgeVersionId?: number | null
+  citedKnowledgeItemIds?: string[] | null
   createdAt: string
   attachments: TicketAttachment[]
 }
@@ -130,6 +165,11 @@ export interface MemberTicketSummary {
   resolvedAt: string | null
   autoCloseAt: string | null
   closedAt: string | null
+  receptionStatus?: ReceptionStatus
+  claimedBy?: { id: number; nickname: string | null } | null
+  claimedAt?: string | null
+  claimExpiresAt?: string | null
+  unreadCount?: number
 }
 
 export interface MemberMessage {
@@ -137,9 +177,12 @@ export interface MemberMessage {
   kind: 'message' | 'event'
   visibility: 'public' | 'merchant_internal'
   author: 'buyer' | 'merchant' | 'platform' | 'system'
+  senderType?: SenderType
   authorName: string | null
   body: string
   eventCode: string | null
+  knowledgeVersionId?: number | null
+  citedKnowledgeItemIds?: string[] | null
   createdAt: string
   attachments: TicketAttachment[]
 }
@@ -168,4 +211,146 @@ export interface StaffOverview {
   limit: number
   /** False covers paused/ineligible shops. Optional during rolling frontend/backend updates. */
   canInviteStaff?: boolean
+}
+
+// --- Pre-sales Conversations (add-paid-customer-service-v1) ---
+
+export type PreSalesStatus = 'open' | 'grace' | 'closed'
+
+export interface PreSalesProductBrief {
+  id: number
+  name: string
+  imageUrl: string | null
+  price: number
+}
+
+export type PreSalesEntry =
+  | {
+      available: false
+      reason: 'product_unavailable' | 'merchant_unavailable' | 'service_unavailable'
+    }
+  | {
+      available: true
+      merchantId: number
+      merchantName: string
+      serviceHoursText: string | null
+      aiEnabled: boolean
+      aiDisclosureVersion: string | null
+      requiresLogin: boolean
+      requiresEmailVerification: boolean
+      canStart: boolean
+      existingConversationNo: string | null
+      existingSourceProductId?: number | null
+    }
+
+export interface PreSalesBuyerListItem {
+  conversationNo: string
+  merchantId: number
+  merchantName: string
+  merchantStatus: string
+  sourceType: 'shop' | 'product'
+  initialProduct: PreSalesProductBrief | null
+  sourceProduct: PreSalesProductBrief | null
+  status: PreSalesStatus
+  storedStatus: PreSalesStatus
+  closeReason: string | null
+  closedAt: string | null
+  graceCloseAt: string | null
+  receptionStatus: ReceptionStatus
+  serviceHoursText: string | null
+  unreadCount: number
+  lastActivityAt: string
+  createdAt: string
+}
+
+export interface PreSalesBuyerMessage {
+  id: number
+  kind: 'message' | 'event' | 'product_card'
+  author: 'buyer' | 'merchant' | 'system'
+  senderType: SenderType
+  authorDisplayName: string | null
+  body: string
+  eventCode: string | null
+  contextProductIdSnapshot: number | null
+  contextProduct: PreSalesProductBrief | null
+  aiDisclosureVersion: string | null
+  knowledgeVersionId: number | null
+  createdAt: string
+}
+
+export interface PreSalesBuyerDetail extends PreSalesBuyerListItem {
+  aiEnabled: boolean
+  aiDisclosureVersion?: string | null
+  buyerMessageEpoch: number
+  messages: PreSalesBuyerMessage[]
+}
+
+export interface PreSalesMerchantListItem {
+  conversationNo: string
+  merchantId: number
+  merchantName: string
+  buyer: { email: string; nickname: string | null }
+  sourceType: 'shop' | 'product'
+  initialProduct: PreSalesProductBrief | null
+  sourceProduct: PreSalesProductBrief | null
+  status: PreSalesStatus
+  storedStatus: PreSalesStatus
+  closeReason: string | null
+  closedAt: string | null
+  graceCloseAt: string | null
+  receptionStatus: ReceptionStatus
+  claimedBy: { id: number; nickname: string | null } | null
+  claimedAt: string | null
+  claimExpiresAt: string | null
+  serviceHoursText: string | null
+  unreadCount: number
+  lastActivityAt: string
+  createdAt: string
+}
+
+export interface PreSalesMerchantMessage {
+  id: number
+  kind: 'message' | 'event' | 'product_card'
+  author: 'buyer' | 'merchant' | 'system'
+  senderType: SenderType
+  authorName: string | null
+  body: string
+  eventCode: string | null
+  contextProductIdSnapshot: number | null
+  contextProduct: PreSalesProductBrief | null
+  aiDisclosureVersion: string | null
+  knowledgeVersionId: number | null
+  citedKnowledgeItemIds: string[] | null
+  createdAt: string
+}
+
+export interface PreSalesMerchantDetail extends PreSalesMerchantListItem {
+  buyerMessageEpoch: number
+  messages: PreSalesMerchantMessage[]
+}
+
+export interface MerchantStaffCsSummary {
+  merchantId: number
+  switches: {
+    preSalesEnabled: boolean
+    preSalesAiEnabled: boolean
+    afterSalesAiEnabled: boolean
+    aiPaused: boolean
+    aiGraceDelaySec: number
+  }
+  publishedKnowledge: {
+    knowledgeVersionId: number
+    versionNo: number
+    serviceHoursText: string | null
+    faqCount: number
+    publishedAt: string
+  } | null
+  servicePeriod: {
+    periodGroupId: number | null
+    logicalStatus: 'active' | 'grace' | 'closed'
+    hasEffectiveActiveService: boolean
+    planType: string | null
+    endsAt: string | null
+    remainingReplies: number
+  }
 }

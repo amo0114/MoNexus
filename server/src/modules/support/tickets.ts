@@ -23,6 +23,7 @@ import {
   maybeEnqueueAfterSalesAiTaskInTx,
   normalizeSupportAiDisclosureVersion,
   notifySupport,
+  readAfterSalesAiReadContext,
   touchData,
   type Tx,
 } from './core.js'
@@ -58,7 +59,7 @@ export async function getMyTicket(
   })
   if (!ticket) throw notFound('工单不存在')
   // Internal notes are excluded by the query itself, never filtered after loading.
-  const [messages, unreadMap] = await Promise.all([
+  const [messages, unreadMap, aiContext] = await Promise.all([
     db.supportTicketMessage.findMany({
       where: {
         ticketId: ticket.id,
@@ -69,8 +70,22 @@ export async function getMyTicket(
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     }),
     countSupportUnreadByTicketIds(db, userId, 'buyer', [ticket.id]),
+    ticket.channel === 'merchant' && ticket.merchantId != null
+      ? readAfterSalesAiReadContext(db, ticket.merchantId)
+      : Promise.resolve(null),
   ])
-  return serializeRequesterTicket(ticket, messages, { unreadCount: unreadMap.get(ticket.id) ?? 0 })
+  const ticketAiEnabled = Boolean(
+    aiContext?.aiEnabled
+    && ticket.channel === 'merchant'
+    && ticket.status === 'open'
+    && ticket.escalatedAt == null,
+  )
+  return serializeRequesterTicket(ticket, messages, {
+    unreadCount: unreadMap.get(ticket.id) ?? 0,
+    aiEnabled: ticketAiEnabled,
+    aiDisclosureVersion: ticketAiEnabled ? aiContext?.aiDisclosureVersion ?? null : null,
+    serviceHoursText: ticket.channel === 'merchant' ? aiContext?.serviceHoursText ?? null : null,
+  })
 }
 
 export async function listMyTickets(userId: number, query: { status: 'active' | 'closed' | 'all'; page?: number; pageSize?: number }) {

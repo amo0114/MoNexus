@@ -35887,6 +35887,152 @@
         }
       }
     },
+    "/api/admin/customer-service/observability": {
+      "get": {
+        "tags": [
+          "Customer Service Billing"
+        ],
+        "summary": "管理员查询客服 AI 成本归因（区分已知 Token 与 usage 缺失及外呼未知）与 Top 20 异常买家观测（上海自然日界，零正文）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "enum": [
+                1,
+                7,
+                30
+              ],
+              "default": 7
+            }
+          },
+          {
+            "name": "includeMaskedEmail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "客服 AI 成本归因与异常买家观测报表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "window",
+                    "costAttribution",
+                    "topAnomalyBuyers",
+                    "anomalyRule"
+                  ],
+                  "properties": {
+                    "window": {
+                      "type": "object"
+                    },
+                    "costAttribution": {
+                      "type": "object"
+                    },
+                    "topAnomalyBuyers": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "buyerUserId",
+                          "preSalesTasks",
+                          "afterSalesTasks",
+                          "totalTasks",
+                          "suppressedCount",
+                          "dailyLimitHits",
+                          "rateLimitHits",
+                          "guardRejections",
+                          "anomalyScore"
+                        ],
+                        "properties": {
+                          "buyerUserId": {
+                            "type": "integer"
+                          },
+                          "maskedEmail": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "preSalesTasks": {
+                            "type": "integer"
+                          },
+                          "afterSalesTasks": {
+                            "type": "integer"
+                          },
+                          "totalTasks": {
+                            "type": "integer"
+                          },
+                          "suppressedCount": {
+                            "type": "integer"
+                          },
+                          "dailyLimitHits": {
+                            "type": "integer"
+                          },
+                          "rateLimitHits": {
+                            "type": "integer"
+                          },
+                          "guardRejections": {
+                            "type": "integer"
+                          },
+                          "anomalyScore": {
+                            "type": "integer"
+                          }
+                        }
+                      }
+                    },
+                    "anomalyRule": {
+                      "type": "object",
+                      "required": [
+                        "formula",
+                        "requiresPositiveAnomalyScore",
+                        "maxItems",
+                        "coverageNote"
+                      ],
+                      "properties": {
+                        "formula": {
+                          "type": "string"
+                        },
+                        "requiresPositiveAnomalyScore": {
+                          "type": "boolean"
+                        },
+                        "maxItems": {
+                          "type": "integer"
+                        },
+                        "coverageNote": {
+                          "type": "string"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/admin/customer-service/circuit-states": {
       "get": {
         "tags": [

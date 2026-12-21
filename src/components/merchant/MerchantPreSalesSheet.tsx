@@ -1,0 +1,609 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
+import { Bot, Headset, Package, Send, UserCheck, UserMinus, XCircle } from 'lucide-react'
+import {
+  claimMerchantPreSales,
+  closeMerchantPreSales,
+  getMerchantPreSales,
+  markMerchantPreSalesRead,
+  releaseMerchantPreSales,
+  replyMerchantPreSales,
+} from '../../api/preSales'
+import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
+import { getAuthSessionScopeKey } from '../../auth/sessionContext'
+import {
+  maxMessageIdOf,
+  mergeMessagesById,
+  useCsDegradedPolling,
+} from '../../hooks/useCsConversationSync'
+import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
+import { useAppStore } from '../../stores/appStore'
+import { useAuthStore } from '../../stores/authStore'
+import { IntentKey } from '../../utils/governance'
+import ConfirmDialog from '../ui/ConfirmDialog'
+import EmptyState from '../ui/EmptyState'
+import ErrorState from '../ui/ErrorState'
+import SideSheet from '../ui/SideSheet'
+import { Skeleton } from '../ui/Skeleton'
+import {
+  PRE_SALES_STATUS_LABELS,
+  PRE_SALES_STATUS_TONE,
+  RECEPTION_STATUS_LABELS,
+  RECEPTION_STATUS_TONE,
+  formatTime,
+} from '../support/supportLabels'
+import type { MerchantMemberSelf, PreSalesMerchantDetail, PreSalesMerchantMessage } from '../../types/support'
+
+const PRE_SALES_EVENT_LABELS: Record<string, string> = {
+  handoff_requested: '买家已申请转接人工客服',
+  claimed: '客服已认领接待',
+  released: '客服已释放接待',
+  closed: '售前咨询已关闭',
+  product_switched: '买家切换了咨询商品',
+}
+
+export interface MerchantPreSalesSheetProps {
+  self: MerchantMemberSelf
+  conversationNo: string | null
+  accessGenRef: MutableRefObject<number>
+  onClose: () => void
+  onChanged: () => void
+  onAccessDenied: (message: string) => void
+}
+
+export default function MerchantPreSalesSheet({
+  self,
+  conversationNo,
+  accessGenRef,
+  onClose,
+  onChanged,
+  onAccessDenied,
+}: MerchantPreSalesSheetProps) {
+  const showToast = useAppStore((s) => s.showToast)
+  const me = useAuthStore((s) => s.user)
+  const [detailState, setDetailState] = useState<{ conversationNo: string; detail: PreSalesMerchantDetail } | null>(null)
+  const [errorState, setErrorState] = useState<{ conversationNo: string; message: string; notFound: boolean } | null>(null)
+  const [body, setBody] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [takeoverPrompt, setTakeoverPrompt] = useState<'claim' | 'reply' | null>(null)
+  const [closeOpen, setCloseOpen] = useState(false)
+
+  const replyIntentRef = useRef(new IntentKey())
+  const detailReqRef = useRef(0)
+  const openGenRef = useRef(0)
+  const activeNoRef = useRef<string | null>(conversationNo)
+  const detailRef = useRef<PreSalesMerchantDetail | null>(null)
+  const lastReadSentRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  if (activeNoRef.current !== conversationNo) {
+    activeNoRef.current = conversationNo
+    openGenRef.current += 1
+    detailReqRef.current += 1
+    lastReadSentRef.current = 0
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      openGenRef.current += 1
+      detailReqRef.current += 1
+    }
+  }, [])
+
+  const detail = conversationNo && detailState?.conversationNo === conversationNo ? detailState.detail : null
+  const error = conversationNo && errorState?.conversationNo === conversationNo ? errorState : null
+  detailRef.current = detail
+
+  const reportReadIfVisible = useCallback((targetNo: string, maxId: number) => {
+    if (maxId <= 0 || maxId <= lastReadSentRef.current) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    lastReadSentRef.current = maxId
+    void markMerchantPreSalesRead(targetNo, maxId).catch(() => {
+      if (lastReadSentRef.current === maxId) lastReadSentRef.current = 0
+    })
+  }, [])
+
+  const loadDetail = useCallback(async (opts?: { background?: boolean }) => {
+    const reqId = ++detailReqRef.current
+    const reqOpenGen = openGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const background = opts?.background === true
+    if (!background) {
+      setErrorState((prev) => (prev?.conversationNo === conversationNo ? null : prev))
+    }
+    if (!conversationNo) {
+      setDetailState(null)
+      return
+    }
+    const targetNo = conversationNo
+    const stillCurrent = () =>
+      mountedRef.current
+      && accessGenRef.current === reqAccessGen
+      && reqId === detailReqRef.current
+      && openGenRef.current === reqOpenGen
+      && activeNoRef.current === targetNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+
+    const currentMaxId = background && detailRef.current?.conversationNo === targetNo
+      ? maxMessageIdOf(detailRef.current.messages)
+      : 0
+
+    try {
+      const next = await getMerchantPreSales(
+        targetNo,
+        currentMaxId > 0 ? { afterMessageId: currentMaxId } : undefined,
+      )
+      if (!stillCurrent()) return
+      let mergedMessages = next.messages
+      setDetailState((prev) => {
+        if (currentMaxId > 0 && prev && prev.conversationNo === targetNo) {
+          mergedMessages = mergeMessagesById(prev.detail.messages, next.messages)
+          return { conversationNo: targetNo, detail: { ...next, messages: mergedMessages } }
+        }
+        return { conversationNo: targetNo, detail: next }
+      })
+      setErrorState(null)
+      reportReadIfVisible(targetNo, maxMessageIdOf(mergedMessages))
+    } catch (err) {
+      if (!stillCurrent()) return
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      if (status === 403 || code === 'FORBIDDEN') {
+        openGenRef.current += 1
+        detailReqRef.current += 1
+        setDetailState(null)
+        setBusy(false)
+        onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
+        return
+      }
+      if (status === 404) {
+        openGenRef.current += 1
+        detailReqRef.current += 1
+        setDetailState(null)
+        setBusy(false)
+        setErrorState({
+          conversationNo: targetNo,
+          message: getApiErrorMessage(err, '该售前咨询不存在或无权查看'),
+          notFound: true,
+        })
+        return
+      }
+      if (!background) {
+        setErrorState({
+          conversationNo: targetNo,
+          message: getApiErrorMessage(err, '售前咨询加载失败'),
+          notFound: false,
+        })
+      }
+    }
+  }, [conversationNo, accessGenRef, onAccessDenied, reportReadIfVisible])
+
+  useEffect(() => {
+    openGenRef.current += 1
+    replyIntentRef.current.reset()
+    setBody('')
+    setBusy(false)
+    setSending(false)
+    setTakeoverPrompt(null)
+    setCloseOpen(false)
+    void loadDetail()
+    return () => {
+      openGenRef.current += 1
+      detailReqRef.current += 1
+    }
+  }, [loadDetail])
+
+  const handleSync = useCallback(() => {
+    if (!activeNoRef.current) return
+    void loadDetail({ background: true })
+  }, [loadDetail])
+
+  useNotificationInvalidation('cs.merchant', handleSync)
+  useNotificationInvalidation('all.visible', handleSync)
+  useCsDegradedPolling({
+    enabled: Boolean(conversationNo) && Boolean(detail),
+    onPoll: handleSync,
+  })
+
+  const applyMutationResult = useCallback((targetNo: string, updated: PreSalesMerchantDetail) => {
+    setDetailState((prev) => {
+      const merged = prev && prev.conversationNo === targetNo
+        ? mergeMessagesById(prev.detail.messages, updated.messages)
+        : updated.messages
+      return { conversationNo: targetNo, detail: { ...updated, messages: merged } }
+    })
+    reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
+  }, [reportReadIfVisible])
+
+  async function runAction(action: () => Promise<PreSalesMerchantDetail>, failureMessage: string) {
+    const targetNo = detail?.conversationNo ?? conversationNo
+    if (!targetNo) return false
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqOpenGen = openGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const owns = () =>
+      mountedRef.current
+      && accessGenRef.current === reqAccessGen
+      && openGenRef.current === reqOpenGen
+      && activeNoRef.current === targetNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+    setBusy(true)
+    try {
+      const updated = await action()
+      if (owns()) applyMutationResult(targetNo, updated)
+      if (
+        mountedRef.current
+        && accessGenRef.current === reqAccessGen
+        && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      ) {
+        onChanged()
+      }
+      return owns()
+    } catch (err) {
+      if (owns()) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        const code = getApiErrorCode(err)
+        if (status === 403 || code === 'FORBIDDEN') {
+          openGenRef.current += 1
+          detailReqRef.current += 1
+          setDetailState(null)
+          onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
+          return false
+        }
+        if (status === 404) {
+          openGenRef.current += 1
+          detailReqRef.current += 1
+          setDetailState(null)
+          setErrorState({
+            conversationNo: targetNo,
+            message: getApiErrorMessage(err, '该售前咨询不存在或无权查看'),
+            notFound: true,
+          })
+          return false
+        }
+        if (code === 'CONVERSATION_CLAIMED_BY_OTHER') {
+          void loadDetail({ background: true })
+          if (self.memberRole === 'owner') {
+            setTakeoverPrompt('claim')
+            return false
+          }
+        }
+        showToast(getApiErrorMessage(err, failureMessage), 'error')
+      }
+      return false
+    } finally {
+      if (owns()) setBusy(false)
+    }
+  }
+
+  async function submitReply(takeover = false) {
+    const targetNo = detail?.conversationNo ?? conversationNo
+    const trimmed = body.trim()
+    if (!targetNo || !trimmed || sending) return
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqOpenGen = openGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const owns = () =>
+      mountedRef.current
+      && accessGenRef.current === reqAccessGen
+      && openGenRef.current === reqOpenGen
+      && activeNoRef.current === targetNo
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+    setSending(true)
+    try {
+      const key = replyIntentRef.current.for({
+        openGen: reqOpenGen,
+        conversationNo: targetNo,
+        body: trimmed,
+        takeover,
+      })
+      const updated = await replyMerchantPreSales(targetNo, { body: trimmed, takeover }, key)
+      if (owns()) {
+        applyMutationResult(targetNo, updated)
+        setBody('')
+        replyIntentRef.current.reset()
+      }
+      if (
+        mountedRef.current
+        && accessGenRef.current === reqAccessGen
+        && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+      ) {
+        onChanged()
+      }
+    } catch (err) {
+      if (owns()) {
+        const status = (err as { response?: { status?: number } })?.response?.status
+        const code = getApiErrorCode(err)
+        if (status === 403 || code === 'FORBIDDEN') {
+          openGenRef.current += 1
+          detailReqRef.current += 1
+          setDetailState(null)
+          onAccessDenied(getApiErrorMessage(err, '无法进入店铺工作台'))
+          return
+        }
+        if (status === 404) {
+          openGenRef.current += 1
+          detailReqRef.current += 1
+          setDetailState(null)
+          setErrorState({
+            conversationNo: targetNo,
+            message: getApiErrorMessage(err, '该售前咨询不存在或无权查看'),
+            notFound: true,
+          })
+          return
+        }
+        if (code === 'CONVERSATION_CLAIMED_BY_OTHER') {
+          void loadDetail({ background: true })
+          if (self.memberRole === 'owner' && !takeover) {
+            setTakeoverPrompt('reply')
+            return
+          }
+        }
+        showToast(getApiErrorMessage(err, '发送回复失败'), 'error')
+      }
+    } finally {
+      if (owns()) setSending(false)
+    }
+  }
+
+  function handleFormSubmit(e: FormEvent) {
+    e.preventDefault()
+    void submitReply(false)
+  }
+
+  const writable = self.canWrite && detail && detail.status !== 'closed'
+  const claimedByMe = Boolean(detail?.claimedBy && me && detail.claimedBy.id === me.id)
+  const claimedByOther = Boolean(detail?.claimedBy && (!me || detail.claimedBy.id !== me.id))
+
+  return (
+    <>
+      <SideSheet
+        open={Boolean(conversationNo)}
+        onOpenChange={(open) => { if (!open) onClose() }}
+        title={detail?.sourceProduct?.name ?? '店铺售前咨询'}
+        description={detail ? `${detail.conversationNo} · 买家 ${detail.buyer.nickname ?? detail.buyer.email}` : undefined}
+        meta={detail && (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${PRE_SALES_STATUS_TONE[detail.status]}`}>
+              {PRE_SALES_STATUS_LABELS[detail.status]}
+            </span>
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[detail.receptionStatus]}`}>
+              {RECEPTION_STATUS_LABELS[detail.receptionStatus]}
+            </span>
+          </span>
+        )}
+        locked={busy || sending}
+        testId="merchant-pre-sales-sheet"
+      >
+        {error ? (
+          error.notFound ? (
+            <EmptyState icon={Headset} spotIcon="empty-support" title="售前咨询不存在或无权查看" description={error.message} compact />
+          ) : (
+            <ErrorState title="售前咨询加载失败" description={error.message} onRetry={() => void loadDetail()} />
+          )
+        ) : !detail ? (
+          <div className="space-y-4 py-2" role="status" aria-label="正在加载售前咨询">
+            <Skeleton className="h-4 w-3/4" />
+            <Skeleton className="h-20 w-5/6 rounded-xl" />
+            <Skeleton className="h-16 w-4/6 rounded-xl ml-auto" />
+          </div>
+        ) : (
+          <div className="flex flex-col gap-4">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+              <dt className="text-[var(--color-text-muted)]">买家</dt>
+              <dd className="break-all">
+                {detail.buyer.nickname ? `${detail.buyer.nickname} · ` : ''}{detail.buyer.email}
+              </dd>
+              <dt className="text-[var(--color-text-muted)]">咨询来源</dt>
+              <dd>
+                {detail.sourceProduct
+                  ? `${detail.sourceProduct.name}（${detail.sourceProduct.price} 积分）`
+                  : '店铺主页通用咨询'}
+              </dd>
+              <dt className="text-[var(--color-text-muted)]">当前接待</dt>
+              <dd data-testid="merchant-pre-sales-reception">
+                {RECEPTION_STATUS_LABELS[detail.receptionStatus]}
+                {detail.claimedBy ? ` · ${detail.claimedBy.nickname ?? `客服 #${detail.claimedBy.id}`}` : ''}
+              </dd>
+              {detail.status === 'grace' && detail.graceCloseAt && (
+                <>
+                  <dt className="text-[var(--color-text-muted)]">收尾截止</dt>
+                  <dd className="text-[var(--color-warning-text)]">{formatTime(detail.graceCloseAt)} 后将自动关闭</dd>
+                </>
+              )}
+            </dl>
+
+            {writable && (
+              <div className="flex flex-wrap items-center gap-2 text-sm border-y border-[var(--color-border)] py-2.5">
+                {!detail.claimedBy && (
+                  <button
+                    type="button"
+                    className="btn-primary btn-sm inline-flex items-center gap-1"
+                    disabled={busy}
+                    data-testid="merchant-pre-sales-claim"
+                    onClick={() => void runAction(() => claimMerchantPreSales(detail.conversationNo), '认领失败')}
+                  >
+                    <UserCheck className="w-4 h-4" aria-hidden="true" />认领接待
+                  </button>
+                )}
+                {claimedByMe && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm inline-flex items-center gap-1"
+                    disabled={busy}
+                    data-testid="merchant-pre-sales-release"
+                    onClick={() => void runAction(() => releaseMerchantPreSales(detail.conversationNo), '释放失败')}
+                  >
+                    <UserMinus className="w-4 h-4" aria-hidden="true" />释放接待
+                  </button>
+                )}
+                {claimedByOther && self.memberRole === 'owner' && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm inline-flex items-center gap-1"
+                    disabled={busy}
+                    data-testid="merchant-pre-sales-takeover"
+                    onClick={() => setTakeoverPrompt('claim')}
+                  >
+                    <UserCheck className="w-4 h-4" aria-hidden="true" />强制接管
+                  </button>
+                )}
+                {claimedByOther && self.memberRole !== 'owner' && (
+                  <span className="text-xs text-[var(--color-text-muted)]">
+                    当前由 {detail.claimedBy?.nickname ?? '其他客服'} 接待中
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm inline-flex items-center gap-1 ml-auto"
+                  disabled={busy}
+                  data-testid="merchant-pre-sales-close"
+                  onClick={() => setCloseOpen(true)}
+                >
+                  <XCircle className="w-4 h-4" aria-hidden="true" />关闭咨询
+                </button>
+              </div>
+            )}
+
+            <ol className="flex flex-col gap-3" aria-label="售前咨询记录">
+              {detail.messages.map((m) => (
+                <PreSalesMerchantMessageItem key={m.id} message={m} />
+              ))}
+            </ol>
+
+            {writable && (
+              <form
+                onSubmit={handleFormSubmit}
+                className="flex flex-col gap-2 border-t border-[var(--color-border)] pt-4"
+                data-testid="merchant-pre-sales-reply-form"
+              >
+                <p className="text-xs text-[var(--color-text-muted)]">
+                  售前咨询仅支持纯文本回复（最多 2,000 字）；直接回复将自动认领当前会话。
+                </p>
+                <textarea
+                  className="input w-full min-h-[84px]"
+                  placeholder="输入纯文本回复内容…"
+                  value={body}
+                  maxLength={2000}
+                  disabled={sending || (claimedByOther && self.memberRole !== 'owner')}
+                  onChange={(e) => setBody(e.target.value)}
+                  aria-label="回复买家内容"
+                />
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-[var(--color-text-muted)]">{body.length} / 2000</span>
+                  <button
+                    type="submit"
+                    className="btn-primary btn-sm inline-flex items-center gap-1"
+                    disabled={sending || !body.trim() || (claimedByOther && self.memberRole !== 'owner')}
+                    data-testid="merchant-pre-sales-send"
+                  >
+                    <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                    {sending ? '发送中…' : '回复买家'}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+      </SideSheet>
+
+      <ConfirmDialog
+        open={takeoverPrompt !== null}
+        onOpenChange={(open) => { if (!open) setTakeoverPrompt(null) }}
+        title="确认接管当前咨询？"
+        description={`该会话当前由「${detail?.claimedBy?.nickname ?? '其他客服'}」接待中。确认后将立即改由你接待${takeoverPrompt === 'reply' ? '并发送回复' : ''}。`}
+        confirmLabel="确认接管"
+        onConfirm={async () => {
+          const mode = takeoverPrompt
+          setTakeoverPrompt(null)
+          if (!detail) return
+          if (mode === 'reply') {
+            await submitReply(true)
+          } else {
+            await runAction(() => claimMerchantPreSales(detail.conversationNo, { takeover: true }), '接管失败')
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        open={closeOpen}
+        onOpenChange={setCloseOpen}
+        title="关闭此售前咨询？"
+        description="关闭后双方将无法继续在此咨询内发言；买家如需再次咨询可发起新会话。"
+        confirmLabel="确认关闭"
+        tone="danger"
+        onConfirm={async () => {
+          setCloseOpen(false)
+          if (!detail) return
+          await runAction(() => closeMerchantPreSales(detail.conversationNo), '关闭失败')
+        }}
+      />
+    </>
+  )
+}
+
+function PreSalesMerchantMessageItem({ message: m }: { message: PreSalesMerchantMessage }) {
+  if (m.kind === 'event') {
+    const label = (m.eventCode && PRE_SALES_EVENT_LABELS[m.eventCode]) || m.body || '会话状态已更新'
+    return (
+      <li className="text-center text-xs text-[var(--color-text-muted)] py-1">
+        <span>{label}</span> · <time dateTime={m.createdAt}>{formatTime(m.createdAt)}</time>
+      </li>
+    )
+  }
+
+  if (m.kind === 'product_card' && m.contextProduct) {
+    return (
+      <li className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-xs flex items-center gap-3">
+        <Package className="w-4 h-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          <div className="font-semibold text-[var(--color-text)] truncate">{m.contextProduct.name}</div>
+          <div className="text-[var(--color-text-muted)]">{m.contextProduct.price} 积分 · {formatTime(m.createdAt)}</div>
+        </div>
+      </li>
+    )
+  }
+
+  const isMerchant = m.author === 'merchant'
+  const isAi = m.senderType === 'ai'
+  const tone = isMerchant
+    ? isAi
+      ? 'bg-[var(--color-primary-tint)] border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)]'
+      : 'bg-[var(--color-surface)] border-[var(--color-border)]'
+    : 'bg-[var(--color-background)] border-[var(--color-border)]'
+
+  return (
+    <li className={`rounded-xl border p-3 text-sm ${tone}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-muted)] mb-1">
+        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-text)]">
+          {isAi && <Bot className="w-3.5 h-3.5 text-[var(--color-primary)]" aria-hidden="true" />}
+          {isAi ? 'AI 客服' : isMerchant ? (m.authorName ?? '本店客服') : (m.authorName ?? '买家')}
+          {isAi && (
+            <span className="rounded bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]">
+              AI 辅助回复
+            </span>
+          )}
+        </span>
+        <time dateTime={m.createdAt}>{formatTime(m.createdAt)}</time>
+      </div>
+      <p className="whitespace-pre-wrap break-words text-[var(--color-text)] leading-relaxed">{m.body}</p>
+      {isAi && (m.knowledgeVersionId != null || (m.citedKnowledgeItemIds && m.citedKnowledgeItemIds.length > 0)) && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]" data-testid="ai-knowledge-citations">
+          {m.knowledgeVersionId != null && (
+            <span className="rounded bg-[var(--color-surface)] px-1.5 py-0.5 border border-[var(--color-border)]">
+              知识版本 #{m.knowledgeVersionId}
+            </span>
+          )}
+          {m.citedKnowledgeItemIds?.map((itemId) => (
+            <span key={itemId} className="rounded bg-[var(--color-surface)] px-1.5 py-0.5 border border-[var(--color-border)] font-mono">
+              引用 {itemId}
+            </span>
+          ))}
+        </div>
+      )}
+    </li>
+  )
+}

@@ -9,6 +9,7 @@ import {
 import { validate } from '../../middlewares/validate.js'
 import * as controller from './controller.js'
 import {
+  adminObservabilityQuerySchema,
   claimTrialPlanSchema,
   createPlanSchema,
   csEntitlementIdParamSchema,
@@ -167,4 +168,9 @@ adminCsBillingRouter.put(
   '/merchants/:merchantId/pilot',
   validate({ params: csMerchantIdParamSchema, body: updateMerchantPilotSchema }),
   controller.adminSetMerchantPilot,
+)
+adminCsBillingRouter.get(
+  '/observability',
+  validate({ query: adminObservabilityQuerySchema }),
+  controller.adminGetObservability,
 )

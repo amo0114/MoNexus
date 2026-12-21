@@ -74,6 +74,8 @@ describe('existing administrator operation contracts', () => {
       ['GET', '/api/admin/customer-service/merchants/1', 'customer_service.read'],
       ['GET', '/api/admin/customer-service/rollout', 'customer_service.read'],
       ['GET', '/api/admin/customer-service/circuit-states', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/observability', 'customer_service.read'],
+      ['GET', '/api/admin/customer-service/observability?days=7', 'customer_service.read'],
       ['POST', '/api/admin/customer-service/plans', 'customer_service.manage'],
       ['PATCH', '/api/admin/customer-service/plans/1', 'customer_service.manage'],
       ['POST', '/api/admin/customer-service/plans/1/deactivate', 'customer_service.manage'],
@@ -91,6 +93,8 @@ describe('existing administrator operation contracts', () => {
       ['POST', '/api/admin/customer-service/unclassified'],
       ['DELETE', '/api/admin/customer-service/plans/1'],
       ['PUT', '/api/admin/customer-service/orders/MNCS20261219-ABC123/refund-adjustment'],
+      ['POST', '/api/admin/customer-service/observability'],
+      ['DELETE', '/api/admin/customer-service/observability'],
     ]
     for (const [verb, route] of denied) {
       expect(permissionForAdminRoute(verb, route), `${verb} ${route}`).toBeNull()

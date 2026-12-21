@@ -216,6 +216,19 @@ export const listAdminMerchantsQuerySchema = z.object({
   search: z.string().trim().max(80).optional(),
 })
 
+export const adminObservabilityQuerySchema = z
+  .object({
+    days: z
+      .union([z.literal('1'), z.literal('7'), z.literal('30'), z.literal(1), z.literal(7), z.literal(30)])
+      .default(7)
+      .transform((v) => Number(v) as 1 | 7 | 30),
+    includeMaskedEmail: z
+      .union([z.literal('true'), z.literal('false'), z.boolean()])
+      .optional()
+      .transform((v) => v === true || v === 'true'),
+  })
+  .strict()
+
 export function parseIdempotencyKeyHeader(raw: string | undefined): string {
   const key = raw?.trim() ?? ''
   if (!key || key.length > 128 || /\s/.test(key) || !/^[\x21-\x7E]+$/.test(key)) {

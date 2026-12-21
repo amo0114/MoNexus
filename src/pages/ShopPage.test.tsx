@@ -9,6 +9,9 @@ vi.mock('../api/client', () => ({
   default: { get: apiGet, post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
 }))
 vi.mock('../lib/errorReporter', () => ({ captureException: capture }))
+vi.mock('../api/preSales', () => ({
+  getPreSalesEntry: vi.fn().mockResolvedValue({ available: false, reason: 'service_unavailable' }),
+}))
 
 import ShopPage from './ShopPage'
 

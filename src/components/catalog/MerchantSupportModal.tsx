@@ -3,6 +3,8 @@ import { Link } from 'react-router-dom'
 import { ChevronRight, HelpCircle, X } from 'lucide-react'
 import { isMobileViewport } from '../../hooks/mobileViewport'
 import type { Offer } from '../../types/merchant'
+import type { PreSalesProductBrief } from '../../types/support'
+import PreSalesEntryTrigger from '../preSales/PreSalesEntryTrigger'
 import { Dialog, DialogFeedbackContent, DialogOverlay, DialogPortal, DialogTitle } from '../ui/Dialog'
 import { POLICY_NOTE, deliveryGuidance } from './productDetail/productDetailContent'
 import type { PublicSeller } from './productDetail/publicSeller'
@@ -12,6 +14,7 @@ export interface MerchantSupportModalProps {
   onClose: () => void
   seller: PublicSeller
   offer?: Offer
+  product?: PreSalesProductBrief | null
   isLoggedIn: boolean
   triggerRef: RefObject<HTMLButtonElement | null>
   pageRef: RefObject<HTMLDivElement | null>
@@ -51,7 +54,7 @@ function goToFaq(page: HTMLElement) {
 }
 
 export default function MerchantSupportModal({
-  open, onClose, seller, offer, isLoggedIn, triggerRef, pageRef,
+  open, onClose, seller, offer, product = null, isLoggedIn, triggerRef, pageRef,
 }: MerchantSupportModalProps) {
   const faqRequested = useRef(false)
   const delivery = deliveryGuidance(offer, seller)
@@ -102,6 +105,12 @@ export default function MerchantSupportModal({
                 查看常见问题
               </button>
             </div>
+            {seller.kind === 'merchant' && product && (
+              <section className="space-y-2">
+                <h3 className="font-semibold">售前咨询</h3>
+                <PreSalesEntryTrigger product={product} variant="card" />
+              </section>
+            )}
             <section className="space-y-2">
               <h3 className="font-semibold">订单售后</h3>
               <p className="leading-relaxed text-[var(--color-text-muted)]">

@@ -4,6 +4,8 @@ import { ConfigRegistry } from '../types/config'
 import { getConfigRegistry } from '../api/registry'
 import { getOrderAttentionCount } from '../api/orders'
 import { getUnreadCount as fetchNotificationUnreadCount } from '../api/notifications'
+import { getSupportUnreadSummary } from '../api/support'
+import type { SupportUnreadSummary } from '../types/support'
 import { registerIdentityScopedMetadataCleanup, useAuthStore } from './authStore'
 import { getAuthSessionScopeKey, readAccessTokenIdentity } from '../auth/sessionContext'
 import { isAuthRefreshUncertainError } from '../auth/pendingAuthRefresh'
@@ -239,6 +241,9 @@ interface AppState {
   /** SPEC-NOTIFY-RT-001：realtime stream 状态（observability / UI glue） */
   notificationStreamState: string
   setNotificationStreamState: (state: string) => void
+  /** add-paid-customer-service-v1：全站客服消息未读汇总（售前 + 售后 + 平台工单，切号即清） */
+  supportUnreadSummary: SupportUnreadSummary
+  refreshSupportUnread: () => Promise<void>
 }
 
 let toastId = 0
@@ -252,6 +257,17 @@ let orderAttentionLastFetchAt = 0
 let notificationUnreadRequestSeq = 0
 let notificationUnreadInFlightScope: string | null = null
 let notificationUnreadTrailingScope: string | null = null
+/** 客服未读汇总刷新的单飞/代际状态（P0-15 切号立清 + 代际防串号）。 */
+let supportUnreadRequestSeq = 0
+let supportUnreadInFlightScope: string | null = null
+let supportUnreadTrailingScope: string | null = null
+
+const EMPTY_SUPPORT_UNREAD: SupportUnreadSummary = {
+  preSalesUnread: 0,
+  afterSalesUnread: 0,
+  platformTicketUnread: 0,
+  totalUnread: 0,
+}
 
 /**
  * SPEC-CATALOG-VIS-001 §3.5（P1-B 复审阻塞项）：registry 请求的代数哨兵。
@@ -323,6 +339,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   notificationUnreadCount: 0,
   notificationUnreadStatus: 'unknown',
   notificationStreamState: 'disabled',
+  supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
   setActiveTab: (tab) => set({ activeTab: tab }),
   setNotificationStreamState: (state) => set({ notificationStreamState: state }),
   setStoreQuery: (q) => set({ storeQuery: q }),
@@ -742,6 +759,76 @@ export const useAppStore = create<AppState>()((set, get) => ({
       }
     }
   },
+
+  refreshSupportUnread: async () => {
+    const authState = useAuthStore.getState()
+    if (!authState.user) {
+      supportUnreadRequestSeq++
+      supportUnreadInFlightScope = null
+      supportUnreadTrailingScope = null
+      set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
+      return
+    }
+    const scope = getAuthSessionScopeKey(authState) ?? `user:${authState.user.id}`
+    if (supportUnreadInFlightScope === scope) {
+      supportUnreadTrailingScope = scope
+      return
+    }
+
+    supportUnreadInFlightScope = scope
+    const seq = ++supportUnreadRequestSeq
+    const userId = authState.user.id
+    let skipTrailingForAuthFailure = false
+    try {
+      const summary = await getSupportUnreadSummary()
+      if (
+        seq === supportUnreadRequestSeq
+        && useAuthStore.getState().user?.id === userId
+        && (getAuthSessionScopeKey(useAuthStore.getState()) ?? `user:${userId}`) === scope
+      ) {
+        const preSalesUnread = Math.max(0, summary.preSalesUnread ?? 0)
+        const afterSalesUnread = Math.max(0, summary.afterSalesUnread ?? 0)
+        const platformTicketUnread = Math.max(0, summary.platformTicketUnread ?? 0)
+        set({
+          supportUnreadSummary: {
+            preSalesUnread,
+            afterSalesUnread,
+            platformTicketUnread,
+            totalUnread: Math.max(0, summary.totalUnread ?? (preSalesUnread + afterSalesUnread + platformTicketUnread)),
+          },
+        })
+      }
+    } catch (err) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      if (status === 401 || isAuthRefreshUncertainError(err)) {
+        skipTrailingForAuthFailure = true
+      }
+      if (
+        (status === 401 || status === 403 || status === 404)
+        && seq === supportUnreadRequestSeq
+        && useAuthStore.getState().user?.id === userId
+      ) {
+        set({ supportUnreadSummary: EMPTY_SUPPORT_UNREAD })
+      }
+    } finally {
+      if (supportUnreadInFlightScope === scope) {
+        supportUnreadInFlightScope = null
+      }
+      if (skipTrailingForAuthFailure && supportUnreadTrailingScope === scope) {
+        supportUnreadTrailingScope = null
+      }
+      if (supportUnreadTrailingScope === scope) {
+        supportUnreadTrailingScope = null
+        const latestAuth = useAuthStore.getState()
+        const latestScope = latestAuth.user
+          ? (getAuthSessionScopeKey(latestAuth) ?? `user:${latestAuth.user.id}`)
+          : null
+        if (latestScope === scope) {
+          void get().refreshSupportUnread()
+        }
+      }
+    }
+  },
 }))
 
 useAuthStore.subscribe((authState) => {
@@ -765,11 +852,15 @@ useAuthStore.subscribe((authState) => {
   notificationUnreadRequestSeq++
   notificationUnreadInFlightScope = null
   notificationUnreadTrailingScope = null
+  supportUnreadRequestSeq++
+  supportUnreadInFlightScope = null
+  supportUnreadTrailingScope = null
   useAppStore.setState((state) => ({
     orderAttentionCount: authState.user ? -1 : 0,
     notificationUnreadCount: 0,
     notificationUnreadStatus: 'unknown',
     notificationStreamState: 'disabled',
+    supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
     pointsHistoryOpen: authState.user ? state.pointsHistoryOpen : false,
     checkinModalOpen: false,
     activeNavbarPopover: null,
@@ -802,8 +893,15 @@ useAuthStore.subscribe((authState) => {
  * 注册在模块末尾，此时 useAppStore 已定义。
  */
 registerIdentityScopedMetadataCleanup(() => {
-  // 递增序号以作废所有在途 registry 请求：它们返回时代际不匹配，不会被
-  // 写回页面状态（见 loadRegistry 的 isCurrentRequest）。
+  // 递增序号以作废所有在途 registry 与未读汇总请求：它们返回时代际不匹配，
+  // 不会被写回页面状态（P0-15 / SPEC-CATALOG-VIS-001 §3.5）。
   registryRequestSeq += 1
-  useAppStore.setState({ registry: null, registryStatus: 'idle' })
+  supportUnreadRequestSeq += 1
+  supportUnreadInFlightScope = null
+  supportUnreadTrailingScope = null
+  useAppStore.setState({
+    registry: null,
+    registryStatus: 'idle',
+    supportUnreadSummary: EMPTY_SUPPORT_UNREAD,
+  })
 })

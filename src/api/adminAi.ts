@@ -23,6 +23,11 @@ export type AdminAiSettings = {
   merchantAgentReasoningMode: AiReasoningMode
   /** pilot = only merchants marked in merchant management; all = every active merchant. */
   merchantAgentAudience: 'pilot' | 'all'
+  customerServiceAiEnabled?: boolean
+  customerServiceAiReasoningMode?: AiReasoningMode
+  customerServiceAiAudience?: 'pilot' | 'all'
+  /** Process-local API env AI_OUTBOUND_HARD_DISABLED (read-only here; worker replicas configured independently). */
+  aiOutboundHardDisabled?: boolean
   /** Server env MERCHANT_WORKBENCH_ENABLED; read-only here, changes need a backend restart. */
   merchantWorkbenchEnabled: boolean
 }
@@ -39,6 +44,9 @@ export type UpdateAdminAiSettings = {
   merchantAgentEnabled: boolean
   merchantAgentReasoningMode: AiReasoningMode
   merchantAgentAudience: 'pilot' | 'all'
+  customerServiceAiEnabled?: boolean
+  customerServiceAiReasoningMode?: AiReasoningMode
+  customerServiceAiAudience?: 'pilot' | 'all'
   model: string
   apiKey?: string | null
 }

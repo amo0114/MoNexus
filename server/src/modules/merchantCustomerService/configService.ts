@@ -8,6 +8,7 @@ import {
 import { conflict, forbidden, HttpError, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
+import { readMerchantConsumptionHealth } from '../customerServiceBilling/consumptionHealth.js'
 import { readMerchantActiveServicePeriod } from '../customerServiceBilling/readEntitlement.js'
 import { discardActiveTasksForMerchantInTx } from '../customerServiceTasks/index.js'
 import {
@@ -75,10 +76,11 @@ async function ensureConfigRowLocked(tx: Prisma.TransactionClient, merchantId: n
 }
 
 export async function getMerchantCsConfigDetail(merchantId: number) {
-  const [row, published, activePeriod, versions] = await Promise.all([
+  const dbNow = await readDbClockTimestamp(prisma)
+  const [row, published, activePeriod, versions, consumptionHealth] = await Promise.all([
     prisma.merchantCsConfig.findUnique({ where: { merchantId } }),
     readPublishedKnowledgeSnapshot(prisma, merchantId),
-    readMerchantActiveServicePeriod(prisma, merchantId),
+    readMerchantActiveServicePeriod(prisma, merchantId, dbNow),
     prisma.merchantCsKnowledgeVersion.findMany({
       where: { merchantId },
       orderBy: { versionNo: 'desc' },
@@ -93,6 +95,7 @@ export async function getMerchantCsConfigDetail(merchantId: number) {
         legalConsentVersion: true,
       },
     }),
+    readMerchantConsumptionHealth(prisma, merchantId, dbNow),
   ])
 
   const latestMatchingPreviewPass = row?.draftHash
@@ -155,6 +158,7 @@ export async function getMerchantCsConfigDetail(merchantId: number) {
           remainingReplies: activePeriod.activeEntitlement?.remainingReplies ?? 0,
         }
       : null,
+    consumptionHealth,
   }
 }
 

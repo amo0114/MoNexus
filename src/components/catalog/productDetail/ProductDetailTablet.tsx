@@ -3,6 +3,7 @@ import { ArrowLeft, Check, FileText } from 'lucide-react'
 import { EMPTY_PRODUCT_DETAILS } from '../../../types/catalog'
 import ProductSellerByline from './ProductSellerByline'
 import ProductSupportButton, { type OpenSupport } from './ProductSupportButton'
+import PreSalesEntryTrigger from '../../preSales/PreSalesEntryTrigger'
 import { publicSeller, ratingText } from './publicSeller'
 import PointCoin from '../../ui/PointCoin'
 import type { ProductDetail as Product } from '../../../types/product'
@@ -320,9 +321,22 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
             </div>
 
             <section aria-label="服务保障" className="p-4 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] space-y-3 text-xs text-[var(--color-text-muted)]">
-              <div className="flex items-center justify-between">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-bold text-[var(--color-text)]">服务保障</h2>
-                <ProductSupportButton onClick={onOpenSupport} />
+                <div className="flex flex-wrap items-center gap-2">
+                  {product.merchant?.id != null && (
+                    <PreSalesEntryTrigger
+                      merchantId={product.merchant.id}
+                      product={{
+                        id: product.id,
+                        name: product.name,
+                        imageUrl: product.imageUrl ?? null,
+                        price: displayPrice,
+                      }}
+                    />
+                  )}
+                  <ProductSupportButton onClick={onOpenSupport} />
+                </div>
               </div>
               <ul className="space-y-2" data-testid="product-assurances">
                 {assurances.map(({ icon: Icon, title, note }) => (

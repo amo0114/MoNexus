@@ -22,6 +22,7 @@ import {
   maybeEnqueueAfterSalesAiTaskInTx,
   normalizeSupportAiDisclosureVersion,
   notifySupport,
+  readAfterSalesAiReadContext,
   touchData,
   type Tx,
 } from './core.js'
@@ -32,11 +33,33 @@ import { getMyTicket } from './tickets.js'
 type CreateConversationInput = { orderId: number; category: string; body: string; aiDisclosureVersion?: string }
 
 export async function findOpenConversation(userId: number, orderId: number) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { id: true, userId: true, merchantId: true },
+  })
+  // Anti-enumeration (B1): validate order ownership BEFORE reading any shop AI config or ticket state.
+  if (!order || order.userId !== userId) {
+    throw notFound('订单不存在')
+  }
   const ticket = await prisma.supportTicket.findFirst({
     where: { requesterUserId: userId, orderId, channel: 'merchant', status: { not: 'closed' } },
     select: { ticketNo: true },
   })
-  return { ticketNo: ticket?.ticketNo ?? null }
+  if (order.merchantId === null) {
+    return {
+      ticketNo: ticket?.ticketNo ?? null,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      serviceHoursText: null,
+    }
+  }
+  const aiContext = await readAfterSalesAiReadContext(prisma, order.merchantId)
+  return {
+    ticketNo: ticket?.ticketNo ?? null,
+    aiEnabled: aiContext.aiEnabled,
+    aiDisclosureVersion: aiContext.aiDisclosureVersion,
+    serviceHoursText: aiContext.serviceHoursText,
+  }
 }
 
 function existingConversation(ticketNo: string) {

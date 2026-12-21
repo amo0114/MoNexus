@@ -47,12 +47,24 @@ function baseTicket(ticket: TicketRow) {
 export function serializeRequesterTicket(
   ticket: TicketRow,
   messages: MessageRow[],
-  options?: { unreadCount?: number },
+  options?: {
+    unreadCount?: number
+    aiEnabled?: boolean
+    aiDisclosureVersion?: string | null
+    serviceHoursText?: string | null
+  },
 ) {
   const merchantName = ticket.channel === 'merchant' ? ticket.merchant?.name ?? null : null
+  const isMerchantChannel = ticket.channel === 'merchant'
+  const aiEnabled = isMerchantChannel ? Boolean(options?.aiEnabled) : false
+  const aiDisclosureVersion = isMerchantChannel && aiEnabled ? (options?.aiDisclosureVersion ?? null) : null
+  const serviceHoursText = isMerchantChannel ? (options?.serviceHoursText ?? null) : null
   return {
     ...baseTicket(ticket),
     merchantName,
+    aiEnabled,
+    aiDisclosureVersion,
+    serviceHoursText,
     ...(options?.unreadCount !== undefined ? { unreadCount: options.unreadCount } : {}),
     messages: messages.map((m) => {
       const author = m.authorRole === 'admin'

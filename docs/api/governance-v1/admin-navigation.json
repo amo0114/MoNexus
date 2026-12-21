@@ -1,6 +1,6 @@
 {
   "contractVersion": "governance-v1",
-  "revision": "1.2.0",
+  "revision": "1.3.0",
   "semantics": "entryAllOf 全部满足；存在 entryAnyOf 时还须至少满足一项。actions 各数组为全部满足，仅描述动作的附加检查，不授予其他权限。治理合同未知时不开放高影响动作，执行始终由服务端授权。",
   "tabs": [
     {
@@ -368,6 +368,22 @@
         ]
       },
       "notes": "工单只承载对话、分派与计时；退款、解封等动作仍需对应模块权限。"
+    },
+    {
+      "tab": "customerService",
+      "label": "付费客服",
+      "entryAllOf": [
+        "customer_service.read"
+      ],
+      "actions": {
+        "manage": [
+          "customer_service.manage"
+        ],
+        "adjustBilling": [
+          "customer_service.billing.adjust"
+        ]
+      },
+      "notes": "付费客服入口仅需 customer_service.read，且不得跨权请求 /admin/ai/config 或 /admin/config；开放开关、套餐与熔断复位需 customer_service.manage；退款调整与停服补偿需 customer_service.billing.adjust。"
     }
   ]
 }

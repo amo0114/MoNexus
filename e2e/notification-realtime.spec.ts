@@ -749,3 +749,97 @@ test('acknowledgement-required announcement and transaction message share one be
     page.locator('[data-testid^="notification-center-message-"]').filter({ hasText: '订单处理中' }),
   ).toContainText('未读')
 })
+
+test('cs.sync claim and release update receptionStatus live over SSE with zero normal notification (add-paid-customer-service-v1 P1-02)', async ({ page }) => {
+  const fixture = seedFixture('base')
+  const { orderId } = await createManualOrder(page.request, fixture)
+
+  // Buyer creates an order conversation (after-sales channel) via multipart form.
+  const createRes = await page.request.post(`${API_BASE}/support/conversations`, {
+    headers: {
+      Authorization: `Bearer ${fixture.buyerToken}`,
+      'Idempotency-Key': `rt-cs-sync-conv-${Date.now()}`,
+    },
+    multipart: {
+      orderId: String(orderId),
+      category: 'delivery',
+      body: 'SSE 实时认领与释放验证消息',
+    },
+  })
+  expect(createRes.status(), await createRes.text()).toBe(201)
+  const created = await createRes.json() as { ticketNo: string }
+
+  // Open merchant workbench directly on the ticket with real SSE stream active.
+  await installRealtimeProbe(page)
+  await injectSession(page, fixture, 'merchant')
+  await page.goto(`/merchant-support?ticket=${encodeURIComponent(created.ticketNo)}`, { waitUntil: 'domcontentloaded' })
+  await waitForStreamReady(page)
+  const sheet = page.getByTestId('merchant-support-sheet')
+  await expect(sheet).toBeVisible()
+  await expect(sheet.getByTestId('merchant-ticket-reception')).toContainText('待接待')
+
+  // Helper to snapshot notification IDs for any actor (P1-09: prove ZERO normal notification on both sides).
+  async function snapshotNotificationIds(token: string): Promise<number[]> {
+    const res = await page.request.get(`${API_BASE}/notifications?limit=50`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(res.status(), await res.text()).toBe(200)
+    const body = await res.json() as { notifications?: Array<{ id: number }> }
+    return (body.notifications ?? []).map((n) => n.id).sort((a, b) => a - b)
+  }
+
+  // Snapshot BOTH buyer and merchant notifications before claim.
+  const [buyerNotifIdsBefore, merchantNotifIdsBefore] = await Promise.all([
+    snapshotNotificationIds(fixture.buyerToken),
+    snapshotNotificationIds(fixture.merchantToken),
+  ])
+  const bellCountBefore = await page.getByTestId('notification-bell-total-count').textContent().catch(() => null)
+  await resetProbeText(page)
+
+  // Claim via API -> emits cs.sync(merchant) with zero normal notification -> DOM updates live!
+  const claimStarted = Date.now()
+  const claimRes = await page.request.post(
+    `${API_BASE}/merchant-support/tickets/${encodeURIComponent(created.ticketNo)}/claim`,
+    { headers: { Authorization: `Bearer ${fixture.merchantToken}` }, data: {} },
+  )
+  expect(claimRes.status(), await claimRes.text()).toBe(200)
+  await waitForProbeText(page, 'event: cs.sync', NORMAL_LIMIT_MS)
+  await expect(sheet.getByTestId('merchant-ticket-reception')).toContainText('人工客服接待中', {
+    timeout: NORMAL_LIMIT_MS,
+  })
+  expect(Date.now() - claimStarted).toBeLessThanOrEqual(NORMAL_LIMIT_MS)
+
+  // Zero normal notification created for EITHER buyer or merchant on claim.
+  const [buyerNotifIdsAfterClaim, merchantNotifIdsAfterClaim] = await Promise.all([
+    snapshotNotificationIds(fixture.buyerToken),
+    snapshotNotificationIds(fixture.merchantToken),
+  ])
+  expect(buyerNotifIdsAfterClaim).toEqual(buyerNotifIdsBefore)
+  expect(merchantNotifIdsAfterClaim).toEqual(merchantNotifIdsBefore)
+  const bellCountAfterClaim = await page.getByTestId('notification-bell-total-count').textContent().catch(() => null)
+  expect(bellCountAfterClaim).toBe(bellCountBefore)
+
+  // Release via API -> emits cs.sync(merchant) -> DOM updates live back to waiting_human!
+  await resetProbeText(page)
+  const releaseStarted = Date.now()
+  const releaseRes = await page.request.post(
+    `${API_BASE}/merchant-support/tickets/${encodeURIComponent(created.ticketNo)}/release`,
+    { headers: { Authorization: `Bearer ${fixture.merchantToken}` } },
+  )
+  expect(releaseRes.status(), await releaseRes.text()).toBe(200)
+  await waitForProbeText(page, 'event: cs.sync', NORMAL_LIMIT_MS)
+  await expect(sheet.getByTestId('merchant-ticket-reception')).toContainText('等待人工客服', {
+    timeout: NORMAL_LIMIT_MS,
+  })
+  expect(Date.now() - releaseStarted).toBeLessThanOrEqual(NORMAL_LIMIT_MS)
+
+  // Zero normal notification created for EITHER buyer or merchant on release.
+  const [buyerNotifIdsAfterRelease, merchantNotifIdsAfterRelease] = await Promise.all([
+    snapshotNotificationIds(fixture.buyerToken),
+    snapshotNotificationIds(fixture.merchantToken),
+  ])
+  expect(buyerNotifIdsAfterRelease).toEqual(buyerNotifIdsBefore)
+  expect(merchantNotifIdsAfterRelease).toEqual(merchantNotifIdsBefore)
+  const bellCountAfterRelease = await page.getByTestId('notification-bell-total-count').textContent().catch(() => null)
+  expect(bellCountAfterRelease).toBe(bellCountBefore)
+})

@@ -11,7 +11,7 @@ interface TabAccessRule {
   readonly actions: Readonly<Record<string, readonly AdminActionPermission[]>>
 }
 
-/** Mirror of docs/api/governance-v1/admin-navigation.json (navigation contract 1.2.0); a unit test guards drift. */
+/** Mirror of docs/api/governance-v1/admin-navigation.json (navigation contract 1.3.0); a unit test guards drift. */
 export const ADMIN_TAB_ACCESS = {
   dashboard: {
     entryAllOf: ['catalog.read'],
@@ -168,6 +168,13 @@ export const ADMIN_TAB_ACCESS = {
     entryAllOf: ['support.read'],
     actions: {
       handle: ['support.handle'],
+    },
+  },
+  customerService: {
+    entryAllOf: ['customer_service.read'],
+    actions: {
+      manage: ['customer_service.manage'],
+      adjustBilling: ['customer_service.billing.adjust'],
     },
   },
 } as const satisfies Record<AdminTab, TabAccessRule>

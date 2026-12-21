@@ -1,6 +1,7 @@
 import { readDbClockTimestamp } from '../../lib/csLocks.js'
 import { notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
+import { readMerchantConsumptionHealth } from './consumptionHealth.js'
 import { formatEntitlementSummary, formatMerchantPurchaseOrder } from './purchase.js'
 import { readMerchantActiveServicePeriod, readPeriodGroupLogicalStatesBatch } from './readEntitlement.js'
 
@@ -74,7 +75,7 @@ export async function listMerchantEntitlements(
     merchantId,
     ...(query.status ? { status: query.status } : {}),
   }
-  const [total, items, activePeriod] = await Promise.all([
+  const [total, items, activePeriod, consumptionHealth] = await Promise.all([
     prisma.customerServiceEntitlement.count({ where }),
     prisma.customerServiceEntitlement.findMany({
       where,
@@ -88,6 +89,7 @@ export async function listMerchantEntitlements(
       },
     }),
     readMerchantActiveServicePeriod(prisma, merchantId, dbNow),
+    readMerchantConsumptionHealth(prisma, merchantId, dbNow),
   ])
 
   const groupStates = await readPeriodGroupLogicalStatesBatch(
@@ -113,6 +115,7 @@ export async function listMerchantEntitlements(
           evaluatedAt: activePeriod.evaluatedAt,
         }
       : null,
+    consumptionHealth,
     total,
     page: query.page,
     pageSize: query.pageSize,

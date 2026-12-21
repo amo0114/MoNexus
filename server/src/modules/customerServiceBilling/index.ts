@@ -57,6 +57,21 @@ export {
 } from './adjustments.js'
 
 export {
+  CS_TREND_SHORT_WINDOW_MIN,
+  computeCsLowWatermarkThreshold,
+  readMerchantConsumptionHealth,
+  type MerchantConsumptionHealth,
+} from './consumptionHealth.js'
+
+export {
+  getAdminCsObservability,
+  type AdminCsObservabilityQuery,
+  type AdminCsObservabilityResponse,
+  type AdminCsTopAnomalyBuyer,
+  type CsFeatureUsageBreakdown,
+} from './observability.js'
+
+export {
   adminCsBillingRouter,
   merchantCsBillingRouter,
 } from './routes.js'
