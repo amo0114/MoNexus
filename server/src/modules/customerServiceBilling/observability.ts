@@ -45,6 +45,7 @@ export interface AdminCsTopAnomalyBuyer {
   totalTasks: number
   suppressedCount: number
   dailyLimitHits: number
+  rateLimitHits: number
   guardRejections: number
   anomalyScore: number
 }
@@ -73,9 +74,10 @@ export interface AdminCsObservabilityResponse {
   }
   topAnomalyBuyers: AdminCsTopAnomalyBuyer[]
   anomalyRule: {
-    formula: 'suppressedCount * 2 + dailyLimitHits * 3 + guardRejections * 3'
+    formula: 'suppressedCount * 2 + dailyLimitHits * 3 + rateLimitHits * 2 + guardRejections * 3'
     requiresPositiveAnomalyScore: true
     maxItems: 20
+    coverageNote: string
   }
 }
 
@@ -161,6 +163,7 @@ export async function getAdminCsObservability(
         totalTasks: number
         suppressedCount: number
         dailyLimitHits: number
+        rateLimitHits: number
         guardRejections: number
         anomalyScore: number
       }>
@@ -194,8 +197,11 @@ export async function getAdminCsObservability(
               AND "lastOutcomeCode" IN ('suppressed_meaningless', 'suppressed_duplicate')
           )::int AS "suppressedCount",
           COUNT(*) FILTER (
-            WHERE "lastOutcomeCode" IN ('buyer_daily_limit_exceeded', 'superseded_after_sales_rate_limited')
+            WHERE "lastOutcomeCode" = 'buyer_daily_limit_exceeded'
           )::int AS "dailyLimitHits",
+          COUNT(*) FILTER (
+            WHERE "lastOutcomeCode" = 'superseded_after_sales_rate_limited'
+          )::int AS "rateLimitHits",
           COUNT(*) FILTER (
             WHERE "lastOutcomeCode" LIKE 'sensitive_%'
                OR "lastOutcomeCode" IN ('trigger_too_long', 'context_hard_cap_exceeded', 'prompt_injection')
@@ -211,14 +217,16 @@ export async function getAdminCsObservability(
         "totalTasks",
         "suppressedCount",
         "dailyLimitHits",
+        "rateLimitHits",
         "guardRejections",
-        ("suppressedCount" * 2 + "dailyLimitHits" * 3 + "guardRejections" * 3)::int AS "anomalyScore"
+        ("suppressedCount" * 2 + "dailyLimitHits" * 3 + "rateLimitHits" * 2 + "guardRejections" * 3)::int AS "anomalyScore"
       FROM aggregated
-      WHERE ("suppressedCount" * 2 + "dailyLimitHits" * 3 + "guardRejections" * 3) > 0
+      WHERE ("suppressedCount" * 2 + "dailyLimitHits" * 3 + "rateLimitHits" * 2 + "guardRejections" * 3) > 0
       ORDER BY
-        ("suppressedCount" * 2 + "dailyLimitHits" * 3 + "guardRejections" * 3) DESC,
+        ("suppressedCount" * 2 + "dailyLimitHits" * 3 + "rateLimitHits" * 2 + "guardRejections" * 3) DESC,
         "suppressedCount" DESC,
         "dailyLimitHits" DESC,
+        "rateLimitHits" DESC,
         "guardRejections" DESC,
         "totalTasks" DESC,
         "buyerUserId" ASC
@@ -269,6 +277,7 @@ export async function getAdminCsObservability(
     totalTasks: Number(r.totalTasks),
     suppressedCount: Number(r.suppressedCount),
     dailyLimitHits: Number(r.dailyLimitHits),
+    rateLimitHits: Number(r.rateLimitHits),
     guardRejections: Number(r.guardRejections),
     anomalyScore: Number(r.anomalyScore),
   }))
@@ -297,9 +306,10 @@ export async function getAdminCsObservability(
     },
     topAnomalyBuyers,
     anomalyRule: {
-      formula: 'suppressedCount * 2 + dailyLimitHits * 3 + guardRejections * 3',
+      formula: 'suppressedCount * 2 + dailyLimitHits * 3 + rateLimitHits * 2 + guardRejections * 3',
       requiresPositiveAnomalyScore: true,
       maxItems: 20,
+      coverageNote: '仅统计已落库 CustomerServiceAiTask 表的任务终态信号；未入队前的同步快速拒绝不计入本表。',
     },
   }
 }

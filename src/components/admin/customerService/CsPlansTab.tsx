@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Edit3, Plus, Power, PowerOff, RefreshCw } from 'lucide-react'
 import {
   activateAdminCsPlan,
@@ -38,8 +38,19 @@ export default function CsPlansTab({ canManage }: { canManage: boolean }) {
   const [sortOrder, setSortOrder] = useState(10)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
+  const reqSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      reqSeqRef.current += 1
+    }
+  }, [])
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current
     setLoading(true)
     setError(null)
     try {
@@ -47,16 +58,19 @@ export default function CsPlansTab({ canManage }: { canManage: boolean }) {
         ...(statusFilter ? { status: statusFilter } : {}),
         ...(typeFilter ? { planType: typeFilter } : {}),
       })
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setPlans(items)
     } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setError(getApiErrorMessage(err, '套餐列表加载失败'))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false)
     }
   }, [statusFilter, typeFilter])
 
   useEffect(() => {
     void load()
+    return () => { reqSeqRef.current += 1 }
   }, [load])
 
   function openCreate() {

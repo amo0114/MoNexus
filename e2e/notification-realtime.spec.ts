@@ -778,7 +778,21 @@ test('cs.sync claim and release update receptionStatus live over SSE with zero n
   await expect(sheet).toBeVisible()
   await expect(sheet.getByTestId('merchant-ticket-reception')).toContainText('待接待')
 
-  // Count unread notifications before claim (claim emits ONLY cs.sync, ZERO normal notifications).
+  // Helper to snapshot notification IDs for any actor (P1-09: prove ZERO normal notification on both sides).
+  async function snapshotNotificationIds(token: string): Promise<number[]> {
+    const res = await page.request.get(`${API_BASE}/notifications?limit=50`, {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+    expect(res.status(), await res.text()).toBe(200)
+    const body = await res.json() as { notifications?: Array<{ id: number }> }
+    return (body.notifications ?? []).map((n) => n.id).sort((a, b) => a - b)
+  }
+
+  // Snapshot BOTH buyer and merchant notifications before claim.
+  const [buyerNotifIdsBefore, merchantNotifIdsBefore] = await Promise.all([
+    snapshotNotificationIds(fixture.buyerToken),
+    snapshotNotificationIds(fixture.merchantToken),
+  ])
   const bellCountBefore = await page.getByTestId('notification-bell-total-count').textContent().catch(() => null)
   await resetProbeText(page)
 
@@ -795,7 +809,13 @@ test('cs.sync claim and release update receptionStatus live over SSE with zero n
   })
   expect(Date.now() - claimStarted).toBeLessThanOrEqual(NORMAL_LIMIT_MS)
 
-  // Zero normal notification created by claim.
+  // Zero normal notification created for EITHER buyer or merchant on claim.
+  const [buyerNotifIdsAfterClaim, merchantNotifIdsAfterClaim] = await Promise.all([
+    snapshotNotificationIds(fixture.buyerToken),
+    snapshotNotificationIds(fixture.merchantToken),
+  ])
+  expect(buyerNotifIdsAfterClaim).toEqual(buyerNotifIdsBefore)
+  expect(merchantNotifIdsAfterClaim).toEqual(merchantNotifIdsBefore)
   const bellCountAfterClaim = await page.getByTestId('notification-bell-total-count').textContent().catch(() => null)
   expect(bellCountAfterClaim).toBe(bellCountBefore)
 
@@ -812,4 +832,14 @@ test('cs.sync claim and release update receptionStatus live over SSE with zero n
     timeout: NORMAL_LIMIT_MS,
   })
   expect(Date.now() - releaseStarted).toBeLessThanOrEqual(NORMAL_LIMIT_MS)
+
+  // Zero normal notification created for EITHER buyer or merchant on release.
+  const [buyerNotifIdsAfterRelease, merchantNotifIdsAfterRelease] = await Promise.all([
+    snapshotNotificationIds(fixture.buyerToken),
+    snapshotNotificationIds(fixture.merchantToken),
+  ])
+  expect(buyerNotifIdsAfterRelease).toEqual(buyerNotifIdsBefore)
+  expect(merchantNotifIdsAfterRelease).toEqual(merchantNotifIdsBefore)
+  const bellCountAfterRelease = await page.getByTestId('notification-bell-total-count').textContent().catch(() => null)
+  expect(bellCountAfterRelease).toBe(bellCountBefore)
 })

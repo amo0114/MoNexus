@@ -81,9 +81,12 @@ export interface CsEntitlementSummary {
   includedReplies: number
   bonusReplies: number
   usedReplies: number
-  remainingReplies: number
+  revokedReplies?: number
   forfeitedReplies: number
+  remainingReplies: number
+  version?: number
   createdAt: string
+  updatedAt?: string
   orderNo?: string
   planCode?: string
   orderStatus?: string
@@ -96,21 +99,26 @@ export interface CsPurchaseOrderSummary {
   orderNo: string
   merchantId: number
   planId: number
-  planCodeSnapshot: string
-  planLabelSnapshot: string
-  planTypeSnapshot: CsPlanType
-  durationDaysSnapshot: number
-  includedRepliesSnapshot: number
+  planCode: string
+  planType: CsPlanType
+  planVersion: number
+  durationDays: number
+  includedReplies: number
+  pricePoints: number
+  status: 'completed' | 'refunded_partial' | 'refunded_full'
   chargedPoints: number
   refundedPoints: number
-  status: 'completed' | 'refunded_partial' | 'refunded_full'
-  adjustmentDecisionKey: string | null
+  chargePointLogId: number | null
+  refundPointLogId: number | null
+  adjustmentDecidedAt: string | null
   adjustmentReasonCategory: CsAdjustmentReasonCategory | null
+  adjustmentReason: string | null
   adjustmentOutageEventId: string | null
   adjustmentRevokedEntitlement: boolean | null
-  adjustmentNote: string | null
-  adjustedAt: string | null
   createdAt: string
+  updatedAt: string
+  buyerUserId?: number
+  adjustmentByUserId?: number | null
   entitlement: CsEntitlementSummary | null
   merchant?: { id: number; name: string; status: string }
 }
@@ -483,6 +491,7 @@ export interface AdminCsObservability {
     totalTasks: number
     suppressedCount: number
     dailyLimitHits: number
+    rateLimitHits: number
     guardRejections: number
     anomalyScore: number
   }>
@@ -490,6 +499,7 @@ export interface AdminCsObservability {
     formula: string
     requiresPositiveAnomalyScore: boolean
     maxItems: number
+    coverageNote: string
   }
 }
 

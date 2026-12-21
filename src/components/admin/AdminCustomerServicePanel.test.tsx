@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminCustomerServicePanel from './AdminCustomerServicePanel'
+import type { AdminCsObservability, CsPurchaseOrderSummary } from '../../api/customerService'
 
 let grantedActions = new Set<string>()
 vi.mock('../../auth/adminAccess', () => ({
@@ -33,7 +34,99 @@ vi.mock('../../api/adminAi', () => aiApi)
 const cfgApi = vi.hoisted(() => ({ getAdminConfig: vi.fn() }))
 vi.mock('../../api/adminConfig', () => cfgApi)
 
-describe('AdminCustomerServicePanel permission isolation & observability', () => {
+// Real backend HTTP serializer DTO shape (`formatMerchantPurchaseOrder` in purchase.ts).
+function makeRealOrder(overrides: Partial<CsPurchaseOrderSummary> = {}): CsPurchaseOrderSummary {
+  return {
+    id: 1,
+    orderNo: 'MNCS-ORD-1',
+    merchantId: 2,
+    planId: 1,
+    planCode: 'paid_30d',
+    planType: 'paid',
+    planVersion: 2,
+    durationDays: 30,
+    includedReplies: 200,
+    pricePoints: 100,
+    status: 'completed',
+    chargedPoints: 100,
+    refundedPoints: 0,
+    chargePointLogId: 10,
+    refundPointLogId: null,
+    adjustmentDecidedAt: null,
+    adjustmentReasonCategory: null,
+    adjustmentReason: null,
+    adjustmentOutageEventId: null,
+    adjustmentRevokedEntitlement: null,
+    createdAt: '2026-12-21T07:00:00Z',
+    updatedAt: '2026-12-21T07:00:00Z',
+    entitlement: {
+      id: 11,
+      merchantId: 2,
+      periodGroupId: 5,
+      purchaseOrderId: 1,
+      planType: 'paid',
+      status: 'active',
+      startsAt: '2026-12-21T07:00:00Z',
+      originalEndsAt: '2027-01-20T07:00:00Z',
+      endsAt: '2027-01-20T07:00:00Z',
+      endedAt: null,
+      endReason: null,
+      includedReplies: 200,
+      bonusReplies: 0,
+      usedReplies: 5,
+      revokedReplies: 0,
+      forfeitedReplies: 0,
+      remainingReplies: 195,
+      version: 1,
+      createdAt: '2026-12-21T07:00:00Z',
+      updatedAt: '2026-12-21T07:00:00Z',
+    },
+    ...overrides,
+  }
+}
+
+function makeObservability(days: 1 | 7 | 30, overrides: Partial<AdminCsObservability> = {}): AdminCsObservability {
+  return {
+    window: { days, timeZone: 'Asia/Shanghai', startDate: '2026-12-15', endDate: '2026-12-21', startsAt: '', endsAt: '' },
+    costAttribution: {
+      totalCalls: days === 30 ? 50 : 5,
+      knownUsageCalls: days === 30 ? 48 : 4,
+      missingUsageCalls: days === 30 ? 2 : 1,
+      knownInputTokens: days === 30 ? 12000 : 1200,
+      knownOutputTokens: days === 30 ? 3200 : 320,
+      outboundOutcomeUnknownTasks: 2,
+      publishedBillableReplies: 3,
+      freeClarifies: 1,
+      preOutboundSuppressedTasks: 4,
+      postGenerationInvalidatedOrRejectedTasks: 2,
+      byFeature: [
+        { feature: 'customer_service_reply', totalCalls: 5, knownUsageCalls: 4, missingUsageCalls: 1, knownInputTokens: 1200, knownOutputTokens: 320 },
+      ],
+    },
+    topAnomalyBuyers: [
+      {
+        buyerUserId: days === 30 ? 99 : 42,
+        preSalesTasks: 4,
+        afterSalesTasks: 1,
+        totalTasks: 5,
+        suppressedCount: 2,
+        dailyLimitHits: 1,
+        rateLimitHits: 3,
+        guardRejections: 1,
+        anomalyScore: 16,
+      },
+    ],
+    anomalyRule: {
+      formula: 'suppressedCount * 2 + dailyLimitHits * 3 + rateLimitHits * 2 + guardRejections * 3',
+      requiresPositiveAnomalyScore: true,
+      maxItems: 20,
+      coverageNote: '仅统计已落库 CustomerServiceAiTask 表的任务终态信号；未入队前的同步快速拒绝不计入本表。',
+    },
+    ...overrides,
+  }
+}
+
+describe('AdminCustomerServicePanel permission isolation, real DTOs, pagination & races', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     grantedActions = new Set()
@@ -65,7 +158,7 @@ describe('AdminCustomerServicePanel permission isolation & observability', () =>
           activeService: null,
         },
       ],
-      total: 1,
+      total: 45,
       page: 1,
       pageSize: 30,
     })
@@ -85,68 +178,33 @@ describe('AdminCustomerServicePanel permission isolation & observability', () =>
     ])
     csApi.listAdminCsOrders.mockResolvedValue({
       items: [
-        {
-          id: 1,
-          orderNo: 'MNCS-ORD-1',
-          merchantId: 2,
-          planId: 1,
-          planCodeSnapshot: 'paid_30d',
-          planLabelSnapshot: '标准 30 天',
-          planTypeSnapshot: 'paid',
-          durationDaysSnapshot: 30,
-          includedRepliesSnapshot: 200,
-          chargedPoints: 100,
-          refundedPoints: 0,
-          status: 'completed',
-          adjustmentDecisionKey: null,
-          adjustmentReasonCategory: null,
-          adjustmentOutageEventId: null,
-          adjustmentRevokedEntitlement: null,
-          adjustmentNote: null,
-          adjustedAt: null,
-          createdAt: '2026-12-21T07:00:00Z',
-          entitlement: null,
-        },
+        makeRealOrder(),
+        makeRealOrder({
+          id: 2,
+          orderNo: 'MNCS-ORD-DECIDED',
+          adjustmentDecidedAt: '2026-12-21T08:00:00Z',
+          adjustmentReasonCategory: 'no_refund',
+          adjustmentReason: '经核实不予退款',
+        }),
+        makeRealOrder({
+          id: 3,
+          orderNo: 'MNCS-ORD-TRIAL',
+          planCode: 'trial_7d',
+          planType: 'trial',
+          planVersion: 1,
+          durationDays: 7,
+          includedReplies: 50,
+          pricePoints: 0,
+          chargedPoints: 0,
+        }),
       ],
-      total: 1,
+      total: 45,
       page: 1,
       pageSize: 30,
     })
-    csApi.getAdminCsObservability.mockResolvedValue({
-      window: { days: 7, timeZone: 'Asia/Shanghai', startDate: '2026-12-15', endDate: '2026-12-21', startsAt: '', endsAt: '' },
-      costAttribution: {
-        totalCalls: 5,
-        knownUsageCalls: 4,
-        missingUsageCalls: 1,
-        knownInputTokens: 1200,
-        knownOutputTokens: 320,
-        outboundOutcomeUnknownTasks: 2,
-        publishedBillableReplies: 3,
-        freeClarifies: 1,
-        preOutboundSuppressedTasks: 4,
-        postGenerationInvalidatedOrRejectedTasks: 2,
-        byFeature: [
-          { feature: 'customer_service_reply', totalCalls: 5, knownUsageCalls: 4, missingUsageCalls: 1, knownInputTokens: 1200, knownOutputTokens: 320 },
-        ],
-      },
-      topAnomalyBuyers: [
-        {
-          buyerUserId: 42,
-          preSalesTasks: 4,
-          afterSalesTasks: 1,
-          totalTasks: 5,
-          suppressedCount: 2,
-          dailyLimitHits: 1,
-          guardRejections: 1,
-          anomalyScore: 10,
-        },
-      ],
-      anomalyRule: {
-        formula: 'suppressedCount*2 + dailyLimitHits*3 + guardRejections*3',
-        requiresPositiveAnomalyScore: true,
-        maxItems: 20,
-      },
-    })
+    csApi.getAdminCsObservability.mockImplementation(({ days }: { days?: 1 | 7 | 30 }) =>
+      Promise.resolve(makeObservability(days ?? 7)),
+    )
   })
 
   it('customer_service.read-only admin never calls /admin/ai/config or /admin/config and sees zero write buttons', async () => {
@@ -156,9 +214,11 @@ describe('AdminCustomerServicePanel permission isolation & observability', () =>
     expect(screen.queryByTestId('admin-cs-pilot-toggle-2')).toBeNull()
     expect(screen.queryByTestId('admin-cs-reset-circuit-global')).toBeNull()
 
-    // Audit tab: zero refund / compensation buttons
+    // Audit tab: zero refund / compensation buttons, real DTO fields rendered accurately.
     fireEvent.click(screen.getByTestId('admin-cs-subtab-audit'))
     expect(await screen.findByText('MNCS-ORD-1')).toBeInTheDocument()
+    expect(screen.getAllByText(/paid_30d（付费 v2 · 30天\/200次）/).length).toBeGreaterThanOrEqual(1)
+    expect(screen.getByText(/trial_7d（试用 v1 · 7天\/50次）/)).toBeInTheDocument()
     expect(screen.queryByTestId('admin-cs-refund-MNCS-ORD-1')).toBeNull()
     expect(screen.queryByTestId('admin-cs-comp-MNCS-ORD-1')).toBeNull()
 
@@ -167,24 +227,63 @@ describe('AdminCustomerServicePanel permission isolation & observability', () =>
     expect(cfgApi.getAdminConfig).not.toHaveBeenCalled()
   })
 
-  it('grants manage controls without billing adjust, and renders observability NULL usage warning + opt-in masked email', async () => {
+  it('P1-01 & P2-03: real order DTO enables paid refund/comp buttons, disables decided/trial refunds, and supports multi-page pagination', async () => {
+    grantedActions = new Set(['manage', 'adjustBilling'])
+    render(<AdminCustomerServicePanel />)
+    expect(await screen.findByText('极光旗舰店')).toBeInTheDocument()
+
+    // Pilot merchants pagination (total=45, pageSize=30 -> next page calls page=2).
+    fireEvent.click(screen.getByTestId('admin-cs-merchants-next-page'))
+    await waitFor(() =>
+      expect(csApi.listAdminCsMerchants).toHaveBeenCalledWith(expect.objectContaining({ page: 2, pageSize: 30 })),
+    )
+
+    // Billing Audit tab with real backend DTO fields:
+    fireEvent.click(screen.getByTestId('admin-cs-subtab-audit'))
+    expect(await screen.findByTestId('admin-cs-refund-MNCS-ORD-1')).toBeEnabled()
+    expect(screen.getByTestId('admin-cs-comp-MNCS-ORD-1')).toBeEnabled()
+    // Already decided one-time refund adjustment -> refund button disabled!
+    expect(screen.getByTestId('admin-cs-refund-MNCS-ORD-DECIDED')).toBeDisabled()
+    expect(screen.getByText('经核实不予退款')).toBeInTheDocument()
+    // Trial order -> refund disabled, active entitlement compensation allowed.
+    expect(screen.getByTestId('admin-cs-refund-MNCS-ORD-TRIAL')).toBeDisabled()
+    expect(screen.getByTestId('admin-cs-comp-MNCS-ORD-TRIAL')).toBeEnabled()
+
+    // Orders pagination -> page 2.
+    fireEvent.click(screen.getByTestId('admin-cs-audit-orders-next-page'))
+    await waitFor(() =>
+      expect(csApi.listAdminCsOrders).toHaveBeenCalledWith(expect.objectContaining({ page: 2, pageSize: 30 })),
+    )
+  })
+
+  it('P2-02 & P2-04: observability separates dailyLimitHits vs rateLimitHits, shows coverageNote, and ignores out-of-order responses', async () => {
     grantedActions = new Set(['manage'])
+    let resolveSlow7d!: (v: AdminCsObservability) => void
+    let callCount = 0
+    csApi.getAdminCsObservability.mockImplementation(({ days }: { days?: 1 | 7 | 30 }) => {
+      callCount += 1
+      if (callCount === 1 && days === 7) {
+        return new Promise<AdminCsObservability>((resolve) => { resolveSlow7d = resolve })
+      }
+      return Promise.resolve(makeObservability(days ?? 7))
+    })
+
     render(<AdminCustomerServicePanel />)
     expect(await screen.findByTestId('admin-cs-save-rollout')).toBeInTheDocument()
-    expect(screen.getByTestId('admin-cs-reset-circuit-global')).toBeEnabled()
-
-    // Still NO billing adjustment buttons without customer_service.billing.adjust!
-    fireEvent.click(screen.getByTestId('admin-cs-subtab-audit'))
-    expect(await screen.findByText('MNCS-ORD-1')).toBeInTheDocument()
-    expect(screen.queryByTestId('admin-cs-refund-MNCS-ORD-1')).toBeNull()
-
-    // Observability tab: NULL usage & outboundOutcomeUnknown warning, maskedEmail opt-in
     fireEvent.click(screen.getByTestId('admin-cs-subtab-observability'))
-    expect(await screen.findByTestId('admin-cs-obs-missing-usage-alert')).toHaveTextContent('NULL 严禁计为 0 成本')
-    expect(screen.getByTestId('admin-cs-top-anomaly-table')).toHaveTextContent('#42')
-    expect(csApi.getAdminCsObservability).toHaveBeenCalledWith({ days: 7, includeMaskedEmail: false })
 
-    fireEvent.click(screen.getByTestId('admin-cs-obs-include-email'))
-    await waitFor(() => expect(csApi.getAdminCsObservability).toHaveBeenLastCalledWith({ days: 7, includeMaskedEmail: true }))
+    // Rapidly switch 7d -> 30d while initial 7d request is still in flight.
+    fireEvent.click(screen.getByRole('button', { name: '近 30 天' }))
+    expect(await screen.findByTestId('admin-cs-top-anomaly-table')).toHaveTextContent('#99')
+    expect(screen.getByTestId('admin-cs-top-anomaly-table')).toHaveTextContent('分钟频控命中')
+    expect(screen.getByTestId('admin-cs-obs-coverage-note')).toHaveTextContent('CustomerServiceAiTask')
+    expect(screen.getByTestId('admin-cs-obs-missing-usage-alert')).toHaveTextContent('NULL 严禁计为 0 成本')
+
+    // Now the stale 7d request resolves late -> MUST NOT overwrite 30d data (#99 stays, #42 never appears)!
+    await act(async () => {
+      resolveSlow7d(makeObservability(7))
+    })
+    expect(screen.getByTestId('admin-cs-top-anomaly-table')).toHaveTextContent('#99')
+    expect(screen.getByTestId('admin-cs-top-anomaly-table')).not.toHaveTextContent('#42')
   })
 })

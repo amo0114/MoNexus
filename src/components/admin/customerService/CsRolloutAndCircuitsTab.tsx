@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, RefreshCw, RotateCcw, Save, ShieldAlert, Store } from 'lucide-react'
 import {
   getAdminCsRollout,
@@ -18,7 +18,10 @@ import { formatDateTime } from '../../../utils/datetime'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../ui/Dialog'
 import EmptyState from '../../ui/EmptyState'
 import ErrorState from '../../ui/ErrorState'
+import SimplePagination from '../../ui/SimplePagination'
 import { TableSkeleton } from '../../ui/Skeleton'
+
+const MERCHANTS_PAGE_SIZE = 30
 
 const ROLLOUT_OPTIONS: Array<{ value: CsRolloutMode; label: string }> = [
   { value: 'off', label: '关闭 (off)' },
@@ -35,6 +38,8 @@ export default function CsRolloutAndCircuitsTab({ canManage }: { canManage: bool
   const [savingRollout, setSavingRollout] = useState(false)
 
   const [merchants, setMerchants] = useState<AdminCsMerchantRow[]>([])
+  const [merchantPage, setMerchantPage] = useState(1)
+  const [merchantTotal, setMerchantTotal] = useState(0)
   const [merchantSearch, setMerchantSearch] = useState('')
   const [pilotFilter, setPilotFilter] = useState<'' | 'true' | 'false'>('')
   const [pilotBusyId, setPilotBusyId] = useState<number | null>(null)
@@ -47,36 +52,51 @@ export default function CsRolloutAndCircuitsTab({ canManage }: { canManage: bool
 
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const reqSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      reqSeqRef.current += 1
+    }
+  }, [])
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current
     setLoading(true)
     setError(null)
     try {
       const [r, m, c] = await Promise.all([
         getAdminCsRollout(),
         listAdminCsMerchants({
-          page: 1,
-          pageSize: 30,
+          page: merchantPage,
+          pageSize: MERCHANTS_PAGE_SIZE,
           ...(pilotFilter ? { pilot: pilotFilter } : {}),
           ...(merchantSearch.trim() ? { search: merchantSearch.trim() } : {}),
         }),
         listAdminCsCircuitStates(),
       ])
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setRollout(r)
       setPreSalesMode(r.csPreSalesMode)
       setTrialMode(r.csTrialMode)
       setPaidMode(r.csPaidPurchaseMode)
       setMerchants(m.items)
+      setMerchantTotal(m.total)
       setCircuits(c)
     } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setError(getApiErrorMessage(err, '付费客服开放开关与熔断状态加载失败'))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false)
     }
-  }, [pilotFilter, merchantSearch])
+  }, [pilotFilter, merchantSearch, merchantPage])
 
   useEffect(() => {
     void load()
+    return () => { reqSeqRef.current += 1 }
   }, [load])
 
   async function saveRollout() {
@@ -315,7 +335,10 @@ export default function CsRolloutAndCircuitsTab({ canManage }: { canManage: bool
               aria-label="试点筛选"
               className="input w-auto"
               value={pilotFilter}
-              onChange={(e) => setPilotFilter(e.target.value as typeof pilotFilter)}
+              onChange={(e) => {
+                setPilotFilter(e.target.value as typeof pilotFilter)
+                setMerchantPage(1)
+              }}
             >
               <option value="">全部商家</option>
               <option value="true">仅试点商家</option>
@@ -325,7 +348,10 @@ export default function CsRolloutAndCircuitsTab({ canManage }: { canManage: bool
               className="input w-48"
               placeholder="搜索店铺名称"
               value={merchantSearch}
-              onChange={(e) => setMerchantSearch(e.target.value)}
+              onChange={(e) => {
+                setMerchantSearch(e.target.value)
+                setMerchantPage(1)
+              }}
             />
           </div>
         </div>
@@ -390,6 +416,14 @@ export default function CsRolloutAndCircuitsTab({ canManage }: { canManage: bool
             </table>
           </div>
         )}
+        <SimplePagination
+          page={merchantPage}
+          pageSize={MERCHANTS_PAGE_SIZE}
+          total={merchantTotal}
+          disabled={loading}
+          onPageChange={setMerchantPage}
+          testIdPrefix="admin-cs-merchants"
+        />
       </section>
 
       <Dialog open={resetTarget !== null} onOpenChange={(open) => { if (!open && !resetBusy) setResetTarget(null) }}>

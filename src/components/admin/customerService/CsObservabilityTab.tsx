@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, BarChart3, RefreshCw } from 'lucide-react'
 import { getAdminCsObservability, type AdminCsObservability } from '../../../api/customerService'
 import { getApiErrorMessage } from '../../../api/error'
@@ -18,22 +18,36 @@ export default function CsObservabilityTab() {
   const [data, setData] = useState<AdminCsObservability | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const reqSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      reqSeqRef.current += 1
+    }
+  }, [])
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current
     setLoading(true)
     setError(null)
     try {
       const next = await getAdminCsObservability({ days, includeMaskedEmail })
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setData(next)
     } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setError(getApiErrorMessage(err, '成本归因与异常观测加载失败'))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false)
     }
   }, [days, includeMaskedEmail])
 
   useEffect(() => {
     void load()
+    return () => { reqSeqRef.current += 1 }
   }, [load])
 
   return (
@@ -158,12 +172,17 @@ export default function CsObservabilityTab() {
               <p className="text-xs text-[var(--color-text-muted)]">
                 排序规则：{data.anomalyRule.formula}（仅展示异常分 &gt; 0 的买家，排除正常高活跃买家）
               </p>
+              {data.anomalyRule.coverageNote && (
+                <p className="text-xs text-[var(--color-text-muted)] mt-0.5" data-testid="admin-cs-obs-coverage-note">
+                  统计口径：{data.anomalyRule.coverageNote}
+                </p>
+              )}
             </div>
             {data.topAnomalyBuyers.length === 0 ? (
               <EmptyState icon={BarChart3} title="统计窗口内无异常买家记录" compact />
             ) : (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[44rem] text-xs sm:text-sm" data-testid="admin-cs-top-anomaly-table">
+                <table className="w-full min-w-[48rem] text-xs sm:text-sm" data-testid="admin-cs-top-anomaly-table">
                   <thead>
                     <tr className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
                       <th className="py-2 pr-3 font-medium">买家 ID</th>
@@ -171,6 +190,7 @@ export default function CsObservabilityTab() {
                       <th className="py-2 pr-3 font-medium">售前 / 售后任务</th>
                       <th className="py-2 pr-3 font-medium">重复抑制</th>
                       <th className="py-2 pr-3 font-medium">日限额命中</th>
+                      <th className="py-2 pr-3 font-medium">分钟频控命中</th>
                       <th className="py-2 pr-3 font-medium">安全/核验拦截</th>
                       <th className="py-2 font-medium">异常分</th>
                     </tr>
@@ -183,6 +203,7 @@ export default function CsObservabilityTab() {
                         <td className="py-2 pr-3 tabular-nums">{b.preSalesTasks} / {b.afterSalesTasks}（共 {b.totalTasks}）</td>
                         <td className="py-2 pr-3 tabular-nums">{b.suppressedCount}</td>
                         <td className="py-2 pr-3 tabular-nums">{b.dailyLimitHits}</td>
+                        <td className="py-2 pr-3 tabular-nums">{b.rateLimitHits}</td>
                         <td className="py-2 pr-3 tabular-nums">{b.guardRejections}</td>
                         <td className="py-2 font-bold text-[var(--color-danger)] tabular-nums">{b.anomalyScore}</td>
                       </tr>

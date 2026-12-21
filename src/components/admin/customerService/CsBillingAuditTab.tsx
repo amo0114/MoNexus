@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Coins, Gift, RefreshCw, RotateCcw } from 'lucide-react'
 import {
   applyAdminCsOutageCompensation,
@@ -18,19 +18,38 @@ import { newIdempotencyKey } from '../../../utils/idempotencyKey'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../../ui/Dialog'
 import EmptyState from '../../ui/EmptyState'
 import ErrorState from '../../ui/ErrorState'
+import SimplePagination from '../../ui/SimplePagination'
 import { TableSkeleton } from '../../ui/Skeleton'
 
 type AuditSubView = 'orders' | 'entitlements' | 'ledger'
+
+const AUDIT_PAGE_SIZE: Record<AuditSubView, number> = {
+  orders: 30,
+  entitlements: 30,
+  ledger: 50,
+}
 
 export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilling: boolean }) {
   const showToast = useAppStore((s) => s.showToast)
   const [subView, setSubView] = useState<AuditSubView>('orders')
   const [merchantIdText, setMerchantIdText] = useState('')
+  const [page, setPage] = useState(1)
+  const [total, setTotal] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [orders, setOrders] = useState<CsPurchaseOrderSummary[]>([])
   const [entitlements, setEntitlements] = useState<CsEntitlementSummary[]>([])
   const [ledger, setLedger] = useState<CsQuotaLedgerItem[]>([])
+  const reqSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      reqSeqRef.current += 1
+    }
+  }, [])
 
   // Refund adjustment modal state (preserves idempotency key on transient errors)
   const [refundOrder, setRefundOrder] = useState<CsPurchaseOrderSummary | null>(null)
@@ -54,30 +73,40 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
   const [compErr, setCompErr] = useState<string | null>(null)
 
   const parsedMerchantId = /^\d+$/.test(merchantIdText.trim()) ? Number(merchantIdText.trim()) : undefined
+  const pageSize = AUDIT_PAGE_SIZE[subView]
 
   const load = useCallback(async () => {
+    const seq = ++reqSeqRef.current
     setLoading(true)
     setError(null)
     try {
       if (subView === 'orders') {
-        const res = await listAdminCsOrders({ page: 1, pageSize: 30, merchantId: parsedMerchantId })
+        const res = await listAdminCsOrders({ page, pageSize: AUDIT_PAGE_SIZE.orders, merchantId: parsedMerchantId })
+        if (!mountedRef.current || seq !== reqSeqRef.current) return
         setOrders(res.items)
+        setTotal(res.total)
       } else if (subView === 'entitlements') {
-        const res = await listAdminCsEntitlements({ page: 1, pageSize: 30, merchantId: parsedMerchantId })
+        const res = await listAdminCsEntitlements({ page, pageSize: AUDIT_PAGE_SIZE.entitlements, merchantId: parsedMerchantId })
+        if (!mountedRef.current || seq !== reqSeqRef.current) return
         setEntitlements(res.items)
+        setTotal(res.total)
       } else {
-        const res = await listAdminCsQuotaLedger({ page: 1, pageSize: 50, merchantId: parsedMerchantId })
+        const res = await listAdminCsQuotaLedger({ page, pageSize: AUDIT_PAGE_SIZE.ledger, merchantId: parsedMerchantId })
+        if (!mountedRef.current || seq !== reqSeqRef.current) return
         setLedger(res.items)
+        setTotal(res.total)
       }
     } catch (err) {
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setError(getApiErrorMessage(err, '审计记录加载失败'))
     } finally {
-      setLoading(false)
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false)
     }
-  }, [subView, parsedMerchantId])
+  }, [subView, parsedMerchantId, page])
 
   useEffect(() => {
     void load()
+    return () => { reqSeqRef.current += 1 }
   }, [load])
 
   function openRefundDialog(order: CsPurchaseOrderSummary) {
@@ -111,11 +140,12 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
       setRefundErr('停服退款必须填写停服事件编号（outageEventId），与停服补偿互斥')
       return
     }
+    const targetOrderNo = refundOrder.orderNo
     setRefundBusy(true)
     setRefundErr(null)
     try {
       await applyAdminCsRefundAdjustment(
-        refundOrder.orderNo,
+        targetOrderNo,
         {
           refundPoints,
           revokeEntitlement,
@@ -125,13 +155,15 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
         },
         refundKey,
       )
+      if (!mountedRef.current) return
       showToast('退款调整已执行', 'success')
       setRefundOrder(null)
       await load()
     } catch (err) {
+      if (!mountedRef.current) return
       setRefundErr(getApiErrorMessage(err, '退款调整失败（可直接重试，同一幂等键不会重复退款）'))
     } finally {
-      setRefundBusy(false)
+      if (mountedRef.current) setRefundBusy(false)
     }
   }
 
@@ -141,11 +173,12 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
       setCompErr('请填写停服事件编号与补偿原因')
       return
     }
+    const targetOrderNo = compOrder.orderNo
     setCompBusy(true)
     setCompErr(null)
     try {
       await applyAdminCsOutageCompensation(
-        compOrder.orderNo,
+        targetOrderNo,
         {
           outageEventId: compOutageEventId.trim(),
           bonusDays,
@@ -154,13 +187,15 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
         },
         compKey,
       )
+      if (!mountedRef.current) return
       showToast('停服补偿已发放', 'success')
       setCompOrder(null)
       await load()
     } catch (err) {
+      if (!mountedRef.current) return
       setCompErr(getApiErrorMessage(err, '停服补偿失败（可直接重试，同一幂等键不会重复发放）'))
     } finally {
-      setCompBusy(false)
+      if (mountedRef.current) setCompBusy(false)
     }
   }
 
@@ -177,7 +212,10 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
               key={key}
               type="button"
               className={subView === key ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
-              onClick={() => setSubView(key)}
+              onClick={() => {
+                setSubView(key)
+                setPage(1)
+              }}
             >
               {label}
             </button>
@@ -188,7 +226,10 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
             className="input w-36 text-xs"
             placeholder="按商家 ID 筛选"
             value={merchantIdText}
-            onChange={(e) => setMerchantIdText(e.target.value)}
+            onChange={(e) => {
+              setMerchantIdText(e.target.value)
+              setPage(1)
+            }}
             aria-label="按商家 ID 筛选"
           />
           <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => void load()}>
@@ -218,53 +259,66 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
                 </tr>
               </thead>
               <tbody className="divide-y divide-[var(--color-border)]">
-                {orders.map((o) => (
-                  <tr key={o.orderNo}>
-                    <td className="py-2.5 pr-3">
-                      <div className="font-mono text-xs">{o.orderNo}</div>
-                      <div className="text-xs text-[var(--color-text-muted)]">
-                        商家 #{o.merchantId}{o.merchant?.name ? ` · ${o.merchant.name}` : ''}
-                      </div>
-                    </td>
-                    <td className="py-2.5 pr-3">
-                      {o.planCodeSnapshot}（{o.planTypeSnapshot === 'trial' ? '试用' : '付费'} · {o.durationDaysSnapshot}天/{o.includedRepliesSnapshot}次）
-                    </td>
-                    <td className="py-2.5 pr-3 tabular-nums">
-                      {o.chargedPoints} / <span className={o.refundedPoints > 0 ? 'text-[var(--color-danger)] font-semibold' : ''}>{o.refundedPoints}</span>
-                    </td>
-                    <td className="py-2.5 pr-3 text-xs">
-                      <div>{o.status}</div>
-                      {o.adjustmentReasonCategory && (
-                        <div className="text-[var(--color-text-muted)]">
-                          {o.adjustmentReasonCategory}{o.adjustmentOutageEventId ? ` · 事件 ${o.adjustmentOutageEventId}` : ''}
+                {orders.map((o) => {
+                  const refundDisabled =
+                    o.planType !== 'paid'
+                    || o.chargedPoints <= 0
+                    || o.adjustmentDecidedAt !== null
+                    || o.status === 'refunded_full'
+                  const compDisabled =
+                    o.status === 'refunded_full'
+                    || (o.entitlement !== null && o.entitlement.status !== 'active' && o.entitlement.status !== 'scheduled')
+                  return (
+                    <tr key={o.orderNo}>
+                      <td className="py-2.5 pr-3">
+                        <div className="font-mono text-xs">{o.orderNo}</div>
+                        <div className="text-xs text-[var(--color-text-muted)]">
+                          商家 #{o.merchantId}{o.merchant?.name ? ` · ${o.merchant.name}` : ''}
                         </div>
-                      )}
-                    </td>
-                    <td className="py-2.5 pr-3 text-xs text-[var(--color-text-muted)] whitespace-nowrap">{formatDateTime(o.createdAt)}</td>
-                    {canAdjustBilling && (
-                      <td className="py-2.5 text-right whitespace-nowrap space-x-1.5">
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm inline-flex items-center gap-1"
-                          disabled={o.planTypeSnapshot !== 'paid' || o.status === 'refunded_full'}
-                          data-testid={`admin-cs-refund-${o.orderNo}`}
-                          onClick={() => openRefundDialog(o)}
-                        >
-                          <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />退款调整
-                        </button>
-                        <button
-                          type="button"
-                          className="btn-secondary btn-sm inline-flex items-center gap-1"
-                          disabled={o.planTypeSnapshot !== 'paid'}
-                          data-testid={`admin-cs-comp-${o.orderNo}`}
-                          onClick={() => openCompDialog(o)}
-                        >
-                          <Gift className="w-3.5 h-3.5" aria-hidden="true" />停服补偿
-                        </button>
                       </td>
-                    )}
-                  </tr>
-                ))}
+                      <td className="py-2.5 pr-3">
+                        {o.planCode}（{o.planType === 'trial' ? '试用' : '付费'} v{o.planVersion} · {o.durationDays}天/{o.includedReplies}次）
+                      </td>
+                      <td className="py-2.5 pr-3 tabular-nums">
+                        {o.chargedPoints} / <span className={o.refundedPoints > 0 ? 'text-[var(--color-danger)] font-semibold' : ''}>{o.refundedPoints}</span>
+                      </td>
+                      <td className="py-2.5 pr-3 text-xs">
+                        <div>{o.status}</div>
+                        {o.adjustmentReasonCategory && (
+                          <div className="text-[var(--color-text-muted)]">
+                            {o.adjustmentReasonCategory}{o.adjustmentOutageEventId ? ` · 事件 ${o.adjustmentOutageEventId}` : ''}
+                          </div>
+                        )}
+                        {o.adjustmentReason && (
+                          <div className="text-[var(--color-text-muted)]">{o.adjustmentReason}</div>
+                        )}
+                      </td>
+                      <td className="py-2.5 pr-3 text-xs text-[var(--color-text-muted)] whitespace-nowrap">{formatDateTime(o.createdAt)}</td>
+                      {canAdjustBilling && (
+                        <td className="py-2.5 text-right whitespace-nowrap space-x-1.5">
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm inline-flex items-center gap-1"
+                            disabled={refundDisabled}
+                            data-testid={`admin-cs-refund-${o.orderNo}`}
+                            onClick={() => openRefundDialog(o)}
+                          >
+                            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />退款调整
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm inline-flex items-center gap-1"
+                            disabled={compDisabled}
+                            data-testid={`admin-cs-comp-${o.orderNo}`}
+                            onClick={() => openCompDialog(o)}
+                          >
+                            <Gift className="w-3.5 h-3.5" aria-hidden="true" />停服补偿
+                          </button>
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>
@@ -332,6 +386,16 @@ export default function CsBillingAuditTab({ canAdjustBilling }: { canAdjustBilli
             </tbody>
           </table>
         </div>
+      )}
+
+      {!loading && !error && (
+        <SimplePagination
+          page={page}
+          pageSize={pageSize}
+          total={total}
+          onPageChange={setPage}
+          testIdPrefix={`admin-cs-audit-${subView}`}
+        />
       )}
 
       {/* Refund Adjustment Dialog */}

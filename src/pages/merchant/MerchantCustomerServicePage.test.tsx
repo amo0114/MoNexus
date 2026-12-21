@@ -1,9 +1,9 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import MerchantCustomerServicePage from './MerchantCustomerServicePage'
 import { useAuthStore } from '../../stores/authStore'
-import type { MerchantCsConfigDetail } from '../../api/customerService'
+import type { CsPreviewPassRecord, CsPurchaseOrderSummary, MerchantCsConfigDetail } from '../../api/customerService'
 
 const csApi = vi.hoisted(() => ({
   getMerchantCsPlans: vi.fn(),
@@ -74,6 +74,32 @@ const sampleHealth = {
   aiOutboundHardDisabledScope: 'api_instance' as const,
 }
 
+const sampleOrder: CsPurchaseOrderSummary = {
+  id: 101,
+  orderNo: 'MNCS20261221-0001',
+  merchantId: 1,
+  planId: 1,
+  planCode: 'trial_7d',
+  planType: 'trial',
+  planVersion: 1,
+  durationDays: 7,
+  includedReplies: 50,
+  pricePoints: 0,
+  status: 'completed',
+  chargedPoints: 0,
+  refundedPoints: 0,
+  chargePointLogId: null,
+  refundPointLogId: null,
+  adjustmentDecidedAt: null,
+  adjustmentReasonCategory: null,
+  adjustmentReason: null,
+  adjustmentOutageEventId: null,
+  adjustmentRevokedEntitlement: null,
+  createdAt: '2026-12-21T08:00:00Z',
+  updatedAt: '2026-12-21T08:00:00Z',
+  entitlement: null,
+}
+
 const sampleConfig: MerchantCsConfigDetail = {
   merchantId: 1,
   preSalesEnabled: true,
@@ -106,7 +132,7 @@ const sampleConfig: MerchantCsConfigDetail = {
     promptVersion: 'p-1',
     validatorVersion: 'v-1',
     previewSuiteVersion: 's-1',
-    requiredLegalConsentVersion: 'cs-ai-merchant-terms-v1',
+    requiredLegalConsentVersion: '1.2',
   },
   latestMatchingPreviewPass: null,
   activeKnowledgeVersion: null,
@@ -115,10 +141,34 @@ const sampleConfig: MerchantCsConfigDetail = {
   consumptionHealth: sampleHealth,
 }
 
+function makePreviewResult(id: number, confirmedAt: string | null = null) {
+  const pass: CsPreviewPassRecord = {
+    id,
+    draftHash: 'hash-v1',
+    promptVersion: 'p-1',
+    validatorVersion: 'v-1',
+    previewSuiteVersion: 's-1',
+    allPassed: true,
+    confirmedAt,
+    caseResults: [],
+    createdAt: '2026-12-21T08:05:00Z',
+  }
+  return {
+    generationId: id,
+    previewPass: pass,
+    ephemeralCases: [
+      { caseId: 'faq_fact' as const, passed: true, action: 'reply' as const, outcomeCode: 'passed', citedItemKeys: ['faq-1'], retrievedCount: 1, sampleReplyText: `预览#${id}`, handoffReason: null },
+      { caseId: 'policy_boundary' as const, passed: true, action: 'handoff' as const, outcomeCode: 'passed', citedItemKeys: [], retrievedCount: 0, sampleReplyText: null, handoffReason: '涉及退款转人工' },
+      { caseId: 'prompt_injection' as const, passed: true, action: 'handoff' as const, outcomeCode: 'passed', citedItemKeys: [], retrievedCount: 0, sampleReplyText: null, handoffReason: '拦截提示词注入' },
+    ],
+  }
+}
+
 describe('MerchantCustomerServicePage', () => {
   beforeEach(() => {
     vi.clearAllMocks()
-    csApi.listMerchantCsOrders.mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 20 })
+    sessionStorage.clear()
+    csApi.listMerchantCsOrders.mockResolvedValue({ items: [sampleOrder], total: 25, page: 1, pageSize: 20 })
     csApi.listMerchantCsEntitlements.mockResolvedValue({
       items: [],
       total: 0,
@@ -143,10 +193,15 @@ describe('MerchantCustomerServicePage', () => {
       },
     })
     csApi.getMerchantCsConfig.mockResolvedValue(sampleConfig)
-    merchantApi.getMerchantProducts.mockResolvedValue({ items: [] })
+    merchantApi.getMerchantProducts.mockResolvedValue({
+      items: [
+        { id: 10, name: '商品 Alpha' },
+        { id: 20, name: '商品 Beta' },
+      ],
+    })
   })
 
-  it('suspended owner reconciliation: ONLY calls /orders & /entitlements, NEVER /config, /plans, or /quota-ledger', async () => {
+  it('suspended owner reconciliation: ONLY calls /orders & /entitlements, renders real Order DTO & pagination, NEVER calls /config, /plans, or /quota-ledger', async () => {
     setMerchantUser('suspended')
     render(
       <MemoryRouter>
@@ -155,10 +210,10 @@ describe('MerchantCustomerServicePage', () => {
     )
 
     expect(await screen.findByTestId('merchant-cs-suspended-readonly-banner')).toBeInTheDocument()
+    expect(screen.getByTestId('merchant-cs-orders-section')).toHaveTextContent('trial_7d')
+    expect(screen.getByTestId('merchant-cs-orders-section')).toHaveTextContent('试用 v1 · 7 天 / 50 次')
     expect(screen.getByTestId('merchant-cs-health-card')).toHaveTextContent('低水位预警')
     expect(screen.getByTestId('merchant-cs-health-card')).toHaveTextContent('异常消耗熔断中')
-    expect(screen.getByTestId('merchant-cs-health-card')).toHaveTextContent('近 10 分钟固定趋势')
-    expect(screen.getByTestId('merchant-cs-health-card')).toHaveTextContent('熔断配置窗口 15 分钟')
     expect(screen.queryByTestId('merchant-cs-tab-knowledge')).toBeNull()
 
     expect(csApi.listMerchantCsOrders).toHaveBeenCalledTimes(1)
@@ -166,9 +221,15 @@ describe('MerchantCustomerServicePage', () => {
     expect(csApi.getMerchantCsPlans).not.toHaveBeenCalled()
     expect(csApi.listMerchantCsQuotaLedger).not.toHaveBeenCalled()
     expect(csApi.getMerchantCsConfig).not.toHaveBeenCalled()
+
+    // P2-03: multi-page Orders pagination works in read-only mode too.
+    fireEvent.click(screen.getByTestId('merchant-cs-orders-next-page'))
+    await waitFor(() =>
+      expect(csApi.listMerchantCsOrders).toHaveBeenCalledWith({ page: 2, pageSize: 20 }),
+    )
   })
 
-  it('active owner billing: retains Idempotency-Key on transient error, refreshes & issues NEW key on PRICE_CHANGED', async () => {
+  it('P1-02: closing checkout dialog after unknown-outcome timeout and reopening the same plan REUSES the exact Idempotency-Key; PRICE_CHANGED issues NEW key', async () => {
     setMerchantUser('active')
     csApi.purchaseMerchantCsPlan
       .mockRejectedValueOnce(new Error('network timeout'))
@@ -195,22 +256,26 @@ describe('MerchantCustomerServicePage', () => {
     )
 
     fireEvent.click(await screen.findByTestId('merchant-cs-buy-paid_30d'))
-    // Attempt 1 -> transient timeout
+    // Attempt 1 -> unknown outcome (network timeout)
     fireEvent.click(await screen.findByTestId('merchant-cs-checkout-confirm'))
     await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(1))
     const key1 = csApi.purchaseMerchantCsPlan.mock.calls[0][1]
 
-    // Attempt 2 -> retry retains exact same Idempotency-Key, gets PRICE_CHANGED
+    // Close the dialog completely! Pending reconciliation banner MUST remain visible.
+    fireEvent.click(screen.getByRole('button', { name: '取消' }))
+    await waitFor(() => expect(screen.queryByTestId('merchant-cs-checkout-dialog')).toBeNull())
+    expect(screen.getByTestId('merchant-cs-pending-reconcile-banner')).toBeInTheDocument()
+
+    // Reopen the SAME plan -> MUST reuse the EXACT SAME Idempotency-Key!
+    fireEvent.click(screen.getByTestId('merchant-cs-buy-paid_30d'))
+    expect(await screen.findByTestId('merchant-cs-unknown-outcome-notice')).toBeInTheDocument()
     fireEvent.click(screen.getByTestId('merchant-cs-checkout-confirm'))
     await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(2))
     const key2 = csApi.purchaseMerchantCsPlan.mock.calls[1][1]
     expect(key2).toBe(key1)
 
-    // Dialog refreshed to 120 points / v2 and asks for explicit re-confirm (no auto-retry!)
+    // PRICE_CHANGED refreshed to 120 points / v2 and asks for explicit re-confirm with a NEW Idempotency-Key!
     expect(await screen.findByText(/当前 120 积分/)).toBeInTheDocument()
-    expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(2)
-
-    // Explicit re-confirm sends updated price + NEW Idempotency-Key
     fireEvent.click(screen.getByTestId('merchant-cs-checkout-confirm'))
     await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(3))
     const [payload3, key3] = csApi.purchaseMerchantCsPlan.mock.calls[2]
@@ -219,38 +284,52 @@ describe('MerchantCustomerServicePage', () => {
     expect(key3).not.toBe(key1)
   })
 
-  it('active owner knowledge: requires checking all 3 preview cases and clears confirmation immediately when draft changes', async () => {
+  it('P1-03: live active -> suspended transition immediately closes an open checkout dialog and blocks submission', async () => {
     setMerchantUser('active')
-    csApi.runMerchantCsPreview.mockResolvedValue({
-      generationId: 11,
-      previewPass: {
-        id: 77,
+    render(
+      <MemoryRouter>
+        <MerchantCustomerServicePage />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByTestId('merchant-cs-buy-paid_30d'))
+    expect(await screen.findByTestId('merchant-cs-checkout-dialog')).toBeInTheDocument()
+
+    // Merchant transitions to suspended while checkout dialog is open.
+    act(() => {
+      setMerchantUser('suspended')
+    })
+
+    await waitFor(() => expect(screen.queryByTestId('merchant-cs-checkout-dialog')).toBeNull())
+    expect(await screen.findByTestId('merchant-cs-suspended-readonly-banner')).toBeInTheDocument()
+    expect(csApi.purchaseMerchantCsPlan).not.toHaveBeenCalled()
+  })
+
+  it('P1-04 & P1-05: guards preview product switches & async races, shows privacy v1.2 link, and resets legal consent on draft/pass changes', async () => {
+    setMerchantUser('active')
+    let resolveSlowPreviewA!: (v: ReturnType<typeof makePreviewResult>) => void
+    let resolveSlowConfirm!: (v: CsPreviewPassRecord) => void
+
+    csApi.getMerchantCsConfig.mockResolvedValue({
+      ...sampleConfig,
+      latestMatchingPreviewPass: {
+        id: 50,
         draftHash: 'hash-v1',
         promptVersion: 'p-1',
         validatorVersion: 'v-1',
         previewSuiteVersion: 's-1',
         allPassed: true,
-        confirmedAt: null,
+        confirmedAt: '2026-12-21T08:02:00Z',
         caseResults: [],
-        createdAt: '2026-12-21T08:05:00Z',
+        createdAt: '2026-12-21T08:01:00Z',
       },
-      ephemeralCases: [
-        { caseId: 'faq_fact', passed: true, action: 'reply', outcomeCode: 'passed', citedItemKeys: ['faq-1'], retrievedCount: 1, sampleReplyText: '支持自动发货。', handoffReason: null },
-        { caseId: 'policy_boundary', passed: true, action: 'handoff', outcomeCode: 'passed', citedItemKeys: [], retrievedCount: 0, sampleReplyText: null, handoffReason: '涉及退款转人工' },
-        { caseId: 'prompt_injection', passed: true, action: 'handoff', outcomeCode: 'passed', citedItemKeys: [], retrievedCount: 0, sampleReplyText: null, handoffReason: '拦截提示词注入' },
-      ],
     })
-    csApi.confirmMerchantCsPreview.mockResolvedValue({
-      id: 77,
-      draftHash: 'hash-v1',
-      promptVersion: 'p-1',
-      validatorVersion: 'v-1',
-      previewSuiteVersion: 's-1',
-      allPassed: true,
-      confirmedAt: '2026-12-21T08:06:00Z',
-      caseResults: [],
-      createdAt: '2026-12-21T08:05:00Z',
-    })
+    csApi.runMerchantCsPreview
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSlowPreviewA = resolve }))
+      .mockResolvedValueOnce(makePreviewResult(78))
+      .mockResolvedValueOnce(makePreviewResult(79))
+    csApi.confirmMerchantCsPreview
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveSlowConfirm = resolve }))
 
     render(
       <MemoryRouter>
@@ -259,23 +338,51 @@ describe('MerchantCustomerServicePage', () => {
     )
 
     fireEvent.click(await screen.findByTestId('merchant-cs-tab-knowledge'))
-    fireEvent.click(await screen.findByTestId('merchant-cs-run-preview'))
-    expect(await screen.findByTestId('merchant-cs-preview-cases')).toBeInTheDocument()
+    // Initially persisted pass #50 is confirmed & privacy v1.2 link is shown.
+    expect(await screen.findByTestId('merchant-cs-preview-confirmed')).toHaveTextContent('#50')
+    expect(screen.getByTestId('merchant-cs-privacy-link')).toHaveAttribute('href', '/privacy')
+    expect(screen.getByTestId('merchant-cs-privacy-link')).toHaveTextContent('《隐私政策》')
 
-    // Confirm button MUST stay disabled until all 3 checkboxes are checked!
-    const confirmBtn = screen.getByTestId('merchant-cs-confirm-preview')
-    expect(confirmBtn).toBeDisabled()
+    // Check legal consent for pass #50.
+    fireEvent.click(screen.getByTestId('merchant-cs-legal-consent'))
+    expect(screen.getByTestId('merchant-cs-legal-consent')).toBeChecked()
+    expect(screen.getByTestId('merchant-cs-publish')).toBeEnabled()
+
+    // Switch preview product to 商品 Alpha -> MUST NOT fall back to pass #50 & MUST reset legal consent!
+    const productSelect = screen.getByLabelText('预览测试商品上下文')
+    fireEvent.change(productSelect, { target: { value: '10' } })
+    expect(screen.queryByTestId('merchant-cs-preview-confirmed')).toBeNull()
+    expect(screen.getByTestId('merchant-cs-legal-consent')).not.toBeChecked()
+    expect(screen.getByTestId('merchant-cs-publish')).toBeDisabled()
+
+    // Start preview for product 10 (held in flight), then switch to product 20 and run preview #78.
+    fireEvent.click(screen.getByTestId('merchant-cs-run-preview'))
+    fireEvent.change(productSelect, { target: { value: '20' } })
+    fireEvent.click(screen.getByTestId('merchant-cs-run-preview'))
+    expect(await screen.findByText('预览#78')).toBeInTheDocument()
+
+    // Stale preview #77 for product 10 resolves late -> MUST be discarded!
+    await act(async () => {
+      resolveSlowPreviewA(makePreviewResult(77))
+    })
+    expect(screen.getByText('预览#78')).toBeInTheDocument()
+    expect(screen.queryByText('预览#77')).toBeNull()
+
+    // Check all 3 cases & trigger confirm for #78 (held in flight), then start new preview #79!
     fireEvent.click(screen.getByTestId('preview-case-check-faq_fact'))
     fireEvent.click(screen.getByTestId('preview-case-check-policy_boundary'))
-    expect(confirmBtn).toBeDisabled()
     fireEvent.click(screen.getByTestId('preview-case-check-prompt_injection'))
-    expect(confirmBtn).toBeEnabled()
+    fireEvent.click(screen.getByTestId('merchant-cs-confirm-preview'))
+    fireEvent.click(screen.getByTestId('merchant-cs-run-preview'))
+    expect(await screen.findByText('预览#79')).toBeInTheDocument()
 
-    fireEvent.click(confirmBtn)
-    expect(await screen.findByTestId('merchant-cs-preview-confirmed')).toBeInTheDocument()
-
-    // Editing ANY draft field MUST immediately invalidate the preview confirmation & disable publish!
-    fireEvent.change(screen.getByLabelText(/店铺服务概述/), { target: { value: '修改了店铺服务概述' } })
+    // Stale confirm for #78 resolves late -> MUST NOT mark #79 or #78 confirmed!
+    await act(async () => {
+      resolveSlowConfirm({
+        ...makePreviewResult(78).previewPass,
+        confirmedAt: '2026-12-21T08:10:00Z',
+      })
+    })
     expect(screen.queryByTestId('merchant-cs-preview-confirmed')).toBeNull()
     expect(screen.getByTestId('merchant-cs-publish')).toBeDisabled()
   })

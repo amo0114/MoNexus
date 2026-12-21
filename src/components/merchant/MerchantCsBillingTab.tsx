@@ -15,13 +15,21 @@ import {
   type MerchantCsPlansResponse,
 } from '../../api/customerService'
 import { getApiErrorCode, getApiErrorMessage } from '../../api/error'
+import { isMerchantReadOnly } from '../../auth/merchantAccess'
+import { getAuthSessionScopeKey } from '../../auth/sessionContext'
 import { useAppStore } from '../../stores/appStore'
+import { useAuthStore } from '../../stores/authStore'
 import { formatDateTime } from '../../utils/datetime'
 import { newIdempotencyKey } from '../../utils/idempotencyKey'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '../ui/Dialog'
 import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
+import SimplePagination from '../ui/SimplePagination'
 import { TableSkeleton } from '../ui/Skeleton'
+
+const ORDERS_PAGE_SIZE = 20
+const ENTITLEMENTS_PAGE_SIZE = 20
+const LEDGER_PAGE_SIZE = 30
 
 const ORDER_STATUS_LABELS: Record<CsPurchaseOrderSummary['status'], string> = {
   completed: '已完成',
@@ -45,12 +53,74 @@ const LEDGER_KIND_LABELS: Record<CsQuotaLedgerItem['kind'], string> = {
   expire_forfeit: '到期清零',
 }
 
+interface PendingCheckoutRecord {
+  intentKey: string
+  idempotencyKey: string
+  kind: 'trial' | 'paid'
+  planId: number
+  planCode: string
+  planLabel: string
+  planVersion: number
+  pricePoints: number
+  confirmOverrideTrial: boolean
+  createdAt: string
+}
+
 interface PendingCheckout {
+  intentKey: string
   kind: 'trial' | 'paid'
   plan: CsPlan
   confirmOverrideTrial: boolean
   idempotencyKey: string
   reconfirmReason: string | null
+  reusingUnknownOutcomeKey: boolean
+}
+
+function buildPendingStorageKey(sessionKey: string | null, merchantId: number | null): string | null {
+  if (!sessionKey || !merchantId) return null
+  return `monexus-cs-pending-checkout-v1:${sessionKey}:${merchantId}`
+}
+
+function buildCheckoutIntentKey(
+  kind: 'trial' | 'paid',
+  planId: number,
+  planVersion: number,
+  pricePoints: number,
+  confirmOverrideTrial: boolean,
+): string {
+  return `${kind}:${planId}:v${planVersion}:p${pricePoints}:ovr${confirmOverrideTrial ? 1 : 0}`
+}
+
+function readPendingCheckouts(storageKey: string | null): Record<string, PendingCheckoutRecord> {
+  if (!storageKey || typeof sessionStorage === 'undefined') return {}
+  try {
+    const raw = sessionStorage.getItem(storageKey)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed as Record<string, PendingCheckoutRecord>
+  } catch {
+    return {}
+  }
+}
+
+function writePendingCheckouts(storageKey: string | null, records: Record<string, PendingCheckoutRecord>): void {
+  if (!storageKey || typeof sessionStorage === 'undefined') return
+  try {
+    if (Object.keys(records).length === 0) {
+      sessionStorage.removeItem(storageKey)
+    } else {
+      sessionStorage.setItem(storageKey, JSON.stringify(records))
+    }
+  } catch {
+    // Ignore storage quota/security errors; in-memory state still preserves the key.
+  }
+}
+
+function isUnknownCheckoutOutcome(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } })?.response?.status
+  if (typeof status !== 'number') return true
+  return status === 408 || status >= 500
 }
 
 export interface MerchantCsBillingTabProps {
@@ -64,57 +134,143 @@ export interface MerchantCsBillingTabProps {
 
 export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabProps) {
   const showToast = useAppStore((s) => s.showToast)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
+  const merchantId = useAuthStore((s) => s.user?.merchant?.id ?? null)
+  const storageKey = buildPendingStorageKey(currentSessionKey, merchantId)
+
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [plansRes, setPlansRes] = useState<MerchantCsPlansResponse | null>(null)
   const [orders, setOrders] = useState<CsPurchaseOrderSummary[]>([])
+  const [ordersPage, setOrdersPage] = useState(1)
+  const [ordersTotal, setOrdersTotal] = useState(0)
   const [entitlements, setEntitlements] = useState<CsEntitlementSummary[]>([])
+  const [entitlementsPage, setEntitlementsPage] = useState(1)
+  const [entitlementsTotal, setEntitlementsTotal] = useState(0)
   const [health, setHealth] = useState<MerchantConsumptionHealth | null>(null)
   const [ledger, setLedger] = useState<CsQuotaLedgerItem[]>([])
+  const [ledgerPage, setLedgerPage] = useState(1)
+  const [ledgerTotal, setLedgerTotal] = useState(0)
+
+  const [pendingIntents, setPendingIntents] = useState<Record<string, PendingCheckoutRecord>>(
+    () => readPendingCheckouts(storageKey),
+  )
   const [checkout, setCheckout] = useState<PendingCheckout | null>(null)
   const [overrideAccepted, setOverrideAccepted] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [checkoutError, setCheckoutError] = useState<string | null>(null)
+
+  const mountedRef = useRef(true)
   const reqSeqRef = useRef(0)
+  const checkoutGenRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      reqSeqRef.current += 1
+      checkoutGenRef.current += 1
+    }
+  }, [])
+
+  // P0-15: reload scoped pending checkout intents and reset pagination on account/shop change.
+  useEffect(() => {
+    checkoutGenRef.current += 1
+    setCheckout(null)
+    setCheckoutError(null)
+    setSubmitting(false)
+    setOrdersPage(1)
+    setEntitlementsPage(1)
+    setLedgerPage(1)
+    setPendingIntents(readPendingCheckouts(storageKey))
+  }, [storageKey])
+
+  // P1-03: live active -> suspended transition MUST synchronously evict any open checkout dialog.
+  useEffect(() => {
+    if (readOnly) {
+      checkoutGenRef.current += 1
+      reqSeqRef.current += 1
+      setCheckout(null)
+      setCheckoutError(null)
+      setSubmitting(false)
+      setPlansRes(null)
+      setLedger([])
+      setLedgerTotal(0)
+    }
+  }, [readOnly])
+
+  const upsertPendingIntent = useCallback((record: PendingCheckoutRecord) => {
+    setPendingIntents((prev) => {
+      const next = { ...prev, [record.intentKey]: record }
+      writePendingCheckouts(storageKey, next)
+      return next
+    })
+  }, [storageKey])
+
+  const removePendingIntent = useCallback((intentKey: string) => {
+    setPendingIntents((prev) => {
+      if (!(intentKey in prev)) return prev
+      const next = { ...prev }
+      delete next[intentKey]
+      writePendingCheckouts(storageKey, next)
+      return next
+    })
+  }, [storageKey])
+
+  const clearAllPendingIntents = useCallback(() => {
+    setPendingIntents({})
+    writePendingCheckouts(storageKey, {})
+  }, [storageKey])
 
   const load = useCallback(async () => {
     const seq = ++reqSeqRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     setLoading(true)
     setError(null)
     try {
       if (readOnly) {
         // Strict Astra B2 red line: suspended owner ONLY fetches /orders + /entitlements!
         const [ordersRes, entRes] = await Promise.all([
-          listMerchantCsOrders({ page: 1, pageSize: 20 }),
-          listMerchantCsEntitlements({ page: 1, pageSize: 20 }),
+          listMerchantCsOrders({ page: ordersPage, pageSize: ORDERS_PAGE_SIZE }),
+          listMerchantCsEntitlements({ page: entitlementsPage, pageSize: ENTITLEMENTS_PAGE_SIZE }),
         ])
-        if (seq !== reqSeqRef.current) return
+        if (!mountedRef.current || seq !== reqSeqRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) {
+          return
+        }
         setOrders(ordersRes.items)
+        setOrdersTotal(ordersRes.total)
         setEntitlements(entRes.items)
+        setEntitlementsTotal(entRes.total)
         setHealth(entRes.consumptionHealth ?? null)
         setPlansRes(null)
         setLedger([])
+        setLedgerTotal(0)
       } else {
         const [plansData, ordersRes, entRes, ledgerRes] = await Promise.all([
           getMerchantCsPlans(),
-          listMerchantCsOrders({ page: 1, pageSize: 20 }),
-          listMerchantCsEntitlements({ page: 1, pageSize: 20 }),
-          listMerchantCsQuotaLedger({ page: 1, pageSize: 30 }),
+          listMerchantCsOrders({ page: ordersPage, pageSize: ORDERS_PAGE_SIZE }),
+          listMerchantCsEntitlements({ page: entitlementsPage, pageSize: ENTITLEMENTS_PAGE_SIZE }),
+          listMerchantCsQuotaLedger({ page: ledgerPage, pageSize: LEDGER_PAGE_SIZE }),
         ])
-        if (seq !== reqSeqRef.current) return
+        if (!mountedRef.current || seq !== reqSeqRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) {
+          return
+        }
         setPlansRes(plansData)
         setOrders(ordersRes.items)
+        setOrdersTotal(ordersRes.total)
         setEntitlements(entRes.items)
+        setEntitlementsTotal(entRes.total)
         setHealth(entRes.consumptionHealth ?? null)
         setLedger(ledgerRes.items)
+        setLedgerTotal(ledgerRes.total)
       }
     } catch (err) {
-      if (seq !== reqSeqRef.current) return
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setError(getApiErrorMessage(err, '账单与额度数据加载失败'))
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false)
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false)
     }
-  }, [readOnly])
+  }, [readOnly, ordersPage, entitlementsPage, ledgerPage])
 
   useEffect(() => {
     void load()
@@ -122,44 +278,88 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
   }, [load])
 
   function openCheckout(plan: CsPlan) {
+    if (readOnly || isMerchantReadOnly(useAuthStore.getState().user)) {
+      setCheckout(null)
+      return
+    }
     const isTrial = plan.planType === 'trial'
+    const kind = isTrial ? 'trial' : 'paid'
     const willOverrideTrial = !isTrial && plansRes?.eligibility.activePlanType === 'trial'
+    const intentKey = buildCheckoutIntentKey(kind, plan.id, plan.version, plan.pricePoints, willOverrideTrial)
+    const existingPending = pendingIntents[intentKey]
+
     setOverrideAccepted(!willOverrideTrial)
     setCheckoutError(null)
     setCheckout({
-      kind: isTrial ? 'trial' : 'paid',
+      intentKey,
+      kind,
       plan,
       confirmOverrideTrial: willOverrideTrial,
-      idempotencyKey: newIdempotencyKey(),
+      idempotencyKey: existingPending ? existingPending.idempotencyKey : newIdempotencyKey(),
       reconfirmReason: null,
+      reusingUnknownOutcomeKey: Boolean(existingPending),
     })
   }
 
   async function executeCheckout() {
     if (!checkout || submitting) return
+    if (readOnly || isMerchantReadOnly(useAuthStore.getState().user)) {
+      setCheckout(null)
+      setCheckoutError(null)
+      return
+    }
     if (checkout.confirmOverrideTrial && !overrideAccepted) {
       setCheckoutError('请先勾选确认替代当前生效的试用权益')
       return
     }
+
+    const activeCheckout = checkout
+    const reqGen = checkoutGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const ownsCheckout = () =>
+      mountedRef.current
+      && checkoutGenRef.current === reqGen
+      && !isMerchantReadOnly(useAuthStore.getState().user)
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+
+    // P1-02: persist Idempotency-Key BEFORE sending POST so closing dialog or refreshing
+    // after a timeout/network drop still reuses the exact same key and prevents double-charge.
+    upsertPendingIntent({
+      intentKey: activeCheckout.intentKey,
+      idempotencyKey: activeCheckout.idempotencyKey,
+      kind: activeCheckout.kind,
+      planId: activeCheckout.plan.id,
+      planCode: activeCheckout.plan.code,
+      planLabel: activeCheckout.plan.label,
+      planVersion: activeCheckout.plan.version,
+      pricePoints: activeCheckout.plan.pricePoints,
+      confirmOverrideTrial: activeCheckout.confirmOverrideTrial,
+      createdAt: new Date().toISOString(),
+    })
+
     setSubmitting(true)
     setCheckoutError(null)
     try {
-      if (checkout.kind === 'trial') {
+      if (activeCheckout.kind === 'trial') {
         await claimMerchantCsTrial(
-          { planId: checkout.plan.id, expectedPlanVersion: checkout.plan.version },
-          checkout.idempotencyKey,
+          { planId: activeCheckout.plan.id, expectedPlanVersion: activeCheckout.plan.version },
+          activeCheckout.idempotencyKey,
         )
+        removePendingIntent(activeCheckout.intentKey)
+        if (!ownsCheckout()) return
         showToast('试用套餐已开通，请前往配置并发布知识库', 'success')
       } else {
         await purchaseMerchantCsPlan(
           {
-            planId: checkout.plan.id,
-            expectedPricePoints: checkout.plan.pricePoints,
-            expectedPlanVersion: checkout.plan.version,
-            ...(checkout.confirmOverrideTrial ? { confirmOverrideTrial: true } : {}),
+            planId: activeCheckout.plan.id,
+            expectedPricePoints: activeCheckout.plan.pricePoints,
+            expectedPlanVersion: activeCheckout.plan.version,
+            ...(activeCheckout.confirmOverrideTrial ? { confirmOverrideTrial: true } : {}),
           },
-          checkout.idempotencyKey,
+          activeCheckout.idempotencyKey,
         )
+        removePendingIntent(activeCheckout.intentKey)
+        if (!ownsCheckout()) return
         showToast('付费客服套餐开通成功', 'success')
       }
       setCheckout(null)
@@ -167,21 +367,34 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
     } catch (err) {
       const code = getApiErrorCode(err)
       if (code === 'PRICE_CHANGED' || code === 'CHECKOUT_CHANGED') {
-        // Astra red line: refresh latest plan/price, generate a NEW Idempotency-Key,
-        // and require explicit user re-confirmation (NEVER auto-retry).
+        // Server deterministically rejected old terms -> clear old pending key, refresh latest plan,
+        // issue a brand-new Idempotency-Key, and require explicit re-confirmation (NEVER auto-retry).
+        removePendingIntent(activeCheckout.intentKey)
+        if (!ownsCheckout()) return
         try {
           const refreshed = await getMerchantCsPlans()
+          if (!ownsCheckout()) return
           setPlansRes(refreshed)
-          const updatedPlan = refreshed.plans.find((p) => p.id === checkout.plan.id)
+          const updatedPlan = refreshed.plans.find((p) => p.id === activeCheckout.plan.id)
           if (updatedPlan) {
-            const willOverrideTrial = updatedPlan.planType === 'paid' && refreshed.eligibility.activePlanType === 'trial'
+            const nextKind = updatedPlan.planType === 'trial' ? 'trial' : 'paid'
+            const willOverrideTrial = nextKind === 'paid' && refreshed.eligibility.activePlanType === 'trial'
+            const nextIntentKey = buildCheckoutIntentKey(
+              nextKind,
+              updatedPlan.id,
+              updatedPlan.version,
+              updatedPlan.pricePoints,
+              willOverrideTrial,
+            )
             setOverrideAccepted(!willOverrideTrial)
             setCheckout({
-              kind: updatedPlan.planType === 'trial' ? 'trial' : 'paid',
+              intentKey: nextIntentKey,
+              kind: nextKind,
               plan: updatedPlan,
               confirmOverrideTrial: willOverrideTrial,
               idempotencyKey: newIdempotencyKey(),
               reconfirmReason: `套餐条款或价格已更新（当前 ${updatedPlan.pricePoints} 积分 / ${updatedPlan.durationDays} 天 / ${updatedPlan.includedReplies} 次回复，版本 v${updatedPlan.version}），请核对后重新确认提交。`,
+              reusingUnknownOutcomeKey: false,
             })
             setCheckoutError(null)
           } else {
@@ -189,16 +402,38 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
             showToast('该套餐已下架或变更，请重新选择', 'error')
           }
         } catch {
+          if (!ownsCheckout()) return
           setCheckoutError(getApiErrorMessage(err, '套餐价格或条款已变更，请关闭弹窗刷新后重试'))
         }
+      } else if (isUnknownCheckoutOutcome(err)) {
+        // Unknown outcome (timeout / network drop / 408 / 5xx): KEEP pending intent & exact Idempotency-Key
+        // across dialog close/reopen so retrying cannot double-charge.
+        if (!ownsCheckout()) return
+        setCheckout((prev) => (prev && prev.intentKey === activeCheckout.intentKey
+          ? { ...prev, reusingUnknownOutcomeKey: true }
+          : prev))
+        setCheckoutError(
+          getApiErrorMessage(
+            err,
+            '请求超时或结果未知，系统已保留同一幂等键。可直接重试防止重复扣费，或点击「刷新订单对账」核对记录。',
+          ),
+        )
       } else {
-        // Network timeout / transient error: KEEP the exact same Idempotency-Key for safe replay!
-        setCheckoutError(getApiErrorMessage(err, '开通失败，你可以直接重试（同一请求不会重复扣费）'))
+        // Deterministic 4xx rejection (e.g. insufficient balance / already claimed / conflict):
+        // server confirmed no charge was committed -> release pending unknown-outcome key and rotate key.
+        removePendingIntent(activeCheckout.intentKey)
+        if (!ownsCheckout()) return
+        setCheckout((prev) => (prev && prev.intentKey === activeCheckout.intentKey
+          ? { ...prev, idempotencyKey: newIdempotencyKey(), reusingUnknownOutcomeKey: false }
+          : prev))
+        setCheckoutError(getApiErrorMessage(err, '开通失败，请核对条件后重试'))
       }
     } finally {
-      setSubmitting(false)
+      if (ownsCheckout()) setSubmitting(false)
     }
   }
+
+  const pendingIntentList = Object.values(pendingIntents)
 
   if (loading) return <TableSkeleton rows={4} />
   if (error) return <ErrorState title="付费客服账单加载失败" description={error} onRetry={() => void load()} />
@@ -223,6 +458,41 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
 
       {/* Consumption Health & Alerts (B2) */}
       {health && <ConsumptionHealthCard health={health} onRefresh={() => void load()} />}
+
+      {/* Pending Unknown-Outcome Checkout Reconciliation Banner (P1-02) */}
+      {!readOnly && pendingIntentList.length > 0 && (
+        <div
+          className="rounded-xl border border-[color-mix(in_srgb,var(--color-warning)_40%,transparent)] bg-[var(--color-warning-bg)] px-4 py-3 text-xs text-[var(--color-warning-text)] flex flex-wrap items-center justify-between gap-3"
+          role="status"
+          data-testid="merchant-cs-pending-reconcile-banner"
+        >
+          <div className="space-y-0.5">
+            <p className="font-semibold">检测到上次套餐开通请求结果未知（已保留防重复扣费幂等键）</p>
+            <p>
+              涉及套餐：{pendingIntentList.map((p) => `${p.planLabel} (v${p.planVersion})`).join('、')}。
+              重新点击同一套餐将自动复用原幂等键防止重复扣费；建议先刷新核对下方订单与权益。
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              className="btn-secondary btn-sm inline-flex items-center gap-1"
+              onClick={() => void load()}
+              data-testid="merchant-cs-reconcile-refresh"
+            >
+              <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />刷新订单对账
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              onClick={clearAllPendingIntents}
+              data-testid="merchant-cs-reconcile-clear"
+            >
+              已核对，清除提示
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Active owner: Plans & Purchase/Trial */}
       {!readOnly && plansRes && (
@@ -257,6 +527,12 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
                 const canBuy = !plansRes.eligibility.aiOutboundHardDisabled && (
                   isTrial ? plansRes.eligibility.trialEligible : plansRes.eligibility.paidPurchaseEligible
                 )
+                const willOverrideTrial = !isTrial && plansRes.eligibility.activePlanType === 'trial'
+                const hasPendingUnknown = Boolean(
+                  pendingIntents[
+                    buildCheckoutIntentKey(isTrial ? 'trial' : 'paid', plan.id, plan.version, plan.pricePoints, willOverrideTrial)
+                  ],
+                )
                 return (
                   <div
                     key={plan.id}
@@ -286,11 +562,13 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
                       data-testid={`merchant-cs-buy-${plan.code}`}
                       onClick={() => openCheckout(plan)}
                     >
-                      {isTrial
-                        ? (plansRes.eligibility.trialEligible ? '领取免费试用' : '当前不可领取试用')
-                        : (plansRes.eligibility.paidPurchaseEligible
-                          ? (plansRes.eligibility.hasActiveService && plansRes.eligibility.activePlanType === 'paid' ? '续费 / 增购' : '积分开通')
-                          : '暂未开放购买')}
+                      {hasPendingUnknown
+                        ? '使用原幂等键继续重试'
+                        : isTrial
+                          ? (plansRes.eligibility.trialEligible ? '领取免费试用' : '当前不可领取试用')
+                          : (plansRes.eligibility.paidPurchaseEligible
+                            ? (plansRes.eligibility.hasActiveService && plansRes.eligibility.activePlanType === 'paid' ? '续费 / 增购' : '积分开通')
+                            : '暂未开放购买')}
                     </button>
                   </div>
                 )
@@ -306,39 +584,48 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
         {entitlements.length === 0 ? (
           <EmptyState icon={Sparkles} title="暂无服务权益记录" compact />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[40rem] text-xs sm:text-sm">
-              <thead>
-                <tr className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
-                  <th className="py-2 pr-3 font-medium">权益 ID</th>
-                  <th className="py-2 pr-3 font-medium">类型 / 状态</th>
-                  <th className="py-2 pr-3 font-medium">有效期</th>
-                  <th className="py-2 pr-3 font-medium">额度（剩 / 用 / 总）</th>
-                  <th className="py-2 font-medium">关联订单</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--color-border)]">
-                {entitlements.map((e) => (
-                  <tr key={e.id}>
-                    <td className="py-2.5 pr-3 font-mono">#{e.id}</td>
-                    <td className="py-2.5 pr-3">
-                      <span className="font-medium text-[var(--color-text)]">{e.planType === 'trial' ? '试用' : '付费'}</span>
-                      {' · '}
-                      <span className="text-[var(--color-text-muted)]">{ENTITLEMENT_STATUS_LABELS[e.status] ?? e.status}</span>
-                    </td>
-                    <td className="py-2.5 pr-3 whitespace-nowrap text-xs text-[var(--color-text-muted)]">
-                      {formatDateTime(e.startsAt)} ~ {formatDateTime(e.endsAt)}
-                    </td>
-                    <td className="py-2.5 pr-3 tabular-nums">
-                      <strong className="text-[var(--color-text)]">{e.remainingReplies}</strong> / {e.usedReplies} / {e.includedReplies + e.bonusReplies}
-                      {e.bonusReplies > 0 && <span className="text-xs text-[var(--color-primary)]">（含补偿 {e.bonusReplies}）</span>}
-                    </td>
-                    <td className="py-2.5 font-mono text-xs text-[var(--color-text-muted)]">{e.orderNo ?? `#${e.purchaseOrderId}`}</td>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[40rem] text-xs sm:text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
+                    <th className="py-2 pr-3 font-medium">权益 ID</th>
+                    <th className="py-2 pr-3 font-medium">类型 / 状态</th>
+                    <th className="py-2 pr-3 font-medium">有效期</th>
+                    <th className="py-2 pr-3 font-medium">额度（剩 / 用 / 总）</th>
+                    <th className="py-2 font-medium">关联订单</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-[var(--color-border)]">
+                  {entitlements.map((e) => (
+                    <tr key={e.id}>
+                      <td className="py-2.5 pr-3 font-mono">#{e.id}</td>
+                      <td className="py-2.5 pr-3">
+                        <span className="font-medium text-[var(--color-text)]">{e.planType === 'trial' ? '试用' : '付费'}</span>
+                        {' · '}
+                        <span className="text-[var(--color-text-muted)]">{ENTITLEMENT_STATUS_LABELS[e.status] ?? e.status}</span>
+                      </td>
+                      <td className="py-2.5 pr-3 whitespace-nowrap text-xs text-[var(--color-text-muted)]">
+                        {formatDateTime(e.startsAt)} ~ {formatDateTime(e.endsAt)}
+                      </td>
+                      <td className="py-2.5 pr-3 tabular-nums">
+                        <strong className="text-[var(--color-text)]">{e.remainingReplies}</strong> / {e.usedReplies} / {e.includedReplies + e.bonusReplies}
+                        {e.bonusReplies > 0 && <span className="text-xs text-[var(--color-primary)]">（含补偿 {e.bonusReplies}）</span>}
+                      </td>
+                      <td className="py-2.5 font-mono text-xs text-[var(--color-text-muted)]">{e.orderNo ?? `#${e.purchaseOrderId}`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <SimplePagination
+              page={entitlementsPage}
+              pageSize={ENTITLEMENTS_PAGE_SIZE}
+              total={entitlementsTotal}
+              onPageChange={setEntitlementsPage}
+              testIdPrefix="merchant-cs-entitlements"
+            />
+          </>
         )}
       </section>
 
@@ -348,36 +635,52 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
         {orders.length === 0 ? (
           <EmptyState icon={Coins} title="暂无购买订单记录" compact />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[40rem] text-xs sm:text-sm">
-              <thead>
-                <tr className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
-                  <th className="py-2 pr-3 font-medium">订单号</th>
-                  <th className="py-2 pr-3 font-medium">套餐快照</th>
-                  <th className="py-2 pr-3 font-medium">实付 / 退款</th>
-                  <th className="py-2 pr-3 font-medium">状态</th>
-                  <th className="py-2 font-medium">下单时间</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[var(--color-border)]">
-                {orders.map((o) => (
-                  <tr key={o.orderNo}>
-                    <td className="py-2.5 pr-3 font-mono text-xs">{o.orderNo}</td>
-                    <td className="py-2.5 pr-3">
-                      <span className="font-medium text-[var(--color-text)]">{o.planCodeSnapshot}</span>
-                      <span className="text-xs text-[var(--color-text-muted)]"> · {o.durationDaysSnapshot} 天 / {o.includedRepliesSnapshot} 次</span>
-                    </td>
-                    <td className="py-2.5 pr-3 tabular-nums">
-                      {o.chargedPoints} 积分
-                      {o.refundedPoints > 0 && <span className="text-xs text-[var(--color-danger)]">（已退 {o.refundedPoints}）</span>}
-                    </td>
-                    <td className="py-2.5 pr-3">{ORDER_STATUS_LABELS[o.status] ?? o.status}</td>
-                    <td className="py-2.5 text-xs text-[var(--color-text-muted)] whitespace-nowrap">{formatDateTime(o.createdAt)}</td>
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full min-w-[40rem] text-xs sm:text-sm">
+                <thead>
+                  <tr className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
+                    <th className="py-2 pr-3 font-medium">订单号</th>
+                    <th className="py-2 pr-3 font-medium">套餐快照</th>
+                    <th className="py-2 pr-3 font-medium">实付 / 退款</th>
+                    <th className="py-2 pr-3 font-medium">状态</th>
+                    <th className="py-2 font-medium">下单时间</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-[var(--color-border)]">
+                  {orders.map((o) => (
+                    <tr key={o.orderNo}>
+                      <td className="py-2.5 pr-3 font-mono text-xs">{o.orderNo}</td>
+                      <td className="py-2.5 pr-3">
+                        <span className="font-medium text-[var(--color-text)]">{o.planCode}</span>
+                        <span className="text-xs text-[var(--color-text-muted)]">
+                          {' '}· {o.planType === 'trial' ? '试用' : '付费'} v{o.planVersion} · {o.durationDays} 天 / {o.includedReplies} 次
+                        </span>
+                      </td>
+                      <td className="py-2.5 pr-3 tabular-nums">
+                        {o.chargedPoints} 积分
+                        {o.refundedPoints > 0 && <span className="text-xs text-[var(--color-danger)]">（已退 {o.refundedPoints}）</span>}
+                      </td>
+                      <td className="py-2.5 pr-3">
+                        <div>{ORDER_STATUS_LABELS[o.status] ?? o.status}</div>
+                        {o.adjustmentReason && (
+                          <div className="text-xs text-[var(--color-text-muted)]">{o.adjustmentReason}</div>
+                        )}
+                      </td>
+                      <td className="py-2.5 text-xs text-[var(--color-text-muted)] whitespace-nowrap">{formatDateTime(o.createdAt)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            <SimplePagination
+              page={ordersPage}
+              pageSize={ORDERS_PAGE_SIZE}
+              total={ordersTotal}
+              onPageChange={setOrdersPage}
+              testIdPrefix="merchant-cs-orders"
+            />
+          </>
         )}
       </section>
 
@@ -388,39 +691,48 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
           {ledger.length === 0 ? (
             <EmptyState icon={CheckCircle2} title="暂无额度流水" compact />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[38rem] text-xs sm:text-sm">
-                <thead>
-                  <tr className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
-                    <th className="py-2 pr-3 font-medium">时间</th>
-                    <th className="py-2 pr-3 font-medium">类型</th>
-                    <th className="py-2 pr-3 font-medium">变动</th>
-                    <th className="py-2 pr-3 font-medium">剩余</th>
-                    <th className="py-2 font-medium">关联会话</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[var(--color-border)]">
-                  {ledger.map((row) => (
-                    <tr key={row.id}>
-                      <td className="py-2 pr-3 text-xs text-[var(--color-text-muted)] whitespace-nowrap">{formatDateTime(row.createdAt)}</td>
-                      <td className="py-2 pr-3">{LEDGER_KIND_LABELS[row.kind] ?? row.kind}</td>
-                      <td className={`py-2 pr-3 font-semibold tabular-nums ${row.delta < 0 ? 'text-[var(--color-danger)]' : 'text-[var(--color-success-text)]'}`}>
-                        {row.delta > 0 ? `+${row.delta}` : row.delta}
-                      </td>
-                      <td className="py-2 pr-3 tabular-nums">{row.remainingAfter}</td>
-                      <td className="py-2 font-mono text-xs text-[var(--color-text-muted)]">{row.conversationRef ?? '—'}</td>
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[38rem] text-xs sm:text-sm">
+                  <thead>
+                    <tr className="text-left text-xs text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
+                      <th className="py-2 pr-3 font-medium">时间</th>
+                      <th className="py-2 pr-3 font-medium">类型</th>
+                      <th className="py-2 pr-3 font-medium">变动</th>
+                      <th className="py-2 pr-3 font-medium">剩余</th>
+                      <th className="py-2 font-medium">关联会话</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[var(--color-border)]">
+                    {ledger.map((row) => (
+                      <tr key={row.id}>
+                        <td className="py-2 pr-3 text-xs text-[var(--color-text-muted)] whitespace-nowrap">{formatDateTime(row.createdAt)}</td>
+                        <td className="py-2 pr-3">{LEDGER_KIND_LABELS[row.kind] ?? row.kind}</td>
+                        <td className={`py-2 pr-3 font-semibold tabular-nums ${row.delta < 0 ? 'text-[var(--color-danger)]' : 'text-[var(--color-success-text)]'}`}>
+                          {row.delta > 0 ? `+${row.delta}` : row.delta}
+                        </td>
+                        <td className="py-2 pr-3 tabular-nums">{row.remainingAfter}</td>
+                        <td className="py-2 font-mono text-xs text-[var(--color-text-muted)]">{row.conversationRef ?? '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <SimplePagination
+                page={ledgerPage}
+                pageSize={LEDGER_PAGE_SIZE}
+                total={ledgerTotal}
+                onPageChange={setLedgerPage}
+                testIdPrefix="merchant-cs-ledger"
+              />
+            </>
           )}
         </section>
       )}
 
-      {/* Checkout Confirm Dialog with strict Idempotency-Key & PRICE_CHANGED re-confirm */}
+      {/* Checkout Confirm Dialog with persistent unknown-outcome Idempotency-Key & PRICE_CHANGED re-confirm */}
       <Dialog
-        open={checkout !== null}
+        open={!readOnly && checkout !== null}
         onOpenChange={(open) => {
           if (!open && !submitting) {
             setCheckout(null)
@@ -438,6 +750,14 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
               : ''}
           </DialogDescription>
           <div className="mt-4 space-y-3 text-xs">
+            {checkout?.reusingUnknownOutcomeKey && !checkout.reconfirmReason && (
+              <div
+                className="rounded-lg border border-[color-mix(in_srgb,var(--color-warning)_40%,transparent)] bg-[var(--color-warning-bg)] p-2.5 text-[var(--color-warning-text)]"
+                data-testid="merchant-cs-unknown-outcome-notice"
+              >
+                检测到上次开通请求结果未知，本次重试将复用同一幂等键以防止重复扣费；你也可以先点击「刷新订单对账」核对是否已下单成功。
+              </div>
+            )}
             {checkout?.reconfirmReason && (
               <div className="rounded-lg border border-[color-mix(in_srgb,var(--color-warning)_40%,transparent)] bg-[var(--color-warning-bg)] p-2.5 text-[var(--color-warning-text)]">
                 {checkout.reconfirmReason}
@@ -475,11 +795,17 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
             <button
               type="button"
               className="btn-primary btn-sm"
-              disabled={submitting || (Boolean(checkout?.confirmOverrideTrial) && !overrideAccepted)}
+              disabled={readOnly || submitting || (Boolean(checkout?.confirmOverrideTrial) && !overrideAccepted)}
               data-testid="merchant-cs-checkout-confirm"
               onClick={() => void executeCheckout()}
             >
-              {submitting ? '提交中…' : checkout?.reconfirmReason ? '重新确认并提交' : '确认开通'}
+              {submitting
+                ? '提交中…'
+                : checkout?.reconfirmReason
+                  ? '重新确认并提交'
+                  : checkout?.reusingUnknownOutcomeKey
+                    ? '使用原幂等键重试'
+                    : '确认开通'}
             </button>
           </div>
         </DialogContent>

@@ -585,6 +585,36 @@ describe('M4 additive read-only contracts (B1 / B2 / B3)', () => {
           scheduledRunAt: now,
           completedAt: now,
         },
+        {
+          channel: 'pre_sales',
+          conversationId: anomalyConv.id,
+          merchantId: merchant.id,
+          triggerMessageId: 205,
+          buyerMessageEpoch: 5,
+          entitlementId: entitlement.id,
+          knowledgeVersionIdSnapshot: version.id,
+          configAuthEpochSnapshot: 1,
+          runtimeConfigVersionSnapshot: 1,
+          status: 'handoff',
+          lastOutcomeCode: 'buyer_daily_limit_exceeded',
+          scheduledRunAt: now,
+          completedAt: now,
+        },
+        {
+          channel: 'pre_sales',
+          conversationId: anomalyConv.id,
+          merchantId: merchant.id,
+          triggerMessageId: 206,
+          buyerMessageEpoch: 6,
+          entitlementId: entitlement.id,
+          knowledgeVersionIdSnapshot: version.id,
+          configAuthEpochSnapshot: 1,
+          runtimeConfigVersionSnapshot: 1,
+          status: 'superseded',
+          lastOutcomeCode: 'superseded_after_sales_rate_limited',
+          scheduledRunAt: now,
+          completedAt: now,
+        },
       ],
     })
 
@@ -609,17 +639,24 @@ describe('M4 additive read-only contracts (B1 / B2 / B3)', () => {
     })
 
     // Only anomalyBuyer appears; normalBuyer excluded; maskedEmail omitted by default.
+    // Daily limit hits and per-minute rate limit hits are reported strictly separately (P2-02).
     expect(res.body.topAnomalyBuyers).toHaveLength(1)
     expect(res.body.topAnomalyBuyers[0]).toEqual({
       buyerUserId: anomalyBuyer.user.id,
-      preSalesTasks: 4,
+      preSalesTasks: 6,
       afterSalesTasks: 0,
-      totalTasks: 4,
+      totalTasks: 6,
       suppressedCount: 1,
-      dailyLimitHits: 0,
+      dailyLimitHits: 1,
+      rateLimitHits: 1,
       guardRejections: 1,
-      anomalyScore: 5,
+      anomalyScore: 10,
     })
+    expect(res.body.anomalyRule.formula).toBe(
+      'suppressedCount * 2 + dailyLimitHits * 3 + rateLimitHits * 2 + guardRejections * 3',
+    )
+    expect(typeof res.body.anomalyRule.coverageNote).toBe('string')
+    expect(res.body.anomalyRule.coverageNote.length).toBeGreaterThan(0)
     expect('maskedEmail' in res.body.topAnomalyBuyers[0]).toBe(false)
 
     // When includeMaskedEmail=true is explicitly requested, maskedEmail is included.

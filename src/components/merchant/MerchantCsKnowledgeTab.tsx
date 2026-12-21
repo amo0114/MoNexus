@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   AlertTriangle,
   Bot,
@@ -112,10 +113,10 @@ function emptyFaqRow(idx: number): EditableFaqRow {
   }
 }
 
-function fingerprintKeyOf(config: MerchantCsConfigDetail | null): string {
+function fingerprintKeyOf(config: MerchantCsConfigDetail | null, previewProductId: number | null): string {
   if (!config) return ''
   const f = config.currentGateFingerprints
-  return `${config.draft.draftHash ?? ''}|${f.promptVersion}|${f.validatorVersion}|${f.previewSuiteVersion}`
+  return `${config.draft.draftHash ?? ''}|${f.promptVersion}|${f.validatorVersion}|${f.previewSuiteVersion}|product:${previewProductId ?? 'shop'}`
 }
 
 /**
@@ -155,24 +156,44 @@ export default function MerchantCsKnowledgeTab() {
   const [assisting, setAssisting] = useState(false)
   const [assistNotice, setAssistNotice] = useState(false)
 
-  // Preview + per-case confirmation gate (Astra run 16 red line)
+  // Preview + per-case confirmation gate (Astra run 16 red line + P1-04 product/race guards)
   const [previewProductId, setPreviewProductId] = useState<number | null>(null)
+  const [previewContextDirty, setPreviewContextDirty] = useState(false)
   const [runningPreview, setRunningPreview] = useState(false)
   const [ephemeralPreview, setEphemeralPreview] = useState<{
     previewPass: CsPreviewPassRecord
     ephemeralCases: CsEphemeralPreviewCaseView[]
     fingerprintKey: string
+    previewProductId: number | null
   } | null>(null)
   const [checkedCaseIds, setCheckedCaseIds] = useState<Set<CsPreviewCaseId>>(new Set())
   const [confirmingPreview, setConfirmingPreview] = useState(false)
 
-  // Publish & Rollback
-  const [legalAccepted, setLegalAccepted] = useState(false)
+  // Publish & Rollback (P1-05: consent strictly bound to draftHash + previewPassId + legalVersion)
+  const [acceptedConsentKey, setAcceptedConsentKey] = useState<string | null>(null)
   const [publishing, setPublishing] = useState(false)
   const [rollbackTarget, setRollbackTarget] = useState<CsKnowledgeVersionSummary | null>(null)
   const [rollingBack, setRollingBack] = useState(false)
 
+  const mountedRef = useRef(true)
   const reqSeqRef = useRef(0)
+  const previewGenRef = useRef(0)
+  const previewProductIdRef = useRef<number | null>(null)
+  previewProductIdRef.current = previewProductId
+  const ephemeralPreviewRef = useRef(ephemeralPreview)
+  ephemeralPreviewRef.current = ephemeralPreview
+
+  const invalidatePreviewCycle = useCallback((opts?: { contextDirty?: boolean }) => {
+    previewGenRef.current += 1
+    setRunningPreview(false)
+    setConfirmingPreview(false)
+    setCheckedCaseIds(new Set())
+    setEphemeralPreview(null)
+    setAcceptedConsentKey(null)
+    if (opts?.contextDirty !== undefined) {
+      setPreviewContextDirty(opts.contextDirty)
+    }
+  }, [])
 
   const hydrateFromConfig = useCallback((next: MerchantCsConfigDetail) => {
     setConfig(next)
@@ -198,38 +219,53 @@ export default function MerchantCsKnowledgeTab() {
         getMerchantCsConfig(),
         getMerchantProducts({ page: 1, pageSize: 100 }).catch(() => ({ items: [] as MerchantProduct[] })),
       ])
-      if (seq !== reqSeqRef.current) return
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       hydrateFromConfig(cfg)
       setProducts(prodRes.items ?? [])
-      const nextFp = fingerprintKeyOf(cfg)
+      previewGenRef.current += 1
+      setRunningPreview(false)
+      setConfirmingPreview(false)
+      setPreviewContextDirty(false)
+      const nextFp = fingerprintKeyOf(cfg, previewProductIdRef.current)
       setEphemeralPreview((prev) => (prev && prev.fingerprintKey === nextFp ? prev : null))
       setCheckedCaseIds(new Set())
+      setAcceptedConsentKey(null)
     } catch (err) {
-      if (seq !== reqSeqRef.current) return
+      if (!mountedRef.current || seq !== reqSeqRef.current) return
       setError(getApiErrorMessage(err, '付费客服配置加载失败'))
     } finally {
-      if (seq === reqSeqRef.current) setLoading(false)
+      if (mountedRef.current && seq === reqSeqRef.current) setLoading(false)
     }
   }, [hydrateFromConfig])
 
   useEffect(() => {
+    mountedRef.current = true
     void load()
-    return () => { reqSeqRef.current += 1 }
+    return () => {
+      mountedRef.current = false
+      reqSeqRef.current += 1
+      previewGenRef.current += 1
+    }
   }, [load])
 
   const markDraftEdited = useCallback(() => {
     setDraftDirty(true)
-    setCheckedCaseIds(new Set())
-    setEphemeralPreview(null)
-  }, [])
+    invalidatePreviewCycle({ contextDirty: false })
+  }, [invalidatePreviewCycle])
 
-  const currentFpKey = useMemo(() => fingerprintKeyOf(config), [config])
+  const currentFpKey = useMemo(
+    () => fingerprintKeyOf(config, previewProductId),
+    [config, previewProductId],
+  )
 
   const activePreviewPass = useMemo(() => {
     if (draftDirty || !config?.draft.draftHash) return null
     if (ephemeralPreview && ephemeralPreview.fingerprintKey === currentFpKey) {
       return ephemeralPreview.previewPass
     }
+    // P1-04: after explicitly switching preview product context, never silently fall back
+    // to a persisted preview pass from a different context.
+    if (previewContextDirty) return null
     const persisted = config.latestMatchingPreviewPass
     if (
       persisted
@@ -242,9 +278,14 @@ export default function MerchantCsKnowledgeTab() {
       return persisted
     }
     return null
-  }, [draftDirty, config, ephemeralPreview, currentFpKey])
+  }, [draftDirty, config, ephemeralPreview, currentFpKey, previewContextDirty])
 
   const confirmedPreviewPass = activePreviewPass?.confirmedAt ? activePreviewPass : null
+  const consentBindingKey = useMemo(() => {
+    if (draftDirty || !config?.draft.draftHash || !confirmedPreviewPass) return null
+    return `${config.draft.draftHash}|${confirmedPreviewPass.id}|${config.currentGateFingerprints.requiredLegalConsentVersion}`
+  }, [draftDirty, config, confirmedPreviewPass])
+  const legalAccepted = Boolean(consentBindingKey && acceptedConsentKey === consentBindingKey)
   const allThreeEphemeralPassed = Boolean(
     ephemeralPreview
     && ephemeralPreview.fingerprintKey === currentFpKey
@@ -308,8 +349,7 @@ export default function MerchantCsKnowledgeTab() {
           : [emptyFaqRow(0)],
       )
       setDraftDirty(true)
-      setCheckedCaseIds(new Set())
-      setEphemeralPreview(null)
+      invalidatePreviewCycle({ contextDirty: false })
       setAssistNotice(true)
       showToast('AI 草稿建议已填入表单，请逐项审核并保存草稿', 'info')
     } catch (err) {
@@ -331,8 +371,7 @@ export default function MerchantCsKnowledgeTab() {
     setSavingDraft(true)
     try {
       await saveMerchantCsDraft(payload)
-      setCheckedCaseIds(new Set())
-      setEphemeralPreview(null)
+      invalidatePreviewCycle({ contextDirty: false })
       showToast('草稿已保存，请运行 3 类预览测试并逐项确认后发布', 'success')
       await load()
     } catch (err) {
@@ -344,14 +383,22 @@ export default function MerchantCsKnowledgeTab() {
 
   async function handleRunPreview() {
     if (runningPreview || draftDirty || !config?.draft.draftHash) return
+    const runGen = ++previewGenRef.current
+    const targetProductId = previewProductId
+    const expectedFp = fingerprintKeyOf(config, targetProductId)
     setRunningPreview(true)
+    setConfirmingPreview(false)
     setCheckedCaseIds(new Set())
+    setAcceptedConsentKey(null)
     try {
-      const res = await runMerchantCsPreview({ previewProductId })
+      const res = await runMerchantCsPreview({ previewProductId: targetProductId })
+      if (!mountedRef.current || previewGenRef.current !== runGen) return
+      setPreviewContextDirty(false)
       setEphemeralPreview({
         previewPass: res.previewPass,
         ephemeralCases: res.ephemeralCases,
-        fingerprintKey: currentFpKey,
+        fingerprintKey: expectedFp,
+        previewProductId: targetProductId,
       })
       showToast(
         res.previewPass.allPassed
@@ -360,27 +407,45 @@ export default function MerchantCsKnowledgeTab() {
         res.previewPass.allPassed ? 'success' : 'error',
       )
     } catch (err) {
+      if (!mountedRef.current || previewGenRef.current !== runGen) return
       showToast(getApiErrorMessage(err, '运行预览测试失败'), 'error')
     } finally {
-      setRunningPreview(false)
+      if (mountedRef.current && previewGenRef.current === runGen) {
+        setRunningPreview(false)
+      }
     }
   }
 
   async function handleConfirmPreview() {
     if (!ephemeralPreview || !allThreeEphemeralPassed || !allThreeChecked || confirmingPreview) return
+    const confirmGen = previewGenRef.current
+    const targetPassId = ephemeralPreview.previewPass.id
+    const targetFp = ephemeralPreview.fingerprintKey
     setConfirmingPreview(true)
     try {
       const confirmed = await confirmMerchantCsPreview(
-        ephemeralPreview.previewPass.id,
+        targetPassId,
         [...REQUIRED_PREVIEW_CASES],
       )
-      setEphemeralPreview((prev) => (prev ? { ...prev, previewPass: confirmed } : null))
+      if (
+        !mountedRef.current
+        || previewGenRef.current !== confirmGen
+        || ephemeralPreviewRef.current?.previewPass.id !== targetPassId
+        || ephemeralPreviewRef.current?.fingerprintKey !== targetFp
+      ) {
+        return
+      }
+      setEphemeralPreview((prev) => (prev && prev.previewPass.id === targetPassId ? { ...prev, previewPass: confirmed } : prev))
       setConfig((prev) => (prev ? { ...prev, latestMatchingPreviewPass: confirmed } : prev))
+      setAcceptedConsentKey(null)
       showToast('已确认全部 3 类预览结果，现在可勾选条款并发布知识版本', 'success')
     } catch (err) {
+      if (!mountedRef.current || previewGenRef.current !== confirmGen) return
       showToast(getApiErrorMessage(err, '确认预览失败'), 'error')
     } finally {
-      setConfirmingPreview(false)
+      if (mountedRef.current && previewGenRef.current === confirmGen) {
+        setConfirmingPreview(false)
+      }
     }
   }
 
@@ -393,7 +458,7 @@ export default function MerchantCsKnowledgeTab() {
         expectedDraftHash: config.draft.draftHash,
         legalConsentVersion: config.currentGateFingerprints.requiredLegalConsentVersion,
       })
-      setLegalAccepted(false)
+      setAcceptedConsentKey(null)
       showToast('知识库新版本已发布生效', 'success')
       await load()
     } catch (err) {
@@ -892,8 +957,7 @@ export default function MerchantCsKnowledgeTab() {
               value={previewProductId ?? ''}
               onChange={(e) => {
                 setPreviewProductId(e.target.value ? Number(e.target.value) : null)
-                setCheckedCaseIds(new Set())
-                setEphemeralPreview(null)
+                invalidatePreviewCycle({ contextDirty: true })
               }}
             >
               <option value="">通用店铺上下文</option>
@@ -1015,11 +1079,21 @@ export default function MerchantCsKnowledgeTab() {
               checked={legalAccepted}
               disabled={!confirmedPreviewPass || draftDirty}
               data-testid="merchant-cs-legal-consent"
-              onChange={(e) => setLegalAccepted(e.target.checked)}
+              onChange={(e) => setAcceptedConsentKey(e.target.checked ? consentBindingKey : null)}
               className="mt-0.5"
             />
             <span>
-              我已确认知识库内容真实准确、不违反平台规则，并同意《付费客服 AI 服务条款》（版本：{config.currentGateFingerprints.requiredLegalConsentVersion}）。
+              我已确认知识库内容真实准确、不违反平台规则，并已阅读同意
+              <Link
+                to="/privacy"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[var(--color-primary)] underline mx-0.5"
+                data-testid="merchant-cs-privacy-link"
+              >
+                《隐私政策》
+              </Link>
+              （版本 v{config.currentGateFingerprints.requiredLegalConsentVersion}，含付费客服 AI 第三方处理边界条款）。
             </span>
           </label>
 

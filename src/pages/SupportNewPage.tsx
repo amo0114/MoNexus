@@ -46,16 +46,33 @@ export default function SupportNewPage() {
   } | null>(null)
   const intent = useRef(new IntentKey())
   const ctxReqRef = useRef(0)
+  const visitGenRef = useRef(0)
+  const mountedRef = useRef(true)
+  const activeOrderIdRef = useRef<number | undefined>(orderId)
+  const activeToMerchantRef = useRef(toMerchant)
+  activeOrderIdRef.current = orderId
+  activeToMerchantRef.current = toMerchant
 
-  // P0-15: synchronous wipe on account switch.
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      ctxReqRef.current += 1
+      visitGenRef.current += 1
+    }
+  }, [])
+
+  // P0-15 / P2-05: synchronous wipe & generation bump on account switch or target order change.
   useEffect(() => {
     ctxReqRef.current += 1
+    visitGenRef.current += 1
     intent.current.reset()
+    setSubmitting(false)
     setSubject('')
     setBody('')
     setFiles([])
     setOrderContext(null)
-  }, [currentSessionKey])
+  }, [currentSessionKey, toMerchant, orderId])
 
   // B1: probe order conversation context (existing ticket + shop after-sales AI availability + published serviceHoursText).
   useEffect(() => {
@@ -64,7 +81,7 @@ export default function SupportNewPage() {
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     getOpenConversationContext(orderId)
       .then((ctx) => {
-        if (reqId !== ctxReqRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
+        if (!mountedRef.current || reqId !== ctxReqRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
         if (ctx.ticketNo) {
           navigate(`/support/${ctx.ticketNo}`, { replace: true })
           return
@@ -72,7 +89,7 @@ export default function SupportNewPage() {
         setOrderContext({ sessionKey: reqSessionKey, orderId, ctx })
       })
       .catch(() => {
-        if (reqId !== ctxReqRef.current) return
+        if (!mountedRef.current || reqId !== ctxReqRef.current) return
         // Graceful fallback: missing/failed AI probe still allows human order conversation creation without disclosure.
         setOrderContext(null)
       })
@@ -94,19 +111,30 @@ export default function SupportNewPage() {
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     if (!valid || submitting) return
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const reqOrderId = orderId
+    const reqToMerchant = toMerchant
+    const reqVisitGen = visitGenRef.current
+    const ownsSubmit = () =>
+      mountedRef.current
+      && visitGenRef.current === reqVisitGen
+      && activeOrderIdRef.current === reqOrderId
+      && activeToMerchantRef.current === reqToMerchant
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+
     setSubmitting(true)
-    const input = { requesterRole: role, category, subject: subject.trim(), body: body.trim(), orderId }
+    const input = { requesterRole: role, category, subject: subject.trim(), body: body.trim(), orderId: reqOrderId }
     try {
       const key = intent.current.for({
-        toMerchant,
+        toMerchant: reqToMerchant,
         ...input,
         aiDisclosureVersion: submittedAiDisclosureVersion,
         files: files.map((f) => [f.name, f.size, f.lastModified]),
       })
-      const ticket = toMerchant && orderId
+      const ticket = reqToMerchant && reqOrderId
         ? await createConversation(
             {
-              orderId,
+              orderId: reqOrderId,
               category,
               body: input.body,
               ...(submittedAiDisclosureVersion !== undefined ? { aiDisclosureVersion: submittedAiDisclosureVersion } : {}),
@@ -115,10 +143,12 @@ export default function SupportNewPage() {
             key,
           )
         : await createTicket(input, files, key)
+      if (!ownsSubmit()) return
       intent.current.reset()
-      showToast(toMerchant ? '已发送给店铺，店铺会尽快回复' : '工单已提交，平台客服会尽快处理', 'success')
+      showToast(reqToMerchant ? '已发送给店铺，店铺会尽快回复' : '工单已提交，平台客服会尽快处理', 'success')
       navigate(`/support/${ticket.ticketNo}`, { replace: true })
     } catch (err) {
+      if (!ownsSubmit()) return
       const existing = existingConversation(err)
       if (existing) {
         navigate(`/support/${existing}`, { replace: true })
@@ -126,7 +156,7 @@ export default function SupportNewPage() {
       }
       showToast(getApiErrorMessage(err, '提交失败，请稍后重试'), 'error')
     } finally {
-      setSubmitting(false)
+      if (ownsSubmit()) setSubmitting(false)
     }
   }
 

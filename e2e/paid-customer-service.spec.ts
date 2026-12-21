@@ -3,23 +3,27 @@ import { expect, test } from '@playwright/test'
 import { API_BASE, SEED_ACCOUNTS, loginAs, loginAsApi, publishMerchantProduct } from './helpers'
 
 interface SavedState {
+  runId: string
   merchantId: number
   merchantUserId: number
   merchantPilot: boolean
+  merchantCsConfig: Record<string, unknown>
+  buyerAUserId: number
   buyerAEmail: string
   buyerAPassword: string
+  buyerBUserId: number
   buyerBEmail: string
   buyerBPassword: string
   systemConfigs: Array<{ key: string; exists: boolean; value: number | null }>
   aiConfig: Record<string, unknown> | null
 }
 
+/** Runs the disposable-DB-guarded helper, passing payloads strictly over stdin (never argv). */
 function runHelper<T>(action: string, payload?: unknown): T {
-  const args = ['--import', 'tsx', 'scripts/e2e-paid-cs-helper.ts', action]
-  if (payload !== undefined) args.push(JSON.stringify(payload))
-  const out = execFileSync('node', args, {
+  const out = execFileSync('node', ['--import', 'tsx', 'scripts/e2e-paid-cs-helper.ts', action], {
     cwd: 'server',
     encoding: 'utf8',
+    input: payload !== undefined ? JSON.stringify(payload) : '',
     env: {
       ...process.env,
       NODE_ENV: 'test',
@@ -34,13 +38,13 @@ function runHelper<T>(action: string, payload?: unknown): T {
  * Cross-end Paid Customer Service smoke (`add-paid-customer-service-v1` M4 / §§8.2–8.3):
  * - Merchant claims trial -> configures Tier 0–1 draft -> clicks real 「运行预览」
  *   (Playwright intercepts ONLY `POST /config/preview` -> real `runMerchantCsPreviewSuite` via tsx helper) ->
- *   checks all 3 cases & confirms -> publishes -> enables switches (all real HTTP).
- * - Buyer A opens PDP -> pre-sales drawer -> sees privacy v1.2 disclosure -> sends inquiry ->
- *   tsx helper runs real `runCsAiWorkerOnce` verifying exact target `taskId` + quota decrement ->
- *   Buyer A receives AI reply live via degraded polling -> Merchant claims & replies ->
- *   Buyer A receives human reply live.
- * - P0-15: Buyer A -> Buyer B account switch with a delayed Buyer A response arriving late ->
- *   ZERO cross-account leakage into Buyer B's UI or unread badge.
+ *   checks all 3 cases & confirms -> checks privacy v1.2 link & publishes -> enables switches (all real HTTP).
+ * - Ephemeral Buyer A opens PDP -> pre-sales drawer -> sees privacy v1.2 disclosure -> sends inquiry ->
+ *   tsx helper atomically claims & runs ONLY the target `taskId` ->
+ *   Buyer A receives AI reply live -> Merchant claims & replies -> Buyer A receives human reply live.
+ * - P0-15 (same live SPA runtime, ZERO full page reload): Buyer A has a poisoned delayed GET in flight ->
+ *   logs out via navbar hover card & logs in as ephemeral Buyer B inside the EXACT same React runtime ->
+ *   delayed response fulfills AFTER Buyer B is active -> ZERO cross-account leakage!
  */
 test('paid customer service cross-end happy path + P0-15 cross-account zero-leak', async ({ browser, request }) => {
   test.setTimeout(90_000)
@@ -49,20 +53,19 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
   const suffix = Date.now()
   const planCode = `e2e_cs_trial_${suffix}`
   const approvedAnswer = '支持自动发货，下单后即时交付，并兼容 Windows 与 macOS。'
+  let createdPlanId: number | null = null
 
   try {
     // 1. Admin enables pilot rollout, AI runtime config, and preview/upstream quotas via real Admin APIs.
     const admin = await loginAsApi(request, SEED_ACCOUNTS.admin)
     const adminHeaders = { Authorization: `Bearer ${admin.accessToken}` }
 
-    // Set pilot flag for seeded merchant.
     const pilotRes = await request.put(`${API_BASE}/api/admin/customer-service/merchants/${saved.merchantId}/pilot`, {
       headers: adminHeaders,
       data: { pilot: true },
     })
     expect(pilotRes.ok(), await pilotRes.text()).toBeTruthy()
 
-    // Ensure AI runtime config is enabled with trusted-window model `gpt-4o-mini` and valid dummy key.
     const aiGetRes = await request.get(`${API_BASE}/api/admin/ai/config`, { headers: adminHeaders })
     expect(aiGetRes.ok(), await aiGetRes.text()).toBeTruthy()
     const currentAi = await aiGetRes.json() as { version: number }
@@ -89,7 +92,6 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     })
     expect(aiPutRes.ok(), await aiPutRes.text()).toBeTruthy()
 
-    // Enable rollout switches (pilot scope).
     const rolloutRes = await request.put(`${API_BASE}/api/admin/customer-service/rollout`, {
       headers: adminHeaders,
       data: {
@@ -100,7 +102,6 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     })
     expect(rolloutRes.ok(), await rolloutRes.text()).toBeTruthy()
 
-    // Configure preview/upstream quotas and 0s debounce for fast deterministic E2E.
     const configUpdates: Array<[string, number]> = [
       ['csAiPreviewDailyQuotaMerchant', 20],
       ['csAiPreviewDailyQuotaPlatform', 200],
@@ -116,7 +117,6 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
       expect(cfgRes.ok(), `config ${key}: ${await cfgRes.text()}`).toBeTruthy()
     }
 
-    // Create & activate a fresh trial plan.
     const createPlanRes = await request.post(`${API_BASE}/api/admin/customer-service/plans`, {
       headers: adminHeaders,
       data: {
@@ -131,8 +131,9 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
       },
     })
     expect(createPlanRes.ok(), await createPlanRes.text()).toBeTruthy()
+    const createdPlan = await createPlanRes.json() as { id: number }
+    createdPlanId = createdPlan.id
 
-    // Publish a shop product for pre-sales entry.
     const merchantApi = await loginAsApi(request, SEED_ACCOUNTS.merchant)
     const prodRes = await request.post(`${API_BASE}/api/merchant/products`, {
       headers: { Authorization: `Bearer ${merchantApi.accessToken}` },
@@ -154,7 +155,6 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await loginAs(merchantPage, SEED_ACCOUNTS.merchant)
     await merchantPage.goto('/merchant/customer-service')
 
-    // Claim trial via real UI & real HTTP (unless merchant already has an active service from a prior run).
     const buyTrialBtn = merchantPage.getByTestId(`merchant-cs-buy-${planCode}`)
     await expect(buyTrialBtn).toBeVisible()
     if (await buyTrialBtn.isEnabled()) {
@@ -163,12 +163,12 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
       await expect(merchantPage.getByTestId('merchant-cs-checkout-dialog')).toBeHidden()
     }
     await expect(merchantPage.getByTestId('merchant-cs-health-card')).toContainText('当前剩余有效回复')
+    // Real Order DTO check: merchant orders table renders actual planCode & trial label.
+    await expect(merchantPage.getByTestId('merchant-cs-orders-section')).toContainText('试用')
 
-    // Switch to Knowledge & AI Config tab.
     await merchantPage.getByTestId('merchant-cs-tab-knowledge').click()
     await expect(merchantPage.getByTestId('merchant-cs-draft-section')).toBeVisible()
 
-    // Fill Tier 0-1 minimum-4 fields + FAQ.
     await merchantPage.locator('#cs-service-overview').fill('本店主营正版数字工具会员与软件订阅，下单后系统自动交付并附详细使用说明。')
     await merchantPage.locator('#cs-service-hours').fill('每日 09:00-22:00')
     await merchantPage.locator('#cs-policy-boundary').fill('本店所有商品以商品详情页标注为准，涉及退换货或交付异常请联系店铺人工客服核实处理。')
@@ -189,8 +189,6 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     expect(draftSaveRes.status(), await draftSaveRes.text()).toBe(200)
     await expect(merchantPage.getByTestId('merchant-cs-run-preview')).toBeEnabled()
 
-    // Astra run 16 P1-01: intercept ONLY POST /api/merchant/customer-service/config/preview ->
-    // invoke real runMerchantCsPreviewSuite() via tsx helper against DATABASE_URL and return real 201 payload.
     await merchantPage.route('**/api/merchant/customer-service/config/preview', async (route) => {
       if (route.request().method() !== 'POST') {
         await route.continue()
@@ -217,11 +215,12 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await merchantPage.getByTestId('merchant-cs-confirm-preview').click()
     await expect(merchantPage.getByTestId('merchant-cs-preview-confirmed')).toBeVisible()
 
+    // P1-05: verify privacy policy link & consent checkbox.
+    await expect(merchantPage.getByTestId('merchant-cs-privacy-link')).toHaveAttribute('href', '/privacy')
     await merchantPage.getByTestId('merchant-cs-legal-consent').check()
     await merchantPage.getByTestId('merchant-cs-publish').click()
     await expect(merchantPage.getByTestId('merchant-cs-versions-section')).toContainText('当前生效')
 
-    // Enable pre-sales entry + pre-sales AI switch.
     const preSalesSwitch = merchantPage.getByTestId('switch-pre-sales-enabled')
     const preSalesAiSwitch = merchantPage.getByTestId('switch-pre-sales-ai')
     if (!(await preSalesSwitch.isChecked())) await preSalesSwitch.check()
@@ -229,7 +228,7 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await merchantPage.getByTestId('merchant-cs-save-switches').click()
     await expect(merchantPage.getByTestId('merchant-cs-save-switches')).toBeEnabled()
 
-    // 3. Buyer A opens PDP -> opens right-side pre-sales drawer -> sees privacy v1.2 disclosure -> sends inquiry.
+    // 3. Buyer A opens PDP -> pre-sales drawer -> sees privacy v1.2 disclosure -> sends inquiry.
     const buyerContext = await browser.newContext()
     const buyerPage = await buyerContext.newPage()
     await loginAs(buyerPage, { email: saved.buyerAEmail, password: saved.buyerAPassword })
@@ -241,7 +240,6 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await expect(buyerPage.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
     await expect(buyerPage.getByTestId('cs-service-hours')).toContainText('每日 09:00-22:00')
 
-    // Capture conversationNo from real POST /api/pre-sales response.
     const createRespPromise = buyerPage.waitForResponse(
       (r) => r.url().endsWith('/api/pre-sales') && r.request().method() === 'POST' && r.status() === 201,
     )
@@ -251,7 +249,7 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     const createdConv = await createResp.json() as { conversationNo: string }
     expect(createdConv.conversationNo).toMatch(/^MNPS/)
 
-    // 4. Deterministic worker execution: assert exact target taskId published & quota decremented by 1.
+    // 4. Target-only deterministic worker execution: asserts exact target taskId published & quota - 1.
     const workerOut = runHelper<{
       taskId: number
       status: string
@@ -265,11 +263,10 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     expect(workerOut.messageId).not.toBeNull()
     expect(workerOut.remainingAfter).toBe((workerOut.remainingBefore ?? 0) - 1)
 
-    // Buyer A's drawer receives the AI reply live via degraded foreground polling (no page reload!).
     await expect(buyerPage.getByTestId('presales-message-list')).toContainText(approvedAnswer, { timeout: 20_000 })
     await expect(buyerPage.getByTestId('ai-sender-badge')).toBeVisible()
 
-    // 5. Merchant opens /merchant-support pre-sales channel -> sees citation -> claims -> replies as human.
+    // 5. Merchant claims & replies as human -> Buyer A receives live update.
     await merchantPage.goto(`/merchant-support?channel=pre_sales&preSales=${encodeURIComponent(createdConv.conversationNo)}`)
     const psSheet = merchantPage.getByTestId('merchant-pre-sales-sheet')
     await expect(psSheet).toBeVisible()
@@ -280,50 +277,92 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await psSheet.getByTestId('merchant-pre-sales-send').click()
     await expect(psSheet).toContainText('店主已接管，请放心下单。')
 
-    // Buyer A receives the merchant's human reply live in the open drawer.
     await expect(buyerPage.getByTestId('presales-message-list')).toContainText('店主已接管，请放心下单。', { timeout: 20_000 })
     await expect(buyerPage.getByTestId('presales-reception-badge')).toContainText('人工客服接待中')
 
-    // 6. P0-15: Buyer A -> Buyer B account switch with a delayed Buyer A response arriving AFTER Buyer B logs in.
+    // 6. P0-15 (P1-08): Buyer A -> Buyer B account switch INSIDE THE EXACT SAME LIVE SPA RUNTIME (no page.goto/reload!).
     const switchPage = await buyerContext.newPage()
-    await switchPage.goto('/support')
-    await expect(switchPage.getByTestId('support-page')).toBeVisible()
-
     let releaseDelayedA!: () => void
     const delayedAGate = new Promise<void>((resolve) => { releaseDelayedA = resolve })
-    let interceptedA = false
+    let resolveDelayedFulfilled!: () => void
+    const delayedFulfilled = new Promise<void>((resolve) => { resolveDelayedFulfilled = resolve })
+    let sentinelInjected = false
+    let interceptedOnce = false
+
     await switchPage.route(`**/api/pre-sales/${encodeURIComponent(createdConv.conversationNo)}**`, async (route) => {
-      if (!interceptedA && route.request().method() === 'GET') {
-        interceptedA = true
+      if (!interceptedOnce && route.request().method() === 'GET') {
+        interceptedOnce = true
         const real = await route.fetch()
+        expect(real.status()).toBe(200)
         const json = await real.json() as { messages?: Array<{ body: string }> }
-        if (Array.isArray(json.messages) && json.messages.length > 0) {
-          json.messages[0].body = 'BUYER-A-DELAYED-LEAK-SENTINEL'
-        }
+        expect(Array.isArray(json.messages) && json.messages.length > 0).toBe(true)
+        json.messages![0].body = 'BUYER-A-DELAYED-LEAK-SENTINEL'
+        sentinelInjected = true
         await delayedAGate
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(json) })
+        resolveDelayedFulfilled()
         return
       }
       await route.continue()
     })
 
-    // Trigger Buyer A's GET (now held in flight), then immediately log out & log in as Buyer B!
-    await switchPage.goto(`/pre-sales/${encodeURIComponent(createdConv.conversationNo)}`)
-    await expect.poll(() => interceptedA, { timeout: 10_000 }).toBe(true)
+    // Boot SPA once on Buyer A's pre-sales conversation; wait until the real GET is fetched, poisoned, and held in flight.
+    await switchPage.goto(`/pre-sales/${encodeURIComponent(createdConv.conversationNo)}`, { waitUntil: 'domcontentloaded' })
+    await expect.poll(() => sentinelInjected, { timeout: 10_000 }).toBe(true)
 
-    await loginAs(switchPage, { email: saved.buyerBEmail, password: saved.buyerBPassword })
-    await switchPage.goto('/support')
-    await expect(switchPage.getByTestId('support-page')).toBeVisible()
+    // Stamp the live SPA window so we mathematically prove zero page reload across logout -> login -> /support.
+    await switchPage.evaluate(() => {
+      ;(window as unknown as { __CS_P015_RUNTIME_ID?: string }).__CS_P015_RUNTIME_ID = 'spa-live-1'
+    })
 
-    // Release Buyer A's delayed response AFTER Buyer B is active -> ZERO leakage!
+    // In-app SPA logout via navbar hover card (NEVER calls page.goto or loginAs!).
+    const avatarTrigger = switchPage.getByTestId('navbar-avatar-trigger')
+    await expect(avatarTrigger).toBeVisible()
+    await avatarTrigger.hover()
+    const logoutBtn = switchPage.getByTestId('hover-card-logout')
+    await expect(logoutBtn).toBeVisible({ timeout: 5_000 })
+    await logoutBtn.click()
+    await expect(switchPage).toHaveURL(/\/login/, { timeout: 10_000 })
+
+    // In-app SPA login as Buyer B inside the EXACT same React runtime.
+    await switchPage.getByPlaceholder('邮箱地址').fill(saved.buyerBEmail)
+    await switchPage.getByPlaceholder('密码').fill(saved.buyerBPassword)
+    const loginRespPromise = switchPage.waitForResponse(
+      (r) => r.url().includes('/api/auth/login') && r.request().method() === 'POST',
+    )
+    await switchPage.getByRole('button', { name: '登录' }).click()
+    const loginResp = await loginRespPromise
+    expect(loginResp.status(), await loginResp.text()).toBe(200)
+    await expect(switchPage).toHaveURL(/\/$/, { timeout: 10_000 })
+
+    // In-app SPA navigation to /support via navbar button.
+    await switchPage.getByTestId('nav-support').click()
+    await expect(switchPage.getByTestId('support-page')).toBeVisible({ timeout: 10_000 })
+
+    // Prove the exact same JS/React runtime survived the entire Buyer A -> Buyer B transition.
+    expect(
+      await switchPage.evaluate(() => (window as unknown as { __CS_P015_RUNTIME_ID?: string }).__CS_P015_RUNTIME_ID),
+    ).toBe('spa-live-1')
+
+    // Release Buyer A's poisoned response AFTER Buyer B is live in the same SPA runtime and wait for fulfillment to settle!
+    const delayedResponseDelivered = switchPage.waitForResponse(
+      (r) => r.url().includes(`/api/pre-sales/${encodeURIComponent(createdConv.conversationNo)}`) && r.request().method() === 'GET',
+    )
     releaseDelayedA()
-    await switchPage.waitForTimeout(800)
+    await delayedFulfilled
+    await delayedResponseDelivered
+    await switchPage.waitForTimeout(400)
+
+    // Still the same SPA runtime, ZERO cross-account leakage into Buyer B's UI or conversation list.
+    expect(
+      await switchPage.evaluate(() => (window as unknown as { __CS_P015_RUNTIME_ID?: string }).__CS_P015_RUNTIME_ID),
+    ).toBe('spa-live-1')
     await expect(switchPage.locator('body')).not.toContainText('BUYER-A-DELAYED-LEAK-SENTINEL')
     await expect(switchPage.locator('body')).not.toContainText(createdConv.conversationNo)
 
     await buyerContext.close()
     await merchantContext.close()
   } finally {
-    runHelper('restore-state', saved)
+    runHelper('restore-state', { saved, createdPlanId })
   }
 })

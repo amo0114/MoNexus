@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import PreSalesChatPanel from './PreSalesChatPanel'
+import { getInvalidationScheduler } from '../../realtime/runtime'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import type { PreSalesBuyerDetail } from '../../types/support'
@@ -38,7 +39,7 @@ const baseConv: PreSalesBuyerDetail = {
   receptionStatus: 'ai_replied',
   serviceHoursText: '每日 09:00-21:00',
   unreadCount: 0,
-  lastActivityAt: '2026-12-21T08:00:00Z',
+  lastActivityAt: '2026-12-21T08:00:05Z',
   createdAt: '2026-12-21T08:00:00Z',
   aiEnabled: true,
   aiDisclosureVersion: '1.2',
@@ -105,9 +106,12 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     preSalesApi.switchPreSalesContextProduct.mockResolvedValue({
       ...baseConv,
       sourceProduct: { id: 200, name: '商品 B', imageUrl: null, price: 88 },
+      lastActivityAt: '2026-12-21T08:00:30Z',
     })
     preSalesApi.sendBuyerPreSalesMessage.mockResolvedValue({
       ...baseConv,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+      buyerMessageEpoch: 2,
       messages: [
         ...baseConv.messages,
         {
@@ -137,12 +141,9 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     )
 
     expect(await screen.findByText('支持 macOS 与 Windows。')).toBeInTheDocument()
-    // Pure text only: zero file inputs!
     expect(container.querySelector('input[type="file"]')).toBeNull()
-    // Disclosure v1.2 & anti-paste reminder visible.
     expect(screen.getByTestId('cs-ai-disclosure-banner')).toHaveTextContent('AI')
     expect(screen.getByTestId('cs-service-hours')).toHaveTextContent('每日 09:00-21:00')
-    // Product switch card shown WITHOUT auto-switching!
     expect(preSalesApi.switchPreSalesContextProduct).not.toHaveBeenCalled()
     expect(screen.getByTestId('presales-switch-product-card')).toHaveTextContent('商品 B')
 
@@ -181,9 +182,7 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     )
 
     expect(await screen.findByText('支持 macOS 与 Windows。')).toBeInTheDocument()
-    // Historical AI message badge remains visible even after AI is turned off.
     expect(screen.getByTestId('ai-sender-badge')).toHaveTextContent('AI')
-    // Sending message MUST NOT inject aiDisclosureVersion!
     fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '请问人工在吗' } })
     fireEvent.click(screen.getByTestId('presales-composer-send'))
     await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledWith(
@@ -192,6 +191,127 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       expect.any(String),
     ))
     expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).not.toHaveProperty('aiDisclosureVersion')
+  })
+
+  it('P1-06: delayed POST /messages response NEVER wipes newer merchant reply or receptionStatus synced via cs.sync', async () => {
+    let resolveDelayedSend!: (val: PreSalesBuyerDetail) => void
+    const newerMerchantMsg = {
+      id: 4,
+      kind: 'message' as const,
+      author: 'merchant' as const,
+      senderType: 'human' as const,
+      authorDisplayName: '极光小店 · 人工客服',
+      body: 'MERCHANT-SYNCED-NEWER-REPLY',
+      eventCode: null,
+      contextProductIdSnapshot: 100,
+      contextProduct: null,
+      aiDisclosureVersion: null,
+      knowledgeVersionId: null,
+      createdAt: '2026-12-21T08:01:10Z',
+    }
+    const buyerSentMsg = {
+      id: 3,
+      kind: 'message' as const,
+      author: 'buyer' as const,
+      senderType: 'human' as const,
+      authorDisplayName: '买家A',
+      body: 'BUYER-DELAYED-POST-MSG',
+      eventCode: null,
+      contextProductIdSnapshot: 100,
+      contextProduct: null,
+      aiDisclosureVersion: '1.2',
+      knowledgeVersionId: null,
+      createdAt: '2026-12-21T08:01:02Z',
+    }
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce({
+        ...baseConv,
+        receptionStatus: 'human_active',
+        lastActivityAt: '2026-12-21T08:01:10Z',
+        buyerMessageEpoch: 2,
+        messages: [newerMerchantMsg],
+      })
+      .mockResolvedValue({
+        ...baseConv,
+        receptionStatus: 'human_active',
+        lastActivityAt: '2026-12-21T08:01:10Z',
+        buyerMessageEpoch: 2,
+        messages: [],
+      })
+
+    preSalesApi.sendBuyerPreSalesMessage.mockImplementation(
+      () => new Promise<PreSalesBuyerDetail>((resolve) => { resolveDelayedSend = resolve }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('支持 macOS 与 Windows。')).toBeInTheDocument()
+
+    // Buyer sends message (POST held in flight).
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'BUYER-DELAYED-POST-MSG' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+
+    // While POST is still in flight, cs.sync triggers incremental GET delivering merchant's newer reply #4 & human_active!
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByText('MERCHANT-SYNCED-NEWER-REPLY')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-reception-badge')).toHaveTextContent('人工客服接待中')
+
+    // Now the older POST snapshot resolves (only contains messages 1, 2, 3 and older receptionStatus 'ai_replied').
+    await act(async () => {
+      resolveDelayedSend({
+        ...baseConv,
+        receptionStatus: 'ai_replied',
+        lastActivityAt: '2026-12-21T08:01:02Z',
+        buyerMessageEpoch: 2,
+        messages: [...baseConv.messages, buyerSentMsg],
+      })
+    })
+
+    // BOTH messages #3 and #4 MUST be present AND newer receptionStatus '人工客服接待中' MUST NOT revert!
+    expect(screen.getByText('BUYER-DELAYED-POST-MSG')).toBeInTheDocument()
+    expect(screen.getByText('MERCHANT-SYNCED-NEWER-REPLY')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-reception-badge')).toHaveTextContent('人工客服接待中')
+  })
+
+  it('P2-01: does NOT mark messages read before scroll container is scrolled to bottom on long threads', async () => {
+    // Mock tall un-scrolled message container geometry before render.
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 1000 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 300 })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      const listEl = await screen.findByTestId('presales-message-list')
+      // scrollTop defaults to 0 -> 1000 - 0 - 300 = 700 > 48 -> MUST NOT advance /read yet!
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+      // User scrolls to bottom -> 1000 - 700 - 300 = 0 <= 48 -> advances /read to maxMessageId=2!
+      Object.defineProperty(listEl, 'scrollTop', { configurable: true, writable: true, value: 700 })
+      fireEvent.scroll(listEl)
+      await waitFor(() =>
+        expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 2),
+      )
+    } finally {
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
   })
 
   it('P0-15: synchronously wipes messages/draft and ignores delayed Buyer A response after switching to Buyer B', async () => {
@@ -231,11 +351,9 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       </MemoryRouter>,
     )
 
-    // Switch account synchronously from Buyer A -> Buyer B while Buyer A's GET is still in flight.
     act(() => {
       setUserSession(2, 'buyer-b@test.local')
     })
-    // Global unread summary MUST be cleared synchronously on account switch!
     expect(useAppStore.getState().supportUnreadSummary).toEqual({
       preSalesUnread: 0,
       afterSalesUnread: 0,
@@ -250,7 +368,6 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     )
     expect(await screen.findByText('BUYER-B-ONLY-MSG')).toBeInTheDocument()
 
-    // Now Buyer A's delayed response arrives -> MUST NOT leak into Buyer B's UI!
     await act(async () => {
       resolveBuyerA({
         ...baseConv,

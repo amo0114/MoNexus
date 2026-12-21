@@ -37,6 +37,69 @@ import type { PreSalesBuyerDetail, PreSalesProductBrief } from '../../types/supp
 
 const PRE_SALES_BODY_MAX = 2000
 
+/**
+ * Monotonically merges an incoming conversation snapshot into local state (`P1-06`):
+ * - Always union-merges messages by id so a delayed POST/action response NEVER wipes
+ *   newer messages already synced via `cs.sync`.
+ * - Preserves newer header metadata (`receptionStatus`, `lastActivityAt`, `buyerMessageEpoch`)
+ *   when a delayed mutation response carries an older snapshot, while preserving terminal
+ *   `closed` transitions monotonically.
+ */
+function mergePreSalesDetail(
+  prev: PreSalesBuyerDetail | null,
+  incoming: PreSalesBuyerDetail,
+  opts: { incremental?: boolean } = {},
+): { merged: PreSalesBuyerDetail; hadNewerLocalState: boolean } {
+  if (!prev || prev.conversationNo !== incoming.conversationNo) {
+    return { merged: incoming, hadNewerLocalState: false }
+  }
+  const mergedMessages = mergeMessagesById(prev.messages, incoming.messages)
+  const prevMaxId = maxMessageIdOf(prev.messages)
+  const incomingMaxId = maxMessageIdOf(incoming.messages)
+  const prevActivityMs = Date.parse(prev.lastActivityAt) || 0
+  const incomingActivityMs = Date.parse(incoming.lastActivityAt) || 0
+  const incomingIsStale =
+    (!opts.incremental && incomingMaxId < prevMaxId)
+    || incoming.buyerMessageEpoch < prev.buyerMessageEpoch
+    || incomingActivityMs < prevActivityMs
+
+  if (incomingIsStale) {
+    const preserveClosed = incoming.status === 'closed' && prev.status !== 'closed'
+    return {
+      merged: {
+        ...prev,
+        ...(preserveClosed
+          ? {
+              status: incoming.status,
+              storedStatus: incoming.storedStatus,
+              closeReason: incoming.closeReason,
+              closedAt: incoming.closedAt,
+            }
+          : {}),
+        messages: mergedMessages,
+      },
+      hadNewerLocalState: true,
+    }
+  }
+
+  const keepPrevClosed = prev.status === 'closed' && incoming.status !== 'closed'
+  return {
+    merged: {
+      ...incoming,
+      ...(keepPrevClosed
+        ? {
+            status: prev.status,
+            storedStatus: prev.storedStatus,
+            closeReason: prev.closeReason,
+            closedAt: prev.closedAt,
+          }
+        : {}),
+      messages: mergedMessages,
+    },
+    hadNewerLocalState: false,
+  }
+}
+
 export interface PreSalesChatPanelProps {
   /** Existing conversation number, or null when starting a new conversation. */
   conversationNo: string | null
@@ -175,7 +238,9 @@ export default function PreSalesChatPanel({
     const maxId = maxMessageIdOf(nextDetail.messages)
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
     const el = scrollRef.current
-    const nearBottom = !el || el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+    // P2-01: NEVER advance /read before the scrollable message list DOM is mounted.
+    if (!el) return
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
     if (!nearBottom) return
     lastReadSentRef.current = maxId
     void markBuyerPreSalesRead(targetNo, maxId)
@@ -194,6 +259,25 @@ export default function PreSalesChatPanel({
       })
   }, [refreshSupportUnread])
 
+  const commitDetailSnapshot = useCallback((
+    targetNo: string,
+    reqSessionKey: string | null,
+    incoming: PreSalesBuyerDetail,
+    opts?: { incremental?: boolean },
+  ): boolean => {
+    let hadNewerLocalState = false
+    setDetailState((prevState) => {
+      const prevDetail =
+        prevState && prevState.conversationNo === targetNo && prevState.sessionKey === reqSessionKey
+          ? prevState.detail
+          : null
+      const { merged, hadNewerLocalState: stale } = mergePreSalesDetail(prevDetail, incoming, opts)
+      hadNewerLocalState = stale
+      return { conversationNo: targetNo, sessionKey: reqSessionKey, detail: merged }
+    })
+    return hadNewerLocalState
+  }, [])
+
   const loadDetail = useCallback(async (opts?: { background?: boolean; incremental?: boolean }) => {
     if (!conversationNo) return
     const targetNo = conversationNo
@@ -205,6 +289,7 @@ export default function PreSalesChatPanel({
     const afterMessageId = opts?.incremental && currentDetail && currentDetail.conversationNo === targetNo
       ? maxMessageIdOf(currentDetail.messages)
       : undefined
+    const isIncremental = Boolean(afterMessageId && afterMessageId > 0)
 
     const owns = () =>
       mountedRef.current
@@ -218,18 +303,10 @@ export default function PreSalesChatPanel({
     }
 
     try {
-      const fetched = await getBuyerPreSales(targetNo, afterMessageId && afterMessageId > 0 ? { afterMessageId } : undefined)
+      const fetched = await getBuyerPreSales(targetNo, isIncremental ? { afterMessageId } : undefined)
       if (!owns()) return
-      let mergedDetail = fetched
-      if (afterMessageId && afterMessageId > 0 && detailRef.current && detailRef.current.conversationNo === targetNo) {
-        mergedDetail = {
-          ...fetched,
-          messages: mergeMessagesById(detailRef.current.messages, fetched.messages),
-        }
-      }
-      setDetailState({ conversationNo: targetNo, sessionKey: reqSessionKey, detail: mergedDetail })
+      commitDetailSnapshot(targetNo, reqSessionKey, fetched, { incremental: isIncremental })
       setErrorState(null)
-      advanceReadCursorIfVisible(targetNo, mergedDetail, reqSessionKey, reqVisitGen)
     } catch (err) {
       if (!owns()) return
       const status = (err as { response?: { status?: number } })?.response?.status
@@ -246,7 +323,7 @@ export default function PreSalesChatPanel({
         })
       }
     }
-  }, [conversationNo, advanceReadCursorIfVisible, evictFatal])
+  }, [conversationNo, commitDetailSnapshot, evictFatal])
 
   useEffect(() => {
     if (!conversationNo) return
@@ -265,10 +342,25 @@ export default function PreSalesChatPanel({
     onPoll: triggerIncrementalSync,
   })
 
-  // Advance read cursor when user scrolls back down to bottom.
+  // P2-01: advance /read ONLY after message list DOM is mounted & user is actually near bottom.
   useEffect(() => {
-    if (!atBottom || !detail || !conversationNo) return
-    advanceReadCursorIfVisible(conversationNo, detail, currentSessionKey, visitGenRef.current)
+    if (!detail || !conversationNo) return
+    const checkAndAdvance = () => {
+      const el = scrollRef.current
+      if (!el) return
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+      setAtBottom(nearBottom)
+      if (nearBottom) {
+        advanceReadCursorIfVisible(conversationNo, detail, currentSessionKey, visitGenRef.current)
+      }
+    }
+    checkAndAdvance()
+    if (typeof document === 'undefined') return
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') checkAndAdvance()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
   }, [atBottom, detail, conversationNo, currentSessionKey, advanceReadCursorIfVisible])
 
   const effectiveAiEnabled = detail ? detail.aiEnabled : initialAiEnabled
@@ -357,8 +449,8 @@ export default function PreSalesChatPanel({
         if (!owns()) return
         sendIntent.current.reset()
         setDraft('')
-        setDetailState({ conversationNo: targetNo, sessionKey: reqSessionKey, detail: updated })
-        advanceReadCursorIfVisible(targetNo, updated, reqSessionKey, reqVisitGen)
+        const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated)
+        if (hadNewer) triggerIncrementalSync()
         void refreshSupportUnread()
       }
     } catch (err) {
@@ -393,7 +485,8 @@ export default function PreSalesChatPanel({
       const updated = await switchPreSalesContextProduct(targetNo, targetProductId, key)
       if (!owns()) return
       switchIntent.current.reset()
-      setDetailState({ conversationNo: targetNo, sessionKey: reqSessionKey, detail: updated })
+      const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated)
+      if (hadNewer) triggerIncrementalSync()
       showToast('已切换当前咨询商品', 'success')
     } catch (err) {
       if (!owns()) return
@@ -418,7 +511,8 @@ export default function PreSalesChatPanel({
     try {
       const updated = await handoffBuyerPreSales(targetNo)
       if (!owns()) return
-      setDetailState({ conversationNo: targetNo, sessionKey: reqSessionKey, detail: updated })
+      const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated)
+      if (hadNewer) triggerIncrementalSync()
       showToast(updated.handoffApplied === false ? '当前已由人工客服接待或排队中' : '已转人工客服，请稍候', 'info')
     } catch (err) {
       if (!owns()) return
@@ -444,7 +538,8 @@ export default function PreSalesChatPanel({
     try {
       const updated = await closeBuyerPreSales(targetNo)
       if (!owns()) return
-      setDetailState({ conversationNo: targetNo, sessionKey: reqSessionKey, detail: updated })
+      const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated)
+      if (hadNewer) triggerIncrementalSync()
       showToast('售前咨询已关闭', 'success')
     } catch (err) {
       if (!owns()) return

@@ -35946,11 +35946,75 @@
                     "topAnomalyBuyers": {
                       "type": "array",
                       "items": {
-                        "type": "object"
+                        "type": "object",
+                        "required": [
+                          "buyerUserId",
+                          "preSalesTasks",
+                          "afterSalesTasks",
+                          "totalTasks",
+                          "suppressedCount",
+                          "dailyLimitHits",
+                          "rateLimitHits",
+                          "guardRejections",
+                          "anomalyScore"
+                        ],
+                        "properties": {
+                          "buyerUserId": {
+                            "type": "integer"
+                          },
+                          "maskedEmail": {
+                            "type": "string",
+                            "nullable": true
+                          },
+                          "preSalesTasks": {
+                            "type": "integer"
+                          },
+                          "afterSalesTasks": {
+                            "type": "integer"
+                          },
+                          "totalTasks": {
+                            "type": "integer"
+                          },
+                          "suppressedCount": {
+                            "type": "integer"
+                          },
+                          "dailyLimitHits": {
+                            "type": "integer"
+                          },
+                          "rateLimitHits": {
+                            "type": "integer"
+                          },
+                          "guardRejections": {
+                            "type": "integer"
+                          },
+                          "anomalyScore": {
+                            "type": "integer"
+                          }
+                        }
                       }
                     },
                     "anomalyRule": {
-                      "type": "object"
+                      "type": "object",
+                      "required": [
+                        "formula",
+                        "requiresPositiveAnomalyScore",
+                        "maxItems",
+                        "coverageNote"
+                      ],
+                      "properties": {
+                        "formula": {
+                          "type": "string"
+                        },
+                        "requiresPositiveAnomalyScore": {
+                          "type": "boolean"
+                        },
+                        "maxItems": {
+                          "type": "integer"
+                        },
+                        "coverageNote": {
+                          "type": "string"
+                        }
+                      }
                     }
                   }
                 }
