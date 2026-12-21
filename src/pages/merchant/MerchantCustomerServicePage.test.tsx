@@ -352,6 +352,54 @@ describe('MerchantCustomerServicePage', () => {
     expect(csApi.purchaseMerchantCsPlan.mock.calls[3][0].confirmOverrideTrial).toBe(true)
   })
 
+  it('P1-R3-01: structured 403 preserves Idempotency-Key and 409 IDEMPOTENCY_KEY_REUSED locks into reconciliation without rotating key', async () => {
+    setMerchantUser('active', 1)
+    csApi.purchaseMerchantCsPlan
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockRejectedValueOnce({ response: { status: 403, data: { error: { code: 'FORBIDDEN', message: '商家暂不可操作' } } } })
+      .mockRejectedValueOnce({ response: { status: 409, data: { error: { code: 'IDEMPOTENCY_KEY_REUSED', message: '同一幂等键不能用于不同的购买参数' } } } })
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <MerchantCustomerServicePage />
+      </MemoryRouter>,
+    )
+
+    // Attempt 1 -> timeout (key1 stored).
+    fireEvent.click(await screen.findByTestId('merchant-cs-buy-paid_30d'))
+    fireEvent.click(await screen.findByTestId('merchant-cs-checkout-confirm'))
+    await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(1))
+    const key1 = csApi.purchaseMerchantCsPlan.mock.calls[0][1]
+
+    // Attempt 2 -> structured 403 FORBIDDEN (pre-Step-2 middleware rejection) -> MUST keep key1!
+    fireEvent.click(screen.getByTestId('merchant-cs-checkout-confirm'))
+    await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(2))
+    expect(csApi.purchaseMerchantCsPlan.mock.calls[1][1]).toBe(key1)
+
+    // Attempt 3 -> retry STILL uses exact key1, receives 409 IDEMPOTENCY_KEY_REUSED -> MUST NOT rotate key,
+    // MUST lock confirm button & require manual order reconciliation!
+    fireEvent.click(screen.getByTestId('merchant-cs-checkout-confirm'))
+    await waitFor(() => expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(3))
+    expect(csApi.purchaseMerchantCsPlan.mock.calls[2][1]).toBe(key1)
+    expect(await screen.findByTestId('merchant-cs-reconciliation-required-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('merchant-cs-checkout-confirm')).toBeDisabled()
+
+    // Even after closing dialog and full reload (authEpoch=0), reconciliation lock persists until operator reconciles!
+    unmount()
+    setMerchantUser('active', 0)
+    render(
+      <MemoryRouter>
+        <MerchantCustomerServicePage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('merchant-cs-pending-reconcile-banner')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('merchant-cs-buy-paid_30d'))
+    expect(await screen.findByTestId('merchant-cs-reconciliation-required-notice')).toBeInTheDocument()
+    expect(screen.getByTestId('merchant-cs-checkout-confirm')).toBeDisabled()
+    // Zero extra purchase POSTs could be emitted with a newly minted key.
+    expect(csApi.purchaseMerchantCsPlan).toHaveBeenCalledTimes(3)
+  })
+
   it('P1-03: live active -> suspended transition immediately closes an open checkout dialog and blocks submission', async () => {
     setMerchantUser('active')
     render(

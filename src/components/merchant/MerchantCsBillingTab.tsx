@@ -63,6 +63,7 @@ interface PendingCheckoutRecord {
   planVersion: number
   pricePoints: number
   confirmOverrideTrial: boolean
+  reconciliationRequired?: boolean
   createdAt: string
 }
 
@@ -74,6 +75,7 @@ interface PendingCheckout {
   idempotencyKey: string
   reconfirmReason: string | null
   reusingUnknownOutcomeKey: boolean
+  reconciliationRequired: boolean
 }
 
 function buildPendingStorageKey(
@@ -123,24 +125,6 @@ function writePendingCheckouts(storageKey: string | null, records: Record<string
   } catch {
     // Ignore storage quota/security errors; in-memory state still preserves the key.
   }
-}
-
-/**
- * P1-R2-02: Only deterministic business rejections returned by our purchase controller
- * (where server replay-first check has mathematically proven the Idempotency-Key was NEVER
- * committed) may release a pending unknown-outcome key. Pre-controller/transport failures
- * (network drop, timeout/408, 401 auth expiry, 429 global rate-limit, 5xx, or non-JSON
- * proxy HTML errors) MUST preserve the original Idempotency-Key.
- */
-function isDeterministicControllerRejection(err: unknown): boolean {
-  const resp = (err as {
-    response?: { status?: number; data?: { error?: { code?: unknown; message?: unknown } } }
-  })?.response
-  if (!resp || typeof resp.status !== 'number') return false
-  if (resp.status === 401 || resp.status === 408 || resp.status === 429) return false
-  if (resp.status < 400 || resp.status >= 500) return false
-  const apiErr = resp.data?.error
-  return Boolean(apiErr && typeof apiErr.message === 'string' && apiErr.message.length > 0)
 }
 
 export interface MerchantCsBillingTabProps {
@@ -324,11 +308,12 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
       idempotencyKey: existingPending ? existingPending.idempotencyKey : newIdempotencyKey(),
       reconfirmReason: null,
       reusingUnknownOutcomeKey: Boolean(existingPending),
+      reconciliationRequired: Boolean(existingPending?.reconciliationRequired),
     })
   }
 
   async function executeCheckout() {
-    if (!checkout || submitting) return
+    if (!checkout || submitting || checkout.reconciliationRequired) return
     if (readOnly || isMerchantReadOnly(useAuthStore.getState().user)) {
       setCheckout(null)
       setCheckoutError(null)
@@ -420,6 +405,7 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
               idempotencyKey: newIdempotencyKey(),
               reconfirmReason: `套餐条款或价格已更新（当前 ${updatedPlan.pricePoints} 积分 / ${updatedPlan.durationDays} 天 / ${updatedPlan.includedReplies} 次回复，版本 v${updatedPlan.version}），请核对后重新确认提交。`,
               reusingUnknownOutcomeKey: false,
+              reconciliationRequired: false,
             })
             setCheckoutError(null)
           } else {
@@ -430,9 +416,34 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
           if (!ownsCheckout()) return
           setCheckoutError(getApiErrorMessage(err, '套餐价格或条款已变更，请关闭弹窗刷新后重试'))
         }
-      } else if (!isDeterministicControllerRejection(err)) {
-        // Unknown outcome or pre-controller rejection (network/timeout/408/401/429/5xx):
-        // KEEP pending intent & exact Idempotency-Key across dialog close, reload, and rate-limit retries.
+      } else if (code === 'IDEMPOTENCY_KEY_REUSED') {
+        // P1-R3-01: IDEMPOTENCY_KEY_REUSED means a committed order for this key already exists with
+        // different parameters. NEVER auto-rotate to a new key; lock into manual reconciliation.
+        upsertPendingIntent({
+          intentKey: activeCheckout.intentKey,
+          idempotencyKey: activeCheckout.idempotencyKey,
+          kind: activeCheckout.kind,
+          planId: activeCheckout.plan.id,
+          planCode: activeCheckout.plan.code,
+          planLabel: activeCheckout.plan.label,
+          planVersion: activeCheckout.plan.version,
+          pricePoints: activeCheckout.plan.pricePoints,
+          confirmOverrideTrial: activeCheckout.confirmOverrideTrial,
+          reconciliationRequired: true,
+          createdAt: new Date().toISOString(),
+        })
+        if (!ownsCheckout()) return
+        setCheckout((prev) => (prev && prev.intentKey === activeCheckout.intentKey
+          ? { ...prev, reusingUnknownOutcomeKey: true, reconciliationRequired: true }
+          : prev))
+        setCheckoutError(
+          '原幂等键已关联历史提交（参数不一致），为防止重复扣费已禁止自动换键重购。请先点击「刷新订单对账」核对订单与权益记录。',
+        )
+      } else {
+        // P1-R3-01: NEVER release or rotate the Idempotency-Key on any error other than
+        // post-replay-proven PRICE_CHANGED/CHECKOUT_CHANGED (structured 403/401/429/400/5xx
+        // or network errors may occur before server Step-2 replay lookup and cannot prove
+        // the original attempt did not commit).
         if (!ownsCheckout()) return
         setCheckout((prev) => (prev && prev.intentKey === activeCheckout.intentKey
           ? { ...prev, reusingUnknownOutcomeKey: true }
@@ -440,18 +451,9 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
         setCheckoutError(
           getApiErrorMessage(
             err,
-            '请求结果未知或被限流拦截，系统已保留同一幂等键。可直接重试防止重复扣费，或点击「刷新订单对账」核对记录。',
+            '开通未确认或请求受阻，系统已保留原幂等键防止重复扣费。你可使用原幂等键重试，或先点击「刷新订单对账」核对记录。',
           ),
         )
-      } else {
-        // Deterministic 4xx business rejection from purchase controller (replay-first already ran -> no charge committed):
-        // release pending intent and rotate Idempotency-Key.
-        removePendingIntent(activeCheckout.intentKey)
-        if (!ownsCheckout()) return
-        setCheckout((prev) => (prev && prev.intentKey === activeCheckout.intentKey
-          ? { ...prev, idempotencyKey: newIdempotencyKey(), reusingUnknownOutcomeKey: false }
-          : prev))
-        setCheckoutError(getApiErrorMessage(err, '开通失败，请核对条件后重试'))
       }
     } finally {
       if (ownsCheckout()) setSubmitting(false)
@@ -492,7 +494,7 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
           data-testid="merchant-cs-pending-reconcile-banner"
         >
           <div className="space-y-0.5">
-            <p className="font-semibold">检测到上次套餐开通请求结果未知（已保留防重复扣费幂等键）</p>
+            <p className="font-semibold">检测到存在未完成或结果未知的套餐开通请求（已保留防重复扣费幂等键）</p>
             <p>
               涉及套餐：{pendingIntentList.map((p) => `${p.planLabel} (v${p.planVersion})`).join('、')}。
               重新点击同一套餐将自动复用原幂等键防止重复扣费；建议先刷新核对下方订单与权益。
@@ -774,12 +776,21 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
               : ''}
           </DialogDescription>
           <div className="mt-4 space-y-3 text-xs">
-            {checkout?.reusingUnknownOutcomeKey && !checkout.reconfirmReason && (
+            {checkout?.reconciliationRequired && (
+              <div
+                className="rounded-lg border border-[color-mix(in_srgb,var(--color-danger)_40%,transparent)] bg-[var(--color-danger-bg)] p-2.5 text-[var(--color-danger-text)]"
+                role="alert"
+                data-testid="merchant-cs-reconciliation-required-notice"
+              >
+                该幂等键在服务端已关联历史提交（参数不一致），系统已锁定禁止自动换键重购。请点击「刷新订单对账」核对下方购买与权益记录；确认未重复扣费后再手动清除待重试提示。
+              </div>
+            )}
+            {checkout?.reusingUnknownOutcomeKey && !checkout.reconfirmReason && !checkout.reconciliationRequired && (
               <div
                 className="rounded-lg border border-[color-mix(in_srgb,var(--color-warning)_40%,transparent)] bg-[var(--color-warning-bg)] p-2.5 text-[var(--color-warning-text)]"
                 data-testid="merchant-cs-unknown-outcome-notice"
               >
-                检测到上次开通请求结果未知，本次重试将复用同一幂等键以防止重复扣费；你也可以先点击「刷新订单对账」核对是否已下单成功。
+                检测到上次开通请求未确认，本次重试将复用同一幂等键以防止重复扣费；你也可以先点击「刷新订单对账」核对是否已下单成功。
               </div>
             )}
             {checkout?.reconfirmReason && (
@@ -816,20 +827,41 @@ export default function MerchantCsBillingTab({ readOnly }: MerchantCsBillingTabP
             >
               取消
             </button>
+            {checkout?.reconciliationRequired && (
+              <button
+                type="button"
+                className="btn-secondary btn-sm inline-flex items-center gap-1"
+                data-testid="merchant-cs-dialog-reconcile"
+                onClick={() => {
+                  setCheckout(null)
+                  setCheckoutError(null)
+                  void latestLoadRef.current()
+                }}
+              >
+                <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />刷新订单对账
+              </button>
+            )}
             <button
               type="button"
               className="btn-primary btn-sm"
-              disabled={readOnly || submitting || (Boolean(checkout?.confirmOverrideTrial) && !overrideAccepted)}
+              disabled={
+                readOnly
+                || submitting
+                || Boolean(checkout?.reconciliationRequired)
+                || (Boolean(checkout?.confirmOverrideTrial) && !overrideAccepted)
+              }
               data-testid="merchant-cs-checkout-confirm"
               onClick={() => void executeCheckout()}
             >
               {submitting
                 ? '提交中…'
-                : checkout?.reconfirmReason
-                  ? '重新确认并提交'
-                  : checkout?.reusingUnknownOutcomeKey
-                    ? '使用原幂等键重试'
-                    : '确认开通'}
+                : checkout?.reconciliationRequired
+                  ? '请先刷新订单对账'
+                  : checkout?.reconfirmReason
+                    ? '重新确认并提交'
+                    : checkout?.reusingUnknownOutcomeKey
+                      ? '使用原幂等键重试'
+                      : '确认开通'}
             </button>
           </div>
         </DialogContent>
