@@ -1,9 +1,23 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
-import { ArrowLeft, Headset } from 'lucide-react'
-import { confirmTicket, escalateTicket, getMyTicket, replyToTicket, withdrawTicket } from '../api/support'
+import { ArrowLeft, Headset, UserRoundCheck } from 'lucide-react'
+import {
+  confirmTicket,
+  escalateTicket,
+  getMyTicket,
+  handoffTicket,
+  markTicketRead,
+  replyToTicket,
+  withdrawTicket,
+} from '../api/support'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import {
+  maxMessageIdOf,
+  mergeMessagesById,
+  resolveSubmittedAiDisclosureVersion,
+  useCsDegradedPolling,
+} from '../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -12,9 +26,17 @@ import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import ConfirmDialog from '../components/ui/ConfirmDialog'
+import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
 import ReplyComposer from '../components/support/ReplyComposer'
 import TicketThread, { requesterThread } from '../components/support/TicketThread'
-import { STATUS_LABELS, STATUS_TONE, categoryLabel, formatTime } from '../components/support/supportLabels'
+import {
+  RECEPTION_STATUS_LABELS,
+  RECEPTION_STATUS_TONE,
+  STATUS_LABELS,
+  STATUS_TONE,
+  categoryLabel,
+  formatTime,
+} from '../components/support/supportLabels'
 import type { RequesterTicket } from '../types/support'
 
 function SupportTicketSkeleton() {
@@ -47,6 +69,7 @@ function SupportTicketSkeleton() {
 export default function SupportTicketPage() {
   const { ticketNo = '' } = useParams()
   const showToast = useAppStore((s) => s.showToast)
+  const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const [ticketState, setTicketState] = useState<{
     ticketNo: string
@@ -65,6 +88,8 @@ export default function SupportTicketPage() {
   const loadRequestRef = useRef(0)
   const currentTicketNoRef = useRef(ticketNo)
   const visitGenRef = useRef(0)
+  const lastReadSentRef = useRef(0)
+  const ticketRef = useRef<RequesterTicket | null>(null)
   const mountedRef = useRef(true)
   currentTicketNoRef.current = ticketNo
 
@@ -79,42 +104,83 @@ export default function SupportTicketPage() {
     ticketState && ticketState.ticketNo === ticketNo && ticketState.sessionKey === currentSessionKey
       ? ticketState.ticket
       : null
+  ticketRef.current = ticket
   const activeError =
     errorState && errorState.ticketNo === ticketNo && errorState.sessionKey === currentSessionKey
       ? errorState
       : null
 
-  const load = useCallback(async (opts?: { background?: boolean }) => {
+  const advanceReadCursor = useCallback((targetNo: string, nextTicket: RequesterTicket, reqSessionKey: string | null, reqVisitGen: number) => {
+    if (typeof markTicketRead !== 'function') return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    const maxId = maxMessageIdOf(nextTicket.messages)
+    if (maxId <= 0 || maxId <= lastReadSentRef.current) return
+    lastReadSentRef.current = maxId
+    void markTicketRead(targetNo, maxId)
+      .then(() => {
+        if (
+          mountedRef.current
+          && visitGenRef.current === reqVisitGen
+          && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+        ) {
+          void refreshSupportUnread()
+        }
+      })
+      .catch(() => {
+        if (lastReadSentRef.current === maxId) lastReadSentRef.current = Math.max(0, maxId - 1)
+      })
+  }, [refreshSupportUnread])
+
+  const load = useCallback(async (opts?: { background?: boolean; incremental?: boolean }) => {
     const reqId = ++loadRequestRef.current
     const reqTicketNo = ticketNo
+    const reqVisitGen = visitGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const background = opts?.background === true
+    const current = ticketRef.current
+    const afterMessageId = opts?.incremental && current && current.ticketNo === reqTicketNo
+      ? maxMessageIdOf(current.messages)
+      : undefined
     if (!background) {
       setErrorState((prev) => (prev?.ticketNo === reqTicketNo && prev.sessionKey === reqSessionKey ? null : prev))
     }
     try {
-      const next = await getMyTicket(reqTicketNo)
+      const fetched = await (
+        afterMessageId && afterMessageId > 0
+          ? getMyTicket(reqTicketNo, { afterMessageId })
+          : getMyTicket(reqTicketNo)
+      )
       if (
         !mountedRef.current
         || reqId !== loadRequestRef.current
+        || visitGenRef.current !== reqVisitGen
         || currentTicketNoRef.current !== reqTicketNo
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
       ) {
         return
       }
+      let next = fetched
+      if (afterMessageId && afterMessageId > 0 && ticketRef.current && ticketRef.current.ticketNo === reqTicketNo) {
+        next = {
+          ...fetched,
+          messages: mergeMessagesById(ticketRef.current.messages, fetched.messages),
+        }
+      }
       setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: next })
       setErrorState(null)
+      advanceReadCursor(reqTicketNo, next, reqSessionKey, reqVisitGen)
     } catch (err) {
       if (
         !mountedRef.current
         || reqId !== loadRequestRef.current
+        || visitGenRef.current !== reqVisitGen
         || currentTicketNoRef.current !== reqTicketNo
         || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
       ) {
         return
       }
       const status = (err as { response?: { status?: number } })?.response?.status
-      if (status === 403 || status === 404) {
+      if (status === 401 || status === 403 || status === 404) {
         // E5 / P1-R2-01: evict cached ticket immediately AND advance visitGenRef so any
         // in-flight reply/action started before revocation can never write stale data back.
         visitGenRef.current += 1
@@ -140,25 +206,37 @@ export default function SupportTicketPage() {
         })
       }
     }
-  }, [ticketNo])
+  }, [ticketNo, advanceReadCursor])
 
   const handleBuyerSync = useCallback(() => {
-    void load({ background: true })
+    void load({ background: true, incremental: true })
   }, [load])
   useNotificationInvalidation('cs.buyer', handleBuyerSync)
   useNotificationInvalidation('all.visible', handleBuyerSync)
+  useCsDegradedPolling({
+    enabled: Boolean(ticketNo && !activeError),
+    onPoll: handleBuyerSync,
+  })
 
   useEffect(() => {
     visitGenRef.current += 1
+    lastReadSentRef.current = 0
     intent.current.reset()
     setWithdrawOpen(false)
     setBusy(false)
+    setTicketState(null)
+    setErrorState(null)
     void load()
     return () => {
       visitGenRef.current += 1
       loadRequestRef.current += 1
     }
   }, [load, currentSessionKey])
+
+  const isMerchantChannel = ticket?.channel === 'merchant'
+  const submittedAiDisclosureVersion = isMerchantChannel
+    ? resolveSubmittedAiDisclosureVersion(ticket?.aiEnabled, ticket?.aiDisclosureVersion)
+    : undefined
 
   async function reply(body: string, files: File[]) {
     const reqTicketNo = ticketNo
@@ -170,11 +248,20 @@ export default function SupportTicketPage() {
       && currentTicketNoRef.current === reqTicketNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     try {
-      const key = intent.current.for({ visitGen: reqVisitGen, ticketNo: reqTicketNo, body, files: files.map((f) => [f.name, f.size, f.lastModified]) })
-      const updated = await replyToTicket(reqTicketNo, body, files, key)
+      const key = intent.current.for({
+        visitGen: reqVisitGen,
+        ticketNo: reqTicketNo,
+        body,
+        aiDisclosureVersion: submittedAiDisclosureVersion,
+        files: files.map((f) => [f.name, f.size, f.lastModified]),
+      })
+      const updated = submittedAiDisclosureVersion !== undefined
+        ? await replyToTicket(reqTicketNo, body, files, key, { aiDisclosureVersion: submittedAiDisclosureVersion })
+        : await replyToTicket(reqTicketNo, body, files, key)
       if (!ownsTicket()) return false
       setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
       intent.current.reset()
+      advanceReadCursor(reqTicketNo, updated, reqSessionKey, reqVisitGen)
       return true
     } catch (err) {
       if (ownsTicket()) {
@@ -182,7 +269,7 @@ export default function SupportTicketPage() {
         const code = getApiErrorCode(err)
         // P2-R3-01: EMAIL_VERIFICATION_REQUIRED is a write-only business guard; GET remains readable,
         // so keep ticket details & composer draft intact and show guidance instead of evicting.
-        if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404) {
+        if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
           visitGenRef.current += 1
           loadRequestRef.current += 1
           intent.current.reset()
@@ -203,7 +290,7 @@ export default function SupportTicketPage() {
     }
   }
 
-  async function act(run: () => Promise<RequesterTicket>, failure: string) {
+  async function act(run: () => Promise<RequesterTicket>, failure: string, successMessage?: string) {
     const reqTicketNo = ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
@@ -217,12 +304,13 @@ export default function SupportTicketPage() {
       const updated = await run()
       if (ownsTicket()) {
         setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
+        if (successMessage) showToast(successMessage, 'info')
       }
     } catch (err) {
       if (ownsTicket()) {
         const status = (err as { response?: { status?: number } })?.response?.status
         const code = getApiErrorCode(err)
-        if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404) {
+        if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
           visitGenRef.current += 1
           loadRequestRef.current += 1
           intent.current.reset()
@@ -268,17 +356,39 @@ export default function SupportTicketPage() {
   if (!ticket) return <SupportTicketSkeleton />
 
   const closed = ticket.status === 'closed'
+  const canRequestHuman = Boolean(
+    isMerchantChannel
+    && ticket.status === 'open'
+    && !ticket.escalatedAt
+    && ticket.aiEnabled
+    && ticket.receptionStatus !== 'waiting_human'
+    && ticket.receptionStatus !== 'human_active',
+  )
+  const triggerHandoff = () => {
+    void act(() => handoffTicket(ticketNo), '转人工失败，请稍后重试', '已转人工客服接待，请稍候')
+  }
+
   return (
     <div className="fade-in max-w-3xl mx-auto flex flex-col gap-4" data-testid="support-ticket-page">
       <Link to="/support" className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)]">
         <ArrowLeft className="w-4 h-4" aria-hidden="true" />我的工单
       </Link>
-      <section className="card p-4 sm:p-5 flex flex-col gap-2">
+      <section className="card p-4 sm:p-5 flex flex-col gap-2.5">
         <div className="flex items-start justify-between gap-3">
           <h1 className="font-heading text-lg font-bold text-[var(--color-text)] break-words">{ticket.subject}</h1>
-          <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`} data-testid="support-status">
-            {STATUS_LABELS[ticket.status]}
-          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {isMerchantChannel && ticket.receptionStatus && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${RECEPTION_STATUS_TONE[ticket.receptionStatus]}`}
+                data-testid="support-reception-status"
+              >
+                {RECEPTION_STATUS_LABELS[ticket.receptionStatus]}
+              </span>
+            )}
+            <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`} data-testid="support-status">
+              {STATUS_LABELS[ticket.status]}
+            </span>
+          </div>
         </div>
         <div className="text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3 gap-y-1">
           <span>{ticket.ticketNo}</span>
@@ -287,8 +397,34 @@ export default function SupportTicketPage() {
           {ticket.order && <span>关联订单 {ticket.order.orderNo ?? `#${ticket.order.id}`}</span>}
           <span>提交于 {formatTime(ticket.createdAt)}</span>
         </div>
+
+        {/* Independent "转人工客服" button (separate from platform escalation & contact-platform) */}
+        {canRequestHuman && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 text-xs">
+            <span className="text-[var(--color-text-muted)]">需要店铺人工客服直接沟通？点击即可转人工（不影响工单状态与平台介入计时）。</span>
+            <button
+              type="button"
+              className="btn-secondary btn-sm inline-flex items-center gap-1"
+              disabled={busy}
+              onClick={triggerHandoff}
+              data-testid="support-handoff"
+            >
+              <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
+              转人工客服
+            </button>
+          </div>
+        )}
+
+        {isMerchantChannel && (
+          <AiDisclosureBanner
+            aiEnabled={ticket.aiEnabled}
+            aiDisclosureVersion={ticket.aiDisclosureVersion}
+            serviceHoursText={ticket.serviceHoursText}
+          />
+        )}
+
         {ticket.status === 'resolved' && (
-          <div className="mt-2 rounded-xl bg-[var(--color-success-bg)] px-3 py-2.5 text-sm text-[var(--color-success-text)] flex flex-wrap items-center justify-between gap-2">
+          <div className="mt-1 rounded-xl bg-[var(--color-success-bg)] px-3 py-2.5 text-sm text-[var(--color-success-text)] flex flex-wrap items-center justify-between gap-2">
             <span>{ticket.channel === 'merchant' && !ticket.escalatedAt ? '店铺' : '平台'}已标记为已解决{ticket.autoCloseAt ? `，${formatTime(ticket.autoCloseAt)} 后无回复将自动关闭` : ''}。仍有问题可继续回复。</span>
             <button type="button" className="btn-primary btn-sm" disabled={busy} onClick={() => act(() => confirmTicket(ticketNo), '操作失败')}>
               问题已解决
@@ -300,7 +436,14 @@ export default function SupportTicketPage() {
         )}
       </section>
       <section className="card p-4 sm:p-5">
-        <TicketThread items={requesterThread(ticket.messages, ticket.merchantName)} scope="requester" ticketNo={ticket.ticketNo} />
+        <TicketThread
+          items={requesterThread(ticket.messages, ticket.merchantName)}
+          scope="requester"
+          ticketNo={ticket.ticketNo}
+          showAiHandoff={canRequestHuman}
+          handoffBusy={busy}
+          onRequestHuman={triggerHandoff}
+        />
       </section>
       {closed ? (
         <p className="text-center text-sm text-[var(--color-text-muted)]">
@@ -308,7 +451,8 @@ export default function SupportTicketPage() {
         </p>
       ) : (
         <section className="card p-4 sm:p-5 flex flex-col gap-3">
-          <ReplyComposer onSubmit={reply} submitLabel="发送回复" />
+          {/* Keyed by session + ticketNo so account switch (P0-15) synchronously clears draft & attachments. */}
+          <ReplyComposer key={`${currentSessionKey ?? 'guest'}:${ticket.ticketNo}`} onSubmit={reply} submitLabel="发送回复" />
           <div className="flex justify-end">
             <button type="button" className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-danger)] cursor-pointer" disabled={busy} onClick={() => setWithdrawOpen(true)}>
               撤回工单

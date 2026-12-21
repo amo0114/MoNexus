@@ -12,6 +12,7 @@ import {
   Package,
   Settings,
   ShoppingBag,
+  Sparkles,
   Store,
 } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
@@ -33,6 +34,7 @@ export type MerchantTabKey =
   | 'categoryApplications'
   | 'support'
   | 'conversations'
+  | 'customerService'
 
 export interface MerchantTab {
   key: MerchantTabKey
@@ -50,6 +52,7 @@ export const MERCHANT_TABS: MerchantTab[] = [
   { key: 'operations', label: '经营数据', Icon: BarChart3, path: '/merchant/dashboard' },
   { key: 'promotions', label: '推广中心', Icon: Megaphone, path: '/merchant/promotions' },
   { key: 'conversations', label: '订单会话', Icon: MessagesSquare, path: '/merchant-support' },
+  { key: 'customerService', label: '付费客服', Icon: Sparkles, path: '/merchant/customer-service' },
   { key: 'reviews', label: '评价管理', Icon: MessageSquareText, path: '/merchant/reviews' },
   { key: 'support', label: '联系平台', Icon: Headset, path: '/support/new?as=merchant' },
   { key: 'settlements', label: '结算管理', Icon: DollarSign },
@@ -77,7 +80,7 @@ export const MERCHANT_NAV_GROUPS: PanelNavGroup<MerchantTabKey>[] = [
   {
     id: 'customer_service',
     title: '客户与评价',
-    items: navItems(['conversations', 'reviews', 'support']),
+    items: navItems(['conversations', 'customerService', 'reviews', 'support']),
   },
   {
     id: 'finance_settings',
@@ -89,7 +92,7 @@ export const MERCHANT_NAV_GROUPS: PanelNavGroup<MerchantTabKey>[] = [
 /** Router state key used to open a /merchant panel from another merchant route. */
 export const MERCHANT_TAB_STATE = 'merchantTab'
 
-const HISTORICAL_TABS = new Set<MerchantTabKey>(['orders', 'reviews', 'settlements', 'profile', 'conversations', 'support'])
+const HISTORICAL_TABS = new Set<MerchantTabKey>(['orders', 'reviews', 'settlements', 'profile', 'conversations', 'customerService', 'support'])
 
 export function isHistoricalMerchantTab(tab: MerchantTabKey) {
   return HISTORICAL_TABS.has(tab)

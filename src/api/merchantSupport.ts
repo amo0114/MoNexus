@@ -1,5 +1,14 @@
 import api from './client'
-import type { AssignableMember, MemberTicket, MemberTicketSummary, MerchantMemberSelf, Page, StaffOverview } from '../types/support'
+import type {
+  AssignableMember,
+  MemberTicket,
+  MemberTicketSummary,
+  MerchantMemberSelf,
+  MerchantStaffCsSummary,
+  MerchantUnreadSummary,
+  Page,
+  StaffOverview,
+} from '../types/support'
 
 const base = '/merchant-support'
 const ticketUrl = (ticketNo: string, action = '') => `${base}/tickets/${encodeURIComponent(ticketNo)}${action ? `/${action}` : ''}`
@@ -11,13 +20,25 @@ export async function getMemberSelf() {
   return data
 }
 
+export async function getMerchantUnreadSummary(): Promise<MerchantUnreadSummary> {
+  const { data } = await api.get<MerchantUnreadSummary>(`${base}/unread-summary`)
+  return data
+}
+
+export async function getMerchantCsSummary(): Promise<MerchantStaffCsSummary> {
+  const { data } = await api.get<MerchantStaffCsSummary>(`${base}/customer-service/summary`)
+  return data
+}
+
 export async function listMemberTickets(params: { view: MemberView; page?: number; pageSize?: number }) {
   const { data } = await api.get<Page<MemberTicketSummary>>(`${base}/tickets`, { params })
   return data
 }
 
-export async function getMemberTicket(ticketNo: string) {
-  const { data } = await api.get<MemberTicket>(ticketUrl(ticketNo))
+export async function getMemberTicket(ticketNo: string, options?: { afterMessageId?: number }) {
+  const { data } = await api.get<MemberTicket>(ticketUrl(ticketNo), {
+    params: options?.afterMessageId != null ? { afterMessageId: options.afterMessageId } : undefined,
+  })
   return data
 }
 
@@ -26,10 +47,40 @@ export async function listAssignableMembers() {
   return data.items
 }
 
-export async function memberReply(ticketNo: string, input: { body: string; internal: boolean }, files: File[], key: string) {
+export async function claimMemberTicket(ticketNo: string, options?: { takeover?: boolean }) {
+  const { data } = await api.post<MemberTicket>(
+    ticketUrl(ticketNo, 'claim'),
+    options?.takeover ? { takeover: true } : {},
+  )
+  return data
+}
+
+export async function releaseMemberTicket(ticketNo: string) {
+  const { data } = await api.post<MemberTicket>(ticketUrl(ticketNo, 'release'))
+  return data
+}
+
+export async function markMemberTicketRead(
+  ticketNo: string,
+  lastReadMessageId: number,
+): Promise<{ ticketNo: string; lastReadMessageId: number; lastReadAt: string }> {
+  const { data } = await api.post<{ ticketNo: string; lastReadMessageId: number; lastReadAt: string }>(
+    ticketUrl(ticketNo, 'read'),
+    { lastReadMessageId },
+  )
+  return data
+}
+
+export async function memberReply(
+  ticketNo: string,
+  input: { body: string; internal: boolean; takeover?: boolean },
+  files: File[],
+  key: string,
+) {
   const data = new FormData()
   data.append('body', input.body)
   data.append('internal', String(input.internal))
+  if (input.takeover) data.append('takeover', 'true')
   for (const file of files) data.append('files', file)
   const res = await api.post<MemberTicket>(ticketUrl(ticketNo, 'messages'), data, { headers: { 'Idempotency-Key': key } })
   return res.data

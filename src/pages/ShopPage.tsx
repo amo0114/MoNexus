@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import { Link, useLocation, useNavigationType, useParams, useSearchParams } from 'react-router-dom'
 import { ArrowLeft, PackageOpen, Search, SearchX, Star, Store, X } from 'lucide-react'
 import StoreProductCard from '../components/store/StoreProductCard'
+import PreSalesEntryTrigger from '../components/preSales/PreSalesEntryTrigger'
 import EmptyState from '../components/ui/EmptyState'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
@@ -97,6 +98,9 @@ function ShopHeader({ shop }: { shop: ShopProfile }) {
           ) : null}
         </div>
         {shop.description && <ShopDescription text={shop.description} />}
+        <div className="mt-2">
+          <PreSalesEntryTrigger merchantId={shop.id} />
+        </div>
       </div>
     </div>
   )

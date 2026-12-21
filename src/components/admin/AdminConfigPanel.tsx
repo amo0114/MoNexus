@@ -196,6 +196,46 @@ function SystemConfigPanel({ allowProviderSettings }: { allowProviderSettings: b
       }
     }
 
+    if (key === 'csAiDebounceSec') {
+      const maxWait = configs.find((c) => c.key === 'csAiMaxDebounceWaitSec')?.value ?? 20
+      if (valueToSave > maxWait) {
+        const msg = `防抖秒数不能大于防饥饿最大等待秒数（当前最大等待: ${maxWait} 秒）`
+        setErrors((prev) => ({ ...prev, [key]: msg }))
+        showToast(msg, 'error')
+        return
+      }
+    }
+
+    if (key === 'csAiMaxDebounceWaitSec') {
+      const debounce = configs.find((c) => c.key === 'csAiDebounceSec')?.value ?? 5
+      if (valueToSave < debounce) {
+        const msg = `防饥饿最大等待秒数不能小于防抖秒数（当前防抖: ${debounce} 秒）`
+        setErrors((prev) => ({ ...prev, [key]: msg }))
+        showToast(msg, 'error')
+        return
+      }
+    }
+
+    if (key === 'csAiBuyerDailyLimitPreSales') {
+      const afterLimit = configs.find((c) => c.key === 'csAiBuyerDailyLimitAfterSales')?.value ?? 50
+      if (valueToSave > afterLimit) {
+        const msg = `售前 AI 日上限不能大于售后 AI 日上限（当前售后上限: ${afterLimit} 次/日）`
+        setErrors((prev) => ({ ...prev, [key]: msg }))
+        showToast(msg, 'error')
+        return
+      }
+    }
+
+    if (key === 'csAiBuyerDailyLimitAfterSales') {
+      const preLimit = configs.find((c) => c.key === 'csAiBuyerDailyLimitPreSales')?.value ?? 20
+      if (valueToSave < preLimit) {
+        const msg = `售后 AI 日上限不能小于售前 AI 日上限（当前售前上限: ${preLimit} 次/日）`
+        setErrors((prev) => ({ ...prev, [key]: msg }))
+        showToast(msg, 'error')
+        return
+      }
+    }
+
     // 3. 执行单项保存
     setSavingKey(key)
     try {

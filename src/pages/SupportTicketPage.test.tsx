@@ -13,6 +13,8 @@ const api = vi.hoisted(() => ({
   withdrawTicket: vi.fn(),
   escalateTicket: vi.fn(),
   fetchAttachment: vi.fn(),
+  handoffTicket: vi.fn(),
+  markTicketRead: vi.fn().mockResolvedValue({ ticketNo: '', lastReadMessageId: 0, lastReadAt: '' }),
 }))
 vi.mock('../api/support', () => api)
 

@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client'
 import { maskEmail } from '../../lib/email.js'
 import type { LogicalPeriodGroupState } from '../customerServiceBilling/index.js'
+import { CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION } from '../legal/documents.js'
 
 export const PRODUCT_SUMMARY_SELECT = {
   id: true,
@@ -136,6 +137,7 @@ export function serializeBuyerDetail(
   return {
     ...serializeBuyerListItem(conv, logicalState, serviceHoursText, unreadCount),
     aiEnabled,
+    aiDisclosureVersion: aiEnabled ? CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION : null,
     buyerMessageEpoch: conv.buyerMessageEpoch,
     messages: messages.map((m) => serializeBuyerMessage(conv, m)),
   }

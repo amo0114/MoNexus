@@ -31,6 +31,7 @@ const AdminConfigPanel = lazyRoute(() => import('../components/admin/AdminConfig
 const WalletIntegrityPanel = lazyRoute(() => import('../components/admin/governance/WalletIntegrityPanel'))
 const AdminExportsPanel = lazyRoute(() => import('../components/admin/governance/Exports').then(module => ({ default: module.AdminExportsPanel })))
 const AdminSupportPanel = lazyRoute(() => import('../components/admin/AdminSupportPanel'))
+const AdminCustomerServicePanel = lazyRoute(() => import('../components/admin/AdminCustomerServicePanel'))
 const AdminFakaTasksPanel = lazyRoute(() => import('../components/admin/AdminFakaTasksPanel'))
 
 export type { AdminTab }
@@ -137,6 +138,7 @@ export default function AdminPage() {
             {activeTab === 'walletIntegrity' && <WalletIntegrityPanel />}
             {activeTab === 'exports' && <AdminExportsPanel />}
             {activeTab === 'support' && <AdminSupportPanel initialTicketNo={deeplinkTicket} onQueueChange={refreshSupportBadge} />}
+            {activeTab === 'customerService' && <AdminCustomerServicePanel />}
             {/* Stateful panels originally owned by AdminPage host: keep-alive */}
             {keepAlive('merchants') && (
               <div hidden={activeTab !== 'merchants'} className={activeTab === 'merchants' ? undefined : 'hidden'}>

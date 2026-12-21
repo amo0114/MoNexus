@@ -16,6 +16,9 @@ export default function AdminAiSettingsPanel() {
   const [agentEnabled, setAgentEnabled] = useState(false)
   const [agentReasoningMode, setAgentReasoningMode] = useState<AiReasoningMode>('default')
   const [agentAudience, setAgentAudience] = useState<AdminAiSettings['merchantAgentAudience']>('pilot')
+  const [csAiEnabled, setCsAiEnabled] = useState(false)
+  const [csAiReasoningMode, setCsAiReasoningMode] = useState<AiReasoningMode>('none')
+  const [csAiAudience, setCsAiAudience] = useState<'pilot' | 'all'>('pilot')
   const [baseUrl, setBaseUrl] = useState('')
   const [model, setModel] = useState('')
   const [chatTokenParameter, setChatTokenParameter] = useState<AdminAiSettings['chatTokenParameter']>('max_tokens')
@@ -37,6 +40,9 @@ export default function AdminAiSettingsPanel() {
     setAgentEnabled(value.merchantAgentEnabled)
     setAgentReasoningMode(value.merchantAgentReasoningMode)
     setAgentAudience(value.merchantAgentAudience)
+    setCsAiEnabled(Boolean(value.customerServiceAiEnabled))
+    setCsAiReasoningMode(value.customerServiceAiReasoningMode ?? 'none')
+    setCsAiAudience(value.customerServiceAiAudience ?? 'pilot')
     setBaseUrl(value.baseUrl)
     setModel(value.model)
     setChatTokenParameter(value.chatTokenParameter)
@@ -90,6 +96,10 @@ export default function AdminAiSettingsPanel() {
     busyRef.current = true
     setBusy('save')
     setError('')
+    const csAiManaged = settings.customerServiceAiEnabled !== undefined
+      || csAiEnabled !== Boolean(settings.customerServiceAiEnabled)
+      || csAiReasoningMode !== (settings.customerServiceAiReasoningMode ?? 'none')
+      || csAiAudience !== (settings.customerServiceAiAudience ?? 'pilot')
     const input: UpdateAdminAiSettings = {
       expectedVersion: settings.version,
       enabled: clearKey ? false : enabled,
@@ -97,6 +107,11 @@ export default function AdminAiSettingsPanel() {
       merchantAgentEnabled: clearKey ? false : agentEnabled,
       merchantAgentReasoningMode: agentReasoningMode,
       merchantAgentAudience: agentAudience,
+      ...(csAiManaged ? {
+        customerServiceAiEnabled: clearKey ? false : csAiEnabled,
+        customerServiceAiReasoningMode: csAiReasoningMode,
+        customerServiceAiAudience: csAiAudience,
+      } : {}),
       baseUrl: baseUrl.trim(),
       model: model.trim(),
       protocol, outputMode, reasoningMode, chatTokenParameter,
@@ -137,6 +152,9 @@ export default function AdminAiSettingsPanel() {
   const dirty = apiKey.length > 0 || clearKey || enabled !== settings.enabled || copilotEnabled !== settings.productCopilotEnabled
     || agentEnabled !== settings.merchantAgentEnabled || agentReasoningMode !== settings.merchantAgentReasoningMode
     || agentAudience !== settings.merchantAgentAudience
+    || csAiEnabled !== Boolean(settings.customerServiceAiEnabled)
+    || csAiReasoningMode !== (settings.customerServiceAiReasoningMode ?? 'none')
+    || csAiAudience !== (settings.customerServiceAiAudience ?? 'pilot')
     || baseUrl !== settings.baseUrl || model !== settings.model
     || chatTokenParameter !== settings.chatTokenParameter || protocol !== settings.protocol || outputMode !== settings.outputMode || reasoningMode !== settings.reasoningMode
   return (
@@ -219,13 +237,13 @@ export default function AdminAiSettingsPanel() {
         {settings.apiKeyConfigured && <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={clearKey} disabled={busy !== null} onChange={e => {
             setClearKey(e.target.checked); setApiKey(''); setTestResult(null)
-            if (e.target.checked) { setEnabled(false); setCopilotEnabled(false); setAgentEnabled(false) }
+            if (e.target.checked) { setEnabled(false); setCopilotEnabled(false); setAgentEnabled(false); setCsAiEnabled(false) }
           }} />清除已保存密钥，同时关闭 AI
         </label>}
         <label className="flex items-center gap-2 text-sm font-semibold">
           <input type="checkbox" checked={enabled} disabled={busy !== null || clearKey} onChange={e => {
             setEnabled(e.target.checked)
-            if (!e.target.checked) { setCopilotEnabled(false); setAgentEnabled(false) }
+            if (!e.target.checked) { setCopilotEnabled(false); setAgentEnabled(false); setCsAiEnabled(false) }
           }} />AI 总开关
         </label>
         <label className="flex items-center gap-2 text-sm">
@@ -257,6 +275,53 @@ export default function AdminAiSettingsPanel() {
         <p className="text-xs text-[var(--color-text-muted)]" data-testid="admin-ai-agent-dependency">
           经营助手另需商家每日次数大于 0，并依赖商家待办工作台数据（服务器环境变量 MERCHANT_WORKBENCH_ENABLED，当前{settings.merchantWorkbenchEnabled ? '已开启' : '未开启'}）。该环境变量修改后需重启后端才生效；本页开关保存后对新请求立即生效。
         </p>
+
+        <div className="border-t border-[var(--color-border)] pt-3 space-y-3">
+          {settings.aiOutboundHardDisabled && (
+            <p
+              role="alert"
+              data-testid="admin-ai-outbound-hard-disabled"
+              className="rounded-lg border border-[color-mix(in_srgb,var(--color-danger)_35%,transparent)] bg-[var(--color-danger-bg)] px-3 py-2 text-xs text-[var(--color-danger-text)]"
+            >
+              当前 API 实例已设置环境变量 AI_OUTBOUND_HARD_DISABLED=true（硬关闭所有客服 AI 外呼，仅作用于当前实例，独立 worker 副本须单独检查环境变量）。
+            </p>
+          )}
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <input
+              type="checkbox"
+              checked={csAiEnabled}
+              disabled={busy !== null || !enabled || clearKey}
+              onChange={e => setCsAiEnabled(e.target.checked)}
+            />
+            付费客服 AI（售前/售后自动补位、起草与预览）
+          </label>
+          <div>
+            <label htmlFor="admin-ai-cs-audience" className="block text-sm font-semibold mb-1">付费客服 AI 开放范围</label>
+            <select
+              id="admin-ai-cs-audience"
+              className="input w-full"
+              value={csAiAudience}
+              disabled={busy !== null}
+              onChange={e => setCsAiAudience(e.target.value as 'pilot' | 'all')}
+            >
+              <option value="pilot">仅试点商家（在「付费客服」面板管理试点白名单）</option>
+              <option value="all">全部已开通付费客服的商家</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="admin-ai-cs-reasoning" className="block text-sm font-semibold mb-1">付费客服 AI 推理参数</label>
+            <select
+              id="admin-ai-cs-reasoning"
+              className="input w-full"
+              value={csAiReasoningMode}
+              disabled={busy !== null}
+              onChange={e => setCsAiReasoningMode(e.target.value as AiReasoningMode)}
+            >
+              <option value="none">显式关闭推理（推荐 · 降低客服延迟与成本）</option>
+              <option value="default">使用服务商默认值（不发送推理参数）</option>
+            </select>
+          </div>
+        </div>
       </div>
       {error && <div role="alert" className="text-sm text-[var(--color-danger)]">{error}
         <button type="button" className="btn-secondary btn-sm ml-2" disabled={busy !== null} onClick={() => void load()}>重新加载 AI 配置</button>

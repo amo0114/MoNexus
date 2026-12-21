@@ -1,16 +1,19 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Loader2 } from 'lucide-react'
-import { createConversation, createTicket } from '../api/support'
+import { createConversation, createTicket, getOpenConversationContext } from '../api/support'
 import { getApiErrorMessage } from '../api/error'
 import { useAuthStore } from '../stores/authStore'
 import { useAppStore } from '../stores/appStore'
 import { hasMerchantCapability } from '../auth/merchantAccess'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { resolveSubmittedAiDisclosureVersion } from '../hooks/useCsConversationSync'
 import { IntentKey } from '../utils/governance'
 import MerchantShell from '../components/merchant/MerchantShell'
+import AiDisclosureBanner from '../components/support/AiDisclosureBanner'
 import { BODY_MAX, ImagePicker } from '../components/support/ReplyComposer'
 import { CATEGORIES_BY_ROLE, CATEGORY_LABELS, CONVERSATION_CATEGORIES } from '../components/support/supportLabels'
-import type { RequesterRole } from '../types/support'
+import type { OpenOrderConversationContext, RequesterRole } from '../types/support'
 
 const SUBJECT_MAX = 80
 
@@ -18,6 +21,7 @@ export default function SupportNewPage() {
   const navigate = useNavigate()
   const [params] = useSearchParams()
   const user = useAuthStore((s) => s.user)
+  const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const showToast = useAppStore((s) => s.showToast)
   // ?to=merchant&orderId=… opens an order conversation with the shop instead of a platform ticket.
   const toMerchant = params.get('to') === 'merchant'
@@ -35,7 +39,55 @@ export default function SupportNewPage() {
   const [body, setBody] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [submitting, setSubmitting] = useState(false)
+  const [orderContext, setOrderContext] = useState<{
+    sessionKey: string | null
+    orderId: number
+    ctx: OpenOrderConversationContext
+  } | null>(null)
   const intent = useRef(new IntentKey())
+  const ctxReqRef = useRef(0)
+
+  // P0-15: synchronous wipe on account switch.
+  useEffect(() => {
+    ctxReqRef.current += 1
+    intent.current.reset()
+    setSubject('')
+    setBody('')
+    setFiles([])
+    setOrderContext(null)
+  }, [currentSessionKey])
+
+  // B1: probe order conversation context (existing ticket + shop after-sales AI availability + published serviceHoursText).
+  useEffect(() => {
+    if (!toMerchant || !orderId || typeof getOpenConversationContext !== 'function') return
+    const reqId = ++ctxReqRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    getOpenConversationContext(orderId)
+      .then((ctx) => {
+        if (reqId !== ctxReqRef.current || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey) return
+        if (ctx.ticketNo) {
+          navigate(`/support/${ctx.ticketNo}`, { replace: true })
+          return
+        }
+        setOrderContext({ sessionKey: reqSessionKey, orderId, ctx })
+      })
+      .catch(() => {
+        if (reqId !== ctxReqRef.current) return
+        // Graceful fallback: missing/failed AI probe still allows human order conversation creation without disclosure.
+        setOrderContext(null)
+      })
+    return () => {
+      ctxReqRef.current += 1
+    }
+  }, [toMerchant, orderId, currentSessionKey, navigate])
+
+  const activeOrderCtx =
+    orderContext && orderContext.orderId === orderId && orderContext.sessionKey === currentSessionKey
+      ? orderContext.ctx
+      : null
+  const submittedAiDisclosureVersion = toMerchant
+    ? resolveSubmittedAiDisclosureVersion(activeOrderCtx?.aiEnabled, activeOrderCtx?.aiDisclosureVersion)
+    : undefined
 
   const valid = (toMerchant ? orderId : subject.trim()) && body.trim() && categories.includes(category)
 
@@ -45,9 +97,23 @@ export default function SupportNewPage() {
     setSubmitting(true)
     const input = { requesterRole: role, category, subject: subject.trim(), body: body.trim(), orderId }
     try {
-      const key = intent.current.for({ toMerchant, ...input, files: files.map((f) => [f.name, f.size, f.lastModified]) })
+      const key = intent.current.for({
+        toMerchant,
+        ...input,
+        aiDisclosureVersion: submittedAiDisclosureVersion,
+        files: files.map((f) => [f.name, f.size, f.lastModified]),
+      })
       const ticket = toMerchant && orderId
-        ? await createConversation({ orderId, category, body: input.body }, files, key)
+        ? await createConversation(
+            {
+              orderId,
+              category,
+              body: input.body,
+              ...(submittedAiDisclosureVersion !== undefined ? { aiDisclosureVersion: submittedAiDisclosureVersion } : {}),
+            },
+            files,
+            key,
+          )
         : await createTicket(input, files, key)
       intent.current.reset()
       showToast(toMerchant ? '已发送给店铺，店铺会尽快回复' : '工单已提交，平台客服会尽快处理', 'success')
@@ -75,7 +141,18 @@ export default function SupportNewPage() {
       data-testid="support-new-page"
     >
       <h1 className="font-heading text-xl font-bold text-[var(--color-text)]">{toMerchant ? '联系商家' : '联系平台'}</h1>
-      {toMerchant && <p className="text-sm text-[var(--color-text-muted)]">消息会发给该订单的店铺。店铺回复后，或 24 小时未回复时，你可以申请平台介入。</p>}
+      {toMerchant && (
+        <p className="text-sm text-[var(--color-text-muted)]">
+          消息会发给该订单的店铺。店铺回复后，或 24 小时未回复时，你可以申请平台介入。
+        </p>
+      )}
+      {toMerchant && activeOrderCtx && (
+        <AiDisclosureBanner
+          aiEnabled={activeOrderCtx.aiEnabled}
+          aiDisclosureVersion={activeOrderCtx.aiDisclosureVersion}
+          serviceHoursText={activeOrderCtx.serviceHoursText}
+        />
+      )}
       {isMerchant && (
         <fieldset className="flex flex-col gap-2">
           <legend className="text-sm font-semibold text-[var(--color-text)] mb-1">提交身份</legend>

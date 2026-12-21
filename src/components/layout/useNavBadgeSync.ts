@@ -11,6 +11,7 @@ export function useNavBadgeSync(announcements: AnnouncementsState) {
   const refreshOrderAttention = useAppStore((s) => s.refreshOrderAttention)
   const refreshOrderAttentionIfStale = useAppStore((s) => s.refreshOrderAttentionIfStale)
   const refreshNotificationUnread = useAppStore((s) => s.refreshNotificationUnread)
+  const refreshSupportUnread = useAppStore((s) => s.refreshSupportUnread)
 
   // PR-3：全局角标唯一初始化/清零点（顶栏与底栏共用 store 状态）。
   // 用户变化即初始化两个角标；登出立即归零（store 内作废在途响应）。
@@ -20,7 +21,8 @@ export function useNavBadgeSync(announcements: AnnouncementsState) {
     if (!user) return
     void refreshOrderAttention()
     void refreshNotificationUnread()
-  }, [user?.id, refreshOrderAttention, refreshNotificationUnread])
+    void refreshSupportUnread()
+  }, [user?.id, refreshOrderAttention, refreshNotificationUnread, refreshSupportUnread])
 
   // SPEC-NOTIFY-RT-001：实时失效驱动未读刷新。移除旧独立 30s 轮询 effect
   // （CHK-FE-010）；notifications topic 覆盖实时事件，all.visible 覆盖
@@ -33,9 +35,13 @@ export function useNavBadgeSync(announcements: AnnouncementsState) {
   useNotificationInvalidation('buyer.orders', () => {
     if (user) void refreshOrderAttention()
   })
+  useNotificationInvalidation('cs.buyer', () => {
+    if (user) void refreshSupportUnread()
+  })
   useNotificationInvalidation('all.visible', () => {
     if (!user) return
     void refreshNotificationUnread()
+    void refreshSupportUnread()
     void announcements.reload().catch(() => {})
     // 补拉性质（ready/回前台/校准）：走 1s 间隔去重，避免与登录初始化重复。
     void refreshOrderAttentionIfStale()

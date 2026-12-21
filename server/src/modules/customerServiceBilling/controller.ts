@@ -3,6 +3,7 @@ import { forbidden } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import { applyAdminOutageCompensation, applyAdminRefundAdjustment } from './adjustments.js'
+import { getAdminCsObservability } from './observability.js'
 import {
   createAdminPlan,
   getAdminPlan,
@@ -343,6 +344,18 @@ export async function adminGetMerchant(req: Request, res: Response, next: NextFu
 export async function adminSetMerchantPilot(req: Request, res: Response, next: NextFunction) {
   try {
     res.json(await setAdminMerchantCsPilot(req.user!.userId, Number(req.params.merchantId), Boolean(req.body.pilot)))
+  } catch (err) {
+    next(err)
+  }
+}
+
+export async function adminGetObservability(req: Request, res: Response, next: NextFunction) {
+  try {
+    res.json(
+      await getAdminCsObservability(
+        req.query as unknown as { days: 1 | 7 | 30; includeMaskedEmail?: boolean },
+      ),
+    )
   } catch (err) {
     next(err)
   }

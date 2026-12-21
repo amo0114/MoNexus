@@ -41,6 +41,7 @@ export default function MobileNavDrawer() {
   const navigate = useNavigate()
   const user = useAuthStore((s) => s.user)
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
+  const supportUnreadCount = useAppStore((s) => s.supportUnreadSummary.totalUnread)
   const setCheckinModalOpen = useAppStore((s) => s.setCheckinModalOpen)
   const showCheckinEntry = Boolean(user && user.role !== 'admin')
   const checkinState = useCheckin({ enabled: open && showCheckinEntry })
@@ -215,12 +216,20 @@ export default function MobileNavDrawer() {
             )}
             {user && (
             <button
-              className={`${ROW} text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] active:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)]`}
+              className={`${ROW} text-[var(--color-text)] hover:bg-[color-mix(in_srgb,var(--color-primary)_8%,transparent)] active:bg-[color-mix(in_srgb,var(--color-primary)_12%,transparent)] relative`}
               onClick={() => go('/support')}
               data-testid="drawer-support"
             >
               <Headset className="w-4 h-4 text-[var(--color-text-muted)]" />
-              我的工单
+              客服消息
+              {supportUnreadCount > 0 && (
+                <span
+                  data-testid="drawer-support-badge"
+                  className="ml-auto min-w-5 h-5 px-1.5 rounded-full bg-[var(--color-danger)] text-[10px] leading-5 font-bold text-white text-center"
+                >
+                  {supportUnreadCount > 99 ? '99+' : supportUnreadCount}
+                </span>
+              )}
             </button>
             )}
             {user?.merchantStaff && (

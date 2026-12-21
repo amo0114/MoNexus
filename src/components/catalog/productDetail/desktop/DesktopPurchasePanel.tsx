@@ -6,6 +6,7 @@ import { formatFileSize } from '../../../../utils/formatFileSize'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
 import ProductSellerByline from '../ProductSellerByline'
 import ProductSupportButton, { type OpenSupport } from '../ProductSupportButton'
+import PreSalesEntryTrigger from '../../../preSales/PreSalesEntryTrigger'
 import { publicSeller, ratingText } from '../publicSeller'
 import FavoriteHeartButton from '../../FavoriteHeartButton'
 import { isOfferSoldOut } from '../../ProductOfferSelector'
@@ -180,9 +181,17 @@ export default function DesktopPurchasePanel({
         {!offers.length && <p className="pd-muted">暂无可售套餐</p>}
 
         {/* Reassurance comes after the package choice so the decision stays above the fold. */}
-        <div className="mt-4 mb-2 flex flex-wrap items-center justify-between border-t border-[var(--color-border)]">
+        <div className="mt-4 mb-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-2">
           <h2 className="text-sm font-semibold">交付与售后</h2>
-          <ProductSupportButton onClick={onOpenSupport} />
+          <div className="flex flex-wrap items-center gap-2">
+            {product.merchant?.id != null && (
+              <PreSalesEntryTrigger
+                merchantId={product.merchant.id}
+                product={{ id: product.id, name: product.name, imageUrl: product.imageUrl ?? null, price }}
+              />
+            )}
+            <ProductSupportButton onClick={onOpenSupport} />
+          </div>
         </div>
         <div className="pd-features" data-testid="product-assurances">
           {productAssurances(activeOffer, product.details?.afterSalesInstructions, publicSeller(product)).map(({ icon: Icon, title, note }) => (

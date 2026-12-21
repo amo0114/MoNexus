@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { Prisma, SupportTicket } from '@prisma/client'
+import type { Prisma, PrismaClient, SupportTicket } from '@prisma/client'
 import { checkBuyerChannelDailyLimit } from '../../lib/ai/csBuyerDailyLimit.js'
 import {
   checkCsCircuitReadOnly,
@@ -165,6 +165,71 @@ export async function computeOrderStateDigestInTx(
   return { orderStateDigest, latestOrderStatusEventId }
 }
 
+type DbReadClient = Tx | PrismaClient
+
+export interface AfterSalesAiReadContext {
+  aiEnabled: boolean
+  aiDisclosureVersion: string | null
+  serviceHoursText: string | null
+}
+
+function evaluateAfterSalesBaseEligibility(input: {
+  runtime: Awaited<ReturnType<typeof getAiRuntimeConfig>>
+  merchant: { status: string; customerServiceAiPilot: boolean; user: { role: string } } | null
+  ownerBanned: boolean
+  csConfig: { afterSalesAiEnabled: boolean; aiPaused: boolean; activeKnowledgeVersionId: number | null }
+  remainingReplies: number
+}): boolean {
+  const audienceCovers = input.runtime.customerServiceAiAudience === 'all'
+    || (input.runtime.customerServiceAiAudience === 'pilot' && Boolean(input.merchant?.customerServiceAiPilot))
+  return Boolean(
+    !isAiOutboundHardDisabled()
+    && aiCustomerServiceEnabled(input.runtime)
+    && audienceCovers
+    && input.merchant
+    && isOperatingMerchant(input.merchant.user.role, input.merchant.status)
+    && !input.ownerBanned
+    && input.csConfig.afterSalesAiEnabled
+    && !input.csConfig.aiPaused
+    && input.csConfig.activeKnowledgeVersionId != null
+    && input.remainingReplies >= 1,
+  )
+}
+
+/**
+ * Read-only after-sales AI availability & published service hours for buyer UI (B1).
+ * Reuses the exact same eligibility predicate as `maybeEnqueueAfterSalesAiTaskInTx`
+ * and ONLY reads the published `serviceHoursTextSnapshot` (never draft).
+ */
+export async function readAfterSalesAiReadContext(
+  db: DbReadClient,
+  merchantId: number,
+  now?: Date,
+): Promise<AfterSalesAiReadContext> {
+  const [runtime, merchant, csConfig, activePeriod] = await Promise.all([
+    getAiRuntimeConfig(db),
+    db.merchant.findUnique({
+      where: { id: merchantId },
+      select: { id: true, userId: true, status: true, customerServiceAiPilot: true, user: { select: { role: true } } },
+    }),
+    readMerchantCsConfig(db, merchantId),
+    readMerchantActiveServicePeriod(db, merchantId, now),
+  ])
+  const ownerBanned = merchant ? await isAccountBanned(merchant.userId, db) : true
+  const aiEnabled = evaluateAfterSalesBaseEligibility({
+    runtime,
+    merchant,
+    ownerBanned,
+    csConfig,
+    remainingReplies: activePeriod?.activeEntitlement?.remainingReplies ?? 0,
+  })
+  return {
+    aiEnabled,
+    aiDisclosureVersion: aiEnabled ? CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION : null,
+    serviceHoursText: csConfig.serviceHoursText,
+  }
+}
+
 export interface AfterSalesAiEnqueueOutcome {
   enqueued: boolean
   /** Non-null when an attachment-bearing buyer message deterministically transitioned reception to `waiting_human`. */
@@ -275,22 +340,15 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
   const csConfig = await readMerchantCsConfig(tx, ticket.merchantId, { lockShare: true })
   const activePeriod = await readMerchantActiveServicePeriod(tx, ticket.merchantId, input.now, { lockShare: true })
 
-  const audienceCovers = runtime.customerServiceAiAudience === 'all'
-    || (runtime.customerServiceAiAudience === 'pilot' && Boolean(merchant?.customerServiceAiPilot))
   const ownerBanned = merchant ? await isAccountBanned(merchant.userId, tx) : true
 
-  const baseEligible = Boolean(
-    aiCustomerServiceEnabled(runtime)
-    && audienceCovers
-    && merchant
-    && isOperatingMerchant(merchant.user.role, merchant.status)
-    && !ownerBanned
-    && csConfig.afterSalesAiEnabled
-    && !csConfig.aiPaused
-    && csConfig.activeKnowledgeVersionId != null
-    && activePeriod?.activeEntitlement
-    && activePeriod.activeEntitlement.remainingReplies >= 1,
-  )
+  const baseEligible = evaluateAfterSalesBaseEligibility({
+    runtime,
+    merchant,
+    ownerBanned,
+    csConfig,
+    remainingReplies: activePeriod?.activeEntitlement?.remainingReplies ?? 0,
+  })
 
   if (!baseEligible || !csConfig.activeKnowledgeVersionId || !activePeriod?.activeEntitlement) {
     if (input.isFollowUp) {

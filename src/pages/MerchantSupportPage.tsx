@@ -1,28 +1,39 @@
 import { useCallback, useEffect, useRef, useState, type MutableRefObject, type ReactNode } from 'react'
-import { useNavigate, useSearchParams } from 'react-router-dom'
-import { Headset, RefreshCw, Users } from 'lucide-react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import { Bot, Headset, MessageCircle, RefreshCw, Sparkles, UserCheck, UserMinus, Users } from 'lucide-react'
 import { fetchMeWithRoleHealing } from '../api/auth'
 import {
+  claimMemberTicket,
   createStaffInvite,
   fetchMemberAttachment,
   getMemberSelf,
   getMemberTicket,
+  getMerchantCsSummary,
+  getMerchantUnreadSummary,
   getStaffOverview,
   leaveShop,
   listAssignableMembers,
   listMemberTickets,
+  markMemberTicketRead,
   memberAssign,
   memberClose,
   memberEscalate,
   memberReply,
   memberResolve,
+  releaseMemberTicket,
   removeStaff,
   revokeStaffInvite,
   type MemberView,
 } from '../api/merchantSupport'
+import { listMerchantPreSales, type MerchantPreSalesView } from '../api/preSales'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
 import { hasMerchantCapability } from '../auth/merchantAccess'
 import { getAuthSessionContext, getAuthSessionScopeKey, matchesAuthSessionContext } from '../auth/sessionContext'
+import {
+  maxMessageIdOf,
+  mergeMessagesById,
+  useCsDegradedPolling,
+} from '../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
@@ -35,11 +46,33 @@ import SideSheet from '../components/ui/SideSheet'
 import { Skeleton, TableSkeleton } from '../components/ui/Skeleton'
 import ReplyComposer from '../components/support/ReplyComposer'
 import TicketThread, { memberThread } from '../components/support/TicketThread'
-import { STATUS_TONE, categoryLabel, formatTime } from '../components/support/supportLabels'
+import {
+  PRE_SALES_STATUS_LABELS,
+  PRE_SALES_STATUS_TONE,
+  RECEPTION_STATUS_LABELS,
+  RECEPTION_STATUS_TONE,
+  STATUS_TONE,
+  categoryLabel,
+  formatTime,
+} from '../components/support/supportLabels'
 import MerchantShell from '../components/merchant/MerchantShell'
-import type { AssignableMember, MemberTicket, MemberTicketSummary, MerchantMemberSelf, Page, StaffOverview, TicketStatus } from '../types/support'
+import MerchantPreSalesSheet from '../components/merchant/MerchantPreSalesSheet'
+import type {
+  AssignableMember,
+  MemberTicket,
+  MemberTicketSummary,
+  MerchantMemberSelf,
+  MerchantStaffCsSummary,
+  MerchantUnreadSummary,
+  Page,
+  PreSalesMerchantListItem,
+  StaffOverview,
+  TicketStatus,
+} from '../types/support'
 
 const PAGE_SIZE = 20
+type WorkbenchChannel = 'after_sales' | 'pre_sales'
+
 const VIEWS: Array<[MemberView, string]> = [
   ['active', '未关闭'],
   ['mine', '分派给我'],
@@ -47,12 +80,19 @@ const VIEWS: Array<[MemberView, string]> = [
   ['escalated', '平台已介入'],
   ['closed', '已关闭'],
 ]
+const PRE_SALES_VIEWS: Array<[MerchantPreSalesView, string]> = [
+  ['active', '进行中'],
+  ['waiting_human', '待人工'],
+  ['mine', '我接待的'],
+  ['closed', '已关闭'],
+  ['all', '全部'],
+]
 const MEMBER_STATUS: Record<TicketStatus, string> = { open: '待回复', waiting_requester: '等待买家', resolved: '已解决', closed: '已关闭' }
 
 /**
- * Order-conversation workbench shared by the shop owner and its staff. Staff
- * keep a normal user account; everything here is scoped by the server to the
- * one shop this account belongs to.
+ * Dual-channel customer service workbench (order after-sales + pre-sales)
+ * shared by the shop owner and its staff. Staff keep a normal user account;
+ * everything here is scoped by the server to the one shop this account belongs to.
  */
 export default function MerchantSupportPage() {
   const navigate = useNavigate()
@@ -62,6 +102,14 @@ export default function MerchantSupportPage() {
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
   const [self, setSelf] = useState<MerchantMemberSelf | null>(null)
   const [fatal, setFatal] = useState<{ message: string; retryable: boolean } | null>(null)
+  const [unread, setUnread] = useState<MerchantUnreadSummary | null>(null)
+  const [csSummary, setCsSummary] = useState<MerchantStaffCsSummary | null>(null)
+
+  const initialChannel: WorkbenchChannel =
+    params.get('channel') === 'pre_sales' || params.has('preSales') ? 'pre_sales' : 'after_sales'
+  const [channel, setChannelState] = useState<WorkbenchChannel>(initialChannel)
+
+  // After-sales list state
   const [view, setView] = useState<MemberView>('active')
   const [page, setPage] = useState(1)
   const [dataState, setDataState] = useState<{
@@ -74,10 +122,27 @@ export default function MerchantSupportPage() {
     page: number
     message: string
   } | null>(null)
+
+  // Pre-sales list state
+  const [preSalesView, setPreSalesView] = useState<MerchantPreSalesView>('active')
+  const [preSalesPage, setPreSalesPage] = useState(1)
+  const [preSalesDataState, setPreSalesDataState] = useState<{
+    view: MerchantPreSalesView
+    page: number
+    data: Page<PreSalesMerchantListItem>
+  } | null>(null)
+  const [preSalesErrorState, setPreSalesErrorState] = useState<{
+    view: MerchantPreSalesView
+    page: number
+    message: string
+  } | null>(null)
+
   const [staffOpen, setStaffOpen] = useState(false)
   const [leaveOpen, setLeaveOpen] = useState(false)
   const [leaving, setLeaving] = useState(false)
   const openNo = params.get('ticket')
+  const openPreSalesNo = params.get('preSales')
+
   const accessGenRef = useRef(0)
   const selfRequestRef = useRef(0)
   const listRequestRef = useRef(0)
@@ -86,6 +151,16 @@ export default function MerchantSupportPage() {
   const committedListSeqRef = useRef(0)
   const activeFilterRef = useRef({ view, page })
   activeFilterRef.current = { view, page }
+
+  const preSalesReqRef = useRef(0)
+  const preSalesFilterGenRef = useRef(0)
+  const preSalesForegroundReqRef = useRef(0)
+  const preSalesCommittedSeqRef = useRef(0)
+  const activePreSalesFilterRef = useRef({ view: preSalesView, page: preSalesPage })
+  activePreSalesFilterRef.current = { view: preSalesView, page: preSalesPage }
+
+  const channelRef = useRef<WorkbenchChannel>(channel)
+  channelRef.current = channel
   const selfRef = useRef<MerchantMemberSelf | null>(self)
   selfRef.current = self
   const mountedRef = useRef(true)
@@ -98,6 +173,8 @@ export default function MerchantSupportPage() {
       selfRequestRef.current += 1
       listFilterGenRef.current += 1
       listRequestRef.current += 1
+      preSalesFilterGenRef.current += 1
+      preSalesReqRef.current += 1
     }
   }, [])
 
@@ -105,6 +182,12 @@ export default function MerchantSupportPage() {
   // filter's rows so users never see actionable items from another tab while loading.
   const data = dataState && dataState.view === view && dataState.page === page ? dataState.data : null
   const error = errorState && errorState.view === view && errorState.page === page ? errorState.message : null
+  const preSalesData = preSalesDataState && preSalesDataState.view === preSalesView && preSalesDataState.page === preSalesPage
+    ? preSalesDataState.data
+    : null
+  const preSalesError = preSalesErrorState && preSalesErrorState.view === preSalesView && preSalesErrorState.page === preSalesPage
+    ? preSalesErrorState.message
+    : null
 
   const setOpenNo = useCallback((ticketNo: string | null) => {
     setParams((prev) => {
@@ -119,9 +202,35 @@ export default function MerchantSupportPage() {
   const setOpenNoRef = useRef(setOpenNo)
   setOpenNoRef.current = setOpenNo
 
+  const setOpenPreSalesNo = useCallback((conversationNo: string | null) => {
+    setParams((prev) => {
+      if (!conversationNo && !prev.has('preSales')) return prev
+      if (conversationNo && prev.get('preSales') === conversationNo) return prev
+      const next = new URLSearchParams(prev)
+      if (conversationNo) {
+        next.set('preSales', conversationNo)
+        next.set('channel', 'pre_sales')
+      } else {
+        next.delete('preSales')
+      }
+      return next
+    }, { replace: true })
+  }, [setParams])
+  const setOpenPreSalesNoRef = useRef(setOpenPreSalesNo)
+  setOpenPreSalesNoRef.current = setOpenPreSalesNo
+
+  const selectChannel = useCallback((nextChannel: WorkbenchChannel) => {
+    setChannelState(nextChannel)
+    setParams((prev) => {
+      const next = new URLSearchParams(prev)
+      if (nextChannel === 'pre_sales') next.set('channel', 'pre_sales')
+      else next.delete('channel')
+      return next
+    }, { replace: true })
+  }, [setParams])
+
   // E5 / P1-R2-01: immediately clear all cached list/detail/member data on 403/404 revocation
-  // and bump ALL generation counters (accessGen, selfRequest, listFilterGen, listRequest)
-  // so no stale in-flight self/list/detail/action response can repopulate the revoked view.
+  // and bump ALL generation counters so no stale in-flight response can repopulate the revoked view.
   const evictRevokedView = useCallback((message: string) => {
     accessGenRef.current += 1
     selfRequestRef.current += 1
@@ -129,12 +238,41 @@ export default function MerchantSupportPage() {
     listRequestRef.current += 1
     foregroundListRequestRef.current += 1
     committedListSeqRef.current = 0
+    preSalesFilterGenRef.current += 1
+    preSalesReqRef.current += 1
+    preSalesForegroundReqRef.current += 1
+    preSalesCommittedSeqRef.current = 0
     setSelf(null)
+    setUnread(null)
+    setCsSummary(null)
     setDataState(null)
     setErrorState(null)
+    setPreSalesDataState(null)
+    setPreSalesErrorState(null)
     setStaffOpen(false)
     setOpenNoRef.current(null)
+    setOpenPreSalesNoRef.current(null)
     setFatal({ message, retryable: false })
+  }, [])
+
+  const loadAuxSummaries = useCallback(() => {
+    const reqAccessGen = accessGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const stillValid = () =>
+      mountedRef.current
+      && accessGenRef.current === reqAccessGen
+      && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+
+    if (typeof getMerchantUnreadSummary === 'function') {
+      void getMerchantUnreadSummary()
+        .then((next) => { if (stillValid()) setUnread(next) })
+        .catch(() => undefined)
+    }
+    if (typeof getMerchantCsSummary === 'function') {
+      void getMerchantCsSummary()
+        .then((next) => { if (stillValid()) setCsSummary(next) })
+        .catch(() => undefined)
+    }
   }, [])
 
   const loadSelf = useCallback(async (opts?: { background?: boolean }) => {
@@ -254,24 +392,104 @@ export default function MerchantSupportPage() {
     }
   }, [view, page, evictRevokedView])
 
+  const loadPreSales = useCallback(async (opts?: { background?: boolean }) => {
+    const reqId = ++preSalesReqRef.current
+    const reqFilterGen = preSalesFilterGenRef.current
+    const reqAccessGen = accessGenRef.current
+    const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
+    const background = opts?.background === true
+    if (!background) preSalesForegroundReqRef.current = reqId
+    const reqView = preSalesView
+    const reqPage = preSalesPage
+    if (!background) {
+      setPreSalesErrorState((prev) => (prev?.view === reqView && prev.page === reqPage ? null : prev))
+    }
+    try {
+      const next = await listMerchantPreSales({ view: reqView, page: reqPage, pageSize: PAGE_SIZE })
+      if (
+        !mountedRef.current
+        || accessGenRef.current !== reqAccessGen
+        || preSalesFilterGenRef.current !== reqFilterGen
+        || activePreSalesFilterRef.current.view !== reqView
+        || activePreSalesFilterRef.current.page !== reqPage
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+        || reqId <= preSalesCommittedSeqRef.current
+      ) {
+        return
+      }
+      preSalesCommittedSeqRef.current = reqId
+      setPreSalesDataState({ view: reqView, page: reqPage, data: next })
+      setPreSalesErrorState(null)
+    } catch (err) {
+      if (
+        !mountedRef.current
+        || accessGenRef.current !== reqAccessGen
+        || preSalesFilterGenRef.current !== reqFilterGen
+        || activePreSalesFilterRef.current.view !== reqView
+        || activePreSalesFilterRef.current.page !== reqPage
+        || getAuthSessionScopeKey(useAuthStore.getState()) !== reqSessionKey
+        || reqId <= preSalesCommittedSeqRef.current
+      ) {
+        return
+      }
+      const status = (err as { response?: { status?: number } })?.response?.status
+      const code = getApiErrorCode(err)
+      if (status === 403 || status === 404 || code === 'FORBIDDEN') {
+        if (reqId !== preSalesReqRef.current) return
+        evictRevokedView(getApiErrorMessage(err, '无法进入店铺工作台'))
+        return
+      }
+      if (
+        background
+        || reqId !== preSalesForegroundReqRef.current
+        || preSalesCommittedSeqRef.current > 0
+      ) {
+        return
+      }
+      setPreSalesErrorState({ view: reqView, page: reqPage, message: getApiErrorMessage(err, '售前咨询加载失败') })
+    }
+  }, [preSalesView, preSalesPage, evictRevokedView])
+
   const loadRef = useRef(load)
   loadRef.current = load
+  const loadPreSalesRef = useRef(loadPreSales)
+  loadPreSalesRef.current = loadPreSales
+
   const refreshCurrentList = useCallback(() => {
-    void loadRef.current({ background: true })
-  }, [])
+    loadAuxSummaries()
+    if (channelRef.current === 'pre_sales') {
+      void loadPreSalesRef.current({ background: true })
+    } else {
+      void loadRef.current({ background: true })
+    }
+  }, [loadAuxSummaries])
 
   // E1 / E5: cs.sync(merchant) proactively re-authenticates membership and refreshes active views.
   const handleMerchantSync = useCallback(() => {
     void loadSelf({ background: true })
     if (selfRef.current) {
-      void loadRef.current({ background: true })
+      loadAuxSummaries()
+      if (channelRef.current === 'pre_sales') {
+        void loadPreSalesRef.current({ background: true })
+      } else {
+        void loadRef.current({ background: true })
+      }
     }
-  }, [loadSelf])
+  }, [loadSelf, loadAuxSummaries])
   useNotificationInvalidation('cs.merchant', handleMerchantSync)
   useNotificationInvalidation('all.visible', handleMerchantSync)
+  useCsDegradedPolling({
+    enabled: Boolean(self) && !fatal,
+    onPoll: refreshCurrentList,
+  })
 
   useEffect(() => {
     if (!self) return
+    loadAuxSummaries()
+  }, [self, loadAuxSummaries])
+
+  useEffect(() => {
+    if (!self || channel !== 'after_sales') return
     listFilterGenRef.current += 1
     committedListSeqRef.current = 0
     void load()
@@ -280,7 +498,19 @@ export default function MerchantSupportPage() {
       listRequestRef.current += 1
       foregroundListRequestRef.current += 1
     }
-  }, [self, load])
+  }, [self, channel, load])
+
+  useEffect(() => {
+    if (!self || channel !== 'pre_sales') return
+    preSalesFilterGenRef.current += 1
+    preSalesCommittedSeqRef.current = 0
+    void loadPreSales()
+    return () => {
+      preSalesFilterGenRef.current += 1
+      preSalesReqRef.current += 1
+      preSalesForegroundReqRef.current += 1
+    }
+  }, [self, channel, loadPreSales])
 
   const leaveDialog = (
     <ConfirmDialog
@@ -356,6 +586,8 @@ export default function MerchantSupportPage() {
   }
 
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
+  const preSalesPages = preSalesData ? Math.max(1, Math.ceil(preSalesData.total / preSalesData.pageSize)) : 1
+
   return wrapContent(
     <div
       className={showMerchantShell ? 'fade-in flex flex-col gap-4' : 'fade-in max-w-5xl mx-auto flex flex-col gap-4'}
@@ -363,9 +595,18 @@ export default function MerchantSupportPage() {
     >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="font-heading text-xl font-bold text-[var(--color-text)] flex items-center gap-2">
-          <Headset className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />订单会话 · {self.merchantName}
+          <Headset className="w-5 h-5 text-[var(--color-primary)]" aria-hidden="true" />客服工作台 · {self.merchantName}
         </h1>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
+          {self.memberRole === 'owner' && (
+            <Link
+              to="/merchant/customer-service"
+              className="btn-secondary btn-sm inline-flex items-center gap-1"
+              data-testid="merchant-support-cs-console-link"
+            >
+              <Sparkles className="w-4 h-4" aria-hidden="true" />付费客服设置
+            </Link>
+          )}
           {self.memberRole === 'owner' && self.canWrite && (
             <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => setStaffOpen(true)} data-testid="merchant-support-staff">
               <Users className="w-4 h-4" aria-hidden="true" />客服管理
@@ -374,67 +615,233 @@ export default function MerchantSupportPage() {
           {self.memberRole === 'staff' && (
             <button type="button" className="btn-secondary btn-sm" onClick={() => setLeaveOpen(true)}>退出店铺</button>
           )}
-          <button type="button" className="btn-secondary btn-sm inline-flex items-center gap-1" onClick={() => void load()}>
+          <button
+            type="button"
+            className="btn-secondary btn-sm inline-flex items-center gap-1"
+            onClick={() => {
+              loadAuxSummaries()
+              if (channel === 'pre_sales') void loadPreSales()
+              else void load()
+            }}
+          >
             <RefreshCw className="w-4 h-4" aria-hidden="true" />刷新
           </button>
         </div>
       </div>
-      {!self.canWrite && <p className="rounded-xl bg-[var(--color-warning-bg)] px-3 py-2 text-sm text-[var(--color-warning-text)]">店铺当前状态只允许查看会话。</p>}
 
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="会话筛选">
-        {VIEWS.map(([key, label]) => (
-          <button
-            key={key}
-            type="button"
-            role="tab"
-            aria-selected={view === key}
-            className={view === key ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
-            onClick={() => { setView(key); setPage(1) }}
-          >
-            {label}
-          </button>
-        ))}
+      {!self.canWrite && (
+        <p className="rounded-xl bg-[var(--color-warning-bg)] px-3 py-2 text-sm text-[var(--color-warning-text)]">
+          店铺当前状态只允许查看会话。
+        </p>
+      )}
+
+      {csSummary && (
+        <div
+          className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 py-2.5 text-xs flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[var(--color-text-muted)]"
+          data-testid="merchant-cs-status-strip"
+        >
+          <span className="inline-flex items-center gap-1 font-semibold text-[var(--color-text)]">
+            <Bot className="w-3.5 h-3.5 text-[var(--color-primary)]" aria-hidden="true" />
+            客服服务状态：
+            {csSummary.servicePeriod.logicalStatus === 'active'
+              ? `生效中（剩余 ${csSummary.servicePeriod.remainingReplies} 次 AI 回复）`
+              : csSummary.servicePeriod.logicalStatus === 'grace'
+                ? '收尾期（已有会话可继续）'
+                : '未开通付费服务'}
+          </span>
+          <span>
+            知识库：{csSummary.publishedKnowledge ? `v${csSummary.publishedKnowledge.versionNo}（${csSummary.publishedKnowledge.faqCount} 条 FAQ）` : '未发布'}
+          </span>
+          <span>
+            AI：{csSummary.switches.aiPaused ? '已暂停' : `${csSummary.switches.preSalesAiEnabled ? '售前开' : '售前关'} / ${csSummary.switches.afterSalesAiEnabled ? '售后开' : '售后关'}`}
+          </span>
+          {csSummary.publishedKnowledge?.serviceHoursText && (
+            <span>服务时间：{csSummary.publishedKnowledge.serviceHoursText}</span>
+          )}
+        </div>
+      )}
+
+      {/* Channel Switcher: Order After-Sales vs Pre-Sales */}
+      <div className="flex flex-wrap gap-2 border-b border-[var(--color-border)] pb-3" role="tablist" aria-label="接待频道">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={channel === 'after_sales'}
+          className={channel === 'after_sales' ? 'btn-primary btn-sm inline-flex items-center gap-1.5' : 'btn-secondary btn-sm inline-flex items-center gap-1.5'}
+          onClick={() => selectChannel('after_sales')}
+          data-testid="merchant-channel-after-sales"
+        >
+          <Headset className="w-4 h-4" aria-hidden="true" />
+          订单售后
+          {unread && unread.afterSalesUnread > 0 && (
+            <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
+              {unread.afterSalesUnread > 99 ? '99+' : unread.afterSalesUnread}
+            </span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={channel === 'pre_sales'}
+          className={channel === 'pre_sales' ? 'btn-primary btn-sm inline-flex items-center gap-1.5' : 'btn-secondary btn-sm inline-flex items-center gap-1.5'}
+          onClick={() => selectChannel('pre_sales')}
+          data-testid="merchant-channel-pre-sales"
+        >
+          <MessageCircle className="w-4 h-4" aria-hidden="true" />
+          售前咨询
+          {unread && unread.preSalesUnread > 0 && (
+            <span className="rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
+              {unread.preSalesUnread > 99 ? '99+' : unread.preSalesUnread}
+            </span>
+          )}
+        </button>
       </div>
 
-      {error ? (
-        <ErrorState title="会话加载失败" description={error} onRetry={load} />
-      ) : !data ? (
-        <TableSkeleton />
-      ) : data.items.length === 0 ? (
-        <EmptyState icon={Headset} spotIcon="empty-support" title="没有符合条件的会话" compact />
-      ) : (
-        <ul className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden">
-          {data.items.map((t) => (
-            <li key={t.ticketNo}>
+      {channel === 'after_sales' ? (
+        <>
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="会话筛选">
+            {VIEWS.map(([key, label]) => (
               <button
+                key={key}
                 type="button"
-                className="w-full text-left px-4 py-3 flex flex-col gap-1 hover:bg-[color-mix(in_srgb,var(--color-primary)_5%,transparent)] cursor-pointer"
-                onClick={() => setOpenNo(t.ticketNo)}
-                data-testid="merchant-support-row"
+                role="tab"
+                aria-selected={view === key}
+                className={view === key ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+                onClick={() => { setView(key); setPage(1) }}
               >
-                <span className="flex items-center justify-between gap-3">
-                  <span className="font-semibold text-[var(--color-text)] truncate">{t.order?.productNameSnapshot ?? t.subject}</span>
-                  <span className={`shrink-0 rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[t.status]}`}>{MEMBER_STATUS[t.status]}</span>
-                </span>
-                <span className="text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3">
-                  <span>{categoryLabel(t.category)}</span>
-                  <span>{t.order?.orderNo ?? t.ticketNo}</span>
-                  <span>{t.buyer.nickname ?? t.buyer.email}</span>
-                  <span>处理人 {t.assignee?.nickname ?? '未分派'}</span>
-                  {t.escalatedAt && <span className="text-[var(--color-warning-text)]">平台已介入</span>}
-                  {t.overdue && <span className="text-[var(--color-danger)] font-semibold">超过 24 小时未回复</span>}
-                </span>
+                {label}
               </button>
-            </li>
-          ))}
-        </ul>
-      )}
-      {data && pages > 1 && (
-        <div className="flex justify-center items-center gap-3 text-sm">
-          <button type="button" className="btn-secondary btn-sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
-          <span>{page} / {pages}</span>
-          <button type="button" className="btn-secondary btn-sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>下一页</button>
-        </div>
+            ))}
+          </div>
+
+          {error ? (
+            <ErrorState title="会话加载失败" description={error} onRetry={load} />
+          ) : !data ? (
+            <TableSkeleton />
+          ) : data.items.length === 0 ? (
+            <EmptyState icon={Headset} spotIcon="empty-support" title="没有符合条件的会话" compact />
+          ) : (
+            <ul className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden">
+              {data.items.map((t) => (
+                <li key={t.ticketNo}>
+                  <button
+                    type="button"
+                    className="w-full text-left px-4 py-3 flex flex-col gap-1 hover:bg-[color-mix(in_srgb,var(--color-primary)_5%,transparent)] cursor-pointer"
+                    onClick={() => setOpenNo(t.ticketNo)}
+                    data-testid="merchant-support-row"
+                  >
+                    <span className="flex items-center justify-between gap-3">
+                      <span className="font-semibold text-[var(--color-text)] truncate inline-flex items-center gap-2 min-w-0">
+                        <span className="truncate">{t.order?.productNameSnapshot ?? t.subject}</span>
+                        {(t.unreadCount ?? 0) > 0 && (
+                          <span className="shrink-0 rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
+                            {t.unreadCount}
+                          </span>
+                        )}
+                      </span>
+                      <span className="shrink-0 inline-flex items-center gap-1.5">
+                        {t.receptionStatus && (
+                          <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[t.receptionStatus]}`}>
+                            {RECEPTION_STATUS_LABELS[t.receptionStatus]}
+                          </span>
+                        )}
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[t.status]}`}>
+                          {MEMBER_STATUS[t.status]}
+                        </span>
+                      </span>
+                    </span>
+                    <span className="text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3">
+                      <span>{categoryLabel(t.category)}</span>
+                      <span>{t.order?.orderNo ?? t.ticketNo}</span>
+                      <span>{t.buyer.nickname ?? t.buyer.email}</span>
+                      <span>处理人 {t.assignee?.nickname ?? '未分派'}</span>
+                      {t.claimedBy && <span>接待中 {t.claimedBy.nickname ?? `#${t.claimedBy.id}`}</span>}
+                      {t.escalatedAt && <span className="text-[var(--color-warning-text)]">平台已介入</span>}
+                      {t.overdue && <span className="text-[var(--color-danger)] font-semibold">超过 24 小时未回复</span>}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {data && pages > 1 && (
+            <div className="flex justify-center items-center gap-3 text-sm">
+              <button type="button" className="btn-secondary btn-sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>上一页</button>
+              <span>{page} / {pages}</span>
+              <button type="button" className="btn-secondary btn-sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>下一页</button>
+            </div>
+          )}
+        </>
+      ) : (
+        <>
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="售前咨询筛选">
+            {PRE_SALES_VIEWS.map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={preSalesView === key}
+                className={preSalesView === key ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+                onClick={() => { setPreSalesView(key); setPreSalesPage(1) }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+
+          {preSalesError ? (
+            <ErrorState title="售前咨询加载失败" description={preSalesError} onRetry={() => void loadPreSales()} />
+          ) : !preSalesData ? (
+            <TableSkeleton />
+          ) : preSalesData.items.length === 0 ? (
+            <EmptyState icon={MessageCircle} spotIcon="empty-support" title="没有符合条件的售前咨询" compact />
+          ) : (
+            <ul className="card divide-y divide-[var(--color-border)] p-0 overflow-hidden">
+              {preSalesData.items.map((item) => (
+                <li key={item.conversationNo}>
+                  <button
+                    type="button"
+                    className="w-full text-left px-4 py-3 flex flex-col gap-1 hover:bg-[color-mix(in_srgb,var(--color-primary)_5%,transparent)] cursor-pointer"
+                    onClick={() => setOpenPreSalesNo(item.conversationNo)}
+                    data-testid="merchant-pre-sales-row"
+                  >
+                    <span className="flex items-center justify-between gap-3">
+                      <span className="font-semibold text-[var(--color-text)] truncate inline-flex items-center gap-2 min-w-0">
+                        <span className="truncate">{item.sourceProduct?.name ?? '店铺主页通用咨询'}</span>
+                        {item.unreadCount > 0 && (
+                          <span className="shrink-0 rounded-full bg-[var(--color-danger)] px-1.5 py-0.5 text-[10px] font-bold text-white leading-none">
+                            {item.unreadCount}
+                          </span>
+                        )}
+                      </span>
+                      <span className="shrink-0 inline-flex items-center gap-1.5">
+                        <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[item.receptionStatus]}`}>
+                          {RECEPTION_STATUS_LABELS[item.receptionStatus]}
+                        </span>
+                        <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${PRE_SALES_STATUS_TONE[item.status]}`}>
+                          {PRE_SALES_STATUS_LABELS[item.status]}
+                        </span>
+                      </span>
+                    </span>
+                    <span className="text-xs text-[var(--color-text-muted)] flex flex-wrap gap-x-3">
+                      <span>{item.conversationNo}</span>
+                      <span>买家 {item.buyer.nickname ?? item.buyer.email}</span>
+                      <span>接待人 {item.claimedBy?.nickname ?? '未认领'}</span>
+                      <span>最近活跃 {formatTime(item.lastActivityAt)}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {preSalesData && preSalesPages > 1 && (
+            <div className="flex justify-center items-center gap-3 text-sm">
+              <button type="button" className="btn-secondary btn-sm" disabled={preSalesPage <= 1} onClick={() => setPreSalesPage(preSalesPage - 1)}>上一页</button>
+              <span>{preSalesPage} / {preSalesPages}</span>
+              <button type="button" className="btn-secondary btn-sm" disabled={preSalesPage >= preSalesPages} onClick={() => setPreSalesPage(preSalesPage + 1)}>下一页</button>
+            </div>
+          )}
+        </>
       )}
 
       <ConversationSheet
@@ -442,6 +849,14 @@ export default function MerchantSupportPage() {
         ticketNo={openNo}
         accessGenRef={accessGenRef}
         onClose={() => setOpenNo(null)}
+        onChanged={refreshCurrentList}
+        onAccessDenied={evictRevokedView}
+      />
+      <MerchantPreSalesSheet
+        self={self}
+        conversationNo={openPreSalesNo}
+        accessGenRef={accessGenRef}
+        onClose={() => setOpenPreSalesNo(null)}
         onChanged={refreshCurrentList}
         onAccessDenied={evictRevokedView}
       />
@@ -460,22 +875,31 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
   onAccessDenied: (message: string) => void
 }) {
   const showToast = useAppStore((s) => s.showToast)
+  const me = useAuthStore((s) => s.user)
   const [ticketState, setTicketState] = useState<{ ticketNo: string; ticket: MemberTicket } | null>(null)
   const [errorState, setErrorState] = useState<{ ticketNo: string; message: string; notFound: boolean } | null>(null)
   const [members, setMembers] = useState<AssignableMember[]>([])
   const [internal, setInternal] = useState(false)
   const [busy, setBusy] = useState(false)
   const [closeReason, setCloseReason] = useState('')
+  const [takeoverPrompt, setTakeoverPrompt] = useState<
+    | { mode: 'claim' }
+    | { mode: 'reply'; body: string; files: File[] }
+    | null
+  >(null)
   const replyIntent = useRef(new IntentKey())
   const detailRequestRef = useRef(0)
   const openGenRef = useRef(0)
   const activeTicketNoRef = useRef<string | null>(ticketNo)
+  const ticketRef = useRef<MemberTicket | null>(null)
+  const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
 
   if (activeTicketNoRef.current !== ticketNo) {
     activeTicketNoRef.current = ticketNo
     openGenRef.current += 1
     detailRequestRef.current += 1
+    lastReadSentRef.current = 0
   }
 
   useEffect(() => {
@@ -489,6 +913,17 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
 
   const ticket = ticketNo && ticketState?.ticketNo === ticketNo ? ticketState.ticket : null
   const error = ticketNo && errorState?.ticketNo === ticketNo ? errorState : null
+  ticketRef.current = ticket
+
+  const reportReadIfVisible = useCallback((targetNo: string, maxId: number) => {
+    if (typeof markMemberTicketRead !== 'function') return
+    if (maxId <= 0 || maxId <= lastReadSentRef.current) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    lastReadSentRef.current = maxId
+    void markMemberTicketRead(targetNo, maxId).catch(() => {
+      if (lastReadSentRef.current === maxId) lastReadSentRef.current = 0
+    })
+  }, [])
 
   const loadDetail = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++detailRequestRef.current
@@ -512,14 +947,29 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
       && openGenRef.current === reqOpenGen
       && activeTicketNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+    const currentMaxId = background && ticketRef.current?.ticketNo === targetNo
+      ? maxMessageIdOf(ticketRef.current.messages)
+      : 0
     try {
-      const next = await getMemberTicket(targetNo)
+      const next = currentMaxId > 0
+        ? await getMemberTicket(targetNo, { afterMessageId: currentMaxId })
+        : await getMemberTicket(targetNo)
       if (!stillCurrent()) return
-      setTicketState({ ticketNo: targetNo, ticket: next })
+      let mergedMessages = next.messages
+      setTicketState((prev) => {
+        if (currentMaxId > 0 && prev && prev.ticketNo === targetNo) {
+          mergedMessages = mergeMessagesById(prev.ticket.messages, next.messages)
+          return { ticketNo: targetNo, ticket: { ...next, messages: mergedMessages } }
+        }
+        return { ticketNo: targetNo, ticket: next }
+      })
       setErrorState(null)
-      listAssignableMembers()
-        .then((list) => { if (stillCurrent()) setMembers(list) })
-        .catch(() => { if (stillCurrent()) setMembers([]) })
+      reportReadIfVisible(targetNo, maxMessageIdOf(mergedMessages))
+      if (!background) {
+        listAssignableMembers()
+          .then((list) => { if (stillCurrent()) setMembers(list) })
+          .catch(() => { if (stillCurrent()) setMembers([]) })
+      }
     } catch (err) {
       if (!stillCurrent()) return
       const status = (err as { response?: { status?: number } })?.response?.status
@@ -554,7 +1004,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
         })
       }
     }
-  }, [ticketNo, onAccessDenied, accessGenRef])
+  }, [ticketNo, onAccessDenied, accessGenRef, reportReadIfVisible])
 
   const handleDetailSync = useCallback(() => {
     if (!activeTicketNoRef.current) return
@@ -562,6 +1012,10 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
   }, [loadDetail])
   useNotificationInvalidation('cs.merchant', handleDetailSync)
   useNotificationInvalidation('all.visible', handleDetailSync)
+  useCsDegradedPolling({
+    enabled: Boolean(ticketNo) && Boolean(ticket),
+    onPoll: handleDetailSync,
+  })
 
   useEffect(() => {
     openGenRef.current += 1
@@ -569,6 +1023,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
     setInternal(false)
     setCloseReason('')
     setBusy(false)
+    setTakeoverPrompt(null)
     void loadDetail()
     return () => {
       openGenRef.current += 1
@@ -594,7 +1049,13 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
     try {
       const updated = await run()
       if (ownsTarget()) {
-        setTicketState({ ticketNo: targetNo, ticket: updated })
+        setTicketState((prev) => {
+          const merged = prev && prev.ticketNo === targetNo
+            ? mergeMessagesById(prev.ticket.messages, updated.messages)
+            : updated.messages
+          return { ticketNo: targetNo, ticket: { ...updated, messages: merged } }
+        })
+        reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
       }
       if (
         mountedRef.current
@@ -630,6 +1091,13 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
           })
           return false
         }
+        if (code === 'CONVERSATION_CLAIMED_BY_OTHER') {
+          void loadDetail({ background: true })
+          if (self.memberRole === 'owner') {
+            setTakeoverPrompt({ mode: 'claim' })
+            return false
+          }
+        }
         showToast(getApiErrorMessage(err, failure), 'error')
       }
       return false
@@ -638,7 +1106,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
     }
   }
 
-  async function reply(body: string, files: File[]) {
+  async function replyWithOptions(body: string, files: File[], takeover = false) {
     if (!ticket) return false
     const targetNo = ticket.ticketNo
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
@@ -651,10 +1119,23 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
       && activeTicketNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
     try {
-      const key = replyIntent.current.for({ openGen: reqOpenGen, ticketNo: targetNo, body, internal, files: files.map((f) => [f.name, f.size]) })
-      const updated = await memberReply(targetNo, { body, internal }, files, key)
+      const key = replyIntent.current.for({
+        openGen: reqOpenGen,
+        ticketNo: targetNo,
+        body,
+        internal,
+        takeover,
+        files: files.map((f) => [f.name, f.size]),
+      })
+      const updated = await memberReply(targetNo, { body, internal, ...(takeover ? { takeover: true } : {}) }, files, key)
       if (ownsTarget()) {
-        setTicketState({ ticketNo: targetNo, ticket: updated })
+        setTicketState((prev) => {
+          const merged = prev && prev.ticketNo === targetNo
+            ? mergeMessagesById(prev.ticket.messages, updated.messages)
+            : updated.messages
+          return { ticketNo: targetNo, ticket: { ...updated, messages: merged } }
+        })
+        reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
         replyIntent.current.reset()
       }
       if (
@@ -691,121 +1172,206 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
           })
           return false
         }
+        if (code === 'CONVERSATION_CLAIMED_BY_OTHER' && self.memberRole === 'owner' && !takeover) {
+          void loadDetail({ background: true })
+          setTakeoverPrompt({ mode: 'reply', body, files })
+          return false
+        }
         showToast(getApiErrorMessage(err, '发送失败'), 'error')
       }
       return false
     }
   }
 
+  function reply(body: string, files: File[]) {
+    return replyWithOptions(body, files, false)
+  }
+
   const writable = self.canWrite && ticket && ticket.status !== 'closed'
+  const claimedByMe = Boolean(ticket?.claimedBy && me && ticket.claimedBy.id === me.id)
+  const claimedByOther = Boolean(ticket?.claimedBy && (!me || ticket.claimedBy.id !== me.id))
+
   return (
-    <SideSheet
-      open={Boolean(ticketNo)}
-      onOpenChange={(open) => { if (!open) onClose() }}
-      title={ticket?.order?.productNameSnapshot ?? '订单会话'}
-      description={ticket ? `${ticket.ticketNo} · ${categoryLabel(ticket.category)}` : undefined}
-      meta={ticket && <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`}>{MEMBER_STATUS[ticket.status]}</span>}
-      locked={busy}
-      testId="merchant-support-sheet"
-    >
-      {error ? (
-        error.notFound ? (
-          <EmptyState icon={Headset} spotIcon="empty-support" title="会话不存在或无权查看" description={error.message} compact />
-        ) : (
-          <ErrorState title="会话加载失败" description={error.message} onRetry={() => void loadDetail()} testId="merchant-support-detail-error" />
-        )
-      ) : !ticket ? (
-        <div className="space-y-4 py-2" role="status" aria-label="正在加载会话" data-testid="merchant-support-detail-skeleton">
-          <div className="space-y-2">
-            <Skeleton className="h-4 w-3/4" />
-            <Skeleton className="h-4 w-1/2" />
-          </div>
-          <Skeleton className="h-20 w-5/6 rounded-xl" />
-          <Skeleton className="h-16 w-4/6 rounded-xl ml-auto" />
-          <Skeleton className="h-24 w-full rounded-xl" />
-        </div>
-      ) : (
-        <div className="flex flex-col gap-5">
-          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
-            <dt className="text-[var(--color-text-muted)]">买家</dt>
-            <dd className="break-all">{ticket.buyer.nickname ? `${ticket.buyer.nickname} · ` : ''}{ticket.buyer.email}</dd>
-            {ticket.order && (
-              <>
-                <dt className="text-[var(--color-text-muted)]">订单</dt>
-                <dd>
-                  {ticket.order.orderNo ?? `#${ticket.order.id}`} · {ticket.order.offerNameSnapshot ?? '默认规格'} · {ticket.order.price} 积分 · {ticket.order.status}
-                  <br />下单于 {formatTime(ticket.order.createdAt)}
-                </dd>
-              </>
+    <>
+      <SideSheet
+        open={Boolean(ticketNo)}
+        onOpenChange={(open) => { if (!open) onClose() }}
+        title={ticket?.order?.productNameSnapshot ?? '订单会话'}
+        description={ticket ? `${ticket.ticketNo} · ${categoryLabel(ticket.category)}` : undefined}
+        meta={ticket && (
+          <span className="inline-flex flex-wrap items-center gap-1.5">
+            {ticket.receptionStatus && (
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${RECEPTION_STATUS_TONE[ticket.receptionStatus]}`}>
+                {RECEPTION_STATUS_LABELS[ticket.receptionStatus]}
+              </span>
             )}
-            {ticket.escalatedAt && (
-              <>
-                <dt className="text-[var(--color-text-muted)]">平台介入</dt>
-                <dd>{formatTime(ticket.escalatedAt)} 起，结案由平台处理</dd>
-              </>
-            )}
-          </dl>
-
-          {writable && (
-            <div className="flex flex-wrap items-center gap-2 text-sm">
-              <select
-                aria-label="处理人"
-                className="input appearance-none cursor-pointer w-auto"
-                value={ticket.assignee?.id ?? ''}
-                disabled={busy}
-                onChange={(e) => {
-                  const id = e.target.value ? Number(e.target.value) : null
-                  void act(() => memberAssign(ticket.ticketNo, id), '分派失败')
-                }}
-              >
-                <option value="">未分派</option>
-                {members.map((m) => <option key={m.id} value={m.id}>{m.nickname ?? m.email ?? `成员 #${m.id}`}{m.role === 'owner' ? '（店主）' : ''}</option>)}
-              </select>
-              {!ticket.escalatedAt && (
-                <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void act(() => memberEscalate(ticket.ticketNo), '申请失败')}>
-                  申请平台介入
-                </button>
-              )}
+            <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${STATUS_TONE[ticket.status]}`}>
+              {MEMBER_STATUS[ticket.status]}
+            </span>
+          </span>
+        )}
+        locked={busy}
+        testId="merchant-support-sheet"
+      >
+        {error ? (
+          error.notFound ? (
+            <EmptyState icon={Headset} spotIcon="empty-support" title="会话不存在或无权查看" description={error.message} compact />
+          ) : (
+            <ErrorState title="会话加载失败" description={error.message} onRetry={() => void loadDetail()} testId="merchant-support-detail-error" />
+          )
+        ) : !ticket ? (
+          <div className="space-y-4 py-2" role="status" aria-label="正在加载会话" data-testid="merchant-support-detail-skeleton">
+            <div className="space-y-2">
+              <Skeleton className="h-4 w-3/4" />
+              <Skeleton className="h-4 w-1/2" />
             </div>
-          )}
+            <Skeleton className="h-20 w-5/6 rounded-xl" />
+            <Skeleton className="h-16 w-4/6 rounded-xl ml-auto" />
+            <Skeleton className="h-24 w-full rounded-xl" />
+          </div>
+        ) : (
+          <div className="flex flex-col gap-5">
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+              <dt className="text-[var(--color-text-muted)]">买家</dt>
+              <dd className="break-all">{ticket.buyer.nickname ? `${ticket.buyer.nickname} · ` : ''}{ticket.buyer.email}</dd>
+              {ticket.order && (
+                <>
+                  <dt className="text-[var(--color-text-muted)]">订单</dt>
+                  <dd>
+                    {ticket.order.orderNo ?? `#${ticket.order.id}`} · {ticket.order.offerNameSnapshot ?? '默认规格'} · {ticket.order.price} 积分 · {ticket.order.status}
+                    <br />下单于 {formatTime(ticket.order.createdAt)}
+                  </dd>
+                </>
+              )}
+              {ticket.receptionStatus && (
+                <>
+                  <dt className="text-[var(--color-text-muted)]">接待状态</dt>
+                  <dd data-testid="merchant-ticket-reception">
+                    {RECEPTION_STATUS_LABELS[ticket.receptionStatus]}
+                    {ticket.claimedBy ? ` · ${ticket.claimedBy.nickname ?? `客服 #${ticket.claimedBy.id}`}` : ''}
+                  </dd>
+                </>
+              )}
+              {ticket.escalatedAt && (
+                <>
+                  <dt className="text-[var(--color-text-muted)]">平台介入</dt>
+                  <dd>{formatTime(ticket.escalatedAt)} 起，结案由平台处理</dd>
+                </>
+              )}
+            </dl>
 
-          <TicketThread items={memberThread(ticket.messages)} scope="requester" ticketNo={ticket.ticketNo} loadAttachment={loadAttachment} />
-
-          {writable && (
-            <div className="flex flex-col gap-4 border-t border-[var(--color-border)] pt-4">
-              <ReplyComposer
-                onSubmit={reply}
-                submitLabel={internal ? '保存店内备注' : '回复买家'}
-                placeholder={internal ? '仅本店成员和平台可见' : '买家会收到通知'}
-                extra={(
-                  <label className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
-                    <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} />店内备注
-                  </label>
-                )}
-              />
-              {!ticket.escalatedAt && (
-                <div className="flex flex-wrap items-center gap-2">
-                  {ticket.status !== 'resolved' && (
-                    <button type="button" className="btn-tonal btn-sm" disabled={busy} onClick={() => void act(() => memberResolve(ticket.ticketNo), '操作失败')}>
-                      标记已解决
-                    </button>
-                  )}
-                  <input className="input flex-1 min-w-[200px]" placeholder="关闭原因（买家不可见）" value={closeReason} maxLength={500} onChange={(e) => setCloseReason(e.target.value)} />
+            {writable && (
+              <div className="flex flex-wrap items-center gap-2 text-sm">
+                <select
+                  aria-label="处理人"
+                  className="input appearance-none cursor-pointer w-auto"
+                  value={ticket.assignee?.id ?? ''}
+                  disabled={busy}
+                  onChange={(e) => {
+                    const id = e.target.value ? Number(e.target.value) : null
+                    void act(() => memberAssign(ticket.ticketNo, id), '分派失败')
+                  }}
+                >
+                  <option value="">未分派</option>
+                  {members.map((m) => <option key={m.id} value={m.id}>{m.nickname ?? m.email ?? `成员 #${m.id}`}{m.role === 'owner' ? '（店主）' : ''}</option>)}
+                </select>
+                {typeof claimMemberTicket === 'function' && !ticket.claimedBy && (
                   <button
                     type="button"
-                    className="btn-secondary btn-sm"
-                    disabled={busy || !closeReason.trim()}
-                    onClick={async () => { if (await act(() => memberClose(ticket.ticketNo, closeReason.trim()), '关闭失败')) setCloseReason('') }}
+                    className="btn-secondary btn-sm inline-flex items-center gap-1"
+                    disabled={busy}
+                    data-testid="merchant-ticket-claim"
+                    onClick={() => void act(() => claimMemberTicket(ticket.ticketNo), '认领失败')}
                   >
-                    关闭会话
+                    <UserCheck className="w-4 h-4" aria-hidden="true" />认领接待
                   </button>
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-    </SideSheet>
+                )}
+                {typeof releaseMemberTicket === 'function' && claimedByMe && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm inline-flex items-center gap-1"
+                    disabled={busy}
+                    data-testid="merchant-ticket-release"
+                    onClick={() => void act(() => releaseMemberTicket(ticket.ticketNo), '释放失败')}
+                  >
+                    <UserMinus className="w-4 h-4" aria-hidden="true" />释放接待
+                  </button>
+                )}
+                {typeof claimMemberTicket === 'function' && claimedByOther && self.memberRole === 'owner' && (
+                  <button
+                    type="button"
+                    className="btn-secondary btn-sm inline-flex items-center gap-1"
+                    disabled={busy}
+                    data-testid="merchant-ticket-takeover"
+                    onClick={() => setTakeoverPrompt({ mode: 'claim' })}
+                  >
+                    <UserCheck className="w-4 h-4" aria-hidden="true" />强制接管
+                  </button>
+                )}
+                {!ticket.escalatedAt && (
+                  <button type="button" className="btn-secondary btn-sm" disabled={busy} onClick={() => void act(() => memberEscalate(ticket.ticketNo), '申请失败')}>
+                    申请平台介入
+                  </button>
+                )}
+              </div>
+            )}
+
+            <TicketThread items={memberThread(ticket.messages)} scope="requester" ticketNo={ticket.ticketNo} loadAttachment={loadAttachment} />
+
+            {writable && (
+              <div className="flex flex-col gap-4 border-t border-[var(--color-border)] pt-4">
+                <ReplyComposer
+                  onSubmit={reply}
+                  submitLabel={internal ? '保存店内备注' : '回复买家'}
+                  placeholder={internal ? '仅本店成员和平台可见' : '买家会收到通知'}
+                  extra={(
+                    <label className="inline-flex items-center gap-1.5 text-sm cursor-pointer">
+                      <input type="checkbox" checked={internal} onChange={(e) => setInternal(e.target.checked)} />店内备注
+                    </label>
+                  )}
+                />
+                {!ticket.escalatedAt && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    {ticket.status !== 'resolved' && (
+                      <button type="button" className="btn-tonal btn-sm" disabled={busy} onClick={() => void act(() => memberResolve(ticket.ticketNo), '操作失败')}>
+                        标记已解决
+                      </button>
+                    )}
+                    <input className="input flex-1 min-w-[200px]" placeholder="关闭原因（买家不可见）" value={closeReason} maxLength={500} onChange={(e) => setCloseReason(e.target.value)} />
+                    <button
+                      type="button"
+                      className="btn-secondary btn-sm"
+                      disabled={busy || !closeReason.trim()}
+                      onClick={async () => { if (await act(() => memberClose(ticket.ticketNo, closeReason.trim()), '关闭失败')) setCloseReason('') }}
+                    >
+                      关闭会话
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+      </SideSheet>
+
+      <ConfirmDialog
+        open={takeoverPrompt !== null}
+        onOpenChange={(open) => { if (!open) setTakeoverPrompt(null) }}
+        title="确认接管当前会话？"
+        description={`该会话当前由「${ticket?.claimedBy?.nickname ?? '其他客服'}」接待中。确认后将立即改由你接待${takeoverPrompt?.mode === 'reply' ? '并发送回复' : ''}。`}
+        confirmLabel="确认接管"
+        onConfirm={async () => {
+          const current = takeoverPrompt
+          setTakeoverPrompt(null)
+          if (!ticket || !current) return
+          if (current.mode === 'reply') {
+            await replyWithOptions(current.body, current.files, true)
+          } else {
+            await act(() => claimMemberTicket(ticket.ticketNo, { takeover: true }), '接管失败')
+          }
+        }}
+      />
+    </>
   )
 }
 
@@ -864,7 +1430,7 @@ function StaffSheet({ open, onOpenChange }: { open: boolean; onOpenChange: (open
 
   const canInvite = merchantStatus !== 'suspended' && (data?.canInviteStaff ?? merchantStatus === 'active')
   return (
-    <SideSheet open={open} onOpenChange={onOpenChange} title="客服管理" description="客服只能处理本店的订单会话，看不到商品、结算和交付内容。" testId="merchant-staff-sheet">
+    <SideSheet open={open} onOpenChange={onOpenChange} title="客服管理" description="客服只能处理本店的售前咨询与订单会话，看不到商品、结算和交付内容。" testId="merchant-staff-sheet">
       {loading && !data ? (
         <div className="space-y-3 py-2" role="status" aria-label="正在加载客服列表" data-testid="merchant-staff-skeleton">
           <div className="flex items-center justify-between gap-3">
