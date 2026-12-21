@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process'
 import { expect, test } from '@playwright/test'
+import { createMockAccessToken } from './auth-fixtures'
 import { API_BASE, SEED_ACCOUNTS, loginAs, loginAsApi, publishMerchantProduct } from './helpers'
 
 interface SavedState {
@@ -231,6 +232,7 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await merchantPage.getByTestId('merchant-cs-legal-consent').check()
     await merchantPage.getByTestId('merchant-cs-publish').click()
     await expect(merchantPage.getByTestId('merchant-cs-versions-section')).toContainText('当前生效')
+    await expect(merchantPage.getByTestId('merchant-cs-versions-section')).toContainText('每日 09:00-22:00')
 
     const preSalesSwitch = merchantPage.getByTestId('switch-pre-sales-enabled')
     const preSalesAiSwitch = merchantPage.getByTestId('switch-pre-sales-ai')
@@ -290,6 +292,20 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
 
     await expect(buyerPage.getByTestId('presales-message-list')).toContainText('店主已接管，请放心下单。', { timeout: 20_000 })
     await expect(buyerPage.getByTestId('presales-reception-badge')).toContainText('人工客服接待中')
+
+    // Mobile 390x844 full-screen pre-sales chat: floating BottomTabBar is hidden, message list keeps usable height,
+    // and composer stays unobstructed in viewport.
+    await buyerPage.setViewportSize({ width: 390, height: 844 })
+    await buyerPage.goto(`/pre-sales/${encodeURIComponent(createdConv.conversationNo)}`)
+    await expect(buyerPage.getByTestId('presales-page')).toBeVisible()
+    await expect(buyerPage.getByTestId('bottom-tab-bar')).toHaveCount(0)
+    const realListHeight = await buyerPage.getByTestId('presales-message-list').evaluate((el) => el.clientHeight)
+    expect(realListHeight).toBeGreaterThanOrEqual(180)
+    const mobileComposer = buyerPage.getByTestId('presales-composer-input')
+    await expect(mobileComposer).toBeVisible()
+    const composerBox = await mobileComposer.boundingBox()
+    expect(composerBox).not.toBeNull()
+    expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(844)
 
     // 6. P0-15 (P1-08): Buyer A -> Buyer B account switch INSIDE THE EXACT SAME LIVE SPA RUNTIME (no page.goto/reload!).
     const switchPage = await buyerContext.newPage()
@@ -375,5 +391,323 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await merchantContext.close()
   } finally {
     runHelper('restore-state', { saved, createdPlanId })
+  }
+})
+
+test('mobile full-screen pre-sales chat preserves readable scrollable message pane and interactive composer across compact, landscape, long-hours, and product-switch viewports', async ({ page, browser }) => {
+  const buyerProfile = {
+    id: 4901,
+    email: 'mobile-presales@test.local',
+    nickname: '小屏测试买家',
+    role: 'user',
+    status: '正常',
+    points: 500,
+    emailVerified: '2026-08-01T00:00:00.000Z',
+    merchant: null,
+  }
+  const convNo = 'MNPS20261221-MOBILELAYOUT'
+  const longHours =
+    '工作日 09:00-23:00（北京时间），周末及法定节假日 10:00-22:00 值守；夜间时段由 AI 辅助先行解答常见问题，紧急订单异常请点击转人工并留下订单编号以便次日优先跟进处理。'
+  const messages = Array.from({ length: 8 }, (_, idx) => ({
+    id: idx + 1,
+    kind: 'message' as const,
+    author: idx % 2 === 0 ? ('buyer' as const) : ('merchant' as const),
+    senderType: idx % 2 === 0 ? ('human' as const) : ('ai' as const),
+    authorDisplayName: idx % 2 === 0 ? null : '示例店铺 · AI 客服',
+    body: `第 ${idx + 1} 条测试对话内容：用于验证小屏、横屏、长营业时间说明与同店切换商品确认卡下，消息列表保持可读高度且可真实上下滚动，不会塌陷为 0px。`,
+    eventCode: null,
+    contextProductIdSnapshot: null,
+    contextProduct: null,
+    aiDisclosureVersion: '1.2',
+    knowledgeVersionId: idx % 2 === 0 ? null : 1,
+    createdAt: '2026-12-21T10:00:00.000Z',
+  }))
+
+  let currentHours = '每日 09:00-23:00（北京时间）'
+  let currentMessages = messages
+  let sentCount = 0
+  const readSubmissions: number[] = []
+  let waitForDetailGate: (() => Promise<void>) | null = null
+
+  const installFixtureRoutes = async (targetPage: typeof page) => {
+    await targetPage.addInitScript(({ user, accessToken }) => {
+      localStorage.setItem('monexus-auth', JSON.stringify({ state: { user, accessToken, isLoggedIn: true }, version: 0 }))
+    }, { user: buyerProfile, accessToken: createMockAccessToken(buyerProfile) })
+
+    await targetPage.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const path = new URL(req.url()).pathname
+      if (path === '/api/auth/me') return route.fulfill({ json: buyerProfile })
+      if (path === '/api/config/registry') {
+        return route.fulfill({
+          json: {
+            productTypes: [],
+            deliveryModes: [],
+            orderStatuses: [],
+            settlementStatuses: [],
+            pagination: { defaultPageSize: 20, maxPageSize: 100 },
+            inventory: { lowStockThreshold: 5 },
+            memberTiers: [],
+            memberTierThresholds: { silver: 1000, gold: 5000, platinum: 10000 },
+            memberTierBonusBps: { bronze: 0, silver: 0, gold: 0, platinum: 0 },
+          },
+        })
+      }
+      if (path === '/api/announcements') return route.fulfill({ json: [] })
+      if (path === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (path === '/api/notifications') return route.fulfill({ json: { notifications: [], nextCursor: null, hasMore: false } })
+      if (path === '/api/notifications/stream') return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'off' } } })
+      if (path === '/api/orders/attention-count') return route.fulfill({ json: { count: 0 } })
+      if (path === '/api/support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 } })
+      }
+      if (path === '/api/products/202') {
+        return route.fulfill({
+          json: {
+            id: 202,
+            name: '同店另一款季度企业专线节点包 (90天)',
+            description: '同店测试商品',
+            type: '网络节点',
+            icon: 'wifi',
+            imageUrl: null,
+            price: 1500,
+            stock: 10,
+            stockMode: 'limited',
+            sales: 10,
+            merchant: { id: 10, name: '示例店铺' },
+            offers: [],
+          },
+        })
+      }
+      if (path === `/api/pre-sales/${convNo}` && req.method() === 'GET') {
+        if (waitForDetailGate) await waitForDetailGate()
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            merchantId: 10,
+            merchantName: '示例店铺',
+            merchantStatus: 'active',
+            sourceType: 'product',
+            initialProduct: { id: 101, name: '原咨询商品月卡', imageUrl: null, price: 600 },
+            sourceProduct: { id: 101, name: '原咨询商品月卡', imageUrl: null, price: 600 },
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'ai_replied',
+            serviceHoursText: currentHours,
+            unreadCount: 0,
+            lastActivityAt: '2026-12-21T10:05:00.000Z',
+            createdAt: '2026-12-21T10:00:00.000Z',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            buyerMessageEpoch: 4,
+            messages: currentMessages,
+          },
+        })
+      }
+      if (path === `/api/pre-sales/${convNo}/messages` && req.method() === 'POST') {
+        sentCount += 1
+        const body = (req.postDataJSON() as { body?: string })?.body ?? ''
+        const nextMsg = {
+          ...messages[0],
+          id: 100 + sentCount,
+          body,
+        }
+        return route.fulfill({
+          status: 201,
+          json: {
+            conversationNo: convNo,
+            merchantId: 10,
+            merchantName: '示例店铺',
+            merchantStatus: 'active',
+            sourceType: 'product',
+            initialProduct: { id: 101, name: '原咨询商品月卡', imageUrl: null, price: 600 },
+            sourceProduct: { id: 101, name: '原咨询商品月卡', imageUrl: null, price: 600 },
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'ai_replied',
+            serviceHoursText: currentHours,
+            unreadCount: 0,
+            lastActivityAt: '2026-12-21T10:06:00.000Z',
+            createdAt: '2026-12-21T10:00:00.000Z',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            buyerMessageEpoch: 4 + sentCount,
+            messages: [...messages, nextMsg],
+          },
+        })
+      }
+      if (path === `/api/pre-sales/${convNo}/read` && req.method() === 'POST') {
+        const payload = (req.postDataJSON() as { lastReadMessageId?: number }) ?? {}
+        if (typeof payload.lastReadMessageId === 'number') readSubmissions.push(payload.lastReadMessageId)
+        return route.fulfill({ json: { conversationNo: convNo, lastReadMessageId: payload.lastReadMessageId ?? 8, lastReadAt: '2026-12-21T10:05:00.000Z' } })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'unused fixture route' } } })
+    })
+  }
+
+  await installFixtureRoutes(page)
+
+  const cases = [
+    { name: '320x568 normal AI chat', width: 320, height: 568, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0, expectAboveFoldComposer: false },
+    { name: '360x640 switch-product card', width: 360, height: 640, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0, expectAboveFoldComposer: false },
+    { name: '375x667 long serviceHoursText', width: 375, height: 667, withSwitch: false, hours: longHours, safeBottomPx: 0, expectAboveFoldComposer: false },
+    { name: '667x375 landscape switch-product card', width: 667, height: 375, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0, expectAboveFoldComposer: false },
+    { name: '390x844 safe-area 0px long thread', width: 390, height: 844, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0, expectAboveFoldComposer: true },
+    { name: '390x844 safe-area 34px long thread', width: 390, height: 844, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 34, expectAboveFoldComposer: true },
+    { name: '390x844 safe-area 34px + switch-product card', width: 390, height: 844, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 34, expectAboveFoldComposer: true },
+  ] as const
+
+  for (const scenario of cases) {
+    currentHours = scenario.hours
+    currentMessages = messages
+    await page.setViewportSize({ width: scenario.width, height: scenario.height })
+    await page.goto(`/pre-sales/${convNo}${scenario.withSwitch ? '?productId=202' : ''}`)
+    await expect(page.getByTestId('presales-page')).toBeVisible()
+    await expect(page.getByTestId('bottom-tab-bar'), scenario.name).toHaveCount(0)
+    if (scenario.withSwitch) {
+      await expect(page.getByTestId('presales-switch-product-card'), scenario.name).toBeVisible()
+    }
+    await page.evaluate((px) => {
+      document.documentElement.style.setProperty('--safe-bottom', `${px}px`)
+    }, scenario.safeBottomPx)
+
+    // P2-R2-02: on regular mobile (390x844) long thread, assert composer & send button sit cleanly
+    // inside the usable initial viewport (deducting safe-area) BEFORE any scrolling!
+    const composer = page.getByTestId('presales-composer-input')
+    const sendBtn = page.getByTestId('presales-composer-send')
+    if (scenario.expectAboveFoldComposer) {
+      const usableBottom = scenario.height - scenario.safeBottomPx
+      const [composerBox, sendBox] = await Promise.all([composer.boundingBox(), sendBtn.boundingBox()])
+      expect(composerBox, `${scenario.name}: composer boundingBox`).not.toBeNull()
+      expect(sendBox, `${scenario.name}: sendBtn boundingBox`).not.toBeNull()
+      expect(composerBox!.y + composerBox!.height, `${scenario.name}: composer bottom <= ${usableBottom}`).toBeLessThanOrEqual(usableBottom)
+      expect(sendBox!.y + sendBox!.height, `${scenario.name}: send button bottom <= ${usableBottom}`).toBeLessThanOrEqual(usableBottom)
+    }
+
+    const metrics = await page.getByTestId('presales-message-list').evaluate((el) => {
+      const before = el.scrollTop
+      el.scrollTop = el.scrollHeight
+      const after = el.scrollTop
+      return {
+        clientHeight: el.clientHeight,
+        scrollHeight: el.scrollHeight,
+        scrolled: after > before,
+        docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      }
+    })
+    expect(metrics.clientHeight, `${scenario.name}: message list clientHeight`).toBeGreaterThanOrEqual(180)
+    expect(metrics.scrollHeight, `${scenario.name}: message list scrollHeight > clientHeight`).toBeGreaterThan(metrics.clientHeight)
+    expect(metrics.scrolled, `${scenario.name}: message list actually scrolls`).toBe(true)
+    expect(metrics.docOverflow, `${scenario.name}: zero horizontal overflow`).toBeLessThanOrEqual(0)
+
+    await composer.scrollIntoViewIfNeeded()
+    await composer.fill(`测试发送-${scenario.name}`)
+    await expect(sendBtn, `${scenario.name}: send button enabled`).toBeEnabled()
+    const prevSent = sentCount
+    await sendBtn.click()
+    await expect.poll(() => sentCount, { message: `${scenario.name}: send request delivered` }).toBe(prevSent + 1)
+  }
+
+  // P2-R2-01: off-screen (or partially off-screen) short 2-message thread must NOT submit /read before user scrolls it into view!
+  const shortOffscreenCases = [
+    { name: '320x568 short thread + long hours (partial list, offscreen sentinel)', width: 320, height: 568, withSwitch: false, hours: longHours, expectWholeListOffscreen: false },
+    { name: '320x568 short thread + long hours + switch card (full list offscreen)', width: 320, height: 568, withSwitch: true, hours: longHours, expectWholeListOffscreen: true },
+    { name: '667x375 landscape short thread + switch card (full list offscreen)', width: 667, height: 375, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', expectWholeListOffscreen: true },
+  ] as const
+
+  for (const scenario of shortOffscreenCases) {
+    currentHours = scenario.hours
+    currentMessages = messages.slice(0, 2)
+    readSubmissions.length = 0
+    await page.setViewportSize({ width: scenario.width, height: scenario.height })
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--safe-bottom', '0px')
+    })
+    await page.goto(`/pre-sales/${convNo}${scenario.withSwitch ? '?productId=202' : ''}`)
+    await expect(page.getByTestId('presales-message').nth(1)).toBeAttached()
+    if (scenario.withSwitch) {
+      await expect(page.getByTestId('presales-switch-product-card'), scenario.name).toBeVisible()
+    }
+    // Verify the short thread's bottom sentinel (and whole list on stacked cases) genuinely starts below the fold.
+    const { listTop, sentinelTop } = await page.evaluate(() => ({
+      listTop: document.querySelector('[data-testid="presales-message-list"]')?.getBoundingClientRect().top ?? -1,
+      sentinelTop: document.querySelector('[data-testid="presales-bottom-sentinel"]')?.getBoundingClientRect().top ?? -1,
+    }))
+    if (scenario.expectWholeListOffscreen) {
+      expect(listTop, `${scenario.name}: message list starts offscreen`).toBeGreaterThanOrEqual(scenario.height)
+    }
+    expect(sentinelTop, `${scenario.name}: bottom sentinel starts below viewport`).toBeGreaterThan(scenario.height)
+    await page.waitForTimeout(350)
+    expect(readSubmissions, `${scenario.name}: MUST NOT submit /read while offscreen`).toEqual([])
+
+    // Once user scrolls the bottom sentinel / latest message into viewport, /read advances to message #2.
+    await page.getByTestId('presales-bottom-sentinel').scrollIntoViewIfNeeded()
+    await expect.poll(() => readSubmissions, { message: `${scenario.name}: submits /read once scrolled into view` }).toContain(2)
+  }
+
+  // P2-R3-01: zoomed mobile visualViewport with non-zero offsetTop must advance /read once panned onto the bottom sentinel.
+  currentHours = '每日 09:00-23:00（北京时间）'
+  currentMessages = messages.slice(0, 2)
+  readSubmissions.length = 0
+  let releaseDetailGate!: () => void
+  const detailGatePromise = new Promise<void>((resolve) => {
+    releaseDetailGate = resolve
+  })
+  waitForDetailGate = () => detailGatePromise
+
+  const mobileCtx = await browser.newContext({
+    baseURL: new URL(page.url()).origin,
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+    deviceScaleFactor: 2,
+  })
+  try {
+    const mobilePage = await mobileCtx.newPage()
+    await installFixtureRoutes(mobilePage)
+    const cdp = await mobileCtx.newCDPSession(mobilePage)
+    await mobilePage.goto(`/pre-sales/${convNo}`, { waitUntil: 'domcontentloaded' })
+    await expect(mobilePage.getByTestId('presales-chat-skeleton')).toBeVisible()
+    // Apply 2x mobile pinch-zoom BEFORE conversation messages render so initial mount happens under zoomed viewport.
+    await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 })
+    releaseDetailGate()
+    waitForDetailGate = null
+
+    await expect(mobilePage.getByTestId('presales-message').nth(1)).toBeAttached()
+    const beforePan = await mobilePage.evaluate(() => ({
+      offsetTop: window.visualViewport?.offsetTop ?? 0,
+      vvHeight: window.visualViewport?.height ?? window.innerHeight,
+      sentinelTop: document.querySelector('[data-testid="presales-bottom-sentinel"]')?.getBoundingClientRect().top ?? -1,
+    }))
+    expect(beforePan.vvHeight, '2x zoom shrinks visualViewport height').toBeLessThan(500)
+    expect(beforePan.sentinelTop, 'sentinel starts below zoomed initial visualViewport').toBeGreaterThan(beforePan.offsetTop + beforePan.vvHeight)
+    await mobilePage.waitForTimeout(350)
+    expect(readSubmissions, 'P2-R3-01: MUST NOT submit /read while sentinel is below zoomed visualViewport').toEqual([])
+
+    // Pan visualViewport downward via real touch drag so visualViewport.offsetTop > 0 (while window.scrollY stays 0)
+    // and the bottom sentinel enters [offsetTop, offsetTop + height].
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: 100, y: 350 }] })
+    for (let y = 320; y >= 100; y -= 30) {
+      await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: 100, y }] })
+    }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    const afterPan = await mobilePage.evaluate(() => ({
+      scrollY: window.scrollY,
+      offsetTop: window.visualViewport?.offsetTop ?? 0,
+      vvHeight: window.visualViewport?.height ?? window.innerHeight,
+      sentinelTop: document.querySelector('[data-testid="presales-bottom-sentinel"]')?.getBoundingClientRect().top ?? -1,
+    }))
+    expect(afterPan.offsetTop, 'P2-R3-01: visualViewport offsetTop > 0 after touch pan').toBeGreaterThan(0)
+    expect(afterPan.sentinelTop, 'P2-R3-01: sentinel within panned visualViewport').toBeLessThanOrEqual(afterPan.offsetTop + afterPan.vvHeight)
+    await expect.poll(() => readSubmissions, { message: 'P2-R3-01: submits /read after panning zoomed visualViewport onto sentinel' }).toContain(2)
+  } finally {
+    waitForDetailGate = null
+    await mobileCtx.close()
   }
 })

@@ -28,7 +28,13 @@ import { useAnnouncementCenter } from './layout/useAnnouncementCenter'
 import { useLayoutIslands } from './layout/useLayoutIslands'
 import { useNavBadgeSync } from './layout/useNavBadgeSync'
 import { useNavbarScroll } from './layout/useNavbarScroll'
-import { isActivePanelNavRoute, isAdminRoute, isProductDetailRoute, isRechargeRoute } from '../utils/routeMatch'
+import {
+  getMobileBottomTabBarMode,
+  isActivePanelNavRoute,
+  isAdminRoute,
+  isConversationRoute,
+  isProductDetailRoute,
+} from '../utils/routeMatch'
 import OfflineBanner from './ui/OfflineBanner'
 
 const CheckinModal = lazy(() => import('./checkin/CheckinModal'))
@@ -61,7 +67,8 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     ? panelNavScope
     : null
   const isProductDetailPage = isProductDetailRoute(location.pathname)
-  const isRechargePage = isRechargeRoute(location.pathname)
+  const isConversationPage = isConversationRoute(location.pathname)
+  const bottomTabBarMode = getMobileBottomTabBarMode(location.pathname)
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
   const searchTriggerRef = useRef<HTMLButtonElement>(null)
@@ -375,7 +382,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         location.pathname === '/' && !location.search && !location.hash && !isScrolled
         && !modalOpen && !searchBusy && !announcementCenter.open && !checkinModalOpen
       } />
-      {!isRechargePage && <BottomTabBar />}
+      {bottomTabBarMode === 'floating' && <BottomTabBar />}
       {(announcementMounted || announcementCenter.open) && (
         <Suspense fallback={<AnnouncementLoadingDialog open={announcementCenter.open} onOpenChange={announcementCenter.onOpenChange} />}>
           <AnnouncementCenter
@@ -422,15 +429,19 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           自行收窄到 max-w-3xl，认证卡片 max-w-md。页面不再各自设 max-w-6xl 等。 */}
       <main className={`flex-grow ${
         isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : isProductDetailPage ? 'max-w-7xl px-0 md:px-6' : 'max-w-7xl px-4 sm:px-6'
-      } mx-auto w-full ${isProductDetailPage ? 'pt-0 md:pt-4' : 'pt-6 sm:pt-8'} ${
-        isProductDetailPage || isRechargePage
-          ? 'max-md:pb-6 md:pb-8'
-          : 'pb-[calc(var(--tabbar-h)+var(--safe-bottom)+3rem)] md:pb-8'
+      } mx-auto w-full ${
+        isProductDetailPage ? 'pt-0 md:pt-4' : isConversationPage ? 'pt-3 md:pt-8' : 'pt-6 sm:pt-8'
+      } ${
+        bottomTabBarMode === 'floating'
+          ? 'pb-[calc(var(--tabbar-h)+var(--safe-bottom)+3rem)] md:pb-8'
+          : isConversationPage
+            ? 'max-md:pb-[calc(1rem+var(--safe-bottom))] md:pb-8'
+            : 'max-md:pb-6 md:pb-8'
       } relative`}>
         {children}
       </main>
 
-      {isRechargePage && <BottomTabBar inline />}
+      {bottomTabBarMode === 'inline' && <BottomTabBar inline />}
       <LayoutFooter />
     </div>
   )

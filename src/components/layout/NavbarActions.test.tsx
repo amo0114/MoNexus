@@ -190,6 +190,7 @@ it('only mounts the merchant island nav trigger on compact mobile merchant panel
     '/merchant/dashboard',
     '/merchant/workbench',
     '/merchant/reviews',
+    '/merchant/customer-service',
     '/merchant/promotions',
     '/merchant-support',
     '/support/new?as=merchant',

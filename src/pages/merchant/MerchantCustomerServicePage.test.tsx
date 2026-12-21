@@ -510,4 +510,46 @@ describe('MerchantCustomerServicePage', () => {
     expect(screen.queryByTestId('merchant-cs-preview-confirmed')).toBeNull()
     expect(screen.getByTestId('merchant-cs-publish')).toBeDisabled()
   })
+
+  it('renders serviceHoursTextSnapshot in the published versions table and falls back to 未设置 when null', async () => {
+    setMerchantUser('active')
+    csApi.getMerchantCsConfig.mockResolvedValue({
+      ...sampleConfig,
+      activeKnowledgeVersionId: 12,
+      recentVersions: [
+        {
+          id: 12,
+          merchantId: 10,
+          versionNo: 2,
+          snapshotHash: 'hash-v2',
+          serviceHoursTextSnapshot: '每日 09:00-23:00（北京时间）',
+          publishedAt: '2026-12-21T09:00:00Z',
+          publishedByUserId: 10,
+          previewPassId: 2,
+          legalConsentVersion: '1.2',
+        },
+        {
+          id: 11,
+          merchantId: 10,
+          versionNo: 1,
+          snapshotHash: 'hash-v1',
+          serviceHoursTextSnapshot: null,
+          publishedAt: '2026-12-20T09:00:00Z',
+          publishedByUserId: 10,
+          previewPassId: 1,
+          legalConsentVersion: '1.2',
+        },
+      ],
+    })
+
+    render(
+      <MemoryRouter>
+        <MerchantCustomerServicePage />
+      </MemoryRouter>,
+    )
+    fireEvent.click(await screen.findByTestId('merchant-cs-tab-knowledge'))
+    const versionsSection = await screen.findByTestId('merchant-cs-versions-section')
+    expect(versionsSection).toHaveTextContent('每日 09:00-23:00（北京时间）')
+    expect(versionsSection).toHaveTextContent('未设置')
+  })
 })
