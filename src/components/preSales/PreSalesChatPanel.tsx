@@ -162,9 +162,10 @@ export default function PreSalesChatPanel({
   const [handoffBusy, setHandoffBusy] = useState(false)
   const [closeOpen, setCloseOpen] = useState(false)
   const [closeBusy, setCloseBusy] = useState(false)
-  const [atBottom, setAtBottom] = useState(true)
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const bottomSentinelRef = useRef<HTMLDivElement>(null)
+  const checkReadVisibilityRef = useRef<() => void>(() => {})
   const sendIntent = useRef(new IntentKey())
   const switchIntent = useRef(new IntentKey())
   const loadReqRef = useRef(0)
@@ -216,7 +217,6 @@ export default function PreSalesChatPanel({
     setCloseBusy(false)
     setDetailState(null)
     setErrorState(null)
-    setAtBottom(true)
   }, [currentSessionKey, conversationNo])
 
   const evictFatal = useCallback((targetNo: string | null, sessionKey: string | null, message: string) => {
@@ -233,15 +233,55 @@ export default function PreSalesChatPanel({
     setErrorState({ conversationNo: targetNo, sessionKey, message, fatal: true })
   }, [])
 
+  const isThreadBottomActuallyVisible = useCallback((el: HTMLDivElement): boolean => {
+    const nearInnerBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
+    if (!nearInnerBottom) return false
+
+    const scrollRect = el.getBoundingClientRect()
+    const sentinel = bottomSentinelRef.current
+    const sentinelRect = sentinel?.getBoundingClientRect()
+    const rootRect = typeof document !== 'undefined' ? document.documentElement.getBoundingClientRect() : null
+    // In jsdom (no layout engine), all rects are 0x0 unless mocked; keep inner scroll-geometry check working.
+    const hasRealLayout =
+      Boolean(rootRect && (rootRect.width > 0 || rootRect.height > 0))
+      || scrollRect.width > 0
+      || scrollRect.height > 0
+      || Boolean(sentinelRect && (sentinelRect.width > 0 || sentinelRect.height > 0))
+    if (!hasRealLayout) return true
+
+    if (scrollRect.height <= 0 || typeof window === 'undefined') return false
+    const viewportHeight = window.visualViewport?.height ?? window.innerHeight
+    let visibleTop = Math.max(0, scrollRect.top)
+    let visibleBottom = Math.min(viewportHeight, scrollRect.bottom)
+    // Also intersect with any scrollable/clipping ancestor (e.g. desktop SideSheet body).
+    let parent = el.parentElement
+    while (parent && parent !== document.body && parent !== document.documentElement) {
+      const overflowY = window.getComputedStyle(parent).overflowY
+      if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'hidden' || overflowY === 'clip') {
+        const parentRect = parent.getBoundingClientRect()
+        if (parentRect.height > 0) {
+          visibleTop = Math.max(visibleTop, parentRect.top)
+          visibleBottom = Math.min(visibleBottom, parentRect.bottom)
+        }
+      }
+      parent = parent.parentElement
+    }
+    if (visibleBottom <= visibleTop) return false
+
+    if (sentinelRect) {
+      return sentinelRect.top <= visibleBottom + 4 && sentinelRect.bottom >= visibleTop - 4
+    }
+    return true
+  }, [])
+
   const advanceReadCursorIfVisible = useCallback((targetNo: string, nextDetail: PreSalesBuyerDetail, reqSessionKey: string | null, reqVisitGen: number) => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const maxId = maxMessageIdOf(nextDetail.messages)
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
     const el = scrollRef.current
-    // P2-01: NEVER advance /read before the scrollable message list DOM is mounted.
-    if (!el) return
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
-    if (!nearBottom) return
+    // P2-01 + P2-R2-01: NEVER advance /read before the message list is mounted, scrolled near bottom,
+    // AND the bottom of the thread actually intersects the visible viewport (outer + inner scroll).
+    if (!el || !isThreadBottomActuallyVisible(el)) return
     lastReadSentRef.current = maxId
     void markBuyerPreSalesRead(targetNo, maxId)
       .then(() => {
@@ -257,7 +297,7 @@ export default function PreSalesChatPanel({
         // Keep monotonic cursor conservative on transient failure; allow retry next sync.
         if (lastReadSentRef.current === maxId) lastReadSentRef.current = Math.max(0, maxId - 1)
       })
-  }, [refreshSupportUnread])
+  }, [isThreadBottomActuallyVisible, refreshSupportUnread])
 
   const commitDetailSnapshot = useCallback((
     targetNo: string,
@@ -349,26 +389,49 @@ export default function PreSalesChatPanel({
     onPoll: triggerIncrementalSync,
   })
 
-  // P2-01: advance /read ONLY after message list DOM is mounted & user is actually near bottom.
+  // P2-01 + P2-R2-01: advance /read ONLY after message list DOM is mounted, near inner bottom,
+  // AND the bottom sentinel actually enters the visible browser viewport (outer scroll, inner scroll, resize, or layout shift).
   useEffect(() => {
-    if (!detail || !conversationNo) return
+    if (!detail || !conversationNo) {
+      checkReadVisibilityRef.current = () => {}
+      return
+    }
     const checkAndAdvance = () => {
       const el = scrollRef.current
       if (!el) return
-      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 48
-      setAtBottom(nearBottom)
-      if (nearBottom) {
+      if (isThreadBottomActuallyVisible(el)) {
         advanceReadCursorIfVisible(conversationNo, detail, currentSessionKey, visitGenRef.current)
       }
     }
+    checkReadVisibilityRef.current = checkAndAdvance
     checkAndAdvance()
-    if (typeof document === 'undefined') return
+    if (typeof document === 'undefined' || typeof window === 'undefined') return
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') checkAndAdvance()
     }
     document.addEventListener('visibilitychange', onVisibilityChange)
-    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
-  }, [atBottom, detail, conversationNo, currentSessionKey, advanceReadCursorIfVisible])
+    window.addEventListener('scroll', checkAndAdvance, { passive: true, capture: true })
+    window.addEventListener('resize', checkAndAdvance, { passive: true })
+    const vv = window.visualViewport
+    vv?.addEventListener('resize', checkAndAdvance)
+    vv?.addEventListener('scroll', checkAndAdvance)
+    let observer: IntersectionObserver | null = null
+    if (typeof IntersectionObserver !== 'undefined' && bottomSentinelRef.current) {
+      observer = new IntersectionObserver(() => {
+        checkAndAdvance()
+      }, { root: null, threshold: 0 })
+      observer.observe(bottomSentinelRef.current)
+    }
+    return () => {
+      checkReadVisibilityRef.current = () => {}
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('scroll', checkAndAdvance, { capture: true })
+      window.removeEventListener('resize', checkAndAdvance)
+      vv?.removeEventListener('resize', checkAndAdvance)
+      vv?.removeEventListener('scroll', checkAndAdvance)
+      observer?.disconnect()
+    }
+  }, [detail, conversationNo, currentSessionKey, advanceReadCursorIfVisible, isThreadBottomActuallyVisible])
 
   const effectiveAiEnabled = detail ? detail.aiEnabled : initialAiEnabled
   const effectiveDisclosureVersion = detail ? (detail.aiDisclosureVersion ?? null) : initialAiDisclosureVersion
@@ -579,9 +642,9 @@ export default function PreSalesChatPanel({
   }
 
   return (
-    <div className="flex flex-col gap-3 flex-1 h-full min-h-0 md:min-h-[360px]" data-testid="presales-chat-panel">
+    <div className="flex flex-col gap-3 flex-1 h-full min-h-min md:min-h-[360px]" data-testid="presales-chat-panel">
       {/* Header status & top handoff bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2.5">
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--color-border)] pb-2.5">
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <span className="font-semibold text-sm text-[var(--color-text)] truncate">
             {detail?.merchantName ?? merchantName ?? '店铺售前咨询'}
@@ -626,17 +689,19 @@ export default function PreSalesChatPanel({
       </div>
 
       {/* Disclosure + service hours */}
-      <AiDisclosureBanner
-        aiEnabled={effectiveAiEnabled}
-        aiDisclosureVersion={effectiveDisclosureVersion}
-        serviceHoursText={effectiveServiceHoursText}
-        compact
-      />
+      <div className="shrink-0">
+        <AiDisclosureBanner
+          aiEnabled={effectiveAiEnabled}
+          aiDisclosureVersion={effectiveDisclosureVersion}
+          serviceHoursText={effectiveServiceHoursText}
+          compact
+        />
+      </div>
 
       {/* Explicit "发送此商品" confirmation card when entering an existing shop chat from another product (B) */}
       {showSwitchProductCard && candidateProduct && (
         <div
-          className="rounded-xl border border-[var(--color-primary-border-subtle)] bg-[var(--color-background)] p-3 flex items-center justify-between gap-3"
+          className="shrink-0 rounded-xl border border-[var(--color-primary-border-subtle)] bg-[var(--color-background)] p-3 flex items-center justify-between gap-3"
           data-testid="presales-switch-product-card"
         >
           <div className="flex items-center gap-2.5 min-w-0">
@@ -661,7 +726,7 @@ export default function PreSalesChatPanel({
 
       {/* Current product context banner when creating a new product-sourced chat */}
       {!detail && candidateProduct && (
-        <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 flex items-center justify-between gap-2 text-xs">
+        <div className="shrink-0 rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] px-3 py-2 flex items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-[var(--color-text)] truncate">咨询商品：{candidateProduct.name}</span>
           <span className="text-[var(--color-primary)] font-bold shrink-0">{candidateProduct.price} 积分</span>
         </div>
@@ -670,10 +735,9 @@ export default function PreSalesChatPanel({
       {/* Message list */}
       <div
         ref={scrollRef}
-        className="flex-1 min-h-[12rem] overflow-y-auto space-y-3 pr-1 max-h-[max(12rem,calc(100dvh-30rem))] md:max-h-[55dvh]"
-        onScroll={(e) => {
-          const el = e.currentTarget
-          setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48)
+        className="flex-1 basis-0 min-h-[12rem] overflow-y-auto pr-1 md:basis-auto md:max-h-[55dvh]"
+        onScroll={() => {
+          checkReadVisibilityRef.current()
         }}
         data-testid="presales-message-list"
       >
@@ -752,24 +816,25 @@ export default function PreSalesChatPanel({
             })}
           </ol>
         )}
+        <div ref={bottomSentinelRef} aria-hidden="true" className="h-px w-full shrink-0" data-testid="presales-bottom-sentinel" />
       </div>
 
       {/* Grace / Closed / Email Verification notices + Plain-text composer (NO attachments) */}
       {isClosed ? (
-        <p className="text-xs text-center text-[var(--color-text-muted)] py-2 border-t border-[var(--color-border)]">
+        <p className="shrink-0 text-xs text-center text-[var(--color-text-muted)] py-2 border-t border-[var(--color-border)]">
           该售前会话已关闭。
         </p>
       ) : !detail && requiresEmailVerification ? (
-        <div className="rounded-xl bg-[var(--color-warning-bg)] px-3 py-2.5 text-xs text-[var(--color-warning-text)] flex items-center justify-between gap-2">
+        <div className="shrink-0 rounded-xl bg-[var(--color-warning-bg)] px-3 py-2.5 text-xs text-[var(--color-warning-text)] flex items-center justify-between gap-2">
           <span>发起售前咨询前请先完成邮箱验证。</span>
           <Link to="/profile" className="font-semibold underline shrink-0">前往验证</Link>
         </div>
       ) : !detail && !canStart ? (
-        <p className="text-xs text-[var(--color-text-muted)] border-t border-[var(--color-border)] pt-2">
+        <p className="shrink-0 text-xs text-[var(--color-text-muted)] border-t border-[var(--color-border)] pt-2">
           当前账号身份不可向该店铺发起买家售前咨询。
         </p>
       ) : (
-        <div className="border-t border-[var(--color-border)] pt-3 flex flex-col gap-2">
+        <div className="shrink-0 border-t border-[var(--color-border)] pt-3 flex flex-col gap-2">
           {detail?.status === 'grace' && (
             <p className="text-xs text-[var(--color-warning-text)] bg-[var(--color-warning-bg)] rounded-lg px-2.5 py-1.5">
               店铺客服服务已进入收尾期，仅支持人工客服继续沟通（{detail.graceCloseAt ? `预计 ${formatTime(detail.graceCloseAt)} 自动关闭` : '即将自动关闭'}）。

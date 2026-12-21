@@ -316,6 +316,63 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     }
   })
 
+  it('P2-R2-01: does NOT mark short thread read while message list / bottom sentinel sits below the browser viewport', async () => {
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const origInnerHeight = window.innerHeight
+    let currentListTop = 475
+    let currentSentinelTop = 640
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 192 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 192 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 568 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const testId = this.getAttribute?.('data-testid')
+      if (testId === 'presales-message-list') {
+        return {
+          x: 16, y: currentListTop, top: currentListTop, left: 16,
+          right: 304, bottom: currentListTop + 192, width: 288, height: 192, toJSON: () => ({}),
+        } as DOMRect
+      }
+      if (testId === 'presales-bottom-sentinel') {
+        return {
+          x: 16, y: currentSentinelTop, top: currentSentinelTop, left: 16,
+          right: 304, bottom: currentSentinelTop + 1, width: 288, height: 1, toJSON: () => ({}),
+        } as DOMRect
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('presales-message-list')
+      // Even though scrollHeight === clientHeight === 192 (nearInnerBottom is true),
+      // the bottom sentinel is at y=640 > innerHeight=568, so /read MUST NOT fire.
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+      // Simulate outer page scrolling down so the message list & bottom sentinel enter viewport.
+      currentListTop = 260
+      currentSentinelTop = 425
+      fireEvent.scroll(window)
+      await waitFor(() =>
+        expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 2),
+      )
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
+  })
+
   it('P0-15: synchronously wipes messages/draft and ignores delayed Buyer A response after switching to Buyer B', async () => {
     let resolveBuyerA!: (val: PreSalesBuyerDetail) => void
     const buyerAPromise = new Promise<PreSalesBuyerDetail>((r) => { resolveBuyerA = r })

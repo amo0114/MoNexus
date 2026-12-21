@@ -86,13 +86,13 @@ export default function PreSalesPage() {
 
   return (
     <div
-      className="fade-in max-w-3xl mx-auto flex flex-col gap-3 max-md:min-h-[calc(100dvh-var(--navbar-current-h,4rem)-var(--safe-bottom)-1.75rem)]"
+      className="fade-in max-w-3xl mx-auto flex flex-col gap-3 max-md:h-[calc(100dvh-var(--navbar-current-h,4rem)-var(--safe-bottom)-1.75rem)] max-md:min-h-min"
       data-testid="presales-page"
     >
       <Link to="/support?tab=pre-sales" className="inline-flex items-center gap-1 text-sm text-[var(--color-text-muted)] hover:text-[var(--color-text)] shrink-0">
         <ArrowLeft className="w-4 h-4" aria-hidden="true" />返回客服消息
       </Link>
-      <div className="card p-4 sm:p-5 flex-1 min-h-0 flex flex-col">
+      <div className="card p-4 sm:p-5 flex-1 min-h-min flex flex-col">
         <PreSalesChatPanel
           conversationNo={conversationNo ?? null}
           merchantId={entryOk?.merchantId ?? merchantId}

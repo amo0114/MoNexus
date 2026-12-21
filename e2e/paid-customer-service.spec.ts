@@ -424,7 +424,9 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   }))
 
   let currentHours = '每日 09:00-23:00（北京时间）'
+  let currentMessages = messages
   let sentCount = 0
+  const readSubmissions: number[] = []
 
   await page.addInitScript(({ user, accessToken }) => {
     localStorage.setItem('monexus-auth', JSON.stringify({ state: { user, accessToken, isLoggedIn: true }, version: 0 }))
@@ -498,7 +500,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
           aiEnabled: true,
           aiDisclosureVersion: '1.2',
           buyerMessageEpoch: 4,
-          messages,
+          messages: currentMessages,
         },
       })
     }
@@ -538,21 +540,26 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       })
     }
     if (path === `/api/pre-sales/${convNo}/read` && req.method() === 'POST') {
-      return route.fulfill({ json: { conversationNo: convNo, lastReadMessageId: 8, lastReadAt: '2026-12-21T10:05:00.000Z' } })
+      const payload = (req.postDataJSON() as { lastReadMessageId?: number }) ?? {}
+      if (typeof payload.lastReadMessageId === 'number') readSubmissions.push(payload.lastReadMessageId)
+      return route.fulfill({ json: { conversationNo: convNo, lastReadMessageId: payload.lastReadMessageId ?? 8, lastReadAt: '2026-12-21T10:05:00.000Z' } })
     }
     return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'unused fixture route' } } })
   })
 
   const cases = [
-    { name: '320x568 normal AI chat', width: 320, height: 568, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0 },
-    { name: '360x640 switch-product card', width: 360, height: 640, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0 },
-    { name: '375x667 long serviceHoursText', width: 375, height: 667, withSwitch: false, hours: longHours, safeBottomPx: 0 },
-    { name: '667x375 landscape switch-product card', width: 667, height: 375, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0 },
-    { name: '390x844 safe-area 34px', width: 390, height: 844, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 34 },
+    { name: '320x568 normal AI chat', width: 320, height: 568, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0, expectAboveFoldComposer: false },
+    { name: '360x640 switch-product card', width: 360, height: 640, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0, expectAboveFoldComposer: false },
+    { name: '375x667 long serviceHoursText', width: 375, height: 667, withSwitch: false, hours: longHours, safeBottomPx: 0, expectAboveFoldComposer: false },
+    { name: '667x375 landscape switch-product card', width: 667, height: 375, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0, expectAboveFoldComposer: false },
+    { name: '390x844 safe-area 0px long thread', width: 390, height: 844, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0, expectAboveFoldComposer: true },
+    { name: '390x844 safe-area 34px long thread', width: 390, height: 844, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 34, expectAboveFoldComposer: true },
+    { name: '390x844 safe-area 34px + switch-product card', width: 390, height: 844, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 34, expectAboveFoldComposer: true },
   ] as const
 
   for (const scenario of cases) {
     currentHours = scenario.hours
+    currentMessages = messages
     await page.setViewportSize({ width: scenario.width, height: scenario.height })
     await page.goto(`/pre-sales/${convNo}${scenario.withSwitch ? '?productId=202' : ''}`)
     await expect(page.getByTestId('presales-page')).toBeVisible()
@@ -560,10 +567,21 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     if (scenario.withSwitch) {
       await expect(page.getByTestId('presales-switch-product-card'), scenario.name).toBeVisible()
     }
-    if (scenario.safeBottomPx > 0) {
-      await page.evaluate((px) => {
-        document.documentElement.style.setProperty('--safe-bottom', `${px}px`)
-      }, scenario.safeBottomPx)
+    await page.evaluate((px) => {
+      document.documentElement.style.setProperty('--safe-bottom', `${px}px`)
+    }, scenario.safeBottomPx)
+
+    // P2-R2-02: on regular mobile (390x844) long thread, assert composer & send button sit cleanly
+    // inside the usable initial viewport (deducting safe-area) BEFORE any scrolling!
+    const composer = page.getByTestId('presales-composer-input')
+    const sendBtn = page.getByTestId('presales-composer-send')
+    if (scenario.expectAboveFoldComposer) {
+      const usableBottom = scenario.height - scenario.safeBottomPx
+      const [composerBox, sendBox] = await Promise.all([composer.boundingBox(), sendBtn.boundingBox()])
+      expect(composerBox, `${scenario.name}: composer boundingBox`).not.toBeNull()
+      expect(sendBox, `${scenario.name}: sendBtn boundingBox`).not.toBeNull()
+      expect(composerBox!.y + composerBox!.height, `${scenario.name}: composer bottom <= ${usableBottom}`).toBeLessThanOrEqual(usableBottom)
+      expect(sendBox!.y + sendBox!.height, `${scenario.name}: send button bottom <= ${usableBottom}`).toBeLessThanOrEqual(usableBottom)
     }
 
     const metrics = await page.getByTestId('presales-message-list').evaluate((el) => {
@@ -582,13 +600,48 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     expect(metrics.scrolled, `${scenario.name}: message list actually scrolls`).toBe(true)
     expect(metrics.docOverflow, `${scenario.name}: zero horizontal overflow`).toBeLessThanOrEqual(0)
 
-    const composer = page.getByTestId('presales-composer-input')
-    const sendBtn = page.getByTestId('presales-composer-send')
     await composer.scrollIntoViewIfNeeded()
     await composer.fill(`测试发送-${scenario.name}`)
     await expect(sendBtn, `${scenario.name}: send button enabled`).toBeEnabled()
     const prevSent = sentCount
     await sendBtn.click()
     await expect.poll(() => sentCount, { message: `${scenario.name}: send request delivered` }).toBe(prevSent + 1)
+  }
+
+  // P2-R2-01: off-screen (or partially off-screen) short 2-message thread must NOT submit /read before user scrolls it into view!
+  const shortOffscreenCases = [
+    { name: '320x568 short thread + long hours (partial list, offscreen sentinel)', width: 320, height: 568, withSwitch: false, hours: longHours, expectWholeListOffscreen: false },
+    { name: '320x568 short thread + long hours + switch card (full list offscreen)', width: 320, height: 568, withSwitch: true, hours: longHours, expectWholeListOffscreen: true },
+    { name: '667x375 landscape short thread + switch card (full list offscreen)', width: 667, height: 375, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', expectWholeListOffscreen: true },
+  ] as const
+
+  for (const scenario of shortOffscreenCases) {
+    currentHours = scenario.hours
+    currentMessages = messages.slice(0, 2)
+    readSubmissions.length = 0
+    await page.setViewportSize({ width: scenario.width, height: scenario.height })
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--safe-bottom', '0px')
+    })
+    await page.goto(`/pre-sales/${convNo}${scenario.withSwitch ? '?productId=202' : ''}`)
+    await expect(page.getByTestId('presales-message').nth(1)).toBeAttached()
+    if (scenario.withSwitch) {
+      await expect(page.getByTestId('presales-switch-product-card'), scenario.name).toBeVisible()
+    }
+    // Verify the short thread's bottom sentinel (and whole list on stacked cases) genuinely starts below the fold.
+    const { listTop, sentinelTop } = await page.evaluate(() => ({
+      listTop: document.querySelector('[data-testid="presales-message-list"]')?.getBoundingClientRect().top ?? -1,
+      sentinelTop: document.querySelector('[data-testid="presales-bottom-sentinel"]')?.getBoundingClientRect().top ?? -1,
+    }))
+    if (scenario.expectWholeListOffscreen) {
+      expect(listTop, `${scenario.name}: message list starts offscreen`).toBeGreaterThanOrEqual(scenario.height)
+    }
+    expect(sentinelTop, `${scenario.name}: bottom sentinel starts below viewport`).toBeGreaterThan(scenario.height)
+    await page.waitForTimeout(350)
+    expect(readSubmissions, `${scenario.name}: MUST NOT submit /read while offscreen`).toEqual([])
+
+    // Once user scrolls the bottom sentinel / latest message into viewport, /read advances to message #2.
+    await page.getByTestId('presales-bottom-sentinel').scrollIntoViewIfNeeded()
+    await expect.poll(() => readSubmissions, { message: `${scenario.name}: submits /read once scrolled into view` }).toContain(2)
   }
 })
