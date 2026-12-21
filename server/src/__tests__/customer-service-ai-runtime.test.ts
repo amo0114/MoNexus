@@ -19,6 +19,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { config } from '../config/index.js'
+import { addCalendarDays, businessDateString, businessDayStartUtc } from '../lib/businessTime.js'
 import { encryptAiApiKey } from '../lib/ai/credentialsCrypto.js'
 import {
   merchantBurnCircuitScope,
@@ -1022,8 +1023,12 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
       }),
     )
 
-    // Two concurrent workers race for the LAST platform daily budget (=1) right after Shanghai midnight (00:00:01+08:00):
-    const shanghaiAfterMidnight = new Date('2026-12-22T00:00:01+08:00')
+    // Two concurrent workers race for the LAST platform daily budget (=1) right after a future Shanghai midnight (00:00:01+08:00):
+    // Use `today + 2` Shanghai days so `shanghaiAfterMidnight` is always strictly after task creation (`scheduledRunAt`)
+    // and strictly inside the 30-day test entitlement window regardless of when CI executes.
+    const shanghaiAfterMidnight = new Date(
+      businessDayStartUtc(addCalendarDays(businessDateString(new Date()), 2)).getTime() + 1_000,
+    )
     const [c1, c2] = await Promise.all([
       claimNextCsAiTask({ nowOverride: shanghaiAfterMidnight }),
       claimNextCsAiTask({ nowOverride: shanghaiAfterMidnight }),
@@ -1576,7 +1581,8 @@ describe('Phase 2 (M3) Customer Service AI Runtime & M3a Hardening', () => {
       remainingReplies: 36,
     })
     const burnScope = merchantBurnCircuitScope(shop.merchant.id)
-    const t0 = new Date('2026-12-21T12:00:00.000Z')
+    // Anchor strictly ahead of wall-clock `scheduledRunAt` (same pattern as T14) so CI never expires on future dates.
+    const t0 = new Date(Date.now() + 60_000)
     await prisma.customerServiceAiCircuitState.upsert({
       where: { scope: burnScope },
       create: { scope: burnScope, state: 'closed', windowStartedAt: t0, version: 1 },
