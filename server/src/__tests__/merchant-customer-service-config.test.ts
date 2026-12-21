@@ -776,6 +776,22 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
       (await prisma.customerServiceAiTask.findUniqueOrThrow({ where: { id: pendingTask2.id } })).status,
     ).toBe('discarded_stale')
 
+    // Both GET /config (recentVersions) and GET /config/versions (items) share one version summary
+    // projection including `serviceHoursTextSnapshot` and conform strictly to OpenAPI.
+    const cfgAfterPublish = await api
+      .get('/api/merchant/customer-service/config')
+      .set(authHeader(tokenA))
+      .expect(200)
+    expectStrictOpenApiResponse(cfgAfterPublish, 'GET', '/api/merchant/customer-service/config')
+    const versionsList = await api
+      .get('/api/merchant/customer-service/config/versions')
+      .set(authHeader(tokenA))
+      .expect(200)
+    expectStrictOpenApiResponse(versionsList, 'GET', '/api/merchant/customer-service/config/versions')
+    expect(cfgAfterPublish.body.recentVersions).toEqual(versionsList.body.items)
+    expect(cfgAfterPublish.body.recentVersions[0].serviceHoursTextSnapshot).toBe('每日 09:00-22:00 人工在线')
+    expect(cfgAfterPublish.body.recentVersions[1].serviceHoursTextSnapshot).toBe('每日 09:00-22:00 人工在线')
+
     // Cross-shop rollback & version read -> 404.
     await api
       .post('/api/merchant/customer-service/config/rollback')

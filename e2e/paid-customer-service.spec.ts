@@ -231,6 +231,7 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await merchantPage.getByTestId('merchant-cs-legal-consent').check()
     await merchantPage.getByTestId('merchant-cs-publish').click()
     await expect(merchantPage.getByTestId('merchant-cs-versions-section')).toContainText('当前生效')
+    await expect(merchantPage.getByTestId('merchant-cs-versions-section')).toContainText('每日 09:00-22:00')
 
     const preSalesSwitch = merchantPage.getByTestId('switch-pre-sales-enabled')
     const preSalesAiSwitch = merchantPage.getByTestId('switch-pre-sales-ai')
@@ -290,6 +291,17 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
 
     await expect(buyerPage.getByTestId('presales-message-list')).toContainText('店主已接管，请放心下单。', { timeout: 20_000 })
     await expect(buyerPage.getByTestId('presales-reception-badge')).toContainText('人工客服接待中')
+
+    // Mobile 390x844 full-screen pre-sales chat: floating BottomTabBar is hidden and composer stays unobstructed in viewport.
+    await buyerPage.setViewportSize({ width: 390, height: 844 })
+    await buyerPage.goto(`/pre-sales/${encodeURIComponent(createdConv.conversationNo)}`)
+    await expect(buyerPage.getByTestId('presales-page')).toBeVisible()
+    await expect(buyerPage.getByTestId('bottom-tab-bar')).toHaveCount(0)
+    const mobileComposer = buyerPage.getByTestId('presales-composer-input')
+    await expect(mobileComposer).toBeVisible()
+    const composerBox = await mobileComposer.boundingBox()
+    expect(composerBox).not.toBeNull()
+    expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(844)
 
     // 6. P0-15 (P1-08): Buyer A -> Buyer B account switch INSIDE THE EXACT SAME LIVE SPA RUNTIME (no page.goto/reload!).
     const switchPage = await buyerContext.newPage()

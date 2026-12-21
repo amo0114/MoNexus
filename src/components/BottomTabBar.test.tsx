@@ -160,3 +160,43 @@ it('keeps suspended merchant history in the dock without operating data', () => 
   render(<MemoryRouter><BottomTabBar /></MemoryRouter>)
   expect(screen.getAllByRole('tab').map(tab => tab.textContent)).toEqual(['首页', '商家', '我的'])
 })
+
+it('hides on full-screen conversation and ticket composer routes while staying visible on inbox list and unknown subroutes', () => {
+  for (const hiddenPath of ['/pre-sales/new', '/pre-sales/MNPS20261221-1', '/support/new', '/support/T-20261221-1']) {
+    const { unmount } = render(
+      <MemoryRouter initialEntries={[hiddenPath]}>
+        <BottomTabBar />
+      </MemoryRouter>,
+    )
+    expect(screen.queryByTestId('bottom-tab-bar'), `hidden on ${hiddenPath}`).not.toBeInTheDocument()
+    unmount()
+  }
+
+  for (const visiblePath of ['/support', '/support?tab=pre-sales', '/merchant-support', '/pre-sales/MNPS-1/extra', '/support/T-1/extra']) {
+    const { unmount } = render(
+      <MemoryRouter initialEntries={[visiblePath]}>
+        <BottomTabBar />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('bottom-tab-bar'), `visible on ${visiblePath}`).toBeInTheDocument()
+    unmount()
+  }
+})
+
+it('highlights the merchant dock tab on /merchant/customer-service', () => {
+  useAuthStore.setState({
+    user: {
+      ...buyer,
+      role: 'merchant',
+      merchantStatus: 'active',
+      merchantCapabilities: ['history.read', 'operations.read'],
+    },
+    isLoggedIn: true,
+  })
+  render(
+    <MemoryRouter initialEntries={['/merchant/customer-service']}>
+      <BottomTabBar />
+    </MemoryRouter>,
+  )
+  expect(screen.getByRole('tab', { name: '商家' })).toHaveAttribute('aria-selected', 'true')
+})

@@ -75,6 +75,18 @@ async function ensureConfigRowLocked(tx: Prisma.TransactionClient, merchantId: n
   return tx.merchantCsConfig.findUniqueOrThrow({ where: { merchantId } })
 }
 
+const MERCHANT_CS_KNOWLEDGE_VERSION_SUMMARY_SELECT = {
+  id: true,
+  merchantId: true,
+  versionNo: true,
+  snapshotHash: true,
+  serviceHoursTextSnapshot: true,
+  publishedByUserId: true,
+  publishedAt: true,
+  previewPassId: true,
+  legalConsentVersion: true,
+} as const
+
 export async function getMerchantCsConfigDetail(merchantId: number) {
   const dbNow = await readDbClockTimestamp(prisma)
   const [row, published, activePeriod, versions, consumptionHealth] = await Promise.all([
@@ -85,15 +97,7 @@ export async function getMerchantCsConfigDetail(merchantId: number) {
       where: { merchantId },
       orderBy: { versionNo: 'desc' },
       take: 20,
-      select: {
-        id: true,
-        versionNo: true,
-        snapshotHash: true,
-        publishedAt: true,
-        publishedByUserId: true,
-        previewPassId: true,
-        legalConsentVersion: true,
-      },
+      select: MERCHANT_CS_KNOWLEDGE_VERSION_SUMMARY_SELECT,
     }),
     readMerchantConsumptionHealth(prisma, merchantId, dbNow),
   ])
@@ -539,17 +543,7 @@ export async function listMerchantCsKnowledgeVersions(merchantId: number) {
     where: { merchantId },
     orderBy: { versionNo: 'desc' },
     take: 50,
-    select: {
-      id: true,
-      merchantId: true,
-      versionNo: true,
-      snapshotHash: true,
-      serviceHoursTextSnapshot: true,
-      publishedByUserId: true,
-      publishedAt: true,
-      previewPassId: true,
-      legalConsentVersion: true,
-    },
+    select: MERCHANT_CS_KNOWLEDGE_VERSION_SUMMARY_SELECT,
   })
   return { items }
 }

@@ -6,13 +6,13 @@ import { useAppStore } from '../stores/appStore'
 import { FluidSegmentedControl, type FluidSegmentOption } from './ui/FluidSegmentedControl'
 import { canReadMerchantOperations, hasMerchantCapability, isMerchantReadOnly } from '../auth/merchantAccess'
 import {
+  getMobileBottomTabBarMode,
   isAdminRoute,
   isLeaderboardRoute,
   isLoginRoute,
   isMerchantCenterRoute,
   isMerchantDashboardRoute,
   isOrdersRoute,
-  isProductDetailRoute,
   isProfileRoute,
 } from '../utils/routeMatch'
 
@@ -78,8 +78,8 @@ export default function BottomTabBar({ inline = false }: { inline?: boolean }) {
   }, [hidden, setTabbarHidden])
   useEffect(() => () => setTabbarHidden(false), [setTabbarHidden])
 
-  // Product detail yields tab bar
-  if (isProductDetailRoute(pathname)) return null
+  // Product detail buy bar and full-screen conversation / composer routes own the bottom edge.
+  if (getMobileBottomTabBarMode(pathname) === 'hidden') return null
 
   const isMerchant = hasMerchantCapability(user, 'history.read')
   const isAdmin = user?.role === 'admin'

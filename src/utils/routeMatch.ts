@@ -15,6 +15,7 @@ export const MERCHANT_CENTER_ROUTE_PATTERNS = [
   '/merchant/category-applications',
   '/merchant/workbench',
   '/merchant/reviews',
+  '/merchant/customer-service',
   '/merchant/promotions',
   '/merchant/products/new',
   '/merchant/products/:id/edit',
@@ -28,8 +29,16 @@ export const MERCHANT_PANEL_ROUTE_PATTERNS = [
   '/merchant/dashboard',
   '/merchant/workbench',
   '/merchant/reviews',
+  '/merchant/customer-service',
   '/merchant/promotions',
   '/merchant-support',
+] as const
+
+export const CONVERSATION_ROUTE_PATTERNS = [
+  '/pre-sales/new',
+  '/pre-sales/:conversationNo',
+  '/support/new',
+  '/support/:ticketNo',
 ] as const
 
 function matchesAny(patterns: readonly string[], pathname: string): boolean {
@@ -102,4 +111,25 @@ export function isRechargeRoute(pathname: string): boolean {
 
 export function isLoginRoute(pathname: string): boolean {
   return matchesAny(['/login'], pathname)
+}
+
+export function isConversationRoute(pathname: string): boolean {
+  return matchesAny(CONVERSATION_ROUTE_PATTERNS, pathname)
+}
+
+export type MobileBottomTabBarMode = 'floating' | 'inline' | 'hidden'
+
+/**
+ * Single source of truth for mobile (<md) `BottomTabBar` presentation across
+ * `Layout` and `BottomTabBar`:
+ * - `hidden`: routes where a mobile bottom buy bar (`/product/:id`) or a
+ *   full-screen chat / ticket composer (`/pre-sales/new`, `/pre-sales/:conversationNo`,
+ *   `/support/new`, `/support/:ticketNo`) owns the bottom viewport edge.
+ * - `inline`: `/recharge` renders the dock inline below the checkout form.
+ * - `floating`: all other pages keep the floating pill dock.
+ */
+export function getMobileBottomTabBarMode(pathname: string): MobileBottomTabBarMode {
+  if (isRechargeRoute(pathname)) return 'inline'
+  if (isProductDetailRoute(pathname) || isConversationRoute(pathname)) return 'hidden'
+  return 'floating'
 }
