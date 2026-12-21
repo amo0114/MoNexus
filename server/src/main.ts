@@ -42,6 +42,12 @@ import {
   startCsEntitlementLifecycleCron,
   stopCsEntitlementLifecycleCron,
 } from './modules/customerServiceBilling/lifecycleCron.js'
+import {
+  startCsAiTaskReaperCron,
+  startCsAiWorker,
+  stopCsAiTaskReaperCron,
+  stopCsAiWorker,
+} from './modules/customerServiceAi/index.js'
 import { initHistoryMetrics } from './modules/browsingHistory/metrics.js'
 import { getHistoryQueue, startHistoryWorker, stopHistoryWorker } from './modules/browsingHistory/worker.js'
 
@@ -93,6 +99,10 @@ const server = app.listen(config.port, () => {
     startReceptionClaimTimeoutCron()
     startPreSalesGraceCloseCron()
     startCsEntitlementLifecycleCron()
+    startCsAiTaskReaperCron()
+    if (config.processRole === 'worker') {
+      startCsAiWorker()
+    }
     startRecommendationEventsCron()
     startHistoryWorker()
   }
@@ -162,6 +172,8 @@ async function shutdown(signal: NodeJS.Signals) {
   stopReceptionClaimTimeoutCron()
   stopPreSalesGraceCloseCron()
   stopCsEntitlementLifecycleCron()
+  stopCsAiTaskReaperCron()
+  const csAiWorkerStopPromise = stopCsAiWorker()
   stopRecommendationEventsCron()
   const historyStopPromise = stopHistoryWorker()
 
@@ -186,6 +198,7 @@ async function shutdown(signal: NodeJS.Signals) {
     await governanceStopPromise
     await videoStopPromise
     await fulfillmentStopPromise
+    await csAiWorkerStopPromise
     await historyStopPromise
     await quitRedis()
     clearCacheProcessState()

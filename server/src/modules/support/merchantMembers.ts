@@ -6,7 +6,7 @@ import { conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
-import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import { supersedeActiveTasksBatchInTx, type CsTaskChannel } from '../customerServiceTasks/index.js'
 import { isOperatingMerchant, merchantCapabilities } from '../merchantGovernance/accessPolicy.js'
 import { lockUserRefreshSessionMutations } from '../auth/sessionService.js'
 import { NotificationDispatcher, type SupportNotificationType } from '../notifications/dispatcher.js'
@@ -295,14 +295,45 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
       ? merchantCapabilities(shop.status, shopOwnerBanned, shop.user.role).includes('history.read')
       : false
 
-    // Canonical lock order: Slot 4 (PreSalesConversation id ASC) BEFORE Slot 5 (SupportTicket id ASC).
-    const claimedPreSales = await tx.preSalesConversation.findMany({
-      where: { merchantId, status: { not: 'closed' }, claimedByUserId: row.userId },
-      select: { id: true },
-      orderBy: { id: 'asc' },
-    })
-    for (const candidate of claimedPreSales) {
+    // M3a strictly monotonic batch lock order (design.md §3.3 & P1-02):
+    //   Slot 3.5 EX (merchant-staff)
+    //   -> Phase 1: pre-lock ALL candidate PreSalesConversations (Slot 5, id ASC EX)
+    //   -> Phase 2: pre-lock ALL candidate SupportTickets (Slot 5, id ASC EX)
+    //   -> Phase 3: re-verify locked rows & update conversation/ticket state
+    //   -> Phase 4: single unified batch Slot 8 lock (id ASC EX) over union of affected tasks across both channels.
+    const [claimedPreSalesCandidates, affectedTicketCandidates] = await Promise.all([
+      tx.preSalesConversation.findMany({
+        where: { merchantId, status: { not: 'closed' }, claimedByUserId: row.userId },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      }),
+      tx.supportTicket.findMany({
+        where: {
+          merchantId,
+          channel: 'merchant',
+          status: { not: 'closed' },
+          OR: [{ claimedByUserId: row.userId }, { assigneeUserId: row.userId }],
+        },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+      }),
+    ])
+
+    // Phase 1: pre-lock all candidate PreSalesConversation rows in id ASC order.
+    for (const candidate of claimedPreSalesCandidates) {
       await lockPreSalesConversationForUpdate(tx, candidate.id)
+    }
+
+    // Phase 2: pre-lock all candidate SupportTicket rows in id ASC order.
+    const lockedTickets: SupportTicket[] = []
+    for (const candidate of affectedTicketCandidates) {
+      lockedTickets.push(await lockTicket(tx, candidate.id))
+    }
+
+    // Phase 3: re-verify locked rows & mutate conversation/ticket state; collect Slot 8 task invalidation targets.
+    const taskInvalidationTargets: Array<{ channel: CsTaskChannel; conversationId: number }> = []
+
+    for (const candidate of claimedPreSalesCandidates) {
       const conv = await tx.preSalesConversation.findUnique({ where: { id: candidate.id } })
       if (!conv || conv.status === 'closed' || conv.claimedByUserId !== row.userId) continue
       await tx.preSalesConversation.update({
@@ -328,7 +359,7 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
           createdAt: now,
         },
       })
-      await supersedeActiveTasksInTx(tx, 'pre_sales', conv.id, 'superseded_by_staff_revoked', now)
+      taskInvalidationTargets.push({ channel: 'pre_sales', conversationId: conv.id })
       for (const uid of new Set(remainingMembers)) {
         if (uid === row.userId || uid === conv.buyerUserId) continue
         if (await isAccountBanned(uid, tx)) continue
@@ -358,19 +389,7 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
       }
     }
 
-    // Slot 5: release SupportTicket reception claims and clear assignments in ascending id order.
-    const affectedTickets = await tx.supportTicket.findMany({
-      where: {
-        merchantId,
-        channel: 'merchant',
-        status: { not: 'closed' },
-        OR: [{ claimedByUserId: row.userId }, { assigneeUserId: row.userId }],
-      },
-      select: { id: true },
-      orderBy: { id: 'asc' },
-    })
-    for (const candidate of affectedTickets) {
-      const ticket = await lockTicket(tx, candidate.id)
+    for (const ticket of lockedTickets) {
       if (ticket.status === 'closed') continue
       const clearAssign = ticket.assigneeUserId === row.userId
       const clearClaim = ticket.claimedByUserId === row.userId
@@ -394,8 +413,9 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
           'staff_revoked_claim_released',
           '原认领客服已离任，会话已自动释放回待人工队列',
           'merchant_internal',
+          now,
         )
-        await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_staff_revoked', now)
+        taskInvalidationTargets.push({ channel: 'after_sales', conversationId: ticket.id })
         await notifyMerchantSide(
           tx,
           { ...ticket, assigneeUserId: clearAssign ? null : ticket.assigneeUserId },
@@ -410,6 +430,11 @@ async function revokeStaff(merchantId: number, where: Prisma.MerchantStaffWhereI
           data: { assigneeUserId: null },
         })
       }
+    }
+
+    // Phase 4: single strictly monotonic Slot 8 batch lock (`id ASC EX`) across both channels.
+    if (taskInvalidationTargets.length > 0) {
+      await supersedeActiveTasksBatchInTx(tx, taskInvalidationTargets, 'superseded_by_staff_revoked', now)
     }
 
     // E5: proactively push zero-body cs.sync so active merchant views immediately re-auth and clear on 403/404.

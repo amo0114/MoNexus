@@ -18,7 +18,13 @@ export const detail = handle(async (req, res) => {
 })
 
 export const claim = handle(async (req, res) => {
-  res.json(await merchantService.claimPreSalesConversation(memberOf(res), conversationNo(req)))
+  res.json(
+    await merchantService.claimPreSalesConversation(
+      memberOf(res),
+      conversationNo(req),
+      Boolean((req.body as { takeover?: boolean } | undefined)?.takeover),
+    ),
+  )
 })
 
 export const release = handle(async (req, res) => {
@@ -27,12 +33,14 @@ export const release = handle(async (req, res) => {
 
 export const reply = handle(async (req, res) => {
   const key = requireIdempotencyKey(req)
+  const payload = req.body as { body: string; takeover?: boolean }
   res.json(
     await merchantService.replyAsMerchantPreSales(
       memberOf(res),
       conversationNo(req),
-      (req.body as { body: string }).body,
+      payload.body,
       key,
+      Boolean(payload.takeover),
     ),
   )
 })

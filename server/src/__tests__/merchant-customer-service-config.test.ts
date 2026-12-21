@@ -85,6 +85,7 @@ async function setupConfigTestActors() {
       productCopilotEnabled: true,
       customerServiceAiEnabled: true,
       customerServiceAiAudience: 'all',
+      model: 'gpt-4o-mini',
       apiKey: TEST_AI_KEY,
     })
     .expect(200)

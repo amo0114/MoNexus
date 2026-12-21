@@ -1,6 +1,7 @@
 import { Prisma, type SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
 import { countSupportUnreadByTicketIds } from '../../lib/conversationReadState.js'
+import { readDbClockTimestamp } from '../../lib/csLocks.js'
 import { badRequest, conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
@@ -191,6 +192,13 @@ export async function replyAsRequester(
 ) {
   const disclosureVersion = normalizeSupportAiDisclosureVersion(aiDisclosureVersionRaw)
   const ticket = await ownedTicket(prisma, userId, ticketNo)
+  if (ticket.channel === 'merchant') {
+    if (body.length === 0 && images.length === 0) {
+      throw badRequest('内容或附件至少填写一项')
+    }
+  } else if (body.length === 0) {
+    throw badRequest('内容不能为空')
+  }
   const hash = contentHash({
     ticketNo,
     body,
@@ -208,7 +216,13 @@ export async function replyAsRequester(
   const uploads = await uploadImages(images)
   try {
     await prisma.$transaction(async (tx) => {
-      // P1-04: acquire Order FOR SHARE (Slot 4) BEFORE SupportTicket FOR UPDATE (Slot 5)
+      // P1-07: acquire per-requester advisory lock (Slot 0, strictly BEFORE Order Slot 1 & Ticket Slot 5,
+      // matching `conversations.ts:90` and `tickets.ts:134`) so concurrent after-sales replies across
+      // different orders/tickets serialize the per-minute AI rate-limit check cleanly without deadlocks.
+      if (ticket.channel === 'merchant') {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`support-requester:${userId}`}, 0))`
+      }
+      // P1-04: acquire Order FOR SHARE (Slot 1) BEFORE SupportTicket FOR UPDATE (Slot 5)
       // to keep canonical `Order -> SupportTicket` order whenever an AI task insert validates its Order FK.
       if (ticket.channel === 'merchant' && ticket.orderId != null) {
         await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${ticket.orderId} FOR SHARE`
@@ -226,7 +240,8 @@ export async function replyAsRequester(
       }
       if (locked.category === BAN_APPEAL_CATEGORY) await assertAppealSupplement(tx, locked, userId)
       else assertStatus(locked, ['open', 'waiting_requester', 'resolved'], '当前状态不能回复')
-      const now = new Date()
+      // M-02 Option A: post-lock authoritative DB clock written explicitly to SupportTicketMessage.createdAt.
+      const now = await readDbClockTimestamp(tx)
       const message = await tx.supportTicketMessage.create({
         data: {
           ticketId: locked.id,
@@ -239,11 +254,12 @@ export async function replyAsRequester(
           aiDisclosureVersion: disclosureVersion,
           requestKey,
           requestHash: hash,
+          createdAt: now,
         },
       })
       await recordAttachments(tx, locked.id, message.id, uploads)
       const wasResolved = locked.status === 'resolved'
-      if (wasResolved) await appendEvent(tx, locked.id, 'reopened', '发起人追加了回复，工单已重新打开')
+      if (wasResolved) await appendEvent(tx, locked.id, 'reopened', '发起人追加了回复，工单已重新打开', 'public', now)
 
       const nextEpoch = locked.buyerMessageEpoch + 1
       let receptionUpdate: Prisma.SupportTicketUncheckedUpdateInput = {}
@@ -278,28 +294,40 @@ export async function replyAsRequester(
         data: { ...touchData(now), status: 'open', resolvedAt: null, ...receptionUpdate },
       })
 
+      let attachmentHandoffEventId: number | null = null
       if (locked.channel === 'merchant') {
         if (wasResolved) {
           await supersedeActiveTasksInTx(tx, 'after_sales', locked.id, 'superseded_by_reopen', now)
         } else if (updated.receptionStatus === 'unclaimed' || updated.receptionStatus === 'ai_replied') {
-          await maybeEnqueueAfterSalesAiTaskInTx(tx, {
+          const aiOutcome = await maybeEnqueueAfterSalesAiTaskInTx(tx, {
             ticket: updated,
             triggerMessageId: message.id,
             buyerMessageEpoch: nextEpoch,
             aiDisclosureVersion: disclosureVersion,
             hasAttachments: uploads.length > 0,
+            hasTextBody: body.length > 0,
             isFollowUp: true,
             now,
           })
+          attachmentHandoffEventId = aiOutcome.attachmentHandoffEventId
         }
       }
 
-      if (locked.channel === 'merchant')
+      if (locked.channel === 'merchant') {
+        if (attachmentHandoffEventId !== null) {
+          await notifyMerchantSide(
+            tx,
+            updated,
+            'support.ai_handoff_merchant',
+            attachmentHandoffEventId,
+            { everyone: true },
+          )
+        }
         await notifyMerchantSide(tx, locked, 'support.requester_replied_merchant', message.id, {
           actorUserId: userId,
           preferClaimant: true,
         })
-      else if (locked.assigneeUserId)
+      } else if (locked.assigneeUserId)
         await notifySupport(tx, locked, 'support.requester_replied_admin', { userId: locked.assigneeUserId, role: 'admin' }, message.id)
       await emitSupportTicketCsSyncInTx(tx, updated, 'support_requester_reply')
     })

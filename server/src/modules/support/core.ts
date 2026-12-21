@@ -1,8 +1,20 @@
 import { createHash } from 'node:crypto'
 import type { Prisma, SupportTicket } from '@prisma/client'
+import { checkBuyerChannelDailyLimit } from '../../lib/ai/csBuyerDailyLimit.js'
+import {
+  checkCsCircuitReadOnly,
+  merchantBurnCircuitScope,
+  merchantCircuitScope,
+  PLATFORM_CIRCUIT_SCOPE,
+} from '../../lib/ai/csCircuitBreaker.js'
+import {
+  aiCustomerServiceEnabled,
+  getAiRuntimeConfig,
+  isAiOutboundHardDisabled,
+} from '../../lib/ai/runtimeConfig.js'
 import { conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { emitSupportTicketCsSyncInTx } from '../../lib/supportCsSync.js'
-import { getSystemConfigValue } from '../../lib/systemConfig.js'
+import { getSystemConfigValues } from '../../lib/systemConfig.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import { readMerchantActiveServicePeriod } from '../customerServiceBilling/index.js'
 import { enqueueCsAiTaskInTx, supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
@@ -47,9 +59,19 @@ export async function appendEvent(
   eventCode: string,
   body: string,
   visibility: 'public' | 'internal' | 'merchant_internal' = 'public',
+  now?: Date,
 ) {
   return tx.supportTicketMessage.create({
-    data: { ticketId, authorRole: 'system', senderType: 'system', kind: 'event', visibility, body, eventCode },
+    data: {
+      ticketId,
+      authorRole: 'system',
+      senderType: 'system',
+      kind: 'event',
+      visibility,
+      body,
+      eventCode,
+      ...(now ? { createdAt: now } : {}),
+    },
   })
 }
 
@@ -143,24 +165,43 @@ export async function computeOrderStateDigestInTx(
   return { orderStateDigest, latestOrderStatusEventId }
 }
 
+export interface AfterSalesAiEnqueueOutcome {
+  enqueued: boolean
+  /** Non-null when an attachment-bearing buyer message deterministically transitioned reception to `waiting_human`. */
+  attachmentHandoffEventId: number | null
+}
+
 /**
- * Enqueue an after-sales AI reply task iff ALL eligibility predicates pass.
+ * Enqueue an after-sales AI reply task iff ALL Checkpoint ① (S4) eligibility predicates pass.
+ *
+ * Lock-order safety: caller holds Slot 5 (`SupportTicket FOR UPDATE`), so this function
+ * ONLY performs unlocked reads on Slots 2/3/9 and ONLY acquires Slot 6 SH -> Slot 7 SH -> Slot 8 EX.
+ * NEVER acquires Slot 2 or Slot 3 advisory locks after Slot 5.
+ *
+ * Attachment-bearing messages (`P1-09` / SPEC `customer-service-ai-runtime:53-55`):
+ * Pure-attachment messages (or attachment messages while AI is enabled / previously active on the ticket)
+ * deterministically transition `receptionStatus -> waiting_human`, supersede active AI tasks, and append
+ * a public handoff event WITHOUT altering `firstRespondedAt`, `firstResponseDueAt`, `status`, or `escalatedAt`.
+ *
+ * After-sales minute rate limit (`csAfterSalesBuyerRateLimitPerMin`) ONLY suppresses AI
+ * enqueue/active tasks and NEVER throws HTTP 429 or blocks buyer messages/evidence/escalation.
  */
 export async function maybeEnqueueAfterSalesAiTaskInTx(
   tx: Tx,
   input: {
     ticket: Pick<
       SupportTicket,
-      'id' | 'channel' | 'merchantId' | 'orderId' | 'status' | 'escalatedAt' | 'receptionStatus'
+      'id' | 'channel' | 'merchantId' | 'requesterUserId' | 'orderId' | 'status' | 'escalatedAt' | 'receptionStatus'
     >
     triggerMessageId: number
     buyerMessageEpoch: number
     aiDisclosureVersion: string | null
     hasAttachments: boolean
+    hasTextBody?: boolean
     isFollowUp: boolean
     now: Date
   },
-): Promise<boolean> {
+): Promise<AfterSalesAiEnqueueOutcome> {
   const { ticket } = input
   if (
     ticket.channel !== 'merchant'
@@ -169,41 +210,77 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     || ticket.escalatedAt != null
     || (ticket.receptionStatus !== 'unclaimed' && ticket.receptionStatus !== 'ai_replied')
   ) {
-    return false
+    return { enqueued: false, attachmentHandoffEventId: null }
   }
+
+  if (input.hasAttachments) {
+    // P1-R2-05: Strictly honor canonical `Slot 5 (EX) -> Slot 6 (SH) -> Slot 8 (EX)` lock order!
+    // Acquire Slot 6 (`MerchantCsConfig FOR SHARE`) BEFORE Slot 8 (`supersedeActiveTasksInTx`)
+    // so concurrent `pauseAi` / `publishKnowledge` (`Slot 6 EX -> Slot 8 EX`) can NEVER deadlock!
+    const hasTextBody = input.hasTextBody ?? true
+    let shouldHandoff = !hasTextBody || ticket.receptionStatus === 'ai_replied'
+    if (!shouldHandoff) {
+      const csConfig = await readMerchantCsConfig(tx, ticket.merchantId, { lockShare: true })
+      shouldHandoff = csConfig.afterSalesAiEnabled && !csConfig.aiPaused
+    }
+    await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_attachment_handoff', input.now)
+    if (shouldHandoff) {
+      await tx.supportTicket.update({
+        where: { id: ticket.id },
+        data: {
+          receptionStatus: 'waiting_human',
+          claimedByUserId: null,
+          claimedAt: null,
+          claimExpiresAt: null,
+          lastActivityAt: input.now,
+          version: { increment: 1 },
+        },
+      })
+      const ev = await appendEvent(
+        tx,
+        ticket.id,
+        'ai_handoff_attachment',
+        '买家发送了图片附件，会话已转交人工客服接待，请稍候。',
+        'public',
+        input.now,
+      )
+      return { enqueued: false, attachmentHandoffEventId: ev.id }
+    }
+    return { enqueued: false, attachmentHandoffEventId: null }
+  }
+
   if (
-    input.hasAttachments
+    isAiOutboundHardDisabled()
     || !isValidCsAiDisclosureVersion(input.aiDisclosureVersion)
     || input.now.getTime() < CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT.getTime()
   ) {
     if (input.isFollowUp) {
       await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_ai_ineligible', input.now)
     }
-    return false
+    return { enqueued: false, attachmentHandoffEventId: null }
   }
 
-  const [runtime, merchant, debounceSec] = await Promise.all([
-    tx.aiRuntimeConfig.findUnique({
-      where: { id: 1 },
-      select: { enabled: true, customerServiceAiEnabled: true, customerServiceAiAudience: true, version: true },
-    }),
+  const [runtime, merchant, sysCfg] = await Promise.all([
+    getAiRuntimeConfig(tx),
     tx.merchant.findUnique({
       where: { id: ticket.merchantId },
       select: { id: true, userId: true, status: true, customerServiceAiPilot: true, user: { select: { role: true } } },
     }),
-    getSystemConfigValue('csAiDebounceSec', tx),
+    getSystemConfigValues(
+      ['csAiDebounceSec', 'csAiMaxDebounceWaitSec', 'csAfterSalesBuyerRateLimitPerMin'],
+      tx,
+    ),
   ])
   // Strict canonical lock order: Slot 6 (MerchantCsConfig FOR SHARE) BEFORE Slot 7 (PeriodGroup/Entitlement FOR SHARE).
   const csConfig = await readMerchantCsConfig(tx, ticket.merchantId, { lockShare: true })
   const activePeriod = await readMerchantActiveServicePeriod(tx, ticket.merchantId, input.now, { lockShare: true })
 
-  const audienceCovers = runtime?.customerServiceAiAudience === 'all'
-    || (runtime?.customerServiceAiAudience === 'pilot' && Boolean(merchant?.customerServiceAiPilot))
+  const audienceCovers = runtime.customerServiceAiAudience === 'all'
+    || (runtime.customerServiceAiAudience === 'pilot' && Boolean(merchant?.customerServiceAiPilot))
   const ownerBanned = merchant ? await isAccountBanned(merchant.userId, tx) : true
 
-  const eligible = Boolean(
-    runtime?.enabled
-    && runtime.customerServiceAiEnabled
+  const baseEligible = Boolean(
+    aiCustomerServiceEnabled(runtime)
     && audienceCovers
     && merchant
     && isOperatingMerchant(merchant.user.role, merchant.status)
@@ -215,11 +292,63 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     && activePeriod.activeEntitlement.remainingReplies >= 1,
   )
 
-  if (!eligible || !csConfig.activeKnowledgeVersionId || !activePeriod?.activeEntitlement || !runtime) {
+  if (!baseEligible || !csConfig.activeKnowledgeVersionId || !activePeriod?.activeEntitlement) {
     if (input.isFollowUp) {
       await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_ai_ineligible', input.now)
     }
-    return false
+    return { enqueued: false, attachmentHandoffEventId: null }
+  }
+
+  // S4 fast pre-checks (unlocked reads):
+  // 1) After-sales AI-only per-minute buyer rate limit (NEVER throws 429; stops AI only).
+  // 2) Shared 3-scope circuit breaker (`merchant:<id>`, `merchant_burn:<id>`, `platform`).
+  // 3) Cross-shop after-sales buyer daily limit.
+  const oneMinAgo = new Date(input.now.getTime() - 60_000)
+  const [recentAfterSalesMsgs, circuit, dailyLimit] = await Promise.all([
+    tx.supportTicketMessage.count({
+      where: {
+        authorUserId: ticket.requesterUserId,
+        authorRole: 'user',
+        senderType: 'human',
+        kind: 'message',
+        visibility: 'public',
+        createdAt: { gt: oneMinAgo },
+        ticket: { channel: 'merchant' },
+      },
+    }),
+    checkCsCircuitReadOnly(
+      [
+        merchantCircuitScope(ticket.merchantId),
+        merchantBurnCircuitScope(ticket.merchantId),
+        PLATFORM_CIRCUIT_SCOPE,
+      ],
+      tx,
+      input.now,
+    ),
+    checkBuyerChannelDailyLimit(tx, {
+      channel: 'after_sales',
+      buyerUserId: ticket.requesterUserId,
+      dbNow: input.now,
+    }),
+  ])
+
+  if (
+    recentAfterSalesMsgs > sysCfg.csAfterSalesBuyerRateLimitPerMin
+    || circuit.open
+    || !dailyLimit.allowed
+  ) {
+    if (input.isFollowUp) {
+      await supersedeActiveTasksInTx(
+        tx,
+        'after_sales',
+        ticket.id,
+        recentAfterSalesMsgs > sysCfg.csAfterSalesBuyerRateLimitPerMin
+          ? 'superseded_after_sales_rate_limited'
+          : 'superseded_ai_ineligible',
+        input.now,
+      )
+    }
+    return { enqueued: false, attachmentHandoffEventId: null }
   }
 
   const digest = ticket.orderId ? await computeOrderStateDigestInTx(tx, ticket.orderId) : null
@@ -239,10 +368,11 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     receptionStatus: ticket.receptionStatus,
     isFollowUp: input.isFollowUp,
     graceDelaySec: csConfig.aiGraceDelaySec,
-    debounceSec,
+    debounceSec: sysCfg.csAiDebounceSec,
+    maxDebounceWaitSec: sysCfg.csAiMaxDebounceWaitSec,
     now: input.now,
   })
-  return true
+  return { enqueued: true, attachmentHandoffEventId: null }
 }
 
 export const CATEGORY_LABELS: Record<string, string> = {

@@ -89,7 +89,7 @@ export interface CsCircuitScopeLockRequest {
 export async function lockCsCircuitScopesInTx(
   tx: Prisma.TransactionClient,
   requests: readonly CsCircuitScopeLockRequest[],
-): Promise<void> {
+): Promise<Map<CsCircuitScope, 'share' | 'update'>> {
   const byScope = new Map<CsCircuitScope, 'share' | 'update'>()
   for (const req of requests) {
     const prev = byScope.get(req.scope)
@@ -98,12 +98,13 @@ export async function lockCsCircuitScopesInTx(
   const ordered = sortCsCircuitScopes([...byScope.keys()])
   for (const scope of ordered) {
     const mode = byScope.get(scope)!
+    // Ensure row exists on BOTH share and update branches so FOR SHARE actually protects the scope (Astra #4.2).
+    await tx.$executeRaw`
+      INSERT INTO "CustomerServiceAiCircuitState" ("scope", "updatedAt")
+      VALUES (${scope}, clock_timestamp())
+      ON CONFLICT ("scope") DO NOTHING
+    `
     if (mode === 'update') {
-      await tx.$executeRaw`
-        INSERT INTO "CustomerServiceAiCircuitState" ("scope", "updatedAt")
-        VALUES (${scope}, clock_timestamp())
-        ON CONFLICT ("scope") DO NOTHING
-      `
       await tx.$queryRaw`
         SELECT "scope" FROM "CustomerServiceAiCircuitState"
         WHERE "scope" = ${scope}
@@ -117,6 +118,7 @@ export async function lockCsCircuitScopesInTx(
       `
     }
   }
+  return byScope
 }
 
 export interface CsCircuitPermitResult {
@@ -159,6 +161,132 @@ export async function checkCsCircuitReadOnly(
   return { open: false }
 }
 
+export type LockedCsCircuitRow = {
+  scope: string
+  state: string
+  windowStartedAt: Date
+  windowTotal: number
+  windowFailures: number
+  consecutiveFailures: number
+  openedUntil: Date | null
+  lastErrorCode: string | null
+  version: number
+  updatedAt: Date
+}
+
+export type EvaluateLockedCsCircuitResult =
+  | {
+      status: 'allowed'
+      scopeVersions: Record<string, number>
+      halfOpenProbeScopes: CsCircuitScope[]
+      rowsByScope: Map<CsCircuitScope, LockedCsCircuitRow>
+    }
+  | {
+      status: 'blocked'
+      blockedScope: CsCircuitScope
+      blockedState: CsCircuitStateValue
+      openedUntil: Date | null
+      rowsByScope: Map<CsCircuitScope, LockedCsCircuitRow>
+    }
+  | {
+      status: 'needs_ex_retry'
+      upgradeScopes: CsCircuitScope[]
+    }
+
+/**
+ * Evaluate ALREADY-LOCKED circuit scopes without ever attempting an implicit
+ * SH -> EX lock upgrade inside the same transaction (Astra #4.3).
+ *
+ * - If any scope is blocked (`open`/`half_open` with `openedUntil > dbNow`), fails fast.
+ * - If any scope's cooldown/probe lease expired and needs atomic `half_open` probe CAS
+ *   but was only locked with `share`, returns `{ status: 'needs_ex_retry', upgradeScopes }`
+ *   so the caller can roll back cleanly and retry ONCE from Slot -1 with `update`.
+ * - Otherwise atomically claims `half_open` probe lease(s) on already-EX-locked scopes.
+ */
+export async function evaluateLockedCsCircuitInTx(
+  tx: Prisma.TransactionClient,
+  scopes: readonly CsCircuitScope[],
+  lockedModes: ReadonlyMap<CsCircuitScope, 'share' | 'update'>,
+  dbNow: Date,
+  options: { probeLeaseMs?: number } = {},
+): Promise<EvaluateLockedCsCircuitResult> {
+  const probeLeaseMs = Math.min(
+    120_000,
+    Math.max(CS_CIRCUIT_DEFAULTS.halfOpenProbeLeaseMs, options.probeLeaseMs ?? CS_CIRCUIT_DEFAULTS.halfOpenProbeLeaseMs),
+  )
+  const ordered = sortCsCircuitScopes(scopes)
+  const rows = await tx.customerServiceAiCircuitState.findMany({
+    where: { scope: { in: ordered } },
+  })
+  const byScope = new Map<CsCircuitScope, LockedCsCircuitRow>(
+    rows.map((r) => [r.scope as CsCircuitScope, r]),
+  )
+
+  // First pass: fail-fast if ANY scope is actively blocked.
+  for (const scope of ordered) {
+    const row = byScope.get(scope)
+    if (!row) continue
+    if (
+      (row.state === 'open' || row.state === 'half_open')
+      && row.openedUntil !== null
+      && row.openedUntil.getTime() > dbNow.getTime()
+    ) {
+      return {
+        status: 'blocked',
+        blockedScope: scope,
+        blockedState: row.state as CsCircuitStateValue,
+        openedUntil: row.openedUntil,
+        rowsByScope: byScope,
+      }
+    }
+  }
+
+  // Second pass: verify every scope requiring a half_open probe CAS already holds EX.
+  const upgradeScopes: CsCircuitScope[] = []
+  for (const scope of ordered) {
+    const row = byScope.get(scope)
+    if (!row) continue
+    if ((row.state === 'open' || row.state === 'half_open') && lockedModes.get(scope) !== 'update') {
+      upgradeScopes.push(scope)
+    }
+  }
+  if (upgradeScopes.length > 0) {
+    return { status: 'needs_ex_retry', upgradeScopes }
+  }
+
+  // Third pass: capture versions and claim single-probe lease on EX-locked expired open/half_open scopes.
+  const scopeVersions: Record<string, number> = {}
+  const halfOpenProbeScopes: CsCircuitScope[] = []
+
+  for (const scope of ordered) {
+    const row = byScope.get(scope)
+    if (!row) continue
+    if (row.state === 'open' || row.state === 'half_open') {
+      const probeUntil = new Date(dbNow.getTime() + probeLeaseMs)
+      const updated = await tx.customerServiceAiCircuitState.update({
+        where: { scope },
+        data: {
+          state: 'half_open',
+          openedUntil: probeUntil,
+          version: { increment: 1 },
+        },
+      })
+      byScope.set(scope, updated)
+      scopeVersions[scope] = updated.version
+      halfOpenProbeScopes.push(scope)
+    } else {
+      scopeVersions[scope] = row.version
+    }
+  }
+
+  return {
+    status: 'allowed',
+    scopeVersions,
+    halfOpenProbeScopes,
+    rowsByScope: byScope,
+  }
+}
+
 /**
  * Authoritative in-transaction circuit check & atomic single-probe `half_open` CAS.
  * Locks target scopes strictly in fixed order (`merchant:<id> -> merchant_burn:<id> -> platform`).
@@ -172,72 +300,106 @@ export async function checkAndReserveCsCircuitInTx(
   dbNow: Date,
   options: { probeLeaseMs?: number } = {},
 ): Promise<CsCircuitPermitResult> {
-  const probeLeaseMs = Math.min(
-    120_000,
-    Math.max(CS_CIRCUIT_DEFAULTS.halfOpenProbeLeaseMs, options.probeLeaseMs ?? CS_CIRCUIT_DEFAULTS.halfOpenProbeLeaseMs),
-  )
   const ordered = sortCsCircuitScopes(scopes)
-  await lockCsCircuitScopesInTx(
+  const lockedModes = await lockCsCircuitScopesInTx(
     tx,
     ordered.map((scope) => ({ scope, mode: 'update' as const })),
   )
-
-  const rows = await tx.customerServiceAiCircuitState.findMany({
-    where: { scope: { in: ordered } },
-  })
-  const byScope = new Map(rows.map((r) => [r.scope as CsCircuitScope, r]))
-
-  // First pass: fail-fast if ANY scope is blocked so we do not promote another scope to half_open needlessly.
-  for (const scope of ordered) {
-    const row = byScope.get(scope)
-    if (!row) continue
-    if (
-      (row.state === 'open' || row.state === 'half_open')
-      && row.openedUntil !== null
-      && row.openedUntil.getTime() > dbNow.getTime()
-    ) {
-      return {
-        allowed: false,
-        blockedScope: scope,
-        blockedState: row.state as CsCircuitStateValue,
-        openedUntil: row.openedUntil,
-        scopeVersions: {},
-        halfOpenProbeScopes: [],
-      }
+  const evaluated = await evaluateLockedCsCircuitInTx(tx, ordered, lockedModes, dbNow, options)
+  if (evaluated.status === 'blocked') {
+    return {
+      allowed: false,
+      blockedScope: evaluated.blockedScope,
+      blockedState: evaluated.blockedState,
+      openedUntil: evaluated.openedUntil,
+      scopeVersions: {},
+      halfOpenProbeScopes: [],
     }
   }
-
-  // Second pass: capture versions and atomically claim single-probe lease for any expired open/half_open scope.
-  const scopeVersions: Record<string, number> = {}
-  const halfOpenProbeScopes: CsCircuitScope[] = []
-
-  for (const scope of ordered) {
-    const row = byScope.get(scope)
-    if (!row) continue
-    if (row.state === 'open' || row.state === 'half_open') {
-      // Cooldown (or stale probe lease) elapsed -> transition to half_open with a single-probe lease window.
-      const probeUntil = new Date(dbNow.getTime() + probeLeaseMs)
-      const updated = await tx.customerServiceAiCircuitState.update({
-        where: { scope },
-        data: {
-          state: 'half_open',
-          openedUntil: probeUntil,
-          version: { increment: 1 },
-        },
-        select: { version: true },
-      })
-      scopeVersions[scope] = updated.version
-      halfOpenProbeScopes.push(scope)
-    } else {
-      scopeVersions[scope] = row.version
-    }
+  if (evaluated.status === 'needs_ex_retry') {
+    // Unreachable since all scopes were locked with 'update'.
+    return { allowed: false, scopeVersions: {}, halfOpenProbeScopes: [] }
   }
-
   return {
     allowed: true,
-    scopeVersions,
-    halfOpenProbeScopes,
+    scopeVersions: evaluated.scopeVersions,
+    halfOpenProbeScopes: evaluated.halfOpenProbeScopes,
   }
+}
+
+/**
+ * Atomically open `merchant_burn:<merchantId>` inside an already-EX-locked Slot 9 tx
+ * (used by Checkpoint ② governance tx and Checkpoint ③ atomic publish tx).
+ */
+export async function openMerchantBurnCircuitInTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    merchantId: number
+    dbNow: Date
+    cooldownMin: number
+    expectedVersion?: number
+  },
+): Promise<{ opened: boolean; alreadyOpen: boolean; version: number; openedUntil: Date | null }> {
+  const scope = merchantBurnCircuitScope(params.merchantId)
+  const row = await tx.customerServiceAiCircuitState.findUniqueOrThrow({ where: { scope } })
+  if (row.state === 'open' && row.openedUntil !== null && row.openedUntil.getTime() > params.dbNow.getTime()) {
+    return { opened: false, alreadyOpen: true, version: row.version, openedUntil: row.openedUntil }
+  }
+  if (params.expectedVersion !== undefined && row.version !== params.expectedVersion) {
+    return { opened: false, alreadyOpen: false, version: row.version, openedUntil: row.openedUntil }
+  }
+  const openedUntil = new Date(params.dbNow.getTime() + Math.max(1, params.cooldownMin) * 60_000)
+  const updated = await tx.customerServiceAiCircuitState.update({
+    where: { scope },
+    data: {
+      state: 'open',
+      openedUntil,
+      lastErrorCode: 'MERCHANT_BURN_THRESHOLD',
+      version: { increment: 1 },
+    },
+    select: { version: true, openedUntil: true },
+  })
+  return { opened: true, alreadyOpen: false, version: updated.version, openedUntil: updated.openedUntil }
+}
+
+/**
+ * Atomically converge a successful `merchant_burn:<merchantId>` half_open probe to
+ * `closed(windowStartedAt=dbNow)` inside Checkpoint ③ (caller ALREADY holds Slot 9 EX).
+ * Strictly enforces exact `version` and active probe lease so late probes never clobber resets.
+ */
+export async function closeMerchantBurnProbeInTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    merchantId: number
+    dbNow: Date
+    expectedVersion: number
+  },
+): Promise<boolean> {
+  const scope = merchantBurnCircuitScope(params.merchantId)
+  const row = await tx.customerServiceAiCircuitState.findUnique({ where: { scope } })
+  if (
+    !row
+    || row.state !== 'half_open'
+    || row.version !== params.expectedVersion
+    || row.openedUntil === null
+    || row.openedUntil.getTime() <= params.dbNow.getTime()
+  ) {
+    return false
+  }
+  await tx.customerServiceAiCircuitState.update({
+    where: { scope },
+    data: {
+      state: 'closed',
+      windowStartedAt: params.dbNow,
+      windowTotal: 0,
+      windowFailures: 0,
+      consecutiveFailures: 0,
+      openedUntil: null,
+      lastErrorCode: null,
+      version: { increment: 1 },
+    },
+  })
+  return true
 }
 
 /**
@@ -258,6 +420,10 @@ export async function recordCsCircuitOutcome(params: {
 }): Promise<void> {
   const ordered = sortCsCircuitScopes(params.scopes)
   if (ordered.length === 0) return
+  // Astra #4 hard invariant: upstream provider outcomes MUST NEVER mutate `merchant_burn:*`.
+  if (ordered.some((scope) => scope.startsWith('merchant_burn:'))) {
+    throw new Error('recordCsCircuitOutcome MUST NOT receive merchant_burn scopes')
+  }
   const probeSet = new Set(params.halfOpenProbeScopes ?? [])
 
   await prisma.$transaction(async (tx) => {

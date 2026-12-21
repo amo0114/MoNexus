@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Client } from 'pg'
 import { afterEach, describe, expect, it } from 'vitest'
 import { config } from '../config/index.js'
+import { encryptAiApiKey } from '../lib/ai/credentialsCrypto.js'
 import { prisma } from '../lib/prisma.js'
 import { createBan } from '../modules/accountGovernance/service.js'
 import { decideMerchant } from '../modules/merchantGovernance/lifecycle.js'
@@ -11,9 +12,11 @@ import { closeExpiredGracePreSalesConversations } from '../modules/preSales/grac
 import { api, authHeader, createTestMerchant, createTestProduct, createTestUser, loginAs } from './helpers.js'
 
 const origRealtimeEnabled = config.notificationRealtime.enabled
+const origAiCredEncKey = config.ai.credentialsEncKey
 
 afterEach(() => {
   config.notificationRealtime.enabled = origRealtimeEnabled
+  config.ai.credentialsEncKey = origAiCredEncKey
 })
 
 async function setRolloutMode(key: 'csPreSalesMode' | 'csTrialMode' | 'csPaidPurchaseMode', value: 0 | 1 | 2) {
@@ -169,23 +172,27 @@ async function provisionShopCsService(opts: {
 }
 
 async function enableGlobalCsAi(audience: 'pilot' | 'all' = 'all') {
+  config.ai.credentialsEncKey = 'ab'.repeat(32)
+  const ciphertext = encryptAiApiKey('sk-test-presales-cs-key-9999')
   await prisma.aiRuntimeConfig.upsert({
     where: { id: 1 },
     create: {
       id: 1,
       enabled: true,
-      apiKeyCiphertext: 'test-fixture-ciphertext',
+      apiKeyCiphertext: ciphertext,
       apiKeyLast4: '9999',
       customerServiceAiEnabled: true,
       customerServiceAiAudience: audience,
       customerServiceAiReasoningMode: 'default',
+      model: 'gpt-4o-mini',
     },
     update: {
       enabled: true,
-      apiKeyCiphertext: 'test-fixture-ciphertext',
+      apiKeyCiphertext: ciphertext,
       apiKeyLast4: '9999',
       customerServiceAiEnabled: true,
       customerServiceAiAudience: audience,
+      model: 'gpt-4o-mini',
     },
   })
 }

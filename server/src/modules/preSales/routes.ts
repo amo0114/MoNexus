@@ -21,6 +21,7 @@ import {
   detailQuerySchema,
   entryQuerySchema,
   markReadSchema,
+  merchantClaimSchema,
   merchantListQuerySchema,
   merchantReplySchema,
 } from './schema.js'
@@ -98,7 +99,12 @@ merchantRouter.get(
   validate({ ...params, query: detailQuerySchema }),
   merchantController.detail,
 )
-merchantRouter.post('/:conversationNo/claim', write, validate(params), merchantController.claim)
+merchantRouter.post(
+  '/:conversationNo/claim',
+  write,
+  validate({ ...params, body: merchantClaimSchema }),
+  merchantController.claim,
+)
 merchantRouter.post('/:conversationNo/release', write, validate(params), merchantController.release)
 merchantRouter.post(
   '/:conversationNo/messages',

@@ -4,9 +4,10 @@ import {
   lockAccountGovernanceSharedAsc,
   lockMerchantRowShared,
   lockMerchantStaffShared,
+  readDbClockTimestamp,
 } from '../../lib/csLocks.js'
 import { maskEmail } from '../../lib/email.js'
-import { conflict, notFound } from '../../lib/httpError.js'
+import { alreadyClaimed, conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
@@ -221,18 +222,32 @@ function assertNotEscalated(ticket: { escalatedAt: Date | null }) {
 export async function replyAsMember(
   member: MerchantMember,
   ticketNo: string,
-  input: { body: string; internal: boolean },
+  input: { body: string; internal: boolean; takeover?: boolean },
   images: ValidImage[],
   requestKey: string,
 ) {
   const ticketId = await memberTicketId(member, ticketNo)
-  const hash = contentHash({ ticketNo, ...input, images: images.map((i) => i.sha256) })
+  const takeover = input.takeover === true
+  // M1 backwards-compatible payload hash preserving exact legacy field order & image digests (design.md §3.2):
+  // omit `takeover` unless explicitly `true` so M1 historical == M3a omitted == M3a `false`/`"false"`.
+  const legacyPayload = {
+    ticketNo,
+    body: input.body,
+    internal: input.internal,
+    images: images.map((i) => i.sha256),
+  }
+  const hash = contentHash({
+    ...legacyPayload,
+    ...(takeover ? { takeover: true } : {}),
+  })
+
   const prior = await prisma.supportTicketMessage.findUnique({
     where: { authorUserId_requestKey: { authorUserId: member.userId, requestKey } },
   })
   if (prior) {
-    // P0-R2-01: fast-path replay MUST serialize against revokeStaff/ban (Slot 3 -> 3.5 -> 4)
-    // and re-verify live membership/capabilities before returning any conversation details.
+    // P0-R2-01 + P1-02: fast-path replay serializes against revokeStaff/ban (Slot 3 -> 3.5 -> 4),
+    // re-verifies live membership/capabilities, and returns BEFORE any claim/takeover check so
+    // replaying an already-succeeded reply never throws 409 ALREADY_CLAIMED or re-takes over.
     await prisma.$transaction(async (tx) => {
       await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
       await lockMerchantStaffShared(tx, member.merchantId)
@@ -248,6 +263,7 @@ export async function replyAsMember(
   try {
     // P0-R2-02: separate DB transaction commit from post-commit re-auth & detail read.
     await runMemberWriteTx(member, ticketId, async (tx, ticket) => {
+      // 1. Succeeded request replay & digest conflict check BEFORE claim/takeover check (P1-02).
       const raced = await tx.supportTicketMessage.findUnique({
         where: { authorUserId_requestKey: { authorUserId: member.userId, requestKey } },
       })
@@ -257,20 +273,52 @@ export async function replyAsMember(
       }
       if (input.internal) assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能备注')
       else assertStatus(ticket, ['open', 'waiting_requester'], '已解决的会话不能再公开回复')
-      const now = new Date()
+
+      const now = await readDbClockTimestamp(tx)
+
+      // 2. Multi-staff claim/takeover guard applies ONLY to public replies (`!input.internal`).
+      //    Internal notes (`visibility='merchant_internal'`) NEVER trigger takeover or alter claimedByUserId.
+      let performingOwnerTakeover = false
+      if (!input.internal) {
+        const claimedByOther = ticket.receptionStatus === 'human_active'
+          && ticket.claimedByUserId !== null
+          && ticket.claimedByUserId !== member.userId
+        if (claimedByOther) {
+          if (takeover) {
+            if (member.memberRole !== 'owner') {
+              throw forbidden('只有店主可以强制接管他人已认领的售后会话')
+            }
+            performingOwnerTakeover = true
+          } else {
+            throw alreadyClaimed('该售后会话已由其他客服认领，如需接管回复请由店主确认后操作')
+          }
+        } else if (takeover && member.memberRole !== 'owner') {
+          throw forbidden('只有店主可以发起强制接管')
+        }
+      }
+
+      if (performingOwnerTakeover) {
+        await appendEvent(tx, ticket.id, 'owner_takeover', '店主已接管该售后会话', 'merchant_internal', now)
+      }
+
       const message = await tx.supportTicketMessage.create({
         data: {
           ticketId: ticket.id,
           authorUserId: member.userId,
           authorRole: 'merchant',
+          senderType: 'human',
           kind: 'message',
           visibility: input.internal ? 'merchant_internal' : 'public',
           body: input.body,
           requestKey,
           requestHash: hash,
+          createdAt: now,
         },
       })
       await recordAttachments(tx, ticket.id, message.id, uploads)
+      const nextClaimedAt = ticket.receptionStatus === 'human_active' && ticket.claimedByUserId === member.userId
+        ? (ticket.claimedAt ?? now)
+        : now
       await tx.supportTicket.update({
         where: { id: ticket.id },
         data: input.internal
@@ -281,7 +329,7 @@ export async function replyAsMember(
               firstRespondedAt: ticket.firstRespondedAt ?? now,
               receptionStatus: 'human_active',
               claimedByUserId: member.userId,
-              claimedAt: ticket.claimedAt ?? now,
+              claimedAt: nextClaimedAt,
               // Human public reply clears idle timeout (design.md §3.2).
               claimExpiresAt: null,
               clarifyConsecutive: 0,
@@ -308,11 +356,33 @@ export async function replyAsMember(
   return getForMember(freshMember, ticketNo)
 }
 
-/** Claim human reception (explicitly decoupled from `assigneeUserId`). */
-export function claimAsMember(member: MerchantMember, ticketNo: string) {
+/** Claim human reception (explicitly decoupled from `assigneeUserId`) with M3a multi-staff takeover guard. */
+export function claimAsMember(member: MerchantMember, ticketNo: string, takeover = false) {
   return memberCommand(member, ticketNo, async (tx, ticket) => {
     assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能认领接待')
-    const now = new Date()
+    const now = await readDbClockTimestamp(tx)
+
+    // M3a multi-staff guard (owner | staff):
+    if (ticket.receptionStatus === 'human_active' && ticket.claimedByUserId === member.userId) {
+      if (takeover && member.memberRole !== 'owner') {
+        throw forbidden('只有店主可以发起强制接管')
+      }
+      return
+    }
+    const claimedByOther = ticket.receptionStatus === 'human_active'
+      && ticket.claimedByUserId !== null
+      && ticket.claimedByUserId !== member.userId
+    if (claimedByOther) {
+      if (takeover) {
+        if (member.memberRole !== 'owner') {
+          throw forbidden('只有店主可以强制接管他人已认领的售后会话')
+        }
+      } else {
+        throw alreadyClaimed('该售后会话已由其他客服认领，如需强制接管请由店主确认后操作')
+      }
+    } else if (takeover && member.memberRole !== 'owner') {
+      throw forbidden('只有店主可以发起强制接管')
+    }
 
     let hasUnansweredBuyerMessage = false
     if (ticket.latestBuyerMessageId != null) {
@@ -353,18 +423,24 @@ export function claimAsMember(member: MerchantMember, ticketNo: string) {
         clarifyConsecutive: 0,
       },
     })
+    if (claimedByOther && takeover) {
+      await appendEvent(tx, ticket.id, 'owner_takeover', '店主已接管该售后会话', 'merchant_internal', now)
+    }
     await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_human_claim', now)
-    await emitSupportTicketCsSyncInTx(tx, ticket, 'support_claimed')
-    csSupportEventsTotal.inc({ event: 'claim', outcome: 'claimed' })
+    await emitSupportTicketCsSyncInTx(tx, ticket, claimedByOther && takeover ? 'support_owner_takeover' : 'support_claimed')
+    csSupportEventsTotal.inc({ event: 'claim', outcome: claimedByOther && takeover ? 'takeover' : 'claimed' })
   })
 }
 
-/** Release human reception back to `waiting_human` (never returns to AI). */
+/** Release human reception back to `waiting_human` (never returns to AI); restricted to claimant or owner. */
 export function releaseAsMember(member: MerchantMember, ticketNo: string) {
   return memberCommand(member, ticketNo, async (tx, ticket) => {
     assertStatus(ticket, ['open', 'waiting_requester', 'resolved'], '当前状态不能释放接待')
     if (ticket.receptionStatus !== 'human_active') return
-    const now = new Date()
+    if (ticket.claimedByUserId !== member.userId && member.memberRole !== 'owner') {
+      throw forbidden('仅当前认领客服或店主可释放该售后会话接待')
+    }
+    const now = await readDbClockTimestamp(tx)
     await tx.supportTicket.update({
       where: { id: ticket.id },
       data: {
@@ -381,6 +457,7 @@ export function releaseAsMember(member: MerchantMember, ticketNo: string) {
       'human_released',
       '客服已释放接待，等待其他人工接手',
       'merchant_internal',
+      now,
     )
     await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_by_human_release', now)
     await notifyMerchantSide(tx, ticket, 'support.buyer_handoff_merchant', event.id, {

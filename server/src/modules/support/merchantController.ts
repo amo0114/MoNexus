@@ -44,7 +44,13 @@ export const detail = handle(async (req, res) => {
 })
 
 export const claim = handle(async (req, res) => {
-  res.json(await tickets.claimAsMember(member(res), ticketNo(req)))
+  res.json(
+    await tickets.claimAsMember(
+      member(res),
+      ticketNo(req),
+      Boolean((req.body as { takeover?: boolean } | undefined)?.takeover),
+    ),
+  )
 })
 
 export const release = handle(async (req, res) => {

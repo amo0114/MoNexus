@@ -89,9 +89,22 @@ export const systemConfigKeys = [
   'csAiUpstreamDailyBudgetMerchant',
   'csAiUpstreamDailyBudgetPlatform',
   'csAiDebounceSec',
+  'csAiMaxDebounceWaitSec',
   'csReceptionIdleTimeoutMin',
   'csPreSalesMaxOpenPerBuyer',
   'csPreSalesBuyerRateLimitPerMin',
+  // add-paid-customer-service-v1 (M3a): 防饥饿与修正版防滥用参数（零新迁移）
+  'csAiBuyerDailyLimitPreSales',
+  'csAiBuyerDailyLimitAfterSales',
+  'csAfterSalesBuyerRateLimitPerMin',
+  'csAiSuppressionConsecutiveLimit',
+  'csAiSuppressionNoticeCooldownSec',
+  'csAiQuotaLowWatermarkPercent',
+  'csAiMerchantBurnWindowMin',
+  'csAiMerchantBurnMinCount',
+  'csAiMerchantBurnPercentOfEntitlement',
+  'csAiMerchantBurnCooldownMin',
+  'aiChatSendStoreFalse',
 ] as const
 
 export type SystemConfigKey = typeof systemConfigKeys[number]
@@ -191,9 +204,21 @@ export const systemConfigDefaults: Record<SystemConfigKey, number> = {
   csAiUpstreamDailyBudgetMerchant: 0,
   csAiUpstreamDailyBudgetPlatform: 0,
   csAiDebounceSec: 5,
+  csAiMaxDebounceWaitSec: 20,
   csReceptionIdleTimeoutMin: 15,
   csPreSalesMaxOpenPerBuyer: 10,
   csPreSalesBuyerRateLimitPerMin: 12,
+  csAiBuyerDailyLimitPreSales: 20,
+  csAiBuyerDailyLimitAfterSales: 50,
+  csAfterSalesBuyerRateLimitPerMin: 30,
+  csAiSuppressionConsecutiveLimit: 3,
+  csAiSuppressionNoticeCooldownSec: 60,
+  csAiQuotaLowWatermarkPercent: 20,
+  csAiMerchantBurnWindowMin: 10,
+  csAiMerchantBurnMinCount: 15,
+  csAiMerchantBurnPercentOfEntitlement: 30,
+  csAiMerchantBurnCooldownMin: 30,
+  aiChatSendStoreFalse: 0,
 }
 
 
@@ -267,9 +292,21 @@ export const systemConfigDescriptions: Record<SystemConfigKey, string> = {
   csAiUpstreamDailyBudgetMerchant: '单店每日客服 AI 上游尝试预算',
   csAiUpstreamDailyBudgetPlatform: '平台每日客服 AI 上游尝试总预算',
   csAiDebounceSec: '客服 AI 连续追问合并防抖秒数',
+  csAiMaxDebounceWaitSec: '客服 AI 连续追问防饥饿最大等待秒数',
   csReceptionIdleTimeoutMin: '客服真人认领失联释放超时分钟数',
   csPreSalesMaxOpenPerBuyer: '单买家全站开放售前会话上限',
   csPreSalesBuyerRateLimitPerMin: '单买家售前消息每分钟频率上限',
+  csAiBuyerDailyLimitPreSales: '单买家每日售前 AI 触发上限（跨店独立计）',
+  csAiBuyerDailyLimitAfterSales: '单买家每日售后 AI 触发上限（跨店独立计，须不低于售前）',
+  csAfterSalesBuyerRateLimitPerMin: '单买家售后 AI 补位每分钟频率上限（仅停 AI，不阻断发言）',
+  csAiSuppressionConsecutiveLimit: '连续重复/无意义消息抑制转人工轮数上限',
+  csAiSuppressionNoticeCooldownSec: '重复/无意义消息引导提示冷却秒数',
+  csAiQuotaLowWatermarkPercent: '商家客服额度低水位告警比例百分比',
+  csAiMerchantBurnWindowMin: '商家异常消耗熔断统计滑动窗口分钟数',
+  csAiMerchantBurnMinCount: '商家异常消耗熔断最低触发消耗次数',
+  csAiMerchantBurnPercentOfEntitlement: '商家异常消耗熔断占总权益百分比阈值',
+  csAiMerchantBurnCooldownMin: '商家异常消耗熔断冷却恢复分钟数',
+  aiChatSendStoreFalse: 'OpenAI Chat 兼容协议显式发送 store=false 开关',
 }
 
 
@@ -344,9 +381,21 @@ export const systemConfigGroups: Record<SystemConfigKey, string> = {
   csAiUpstreamDailyBudgetMerchant: 'AI 辅助',
   csAiUpstreamDailyBudgetPlatform: 'AI 辅助',
   csAiDebounceSec: 'AI 辅助',
+  csAiMaxDebounceWaitSec: 'AI 辅助',
   csReceptionIdleTimeoutMin: 'AI 辅助',
   csPreSalesMaxOpenPerBuyer: 'AI 辅助',
   csPreSalesBuyerRateLimitPerMin: 'AI 辅助',
+  csAiBuyerDailyLimitPreSales: 'AI 辅助',
+  csAiBuyerDailyLimitAfterSales: 'AI 辅助',
+  csAfterSalesBuyerRateLimitPerMin: 'AI 辅助',
+  csAiSuppressionConsecutiveLimit: 'AI 辅助',
+  csAiSuppressionNoticeCooldownSec: 'AI 辅助',
+  csAiQuotaLowWatermarkPercent: 'AI 辅助',
+  csAiMerchantBurnWindowMin: 'AI 辅助',
+  csAiMerchantBurnMinCount: 'AI 辅助',
+  csAiMerchantBurnPercentOfEntitlement: 'AI 辅助',
+  csAiMerchantBurnCooldownMin: 'AI 辅助',
+  aiChatSendStoreFalse: 'AI 辅助',
 }
 
 
@@ -419,9 +468,21 @@ export const systemConfigUnits: Partial<Record<SystemConfigKey, string>> = {
   csAiUpstreamDailyBudgetMerchant: '次/日',
   csAiUpstreamDailyBudgetPlatform: '次/日',
   csAiDebounceSec: '秒',
+  csAiMaxDebounceWaitSec: '秒',
   csReceptionIdleTimeoutMin: '分钟',
   csPreSalesMaxOpenPerBuyer: '个',
   csPreSalesBuyerRateLimitPerMin: '条/分',
+  csAiBuyerDailyLimitPreSales: '次/日',
+  csAiBuyerDailyLimitAfterSales: '次/日',
+  csAfterSalesBuyerRateLimitPerMin: '条/分',
+  csAiSuppressionConsecutiveLimit: '轮',
+  csAiSuppressionNoticeCooldownSec: '秒',
+  csAiQuotaLowWatermarkPercent: '%',
+  csAiMerchantBurnWindowMin: '分钟',
+  csAiMerchantBurnMinCount: '次',
+  csAiMerchantBurnPercentOfEntitlement: '%',
+  csAiMerchantBurnCooldownMin: '分钟',
+  aiChatSendStoreFalse: '开关（0/1）',
 }
 
 
@@ -486,10 +547,22 @@ export const systemConfigHints: Partial<Record<SystemConfigKey, string>> = {
   csAiPreviewDailyQuotaPlatform: '平台每个北京自然日免费 AI 预览测试总次数；0 = 暂停；上限 100000',
   csAiUpstreamDailyBudgetMerchant: '单店每个北京自然日客服 AI 上游调用尝试预算；0 = 暂停；上限 100000',
   csAiUpstreamDailyBudgetPlatform: '平台每个北京自然日客服 AI 上游调用尝试总预算；0 = 暂停；上限 1000000',
-  csAiDebounceSec: '买家连续追问合并等待秒数（0–60 秒，默认 5 秒）',
+  csAiDebounceSec: '买家连续追问合并等待秒数（0–60 秒，默认 5 秒，不得大于防饥饿上限）',
+  csAiMaxDebounceWaitSec: '买家持续连发追问时自本轮首条有效消息起的最长防抖等待上限（5–120 秒，默认 20 秒，须 ≥ 防抖秒数）',
   csReceptionIdleTimeoutMin: '真人认领存在未回应买家消息时释放回待人工的超时分钟数（1–1440 分钟，默认 15 分钟）',
   csPreSalesMaxOpenPerBuyer: '单买家全站逻辑有效 open 售前会话上限（1–50 个，默认 10 个）',
   csPreSalesBuyerRateLimitPerMin: '单买家在售前渠道每分钟最多发送的消息条数（1–120 条/分，默认 12 条/分）',
+  csAiBuyerDailyLimitPreSales: '单买家每个北京自然日跨店售前 AI 外呼许可上限（1–500，默认 20，不设权益占比上限）',
+  csAiBuyerDailyLimitAfterSales: '单买家每个北京自然日跨店售后 AI 外呼许可上限（1–1000，默认 50，须 ≥ 售前上限）',
+  csAfterSalesBuyerRateLimitPerMin: '单买家每分钟售后消息超过该阈值后仅停止 AI 补位，绝不返回 429 或阻塞人工发言/举证/介入（1–300，默认 30）',
+  csAiSuppressionConsecutiveLimit: '同会话连续触发重复/无意义消息模板降级达到该轮数后转人工（1–20 轮，默认 3 轮）',
+  csAiSuppressionNoticeCooldownSec: '同会话重复/无意义消息引导系统事件最小间隔冷却秒数（10–3600 秒，默认 60 秒）',
+  csAiQuotaLowWatermarkPercent: '商家当前权益剩余有效回复首次穿越总权益该百分比时发送一次店主低水位告警（1–99%，默认 20%）',
+  csAiMerchantBurnWindowMin: '商家异常消耗熔断滑动统计窗口分钟数（1–1440 分钟，默认 10 分钟）',
+  csAiMerchantBurnMinCount: '商家异常消耗熔断最低窗口消耗次数阈值（1–10000 次，默认 15 次）',
+  csAiMerchantBurnPercentOfEntitlement: '商家异常消耗熔断窗口消耗占总权益百分比阈值（1–100%，默认 30%）',
+  csAiMerchantBurnCooldownMin: '商家异常消耗熔断触发后自动进入半开探测前的冷却分钟数（1–1440 分钟，默认 30 分钟）',
+  aiChatSendStoreFalse: '1 = openai_chat 请求显式发送 store=false；0 = 省略该字段以兼容第三方网关（默认 0；Responses 始终发送 store=false）',
 }
 
 
@@ -523,6 +596,7 @@ const BOOLEAN_CONFIG_KEYS = [
   'registrationEnabled',
   'emailVerificationRequiredForValue',
   'registrationInviteOnly',
+  'aiChatSendStoreFalse',
 ] as const
 
 /** 整数区间配置项。`min` 缺省为 0；每个键都必须有显式 `max`。 */
@@ -643,9 +717,20 @@ const RANGE_CONFIG_KEYS = {
   csAiUpstreamDailyBudgetMerchant: { max: 100_000, message: '单店每日客服 AI 上游预算必须在 0..100000 之间' },
   csAiUpstreamDailyBudgetPlatform: { max: 1_000_000, message: '平台每日客服 AI 上游总预算必须在 0..1000000 之间' },
   csAiDebounceSec: { max: 60, message: '客服 AI 追问防抖秒数必须在 0..60 之间' },
+  csAiMaxDebounceWaitSec: { min: 5, max: 120, message: '客服 AI 防饥饿等待上限必须在 5..120 秒之间' },
   csReceptionIdleTimeoutMin: { min: 1, max: 1440, message: '真人认领失联超时必须在 1..1440 分钟之间' },
   csPreSalesMaxOpenPerBuyer: { min: 1, max: 50, message: '单买家开放售前上限必须在 1..50 之间' },
   csPreSalesBuyerRateLimitPerMin: { min: 1, max: 120, message: '买家售前每分钟消息上限必须在 1..120 之间' },
+  csAiBuyerDailyLimitPreSales: { min: 1, max: 500, message: '单买家售前 AI 日限额必须在 1..500 之间' },
+  csAiBuyerDailyLimitAfterSales: { min: 1, max: 1000, message: '单买家售后 AI 日限额必须在 1..1000 之间' },
+  csAfterSalesBuyerRateLimitPerMin: { min: 1, max: 300, message: '售后 AI 补位分钟频控阈值必须在 1..300 之间' },
+  csAiSuppressionConsecutiveLimit: { min: 1, max: 20, message: '连续无意义消息抑制转人工轮数必须在 1..20 之间' },
+  csAiSuppressionNoticeCooldownSec: { min: 10, max: 3600, message: '无意义消息引导提示冷却必须在 10..3600 秒之间' },
+  csAiQuotaLowWatermarkPercent: { min: 1, max: 99, message: '商家额度低水位告警比例必须在 1..99% 之间' },
+  csAiMerchantBurnWindowMin: { min: 1, max: 1440, message: '商家异常消耗统计窗口必须在 1..1440 分钟之间' },
+  csAiMerchantBurnMinCount: { min: 1, max: 10_000, message: '商家异常消耗最低触发次数必须在 1..10000 之间' },
+  csAiMerchantBurnPercentOfEntitlement: { min: 1, max: 100, message: '商家异常消耗触发占比必须在 1..100% 之间' },
+  csAiMerchantBurnCooldownMin: { min: 1, max: 1440, message: '商家异常消耗熔断冷却必须在 1..1440 分钟之间' },
 } as const satisfies Partial<Record<SystemConfigKey, RangeConfigEntry>>
 
 type RangedConfigKey = keyof typeof RANGE_CONFIG_KEYS
@@ -698,6 +783,74 @@ type ReferralQuotaKey = typeof REFERRAL_QUOTA_KEYS[number]
 
 function isReferralQuotaKey(key: SystemConfigKey): key is ReferralQuotaKey {
   return (REFERRAL_QUOTA_KEYS as readonly string[]).includes(key)
+}
+
+const CS_DEBOUNCE_GROUP_KEYS = [
+  'csAiDebounceSec',
+  'csAiMaxDebounceWaitSec',
+] as const
+
+type CsDebounceGroupKey = typeof CS_DEBOUNCE_GROUP_KEYS[number]
+
+function isCsDebounceGroupKey(key: SystemConfigKey): key is CsDebounceGroupKey {
+  return (CS_DEBOUNCE_GROUP_KEYS as readonly string[]).includes(key)
+}
+
+const CS_BUYER_DAILY_LIMIT_GROUP_KEYS = [
+  'csAiBuyerDailyLimitPreSales',
+  'csAiBuyerDailyLimitAfterSales',
+] as const
+
+type CsBuyerDailyLimitGroupKey = typeof CS_BUYER_DAILY_LIMIT_GROUP_KEYS[number]
+
+function isCsBuyerDailyLimitGroupKey(key: SystemConfigKey): key is CsBuyerDailyLimitGroupKey {
+  return (CS_BUYER_DAILY_LIMIT_GROUP_KEYS as readonly string[]).includes(key)
+}
+
+const SYSTEM_CONFIG_CROSS_KEY_LOCK_CLASS = 20261222
+
+/** Runtime lower-bound guard: effectiveMaxWait = max(csAiMaxDebounceWaitSec, debounceSec). */
+export function computeEffectiveMaxDebounceWaitSec(debounceSec: number, maxDebounceWaitSec: number): number {
+  return Math.max(Math.max(0, maxDebounceWaitSec), Math.max(0, debounceSec))
+}
+
+/**
+ * Safe runtime resolver for buyer per-channel daily AI limits (design.md §2.8.1 & P1-01):
+ * If legacy/out-of-band DB rows violate `afterSales >= preSales` (or are < 1), reject the
+ * illegal pair as a whole and fall back to verified safe defaults `{ preSales: 20, afterSales: 50 }`
+ * without mutating unrelated valid keys or using `Math.min()`.
+ */
+export function resolveSafeCsBuyerDailyLimits(raw: {
+  preSales: number
+  afterSales: number
+}): { preSales: number; afterSales: number; fellBackToDefaults: boolean } {
+  const preValid = Number.isInteger(raw.preSales) && raw.preSales >= 1 && raw.preSales <= 500
+  const afterValid = Number.isInteger(raw.afterSales) && raw.afterSales >= 1 && raw.afterSales <= 1000
+  if (!preValid || !afterValid || raw.afterSales < raw.preSales) {
+    return {
+      preSales: systemConfigDefaults.csAiBuyerDailyLimitPreSales,
+      afterSales: systemConfigDefaults.csAiBuyerDailyLimitAfterSales,
+      fellBackToDefaults: true,
+    }
+  }
+  return {
+    preSales: raw.preSales,
+    afterSales: raw.afterSales,
+    fellBackToDefaults: false,
+  }
+}
+
+export async function getSafeCsBuyerDailyLimits(
+  tx?: Pick<Prisma.TransactionClient, 'systemConfig'>,
+): Promise<{ preSales: number; afterSales: number; fellBackToDefaults: boolean }> {
+  const values = await getSystemConfigValues(
+    ['csAiBuyerDailyLimitPreSales', 'csAiBuyerDailyLimitAfterSales'],
+    tx,
+  )
+  return resolveSafeCsBuyerDailyLimits({
+    preSales: values.csAiBuyerDailyLimitPreSales,
+    afterSales: values.csAiBuyerDailyLimitAfterSales,
+  })
 }
 
 interface EffectiveTierConfig {
@@ -900,12 +1053,34 @@ export async function updateSystemConfig(
 
   return prisma.$transaction(async tx => {
     if (isTierKey(key)) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SYSTEM_CONFIG_CROSS_KEY_LOCK_CLASS}::int4, 3::int4)`
       const effective = await loadEffectiveTierConfig(tx, { key, value })
       assertTierConfigValid(effective)
     }
     if (isReferralQuotaKey(key)) {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SYSTEM_CONFIG_CROSS_KEY_LOCK_CLASS}::int4, 4::int4)`
       const effective = await loadEffectiveReferralQuotaConfig(tx, { key, value })
       assertReferralQuotaConfigValid(effective)
+    }
+    if (isCsDebounceGroupKey(key)) {
+      // P1-01: serialize cross-key writes so concurrent admin updates cannot produce maxWait < debounceSec.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SYSTEM_CONFIG_CROSS_KEY_LOCK_CLASS}::int4, 1::int4)`
+      const current = await getSystemConfigValues(CS_DEBOUNCE_GROUP_KEYS, tx)
+      const debounceSec = key === 'csAiDebounceSec' ? value : current.csAiDebounceSec
+      const maxDebounceWaitSec = key === 'csAiMaxDebounceWaitSec' ? value : current.csAiMaxDebounceWaitSec
+      if (maxDebounceWaitSec < debounceSec) {
+        throw badRequest('客服 AI 防饥饿等待上限（csAiMaxDebounceWaitSec）不得小于追问防抖秒数（csAiDebounceSec）')
+      }
+    }
+    if (isCsBuyerDailyLimitGroupKey(key)) {
+      // P1-01: serialize cross-key writes so concurrent admin updates cannot produce afterSales < preSales.
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${SYSTEM_CONFIG_CROSS_KEY_LOCK_CLASS}::int4, 2::int4)`
+      const current = await getSystemConfigValues(CS_BUYER_DAILY_LIMIT_GROUP_KEYS, tx)
+      const preSales = key === 'csAiBuyerDailyLimitPreSales' ? value : current.csAiBuyerDailyLimitPreSales
+      const afterSales = key === 'csAiBuyerDailyLimitAfterSales' ? value : current.csAiBuyerDailyLimitAfterSales
+      if (afterSales < preSales) {
+        throw badRequest('单买家售后 AI 日限额（csAiBuyerDailyLimitAfterSales）不得低于售前日限额（csAiBuyerDailyLimitPreSales）')
+      }
     }
 
     const existing = await tx.systemConfig.findUnique({

@@ -450,3 +450,63 @@ export function renderPreSalesNotification(
       throw new Error(`Unknown pre-sales notification event: ${eventType}`)
   }
 }
+
+/**
+ * Owner-only CS entitlement & burn-breaker alert event types (design.md §2.8.4).
+ * REST & SSE MUST live-verify `Merchant.userId === principalUserId` (unbanned) so
+ * shop ownership transfer or owner-to-staff demotion never leaks billing/burn alerts.
+ */
+export const CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES = [
+  'cs.quota_low_merchant',
+  'cs.quota_exhausted_merchant',
+  'cs.burn_breaker_opened_merchant',
+] as const
+
+export type CsEntitlementAlertType = (typeof CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES)[number]
+
+export function renderCsEntitlementAlertNotification(
+  eventType: CsEntitlementAlertType,
+  meta: { merchantId: number; entitlementId?: number; lowWatermarkPercent?: number; openVersion?: number },
+): NotificationTemplate {
+  const deeplink = assertRelativeDeeplink('/merchant/customer-service')
+  const category = 'support'
+  switch (eventType) {
+    case 'cs.quota_low_merchant':
+      return {
+        title: '付费客服剩余额度较低',
+        body: '店铺当前付费客服有效回复额度已低于预警水位，请及时关注并按需续费。',
+        payload: {
+          merchantId: meta.merchantId,
+          ...(meta.entitlementId != null ? { entitlementId: meta.entitlementId } : {}),
+          ...(meta.lowWatermarkPercent != null ? { lowWatermarkPercent: meta.lowWatermarkPercent } : {}),
+        },
+        deeplink,
+        level: 'warning',
+        category,
+      }
+    case 'cs.quota_exhausted_merchant':
+      return {
+        title: '付费客服额度已耗尽',
+        body: '店铺当前付费客服有效回复额度已归零，AI 自动回复已暂停，人工接待不受影响。',
+        payload: {
+          merchantId: meta.merchantId,
+          ...(meta.entitlementId != null ? { entitlementId: meta.entitlementId } : {}),
+        },
+        deeplink,
+        level: 'critical',
+        category,
+      }
+    case 'cs.burn_breaker_opened_merchant':
+      return {
+        title: '付费客服已触发异常消耗保护',
+        body: '店铺短时付费客服额度消耗触发保护性熔断，AI 自动回复已临时暂停，人工接待不受影响。',
+        payload: {
+          merchantId: meta.merchantId,
+          ...(meta.openVersion != null ? { openVersion: meta.openVersion } : {}),
+        },
+        deeplink,
+        level: 'critical',
+        category,
+      }
+  }
+}

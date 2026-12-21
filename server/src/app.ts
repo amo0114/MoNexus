@@ -12,6 +12,7 @@ import { config } from './config/index.js'
 import { classifyClientIp, routeGroupOf } from './lib/clientIp.js'
 import { initErrorReporter } from './lib/errorReporter.js'
 import { logger } from './lib/logger.js'
+import { refreshCsAiQueueMetricsForScrape } from './lib/csAiQueueMetrics.js'
 import { rateLimitedTotal, registry } from './lib/metrics.js'
 import { metricsMiddleware } from './middlewares/metrics.js'
 import { requestLogger } from './middlewares/requestLogger.js'
@@ -195,6 +196,7 @@ app.get('/api/metrics', metricsAuthLimiter, async (req, res) => {
   }
 
   try {
+    await refreshCsAiQueueMetricsForScrape()
     res.set('Content-Type', registry.contentType)
     res.send(await registry.metrics())
   } catch (err) {

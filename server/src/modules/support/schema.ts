@@ -33,6 +33,7 @@ export const FIRST_RESPONSE_MS = 24 * 60 * 60 * 1000
 export const AUTO_CLOSE_AFTER_MS = 3 * 24 * 60 * 60 * 1000
 
 const body = z.string().trim().min(1, '内容不能为空').max(BODY_MAX, `内容最多 ${BODY_MAX} 字`)
+const optionalAttachmentBody = z.string().trim().max(BODY_MAX, `内容最多 ${BODY_MAX} 字`).optional().default('')
 const aiDisclosureVersion = z.string().trim().min(1).max(20).optional()
 
 // Multipart fields arrive as strings; numbers are coerced here.
@@ -47,13 +48,14 @@ export const createTicketSchema = z
   .strict()
 export type CreateTicketInput = z.infer<typeof createTicketSchema>
 
-export const messageSchema = z.object({ body, aiDisclosureVersion }).strict()
+export const appealMessageSchema = z.object({ body }).strict()
+export const messageSchema = z.object({ body: optionalAttachmentBody, aiDisclosureVersion }).strict()
 
 export const createConversationSchema = z
   .object({
     orderId: z.coerce.number().int().positive(),
     category: z.enum(CONVERSATION_CATEGORIES),
-    body,
+    body: optionalAttachmentBody,
     aiDisclosureVersion,
   })
   .strict()
@@ -72,7 +74,17 @@ export const merchantListQuerySchema = z.object({
   page: z.coerce.number().int().positive().optional(),
   pageSize: z.coerce.number().int().positive().optional(),
 })
-export const merchantReplySchema = adminReplySchemaShape()
+export const merchantClaimSchema = z.preprocess(
+  (v) => (v === undefined ? {} : v),
+  z.object({ takeover: z.boolean().optional().default(false) }).strict(),
+)
+export const merchantReplySchema = z
+  .object({
+    body,
+    internal: strictMultipartBoolean(),
+    takeover: strictMultipartBoolean(),
+  })
+  .strict()
 export const merchantAssignSchema = z.object({ assigneeUserId: z.number().int().positive().nullable() }).strict()
 export const staffInviteParamSchema = z.object({ inviteId: z.coerce.number().int().positive() })
 export const staffParamSchema = z.object({ staffId: z.coerce.number().int().positive() })
@@ -103,12 +115,20 @@ export const adminListQuerySchema = z.object({
   pageSize: z.coerce.number().int().positive().optional(),
 })
 
-// Multipart sends the flag as a string.
+// Multipart sends flags as exact strings ("true"/"false"); reject any other value (NEVER Boolean("false")).
+function strictMultipartBoolean() {
+  return z
+    .preprocess(
+      (v) => (v === undefined ? false : v === 'true' ? true : v === 'false' ? false : v),
+      z.boolean({ message: '布尔字段仅接受 true 或 false' }),
+    )
+}
+
 function adminReplySchemaShape() {
   return z
     .object({
       body,
-      internal: z.preprocess((v) => (v === 'true' ? true : v === 'false' ? false : v), z.boolean()).default(false),
+      internal: strictMultipartBoolean(),
     })
     .strict()
 }
