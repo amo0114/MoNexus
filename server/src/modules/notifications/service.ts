@@ -8,6 +8,7 @@ import { prisma } from '../../lib/prisma.js'
 import { notFound } from '../../lib/httpError.js'
 import { buildNotificationEnvelope, type NotificationEnvelope } from './realtime/protocol.js'
 import { publishReadInvalidation } from './dispatcher.js'
+import { CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES } from './templates.js'
 export type ListNotificationsParams = {
   cursor?: number
   limit?: number
@@ -132,14 +133,17 @@ async function hasAdminSupportPermissionLive(userId: number): Promise<boolean> {
  * SSE frames after revocation (E5). Suspended shops with an unbanned owner keep
  * `history.read`, so existing manual-support notifications remain visible.
  */
+const OWNER_ONLY_CS_EVENT_SET = new Set<string>(CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES)
+
 async function resolveSupportNotificationScope(userId: number): Promise<{
   banned: boolean
   allowedMerchantIds: number[]
+  ownedMerchantIds: number[]
   canAdminSupport: boolean
 }> {
   const banned = await isUserBannedLive(userId)
   if (banned) {
-    return { banned: true, allowedMerchantIds: [], canAdminSupport: false }
+    return { banned: true, allowedMerchantIds: [], ownedMerchantIds: [], canAdminSupport: false }
   }
 
   const [user, ownedMerchant, activeStaffRows] = await Promise.all([
@@ -177,10 +181,14 @@ async function resolveSupportNotificationScope(userId: number): Promise<{
   }
 
   const allowedMerchantIds: number[] = []
+  const ownedMerchantIds: number[] = []
   for (const merchant of candidateMerchants.values()) {
     const ownerBanned = merchant.userId === userId ? false : await isUserBannedLive(merchant.userId)
     if (hasMerchantHistoryRead(merchant.status, ownerBanned, merchant.role)) {
       allowedMerchantIds.push(merchant.id)
+      if (merchant.userId === userId) {
+        ownedMerchantIds.push(merchant.id)
+      }
     }
   }
 
@@ -188,12 +196,13 @@ async function resolveSupportNotificationScope(userId: number): Promise<{
     ? await hasAdminSupportPermissionLive(userId)
     : false
 
-  return { banned: false, allowedMerchantIds, canAdminSupport }
+  return { banned: false, allowedMerchantIds, ownedMerchantIds, canAdminSupport }
 }
 
 function buildSupportVisibilityFilter(scope: {
   banned: boolean
   allowedMerchantIds: number[]
+  ownedMerchantIds: number[]
   canAdminSupport: boolean
 }): Prisma.NotificationWhereInput {
   if (scope.banned) {
@@ -207,7 +216,16 @@ function buildSupportVisibilityFilter(scope: {
     branches.push({
       category: 'support',
       recipientRole: 'merchant',
+      eventType: { notIn: [...CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES] },
       relatedMerchantId: { in: scope.allowedMerchantIds },
+    })
+  }
+  if (scope.ownedMerchantIds.length > 0) {
+    branches.push({
+      category: 'support',
+      recipientRole: 'merchant',
+      eventType: { in: [...CS_OWNER_ONLY_NOTIFICATION_EVENT_TYPES] },
+      relatedMerchantId: { in: scope.ownedMerchantIds },
     })
   }
   if (scope.canAdminSupport) {
@@ -220,6 +238,7 @@ async function canReceiveSupportRealtimeNotification(
   recipientUserId: number,
   recipientRole: string,
   relatedMerchantId: number | null,
+  eventType: string,
 ): Promise<boolean> {
   if (await isUserBannedLive(recipientUserId)) return false
   if (recipientRole === 'user') return true
@@ -230,6 +249,12 @@ async function canReceiveSupportRealtimeNotification(
       select: { id: true, userId: true, status: true, user: { select: { role: true } } },
     })
     if (!merchant) return false
+    // Owner-only CS quota/burn alerts: strictly verify live `Merchant.userId === recipientUserId`
+    // (never visible to ordinary staff or after ownership transfer / demotion).
+    if (OWNER_ONLY_CS_EVENT_SET.has(eventType)) {
+      if (merchant.userId !== recipientUserId) return false
+      return hasMerchantHistoryRead(merchant.status, false, merchant.user.role)
+    }
     const isMember = merchant.userId === recipientUserId
       || Boolean(await prisma.merchantStaff.findFirst({
         where: { merchantId: merchant.id, userId: recipientUserId, status: 'active' },
@@ -320,8 +345,14 @@ export async function getUnreadCount(userId: number): Promise<{ count: number }>
 }
 
 export async function markAsRead(userId: number, notificationId: number) {
+  const supportScope = await resolveSupportNotificationScope(userId)
   const existing = await prisma.notification.findFirst({
-    where: { id: notificationId, recipientUserId: userId },
+    where: {
+      AND: [
+        { id: notificationId, recipientUserId: userId },
+        buildSupportVisibilityFilter(supportScope),
+      ],
+    },
     select: {
       id: true,
       status: true,
@@ -453,14 +484,29 @@ export async function getRealtimeEnvelope(
   const row = rows[0]
   if (!row) return null
 
-  // E5: live re-authorization & minimal redacted SSE projection for support notifications.
+  // E5 + M3b owner-only CS alert live re-authorization & minimal redacted SSE projection.
   if (row.category === 'support') {
     const allowed = await canReceiveSupportRealtimeNotification(
       recipientUserId,
       row.recipientRole,
       row.relatedMerchantId == null ? null : Number(row.relatedMerchantId),
+      row.eventType,
     )
     if (!allowed) return null
+
+    if (OWNER_ONLY_CS_EVENT_SET.has(row.eventType)) {
+      return buildNotificationEnvelope({
+        id: Number(row.id),
+        eventType: row.eventType,
+        category: row.category,
+        title: '付费客服额度与状态提醒',
+        body: '店铺付费客服额度或保护状态有更新，请前往商家后台查看。',
+        level: row.level,
+        deeplink: '/merchant/customer-service',
+        relatedOrderId: null,
+        createdAt: row.createdAt,
+      })
+    }
 
     const genericDeeplink = row.recipientRole === 'admin'
       ? '/admin?tab=support'

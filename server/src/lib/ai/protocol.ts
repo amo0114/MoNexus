@@ -8,8 +8,18 @@ export const AI_REASONING_MODES = ['none', 'default'] as const
 export type AiProtocol = typeof AI_PROTOCOLS[number]
 export type AiOutputMode = typeof AI_OUTPUT_MODES[number]
 export type AiReasoningMode = typeof AI_REASONING_MODES[number]
-export type AiWireSettings = { outputMode: AiOutputMode; reasoningMode: AiReasoningMode; chatTokenParameter?: AiChatTokenParameter }
-export const DEFAULT_AI_WIRE_SETTINGS: AiWireSettings = { outputMode: 'json_schema', reasoningMode: 'none' }
+export type AiWireSettings = {
+  outputMode: AiOutputMode
+  reasoningMode: AiReasoningMode
+  chatTokenParameter?: AiChatTokenParameter
+  /** When true, `openai_chat` explicitly sends `store: false`; when false/omitted, omits `store` (never sends `store: true`). */
+  chatSendStoreFalse?: boolean
+}
+export const DEFAULT_AI_WIRE_SETTINGS: AiWireSettings = {
+  outputMode: 'json_schema',
+  reasoningMode: 'none',
+  chatSendStoreFalse: false,
+}
 
 export type StructuredWireBodyRequest = Pick<
   LlmStructuredRequest,
@@ -44,6 +54,7 @@ export function buildCompatibleWireBody(
     messages: [{ role: 'system', content: system }, { role: 'user', content: JSON.stringify(req.input) }],
     [settings.chatTokenParameter ?? 'max_tokens']: req.maxOutputTokens,
     stream: false,
+    ...(settings.chatSendStoreFalse ? { store: false } : {}),
     response_format: settings.outputMode === 'json_schema'
       ? { type: 'json_schema', json_schema: { name: req.schemaName, schema: req.outputSchema, strict: true } }
       : { type: 'json_object' },
@@ -96,8 +107,8 @@ export function serializeWorstCaseStructuredWireBody(req: StructuredWireBodyRequ
   const candidates = [
     serializeStructuredWireBody('openai_responses', { outputMode: 'json_schema', reasoningMode: 'none' }, req),
     serializeStructuredWireBody('openai_responses', { outputMode: 'json_object', reasoningMode: 'none' }, req),
-    serializeStructuredWireBody('openai_chat', { outputMode: 'json_schema', reasoningMode: 'none', chatTokenParameter: 'max_completion_tokens' }, req),
-    serializeStructuredWireBody('openai_chat', { outputMode: 'json_object', reasoningMode: 'none', chatTokenParameter: 'max_completion_tokens' }, req),
+    serializeStructuredWireBody('openai_chat', { outputMode: 'json_schema', reasoningMode: 'none', chatTokenParameter: 'max_completion_tokens', chatSendStoreFalse: true }, req),
+    serializeStructuredWireBody('openai_chat', { outputMode: 'json_object', reasoningMode: 'none', chatTokenParameter: 'max_completion_tokens', chatSendStoreFalse: true }, req),
     serializeStructuredWireBody('anthropic_messages', { outputMode: 'json_schema', reasoningMode: 'none' }, req),
     serializeStructuredWireBody('anthropic_messages', { outputMode: 'json_object', reasoningMode: 'none' }, req),
   ]

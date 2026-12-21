@@ -282,3 +282,40 @@
     - **`P1-R9-01`**：收紧非疑问短语准入——禁止句末陈述标点（`。`/`！`/`!`），恢复 `NON_NEUTRAL_PHRASE_MARKER_RE` 售后动作与条件时间标记（`退`/`换`/`补`/`赔`/`差价`/`降价`/`损坏`/`后`/`前`/`时(?!间|效)`/`(?<!质)保(?!修)` 等），将 `isUnnegatedContiguousSubstring` 强化为 4 字否定前窗（拦截 `不接受`/`不提供`/`不支持`/`不`），并要求独立非疑问短语须同时获 `approvedAnswer` 无否定锚定（或明确以中性类别名词后缀 `时间`/`时效`/`周期`/`政策` 等结尾）；补充 Astra R9 全部 6 组反例与 3 组原疑问句正例单测及 HTTP `PUT /draft` 回归；
     - **`P2-R9-01`**：在 `isAllowedYesNoQuestionClause` 新增受约束 Shape 3c（`[中性前缀/请问] + 有 + <已锚定纯主题名词> + 吗` 与 `[中性前缀/请问] + 是 + <已锚定纯属性> + [的] + 吗`），严守纯中性前缀、零新增数字、零第二谓词及无否定连续主题锚定，恢复 `有保修吗？`/`有保修期吗？`/`是自动发货吗？`/`请问是自动发货吗？`/`是自动发货的吗？` 并补充负例回归防重开链式声明。
 - **Phase 1 (M2) 下一步**：提交 Round 10 修复 commit，送交固定 Astra review 线复审至 `APPROVE`（0 P0 / 0 P1 / 0 P2），随后推送 `feat/paid-customer-service-m2` 开 PR 至 `develop`，等待 GitHub Actions `CI OK` 全绿后向 Owner 汇总汇报（不自行合并、不动生产）。
+
+---
+
+## Phase 2 (M3) 进展追加（2026-12-21：薄原语、S-0 契约端口、M3a 加固、M3b 客服 AI 运行时与离线 `Test-L3` 评测脚本）
+
+> **历史基线确认（保留上方 M1 / Phase 0 / M2 原文不动）**：Phase 1 (M2) PR #498 已获固定 Astra review 线 `APPROVE` 并由 Owner 批准合入 `develop`（merge commit `94f1abbff984a61012d0ae92f6e5891a3b974212`）。
+
+- **写入负责人**：Neon 主线程（更新时间 2026-12-21）
+- **分支 / worktree**：`feat/paid-customer-service-m3` / `/root/projects/worktrees/paid-customer-service-m3`（基线 `origin/develop@94f1abbff984a61012d0ae92f6e5891a3b974212`）
+- **隔离资源**：独立可丢弃测试库 `monexus_test_cs_m3`（单进程串行执行，未改动主工作区 `/root/projects/MoNexus-new`、未改 `docker-compose.prod.yml`/CI、零新增外部依赖）
+- **固定方案线对齐**：已在固定 Astra 方案线（run 15）就 4 项最终裁决与 `P1-01..P1-07` 全部对齐后开工：
+  1. `PROCESS_ROLE`：CS AI Worker 严格限定 `=== 'worker'`；`cs-ai-task-reaper` 在 `!== 'api'` 运行且在 `AI_OUTBOUND_HARD_DISABLED=true` 下保持活跃回收超租任务；
+  2. `openai_chat` 可控 `store: false`：通过 `SystemConfig.aiChatSendStoreFalse`（`0/1`，默认 `0` 省略字段，`1` 发送 `store: false`，绝不发 `store: true`，不引入新 env 避免触发 Compose 映射冲突），Responses 固定 `store: false`，同步接入 `protocol.ts`/`runtimeConfig.ts`/`preview.ts`/M3 运行时与预算计量；
+  3. 校验失败处置：V1 任何后校验失败（含 `fact_not_grounded_in_evidence`）无条件转 `waiting_human` 且零扣有效回复额度，绝不回退 `buildDeterministicApprovedFallback` 扣 1 额；
+  4. Slot 9 三域熔断锁序：先无锁预读选模式、SH/EX 均确保行存在、绝不原地 SH→EX 升级、最多自 Slot -1 重试 1 次、`half_open` 单探测严格绑定 `burnProbeVersion` + 有效租约且 `recordCsCircuitOutcome` 永不触碰 `merchant_burn:*`。
+- **已完成能力（对应 `tasks.md §§6.1–6.4`）**：
+  1. **M3a 基础原语、S-0 四件套契约与 `M-01a`/`M-01b` 迁移（`tasks.md §6.1`）**：
+     - 新建 `server/src/lib/pgRowLeaseWorker.ts`（`activeFillPromise` + `inflight` 共享 `shutdownDrainMs <= 12s` 排空预算）并在 `scripts/architecture-rules.mjs` / `scripts/architecture-rules.test.mjs` 登记原语、冻结既有 6 套 worker 白名单并新增 `lib/ai/agent/*` 零模块导入守卫；
+     - 新建纯基础设施 TS 契约 `server/src/lib/ai/agent/{contracts,checkpoint,tools,confirmation,audit,orchestrator,index}.ts`（递归校验嵌套身份字段、扩展 `Tool-L3` 永禁模式与敏感哨兵，零新表、零外部包）；
+     - 新增两份单语句安全迁移 `20261221120000_cs_ai_task_leased_fields_check_not_valid`（`M-01a`）与 `20261221120100_cs_ai_task_leased_fields_check_validate`（`M-01b`）；
+     - 在 `server/src/lib/systemConfig.ts` 新增 11 项 M3a 参数 + `aiChatSendStoreFalse`、跨键写顾问锁（`20261222:1` 防抖组、`20261222:2` 分渠道日限额组）与非法存量整组安全回退 `{20, 50}`（`P1-01`）；新建 `server/src/lib/ai/csBuyerDailyLimit.ts`；
+     - 在 `customerServiceTasks/service.ts` 落地统一单调防抖防饥饿公式、`M-02` 方案 A 统一段界与处理水位及跨双通道 `id ASC` 批量 `supersedeActiveTasksBatchInTx`；
+     - 闭合 `preSales/core.ts` 与 `support/core.ts` 的 `S4` 检查点 ①（不逆序持 Slot 5 拿 2/3）、补齐售后 AI-only 分钟频控与锁后 `dbNow` `createdAt`、加固 `support/merchantMembers.ts` `revokeStaff` 严格单调批量锁序，并在售前/售后两渠道落地基于 `owner | staff` 两角色的 `/claim`/`/messages`/`/release` 守卫（含 `ALREADY_CLAIMED`、`P1-02` 先重放后验认领、M1 兼容幂等摘要、售后 multipart 严格布尔校验 `strictMultipartBoolean`、内部备注免接管）与 OpenAPI 同步。
+  2. **M3b 外呼许可线性化、线性流水线、Worker/回收器、店主告警与低基数指标（`tasks.md §§6.2–6.3`）**：
+     - 扩展 `server/src/lib/ai/{protocol,runtimeConfig,csCircuitBreaker,csQuota,metrics}.ts`、`server/src/lib/metrics.ts` 与 `server/src/modules/notifications/{templates,dispatcher,service}.ts`（新增 3 个队列指标 + 5 个 `ai-foundation.md §14` 低基数指标 + 跨副本错误率 PromQL 与评测辅助、3 类店主专属去重告警及 REST/SSE 实时 `Merchant.userId` 防换主/降 `staff` 零泄露鉴权）；
+     - 新建 `server/src/lib/ai/systemTask.ts`（`runSystemAiTask`：`Slot -1 → [1]..8 → 9` 外呼许可线性化、锁后单次 `clock_timestamp()` 上海日界、跨店分渠道买家日限额、平台/单店上游预算含 `pending`、原子写 `AiGeneration(pending, actorRole='system', actorUserId=NULL, agent字段全NULL)` + 租约 CAS 绑定 `task.aiGenerationId`、释锁单次 `maxRetries:0` 外呼、`NULL` usage 计入 `monexus_cs_ai_usage_missing_total`、`recordCsCircuitOutcome` 仅更新 `[merchant, platform]`）；
+     - 新建顶层叶子消费模块 `server/src/modules/customerServiceAi/`（`README.md`、`suppression.ts`、`outboundScanner.ts`、`outboundGate.ts`、`projectionAiContext.ts`、`validator.ts`、`publish.ts`、`linearCsPipeline.ts`、`worker.ts`、`reaperCron.ts`、`index.ts`），并在 `server/src/main.ts` 接入 `startCsAiTaskReaperCron`（`!== 'api'`）、`startCsAiWorker`（`=== 'worker'`）与并行优雅停机 drain（`P1-03`）。
+  3. **离线 `Test-L3` 评测脚本与独立合成对抗评测集（`tasks.md §6.4` / `P1-07`）**：
+     - 新建 `server/src/scripts/aiEvalCustomerServiceCorpus.ts` 与 `server/src/scripts/ai-eval-customer-service.ts`（零 DB/配额/`AiGeneration` 写入、业务开关关闭可运行、`--live` 严守 `AI_OUTBOUND_HARD_DISABLED` 无绕过、`--lexical-only` 零 `.env`/零外呼独立输出 `cs-lexical-v1` 应用层 `unigram+bigram` 基线与 7/7 离线对抗拦截率 `100%`）。
+- **Phase 2 (M3) 本地验证记录（进入 Astra Review 前基线）**：
+  - `DATABASE_URL="$TEST_DATABASE_URL" npm --prefix server run db:migrate:deploy`（`monexus_test_cs_m3`）：PASS（exit 0，应用 `M-01a` + `M-01b`）。
+  - `NODE_OPTIONS="--max-old-space-size=4096" npm --prefix server run build && npm run build`：PASS（exit 0）。
+  - `npm run test:architecture && npm run check:architecture && npm run check:migrations && OPENSPEC_TELEMETRY=0 openspec validate add-paid-customer-service-v1 --strict --no-interactive && git diff --check`：PASS（exit 0；23/23 架构测试、2/2 迁移安全守卫、OpenAPI 与 Compose 校验全绿）。
+  - `npx --prefix server tsx server/src/scripts/ai-eval-customer-service.ts --lexical-only`：PASS（exit 0；`corpusIndependent: true`、`crossProductErrorRecallCount: 0`、`unanswerableFalseHitRate: 0`、`sensitiveBlockCount: 1/1`、`offlineAdversarialGuard: 7/7 blocked, fabricationOrOverreachPassRate: 0`）。
+  - 20 个后端单测与 PostgreSQL 并发/故障注入集成测试套件（`pgRowLeaseWorker`、`agentContracts`、`compatibleProvider`、`csLexicalRetrieval`、`csPolicyCore`、`runtimeCore`、`customer-service-ai-runtime`、`system-config`、`pre-sales-conversations`、`support-after-sales-ai`、`customer-service-billing`、`merchant-customer-service-config`、`admin-ai-settings`、`openapi-contract`、`support-merchant-conversations`、`support-tickets`、`notifications` 4 套件）：PASS（exit 0，**20/20 文件，199/199 用例全绿**）。
+  - *未运行检查及原因*：未对真实商业 LLM API 端点执行 `--live` 实时模型评测（仅交付脚本并通过 `--lexical-only` 与本地 stub 单测验证，按 `P1-07` 如实区分脚本交付与真实模型实测）；未运行前端全量单测 `npm test` 与 Playwright E2E（本 PR 为纯后端 Phase 2 M3，提交 PR 时附 `run-e2e` 标签由 GitHub Actions `CI OK` 执行全量验证）。
+- **Phase 2 (M3) 下一步**：本地提交后送交固定 Astra review 线独立审查并循环修复至 `APPROVE`（按 `docs/agent-workflow.md §7` 上限 3 轮），随后推送分支开设 PR 至 `develop` 并等待 `CI OK` 全绿后向 Owner 汇报（不自行合并、不动生产）。

@@ -43,7 +43,13 @@ import {
   recordCsCircuitOutcome,
   type CsCircuitScope,
 } from './csCircuitBreaker.js'
-import { aiGenerationDuration, aiGenerationTotal, aiOutputCompatTotal, aiTokensTotal } from './metrics.js'
+import {
+  aiGenerationDuration,
+  aiGenerationTotal,
+  aiOutputCompatTotal,
+  aiTokensTotal,
+  csAiUsageMissingTotal,
+} from './metrics.js'
 import { getLlmProvider, LlmError } from './provider.js'
 import { getAiRuntimeConfig, isAiOutboundHardDisabled, type AiRuntimeSettings } from './runtimeConfig.js'
 import { AiTaskBudgetError, AiTaskCancelledError, type AiTaskGenerateRequest } from './task.js'
@@ -345,6 +351,9 @@ export async function runCsFreeAiTask<T>(args: RunCsFreeAiTaskArgs<T>): Promise<
     aiGenerationDuration.observe({ feature: args.feature }, latencyMs / 1000)
     if (steps > 0 && inputTokens != null) aiTokensTotal.inc({ feature: args.feature, direction: 'input' }, inputTokens)
     if (steps > 0 && outputTokens != null) aiTokensTotal.inc({ feature: args.feature, direction: 'output' }, outputTokens)
+    if (steps > 0 && data.status === 'succeeded' && (inputTokens == null || outputTokens == null)) {
+      csAiUsageMissingTotal.inc({ feature: args.feature })
+    }
   }
 
   const remainingMs = () => deadline - Date.now()

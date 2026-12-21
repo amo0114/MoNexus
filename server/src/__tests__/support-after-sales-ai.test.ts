@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { config } from '../config/index.js'
+import { encryptAiApiKey } from '../lib/ai/credentialsCrypto.js'
 import { prisma } from '../lib/prisma.js'
 import { __setDeliveryStorageForTesting } from '../lib/storage/delivery.js'
 import { DeliveryMemoryStorage } from '../lib/storage/deliveryMemory.js'
@@ -18,8 +20,12 @@ import {
 let seq = 0
 const key = () => `cs-as-test-${++seq}`
 
+const origAiCredEncKey = config.ai.credentialsEncKey
 beforeEach(() => __setDeliveryStorageForTesting(new DeliveryMemoryStorage()))
-afterEach(() => __setDeliveryStorageForTesting(null))
+afterEach(() => {
+  __setDeliveryStorageForTesting(null)
+  config.ai.credentialsEncKey = origAiCredEncKey
+})
 
 async function session(email: string, role: 'user' | 'admin' = 'user') {
   const { user } = await createTestUser(email, 'pass123', role)
@@ -43,6 +49,8 @@ async function setRolloutMode(key: 'csPreSalesMode' | 'csTrialMode' | 'csPaidPur
 }
 
 async function enableCsAiForMerchant(merchantId: number, ownerUserId: number, adminUserId: number) {
+  config.ai.credentialsEncKey = 'ab'.repeat(32)
+  const ciphertext = encryptAiApiKey('sk-test-aftersales-cs-key-0001')
   await prisma.aiRuntimeConfig.upsert({
     where: { id: 1 },
     create: {
@@ -50,7 +58,7 @@ async function enableCsAiForMerchant(merchantId: number, ownerUserId: number, ad
       enabled: true,
       customerServiceAiEnabled: true,
       customerServiceAiAudience: 'all',
-      apiKeyCiphertext: 'test-cipher',
+      apiKeyCiphertext: ciphertext,
       apiKeyLast4: '0001',
       version: 1,
     },
@@ -58,7 +66,7 @@ async function enableCsAiForMerchant(merchantId: number, ownerUserId: number, ad
       enabled: true,
       customerServiceAiEnabled: true,
       customerServiceAiAudience: 'all',
-      apiKeyCiphertext: 'test-cipher',
+      apiKeyCiphertext: ciphertext,
       apiKeyLast4: '0001',
     },
   })

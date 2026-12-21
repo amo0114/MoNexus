@@ -77,11 +77,13 @@ const hostLocalDateMethods = new Set([
 const localeDateMethods = new Set(['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString'])
 const businessTimeOwner = `${lib}businessTime.ts`
 
-// AG-03: interval loops are leased (lib/cronLease, lib/leasedCron) or claim rows
-// themselves. These row-claim owners existed on 2026-11-23; new entries need review.
-const intervalLeaseImport = /(?:lib|\.)\/(?:cronLease|leasedCron)\.js['"]/
+// AG-03: interval loops are leased (lib/cronLease, lib/leasedCron) or use the
+// unified thin row-lease primitive (lib/pgRowLeaseWorker). Legacy row-claim
+// owners below are frozen as of 2026-11-23; do NOT add new business modules here.
+const intervalLeaseImport = /(?:lib|\.)\/(?:cronLease|leasedCron|pgRowLeaseWorker)\.js['"]/
 const rowClaimIntervalOwners = new Set([
   `${lib}cronLease.ts`, // owns the lease heartbeat timer
+  `${lib}pgRowLeaseWorker.ts`, // unified thin row-lease loop primitive (M3a)
   `${modules}adminExports/service.ts`, // export jobs claim rows with leaseToken
   `${modules}fakaBridge/worker.ts`, // provision tasks claim rows with leaseToken
   `${modules}fulfillment/jobProvider.ts`, // locks Order, then leases FulfillmentJob

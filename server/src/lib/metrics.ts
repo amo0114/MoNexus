@@ -522,3 +522,25 @@ export const csEntitlementLifecycleTotal = new client.Counter({
   labelNames: ['outcome'] as const,
   registers: [registry],
 })
+
+// add-paid-customer-service-v1 (M3b): queue & worker low-cardinality observability metrics.
+export const csAiQueueBacklog = new client.Gauge({
+  name: 'monexus_cs_ai_queue_backlog',
+  help: 'Current customer service AI task queue backlog by channel and active state',
+  labelNames: ['channel', 'state'] as const,
+  registers: [registry],
+})
+
+export const csAiQueueWaitSeconds = new client.Histogram({
+  name: 'monexus_cs_ai_queue_wait_seconds',
+  help: 'Seconds between CustomerServiceAiTask.scheduledRunAt and claim timestamp',
+  labelNames: ['channel'] as const,
+  buckets: [0.1, 0.5, 1, 2, 5, 10, 20, 30, 60, 120],
+  registers: [registry],
+})
+
+export const csAiWorkerInflight = new client.Gauge({
+  name: 'monexus_cs_ai_worker_inflight',
+  help: 'Current in-flight customer service AI tasks inside this worker process',
+  registers: [registry],
+})

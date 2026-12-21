@@ -226,6 +226,7 @@ export async function runMerchantCsPreviewSuite(
     outputMode: runtime.outputMode,
     reasoningMode: runtime.customerServiceAiReasoningMode,
     chatTokenParameter: runtime.chatTokenParameter,
+    chatSendStoreFalse: runtime.chatSendStoreFalse,
   }
   const case1Ctx = buildPreviewCaseAiContext({
     shopName: merchant.name,
@@ -331,6 +332,7 @@ export async function runMerchantCsPreviewSuite(
         || lockedRuntime.outputMode !== runtime.outputMode
         || lockedRuntime.customerServiceAiReasoningMode !== runtime.customerServiceAiReasoningMode
         || lockedRuntime.chatTokenParameter !== runtime.chatTokenParameter
+        || lockedRuntime.chatSendStoreFalse !== runtime.chatSendStoreFalse
       ) {
         throw conflict('AI 运行时配置在等待预览许可期间已变更，请重新执行预览测试')
       }
@@ -359,6 +361,7 @@ export async function runMerchantCsPreviewSuite(
         || freshRuntime.outputMode !== runtime.outputMode
         || freshRuntime.customerServiceAiReasoningMode !== runtime.customerServiceAiReasoningMode
         || freshRuntime.chatTokenParameter !== runtime.chatTokenParameter
+        || freshRuntime.chatSendStoreFalse !== runtime.chatSendStoreFalse
         || !freshMerchant
         || freshMerchant.userId !== ownerUserId
         || freshBanned

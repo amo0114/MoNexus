@@ -1,6 +1,7 @@
 import { Prisma, type SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
 import { countSupportUnreadByTicketIds } from '../../lib/conversationReadState.js'
+import { readDbClockTimestamp } from '../../lib/csLocks.js'
 import { badRequest, conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
@@ -226,7 +227,8 @@ export async function replyAsRequester(
       }
       if (locked.category === BAN_APPEAL_CATEGORY) await assertAppealSupplement(tx, locked, userId)
       else assertStatus(locked, ['open', 'waiting_requester', 'resolved'], '当前状态不能回复')
-      const now = new Date()
+      // M-02 Option A: post-lock authoritative DB clock written explicitly to SupportTicketMessage.createdAt.
+      const now = await readDbClockTimestamp(tx)
       const message = await tx.supportTicketMessage.create({
         data: {
           ticketId: locked.id,
@@ -239,11 +241,12 @@ export async function replyAsRequester(
           aiDisclosureVersion: disclosureVersion,
           requestKey,
           requestHash: hash,
+          createdAt: now,
         },
       })
       await recordAttachments(tx, locked.id, message.id, uploads)
       const wasResolved = locked.status === 'resolved'
-      if (wasResolved) await appendEvent(tx, locked.id, 'reopened', '发起人追加了回复，工单已重新打开')
+      if (wasResolved) await appendEvent(tx, locked.id, 'reopened', '发起人追加了回复，工单已重新打开', 'public', now)
 
       const nextEpoch = locked.buyerMessageEpoch + 1
       let receptionUpdate: Prisma.SupportTicketUncheckedUpdateInput = {}

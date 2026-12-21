@@ -56,9 +56,19 @@ export const buyerMessageSchema = z
   .strict()
 export type BuyerPreSalesMessageInput = z.infer<typeof buyerMessageSchema>
 
+export const merchantClaimSchema = z.preprocess(
+  (v) => (v === undefined ? {} : v),
+  z
+    .object({
+      takeover: z.boolean().optional().default(false),
+    })
+    .strict(),
+)
+
 export const merchantReplySchema = z
   .object({
     body: bodySchema,
+    takeover: z.boolean().optional().default(false),
   })
   .strict()
 

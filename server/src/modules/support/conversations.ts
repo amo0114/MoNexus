@@ -1,5 +1,6 @@
 import type { SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
+import { readDbClockTimestamp } from '../../lib/csLocks.js'
 import { conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { prisma } from '../../lib/prisma.js'
@@ -105,7 +106,8 @@ export async function createConversation(userId: number, input: CreateConversati
       if (open) throw existingConversation(open.ticketNo)
       const count = await tx.supportTicket.count({ where: { requesterUserId: userId, channel: 'merchant', status: { not: 'closed' } } })
       if (count >= MAX_OPEN_CONVERSATIONS) throw conflict(`最多同时保留 ${MAX_OPEN_CONVERSATIONS} 个进行中的订单会话`)
-      const now = new Date()
+      // M-02 Option A: post-lock authoritative DB clock written explicitly to SupportTicketMessage.createdAt.
+      const now = await readDbClockTimestamp(tx)
       const ticket = await tx.supportTicket.create({
         data: {
           ticketNo: businessNumber('MNTK', now),
@@ -118,6 +120,7 @@ export async function createConversation(userId: number, input: CreateConversati
           subject: `订单 ${order.orderNo ?? `#${order.id}`}`,
           firstResponseDueAt: new Date(now.getTime() + FIRST_RESPONSE_MS),
           lastActivityAt: now,
+          createdAt: now,
           receptionStatus: 'unclaimed',
           buyerMessageEpoch: 1,
           requestKey,
@@ -136,6 +139,7 @@ export async function createConversation(userId: number, input: CreateConversati
           visibility: 'public',
           body: input.body,
           aiDisclosureVersion: disclosureVersion,
+          createdAt: now,
         },
       })
       await tx.supportTicket.update({
@@ -144,7 +148,7 @@ export async function createConversation(userId: number, input: CreateConversati
       })
       await recordAttachments(tx, ticket.id, message.id, uploads)
       if (orderState?.disputeEscalatedAt)
-        await appendEvent(tx, ticket.id, 'order_dispute_escalated', '订单争议已在平台裁决中，平台已介入本会话')
+        await appendEvent(tx, ticket.id, 'order_dispute_escalated', '订单争议已在平台裁决中，平台已介入本会话', 'public', now)
       await maybeEnqueueAfterSalesAiTaskInTx(tx, {
         ticket,
         triggerMessageId: message.id,

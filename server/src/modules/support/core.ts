@@ -1,8 +1,20 @@
 import { createHash } from 'node:crypto'
 import type { Prisma, SupportTicket } from '@prisma/client'
+import { checkBuyerChannelDailyLimit } from '../../lib/ai/csBuyerDailyLimit.js'
+import {
+  checkCsCircuitReadOnly,
+  merchantBurnCircuitScope,
+  merchantCircuitScope,
+  PLATFORM_CIRCUIT_SCOPE,
+} from '../../lib/ai/csCircuitBreaker.js'
+import {
+  aiCustomerServiceEnabled,
+  getAiRuntimeConfig,
+  isAiOutboundHardDisabled,
+} from '../../lib/ai/runtimeConfig.js'
 import { conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { emitSupportTicketCsSyncInTx } from '../../lib/supportCsSync.js'
-import { getSystemConfigValue } from '../../lib/systemConfig.js'
+import { getSystemConfigValues } from '../../lib/systemConfig.js'
 import { isAccountBanned } from '../accountGovernance/status.js'
 import { readMerchantActiveServicePeriod } from '../customerServiceBilling/index.js'
 import { enqueueCsAiTaskInTx, supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
@@ -47,9 +59,19 @@ export async function appendEvent(
   eventCode: string,
   body: string,
   visibility: 'public' | 'internal' | 'merchant_internal' = 'public',
+  now?: Date,
 ) {
   return tx.supportTicketMessage.create({
-    data: { ticketId, authorRole: 'system', senderType: 'system', kind: 'event', visibility, body, eventCode },
+    data: {
+      ticketId,
+      authorRole: 'system',
+      senderType: 'system',
+      kind: 'event',
+      visibility,
+      body,
+      eventCode,
+      ...(now ? { createdAt: now } : {}),
+    },
   })
 }
 
@@ -144,14 +166,21 @@ export async function computeOrderStateDigestInTx(
 }
 
 /**
- * Enqueue an after-sales AI reply task iff ALL eligibility predicates pass.
+ * Enqueue an after-sales AI reply task iff ALL Checkpoint ① (S4) eligibility predicates pass.
+ *
+ * Lock-order safety: caller holds Slot 5 (`SupportTicket FOR UPDATE`), so this function
+ * ONLY performs unlocked reads on Slots 2/3/9 and ONLY acquires Slot 6 SH -> Slot 7 SH -> Slot 8 EX.
+ * NEVER acquires Slot 2 or Slot 3 advisory locks after Slot 5.
+ *
+ * After-sales minute rate limit (`csAfterSalesBuyerRateLimitPerMin`) ONLY suppresses AI
+ * enqueue/active tasks and NEVER throws HTTP 429 or blocks buyer messages/evidence/escalation.
  */
 export async function maybeEnqueueAfterSalesAiTaskInTx(
   tx: Tx,
   input: {
     ticket: Pick<
       SupportTicket,
-      'id' | 'channel' | 'merchantId' | 'orderId' | 'status' | 'escalatedAt' | 'receptionStatus'
+      'id' | 'channel' | 'merchantId' | 'requesterUserId' | 'orderId' | 'status' | 'escalatedAt' | 'receptionStatus'
     >
     triggerMessageId: number
     buyerMessageEpoch: number
@@ -172,7 +201,8 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     return false
   }
   if (
-    input.hasAttachments
+    isAiOutboundHardDisabled()
+    || input.hasAttachments
     || !isValidCsAiDisclosureVersion(input.aiDisclosureVersion)
     || input.now.getTime() < CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT.getTime()
   ) {
@@ -182,28 +212,27 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     return false
   }
 
-  const [runtime, merchant, debounceSec] = await Promise.all([
-    tx.aiRuntimeConfig.findUnique({
-      where: { id: 1 },
-      select: { enabled: true, customerServiceAiEnabled: true, customerServiceAiAudience: true, version: true },
-    }),
+  const [runtime, merchant, sysCfg] = await Promise.all([
+    getAiRuntimeConfig(tx),
     tx.merchant.findUnique({
       where: { id: ticket.merchantId },
       select: { id: true, userId: true, status: true, customerServiceAiPilot: true, user: { select: { role: true } } },
     }),
-    getSystemConfigValue('csAiDebounceSec', tx),
+    getSystemConfigValues(
+      ['csAiDebounceSec', 'csAiMaxDebounceWaitSec', 'csAfterSalesBuyerRateLimitPerMin'],
+      tx,
+    ),
   ])
   // Strict canonical lock order: Slot 6 (MerchantCsConfig FOR SHARE) BEFORE Slot 7 (PeriodGroup/Entitlement FOR SHARE).
   const csConfig = await readMerchantCsConfig(tx, ticket.merchantId, { lockShare: true })
   const activePeriod = await readMerchantActiveServicePeriod(tx, ticket.merchantId, input.now, { lockShare: true })
 
-  const audienceCovers = runtime?.customerServiceAiAudience === 'all'
-    || (runtime?.customerServiceAiAudience === 'pilot' && Boolean(merchant?.customerServiceAiPilot))
+  const audienceCovers = runtime.customerServiceAiAudience === 'all'
+    || (runtime.customerServiceAiAudience === 'pilot' && Boolean(merchant?.customerServiceAiPilot))
   const ownerBanned = merchant ? await isAccountBanned(merchant.userId, tx) : true
 
-  const eligible = Boolean(
-    runtime?.enabled
-    && runtime.customerServiceAiEnabled
+  const baseEligible = Boolean(
+    aiCustomerServiceEnabled(runtime)
     && audienceCovers
     && merchant
     && isOperatingMerchant(merchant.user.role, merchant.status)
@@ -215,9 +244,61 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     && activePeriod.activeEntitlement.remainingReplies >= 1,
   )
 
-  if (!eligible || !csConfig.activeKnowledgeVersionId || !activePeriod?.activeEntitlement || !runtime) {
+  if (!baseEligible || !csConfig.activeKnowledgeVersionId || !activePeriod?.activeEntitlement) {
     if (input.isFollowUp) {
       await supersedeActiveTasksInTx(tx, 'after_sales', ticket.id, 'superseded_ai_ineligible', input.now)
+    }
+    return false
+  }
+
+  // S4 fast pre-checks (unlocked reads):
+  // 1) After-sales AI-only per-minute buyer rate limit (NEVER throws 429; stops AI only).
+  // 2) Shared 3-scope circuit breaker (`merchant:<id>`, `merchant_burn:<id>`, `platform`).
+  // 3) Cross-shop after-sales buyer daily limit.
+  const oneMinAgo = new Date(input.now.getTime() - 60_000)
+  const [recentAfterSalesMsgs, circuit, dailyLimit] = await Promise.all([
+    tx.supportTicketMessage.count({
+      where: {
+        authorUserId: ticket.requesterUserId,
+        authorRole: 'user',
+        senderType: 'human',
+        kind: 'message',
+        visibility: 'public',
+        createdAt: { gt: oneMinAgo },
+        ticket: { channel: 'merchant' },
+      },
+    }),
+    checkCsCircuitReadOnly(
+      [
+        merchantCircuitScope(ticket.merchantId),
+        merchantBurnCircuitScope(ticket.merchantId),
+        PLATFORM_CIRCUIT_SCOPE,
+      ],
+      tx,
+      input.now,
+    ),
+    checkBuyerChannelDailyLimit(tx, {
+      channel: 'after_sales',
+      buyerUserId: ticket.requesterUserId,
+      dbNow: input.now,
+    }),
+  ])
+
+  if (
+    recentAfterSalesMsgs > sysCfg.csAfterSalesBuyerRateLimitPerMin
+    || circuit.open
+    || !dailyLimit.allowed
+  ) {
+    if (input.isFollowUp) {
+      await supersedeActiveTasksInTx(
+        tx,
+        'after_sales',
+        ticket.id,
+        recentAfterSalesMsgs > sysCfg.csAfterSalesBuyerRateLimitPerMin
+          ? 'superseded_after_sales_rate_limited'
+          : 'superseded_ai_ineligible',
+        input.now,
+      )
     }
     return false
   }
@@ -239,7 +320,8 @@ export async function maybeEnqueueAfterSalesAiTaskInTx(
     receptionStatus: ticket.receptionStatus,
     isFollowUp: input.isFollowUp,
     graceDelaySec: csConfig.aiGraceDelaySec,
-    debounceSec,
+    debounceSec: sysCfg.csAiDebounceSec,
+    maxDebounceWaitSec: sysCfg.csAiMaxDebounceWaitSec,
     now: input.now,
   })
   return true

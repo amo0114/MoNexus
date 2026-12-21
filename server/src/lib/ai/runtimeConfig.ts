@@ -1,6 +1,7 @@
 import type { AiRuntimeConfig, Prisma } from '@prisma/client'
 import { config } from '../../config/index.js'
 import { prisma } from '../prisma.js'
+import { getSystemConfigValue } from '../systemConfig.js'
 import { decryptAiApiKey } from './credentialsCrypto.js'
 import type { AiProtocol, AiOutputMode, AiReasoningMode, AiChatTokenParameter } from './protocol.js'
 import { DEFAULT_AI_BASE_URL, DEFAULT_AI_MODEL } from './endpoint.js'
@@ -9,7 +10,7 @@ export function isAiOutboundHardDisabled(): boolean {
   return config.ai.outboundHardDisabled
 }
 
-export function resolveAiRuntimeConfig(row: AiRuntimeConfig | null) {
+export function resolveAiRuntimeConfig(row: AiRuntimeConfig | null, chatSendStoreFalse = false) {
   let apiKey = row ? null : config.ai.openaiApiKey ?? null
   let credentialError = !row && config.ai.enabled && !apiKey
   if (row?.apiKeyCiphertext) {
@@ -35,6 +36,7 @@ export function resolveAiRuntimeConfig(row: AiRuntimeConfig | null) {
     customerServiceAiAudience: (row?.customerServiceAiAudience ?? 'pilot') as 'pilot' | 'all',
     baseUrl: row?.baseUrl ?? DEFAULT_AI_BASE_URL,
     chatTokenParameter: (row?.chatTokenParameter ?? 'max_tokens') as AiChatTokenParameter,
+    chatSendStoreFalse,
     protocol: (row?.protocol ?? 'openai_responses') as AiProtocol,
     outputMode: (row?.outputMode ?? 'json_schema') as AiOutputMode,
     reasoningMode: (row?.reasoningMode ?? 'none') as AiReasoningMode,
@@ -48,8 +50,12 @@ export function resolveAiRuntimeConfig(row: AiRuntimeConfig | null) {
 
 /** No process cache: saves and key rotation apply to the next request on every process. */
 export async function getAiRuntimeConfig(tx?: Prisma.TransactionClient) {
-  const row = await (tx ?? prisma).aiRuntimeConfig.findUnique({ where: { id: 1 } })
-  return resolveAiRuntimeConfig(row)
+  const client = tx ?? prisma
+  const [row, chatSendStoreFalseRaw] = await Promise.all([
+    client.aiRuntimeConfig.findUnique({ where: { id: 1 } }),
+    getSystemConfigValue('aiChatSendStoreFalse', tx),
+  ])
+  return resolveAiRuntimeConfig(row, chatSendStoreFalseRaw === 1)
 }
 
 export type AiRuntimeSettings = Awaited<ReturnType<typeof getAiRuntimeConfig>>

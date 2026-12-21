@@ -1,8 +1,14 @@
 import type { Prisma } from '@prisma/client'
 import { csAiTasksTotal } from '../../lib/metrics.js'
+import { computeEffectiveMaxDebounceWaitSec, systemConfigDefaults } from '../../lib/systemConfig.js'
 
 export type CsTaskChannel = 'pre_sales' | 'after_sales'
 export type CsReceptionStatusForSchedule = 'unclaimed' | 'ai_replied'
+
+export const CS_SUPPRESSION_OUTCOME_CODES = [
+  'suppressed_meaningless',
+  'suppressed_duplicate',
+] as const
 
 export interface EnqueueCsAiTaskInput {
   channel: CsTaskChannel
@@ -22,6 +28,7 @@ export interface EnqueueCsAiTaskInput {
   isFollowUp: boolean
   graceDelaySec: number
   debounceSec: number
+  maxDebounceWaitSec?: number
   maxAttempts?: number
   now: Date
 }
@@ -29,30 +36,181 @@ export interface EnqueueCsAiTaskInput {
 type TaskTx = Prisma.TransactionClient
 
 /**
- * Exact schedule formula from design.md §3.2:
- * - First buyer message (`!isFollowUp`, `unclaimed`): `now + max(graceDelaySec, debounceSec)`
- * - Follow-up in `unclaimed`: `max(oldScheduledRunAt, now + debounceSec)`
- * - Follow-up in `ai_replied`: `now + debounceSec`
+ * Unified monotonic debounce + anti-starvation formula (design.md §3.4.5 & SPEC-A2):
+ *   effectiveMaxWait = max(maxDebounceWaitSec, debounceSec)
+ *   humanGraceFloor  = receptionStatus === 'unclaimed' ? burstStartedAt + graceDelaySec : burstStartedAt
+ *   upper            = max(humanGraceFloor, burstStartedAt + effectiveMaxWait)
+ *   scheduledRunAt   = max(humanGraceFloor, min(now + debounceSec, upper))
+ *
+ * Properties:
+ * - For first buyer message (`burstStartedAt = now`, `unclaimed`), simplifies identically to
+ *   `now + max(graceDelaySec, debounceSec)`.
+ * - Under fixed config, `scheduledRunAt` is monotonically non-decreasing across follow-ups
+ *   and strictly bounded within `[humanGraceFloor, upper]`.
+ * - Under mid-burst config edits, recalculates against the new config while still respecting
+ *   `humanGraceFloor <= scheduledRunAt <= upper`.
  */
 export function computeScheduledRunAt(input: {
   receptionStatus: CsReceptionStatusForSchedule
-  isFollowUp: boolean
+  isFollowUp?: boolean
   graceDelaySec: number
   debounceSec: number
+  maxDebounceWaitSec?: number
+  burstStartedAt?: Date
   previousScheduledRunAt?: Date | null
   now: Date
 }): Date {
-  const debounceMs = Math.max(0, input.debounceSec) * 1000
-  const graceMs = Math.max(0, input.graceDelaySec) * 1000
-  const nowMs = input.now.getTime()
+  const debounceSec = Math.max(0, input.debounceSec)
+  const graceSec = Math.max(0, input.graceDelaySec)
+  const effectiveMaxWaitSec = computeEffectiveMaxDebounceWaitSec(
+    debounceSec,
+    input.maxDebounceWaitSec ?? systemConfigDefaults.csAiMaxDebounceWaitSec,
+  )
 
-  if (!input.isFollowUp && input.receptionStatus === 'unclaimed') {
-    return new Date(nowMs + Math.max(graceMs, debounceMs))
+  const debounceMs = debounceSec * 1000
+  const graceMs = graceSec * 1000
+  const effectiveMaxWaitMs = effectiveMaxWaitSec * 1000
+  const nowMs = input.now.getTime()
+  const burstMs = Math.min(nowMs, (input.burstStartedAt ?? input.now).getTime())
+
+  const humanGraceFloorMs = input.receptionStatus === 'unclaimed' ? burstMs + graceMs : burstMs
+  const upperMs = Math.max(humanGraceFloorMs, burstMs + effectiveMaxWaitMs)
+  const boundedMs = Math.min(nowMs + debounceMs, upperMs)
+  return new Date(Math.max(humanGraceFloorMs, boundedMs))
+}
+
+export interface BurstAnchorResolution {
+  contextSegmentStartId: number
+  lastProcessedBuyerBoundary: number
+  burstStartedAt: Date
+}
+
+/**
+ * M-02 Option A (zero new columns, design.md §2.5 & §2.8.3):
+ * Resolve current context segment lower bound (`contextSegmentStartId`),
+ * processed buyer watermark (`lastProcessedBuyerBoundary`), and earliest valid
+ * unprocessed buyer text message timestamp (`burstStartedAt`).
+ *
+ * - Pre-sales: `contextSegmentStartId` = latest `product_card.id` (or 0);
+ *   `product_card` separates segments and NEVER acts as `burstStartedAt`.
+ *   `lastProcessedBuyerBoundary = max(contextSegmentStartId, latest merchant public message id,
+ *   latest completed legitimate suppression task triggerMessageId in this segment & same product context)`.
+ *   Excludes `kind='event'`, `product_card`, ordinary `superseded`, and revocation `discarded_stale`.
+ * - After-sales: `contextSegmentStartId = 0`;
+ *   `lastProcessedBuyerBoundary = max(0, latest public merchant/admin reply message id,
+ *   latest completed legitimate suppression task triggerMessageId)`.
+ */
+export async function resolveBurstAnchorInTx(
+  tx: TaskTx,
+  input: {
+    channel: CsTaskChannel
+    conversationId: number
+    sourceProductIdSnapshot?: number | null
+    now: Date
+  },
+): Promise<BurstAnchorResolution> {
+  if (input.channel === 'pre_sales') {
+    const productSnapshot = input.sourceProductIdSnapshot ?? null
+    const [latestCard, latestReply] = await Promise.all([
+      tx.preSalesMessage.findFirst({
+        where: { conversationId: input.conversationId, kind: 'product_card' },
+        orderBy: { id: 'desc' },
+        select: { id: true },
+      }),
+      tx.preSalesMessage.findFirst({
+        where: {
+          conversationId: input.conversationId,
+          kind: 'message',
+          authorRole: 'merchant',
+        },
+        orderBy: { id: 'desc' },
+        select: { id: true },
+      }),
+    ])
+    const contextSegmentStartId = latestCard?.id ?? 0
+    const latestSuppressed = await tx.customerServiceAiTask.findFirst({
+      where: {
+        channel: 'pre_sales',
+        conversationId: input.conversationId,
+        status: 'discarded_stale',
+        lastOutcomeCode: { in: [...CS_SUPPRESSION_OUTCOME_CODES] },
+        triggerMessageId: { gt: contextSegmentStartId },
+        sourceProductIdSnapshot: productSnapshot,
+      },
+      orderBy: { triggerMessageId: 'desc' },
+      select: { triggerMessageId: true },
+    })
+
+    const lastProcessedBuyerBoundary = Math.max(
+      contextSegmentStartId,
+      latestReply?.id ?? 0,
+      latestSuppressed?.triggerMessageId ?? 0,
+    )
+
+    const earliestBuyerMsg = await tx.preSalesMessage.findFirst({
+      where: {
+        conversationId: input.conversationId,
+        kind: 'message',
+        authorRole: 'buyer',
+        senderType: 'human',
+        id: { gt: lastProcessedBuyerBoundary },
+        contextProductIdSnapshot: productSnapshot,
+      },
+      orderBy: { id: 'asc' },
+      select: { createdAt: true },
+    })
+
+    const rawBurst = earliestBuyerMsg?.createdAt ?? input.now
+    const burstStartedAt = rawBurst.getTime() > input.now.getTime() ? input.now : rawBurst
+    return { contextSegmentStartId, lastProcessedBuyerBoundary, burstStartedAt }
   }
-  if (input.receptionStatus === 'unclaimed' && input.previousScheduledRunAt) {
-    return new Date(Math.max(input.previousScheduledRunAt.getTime(), nowMs + debounceMs))
-  }
-  return new Date(nowMs + debounceMs)
+
+  // After-sales (`SupportTicket` channel='merchant'):
+  const [latestReply, latestSuppressed] = await Promise.all([
+    tx.supportTicketMessage.findFirst({
+      where: {
+        ticketId: input.conversationId,
+        kind: 'message',
+        visibility: 'public',
+        authorRole: { in: ['merchant', 'admin'] },
+      },
+      orderBy: { id: 'desc' },
+      select: { id: true },
+    }),
+    tx.customerServiceAiTask.findFirst({
+      where: {
+        channel: 'after_sales',
+        conversationId: input.conversationId,
+        status: 'discarded_stale',
+        lastOutcomeCode: { in: [...CS_SUPPRESSION_OUTCOME_CODES] },
+      },
+      orderBy: { triggerMessageId: 'desc' },
+      select: { triggerMessageId: true },
+    }),
+  ])
+
+  const lastProcessedBuyerBoundary = Math.max(
+    0,
+    latestReply?.id ?? 0,
+    latestSuppressed?.triggerMessageId ?? 0,
+  )
+
+  const earliestBuyerMsg = await tx.supportTicketMessage.findFirst({
+    where: {
+      ticketId: input.conversationId,
+      kind: 'message',
+      visibility: 'public',
+      authorRole: 'user',
+      senderType: 'human',
+      id: { gt: lastProcessedBuyerBoundary },
+    },
+    orderBy: { id: 'asc' },
+    select: { createdAt: true },
+  })
+
+  const rawBurst = earliestBuyerMsg?.createdAt ?? input.now
+  const burstStartedAt = rawBurst.getTime() > input.now.getTime() ? input.now : rawBurst
+  return { contextSegmentStartId: 0, lastProcessedBuyerBoundary, burstStartedAt }
 }
 
 /**
@@ -94,6 +252,73 @@ export async function supersedeActiveTasksInTx(
   })
   csAiTasksTotal.inc({ channel, outcome: 'superseded' }, ids.length)
   return { count: ids.length, previousScheduledRunAt }
+}
+
+/**
+ * Strictly monotonic batch Slot 8 invalidation across BOTH channels (used by `revokeStaff`
+ * after pre-locking all affected Slot 5 PreSalesConversations and SupportTickets).
+ * Unions all active task IDs from both channels and locks them once in `id ASC` order.
+ */
+export async function supersedeActiveTasksBatchInTx(
+  tx: TaskTx,
+  targets: readonly { channel: CsTaskChannel; conversationId: number }[],
+  outcomeCode: string,
+  now = new Date(),
+): Promise<{ count: number }> {
+  if (targets.length === 0) return { count: 0 }
+  const preSalesIds = [
+    ...new Set(targets.filter((t) => t.channel === 'pre_sales').map((t) => t.conversationId)),
+  ]
+  const afterSalesIds = [
+    ...new Set(targets.filter((t) => t.channel === 'after_sales').map((t) => t.conversationId)),
+  ]
+  if (preSalesIds.length === 0 && afterSalesIds.length === 0) return { count: 0 }
+
+  // Find candidate active task rows across both channels, then lock their union in a single
+  // strictly ascending `id ASC` FOR UPDATE query (zero 8 -> 5 lock reversals).
+  const orFilters: Prisma.CustomerServiceAiTaskWhereInput[] = []
+  if (preSalesIds.length > 0) {
+    orFilters.push({ channel: 'pre_sales', conversationId: { in: preSalesIds } })
+  }
+  if (afterSalesIds.length > 0) {
+    orFilters.push({ channel: 'after_sales', conversationId: { in: afterSalesIds } })
+  }
+  const candidates = await tx.customerServiceAiTask.findMany({
+    where: {
+      status: { in: ['pending', 'leased'] },
+      OR: orFilters,
+    },
+    select: { id: true },
+    orderBy: { id: 'asc' },
+  })
+  if (candidates.length === 0) return { count: 0 }
+  const candidateIds = candidates.map((c) => c.id)
+
+  const locked = await tx.$queryRaw<Array<{ id: number; channel: string }>>`
+    SELECT "id", "channel"
+    FROM "CustomerServiceAiTask"
+    WHERE "id" = ANY(${candidateIds}::int[])
+      AND "status" IN ('pending', 'leased')
+    ORDER BY "id" ASC
+    FOR UPDATE
+  `
+  if (locked.length === 0) return { count: 0 }
+  const ids = locked.map((row) => row.id)
+
+  await tx.customerServiceAiTask.updateMany({
+    where: { id: { in: ids } },
+    data: {
+      status: 'superseded',
+      lastOutcomeCode: outcomeCode,
+      completedAt: now,
+    },
+  })
+  for (const row of locked) {
+    if (row.channel === 'pre_sales' || row.channel === 'after_sales') {
+      csAiTasksTotal.inc({ channel: row.channel, outcome: 'superseded' })
+    }
+  }
+  return { count: ids.length }
 }
 
 /**
@@ -145,11 +370,19 @@ export async function enqueueCsAiTaskInTx(tx: TaskTx, input: EnqueueCsAiTaskInpu
     'superseded_by_followup',
     input.now,
   )
+  const anchor = await resolveBurstAnchorInTx(tx, {
+    channel: input.channel,
+    conversationId: input.conversationId,
+    sourceProductIdSnapshot: input.sourceProductIdSnapshot ?? null,
+    now: input.now,
+  })
   const scheduledRunAt = computeScheduledRunAt({
     receptionStatus: input.receptionStatus,
     isFollowUp: input.isFollowUp,
     graceDelaySec: input.graceDelaySec,
     debounceSec: input.debounceSec,
+    maxDebounceWaitSec: input.maxDebounceWaitSec,
+    burstStartedAt: anchor.burstStartedAt,
     previousScheduledRunAt: superseded.previousScheduledRunAt,
     now: input.now,
   })
