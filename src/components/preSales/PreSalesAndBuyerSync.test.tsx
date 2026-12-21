@@ -373,6 +373,76 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     }
   })
 
+  it('P2-R3-01: uses visualViewport.offsetTop + height so pinched-and-panned mobile viewports advance /read accurately', async () => {
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const vvDesc = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    const origInnerHeight = window.innerHeight
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 192 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 192 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+
+    const fakeVv = new EventTarget() as EventTarget & { offsetTop: number; height: number }
+    fakeVv.offsetTop = 0
+    fakeVv.height = 422
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVv })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const testId = this.getAttribute?.('data-testid')
+      if (testId === 'presales-message-list') {
+        return {
+          x: 16, y: 380, top: 380, left: 16,
+          right: 374, bottom: 572, width: 358, height: 192, toJSON: () => ({}),
+        } as DOMRect
+      }
+      if (testId === 'presales-bottom-sentinel') {
+        return {
+          x: 16, y: 547, top: 547, left: 16,
+          right: 374, bottom: 548, width: 358, height: 1, toJSON: () => ({}),
+        } as DOMRect
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0, toJSON: () => ({}) } as DOMRect
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('presales-message-list')
+      // Zoomed 2x at top (visible Y = 0..422), sentinel at Y = 547 -> MUST NOT mark read yet.
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+      // Pan past the sentinel (visible Y = 600..1022), sentinel at Y = 547 is above visibleTop -> still MUST NOT mark read.
+      fakeVv.offsetTop = 600
+      act(() => {
+        fakeVv.dispatchEvent(new Event('scroll'))
+      })
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+      // Pan so visual viewport covers Y = 218..640 (containing sentinel at Y = 547) -> MUST mark read!
+      fakeVv.offsetTop = 218
+      act(() => {
+        fakeVv.dispatchEvent(new Event('scroll'))
+      })
+      await waitFor(() =>
+        expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 2),
+      )
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      if (vvDesc) Object.defineProperty(window, 'visualViewport', vvDesc)
+      else delete (window as { visualViewport?: VisualViewport }).visualViewport
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
+  })
+
   it('P0-15: synchronously wipes messages/draft and ignores delayed Buyer A response after switching to Buyer B', async () => {
     let resolveBuyerA!: (val: PreSalesBuyerDetail) => void
     const buyerAPromise = new Promise<PreSalesBuyerDetail>((r) => { resolveBuyerA = r })

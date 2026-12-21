@@ -250,9 +250,12 @@ export default function PreSalesChatPanel({
     if (!hasRealLayout) return true
 
     if (scrollRect.height <= 0 || typeof window === 'undefined') return false
-    const viewportHeight = window.visualViewport?.height ?? window.innerHeight
-    let visibleTop = Math.max(0, scrollRect.top)
-    let visibleBottom = Math.min(viewportHeight, scrollRect.bottom)
+    const vv = window.visualViewport
+    const hasValidVisualViewport = Boolean(vv && vv.height > 0)
+    const viewportTop = hasValidVisualViewport ? vv!.offsetTop : 0
+    const viewportBottom = viewportTop + (hasValidVisualViewport ? vv!.height : window.innerHeight)
+    let visibleTop = Math.max(viewportTop, scrollRect.top)
+    let visibleBottom = Math.min(viewportBottom, scrollRect.bottom)
     // Also intersect with any scrollable/clipping ancestor (e.g. desktop SideSheet body).
     let parent = el.parentElement
     while (parent && parent !== document.body && parent !== document.documentElement) {
