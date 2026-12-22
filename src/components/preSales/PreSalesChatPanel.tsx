@@ -384,6 +384,7 @@ export default function PreSalesChatPanel({
   const lastReadSentRef = useRef(0)
   const activeConvNoRef = useRef<string | null>(conversationNo)
   const detailRef = useRef<PreSalesBuyerDetail | null>(null)
+  const sendingRef = useRef(false)
   const detailCommitSeqRef = useRef(0)
   // P1-R7-01 + P1-R7-02: separate push realtime invalidation generation (`cs.buyer` / `all.visible`)
   // from periodic degraded polling, and suppress periodic polling synchronously while reconciling.
@@ -438,6 +439,7 @@ export default function PreSalesChatPanel({
       inFlightLoadRef.current = null
       pendingBgSyncReasonRef.current = 'none'
       reconcilingRef.current = false
+      sendingRef.current = false
     }
   }, [])
 
@@ -456,6 +458,7 @@ export default function PreSalesChatPanel({
     pendingUnknownSendRef.current = null
     lastAppliedPromptRef.current = null
     setDraft('')
+    sendingRef.current = false
     setSending(false)
     setSwitchingProduct(false)
     setHandoffBusy(false)
@@ -524,6 +527,7 @@ export default function PreSalesChatPanel({
     sendIntent.current.reset()
     switchIntent.current.reset()
     pendingUnknownSendRef.current = null
+    sendingRef.current = false
     setSending(false)
     setSwitchingProduct(false)
     setHandoffBusy(false)
@@ -855,6 +859,7 @@ export default function PreSalesChatPanel({
   )
 
   const handleApplyQuickPrompt = useCallback((prompt: string) => {
+    if (sending || sendingRef.current) return
     setDraft((prev) => {
       let next: string
       if (!prev.trim() || prev === lastAppliedPromptRef.current) {
@@ -871,7 +876,7 @@ export default function PreSalesChatPanel({
       }
       requestAnimationFrame(() => {
         const el = textareaRef.current
-        if (!el) return
+        if (!el || sendingRef.current) return
         el.focus({ preventScroll: true })
         const end = next.length
         try {
@@ -882,11 +887,11 @@ export default function PreSalesChatPanel({
       })
       return next
     })
-  }, [showToast])
+  }, [sending, showToast])
 
   async function handleSend() {
     const body = draft.trim()
-    if (!body || sending) return
+    if (!body || sending || sendingRef.current) return
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
     const targetNo = conversationNo
@@ -1045,6 +1050,10 @@ export default function PreSalesChatPanel({
           fetchSeq: fetchSeqRef.current,
         }
       } catch {
+        // P1-R10-01: any failed reconciliation (e.g. 503 on entry or detail GET) MUST persist
+        // `requiresReconcileBeforeReplay` so scrolling the disclosure banner back into view
+        // never bypasses re-verification with a direct POST.
+        pendingSend.requiresReconcileBeforeReplay = true
         return { outcome: 'failed' }
       }
     }
@@ -1065,20 +1074,26 @@ export default function PreSalesChatPanel({
         // Original unknown-outcome send either had disclosure visibility change / AI disable OR
         // previously observed mismatch/unavailable (`requiresReconcileBeforeReplay`): reconcile first.
         reconcilingRef.current = true
+        sendingRef.current = true
         setSending(true)
         let rec: Awaited<ReturnType<typeof reconcilePendingSend>>
         try {
           rec = await reconcilePendingSend(matchingPending)
         } finally {
-          reconcilingRef.current = false
+          if (owns()) reconcilingRef.current = false
         }
-        if (!owns()) return
+        if (!owns()) {
+          return
+        }
         if (rec.outcome === 'committed' || rec.outcome === 'closed') {
+          sendingRef.current = false
           setSending(false)
           return
         }
         if (rec.outcome === 'failed') {
-          // P2-R4-01: keep draft & K1 without POSTing when reconciliation itself failed.
+          // P2-R4-01 + P1-R10-01: keep draft, K1, and re-probe gate without POSTing when reconciliation failed.
+          matchingPending.requiresReconcileBeforeReplay = true
+          sendingRef.current = false
           setSending(false)
           showToast('暂无法核对上一条发送结果，请稍后重试', 'error')
           return
@@ -1086,6 +1101,7 @@ export default function PreSalesChatPanel({
         if (rec.outcome === 'unavailable') {
           // P2-R4-01 + P1-R8-01: keep draft & K1 and require re-verification even if banner becomes visible.
           matchingPending.requiresReconcileBeforeReplay = true
+          sendingRef.current = false
           setSending(false)
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
           return
@@ -1093,6 +1109,7 @@ export default function PreSalesChatPanel({
         if (rec.outcome === 'existing_mismatch') {
           // P1-R7-03 + P1-R8-01: keep draft & K1 and require re-verification even if banner becomes visible.
           matchingPending.requiresReconcileBeforeReplay = true
+          sendingRef.current = false
           setSending(false)
           showToast('当前店铺已有进行中的售前会话，请先处理该会话或刷新页面确认', 'info')
           return
@@ -1100,6 +1117,7 @@ export default function PreSalesChatPanel({
         if (rec.outcome === 'stale') {
           // P1-R5-02 + P1-R6-04 + P1-R7-02: reconciliation snapshot was superseded by a newer
           // realtime invalidation/update; keep draft & K1 intact rather than POSTing on stale data.
+          sendingRef.current = false
           setSending(false)
           showToast('会话状态已更新，请再次点击发送以确认', 'info')
           return
@@ -1120,6 +1138,7 @@ export default function PreSalesChatPanel({
             if (liveDetail && liveDetail.conversationNo === targetNo && liveDetail.status === 'closed') {
               pendingUnknownSendRef.current = null
               sendIntent.current.reset()
+              sendingRef.current = false
               setSending(false)
               showToast('该售前会话已关闭，无法继续发送消息', 'error')
               return
@@ -1129,6 +1148,7 @@ export default function PreSalesChatPanel({
               || invalidationGenRef.current !== rec.invalidationGen
               || fetchSeqRef.current !== rec.fetchSeq
             ) {
+              sendingRef.current = false
               setSending(false)
               showToast('会话状态已更新，请再次点击发送以确认', 'info')
               return
@@ -1140,17 +1160,16 @@ export default function PreSalesChatPanel({
             && currentVisibleDisclosure === matchingPending.aiDisclosureVersion
             && visibleAfterReconcile === matchingPending.aiDisclosureVersion
           ) {
-            matchingPending.requiresReconcileBeforeReplay = false
             effectiveDisclosureForSend = matchingPending.aiDisclosureVersion
             replayIdempotencyKey = matchingPending.idempotencyKey
           } else if (
             matchingPending.requiresReconcileBeforeReplay
             && matchingPending.aiDisclosureVersion === undefined
           ) {
-            matchingPending.requiresReconcileBeforeReplay = false
             effectiveDisclosureForSend = undefined
             replayIdempotencyKey = matchingPending.idempotencyKey
           } else {
+            sendingRef.current = false
             setSending(false)
             disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
             showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
@@ -1166,11 +1185,13 @@ export default function PreSalesChatPanel({
               if (liveDetail.status === 'closed') {
                 pendingUnknownSendRef.current = null
                 sendIntent.current.reset()
+                sendingRef.current = false
                 setSending(false)
                 showToast('该售前会话已关闭，无法继续发送消息', 'error')
                 return
               }
               if (resolveSubmittedAiDisclosureVersion(liveDetail.aiEnabled, liveDetail.aiDisclosureVersion ?? null)) {
+                sendingRef.current = false
                 setSending(false)
                 disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
                 showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
@@ -1182,6 +1203,7 @@ export default function PreSalesChatPanel({
               || invalidationGenRef.current !== rec.invalidationGen
               || fetchSeqRef.current !== rec.fetchSeq
             ) {
+              sendingRef.current = false
               setSending(false)
               showToast('会话状态已更新，请再次点击发送以确认', 'info')
               return
@@ -1191,7 +1213,6 @@ export default function PreSalesChatPanel({
           // P1-R3-03 + P2-R4-01: ONLY after reconciliation affirmatively succeeded and confirmed
           // the conversation/entry is open & AI is disabled/in grace (no disclosure banner exists),
           // retry human-only reusing the EXACT SAME Idempotency-Key (`K1`).
-          matchingPending.requiresReconcileBeforeReplay = false
           effectiveDisclosureForSend = undefined
           replayIdempotencyKey = matchingPending.idempotencyKey
         }
@@ -1205,6 +1226,7 @@ export default function PreSalesChatPanel({
       : (detailRef.current ? maxMessageIdOf(detailRef.current.messages) : 0)
     let activeKey = replayIdempotencyKey ?? ''
 
+    sendingRef.current = true
     setSending(true)
     try {
       if (!targetNo) {
@@ -1317,7 +1339,7 @@ export default function PreSalesChatPanel({
         try {
           rec = await reconcilePendingSend(nextPending)
         } finally {
-          reconcilingRef.current = false
+          if (owns()) reconcilingRef.current = false
         }
         if (!owns()) return
         if (rec.outcome === 'committed' || rec.outcome === 'closed') return
@@ -1342,7 +1364,10 @@ export default function PreSalesChatPanel({
       }
       showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
     } finally {
-      if (owns()) setSending(false)
+      if (owns()) {
+        sendingRef.current = false
+        setSending(false)
+      }
     }
   }
 
@@ -1888,8 +1913,9 @@ export default function PreSalesChatPanel({
                         <button
                           key={prompt}
                           type="button"
+                          disabled={sending}
                           onClick={() => handleApplyQuickPrompt(prompt)}
-                          className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 min-h-[38px] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] hover:bg-[var(--color-primary-tint)] hover:text-[var(--color-primary)] transition-colors cursor-pointer truncate"
+                          className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 min-h-[38px] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] hover:bg-[var(--color-primary-tint)] hover:text-[var(--color-primary)] transition-colors cursor-pointer truncate disabled:opacity-50 disabled:cursor-not-allowed"
                           title={prompt}
                           data-testid="presales-quick-prompt-chip"
                         >

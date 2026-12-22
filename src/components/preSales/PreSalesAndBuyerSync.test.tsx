@@ -2561,4 +2561,162 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('review')
     },
   )
+
+  it('P1-R10-01 (/new): direct 503 on entry reconciliation persists re-probe gate after disclosure banner scrolls back into view and preserves K1 on recovery', async () => {
+    preSalesApi.createPreSalesConversation
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(baseConv)
+    preSalesApi.getPreSalesEntry
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockResolvedValueOnce({
+        available: true,
+        canStart: true,
+        merchantId: 10,
+        merchantName: '极光小店',
+        existingConversationNo: null,
+        aiEnabled: true,
+        aiDisclosureVersion: '1.2',
+        serviceHoursText: null,
+        requiresEmailVerification: false,
+      })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          canStart
+        />
+      </MemoryRouter>,
+    )
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+    let visible = true
+    vi.spyOn(screen.getByTestId('cs-ai-disclosure-banner'), 'getBoundingClientRect').mockImplementation(
+      () => ({ x: 20, y: visible ? 20 : -100, top: visible ? 20 : -100, left: 20, right: 240, bottom: visible ? 60 : -60, width: 220, height: 40, toJSON: () => ({}) } as DOMRect),
+    )
+
+    // 1. Timeout on ('1.2', K1).
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+
+    // 2. Banner offscreen -> entry reconciliation GET fails 503 -> MUST persist re-probe gate.
+    visible = false
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(1)
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+
+    // 3. Banner scrolls back into view -> MUST re-probe entry (NOT bypass with direct POST).
+    visible = true
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('review')
+
+    // 4. Once entry GET recovers, replays create POST with the EXACT SAME K1 and disclosure '1.2'.
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(3)
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.createPreSalesConversation.mock.calls[1][1]).toBe(
+      preSalesApi.createPreSalesConversation.mock.calls[0][1],
+    )
+    expect(preSalesApi.createPreSalesConversation.mock.calls[1][0]).toMatchObject({ aiDisclosureVersion: '1.2' })
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('P1-R10-01 (existing): direct 503 on detail reconciliation persists re-probe gate after disclosure banner scrolls back into view and preserves K1 on recovery', async () => {
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({
+        ...baseConv,
+        messages: [
+          ...baseConv.messages,
+          { id: 99, author: 'buyer', senderType: 'buyer', kind: 'text', body: 'review', contextProduct: null, aiDisclosureVersion: '1.2', createdAt: new Date().toISOString() },
+        ],
+      })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+    let visible = true
+    vi.spyOn(screen.getByTestId('cs-ai-disclosure-banner'), 'getBoundingClientRect').mockImplementation(
+      () => ({ x: 20, y: visible ? 20 : -100, top: visible ? 20 : -100, left: 20, right: 240, bottom: visible ? 60 : -60, width: 220, height: 40, toJSON: () => ({}) } as DOMRect),
+    )
+
+    // 1. Timeout on ('1.2', K1).
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+
+    // 2. Banner offscreen -> detail reconciliation GET fails 503 -> MUST persist re-probe gate.
+    visible = false
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+
+    // 3. Banner scrolls back into view -> MUST re-probe detail (NOT bypass with direct POST).
+    visible = true
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3)
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('review')
+
+    // 4. Once detail GET recovers, replays message POST with the EXACT SAME K1 and disclosure '1.2'.
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(4)
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(
+      preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2],
+    )
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).toMatchObject({ aiDisclosureVersion: '1.2' })
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('P2-R10-02: quick-prompt chips are disabled and ignore clicks while a create request is in flight, then re-enable after settlement', async () => {
+    let rejectCreate!: (err: Error) => void
+    preSalesApi.createPreSalesConversation.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((_res, rej) => { rejectCreate = rej }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          canStart
+        />
+      </MemoryRouter>,
+    )
+
+    const input = screen.getByTestId('presales-composer-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'review' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+    const chips = screen.getAllByTestId('presales-quick-prompt-chip')
+    for (const chip of chips) {
+      expect(chip).toBeDisabled()
+    }
+    fireEvent.click(chips[0])
+    expect(input.value).toBe('review')
+
+    await act(async () => { rejectCreate(new Error('timeout')) })
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+    expect(input.value).toBe('review')
+    for (const chip of screen.getAllByTestId('presales-quick-prompt-chip')) {
+      expect(chip).not.toBeDisabled()
+    }
+  })
 })
