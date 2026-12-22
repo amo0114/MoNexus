@@ -1001,9 +1001,13 @@ export default function PreSalesChatPanel({
         })
         if (!owns()) return { outcome: 'failed' }
         if (!entryRes.available) {
+          pendingSend.requiresReconcileBeforeReplay = true
           return { outcome: 'unavailable' }
         }
         if (entryRes.existingConversationNo) {
+          // P1-R9-02: persist re-verification requirement BEFORE awaiting existing detail fetch
+          // so even a 503 on detail fetch cannot be bypassed by scrolling the banner back in.
+          pendingSend.requiresReconcileBeforeReplay = true
           const existing = await getBuyerPreSales(entryRes.existingConversationNo)
           if (!owns()) return { outcome: 'failed' }
           if (matchesPendingCreatedConversation(existing, pendingSend)) {
@@ -1022,6 +1026,7 @@ export default function PreSalesChatPanel({
           return { outcome: 'existing_mismatch' }
         }
         if (!entryRes.canStart) {
+          pendingSend.requiresReconcileBeforeReplay = true
           return { outcome: 'unavailable' }
         }
         const latestDisclosure = resolveSubmittedAiDisclosureVersion(
@@ -1110,6 +1115,25 @@ export default function PreSalesChatPanel({
             candidateDisclosureRef.current && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
               ? candidateDisclosureRef.current
               : undefined
+          if (targetNo) {
+            const liveDetail = detailRef.current
+            if (liveDetail && liveDetail.conversationNo === targetNo && liveDetail.status === 'closed') {
+              pendingUnknownSendRef.current = null
+              sendIntent.current.reset()
+              setSending(false)
+              showToast('该售前会话已关闭，无法继续发送消息', 'error')
+              return
+            }
+            if (
+              detailCommitSeqRef.current !== rec.commitSeq
+              || invalidationGenRef.current !== rec.invalidationGen
+              || fetchSeqRef.current !== rec.fetchSeq
+            ) {
+              setSending(false)
+              showToast('会话状态已更新，请再次点击发送以确认', 'info')
+              return
+            }
+          }
           if (
             matchingPending.requiresReconcileBeforeReplay
             && matchingPending.aiDisclosureVersion !== undefined
@@ -1283,10 +1307,28 @@ export default function PreSalesChatPanel({
           : null
 
       if (code === 'IDEMPOTENCY_KEY_REUSED' && nextPending) {
+        // P1-R9-01: persist re-verification gate across 409 conflict reconciliation so any
+        // unavailable / existing_mismatch / failed outcome cannot be bypassed by scrolling the
+        // disclosure banner back into view.
+        nextPending.requiresReconcileBeforeReplay = true
         pendingUnknownSendRef.current = nextPending
-        const rec = await reconcilePendingSend(nextPending)
+        reconcilingRef.current = true
+        let rec: Awaited<ReturnType<typeof reconcilePendingSend>>
+        try {
+          rec = await reconcilePendingSend(nextPending)
+        } finally {
+          reconcilingRef.current = false
+        }
         if (!owns()) return
         if (rec.outcome === 'committed' || rec.outcome === 'closed') return
+        if (rec.outcome === 'unavailable') {
+          showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
+          return
+        }
+        if (rec.outcome === 'existing_mismatch') {
+          showToast('当前店铺已有进行中的售前会话，请先处理该会话或刷新页面确认', 'info')
+          return
+        }
         showToast('上一条发送结果存在冲突（可能已送达），请核对上方消息记录后再操作', 'info')
         return
       }

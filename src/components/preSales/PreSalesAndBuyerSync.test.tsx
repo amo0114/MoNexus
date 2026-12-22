@@ -2440,4 +2440,125 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       }
     },
   )
+
+  it.each(['unavailable', 'existing_mismatch'] as const)(
+    'P1-R9-01: 409 IDEMPOTENCY_KEY_REUSED reconcile outcome (%s) persists re-probe gate after disclosure scrolls back in',
+    async (mode) => {
+      const allowed = {
+        available: true as const,
+        requiresLogin: false,
+        canStart: true,
+        requiresEmailVerification: false,
+        merchantId: 10,
+        merchantName: baseConv.merchantName,
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: '1.2',
+        existingConversationNo: null,
+      }
+      const unavailable = { available: false as const, reason: 'service_unavailable' as const }
+      const mismatch = { ...allowed, existingConversationNo: baseConv.conversationNo }
+
+      preSalesApi.createPreSalesConversation
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockRejectedValueOnce({ response: { status: 409, data: { error: { code: 'IDEMPOTENCY_KEY_REUSED' } } } })
+        .mockRejectedValue(new Error('timeout'))
+      preSalesApi.getPreSalesEntry
+        .mockResolvedValueOnce(allowed)
+        .mockResolvedValue(mode === 'unavailable' ? unavailable : mismatch)
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+          />
+        </MemoryRouter>,
+      )
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      let visible = true
+      vi.spyOn(screen.getByTestId('cs-ai-disclosure-banner'), 'getBoundingClientRect').mockImplementation(
+        () => ({ x: 20, y: visible ? 20 : -100, top: visible ? 20 : -100, left: 20, right: 240, bottom: visible ? 60 : -60, width: 220, height: 40, toJSON: () => ({}) } as DOMRect),
+      )
+
+      // 1. Timeout on ('1.2', K1).
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.createPreSalesConversation.mock.calls[0][0].aiDisclosureVersion).toBe('1.2')
+
+      // 2. Banner offscreen -> reconciles allowed (AI disabled) -> retries human-only with K1 -> 409 IDEMPOTENCY_KEY_REUSED
+      //    -> automatic 409 reconcile observes unavailable / existing_mismatch -> MUST persist gate!
+      visible = false
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.createPreSalesConversation.mock.calls[1][0].aiDisclosureVersion).toBeUndefined()
+      expect(preSalesApi.createPreSalesConversation.mock.calls[1][1]).toBe(
+        preSalesApi.createPreSalesConversation.mock.calls[0][1],
+      )
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+
+      // 3. Banner scrolls back into view -> MUST re-probe entry and NOT fire a 3rd create POST!
+      visible = true
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(3)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+      expect(new Set(preSalesApi.createPreSalesConversation.mock.calls.map((c) => c[1])).size).toBe(1)
+    },
+  )
+
+  it.each([true, false])(
+    'P1-R9-02: entry returning existingConversationNo (canStart=%s) with 503 on detail fetch persists re-probe gate after banner scrolls back',
+    async (canStart) => {
+      preSalesApi.createPreSalesConversation
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockRejectedValue({ response: { status: canStart ? 409 : 403 } })
+      preSalesApi.getPreSalesEntry.mockResolvedValue({
+        available: true,
+        canStart,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        merchantId: 10,
+        merchantName: baseConv.merchantName,
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: '1.2',
+        existingConversationNo: baseConv.conversationNo,
+      })
+      preSalesApi.getBuyerPreSales
+        .mockRejectedValueOnce({ response: { status: 503 } })
+        .mockResolvedValue(baseConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+          />
+        </MemoryRouter>,
+      )
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      let visible = true
+      vi.spyOn(screen.getByTestId('cs-ai-disclosure-banner'), 'getBoundingClientRect').mockImplementation(
+        () => ({ x: 20, y: visible ? 20 : -100, top: visible ? 20 : -100, left: 20, right: 240, bottom: visible ? 60 : -60, width: 220, height: 40, toJSON: () => ({}) } as DOMRect),
+      )
+
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      visible = false
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(1)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+
+      visible = true
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('review')
+    },
+  )
 })
