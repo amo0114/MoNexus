@@ -434,6 +434,12 @@ describe('AdminAiModelRegistrySection', () => {
 
     vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(
       makeListResponse({
+        currentRuntime: {
+          ...makeListResponse().currentRuntime,
+          protocol: 'openai_responses',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+        },
         currentResolution: officialResolution,
         activeSubscriptionCount: 5,
         items: [officialRow],
@@ -664,5 +670,259 @@ describe('AdminAiModelRegistrySection', () => {
     await waitFor(() =>
       expect(api.listAdminAiModelRegistry).toHaveBeenLastCalledWith(expect.objectContaining({ page: 2, pageSize: 20 })),
     )
+  })
+
+  it('P1-R2-02: invalidates open create_current editor and discards stale v7 discovery when runtime switches to v8', async () => {
+    let resolveDiscoveryV7!: (v: { runtimeVersion: number; report: api.AdminAiDiscoveryReport }) => void
+    vi.mocked(api.discoverAdminAiModelMetadata).mockImplementation(
+      () => new Promise(resolve => { resolveDiscoveryV7 = resolve }),
+    )
+
+    const { rerender } = render(
+      <AdminAiModelRegistrySection
+        runtimeSettings={{ ...baseSettings, version: 7, model: 'deepseek-v4.1-flash' }}
+        runtimeDirty={false}
+        onRuntimeChanged={vi.fn()}
+      />,
+    )
+
+    await screen.findByTestId('btn-register-current-model')
+    fireEvent.click(screen.getByTestId('btn-register-current-model'))
+    expect(screen.getByTestId('admin-ai-model-registry-editor')).toBeInTheDocument()
+
+    // Runtime switches from v7 -> v8 with a new model BEFORE v7 discovery returns!
+    const v8Resolution: api.AdminAiModelResolution = {
+      ...unknownResolution,
+      channelKey: 'openai_chat|https://api.oai-o.com/v1|deepseek-v4.2-pro',
+      modelId: 'deepseek-v4.2-pro',
+    }
+    vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(
+      makeListResponse({
+        currentRuntime: { ...makeListResponse().currentRuntime, version: 8, model: 'deepseek-v4.2-pro' },
+        currentResolution: v8Resolution,
+      }),
+    )
+
+    rerender(
+      <AdminAiModelRegistrySection
+        runtimeSettings={{ ...baseSettings, version: 8, model: 'deepseek-v4.2-pro', modelResolution: v8Resolution }}
+        runtimeDirty={false}
+        onRuntimeChanged={vi.fn()}
+      />,
+    )
+
+    // Old v7 create_current editor MUST be closed automatically and stale v7 discovery MUST be discarded!
+    await waitFor(() => expect(screen.queryByTestId('admin-ai-model-registry-editor')).not.toBeInTheDocument())
+    resolveDiscoveryV7({
+      runtimeVersion: 7,
+      report: {
+        status: 'matched',
+        protocol: 'openai_chat',
+        baseUrlNormalized: 'https://api.oai-o.com/v1',
+        modelId: 'deepseek-v4.1-flash',
+        discoveredAt: '2026-12-22T04:00:00.000Z',
+        scannedCount: 5,
+        matchedEntryCount: 1,
+        aliasResolvedId: null,
+        hasConflict: false,
+        hasBelowMinimumDeclaration: false,
+        evidences: [],
+        declaredMinContextTokens: 131072,
+        suggestedContextWindowTokens: 131072,
+        suggestedMaxInputTokens: null,
+        suggestedMaxOutputTokens: 4096,
+        truncationRule: 'conservative_tier_floor',
+        officialReference: null,
+      },
+    })
+    await waitFor(() => expect(screen.queryByTestId('admin-ai-model-registry-editor')).not.toBeInTheDocument())
+  })
+
+  it('P1-R2-03: official channel returning lower max_input/max_output without total context window NEVER inflates via builtin_ref', async () => {
+    const officialSettings: api.AdminAiSettings = {
+      ...baseSettings,
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+    }
+    const officialUnreg: api.AdminAiModelResolution = {
+      ...unknownResolution,
+      protocol: 'openai_responses',
+      baseUrlNormalized: 'https://api.openai.com/v1',
+      modelId: 'gpt-4o-mini',
+      channelKey: 'openai_responses|https://api.openai.com/v1|gpt-4o-mini',
+    }
+    vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(
+      makeListResponse({
+        currentRuntime: {
+          ...makeListResponse().currentRuntime,
+          protocol: 'openai_responses',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+        },
+        currentResolution: officialUnreg,
+      }),
+    )
+    vi.mocked(api.discoverAdminAiModelMetadata).mockResolvedValue({
+      runtimeVersion: 7,
+      report: {
+        status: 'matched',
+        protocol: 'openai_responses',
+        baseUrlNormalized: 'https://api.openai.com/v1',
+        modelId: 'gpt-4o-mini',
+        discoveredAt: '2026-12-22T04:00:00.000Z',
+        scannedCount: 1,
+        matchedEntryCount: 1,
+        aliasResolvedId: null,
+        hasConflict: false,
+        hasBelowMinimumDeclaration: false,
+        evidences: [
+          { field: 'max_input_tokens', semantic: 'max_input', value: 4096, source: 'channel_models', trustedForPrefill: true },
+          { field: 'max_output_tokens', semantic: 'max_output', value: 512, source: 'channel_models', trustedForPrefill: true },
+        ],
+        declaredMinContextTokens: null,
+        suggestedContextWindowTokens: null,
+        suggestedMaxInputTokens: 4096,
+        suggestedMaxOutputTokens: 512,
+        truncationRule: null,
+        officialReference: {
+          vendor: 'openai',
+          modelId: 'gpt-4o-mini',
+          contextWindowTokens: 128000,
+          maxInputTokens: null,
+          maxOutputTokens: 16384,
+          sameOfficialChannel: true,
+          referenceOnly: true,
+        },
+      },
+    })
+
+    render(
+      <AdminAiModelRegistrySection
+        runtimeSettings={officialSettings}
+        runtimeDirty={false}
+        onRuntimeChanged={vi.fn()}
+      />,
+    )
+
+    await screen.findByTestId('btn-register-current-model')
+    fireEvent.click(screen.getByTestId('btn-register-current-model'))
+    await screen.findByTestId('discovery-official-reference')
+
+    // MUST NOT inflate to 128000 / null / 16384 or mark `builtin_ref`!
+    expect(screen.getByLabelText(/受信任上下文窗口/)).toHaveValue(null)
+    expect(screen.getByLabelText(/最大输入上限/)).toHaveValue(4096)
+    expect(screen.getByLabelText(/最大输出上限/)).toHaveValue(512)
+    expect(screen.getByTestId('mr-source-kind-display')).toHaveValue('管理员手动填写')
+    expect(screen.getByTestId('mr-manual-confirmed-checkbox')).toBeInTheDocument()
+  })
+
+  it('P2-R2-01 & P2-R2-03: disabled channel_models row defaults to manual confirmation for resubmission, and shrinking last page auto-clamps back to valid page', async () => {
+    const disabledAutoRow = makeRow({
+      id: 88,
+      status: 'disabled',
+      contextWindowTokens: 65536,
+      maxInputTokens: null,
+      maxOutputTokens: 4096,
+      sourceKind: 'channel_models',
+      evidenceNote: '曾自动识别并启用后停用',
+      pendingCapabilities: null,
+      pendingEvidence: null,
+      version: 5,
+    })
+    const page2Row = makeRow({
+      id: 89,
+      status: 'enabled',
+      modelId: 'page-2-only-model',
+      contextWindowTokens: 65536,
+      maxOutputTokens: 4096,
+      pendingCapabilities: null,
+      pendingEvidence: null,
+      version: 2,
+    })
+
+    vi.mocked(api.listAdminAiModelRegistry)
+      // 1) Initial mount (page 1, total=21)
+      .mockResolvedValueOnce(
+        makeListResponse({
+          items: [disabledAutoRow],
+          pagination: { page: 1, pageSize: 20, total: 21 },
+        }),
+      )
+      // 2) Reload right after P2-R2-01 save (still page 1, total=21)
+      .mockResolvedValueOnce(
+        makeListResponse({
+          items: [disabledAutoRow],
+          pagination: { page: 1, pageSize: 20, total: 21 },
+        }),
+      )
+      // 3) User clicks Next Page -> page 2, total=21, containing single row #89
+      .mockResolvedValueOnce(
+        makeListResponse({
+          items: [page2Row],
+          pagination: { page: 2, pageSize: 20, total: 21 },
+        }),
+      )
+      // 4) After disabling the only item on page 2, backend reports total=20 and page 2 empty -> MUST auto-clamp to page 1!
+      .mockResolvedValueOnce(
+        makeListResponse({
+          items: [],
+          pagination: { page: 2, pageSize: 20, total: 20 },
+        }),
+      )
+      // 5) Auto-clamped page 1 reload (total=20)
+      .mockResolvedValueOnce(
+        makeListResponse({
+          items: [disabledAutoRow],
+          pagination: { page: 1, pageSize: 20, total: 20 },
+        }),
+      )
+
+    vi.mocked(api.updateAdminAiModelRegistry).mockResolvedValue({
+      item: { ...disabledAutoRow, version: 6 },
+    })
+    vi.mocked(api.disableAdminAiModelRegistry).mockResolvedValue({
+      item: { ...page2Row, status: 'disabled', version: 3 },
+      currentResolution: unknownResolution,
+      downgradedCsPaidPurchaseMode: null,
+      downgradedCsTrialMode: null,
+    })
+
+    render(
+      <AdminAiModelRegistrySection
+        runtimeSettings={baseSettings}
+        runtimeDirty={false}
+        onRuntimeChanged={vi.fn()}
+      />,
+    )
+
+    // P2-R2-01: Opening disabled channel_models row (pendingEvidence=null) defaults to manual with confirmation checkbox
+    await screen.findByTestId('registry-row-88')
+    fireEvent.click(screen.getByTestId('btn-edit-row-88'))
+    expect(screen.getByTestId('mr-source-kind-display')).toHaveValue('管理员手动填写')
+    expect(screen.getByTestId('mr-manual-confirmed-checkbox')).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId('mr-manual-confirmed-checkbox'))
+    fireEvent.click(screen.getByTestId('btn-save-registry-entry'))
+    await waitFor(() =>
+      expect(api.updateAdminAiModelRegistry).toHaveBeenCalledWith(
+        88,
+        expect.objectContaining({
+          sourceKind: 'manual',
+          manualConfirmed: true,
+          contextWindowTokens: 65536,
+          maxOutputTokens: 4096,
+        }),
+      ),
+    )
+
+    // P2-R2-03: Navigate to page 2 (total=21), disable the single row on page 2 -> total drops to 20 -> auto-clamps to page 1!
+    fireEvent.click(screen.getByTestId('btn-mr-next-page'))
+    await screen.findByTestId('registry-row-89')
+    fireEvent.click(screen.getByTestId('btn-disable-row-89'))
+    fireEvent.click(await screen.findByTestId('btn-confirm-disable'))
+    await waitFor(() =>
+      expect(api.listAdminAiModelRegistry).toHaveBeenLastCalledWith(expect.objectContaining({ page: 1, pageSize: 20 })),
+    )
+    expect(await screen.findByTestId('registry-row-88')).toBeInTheDocument()
   })
 })

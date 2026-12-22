@@ -458,6 +458,29 @@ describe('model channel registry pure infrastructure (R01–R04, R10, R16–R19,
       fetcher: vi.fn().mockResolvedValue(new Response(brokenBody, { status: 200 })),
     })
     expect(brokenBodyReport.status).toBe('unavailable')
+
+    // P1-R2-03: Official direct channel returning lower max_input/max_output without total context window
+    // MUST mark `officialReference.referenceOnly = true` so official built-in specs NEVER overwrite lower limits!
+    const partialOfficialReport = await discoverChannelModelMetadata({
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.openai.com/v1',
+      modelId: 'gpt-4o-mini',
+      apiKey: 'sk-test-1234567890123456',
+      fetcher: vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            data: [{ id: 'gpt-4o-mini', max_input_tokens: 4_096, max_output_tokens: 512 }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      ),
+    })
+    expect(partialOfficialReport.status).toBe('matched')
+    expect(partialOfficialReport.suggestedContextWindowTokens).toBeNull()
+    expect(partialOfficialReport.suggestedMaxInputTokens).toBe(4_096)
+    expect(partialOfficialReport.suggestedMaxOutputTokens).toBe(512)
+    expect(partialOfficialReport.officialReference?.sameOfficialChannel).toBe(true)
+    expect(partialOfficialReport.officialReference?.referenceOnly).toBe(true)
   })
 
   it('R29: rejects secret-like patterns in evidenceNote while allowing clean audit text', () => {

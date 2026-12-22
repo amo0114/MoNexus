@@ -443,6 +443,14 @@ export async function discoverChannelModelMetadata(params: {
       }
       const aliasResolvedId = returnedId !== modelId ? returnedId : null
       const extracted = extractChannelModelMetadata([body.json])
+      const hasChannelLimitEvidence = extracted.evidences.some(e => e.semantic !== 'ambiguous_max_tokens')
+      // P1-R2-03: Whenever the channel returns ANY real semantic limit declaration (including partial
+      // max_input/max_output without total context window, or below-minimum values), official built-in
+      // specs become strictly reference-only and MUST NEVER auto-prefill or inflate channel limits.
+      const effectiveOfficialRef =
+        officialReference && (extracted.hasBelowMinimumDeclaration || hasChannelLimitEvidence)
+          ? { ...officialReference, referenceOnly: true }
+          : officialReference
       const hasUsableSignal =
         !extracted.hasBelowMinimumDeclaration
         && (extracted.suggestedContextWindowTokens !== null
@@ -460,6 +468,7 @@ export async function discoverChannelModelMetadata(params: {
         suggestedMaxInputTokens: extracted.suggestedMaxInputTokens,
         suggestedMaxOutputTokens: extracted.suggestedMaxOutputTokens,
         truncationRule: extracted.truncationRule,
+        officialReference: effectiveOfficialRef,
       })
     }
 
@@ -493,6 +502,14 @@ export async function discoverChannelModelMetadata(params: {
     }
 
     const extracted = extractChannelModelMetadata(matchedEntries)
+    const hasChannelLimitEvidence = extracted.evidences.some(e => e.semantic !== 'ambiguous_max_tokens')
+    // P1-R2-03: Whenever the channel returns ANY real semantic limit declaration (including partial
+    // max_input/max_output without total context window, or below-minimum values), official built-in
+    // specs become strictly reference-only and MUST NEVER auto-prefill or inflate channel limits.
+    const effectiveOfficialRef =
+      officialReference && (extracted.hasBelowMinimumDeclaration || hasChannelLimitEvidence)
+        ? { ...officialReference, referenceOnly: true }
+        : officialReference
     const hasUsableSignal =
       !extracted.hasBelowMinimumDeclaration
       && (extracted.suggestedContextWindowTokens !== null
@@ -510,6 +527,7 @@ export async function discoverChannelModelMetadata(params: {
       suggestedMaxInputTokens: extracted.suggestedMaxInputTokens,
       suggestedMaxOutputTokens: extracted.suggestedMaxOutputTokens,
       truncationRule: extracted.truncationRule,
+      officialReference: effectiveOfficialRef,
     })
   } finally {
     clearTimeout(timer)

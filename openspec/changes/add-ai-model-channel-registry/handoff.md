@@ -32,18 +32,26 @@
 12. **P2-05 (`monexus-api-openapi.json`, `ai-model-channel-registry.test.ts`)**: Replaced open object placeholders with strict `additionalProperties: false` reusable component schemas (`AdminAiModelResolution`, `AdminAiModelRegistryRuntimeSummary`, `AdminAiModelRegistryItem`, `AdminAiDiscoveryFieldEvidence`, `AdminAiDiscoveryReport`, `AdminAiRolloutDowngrade`), OAS 3.0.3 `oneOf` nullable `$ref`, nullable enums, and list query parameters; added negative Ajv assertions rejecting `{}`.
 13. **P3-01 (`merchantCustomerService/configService.ts`)**: Removed unused `lockPlatformAiConfigShared` / `getAiRuntimeConfig` / `computeEffectivePreviewSuiteVersion` reads from draft/switches/pause/rollback paths (retained strictly in `publishMerchantCsKnowledge`).
 
-## Local Verification Record — Round 2 (Disposable DB `monexus_test_ai_registry`)
+## Astra Round 2 Closure (6/6 Findings Fixed)
+1. **P1-R2-01 (`AdminAiSettingsPanel.tsx`)**: Separated `draftBase` (version + fields loaded into local draft) from background-refreshed `settings` so `syncSettingsMetadata()` NEVER advances `expectedVersion` over dirty edits; displays an explicit concurrent-version conflict warning banner (`vN` vs `vM`) with one-click reload and keeps `expectedVersion = draftBase.version`.
+2. **P1-R2-02 (`AdminAiModelRegistrySection.tsx`, `aiModelRegistry.ts`)**: Synchronized live runtime snapshot (`listIsCurrentOrNewer` + `liveRuntimeRef`), auto-invalidated `editorSessionSeq` / closed stale `create_current` draft / reset stale `channel_models` state on runtime version or triple change, bound `channel_models` submissions to `discoveryRuntimeVersion`, and enforced `parsed.runtimeVersion === runtime.version` + active runtime triple match in `assertSourceProvenanceInTx`.
+3. **P1-R2-03 (`modelDiscovery.ts`, `AdminAiModelRegistrySection.tsx`, `aiModelRegistry.ts`)**: Marked `officialReference.referenceOnly = true` whenever the channel returns ANY non-ambiguous semantic limit declaration (e.g. `max_input_tokens`/`max_output_tokens` without total context window); frontend refuses `builtin_ref` auto-prefill and preserves lower valid channel limits in `manual` mode; backend rejects `builtin_ref` when the latest `/discover` log for the current runtime version observed channel limit evidence.
+4. **P2-R2-01 (`AdminAiModelRegistrySection.tsx`)**: In `openEditItem`, `disabled` rows whose `pendingEvidence` was cleared at promotion (and any non-note-only row lacking verifiable provenance) default to `'manual'` with confirmation checkbox so original values can be immediately confirmed and resubmitted (or re-discovered on the active channel).
+5. **P2-R2-02 (`aiModelRegistry.ts`)**: Moved active probe lease guard ahead of `isNoteOnlyEdit` in `PUT /:id` (blocking note-only edits during active probes with `409`), AND separated probe lease ownership (`probeStatus === 'running' && probeRevision === claimedProbeRevision`) from `row.version` in Transaction B discard so a probe ALWAYS cleanly releases its own lease without clobbering a newer probe.
+6. **P2-R2-03 (`AdminAiModelRegistrySection.tsx`)**: Auto-clamped `page` back to `respTotalPages` whenever a filtered/paginated last page shrinks past bounds, and kept pagination controls visible whenever `page > 1 || pagination.page > 1`.
+
+## Local Verification Record — Round 3 (Disposable DB `monexus_test_ai_registry`)
 - `npm --prefix server run build` (`tsc` + `check:build`): exit 0
 - `npm run build` (`tsc -b && vite build`): exit 0
-- `npm test`: exit 0 (310/310 files, 2,695/2,695 frontend tests passed)
+- `npm test`: exit 0 (310/310 files, 2,699/2,699 frontend tests passed)
 - `npm run test:architecture`: exit 0 (23/23 passed)
 - `npm run check:architecture`: exit 0 (Compose env + architecture boundaries + OpenAPI references passed)
 - `npm run check:migrations`: exit 0 (2/2 tests + new migration index safety passed)
 - `npx --yes @fission-ai/openspec validate add-ai-model-channel-registry --strict --no-interactive`: exit 0
 - `git diff --check`: exit 0
 - Backend PostgreSQL tests (`REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000`):
-  - `src/lib/ai/modelRegistry.test.ts` (6/6) + `src/__tests__/ai-model-channel-registry.test.ts` (9/9, R01–R30 + Astra R1 closures) + `src/__tests__/customer-service-ai-runtime.test.ts` (14/14) + `src/__tests__/cs-m1-migrations-and-backup.test.ts` (2/2): exit 0 (31/31 passed)
-  - `src/__tests__/admin-ai-settings.test.ts` (15/15) + `src/__tests__/customer-service-billing.test.ts` (8/8) + `src/modules/customerServiceAi/runtimeCore.test.ts` (10/10) + `src/__tests__/merchant-customer-service-config.test.ts` (4/4) + `src/__tests__/openapi-contract.test.ts` (4/4): exit 0 (41/41 passed)
+  - `src/lib/ai/modelRegistry.test.ts` (6/6) + `src/__tests__/ai-model-channel-registry.test.ts` (9/9, R01–R30 + Astra R1 & R2 closures) + `src/__tests__/admin-ai-settings.test.ts` (15/15): exit 0 (30/30 passed)
+  - Previous Round 2 suites untouched since `b7817019` (`customer-service-ai-runtime.test.ts` 14/14, `cs-m1-migrations-and-backup.test.ts` 2/2, `customer-service-billing.test.ts` 8/8, `runtimeCore.test.ts` 10/10, `merchant-customer-service-config.test.ts` 4/4, `openapi-contract.test.ts` 4/4): exit 0
 
 ## Next Step
-- Ready for fixed Astra independent review (`Round 2`).
+- Ready for fixed Astra independent review (`Round 3`).

@@ -1641,5 +1641,184 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       body: { runtimeVersion: 1, report: {} },
     } as unknown as Parameters<typeof expectStrictOpenApiResponse>[0]
     expect(() => expectStrictOpenApiResponse(fakeEmptyDiscoverRes, 'POST', '/api/admin/ai/model-registry/discover')).toThrow()
+
+    // --- P1-R2-02: Stale `/discover` log from old runtimeVersion MUST be rejected under a newer runtimeVersion! ---
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'deepseek-r2-stale-ev',
+      customerServiceAiEnabled: false,
+    })
+    const rtVBefore = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    setModelDiscoveryFetcherForTests(async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ id: 'deepseek-r2-stale-ev', context_length: 131_072, max_output_tokens: 4_096 }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const staleDisc = await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: rtVBefore.body.version })
+      .expect(200)
+    expect(staleDisc.body.runtimeVersion).toBe(rtVBefore.body.version)
+
+    // Rotate runtime config (bumping version) without re-discovering
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'deepseek-r2-stale-ev',
+      apiKey: ROTATED_AI_KEY,
+      customerServiceAiEnabled: false,
+    })
+    const rtVAfter = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    expect(rtVAfter.body.version).toBeGreaterThan(rtVBefore.body.version)
+
+    // Submitting old runtimeVersion's `channel_models` evidence under the new runtimeVersion MUST fail 400!
+    await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        expectedRuntimeVersion: rtVAfter.body.version,
+        protocol: 'openai_chat',
+        baseUrl: 'https://api.oai-o.com/v1',
+        modelId: 'deepseek-r2-stale-ev',
+        contextWindowTokens: 131_072,
+        maxOutputTokens: 4_096,
+        sourceKind: 'channel_models',
+        evidenceNote: '跨运行时版本复用旧识别证据',
+        discoveredAt: staleDisc.body.report.discoveredAt,
+        declaredMinContextTokens: 131_072,
+        truncationRule: 'conservative_tier_floor',
+      })
+      .expect(400)
+
+    // --- P1-R2-03: Official channel returning lower max_input/max_output blocks `builtin_ref` submission! ---
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: TEST_AI_KEY,
+      customerServiceAiEnabled: false,
+    })
+    const rtOfficial = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    setModelDiscoveryFetcherForTests(async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ id: 'gpt-4o-mini', max_input_tokens: 4_096, max_output_tokens: 512 }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const partialOfficialDisc = await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: rtOfficial.body.version })
+      .expect(200)
+    expect(partialOfficialDisc.body.report.officialReference?.referenceOnly).toBe(true)
+
+    await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        expectedRuntimeVersion: rtOfficial.body.version,
+        protocol: 'openai_responses',
+        baseUrl: 'https://api.openai.com/v1',
+        modelId: 'gpt-4o-mini',
+        contextWindowTokens: 128_000,
+        maxInputTokens: null,
+        maxOutputTokens: 16_384,
+        sourceKind: 'builtin_ref',
+        evidenceNote: '尝试用官方内置规格覆盖渠道更低限制',
+      })
+      .expect(400)
+
+    // --- P2-R2-02: Note-only edit blocked 409 during active health-check probe, AND mid-probe version bump still cleanly releases probe lease ---
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'deepseek-r2-health',
+      apiKey: TEST_AI_KEY,
+      customerServiceAiEnabled: false,
+    })
+    const healthCreated = await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        protocol: 'openai_chat',
+        baseUrl: 'https://api.oai-o.com/v1',
+        modelId: 'deepseek-r2-health',
+        contextWindowTokens: 65_536,
+        maxOutputTokens: 4_096,
+        sourceKind: 'manual',
+        evidenceNote: '健康检查租约测试',
+        manualConfirmed: true,
+      })
+      .expect(201)
+    const healthRt1 = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    setLlmProviderForTests({
+      name: 'promote-health-row',
+      async generateStructured(req) {
+        return { output: { ok: true }, usage: { inputTokens: 8, outputTokens: 4 }, model: req.model }
+      },
+    })
+    const healthPromoted = await api
+      .post(`/api/admin/ai/model-registry/${healthCreated.body.item.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: healthCreated.body.item.version, expectedRuntimeVersion: healthRt1.body.version })
+      .expect(200)
+    expect(healthPromoted.body.item.status).toBe('enabled')
+
+    const healthRt2 = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    let releaseHealthGate!: () => void
+    let notifyHealthStarted!: () => void
+    const healthStarted = new Promise<void>((r) => { notifyHealthStarted = r })
+    setLlmProviderForTests({
+      name: 'gated-health-check',
+      async generateStructured(req) {
+        notifyHealthStarted()
+        await new Promise<void>((r) => { releaseHealthGate = r })
+        return { output: { ok: true }, usage: { inputTokens: 8, outputTokens: 4 }, model: req.model }
+      },
+    })
+
+    const inflightHealth = api
+      .post(`/api/admin/ai/model-registry/${healthCreated.body.item.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: healthPromoted.body.item.version, expectedRuntimeVersion: healthRt2.body.version })
+      .then((r) => r)
+    await healthStarted
+
+    const healthClaimed = await prisma.aiModelChannelRegistry.findUniqueOrThrow({ where: { id: healthCreated.body.item.id } })
+    // Note-only PUT during active health-check MUST be blocked with 409!
+    await api
+      .put(`/api/admin/ai/model-registry/${healthCreated.body.item.id}`)
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: healthClaimed.version,
+        contextWindowTokens: 65_536,
+        maxInputTokens: null,
+        maxOutputTokens: 4_096,
+        sourceKind: 'manual',
+        evidenceNote: '健康检查期间修改纯备注应被租约拒绝',
+        manualConfirmed: true,
+      })
+      .expect(409)
+
+    // Defense-in-depth: even if `row.version` bumped directly while `probeRevision` stayed owned by this probe,
+    // Transaction B discard MUST still cleanly release `probeStatus='idle'` & `probeLeaseUntil=null`!
+    await prisma.aiModelChannelRegistry.update({
+      where: { id: healthCreated.body.item.id },
+      data: { version: { increment: 1 } },
+    })
+    releaseHealthGate()
+    expect((await inflightHealth).status).toBe(409)
+    const afterHealthDiscard = await prisma.aiModelChannelRegistry.findUniqueOrThrow({
+      where: { id: healthCreated.body.item.id },
+    })
+    expect(afterHealthDiscard.probeStatus).toBe('idle')
+    expect(afterHealthDiscard.probeLeaseUntil).toBeNull()
   })
 })

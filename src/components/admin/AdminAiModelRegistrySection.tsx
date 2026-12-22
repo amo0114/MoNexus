@@ -128,7 +128,7 @@ function normalizeBaseUrlClient(raw: string): string {
 
 function isSameTriple(
   item: { protocol: AiProtocol; baseUrlNormalized: string; modelId: string },
-  resolution: AdminAiModelResolution | null | undefined,
+  resolution: { protocol: AiProtocol; baseUrlNormalized: string; modelId: string } | null | undefined,
 ): boolean {
   if (!resolution) return false
   return (
@@ -246,6 +246,9 @@ export default function AdminAiModelRegistrySection({
   const [formTruncationRule, setFormTruncationRule] = useState<'conservative_tier_floor' | null>(null)
   // P2-01: Track exact server-backed prefill snapshot; any manual numeric edit forces `manual` + confirmation.
   const [trustedPrefill, setTrustedPrefill] = useState<TrustedPrefillSnapshot | null>(null)
+  // P1-R2-02: Bind open editor / discovery provenance strictly to the runtime version when it was captured.
+  const [editorRuntimeVersion, setEditorRuntimeVersion] = useState<number | null>(null)
+  const [discoveryRuntimeVersion, setDiscoveryRuntimeVersion] = useState<number | null>(null)
 
   const [discovering, setDiscovering] = useState(false)
   const [discoveryReport, setDiscoveryReport] = useState<AdminAiDiscoveryReport | null>(null)
@@ -281,7 +284,15 @@ export default function AdminAiModelRegistrySection({
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
         ...(appliedSearch.trim() ? { q: appliedSearch.trim() } : {}),
       })
-      if (seq === loadSeq.current) setListData(resp)
+      if (seq === loadSeq.current) {
+        setListData(resp)
+        // P2-R2-03: If the filtered/paginated last page shrinks (e.g. 21 -> 20 while on page 2),
+        // automatically clamp back to the last valid page so the table never strands empty without controls.
+        const respTotalPages = Math.max(1, Math.ceil(resp.pagination.total / resp.pagination.pageSize))
+        if (page > respTotalPages) {
+          setPage(respTotalPages)
+        }
+      }
     } catch (err) {
       if (seq === loadSeq.current) setListError(getApiErrorMessage(err, '加载模型渠道登记列表失败'))
     } finally {
@@ -296,9 +307,70 @@ export default function AdminAiModelRegistrySection({
     }
   }, [loadRegistry, runtimeSettings.version, runtimeSettings.protocol, runtimeSettings.baseUrl, runtimeSettings.model])
 
-  const currentResolution = listData?.currentResolution ?? runtimeSettings.modelResolution ?? null
-  const currentRuntimeVersion = listData?.currentRuntime.version ?? runtimeSettings.version
-  const currentRuntimeSource = listData?.currentRuntime.source ?? runtimeSettings.source
+  // P1-R2-02: Prefer live `runtimeSettings` props immediately whenever parent runtime switches
+  // (before `listData` finishes refetching), while preserving fresher `listData` right after child mutations.
+  const listIsCurrentOrNewer =
+    listData !== null
+    && listData.currentRuntime.version >= runtimeSettings.version
+    && (listData.currentRuntime.version > runtimeSettings.version
+      || (listData.currentRuntime.protocol === runtimeSettings.protocol
+        && normalizeBaseUrlClient(listData.currentRuntime.baseUrl) === normalizeBaseUrlClient(runtimeSettings.baseUrl)
+        && listData.currentRuntime.model.trim() === runtimeSettings.model.trim()))
+
+  const currentResolution = listIsCurrentOrNewer
+    ? listData.currentResolution
+    : (runtimeSettings.modelResolution ?? null)
+  const currentRuntimeVersion = listIsCurrentOrNewer
+    ? listData.currentRuntime.version
+    : runtimeSettings.version
+  const currentRuntimeSource = listIsCurrentOrNewer
+    ? listData.currentRuntime.source
+    : runtimeSettings.source
+  const currentActiveTriple = {
+    protocol: currentResolution?.protocol ?? runtimeSettings.protocol,
+    baseUrlNormalized: currentResolution?.baseUrlNormalized ?? normalizeBaseUrlClient(runtimeSettings.baseUrl),
+    modelId: currentResolution?.modelId ?? runtimeSettings.model.trim(),
+  }
+  const activeRuntimeSnapshotKey = `${currentRuntimeVersion}|${currentActiveTriple.protocol}|${currentActiveTriple.baseUrlNormalized}|${currentActiveTriple.modelId}`
+  const liveRuntimeRef = useRef({
+    version: currentRuntimeVersion,
+    ...currentActiveTriple,
+  })
+  liveRuntimeRef.current = {
+    version: currentRuntimeVersion,
+    ...currentActiveTriple,
+  }
+  const prevActiveRuntimeKeyRef = useRef(activeRuntimeSnapshotKey)
+
+  useEffect(() => {
+    if (prevActiveRuntimeKeyRef.current === activeRuntimeSnapshotKey) return
+    prevActiveRuntimeKeyRef.current = activeRuntimeSnapshotKey
+    // P1-R2-02: Active runtime version or channel triple changed — invalidate any in-flight discovery
+    // and prevent old runtime's automatic evidence or `create_current` draft from carrying over.
+    ++editorSessionSeq.current
+    setDiscovering(false)
+    setDiscoveryReport(null)
+    setDiscoveryError('')
+    setDiscoveryRuntimeVersion(null)
+    setEditorMode(prev => {
+      if (prev.kind === 'create_current') {
+        setTrustedPrefill(null)
+        setEditorRuntimeVersion(null)
+        setActionError('检测到当前 AI 运行时配置已切换，已自动关闭旧渠道的自动登记草稿，请重新点击「一键登记当前模型」。')
+        return { kind: 'closed' }
+      }
+      return prev
+    })
+    if (formSourceKind === 'channel_models') {
+      setTrustedPrefill(null)
+      setFormSourceKind('manual')
+      setFormManualConfirmed(false)
+      setFormDiscoveredAt(null)
+      setFormDeclaredMinContext(null)
+      setFormTruncationRule(null)
+    }
+  }, [activeRuntimeSnapshotKey, formSourceKind])
+
   const activeSubscriptionCount = listData?.activeSubscriptionCount ?? 0
   const items = listData?.items ?? []
   const pagination = listData?.pagination ?? { page: 1, pageSize: PAGE_SIZE, total: 0 }
@@ -306,8 +378,8 @@ export default function AdminAiModelRegistrySection({
 
   // P2-03: Always resolve active runtime channel's registry row independently of table filters & pagination.
   const currentChannelRow =
-    listData?.currentRegistryItem
-    ?? items.find(item => isSameTriple(item, currentResolution))
+    (listIsCurrentOrNewer ? listData.currentRegistryItem : null)
+    ?? items.find(item => isSameTriple(item, currentActiveTriple))
     ?? null
   const currentRowKnownRegistered = currentChannelRow !== null || (currentResolution?.registryId ?? null) !== null
 
@@ -321,8 +393,17 @@ export default function AdminAiModelRegistrySection({
     && !runtimeSettings.aiOutboundHardDisabled
 
   const isEditingCurrentChannel =
-    editorMode.kind === 'create_current'
-    || (editorMode.kind === 'edit' && isSameTriple(editorMode.item, currentResolution))
+    (editorMode.kind === 'create_current'
+      && editorRuntimeVersion === currentRuntimeVersion
+      && isSameTriple(
+        {
+          protocol: formProtocol,
+          baseUrlNormalized: normalizeBaseUrlClient(formBaseUrl),
+          modelId: formModelId.trim(),
+        },
+        currentActiveTriple,
+      ))
+    || (editorMode.kind === 'edit' && isSameTriple(editorMode.item, currentActiveTriple))
 
   function syncSourceKindOnNumericChange(nextWindow: string, nextInput: string, nextOutput: string) {
     if (
@@ -352,10 +433,15 @@ export default function AdminAiModelRegistrySection({
     setDiscoveryError('')
     try {
       const { runtimeVersion, report } = await discoverAdminAiModelMetadata(expectedVersion)
-      // P1-01: Discard stale or cross-channel discovery results strictly!
+      const liveRt = liveRuntimeRef.current
+      // P1-01 & P1-R2-02: Discard stale or cross-channel / cross-version discovery results strictly!
       if (
         editorSessionSeq.current !== sessionId
         || runtimeVersion !== expectedVersion
+        || liveRt.version !== runtimeVersion
+        || liveRt.protocol !== report.protocol
+        || liveRt.baseUrlNormalized !== report.baseUrlNormalized
+        || liveRt.modelId !== report.modelId
         || report.protocol !== targetTriple.protocol
         || report.baseUrlNormalized !== targetTriple.baseUrlNormalized
         || report.modelId !== targetTriple.modelId
@@ -363,10 +449,12 @@ export default function AdminAiModelRegistrySection({
         return
       }
       setDiscoveryReport(report)
+      setDiscoveryRuntimeVersion(runtimeVersion)
       if (prefillForm) {
         setFormDiscoveredAt(report.discoveredAt)
         setFormDeclaredMinContext(report.declaredMinContextTokens)
         setFormTruncationRule(report.truncationRule)
+        const hasChannelLimitEvidence = report.evidences.some(ev => ev.semantic !== 'ambiguous_max_tokens')
         if (!report.hasBelowMinimumDeclaration && report.suggestedContextWindowTokens !== null) {
           const nextWin = String(report.suggestedContextWindowTokens)
           const nextIn = report.suggestedMaxInputTokens !== null ? String(report.suggestedMaxInputTokens) : ''
@@ -386,7 +474,12 @@ export default function AdminAiModelRegistrySection({
           setFormEvidenceNote(
             `渠道 /models 自动识别（${dateTag}，声明最小 ${report.declaredMinContextTokens ?? report.suggestedContextWindowTokens}，按保守档位预填）`,
           )
-        } else if (!report.hasBelowMinimumDeclaration && report.officialReference?.sameOfficialChannel) {
+        } else if (
+          !report.hasBelowMinimumDeclaration
+          && !hasChannelLimitEvidence
+          && report.officialReference?.sameOfficialChannel
+          && !report.officialReference.referenceOnly
+        ) {
           const nextWin = String(report.officialReference.contextWindowTokens)
           const nextIn =
             report.officialReference.maxInputTokens !== null ? String(report.officialReference.maxInputTokens) : ''
@@ -404,10 +497,17 @@ export default function AdminAiModelRegistrySection({
           setFormManualConfirmed(false)
           setFormEvidenceNote(`官方直连内置规格参考（${report.officialReference.vendor}/${report.officialReference.modelId}）`)
         } else {
-          // Cross-channel official reference or below-minimum declaration NEVER auto-prefills (R19 / P1-02).
+          // P1-R2-03 / R19 / P1-02: Partial channel declarations (e.g. max_input/max_output without total
+          // context window), below-minimum declarations, or cross-channel references NEVER auto-prefill
+          // `builtin_ref`. Preserve any lower valid channel input/output bounds in manual mode.
           setTrustedPrefill(null)
           setFormSourceKind('manual')
           setFormManualConfirmed(false)
+          if (!report.hasBelowMinimumDeclaration && hasChannelLimitEvidence) {
+            setFormContextWindow('')
+            setFormMaxInput(report.suggestedMaxInputTokens !== null ? String(report.suggestedMaxInputTokens) : '')
+            setFormMaxOutput(report.suggestedMaxOutputTokens !== null ? String(report.suggestedMaxOutputTokens) : '')
+          }
         }
       }
     } catch (err) {
@@ -442,11 +542,13 @@ export default function AdminAiModelRegistrySection({
     setRecentlySavedId(null)
     setTrustedPrefill(null)
 
-    const targetProtocol = currentResolution?.protocol ?? runtimeSettings.protocol
-    const targetBaseUrl = currentResolution?.baseUrlNormalized ?? normalizeBaseUrlClient(runtimeSettings.baseUrl)
-    const targetModelId = currentResolution?.modelId ?? runtimeSettings.model.trim()
+    const targetProtocol = currentActiveTriple.protocol
+    const targetBaseUrl = currentActiveTriple.baseUrlNormalized
+    const targetModelId = currentActiveTriple.modelId
 
     setEditorMode({ kind: 'create_current' })
+    setEditorRuntimeVersion(currentRuntimeVersion)
+    setDiscoveryRuntimeVersion(null)
     setFormProtocol(targetProtocol)
     setFormBaseUrl(targetBaseUrl)
     setFormModelId(targetModelId)
@@ -481,6 +583,8 @@ export default function AdminAiModelRegistrySection({
     setTrustedPrefill(null)
 
     setEditorMode({ kind: 'create_custom' })
+    setEditorRuntimeVersion(null)
+    setDiscoveryRuntimeVersion(null)
     setFormProtocol(runtimeSettings.protocol)
     setFormBaseUrl('')
     setFormModelId('')
@@ -516,10 +620,38 @@ export default function AdminAiModelRegistrySection({
     const inStr = caps.maxInputTokens !== null && caps.maxInputTokens !== undefined ? String(caps.maxInputTokens) : ''
     const outStr = caps.maxOutputTokens !== null && caps.maxOutputTokens !== undefined ? String(caps.maxOutputTokens) : ''
     const rawSk = (ev?.sourceKind ?? item.sourceKind ?? 'manual') as AiModelSourceKind
+
+    // P2-R2-01: Preserve non-manual source ONLY when verifiable provenance actually exists or when an
+    // already-enabled entry without pending changes can take the note-only fast path.
+    // Disabled entries whose `pendingEvidence` was cleared on earlier promotion default to `manual`
+    // so admins can immediately re-confirm original values (or re-run discovery on the active channel).
+    const canNoteOnlyOnEnabled = item.status === 'enabled' && item.pendingCapabilities === null
+    const hasVerifiablePendingDiscovery =
+      ev?.sourceKind === 'channel_models'
+      && Boolean(ev.discoveredAt)
+      && ev.truncationRule === 'conservative_tier_floor'
+      && typeof ev.declaredMinContextTokens === 'number'
+      && isSameTriple(item, currentActiveTriple)
+    const matchesOfficialBuiltin =
+      rawSk === 'builtin_ref'
+      && item.hasBuiltinDefault
+      && item.builtinDefaultCapabilities !== null
+      && caps.contextWindowTokens === item.builtinDefaultCapabilities.contextWindowTokens
+      && (caps.maxInputTokens ?? null) === (item.builtinDefaultCapabilities.maxInputTokens ?? null)
+      && (caps.maxOutputTokens ?? null) === item.builtinDefaultCapabilities.maxOutputTokens
+
     const initialSource: AiModelSourceKind =
-      rawSk === 'channel_models' || rawSk === 'builtin_ref' ? rawSk : 'manual'
+      canNoteOnlyOnEnabled && (rawSk === 'channel_models' || rawSk === 'builtin_ref')
+        ? rawSk
+        : hasVerifiablePendingDiscovery
+          ? 'channel_models'
+          : matchesOfficialBuiltin
+            ? 'builtin_ref'
+            : 'manual'
 
     setEditorMode({ kind: 'edit', item })
+    setEditorRuntimeVersion(currentRuntimeVersion)
+    setDiscoveryRuntimeVersion(hasVerifiablePendingDiscovery ? currentRuntimeVersion : null)
     setFormProtocol(item.protocol)
     setFormBaseUrl(item.baseUrlNormalized)
     setFormModelId(item.modelId)
@@ -534,11 +666,11 @@ export default function AdminAiModelRegistrySection({
     )
     setFormEvidenceNote(ev?.evidenceNote ?? item.evidenceNote ?? '')
     setFormManualConfirmed(false)
-    setFormDiscoveredAt(ev?.discoveredAt ?? null)
-    setFormDeclaredMinContext(ev?.declaredMinContextTokens ?? null)
-    setFormTruncationRule(ev?.truncationRule ?? null)
+    setFormDiscoveredAt(initialSource === 'channel_models' ? (ev?.discoveredAt ?? null) : null)
+    setFormDeclaredMinContext(initialSource === 'channel_models' ? (ev?.declaredMinContextTokens ?? null) : null)
+    setFormTruncationRule(initialSource === 'channel_models' ? (ev?.truncationRule ?? null) : null)
 
-    if (triggerDiscoveryIfActive && canCallUpstreamNow && isSameTriple(item, currentResolution)) {
+    if (triggerDiscoveryIfActive && canCallUpstreamNow && isSameTriple(item, currentActiveTriple)) {
       void runDiscoveryForCurrent(
         false,
         { protocol: item.protocol, baseUrlNormalized: item.baseUrlNormalized, modelId: item.modelId },
@@ -551,6 +683,8 @@ export default function AdminAiModelRegistrySection({
     ++editorSessionSeq.current
     setDiscovering(false)
     setEditorMode({ kind: 'closed' })
+    setEditorRuntimeVersion(null)
+    setDiscoveryRuntimeVersion(null)
     setEditorError('')
     setDiscoveryError('')
     setTrustedPrefill(null)
@@ -604,11 +738,15 @@ export default function AdminAiModelRegistrySection({
 
     setSavingEntry(true)
     try {
+      const boundRuntimeVersion =
+        formSourceKind === 'channel_models'
+          ? (discoveryRuntimeVersion ?? editorRuntimeVersion ?? currentRuntimeVersion)
+          : currentRuntimeVersion
       let saved: AdminAiModelRegistryItem
       if (editorMode.kind === 'edit') {
         const res = await updateAdminAiModelRegistry(editorMode.item.id, {
           expectedVersion: editorMode.item.version,
-          expectedRuntimeVersion: currentRuntimeVersion,
+          expectedRuntimeVersion: boundRuntimeVersion,
           contextWindowTokens,
           maxInputTokens,
           maxOutputTokens,
@@ -622,7 +760,7 @@ export default function AdminAiModelRegistrySection({
         saved = res.item
       } else {
         const res = await createAdminAiModelRegistry({
-          expectedRuntimeVersion: currentRuntimeVersion,
+          expectedRuntimeVersion: boundRuntimeVersion,
           protocol: formProtocol,
           baseUrl: formBaseUrl.trim(),
           modelId: formModelId.trim(),
@@ -849,7 +987,7 @@ export default function AdminAiModelRegistrySection({
             </ul>
           )}
 
-          {pendingVerifyItem && isSameTriple(pendingVerifyItem, currentResolution) && (
+          {pendingVerifyItem && isSameTriple(pendingVerifyItem, currentActiveTriple) && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--color-border)]">
               <span className="text-xs text-[var(--color-text)]">
                 当前模型有待验证登记（#{pendingVerifyItem.id}），需通过极小结构化生成探针后才能启用。
@@ -1046,7 +1184,9 @@ export default function AdminAiModelRegistrySection({
                   {formatTokens(discoveryReport.officialReference.maxOutputTokens)}。
                   {discoveryReport.officialReference.referenceOnly ? (
                     <strong className="text-[var(--color-warning-text)] ml-1">
-                      非本渠道规格，仅参考，未自动预填。
+                      {discoveryReport.officialReference.sameOfficialChannel
+                        ? '渠道已返回独立能力限制声明，官方规格仅作参考、未自动预填，不得覆盖渠道下限。'
+                        : '非本渠道规格，仅参考，未自动预填。'}
                     </strong>
                   ) : (
                     <span className="text-[var(--color-success-text)] ml-1">与当前官方直连渠道一致。</span>
@@ -1261,7 +1401,7 @@ export default function AdminAiModelRegistrySection({
           </p>
           <p>
             停用后该渠道三元组将立即失去客服 AI 资格，且<strong>绝不会回落至内置表</strong>。
-            {isSameTriple(disableTarget, currentResolution) && activeSubscriptionCount > 0
+            {isSameTriple(disableTarget, currentActiveTriple) && activeSubscriptionCount > 0
               ? ` 当前有 ${activeSubscriptionCount} 个活跃付费客服订阅：停用生效模型将阻断新自动回复并自动关闭付费开通与试用开关！`
               : ''}
           </p>
@@ -1423,7 +1563,7 @@ export default function AdminAiModelRegistrySection({
             </thead>
             <tbody className="divide-y divide-[var(--color-border)]">
               {items.map(item => {
-                const isActive = isSameTriple(item, currentResolution)
+                const isActive = isSameTriple(item, currentActiveTriple)
                 const hasPending = item.status === 'pending' || item.pendingCapabilities !== null
                 const showVerifyBtn = item.status !== 'disabled' || item.pendingCapabilities !== null
                 const canVerifyThis = isActive && canCallUpstreamNow && showVerifyBtn
@@ -1550,21 +1690,21 @@ export default function AdminAiModelRegistrySection({
         )}
       </div>
 
-      {/* Pagination footer (P2-03) */}
-      {pagination.total > pagination.pageSize && (
+      {/* Pagination footer (P2-03 & P2-R2-03) */}
+      {(pagination.total > pagination.pageSize || page > 1 || pagination.page > 1) && (
         <div
           className="flex items-center justify-between text-xs text-[var(--color-text-muted)] pt-1"
           data-testid="mr-pagination"
         >
           <span>
-            第 {pagination.page} / {totalPages} 页 · 共 {pagination.total} 条
+            第 {Math.min(pagination.page, page)} / {totalPages} 页 · 共 {pagination.total} 条
           </span>
           <div className="flex gap-2">
             <button
               type="button"
               className="btn-secondary btn-sm"
-              disabled={pagination.page <= 1 || loadingList}
-              onClick={() => setPage(p => Math.max(1, p - 1))}
+              disabled={(page <= 1 && pagination.page <= 1) || loadingList}
+              onClick={() => setPage(p => Math.max(1, Math.min(p - 1, totalPages)))}
               data-testid="btn-mr-prev-page"
             >
               上一页
@@ -1572,7 +1712,7 @@ export default function AdminAiModelRegistrySection({
             <button
               type="button"
               className="btn-secondary btn-sm"
-              disabled={pagination.page >= totalPages || loadingList}
+              disabled={page >= totalPages || loadingList}
               onClick={() => setPage(p => p + 1)}
               data-testid="btn-mr-next-page"
             >
