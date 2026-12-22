@@ -161,3 +161,14 @@ it('selects the same urgent event for search and navbar and pauses queued deadli
   expect(islandQueueNow(useAppStore.getState())).toBe(beforeError + 500)
   expect(useAppStore.getState().islandQueue[0].expiresAt).toBe(deadline)
 })
+
+it('disables Dynamic Island hosting when islandHostingDisabled is true so banners and fallback toasts stay visible', () => {
+  const view = renderHook(useLayoutIslands, {
+    initialProps: { ...initial, pathname: '/pre-sales/new', islandHostingDisabled: true },
+  })
+  expect(useAppStore.getState().islandNoticeAvailable).toBe(false)
+
+  // Leaving the immersive route re-enables mobile Dynamic Island hosting.
+  view.rerender({ ...initial, pathname: '/', islandHostingDisabled: false })
+  expect(useAppStore.getState().islandNoticeAvailable).toBe(true)
+})

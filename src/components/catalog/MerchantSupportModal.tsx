@@ -4,6 +4,7 @@ import { ChevronRight, HelpCircle, X } from 'lucide-react'
 import { isMobileViewport } from '../../hooks/mobileViewport'
 import type { Offer } from '../../types/merchant'
 import type { PreSalesProductBrief } from '../../types/support'
+import type { SharedPreSalesEntryController } from '../../hooks/usePreSalesEntry'
 import PreSalesEntryTrigger from '../preSales/PreSalesEntryTrigger'
 import { Dialog, DialogFeedbackContent, DialogOverlay, DialogPortal, DialogTitle } from '../ui/Dialog'
 import { POLICY_NOTE, deliveryGuidance } from './productDetail/productDetailContent'
@@ -15,6 +16,7 @@ export interface MerchantSupportModalProps {
   seller: PublicSeller
   offer?: Offer
   product?: PreSalesProductBrief | null
+  preSalesEntry?: SharedPreSalesEntryController
   isLoggedIn: boolean
   triggerRef: RefObject<HTMLButtonElement | null>
   pageRef: RefObject<HTMLDivElement | null>
@@ -54,7 +56,7 @@ function goToFaq(page: HTMLElement) {
 }
 
 export default function MerchantSupportModal({
-  open, onClose, seller, offer, product = null, isLoggedIn, triggerRef, pageRef,
+  open, onClose, seller, offer, product = null, preSalesEntry, isLoggedIn, triggerRef, pageRef,
 }: MerchantSupportModalProps) {
   const faqRequested = useRef(false)
   const delivery = deliveryGuidance(offer, seller)
@@ -105,10 +107,10 @@ export default function MerchantSupportModal({
                 查看常见问题
               </button>
             </div>
-            {seller.kind === 'merchant' && product && (
+            {seller.kind === 'merchant' && product && (!preSalesEntry || preSalesEntry.available) && (
               <section className="space-y-2">
                 <h3 className="font-semibold">售前咨询</h3>
-                <PreSalesEntryTrigger product={product} variant="card" />
+                <PreSalesEntryTrigger product={product} variant="card" controller={preSalesEntry} />
               </section>
             )}
             <section className="space-y-2">

@@ -34,9 +34,13 @@ export const MERCHANT_PANEL_ROUTE_PATTERNS = [
   '/merchant-support',
 ] as const
 
-export const CONVERSATION_ROUTE_PATTERNS = [
+export const PRE_SALES_ROUTE_PATTERNS = [
   '/pre-sales/new',
   '/pre-sales/:conversationNo',
+] as const
+
+export const CONVERSATION_ROUTE_PATTERNS = [
+  ...PRE_SALES_ROUTE_PATTERNS,
   '/support/new',
   '/support/:ticketNo',
 ] as const
@@ -111,6 +115,10 @@ export function isRechargeRoute(pathname: string): boolean {
 
 export function isLoginRoute(pathname: string): boolean {
   return matchesAny(['/login'], pathname)
+}
+
+export function isPreSalesRoute(pathname: string): boolean {
+  return matchesAny(PRE_SALES_ROUTE_PATTERNS, pathname)
 }
 
 export function isConversationRoute(pathname: string): boolean {
