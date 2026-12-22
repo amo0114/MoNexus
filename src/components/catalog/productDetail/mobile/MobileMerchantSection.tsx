@@ -1,7 +1,6 @@
 import type { ProductDetail } from '../../../../types/product'
 import { POLICY_NOTE, productAssurances } from '../productDetailContent'
 import ProductSupportButton, { type OpenSupport } from '../ProductSupportButton'
-import PreSalesEntryTrigger from '../../../preSales/PreSalesEntryTrigger'
 import { publicSeller } from '../publicSeller'
 
 interface MobileMerchantSectionProps {
@@ -16,20 +15,7 @@ export default function MobileMerchantSection({ product, activeOffer, onOpenSupp
     <section className="pm-card pm-services" aria-label="服务保障" data-testid="product-assurances">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2>服务保障</h2>
-        <div className="flex flex-wrap items-center gap-2">
-          {product.merchant?.id != null && (
-            <PreSalesEntryTrigger
-              merchantId={product.merchant.id}
-              product={{
-                id: product.id,
-                name: product.name,
-                imageUrl: product.imageUrl ?? null,
-                price: activeOffer?.price ?? product.price,
-              }}
-            />
-          )}
-          <ProductSupportButton onClick={onOpenSupport} />
-        </div>
+        <ProductSupportButton onClick={onOpenSupport} />
       </div>
       {assurances.map(({ icon: Icon, title, note }) => (
         <div className="pm-service" key={title}>

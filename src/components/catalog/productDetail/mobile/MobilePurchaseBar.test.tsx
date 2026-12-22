@@ -1,0 +1,143 @@
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
+import MobilePurchaseBar from './MobilePurchaseBar'
+import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSalesEntry'
+
+function makeController(overrides: Partial<SharedPreSalesEntryController> = {}): SharedPreSalesEntryController {
+  return {
+    entry: {
+      available: true,
+      merchantId: 7,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: '每日 09:00-23:00',
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: null,
+    },
+    available: true,
+    aiEnabled: true,
+    resolvedConvNo: null,
+    openPreSales: vi.fn(),
+    product: { id: 42, name: '测试商品', imageUrl: null, price: 600 },
+    ...overrides,
+  }
+}
+
+const baseProps = {
+  favorite: false,
+  onToggleFavorite: vi.fn(),
+  offers: [{ id: 1, name: '月卡' }],
+  activeOffer: { id: 1, name: '月卡' },
+  shortfall: 0,
+  pointSummary: null,
+  price: 600,
+  money: (v: number) => `${v} 积分`,
+  redeemLabel: '立即兑换',
+  purchaseDisabled: false,
+  onBuy: vi.fn(),
+  onOpenSupport: vi.fn(),
+  onChangeOffer: vi.fn(),
+  changeOfferRef: { current: null },
+}
+
+describe('MobilePurchaseBar Slot-1 customer service entry & swap guard', () => {
+  it('renders fallback support guidance button with data-pdp-support when pre-sales is unavailable', () => {
+    const unavailable = makeController({ available: false, entry: null, aiEnabled: false })
+    render(<MobilePurchaseBar {...baseProps} preSalesEntry={unavailable} />)
+
+    const supportBtn = screen.getByRole('button', { name: '客服与售后指引' })
+    expect(supportBtn).toHaveAttribute('data-pdp-support', '')
+    expect(screen.queryByTestId('presales-entry-button')).toBeNull()
+  })
+
+  it('upgrades Slot-1 to customer service without data-pdp-support when pre-sales is available', () => {
+    const ctrl = makeController()
+    render(<MobilePurchaseBar {...baseProps} preSalesEntry={ctrl} />)
+
+    const csBtn = screen.getByTestId('presales-entry-button')
+    expect(csBtn).toHaveAttribute('aria-label', '客服，售前咨询')
+    expect(csBtn).not.toHaveAttribute('data-pdp-support')
+    expect(csBtn).toHaveTextContent('客服')
+    expect(csBtn).toHaveTextContent('AI')
+
+    fireEvent.click(csBtn)
+    expect(ctrl.openPreSales).toHaveBeenCalledTimes(1)
+  })
+
+  it('defers swapping Slot-1 while focused, pointer-pressed, or while supportModalOpen is true', () => {
+    const unavailable = makeController({ available: false, entry: null, aiEnabled: false })
+    const available = makeController()
+
+    const { rerender } = render(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={unavailable} supportModalOpen={false} />,
+    )
+
+    const supportBtn = screen.getByRole('button', { name: '客服与售后指引' })
+    // User focuses Slot-1 before entry probe resolves.
+    fireEvent.focus(supportBtn)
+    rerender(<MobilePurchaseBar {...baseProps} preSalesEntry={available} supportModalOpen={false} />)
+    expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-entry-button')).toBeNull()
+
+    // Even after blur, if the support modal is open, keep Slot-1 stable until modal closes.
+    rerender(<MobilePurchaseBar {...baseProps} preSalesEntry={available} supportModalOpen={true} />)
+    fireEvent.blur(supportBtn)
+    expect(screen.queryByTestId('presales-entry-button')).toBeNull()
+
+    // Once modal closes and interaction ends, Slot-1 cleanly upgrades.
+    rerender(<MobilePurchaseBar {...baseProps} preSalesEntry={available} supportModalOpen={false} />)
+    expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
+  })
+
+  it('P1-05: freezes Slot-1 action across touch pointerdown -> pointerup -> click without focus, and recovers when released outside', () => {
+    vi.useFakeTimers()
+    try {
+      const onOpenSupport = vi.fn()
+      const openPreSales = vi.fn()
+      const unavailable = makeController({ available: false, entry: null, aiEnabled: false, openPreSales })
+      const available = makeController({ openPreSales })
+
+      const { rerender } = render(
+        <MobilePurchaseBar {...baseProps} onOpenSupport={onOpenSupport} preSalesEntry={unavailable} supportModalOpen={false} />,
+      )
+
+      const supportBtn = screen.getByRole('button', { name: '客服与售后指引' })
+      // Touch tap WITHOUT focus: pointerdown -> probe becomes available -> pointerup -> click.
+      fireEvent.pointerDown(supportBtn)
+      rerender(
+        <MobilePurchaseBar {...baseProps} onOpenSupport={onOpenSupport} preSalesEntry={available} supportModalOpen={false} />,
+      )
+      fireEvent.pointerUp(window)
+      // Must STILL stay support button until click finishes!
+      expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
+      expect(screen.queryByTestId('presales-entry-button')).toBeNull()
+
+      fireEvent.click(supportBtn)
+      expect(onOpenSupport).toHaveBeenCalledTimes(1)
+      expect(openPreSales).not.toHaveBeenCalled()
+
+      // Immediately after click finishes, Slot-1 cleanly upgrades to 客服.
+      expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
+
+      // Second scenario: pointerdown on supportBtn, drag outside & release on window without click -> recovers cleanly!
+      rerender(
+        <MobilePurchaseBar {...baseProps} onOpenSupport={onOpenSupport} preSalesEntry={unavailable} supportModalOpen={false} />,
+      )
+      const supportBtn2 = screen.getByRole('button', { name: '客服与售后指引' })
+      fireEvent.pointerDown(supportBtn2)
+      rerender(
+        <MobilePurchaseBar {...baseProps} onOpenSupport={onOpenSupport} preSalesEntry={available} supportModalOpen={false} />,
+      )
+      fireEvent.pointerUp(window)
+      act(() => {
+        vi.runAllTimers()
+      })
+      expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})

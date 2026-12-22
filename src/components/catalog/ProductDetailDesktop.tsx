@@ -9,6 +9,7 @@ import { isOfferSoldOut } from './ProductOfferSelector'
 import { readAvailabilityStatus } from '../../utils/publicAvailability'
 import { offerPeriodSubtitle } from '../../utils/offerPeriodDisplay'
 import { useProductFavorite } from '../../hooks/useProductFavorite'
+import type { SharedPreSalesEntryController } from '../../hooks/usePreSalesEntry'
 import DesktopDetailContent, {
   type DesktopDetailTab,
 } from './productDetail/desktop/DesktopDetailContent'
@@ -36,6 +37,7 @@ interface Props {
   stockLabel: string
   stockTitle: string
   shortfall?: number
+  preSalesEntry?: SharedPreSalesEntryController
 }
 
 type DetailTab = DesktopDetailTab
@@ -56,6 +58,7 @@ export default function ProductDetailDesktop({
   stockLabel,
   stockTitle,
   shortfall = 0,
+  preSalesEntry,
 }: Props) {
   const navigate = useNavigate()
 
@@ -294,6 +297,7 @@ export default function ProductDetailDesktop({
           shortfall={shortfall}
           stockLabel={stockLabel}
           stockTitle={stockTitle}
+          preSalesEntry={preSalesEntry}
           sectionRef={purchaseRef}
         />
       </div>

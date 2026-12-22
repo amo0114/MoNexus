@@ -30,6 +30,9 @@
     font-size: 12px;
     gap: 5px;
   }
+  .pd-actions .pd-cs-ai-badge {
+    display: none;
+  }
   .pd-actions .pd-buy {
     font-size: 13px;
   }

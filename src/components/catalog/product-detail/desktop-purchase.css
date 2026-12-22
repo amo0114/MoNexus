@@ -354,9 +354,32 @@
   }
   .pd-actions {
     display: grid;
-    grid-template-columns: 1fr auto;
+    grid-template-columns: auto 1fr;
     gap: 10px;
     margin-top: 14px;
+  }
+  .pd-actions[data-has-cs='true'] {
+    grid-template-columns: auto auto minmax(0, 1fr);
+  }
+  .pd-actions .pd-cs-btn {
+    color: var(--color-primary);
+    background: var(--color-primary-tint);
+    border-color: var(--color-primary-border-subtle);
+  }
+  .pd-actions .pd-cs-btn:hover {
+    background: var(--color-primary-tint-strong);
+  }
+  .pd-cs-ai-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 5px;
+    border-radius: 9999px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.2;
+    background: var(--color-surface);
+    color: var(--color-primary);
+    border: 1px solid var(--color-primary-border-subtle);
   }
   .pd-actions button {
     height: 48px;

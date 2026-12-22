@@ -10,32 +10,41 @@ interface LayoutIslandsOptions {
   searchBusy: boolean
   modalOpen: boolean
   pathname: string
+  /** Immersive mobile routes without a site navbar must not claim island hosting. */
+  islandHostingDisabled?: boolean
 }
 
 /** Chooses which feedback can use the navbar and preserves obscured islands. */
-export function useLayoutIslands({ isMobileViewport, searchBusy, modalOpen, pathname }: LayoutIslandsOptions) {
+export function useLayoutIslands({
+  isMobileViewport,
+  searchBusy,
+  modalOpen,
+  pathname,
+  islandHostingDisabled = false,
+}: LayoutIslandsOptions) {
+  const islandActive = isMobileViewport && !islandHostingDisabled
   const islandNotice = useAppStore((s) => s.islandNotice)
   const firstFeedback = useAppStore((s) => s.feedbackQueue[0])
-  const urgentFeedback = isMobileViewport && firstFeedback && isUrgentFeedback(firstFeedback.type) ? firstFeedback : null
+  const urgentFeedback = islandActive && firstFeedback && isUrgentFeedback(firstFeedback.type) ? firstFeedback : null
   const queuedOrdinary = useAppStore((s) => s.feedbackQueue.find((item) => !isUrgentFeedback(item.type)))
-  const ordinaryFeedback = isMobileViewport && !islandNotice ? queuedOrdinary : undefined
+  const ordinaryFeedback = islandActive && !islandNotice ? queuedOrdinary : undefined
   const quietFeedback = ordinaryFeedback && isQuietFeedback(ordinaryFeedback) ? ordinaryFeedback : null
   const navbarFeedback = urgentFeedback ?? (quietFeedback ? null : ordinaryFeedback ?? null)
-  const obscured = searchBusy || modalOpen || Boolean(urgentFeedback)
+  const obscured = islandHostingDisabled || searchBusy || modalOpen || Boolean(urgentFeedback)
   const orderNotice = isOrderActivity(islandNotice?.kind) ? islandNotice : null
   const favoriteNotice = islandNotice?.kind === 'favorite' ? islandNotice : null
   const actionNotice = isActionableActivity(islandNotice?.kind) ? islandNotice : null
   const quietNotice = islandNotice && !orderNotice && !favoriteNotice && !actionNotice ? islandNotice : quietFeedback
   const [actionIslandOpen, setActionIslandOpen] = useState(false)
-  const actionIslandVisible = isMobileViewport && actionIslandOpen && !obscured
+  const actionIslandVisible = islandActive && actionIslandOpen && !obscured
   const [favoriteIslandOpen, setFavoriteIslandOpen] = useState(false)
-  const favoriteIslandVisible = isMobileViewport && favoriteIslandOpen && !obscured
+  const favoriteIslandVisible = islandActive && favoriteIslandOpen && !obscured
   const [orderIslandOpen, setOrderIslandOpen] = useState(false)
   const [orderIslandPhase, setOrderIslandPhase] = useState<OrderIslandPhase>('processing')
   const [orderIslandHeight, setOrderIslandHeight] = useState(132)
-  const orderIslandVisible = isMobileViewport && orderIslandOpen && !obscured
+  const orderIslandVisible = islandActive && orderIslandOpen && !obscured
   const [quietIslandOpen, setQuietIslandOpen] = useState(false)
-  const quietIslandVisible = isMobileViewport && quietIslandOpen && !obscured
+  const quietIslandVisible = islandActive && quietIslandOpen && !obscured
   const clearIslandNotice = useAppStore((s) => s.clearIslandNotice)
   const setIslandNoticeAvailable = useAppStore((s) => s.setIslandNoticeAvailable)
   const previousPathname = useRef(pathname)
@@ -48,15 +57,16 @@ export function useLayoutIslands({ isMobileViewport, searchBusy, modalOpen, path
     if (current && !isActionableActivity(current.kind)) clearIslandNotice(current.id)
   }, [pathname, clearIslandNotice])
   useLayoutEffect(() => {
-    setIslandNoticeAvailable(true)
-    return () => setIslandNoticeAvailable(false)
-  }, [setIslandNoticeAvailable])
-  useLayoutEffect(() => {
     const store = useAppStore.getState()
-    if (isMobileViewport) store.setIslandNoticeAvailable(true)
-    else store.flushMobileFeedback()
-  }, [isMobileViewport])
-  useIslandQueuePause(obscured, isMobileViewport)
+    if (islandActive) {
+      store.setIslandNoticeAvailable(true)
+    } else {
+      store.setIslandNoticeAvailable(false)
+      if (!isMobileViewport) store.flushMobileFeedback()
+    }
+    return () => setIslandNoticeAvailable(false)
+  }, [islandActive, isMobileViewport, setIslandNoticeAvailable])
+  useIslandQueuePause(obscured, islandActive)
 
   const [quietInteracting, setQuietInteracting] = useState(false)
   const dismissQuiet = () => {

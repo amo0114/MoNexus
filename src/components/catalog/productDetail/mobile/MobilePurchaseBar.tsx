@@ -1,7 +1,8 @@
 import type { OpenSupport } from '../ProductSupportButton'
-import type { ReactNode, Ref } from 'react'
+import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronRight, Headphones } from 'lucide-react'
+import { ChevronRight, Headphones, MessageCircle } from 'lucide-react'
+import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSalesEntry'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
 import FavoriteHeartButton from '../../FavoriteHeartButton'
 import { shortfallText } from '../productDetailContent'
@@ -28,10 +29,14 @@ interface MobilePurchaseBarProps {
 
   onViewRecentOrder?: () => void
   onOpenSupport: OpenSupport
+  supportModalOpen?: boolean
+  preSalesEntry?: SharedPreSalesEntryController
   onChangeOffer: () => void
   /** Attached to the real "更换" button so focus can return after the sheet closes. */
   changeOfferRef: Ref<HTMLButtonElement>
 }
+
+type SlotMode = 'support' | 'presales'
 
 /**
  * Fixed mobile purchase bar, portaled to document.body exactly as before.
@@ -53,11 +58,88 @@ export default function MobilePurchaseBar({
   onBuy,
   onViewRecentOrder,
   onOpenSupport,
+  supportModalOpen = false,
+  preSalesEntry,
   onChangeOffer,
   changeOfferRef,
 }: MobilePurchaseBarProps) {
   const actionLabel = onViewRecentOrder ? '查看本次订单' : redeemLabel
   const showTopUp = !onViewRecentOrder && pointSummary != null && shortfall > 0
+  const targetPreSales = Boolean(preSalesEntry?.available)
+  const [slotFocused, setSlotFocused] = useState(false)
+  const [slotPressed, setSlotPressed] = useState(false)
+  const [committedPreSales, setCommittedPreSales] = useState(targetPreSales)
+
+  // Freeze the Slot-1 action from pointerdown through the subsequent click event,
+  // and clear cleanly via window listeners if the pointer is released outside or cancelled (P1-05).
+  const frozenModeRef = useRef<SlotMode | null>(null)
+  const releaseTimerRef = useRef<number | null>(null)
+
+  const clearReleaseTimer = useCallback(() => {
+    if (releaseTimerRef.current !== null) {
+      window.clearTimeout(releaseTimerRef.current)
+      releaseTimerRef.current = null
+    }
+  }, [])
+
+  const finishPointerInteraction = useCallback(() => {
+    clearReleaseTimer()
+    frozenModeRef.current = null
+    setSlotPressed(false)
+  }, [clearReleaseTimer])
+
+  const schedulePointerRelease = useCallback(() => {
+    clearReleaseTimer()
+    // Keep the Slot-1 mode frozen until after the synchronous click event (if any) dispatches.
+    releaseTimerRef.current = window.setTimeout(() => {
+      releaseTimerRef.current = null
+      frozenModeRef.current = null
+      setSlotPressed(false)
+    }, 0)
+  }, [clearReleaseTimer])
+
+  useEffect(() => {
+    if (!slotPressed) return
+    const onGlobalRelease = () => {
+      schedulePointerRelease()
+    }
+    window.addEventListener('pointerup', onGlobalRelease, true)
+    window.addEventListener('pointercancel', onGlobalRelease, true)
+    window.addEventListener('blur', onGlobalRelease)
+    return () => {
+      window.removeEventListener('pointerup', onGlobalRelease, true)
+      window.removeEventListener('pointercancel', onGlobalRelease, true)
+      window.removeEventListener('blur', onGlobalRelease)
+    }
+  }, [slotPressed, schedulePointerRelease])
+
+  useEffect(() => () => clearReleaseTimer(), [clearReleaseTimer])
+
+  // Defer Slot-1 swap while user is actively focusing/pressing Slot-1 or while
+  // the support guidance dialog is open, preventing a click-target shift mid-interaction.
+  useEffect(() => {
+    if (slotFocused || slotPressed || supportModalOpen) return
+    setCommittedPreSales(targetPreSales)
+  }, [targetPreSales, slotFocused, slotPressed, supportModalOpen])
+
+  const showPreSalesSlot = committedPreSales && targetPreSales && Boolean(preSalesEntry)
+
+  const handleSlotPointerDown = () => {
+    clearReleaseTimer()
+    frozenModeRef.current = showPreSalesSlot ? 'presales' : 'support'
+    setSlotPressed(true)
+  }
+
+  const handleSlotClick = (event: MouseEvent<HTMLButtonElement>, renderedMode: SlotMode) => {
+    const effectiveMode = frozenModeRef.current ?? renderedMode
+    finishPointerInteraction()
+    if (effectiveMode === 'presales' && preSalesEntry?.available) {
+      preSalesEntry.openPreSales()
+      return
+    }
+    onOpenSupport(event)
+  }
+
   return createPortal(
     <div className="pm-bottom-bar pm-bottom-bar-flow" data-testid="mobile-buy-bar" data-has-estimate={pointSummary ? true : undefined}>
       {pointSummary && (
@@ -66,16 +148,38 @@ export default function MobilePurchaseBar({
         </div>
       )}
       <div className="pm-bottom-actions">
-        <button
-          type="button"
-          onClick={onOpenSupport}
-          aria-label="客服与售后指引"
-          data-pdp-support=""
-          className="pm-bottom-icon-btn"
-        >
-          <Headphones size={18} />
-          <span>售后<span className="max-[360px]:hidden">指引</span></span>
-        </button>
+        {showPreSalesSlot && preSalesEntry ? (
+          <button
+            type="button"
+            onClick={(e) => handleSlotClick(e, 'presales')}
+            onFocus={() => setSlotFocused(true)}
+            onBlur={() => setSlotFocused(false)}
+            onPointerDown={handleSlotPointerDown}
+            aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
+            data-testid="presales-entry-button"
+            className="pm-bottom-icon-btn pm-bottom-slot-fixed pm-bottom-cs-btn"
+          >
+            <span className="pm-bottom-cs-icon-wrap" aria-hidden="true">
+              <MessageCircle size={18} />
+              {preSalesEntry.aiEnabled && <span className="pm-bottom-cs-ai-badge">AI</span>}
+            </span>
+            <span>客服</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={(e) => handleSlotClick(e, 'support')}
+            onFocus={() => setSlotFocused(true)}
+            onBlur={() => setSlotFocused(false)}
+            onPointerDown={handleSlotPointerDown}
+            aria-label="客服与售后指引"
+            data-pdp-support=""
+            className="pm-bottom-icon-btn pm-bottom-slot-fixed"
+          >
+            <Headphones size={18} />
+            <span>售后<span className="max-[360px]:hidden">指引</span></span>
+          </button>
+        )}
         <FavoriteHeartButton
           type="button"
           favorite={favorite}

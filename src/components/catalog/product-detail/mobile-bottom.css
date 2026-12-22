@@ -113,6 +113,34 @@
   .pm-bottom-icon-btn[aria-pressed='true'] {
     color: var(--color-danger);
   }
+  .pm-bottom-slot-fixed {
+    width: 48px;
+    min-width: 48px;
+    flex-shrink: 0;
+  }
+  .pm-bottom-cs-btn {
+    color: var(--color-primary);
+    font-weight: 600;
+  }
+  .pm-bottom-cs-icon-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .pm-bottom-cs-ai-badge {
+    position: absolute;
+    top: -5px;
+    right: -12px;
+    padding: 1px 4px;
+    border-radius: 9999px;
+    font-size: 8px;
+    font-weight: 700;
+    line-height: 1.1;
+    background: var(--color-primary-tint);
+    color: var(--color-primary);
+    border: 1px solid var(--color-primary-border-subtle);
+  }
   .pm-bottom-summary {
     flex: 1;
     min-width: 0;

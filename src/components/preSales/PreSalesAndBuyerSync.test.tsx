@@ -8,6 +8,7 @@ import { useAuthStore } from '../../stores/authStore'
 import type { PreSalesBuyerDetail } from '../../types/support'
 
 const preSalesApi = vi.hoisted(() => ({
+  getPreSalesEntry: vi.fn(),
   getBuyerPreSales: vi.fn(),
   createPreSalesConversation: vi.fn(),
   sendBuyerPreSalesMessage: vi.fn(),
@@ -88,7 +89,7 @@ function setUserSession(id: number, email: string) {
 
 describe('PreSalesChatPanel & buyer sync guarantees', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     useAppStore.setState({
       supportUnreadSummary: null,
       notificationStreamState: 'healthy',
@@ -135,7 +136,7 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       <MemoryRouter>
         <PreSalesChatPanel
           conversationNo={baseConv.conversationNo}
-          candidateProduct={{ id: 200, name: '商品 B', imageUrl: null, price: 88 }}
+          candidateProduct={{ id: 200, name: '商品 B', imageUrl: null, price: 88, merchantId: 10 }}
         />
       </MemoryRouter>,
     )
@@ -510,5 +511,2212 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     })
     expect(screen.queryByText('BUYER-A-SECRET-LEAK')).toBeNull()
     expect(screen.getByText('BUYER-B-ONLY-MSG')).toBeInTheDocument()
+  })
+
+  it('quick-prompt chips on /pre-sales/new fill & focus composer without auto-sending, replacing untouched prompts and appending to custom drafts', () => {
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          initialServiceHoursText="每日 09:00-21:00"
+        />
+      </MemoryRouter>,
+    )
+
+    const chips = screen.getAllByTestId('presales-quick-prompt-chip')
+    expect(chips.map((c) => c.textContent)).toEqual([
+      '购买后如何交付？',
+      '支持哪些设备？',
+      '有效期从何时算起？',
+      '使用前需要准备什么？',
+    ])
+
+    const input = screen.getByTestId('presales-composer-input') as HTMLTextAreaElement
+    fireEvent.click(chips[0])
+    expect(input.value).toBe('购买后如何交付？')
+    expect(preSalesApi.createPreSalesConversation).not.toHaveBeenCalled()
+
+    // Clicking another chip replaces an unmodified prompt cleanly.
+    fireEvent.click(chips[1])
+    expect(input.value).toBe('支持哪些设备？')
+
+    // Once buyer edits text manually, clicking a chip appends on a new line without auto-sending.
+    fireEvent.change(input, { target: { value: '我的自定义问题' } })
+    fireEvent.click(chips[2])
+    expect(input.value).toBe('我的自定义问题\n有效期从何时算起？')
+    expect(preSalesApi.createPreSalesConversation).not.toHaveBeenCalled()
+  })
+
+  it('R3: omits aiDisclosureVersion when the disclosure banner DOM node is hidden', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockResolvedValue(baseConv)
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    const banner = await screen.findByTestId('cs-ai-disclosure-banner')
+    banner.style.display = 'none'
+
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '兜底人工发送' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledWith(
+      baseConv.conversationNo,
+      { body: '兜底人工发送' },
+      expect.any(String),
+    ))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).not.toHaveProperty('aiDisclosureVersion')
+  })
+
+  it('P1-01: omits aiDisclosureVersion when disclosure banner is scrolled offscreen or clipped by visualViewport / ancestor', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockResolvedValue(baseConv)
+
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === document.documentElement) {
+        return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+      }
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return { x: 12, y: -100, top: -100, left: 12, right: 378, bottom: -24, width: 366, height: 76, toJSON: () => ({}) } as DOMRect
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+    })
+
+    try {
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '离屏人工发送' } })
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledWith(
+        baseConv.conversationNo,
+        { body: '离屏人工发送' },
+        expect.any(String),
+      ))
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).not.toHaveProperty('aiDisclosureVersion')
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('P2-02: requires strict positive viewport overlap so a sentinel 2px below visibleBottom does NOT advance /read', async () => {
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const origInnerHeight = window.innerHeight
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 400 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const testId = this.getAttribute?.('data-testid')
+      if (testId === 'presales-message-list') {
+        return { x: 0, y: 200, top: 200, left: 0, right: 390, bottom: 400, width: 390, height: 200, toJSON: () => ({}) } as DOMRect
+      }
+      if (testId === 'presales-bottom-sentinel') {
+        return { x: 0, y: 402, top: 402, left: 0, right: 390, bottom: 403, width: 390, height: 1, toJSON: () => ({}) } as DOMRect
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 400, width: 390, height: 400, toJSON: () => ({}) } as DOMRect
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('presales-message-list')
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
+  })
+
+  it('P1-R2-03: checks horizontal visualViewport bounds so panning right onto the rail does NOT advance /read', async () => {
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const vvDesc = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 200 })
+
+    const fakeVv = new EventTarget() as EventTarget & {
+      offsetLeft: number
+      offsetTop: number
+      width: number
+      height: number
+    }
+    // Zoomed & panned horizontally to x=800..1000 (right rail only); message column sits at x=24..664.
+    fakeVv.offsetLeft = 800
+    fakeVv.offsetTop = 0
+    fakeVv.width = 200
+    fakeVv.height = 600
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVv })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const testId = this.getAttribute?.('data-testid')
+      if (testId === 'presales-message-list') {
+        return { x: 24, y: 200, top: 200, left: 24, right: 664, bottom: 400, width: 640, height: 200, toJSON: () => ({}) } as DOMRect
+      }
+      if (testId === 'presales-bottom-sentinel') {
+        return { x: 24, y: 390, top: 390, left: 24, right: 664, bottom: 391, width: 640, height: 1, toJSON: () => ({}) } as DOMRect
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 1000, bottom: 600, width: 1000, height: 600, toJSON: () => ({}) } as DOMRect
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('presales-message-list')
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+      // Pan horizontally back onto the message column (x=500..700 intersects x=24..664).
+      fakeVv.offsetLeft = 500
+      act(() => {
+        fakeVv.dispatchEvent(new Event('scroll'))
+      })
+      await waitFor(() =>
+        expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 2),
+      )
+    } finally {
+      rectSpy.mockRestore()
+      if (vvDesc) Object.defineProperty(window, 'visualViewport', vvDesc)
+      else delete (window as { visualViewport?: VisualViewport }).visualViewport
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
+  })
+
+  it('P1-R2-02: unknown-outcome send retry after disclosure scrolls offscreen reconciles server first and NEVER rotates Idempotency-Key', async () => {
+    let disclosureVisible = true
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return disclosureVisible
+          ? ({ x: 12, y: 72, top: 72, left: 12, right: 378, bottom: 148, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+          : ({ x: 12, y: -100, top: -100, left: 12, right: 378, bottom: -24, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+    })
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      // Reconciliation GET when retrying while disclosure is offscreen returns no new message yet.
+      .mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce({
+        ...baseConv,
+        buyerMessageEpoch: 2,
+        lastActivityAt: '2026-12-21T08:01:00Z',
+        messages: [
+          ...baseConv.messages,
+          {
+            id: 3,
+            kind: 'message',
+            author: 'buyer',
+            senderType: 'human',
+            authorDisplayName: '买家A',
+            body: '网络抖动消息',
+            eventCode: null,
+            contextProductIdSnapshot: 100,
+            contextProduct: null,
+            aiDisclosureVersion: '1.2',
+            knowledgeVersionId: null,
+            createdAt: '2026-12-21T08:01:00Z',
+          },
+        ],
+      })
+
+    try {
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '网络抖动消息' } })
+
+      // Attempt 1: disclosure visible -> fails with unknown network error (key K1 recorded).
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+      const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).toEqual({
+        body: '网络抖动消息',
+        aiDisclosureVersion: '1.2',
+      })
+
+      // Attempt 2: disclosure scrolled offscreen -> reconciles via GET, refuses to rotate key silently!
+      disclosureVisible = false
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2))
+      expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+
+      // Attempt 3: disclosure scrolled back into view -> replays EXACT SAME idempotency key K1!
+      disclosureVisible = true
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).toEqual({
+        body: '网络抖动消息',
+        aiDisclosureVersion: '1.2',
+      })
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('P1-06: standalone PreSalesChatPanel rejects candidateProduct when merchantId is missing or mismatched', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={baseConv.conversationNo}
+          candidateProduct={{ id: 200, name: '未归属商品', imageUrl: null, price: 88 }}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('支持 macOS 与 Windows。')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-switch-product-card')).toBeNull()
+  })
+
+  it('renders grace notice, differentiated closed reasons, email verification gate, and ineligible gate accurately', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue({
+      ...baseConv,
+      status: 'grace',
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      graceCloseAt: '2026-12-28T10:00:00Z',
+    })
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-grace-notice')).toHaveTextContent('服务已进入收尾期，仅支持人工继续沟通')
+    expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+    expect(screen.queryByTestId('presales-handoff-button')).toBeNull()
+
+    preSalesApi.getBuyerPreSales.mockResolvedValue({
+      ...baseConv,
+      status: 'closed',
+      closeReason: 'buyer_closed',
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+    })
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo="MNPS-CLOSED-1" />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('presales-closed-footer')).toHaveTextContent('你已结束本次咨询，仅可查看记录。')
+    expect(screen.queryByTestId('presales-composer-input')).toBeNull()
+
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          requiresEmailVerification
+          canStart={false}
+        />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('presales-email-gate')).toHaveTextContent('发起售前咨询前请先验证邮箱')
+    expect(screen.queryByTestId('presales-quick-prompts')).toBeNull()
+    expect(screen.queryByTestId('presales-composer-input')).toBeNull()
+
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          requiresEmailVerification={false}
+          canStart={false}
+        />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('presales-ineligible-footer')).toHaveTextContent('当前账号身份不可向该店铺发起买家售前咨询')
+  })
+
+  it('mobile immersive AppBar houses close action inside the overflow menu, restores focus on Escape, and opens confirmation', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+    preSalesApi.closeBuyerPreSales.mockResolvedValue({
+      ...baseConv,
+      status: 'closed',
+      closeReason: 'buyer_closed',
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+    })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={baseConv.conversationNo}
+          mobileImmersive
+          returnTo="/product/100"
+          returnLabel="返回商品详情"
+        />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-mobile-appbar')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/product/100')
+    expect(screen.queryByTestId('presales-close-button')).toBeNull()
+
+    const trigger = screen.getByTestId('presales-more-menu-trigger')
+    fireEvent.click(trigger)
+    expect(screen.getByTestId('presales-more-menu')).toBeInTheDocument()
+
+    // Escape closes menu and returns focus to trigger button.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('presales-more-menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+
+    // Reopen and trigger close -> ConfirmDialog -> close API call.
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByTestId('presales-close-button'))
+    const confirmBtn = await screen.findByRole('button', { name: '结束咨询' })
+    fireEvent.click(confirmBtn)
+    await waitFor(() => expect(preSalesApi.closeBuyerPreSales).toHaveBeenCalledWith(baseConv.conversationNo))
+  })
+
+  it('P1-R3-01: unknown-outcome retry hitting HTTP 429 preserves pending Idempotency-Key even after disclosure scrolls offscreen', async () => {
+    let disclosureVisible = true
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return disclosureVisible
+          ? ({ x: 12, y: 72, top: 72, left: 12, right: 378, bottom: 148, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+          : ({ x: 12, y: -100, top: -100, left: 12, right: 378, bottom: -24, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+    })
+
+    const err429 = Object.assign(new Error('Too Many Requests'), {
+      response: { status: 429, data: { error: { code: 'RATE_LIMITED', message: '请求过于频繁，请稍后再试' } } },
+    })
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockRejectedValueOnce(err429)
+      .mockResolvedValueOnce({
+        ...baseConv,
+        buyerMessageEpoch: 2,
+        lastActivityAt: '2026-12-21T08:02:00Z',
+        messages: [
+          ...baseConv.messages,
+          {
+            id: 3,
+            kind: 'message',
+            author: 'buyer',
+            senderType: 'human',
+            authorDisplayName: '买家A',
+            body: '限流重放测试',
+            eventCode: null,
+            contextProductIdSnapshot: 100,
+            contextProduct: null,
+            aiDisclosureVersion: '1.2',
+            knowledgeVersionId: null,
+            createdAt: '2026-12-21T08:02:00Z',
+          },
+        ],
+      })
+
+    try {
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '限流重放测试' } })
+
+      // 1. Timeout with key K1.
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+      const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+
+      // 2. Retry hits 429 -> MUST NOT clear pendingUnknownSendRef.
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+
+      // 3. Disclosure scrolls offscreen -> reconciles via GET and refuses to POST with a rotated key.
+      disclosureVisible = false
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2))
+      expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2)
+
+      // 4. Disclosure returns onscreen -> replays EXACT SAME key K1.
+      disclosureVisible = true
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(3))
+      const distinctKeys = new Set(preSalesApi.sendBuyerPreSalesMessage.mock.calls.map((c) => c[2]))
+      expect(distinctKeys.size).toBe(1)
+      expect(distinctKeys.has(firstKey)).toBe(true)
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('P1-R3-02: /new reconciliation rejects same-body conversation created for a different product and preserves draft', async () => {
+    let disclosureVisible = true
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return disclosureVisible
+          ? ({ x: 12, y: 72, top: 72, left: 12, right: 378, bottom: 148, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+          : ({ x: 12, y: -100, top: -100, left: 12, right: 378, bottom: -24, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+    })
+
+    const onCreated = vi.fn()
+    preSalesApi.createPreSalesConversation.mockRejectedValueOnce(new Error('network timeout'))
+    preSalesApi.getPreSalesEntry.mockResolvedValueOnce({
+      available: true,
+      merchantId: 10,
+      merchantName: '极光小店',
+      serviceHoursText: '每日 09:00-21:00',
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: 'MNPS-OTHER-PRODUCT-100',
+    })
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce({
+      ...baseConv,
+      conversationNo: 'MNPS-OTHER-PRODUCT-100',
+      sourceType: 'product',
+      initialProduct: { id: 100, name: '商品 A', imageUrl: null, price: 50 },
+      sourceProduct: { id: 100, name: '商品 A', imageUrl: null, price: 50 },
+      messages: [
+        {
+          id: 10,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: '买家A',
+          body: '购买后如何交付？',
+          eventCode: null,
+          contextProductIdSnapshot: 100,
+          contextProduct: null,
+          aiDisclosureVersion: '1.2',
+          knowledgeVersionId: null,
+          createdAt: '2026-12-21T08:05:00Z',
+        },
+      ],
+    })
+
+    try {
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            merchantName="极光小店"
+            targetProductId={202}
+            candidateProduct={{ id: 202, name: '商品 B', imageUrl: null, price: 99, merchantId: 10 }}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+            onConversationCreated={onCreated}
+          />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      const input = screen.getByTestId('presales-composer-input') as HTMLTextAreaElement
+      fireEvent.change(input, { target: { value: '购买后如何交付？' } })
+
+      // 1. Timeout on product 202.
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1))
+
+      // 2. Disclosure scrolls offscreen -> reconciliation finds another tab's product 100 conversation.
+      // MUST NOT clear draft or navigate into product 100.
+      disclosureVisible = false
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledWith('MNPS-OTHER-PRODUCT-100'))
+      expect(onCreated).not.toHaveBeenCalled()
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('购买后如何交付？')
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('P1-R3-02: existing conversation reconciliation rejects same-body message with different context product or disclosure version', async () => {
+    let disclosureVisible = true
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return disclosureVisible
+          ? ({ x: 12, y: 72, top: 72, left: 12, right: 378, bottom: 148, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+          : ({ x: 12, y: -100, top: -100, left: 12, right: 378, bottom: -24, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+    })
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce({
+        ...baseConv,
+        buyerMessageEpoch: 2,
+        lastActivityAt: '2026-12-21T08:03:00Z',
+        messages: [
+          ...baseConv.messages,
+          {
+            id: 3,
+            kind: 'message',
+            author: 'buyer',
+            senderType: 'human',
+            authorDisplayName: '买家A',
+            body: '同文不同上下文',
+            eventCode: null,
+            contextProductIdSnapshot: 202, // differs from 100
+            contextProduct: null,
+            aiDisclosureVersion: null, // differs from '1.2'
+            knowledgeVersionId: null,
+            createdAt: '2026-12-21T08:03:00Z',
+          },
+        ],
+      })
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce(new Error('network timeout'))
+
+    try {
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '同文不同上下文' } })
+
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+
+      disclosureVisible = false
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2))
+
+      // Draft must stay intact because message #3 does not match original contextProductIdSnapshot/aiDisclosureVersion.
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('同文不同上下文')
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('P1-R3-03: recovers human-only retry with the SAME Idempotency-Key when AI becomes disabled / enters grace after timeout', async () => {
+    const aiDisabledConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      status: 'grace',
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const deliveredHumanConv: PreSalesBuyerDetail = {
+      ...aiDisabledConv,
+      buyerMessageEpoch: 2,
+      lastActivityAt: '2026-12-21T08:02:00Z',
+      messages: [
+        ...baseConv.messages,
+        {
+          id: 3,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: '买家A',
+          body: '停用后转人工重发',
+          eventCode: null,
+          contextProductIdSnapshot: 100,
+          contextProduct: null,
+          aiDisclosureVersion: null,
+          knowledgeVersionId: null,
+          createdAt: '2026-12-21T08:02:00Z',
+        },
+      ],
+    }
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledConv) // cs.sync disables AI / enters grace
+      .mockResolvedValueOnce(aiDisabledConv) // reconciliation GET confirms not committed & AI still disabled
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce(deliveredHumanConv)
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '停用后转人工重发' } })
+
+    // 1. Timeout with aiDisclosureVersion '1.2' and key K1.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+    const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).toEqual({
+      body: '停用后转人工重发',
+      aiDisclosureVersion: '1.2',
+    })
+
+    // 2. cs.sync updates conversation -> AI disabled / grace -> disclosure banner unmounts.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    // 3. Retry same draft -> reconciles, sees AI disabled, immediately sends human-only with SAME key K1.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).toEqual({
+      body: '停用后转人工重发',
+    })
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).not.toHaveProperty('aiDisclosureVersion')
+    await waitFor(() =>
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe(''),
+    )
+  })
+
+  it('P1-R3-03 + IDEMPOTENCY_KEY_REUSED: reconciles committed message and never rotates key on 409 conflict after AI disables', async () => {
+    const aiDisabledStaleConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const committedConv: PreSalesBuyerDetail = {
+      ...aiDisabledStaleConv,
+      buyerMessageEpoch: 2,
+      lastActivityAt: '2026-12-21T08:02:00Z',
+      messages: [
+        ...baseConv.messages,
+        {
+          id: 3,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: '买家A',
+          body: '冲突核对消息',
+          eventCode: null,
+          contextProductIdSnapshot: 100,
+          contextProduct: null,
+          aiDisclosureVersion: '1.2',
+          knowledgeVersionId: null,
+          createdAt: '2026-12-21T08:02:00Z',
+        },
+      ],
+    }
+    const errIdempReused = Object.assign(new Error('Conflict'), {
+      response: { status: 409, data: { error: { code: 'IDEMPOTENCY_KEY_REUSED', message: '幂等键冲突' } } },
+    })
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledStaleConv) // cs.sync
+      .mockResolvedValueOnce(aiDisabledStaleConv) // pre-retry reconcile GET (misses race)
+      .mockResolvedValueOnce(committedConv) // post-409 reconcile GET catches committed message #3
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockRejectedValueOnce(errIdempReused)
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '冲突核对消息' } })
+
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+    const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+    await waitFor(() =>
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe(''),
+    )
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2)
+  })
+
+  it('P2-R3-01: consecutive timeouts preserve the initial priorMaxMessageId so synced delivery is still confirmed', async () => {
+    let disclosureVisible = true
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return disclosureVisible
+          ? ({ x: 12, y: 72, top: 72, left: 12, right: 378, bottom: 148, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+          : ({ x: 12, y: -100, top: -100, left: 12, right: 378, bottom: -24, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+    })
+
+    const syncedConvWithMsg3: PreSalesBuyerDetail = {
+      ...baseConv,
+      buyerMessageEpoch: 2,
+      lastActivityAt: '2026-12-21T08:02:00Z',
+      messages: [
+        ...baseConv.messages,
+        {
+          id: 3,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: '买家A',
+          body: '连续超时消息',
+          eventCode: null,
+          contextProductIdSnapshot: 100,
+          contextProduct: null,
+          aiDisclosureVersion: '1.2',
+          knowledgeVersionId: null,
+          createdAt: '2026-12-21T08:02:00Z',
+        },
+      ],
+    }
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(syncedConvWithMsg3) // cs.sync brings msg #3 before 2nd attempt
+      .mockResolvedValueOnce(syncedConvWithMsg3) // reconciliation GET on 3rd attempt
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('timeout 1'))
+      .mockRejectedValueOnce(new Error('timeout 2'))
+
+    try {
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '连续超时消息' } })
+
+      // 1. Timeout 1 (priorMaxMessageId = 2).
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+
+      // cs.sync delivers msg #3 into local state (local max id becomes 3).
+      act(() => {
+        getInvalidationScheduler().publishNow('cs.buyer')
+      })
+      await waitFor(() => expect(screen.getByText('连续超时消息')).toBeInTheDocument())
+
+      // 2. Timeout 2 -> MUST preserve priorMaxMessageId = 2 (NOT overwrite with 3).
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+
+      // 3. Disclosure scrolls offscreen -> reconciliation checks id > 2, finds msg #3, clears draft!
+      disclosureVisible = false
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() =>
+        expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe(''),
+      )
+      expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2)
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('P2-R3-02: zero-width overflow-x:hidden ancestor blocks /read and zero-height overflow-y:hidden ancestor omits aiDisclosureVersion', async () => {
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const testId = this.getAttribute?.('data-testid')
+      if (testId === 'zero-width-clip-ancestor') {
+        return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 844, width: 0, height: 844, toJSON: () => ({}) } as DOMRect
+      }
+      if (testId === 'zero-height-clip-ancestor') {
+        return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 0, width: 390, height: 0, toJSON: () => ({}) } as DOMRect
+      }
+      if (testId === 'cs-ai-disclosure-banner') {
+        return { x: 12, y: 72, top: 72, left: 12, right: 378, bottom: 148, width: 366, height: 76, toJSON: () => ({}) } as DOMRect
+      }
+      if (testId === 'presales-message-list') {
+        return { x: 0, y: 200, top: 200, left: 0, right: 390, bottom: 400, width: 390, height: 200, toJSON: () => ({}) } as DOMRect
+      }
+      if (testId === 'presales-bottom-sentinel') {
+        return { x: 0, y: 390, top: 390, left: 0, right: 390, bottom: 391, width: 390, height: 1, toJSON: () => ({}) } as DOMRect
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      preSalesApi.sendBuyerPreSalesMessage.mockResolvedValue(baseConv)
+
+      // 1. Zero-width overflow-x:hidden ancestor -> /read MUST NOT fire.
+      const { unmount } = render(
+        <MemoryRouter>
+          <div data-testid="zero-width-clip-ancestor" style={{ overflowX: 'hidden' }}>
+            <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+          </div>
+        </MemoryRouter>,
+      )
+      await screen.findByTestId('presales-message-list')
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+      unmount()
+
+      // 2. Zero-height overflow-y:hidden ancestor -> aiDisclosureVersion MUST be omitted.
+      render(
+        <MemoryRouter>
+          <div data-testid="zero-height-clip-ancestor" style={{ overflowY: 'hidden' }}>
+            <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+          </div>
+        </MemoryRouter>,
+      )
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '零高裁剪发送' } })
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledWith(
+        baseConv.conversationNo,
+        { body: '零高裁剪发送' },
+        expect.any(String),
+      ))
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).not.toHaveProperty('aiDisclosureVersion')
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
+  })
+
+  it('P1-R4-01 (existing): definitive 429 on human-only retry does NOT allow another tab human message to falsely match delivery', async () => {
+    const aiDisabledConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const otherTabHumanMsgConv: PreSalesBuyerDetail = {
+      ...aiDisabledConv,
+      buyerMessageEpoch: 2,
+      lastActivityAt: '2026-12-21T08:02:00Z',
+      messages: [
+        ...baseConv.messages,
+        {
+          id: 3,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: '买家A',
+          body: '跨标签同文防误判',
+          eventCode: null,
+          contextProductIdSnapshot: 100,
+          contextProduct: null,
+          aiDisclosureVersion: null, // other tab human-only message (current tab's human retry was rejected 429)
+          knowledgeVersionId: null,
+          createdAt: '2026-12-21T08:02:00Z',
+        },
+      ],
+    }
+    const err429 = Object.assign(new Error('Too Many Requests'), {
+      response: { status: 429, data: { error: { code: 'RATE_LIMITED', message: '请求过于频繁' } } },
+    })
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledConv) // cs.sync disables AI
+      .mockResolvedValueOnce(aiDisabledConv) // attempt 2 reconcile GET
+      .mockResolvedValueOnce(otherTabHumanMsgConv) // attempt 3 reconcile GET sees other tab's null-disclosure msg
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('network timeout')) // attempt 1: (K1, '1.2') unknown outcome
+      .mockRejectedValueOnce(err429) // attempt 2: (K1, undefined) definitively rejected 429
+      .mockRejectedValueOnce(err429) // attempt 3: MUST still POST (K1, undefined) instead of falsely claiming delivered
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '跨标签同文防误判' } })
+
+    // 1. Timeout with ('1.2', K1).
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+    const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+
+    // 2. cs.sync disables AI.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    // 3. Human-only retry hits definitive 429 -> keeps K1, MUST NOT add undefined to attemptedDisclosureVersions.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+
+    // 4. Another tab sent same-product same-body human message (aiDisclosureVersion: null).
+    // Next retry MUST NOT misattribute it as delivered or clear draft, and MUST still reuse K1.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(3))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[2][2]).toBe(firstKey)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('跨标签同文防误判')
+  })
+
+  it('P1-R4-01 (/new): definitive 409 on human-only create retry does NOT allow another tab human conversation to falsely trigger onConversationCreated', async () => {
+    const onCreated = vi.fn()
+    const err409 = Object.assign(new Error('Conflict'), {
+      response: { status: 409, data: { error: { code: 'EXISTING_CONVERSATION', message: '当前已有进行中的售前会话' } } },
+    })
+    const otherTabHumanConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      conversationNo: 'MNPS-OTHER-TAB-HUMAN',
+      sourceType: 'product',
+      initialProduct: { id: 202, name: '商品 B', imageUrl: null, price: 99 },
+      sourceProduct: { id: 202, name: '商品 B', imageUrl: null, price: 99 },
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      messages: [
+        {
+          id: 11,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: '买家A',
+          body: '购买后如何交付？',
+          eventCode: null,
+          contextProductIdSnapshot: 202,
+          contextProduct: null,
+          aiDisclosureVersion: null,
+          knowledgeVersionId: null,
+          createdAt: '2026-12-21T08:05:00Z',
+        },
+      ],
+    }
+
+    preSalesApi.createPreSalesConversation
+      .mockRejectedValueOnce(new Error('network timeout')) // attempt 1: ('1.2', K1)
+      .mockRejectedValueOnce(err409) // attempt 2: (undefined, K1) definitively rejected 409
+      .mockResolvedValueOnce({ ...otherTabHumanConv, conversationNo: 'MNPS-NEW-CREATED' }) // attempt 4 after other conv closes
+    preSalesApi.getPreSalesEntry
+      .mockResolvedValueOnce({
+        available: true,
+        merchantId: 10,
+        merchantName: '极光小店',
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: null,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        canStart: true,
+        existingConversationNo: null,
+      })
+      .mockResolvedValueOnce({
+        available: true,
+        merchantId: 10,
+        merchantName: '极光小店',
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: null,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        canStart: true,
+        existingConversationNo: 'MNPS-OTHER-TAB-HUMAN',
+      })
+      .mockResolvedValueOnce({
+        available: true,
+        merchantId: 10,
+        merchantName: '极光小店',
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: null,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        canStart: true,
+        existingConversationNo: null,
+      })
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(otherTabHumanConv)
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          targetProductId={202}
+          candidateProduct={{ id: 202, name: '商品 B', imageUrl: null, price: 99, merchantId: 10 }}
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          canStart
+          onConversationCreated={onCreated}
+        />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '购买后如何交付？' } })
+
+    // 1. Timeout on ('1.2', K1).
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1))
+    const firstKey = preSalesApi.createPreSalesConversation.mock.calls[0][1]
+
+    // AI becomes disabled.
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          targetProductId={202}
+          candidateProduct={{ id: 202, name: '商品 B', imageUrl: null, price: 99, merchantId: 10 }}
+          initialAiEnabled={false}
+          initialAiDisclosureVersion={null}
+          canStart
+          onConversationCreated={onCreated}
+        />
+      </MemoryRouter>,
+    )
+
+    // 2. Human retry receives definitive 409 -> keeps K1 without polluting attemptedDisclosureVersions.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.createPreSalesConversation.mock.calls[1][1]).toBe(firstKey)
+
+    // 3. Another tab created a human-only conversation for product 202 with identical body.
+    // Reconciliation MUST reject mismatch, NOT call onConversationCreated, NOT clear draft,
+    // and NOT fire a doomed create POST while that conversation exists (`P1-R4-01` + `P1-R7-03`).
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledWith('MNPS-OTHER-TAB-HUMAN'))
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+    expect(onCreated).not.toHaveBeenCalled()
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('购买后如何交付？')
+
+    // 4. Once the mismatched conversation closes (`existingConversationNo: null`), retry STILL reuses original K1.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(3))
+    expect(preSalesApi.createPreSalesConversation.mock.calls[2][1]).toBe(firstKey)
+  })
+
+  it('P2-R4-01: does NOT fire human-only POST when reconciliation GET fails (503) or /new entry is unavailable', async () => {
+    const aiDisabledConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const err503 = Object.assign(new Error('Service Unavailable'), {
+      response: { status: 503, data: { error: { message: '服务暂不可用' } } },
+    })
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledConv) // cs.sync disables AI
+      .mockRejectedValueOnce(err503) // reconciliation GET fails 503
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce(new Error('network timeout'))
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '核对失败不重发' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('核对失败不重发')
+    unmount()
+
+    // Case 2: /new reconciliation returns available: false -> MUST NOT call createPreSalesConversation again.
+    preSalesApi.createPreSalesConversation.mockRejectedValueOnce(new Error('network timeout'))
+    preSalesApi.getPreSalesEntry.mockResolvedValueOnce({
+      available: false,
+      reason: 'product_unavailable',
+    })
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          targetProductId={202}
+          candidateProduct={{ id: 202, name: '商品 B', imageUrl: null, price: 99, merchantId: 10 }}
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          canStart
+        />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '商品下架不重发' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1))
+
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          targetProductId={202}
+          candidateProduct={{ id: 202, name: '商品 B', imageUrl: null, price: 99, merchantId: 10 }}
+          initialAiEnabled={false}
+          initialAiDisclosureVersion={null}
+          canStart
+        />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(1))
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('商品下架不重发')
+  })
+
+  it('P1-R5-02 (closed): late open+aiDisabled reconciliation GET after concurrent cs.buyer close MUST NOT trigger human POST', async () => {
+    const aiDisabledConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const closedConv: PreSalesBuyerDetail = {
+      ...aiDisabledConv,
+      status: 'closed',
+      storedStatus: 'closed',
+      closeReason: 'merchant_closed',
+      closedAt: '2026-12-21T08:02:00Z',
+    }
+
+    let resolveStaleReconcile!: (d: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledConv) // cs.sync 1 disables AI
+      .mockImplementationOnce(() => new Promise<PreSalesBuyerDetail>((res) => { resolveStaleReconcile = res })) // slow reconcile GET
+      .mockResolvedValueOnce(closedConv) // cs.sync 2 closes conversation while reconcile GET is in flight
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce(new Error('network timeout'))
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '并发关闭阻断' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+
+    // AI disables -> banner unmounts.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    // Start retry -> enters slow reconcile GET.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
+
+    // Concurrent cs.buyer closes the conversation before reconcile GET returns.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByTestId('presales-closed-footer')).toBeInTheDocument()
+
+    // Release stale open+aiDisabled reconcile GET -> MUST NOT fire 2nd POST or revert closed footer!
+    await act(async () => {
+      resolveStaleReconcile(aiDisabledConv)
+    })
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('presales-closed-footer')).toBeInTheDocument()
+  })
+
+  it('P1-R5-02 (AI re-enabled): late aiDisabled reconciliation GET after concurrent cs.buyer re-enables AI MUST NOT trigger human POST and keeps K1', async () => {
+    const aiDisabledConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const aiReEnabledSameTimestampConv: PreSalesBuyerDetail = {
+      ...aiDisabledConv,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      // Deliberately keep identical lastActivityAt & buyerMessageEpoch to verify commit-seq guard.
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+
+    let resolveStaleReconcile!: (d: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledConv) // cs.sync 1 disables AI
+      .mockImplementationOnce(() => new Promise<PreSalesBuyerDetail>((res) => { resolveStaleReconcile = res })) // slow reconcile GET
+      .mockResolvedValueOnce(aiReEnabledSameTimestampConv) // cs.sync 2 re-enables AI while reconcile GET is in flight
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce({
+        ...aiReEnabledSameTimestampConv,
+        buyerMessageEpoch: 2,
+        lastActivityAt: '2026-12-21T08:03:00Z',
+      })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '并发恢复AI阻断' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+    const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+
+    // AI disables -> banner unmounts.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    // Start retry -> enters slow reconcile GET.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
+
+    // Concurrent cs.buyer re-enables AI before reconcile GET returns.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByTestId('cs-ai-disclosure-banner')).toBeInTheDocument()
+
+    // Release stale aiDisabled reconcile GET -> MUST NOT fire human POST, MUST keep banner mounted & K1 preserved!
+    await act(async () => {
+      resolveStaleReconcile(aiDisabledConv)
+    })
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('cs-ai-disclosure-banner')).toBeInTheDocument()
+
+    // User retries now that AI disclosure banner is visible again -> replays EXACT SAME K1 with '1.2'!
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).toEqual({
+      body: '并发恢复AI阻断',
+      aiDisclosureVersion: '1.2',
+    })
+  })
+
+  it('P1-R6-02: buffered cs.buyer invalidation survives a failed background refresh on existing conversation', async () => {
+    let rejectBg!: (reason: Error) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectBg = reject }))
+      .mockResolvedValueOnce({ ...baseConv, status: 'closed', storedStatus: 'closed', closeReason: 'merchant_closed' })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('cs-ai-disclosure-banner')
+
+    // Trigger 1st background GET, then buffer a 2nd cs.buyer while 1st is in flight.
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2)
+
+    // 1st background GET fails non-fatally -> MUST consume buffered 2nd event and run 3rd GET.
+    await act(async () => { rejectBg(new Error('503')) })
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
+    expect(await screen.findByTestId('presales-closed-footer')).toBeInTheDocument()
+  })
+
+  it('P1-R6-02: burst cs.buyer invalidations during initial load coalesce into a single incremental pull', async () => {
+    let resolveInit!: (detail: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInit = resolve }))
+      .mockResolvedValue({ ...baseConv, messages: [] })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    for (let i = 0; i < 10; i++) {
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    }
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(1)
+
+    await act(async () => { resolveInit(baseConv) })
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.getBuyerPreSales.mock.calls[1]).toEqual([baseConv.conversationNo, { afterMessageId: 2 }])
+  })
+
+  it('P1-R6-03: newer reconciliation carrying both delivered message and terminal close merges both into UI', async () => {
+    const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+    let resolveEarlierBg!: (detail: PreSalesBuyerDetail) => void
+    let resolveLaterReconcile!: (detail: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(disabled)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveEarlierBg = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveLaterReconcile = resolve }))
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValue(new Error('timeout'))
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'delivered' } })
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+    // Earlier background GET starts first, then reconciliation GET starts second.
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+    // Earlier GET commits stale snapshot first; later reconciliation brings newer epoch + delivered msg + terminal close.
+    await act(async () => { resolveEarlierBg({ ...disabled, messages: [] }) })
+    await act(async () => {
+      resolveLaterReconcile({
+        ...disabled,
+        buyerMessageEpoch: 2,
+        lastActivityAt: '2026-12-21T09:00:00Z',
+        status: 'closed',
+        storedStatus: 'closed',
+        closeReason: 'merchant_closed',
+        closedAt: '2026-12-21T09:00:00Z',
+        messages: [
+          ...baseConv.messages,
+          { ...baseConv.messages[0], id: 3, body: 'delivered' },
+        ],
+      })
+    })
+
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('delivered')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-closed-footer')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-composer-input')).toBeNull()
+  })
+
+  it.each(['closed', 'ai'] as const)(
+    'P1-R6-04: reconcile and background sync resolving in the same tick NEVER fires human POST (%s)',
+    async (mode) => {
+      const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+      let resolveReconcile!: (detail: PreSalesBuyerDetail) => void
+      let resolveSync!: (detail: PreSalesBuyerDetail) => void
+      preSalesApi.getBuyerPreSales
+        .mockResolvedValueOnce(baseConv)
+        .mockResolvedValueOnce(disabled)
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveReconcile = resolve }))
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveSync = resolve }))
+      preSalesApi.sendBuyerPreSalesMessage.mockRejectedValue(new Error('timeout'))
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'same tick' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+      expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+
+      await act(async () => {
+        resolveReconcile(disabled)
+        resolveSync(
+          mode === 'ai'
+            ? baseConv
+            : { ...disabled, status: 'closed', storedStatus: 'closed', closeReason: 'merchant_closed' },
+        )
+      })
+
+      expect(screen.getByTestId(mode === 'ai' ? 'cs-ai-disclosure-banner' : 'presales-closed-footer')).toBeInTheDocument()
+      expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('P1-R6-04: slow earlier background poll arriving after newer reconciliation restored AI cannot unmount disclosure banner', async () => {
+    const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+    let resolveOldPoll!: (detail: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(disabled)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOldPoll = resolve }))
+      .mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValue(new Error('timeout'))
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'retry' } })
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+    // Old poll starts before reconciliation, then reconciliation restores AI first.
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(screen.getByTestId('cs-ai-disclosure-banner')).toBeInTheDocument()
+
+    // Late old poll resolves with aiEnabled: false and identical timestamp -> MUST NOT unmount banner!
+    await act(async () => { resolveOldPoll({ ...disabled, messages: [] }) })
+    expect(screen.getByTestId('cs-ai-disclosure-banner')).toBeInTheDocument()
+  })
+
+  it.each(['failed', 'unchanged'] as const)(
+    'P1-R7-01: slow 12s reconciliation under 10s degraded polling (%s incremental pulls) is NOT starved and reuses K1',
+    async (mode) => {
+      const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv).mockResolvedValueOnce(disabled)
+      preSalesApi.sendBuyerPreSalesMessage
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockResolvedValue(disabled)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+      expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+      vi.useFakeTimers()
+      try {
+        preSalesApi.getBuyerPreSales.mockImplementation((_no, options) =>
+          options
+            ? (mode === 'failed'
+              ? Promise.reject({ response: { status: 503 } })
+              : Promise.resolve({ ...disabled, messages: [] }))
+            : new Promise((res) => setTimeout(() => res(disabled), 12_000)),
+        )
+        await act(async () => { useAppStore.setState({ notificationStreamState: 'degraded' }) })
+        await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+        await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+
+        expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2)
+        expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(
+          preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2],
+        )
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each(['closed', 'ai'] as const)(
+    'P1-R7-02 (queued invalidation): cs.buyer received during reconciliation behind earlier bg GET blocks human POST (%s)',
+    async (mode) => {
+      const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+      const closed: PreSalesBuyerDetail = {
+        ...disabled,
+        status: 'closed',
+        storedStatus: 'closed',
+        closeReason: 'merchant_closed',
+      }
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv).mockResolvedValueOnce(disabled)
+      preSalesApi.sendBuyerPreSalesMessage
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockImplementationOnce(() => new Promise(() => {}))
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+      expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+      let releaseBg!: (d: PreSalesBuyerDetail) => void
+      let releaseRec!: (d: PreSalesBuyerDetail) => void
+      preSalesApi.getBuyerPreSales
+        .mockImplementationOnce(() => new Promise((r) => { releaseBg = r }))
+        .mockImplementationOnce(() => new Promise((r) => { releaseRec = r }))
+        .mockResolvedValue(mode === 'closed' ? closed : baseConv)
+
+      // 1st cs.buyer starts bg GET; send starts reconcile GET; 2nd cs.buyer queues behind bg GET.
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+      expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(4)
+
+      await act(async () => { releaseRec(disabled) })
+      await act(async () => { releaseBg({ ...disabled, messages: [] }) })
+
+      expect(screen.getByTestId(mode === 'closed' ? 'presales-closed-footer' : 'cs-ai-disclosure-banner')).toBeInTheDocument()
+      expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(['closed', 'ai'] as const)(
+    'P1-R7-02 (microtask gap): cs.buyer queued right after reconciliation resolves blocks human POST (%s)',
+    async (mode) => {
+      const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+      const closed: PreSalesBuyerDetail = {
+        ...disabled,
+        status: 'closed',
+        storedStatus: 'closed',
+        closeReason: 'merchant_closed',
+      }
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv).mockResolvedValueOnce(disabled)
+      preSalesApi.sendBuyerPreSalesMessage
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockImplementationOnce(() => new Promise(() => {}))
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+      expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+      let releaseRec!: (d: PreSalesBuyerDetail) => void
+      let releaseSync!: (d: PreSalesBuyerDetail) => void
+      preSalesApi.getBuyerPreSales
+        .mockImplementationOnce(() => new Promise((r) => { releaseRec = r }))
+        .mockImplementationOnce(() => new Promise((r) => { releaseSync = r }))
+
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      await act(async () => {
+        releaseRec(disabled)
+        queueMicrotask(() => getInvalidationScheduler().publishNow('cs.buyer'))
+      })
+      await act(async () => { releaseSync(mode === 'closed' ? closed : baseConv) })
+
+      expect(screen.getByTestId(mode === 'closed' ? 'presales-closed-footer' : 'cs-ai-disclosure-banner')).toBeInTheDocument()
+      expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each([false, true])(
+    'P1-R7-03: /new reconciliation with mismatched existingConversationNo (canStart=%s) NEVER fires second create POST',
+    async (canStart) => {
+      const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+      preSalesApi.createPreSalesConversation
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockRejectedValue({ response: { status: canStart ? 409 : 403 } })
+      preSalesApi.getPreSalesEntry.mockResolvedValueOnce({
+        available: true,
+        canStart,
+        requiresLogin: false,
+        requiresEmailVerification: !canStart,
+        merchantId: 10,
+        merchantName: baseConv.merchantName,
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: '1.2',
+        existingConversationNo: baseConv.conversationNo,
+      })
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(disabled)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+          />
+        </MemoryRouter>,
+      )
+      const banner = screen.getByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'new shop question' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+      vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+        x: 0, y: -100, top: -100, left: 0, right: 200, bottom: -50, width: 200, height: 50, toJSON: () => ({}),
+      } as DOMRect)
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+      expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledWith(baseConv.conversationNo)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('new shop question')
+    },
+  )
+
+  it.each([true, false])(
+    'P1-R8-01: after mismatched existingConversationNo (canStart=%s), scrolling disclosure banner back into view still re-probes and blocks create POST',
+    async (canStart) => {
+      preSalesApi.createPreSalesConversation
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockRejectedValue({
+          response: {
+            status: canStart ? 409 : 403,
+            data: { error: { code: canStart ? 'CONFLICT' : 'FORBIDDEN' } },
+          },
+        })
+      preSalesApi.getPreSalesEntry.mockResolvedValue({
+        available: true,
+        canStart,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        merchantId: 10,
+        merchantName: baseConv.merchantName,
+        serviceHoursText: null,
+        aiEnabled: true,
+        aiDisclosureVersion: '1.2',
+        existingConversationNo: baseConv.conversationNo,
+      })
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+          />
+        </MemoryRouter>,
+      )
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+      const banner = screen.getByTestId('cs-ai-disclosure-banner')
+      const spy = vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+        x: 0, y: -100, top: -100, left: 0, right: 200, bottom: -50, width: 200, height: 50, toJSON: () => ({}),
+      } as DOMRect)
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(1)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+
+      // Scroll banner back into view and retry same draft -> MUST still re-probe entry and block create!
+      spy.mockRestore()
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('review')
+    },
+  )
+
+  it.each(['unavailable', 'allowed', 'match'] as const)(
+    'P1-R8-01: re-probe after blocked create handles result=%s cleanly while preserving K1',
+    async (mode) => {
+      const onCreated = vi.fn()
+      preSalesApi.createPreSalesConversation
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockRejectedValue({ response: { status: 409 } })
+      const entry = {
+        available: true as const,
+        canStart: true,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        merchantId: 10,
+        merchantName: baseConv.merchantName,
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: '1.2',
+        existingConversationNo: null,
+      }
+      const matching: PreSalesBuyerDetail = {
+        ...baseConv,
+        sourceType: 'shop',
+        initialProduct: null,
+        sourceProduct: null,
+        messages: [{ ...baseConv.messages[0], body: 'review', contextProductIdSnapshot: null }],
+      }
+      preSalesApi.getPreSalesEntry
+        .mockResolvedValueOnce({ ...entry, existingConversationNo: baseConv.conversationNo })
+        .mockResolvedValue(mode === 'allowed' ? entry : { available: false, reason: 'service_unavailable' })
+      preSalesApi.getBuyerPreSales.mockResolvedValue(mode === 'match' ? matching : baseConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+            onConversationCreated={onCreated}
+          />
+        </MemoryRouter>,
+      )
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+      const banner = screen.getByTestId('cs-ai-disclosure-banner')
+      const spy = vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+        x: 0, y: -100, top: -100, left: 0, right: 200, bottom: -50, width: 200, height: 50, toJSON: () => ({}),
+      } as DOMRect)
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+      if (mode === 'match') {
+        expect(onCreated).toHaveBeenCalledWith(matching)
+        return
+      }
+
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      if (mode === 'allowed') {
+        expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+        expect(preSalesApi.createPreSalesConversation.mock.calls[1][1]).toBe(
+          preSalesApi.createPreSalesConversation.mock.calls[0][1],
+        )
+        return
+      }
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+      spy.mockRestore()
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(3)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each([
+    [true, false],
+    [true, true],
+  ] as const)(
+    'P2-R8-02: pre-queued degraded poll behind a slow 12s GET (buffered=%s, failed=%s) is dropped during reconciliation so first retry succeeds immediately',
+    async (buffered, failed) => {
+      const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv).mockResolvedValueOnce(disabled)
+      preSalesApi.sendBuyerPreSalesMessage
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockResolvedValue(disabled)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+      expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+      vi.useFakeTimers()
+      try {
+        preSalesApi.getBuyerPreSales.mockImplementation((_no, opts) =>
+          new Promise((res, rej) =>
+            setTimeout(
+              () => (opts && failed ? rej({ response: { status: 503 } }) : res(opts ? { ...disabled, messages: [] } : disabled)),
+              12_000,
+            ),
+          ),
+        )
+        await act(async () => { useAppStore.setState({ notificationStreamState: 'degraded' }) })
+        if (buffered) {
+          await act(async () => { await vi.advanceTimersByTimeAsync(21_000) })
+        }
+        await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+        await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+
+        expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2)
+        expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(
+          preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2],
+        )
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
+
+  it.each(['unavailable', 'existing_mismatch'] as const)(
+    'P1-R9-01: 409 IDEMPOTENCY_KEY_REUSED reconcile outcome (%s) persists re-probe gate after disclosure scrolls back in',
+    async (mode) => {
+      const allowed = {
+        available: true as const,
+        requiresLogin: false,
+        canStart: true,
+        requiresEmailVerification: false,
+        merchantId: 10,
+        merchantName: baseConv.merchantName,
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: '1.2',
+        existingConversationNo: null,
+      }
+      const unavailable = { available: false as const, reason: 'service_unavailable' as const }
+      const mismatch = { ...allowed, existingConversationNo: baseConv.conversationNo }
+
+      preSalesApi.createPreSalesConversation
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockRejectedValueOnce({ response: { status: 409, data: { error: { code: 'IDEMPOTENCY_KEY_REUSED' } } } })
+        .mockRejectedValue(new Error('timeout'))
+      preSalesApi.getPreSalesEntry
+        .mockResolvedValueOnce(allowed)
+        .mockResolvedValue(mode === 'unavailable' ? unavailable : mismatch)
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+          />
+        </MemoryRouter>,
+      )
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      let visible = true
+      vi.spyOn(screen.getByTestId('cs-ai-disclosure-banner'), 'getBoundingClientRect').mockImplementation(
+        () => ({ x: 20, y: visible ? 20 : -100, top: visible ? 20 : -100, left: 20, right: 240, bottom: visible ? 60 : -60, width: 220, height: 40, toJSON: () => ({}) } as DOMRect),
+      )
+
+      // 1. Timeout on ('1.2', K1).
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.createPreSalesConversation.mock.calls[0][0].aiDisclosureVersion).toBe('1.2')
+
+      // 2. Banner offscreen -> reconciles allowed (AI disabled) -> retries human-only with K1 -> 409 IDEMPOTENCY_KEY_REUSED
+      //    -> automatic 409 reconcile observes unavailable / existing_mismatch -> MUST persist gate!
+      visible = false
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.createPreSalesConversation.mock.calls[1][0].aiDisclosureVersion).toBeUndefined()
+      expect(preSalesApi.createPreSalesConversation.mock.calls[1][1]).toBe(
+        preSalesApi.createPreSalesConversation.mock.calls[0][1],
+      )
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+
+      // 3. Banner scrolls back into view -> MUST re-probe entry and NOT fire a 3rd create POST!
+      visible = true
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(3)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+      expect(new Set(preSalesApi.createPreSalesConversation.mock.calls.map((c) => c[1])).size).toBe(1)
+    },
+  )
+
+  it.each([true, false])(
+    'P1-R9-02: entry returning existingConversationNo (canStart=%s) with 503 on detail fetch persists re-probe gate after banner scrolls back',
+    async (canStart) => {
+      preSalesApi.createPreSalesConversation
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockRejectedValue({ response: { status: canStart ? 409 : 403 } })
+      preSalesApi.getPreSalesEntry.mockResolvedValue({
+        available: true,
+        canStart,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        merchantId: 10,
+        merchantName: baseConv.merchantName,
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: '1.2',
+        existingConversationNo: baseConv.conversationNo,
+      })
+      preSalesApi.getBuyerPreSales
+        .mockRejectedValueOnce({ response: { status: 503 } })
+        .mockResolvedValue(baseConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+          />
+        </MemoryRouter>,
+      )
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      let visible = true
+      vi.spyOn(screen.getByTestId('cs-ai-disclosure-banner'), 'getBoundingClientRect').mockImplementation(
+        () => ({ x: 20, y: visible ? 20 : -100, top: visible ? 20 : -100, left: 20, right: 240, bottom: visible ? 60 : -60, width: 220, height: 40, toJSON: () => ({}) } as DOMRect),
+      )
+
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      visible = false
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(1)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+
+      visible = true
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('review')
+    },
+  )
+
+  it('P1-R10-01 (/new): direct 503 on entry reconciliation persists re-probe gate after disclosure banner scrolls back into view and preserves K1 on recovery', async () => {
+    preSalesApi.createPreSalesConversation
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce(baseConv)
+    preSalesApi.getPreSalesEntry
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockResolvedValueOnce({
+        available: true,
+        canStart: true,
+        merchantId: 10,
+        merchantName: '极光小店',
+        existingConversationNo: null,
+        aiEnabled: true,
+        aiDisclosureVersion: '1.2',
+        serviceHoursText: null,
+        requiresEmailVerification: false,
+      })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          canStart
+        />
+      </MemoryRouter>,
+    )
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+    let visible = true
+    vi.spyOn(screen.getByTestId('cs-ai-disclosure-banner'), 'getBoundingClientRect').mockImplementation(
+      () => ({ x: 20, y: visible ? 20 : -100, top: visible ? 20 : -100, left: 20, right: 240, bottom: visible ? 60 : -60, width: 220, height: 40, toJSON: () => ({}) } as DOMRect),
+    )
+
+    // 1. Timeout on ('1.2', K1).
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+
+    // 2. Banner offscreen -> entry reconciliation GET fails 503 -> MUST persist re-probe gate.
+    visible = false
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(1)
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+
+    // 3. Banner scrolls back into view -> MUST re-probe entry (NOT bypass with direct POST).
+    visible = true
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('review')
+
+    // 4. Once entry GET recovers, replays create POST with the EXACT SAME K1 and disclosure '1.2'.
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(3)
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.createPreSalesConversation.mock.calls[1][1]).toBe(
+      preSalesApi.createPreSalesConversation.mock.calls[0][1],
+    )
+    expect(preSalesApi.createPreSalesConversation.mock.calls[1][0]).toMatchObject({ aiDisclosureVersion: '1.2' })
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('P1-R10-01 (existing): direct 503 on detail reconciliation persists re-probe gate after disclosure banner scrolls back into view and preserves K1 on recovery', async () => {
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockRejectedValueOnce({ response: { status: 503 } })
+      .mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('timeout'))
+      .mockResolvedValueOnce({
+        ...baseConv,
+        messages: [
+          ...baseConv.messages,
+          { id: 99, author: 'buyer', senderType: 'buyer', kind: 'text', body: 'review', contextProduct: null, aiDisclosureVersion: '1.2', createdAt: new Date().toISOString() },
+        ],
+      })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+    let visible = true
+    vi.spyOn(screen.getByTestId('cs-ai-disclosure-banner'), 'getBoundingClientRect').mockImplementation(
+      () => ({ x: 20, y: visible ? 20 : -100, top: visible ? 20 : -100, left: 20, right: 240, bottom: visible ? 60 : -60, width: 220, height: 40, toJSON: () => ({}) } as DOMRect),
+    )
+
+    // 1. Timeout on ('1.2', K1).
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+
+    // 2. Banner offscreen -> detail reconciliation GET fails 503 -> MUST persist re-probe gate.
+    visible = false
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+
+    // 3. Banner scrolls back into view -> MUST re-probe detail (NOT bypass with direct POST).
+    visible = true
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3)
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('review')
+
+    // 4. Once detail GET recovers, replays message POST with the EXACT SAME K1 and disclosure '1.2'.
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(4)
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(
+      preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2],
+    )
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).toMatchObject({ aiDisclosureVersion: '1.2' })
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('')
+  })
+
+  it('P2-R10-02: quick-prompt chips are disabled and ignore clicks while a create request is in flight, then re-enable after settlement', async () => {
+    let rejectCreate!: (err: Error) => void
+    preSalesApi.createPreSalesConversation.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((_res, rej) => { rejectCreate = rej }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          canStart
+        />
+      </MemoryRouter>,
+    )
+
+    const input = screen.getByTestId('presales-composer-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'review' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+    const chips = screen.getAllByTestId('presales-quick-prompt-chip')
+    for (const chip of chips) {
+      expect(chip).toBeDisabled()
+    }
+    fireEvent.click(chips[0])
+    expect(input.value).toBe('review')
+
+    await act(async () => { rejectCreate(new Error('timeout')) })
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+    expect(input.value).toBe('review')
+    for (const chip of screen.getAllByTestId('presales-quick-prompt-chip')) {
+      expect(chip).not.toBeDisabled()
+    }
   })
 })
