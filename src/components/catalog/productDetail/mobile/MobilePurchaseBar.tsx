@@ -1,7 +1,8 @@
 import type { OpenSupport } from '../ProductSupportButton'
-import type { ReactNode, Ref } from 'react'
+import { useEffect, useState, type ReactNode, type Ref } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronRight, Headphones } from 'lucide-react'
+import { ChevronRight, Headphones, MessageCircle } from 'lucide-react'
+import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSalesEntry'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
 import FavoriteHeartButton from '../../FavoriteHeartButton'
 import { shortfallText } from '../productDetailContent'
@@ -28,6 +29,8 @@ interface MobilePurchaseBarProps {
 
   onViewRecentOrder?: () => void
   onOpenSupport: OpenSupport
+  supportModalOpen?: boolean
+  preSalesEntry?: SharedPreSalesEntryController
   onChangeOffer: () => void
   /** Attached to the real "更换" button so focus can return after the sheet closes. */
   changeOfferRef: Ref<HTMLButtonElement>
@@ -53,11 +56,27 @@ export default function MobilePurchaseBar({
   onBuy,
   onViewRecentOrder,
   onOpenSupport,
+  supportModalOpen = false,
+  preSalesEntry,
   onChangeOffer,
   changeOfferRef,
 }: MobilePurchaseBarProps) {
   const actionLabel = onViewRecentOrder ? '查看本次订单' : redeemLabel
   const showTopUp = !onViewRecentOrder && pointSummary != null && shortfall > 0
+  const targetPreSales = Boolean(preSalesEntry?.available)
+  const [slotFocused, setSlotFocused] = useState(false)
+  const [slotPressed, setSlotPressed] = useState(false)
+  const [committedPreSales, setCommittedPreSales] = useState(targetPreSales)
+
+  // Defer Slot-1 swap while user is actively focusing/pressing Slot-1 or while
+  // the support guidance dialog is open, preventing a click-target shift mid-interaction.
+  useEffect(() => {
+    if (slotFocused || slotPressed || supportModalOpen) return
+    setCommittedPreSales(targetPreSales)
+  }, [targetPreSales, slotFocused, slotPressed, supportModalOpen])
+
+  const showPreSalesSlot = committedPreSales && targetPreSales && Boolean(preSalesEntry)
+
   return createPortal(
     <div className="pm-bottom-bar pm-bottom-bar-flow" data-testid="mobile-buy-bar" data-has-estimate={pointSummary ? true : undefined}>
       {pointSummary && (
@@ -66,16 +85,42 @@ export default function MobilePurchaseBar({
         </div>
       )}
       <div className="pm-bottom-actions">
-        <button
-          type="button"
-          onClick={onOpenSupport}
-          aria-label="客服与售后指引"
-          data-pdp-support=""
-          className="pm-bottom-icon-btn"
-        >
-          <Headphones size={18} />
-          <span>售后<span className="max-[360px]:hidden">指引</span></span>
-        </button>
+        {showPreSalesSlot && preSalesEntry ? (
+          <button
+            type="button"
+            onClick={preSalesEntry.openPreSales}
+            onFocus={() => setSlotFocused(true)}
+            onBlur={() => setSlotFocused(false)}
+            onPointerDown={() => setSlotPressed(true)}
+            onPointerUp={() => setSlotPressed(false)}
+            onPointerCancel={() => setSlotPressed(false)}
+            aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
+            data-testid="presales-entry-button"
+            className="pm-bottom-icon-btn pm-bottom-slot-fixed pm-bottom-cs-btn"
+          >
+            <span className="pm-bottom-cs-icon-wrap" aria-hidden="true">
+              <MessageCircle size={18} />
+              {preSalesEntry.aiEnabled && <span className="pm-bottom-cs-ai-badge">AI</span>}
+            </span>
+            <span>客服</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenSupport}
+            onFocus={() => setSlotFocused(true)}
+            onBlur={() => setSlotFocused(false)}
+            onPointerDown={() => setSlotPressed(true)}
+            onPointerUp={() => setSlotPressed(false)}
+            onPointerCancel={() => setSlotPressed(false)}
+            aria-label="客服与售后指引"
+            data-pdp-support=""
+            className="pm-bottom-icon-btn pm-bottom-slot-fixed"
+          >
+            <Headphones size={18} />
+            <span>售后<span className="max-[360px]:hidden">指引</span></span>
+          </button>
+        )}
         <FavoriteHeartButton
           type="button"
           favorite={favorite}

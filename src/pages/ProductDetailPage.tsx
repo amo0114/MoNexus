@@ -5,7 +5,7 @@ import { checkoutIntentExpired } from './productDetail/checkoutIntent'
 import { useCallback, useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import { Link, useParams, useNavigate, useSearchParams } from 'react-router-dom'
-import { Heart, ShieldCheck, Info, Zap, SearchX } from 'lucide-react'
+import { Heart, ShieldCheck, Info, Zap, SearchX, MessageCircle } from 'lucide-react'
 import PointCoin from '../components/ui/PointCoin'
 import ErrorState from '../components/ui/ErrorState'
 import StatusPage from '../components/ui/StatusPage'
@@ -21,6 +21,7 @@ import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useRecordBrowsingHistory } from '../hooks/useBrowsingHistory'
 import { usePageView } from '../hooks/usePageView'
 import { useProductFavorite } from '../hooks/useProductFavorite'
+import { usePreSalesEntry } from '../hooks/usePreSalesEntry'
 import { useProductRecommendations } from '../hooks/useProductRecommendations'
 import ProductSupportButton, { type OpenSupport } from '../components/catalog/productDetail/ProductSupportButton'
 import { publicSeller } from '../components/catalog/productDetail/publicSeller'
@@ -156,6 +157,33 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   const { favorite, toggle: toggleFavorite } = useProductFavorite(product?.id ?? 0, true)
   const desktopShareRef = useRef<HTMLButtonElement>(null)
   const mobileShareRef = useRef<HTMLButtonElement>(null)
+
+  const preSalesPrice = useMemo(() => {
+    if (!product) return 0
+    const list = product.offers ?? []
+    const chosen = list.length > 1
+      ? (list.find((o) => o.id === selectedOfferId) ?? list[0])
+      : list[0]
+    return chosen?.price ?? product.price
+  }, [product, selectedOfferId])
+
+  const preSalesProduct = useMemo(
+    () => (product?.merchant?.id != null
+      ? {
+          id: product.id,
+          name: product.name,
+          imageUrl: product.imageUrl ?? null,
+          price: preSalesPrice,
+        }
+      : null),
+    [product?.id, product?.name, product?.imageUrl, product?.merchant?.id, preSalesPrice],
+  )
+
+  const preSalesEntry = usePreSalesEntry({
+    merchantId: product?.merchant?.id ?? undefined,
+    product: preSalesProduct,
+    enabled: Boolean(product?.merchant?.id != null),
+  })
 
   const [reviews, setReviews] = useState<ReviewItem[]>([])
   const [reviewTotal, setReviewTotal] = useState(0)
@@ -665,11 +693,14 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
           stockLabel={stockLabel}
           stockTitle={stockTitle}
           shortfall={shortfall}
+          preSalesEntry={preSalesEntry}
         />
       ) : isMobileViewport ? (
         <ProductDetailMobile
           key={product.id}
           onOpenSupport={openSupport}
+          supportModalOpen={supportOpen}
+          preSalesEntry={preSalesEntry}
           onViewRecentOrder={activeOrderSuccess && !pendingIntent ? checkout.viewRecentOrder : undefined}
           product={product}
           gallery={gallery}
@@ -731,6 +762,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
           onToggleFavorite={toggleFavorite}
           onOpenShare={() => setShareOpen(true)}
           onOpenSupport={openSupport}
+          preSalesEntry={preSalesEntry}
         />
       )}
 
@@ -766,6 +798,23 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
                 </div>
               </div>
 
+              {preSalesEntry.available && (
+                <button
+                  type="button"
+                  onClick={preSalesEntry.openPreSales}
+                  data-testid="presales-entry-button"
+                  aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
+                  className="btn-secondary min-h-[44px] px-3 py-2 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                >
+                  <MessageCircle className="w-4 h-4 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
+                  <span>客服</span>
+                  {preSalesEntry.aiEnabled && (
+                    <span className="rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[var(--color-primary)]" aria-hidden="true">
+                      AI
+                    </span>
+                  )}
+                </button>
+              )}
               <ProductSupportButton onClick={openSupport} compact />
               <button
                 type="button"
@@ -848,6 +897,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
         seller={publicSeller(product)}
         offer={activeOffer}
         product={product.merchant?.id != null ? { id: product.id, name: product.name, imageUrl: product.imageUrl ?? null, price: displayPrice } : null}
+        preSalesEntry={preSalesEntry}
         isLoggedIn={isLoggedIn}
         triggerRef={supportTrigger}
         pageRef={pageRef}

@@ -457,3 +457,72 @@ test('767px uses the island, 768px keeps desktop Toast, favorite and checkout', 
   await page.keyboard.press('Escape')
   await expect(checkout).toHaveCount(0)
 })
+
+test('mobile pre-sales PDP upgrades Slot-1, keeps middle after-sales focus restore, and preserves EmailVerificationBanner on immersive /pre-sales/new', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const unverified = { ...user, emailVerified: null }
+  const merchantProduct = {
+    ...product,
+    merchant: { id: 88, name: '墨缘精选商家', status: 'active' },
+  }
+  await page.addInitScript(({ account, accessToken }) => {
+    localStorage.setItem('monexus-auth', JSON.stringify({ state: { user: account, accessToken, isLoggedIn: true }, version: 0 }))
+  }, { account: unverified, accessToken: createMockAccessToken(unverified) })
+
+  await page.route('**/api/**', (route) => {
+    const p = new URL(route.request().url()).pathname
+    if (!p.startsWith('/api/')) return route.fallback()
+    if (p === '/api/auth/me') return route.fulfill({ json: unverified })
+    if (p === '/api/notifications') return route.fulfill({ json: { notifications: [], nextCursor: null, hasMore: false } })
+    if (p.endsWith('/unread-count') || p.endsWith('/attention-count')) return route.fulfill({ json: { count: 0 } })
+    if (p === '/api/config/registry') return route.fulfill({ json: { productTypes: [], productCategories: [], capabilities: {} } })
+    if (p === '/api/announcements' || p === '/api/points/history' || p === '/api/orders') return route.fulfill({ json: [] })
+    if (p === '/api/points/checkin/status') return route.fulfill({ json: { hasCheckedIn: true } })
+    if (p === '/api/products/42') return route.fulfill({ json: merchantProduct })
+    if (p === '/api/products/42/reviews') return route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 20 } })
+    if (p === '/api/pre-sales/entry') {
+      return route.fulfill({
+        json: {
+          available: true,
+          merchantId: 88,
+          merchantName: '墨缘精选商家',
+          serviceHoursText: '每日 09:00-23:00',
+          aiEnabled: true,
+          aiDisclosureVersion: '1.2',
+          requiresLogin: false,
+          requiresEmailVerification: true,
+          canStart: false,
+          existingConversationNo: null,
+        },
+      })
+    }
+    return route.fulfill({ status: 404, json: { error: { message: 'isolated UI fixture' } } })
+  })
+
+  await page.goto('/product/42')
+  const buyBar = page.getByTestId('mobile-buy-bar')
+  const csBtn = buyBar.getByTestId('presales-entry-button')
+  await expect(csBtn).toBeVisible()
+  await expect(csBtn).toHaveAccessibleName('客服，售前咨询')
+  await expect(csBtn).not.toHaveAttribute('data-pdp-support', '')
+
+  // Middle after-sales support guidance stays reachable and restores focus on close.
+  const midSupport = page.locator('[data-pdp-support]').first()
+  await expect(midSupport).toBeVisible()
+  await midSupport.click()
+  const modal = page.getByTestId('merchant-support-modal')
+  await expect(modal).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(modal).toHaveCount(0)
+  await expect(midSupport).toBeFocused()
+
+  // Clicking bottom-bar 客服 opens immersive /pre-sales/new without site Navbar, while keeping EmailVerificationBanner visible!
+  await csBtn.click()
+  await expect(page).toHaveURL(/\/pre-sales\/new\?/)
+  await expect(page.getByTestId('presales-mobile-appbar')).toBeVisible()
+  await expect(page.getByTestId('app-navbar')).toHaveCount(0)
+  await expect(page.getByTestId('bottom-tab-bar')).toHaveCount(0)
+  await expect(page.getByText('邮箱尚未验证')).toBeVisible()
+  await expect(page.getByRole('button', { name: '发送验证邮件' })).toBeVisible()
+  await expect(page.getByTestId('presales-email-gate')).toBeVisible()
+})

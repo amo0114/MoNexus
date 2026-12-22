@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { ArrowLeft } from 'lucide-react'
 import type { CheckoutPointSplit } from '../../lib/pointBuckets'
 import type ProductDetailDesktop from './ProductDetailDesktop'
+import type { SharedPreSalesEntryController } from '../../hooks/usePreSalesEntry'
 import { useAppStore } from '../../stores/appStore'
 import ProductSellerByline from './productDetail/ProductSellerByline'
 import { ratingText } from './productDetail/publicSeller'
@@ -20,6 +21,8 @@ import './ProductDetailMobile.css'
 type Props = ComponentProps<typeof ProductDetailDesktop> & {
   pointSplit?: Pick<CheckoutPointSplit, 'generalPointsUsed' | 'checkinPointsUsed'>
   onViewRecentOrder?: () => void
+  supportModalOpen?: boolean
+  preSalesEntry?: SharedPreSalesEntryController
 }
 const sections = [
   ['details', '商品详情'],
@@ -48,6 +51,8 @@ export default function ProductDetailMobile({
   shortfall = 0,
   pointSplit,
   onViewRecentOrder,
+  supportModalOpen = false,
+  preSalesEntry,
 }: Props) {
   const navigate = useNavigate()
 
@@ -326,6 +331,8 @@ export default function ProductDetailMobile({
         onBuy={onRedeem}
         onViewRecentOrder={onViewRecentOrder}
         onOpenSupport={onOpenSupport}
+        supportModalOpen={supportModalOpen}
+        preSalesEntry={preSalesEntry}
         onChangeOffer={() => {
           setSkuInstantClose(false)
           setSkuDrawerOpen(true)

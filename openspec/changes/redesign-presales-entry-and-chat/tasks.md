@@ -1,0 +1,9 @@
+# Tasks: `redesign-presales-entry-and-chat`
+
+- [x] **T1**: Add `isPreSalesRoute` in `src/utils/routeMatch.ts`; update `useLayoutIslands.ts` and `Layout.tsx` for mobile immersive `/pre-sales/*` shell (hide navbar/footer, disable island hosting so banners stay visible, restore `--navbar-current-h`, hide footer on desktop `/pre-sales/*`).
+- [x] **T2**: Add shared `src/hooks/usePreSalesEntry.ts` with session-scoped qualification probe and direct full-page navigation (`/pre-sales/:conversationNo` / `/pre-sales/new`).
+- [x] **T3**: Wire Taobao-style persistent customer service entry across `ProductDetailPage.tsx`, `ProductDetailMobile.tsx`, `MobilePurchaseBar.tsx`, `MobileMerchantSection.tsx`, `ProductDetailTablet.tsx`, `ProductDetailDesktop.tsx`, `DesktopPurchasePanel.tsx`, `MerchantSupportModal.tsx`, and product detail CSS (`mobile-bottom.css`, `desktop-purchase.css`, `desktop-bp-mid.css`) with interaction-safe Slot-1 swap guard.
+- [x] **T4**: Retire `PreSalesChatDrawer.tsx` (delete file & verify zero remaining imports); ensure `PreSalesEntryTrigger.tsx` navigates directly to full-page Option B across all viewports.
+- [x] **T5**: Implement Owner-approved Option B full-page desktop (`732 + 20 + 288 = 1040px`, no outer scroll) + Tablet (`768–1023px`) + Mobile (`390×844`) immersive layout across `AiDisclosureBanner.tsx`, `PreSalesContextRail.tsx`, `PreSalesChatPanel.tsx`, and `PreSalesPage.tsx`.
+- [x] **T6**: Update and add unit/component tests + Playwright E2E coverage (`PreSalesAndBuyerSync.test.tsx`, `PreSalesPage.test.tsx`, `MobilePurchaseBar.test.tsx`, `useLayoutIslands.test.ts`, `routeMatch.test.ts`, `e2e/paid-customer-service.spec.ts`, `e2e/mobile-island-quality.spec.ts`).
+- [ ] **T7**: Independent Astra code review until `APPROVE`, push branch & open PR with `run-e2e`, confirm CI green & report to Owner for merge approval.

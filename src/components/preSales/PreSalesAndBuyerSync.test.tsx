@@ -511,4 +511,171 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     expect(screen.queryByText('BUYER-A-SECRET-LEAK')).toBeNull()
     expect(screen.getByText('BUYER-B-ONLY-MSG')).toBeInTheDocument()
   })
+
+  it('quick-prompt chips on /pre-sales/new fill & focus composer without auto-sending, replacing untouched prompts and appending to custom drafts', () => {
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          initialServiceHoursText="每日 09:00-21:00"
+        />
+      </MemoryRouter>,
+    )
+
+    const chips = screen.getAllByTestId('presales-quick-prompt-chip')
+    expect(chips.map((c) => c.textContent)).toEqual([
+      '购买后如何交付？',
+      '支持哪些设备？',
+      '有效期从何时算起？',
+      '使用前需要准备什么？',
+    ])
+
+    const input = screen.getByTestId('presales-composer-input') as HTMLTextAreaElement
+    fireEvent.click(chips[0])
+    expect(input.value).toBe('购买后如何交付？')
+    expect(preSalesApi.createPreSalesConversation).not.toHaveBeenCalled()
+
+    // Clicking another chip replaces an unmodified prompt cleanly.
+    fireEvent.click(chips[1])
+    expect(input.value).toBe('支持哪些设备？')
+
+    // Once buyer edits text manually, clicking a chip appends on a new line without auto-sending.
+    fireEvent.change(input, { target: { value: '我的自定义问题' } })
+    fireEvent.click(chips[2])
+    expect(input.value).toBe('我的自定义问题\n有效期从何时算起？')
+    expect(preSalesApi.createPreSalesConversation).not.toHaveBeenCalled()
+  })
+
+  it('R3: omits aiDisclosureVersion when the disclosure banner DOM node is hidden', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockResolvedValue(baseConv)
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    const banner = await screen.findByTestId('cs-ai-disclosure-banner')
+    banner.style.display = 'none'
+
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '兜底人工发送' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledWith(
+      baseConv.conversationNo,
+      { body: '兜底人工发送' },
+      expect.any(String),
+    ))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).not.toHaveProperty('aiDisclosureVersion')
+  })
+
+  it('renders grace notice, differentiated closed reasons, email verification gate, and ineligible gate accurately', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue({
+      ...baseConv,
+      status: 'grace',
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      graceCloseAt: '2026-12-28T10:00:00Z',
+    })
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-grace-notice')).toHaveTextContent('服务已进入收尾期，仅支持人工继续沟通')
+    expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+    expect(screen.queryByTestId('presales-handoff-button')).toBeNull()
+
+    preSalesApi.getBuyerPreSales.mockResolvedValue({
+      ...baseConv,
+      status: 'closed',
+      closeReason: 'buyer_closed',
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+    })
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo="MNPS-CLOSED-1" />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('presales-closed-footer')).toHaveTextContent('你已结束本次咨询，仅可查看记录。')
+    expect(screen.queryByTestId('presales-composer-input')).toBeNull()
+
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          requiresEmailVerification
+          canStart={false}
+        />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('presales-email-gate')).toHaveTextContent('发起售前咨询前请先验证邮箱')
+    expect(screen.queryByTestId('presales-quick-prompts')).toBeNull()
+    expect(screen.queryByTestId('presales-composer-input')).toBeNull()
+
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          requiresEmailVerification={false}
+          canStart={false}
+        />
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('presales-ineligible-footer')).toHaveTextContent('当前账号身份不可向该店铺发起买家售前咨询')
+  })
+
+  it('mobile immersive AppBar houses close action inside the overflow menu, restores focus on Escape, and opens confirmation', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+    preSalesApi.closeBuyerPreSales.mockResolvedValue({
+      ...baseConv,
+      status: 'closed',
+      closeReason: 'buyer_closed',
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+    })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={baseConv.conversationNo}
+          mobileImmersive
+          returnTo="/product/100"
+          returnLabel="返回商品详情"
+        />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-mobile-appbar')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/product/100')
+    expect(screen.queryByTestId('presales-close-button')).toBeNull()
+
+    const trigger = screen.getByTestId('presales-more-menu-trigger')
+    fireEvent.click(trigger)
+    expect(screen.getByTestId('presales-more-menu')).toBeInTheDocument()
+
+    // Escape closes menu and returns focus to trigger button.
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByTestId('presales-more-menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+
+    // Reopen and trigger close -> ConfirmDialog -> close API call.
+    fireEvent.click(trigger)
+    fireEvent.click(screen.getByTestId('presales-close-button'))
+    const confirmBtn = await screen.findByRole('button', { name: '结束咨询' })
+    fireEvent.click(confirmBtn)
+    await waitFor(() => expect(preSalesApi.closeBuyerPreSales).toHaveBeenCalledWith(baseConv.conversationNo))
+  })
 })

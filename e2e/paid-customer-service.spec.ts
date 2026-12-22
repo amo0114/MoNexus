@@ -241,7 +241,7 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await merchantPage.getByTestId('merchant-cs-save-switches').click()
     await expect(merchantPage.getByTestId('merchant-cs-save-switches')).toBeEnabled()
 
-    // 3. Buyer A opens PDP -> pre-sales drawer -> sees privacy v1.2 disclosure -> sends inquiry.
+    // 3. Buyer A opens PDP -> navigates directly to Desktop Option B full page -> sees privacy v1.2 disclosure -> sends inquiry.
     const buyerContext = await browser.newContext()
     const buyerPage = await buyerContext.newPage()
     await loginAs(buyerPage, { email: saved.buyerAEmail, password: saved.buyerAPassword })
@@ -250,6 +250,10 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     const entryBtn = buyerPage.getByTestId('presales-entry-button').first()
     await expect(entryBtn).toBeVisible()
     await entryBtn.click()
+    await expect(buyerPage).toHaveURL(/\/pre-sales\/new\?/)
+    await expect(buyerPage.getByTestId('presales-page')).toBeVisible()
+    await expect(buyerPage.getByTestId('presales-right-rail')).toBeVisible()
+    await expect(buyerPage.getByTestId('presales-quick-prompts')).toBeVisible()
     await expect(buyerPage.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
     await expect(buyerPage.getByTestId('cs-service-hours')).toContainText('每日 09:00-22:00')
 
@@ -293,14 +297,16 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await expect(buyerPage.getByTestId('presales-message-list')).toContainText('店主已接管，请放心下单。', { timeout: 20_000 })
     await expect(buyerPage.getByTestId('presales-reception-badge')).toContainText('人工客服接待中')
 
-    // Mobile 390x844 full-screen pre-sales chat: floating BottomTabBar is hidden, message list keeps usable height,
-    // and composer stays unobstructed in viewport.
+    // Mobile 390x844 full-screen immersive pre-sales chat: site Navbar & floating BottomTabBar are hidden,
+    // AppBar is visible, message list keeps generous height, and composer stays unobstructed in viewport.
     await buyerPage.setViewportSize({ width: 390, height: 844 })
     await buyerPage.goto(`/pre-sales/${encodeURIComponent(createdConv.conversationNo)}`)
     await expect(buyerPage.getByTestId('presales-page')).toBeVisible()
+    await expect(buyerPage.getByTestId('presales-mobile-appbar')).toBeVisible()
+    await expect(buyerPage.getByTestId('app-navbar')).toHaveCount(0)
     await expect(buyerPage.getByTestId('bottom-tab-bar')).toHaveCount(0)
     const realListHeight = await buyerPage.getByTestId('presales-message-list').evaluate((el) => el.clientHeight)
-    expect(realListHeight).toBeGreaterThanOrEqual(180)
+    expect(realListHeight).toBeGreaterThanOrEqual(360)
     const mobileComposer = buyerPage.getByTestId('presales-composer-input')
     await expect(mobileComposer).toBeVisible()
     const composerBox = await mobileComposer.boundingBox()
@@ -614,41 +620,39 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     await expect.poll(() => sentCount, { message: `${scenario.name}: send request delivered` }).toBe(prevSent + 1)
   }
 
-  // P2-R2-01: off-screen (or partially off-screen) short 2-message thread must NOT submit /read before user scrolls it into view!
-  const shortOffscreenCases = [
-    { name: '320x568 short thread + long hours (partial list, offscreen sentinel)', width: 320, height: 568, withSwitch: false, hours: longHours, expectWholeListOffscreen: false },
-    { name: '320x568 short thread + long hours + switch card (full list offscreen)', width: 320, height: 568, withSwitch: true, hours: longHours, expectWholeListOffscreen: true },
-    { name: '667x375 landscape short thread + switch card (full list offscreen)', width: 667, height: 375, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', expectWholeListOffscreen: true },
+  // P2-R2-01: with the compact mobile immersive AppBar, message list starts cleanly on-screen,
+  // while threads whose bottom sentinel starts below the fold MUST NOT submit /read until scrolled into view!
+  const offscreenSentinelCases = [
+    { name: '320x568 thread + long hours (offscreen sentinel)', width: 320, height: 568, withSwitch: false, hours: longHours, msgCount: 5 },
+    { name: '320x568 thread + long hours + switch card (offscreen sentinel)', width: 320, height: 568, withSwitch: true, hours: longHours, msgCount: 5 },
+    { name: '667x375 landscape thread + switch card (offscreen sentinel)', width: 667, height: 375, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', msgCount: 5 },
   ] as const
 
-  for (const scenario of shortOffscreenCases) {
+  for (const scenario of offscreenSentinelCases) {
     currentHours = scenario.hours
-    currentMessages = messages.slice(0, 2)
+    currentMessages = messages.slice(0, scenario.msgCount)
     readSubmissions.length = 0
     await page.setViewportSize({ width: scenario.width, height: scenario.height })
     await page.evaluate(() => {
       document.documentElement.style.setProperty('--safe-bottom', '0px')
     })
     await page.goto(`/pre-sales/${convNo}${scenario.withSwitch ? '?productId=202' : ''}`)
-    await expect(page.getByTestId('presales-message').nth(1)).toBeAttached()
+    await expect(page.getByTestId('presales-message').nth(scenario.msgCount - 1)).toBeAttached()
     if (scenario.withSwitch) {
       await expect(page.getByTestId('presales-switch-product-card'), scenario.name).toBeVisible()
     }
-    // Verify the short thread's bottom sentinel (and whole list on stacked cases) genuinely starts below the fold.
     const { listTop, sentinelTop } = await page.evaluate(() => ({
       listTop: document.querySelector('[data-testid="presales-message-list"]')?.getBoundingClientRect().top ?? -1,
       sentinelTop: document.querySelector('[data-testid="presales-bottom-sentinel"]')?.getBoundingClientRect().top ?? -1,
     }))
-    if (scenario.expectWholeListOffscreen) {
-      expect(listTop, `${scenario.name}: message list starts offscreen`).toBeGreaterThanOrEqual(scenario.height)
-    }
+    expect(listTop, `${scenario.name}: compact immersive layout keeps message list on-screen`).toBeLessThan(scenario.height)
     expect(sentinelTop, `${scenario.name}: bottom sentinel starts below viewport`).toBeGreaterThan(scenario.height)
     await page.waitForTimeout(350)
     expect(readSubmissions, `${scenario.name}: MUST NOT submit /read while offscreen`).toEqual([])
 
-    // Once user scrolls the bottom sentinel / latest message into viewport, /read advances to message #2.
+    // Once user scrolls the bottom sentinel / latest message into viewport, /read advances to latest message.
     await page.getByTestId('presales-bottom-sentinel').scrollIntoViewIfNeeded()
-    await expect.poll(() => readSubmissions, { message: `${scenario.name}: submits /read once scrolled into view` }).toContain(2)
+    await expect.poll(() => readSubmissions, { message: `${scenario.name}: submits /read once scrolled into view` }).toContain(scenario.msgCount)
   }
 
   // P2-R3-01: zoomed mobile visualViewport with non-zero offsetTop must advance /read once panned onto the bottom sentinel.

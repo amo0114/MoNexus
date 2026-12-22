@@ -33,6 +33,7 @@ import {
   isActivePanelNavRoute,
   isAdminRoute,
   isConversationRoute,
+  isPreSalesRoute,
   isProductDetailRoute,
 } from '../utils/routeMatch'
 import OfflineBanner from './ui/OfflineBanner'
@@ -67,6 +68,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     ? panelNavScope
     : null
   const isProductDetailPage = isProductDetailRoute(location.pathname)
+  const isPreSalesPage = isPreSalesRoute(location.pathname)
   const isConversationPage = isConversationRoute(location.pathname)
   const bottomTabBarMode = getMobileBottomTabBarMode(location.pathname)
   const navRef = useRef<HTMLElement>(null)
@@ -94,6 +96,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   }, [announcementCenter.open])
   const totalBellUnread = announcements.unreadCount + notificationUnreadCount
   const isMobileViewport = useIsMobileViewport()
+  const isMobilePreSalesImmersive = isMobileViewport && isPreSalesPage
   const { isScrolled, navCompact } = useNavbarScroll(isMobileViewport)
 
   // At the top of the mobile Store the inline search provides the entry.
@@ -118,7 +121,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (modalOpen) setSearchOpen(false)
   }, [modalOpen])
-  const islands = useLayoutIslands({ isMobileViewport, searchBusy, modalOpen, pathname: location.pathname })
+  const islands = useLayoutIslands({
+    isMobileViewport,
+    searchBusy,
+    modalOpen,
+    pathname: location.pathname,
+    islandHostingDisabled: isMobilePreSalesImmersive,
+  })
   const {
     orderNotice, favoriteNotice, actionNotice, quietNotice,
     actionIslandVisible, favoriteIslandVisible, orderIslandVisible, quietIslandVisible,
@@ -159,6 +168,13 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   }, [])
 
   useLayoutEffect(() => {
+    const style = document.documentElement.style
+    if (isMobilePreSalesImmersive) {
+      style.setProperty('--navbar-current-h', '0px')
+      return () => {
+        style.removeProperty('--navbar-current-h')
+      }
+    }
     const nav = navRef.current
     if (!nav) return
 
@@ -174,19 +190,25 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
     return () => {
       observer.disconnect()
-      document.documentElement.style.removeProperty('--navbar-current-h')
+      style.removeProperty('--navbar-current-h')
     }
-  }, [syncNavbarHeight])
+  }, [syncNavbarHeight, isMobilePreSalesImmersive])
 
   // Safari releases that lack border-box ResizeObserver support still reach
   // this synchronous measurement after every chrome mode change.
   useLayoutEffect(() => {
+    if (isMobilePreSalesImmersive) {
+      document.documentElement.style.setProperty('--navbar-current-h', '0px')
+      return
+    }
     syncNavbarHeight()
-  }, [chromeMode, syncNavbarHeight])
+  }, [chromeMode, syncNavbarHeight, isMobilePreSalesImmersive])
 
   return (
     <div
-      className={`md:bg-grid-pattern relative min-h-[100dvh] w-full flex flex-col overflow-x-clip ${isProductDetailPage ? 'product-layout' : ''}`}
+      className={`md:bg-grid-pattern relative w-full flex flex-col overflow-x-clip ${
+        isPreSalesPage ? 'h-[100dvh] min-h-min' : 'min-h-[100dvh]'
+      } ${isProductDetailPage ? 'product-layout' : ''}`}
       style={{ backgroundColor: 'var(--color-background)' }}
     >
       <NotificationRealtimeBridge />
@@ -200,7 +222,9 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       {/* Navigation — 灵动岛：下滑时内层收缩为居中悬浮药丸（compact）；
           商城页可进一步 morph 为搜索卡片（islandSearch）。
           药丸/卡片均为实心 surface + 阴影（用户反馈去磨砂）；
-          全部样式经 max-md 与 isMobileViewport 双重隔离，桌面零变化。 */}
+          全部样式经 max-md 与 isMobileViewport 双重隔离，桌面零变化。
+          移动端 `/pre-sales/*` 启用全屏沉浸式聊天，省略站点顶栏并关闭灵动岛承载。 */}
+      {!isMobilePreSalesImmersive && (
       <nav
         ref={navRef}
         data-testid="app-navbar"
@@ -359,6 +383,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
         </Fragment>
         </div>
       </nav>
+      )}
 
       {/* Auth refresh uncertain recovery prompt */}
       <AuthRefreshUncertainBanner />
@@ -428,21 +453,39 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           宽度规范：页面默认占满 main（与 header/footer 同宽对齐）；阅读与表单页
           自行收窄到 max-w-3xl，认证卡片 max-w-md。页面不再各自设 max-w-6xl 等。 */}
       <main className={`flex-grow ${
-        isAdminPage ? 'max-w-[1600px] px-4 xl:px-6' : isProductDetailPage ? 'max-w-7xl px-0 md:px-6' : 'max-w-7xl px-4 sm:px-6'
+        isMobilePreSalesImmersive
+          ? 'max-w-none px-0 flex-1 min-h-min flex flex-col'
+          : isPreSalesPage
+            ? 'max-w-[1088px] px-4 sm:px-6 flex-1 min-h-min flex flex-col'
+            : isAdminPage
+              ? 'max-w-[1600px] px-4 xl:px-6'
+              : isProductDetailPage
+                ? 'max-w-7xl px-0 md:px-6'
+                : 'max-w-7xl px-4 sm:px-6'
       } mx-auto w-full ${
-        isProductDetailPage ? 'pt-0 md:pt-4' : isConversationPage ? 'pt-3 md:pt-8' : 'pt-6 sm:pt-8'
+        isMobilePreSalesImmersive
+          ? 'pt-0 pb-0'
+          : isPreSalesPage
+            ? 'pt-0 pb-4 lg:pb-6'
+            : isProductDetailPage
+              ? 'pt-0 md:pt-4'
+              : isConversationPage
+                ? 'pt-3 md:pt-8'
+                : 'pt-6 sm:pt-8'
       } ${
-        bottomTabBarMode === 'floating'
-          ? 'pb-[calc(var(--tabbar-h)+var(--safe-bottom)+3rem)] md:pb-8'
-          : isConversationPage
-            ? 'max-md:pb-[calc(1rem+var(--safe-bottom))] md:pb-8'
-            : 'max-md:pb-6 md:pb-8'
+        isPreSalesPage
+          ? ''
+          : bottomTabBarMode === 'floating'
+            ? 'pb-[calc(var(--tabbar-h)+var(--safe-bottom)+3rem)] md:pb-8'
+            : isConversationPage
+              ? 'max-md:pb-[calc(1rem+var(--safe-bottom))] md:pb-8'
+              : 'max-md:pb-6 md:pb-8'
       } relative`}>
         {children}
       </main>
 
       {bottomTabBarMode === 'inline' && <BottomTabBar inline />}
-      <LayoutFooter />
+      {!isPreSalesPage && <LayoutFooter />}
     </div>
   )
 }

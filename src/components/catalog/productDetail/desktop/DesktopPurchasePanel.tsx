@@ -1,12 +1,12 @@
 import type { Ref } from 'react'
-import { Check, ChevronDown, ChevronUp, ShieldCheck, Zap } from 'lucide-react'
+import { Check, ChevronDown, ChevronUp, MessageCircle, ShieldCheck, Zap } from 'lucide-react'
 import type { ProductDetail as Product } from '../../../../types/product'
+import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSalesEntry'
 import { offerPeriodSubtitle, offerPeriodDetailNote } from '../../../../utils/offerPeriodDisplay'
 import { formatFileSize } from '../../../../utils/formatFileSize'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
 import ProductSellerByline from '../ProductSellerByline'
 import ProductSupportButton, { type OpenSupport } from '../ProductSupportButton'
-import PreSalesEntryTrigger from '../../../preSales/PreSalesEntryTrigger'
 import { publicSeller, ratingText } from '../publicSeller'
 import FavoriteHeartButton from '../../FavoriteHeartButton'
 import { isOfferSoldOut } from '../../ProductOfferSelector'
@@ -43,6 +43,7 @@ interface DesktopPurchasePanelProps {
   shortfall: number
   stockLabel: string
   stockTitle: string
+  preSalesEntry?: SharedPreSalesEntryController
   /** Scroll/measurement anchor for the whole purchase column. */
   sectionRef: Ref<HTMLElement>
 }
@@ -75,6 +76,7 @@ export default function DesktopPurchasePanel({
   shortfall,
   stockLabel,
   stockTitle,
+  preSalesEntry,
   sectionRef,
 }: DesktopPurchasePanelProps) {
   const period = activeOffer ? offerPeriodDetailNote(activeOffer) : null
@@ -183,15 +185,7 @@ export default function DesktopPurchasePanel({
         {/* Reassurance comes after the package choice so the decision stays above the fold. */}
         <div className="mt-4 mb-2 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--color-border)] pt-2">
           <h2 className="text-sm font-semibold">交付与售后</h2>
-          <div className="flex flex-wrap items-center gap-2">
-            {product.merchant?.id != null && (
-              <PreSalesEntryTrigger
-                merchantId={product.merchant.id}
-                product={{ id: product.id, name: product.name, imageUrl: product.imageUrl ?? null, price }}
-              />
-            )}
-            <ProductSupportButton onClick={onOpenSupport} />
-          </div>
+          <ProductSupportButton onClick={onOpenSupport} />
         </div>
         <div className="pd-features" data-testid="product-assurances">
           {productAssurances(activeOffer, product.details?.afterSalesInstructions, publicSeller(product)).map(({ icon: Icon, title, note }) => (
@@ -245,7 +239,29 @@ export default function DesktopPurchasePanel({
             </span>
           )}
         </div>
-        <div className="pd-actions">
+        <div className="pd-actions" data-has-cs={preSalesEntry?.available ? 'true' : undefined}>
+          {preSalesEntry?.available && (
+            <button
+              type="button"
+              className="pd-cs-btn"
+              data-testid="presales-entry-button"
+              aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
+              onClick={preSalesEntry.openPreSales}
+            >
+              <MessageCircle size={18} aria-hidden="true" />
+              <span>客服</span>
+              {preSalesEntry.aiEnabled && (
+                <span className="pd-cs-ai-badge" aria-hidden="true">AI</span>
+              )}
+            </button>
+          )}
+          <FavoriteHeartButton
+            favorite={favorite}
+            onClick={onToggleFavorite}
+            showLabel
+            size={19}
+            className={favorite ? 'pd-favorited' : ''}
+          />
           <button
             className="pd-buy"
             data-testid="desktop-buy-cta"
@@ -255,13 +271,6 @@ export default function DesktopPurchasePanel({
             <Zap size={20} />
             {redeemLabel}
           </button>
-          <FavoriteHeartButton
-            favorite={favorite}
-            onClick={onToggleFavorite}
-            showLabel
-            size={19}
-            className={favorite ? 'pd-favorited' : ''}
-          />
         </div>
       </div>
     </section>

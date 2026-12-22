@@ -1,9 +1,9 @@
 import { forwardRef, type ReactNode, type Ref } from 'react'
-import { ArrowLeft, Check, FileText } from 'lucide-react'
+import { ArrowLeft, Check, FileText, MessageCircle } from 'lucide-react'
 import { EMPTY_PRODUCT_DETAILS } from '../../../types/catalog'
 import ProductSellerByline from './ProductSellerByline'
 import ProductSupportButton, { type OpenSupport } from './ProductSupportButton'
-import PreSalesEntryTrigger from '../../preSales/PreSalesEntryTrigger'
+import type { SharedPreSalesEntryController } from '../../../hooks/usePreSalesEntry'
 import { publicSeller, ratingText } from './publicSeller'
 import PointCoin from '../../ui/PointCoin'
 import type { ProductDetail as Product } from '../../../types/product'
@@ -58,6 +58,7 @@ interface ProductDetailTabletProps {
   onToggleFavorite: () => void
   onOpenShare: () => void
   onOpenSupport: OpenSupport
+  preSalesEntry?: SharedPreSalesEntryController
 }
 
 /**
@@ -102,6 +103,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
       onToggleFavorite,
       onOpenShare,
       onOpenSupport,
+      preSalesEntry,
     },
     inflowCardRef,
   ) {
@@ -302,41 +304,47 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                   </div>
                 )}
 
-                <button
-                  type="button"
-                  onClick={onRedeem}
-                  disabled={purchaseDisabled}
-                  data-testid="inflow-buy-cta"
-                  className={
-                    isLoggedIn && isSoldOut
-                      ? 'w-full py-3 px-4 rounded-xl text-sm font-bold opacity-60 cursor-not-allowed bg-[var(--color-border)] text-[var(--color-text-muted)]'
-                      : isLoggedIn && isInsufficient
-                        ? 'w-full btn-secondary py-3 px-4 rounded-xl text-sm font-bold'
-                        : 'w-full btn-cta py-3 px-4 rounded-xl text-sm font-bold shadow'
-                  }
-                >
-                  {redeemLabel}
-                </button>
+                <div className="flex items-center gap-2.5">
+                  {preSalesEntry?.available && (
+                    <button
+                      type="button"
+                      onClick={preSalesEntry.openPreSales}
+                      data-testid="presales-entry-button"
+                      aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
+                      className="btn-secondary min-h-[44px] px-4 py-3 rounded-xl text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 text-[var(--color-primary)] border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] hover:bg-[var(--color-primary-tint-strong)]"
+                    >
+                      <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>客服</span>
+                      {preSalesEntry.aiEnabled && (
+                        <span className="rounded-full bg-[var(--color-surface)] border border-[var(--color-primary-border-subtle)] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[var(--color-primary)]" aria-hidden="true">
+                          AI
+                        </span>
+                      )}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onRedeem}
+                    disabled={purchaseDisabled}
+                    data-testid="inflow-buy-cta"
+                    className={
+                      isLoggedIn && isSoldOut
+                        ? 'flex-1 py-3 px-4 rounded-xl text-sm font-bold opacity-60 cursor-not-allowed bg-[var(--color-border)] text-[var(--color-text-muted)]'
+                        : isLoggedIn && isInsufficient
+                          ? 'flex-1 btn-secondary py-3 px-4 rounded-xl text-sm font-bold'
+                          : 'flex-1 btn-cta py-3 px-4 rounded-xl text-sm font-bold shadow'
+                    }
+                  >
+                    {redeemLabel}
+                  </button>
+                </div>
               </div>
             </div>
 
             <section aria-label="服务保障" className="p-4 rounded-xl bg-[var(--color-surface)] border border-[var(--color-border)] space-y-3 text-xs text-[var(--color-text-muted)]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h2 className="font-bold text-[var(--color-text)]">服务保障</h2>
-                <div className="flex flex-wrap items-center gap-2">
-                  {product.merchant?.id != null && (
-                    <PreSalesEntryTrigger
-                      merchantId={product.merchant.id}
-                      product={{
-                        id: product.id,
-                        name: product.name,
-                        imageUrl: product.imageUrl ?? null,
-                        price: displayPrice,
-                      }}
-                    />
-                  )}
-                  <ProductSupportButton onClick={onOpenSupport} />
-                </div>
+                <ProductSupportButton onClick={onOpenSupport} />
               </div>
               <ul className="space-y-2" data-testid="product-assurances">
                 {assurances.map(({ icon: Icon, title, note }) => (
