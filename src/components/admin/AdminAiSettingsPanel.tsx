@@ -5,6 +5,7 @@ import {
 } from '../../api/adminAi'
 import { getApiErrorMessage } from '../../api/error'
 import { useAppStore } from '../../stores/appStore'
+import AdminAiModelRegistrySection from './AdminAiModelRegistrySection'
 
 export default function AdminAiSettingsPanel() {
   const showToast = useAppStore(s => s.showToast)
@@ -158,7 +159,8 @@ export default function AdminAiSettingsPanel() {
     || baseUrl !== settings.baseUrl || model !== settings.model
     || chatTokenParameter !== settings.chatTokenParameter || protocol !== settings.protocol || outputMode !== settings.outputMode || reasoningMode !== settings.reasoningMode
   return (
-    <form onSubmit={save} className="mb-6 space-y-4" aria-label="AI 服务配置">
+    <div className="mb-6 space-y-6">
+    <form onSubmit={save} className="space-y-4" aria-label="AI 服务配置">
       <div>
         <h4 className="font-bold text-[var(--color-text)]">AI 服务</h4>
         <p className="text-xs text-[var(--color-text-muted)] mt-1">
@@ -336,5 +338,11 @@ export default function AdminAiSettingsPanel() {
         {testResult.message}（{testResult.latencyMs} 毫秒）
       </p>}
     </form>
+    <AdminAiModelRegistrySection
+      runtimeSettings={settings}
+      runtimeDirty={dirty}
+      onRuntimeChanged={load}
+    />
+    </div>
   )
 }

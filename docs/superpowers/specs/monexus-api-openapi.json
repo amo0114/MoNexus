@@ -31824,6 +31824,111 @@
                     },
                     "model": {
                       "type": "string"
+                    },
+                    "modelResolution": {
+                      "type": "object",
+                      "required": [
+                        "status",
+                        "source",
+                        "channelKey",
+                        "protocol",
+                        "baseUrlNormalized",
+                        "modelId",
+                        "registryId",
+                        "capabilityRevision",
+                        "catalogVersion",
+                        "contextWindowTokens",
+                        "maxInputTokens",
+                        "maxOutputTokens",
+                        "sourceKind",
+                        "verifiedAt",
+                        "hasPendingRevision",
+                        "replyEligible",
+                        "previewEligible",
+                        "draftEligible",
+                        "capabilityDeficits"
+                      ],
+                      "properties": {
+                        "status": {
+                          "type": "string",
+                          "enum": [
+                            "trusted",
+                            "pending",
+                            "blocked",
+                            "unknown"
+                          ]
+                        },
+                        "source": {
+                          "type": "string",
+                          "enum": [
+                            "registry",
+                            "builtin",
+                            "pending_registration",
+                            "disabled",
+                            "unregistered"
+                          ]
+                        },
+                        "channelKey": {
+                          "type": "string"
+                        },
+                        "protocol": {
+                          "type": "string"
+                        },
+                        "baseUrlNormalized": {
+                          "type": "string"
+                        },
+                        "modelId": {
+                          "type": "string"
+                        },
+                        "registryId": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "capabilityRevision": {
+                          "type": "string"
+                        },
+                        "catalogVersion": {
+                          "type": "string"
+                        },
+                        "contextWindowTokens": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "maxInputTokens": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "maxOutputTokens": {
+                          "type": "integer",
+                          "nullable": true
+                        },
+                        "sourceKind": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "verifiedAt": {
+                          "type": "string",
+                          "nullable": true
+                        },
+                        "hasPendingRevision": {
+                          "type": "boolean"
+                        },
+                        "replyEligible": {
+                          "type": "boolean"
+                        },
+                        "previewEligible": {
+                          "type": "boolean"
+                        },
+                        "draftEligible": {
+                          "type": "boolean"
+                        },
+                        "capabilityDeficits": {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        }
+                      }
                     }
                   }
                 }
@@ -31966,6 +32071,742 @@
                 "schema": {
                   "type": "object",
                   "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/ai/model-registry": {
+      "get": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "分页查询 AI 模型渠道登记记录及当前运行时生效模型能力诊断",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "模型渠道登记列表与当前能力诊断",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "currentRuntime",
+                    "currentResolution",
+                    "activeSubscriptionCount",
+                    "items",
+                    "pagination"
+                  ],
+                  "properties": {
+                    "currentRuntime": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "currentResolution": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "activeSubscriptionCount": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "additionalProperties": true
+                      }
+                    },
+                    "pagination": {
+                      "type": "object",
+                      "required": [
+                        "page",
+                        "pageSize",
+                        "total"
+                      ],
+                      "properties": {
+                        "page": {
+                          "type": "integer"
+                        },
+                        "pageSize": {
+                          "type": "integer"
+                        },
+                        "total": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "保存 AI 模型渠道候选登记（初始状态 pending，须探针验证通过后启用）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "protocol",
+                  "baseUrl",
+                  "modelId",
+                  "contextWindowTokens",
+                  "sourceKind",
+                  "evidenceNote"
+                ],
+                "properties": {
+                  "expectedRuntimeVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "protocol": {
+                    "type": "string",
+                    "enum": [
+                      "openai_responses",
+                      "openai_chat",
+                      "anthropic_messages"
+                    ]
+                  },
+                  "baseUrl": {
+                    "type": "string"
+                  },
+                  "modelId": {
+                    "type": "string"
+                  },
+                  "contextWindowTokens": {
+                    "type": "integer",
+                    "minimum": 4096,
+                    "maximum": 2000000
+                  },
+                  "maxInputTokens": {
+                    "type": "integer",
+                    "nullable": true,
+                    "minimum": 1024,
+                    "maximum": 2000000
+                  },
+                  "maxOutputTokens": {
+                    "type": "integer",
+                    "nullable": true,
+                    "minimum": 256,
+                    "maximum": 1000000
+                  },
+                  "sourceKind": {
+                    "type": "string",
+                    "enum": [
+                      "channel_models",
+                      "builtin_ref",
+                      "manual"
+                    ]
+                  },
+                  "evidenceNote": {
+                    "type": "string",
+                    "minLength": 4,
+                    "maxLength": 500
+                  },
+                  "manualConfirmed": {
+                    "type": "boolean"
+                  },
+                  "discoveredAt": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "declaredMinContextTokens": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "truncationRule": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "conservative_tier_floor"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "已创建的候选登记",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "item"
+                  ],
+                  "properties": {
+                    "item": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/ai/model-registry/discover": {
+      "post": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "对当前已保存 AI 运行时渠道执行受限元数据自动识别与保守预填建议",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedRuntimeVersion"
+                ],
+                "properties": {
+                  "expectedRuntimeVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "受限元数据识别报告",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "runtimeVersion",
+                    "report"
+                  ],
+                  "properties": {
+                    "runtimeVersion": {
+                      "type": "integer"
+                    },
+                    "report": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "进程级硬熔断禁用外呼",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/ai/model-registry/{id}": {
+      "put": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "提交模型渠道登记待验证修订（仅改来源备注不中断生效快照）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedVersion",
+                  "contextWindowTokens",
+                  "sourceKind",
+                  "evidenceNote"
+                ],
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expectedRuntimeVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "contextWindowTokens": {
+                    "type": "integer",
+                    "minimum": 4096,
+                    "maximum": 2000000
+                  },
+                  "maxInputTokens": {
+                    "type": "integer",
+                    "nullable": true,
+                    "minimum": 1024,
+                    "maximum": 2000000
+                  },
+                  "maxOutputTokens": {
+                    "type": "integer",
+                    "nullable": true,
+                    "minimum": 256,
+                    "maximum": 1000000
+                  },
+                  "sourceKind": {
+                    "type": "string",
+                    "enum": [
+                      "channel_models",
+                      "builtin_ref",
+                      "manual"
+                    ]
+                  },
+                  "evidenceNote": {
+                    "type": "string",
+                    "minLength": 4,
+                    "maxLength": 500
+                  },
+                  "manualConfirmed": {
+                    "type": "boolean"
+                  },
+                  "discoveredAt": {
+                    "type": "string",
+                    "nullable": true
+                  },
+                  "declaredMinContextTokens": {
+                    "type": "integer",
+                    "nullable": true
+                  },
+                  "truncationRule": {
+                    "type": "string",
+                    "nullable": true,
+                    "enum": [
+                      "conservative_tier_floor"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的模型渠道登记",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "item"
+                  ],
+                  "properties": {
+                    "item": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/ai/model-registry/{id}/verify": {
+      "post": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "两段事务极小结构化生成探针（通过后原子启用快照，失败保持 pending）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedVersion",
+                  "expectedRuntimeVersion"
+                ],
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expectedRuntimeVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "探针验证结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "ok",
+                    "promoted",
+                    "probeErrorCode",
+                    "latencyMs",
+                    "item",
+                    "currentResolution"
+                  ],
+                  "properties": {
+                    "ok": {
+                      "type": "boolean"
+                    },
+                    "promoted": {
+                      "type": "boolean"
+                    },
+                    "probeErrorCode": {
+                      "type": "string",
+                      "nullable": true
+                    },
+                    "latencyMs": {
+                      "type": "integer"
+                    },
+                    "item": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "currentResolution": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "进程级硬熔断禁用外呼",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/admin/ai/model-registry/{id}/disable": {
+      "post": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "显式停用模型渠道登记（禁止回落官方内置表，按需同事务降级商业开关）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedVersion"
+                ],
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expectedRuntimeVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已停用的模型渠道登记",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "item",
+                    "currentResolution"
+                  ],
+                  "properties": {
+                    "item": {
+                      "type": "object",
+                      "additionalProperties": true
+                    },
+                    "currentResolution": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          }
+        }
+      }
+    },
+    "/api/admin/ai/model-registry/{id}/restore-builtin": {
+      "post": {
+        "tags": [
+          "Admin Config"
+        ],
+        "summary": "显式确认恢复官方直连内置规则（删除覆盖记录，不自动恢复商业开关）",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "expectedVersion",
+                  "confirmRestoreBuiltin"
+                ],
+                "properties": {
+                  "expectedVersion": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "expectedRuntimeVersion": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "confirmRestoreBuiltin": {
+                    "type": "boolean",
+                    "enum": [
+                      true
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "已恢复官方直连内置规则",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "restoredId",
+                    "currentResolution"
+                  ],
+                  "properties": {
+                    "restoredId": {
+                      "type": "integer"
+                    },
+                    "currentResolution": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
                 }
               }
             }

@@ -3440,6 +3440,45 @@ model AiRuntimeConfig {
   updatedAt             DateTime @updatedAt @db.Timestamptz(3)
 }
 
+// add-ai-model-channel-registry (PR 1): Admin-confirmed per-channel trusted model capabilities.
+// Strictly isolated by (protocol, baseUrlNormalized, modelId) via deterministic SHA-256 channelKeyHash
+// plus exact plaintext triple verification on read. No FK to User so portable-backup restores stay clean.
+model AiModelChannelRegistry {
+  id                  Int       @id @default(autoincrement())
+  channelKeyHash      String    @unique @db.VarChar(64)
+  protocol            String    @db.VarChar(32)
+  baseUrlNormalized   String    @db.VarChar(2048)
+  modelId             String    @db.VarChar(200)
+  status              String    @default("pending") @db.VarChar(16) // pending | enabled | disabled
+  contextWindowTokens Int?
+  maxInputTokens      Int?
+  maxOutputTokens     Int?
+  sourceKind          String?   @db.VarChar(32)
+  evidenceNote        String?   @db.VarChar(500)
+  verifiedAt          DateTime? @db.Timestamptz(3)
+  pendingRevision     Int       @default(0)
+  pendingCapabilities Json?
+  pendingEvidence     Json?
+  probeStatus         String    @default("idle") @db.VarChar(16) // idle | running | passed | failed
+  probeRevision       Int       @default(0)
+  probeRuntimeVersion Int?
+  probeLeaseUntil     DateTime? @db.Timestamptz(3)
+  probeStartedAt      DateTime? @db.Timestamptz(3)
+  probeFinishedAt     DateTime? @db.Timestamptz(3)
+  probeErrorCode      String?   @db.VarChar(64)
+  probeInputTokens    Int?
+  probeOutputTokens   Int?
+  version             Int       @default(1)
+  capabilityRevision  Int       @default(0)
+  createdBy           Int
+  updatedBy           Int
+  createdAt           DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt           DateTime  @updatedAt @db.Timestamptz(3)
+
+  @@index([status, updatedAt(sort: Desc)])
+  @@index([protocol, modelId])
+}
+
 // Immutable recommendation context; no FKs so catalog deletion does not rewrite history.
 model RecommendationImpression {
   listId          String   @db.Uuid

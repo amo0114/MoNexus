@@ -1,8 +1,10 @@
 import type { Prisma } from '@prisma/client'
 import { CS_VALIDATOR_VERSION } from '../../lib/ai/csPolicyCore.js'
+import { getAiRuntimeConfig } from '../../lib/ai/runtimeConfig.js'
 import {
   lockMerchantCsConfigForUpdate,
   lockMerchantRowShared,
+  lockPlatformAiConfigShared,
   readDbClockTimestamp,
 } from '../../lib/csLocks.js'
 import { conflict, forbidden, HttpError, notFound } from '../../lib/httpError.js'
@@ -28,8 +30,8 @@ import {
   parseStoredMerchantDraft,
 } from './preview.js'
 import {
+  computeEffectivePreviewSuiteVersion,
   CS_PREVIEW_PROMPT_VERSION,
-  CS_PREVIEW_SUITE_VERSION,
 } from './previewAiContext.js'
 import { readMerchantCsConfig } from './readConfig.js'
 import {
@@ -89,7 +91,7 @@ const MERCHANT_CS_KNOWLEDGE_VERSION_SUMMARY_SELECT = {
 
 export async function getMerchantCsConfigDetail(merchantId: number) {
   const dbNow = await readDbClockTimestamp(prisma)
-  const [row, published, activePeriod, versions, consumptionHealth] = await Promise.all([
+  const [row, published, activePeriod, versions, consumptionHealth, runtime] = await Promise.all([
     prisma.merchantCsConfig.findUnique({ where: { merchantId } }),
     readPublishedKnowledgeSnapshot(prisma, merchantId),
     readMerchantActiveServicePeriod(prisma, merchantId, dbNow),
@@ -100,8 +102,10 @@ export async function getMerchantCsConfigDetail(merchantId: number) {
       select: MERCHANT_CS_KNOWLEDGE_VERSION_SUMMARY_SELECT,
     }),
     readMerchantConsumptionHealth(prisma, merchantId, dbNow),
+    getAiRuntimeConfig(),
   ])
 
+  const effectivePreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
   const latestMatchingPreviewPass = row?.draftHash
     ? await prisma.merchantCsPreviewPass.findFirst({
         where: {
@@ -109,7 +113,7 @@ export async function getMerchantCsConfigDetail(merchantId: number) {
           draftHash: row.draftHash,
           promptVersion: CS_PREVIEW_PROMPT_VERSION,
           validatorVersion: CS_VALIDATOR_VERSION,
-          previewSuiteVersion: CS_PREVIEW_SUITE_VERSION,
+          previewSuiteVersion: effectivePreviewSuiteVersion,
         },
         orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       })
@@ -136,7 +140,7 @@ export async function getMerchantCsConfigDetail(merchantId: number) {
     currentGateFingerprints: {
       promptVersion: CS_PREVIEW_PROMPT_VERSION,
       validatorVersion: CS_VALIDATOR_VERSION,
-      previewSuiteVersion: CS_PREVIEW_SUITE_VERSION,
+      previewSuiteVersion: effectivePreviewSuiteVersion,
       requiredLegalConsentVersion: CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION,
     },
     latestMatchingPreviewPass: latestMatchingPreviewPass
@@ -187,6 +191,11 @@ export async function saveMerchantCsDraft(
   assertDraftPassesSensitivePrecheck(normalized)
 
   return prisma.$transaction(async (tx) => {
+    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX -> Slot 8 EX (P1-R2-05).
+    await lockPlatformAiConfigShared(tx) // Slot 2 SH
+    const runtime = await getAiRuntimeConfig(tx)
+    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
+
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     await assertOwnerInTx(tx, merchantId, ownerUserId, { requireActiveMerchant: true })
 
@@ -244,6 +253,11 @@ export async function publishMerchantCsKnowledge(
   }
 
   return prisma.$transaction(async (tx) => {
+    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX -> Slot 8 EX (P1-R2-05).
+    await lockPlatformAiConfigShared(tx) // Slot 2 SH
+    const runtime = await getAiRuntimeConfig(tx)
+    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
+
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     await assertOwnerInTx(tx, merchantId, ownerUserId, { requireActiveMerchant: true })
 
@@ -278,14 +292,14 @@ export async function publishMerchantCsKnowledge(
       throw conflict('发布前必须完成全部 3 类预览测试并通过店主逐项确认')
     }
 
-    // Strict 4-fingerprint binding (draftHash + promptVersion + validatorVersion + previewSuiteVersion).
+    // Strict 4-fingerprint binding (draftHash + promptVersion + validatorVersion + capability-bound previewSuiteVersion).
     if (
       previewPass.draftHash !== draftHash
       || previewPass.promptVersion !== CS_PREVIEW_PROMPT_VERSION
       || previewPass.validatorVersion !== CS_VALIDATOR_VERSION
-      || previewPass.previewSuiteVersion !== CS_PREVIEW_SUITE_VERSION
+      || previewPass.previewSuiteVersion !== expectedPreviewSuiteVersion
     ) {
-      throw conflict('草稿内容、提示词版本、校验器版本或检索策略已变更，原预览门禁已失效，请重新执行 3 类预览测试')
+      throw conflict('草稿内容、模型渠道能力、提示词版本、校验器版本或检索策略已变更，原预览门禁已失效，请重新执行 3 类预览测试')
     }
 
     const latestVersion = await tx.merchantCsKnowledgeVersion.findFirst({
@@ -360,6 +374,11 @@ export async function updateMerchantCsSwitches(
   input: UpdateSwitchesInput,
 ) {
   return prisma.$transaction(async (tx) => {
+    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX -> Slot 8 EX (P1-R2-05).
+    await lockPlatformAiConfigShared(tx) // Slot 2 SH
+    const runtime = await getAiRuntimeConfig(tx)
+    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
+
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     const turningAnyOn =
       input.preSalesEnabled === true
@@ -429,6 +448,11 @@ export async function setMerchantCsAiPaused(
   aiPaused: boolean,
 ) {
   return prisma.$transaction(async (tx) => {
+    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX -> Slot 8 EX (P1-R2-05).
+    await lockPlatformAiConfigShared(tx) // Slot 2 SH
+    const runtime = await getAiRuntimeConfig(tx)
+    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
+
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     await assertOwnerInTx(tx, merchantId, ownerUserId, { requireActiveMerchant: !aiPaused })
 
@@ -484,6 +508,11 @@ export async function rollbackMerchantCsKnowledgeVersion(
   targetVersionId: number,
 ) {
   return prisma.$transaction(async (tx) => {
+    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX -> Slot 8 EX (P1-R2-05).
+    await lockPlatformAiConfigShared(tx) // Slot 2 SH
+    const runtime = await getAiRuntimeConfig(tx)
+    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
+
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     await assertOwnerInTx(tx, merchantId, ownerUserId, { requireActiveMerchant: true })
 

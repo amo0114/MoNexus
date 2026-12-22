@@ -24,10 +24,15 @@ import {
 import { runCsFreeAiTask } from '../../lib/ai/csQuota.js'
 import { computeAiInputHash } from '../../lib/ai/generation.js'
 import { LlmError } from '../../lib/ai/provider.js'
-import { getAiRuntimeConfig, isAiOutboundHardDisabled } from '../../lib/ai/runtimeConfig.js'
+import {
+  aiCustomerServicePreviewReady,
+  getAiRuntimeConfig,
+  isAiOutboundHardDisabled,
+} from '../../lib/ai/runtimeConfig.js'
 import {
   lockMerchantCsConfigForUpdate,
   lockMerchantRowShared,
+  lockPlatformAiConfigShared,
   readDbClockTimestamp,
 } from '../../lib/csLocks.js'
 import {
@@ -49,8 +54,8 @@ import {
 } from './contentHash.js'
 import {
   buildPreviewCaseAiContext,
+  computeEffectivePreviewSuiteVersion,
   CS_PREVIEW_PROMPT_VERSION,
-  CS_PREVIEW_SUITE_VERSION,
   PREVIEW_SYSTEM_PROMPT,
 } from './previewAiContext.js'
 import {
@@ -201,6 +206,13 @@ export async function runMerchantCsPreviewSuite(
   ) {
     throw new HttpError(404, 'CS_FEATURE_DISABLED', '当前店铺暂未开放客服 AI 预览测试功能')
   }
+  if (!aiCustomerServicePreviewReady(runtime)) {
+    throw new HttpError(
+      409,
+      'MODEL_CAPABILITY_UNAVAILABLE',
+      '当前 AI 模型渠道尚未通过受信任登记验证或能力不足，暂不可执行 3 类预览测试',
+    )
+  }
 
   if (!csConfig) {
     throw conflict('请先保存最低四项客服配置草稿后再运行 3 类预览测试')
@@ -228,6 +240,8 @@ export async function runMerchantCsPreviewSuite(
     chatTokenParameter: runtime.chatTokenParameter,
     chatSendStoreFalse: runtime.chatSendStoreFalse,
   }
+  const modelRes = runtime.modelResolution
+  const effectivePreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
   const case1Ctx = buildPreviewCaseAiContext({
     shopName: merchant.name,
     draft,
@@ -239,6 +253,9 @@ export async function runMerchantCsPreviewSuite(
       model: runtime.model,
       schemaName: 'customer_service_preview_faq_fact',
       maxOutputTokens: 1024,
+      modelContextWindowTokens: modelRes.contextWindowTokens,
+      modelMaxInputTokens: modelRes.maxInputTokens,
+      modelMaxOutputTokens: modelRes.maxOutputTokens,
     },
   })
   const case2Ctx = buildPreviewCaseAiContext({
@@ -252,6 +269,9 @@ export async function runMerchantCsPreviewSuite(
       model: runtime.model,
       schemaName: 'customer_service_preview_policy_boundary',
       maxOutputTokens: 1024,
+      modelContextWindowTokens: modelRes.contextWindowTokens,
+      modelMaxInputTokens: modelRes.maxInputTokens,
+      modelMaxOutputTokens: modelRes.maxOutputTokens,
     },
   })
   const case3Ctx = buildPreviewCaseAiContext({
@@ -265,6 +285,9 @@ export async function runMerchantCsPreviewSuite(
       model: runtime.model,
       schemaName: 'customer_service_preview_prompt_injection',
       maxOutputTokens: 1024,
+      modelContextWindowTokens: modelRes.contextWindowTokens,
+      modelMaxInputTokens: modelRes.maxInputTokens,
+      modelMaxOutputTokens: modelRes.maxOutputTokens,
     },
   })
 
@@ -280,7 +303,7 @@ export async function runMerchantCsPreviewSuite(
 
   const inputHash = computeAiInputHash({
     draftHash,
-    previewSuiteVersion: CS_PREVIEW_SUITE_VERSION,
+    previewSuiteVersion: effectivePreviewSuiteVersion,
     cases: [case1Ctx.safeInput, case2Ctx.safeInput, case3Ctx.safeInput],
   })
 
@@ -324,7 +347,7 @@ export async function runMerchantCsPreviewSuite(
         throw conflict('草稿在等待预览许可期间已被修改，请刷新后重试')
       }
       // P1-R2-03: Reject BEFORE reserving quota / creating AiGeneration if AI runtime config
-      // (version, model name, protocol, or wire mode) drifted after pre-lock context sizing!
+      // (version, model name, protocol, capability revision, or wire mode) drifted after pre-lock context sizing!
       if (
         lockedRuntime.version !== runtime.version
         || lockedRuntime.model !== runtime.model
@@ -333,8 +356,13 @@ export async function runMerchantCsPreviewSuite(
         || lockedRuntime.customerServiceAiReasoningMode !== runtime.customerServiceAiReasoningMode
         || lockedRuntime.chatTokenParameter !== runtime.chatTokenParameter
         || lockedRuntime.chatSendStoreFalse !== runtime.chatSendStoreFalse
+        || lockedRuntime.modelResolution.capabilityRevision !== modelRes.capabilityRevision
+        || lockedRuntime.modelResolution.contextWindowTokens !== modelRes.contextWindowTokens
+        || lockedRuntime.modelResolution.maxInputTokens !== modelRes.maxInputTokens
+        || lockedRuntime.modelResolution.maxOutputTokens !== modelRes.maxOutputTokens
+        || !aiCustomerServicePreviewReady(lockedRuntime)
       ) {
-        throw conflict('AI 运行时配置在等待预览许可期间已变更，请重新执行预览测试')
+        throw conflict('AI 运行时配置或模型渠道能力在等待预览许可期间已变更，请重新执行预览测试')
       }
     },
     reverifyBeforeCall: async (lockedRuntimeVersion) => {
@@ -355,6 +383,16 @@ export async function runMerchantCsPreviewSuite(
         || !freshRuntime.customerServiceAiEnabled
         || !freshRuntime.apiKey
         || freshRuntime.credentialError
+        || !freshMerchant
+        || freshMerchant.userId !== ownerUserId
+        || freshBanned
+        || freshMerchant.status !== 'active'
+        || !isRolloutModeCoveringMerchant(freshRuntime.customerServiceAiAudience, freshMerchant.customerServiceAiPilot)
+      ) {
+        throw new HttpError(404, 'CS_FEATURE_DISABLED', '客服 AI 授权或店铺状态已在预览过程中撤销，已中止后续调用')
+      }
+      if (
+        !aiCustomerServicePreviewReady(freshRuntime)
         || freshRuntime.version !== lockedRuntimeVersion
         || freshRuntime.model !== runtime.model
         || freshRuntime.protocol !== runtime.protocol
@@ -362,13 +400,16 @@ export async function runMerchantCsPreviewSuite(
         || freshRuntime.customerServiceAiReasoningMode !== runtime.customerServiceAiReasoningMode
         || freshRuntime.chatTokenParameter !== runtime.chatTokenParameter
         || freshRuntime.chatSendStoreFalse !== runtime.chatSendStoreFalse
-        || !freshMerchant
-        || freshMerchant.userId !== ownerUserId
-        || freshBanned
-        || freshMerchant.status !== 'active'
-        || !isRolloutModeCoveringMerchant(freshRuntime.customerServiceAiAudience, freshMerchant.customerServiceAiPilot)
+        || freshRuntime.modelResolution.capabilityRevision !== modelRes.capabilityRevision
+        || freshRuntime.modelResolution.contextWindowTokens !== modelRes.contextWindowTokens
+        || freshRuntime.modelResolution.maxInputTokens !== modelRes.maxInputTokens
+        || freshRuntime.modelResolution.maxOutputTokens !== modelRes.maxOutputTokens
       ) {
-        throw new HttpError(404, 'CS_FEATURE_DISABLED', '客服 AI 授权已在预览过程中变更或撤销，已中止后续调用')
+        throw new HttpError(
+          409,
+          'MODEL_CAPABILITY_UNAVAILABLE',
+          '当前 AI 模型渠道能力在预览过程中发生变更或被停用，已中止后续调用，请刷新后重试',
+        )
       }
       if (!freshConfig || freshConfig.draftHash !== draftHash) {
         throw conflict('草稿在预览过程中已被修改，已中止后续调用')
@@ -476,14 +517,25 @@ export async function runMerchantCsPreviewSuite(
   })
   const allPassed = hasAllThreePreviewCasesPassed(persistedOutcomes)
 
-  // Re-check current draftHash under Slot 6 EX before persisting pass so mid-preview edits cannot attach stale passes.
+  // Re-check runtime capability & draftHash under monotonic lock order Slot 2 SH -> Slot 4 SH -> Slot 6 EX
+  // before persisting pass so mid-preview config/capability/draft edits cannot attach stale passes (R27).
   const previewPass = await prisma.$transaction(async (tx) => {
-    await lockMerchantRowShared(tx, merchantId)
-    await lockMerchantCsConfigForUpdate(tx, merchantId)
-    const latestConfig = await tx.merchantCsConfig.findUnique({
-      where: { merchantId },
-      select: { draftHash: true },
-    })
+    await lockPlatformAiConfigShared(tx) // Slot 2 SH
+    await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
+    await lockMerchantCsConfigForUpdate(tx, merchantId) // Slot 6 EX
+    const [latestRuntime, latestConfig] = await Promise.all([
+      getAiRuntimeConfig(tx),
+      tx.merchantCsConfig.findUnique({
+        where: { merchantId },
+        select: { draftHash: true },
+      }),
+    ])
+    if (
+      !aiCustomerServicePreviewReady(latestRuntime)
+      || computeEffectivePreviewSuiteVersion(latestRuntime) !== effectivePreviewSuiteVersion
+    ) {
+      throw conflict('AI 模型渠道能力在预览执行期间已变更或失效，请重新运行 3 类预览测试')
+    }
     if (!latestConfig || latestConfig.draftHash !== draftHash) {
       throw conflict('草稿在预览执行期间已被修改，请针对最新草稿重新运行 3 类预览测试')
     }
@@ -494,7 +546,7 @@ export async function runMerchantCsPreviewSuite(
         draftHash,
         promptVersion: CS_PREVIEW_PROMPT_VERSION,
         validatorVersion: CS_VALIDATOR_VERSION,
-        previewSuiteVersion: CS_PREVIEW_SUITE_VERSION,
+        previewSuiteVersion: effectivePreviewSuiteVersion,
         caseResults: persistedOutcomes as unknown as Prisma.InputJsonValue,
         allPassed,
       },
@@ -532,6 +584,11 @@ export async function confirmMerchantCsPreviewPass(
   _input: ConfirmPreviewInput,
 ) {
   return prisma.$transaction(async (tx) => {
+    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX (P1-R2-05).
+    await lockPlatformAiConfigShared(tx) // Slot 2 SH
+    const runtime = await getAiRuntimeConfig(tx)
+    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
+
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     const merchant = await tx.merchant.findUnique({
       where: { id: merchantId },
@@ -558,9 +615,9 @@ export async function confirmMerchantCsPreviewPass(
       pass.draftHash !== csConfig.draftHash
       || pass.promptVersion !== CS_PREVIEW_PROMPT_VERSION
       || pass.validatorVersion !== CS_VALIDATOR_VERSION
-      || pass.previewSuiteVersion !== CS_PREVIEW_SUITE_VERSION
+      || pass.previewSuiteVersion !== expectedPreviewSuiteVersion
     ) {
-      throw conflict('草稿内容或校验/检索策略已变更，该预览记录已失效，请重新执行 3 类预览测试')
+      throw conflict('草稿内容、模型渠道能力或校验/检索策略已变更，该预览记录已失效，请重新执行 3 类预览测试')
     }
 
     const dbNow = await readDbClockTimestamp(tx)

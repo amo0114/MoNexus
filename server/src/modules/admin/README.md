@@ -190,3 +190,17 @@ stay inside each use case.
 同路径的 `PUT` 要求 `expectedVersion`，可指定带时区的 `endsAt`。两者要求
 当前管理员 MFA 会话与 `settings.manage`。维护变更与 `AdminLog` 同事务写入，
 覆盖遗留环境和运行时商户的新收款，无需激活草稿或新增凭据版本。
+
+### AI 模型渠道登记（`add-ai-model-channel-registry`）
+
+挂载于 `/api/admin/ai/model-registry*`，继承管理员登录 + MFA + `ai.manage` + `Cache-Control: no-store`：
+
+| Method | Path | Notes |
+| --- | --- | --- |
+| GET | `/api/admin/ai/model-registry` | 分页列表 + 当前已保存运行时渠道能力诊断 + 活跃客服订阅数 |
+| POST | `/api/admin/ai/model-registry/discover` | 仅针对已保存 `AiRuntimeConfig` 发起受限元数据识别（10s / 2 MiB / 5/min 限流 / 禁自带 `baseUrl`），写 `AdminLog` |
+| POST | `/api/admin/ai/model-registry` | 保存 `pending` 候选登记（`Slot 2 EX`，手填强制二次确认与无密钥来源说明），写 `AdminLog` |
+| PUT | `/api/admin/ai/model-registry/:id` | 提交待验证修订（`expectedVersion` 乐观锁；仅改来源备注不触发重验或不递增运行时版本） |
+| POST | `/api/admin/ai/model-registry/:id/verify` | 两段事务极小结构化生成探针（事务 A 认领租约 → 事务外零业务数据探针 → 事务 B 校验版本/未停用/未换配后晋升 `enabled` + 按需递增 `AiRuntimeConfig.version` + 商业降级） |
+| POST | `/api/admin/ai/model-registry/:id/disable` | 显式停用（`status='disabled'`，禁止回落官方内置表；同事务降级 `csPaidPurchaseMode`/`csTrialMode`，保留 `csPreSalesMode`） |
+| POST | `/api/admin/ai/model-registry/:id/restore-builtin` | 显式确认恢复官方直连内置规则（删除覆盖行，绝不自动重启商业收费） |

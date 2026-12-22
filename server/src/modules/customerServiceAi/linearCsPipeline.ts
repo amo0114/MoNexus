@@ -37,8 +37,10 @@ import {
   CS_VALIDATOR_VERSION,
 } from '../../lib/ai/csPolicyCore.js'
 import { csAiContextEstimatedTokens, csAiGuardRejectionsTotal } from '../../lib/ai/metrics.js'
-import { resolveTrustedModelContextWindowTokens } from '../../lib/ai/modelWindows.js'
-import { getAiRuntimeConfig, isAiOutboundHardDisabled } from '../../lib/ai/runtimeConfig.js'
+import {
+  getAiRuntimeConfig,
+  isAiOutboundHardDisabled,
+} from '../../lib/ai/runtimeConfig.js'
 import { runSystemAiTask } from '../../lib/ai/systemTask.js'
 import {
   lockAccountGovernanceSharedAsc,
@@ -611,6 +613,7 @@ export class LinearCsPipelineOrchestrator
       chatTokenParameter: runtimePre.chatTokenParameter,
       chatSendStoreFalse: runtimePre.chatSendStoreFalse,
     } as const
+    const resPre = runtimePre.modelResolution
     const expectedWire: ExpectedWireFingerprint = {
       protocol: runtimePre.protocol,
       model: runtimePre.model,
@@ -618,9 +621,18 @@ export class LinearCsPipelineOrchestrator
       reasoningMode: wireSettings.reasoningMode,
       chatTokenParameter: wireSettings.chatTokenParameter,
       chatSendStoreFalse: wireSettings.chatSendStoreFalse,
+      channelKey: resPre.channelKey,
+      capabilityRevision: resPre.capabilityRevision,
+      contextWindowTokens: resPre.contextWindowTokens,
+      maxInputTokens: resPre.maxInputTokens,
+      maxOutputTokens: resPre.maxOutputTokens,
+      catalogVersion: resPre.catalogVersion,
     }
 
-    const modelContextWindowTokens = resolveTrustedModelContextWindowTokens(runtimePre.model)
+    const modelContextWindowTokens =
+      resPre.status === 'trusted' && resPre.replyEligible ? resPre.contextWindowTokens : null
+    const modelMaxInputTokens = resPre.status === 'trusted' ? resPre.maxInputTokens : null
+    const modelMaxOutputTokens = resPre.status === 'trusted' ? resPre.maxOutputTokens : null
     const clarifyAllowed = clarifyConsecutive < 1 && clarifyCountTotal < 2 && entitlement.remainingReplies >= 1
 
     const builtContext = buildRuntimeAiContext({
@@ -642,6 +654,8 @@ export class LinearCsPipelineOrchestrator
         schemaName: 'customer_service_reply',
         maxOutputTokens: CS_CONTEXT_BUDGET_DEFAULTS.maxOutputTokens,
         modelContextWindowTokens,
+        modelMaxInputTokens,
+        modelMaxOutputTokens,
       },
     })
 
@@ -879,6 +893,7 @@ export class LinearCsPipelineOrchestrator
       leaseToken: input.leaseToken,
       aiGenerationId: callResult.generationId,
       expectedSnapshot: frozenSnapshot,
+      expectedWire,
       burnProbeVersion: callResult.burnProbeVersion,
       action,
       replyText: validated.output.replyText,

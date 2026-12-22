@@ -1,0 +1,1349 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import {
+  createAdminAiModelRegistry,
+  disableAdminAiModelRegistry,
+  discoverAdminAiModelMetadata,
+  listAdminAiModelRegistry,
+  restoreBuiltinAdminAiModelRegistry,
+  updateAdminAiModelRegistry,
+  verifyAdminAiModelRegistry,
+  type AdminAiDiscoveryReport,
+  type AdminAiModelRegistryItem,
+  type AdminAiModelRegistryListResponse,
+  type AdminAiModelResolution,
+  type AdminAiSettings,
+  type AiModelCapabilityDeficit,
+  type AiModelRegistryStatus,
+  type AiModelSourceKind,
+  type AiProtocol,
+  type VerifyAdminAiModelRegistryResponse,
+} from '../../api/adminAi'
+import { getApiErrorMessage } from '../../api/error'
+import { useAppStore } from '../../stores/appStore'
+import { formatDateTime as formatBusinessDateTime } from '../../utils/datetime'
+
+type Props = {
+  runtimeSettings: AdminAiSettings
+  runtimeDirty: boolean
+  onRuntimeChanged: () => void | Promise<void>
+}
+
+const PROTOCOL_LABELS: Record<AiProtocol, string> = {
+  openai_responses: 'OpenAI Responses',
+  openai_chat: 'OpenAI Chat Completions',
+  anthropic_messages: 'Anthropic Messages',
+}
+
+const SOURCE_KIND_LABELS: Record<string, string> = {
+  channel_models: '渠道 /models 自动识别',
+  builtin_ref: '官方直连规格参考',
+  manual: '管理员手动填写',
+}
+
+const DEFICIT_LABELS: Record<AiModelCapabilityDeficit, string> = {
+  context_window_below_cs_minimum: '上下文窗口低于客服最低要求（9,728 tokens）',
+  max_input_below_cs_minimum: '输入上限低于客服最低要求（8,192 tokens）',
+  max_output_unverified: '未登记受信任输出上限（回复/预览需 ≥1,024，起草需 ≥2,048）',
+  max_output_below_reply_minimum: '输出上限低于自动回复与预览最低要求（1,024 tokens）',
+  max_output_below_draft_minimum: '输出上限低于免费知识起草最低要求（2,048 tokens）',
+}
+
+const DISCOVERY_STATUS_LABELS: Record<AdminAiDiscoveryReport['status'], { label: string; hint: string }> = {
+  matched: {
+    label: '已从渠道识别元数据',
+    hint: '已按保守最小值与档位向下取整预填，请核对后保存为待验证并执行探针。',
+  },
+  metadata_missing: {
+    label: '渠道列出该模型但未返回窗口字段',
+    hint: '标准 OpenAI 兼容接口通常不返回 context_length，请参考文档手动填写并附来源说明。',
+  },
+  not_listed: {
+    label: '渠道 /models 列表未返回该模型 ID',
+    hint: '请核实模型 ID 大小写与渠道支持情况；若确认可用，可手动填写并保存后通过探针验证。',
+  },
+  partial_catalog: {
+    label: '渠道模型列表超过 5,000 条（仅扫描前 5,000 条未命中）',
+    hint: '为控制内存与超时已截断扫描，请手动核实并填写该模型窗口与输出上限。',
+  },
+  response_too_large: {
+    label: '渠道 /models 响应超过 2 MiB 安全上限',
+    hint: '已按流式字节上限中止读取，请手动填写并附来源说明。',
+  },
+  unsupported: {
+    label: '当前渠道不支持 /models 元数据查询',
+    hint: '请根据服务商文档手动填写上下文窗口与输出上限，并附可追溯来源说明。',
+  },
+  rate_limited: {
+    label: '渠道触发限流（429）',
+    hint: '请稍后重试自动识别，或手动填写后执行探针验证。',
+  },
+  timeout: {
+    label: '自动识别超时（10 秒）',
+    hint: '请检查渠道网络延迟或手动填写。',
+  },
+  unavailable: {
+    label: '渠道鉴权失败或暂不可达',
+    hint: '请先在上方确认 Base URL 与 API Key 有效，或手动填写后再验证。',
+  },
+  hard_disabled: {
+    label: '已开启 AI_OUTBOUND_HARD_DISABLED 硬熔断',
+    hint: '外呼已由环境变量阻断，无法发起自动识别与在线探针。',
+  },
+}
+
+const PROBE_ERROR_LABELS: Record<string, string> = {
+  hard_disabled: '已开启 AI_OUTBOUND_HARD_DISABLED 硬熔断，探针未发出。',
+  timeout: '探针请求超时，请检查上游响应速度。',
+  rate_limited: '上游触发限流（429），请稍后重试。',
+  unauthorized: 'API Key 无效或无权访问该模型。',
+  model_unavailable: '上游返回模型不存在或无权访问（403/404）。',
+  bad_request: '上游拒绝当前协议或结构化输出参数组合（400）。',
+  refused: '上游模型拒绝响应探针请求。',
+  output_unparseable: '上游返回内容不符合严格结构化 JSON 约束，请检查结构化输出模式或模型能力。',
+  unavailable: '上游服务暂不可达或返回错误，无法完成结构化生成。',
+}
+
+function formatTokens(value: number | null | undefined): string {
+  if (value === null || value === undefined) return '未设置'
+  return `${value.toLocaleString('zh-CN')} tokens`
+}
+
+function formatDateTime(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  return formatBusinessDateTime(iso)
+}
+
+function normalizeBaseUrlClient(raw: string): string {
+  return raw.trim().replace(/\/+$/, '')
+}
+
+function isSameTriple(
+  item: { protocol: AiProtocol; baseUrlNormalized: string; modelId: string },
+  resolution: AdminAiModelResolution | null | undefined,
+): boolean {
+  if (!resolution) return false
+  return (
+    item.protocol === resolution.protocol
+    && item.baseUrlNormalized === resolution.baseUrlNormalized
+    && item.modelId === resolution.modelId
+  )
+}
+
+function FeaturePill({ label, ok }: { label: string; ok: boolean }) {
+  return (
+    <span
+      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium ${
+        ok
+          ? 'border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success-text)]'
+          : 'border-[var(--color-border)] bg-[var(--color-surface)] text-[var(--color-text-muted)]'
+      }`}
+    >
+      {label}：{ok ? '可用' : '不可用'}
+    </span>
+  )
+}
+
+function ResolutionStatusBadge({ resolution }: { resolution: AdminAiModelResolution }) {
+  if (resolution.status === 'trusted' && resolution.replyEligible) {
+    return (
+      <span className="inline-flex items-center rounded-full border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-success-text)]">
+        {resolution.source === 'builtin' ? '官方直连已核验' : '管理员登记已核验'}
+      </span>
+    )
+  }
+  if (resolution.status === 'trusted' && !resolution.replyEligible) {
+    return (
+      <span className="inline-flex items-center rounded-full border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-warning-text)]">
+        已登记但能力不足
+      </span>
+    )
+  }
+  if (resolution.status === 'pending') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-warning-text)]">
+        待验证（尚未启用）
+      </span>
+    )
+  }
+  if (resolution.status === 'blocked') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-danger-text)]">
+        已显式停用（不回落内置表）
+      </span>
+    )
+  }
+  return (
+    <span className="inline-flex items-center rounded-full border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-2.5 py-0.5 text-xs font-semibold text-[var(--color-warning-text)]">
+      未登记模型（安全拒绝）
+    </span>
+  )
+}
+
+function RowStatusBadge({ item }: { item: AdminAiModelRegistryItem }) {
+  if (item.status === 'enabled') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-[var(--color-success-border)] bg-[var(--color-success-bg)] px-2 py-0.5 text-xs font-medium text-[var(--color-success-text)]">
+        已启用
+      </span>
+    )
+  }
+  if (item.status === 'pending') {
+    return (
+      <span className="inline-flex items-center rounded-full border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-2 py-0.5 text-xs font-medium text-[var(--color-warning-text)]">
+        待验证
+      </span>
+    )
+  }
+  return (
+    <span className="inline-flex items-center rounded-full border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-2 py-0.5 text-xs font-medium text-[var(--color-danger-text)]">
+      已停用
+    </span>
+  )
+}
+
+type EditorMode =
+  | { kind: 'closed' }
+  | { kind: 'create_current' }
+  | { kind: 'create_custom' }
+  | { kind: 'edit'; item: AdminAiModelRegistryItem }
+
+export default function AdminAiModelRegistrySection({
+  runtimeSettings,
+  runtimeDirty,
+  onRuntimeChanged,
+}: Props) {
+  const showToast = useAppStore(s => s.showToast)
+
+  const [listData, setListData] = useState<AdminAiModelRegistryListResponse | null>(null)
+  const [loadingList, setLoadingList] = useState(false)
+  const [listError, setListError] = useState('')
+  const [statusFilter, setStatusFilter] = useState<AiModelRegistryStatus | 'all'>('all')
+
+  const [editorMode, setEditorMode] = useState<EditorMode>({ kind: 'closed' })
+  const [formProtocol, setFormProtocol] = useState<AiProtocol>(runtimeSettings.protocol)
+  const [formBaseUrl, setFormBaseUrl] = useState(runtimeSettings.baseUrl)
+  const [formModelId, setFormModelId] = useState(runtimeSettings.model)
+  const [formContextWindow, setFormContextWindow] = useState('')
+  const [formMaxInput, setFormMaxInput] = useState('')
+  const [formMaxOutput, setFormMaxOutput] = useState('')
+  const [formSourceKind, setFormSourceKind] = useState<AiModelSourceKind>('manual')
+  const [formEvidenceNote, setFormEvidenceNote] = useState('')
+  const [formManualConfirmed, setFormManualConfirmed] = useState(false)
+  const [formDiscoveredAt, setFormDiscoveredAt] = useState<string | null>(null)
+  const [formDeclaredMinContext, setFormDeclaredMinContext] = useState<number | null>(null)
+  const [formTruncationRule, setFormTruncationRule] = useState<'conservative_tier_floor' | null>(null)
+
+  const [discovering, setDiscovering] = useState(false)
+  const [discoveryReport, setDiscoveryReport] = useState<AdminAiDiscoveryReport | null>(null)
+  const [discoveryError, setDiscoveryError] = useState('')
+
+  const [savingEntry, setSavingEntry] = useState(false)
+  const [editorError, setEditorError] = useState('')
+  const [recentlySavedId, setRecentlySavedId] = useState<number | null>(null)
+
+  const [verifyingId, setVerifyingId] = useState<number | null>(null)
+  const [verifyFeedback, setVerifyFeedback] = useState<VerifyAdminAiModelRegistryResponse | null>(null)
+  const [actionError, setActionError] = useState('')
+
+  const [disableTarget, setDisableTarget] = useState<AdminAiModelRegistryItem | null>(null)
+  const [disablingId, setDisablingId] = useState<number | null>(null)
+
+  const [restoreTarget, setRestoreTarget] = useState<AdminAiModelRegistryItem | null>(null)
+  const [restoreConfirmed, setRestoreConfirmed] = useState(false)
+  const [restoringId, setRestoringId] = useState<number | null>(null)
+
+  const loadSeq = useRef(0)
+
+  const loadRegistry = useCallback(async () => {
+    const seq = ++loadSeq.current
+    setLoadingList(true)
+    setListError('')
+    try {
+      const resp = await listAdminAiModelRegistry({
+        page: 1,
+        pageSize: 50,
+        ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
+      })
+      if (seq === loadSeq.current) setListData(resp)
+    } catch (err) {
+      if (seq === loadSeq.current) setListError(getApiErrorMessage(err, '加载模型渠道登记列表失败'))
+    } finally {
+      if (seq === loadSeq.current) setLoadingList(false)
+    }
+  }, [statusFilter])
+
+  useEffect(() => {
+    void loadRegistry()
+    return () => {
+      loadSeq.current++
+    }
+  }, [loadRegistry, runtimeSettings.version, runtimeSettings.protocol, runtimeSettings.baseUrl, runtimeSettings.model])
+
+  const currentResolution = listData?.currentResolution ?? runtimeSettings.modelResolution ?? null
+  const currentRuntimeVersion = listData?.currentRuntime.version ?? runtimeSettings.version
+  const activeSubscriptionCount = listData?.activeSubscriptionCount ?? 0
+  const items = listData?.items ?? []
+
+  const currentChannelRow = items.find(item => isSameTriple(item, currentResolution)) ?? null
+  const canCallUpstreamNow =
+    !runtimeDirty
+    && runtimeSettings.apiKeyConfigured
+    && !runtimeSettings.credentialError
+    && !runtimeSettings.aiOutboundHardDisabled
+
+  async function runDiscoveryForCurrent(prefillForm: boolean) {
+    if (runtimeDirty) return
+    setDiscovering(true)
+    setDiscoveryError('')
+    try {
+      const { report } = await discoverAdminAiModelMetadata(currentRuntimeVersion)
+      setDiscoveryReport(report)
+      if (prefillForm) {
+        setFormDiscoveredAt(report.discoveredAt)
+        setFormDeclaredMinContext(report.declaredMinContextTokens)
+        setFormTruncationRule(report.truncationRule)
+        if (report.suggestedContextWindowTokens !== null) {
+          setFormContextWindow(String(report.suggestedContextWindowTokens))
+          setFormMaxInput(report.suggestedMaxInputTokens !== null ? String(report.suggestedMaxInputTokens) : '')
+          setFormMaxOutput(report.suggestedMaxOutputTokens !== null ? String(report.suggestedMaxOutputTokens) : '')
+          setFormSourceKind('channel_models')
+          setFormManualConfirmed(false)
+          const dateTag = report.discoveredAt.slice(0, 10)
+          setFormEvidenceNote(
+            `渠道 /models 自动识别（${dateTag}，声明最小 ${report.declaredMinContextTokens ?? report.suggestedContextWindowTokens}，按保守档位预填）`,
+          )
+        } else if (report.officialReference?.sameOfficialChannel) {
+          setFormContextWindow(String(report.officialReference.contextWindowTokens))
+          setFormMaxInput(
+            report.officialReference.maxInputTokens !== null ? String(report.officialReference.maxInputTokens) : '',
+          )
+          setFormMaxOutput(String(report.officialReference.maxOutputTokens))
+          setFormSourceKind('builtin_ref')
+          setFormManualConfirmed(false)
+          setFormEvidenceNote(`官方直连内置规格参考（${report.officialReference.vendor}/${report.officialReference.modelId}）`)
+        } else {
+          // Cross-channel official reference is display-only and NEVER auto-prefills (R19).
+          setFormSourceKind('manual')
+          setFormManualConfirmed(false)
+        }
+      }
+    } catch (err) {
+      setDiscoveryError(getApiErrorMessage(err, '自动识别渠道模型元数据失败'))
+    } finally {
+      setDiscovering(false)
+    }
+  }
+
+  function openRegisterCurrent() {
+    setEditorError('')
+    setVerifyFeedback(null)
+    setActionError('')
+    setDiscoveryReport(null)
+    setDiscoveryError('')
+    setRecentlySavedId(null)
+
+    if (currentChannelRow) {
+      openEditItem(currentChannelRow, true)
+      return
+    }
+
+    setEditorMode({ kind: 'create_current' })
+    setFormProtocol(runtimeSettings.protocol)
+    setFormBaseUrl(normalizeBaseUrlClient(runtimeSettings.baseUrl))
+    setFormModelId(runtimeSettings.model.trim())
+    setFormContextWindow('')
+    setFormMaxInput('')
+    setFormMaxOutput('')
+    setFormSourceKind('manual')
+    setFormEvidenceNote('')
+    setFormManualConfirmed(false)
+    setFormDiscoveredAt(null)
+    setFormDeclaredMinContext(null)
+    setFormTruncationRule(null)
+
+    if (canCallUpstreamNow) {
+      void runDiscoveryForCurrent(true)
+    }
+  }
+
+  function openCreateCustom() {
+    setEditorError('')
+    setVerifyFeedback(null)
+    setActionError('')
+    setDiscoveryReport(null)
+    setDiscoveryError('')
+    setRecentlySavedId(null)
+
+    setEditorMode({ kind: 'create_custom' })
+    setFormProtocol(runtimeSettings.protocol)
+    setFormBaseUrl('')
+    setFormModelId('')
+    setFormContextWindow('')
+    setFormMaxInput('')
+    setFormMaxOutput('')
+    setFormSourceKind('manual')
+    setFormEvidenceNote('')
+    setFormManualConfirmed(false)
+    setFormDiscoveredAt(null)
+    setFormDeclaredMinContext(null)
+    setFormTruncationRule(null)
+  }
+
+  function openEditItem(item: AdminAiModelRegistryItem, triggerDiscoveryIfActive = false) {
+    setEditorError('')
+    setVerifyFeedback(null)
+    setActionError('')
+    setDiscoveryReport(null)
+    setDiscoveryError('')
+    setRecentlySavedId(null)
+
+    const caps = item.pendingCapabilities ?? {
+      contextWindowTokens: item.contextWindowTokens ?? 0,
+      maxInputTokens: item.maxInputTokens,
+      maxOutputTokens: item.maxOutputTokens,
+    }
+    const ev = item.pendingEvidence
+
+    setEditorMode({ kind: 'edit', item })
+    setFormProtocol(item.protocol)
+    setFormBaseUrl(item.baseUrlNormalized)
+    setFormModelId(item.modelId)
+    setFormContextWindow(caps.contextWindowTokens > 0 ? String(caps.contextWindowTokens) : '')
+    setFormMaxInput(caps.maxInputTokens !== null && caps.maxInputTokens !== undefined ? String(caps.maxInputTokens) : '')
+    setFormMaxOutput(caps.maxOutputTokens !== null && caps.maxOutputTokens !== undefined ? String(caps.maxOutputTokens) : '')
+    const sk = (ev?.sourceKind ?? item.sourceKind ?? 'manual') as AiModelSourceKind
+    setFormSourceKind(sk === 'channel_models' || sk === 'builtin_ref' ? sk : 'manual')
+    setFormEvidenceNote(ev?.evidenceNote ?? item.evidenceNote ?? '')
+    setFormManualConfirmed(false)
+    setFormDiscoveredAt(ev?.discoveredAt ?? null)
+    setFormDeclaredMinContext(ev?.declaredMinContextTokens ?? null)
+    setFormTruncationRule(ev?.truncationRule ?? null)
+
+    if (triggerDiscoveryIfActive && canCallUpstreamNow && isSameTriple(item, currentResolution)) {
+      void runDiscoveryForCurrent(false)
+    }
+  }
+
+  function closeEditor() {
+    setEditorMode({ kind: 'closed' })
+    setEditorError('')
+    setDiscoveryError('')
+  }
+
+  async function handleSaveEntry(event: FormEvent) {
+    event.preventDefault()
+    if (savingEntry) return
+    setEditorError('')
+
+    const contextWindowTokens = Number(formContextWindow.trim())
+    if (!Number.isInteger(contextWindowTokens) || contextWindowTokens < 4096 || contextWindowTokens > 2_000_000) {
+      setEditorError('上下文窗口须为 4,096 至 2,000,000 之间的整数。')
+      return
+    }
+    let maxInputTokens: number | null = null
+    if (formMaxInput.trim() !== '') {
+      const parsed = Number(formMaxInput.trim())
+      if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 2_000_000) {
+        setEditorError('输入上限须为 1,024 至 2,000,000 之间的整数，或留空。')
+        return
+      }
+      if (parsed > contextWindowTokens) {
+        setEditorError('输入上限不能大于上下文窗口。')
+        return
+      }
+      maxInputTokens = parsed
+    }
+    let maxOutputTokens: number | null = null
+    if (formMaxOutput.trim() !== '') {
+      const parsed = Number(formMaxOutput.trim())
+      if (!Number.isInteger(parsed) || parsed < 256 || parsed > 1_000_000) {
+        setEditorError('输出上限须为 256 至 1,000,000 之间的整数，或留空。')
+        return
+      }
+      if (parsed > contextWindowTokens) {
+        setEditorError('输出上限不能大于上下文窗口。')
+        return
+      }
+      maxOutputTokens = parsed
+    }
+    const evidenceNote = formEvidenceNote.trim()
+    if (evidenceNote.length < 4 || evidenceNote.length > 500) {
+      setEditorError('来源说明必填，长度需在 4 至 500 个字符之间。')
+      return
+    }
+    if (formSourceKind === 'manual' && !formManualConfirmed) {
+      setEditorError('手动填写模式必须勾选确认，表示您已核实该渠道文档或实测依据。')
+      return
+    }
+
+    setSavingEntry(true)
+    try {
+      let saved: AdminAiModelRegistryItem
+      if (editorMode.kind === 'edit') {
+        const res = await updateAdminAiModelRegistry(editorMode.item.id, {
+          expectedVersion: editorMode.item.version,
+          expectedRuntimeVersion: currentRuntimeVersion,
+          contextWindowTokens,
+          maxInputTokens,
+          maxOutputTokens,
+          sourceKind: formSourceKind,
+          evidenceNote,
+          manualConfirmed: formSourceKind === 'manual' ? true : undefined,
+          discoveredAt: formDiscoveredAt,
+          declaredMinContextTokens: formDeclaredMinContext,
+          truncationRule: formTruncationRule,
+        })
+        saved = res.item
+      } else {
+        const res = await createAdminAiModelRegistry({
+          expectedRuntimeVersion: currentRuntimeVersion,
+          protocol: formProtocol,
+          baseUrl: formBaseUrl.trim(),
+          modelId: formModelId.trim(),
+          contextWindowTokens,
+          maxInputTokens,
+          maxOutputTokens,
+          sourceKind: formSourceKind,
+          evidenceNote,
+          manualConfirmed: formSourceKind === 'manual' ? true : undefined,
+          discoveredAt: formDiscoveredAt,
+          declaredMinContextTokens: formDeclaredMinContext,
+          truncationRule: formTruncationRule,
+        })
+        saved = res.item
+      }
+
+      if (saved.status === 'pending' || saved.pendingCapabilities !== null) {
+        setRecentlySavedId(saved.id)
+        showToast('已保存为待验证（pending），请点击「验证并启用」执行生成探针')
+      } else {
+        setRecentlySavedId(null)
+        showToast('来源说明已更新')
+      }
+      setEditorMode({ kind: 'closed' })
+      await loadRegistry()
+      await onRuntimeChanged()
+    } catch (err) {
+      setEditorError(getApiErrorMessage(err, '保存模型渠道登记失败'))
+    } finally {
+      setSavingEntry(false)
+    }
+  }
+
+  async function handleVerify(item: AdminAiModelRegistryItem) {
+    if (verifyingId !== null || runtimeDirty) return
+    setVerifyingId(item.id)
+    setActionError('')
+    setVerifyFeedback(null)
+    try {
+      const res = await verifyAdminAiModelRegistry(item.id, {
+        expectedVersion: item.version,
+        expectedRuntimeVersion: currentRuntimeVersion,
+      })
+      setVerifyFeedback(res)
+      if (res.ok) {
+        showToast(res.promoted ? '探针验证通过，模型渠道能力已启用' : '健康检查通过')
+        setRecentlySavedId(null)
+      } else {
+        showToast('探针验证未通过，记录保持待验证状态')
+      }
+      await loadRegistry()
+      await onRuntimeChanged()
+    } catch (err) {
+      setActionError(getApiErrorMessage(err, '执行验证探针失败'))
+    } finally {
+      setVerifyingId(null)
+    }
+  }
+
+  async function handleConfirmDisable() {
+    if (!disableTarget || disablingId !== null) return
+    setDisablingId(disableTarget.id)
+    setActionError('')
+    try {
+      const res = await disableAdminAiModelRegistry(disableTarget.id, {
+        expectedVersion: disableTarget.version,
+        expectedRuntimeVersion: currentRuntimeVersion,
+      })
+      setDisableTarget(null)
+      const downgradeParts: string[] = []
+      if (res.downgradedCsPaidPurchaseMode) downgradeParts.push('已自动关闭付费开通')
+      if (res.downgradedCsTrialMode) downgradeParts.push('已自动关闭试用开通')
+      showToast(
+        downgradeParts.length > 0
+          ? `模型渠道已显式停用（${downgradeParts.join('、')}）`
+          : '模型渠道已显式停用，不会回落至内置表',
+      )
+      await loadRegistry()
+      await onRuntimeChanged()
+    } catch (err) {
+      setActionError(getApiErrorMessage(err, '停用模型渠道失败'))
+    } finally {
+      setDisablingId(null)
+    }
+  }
+
+  async function handleConfirmRestoreBuiltin() {
+    if (!restoreTarget || restoringId !== null || !restoreConfirmed) return
+    setRestoringId(restoreTarget.id)
+    setActionError('')
+    try {
+      await restoreBuiltinAdminAiModelRegistry(restoreTarget.id, {
+        expectedVersion: restoreTarget.version,
+        expectedRuntimeVersion: currentRuntimeVersion,
+        confirmRestoreBuiltin: true,
+      })
+      setRestoreTarget(null)
+      setRestoreConfirmed(false)
+      showToast('已删除自定义覆盖并恢复官方直连内置规格（商业开关保持现态）')
+      await loadRegistry()
+      await onRuntimeChanged()
+    } catch (err) {
+      setActionError(getApiErrorMessage(err, '恢复内置规则失败'))
+    } finally {
+      setRestoringId(null)
+    }
+  }
+
+  const pendingVerifyItem =
+    recentlySavedId !== null
+      ? items.find(i => i.id === recentlySavedId) ?? null
+      : currentChannelRow && (currentChannelRow.status === 'pending' || currentChannelRow.pendingCapabilities !== null)
+        ? currentChannelRow
+        : null
+
+  return (
+    <section
+      className="mb-6 space-y-4 rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-4"
+      aria-label="客服模型渠道登记与能力核验"
+      data-testid="admin-ai-model-registry-section"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h4 className="font-bold text-[var(--color-text)]">客服 AI 模型渠道登记</h4>
+          <p className="text-xs text-[var(--color-text-muted)] mt-1">
+            按「协议 + 规范化 Base URL + 精确模型 ID（区分大小写）」三元组登记受信任窗口与输出上限。中转站模型不继承官方直连规格，未登记模型默认安全拒绝，经极小生成探针验证通过后才生效。商品 Copilot 与经营助手不受此表限制。
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="btn-primary btn-sm"
+            disabled={runtimeDirty || discovering || savingEntry}
+            onClick={openRegisterCurrent}
+            data-testid="btn-register-current-model"
+          >
+            {currentChannelRow ? '编辑当前模型登记' : '一键登记当前模型'}
+          </button>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            disabled={savingEntry}
+            onClick={openCreateCustom}
+            data-testid="btn-add-other-channel-model"
+          >
+            登记其他渠道模型
+          </button>
+        </div>
+      </div>
+
+      {runtimeDirty && (
+        <p
+          role="alert"
+          data-testid="runtime-dirty-registry-warning"
+          className="rounded-lg border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3 py-2 text-xs text-[var(--color-warning-text)]"
+        >
+          上方 AI 配置有未保存修改。请先点击「保存 AI 配置」落库，再对当前生效模型执行自动识别、一键登记或探针验证。
+        </p>
+      )}
+
+      {/* Current active model resolution banner */}
+      {currentResolution && (
+        <div
+          data-testid="admin-ai-model-resolution-banner"
+          className={`rounded-lg border p-3 space-y-2 ${
+            currentResolution.status === 'trusted' && currentResolution.replyEligible
+              ? 'border-[var(--color-success-border)] bg-[var(--color-success-bg)]'
+              : currentResolution.status === 'blocked'
+                ? 'border-[var(--color-danger-border)] bg-[var(--color-danger-bg)]'
+                : 'border-[var(--color-warning-border)] bg-[var(--color-warning-bg)]'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-[var(--color-text)]">当前生效模型：</span>
+              <code className="rounded bg-[var(--color-surface)] px-1.5 py-0.5 text-xs font-mono text-[var(--color-text)] border border-[var(--color-border)]">
+                {currentResolution.modelId}
+              </code>
+              <span className="text-xs text-[var(--color-text-muted)]">
+                {PROTOCOL_LABELS[currentResolution.protocol]} · {currentResolution.baseUrlNormalized}
+              </span>
+            </div>
+            <ResolutionStatusBadge resolution={currentResolution} />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <FeaturePill label="自动回复" ok={currentResolution.replyEligible} />
+            <FeaturePill label="3 类知识预览" ok={currentResolution.previewEligible} />
+            <FeaturePill label="免费知识起草" ok={currentResolution.draftEligible} />
+            <span className="text-[var(--color-text-muted)]">
+              上下文：{formatTokens(currentResolution.contextWindowTokens)} · 输入上限：
+              {formatTokens(currentResolution.maxInputTokens)} · 输出上限：
+              {formatTokens(currentResolution.maxOutputTokens)}
+            </span>
+          </div>
+
+          {currentResolution.hasPendingRevision && (
+            <p className="text-xs text-[var(--color-warning-text)]">
+              存在尚未验证的新修订（pending），在通过探针验证前继续沿用当前已核验版本。
+            </p>
+          )}
+
+          {currentResolution.status === 'unknown' && (
+            <p className="text-xs text-[var(--color-warning-text)]">
+              该渠道模型尚未登记受信任窗口（不提供 32k 假定兜底）。请点击「一键登记当前模型」自动识别或填写后执行探针验证，再开启付费客服 AI。
+            </p>
+          )}
+
+          {currentResolution.capabilityDeficits.length > 0 && currentResolution.status === 'trusted' && (
+            <ul className="list-disc pl-5 text-xs text-[var(--color-warning-text)] space-y-0.5">
+              {currentResolution.capabilityDeficits.map(d => (
+                <li key={d}>{DEFICIT_LABELS[d]}</li>
+              ))}
+            </ul>
+          )}
+
+          {pendingVerifyItem && isSameTriple(pendingVerifyItem, currentResolution) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--color-border)]">
+              <span className="text-xs text-[var(--color-text)]">
+                当前模型有待验证登记（#{pendingVerifyItem.id}），需通过极小结构化生成探针后才能启用。
+              </span>
+              <button
+                type="button"
+                className="btn-primary btn-sm"
+                disabled={runtimeDirty || verifyingId !== null || !canCallUpstreamNow}
+                onClick={() => void handleVerify(pendingVerifyItem)}
+                data-testid="btn-banner-verify-current"
+              >
+                {verifyingId === pendingVerifyItem.id ? '正在验证探针…' : '验证并启用（极小生成探针）'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Probe verify feedback banner */}
+      {verifyFeedback && (
+        <div
+          role="status"
+          data-testid="admin-ai-probe-feedback"
+          className={`rounded-lg border px-3 py-2 text-xs space-y-1 ${
+            verifyFeedback.ok
+              ? 'border-[var(--color-success-border)] bg-[var(--color-success-bg)] text-[var(--color-success-text)]'
+              : 'border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] text-[var(--color-danger-text)]'
+          }`}
+        >
+          <p className="font-semibold">
+            {verifyFeedback.ok
+              ? verifyFeedback.promoted
+                ? `验证通过并已启用（耗时 ${verifyFeedback.latencyMs} ms）`
+                : `健康检查通过（耗时 ${verifyFeedback.latencyMs} ms）`
+              : `探针验证失败（${verifyFeedback.probeErrorCode ?? 'provider_error'}，耗时 ${verifyFeedback.latencyMs} ms）`}
+          </p>
+          {!verifyFeedback.ok && (
+            <p>
+              {PROBE_ERROR_LABELS[verifyFeedback.probeErrorCode ?? ''] ?? '上游未通过结构化生成验证。'}
+              记录仍保持「待验证」，未开放客服能力。
+            </p>
+          )}
+          {(verifyFeedback.downgradedCsPaidPurchaseMode || verifyFeedback.downgradedCsTrialMode) && (
+            <p>
+              因能力变更，已自动关闭商业新开通/试用入口（付费开通：
+              {verifyFeedback.downgradedCsPaidPurchaseMode?.to ?? '未变'}，试用：
+              {verifyFeedback.downgradedCsTrialMode?.to ?? '未变'}）。
+            </p>
+          )}
+        </div>
+      )}
+
+      {actionError && (
+        <p role="alert" className="text-xs text-[var(--color-danger)]">
+          {actionError}
+        </p>
+      )}
+
+      {/* One-click Discover & Register / Edit form */}
+      {editorMode.kind !== 'closed' && (
+        <form
+          onSubmit={handleSaveEntry}
+          data-testid="admin-ai-model-registry-editor"
+          className="rounded-lg border border-[var(--color-primary-border-subtle)] bg-[var(--color-surface)] p-4 space-y-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h5 className="text-sm font-bold text-[var(--color-text)]">
+              {editorMode.kind === 'edit'
+                ? `编辑模型渠道登记 #${editorMode.item.id}`
+                : editorMode.kind === 'create_current'
+                  ? '一键识别并登记当前生效模型'
+                  : '手动登记其他渠道模型（待验证）'}
+            </h5>
+            <div className="flex gap-2">
+              {editorMode.kind !== 'create_custom' && (
+                <button
+                  type="button"
+                  className="btn-secondary btn-sm"
+                  disabled={discovering || !canCallUpstreamNow}
+                  onClick={() => void runDiscoveryForCurrent(true)}
+                  data-testid="btn-run-discovery"
+                >
+                  {discovering ? '正在识别渠道元数据…' : '自动识别渠道 /models'}
+                </button>
+              )}
+              <button type="button" className="btn-secondary btn-sm" onClick={closeEditor}>
+                取消
+              </button>
+            </div>
+          </div>
+
+          {discoveryError && (
+            <p role="alert" className="text-xs text-[var(--color-danger)]">
+              {discoveryError}
+            </p>
+          )}
+
+          {discoveryReport && (
+            <div
+              data-testid="admin-ai-discovery-report"
+              className="rounded-lg border border-[var(--color-border)] bg-[var(--color-background)] p-3 space-y-2 text-xs"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-[var(--color-text)]">
+                  自动识别结果：{DISCOVERY_STATUS_LABELS[discoveryReport.status].label}
+                </span>
+                <span className="text-[var(--color-text-muted)]">
+                  扫描 {discoveryReport.scannedCount} 条 · 命中 {discoveryReport.matchedEntryCount} 条
+                  {discoveryReport.aliasResolvedId ? ` · 别名命中：${discoveryReport.aliasResolvedId}` : ''}
+                </span>
+              </div>
+              <p className="text-[var(--color-text-muted)]">
+                {DISCOVERY_STATUS_LABELS[discoveryReport.status].hint}
+              </p>
+
+              {discoveryReport.hasConflict && (
+                <p
+                  data-testid="discovery-conflict-warning"
+                  className="rounded border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-2.5 py-1.5 text-[var(--color-warning-text)]"
+                >
+                  检测到渠道返回多个不同窗口/上限字段或重复条目：系统已按同渠道最小值并套用保守档位向下取整，请人工核对后再保存。
+                </p>
+              )}
+
+              {discoveryReport.evidences.length > 0 && (
+                <div className="space-y-1">
+                  <div className="font-medium text-[var(--color-text)]">渠道字段证据：</div>
+                  <ul className="space-y-0.5 pl-4 list-disc text-[var(--color-text-muted)]">
+                    {discoveryReport.evidences.map((ev, idx) => (
+                      <li key={`${ev.field}-${idx}`}>
+                        <code>{ev.field}</code> = <strong>{ev.value.toLocaleString('zh-CN')}</strong>
+                        {ev.semantic === 'ambiguous_max_tokens'
+                          ? '（语义歧义，仅展示，不参与自动预填）'
+                          : ev.trustedForPrefill
+                            ? `（${ev.semantic}，已参与预填）`
+                            : `（${ev.semantic}，仅参考）`}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {discoveryReport.suggestedContextWindowTokens !== null && (
+                <p className="text-[var(--color-success-text)]">
+                  保守预填建议：上下文 {formatTokens(discoveryReport.suggestedContextWindowTokens)}
+                  （原始声明最小 {formatTokens(discoveryReport.declaredMinContextTokens)}，已按保守档位向下取整）
+                  {discoveryReport.suggestedMaxOutputTokens !== null
+                    ? ` · 建议输出上限 ${formatTokens(discoveryReport.suggestedMaxOutputTokens)}`
+                    : ''}
+                </p>
+              )}
+
+              {discoveryReport.officialReference && (
+                <div
+                  data-testid="discovery-official-reference"
+                  className="rounded border border-[var(--color-border)] bg-[var(--color-surface)] px-2.5 py-1.5 text-[var(--color-text-muted)]"
+                >
+                  <span className="font-medium text-[var(--color-text)]">
+                    官方直连参考（{discoveryReport.officialReference.vendor}/{discoveryReport.officialReference.modelId}）：
+                  </span>
+                  窗口 {formatTokens(discoveryReport.officialReference.contextWindowTokens)}，输出上限{' '}
+                  {formatTokens(discoveryReport.officialReference.maxOutputTokens)}。
+                  {discoveryReport.officialReference.referenceOnly ? (
+                    <strong className="text-[var(--color-warning-text)] ml-1">
+                      非本渠道规格，仅参考，未自动预填。
+                    </strong>
+                  ) : (
+                    <span className="text-[var(--color-success-text)] ml-1">与当前官方直连渠道一致。</span>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="mr-protocol" className="block text-xs font-semibold mb-1">
+                接口协议
+              </label>
+              <select
+                id="mr-protocol"
+                className="input w-full text-sm"
+                value={formProtocol}
+                disabled={editorMode.kind !== 'create_custom' || savingEntry}
+                onChange={e => setFormProtocol(e.target.value as AiProtocol)}
+              >
+                <option value="openai_responses">OpenAI Responses</option>
+                <option value="openai_chat">OpenAI Chat Completions</option>
+                <option value="anthropic_messages">Anthropic Messages</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="mr-base-url" className="block text-xs font-semibold mb-1">
+                渠道 Base URL
+              </label>
+              <input
+                id="mr-base-url"
+                type="url"
+                required
+                className="input w-full text-sm"
+                placeholder="https://api.example.com/v1"
+                value={formBaseUrl}
+                disabled={editorMode.kind !== 'create_custom' || savingEntry}
+                onChange={e => setFormBaseUrl(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="mr-model-id" className="block text-xs font-semibold mb-1">
+                精确模型 ID（区分大小写）
+              </label>
+              <input
+                id="mr-model-id"
+                type="text"
+                required
+                className="input w-full text-sm font-mono"
+                placeholder="deepseek-v4.1-flash"
+                value={formModelId}
+                disabled={editorMode.kind !== 'create_custom' || savingEntry}
+                onChange={e => setFormModelId(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="mr-context-window" className="block text-xs font-semibold mb-1">
+                受信任上下文窗口（tokens，必填）
+              </label>
+              <input
+                id="mr-context-window"
+                type="number"
+                required
+                min={4096}
+                max={2000000}
+                step={1}
+                className="input w-full text-sm"
+                placeholder="例如 65536"
+                value={formContextWindow}
+                disabled={savingEntry}
+                onChange={e => setFormContextWindow(e.target.value)}
+              />
+              <p className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
+                客服自动回复最低要求 9,728 tokens。
+              </p>
+            </div>
+            <div>
+              <label htmlFor="mr-max-input" className="block text-xs font-semibold mb-1">
+                最大输入上限（tokens，可选）
+              </label>
+              <input
+                id="mr-max-input"
+                type="number"
+                min={1024}
+                max={2000000}
+                step={1}
+                className="input w-full text-sm"
+                placeholder="留空则按窗口推算"
+                value={formMaxInput}
+                disabled={savingEntry}
+                onChange={e => setFormMaxInput(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="mr-max-output" className="block text-xs font-semibold mb-1">
+                最大输出上限（tokens，推荐必填）
+              </label>
+              <input
+                id="mr-max-output"
+                type="number"
+                min={256}
+                max={1000000}
+                step={1}
+                className="input w-full text-sm"
+                placeholder="例如 4096 或 8192"
+                value={formMaxOutput}
+                disabled={savingEntry}
+                onChange={e => setFormMaxOutput(e.target.value)}
+              />
+              <p className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
+                回复/预览需 ≥1,024；免费起草需 ≥2,048；留空不可开启客服。
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="mr-source-kind" className="block text-xs font-semibold mb-1">
+                数据来源
+              </label>
+              <select
+                id="mr-source-kind"
+                className="input w-full text-sm"
+                value={formSourceKind}
+                disabled={savingEntry}
+                onChange={e => {
+                  const next = e.target.value as AiModelSourceKind
+                  setFormSourceKind(next)
+                  if (next !== 'manual') setFormManualConfirmed(false)
+                }}
+              >
+                <option value="channel_models">渠道 /models 自动识别</option>
+                <option value="builtin_ref">官方直连规格参考</option>
+                <option value="manual">管理员手动填写</option>
+              </select>
+            </div>
+            <div className="sm:col-span-2">
+              <label htmlFor="mr-evidence-note" className="block text-xs font-semibold mb-1">
+                来源说明（必填，4–500 字，严禁填写密钥）
+              </label>
+              <input
+                id="mr-evidence-note"
+                type="text"
+                required
+                minLength={4}
+                maxLength={500}
+                className="input w-full text-sm"
+                placeholder="例如：中转站文档 2026-12-22 核实支持 128k 窗口、8k 输出"
+                value={formEvidenceNote}
+                disabled={savingEntry}
+                onChange={e => setFormEvidenceNote(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {formSourceKind === 'manual' && (
+            <label className="flex items-start gap-2 text-xs text-[var(--color-text)]">
+              <input
+                type="checkbox"
+                checked={formManualConfirmed}
+                disabled={savingEntry}
+                onChange={e => setFormManualConfirmed(e.target.checked)}
+                data-testid="mr-manual-confirmed-checkbox"
+              />
+              <span>
+                我已核实该渠道文档或实测依据，确认上述上下文窗口与输出上限适用于当前中转/直连渠道（高估窗口可能导致超长请求失败）。
+              </span>
+            </label>
+          )}
+
+          {editorError && (
+            <p role="alert" className="text-xs text-[var(--color-danger)]">
+              {editorError}
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-[11px] text-[var(--color-text-muted)]">
+              保存后进入「待验证」状态，须执行 1 次极小结构化生成探针（{`{"ok": true}`}，不发送业务数据、不实测上下文窗口上限）通过后才启用。
+            </span>
+            <button
+              type="submit"
+              className="btn-primary btn-sm"
+              disabled={savingEntry}
+              data-testid="btn-save-registry-entry"
+            >
+              {savingEntry ? '保存中…' : '保存为待验证'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Disable confirmation panel */}
+      {disableTarget && (
+        <div
+          role="alertdialog"
+          aria-label="确认停用模型渠道"
+          data-testid="disable-confirm-panel"
+          className="rounded-lg border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] p-3 space-y-2 text-xs text-[var(--color-danger-text)]"
+        >
+          <p className="font-semibold">
+            确认显式停用模型渠道「{disableTarget.modelId}」（{disableTarget.baseUrlNormalized}）？
+          </p>
+          <p>
+            停用后该渠道三元组将立即失去客服 AI 资格，且<strong>绝不会回落至内置表</strong>。
+            {isSameTriple(disableTarget, currentResolution) && activeSubscriptionCount > 0
+              ? ` 当前有 ${activeSubscriptionCount} 个活跃付费客服订阅：停用生效模型将阻断新自动回复并自动关闭付费开通与试用开关！`
+              : ''}
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="btn-danger btn-sm"
+              disabled={disablingId !== null}
+              onClick={() => void handleConfirmDisable()}
+              data-testid="btn-confirm-disable"
+            >
+              {disablingId === disableTarget.id ? '正在停用…' : '确认停用'}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              disabled={disablingId !== null}
+              onClick={() => setDisableTarget(null)}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Restore builtin confirmation panel */}
+      {restoreTarget && (
+        <div
+          role="alertdialog"
+          aria-label="确认恢复内置规则"
+          data-testid="restore-builtin-confirm-panel"
+          className="rounded-lg border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] p-3 space-y-2 text-xs text-[var(--color-warning-text)]"
+        >
+          <p className="font-semibold">
+            确认删除「{restoreTarget.modelId}」的自定义登记并恢复官方直连内置规格？
+          </p>
+          {restoreTarget.builtinDefaultCapabilities && (
+            <p>
+              恢复后将采用内置规格：上下文 {formatTokens(restoreTarget.builtinDefaultCapabilities.contextWindowTokens)}、
+              输出上限 {formatTokens(restoreTarget.builtinDefaultCapabilities.maxOutputTokens)}。
+              操作不会自动重新开启已关闭的商业付费/试用开关。
+            </p>
+          )}
+          <label className="flex items-center gap-2 text-[var(--color-text)]">
+            <input
+              type="checkbox"
+              checked={restoreConfirmed}
+              disabled={restoringId !== null}
+              onChange={e => setRestoreConfirmed(e.target.checked)}
+              data-testid="restore-builtin-checkbox"
+            />
+            <span>我已知悉此操作将恢复官方直连内置规格，并确认不会自动重开商业开关</span>
+          </label>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="btn-primary btn-sm"
+              disabled={!restoreConfirmed || restoringId !== null}
+              onClick={() => void handleConfirmRestoreBuiltin()}
+              data-testid="btn-confirm-restore-builtin"
+            >
+              {restoringId === restoreTarget.id ? '恢复中…' : '确认恢复内置规则'}
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              disabled={restoringId !== null}
+              onClick={() => {
+                setRestoreTarget(null)
+                setRestoreConfirmed(false)
+              }}
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Registry table header & filter */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex items-center gap-2 text-xs">
+          <label htmlFor="mr-status-filter" className="font-medium text-[var(--color-text-muted)]">
+            状态筛选：
+          </label>
+          <select
+            id="mr-status-filter"
+            className="input text-xs py-1"
+            value={statusFilter}
+            onChange={e => setStatusFilter(e.target.value as AiModelRegistryStatus | 'all')}
+          >
+            <option value="all">全部</option>
+            <option value="enabled">已启用</option>
+            <option value="pending">待验证</option>
+            <option value="disabled">已停用</option>
+          </select>
+        </div>
+        <button
+          type="button"
+          className="btn-secondary btn-sm"
+          disabled={loadingList}
+          onClick={() => void loadRegistry()}
+        >
+          {loadingList ? '刷新中…' : '刷新列表'}
+        </button>
+      </div>
+
+      {listError && (
+        <p role="alert" className="text-xs text-[var(--color-danger)]">
+          {listError}
+        </p>
+      )}
+
+      {/* Registry list */}
+      <div className="overflow-x-auto" data-testid="admin-ai-model-registry-table">
+        {items.length === 0 ? (
+          <p className="text-xs text-[var(--color-text-muted)] py-3">
+            {loadingList ? '正在加载模型渠道登记…' : '暂无自定义模型渠道登记记录。官方直连内置模型无需登记即可生效；中转站模型请点击上方「一键登记当前模型」。'}
+          </p>
+        ) : (
+          <table className="w-full text-left text-xs border-collapse">
+            <thead>
+              <tr className="border-b border-[var(--color-border)] text-[var(--color-text-muted)]">
+                <th className="py-2 pr-3 font-semibold">渠道与模型</th>
+                <th className="py-2 pr-3 font-semibold">状态</th>
+                <th className="py-2 pr-3 font-semibold">已核验能力 / 待验证修订</th>
+                <th className="py-2 pr-3 font-semibold">来源与最近探针</th>
+                <th className="py-2 font-semibold">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[var(--color-border)]">
+              {items.map(item => {
+                const isActive = isSameTriple(item, currentResolution)
+                const hasPending = item.status === 'pending' || item.pendingCapabilities !== null
+                const showVerifyBtn = item.status !== 'disabled' || item.pendingCapabilities !== null
+                const canVerifyThis = isActive && canCallUpstreamNow && showVerifyBtn
+                return (
+                  <tr key={item.id} data-testid={`registry-row-${item.id}`}>
+                    <td className="py-2.5 pr-3 align-top">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <code className="font-mono font-semibold text-[var(--color-text)]">{item.modelId}</code>
+                        {isActive && (
+                          <span className="rounded bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]">
+                            当前生效
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-[var(--color-text-muted)] mt-0.5 break-all">
+                        {PROTOCOL_LABELS[item.protocol]} · {item.baseUrlNormalized}
+                      </div>
+                    </td>
+                    <td className="py-2.5 pr-3 align-top space-y-1">
+                      <RowStatusBadge item={item} />
+                      {item.status !== 'pending' && item.pendingCapabilities && (
+                        <div className="text-[11px] text-[var(--color-warning-text)]">含待验证修订</div>
+                      )}
+                    </td>
+                    <td className="py-2.5 pr-3 align-top space-y-1">
+                      <div>
+                        窗口：{formatTokens(item.contextWindowTokens)} · 输入：{formatTokens(item.maxInputTokens)} · 输出：
+                        {formatTokens(item.maxOutputTokens)}
+                      </div>
+                      {item.pendingCapabilities && (
+                        <div className="text-[11px] text-[var(--color-warning-text)]">
+                          待验证：窗口 {formatTokens(item.pendingCapabilities.contextWindowTokens)} · 输入{' '}
+                          {formatTokens(item.pendingCapabilities.maxInputTokens)} · 输出{' '}
+                          {formatTokens(item.pendingCapabilities.maxOutputTokens)}
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        <FeaturePill label="回复" ok={item.replyEligible} />
+                        <FeaturePill label="预览" ok={item.previewEligible} />
+                        <FeaturePill label="起草" ok={item.draftEligible} />
+                      </div>
+                    </td>
+                    <td className="py-2.5 pr-3 align-top space-y-0.5 text-[var(--color-text-muted)]">
+                      <div>
+                        {SOURCE_KIND_LABELS[item.sourceKind ?? item.pendingEvidence?.sourceKind ?? ''] ?? '—'}
+                      </div>
+                      <div className="max-w-xs break-words text-[var(--color-text)]">
+                        {item.evidenceNote ?? item.pendingEvidence?.evidenceNote ?? '—'}
+                      </div>
+                      <div>核验时间：{formatDateTime(item.verifiedAt)}</div>
+                      <div>
+                        探针：{item.probeStatus}
+                        {item.probeErrorCode ? ` (${item.probeErrorCode})` : ''}
+                      </div>
+                    </td>
+                    <td className="py-2.5 align-top">
+                      <div className="flex flex-wrap gap-1.5">
+                        {showVerifyBtn && (
+                          <button
+                            type="button"
+                            className={hasPending ? 'btn-primary btn-sm' : 'btn-secondary btn-sm'}
+                            disabled={!canVerifyThis || verifyingId !== null}
+                            title={
+                              !isActive
+                                ? '仅当前生效的 AI 渠道模型可执行在线探针'
+                                : runtimeDirty
+                                  ? '请先保存上方 AI 配置'
+                                  : undefined
+                            }
+                            onClick={() => void handleVerify(item)}
+                            data-testid={`btn-verify-row-${item.id}`}
+                          >
+                            {verifyingId === item.id
+                              ? '验证中…'
+                              : hasPending
+                                ? '验证并启用'
+                                : '健康检查'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="btn-secondary btn-sm"
+                          onClick={() => openEditItem(item, false)}
+                          data-testid={`btn-edit-row-${item.id}`}
+                        >
+                          编辑
+                        </button>
+                        {item.status !== 'disabled' && (
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm text-[var(--color-danger)]"
+                            onClick={() => {
+                              setRestoreTarget(null)
+                              setDisableTarget(item)
+                            }}
+                            data-testid={`btn-disable-row-${item.id}`}
+                          >
+                            停用
+                          </button>
+                        )}
+                        {item.hasBuiltinDefault && (
+                          <button
+                            type="button"
+                            className="btn-secondary btn-sm"
+                            onClick={() => {
+                              setDisableTarget(null)
+                              setRestoreConfirmed(false)
+                              setRestoreTarget(item)
+                            }}
+                            data-testid={`btn-restore-builtin-row-${item.id}`}
+                          >
+                            恢复内置规则
+                          </button>
+                        )}
+                      </div>
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </section>
+  )
+}

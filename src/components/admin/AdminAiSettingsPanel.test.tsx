@@ -4,7 +4,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminAiSettingsPanel from './AdminAiSettingsPanel'
 import * as api from '../../api/adminAi'
 
-vi.mock('../../api/adminAi', () => ({ getAdminAiSettings: vi.fn(), updateAdminAiSettings: vi.fn(), testAdminAiConnection: vi.fn() }))
+vi.mock('../../api/adminAi', () => ({
+  getAdminAiSettings: vi.fn(),
+  updateAdminAiSettings: vi.fn(),
+  testAdminAiConnection: vi.fn(),
+  listAdminAiModelRegistry: vi.fn(),
+  discoverAdminAiModelMetadata: vi.fn(),
+  createAdminAiModelRegistry: vi.fn(),
+  updateAdminAiModelRegistry: vi.fn(),
+  verifyAdminAiModelRegistry: vi.fn(),
+  disableAdminAiModelRegistry: vi.fn(),
+  restoreBuiltinAdminAiModelRegistry: vi.fn(),
+}))
 
 const initial: api.AdminAiSettings = {
   chatTokenParameter: 'max_tokens', protocol: 'openai_responses', outputMode: 'json_schema', reasoningMode: 'none',
@@ -18,6 +29,47 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(api.getAdminAiSettings).mockResolvedValue(initial)
   vi.mocked(api.updateAdminAiSettings).mockResolvedValue({ ...initial, version: 5 })
+  vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue({
+    currentRuntime: {
+      version: initial.version,
+      source: initial.source,
+      enabled: initial.enabled,
+      customerServiceAiEnabled: false,
+      protocol: initial.protocol,
+      baseUrl: initial.baseUrl,
+      model: initial.model,
+      apiKeyConfigured: initial.apiKeyConfigured,
+      credentialError: initial.credentialError,
+      aiOutboundHardDisabled: false,
+      csConfigReady: false,
+      csPreviewReady: false,
+      csDraftReady: false,
+    },
+    currentResolution: {
+      status: 'unknown',
+      source: 'unregistered',
+      channelKey: `${initial.protocol}|${initial.baseUrl}|${initial.model}`,
+      protocol: initial.protocol,
+      baseUrlNormalized: initial.baseUrl,
+      modelId: initial.model,
+      registryId: null,
+      capabilityRevision: 'unregistered',
+      catalogVersion: 'builtin-v2-20261222',
+      contextWindowTokens: null,
+      maxInputTokens: null,
+      maxOutputTokens: null,
+      sourceKind: null,
+      verifiedAt: null,
+      hasPendingRevision: false,
+      replyEligible: false,
+      previewEligible: false,
+      draftEligible: false,
+      capabilityDeficits: [],
+    },
+    activeSubscriptionCount: 0,
+    items: [],
+    pagination: { page: 1, pageSize: 50, total: 0 },
+  })
 })
 
 async function mount() {
