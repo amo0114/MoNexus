@@ -2,7 +2,7 @@
 
 - **Branch**: `feat/cs-buyer-entry-and-chat-redesign` (branched from `origin/develop` `e34efb45`)
 - **Worktree**: `/root/projects/worktrees/cs-buyer-entry-and-chat-redesign`
-- **Status**: All 10 Astra R1 findings + all 4 Astra R2 findings fixed with full strict (`set -euo pipefail`) local verification green; entering Astra R3 independent code review.
+- **Status**: All R1 (10/10), R2 (4/4), and R3 (6/6: 3 P1 + 3 P2) Astra findings fixed under Owner Round 4 authorization (2026-12-22), with full strict (`set -euo pipefail`) local verification green; entering Astra R4 independent code review.
 
 ## Astra R1 Findings Addressed (10 / 10, Commit `ab72979f`)
 
@@ -17,18 +17,30 @@
 - **P2-02**: Switched `/read` bottom-sentinel check to strict positive viewport overlap and restored genuine inner-at-bottom + outer-sentinel-offscreen browser check in `e2e/paid-customer-service.spec.ts` (`PreSalesAndBuyerSync.test.tsx`).
 - **P2-03**: Preserved in-app back navigation header on mobile immersive fatal/error/loading/unavailable states (`PreSalesPage.test.tsx`).
 
-## Astra R2 Findings Addressed (4 / 4 + Desktop Loading Polish)
+## Astra R2 Findings Addressed (4 / 4, Commit `dc4f2794`)
 
-- **P1-R2-01**: Fixed all 6 test fixture/isolation bugs (`PreSalesPage.test.tsx`, `usePreSalesEntry.test.tsx`, `MobilePurchaseBar.test.tsx`): replaced hardcoded session scope keys with real `getAuthSessionScopeKey(useAuthStore.getState())`, replaced `767px` mock media query with real `MOBILE_MEDIA_QUERY`, switched to `vi.resetAllMocks()`, wrapped `vi.runAllTimers()` in `act()`, mocked `../api/support`, and added a dedicated test verifying submission while `getPublicProductDetail` is still pending (`P1-02`). All 314 test files / 2730 tests verified green under strict `set -euo pipefail`.
-- **P1-R2-02**: Added `pendingUnknownSendRef` guard in `PreSalesChatPanel.tsx`: when an existing-conversation send ends with an unknown outcome (network/5xx/timeout) and the buyer retries with the same draft after AI disclosure visibility changes, the panel NEVER rotates `Idempotency-Key` silently; instead it reconciles against server `getPreSalesConversation` first — if the message already landed, clears draft & syncs; if still unknown or unverified, refuses to send a duplicate with a different key and prompts retry/refresh; only retries with the exact same `Idempotency-Key` when disclosure eligibility is unchanged or confirmed absent. Covered by `PreSalesAndBuyerSync.test.tsx`.
-- **P1-R2-03**: Extracted shared 2D viewport + clipping-ancestor intersection helper `hasPositive2DViewportIntersection` in `PreSalesChatPanel.tsx` (checking both X and Y axes independently against `window.innerWidth`/`innerHeight`, `visualViewport.offsetLeft/width` and `offsetTop/height`, and all clipping ancestors) and applied it to BOTH `isDisclosureBannerActuallyVisible` and `isThreadBottomActuallyVisible` so horizontally panned/zoomed viewports viewing only the desktop rail never advance `/read`. Covered by `PreSalesAndBuyerSync.test.tsx`.
-- **P2-R2-01**: Added mobile immersive top back bar (`presales-back-link`) inside `PreSalesChatPanel`'s existing-conversation loading skeleton (`!isNewMode && loading && !detail`), hardened `PreSalesChatPanel` candidate-product `merchantId` check unconditionally (`candidateProduct.merchantId != null && candidateProduct.merchantId === detail.merchantId`), and fixed a 1-frame desktop inline-product-bar flash by passing `hideInlineProductContext={isDesktopViewport}` plus a matching 288px desktop right-rail skeleton in `PreSalesPage.tsx`. Covered by `PreSalesPage.test.tsx` and `PreSalesAndBuyerSync.test.tsx`.
+- **P1-R2-01**: Fixed all 6 test fixture/isolation bugs (`PreSalesPage.test.tsx`, `usePreSalesEntry.test.tsx`, `MobilePurchaseBar.test.tsx`) and added dedicated test verifying submission while `getPublicProductDetail` is still pending.
+- **P1-R2-02**: Added `pendingUnknownSendRef` guard in `PreSalesChatPanel.tsx` so unknown-outcome retries reconcile against server first and never rotate `Idempotency-Key` silently.
+- **P1-R2-03**: Extracted shared 2D viewport + clipping-ancestor intersection helper `hasPositive2DViewportIntersection` covering both X and Y axes independently for `/read` and disclosure visibility.
+- **P2-R2-01**: Added mobile immersive top back bar inside existing-conversation loading skeleton, hardened standalone `candidateProduct.merchantId` check, and eliminated 1-frame desktop inline-product-bar flash.
 
-## Verified Checks (R3 Ready — Strict `set -euo pipefail`, Exit 0)
+## Astra R3 Findings Addressed (6 / 6 — Round 4 Authorized by Owner)
+
+- **P1-R3-01**: Preserved `matchingPending` (original `Idempotency-Key`, original `priorMaxMessageId`, original context, and `attemptedDisclosureVersions`) across non-fatal retry errors including HTTP `429` and `409 IDEMPOTENCY_KEY_REUSED` so subsequent retries NEVER silently rotate `Idempotency-Key`. On `409 IDEMPOTENCY_KEY_REUSED`, reconciles against server before surfacing conflict notice (`PreSalesAndBuyerSync.test.tsx`).
+- **P1-R3-02**: Tightened unknown-outcome delivery reconciliation on both paths:
+  - Existing conversation (`matchesPendingBuyerMessage`): checks `m.id > priorMaxMessageId`, `kind === 'message'`, `author === 'buyer'`, `body`, `contextProductIdSnapshot`, and `attemptedDisclosureVersions` (matching `m.aiDisclosureVersion ?? undefined`).
+  - New conversation (`matchesPendingCreatedConversation`): checks `sourceType`, `initialProduct?.id === productId`, `merchantId` (shop-sourced), and the first buyer message's `body`, `contextProductIdSnapshot`, and `aiDisclosureVersion`.
+  - Unmatched same-body messages/conversations from other tabs never clear the draft or navigate into the wrong product conversation (`PreSalesAndBuyerSync.test.tsx`).
+- **P1-R3-03**: Distinguished "AI disclosure banner temporarily offscreen" (`aiStillRequiresDisclosure === true`) from "AI disabled / conversation in grace" (`aiStillRequiresDisclosure === false`, banner unmounted). When AI is disabled/in grace and server reconciliation confirms no matching committed message (and conversation is not closed), immediately retries human-only (omitting `aiDisclosureVersion`) reusing the **exact same `Idempotency-Key`** (`K1`); if Attempt 1 had committed in the race window, backend enforces `409 IDEMPOTENCY_KEY_REUSED` (zero duplicates) and catch reconciles cleanly (`PreSalesAndBuyerSync.test.tsx`).
+- **P2-R3-01**: Preserved the initial `matchingPending.priorMaxMessageId` across consecutive timeouts so synced delivery is still detected during reconciliation (`PreSalesAndBuyerSync.test.tsx`).
+- **P2-R3-02**: In `hasPositive2DViewportIntersection`, once real layout is detected, clipping ancestors with `clipsX && pRect.width <= 0` or `clipsY && pRect.height <= 0` immediately return `false`, blocking `/read` and omitting `aiDisclosureVersion` while preserving the no-layout jsdom fallback (`PreSalesAndBuyerSync.test.tsx`).
+- **P2-R3-03**: Exposed `loading: Boolean(conversationNo && !detail && !activeError)` in `PreSalesPanelSyncSnapshot` and gated the 288px desktop right-rail skeleton (`presales-right-rail-skeleton`) on `panelLoading` in `PreSalesPage.tsx` so non-fatal initial GET failures clear the skeleton immediately and restore it on retry (`PreSalesPage.test.tsx`).
+
+## Verified Checks (R4 Ready — Strict `set -euo pipefail`, Exit 0)
 
 - `npm run build` (`tsc -b && vite build`): exit 0
-- `npm run lint`: exit 0
+- `npm run lint`: exit 0 (0 errors, 0 new warnings)
 - `npm run test:architecture && npm run check:architecture && npm run check:migrations`: exit 0
-- `npm test -- --run`: **314 / 314 test files passed, 2730 / 2730 tests passed** (exit 0)
+- `npm test -- --run`: **314 / 314 test files passed, 2738 / 2738 tests passed** (exit 0)
 - `npx playwright test --config=playwright.mobile-island.config.ts e2e/mobile-island-quality.spec.ts`: **17 / 17 passed** (exit 0)
 - `npx playwright test e2e/paid-customer-service.spec.ts` (`monexus_test`): **2 / 2 passed** (exit 0)

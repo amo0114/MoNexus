@@ -54,7 +54,7 @@ import ErrorState from '../ui/ErrorState'
 import { Skeleton } from '../ui/Skeleton'
 import { PreSalesServiceInfoDialog } from './PreSalesContextRail'
 import type { PreSalesCandidateProduct } from '../../hooks/usePreSalesEntry'
-import type { PreSalesBuyerDetail } from '../../types/support'
+import type { PreSalesBuyerDetail, PreSalesBuyerMessage } from '../../types/support'
 
 const PRE_SALES_BODY_MAX = 2000
 
@@ -104,11 +104,13 @@ function hasPositive2DViewportIntersection(
     const clipsY = pStyle.overflowY === 'auto' || pStyle.overflowY === 'scroll' || pStyle.overflowY === 'hidden' || pStyle.overflowY === 'clip'
     if (clipsX || clipsY) {
       const pRect = parent.getBoundingClientRect()
-      if (clipsX && pRect.width > 0) {
+      if (clipsX) {
+        if (pRect.width <= 0) return false
         visibleLeft = Math.max(visibleLeft, pRect.left)
         visibleRight = Math.min(visibleRight, pRect.right)
       }
-      if (clipsY && pRect.height > 0) {
+      if (clipsY) {
+        if (pRect.height <= 0) return false
         visibleTop = Math.max(visibleTop, pRect.top)
         visibleBottom = Math.min(visibleBottom, pRect.bottom)
       }
@@ -213,8 +215,60 @@ function mergePreSalesDetail(
   }
 }
 
+interface PendingUnknownSend {
+  op: 'create' | 'message'
+  conversationNo: string | null
+  body: string
+  sourceType: 'shop' | 'product' | null
+  merchantId: number | undefined
+  productId: number | null
+  contextProductIdSnapshot: number | null
+  aiDisclosureVersion: string | undefined
+  attemptedDisclosureVersions: Array<string | undefined>
+  idempotencyKey: string
+  priorMaxMessageId: number
+}
+
+function addAttemptedDisclosure(
+  list: Array<string | undefined>,
+  version: string | undefined,
+): Array<string | undefined> {
+  return list.includes(version) ? list : [...list, version]
+}
+
+function matchesPendingBuyerMessage(
+  m: PreSalesBuyerMessage,
+  pending: PendingUnknownSend,
+): boolean {
+  if (m.id <= pending.priorMaxMessageId) return false
+  if (m.kind !== 'message' || m.author !== 'buyer') return false
+  if (m.body !== pending.body) return false
+  if ((m.contextProductIdSnapshot ?? null) !== pending.contextProductIdSnapshot) return false
+  const msgDisclosure = m.aiDisclosureVersion ?? undefined
+  return pending.attemptedDisclosureVersions.includes(msgDisclosure)
+}
+
+function matchesPendingCreatedConversation(
+  conv: PreSalesBuyerDetail,
+  pending: PendingUnknownSend,
+): boolean {
+  if (pending.op !== 'create') return false
+  if (conv.sourceType !== pending.sourceType) return false
+  if ((conv.initialProduct?.id ?? null) !== pending.productId) return false
+  if (pending.sourceType === 'shop' && pending.merchantId != null && conv.merchantId !== pending.merchantId) {
+    return false
+  }
+  const firstBuyerMsg = conv.messages.find((m) => m.kind === 'message' && m.author === 'buyer')
+  if (!firstBuyerMsg) return false
+  if (firstBuyerMsg.body !== pending.body) return false
+  if ((firstBuyerMsg.contextProductIdSnapshot ?? null) !== pending.productId) return false
+  const msgDisclosure = firstBuyerMsg.aiDisclosureVersion ?? undefined
+  return pending.attemptedDisclosureVersions.includes(msgDisclosure)
+}
+
 export interface PreSalesPanelSyncSnapshot {
   detail: PreSalesBuyerDetail | null
+  loading: boolean
   switchingProduct: boolean
   fatalError: boolean
 }
@@ -313,16 +367,11 @@ export default function PreSalesChatPanel({
   const checkReadVisibilityRef = useRef<() => void>(() => {})
   const sendIntent = useRef(new IntentKey())
   const switchIntent = useRef(new IntentKey())
-  // P1-R2-02: retain pending unknown-outcome send metadata so disclosure visibility changes
-  // across retries NEVER silently rotate to a fresh Idempotency-Key and duplicate messages.
-  const pendingUnknownSendRef = useRef<{
-    op: 'create' | 'message'
-    conversationNo: string | null
-    body: string
-    aiDisclosureVersion: string | undefined
-    idempotencyKey: string
-    priorMaxMessageId: number
-  } | null>(null)
+  // P1-R2-02 + P1-R3-01..03 + P2-R3-01: retain pending unknown-outcome send metadata
+  // (original key, original priorMaxMessageId, original context & attempted disclosures) so
+  // retries across 429, consecutive timeouts, disclosure visibility shifts, or AI disabling
+  // NEVER silently rotate Idempotency-Key or falsely claim another tab's message as delivered.
+  const pendingUnknownSendRef = useRef<PendingUnknownSend | null>(null)
   const loadReqRef = useRef(0)
   const visitGenRef = useRef(0)
   const lastReadSentRef = useRef(0)
@@ -378,14 +427,17 @@ export default function PreSalesChatPanel({
     setErrorState(null)
   }, [currentSessionKey, conversationNo])
 
-  // Notify desktop right rail whenever authoritative detail or switching state updates.
+  const isInitialLoading = Boolean(conversationNo && !detail && !activeError)
+
+  // Notify desktop right rail whenever authoritative detail, loading, or switching state updates (`P2-R3-03`).
   useEffect(() => {
     onSyncSnapshotChange?.({
       detail,
+      loading: isInitialLoading,
       switchingProduct,
       fatalError: Boolean(activeError?.fatal),
     })
-  }, [detail, switchingProduct, activeError?.fatal, onSyncSnapshotChange])
+  }, [detail, isInitialLoading, switchingProduct, activeError?.fatal, onSyncSnapshotChange])
 
   // Close mobile overflow menu on outside pointerdown or Escape (with focus restore).
   useEffect(() => {
@@ -709,12 +761,18 @@ export default function PreSalesChatPanel({
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
 
-    // R3 + P1-R2-02: verify AI disclosure banner 2D visibility AND guard against rotating
-    // Idempotency-Key when retrying an unknown-outcome send after disclosure visibility shifts.
+    // R3 + P1-R2-02 + P1-R3-01..03 + P2-R3-01: verify AI disclosure banner 2D visibility AND
+    // guard unknown-outcome retries against silent Idempotency-Key rotation, false delivery
+    // attribution, or AI-disabled deadlocks.
     const currentVisibleDisclosure =
       candidateDisclosureVersion && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
         ? candidateDisclosureVersion
         : undefined
+
+    const effectiveCreateProductId = targetProductId ?? candidateProduct?.id
+    const createSourceType: 'product' | 'shop' = effectiveCreateProductId != null ? 'product' : 'shop'
+    const currentProductId = targetNo ? null : (createSourceType === 'product' ? (effectiveCreateProductId ?? null) : null)
+    const currentContextProductId = targetNo ? (detailRef.current?.sourceProduct?.id ?? null) : currentProductId
 
     const pending = pendingUnknownSendRef.current
     const matchingPending =
@@ -722,8 +780,81 @@ export default function PreSalesChatPanel({
       && pending.op === (targetNo ? 'message' : 'create')
       && pending.conversationNo === targetNo
       && pending.body === body
+      && (targetNo
+        ? true
+        : (pending.sourceType === createSourceType
+          && pending.productId === currentProductId
+          && (createSourceType === 'shop' ? pending.merchantId === merchantId : true)))
         ? pending
         : null
+
+    const reconcilePendingSend = async (
+      pendingSend: PendingUnknownSend,
+    ): Promise<
+      | { outcome: 'committed' }
+      | { outcome: 'closed' }
+      | { outcome: 'ai_status'; aiDisclosureActive: boolean }
+      | { outcome: 'failed' }
+    > => {
+      try {
+        if (pendingSend.op === 'message' && pendingSend.conversationNo) {
+          const latest = await getBuyerPreSales(pendingSend.conversationNo)
+          if (!owns()) return { outcome: 'failed' }
+          commitDetailSnapshot(pendingSend.conversationNo, reqSessionKey, latest)
+          if (latest.messages.some((m) => matchesPendingBuyerMessage(m, pendingSend))) {
+            pendingUnknownSendRef.current = null
+            sendIntent.current.reset()
+            lastAppliedPromptRef.current = null
+            setDraft('')
+            showToast('上一条消息已送达', 'info')
+            void refreshSupportUnread()
+            return { outcome: 'committed' }
+          }
+          if (latest.status === 'closed') {
+            pendingUnknownSendRef.current = null
+            sendIntent.current.reset()
+            showToast('该售前会话已关闭，无法继续发送消息', 'error')
+            return { outcome: 'closed' }
+          }
+          const latestDisclosure = resolveSubmittedAiDisclosureVersion(
+            latest.aiEnabled,
+            latest.aiDisclosureVersion ?? null,
+          )
+          return { outcome: 'ai_status', aiDisclosureActive: Boolean(latestDisclosure) }
+        }
+
+        const entryRes = await getPreSalesEntry({
+          ...(pendingSend.productId != null ? { productId: pendingSend.productId } : {}),
+          ...(merchantId != null ? { merchantId } : {}),
+        })
+        if (!owns()) return { outcome: 'failed' }
+        if (entryRes.available && entryRes.existingConversationNo) {
+          const existing = await getBuyerPreSales(entryRes.existingConversationNo)
+          if (!owns()) return { outcome: 'failed' }
+          if (matchesPendingCreatedConversation(existing, pendingSend)) {
+            pendingUnknownSendRef.current = null
+            sendIntent.current.reset()
+            lastAppliedPromptRef.current = null
+            setDraft('')
+            setDetailState({ conversationNo: existing.conversationNo, sessionKey: reqSessionKey, detail: existing })
+            onConversationCreated?.(existing)
+            showToast('上一条咨询已送达', 'info')
+            void refreshSupportUnread()
+            return { outcome: 'committed' }
+          }
+        }
+        if (entryRes.available) {
+          const latestDisclosure = resolveSubmittedAiDisclosureVersion(
+            entryRes.aiEnabled,
+            entryRes.aiDisclosureVersion ?? null,
+          )
+          return { outcome: 'ai_status', aiDisclosureActive: Boolean(latestDisclosure) }
+        }
+        return { outcome: 'ai_status', aiDisclosureActive: false }
+      } catch {
+        return { outcome: 'failed' }
+      }
+    }
 
     let effectiveDisclosureForSend = currentVisibleDisclosure
     let replayIdempotencyKey: string | null = null
@@ -738,91 +869,66 @@ export default function PreSalesChatPanel({
         effectiveDisclosureForSend = undefined
         replayIdempotencyKey = matchingPending.idempotencyKey
       } else {
-        // Original unknown-outcome send carried aiDisclosureVersion, but disclosure is now offscreen:
-        // reconcile against the server first before asking the user to bring disclosure into view.
+        // Original unknown-outcome send carried aiDisclosureVersion, but disclosure is now either
+        // offscreen OR unmounted because AI was disabled / entered grace. Reconcile strictly first.
         setSending(true)
-        try {
-          if (targetNo) {
-            const latest = await getBuyerPreSales(targetNo)
-            if (!owns()) return
-            commitDetailSnapshot(targetNo, reqSessionKey, latest)
-            const alreadyCommitted = latest.messages.some(
-              (m) => m.id > matchingPending.priorMaxMessageId && m.author === 'buyer' && m.body === body,
-            )
-            if (alreadyCommitted) {
-              pendingUnknownSendRef.current = null
-              sendIntent.current.reset()
-              lastAppliedPromptRef.current = null
-              setDraft('')
-              showToast('上一条消息已送达', 'info')
-              void refreshSupportUnread()
-              return
-            }
-          } else {
-            const effectiveCreateProductId = targetProductId ?? candidateProduct?.id
-            const entryRes = await getPreSalesEntry({
-              ...(effectiveCreateProductId != null ? { productId: effectiveCreateProductId } : {}),
-              ...(merchantId != null ? { merchantId } : {}),
-            })
-            if (!owns()) return
-            if (entryRes.available && entryRes.existingConversationNo) {
-              const existing = await getBuyerPreSales(entryRes.existingConversationNo)
-              if (!owns()) return
-              const alreadyCommitted = existing.messages.some((m) => m.author === 'buyer' && m.body === body)
-              if (alreadyCommitted) {
-                pendingUnknownSendRef.current = null
-                sendIntent.current.reset()
-                lastAppliedPromptRef.current = null
-                setDraft('')
-                setDetailState({ conversationNo: existing.conversationNo, sessionKey: reqSessionKey, detail: existing })
-                onConversationCreated?.(existing)
-                showToast('上一条咨询已送达', 'info')
-                void refreshSupportUnread()
-                return
-              }
-            }
-          }
-        } catch {
-          if (!owns()) return
-        } finally {
-          if (owns()) setSending(false)
+        const rec = await reconcilePendingSend(matchingPending)
+        if (!owns()) return
+        if (rec.outcome === 'committed' || rec.outcome === 'closed') {
+          setSending(false)
+          return
         }
 
-        // Still unconfirmed and disclosure is not currently visible: NEVER rotate Idempotency-Key.
-        disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
-        showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
-        return
+        const aiStillRequiresDisclosure =
+          rec.outcome === 'ai_status'
+            ? rec.aiDisclosureActive
+            : Boolean(candidateDisclosureVersion)
+
+        if (aiStillRequiresDisclosure) {
+          // Banner still applies (just offscreen or AI re-enabled): NEVER rotate key silently.
+          setSending(false)
+          disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+          showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
+          return
+        }
+
+        // P1-R3-03: AI is disabled or in grace (no disclosure banner exists). Retry human-only
+        // using the EXACT SAME Idempotency-Key (`K1`): if Attempt 1 never committed, backend
+        // commits once as human-only; if Attempt 1 already committed with `'1.2'`, backend rejects
+        // with 409 IDEMPOTENCY_KEY_REUSED (zero duplicates) and catch reconciles cleanly.
+        effectiveDisclosureForSend = undefined
+        replayIdempotencyKey = matchingPending.idempotencyKey
       }
     } else if (pending) {
       pendingUnknownSendRef.current = null
     }
 
-    const priorMaxMessageId = detailRef.current ? maxMessageIdOf(detailRef.current.messages) : 0
+    const priorMaxMessageId = matchingPending
+      ? matchingPending.priorMaxMessageId
+      : (detailRef.current ? maxMessageIdOf(detailRef.current.messages) : 0)
     let activeKey = replayIdempotencyKey ?? ''
 
     setSending(true)
     try {
       if (!targetNo) {
-        const effectiveCreateProductId = targetProductId ?? candidateProduct?.id
         if (!merchantId && !effectiveCreateProductId) {
           showToast('缺少店铺或商品信息，无法发起咨询', 'error')
           return
         }
-        const sourceType = effectiveCreateProductId != null ? 'product' : 'shop'
         const key = replayIdempotencyKey ?? sendIntent.current.for({
           visitGen: reqVisitGen,
           op: 'create',
-          sourceType,
-          merchantId: sourceType === 'shop' ? merchantId : undefined,
-          productId: sourceType === 'product' ? effectiveCreateProductId : undefined,
+          sourceType: createSourceType,
+          merchantId: createSourceType === 'shop' ? merchantId : undefined,
+          productId: createSourceType === 'product' ? effectiveCreateProductId : undefined,
           body,
           aiDisclosureVersion: effectiveDisclosureForSend,
         })
         activeKey = key
         const created = await createPreSalesConversation(
           {
-            sourceType,
-            ...(sourceType === 'shop' ? { merchantId } : { productId: effectiveCreateProductId }),
+            sourceType: createSourceType,
+            ...(createSourceType === 'shop' ? { merchantId } : { productId: effectiveCreateProductId }),
             body,
             ...(effectiveDisclosureForSend !== undefined ? { aiDisclosureVersion: effectiveDisclosureForSend } : {}),
           },
@@ -870,15 +976,44 @@ export default function PreSalesChatPanel({
         evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '无法发送消息'))
         return
       }
-      if ((status === undefined || status >= 500) && activeKey) {
-        pendingUnknownSendRef.current = {
-          op: targetNo ? 'message' : 'create',
-          conversationNo: targetNo,
-          body,
-          aiDisclosureVersion: effectiveDisclosureForSend,
-          idempotencyKey: activeKey,
-          priorMaxMessageId,
-        }
+
+      const nextPending: PendingUnknownSend | null = matchingPending
+        ? {
+            ...matchingPending,
+            attemptedDisclosureVersions: addAttemptedDisclosure(
+              matchingPending.attemptedDisclosureVersions,
+              effectiveDisclosureForSend,
+            ),
+          }
+        : (status === undefined || status >= 500) && activeKey
+          ? {
+              op: targetNo ? 'message' : 'create',
+              conversationNo: targetNo,
+              body,
+              sourceType: targetNo ? null : createSourceType,
+              merchantId: targetNo ? undefined : (createSourceType === 'shop' ? merchantId : undefined),
+              productId: currentProductId,
+              contextProductIdSnapshot: currentContextProductId,
+              aiDisclosureVersion: effectiveDisclosureForSend,
+              attemptedDisclosureVersions: [effectiveDisclosureForSend],
+              idempotencyKey: activeKey,
+              priorMaxMessageId,
+            }
+          : null
+
+      if (code === 'IDEMPOTENCY_KEY_REUSED' && nextPending) {
+        pendingUnknownSendRef.current = nextPending
+        const rec = await reconcilePendingSend(nextPending)
+        if (!owns()) return
+        if (rec.outcome === 'committed' || rec.outcome === 'closed') return
+        showToast('上一条发送结果存在冲突（可能已送达），请核对上方消息记录后再操作', 'info')
+        return
+      }
+
+      if (nextPending) {
+        // P1-R3-01 + P2-R3-01: keep original pending intent (key & priorMaxMessageId) across
+        // 429 / 408 / 5xx / network retries so no subsequent retry can silently rotate the key.
+        pendingUnknownSendRef.current = nextPending
       } else if (status !== undefined && status >= 400 && status < 500) {
         pendingUnknownSendRef.current = null
       }

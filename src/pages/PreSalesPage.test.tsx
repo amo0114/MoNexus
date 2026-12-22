@@ -554,4 +554,27 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
     expect(await screen.findByTestId('presales-chat-skeleton')).toBeInTheDocument()
     expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/product/100')
   })
+
+  it('P2-R3-03: desktop right-rail loading skeleton clears on non-fatal initial GET failure and recovers on retry', async () => {
+    installViewportMock(true, false)
+    preSalesApi.getBuyerPreSales
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce(detailFixture)
+
+    render(
+      <MemoryRouter initialEntries={[`/pre-sales/${detailFixture.conversationNo}`]}>
+        <Routes>
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('presales-right-rail-skeleton')).toBeNull())
+    expect(screen.queryByTestId('presales-right-rail')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByTestId('presales-right-rail')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-right-rail-skeleton')).toBeNull()
+  })
 })

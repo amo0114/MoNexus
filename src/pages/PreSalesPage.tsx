@@ -252,6 +252,7 @@ export default function PreSalesPage() {
 
   const panelSync = panelSyncState?.scope === entryScopeKey ? panelSyncState.snapshot : null
   const detail = panelSync?.detail ?? null
+  const panelLoading = panelSync ? panelSync.loading : Boolean(conversationNo)
   const switchingProduct = panelSync?.switchingProduct ?? false
   const fatalError = panelSync?.fatalError ?? false
 
@@ -420,8 +421,8 @@ export default function PreSalesPage() {
             switchingProduct={switchingProduct}
             onSwitchProduct={() => switchProductActionRef.current?.()}
           />
-        ) : isDesktopViewport && !fatalError && !blockingNewState && conversationNo ? (
-          <aside className="w-[288px] shrink-0 flex flex-col gap-4" aria-hidden="true">
+        ) : isDesktopViewport && !fatalError && !blockingNewState && conversationNo && panelLoading ? (
+          <aside className="w-[288px] shrink-0 flex flex-col gap-4" aria-hidden="true" data-testid="presales-right-rail-skeleton">
             <div className="card !p-[18px] space-y-3">
               <Skeleton className="h-4 w-28 rounded" />
               <Skeleton className="h-16 w-full rounded-lg" />
