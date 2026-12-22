@@ -1698,7 +1698,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
         customerServiceAiEnabled: true,
         protocol: 'openai_chat',
         outputMode: 'json_object',
-        model: 'm',
+        model: 'o3',
       })
       .expect(200)
 
@@ -1720,7 +1720,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
     const spyDrift = vi.fn(async () => ({
       output: { action: 'handoff', replyText: null, citedKnowledgeItemIds: [], handoffReason: '转人工' },
       usage: { inputTokens: 10, outputTokens: 10 },
-      model: 'long-model-name-20ch',
+      model: 'gpt-4o-mini-2024-07-18',
     }))
     setLlmProviderForTests({ name: 'stub-runtime-drift', generateStructured: spyDrift })
 
@@ -1748,7 +1748,7 @@ describe('M2b merchantCustomerService + csQuota + csCircuitBreaker (SPEC-09, SPE
         customerServiceAiEnabled: true,
         protocol: 'openai_chat',
         outputMode: 'json_object',
-        model: 'long-model-name-20ch',
+        model: 'gpt-4o-mini-2024-07-18',
       })
       .expect(200)
     releaseDriftLock()

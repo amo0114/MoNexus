@@ -185,6 +185,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
     const emptyPrefix = legacyTargetOnlyDropPrefix('1; 1 1 TABLE public AuthNetworkSnapshot owner\n')
     expect(emptyPrefix).toContain('DROP CONSTRAINT IF EXISTS "SupportTicketMessage_aiTaskId_fkey"')
     expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."CustomerServicePlan";')
+    expect(emptyPrefix).toContain('DROP TABLE IF EXISTS public."AiModelChannelRegistry";')
     expect(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."PreSalesContextSwitchReceipt";'))
       .toBeLessThan(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."PreSalesMessage";'))
     expect(emptyPrefix.indexOf('DROP TABLE IF EXISTS public."CustomerServiceQuotaLedger";'))
@@ -279,6 +280,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
         DROP TABLE public."MerchantCsKnowledgeVersion";
         DROP TABLE public."MerchantCsPreviewPass";
         DROP TABLE public."CustomerServiceAiCircuitState";
+        DROP TABLE public."AiModelChannelRegistry";
         DELETE FROM public."_prisma_migrations" WHERE migration_name >= '20261219110000_paid_customer_service_v1';
         INSERT INTO public."User" (email, password, nickname, role, status, "emailVerified", "updatedAt")
         VALUES ('pre-m1-backup@test.local', 'hash-placeholder', 'PreM1User', 'admin', 'active', NOW(), NOW());
@@ -295,6 +297,7 @@ describe('M1 migrations, DB CHECK constraints and pre-M1 portable backup restore
       await execFileAsync('npx', ['prisma', 'migrate', 'deploy'], { cwd: process.cwd(), env: { ...process.env, DATABASE_URL: dstUrl } })
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."CustomerServicePlan"') IS NOT NULL`)).toBe('t')
       expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."PreSalesConversation"') IS NOT NULL`)).toBe('t')
+      expect(await psqlScalar(dstUrlNoPass, `SELECT to_regclass('public."AiModelChannelRegistry"') IS NOT NULL`)).toBe('t')
 
       // Path 2: v3 SQL restore (`videoObjects = []`) onto M1-migrated target DB + post-restore migrate deploy.
       await restoreDatabase(preM1Dump, [], { databaseUrl: dstUrl })

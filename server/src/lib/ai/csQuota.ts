@@ -51,7 +51,13 @@ import {
   csAiUsageMissingTotal,
 } from './metrics.js'
 import { getLlmProvider, LlmError } from './provider.js'
-import { getAiRuntimeConfig, isAiOutboundHardDisabled, type AiRuntimeSettings } from './runtimeConfig.js'
+import {
+  aiCustomerServiceDraftReady,
+  aiCustomerServicePreviewReady,
+  getAiRuntimeConfig,
+  isAiOutboundHardDisabled,
+  type AiRuntimeSettings,
+} from './runtimeConfig.js'
 import { AiTaskBudgetError, AiTaskCancelledError, type AiTaskGenerateRequest } from './task.js'
 
 export type CsFreeAiFeature = 'customer_service_draft' | 'customer_service_preview'
@@ -198,6 +204,19 @@ async function claimCsFreeQuotaSlot(
     const runtime = await getAiRuntimeConfig(tx)
     if (!runtime.enabled || !runtime.customerServiceAiEnabled || !runtime.apiKey || runtime.credentialError) {
       throw new HttpError(404, 'CS_FEATURE_DISABLED', '当前店铺暂未开放客服 AI 起草或预览功能')
+    }
+    const capabilityReady =
+      args.feature === 'customer_service_draft'
+        ? aiCustomerServiceDraftReady(runtime)
+        : aiCustomerServicePreviewReady(runtime)
+    if (!capabilityReady) {
+      throw new HttpError(
+        409,
+        'MODEL_CAPABILITY_UNAVAILABLE',
+        args.feature === 'customer_service_draft'
+          ? '当前 AI 模型渠道尚未通过受信任登记验证，或输出能力不足 2,048 tokens，暂不可使用免费 AI 起草'
+          : '当前 AI 模型渠道尚未通过受信任登记验证或能力不足，暂不可执行客服 AI 预览测试',
+      )
     }
 
     // Caller re-verifies shop ownership, active status, owner ban, pilot coverage, and (for preview) draftHash.

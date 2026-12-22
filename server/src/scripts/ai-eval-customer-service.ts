@@ -21,6 +21,7 @@
 import { pathToFileURL } from 'node:url'
 import { rankFaqCandidatesLexically, CS_RETRIEVAL_POLICY_VERSION } from '../lib/ai/csLexicalRetrieval.js'
 import { CS_CONTEXT_BUDGET_DEFAULTS, CS_MODEL_OUTPUT_SCHEMA, type CsPromptFaqItem } from '../lib/ai/csPolicyCore.js'
+import { DEFAULT_AI_BASE_URL } from '../lib/ai/endpoint.js'
 import { resolveTrustedModelContextWindowTokens } from '../lib/ai/modelWindows.js'
 import type { AiProtocol, AiWireSettings } from '../lib/ai/protocol.js'
 import type { LlmProvider } from '../lib/ai/provider.js'
@@ -200,10 +201,11 @@ export async function runCustomerServiceOfflineEval(options: {
   }
 
   const baselineModel = options.modelNameOverride ?? 'gpt-4o-mini'
+  const baselineProtocol = options.protocolOverride ?? 'openai_responses'
   const baselineWindow =
     options.modelContextWindowOverride !== undefined
       ? options.modelContextWindowOverride
-      : resolveTrustedModelContextWindowTokens(baselineModel)
+      : resolveTrustedModelContextWindowTokens(baselineProtocol, DEFAULT_AI_BASE_URL, baselineModel)
 
   let answerableQueryCount = 0
   let unanswerableQueryCount = 0
@@ -383,6 +385,7 @@ export async function runCustomerServiceOfflineEval(options: {
   let liveProtocol: AiProtocol
   let liveWireSettings: AiWireSettings
 
+  let liveRuntimeResolvedWindow: number | null = null
   if (options.liveProviderOverride) {
     try {
       const { isAiOutboundHardDisabled } = await import('../lib/ai/runtimeConfig.js')
@@ -396,6 +399,7 @@ export async function runCustomerServiceOfflineEval(options: {
     modelName = options.modelNameOverride ?? 'gpt-4o-mini'
     liveProtocol = options.protocolOverride ?? 'openai_responses'
     liveWireSettings = options.wireSettingsOverride ?? { outputMode: 'json_schema', reasoningMode: 'none' }
+    liveRuntimeResolvedWindow = resolveTrustedModelContextWindowTokens(liveProtocol, DEFAULT_AI_BASE_URL, modelName)
   } else {
     const { getAiRuntimeConfig, isAiOutboundHardDisabled } = await import('../lib/ai/runtimeConfig.js')
     if (isAiOutboundHardDisabled()) {
@@ -423,12 +427,16 @@ export async function runCustomerServiceOfflineEval(options: {
       chatSendStoreFalse: liveWireSettings.chatSendStoreFalse,
     })
     modelName = options.modelNameOverride ?? runtime.model
+    liveRuntimeResolvedWindow =
+      options.modelNameOverride === undefined && options.protocolOverride === undefined
+        ? runtime.modelResolution.contextWindowTokens
+        : resolveTrustedModelContextWindowTokens(liveProtocol, runtime.baseUrl, modelName)
   }
 
   const liveModelWindow =
     options.modelContextWindowOverride !== undefined
       ? options.modelContextWindowOverride
-      : resolveTrustedModelContextWindowTokens(modelName)
+      : liveRuntimeResolvedWindow
 
   const latencies: number[] = []
   let outboundAttempted = 0

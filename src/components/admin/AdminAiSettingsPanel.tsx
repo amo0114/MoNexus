@@ -5,10 +5,14 @@ import {
 } from '../../api/adminAi'
 import { getApiErrorMessage } from '../../api/error'
 import { useAppStore } from '../../stores/appStore'
+import AdminAiModelRegistrySection from './AdminAiModelRegistrySection'
 
 export default function AdminAiSettingsPanel() {
   const showToast = useAppStore(s => s.showToast)
   const [settings, setSettings] = useState<AdminAiSettings | null>(null)
+  // P1-R2-01: Keep the base snapshot that the local form draft was edited from separate
+  // from live background metadata refreshes so `expectedVersion` NEVER silently advances over dirty edits.
+  const [draftBase, setDraftBase] = useState<AdminAiSettings | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState(false)
   const [enabled, setEnabled] = useState(false)
@@ -35,6 +39,7 @@ export default function AdminAiSettingsPanel() {
 
   function acceptSettings(value: AdminAiSettings) {
     setSettings(value)
+    setDraftBase(value)
     setEnabled(value.enabled)
     setCopilotEnabled(value.productCopilotEnabled)
     setAgentEnabled(value.merchantAgentEnabled)
@@ -58,6 +63,7 @@ export default function AdminAiSettingsPanel() {
   // Only the newest load may write the form: a StrictMode remount or a reload
   // fires a second GET, and the older response must not overwrite user input.
   const loadSeq = useRef(0)
+  const dirtyRef = useRef(false)
   async function load() {
     const seq = ++loadSeq.current
     setLoading(true)
@@ -72,6 +78,25 @@ export default function AdminAiSettingsPanel() {
     }
   }
 
+  // P2-02 & P1-R2-01: Background metadata refresh for child model-registry actions.
+  // Never sets `loading=true` (so the registry section stays mounted and preserves probe feedback).
+  // When `dirtyRef.current` is true, updates live status metadata (`settings`) ONLY and NEVER advances
+  // `draftBase` (preserving the original `expectedVersion` so concurrent admin edits cannot be silently overwritten).
+  async function syncSettingsMetadata() {
+    const seq = ++loadSeq.current
+    try {
+      const value = await getAdminAiSettings()
+      if (seq !== loadSeq.current) return
+      if (dirtyRef.current) {
+        setSettings(value)
+      } else {
+        acceptSettings(value)
+      }
+    } catch {
+      // Keep current view intact on transient background refresh error.
+    }
+  }
+
   useEffect(() => {
     void load()
     return () => { loadSeq.current++ }
@@ -79,29 +104,30 @@ export default function AdminAiSettingsPanel() {
 
   async function save(event: FormEvent) {
     event.preventDefault()
-    if (!settings || busyRef.current) return
+    const base = draftBase ?? settings
+    if (!settings || !base || busyRef.current) return
     const key = apiKey.trim()
     if (key && !/^[A-Za-z0-9_-]{16,512}$/.test(key)) {
       setError('请输入完整的 API Key，不能填写掩码。')
       return
     }
-    if (enabled && !clearKey && !key && (!settings.apiKeyConfigured || settings.credentialError)) {
+    if (enabled && !clearKey && !key && (!base.apiKeyConfigured || base.credentialError)) {
       setError('请先填写可用的 API Key。')
       return
     }
-    if (baseUrl.trim().replace(/\/+$/, '') !== settings.baseUrl && settings.apiKeyConfigured && !clearKey && !key) {
+    if (baseUrl.trim().replace(/\/+$/, '') !== base.baseUrl && base.apiKeyConfigured && !clearKey && !key) {
       setError('更换 API 地址时，请同时填写该服务的 API Key，或清除旧密钥。')
       return
     }
     busyRef.current = true
     setBusy('save')
     setError('')
-    const csAiManaged = settings.customerServiceAiEnabled !== undefined
-      || csAiEnabled !== Boolean(settings.customerServiceAiEnabled)
-      || csAiReasoningMode !== (settings.customerServiceAiReasoningMode ?? 'none')
-      || csAiAudience !== (settings.customerServiceAiAudience ?? 'pilot')
+    const csAiManaged = base.customerServiceAiEnabled !== undefined
+      || csAiEnabled !== Boolean(base.customerServiceAiEnabled)
+      || csAiReasoningMode !== (base.customerServiceAiReasoningMode ?? 'none')
+      || csAiAudience !== (base.customerServiceAiAudience ?? 'pilot')
     const input: UpdateAdminAiSettings = {
-      expectedVersion: settings.version,
+      expectedVersion: base.version,
       enabled: clearKey ? false : enabled,
       productCopilotEnabled: clearKey ? false : copilotEnabled,
       merchantAgentEnabled: clearKey ? false : agentEnabled,
@@ -149,16 +175,20 @@ export default function AdminAiSettingsPanel() {
     </div>
   )
 
-  const dirty = apiKey.length > 0 || clearKey || enabled !== settings.enabled || copilotEnabled !== settings.productCopilotEnabled
-    || agentEnabled !== settings.merchantAgentEnabled || agentReasoningMode !== settings.merchantAgentReasoningMode
-    || agentAudience !== settings.merchantAgentAudience
-    || csAiEnabled !== Boolean(settings.customerServiceAiEnabled)
-    || csAiReasoningMode !== (settings.customerServiceAiReasoningMode ?? 'none')
-    || csAiAudience !== (settings.customerServiceAiAudience ?? 'pilot')
-    || baseUrl !== settings.baseUrl || model !== settings.model
-    || chatTokenParameter !== settings.chatTokenParameter || protocol !== settings.protocol || outputMode !== settings.outputMode || reasoningMode !== settings.reasoningMode
+  const base = draftBase ?? settings
+  const dirty = apiKey.length > 0 || clearKey || enabled !== base.enabled || copilotEnabled !== base.productCopilotEnabled
+    || agentEnabled !== base.merchantAgentEnabled || agentReasoningMode !== base.merchantAgentReasoningMode
+    || agentAudience !== base.merchantAgentAudience
+    || csAiEnabled !== Boolean(base.customerServiceAiEnabled)
+    || csAiReasoningMode !== (base.customerServiceAiReasoningMode ?? 'none')
+    || csAiAudience !== (base.customerServiceAiAudience ?? 'pilot')
+    || baseUrl !== base.baseUrl || model !== base.model
+    || chatTokenParameter !== base.chatTokenParameter || protocol !== base.protocol || outputMode !== base.outputMode || reasoningMode !== base.reasoningMode
+  dirtyRef.current = dirty
+  const hasConcurrentVersionConflict = settings.version !== base.version
   return (
-    <form onSubmit={save} className="mb-6 space-y-4" aria-label="AI 服务配置">
+    <div className="mb-6 space-y-6">
+    <form onSubmit={save} className="space-y-4" aria-label="AI 服务配置">
       <div>
         <h4 className="font-bold text-[var(--color-text)]">AI 服务</h4>
         <p className="text-xs text-[var(--color-text-muted)] mt-1">
@@ -323,18 +353,44 @@ export default function AdminAiSettingsPanel() {
           </div>
         </div>
       </div>
+      {hasConcurrentVersionConflict && (
+        <div
+          role="alert"
+          data-testid="admin-ai-concurrent-version-warning"
+          className="rounded-lg border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3 py-2 text-xs text-[var(--color-warning-text)] flex flex-wrap items-center justify-between gap-2"
+        >
+          <span>
+            后台 AI 配置已更新至版本 v{settings.version}，当前未保存草稿仍基于旧版本 v{base.version}。为防覆盖其他管理员的修改，保存时将按 v{base.version} 校验并拒绝，请先重新加载最新配置。
+          </span>
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            disabled={busy !== null}
+            onClick={() => void load()}
+            data-testid="btn-reload-ai-settings-conflict"
+          >
+            重新加载最新配置
+          </button>
+        </div>
+      )}
       {error && <div role="alert" className="text-sm text-[var(--color-danger)]">{error}
         <button type="button" className="btn-secondary btn-sm ml-2" disabled={busy !== null} onClick={() => void load()}>重新加载 AI 配置</button>
       </div>}
       <div className="flex flex-wrap gap-3">
         <button type="submit" className="btn-primary btn-sm" disabled={busy !== null || !dirty}>{busy === 'save' ? '保存中…' : '保存 AI 配置'}</button>
         <button type="button" className="btn-secondary btn-sm" onClick={() => void testConnection()}
-          disabled={busy !== null || dirty || !settings.apiKeyConfigured || settings.credentialError}>{busy === 'test' ? '正在测试…' : '测试已保存的连接'}</button>
+          disabled={busy !== null || dirty || hasConcurrentVersionConflict || !settings.apiKeyConfigured || settings.credentialError}>{busy === 'test' ? '正在测试…' : '测试已保存的连接'}</button>
       </div>
       <p className="text-xs text-[var(--color-text-muted)]">连接测试检查连接、鉴权与模型信息，不发送商品内容、不扣每日配额。它不验证生成权限、质量和账户余额。</p>
       {testResult && <p role="status" className={`text-sm ${testResult.ok ? 'text-[var(--color-text)]' : 'text-[var(--color-danger)]'}`}>
         {testResult.message}（{testResult.latencyMs} 毫秒）
       </p>}
     </form>
+    <AdminAiModelRegistrySection
+      runtimeSettings={settings}
+      runtimeDirty={dirty}
+      onRuntimeChanged={syncSettingsMetadata}
+    />
+    </div>
   )
 }

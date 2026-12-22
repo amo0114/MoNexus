@@ -31,6 +31,7 @@ import {
   scanCsTextSafety,
   type CsPromptFaqItem,
 } from '../../lib/ai/csPolicyCore.js'
+import { computeEffectiveInputTokens } from '../../lib/ai/modelRegistry.js'
 import {
   serializeStructuredWireBody,
   serializeWorstCaseStructuredWireBody,
@@ -65,6 +66,8 @@ export interface RuntimeWireBudgetTarget {
   schemaName: string
   maxOutputTokens?: number
   modelContextWindowTokens?: number | null
+  modelMaxInputTokens?: number | null
+  modelMaxOutputTokens?: number | null
 }
 
 export interface RuntimeHistoryCandidate {
@@ -217,12 +220,19 @@ export function buildRuntimeAiContext(input: BuildRuntimeAiContextInput): BuiltR
   const rawWindow = input.wireTarget.modelContextWindowTokens
   const hasKnownModelWindow =
     typeof rawWindow === 'number' && Number.isFinite(rawWindow) && rawWindow > 0
-  const modelWindowUnknown = !hasKnownModelWindow
-  const modelWindowInputCap = hasKnownModelWindow
-    ? rawWindow - reservedOutputTokens - safetyMarginTokens
-    : 0
-  const effectiveMaxInputTokens = hasKnownModelWindow
-    ? Math.min(featureMaxInputTokens, modelWindowInputCap)
+  const outputCapInsufficient =
+    input.wireTarget.modelMaxOutputTokens !== undefined
+    && (input.wireTarget.modelMaxOutputTokens === null
+      || input.wireTarget.modelMaxOutputTokens < reservedOutputTokens)
+  const modelWindowUnknown = !hasKnownModelWindow || outputCapInsufficient
+  const effectiveMaxInputTokens = hasKnownModelWindow && !outputCapInsufficient
+    ? computeEffectiveInputTokens({
+        featureMaxInputTokens,
+        contextWindowTokens: rawWindow,
+        maxInputTokens: input.wireTarget.modelMaxInputTokens,
+        reservedOutputTokens,
+        safetyMarginTokens,
+      })
     : 0
 
   const normalizedTrigger = input.triggerMessage.normalize('NFC').replace(/\s+/g, ' ').trim()

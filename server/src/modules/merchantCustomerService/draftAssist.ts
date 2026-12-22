@@ -4,9 +4,16 @@
 // breaker, and AI_OUTBOUND_HARD_DISABLED. NEVER persists unconfirmed suggestions.
 
 import { config } from '../../config/index.js'
+import { CS_CONTEXT_BUDGET_DEFAULTS, estimateConservativeTokens } from '../../lib/ai/csPolicyCore.js'
 import { runCsFreeAiTask } from '../../lib/ai/csQuota.js'
 import { computeAiInputHash } from '../../lib/ai/generation.js'
-import { getAiRuntimeConfig, isAiOutboundHardDisabled } from '../../lib/ai/runtimeConfig.js'
+import { computeEffectiveInputTokens } from '../../lib/ai/modelRegistry.js'
+import { serializeStructuredWireBody, serializeWorstCaseStructuredWireBody } from '../../lib/ai/protocol.js'
+import {
+  aiCustomerServiceDraftReady,
+  getAiRuntimeConfig,
+  isAiOutboundHardDisabled,
+} from '../../lib/ai/runtimeConfig.js'
 import { csAiHardDisabled, forbidden, HttpError, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { isRolloutModeCoveringMerchant } from '../../lib/systemConfig.js'
@@ -121,6 +128,13 @@ export async function generateMerchantCsDraftSuggestion(
   ) {
     throw new HttpError(404, 'CS_FEATURE_DISABLED', '当前店铺暂未开放客服 AI 起草功能')
   }
+  if (!aiCustomerServiceDraftReady(runtime)) {
+    throw new HttpError(
+      409,
+      'MODEL_CAPABILITY_UNAVAILABLE',
+      '当前 AI 模型渠道尚未通过受信任登记验证，或输出能力不足 2,048 tokens，暂不可使用免费 AI 起草',
+    )
+  }
 
   // Strictly query only public non-archived active products belonging to THIS merchant.
   const requestedIds = [...new Set(input.productIds ?? [])]
@@ -171,6 +185,38 @@ export async function generateMerchantCsDraftSuggestion(
     })),
   })
 
+  const wireSettings = {
+    outputMode: runtime.outputMode,
+    reasoningMode: runtime.customerServiceAiReasoningMode,
+    chatTokenParameter: runtime.chatTokenParameter,
+    chatSendStoreFalse: runtime.chatSendStoreFalse,
+  }
+  const draftWireReq = {
+    model: runtime.model,
+    reasoningEffort: 'none' as const,
+    schemaName: 'customer_service_draft_suggestion',
+    system: DRAFT_ASSIST_SYSTEM_PROMPT,
+    input: safeInput,
+    outputSchema: DRAFT_ASSIST_OUTPUT_SCHEMA,
+    maxOutputTokens: 2048,
+  }
+  const exactDraftWire = serializeStructuredWireBody(runtime.protocol, wireSettings, draftWireReq)
+  const worstDraftWire = serializeWorstCaseStructuredWireBody(draftWireReq)
+  const longestDraftWire = exactDraftWire.length >= worstDraftWire.length ? exactDraftWire : worstDraftWire
+  const draftEffectiveInputCap = computeEffectiveInputTokens({
+    featureMaxInputTokens: CS_CONTEXT_BUDGET_DEFAULTS.maxInputTokens,
+    contextWindowTokens: runtime.modelResolution.contextWindowTokens,
+    maxInputTokens: runtime.modelResolution.maxInputTokens,
+    reservedOutputTokens: 2048,
+    safetyMarginTokens: CS_CONTEXT_BUDGET_DEFAULTS.safetyMarginTokens,
+  })
+  if (
+    draftEffectiveInputCap <= 0
+    || estimateConservativeTokens(longestDraftWire) > draftEffectiveInputCap
+  ) {
+    throw new HttpError(400, 'AI_CONTEXT_TOO_LARGE', '起草输入超出当前模型渠道上下文预算上限，请减少所选商品或提示后重试')
+  }
+
   const inputHash = computeAiInputHash(safeInput)
 
   const { generationId, value } = await runCsFreeAiTask<NormalizedCsDraft>({
@@ -197,6 +243,18 @@ export async function generateMerchantCsDraftSuggestion(
       if (freshBanned || freshMerchant.status !== 'active') throw forbidden('当前店铺状态不可使用 AI 起草')
       if (!isRolloutModeCoveringMerchant(lockedRuntime.customerServiceAiAudience, freshMerchant.customerServiceAiPilot)) {
         throw new HttpError(404, 'CS_FEATURE_DISABLED', '当前店铺暂未开放客服 AI 起草功能')
+      }
+      if (
+        !aiCustomerServiceDraftReady(lockedRuntime)
+        || lockedRuntime.version !== runtime.version
+        || lockedRuntime.model !== runtime.model
+        || lockedRuntime.protocol !== runtime.protocol
+        || lockedRuntime.modelResolution.capabilityRevision !== runtime.modelResolution.capabilityRevision
+        || lockedRuntime.modelResolution.contextWindowTokens !== runtime.modelResolution.contextWindowTokens
+        || lockedRuntime.modelResolution.maxInputTokens !== runtime.modelResolution.maxInputTokens
+        || lockedRuntime.modelResolution.maxOutputTokens !== runtime.modelResolution.maxOutputTokens
+      ) {
+        throw new HttpError(409, 'MODEL_CAPABILITY_UNAVAILABLE', 'AI 模型渠道能力在等待起草许可期间已变更，请重试')
       }
     },
     run: async (task) => {

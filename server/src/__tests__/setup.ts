@@ -57,6 +57,7 @@ beforeEach(async ({ task }) => {
     "WalletOperation",
     "XboardInstance",
     "AiGeneration",
+    "AiModelChannelRegistry",
     "AiRuntimeConfig",
     "MailRuntimeConfig",
     "PaymentRuntimeAccount",
