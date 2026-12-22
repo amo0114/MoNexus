@@ -4,7 +4,18 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import AdminAiSettingsPanel from './AdminAiSettingsPanel'
 import * as api from '../../api/adminAi'
 
-vi.mock('../../api/adminAi', () => ({ getAdminAiSettings: vi.fn(), updateAdminAiSettings: vi.fn(), testAdminAiConnection: vi.fn() }))
+vi.mock('../../api/adminAi', () => ({
+  getAdminAiSettings: vi.fn(),
+  updateAdminAiSettings: vi.fn(),
+  testAdminAiConnection: vi.fn(),
+  listAdminAiModelRegistry: vi.fn(),
+  discoverAdminAiModelMetadata: vi.fn(),
+  createAdminAiModelRegistry: vi.fn(),
+  updateAdminAiModelRegistry: vi.fn(),
+  verifyAdminAiModelRegistry: vi.fn(),
+  disableAdminAiModelRegistry: vi.fn(),
+  restoreBuiltinAdminAiModelRegistry: vi.fn(),
+}))
 
 const initial: api.AdminAiSettings = {
   chatTokenParameter: 'max_tokens', protocol: 'openai_responses', outputMode: 'json_schema', reasoningMode: 'none',
@@ -18,6 +29,48 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(api.getAdminAiSettings).mockResolvedValue(initial)
   vi.mocked(api.updateAdminAiSettings).mockResolvedValue({ ...initial, version: 5 })
+  vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue({
+    currentRuntime: {
+      version: initial.version,
+      source: initial.source,
+      enabled: initial.enabled,
+      customerServiceAiEnabled: false,
+      protocol: initial.protocol,
+      baseUrl: initial.baseUrl,
+      model: initial.model,
+      apiKeyConfigured: initial.apiKeyConfigured,
+      credentialError: initial.credentialError,
+      aiOutboundHardDisabled: false,
+      csConfigReady: false,
+      csPreviewReady: false,
+      csDraftReady: false,
+    },
+    currentResolution: {
+      status: 'unknown',
+      source: 'unregistered',
+      channelKey: `${initial.protocol}|${initial.baseUrl}|${initial.model}`,
+      protocol: initial.protocol,
+      baseUrlNormalized: initial.baseUrl,
+      modelId: initial.model,
+      registryId: null,
+      capabilityRevision: 'unregistered',
+      catalogVersion: 'builtin-v2-20261222',
+      contextWindowTokens: null,
+      maxInputTokens: null,
+      maxOutputTokens: null,
+      sourceKind: null,
+      verifiedAt: null,
+      hasPendingRevision: false,
+      replyEligible: false,
+      previewEligible: false,
+      draftEligible: false,
+      capabilityDeficits: [],
+    },
+    currentRegistryItem: null,
+    activeSubscriptionCount: 0,
+    items: [],
+    pagination: { page: 1, pageSize: 50, total: 0 },
+  })
 })
 
 async function mount() {
@@ -174,5 +227,252 @@ describe('merchant operations agent settings', () => {
     await act(async () => { pending[0]({ ...initial, baseUrl: 'https://stale.example.invalid/v1' }) })
 
     expect(screen.getByLabelText('API 地址（Base URL）')).toHaveValue('https://gateway.example.invalid/v1')
+  })
+
+  it('P2-02: preserves unsaved main-form edits and probe feedback when child registry verification refreshes metadata', async () => {
+    const pendingRow: api.AdminAiModelRegistryItem = {
+      id: 41,
+      protocol: initial.protocol,
+      baseUrlNormalized: initial.baseUrl,
+      modelId: initial.model,
+      status: 'pending',
+      contextWindowTokens: null,
+      maxInputTokens: null,
+      maxOutputTokens: null,
+      sourceKind: null,
+      evidenceNote: null,
+      verifiedAt: null,
+      pendingRevision: 1,
+      pendingCapabilities: { contextWindowTokens: 65536, maxInputTokens: null, maxOutputTokens: 4096 },
+      pendingEvidence: {
+        sourceKind: 'manual',
+        evidenceNote: '人工核实 2026-12-22',
+        discoveredAt: null,
+        declaredMinContextTokens: null,
+        truncationRule: null,
+      },
+      probeStatus: 'idle',
+      probeRevision: 0,
+      probeStartedAt: null,
+      probeFinishedAt: null,
+      probeErrorCode: null,
+      probeInputTokens: null,
+      probeOutputTokens: null,
+      version: 1,
+      capabilityRevision: 0,
+      hasBuiltinDefault: false,
+      builtinDefaultCapabilities: null,
+      replyEligible: false,
+      previewEligible: false,
+      draftEligible: false,
+      capabilityDeficits: [],
+      createdBy: 1,
+      updatedBy: 1,
+      createdAt: '2026-12-22T04:00:00.000Z',
+      updatedAt: '2026-12-22T04:00:00.000Z',
+    }
+    const baseList = {
+      currentRuntime: {
+        version: initial.version,
+        source: initial.source,
+        enabled: initial.enabled,
+        customerServiceAiEnabled: false,
+        protocol: initial.protocol,
+        baseUrl: initial.baseUrl,
+        model: initial.model,
+        apiKeyConfigured: initial.apiKeyConfigured,
+        credentialError: initial.credentialError,
+        aiOutboundHardDisabled: false,
+        csConfigReady: false,
+        csPreviewReady: false,
+        csDraftReady: false,
+      },
+      currentResolution: {
+        status: 'pending' as const,
+        source: 'pending_registration' as const,
+        channelKey: `${initial.protocol}|${initial.baseUrl}|${initial.model}`,
+        protocol: initial.protocol,
+        baseUrlNormalized: initial.baseUrl,
+        modelId: initial.model,
+        registryId: 41,
+        capabilityRevision: 'registry:41:pending:r1',
+        catalogVersion: 'builtin-v2-20261222',
+        contextWindowTokens: null,
+        maxInputTokens: null,
+        maxOutputTokens: null,
+        sourceKind: null,
+        verifiedAt: null,
+        hasPendingRevision: true,
+        replyEligible: false,
+        previewEligible: false,
+        draftEligible: false,
+        capabilityDeficits: [],
+      },
+      currentRegistryItem: pendingRow,
+      activeSubscriptionCount: 0,
+      items: [pendingRow],
+      pagination: { page: 1, pageSize: 20, total: 1 },
+    }
+    vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(baseList)
+
+    let resolveVerify!: (v: api.VerifyAdminAiModelRegistryResponse) => void
+    vi.mocked(api.verifyAdminAiModelRegistry).mockImplementation(
+      () => new Promise(resolve => { resolveVerify = resolve }),
+    )
+
+    await mount()
+    const verifyBtn = await screen.findByTestId('btn-banner-verify-current')
+    fireEvent.click(verifyBtn)
+
+    // User edits main-form model input while probe is still in flight!
+    fireEvent.change(screen.getByLabelText('模型名称'), { target: { value: 'edited-in-flight-model' } })
+
+    await act(async () => {
+      resolveVerify({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'output_unparseable',
+        latencyMs: 145,
+        item: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'output_unparseable', version: 2 },
+        currentResolution: baseList.currentResolution,
+        downgradedCsPaidPurchaseMode: null,
+        downgradedCsTrialMode: null,
+      })
+    })
+
+    expect(await screen.findByTestId('admin-ai-probe-feedback')).toHaveTextContent('探针验证失败')
+    expect(screen.getByLabelText('模型名称')).toHaveValue('edited-in-flight-model')
+  })
+
+  it('P1-R2-01: background metadata refresh never advances draft expectedVersion over dirty edits and warns on concurrent update', async () => {
+    const v4 = { ...initial, version: 4, enabled: false, apiKeyConfigured: true, apiKeyLast4: '9988', model: 'm-v4' }
+    const v5 = { ...initial, version: 5, enabled: true, apiKeyConfigured: true, apiKeyLast4: '9988', model: 'm-v4' }
+    vi.mocked(api.getAdminAiSettings)
+      .mockResolvedValueOnce(v4)
+      .mockResolvedValueOnce(v5)
+      .mockResolvedValueOnce(v5)
+    vi.mocked(api.updateAdminAiSettings).mockRejectedValueOnce(new Error('AI 配置版本已变化'))
+
+    const pendingRow = {
+      id: 42,
+      protocol: v4.protocol,
+      baseUrlNormalized: v4.baseUrl,
+      modelId: v4.model,
+      status: 'pending' as const,
+      contextWindowTokens: null,
+      maxInputTokens: null,
+      maxOutputTokens: null,
+      sourceKind: null,
+      evidenceNote: null,
+      verifiedAt: null,
+      pendingRevision: 1,
+      pendingCapabilities: { contextWindowTokens: 65536, maxInputTokens: null, maxOutputTokens: 4096 },
+      pendingEvidence: {
+        sourceKind: 'manual' as const,
+        evidenceNote: '人工核实',
+        discoveredAt: null,
+        declaredMinContextTokens: null,
+        truncationRule: null,
+      },
+      probeStatus: 'idle' as const,
+      probeRevision: 0,
+      probeStartedAt: null,
+      probeFinishedAt: null,
+      probeErrorCode: null,
+      probeInputTokens: null,
+      probeOutputTokens: null,
+      version: 1,
+      capabilityRevision: 0,
+      hasBuiltinDefault: false,
+      builtinDefaultCapabilities: null,
+      replyEligible: false,
+      previewEligible: false,
+      draftEligible: false,
+      capabilityDeficits: [],
+      createdBy: 1,
+      updatedBy: 1,
+      createdAt: '2026-12-22T04:00:00.000Z',
+      updatedAt: '2026-12-22T04:00:00.000Z',
+    }
+    const listV4 = {
+      currentRuntime: {
+        version: 4,
+        source: 'database' as const,
+        enabled: false,
+        customerServiceAiEnabled: false,
+        protocol: v4.protocol,
+        baseUrl: v4.baseUrl,
+        model: v4.model,
+        apiKeyConfigured: true,
+        credentialError: false,
+        aiOutboundHardDisabled: false,
+        csConfigReady: false,
+        csPreviewReady: false,
+        csDraftReady: false,
+      },
+      currentResolution: {
+        status: 'pending' as const,
+        source: 'pending_registration' as const,
+        channelKey: `${v4.protocol}|${v4.baseUrl}|${v4.model}`,
+        protocol: v4.protocol,
+        baseUrlNormalized: v4.baseUrl,
+        modelId: v4.model,
+        registryId: 42,
+        capabilityRevision: 'registry:42:pending:r1',
+        catalogVersion: 'builtin-v2-20261222',
+        contextWindowTokens: null,
+        maxInputTokens: null,
+        maxOutputTokens: null,
+        sourceKind: null,
+        verifiedAt: null,
+        hasPendingRevision: true,
+        replyEligible: false,
+        previewEligible: false,
+        draftEligible: false,
+        capabilityDeficits: [],
+      },
+      currentRegistryItem: pendingRow,
+      activeSubscriptionCount: 0,
+      items: [pendingRow],
+      pagination: { page: 1, pageSize: 20, total: 1 },
+    }
+    vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(listV4)
+
+    let resolveVerify!: (v: api.VerifyAdminAiModelRegistryResponse) => void
+    vi.mocked(api.verifyAdminAiModelRegistry).mockImplementation(
+      () => new Promise(resolve => { resolveVerify = resolve }),
+    )
+
+    await mount()
+    fireEvent.click(await screen.findByTestId('btn-banner-verify-current'))
+    fireEvent.change(screen.getByLabelText('模型名称'), { target: { value: 'draft-from-v4' } })
+
+    await act(async () => {
+      resolveVerify({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'timeout',
+        latencyMs: 50,
+        item: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'timeout', version: 2 },
+        currentResolution: listV4.currentResolution,
+        downgradedCsPaidPurchaseMode: null,
+        downgradedCsTrialMode: null,
+      })
+    })
+
+    // Background sync saw v5 (enabled=true) while draft is based on v4 (enabled=false): MUST warn AND keep expectedVersion=4!
+    expect(await screen.findByTestId('admin-ai-concurrent-version-warning')).toHaveTextContent('v5')
+    expect(screen.getByTestId('admin-ai-concurrent-version-warning')).toHaveTextContent('v4')
+    fireEvent.click(screen.getByRole('button', { name: '保存 AI 配置' }))
+    await waitFor(() =>
+      expect(api.updateAdminAiSettings).toHaveBeenCalledWith(
+        expect.objectContaining({ expectedVersion: 4, enabled: false, model: 'draft-from-v4' }),
+      ),
+    )
+
+    // Clicking explicit reload syncs cleanly to v5 and clears the conflict banner
+    fireEvent.click(screen.getByTestId('btn-reload-ai-settings-conflict'))
+    await waitFor(() => expect(screen.queryByTestId('admin-ai-concurrent-version-warning')).not.toBeInTheDocument())
+    expect(screen.getByLabelText('AI 总开关')).toBeChecked()
   })
 })

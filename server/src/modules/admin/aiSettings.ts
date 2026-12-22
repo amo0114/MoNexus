@@ -6,8 +6,8 @@ import { prisma } from '../../lib/prisma.js'
 import { badRequest, conflict, forbidden, tooManyRequests } from '../../lib/httpError.js'
 import { validate } from '../../middlewares/validate.js'
 import { encryptAiApiKey } from '../../lib/ai/credentialsCrypto.js'
+import { downgradeCsCommercialRolloutIfNeededInTx } from '../../lib/ai/csRolloutSafety.js'
 import {
-  aiCustomerServiceConfigReady,
   getAiRuntimeConfig,
   isAiOutboundHardDisabled,
   resolveAiRuntimeConfig,
@@ -18,12 +18,7 @@ import { AI_PROTOCOLS, AI_OUTPUT_MODES, AI_REASONING_MODES, AI_CHAT_TOKEN_PARAME
 import { probeAnthropicConnection } from '../../lib/ai/compatibleProvider.js'
 import { probeOpenAiConnection } from '../../lib/ai/openaiProvider.js'
 import { normalizeAiBaseUrl } from '../../lib/ai/endpoint.js'
-import {
-  fromCustomerServiceRolloutMode,
-  getCsRolloutMode,
-  systemConfigDescriptions,
-  type CustomerServiceRolloutMode,
-} from '../../lib/systemConfig.js'
+import { aiModelRegistryRoutes, serializeModelResolution } from './aiModelRegistry.js'
 
 const CONFIG_LOCK_CLASS = 20261008
 const versionSchema = z.number().int().min(0).max(2147483646)
@@ -74,6 +69,7 @@ function publicSettings(settings: AiRuntimeSettings) {
     reasoningMode: settings.reasoningMode,
     baseUrl: settings.baseUrl,
     model: settings.model,
+    modelResolution: serializeModelResolution(settings.modelResolution),
   }
 }
 
@@ -151,62 +147,13 @@ export async function updateAiSettings(adminUserId: number, input: z.infer<typeo
     })
 
     // Under Slot 2 EX (20261008): atomically downgrade csPaidPurchaseMode and csTrialMode if the
-    // resulting AI configuration (including verified model context window, P1-R4-01) can no longer
-    // deliver paid/trial CS coverage. Never auto-upgrade or re-enable commercial modes from ai.manage.
-    const nextRuntime = resolveAiRuntimeConfig(updated)
-    const nextCsAiReady = aiCustomerServiceConfigReady(nextRuntime)
-    const [currentPaidMode, currentTrialMode, currentPreSalesMode] = await Promise.all([
-      getCsRolloutMode('csPaidPurchaseMode', tx),
-      getCsRolloutMode('csTrialMode', tx),
-      getCsRolloutMode('csPreSalesMode', tx),
-    ])
-    const computeDowngradedMode = (current: CustomerServiceRolloutMode): CustomerServiceRolloutMode => {
-      if (!nextCsAiReady && current !== 'off') return 'off'
-      if (nextCsAiReady && customerServiceAiAudience === 'pilot' && current === 'all') {
-        return currentPreSalesMode === 'off' ? 'off' : 'pilot'
-      }
-      return current
-    }
-    let downgradedCsPaidPurchaseMode: { from: CustomerServiceRolloutMode; to: CustomerServiceRolloutMode } | null = null
-    let downgradedCsTrialMode: { from: CustomerServiceRolloutMode; to: CustomerServiceRolloutMode } | null = null
-    const targetPaidMode = computeDowngradedMode(currentPaidMode)
-    const targetTrialMode = computeDowngradedMode(currentTrialMode)
-    if (targetPaidMode !== currentPaidMode) {
-      const nextValue = fromCustomerServiceRolloutMode(targetPaidMode)
-      await tx.systemConfig.upsert({
-        where: { key: 'csPaidPurchaseMode' },
-        create: {
-          key: 'csPaidPurchaseMode',
-          value: nextValue,
-          description: systemConfigDescriptions.csPaidPurchaseMode,
-          updatedBy: adminUserId,
-        },
-        update: {
-          value: nextValue,
-          description: systemConfigDescriptions.csPaidPurchaseMode,
-          updatedBy: adminUserId,
-        },
-      })
-      downgradedCsPaidPurchaseMode = { from: currentPaidMode, to: targetPaidMode }
-    }
-    if (targetTrialMode !== currentTrialMode) {
-      const nextValue = fromCustomerServiceRolloutMode(targetTrialMode)
-      await tx.systemConfig.upsert({
-        where: { key: 'csTrialMode' },
-        create: {
-          key: 'csTrialMode',
-          value: nextValue,
-          description: systemConfigDescriptions.csTrialMode,
-          updatedBy: adminUserId,
-        },
-        update: {
-          value: nextValue,
-          description: systemConfigDescriptions.csTrialMode,
-          updatedBy: adminUserId,
-        },
-      })
-      downgradedCsTrialMode = { from: currentTrialMode, to: targetTrialMode }
-    }
+    // resulting AI configuration (including channel model registry resolution, P1-R4-01) can no
+    // longer deliver paid/trial CS coverage. Never auto-upgrade or re-enable commercial modes.
+    const nextRuntime = await getAiRuntimeConfig(tx)
+    const {
+      downgradedCsPaidPurchaseMode,
+      downgradedCsTrialMode,
+    } = await downgradeCsCommercialRolloutIfNeededInTx(tx, adminUserId, nextRuntime)
 
     // Only operation metadata; neither plaintext, ciphertext nor even key suffixes.
     await tx.adminLog.create({ data: {
@@ -301,3 +248,4 @@ aiSettingsRoutes.put('/ai/config', validate(updateSchema), async (req, res, next
 aiSettingsRoutes.post('/ai/test', createAiTestLimiter(), validate(z.object({ expectedVersion: versionSchema }).strict()), async (req, res, next) => {
   try { res.json(await testAiConnection(req.user!.userId, req.body.expectedVersion)) } catch (err) { next(err) }
 })
+aiSettingsRoutes.use(aiModelRegistryRoutes)

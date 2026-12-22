@@ -337,7 +337,11 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
         settings: { outputMode: 'json_schema', reasoningMode: 'none' },
         model: 'gpt-4o-mini',
         schemaName: 'customer_service_reply',
-        modelContextWindowTokens: resolveTrustedModelContextWindowTokens('gpt-4o-mini'),
+        modelContextWindowTokens: resolveTrustedModelContextWindowTokens(
+          'openai_responses',
+          'https://api.openai.com/v1',
+          'gpt-4o-mini',
+        ),
       },
     })
 
@@ -377,17 +381,24 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
         settings: { outputMode: 'json_schema', reasoningMode: 'none' },
         model: 'gpt-4o-mini',
         schemaName: 'customer_service_reply',
-        modelContextWindowTokens: resolveTrustedModelContextWindowTokens('gpt-4o-mini'),
+        modelContextWindowTokens: resolveTrustedModelContextWindowTokens(
+          'openai_responses',
+          'https://api.openai.com/v1',
+          'gpt-4o-mini',
+        ),
       },
     })
     expect(builtLongName.safeInput.untrusted.productName).toBe(longName.slice(0, 120))
     expect(builtLongName.safeInput.untrusted.productName).not.toContain('尾部标记')
 
-    // P1-02, P1-R2-02 & P1-R3-02: Unknown model / bogus namespace / arbitrary suffix / invalid dates /
-    // cross-vendor combinations / unverified snapshots ALL fail closed (AI-R13)!
+    // P1-02, P1-R2-02, P1-R3-02 & R01–R03: Unknown model / bogus namespace / arbitrary suffix /
+    // invalid dates / cross-vendor combinations / unverified snapshots / relays / case mismatches
+    // ALL fail closed (AI-R13)!
     for (const badModel of [
       'custom-unknown-gateway-model',
       'bogus/gpt-4o-mini',
+      'openai/gpt-4o-mini',
+      'GPT-4O-MINI',
       'gpt-4o-unknown-512',
       'qwen3-unknown',
       'unknown',
@@ -402,17 +413,25 @@ describe('scanUntruncatedOutboundTexts & buildRuntimeAiContext (P0-04 / AI-R13 /
       'toString',
       'constructor',
     ]) {
-      expect(resolveTrustedModelContextWindowTokens(badModel), `expected null for ${badModel}`).toBeNull()
+      expect(
+        resolveTrustedModelContextWindowTokens('openai_responses', 'https://api.openai.com/v1', badModel),
+        `expected null for ${badModel}`,
+      ).toBeNull()
     }
-    expect(resolveTrustedModelContextWindowTokens('openai/gpt-4o-mini')).toBe(128_000)
-    expect(resolveTrustedModelContextWindowTokens('gpt-4o-mini-2024-07-18')).toBe(128_000)
-    expect(resolveTrustedModelContextWindowTokens('openai/gpt-4o-mini-2024-07-18')).toBe(128_000)
-    expect(resolveTrustedModelContextWindowTokens('anthropic/claude-sonnet-4-20250514')).toBe(200_000)
-    expect(resolveTrustedModelContextWindowTokens('google/gemini-2.5-flash')).toBe(128_000)
-    expect(resolveTrustedModelContextWindowTokens('qwen3-32b')).toBe(32_768)
-    expect(resolveTrustedModelContextWindowTokens('qwen/qwen3-32b')).toBe(32_768)
-    expect(resolveTrustedModelContextWindowTokens('dashscope/qwen-plus-2025-07-28')).toBe(128_000)
-    expect(resolveTrustedModelContextWindowTokens('deepseek/deepseek-chat')).toBe(64_000)
+    // Third-party relay or non-official path/protocol NEVER inherits built-in capabilities (R01–R03).
+    expect(resolveTrustedModelContextWindowTokens('openai_responses', 'https://api.oai-o.com/v1', 'gpt-4o-mini')).toBeNull()
+    expect(resolveTrustedModelContextWindowTokens('openai_responses', 'https://api.openai.com/v2', 'gpt-4o-mini')).toBeNull()
+    expect(resolveTrustedModelContextWindowTokens('anthropic_messages', 'https://api.openai.com/v1', 'gpt-4o-mini')).toBeNull()
+    expect(resolveTrustedModelContextWindowTokens('openai_chat', 'https://api.anthropic.com/v1', 'claude-sonnet-4-20250514')).toBeNull()
+
+    // Official direct 3-tuple matches succeed strictly.
+    expect(resolveTrustedModelContextWindowTokens('openai_responses', 'https://api.openai.com/v1', 'gpt-4o-mini')).toBe(128_000)
+    expect(resolveTrustedModelContextWindowTokens('openai_chat', 'https://api.openai.com/v1', 'gpt-4o-mini-2024-07-18')).toBe(128_000)
+    expect(resolveTrustedModelContextWindowTokens('anthropic_messages', 'https://api.anthropic.com/v1', 'claude-sonnet-4-20250514')).toBe(200_000)
+    expect(resolveTrustedModelContextWindowTokens('openai_chat', 'https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-2.5-flash')).toBe(128_000)
+    expect(resolveTrustedModelContextWindowTokens('openai_chat', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen3-32b')).toBe(32_768)
+    expect(resolveTrustedModelContextWindowTokens('openai_chat', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus-2025-07-28')).toBe(128_000)
+    expect(resolveTrustedModelContextWindowTokens('openai_chat', 'https://api.deepseek.com/v1', 'deepseek-chat')).toBe(64_000)
     const unknownWindow = buildRuntimeAiContext({
       channel: 'pre_sales',
       shopName: '测试好店',
@@ -962,48 +981,75 @@ describe('refreshCsAiQueueMetricsForScrape bounded wait & singleflight (P2-R3-03
   })
 })
 
-describe('CS runtime delivery capability predicate aligns with modelWindows (P1-R4-01)', () => {
-  it('requires a verified model context window for both persisted readiness and live enabled checks', () => {
-    const base = {
-      ...resolveAiRuntimeConfig(null),
-      outboundHardDisabled: false,
+describe('CS runtime delivery capability predicate aligns with channel-isolated modelResolution (P1-R4-01 / R01–R03)', () => {
+  it('requires a verified channel capability for both persisted readiness and live enabled checks', () => {
+    const baseRow = {
+      id: 1,
+      updatedAt: new Date('2026-12-22T00:00:00Z'),
+      updatedBy: 1,
       enabled: true,
+      productCopilotEnabled: false,
+      merchantAgentEnabled: false,
+      merchantAgentReasoningMode: 'default',
+      merchantAgentAudience: 'pilot',
       customerServiceAiEnabled: true,
+      customerServiceAiReasoningMode: 'none',
+      customerServiceAiAudience: 'pilot',
+      apiKeyCiphertext: null,
+      apiKeyLast4: '1234',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      protocol: 'openai_responses',
+      outputMode: 'json_schema',
+      reasoningMode: 'none',
+      chatTokenParameter: 'max_tokens',
+      chatSendStoreFalse: false,
+      version: 1,
+    }
+    const buildSettings = (overrides: { protocol?: string; baseUrl?: string; model?: string }) => ({
+      ...resolveAiRuntimeConfig({ ...baseRow, ...overrides }),
+      outboundHardDisabled: false,
       apiKey: 'sk-test-valid-key-123456',
       credentialError: false,
+    })
+
+    // Unregistered / removed / default placeholder / relay / mismatched protocol models MUST fail closed.
+    for (const bad of [
+      { model: 'claude-sonnet-4' },
+      { model: 'gpt-6-luna' },
+      { model: 'google/gpt-4o-mini' },
+      { model: 'openai/gpt-4o-mini' },
+      { model: 'GPT-4O-MINI' },
+      { model: 'gpt-4o-mini-9999-99-99' },
+      { model: 'vendor/custom' },
+      { baseUrl: 'https://api.oai-o.com/v1', model: 'gpt-4o-mini' },
+      { protocol: 'anthropic_messages', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+    ]) {
+      const settings = buildSettings(bad)
+      const label = JSON.stringify(bad)
+      expect(aiCustomerServiceModelSupported(settings), label).toBe(false)
+      expect(aiCustomerServiceConfigReady(settings), label).toBe(false)
+      expect(aiCustomerServiceEnabled(settings), label).toBe(false)
     }
 
-    // Unregistered / removed / default placeholder models MUST fail closed.
-    for (const badModel of [
-      'claude-sonnet-4',
-      'gpt-6-luna',
-      'google/gpt-4o-mini',
-      'gpt-4o-mini-9999-99-99',
-      'vendor/custom',
+    // Verified official direct 3-tuples succeed when enabled and not hard-disabled.
+    for (const good of [
+      { protocol: 'openai_responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
+      { protocol: 'openai_chat', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini-2024-07-18' },
+      { protocol: 'anthropic_messages', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-20250514' },
+      { protocol: 'anthropic_messages', baseUrl: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-0' },
+      { protocol: 'openai_chat', baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen3-32b' },
     ]) {
-      const settings = { ...base, model: badModel }
-      expect(aiCustomerServiceModelSupported(badModel), badModel).toBe(false)
-      expect(aiCustomerServiceConfigReady(settings), badModel).toBe(false)
-      expect(aiCustomerServiceEnabled(settings), badModel).toBe(false)
-    }
-
-    // Verified models succeed when enabled and not hard-disabled.
-    for (const goodModel of [
-      'gpt-4o-mini',
-      'openai/gpt-4o-mini-2024-07-18',
-      'anthropic/claude-sonnet-4-20250514',
-      'claude-sonnet-4-0',
-      'qwen/qwen3-32b',
-    ]) {
-      const settings = { ...base, model: goodModel }
-      expect(aiCustomerServiceModelSupported(goodModel), goodModel).toBe(true)
-      expect(aiCustomerServiceConfigReady(settings), goodModel).toBe(true)
-      expect(aiCustomerServiceEnabled(settings), goodModel).toBe(true)
+      const settings = buildSettings(good)
+      const label = JSON.stringify(good)
+      expect(aiCustomerServiceModelSupported(settings), label).toBe(true)
+      expect(aiCustomerServiceConfigReady(settings), label).toBe(true)
+      expect(aiCustomerServiceEnabled(settings), label).toBe(true)
     }
 
     // Process-local hard kill-switch blocks live enablement while persisted config readiness reflects DB state.
     config.ai.outboundHardDisabled = true
-    const verified = { ...base, model: 'gpt-4o-mini' }
+    const verified = buildSettings({ protocol: 'openai_responses', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o-mini' })
     expect(aiCustomerServiceConfigReady(verified)).toBe(true)
     expect(aiCustomerServiceEnabled(verified)).toBe(false)
   })

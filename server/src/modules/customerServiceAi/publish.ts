@@ -35,7 +35,6 @@ import {
   type LockedCsCircuitRow,
 } from '../../lib/ai/csCircuitBreaker.js'
 import { csAiBurnBreakerTripsTotal, csAiGuardRejectionsTotal } from '../../lib/ai/metrics.js'
-import { resolveTrustedModelContextWindowTokens } from '../../lib/ai/modelWindows.js'
 import {
   aiCustomerServiceEnabled,
   getAiRuntimeConfig,
@@ -429,6 +428,12 @@ export interface ExpectedWireFingerprint {
   reasoningMode: string
   chatTokenParameter: string
   chatSendStoreFalse: boolean
+  channelKey: string
+  capabilityRevision: string
+  contextWindowTokens: number | null
+  maxInputTokens: number | null
+  maxOutputTokens: number | null
+  catalogVersion: string
 }
 
 /**
@@ -508,7 +513,7 @@ export async function validateTaskCheckpointInTx(
     return fail('s3_invalid_channel')
   }
 
-  // Runtime & wire config freshness + trusted model context window binding (`P1-02` / `P1-R4-01`).
+  // Runtime & wire config freshness + trusted model capability binding (`P1-02` / `P1-R4-01` / `P1-R2-02`).
   if (!aiCustomerServiceEnabled(params.runtime)) {
     const unknownModelOnly =
       !isAiOutboundHardDisabled()
@@ -517,7 +522,7 @@ export async function validateTaskCheckpointInTx(
       && params.runtime.customerServiceAiEnabled
       && Boolean(params.runtime.apiKey)
       && !params.runtime.credentialError
-      && resolveTrustedModelContextWindowTokens(params.runtime.model) === null
+      && (params.runtime.modelResolution.status !== 'trusted' || !params.runtime.modelResolution.replyEligible)
     return fail(
       unknownModelOnly ? 'model_context_window_unknown' : 'runtime_disabled_or_missing_key',
       { escalateToWaitingHuman: true },
@@ -528,6 +533,7 @@ export async function validateTaskCheckpointInTx(
   }
   if (params.expectedWire) {
     const w = params.expectedWire
+    const res = params.runtime.modelResolution
     if (
       params.runtime.protocol !== w.protocol
       || params.runtime.model !== w.model
@@ -535,6 +541,12 @@ export async function validateTaskCheckpointInTx(
       || params.runtime.customerServiceAiReasoningMode !== w.reasoningMode
       || params.runtime.chatTokenParameter !== w.chatTokenParameter
       || params.runtime.chatSendStoreFalse !== w.chatSendStoreFalse
+      || res.channelKey !== w.channelKey
+      || res.capabilityRevision !== w.capabilityRevision
+      || res.contextWindowTokens !== w.contextWindowTokens
+      || res.maxInputTokens !== w.maxInputTokens
+      || res.maxOutputTokens !== w.maxOutputTokens
+      || res.catalogVersion !== w.catalogVersion
     ) {
       return fail('runtime_wire_config_changed')
     }
@@ -1186,6 +1198,7 @@ export async function publishCsAiOutcome(params: {
   leaseToken: string
   aiGenerationId: number
   expectedSnapshot: FrozenTaskS3Snapshot
+  expectedWire?: ExpectedWireFingerprint
   burnProbeVersion: number | null
   action: 'reply' | 'clarify'
   replyText: string
@@ -1285,6 +1298,7 @@ export async function publishCsAiOutcome(params: {
         lockedBuyerUserId: params.buyerUserId,
         dbNow,
         runtime,
+        expectedWire: params.expectedWire,
       })
       if (!validation.ok) {
         throw new PublishRejectedError(

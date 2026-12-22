@@ -44,7 +44,6 @@ import {
   aiTokensTotal,
   csAiUsageMissingTotal,
 } from './metrics.js'
-import { resolveTrustedModelContextWindowTokens } from './modelWindows.js'
 import { getLlmProvider, LlmError } from './provider.js'
 import {
   aiCustomerServiceEnabled,
@@ -243,7 +242,7 @@ export async function runSystemAiTask(args: RunSystemAiTaskArgs): Promise<RunSys
             && runtime.customerServiceAiEnabled
             && Boolean(runtime.apiKey)
             && !runtime.credentialError
-            && resolveTrustedModelContextWindowTokens(runtime.model) === null
+            && (runtime.modelResolution.status !== 'trusted' || !runtime.modelResolution.replyEligible)
           throw new PermitRejectedError(
             unknownModelOnly ? 'model_context_window_unknown' : 'runtime_disabled_or_missing_key',
           )

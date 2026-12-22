@@ -1742,9 +1742,9 @@ describe('M2a customerServiceBilling + AI_OUTBOUND_HARD_DISABLED', () => {
     expect(await prisma.customerServiceEntitlement.count({ where: { merchantId: merchantB.id } })).toBe(1)
     expect(ownerB.id).toBeGreaterThan(0)
 
-    // 4. Positive control: restoring verified `anthropic/claude-sonnet-4-20250514` via `PUT /api/admin/ai/config`
-    //    does NOT auto-reopen downgraded rollout modes; after explicit admin rollout reopen, merchantC can claim
-    //    its untouched one-time trial (201) and merchantA can renew (201).
+    // 4. Positive control: restoring verified official direct Anthropic `claude-sonnet-4-20250514`
+    //    via `PUT /api/admin/ai/config` does NOT auto-reopen downgraded rollout modes; after explicit
+    //    admin rollout reopen, merchantC can claim its untouched one-time trial (201) and merchantA can renew (201).
     await prisma.systemConfig.update({ where: { key: 'csPaidPurchaseMode' }, data: { value: 0 } })
     await prisma.systemConfig.update({ where: { key: 'csTrialMode' }, data: { value: 0 } })
     const cfgBeforeRestore = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
@@ -1757,7 +1757,10 @@ describe('M2a customerServiceBilling + AI_OUTBOUND_HARD_DISABLED', () => {
         productCopilotEnabled: true,
         customerServiceAiEnabled: true,
         customerServiceAiAudience: 'all',
-        model: 'anthropic/claude-sonnet-4-20250514',
+        protocol: 'anthropic_messages',
+        baseUrl: 'https://api.anthropic.com/v1',
+        model: 'claude-sonnet-4-20250514',
+        apiKey: TEST_AI_KEY,
       })
       .expect(200)
 

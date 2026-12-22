@@ -426,6 +426,7 @@ const TARGET_ONLY_LEGACY_TABLES = [
   { name: 'BrowsingHistoryItem', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?BrowsingHistoryItem"?(?:\s|$)/im },
   { name: 'BrowsingHistoryState', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?BrowsingHistoryState"?(?:\s|$)/im },
   { name: 'AuthNetworkSnapshot', pattern: AUTH_NETWORK_SNAPSHOT_TABLE_DDL_PATTERN },
+  { name: 'AiModelChannelRegistry', pattern: /^\s*\d+;\s+\d+\s+\d+\s+TABLE\s+public\s+"?AiModelChannelRegistry"?(?:\s|$)/im },
 ] as const
 
 const CS_V1_TARGET_ONLY_PREAMBLE = [

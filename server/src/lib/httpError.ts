@@ -200,6 +200,8 @@ export type ErrorCode =
   | 'CS_AI_HARD_DISABLED'
   | 'CS_CIRCUIT_OPEN'
   | 'ALREADY_CLAIMED'
+  // add-ai-model-channel-registry: model/channel lacks verified capability for requested CS feature.
+  | 'MODEL_CAPABILITY_UNAVAILABLE'
 
 export interface ErrorDetail {
   field: string

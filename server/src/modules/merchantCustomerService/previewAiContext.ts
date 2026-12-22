@@ -17,6 +17,7 @@
 //   including messages/response_format/model/schema AND nested JSON escaping so
 //   actual outgoing HTTP request bodies NEVER exceed hard caps (`P1-R2-03`).
 
+import { createHash } from 'node:crypto'
 import {
   CS_RETRIEVAL_POLICY_VERSION,
   rankFaqCandidatesLexically,
@@ -30,18 +31,47 @@ import {
   type CsContextBudgetReport,
   type CsPromptFaqItem,
 } from '../../lib/ai/csPolicyCore.js'
+import { computeEffectiveInputTokens } from '../../lib/ai/modelRegistry.js'
 import {
   serializeStructuredWireBody,
   serializeWorstCaseStructuredWireBody,
   type AiProtocol,
   type AiWireSettings,
 } from '../../lib/ai/protocol.js'
+import type { AiRuntimeSettings } from '../../lib/ai/runtimeConfig.js'
 import { markAiSafe, type AiSafe } from '../../lib/ai/safe.js'
 import { badRequest } from '../../lib/httpError.js'
 import type { NormalizedCsDraft } from './contentHash.js'
 
 export const CS_PREVIEW_PROMPT_VERSION = 'cs-preview-prompt-v3'
 export const CS_PREVIEW_SUITE_VERSION = `cs-preview-suite-v10:${CS_RETRIEVAL_POLICY_VERSION}`
+
+/**
+ * Derive preview suite fingerprint bound to the active channel model capability (`P1-R2-05`).
+ * Existing published knowledge versions remain valid; unpublished preview passes automatically
+ * require re-preview when protocol, model, channel, or effective capabilities change.
+ */
+export function computeEffectivePreviewSuiteVersion(
+  runtime: Pick<AiRuntimeSettings, 'protocol' | 'model' | 'modelResolution'>,
+): string {
+  const res = runtime.modelResolution
+  const capHash = createHash('sha256')
+    .update(
+      JSON.stringify([
+        runtime.protocol,
+        res.baseUrlNormalized,
+        runtime.model,
+        res.status,
+        res.capabilityRevision,
+        res.contextWindowTokens,
+        res.maxInputTokens,
+        res.maxOutputTokens,
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 12)
+  return `${CS_PREVIEW_SUITE_VERSION}:${capHash}`
+}
 
 export const PREVIEW_SYSTEM_PROMPT = [
   '你是 MoNexus 平台商家的智能客服预览核验执行器（Tool-L0，无工具调用）。',
@@ -62,6 +92,9 @@ export interface PreviewWireBudgetTarget {
   model?: string
   schemaName?: string
   maxOutputTokens?: number
+  modelContextWindowTokens?: number | null
+  modelMaxInputTokens?: number | null
+  modelMaxOutputTokens?: number | null
 }
 
 export interface PreviewAiContextPayload {
@@ -226,12 +259,31 @@ export function buildPreviewCaseAiContext(params: {
     assertions: item.assertions,
   }))
 
+  const featureMaxInputTokens = params.maxInputTokens ?? CS_CONTEXT_BUDGET_DEFAULTS.maxInputTokens
+  const reservedOutputTokens = params.wireTarget?.maxOutputTokens ?? CS_CONTEXT_BUDGET_DEFAULTS.maxOutputTokens
+  const hasModelCap = params.wireTarget?.modelContextWindowTokens !== undefined
+  const modelOutputInsufficient =
+    params.wireTarget?.modelMaxOutputTokens !== undefined
+    && (params.wireTarget.modelMaxOutputTokens === null
+      || params.wireTarget.modelMaxOutputTokens < reservedOutputTokens)
+  const effectiveMaxInputTokens = hasModelCap
+    ? modelOutputInsufficient
+      ? 0
+      : computeEffectiveInputTokens({
+          featureMaxInputTokens,
+          contextWindowTokens: params.wireTarget?.modelContextWindowTokens,
+          maxInputTokens: params.wireTarget?.modelMaxInputTokens,
+          reservedOutputTokens,
+          safetyMarginTokens: CS_CONTEXT_BUDGET_DEFAULTS.safetyMarginTokens,
+        })
+    : featureMaxInputTokens
+
   // 3. Exact wire HTTP request body metering (`P1-R2-03`): accounts for protocol envelope,
   //    system prompt, response_format/schema, model name, AND nested JSON double-escaping!
   const pruned = pruneFaqsToContextBudget({
     rankedFaqs: rankedPromptFaqs,
     maxContextChars: params.maxContextChars,
-    maxInputTokens: params.maxInputTokens,
+    maxInputTokens: effectiveMaxInputTokens,
     serializePayload: (faqs) => {
       const dropped = Math.max(0, rankedPromptFaqs.length - faqs.length)
       const candidatePayload = buildPayload({
@@ -259,14 +311,15 @@ export function buildPreviewCaseAiContext(params: {
 
   // Post-prune exact invariant re-check against real outgoing wire JSON body.
   const maxChars = params.maxContextChars ?? CS_CONTEXT_BUDGET_DEFAULTS.maxContextChars
-  const maxTokens = params.maxInputTokens ?? CS_CONTEXT_BUDGET_DEFAULTS.maxInputTokens
   const exactWireBody = serializePreviewWireRequest(payload, params.wireTarget)
   const exactTotalChars = exactWireBody.length
   const exactTotalTokens = estimateConservativeTokens(exactWireBody)
   const exceedsHardCap =
-    pruned.exceedsHardCap
+    modelOutputInsufficient
+    || effectiveMaxInputTokens <= 0
+    || pruned.exceedsHardCap
     || exactTotalChars > maxChars
-    || exactTotalTokens > maxTokens
+    || exactTotalTokens > effectiveMaxInputTokens
 
   return {
     safeInput: markAiSafe(payload),
