@@ -80,6 +80,35 @@ describe('usePreSalesEntry P1-04 login returnTo & P0-01 session tagging', () => 
     expect(await screen.findByTestId('login-target')).toHaveTextContent('/product/202?offerId=7')
   })
 
+  it('P1-R5-03: strips account-bound xboardAccountLinkId while preserving valid offerId on guest PDP login returnTo', async () => {
+    preSalesApi.getPreSalesEntry.mockResolvedValue({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: null,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: true,
+      requiresEmailVerification: false,
+      canStart: false,
+      existingConversationNo: null,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/product/202?offerId=7&xboardAccountLinkId=11111111-2222-4333-8444-555555555555']}>
+        <Routes>
+          <Route path="/product/:id" element={<Harness merchantId={10} productId={202} />} />
+          <Route path="/login" element={<LoginCatcher />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开客服' }))
+    const target = await screen.findByTestId('login-target')
+    expect(target).toHaveTextContent('/product/202?offerId=7')
+    expect(target.textContent).not.toContain('xboardAccountLinkId')
+  })
+
   it('redirects unauthenticated ShopPage click via LoginPage-accepted state returnTo', async () => {
     preSalesApi.getPreSalesEntry.mockResolvedValue({
       available: true,

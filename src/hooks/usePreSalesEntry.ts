@@ -30,6 +30,23 @@ export interface SharedPreSalesEntryController {
  * account-bound query params (e.g. `xboardAccountLinkId`) so return paths never
  * carry sensitive parameters across routes or sessions.
  */
+/**
+ * Build a LoginPage-compatible product returnTo path strictly preserving ONLY `/product/:id`
+ * and an optional valid positive-int `offerId`, stripping account-bound parameters such as
+ * `xboardAccountLinkId` (`P1-R5-03` / R1).
+ */
+function buildSanitizedProductLoginReturnTo(pathname: string, search: string): string | null {
+  const basePath = parseSafeProductReturnTo(pathname)
+  if (!basePath) return null
+  const params = new URLSearchParams(search)
+  const offerValues = params.getAll('offerId')
+  if (offerValues.length === 1) {
+    const withOffer = parseSafeProductReturnTo(`${basePath}?offerId=${encodeURIComponent(offerValues[0])}`)
+    if (withOffer) return withOffer
+  }
+  return basePath
+}
+
 function resolveReturnMeta(pathname: string): { returnTo: string; returnLabel: string } {
   const safeProduct = parseSafeProductReturnTo(pathname)
   if (safeProduct) {
@@ -96,9 +113,9 @@ export function usePreSalesEntry({
     if (!entry) return
     const { returnTo, returnLabel } = resolveReturnMeta(location.pathname)
     if (entry.requiresLogin || !isLoggedIn) {
-      // P1-04: use canonical safe returnTo contracts honored by LoginPage.
-      const productReturn = parseSafeProductReturnTo(`${location.pathname}${location.search}`)
-        ?? parseSafeProductReturnTo(location.pathname)
+      // P1-04 + P1-R5-03: use canonical safe returnTo contracts honored by LoginPage,
+      // stripping account-bound query parameters (e.g. xboardAccountLinkId) on PDP links.
+      const productReturn = buildSanitizedProductLoginReturnTo(location.pathname, location.search)
       if (productReturn) {
         navigate(`/login?returnTo=${encodeURIComponent(productReturn)}`)
         return

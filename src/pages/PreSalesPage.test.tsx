@@ -578,13 +578,11 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
     expect(screen.queryByTestId('presales-right-rail-skeleton')).toBeNull()
   })
 
-  it('P2-R4-02: concurrent cs.buyer invalidation + initial GET both failing still exits skeleton with Retry UI on desktop', async () => {
+  it('P2-R4-02: concurrent cs.buyer invalidation during failing initial GET still exits skeleton with Retry UI on desktop', async () => {
     installViewportMock(true, false)
     let rejectFirst!: (err: Error) => void
-    let rejectBg!: (err: Error) => void
     preSalesApi.getBuyerPreSales
       .mockImplementationOnce(() => new Promise((_, rej) => { rejectFirst = rej }))
-      .mockImplementationOnce(() => new Promise((_, rej) => { rejectBg = rej }))
       .mockResolvedValueOnce(detailFixture)
 
     render(
@@ -598,17 +596,17 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
     expect(await screen.findByTestId('presales-chat-skeleton')).toBeInTheDocument()
     expect(screen.getByTestId('presales-right-rail-skeleton')).toBeInTheDocument()
 
-    // Trigger concurrent cs.buyer background invalidation while initial GET is still in flight.
+    // Trigger concurrent cs.buyer background invalidation while initial GET is still in flight:
+    // coalesced without preempting the in-flight initial load.
     const { getInvalidationScheduler } = await import('../realtime/runtime')
     act(() => {
       getInvalidationScheduler().publishNow('cs.buyer')
     })
-    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(1)
 
-    // Both initial GET and background GET fail -> skeleton MUST exit into Retry error UI!
+    // Initial GET fails -> skeleton MUST exit into Retry error UI!
     act(() => {
       rejectFirst(new Error('initial network fail'))
-      rejectBg(new Error('bg network fail'))
     })
 
     expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
@@ -618,5 +616,84 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
     // Clicking Retry recovers cleanly into the live desktop workspace.
     fireEvent.click(screen.getByRole('button', { name: '重试' }))
     expect(await screen.findByTestId('presales-right-rail')).toBeInTheDocument()
+  })
+
+  it('P1-R5-01: slow 12s success & 15s failure under 10s degraded polling never preempt initial load or trap skeletons', async () => {
+    installViewportMock(true, false)
+    const { useAppStore } = await import('../stores/appStore')
+    useAppStore.setState({ notificationStreamState: 'degraded' })
+    vi.useFakeTimers()
+
+    try {
+      // Subcase 1: 12s slow GET succeeds despite 10s degraded polling over 55s.
+      preSalesApi.getBuyerPreSales.mockImplementation(
+        () => new Promise((resolve) => {
+          setTimeout(() => resolve(detailFixture), 12_000)
+        }),
+      )
+
+      const first = render(
+        <MemoryRouter initialEntries={[`/pre-sales/${detailFixture.conversationNo}`]}>
+          <Routes>
+            <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      expect(screen.getByTestId('presales-chat-skeleton')).toBeInTheDocument()
+      expect(screen.getByTestId('presales-right-rail-skeleton')).toBeInTheDocument()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_500)
+      })
+      expect(screen.queryByTestId('presales-chat-skeleton')).toBeNull()
+      expect(screen.queryByTestId('presales-right-rail-skeleton')).toBeNull()
+      expect(screen.getByTestId('presales-right-rail')).toBeInTheDocument()
+      first.unmount()
+
+      // Subcase 2: 15s slow GET fails despite 10s degraded polling over 55s -> exits skeletons with Retry, then recovers.
+      let attempt = 0
+      preSalesApi.getBuyerPreSales.mockImplementation(
+        () => new Promise((resolve, reject) => {
+          attempt += 1
+          if (attempt <= 4) {
+            setTimeout(() => reject(new Error('slow timeout')), 15_000)
+          } else {
+            setTimeout(() => resolve(detailFixture), 500)
+          }
+        }),
+      )
+
+      render(
+        <MemoryRouter initialEntries={[`/pre-sales/${detailFixture.conversationNo}`]}>
+          <Routes>
+            <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      expect(screen.getByTestId('presales-chat-skeleton')).toBeInTheDocument()
+      expect(screen.getByTestId('presales-right-rail-skeleton')).toBeInTheDocument()
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(55_000)
+      })
+      expect(screen.queryByTestId('presales-chat-skeleton')).toBeNull()
+      expect(screen.queryByTestId('presales-right-rail-skeleton')).toBeNull()
+      expect(screen.getByTestId('presales-chat-error')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+
+      // Explicit Retry recovers cleanly.
+      attempt = 10
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: '重试' }))
+        await vi.advanceTimersByTimeAsync(1_000)
+      })
+      expect(screen.getByTestId('presales-right-rail')).toBeInTheDocument()
+      expect(screen.queryByTestId('presales-right-rail-skeleton')).toBeNull()
+    } finally {
+      vi.useRealTimers()
+      useAppStore.setState({ notificationStreamState: 'idle' })
+    }
   })
 })

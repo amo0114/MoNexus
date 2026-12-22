@@ -1758,4 +1758,136 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
     expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('商品下架不重发')
   })
+
+  it('P1-R5-02 (closed): late open+aiDisabled reconciliation GET after concurrent cs.buyer close MUST NOT trigger human POST', async () => {
+    const aiDisabledConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const closedConv: PreSalesBuyerDetail = {
+      ...aiDisabledConv,
+      status: 'closed',
+      storedStatus: 'closed',
+      closeReason: 'merchant_closed',
+      closedAt: '2026-12-21T08:02:00Z',
+    }
+
+    let resolveStaleReconcile!: (d: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledConv) // cs.sync 1 disables AI
+      .mockImplementationOnce(() => new Promise<PreSalesBuyerDetail>((res) => { resolveStaleReconcile = res })) // slow reconcile GET
+      .mockResolvedValueOnce(closedConv) // cs.sync 2 closes conversation while reconcile GET is in flight
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce(new Error('network timeout'))
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '并发关闭阻断' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+
+    // AI disables -> banner unmounts.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    // Start retry -> enters slow reconcile GET.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
+
+    // Concurrent cs.buyer closes the conversation before reconcile GET returns.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByTestId('presales-closed-footer')).toBeInTheDocument()
+
+    // Release stale open+aiDisabled reconcile GET -> MUST NOT fire 2nd POST or revert closed footer!
+    await act(async () => {
+      resolveStaleReconcile(aiDisabledConv)
+    })
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('presales-closed-footer')).toBeInTheDocument()
+  })
+
+  it('P1-R5-02 (AI re-enabled): late aiDisabled reconciliation GET after concurrent cs.buyer re-enables AI MUST NOT trigger human POST and keeps K1', async () => {
+    const aiDisabledConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const aiReEnabledSameTimestampConv: PreSalesBuyerDetail = {
+      ...aiDisabledConv,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      // Deliberately keep identical lastActivityAt & buyerMessageEpoch to verify commit-seq guard.
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+
+    let resolveStaleReconcile!: (d: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledConv) // cs.sync 1 disables AI
+      .mockImplementationOnce(() => new Promise<PreSalesBuyerDetail>((res) => { resolveStaleReconcile = res })) // slow reconcile GET
+      .mockResolvedValueOnce(aiReEnabledSameTimestampConv) // cs.sync 2 re-enables AI while reconcile GET is in flight
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce({
+        ...aiReEnabledSameTimestampConv,
+        buyerMessageEpoch: 2,
+        lastActivityAt: '2026-12-21T08:03:00Z',
+      })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '并发恢复AI阻断' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+    const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+
+    // AI disables -> banner unmounts.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    // Start retry -> enters slow reconcile GET.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
+
+    // Concurrent cs.buyer re-enables AI before reconcile GET returns.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByTestId('cs-ai-disclosure-banner')).toBeInTheDocument()
+
+    // Release stale aiDisabled reconcile GET -> MUST NOT fire human POST, MUST keep banner mounted & K1 preserved!
+    await act(async () => {
+      resolveStaleReconcile(aiDisabledConv)
+    })
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('cs-ai-disclosure-banner')).toBeInTheDocument()
+
+    // User retries now that AI disclosure banner is visible again -> replays EXACT SAME K1 with '1.2'!
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).toEqual({
+      body: '并发恢复AI阻断',
+      aiDisclosureVersion: '1.2',
+    })
+  })
 })

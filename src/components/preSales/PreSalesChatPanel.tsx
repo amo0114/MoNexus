@@ -377,6 +377,18 @@ export default function PreSalesChatPanel({
   const lastReadSentRef = useRef(0)
   const activeConvNoRef = useRef<string | null>(conversationNo)
   const detailRef = useRef<PreSalesBuyerDetail | null>(null)
+  const detailCommitSeqRef = useRef(0)
+  const candidateDisclosureRef = useRef<string | undefined>(undefined)
+  // P1-R5-01: coalesce background polls & invalidations while a load for the same
+  // conversation/session/visit is already in flight so 10s degraded polling NEVER starves
+  // 12s-15s slow GET responses and traps the workspace on loading skeletons.
+  const inFlightLoadRef = useRef<{
+    conversationNo: string
+    sessionKey: string | null
+    visitGen: number
+    reqId: number
+  } | null>(null)
+  const pendingBgSyncRef = useRef(false)
   const mountedRef = useRef(true)
 
   if (activeConvNoRef.current !== conversationNo) {
@@ -384,6 +396,8 @@ export default function PreSalesChatPanel({
     visitGenRef.current += 1
     loadReqRef.current += 1
     lastReadSentRef.current = 0
+    inFlightLoadRef.current = null
+    pendingBgSyncRef.current = false
   }
 
   const detail =
@@ -403,6 +417,8 @@ export default function PreSalesChatPanel({
       mountedRef.current = false
       visitGenRef.current += 1
       loadReqRef.current += 1
+      inFlightLoadRef.current = null
+      pendingBgSyncRef.current = false
     }
   }, [])
 
@@ -411,6 +427,9 @@ export default function PreSalesChatPanel({
     visitGenRef.current += 1
     loadReqRef.current += 1
     lastReadSentRef.current = 0
+    inFlightLoadRef.current = null
+    pendingBgSyncRef.current = false
+    detailCommitSeqRef.current += 1
     sendIntent.current.reset()
     switchIntent.current.reset()
     pendingUnknownSendRef.current = null
@@ -476,6 +495,9 @@ export default function PreSalesChatPanel({
   const evictFatal = useCallback((targetNo: string | null, sessionKey: string | null, message: string) => {
     visitGenRef.current += 1
     loadReqRef.current += 1
+    inFlightLoadRef.current = null
+    pendingBgSyncRef.current = false
+    detailCommitSeqRef.current += 1
     sendIntent.current.reset()
     switchIntent.current.reset()
     pendingUnknownSendRef.current = null
@@ -555,6 +577,7 @@ export default function PreSalesChatPanel({
       : null
     const { merged: nextForRef, hadNewerLocalState } = mergePreSalesDetail(refPrev, incoming, opts)
     detailRef.current = nextForRef
+    detailCommitSeqRef.current += 1
 
     setDetailState((prevState) => {
       const prevDetail =
@@ -570,13 +593,37 @@ export default function PreSalesChatPanel({
   const loadDetail = useCallback(async (opts?: { background?: boolean; incremental?: boolean }) => {
     if (!conversationNo) return
     const targetNo = conversationNo
-    const reqId = ++loadReqRef.current
+    const background = opts?.background === true
     const reqVisitGen = visitGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
-    const background = opts?.background === true
     const currentDetail = detailRef.current
-    const afterMessageId = opts?.incremental && currentDetail && currentDetail.conversationNo === targetNo
-      ? maxMessageIdOf(currentDetail.messages)
+    const hasActiveDetail = Boolean(currentDetail && currentDetail.conversationNo === targetNo)
+
+    const activeLoad = inFlightLoadRef.current
+    const hasMatchingLoadInFlight = Boolean(
+      activeLoad
+      && activeLoad.conversationNo === targetNo
+      && activeLoad.sessionKey === reqSessionKey
+      && activeLoad.visitGen === reqVisitGen,
+    )
+    if (background && hasMatchingLoadInFlight) {
+      pendingBgSyncRef.current = true
+      return
+    }
+
+    const reqId = ++loadReqRef.current
+    inFlightLoadRef.current = {
+      conversationNo: targetNo,
+      sessionKey: reqSessionKey,
+      visitGen: reqVisitGen,
+      reqId,
+    }
+    if (!background) {
+      pendingBgSyncRef.current = false
+    }
+
+    const afterMessageId = opts?.incremental && hasActiveDetail
+      ? maxMessageIdOf(currentDetail!.messages)
       : undefined
     const isIncremental = Boolean(afterMessageId && afterMessageId > 0)
 
@@ -587,17 +634,30 @@ export default function PreSalesChatPanel({
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
 
+    const clearIfOwnedLoad = () => {
+      if (inFlightLoadRef.current?.reqId === reqId) {
+        inFlightLoadRef.current = null
+      }
+    }
+
     if (!background) {
       setErrorState((prev) => (prev?.conversationNo === targetNo && prev.sessionKey === reqSessionKey ? null : prev))
     }
 
     try {
       const fetched = await getBuyerPreSales(targetNo, isIncremental ? { afterMessageId } : undefined)
+      clearIfOwnedLoad()
       if (!owns()) return
       commitDetailSnapshot(targetNo, reqSessionKey, fetched, { incremental: isIncremental })
       setErrorState(null)
+      if (pendingBgSyncRef.current) {
+        pendingBgSyncRef.current = false
+        void loadDetail({ background: true, incremental: true })
+      }
     } catch (err) {
+      clearIfOwnedLoad()
       if (!owns()) return
+      pendingBgSyncRef.current = false
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 401 || status === 403 || status === 404) {
         evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'))
@@ -691,6 +751,7 @@ export default function PreSalesChatPanel({
     effectiveAiEnabled,
     effectiveDisclosureVersion,
   )
+  candidateDisclosureRef.current = candidateDisclosureVersion
 
   const disclosureContextMode: AiDisclosureContextMode = !detail
     ? 'new'
@@ -800,15 +861,34 @@ export default function PreSalesChatPanel({
       | { outcome: 'committed' }
       | { outcome: 'closed' }
       | { outcome: 'unavailable' }
+      | { outcome: 'stale' }
       | { outcome: 'ai_status'; aiDisclosureActive: boolean }
       | { outcome: 'failed' }
     > => {
       try {
         if (pendingSend.op === 'message' && pendingSend.conversationNo) {
+          const commitSeqBeforeGet = detailCommitSeqRef.current
           const latest = await getBuyerPreSales(pendingSend.conversationNo)
           if (!owns()) return { outcome: 'failed' }
-          commitDetailSnapshot(pendingSend.conversationNo, reqSessionKey, latest)
-          if (latest.messages.some((m) => matchesPendingBuyerMessage(m, pendingSend))) {
+
+          // P1-R5-02: if a concurrent cs.buyer / action commit arrived while this reconciliation
+          // GET was in flight, do NOT overwrite the newer authoritative snapshot (which may have
+          // transitioned to `closed` or re-enabled AI with the same timestamp) and evaluate all
+          // retry gates against the authoritative merged state.
+          const supersededByConcurrentSync = detailCommitSeqRef.current !== commitSeqBeforeGet
+          let hadNewerLocalState = false
+          let authoritative: PreSalesBuyerDetail
+          if (supersededByConcurrentSync && detailRef.current && detailRef.current.conversationNo === pendingSend.conversationNo) {
+            authoritative = detailRef.current
+          } else {
+            hadNewerLocalState = commitDetailSnapshot(pendingSend.conversationNo, reqSessionKey, latest)
+            authoritative = detailRef.current ?? latest
+          }
+
+          if (
+            authoritative.messages.some((m) => matchesPendingBuyerMessage(m, pendingSend))
+            || latest.messages.some((m) => matchesPendingBuyerMessage(m, pendingSend))
+          ) {
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
             lastAppliedPromptRef.current = null
@@ -817,17 +897,26 @@ export default function PreSalesChatPanel({
             void refreshSupportUnread()
             return { outcome: 'committed' }
           }
-          if (latest.status === 'closed') {
+          if (authoritative.status === 'closed' || latest.status === 'closed') {
+            if (supersededByConcurrentSync && latest.status === 'closed') {
+              commitDetailSnapshot(pendingSend.conversationNo, reqSessionKey, latest)
+            }
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
             showToast('该售前会话已关闭，无法继续发送消息', 'error')
             return { outcome: 'closed' }
           }
-          const latestDisclosure = resolveSubmittedAiDisclosureVersion(
-            latest.aiEnabled,
-            latest.aiDisclosureVersion ?? null,
+          const authoritativeDisclosure = resolveSubmittedAiDisclosureVersion(
+            authoritative.aiEnabled,
+            authoritative.aiDisclosureVersion ?? null,
           )
-          return { outcome: 'ai_status', aiDisclosureActive: Boolean(latestDisclosure) }
+          if (authoritativeDisclosure) {
+            return { outcome: 'ai_status', aiDisclosureActive: true }
+          }
+          if (supersededByConcurrentSync || hadNewerLocalState) {
+            return { outcome: 'stale' }
+          }
+          return { outcome: 'ai_status', aiDisclosureActive: false }
         }
 
         const entryRes = await getPreSalesEntry({
@@ -857,7 +946,10 @@ export default function PreSalesChatPanel({
           entryRes.aiEnabled,
           entryRes.aiDisclosureVersion ?? null,
         )
-        return { outcome: 'ai_status', aiDisclosureActive: Boolean(latestDisclosure) }
+        return {
+          outcome: 'ai_status',
+          aiDisclosureActive: Boolean(latestDisclosure || candidateDisclosureRef.current),
+        }
       } catch {
         return { outcome: 'failed' }
       }
@@ -895,6 +987,13 @@ export default function PreSalesChatPanel({
           // P2-R4-01: keep draft & K1 without POSTing when entry qualification is unavailable.
           setSending(false)
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
+          return
+        }
+        if (rec.outcome === 'stale') {
+          // P1-R5-02: reconciliation snapshot was superseded by a newer concurrent update;
+          // keep draft & K1 intact and ask the user to retry cleanly rather than POSTing on stale data.
+          setSending(false)
+          showToast('会话状态已更新，请再次点击发送以确认', 'info')
           return
         }
 
