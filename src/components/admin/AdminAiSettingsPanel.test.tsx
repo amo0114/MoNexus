@@ -66,6 +66,7 @@ beforeEach(() => {
       draftEligible: false,
       capabilityDeficits: [],
     },
+    currentRegistryItem: null,
     activeSubscriptionCount: 0,
     items: [],
     pagination: { page: 1, pageSize: 50, total: 0 },
@@ -226,5 +227,120 @@ describe('merchant operations agent settings', () => {
     await act(async () => { pending[0]({ ...initial, baseUrl: 'https://stale.example.invalid/v1' }) })
 
     expect(screen.getByLabelText('API 地址（Base URL）')).toHaveValue('https://gateway.example.invalid/v1')
+  })
+
+  it('P2-02: preserves unsaved main-form edits and probe feedback when child registry verification refreshes metadata', async () => {
+    const pendingRow: api.AdminAiModelRegistryItem = {
+      id: 41,
+      protocol: initial.protocol,
+      baseUrlNormalized: initial.baseUrl,
+      modelId: initial.model,
+      status: 'pending',
+      contextWindowTokens: null,
+      maxInputTokens: null,
+      maxOutputTokens: null,
+      sourceKind: null,
+      evidenceNote: null,
+      verifiedAt: null,
+      pendingRevision: 1,
+      pendingCapabilities: { contextWindowTokens: 65536, maxInputTokens: null, maxOutputTokens: 4096 },
+      pendingEvidence: {
+        sourceKind: 'manual',
+        evidenceNote: '人工核实 2026-12-22',
+        discoveredAt: null,
+        declaredMinContextTokens: null,
+        truncationRule: null,
+      },
+      probeStatus: 'idle',
+      probeRevision: 0,
+      probeStartedAt: null,
+      probeFinishedAt: null,
+      probeErrorCode: null,
+      probeInputTokens: null,
+      probeOutputTokens: null,
+      version: 1,
+      capabilityRevision: 0,
+      hasBuiltinDefault: false,
+      builtinDefaultCapabilities: null,
+      replyEligible: false,
+      previewEligible: false,
+      draftEligible: false,
+      capabilityDeficits: [],
+      createdBy: 1,
+      updatedBy: 1,
+      createdAt: '2026-12-22T04:00:00.000Z',
+      updatedAt: '2026-12-22T04:00:00.000Z',
+    }
+    const baseList = {
+      currentRuntime: {
+        version: initial.version,
+        source: initial.source,
+        enabled: initial.enabled,
+        customerServiceAiEnabled: false,
+        protocol: initial.protocol,
+        baseUrl: initial.baseUrl,
+        model: initial.model,
+        apiKeyConfigured: initial.apiKeyConfigured,
+        credentialError: initial.credentialError,
+        aiOutboundHardDisabled: false,
+        csConfigReady: false,
+        csPreviewReady: false,
+        csDraftReady: false,
+      },
+      currentResolution: {
+        status: 'pending' as const,
+        source: 'pending_registration' as const,
+        channelKey: `${initial.protocol}|${initial.baseUrl}|${initial.model}`,
+        protocol: initial.protocol,
+        baseUrlNormalized: initial.baseUrl,
+        modelId: initial.model,
+        registryId: 41,
+        capabilityRevision: 'registry:41:pending:r1',
+        catalogVersion: 'builtin-v2-20261222',
+        contextWindowTokens: null,
+        maxInputTokens: null,
+        maxOutputTokens: null,
+        sourceKind: null,
+        verifiedAt: null,
+        hasPendingRevision: true,
+        replyEligible: false,
+        previewEligible: false,
+        draftEligible: false,
+        capabilityDeficits: [],
+      },
+      currentRegistryItem: pendingRow,
+      activeSubscriptionCount: 0,
+      items: [pendingRow],
+      pagination: { page: 1, pageSize: 20, total: 1 },
+    }
+    vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(baseList)
+
+    let resolveVerify!: (v: api.VerifyAdminAiModelRegistryResponse) => void
+    vi.mocked(api.verifyAdminAiModelRegistry).mockImplementation(
+      () => new Promise(resolve => { resolveVerify = resolve }),
+    )
+
+    await mount()
+    const verifyBtn = await screen.findByTestId('btn-banner-verify-current')
+    fireEvent.click(verifyBtn)
+
+    // User edits main-form model input while probe is still in flight!
+    fireEvent.change(screen.getByLabelText('模型名称'), { target: { value: 'edited-in-flight-model' } })
+
+    await act(async () => {
+      resolveVerify({
+        ok: false,
+        promoted: false,
+        probeErrorCode: 'output_unparseable',
+        latencyMs: 145,
+        item: { ...pendingRow, probeStatus: 'failed', probeErrorCode: 'output_unparseable', version: 2 },
+        currentResolution: baseList.currentResolution,
+        downgradedCsPaidPurchaseMode: null,
+        downgradedCsTrialMode: null,
+      })
+    })
+
+    expect(await screen.findByTestId('admin-ai-probe-feedback')).toHaveTextContent('探针验证失败')
+    expect(screen.getByLabelText('模型名称')).toHaveValue('edited-in-flight-model')
   })
 })

@@ -3583,9 +3583,16 @@
             "type": "object",
             "description": "当前访问视角下的前端功能开关；不会暴露 Redis、凭据或用户数据。",
             "properties": {
-              "notifications": { "type": "boolean" },
-              "notificationRealtime": { "type": "boolean" },
-              "browsingHistory": { "type": "boolean", "description": "仅登录且功能启用时为 true。" }
+              "notifications": {
+                "type": "boolean"
+              },
+              "notificationRealtime": {
+                "type": "boolean"
+              },
+              "browsingHistory": {
+                "type": "boolean",
+                "description": "仅登录且功能启用时为 true。"
+              }
             }
           },
           "pagination": {
@@ -6694,16 +6701,45 @@
           "managedCapabilities": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["version", "mode", "assignable", "allowed"],
+            "required": [
+              "version",
+              "mode",
+              "assignable",
+              "allowed"
+            ],
             "description": "可选的只读动作能力；现有 grant 和治理合同版本不变，不接受这里的独立动作名作为写授权输入。",
             "properties": {
-              "version": {"type": "integer", "enum": [1]},
-              "mode": {"type": "string", "enum": ["legacy-equivalent"]},
-              "assignable": {"type": "boolean", "enum": [false]},
+              "version": {
+                "type": "integer",
+                "enum": [
+                  1
+                ]
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "legacy-equivalent"
+                ]
+              },
+              "assignable": {
+                "type": "boolean",
+                "enum": [
+                  false
+                ]
+              },
               "allowed": {
                 "type": "array",
                 "uniqueItems": true,
-                "items": {"type": "string", "enum": ["settlements.preview", "payments.providers.configure", "backups.status.read", "backups.archive.export", "backups.restore"]}
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "settlements.preview",
+                    "payments.providers.configure",
+                    "backups.status.read",
+                    "backups.archive.export",
+                    "backups.restore"
+                  ]
+                }
               }
             }
           },
@@ -13954,6 +13990,665 @@
             "format": "date-time"
           }
         }
+      },
+      "AdminAiModelResolution": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "source",
+          "channelKey",
+          "protocol",
+          "baseUrlNormalized",
+          "modelId",
+          "registryId",
+          "capabilityRevision",
+          "catalogVersion",
+          "contextWindowTokens",
+          "maxInputTokens",
+          "maxOutputTokens",
+          "sourceKind",
+          "verifiedAt",
+          "hasPendingRevision",
+          "replyEligible",
+          "previewEligible",
+          "draftEligible",
+          "capabilityDeficits"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "trusted",
+              "pending",
+              "blocked",
+              "unknown"
+            ]
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "registry",
+              "builtin",
+              "pending_registration",
+              "disabled",
+              "unregistered"
+            ]
+          },
+          "channelKey": {
+            "type": "string"
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "openai_responses",
+              "openai_chat",
+              "anthropic_messages"
+            ]
+          },
+          "baseUrlNormalized": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "registryId": {
+            "type": "integer",
+            "nullable": true
+          },
+          "capabilityRevision": {
+            "type": "string"
+          },
+          "catalogVersion": {
+            "type": "string"
+          },
+          "contextWindowTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "maxInputTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "maxOutputTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "sourceKind": {
+            "type": "string",
+            "nullable": true
+          },
+          "verifiedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "hasPendingRevision": {
+            "type": "boolean"
+          },
+          "replyEligible": {
+            "type": "boolean"
+          },
+          "previewEligible": {
+            "type": "boolean"
+          },
+          "draftEligible": {
+            "type": "boolean"
+          },
+          "capabilityDeficits": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "context_window_below_cs_minimum",
+                "max_input_below_cs_minimum",
+                "max_output_unverified",
+                "max_output_below_reply_minimum",
+                "max_output_below_draft_minimum"
+              ]
+            }
+          }
+        }
+      },
+      "AdminAiModelRegistryRuntimeSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "version",
+          "source",
+          "enabled",
+          "customerServiceAiEnabled",
+          "protocol",
+          "baseUrl",
+          "model",
+          "apiKeyConfigured",
+          "credentialError",
+          "aiOutboundHardDisabled",
+          "csConfigReady",
+          "csPreviewReady",
+          "csDraftReady"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "environment",
+              "database"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "customerServiceAiEnabled": {
+            "type": "boolean"
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "openai_responses",
+              "openai_chat",
+              "anthropic_messages"
+            ]
+          },
+          "baseUrl": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "apiKeyConfigured": {
+            "type": "boolean"
+          },
+          "credentialError": {
+            "type": "boolean"
+          },
+          "aiOutboundHardDisabled": {
+            "type": "boolean"
+          },
+          "csConfigReady": {
+            "type": "boolean"
+          },
+          "csPreviewReady": {
+            "type": "boolean"
+          },
+          "csDraftReady": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AdminAiModelRegistryItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "protocol",
+          "baseUrlNormalized",
+          "modelId",
+          "status",
+          "contextWindowTokens",
+          "maxInputTokens",
+          "maxOutputTokens",
+          "sourceKind",
+          "evidenceNote",
+          "verifiedAt",
+          "pendingRevision",
+          "pendingCapabilities",
+          "pendingEvidence",
+          "probeStatus",
+          "probeRevision",
+          "probeStartedAt",
+          "probeFinishedAt",
+          "probeErrorCode",
+          "probeInputTokens",
+          "probeOutputTokens",
+          "version",
+          "capabilityRevision",
+          "hasBuiltinDefault",
+          "builtinDefaultCapabilities",
+          "replyEligible",
+          "previewEligible",
+          "draftEligible",
+          "capabilityDeficits",
+          "createdBy",
+          "updatedBy",
+          "createdAt",
+          "updatedAt"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "openai_responses",
+              "openai_chat",
+              "anthropic_messages"
+            ]
+          },
+          "baseUrlNormalized": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "enabled",
+              "disabled"
+            ]
+          },
+          "contextWindowTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "maxInputTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "maxOutputTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "sourceKind": {
+            "type": "string",
+            "nullable": true
+          },
+          "evidenceNote": {
+            "type": "string",
+            "nullable": true
+          },
+          "verifiedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "pendingRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pendingCapabilities": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": false,
+            "required": [
+              "contextWindowTokens",
+              "maxInputTokens",
+              "maxOutputTokens"
+            ],
+            "properties": {
+              "contextWindowTokens": {
+                "type": "integer"
+              },
+              "maxInputTokens": {
+                "type": "integer",
+                "nullable": true
+              },
+              "maxOutputTokens": {
+                "type": "integer",
+                "nullable": true
+              }
+            }
+          },
+          "pendingEvidence": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": false,
+            "required": [
+              "sourceKind",
+              "evidenceNote",
+              "discoveredAt",
+              "declaredMinContextTokens",
+              "truncationRule"
+            ],
+            "properties": {
+              "sourceKind": {
+                "type": "string",
+                "enum": [
+                  "channel_models",
+                  "builtin_ref",
+                  "manual"
+                ]
+              },
+              "evidenceNote": {
+                "type": "string"
+              },
+              "discoveredAt": {
+                "type": "string",
+                "nullable": true
+              },
+              "declaredMinContextTokens": {
+                "type": "integer",
+                "nullable": true
+              },
+              "truncationRule": {
+                "type": "string",
+                "nullable": true,
+                "enum": [
+                  "conservative_tier_floor",
+                  null
+                ]
+              }
+            }
+          },
+          "probeStatus": {
+            "type": "string",
+            "enum": [
+              "idle",
+              "running",
+              "passed",
+              "failed"
+            ]
+          },
+          "probeRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "probeStartedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "probeFinishedAt": {
+            "type": "string",
+            "nullable": true
+          },
+          "probeErrorCode": {
+            "type": "string",
+            "nullable": true
+          },
+          "probeInputTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "probeOutputTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "version": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "capabilityRevision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "hasBuiltinDefault": {
+            "type": "boolean"
+          },
+          "builtinDefaultCapabilities": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": false,
+            "required": [
+              "vendor",
+              "contextWindowTokens",
+              "maxInputTokens",
+              "maxOutputTokens"
+            ],
+            "properties": {
+              "vendor": {
+                "type": "string"
+              },
+              "contextWindowTokens": {
+                "type": "integer"
+              },
+              "maxInputTokens": {
+                "type": "integer",
+                "nullable": true
+              },
+              "maxOutputTokens": {
+                "type": "integer"
+              }
+            }
+          },
+          "replyEligible": {
+            "type": "boolean"
+          },
+          "previewEligible": {
+            "type": "boolean"
+          },
+          "draftEligible": {
+            "type": "boolean"
+          },
+          "capabilityDeficits": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "context_window_below_cs_minimum",
+                "max_input_below_cs_minimum",
+                "max_output_unverified",
+                "max_output_below_reply_minimum",
+                "max_output_below_draft_minimum"
+              ]
+            }
+          },
+          "createdBy": {
+            "type": "integer"
+          },
+          "updatedBy": {
+            "type": "integer"
+          },
+          "createdAt": {
+            "type": "string"
+          },
+          "updatedAt": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminAiDiscoveryFieldEvidence": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "field",
+          "semantic",
+          "value",
+          "source",
+          "trustedForPrefill"
+        ],
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "semantic": {
+            "type": "string",
+            "enum": [
+              "context_window",
+              "max_input",
+              "max_output",
+              "ambiguous_max_tokens"
+            ]
+          },
+          "value": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "channel_models"
+            ]
+          },
+          "trustedForPrefill": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AdminAiDiscoveryReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "protocol",
+          "baseUrlNormalized",
+          "modelId",
+          "discoveredAt",
+          "scannedCount",
+          "matchedEntryCount",
+          "aliasResolvedId",
+          "hasConflict",
+          "hasBelowMinimumDeclaration",
+          "evidences",
+          "declaredMinContextTokens",
+          "suggestedContextWindowTokens",
+          "suggestedMaxInputTokens",
+          "suggestedMaxOutputTokens",
+          "truncationRule",
+          "officialReference"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "matched",
+              "metadata_missing",
+              "not_listed",
+              "partial_catalog",
+              "response_too_large",
+              "unsupported",
+              "rate_limited",
+              "timeout",
+              "unavailable",
+              "hard_disabled"
+            ]
+          },
+          "protocol": {
+            "type": "string",
+            "enum": [
+              "openai_responses",
+              "openai_chat",
+              "anthropic_messages"
+            ]
+          },
+          "baseUrlNormalized": {
+            "type": "string"
+          },
+          "modelId": {
+            "type": "string"
+          },
+          "discoveredAt": {
+            "type": "string"
+          },
+          "scannedCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "matchedEntryCount": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "aliasResolvedId": {
+            "type": "string",
+            "nullable": true
+          },
+          "hasConflict": {
+            "type": "boolean"
+          },
+          "hasBelowMinimumDeclaration": {
+            "type": "boolean"
+          },
+          "evidences": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAiDiscoveryFieldEvidence"
+            }
+          },
+          "declaredMinContextTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "suggestedContextWindowTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "suggestedMaxInputTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "suggestedMaxOutputTokens": {
+            "type": "integer",
+            "nullable": true
+          },
+          "truncationRule": {
+            "type": "string",
+            "nullable": true,
+            "enum": [
+              "conservative_tier_floor",
+              null
+            ]
+          },
+          "officialReference": {
+            "type": "object",
+            "nullable": true,
+            "additionalProperties": false,
+            "required": [
+              "vendor",
+              "modelId",
+              "contextWindowTokens",
+              "maxInputTokens",
+              "maxOutputTokens",
+              "sameOfficialChannel",
+              "referenceOnly"
+            ],
+            "properties": {
+              "vendor": {
+                "type": "string"
+              },
+              "modelId": {
+                "type": "string"
+              },
+              "contextWindowTokens": {
+                "type": "integer"
+              },
+              "maxInputTokens": {
+                "type": "integer",
+                "nullable": true
+              },
+              "maxOutputTokens": {
+                "type": "integer"
+              },
+              "sameOfficialChannel": {
+                "type": "boolean"
+              },
+              "referenceOnly": {
+                "type": "boolean"
+              }
+            }
+          }
+        }
+      },
+      "AdminAiRolloutDowngrade": {
+        "type": "object",
+        "nullable": true,
+        "additionalProperties": false,
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "enum": [
+              "off",
+              "pilot",
+              "all"
+            ]
+          },
+          "to": {
+            "type": "string",
+            "enum": [
+              "off",
+              "pilot",
+              "all"
+            ]
+          }
+        }
       }
     },
     "responses": {
@@ -14032,27 +14727,6 @@
           }
         ],
         "responses": {
-          "400": {
-            "$ref": "#/components/responses/ValidationError"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "503": {
-            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
-          },
           "200": {
             "description": "私有上下文",
             "content": {
@@ -14083,22 +14757,7 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "/api/me/browsing-history": {
-      "get": {
-        "tags": [
-          "Auth"
-        ],
-        "summary": "读取当前账号近期可见商品卡，游标不透明且与账号与删除版本绑定",
-        "security": [
-          {
-            "bearerAuth": []
-          }
-        ],
-        "responses": {
+          },
           "400": {
             "$ref": "#/components/responses/ValidationError"
           },
@@ -14119,7 +14778,22 @@
           },
           "503": {
             "description": "历史暂不可用；客户端不直写或自动重放旧事件"
-          },
+          }
+        }
+      }
+    },
+    "/api/me/browsing-history": {
+      "get": {
+        "tags": [
+          "Auth"
+        ],
+        "summary": "读取当前账号近期可见商品卡，游标不透明且与账号与删除版本绑定",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
           "200": {
             "description": "浏览记录页",
             "content": {
@@ -14220,6 +14894,27 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
           }
         },
         "parameters": [
@@ -14254,6 +14949,9 @@
           }
         ],
         "responses": {
+          "202": {
+            "description": "已入持久队列或在去重窗口内合并；不表示数据库已提交"
+          },
           "400": {
             "$ref": "#/components/responses/ValidationError"
           },
@@ -14274,9 +14972,6 @@
           },
           "503": {
             "description": "历史暂不可用；客户端不直写或自动重放旧事件"
-          },
-          "202": {
-            "description": "已入持久队列或在去重窗口内合并；不表示数据库已提交"
           }
         },
         "requestBody": {
@@ -14319,27 +15014,6 @@
           }
         ],
         "responses": {
-          "400": {
-            "$ref": "#/components/responses/ValidationError"
-          },
-          "401": {
-            "$ref": "#/components/responses/Unauthenticated"
-          },
-          "403": {
-            "$ref": "#/components/responses/Forbidden"
-          },
-          "404": {
-            "$ref": "#/components/responses/NotFound"
-          },
-          "409": {
-            "$ref": "#/components/responses/Conflict"
-          },
-          "429": {
-            "$ref": "#/components/responses/RateLimited"
-          },
-          "503": {
-            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
-          },
           "200": {
             "description": "提交后的新上下文",
             "content": {
@@ -14366,6 +15040,27 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthenticated"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "description": "历史暂不可用；客户端不直写或自动重放旧事件"
           }
         },
         "requestBody": {
@@ -31826,109 +32521,7 @@
                       "type": "string"
                     },
                     "modelResolution": {
-                      "type": "object",
-                      "required": [
-                        "status",
-                        "source",
-                        "channelKey",
-                        "protocol",
-                        "baseUrlNormalized",
-                        "modelId",
-                        "registryId",
-                        "capabilityRevision",
-                        "catalogVersion",
-                        "contextWindowTokens",
-                        "maxInputTokens",
-                        "maxOutputTokens",
-                        "sourceKind",
-                        "verifiedAt",
-                        "hasPendingRevision",
-                        "replyEligible",
-                        "previewEligible",
-                        "draftEligible",
-                        "capabilityDeficits"
-                      ],
-                      "properties": {
-                        "status": {
-                          "type": "string",
-                          "enum": [
-                            "trusted",
-                            "pending",
-                            "blocked",
-                            "unknown"
-                          ]
-                        },
-                        "source": {
-                          "type": "string",
-                          "enum": [
-                            "registry",
-                            "builtin",
-                            "pending_registration",
-                            "disabled",
-                            "unregistered"
-                          ]
-                        },
-                        "channelKey": {
-                          "type": "string"
-                        },
-                        "protocol": {
-                          "type": "string"
-                        },
-                        "baseUrlNormalized": {
-                          "type": "string"
-                        },
-                        "modelId": {
-                          "type": "string"
-                        },
-                        "registryId": {
-                          "type": "integer",
-                          "nullable": true
-                        },
-                        "capabilityRevision": {
-                          "type": "string"
-                        },
-                        "catalogVersion": {
-                          "type": "string"
-                        },
-                        "contextWindowTokens": {
-                          "type": "integer",
-                          "nullable": true
-                        },
-                        "maxInputTokens": {
-                          "type": "integer",
-                          "nullable": true
-                        },
-                        "maxOutputTokens": {
-                          "type": "integer",
-                          "nullable": true
-                        },
-                        "sourceKind": {
-                          "type": "string",
-                          "nullable": true
-                        },
-                        "verifiedAt": {
-                          "type": "string",
-                          "nullable": true
-                        },
-                        "hasPendingRevision": {
-                          "type": "boolean"
-                        },
-                        "replyEligible": {
-                          "type": "boolean"
-                        },
-                        "previewEligible": {
-                          "type": "boolean"
-                        },
-                        "draftEligible": {
-                          "type": "boolean"
-                        },
-                        "capabilityDeficits": {
-                          "type": "array",
-                          "items": {
-                            "type": "string"
-                          }
-                        }
-                      }
+                      "$ref": "#/components/schemas/AdminAiModelResolution"
                     }
                   }
                 }
@@ -32111,21 +32704,31 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "currentRuntime",
                     "currentResolution",
+                    "currentRegistryItem",
                     "activeSubscriptionCount",
                     "items",
                     "pagination"
                   ],
                   "properties": {
                     "currentRuntime": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiModelRegistryRuntimeSummary"
                     },
                     "currentResolution": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiModelResolution"
+                    },
+                    "currentRegistryItem": {
+                      "oneOf": [
+                        {
+                          "$ref": "#/components/schemas/AdminAiModelRegistryItem"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
                     },
                     "activeSubscriptionCount": {
                       "type": "integer",
@@ -32134,12 +32737,12 @@
                     "items": {
                       "type": "array",
                       "items": {
-                        "type": "object",
-                        "additionalProperties": true
+                        "$ref": "#/components/schemas/AdminAiModelRegistryItem"
                       }
                     },
                     "pagination": {
                       "type": "object",
+                      "additionalProperties": false,
                       "required": [
                         "page",
                         "pageSize",
@@ -32147,13 +32750,16 @@
                       ],
                       "properties": {
                         "page": {
-                          "type": "integer"
+                          "type": "integer",
+                          "minimum": 1
                         },
                         "pageSize": {
-                          "type": "integer"
+                          "type": "integer",
+                          "minimum": 1
                         },
                         "total": {
-                          "type": "integer"
+                          "type": "integer",
+                          "minimum": 0
                         }
                       }
                     }
@@ -32171,7 +32777,65 @@
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "page",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "pageSize",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100,
+              "default": 20
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "enabled",
+                "disabled"
+              ]
+            }
+          },
+          {
+            "name": "protocol",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "openai_responses",
+                "openai_chat",
+                "anthropic_messages"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200
+            }
+          }
+        ]
       },
       "post": {
         "tags": [
@@ -32262,7 +32926,8 @@
                     "type": "string",
                     "nullable": true,
                     "enum": [
-                      "conservative_tier_floor"
+                      "conservative_tier_floor",
+                      null
                     ]
                   }
                 }
@@ -32277,13 +32942,13 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "item"
                   ],
                   "properties": {
                     "item": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiModelRegistryItem"
                     }
                   }
                 }
@@ -32343,17 +33008,18 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "runtimeVersion",
                     "report"
                   ],
                   "properties": {
                     "runtimeVersion": {
-                      "type": "integer"
+                      "type": "integer",
+                      "minimum": 1
                     },
                     "report": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiDiscoveryReport"
                     }
                   }
                 }
@@ -32478,7 +33144,8 @@
                     "type": "string",
                     "nullable": true,
                     "enum": [
-                      "conservative_tier_floor"
+                      "conservative_tier_floor",
+                      null
                     ]
                   }
                 }
@@ -32493,13 +33160,13 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "item"
                   ],
                   "properties": {
                     "item": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiModelRegistryItem"
                     }
                   }
                 }
@@ -32578,13 +33245,16 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "ok",
                     "promoted",
                     "probeErrorCode",
                     "latencyMs",
                     "item",
-                    "currentResolution"
+                    "currentResolution",
+                    "downgradedCsPaidPurchaseMode",
+                    "downgradedCsTrialMode"
                   ],
                   "properties": {
                     "ok": {
@@ -32598,15 +33268,20 @@
                       "nullable": true
                     },
                     "latencyMs": {
-                      "type": "integer"
+                      "type": "integer",
+                      "minimum": 0
                     },
                     "item": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiModelRegistryItem"
                     },
                     "currentResolution": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiModelResolution"
+                    },
+                    "downgradedCsPaidPurchaseMode": {
+                      "$ref": "#/components/schemas/AdminAiRolloutDowngrade"
+                    },
+                    "downgradedCsTrialMode": {
+                      "$ref": "#/components/schemas/AdminAiRolloutDowngrade"
                     }
                   }
                 }
@@ -32698,18 +33373,25 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "item",
-                    "currentResolution"
+                    "currentResolution",
+                    "downgradedCsPaidPurchaseMode",
+                    "downgradedCsTrialMode"
                   ],
                   "properties": {
                     "item": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiModelRegistryItem"
                     },
                     "currentResolution": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiModelResolution"
+                    },
+                    "downgradedCsPaidPurchaseMode": {
+                      "$ref": "#/components/schemas/AdminAiRolloutDowngrade"
+                    },
+                    "downgradedCsTrialMode": {
+                      "$ref": "#/components/schemas/AdminAiRolloutDowngrade"
                     }
                   }
                 }
@@ -32794,17 +33476,26 @@
               "application/json": {
                 "schema": {
                   "type": "object",
+                  "additionalProperties": false,
                   "required": [
                     "restoredId",
-                    "currentResolution"
+                    "currentResolution",
+                    "downgradedCsPaidPurchaseMode",
+                    "downgradedCsTrialMode"
                   ],
                   "properties": {
                     "restoredId": {
-                      "type": "integer"
+                      "type": "integer",
+                      "minimum": 1
                     },
                     "currentResolution": {
-                      "type": "object",
-                      "additionalProperties": true
+                      "$ref": "#/components/schemas/AdminAiModelResolution"
+                    },
+                    "downgradedCsPaidPurchaseMode": {
+                      "$ref": "#/components/schemas/AdminAiRolloutDowngrade"
+                    },
+                    "downgradedCsTrialMode": {
+                      "$ref": "#/components/schemas/AdminAiRolloutDowngrade"
                     }
                   }
                 }

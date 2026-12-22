@@ -59,6 +59,7 @@ export default function AdminAiSettingsPanel() {
   // Only the newest load may write the form: a StrictMode remount or a reload
   // fires a second GET, and the older response must not overwrite user input.
   const loadSeq = useRef(0)
+  const dirtyRef = useRef(false)
   async function load() {
     const seq = ++loadSeq.current
     setLoading(true)
@@ -70,6 +71,24 @@ export default function AdminAiSettingsPanel() {
       if (seq === loadSeq.current) setLoadError(true)
     } finally {
       if (seq === loadSeq.current) setLoading(false)
+    }
+  }
+
+  // P2-02: Background metadata refresh for child model-registry actions.
+  // Never sets `loading=true` (so the registry section stays mounted and preserves probe feedback)
+  // and never overwrites unsaved main-form inputs while `dirtyRef.current` is true.
+  async function syncSettingsMetadata() {
+    const seq = ++loadSeq.current
+    try {
+      const value = await getAdminAiSettings()
+      if (seq !== loadSeq.current) return
+      if (dirtyRef.current) {
+        setSettings(value)
+      } else {
+        acceptSettings(value)
+      }
+    } catch {
+      // Keep current view intact on transient background refresh error.
     }
   }
 
@@ -158,6 +177,7 @@ export default function AdminAiSettingsPanel() {
     || csAiAudience !== (settings.customerServiceAiAudience ?? 'pilot')
     || baseUrl !== settings.baseUrl || model !== settings.model
     || chatTokenParameter !== settings.chatTokenParameter || protocol !== settings.protocol || outputMode !== settings.outputMode || reasoningMode !== settings.reasoningMode
+  dirtyRef.current = dirty
   return (
     <div className="mb-6 space-y-6">
     <form onSubmit={save} className="space-y-4" aria-label="AI 服务配置">
@@ -341,7 +361,7 @@ export default function AdminAiSettingsPanel() {
     <AdminAiModelRegistrySection
       runtimeSettings={settings}
       runtimeDirty={dirty}
-      onRuntimeChanged={load}
+      onRuntimeChanged={syncSettingsMetadata}
     />
     </div>
   )

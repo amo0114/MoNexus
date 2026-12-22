@@ -53,9 +53,10 @@ import { lockPlatformAiConfigExclusive, readDbClockTimestamp } from '../../lib/c
 import { badRequest, conflict, csAiHardDisabled, notFound, tooManyRequests } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { idParamSchema, validate } from '../../middlewares/validate.js'
-import { isAccountBanned } from '../accountGovernance/status.js'
+import { authorization } from '../adminAuthorization/service.js'
 import {
   buildModelProbeAiContext,
+  isValidStrictProbeOutput,
   MODEL_PROBE_OUTPUT_SCHEMA,
   MODEL_PROBE_SYSTEM_PROMPT,
 } from './aiModelProbeAiContext.js'
@@ -318,6 +319,89 @@ function mapProbeError(err: unknown): ModelProbeErrorCode {
   return 'unavailable'
 }
 
+async function assertSourceProvenanceInTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    protocol: AiProtocol
+    baseUrlNormalized: string
+    modelId: string
+    contextWindowTokens: number
+    maxInputTokens: number | null
+    maxOutputTokens: number | null
+    sourceKind: ModelSourceKind
+    discoveredAt?: string | null
+    declaredMinContextTokens?: number | null
+    truncationRule?: 'conservative_tier_floor' | null
+  },
+) {
+  if (params.sourceKind === 'manual') return
+
+  if (params.sourceKind === 'builtin_ref') {
+    const builtin = lookupBuiltinOfficialModel(params.protocol, params.baseUrlNormalized, params.modelId)
+    if (
+      !builtin
+      || params.contextWindowTokens !== builtin.contextWindowTokens
+      || params.maxInputTokens !== builtin.maxInputTokens
+      || params.maxOutputTokens !== builtin.maxOutputTokens
+    ) {
+      throw badRequest(
+        '官方直连规格参考来源仅适用于与官方直连内置规格完全一致的三元组；若需自定义或修改数值，请选择「管理员手动填写」并勾选人工确认',
+      )
+    }
+    return
+  }
+
+  // `channel_models`: MUST match a real server-side `/discover` audit record for the exact
+  // `(protocol, baseUrlNormalized, modelId, discoveredAt)` with unmodified conservative suggestions (P2-01).
+  if (
+    !params.discoveredAt
+    || params.truncationRule !== 'conservative_tier_floor'
+    || typeof params.declaredMinContextTokens !== 'number'
+  ) {
+    throw badRequest(
+      '渠道 /models 自动识别来源缺少有效服务端识别依据；若手动填写或修改能力数值，请选择「管理员手动填写」并勾选人工确认',
+    )
+  }
+
+  const recentLogs = await tx.adminLog.findMany({
+    where: {
+      action: '自动识别 AI 模型能力',
+      targetType: 'aiRuntimeConfig',
+      targetId: 1,
+    },
+    orderBy: { id: 'desc' },
+    take: 30,
+    select: { detail: true },
+  })
+
+  const matched = recentLogs.some((log) => {
+    if (!log.detail) return false
+    try {
+      const parsed = JSON.parse(log.detail) as Record<string, unknown>
+      return (
+        parsed.status === 'matched'
+        && parsed.hasBelowMinimumDeclaration !== true
+        && parsed.protocol === params.protocol
+        && parsed.baseUrlNormalized === params.baseUrlNormalized
+        && parsed.modelId === params.modelId
+        && parsed.discoveredAt === params.discoveredAt
+        && parsed.declaredMinContextTokens === params.declaredMinContextTokens
+        && parsed.suggestedContextWindowTokens === params.contextWindowTokens
+        && (parsed.suggestedMaxInputTokens ?? null) === params.maxInputTokens
+        && (parsed.suggestedMaxOutputTokens ?? null) === params.maxOutputTokens
+      )
+    } catch {
+      return false
+    }
+  })
+
+  if (!matched) {
+    throw badRequest(
+      '提交的能力参数与服务端自动识别记录不一致（或已手工调整）；修改预填值或跨渠道录入请选择「管理员手动填写」并勾选人工确认',
+    )
+  }
+}
+
 export async function listAiModelRegistry(query: z.infer<typeof listQuerySchema>) {
   const dbNow = await readDbClockTimestamp(prisma)
   const where: Prisma.AiModelChannelRegistryWhereInput = {
@@ -345,6 +429,13 @@ export async function listAiModelRegistry(query: z.infer<typeof listQuerySchema>
     countActiveSubscriptions(prisma, dbNow),
   ])
 
+  // P2-03: Independently fetch the active runtime channel's registry row regardless of filters or pagination.
+  const currentRow = runtime.modelResolution.channelKeyHash
+    ? await prisma.aiModelChannelRegistry.findUnique({
+        where: { channelKeyHash: runtime.modelResolution.channelKeyHash },
+      })
+    : null
+
   return {
     currentRuntime: {
       version: runtime.version,
@@ -362,6 +453,7 @@ export async function listAiModelRegistry(query: z.infer<typeof listQuerySchema>
       csDraftReady: aiCustomerServiceDraftReady(runtime),
     },
     currentResolution: serializeModelResolution(runtime.modelResolution),
+    currentRegistryItem: currentRow ? serializeRegistryRow(currentRow) : null,
     activeSubscriptionCount,
     items: rows.map(serializeRegistryRow),
     pagination: {
@@ -384,6 +476,10 @@ export async function discoverCurrentAiModelMetadata(
   }
 
   const runtime = await getAiRuntimeConfig()
+  // P1-07: Only allow discovery against persisted DB runtime config (never unpersisted env fallback).
+  if (runtime.source !== 'database' || runtime.version < 1) {
+    throw badRequest('请先在管理后台保存 AI 配置与密钥后，再执行渠道自动识别')
+  }
   if (runtime.version !== expectedRuntimeVersion) {
     throw conflict('AI 配置已被其他管理员更新，请重新加载后再执行自动识别')
   }
@@ -422,10 +518,13 @@ export async function discoverCurrentAiModelMetadata(
         protocol: runtime.protocol,
         baseUrlNormalized,
         modelId: runtime.model,
+        discoveredAt: report.discoveredAt,
         status: report.status,
         scannedCount: report.scannedCount,
         matchedEntryCount: report.matchedEntryCount,
         hasConflict: report.hasConflict,
+        hasBelowMinimumDeclaration: report.hasBelowMinimumDeclaration,
+        declaredMinContextTokens: report.declaredMinContextTokens,
         suggestedContextWindowTokens: report.suggestedContextWindowTokens,
         suggestedMaxInputTokens: report.suggestedMaxInputTokens,
         suggestedMaxOutputTokens: report.suggestedMaxOutputTokens,
@@ -476,6 +575,19 @@ export async function createAiModelRegistryEntry(
     if (existing) {
       throw conflict('该渠道与模型已存在登记记录，请在列表中编辑修订')
     }
+
+    await assertSourceProvenanceInTx(tx, {
+      protocol: input.protocol,
+      baseUrlNormalized,
+      modelId,
+      contextWindowTokens: pendingCapabilities.contextWindowTokens,
+      maxInputTokens: pendingCapabilities.maxInputTokens,
+      maxOutputTokens: pendingCapabilities.maxOutputTokens,
+      sourceKind: input.sourceKind,
+      discoveredAt: input.discoveredAt,
+      declaredMinContextTokens: input.declaredMinContextTokens,
+      truncationRule: input.truncationRule,
+    })
 
     const row = await tx.aiModelChannelRegistry.create({
       data: {
@@ -600,6 +712,25 @@ export async function updateAiModelRegistryEntry(
       return saved
     }
 
+    // P2-04: Reject capability edits while an active probe lease is running (emergency disable still allowed).
+    const dbNow = await readDbClockTimestamp(tx)
+    if (row.probeStatus === 'running' && row.probeLeaseUntil && row.probeLeaseUntil > dbNow) {
+      throw conflict('该模型渠道当前有正在执行的验证探针，请等待本轮完成后再修改能力参数（如需紧急中断请直接停用）')
+    }
+
+    await assertSourceProvenanceInTx(tx, {
+      protocol: row.protocol as AiProtocol,
+      baseUrlNormalized: row.baseUrlNormalized,
+      modelId: row.modelId,
+      contextWindowTokens: pendingCapabilities.contextWindowTokens,
+      maxInputTokens: pendingCapabilities.maxInputTokens,
+      maxOutputTokens: pendingCapabilities.maxOutputTokens,
+      sourceKind: input.sourceKind,
+      discoveredAt: input.discoveredAt,
+      declaredMinContextTokens: input.declaredMinContextTokens,
+      truncationRule: input.truncationRule,
+    })
+
     // Any capability change or re-activation request stages a pending revision without altering
     // the current effective status/snapshot until `verify` succeeds (Astra R2 §4.1).
     const nextPendingRevision = row.pendingRevision + 1
@@ -678,6 +809,10 @@ export async function verifyAiModelRegistryEntry(
     ])
 
     if (!row) throw notFound('模型渠道登记记录不存在')
+    // P1-07: Only allow probe against persisted DB runtime config (never env fallback).
+    if (!runtimeRow || runtime.source !== 'database' || runtime.version < 1) {
+      throw badRequest('请先在管理后台保存 AI 配置与密钥后，再执行模型验证探针')
+    }
     if (runtime.version !== input.expectedRuntimeVersion) {
       throw conflict('AI 运行时配置已变更，请刷新后再执行模型验证')
     }
@@ -766,6 +901,7 @@ export async function verifyAiModelRegistryEntry(
     probeErrorCode = 'hard_disabled'
   } else {
     const controller = new AbortController()
+    const deadlineMs = startedMs + PROBE_TIMEOUT_MS
     const timer = setTimeout(() => controller.abort(), PROBE_TIMEOUT_MS)
     try {
       const provider = await getLlmProvider({
@@ -789,16 +925,20 @@ export async function verifyAiModelRegistryEntry(
       })
       probeInputTokens = result.usage.inputTokens
       probeOutputTokens = result.usage.outputTokens
-      const out = result.output
-      if (out && typeof out === 'object' && !Array.isArray(out) && (out as { ok?: unknown }).ok === true) {
-        probeOk = true
-      } else {
+      // P1-05: Reject any late/aborted completion even if the provider resolved after abort or deadline!
+      if (controller.signal.aborted || Date.now() >= deadlineMs) {
+        probeOk = false
+        probeErrorCode = 'timeout'
+      } else if (result.outputCompat !== undefined || !isValidStrictProbeOutput(result.output)) {
+        // P1-04: Reject non-strict outputs (extra keys or compat-repaired repeated JSON).
         probeOk = false
         probeErrorCode = 'output_unparseable'
+      } else {
+        probeOk = true
       }
     } catch (err) {
       probeOk = false
-      probeErrorCode = controller.signal.aborted ? 'timeout' : mapProbeError(err)
+      probeErrorCode = controller.signal.aborted || Date.now() >= deadlineMs ? 'timeout' : mapProbeError(err)
     } finally {
       clearTimeout(timer)
     }
@@ -806,25 +946,26 @@ export async function verifyAiModelRegistryEntry(
 
   const latencyMs = Date.now() - startedMs
 
-  // Transaction B: re-verify invariants under Slot 2 EX before committing probe result.
+  // Transaction B: re-verify invariants under Slot 2 EX -> admin-authorizations SH before committing probe result.
   const committed = await prisma.$transaction(async (tx) => {
     await lockPlatformAiConfigExclusive(tx)
+    // P1-06: Linearize against concurrent `setAuthorization` (`admin-authorizations` EX never locks Slot 2 -> DAG safe).
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock_shared(hashtextextended('admin-authorizations', 0))`
     const dbNow = await readDbClockTimestamp(tx)
 
-    const [actor, runtimeRow, runtime, row] = await Promise.all([
-      tx.user.findUnique({
-        where: { id: adminUserId },
-        select: { id: true, role: true, status: true },
-      }),
+    const [actorAuth, runtimeRow, runtime, row] = await Promise.all([
+      authorization(adminUserId, tx),
       tx.aiRuntimeConfig.findUnique({ where: { id: 1 } }),
       getAiRuntimeConfig(tx),
       tx.aiModelChannelRegistry.findUnique({ where: { id: claim.claimedRowId } }),
     ])
 
-    // R23 / R24: Stale/concurrent drift detection — NEVER resurrect disabled rows or stale channel keys!
-    const actorValid = Boolean(actor && actor.role === 'admin') && !(await isAccountBanned(adminUserId, tx))
+    // R23 / R24 / P1-05 / P1-06 / P1-07: Stale/concurrent drift, live `ai.manage`, and DB-clock lease expiry checks!
+    const actorValid = Boolean(actorAuth?.permissions.includes('ai.manage'))
     const runtimeUnchanged =
-      runtime.version === claim.claimedRuntimeVersion
+      Boolean(runtimeRow)
+      && runtime.source === 'database'
+      && runtime.version === claim.claimedRuntimeVersion
       && runtime.protocol === claim.protocol
       && runtime.baseUrl === claim.baseUrl
       && runtime.model === claim.model
@@ -834,10 +975,10 @@ export async function verifyAiModelRegistryEntry(
       && row!.probeRevision === claim.claimedProbeRevision
       && row!.version === claim.claimedRowVersion
       && row!.probeStatus === 'running'
+    const leaseStillValid = Boolean(row?.probeLeaseUntil && row.probeLeaseUntil > dbNow)
 
-    if (!actorValid || !runtimeUnchanged || !rowUnchanged || isAiOutboundHardDisabled()) {
-      // Only release our own running probe lease if the row itself was not mutated concurrently;
-      // NEVER touch a row that was disabled/edited mid-flight!
+    if (!actorValid || !runtimeUnchanged || !rowUnchanged || !leaseStillValid || isAiOutboundHardDisabled()) {
+      // Only release our own running probe lease if the row itself was not mutated or taken over by a newer probe!
       if (rowUnchanged && row) {
         await tx.aiModelChannelRegistry.update({
           where: { id: row.id },
@@ -861,6 +1002,7 @@ export async function verifyAiModelRegistryEntry(
             actorValid,
             runtimeUnchanged,
             rowUnchanged,
+            leaseStillValid,
             hardDisabled: isAiOutboundHardDisabled(),
             latencyMs,
           }),

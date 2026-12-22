@@ -74,6 +74,7 @@ export interface ModelDiscoveryReport {
   matchedEntryCount: number
   aliasResolvedId: string | null
   hasConflict: boolean
+  hasBelowMinimumDeclaration: boolean
   evidences: DiscoveredFieldEvidence[]
   declaredMinContextTokens: number | null
   suggestedContextWindowTokens: number | null
@@ -103,10 +104,15 @@ function asPlainObject(value: unknown): Record<string, unknown> | null {
 /**
  * Pure non-recursive top-level allowlist extractor for one or more matched upstream model objects.
  * Strictly ignores nested objects, non-integers, stringified numbers (e.g. "128k"), and unknown fields.
+ *
+ * P1-02: Collects ALL safe positive integer declarations (>= 1) BEFORE applying DB minimum checks
+ * so a low real declaration (e.g. context_window=2048, max_input_tokens=512, max_output_tokens=128)
+ * is NEVER silently dropped or coerced into `null` / inflated by a larger sibling field!
  */
 export function extractChannelModelMetadata(entries: readonly Record<string, unknown>[]): {
   evidences: DiscoveredFieldEvidence[]
   hasConflict: boolean
+  hasBelowMinimumDeclaration: boolean
   declaredMinContextTokens: number | null
   suggestedContextWindowTokens: number | null
   suggestedMaxInputTokens: number | null
@@ -120,40 +126,40 @@ export function extractChannelModelMetadata(entries: readonly Record<string, unk
 
   for (const obj of entries) {
     for (const field of CONTEXT_WINDOW_FIELDS) {
-      const num = asSafePositiveInt(obj[field], MODEL_CONTEXT_WINDOW_MIN, 100_000_000)
+      const num = asSafePositiveInt(obj[field], 1, 100_000_000)
       if (num !== null) {
         evidences.push({
           field,
           semantic: 'context_window',
           value: num,
           source: 'channel_models',
-          trustedForPrefill: true,
+          trustedForPrefill: num >= MODEL_CONTEXT_WINDOW_MIN,
         })
         contextValues.push(num)
       }
     }
     for (const field of MAX_INPUT_FIELDS) {
-      const num = asSafePositiveInt(obj[field], MODEL_MAX_INPUT_MIN, MODEL_MAX_INPUT_MAX)
+      const num = asSafePositiveInt(obj[field], 1, 100_000_000)
       if (num !== null) {
         evidences.push({
           field,
           semantic: 'max_input',
           value: num,
           source: 'channel_models',
-          trustedForPrefill: true,
+          trustedForPrefill: num >= MODEL_MAX_INPUT_MIN && num <= MODEL_MAX_INPUT_MAX,
         })
         inputValues.push(num)
       }
     }
     for (const field of MAX_OUTPUT_FIELDS) {
-      const num = asSafePositiveInt(obj[field], MODEL_MAX_OUTPUT_MIN, MODEL_MAX_OUTPUT_MAX)
+      const num = asSafePositiveInt(obj[field], 1, 100_000_000)
       if (num !== null) {
         evidences.push({
           field,
           semantic: 'max_output',
           value: num,
           source: 'channel_models',
-          trustedForPrefill: true,
+          trustedForPrefill: num >= MODEL_MAX_OUTPUT_MIN && num <= MODEL_MAX_OUTPUT_MAX,
         })
         outputValues.push(num)
       }
@@ -183,26 +189,52 @@ export function extractChannelModelMetadata(entries: readonly Record<string, unk
     || distinctOutput.size > 1
 
   const declaredMinContextTokens = contextValues.length > 0 ? Math.min(...contextValues) : null
+  const rawMinInput = inputValues.length > 0 ? Math.min(...inputValues) : null
+  const rawMinOutput = outputValues.length > 0 ? Math.min(...outputValues) : null
+
+  const contextBelowMin = declaredMinContextTokens !== null && declaredMinContextTokens < MODEL_CONTEXT_WINDOW_MIN
+  const inputBelowMin = rawMinInput !== null && rawMinInput < MODEL_MAX_INPUT_MIN
+  const outputBelowMin = rawMinOutput !== null && rawMinOutput < MODEL_MAX_OUTPUT_MIN
+  const hasBelowMinimumDeclaration = contextBelowMin || inputBelowMin || outputBelowMin
+
+  // If ANY semantic channel declaration is below the minimum registrable floor, retain all evidences
+  // for display and refuse auto-prefill completely (NEVER coerce a sub-minimum declaration into null
+  // or allow a sibling field / official reference to inflate capability!).
+  if (hasBelowMinimumDeclaration) {
+    for (const ev of evidences) {
+      ev.trustedForPrefill = false
+    }
+    return {
+      evidences,
+      hasConflict,
+      hasBelowMinimumDeclaration: true,
+      declaredMinContextTokens,
+      suggestedContextWindowTokens: null,
+      suggestedMaxInputTokens: null,
+      suggestedMaxOutputTokens: null,
+      truncationRule: null,
+    }
+  }
+
   const suggestedContextWindowTokens =
     declaredMinContextTokens !== null ? computeConservativeContextWindow(declaredMinContextTokens) : null
-  const rawMinInput = inputValues.length > 0 ? Math.min(...inputValues) : null
   const suggestedMaxInputTokens =
     rawMinInput !== null
       ? suggestedContextWindowTokens !== null
-        ? Math.min(rawMinInput, suggestedContextWindowTokens)
-        : Math.min(rawMinInput, MODEL_CONTEXT_WINDOW_MAX)
+        ? Math.min(rawMinInput, suggestedContextWindowTokens, MODEL_MAX_INPUT_MAX)
+        : Math.min(rawMinInput, MODEL_MAX_INPUT_MAX)
       : null
-  const rawMinOutput = outputValues.length > 0 ? Math.min(...outputValues) : null
   const suggestedMaxOutputTokens =
     rawMinOutput !== null
       ? suggestedContextWindowTokens !== null
-        ? Math.min(rawMinOutput, suggestedContextWindowTokens)
-        : rawMinOutput
+        ? Math.min(rawMinOutput, suggestedContextWindowTokens, MODEL_MAX_OUTPUT_MAX)
+        : Math.min(rawMinOutput, MODEL_MAX_OUTPUT_MAX)
       : null
 
   return {
     evidences,
     hasConflict,
+    hasBelowMinimumDeclaration: false,
     declaredMinContextTokens,
     suggestedContextWindowTokens,
     suggestedMaxInputTokens,
@@ -214,7 +246,15 @@ export function extractChannelModelMetadata(entries: readonly Record<string, unk
 async function readBoundedJson(
   response: Response,
   maxBytes: number,
-): Promise<{ ok: true; json: Record<string, unknown> } | { ok: false; reason: 'response_too_large' | 'unsupported' }> {
+  signal: AbortSignal,
+): Promise<
+  | { ok: true; json: Record<string, unknown> }
+  | { ok: false; reason: 'response_too_large' | 'unsupported' | 'timeout' | 'unavailable' }
+> {
+  if (signal.aborted) {
+    await response.body?.cancel().catch(() => {})
+    return { ok: false, reason: 'timeout' }
+  }
   const contentLengthHeader = response.headers.get('content-length')
   if (contentLengthHeader) {
     const declared = Number(contentLengthHeader)
@@ -231,10 +271,23 @@ async function readBoundedJson(
 
   const chunks: Uint8Array[] = []
   let totalBytes = 0
+  const onAbort = () => {
+    void reader.cancel().catch(() => {})
+  }
+  signal.addEventListener('abort', onAbort, { once: true })
   try {
     while (true) {
+      if (signal.aborted) {
+        await reader.cancel().catch(() => {})
+        return { ok: false, reason: 'timeout' }
+      }
       const { done, value } = await reader.read()
+      if (signal.aborted) {
+        await reader.cancel().catch(() => {})
+        return { ok: false, reason: 'timeout' }
+      }
       if (done) break
+      if (!value) continue
       totalBytes += value.byteLength
       if (totalBytes > maxBytes) {
         await reader.cancel().catch(() => {})
@@ -242,8 +295,15 @@ async function readBoundedJson(
       }
       chunks.push(value)
     }
+  } catch {
+    return { ok: false, reason: signal.aborted ? 'timeout' : 'unavailable' }
   } finally {
+    signal.removeEventListener('abort', onAbort)
     reader.releaseLock()
+  }
+
+  if (signal.aborted) {
+    return { ok: false, reason: 'timeout' }
   }
 
   try {
@@ -315,6 +375,7 @@ export async function discoverChannelModelMetadata(params: {
     matchedEntryCount: 0,
     aliasResolvedId: null,
     hasConflict: false,
+    hasBelowMinimumDeclaration: false,
     evidences: [],
     declaredMinContextTokens: null,
     suggestedContextWindowTokens: null,
@@ -346,51 +407,103 @@ export async function discoverChannelModelMetadata(params: {
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
-  let response: Response
   try {
-    response = await fetcher(url, {
-      method: 'GET',
-      headers,
-      signal: controller.signal,
-      redirect: 'error',
-    })
-  } catch {
-    return makeReport(controller.signal.aborted ? 'timeout' : 'unavailable')
-  } finally {
-    clearTimeout(timer)
-  }
+    let response: Response
+    try {
+      response = await fetcher(url, {
+        method: 'GET',
+        headers,
+        signal: controller.signal,
+        redirect: 'error',
+      })
+    } catch {
+      return makeReport(controller.signal.aborted ? 'timeout' : 'unavailable')
+    }
 
-  if (!response.ok) {
-    await response.body?.cancel().catch(() => {})
-    if (response.status === 429) return makeReport('rate_limited')
-    if (response.status === 404 && anthropic) return makeReport('not_listed')
-    if (response.status === 404 || response.status === 405 || response.status === 501) {
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      if (controller.signal.aborted) return makeReport('timeout')
+      if (response.status === 429) return makeReport('rate_limited')
+      if (response.status === 404 && anthropic) return makeReport('not_listed')
+      if (response.status === 404 || response.status === 405 || response.status === 501) {
+        return makeReport('unsupported')
+      }
+      return makeReport('unavailable')
+    }
+
+    const body = await readBoundedJson(response, maxBytes, controller.signal)
+    if (!body.ok) {
+      return makeReport(body.reason)
+    }
+
+    if (anthropic) {
+      const returnedId = typeof body.json.id === 'string' ? body.json.id.trim() : ''
+      if (!returnedId) {
+        return makeReport('unsupported')
+      }
+      const aliasResolvedId = returnedId !== modelId ? returnedId : null
+      const extracted = extractChannelModelMetadata([body.json])
+      const hasUsableSignal =
+        !extracted.hasBelowMinimumDeclaration
+        && (extracted.suggestedContextWindowTokens !== null
+          || extracted.suggestedMaxInputTokens !== null
+          || extracted.suggestedMaxOutputTokens !== null)
+      return makeReport(hasUsableSignal ? 'matched' : 'metadata_missing', {
+        scannedCount: 1,
+        matchedEntryCount: 1,
+        aliasResolvedId,
+        hasConflict: extracted.hasConflict || aliasResolvedId !== null,
+        hasBelowMinimumDeclaration: extracted.hasBelowMinimumDeclaration,
+        evidences: extracted.evidences,
+        declaredMinContextTokens: extracted.declaredMinContextTokens,
+        suggestedContextWindowTokens: extracted.suggestedContextWindowTokens,
+        suggestedMaxInputTokens: extracted.suggestedMaxInputTokens,
+        suggestedMaxOutputTokens: extracted.suggestedMaxOutputTokens,
+        truncationRule: extracted.truncationRule,
+      })
+    }
+
+    // OpenAI-compatible `/models`: strictly scan `data[]` up to `maxItems` with exact case-sensitive `id`.
+    if (!Array.isArray(body.json.data)) {
       return makeReport('unsupported')
     }
-    return makeReport('unavailable')
-  }
+    const rawList = body.json.data
+    const hasMorePagination =
+      body.json.has_more === true
+      || typeof body.json.next === 'string'
+      || typeof body.json.next_page === 'string'
+      || typeof body.json.last_id === 'string' && rawList.length >= maxItems
+    const truncatedScan = rawList.length > maxItems
+    const scanCount = Math.min(rawList.length, maxItems)
 
-  const body = await readBoundedJson(response, maxBytes)
-  if (!body.ok) {
-    return makeReport(body.reason)
-  }
-
-  if (anthropic) {
-    const returnedId = typeof body.json.id === 'string' ? body.json.id.trim() : ''
-    if (!returnedId) {
-      return makeReport('unsupported')
+    const matchedEntries: Record<string, unknown>[] = []
+    for (let i = 0; i < scanCount; i += 1) {
+      const item = asPlainObject(rawList[i])
+      if (!item) continue
+      if (typeof item.id === 'string' && item.id === modelId) {
+        matchedEntries.push(item)
+      }
     }
-    const aliasResolvedId = returnedId !== modelId ? returnedId : null
-    const extracted = extractChannelModelMetadata([body.json])
+
+    if (matchedEntries.length === 0) {
+      return makeReport(hasMorePagination || truncatedScan ? 'partial_catalog' : 'not_listed', {
+        scannedCount: scanCount,
+        matchedEntryCount: 0,
+      })
+    }
+
+    const extracted = extractChannelModelMetadata(matchedEntries)
     const hasUsableSignal =
-      extracted.suggestedContextWindowTokens !== null
-      || extracted.suggestedMaxInputTokens !== null
-      || extracted.suggestedMaxOutputTokens !== null
+      !extracted.hasBelowMinimumDeclaration
+      && (extracted.suggestedContextWindowTokens !== null
+        || extracted.suggestedMaxInputTokens !== null
+        || extracted.suggestedMaxOutputTokens !== null)
+
     return makeReport(hasUsableSignal ? 'matched' : 'metadata_missing', {
-      scannedCount: 1,
-      matchedEntryCount: 1,
-      aliasResolvedId,
-      hasConflict: extracted.hasConflict || aliasResolvedId !== null,
+      scannedCount: scanCount,
+      matchedEntryCount: matchedEntries.length,
+      hasConflict: extracted.hasConflict,
+      hasBelowMinimumDeclaration: extracted.hasBelowMinimumDeclaration,
       evidences: extracted.evidences,
       declaredMinContextTokens: extracted.declaredMinContextTokens,
       suggestedContextWindowTokens: extracted.suggestedContextWindowTokens,
@@ -398,52 +511,7 @@ export async function discoverChannelModelMetadata(params: {
       suggestedMaxOutputTokens: extracted.suggestedMaxOutputTokens,
       truncationRule: extracted.truncationRule,
     })
+  } finally {
+    clearTimeout(timer)
   }
-
-  // OpenAI-compatible `/models`: strictly scan `data[]` up to `maxItems` with exact case-sensitive `id`.
-  if (!Array.isArray(body.json.data)) {
-    return makeReport('unsupported')
-  }
-  const rawList = body.json.data
-  const hasMorePagination =
-    body.json.has_more === true
-    || typeof body.json.next === 'string'
-    || typeof body.json.next_page === 'string'
-    || typeof body.json.last_id === 'string' && rawList.length >= maxItems
-  const truncatedScan = rawList.length > maxItems
-  const scanCount = Math.min(rawList.length, maxItems)
-
-  const matchedEntries: Record<string, unknown>[] = []
-  for (let i = 0; i < scanCount; i += 1) {
-    const item = asPlainObject(rawList[i])
-    if (!item) continue
-    if (typeof item.id === 'string' && item.id === modelId) {
-      matchedEntries.push(item)
-    }
-  }
-
-  if (matchedEntries.length === 0) {
-    return makeReport(hasMorePagination || truncatedScan ? 'partial_catalog' : 'not_listed', {
-      scannedCount: scanCount,
-      matchedEntryCount: 0,
-    })
-  }
-
-  const extracted = extractChannelModelMetadata(matchedEntries)
-  const hasUsableSignal =
-    extracted.suggestedContextWindowTokens !== null
-    || extracted.suggestedMaxInputTokens !== null
-    || extracted.suggestedMaxOutputTokens !== null
-
-  return makeReport(hasUsableSignal ? 'matched' : 'metadata_missing', {
-    scannedCount: scanCount,
-    matchedEntryCount: matchedEntries.length,
-    hasConflict: extracted.hasConflict,
-    evidences: extracted.evidences,
-    declaredMinContextTokens: extracted.declaredMinContextTokens,
-    suggestedContextWindowTokens: extracted.suggestedContextWindowTokens,
-    suggestedMaxInputTokens: extracted.suggestedMaxInputTokens,
-    suggestedMaxOutputTokens: extracted.suggestedMaxOutputTokens,
-    truncationRule: extracted.truncationRule,
-  })
 }

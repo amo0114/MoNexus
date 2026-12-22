@@ -9,6 +9,7 @@ import { isAiFeatureEnabled } from '../lib/ai/generation.js'
 import { LlmError, setLlmProviderForTests, type LlmProvider } from '../lib/ai/provider.js'
 import { getAiRuntimeConfig } from '../lib/ai/runtimeConfig.js'
 import { prisma } from '../lib/prisma.js'
+import { setAuthorization } from '../modules/adminAuthorization/service.js'
 import { setModelDiscoveryFetcherForTests } from '../modules/admin/aiModelRegistry.js'
 import { runCsAiWorkerOnce } from '../modules/customerServiceAi/index.js'
 import { CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION } from '../modules/legal/documents.js'
@@ -239,9 +240,9 @@ async function registerAndVerifyRelayModel(
       contextWindowTokens: opts?.contextWindowTokens ?? 65_536,
       maxInputTokens: opts?.maxInputTokens ?? null,
       maxOutputTokens: opts?.maxOutputTokens !== undefined ? opts.maxOutputTokens : 4_096,
-      sourceKind: opts?.sourceKind ?? 'channel_models',
-      evidenceNote: opts?.evidenceNote ?? 'api.oai-o.com /models 2026-12-22 核实',
-      ...(opts?.manualConfirmed ? { manualConfirmed: true } : {}),
+      sourceKind: opts?.sourceKind ?? 'manual',
+      evidenceNote: opts?.evidenceNote ?? 'api.oai-o.com 文档 2026-12-22 核实',
+      ...((opts?.sourceKind ?? 'manual') === 'manual' ? { manualConfirmed: opts?.manualConfirmed ?? true } : {}),
     })
     .expect(201)
 
@@ -380,17 +381,17 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       disc.body.report.evidences.find((e: { field: string }) => e.field === 'max_tokens'),
     ).toMatchObject({ semantic: 'ambiguous_max_tokens', trustedForPrefill: false })
 
-    // 5. Save as `pending` — MUST still block commercial rollout until verified!
+    // 5. Save as `pending` using the exact server-discovered suggestion (P2-01) — MUST still block rollout until verified!
     const createBody = {
       expectedRuntimeVersion: runtimeAfterEnable.body.version,
       protocol: 'openai_chat',
       baseUrl: 'https://api.oai-o.com/v1',
       modelId: 'deepseek-v4.1-flash',
-      contextWindowTokens: 65_536,
+      contextWindowTokens: 131_072,
       maxInputTokens: null,
       maxOutputTokens: 4_096,
       sourceKind: 'channel_models',
-      evidenceNote: 'api.oai-o.com /models 自动识别（2026-12-22，保守档位 65536）',
+      evidenceNote: 'api.oai-o.com /models 自动识别（2026-12-22，保守档位 131072）',
       discoveredAt: disc.body.report.discoveredAt,
       declaredMinContextTokens: 131_072,
       truncationRule: 'conservative_tier_floor',
@@ -430,7 +431,7 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     expect(verified.body.currentResolution).toMatchObject({
       status: 'trusted',
       source: 'registry',
-      contextWindowTokens: 65_536,
+      contextWindowTokens: 131_072,
       maxOutputTokens: 4_096,
       replyEligible: true,
       previewEligible: true,
@@ -579,8 +580,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         contextWindowTokens: 65_536,
         maxInputTokens: null,
         maxOutputTokens: 4_096,
-        sourceKind: 'channel_models',
+        sourceKind: 'manual',
         evidenceNote: '并发测试重新核验 2026-12-22',
+        manualConfirmed: true,
       })
       .expect(200)
     const reVerified = await api
@@ -692,8 +694,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         contextWindowTokens: 65_536,
         maxInputTokens: null,
         maxOutputTokens: 4_096,
-        sourceKind: 'channel_models',
+        sourceKind: 'manual',
         evidenceNote: 'ABA 初始状态 A',
+        manualConfirmed: true,
       })
       .expect(200)
     const vA = await api
@@ -739,8 +742,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
                 contextWindowTokens: 32_768,
                 maxInputTokens: null,
                 maxOutputTokens: 4_096,
-                sourceKind: 'channel_models',
+                sourceKind: 'manual',
                 evidenceNote: 'ABA 过渡状态 B',
+                manualConfirmed: true,
               })
               .expect(200)
             const verB = await api
@@ -759,8 +763,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
                 contextWindowTokens: 65_536,
                 maxInputTokens: null,
                 maxOutputTokens: 4_096,
-                sourceKind: 'channel_models',
+                sourceKind: 'manual',
                 evidenceNote: 'ABA 回到状态 A（新 capabilityRevision）',
+                manualConfirmed: true,
               })
               .expect(200)
             await api
@@ -857,8 +862,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         contextWindowTokens: 9_728,
         maxInputTokens: null,
         maxOutputTokens: 1_024,
-        sourceKind: 'channel_models',
+        sourceKind: 'manual',
         evidenceNote: '仅更新备注，能力与版本不变',
+        manualConfirmed: true,
       })
       .expect(200)
     expectStrictOpenApiResponse(noteOnlyRes, 'PUT', '/api/admin/ai/model-registry/{id}')
@@ -874,8 +880,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         expectedVersion: verified.item.version, // stale!
         contextWindowTokens: 16_384,
         maxOutputTokens: 2_048,
-        sourceKind: 'channel_models',
+        sourceKind: 'manual',
         evidenceNote: '过期版本写入应被乐观锁拦截',
+        manualConfirmed: true,
       })
       .expect(409)
 
@@ -908,8 +915,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         contextWindowTokens: 65_536,
         maxInputTokens: null,
         maxOutputTokens: 4_096,
-        sourceKind: 'channel_models',
+        sourceKind: 'manual',
         evidenceNote: '升级能力至 65536/4096',
+        manualConfirmed: true,
       })
       .expect(200)
     const verUp = await api
@@ -990,8 +998,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
       modelId: 'gpt-4o-mini',
       contextWindowTokens: 32_768,
       maxOutputTokens: 4_096,
-      sourceKind: 'builtin_ref',
+      sourceKind: 'manual',
       evidenceNote: '官方直连临时缩容至 32768 测试',
+      manualConfirmed: true,
     })
     expect(verified.item.hasBuiltinDefault).toBe(true)
 
@@ -1068,8 +1077,9 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
           modelId: 'deepseek-v4.1-flash',
           contextWindowTokens: 65_536,
           maxOutputTokens: 4_096,
-          sourceKind: 'channel_models',
+          sourceKind: 'manual',
           evidenceNote: '活跃渠道待验证条目',
+          manualConfirmed: true,
         })
         .expect(201)
     ).body.item
@@ -1356,5 +1366,280 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
   it('R28b: encryptAiApiKey round-trip smoke stays compatible with runtime config version lock', () => {
     const cipher = encryptAiApiKey(TEST_AI_KEY)
     expect(cipher).not.toContain(TEST_AI_KEY)
+  })
+
+  it('Astra R1 closures (P1-04..P1-07, P2-01, P2-03..P2-05): closed probe JSON, lease expiry, mid-flight ai.manage revocation, env-fallback rejection, forged source rejection, independent currentRegistryItem, active-lease edit block, and strict OpenAPI rejection of empty objects', async () => {
+    const { admin, adminToken } = await setupActors()
+
+    // --- P1-07: Env fallback (no AiRuntimeConfig DB row) MUST reject /discover and /verify with ZERO outbound calls ---
+    Object.assign(config.ai, { enabled: true, openaiApiKey: TEST_AI_KEY })
+    const spyEnvFetch = vi.fn()
+    const spyEnvLlm = vi.fn()
+    setModelDiscoveryFetcherForTests(spyEnvFetch)
+    setLlmProviderForTests({ name: 'env-spy', generateStructured: spyEnvLlm })
+
+    await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: 0 })
+      .expect(400)
+    expect(spyEnvFetch).not.toHaveBeenCalled()
+
+    const envPending = (
+      await api
+        .post('/api/admin/ai/model-registry')
+        .set(authHeader(adminToken))
+        .send({
+          protocol: 'openai_responses',
+          baseUrl: 'https://api.openai.com/v1',
+          modelId: 'gpt-6-luna',
+          contextWindowTokens: 65_536,
+          maxOutputTokens: 4_096,
+          sourceKind: 'manual',
+          evidenceNote: '环境回退期间不得走在线探针',
+          manualConfirmed: true,
+        })
+        .expect(201)
+    ).body.item
+    await api
+      .post(`/api/admin/ai/model-registry/${envPending.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: envPending.version, expectedRuntimeVersion: 0 })
+      .expect(400)
+    expect(spyEnvLlm).not.toHaveBeenCalled()
+    Object.assign(config.ai, { enabled: false, openaiApiKey: undefined })
+
+    // Persist DB runtime config for remaining tests.
+    await saveAiConfig(adminToken, { customerServiceAiEnabled: false })
+    const rt = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+
+    // --- P2-01: Forged `channel_models` without server discovery log & forged `builtin_ref` rejected 400 ---
+    await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        expectedRuntimeVersion: rt.body.version,
+        protocol: 'openai_chat',
+        baseUrl: 'https://api.oai-o.com/v1',
+        modelId: 'deepseek-v4.1-flash',
+        contextWindowTokens: 131_072,
+        maxOutputTokens: 4_096,
+        sourceKind: 'channel_models',
+        evidenceNote: '伪造自动识别来源尝试跳过确认',
+      })
+      .expect(400)
+    await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        expectedRuntimeVersion: rt.body.version,
+        protocol: 'openai_chat',
+        baseUrl: 'https://api.oai-o.com/v1',
+        modelId: 'gpt-4o-mini',
+        contextWindowTokens: 128_000,
+        maxOutputTokens: 16_384,
+        sourceKind: 'builtin_ref',
+        evidenceNote: '中转站伪造官方内置参考来源',
+      })
+      .expect(400)
+
+    const row = (
+      await api
+        .post('/api/admin/ai/model-registry')
+        .set(authHeader(adminToken))
+        .send({
+          expectedRuntimeVersion: rt.body.version,
+          protocol: 'openai_chat',
+          baseUrl: 'https://api.oai-o.com/v1',
+          modelId: 'deepseek-v4.1-flash',
+          contextWindowTokens: 65_536,
+          maxOutputTokens: 4_096,
+          sourceKind: 'manual',
+          evidenceNote: 'Astra R1 复审测试条目',
+          manualConfirmed: true,
+        })
+        .expect(201)
+    ).body.item
+
+    // --- P2-03: Filtered list hiding `pending` STILL returns `currentRegistryItem` independently! ---
+    const filteredList = await api
+      .get('/api/admin/ai/model-registry')
+      .query({ status: 'disabled', page: 1, pageSize: 1 })
+      .set(authHeader(adminToken))
+      .expect(200)
+    expectStrictOpenApiResponse(filteredList, 'GET', '/api/admin/ai/model-registry')
+    expect(filteredList.body.items).toHaveLength(0)
+    expect(filteredList.body.currentRegistryItem?.id).toBe(row.id)
+
+    // --- P1-04: Extra fields `{"ok": true, "unexpected": 123}` and `outputCompat` rejected! ---
+    setLlmProviderForTests({
+      name: 'extra-field-probe',
+      async generateStructured(req) {
+        return {
+          output: { ok: true, unexpected: 123 },
+          usage: { inputTokens: 10, outputTokens: 5 },
+          model: req.model,
+        }
+      },
+    })
+    const extraFieldRes = await api
+      .post(`/api/admin/ai/model-registry/${row.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: row.version, expectedRuntimeVersion: rt.body.version })
+      .expect(200)
+    expect(extraFieldRes.body).toMatchObject({ ok: false, promoted: false, probeErrorCode: 'output_unparseable' })
+    expect(extraFieldRes.body.item.status).toBe('pending')
+
+    setLlmProviderForTests({
+      name: 'compat-repaired-probe',
+      async generateStructured(req) {
+        return {
+          output: { ok: true },
+          outputCompat: 'repeated_json',
+          usage: { inputTokens: 10, outputTokens: 5 },
+          model: req.model,
+        }
+      },
+    })
+    const compatRes = await api
+      .post(`/api/admin/ai/model-registry/${row.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: extraFieldRes.body.item.version, expectedRuntimeVersion: rt.body.version })
+      .expect(200)
+    expect(compatRes.body).toMatchObject({ ok: false, promoted: false, probeErrorCode: 'output_unparseable' })
+
+    // --- P1-05: Expired DB lease in Transaction B discards promotion even if provider returned `{"ok": true}`! ---
+    setLlmProviderForTests({
+      name: 'lease-expired-probe',
+      async generateStructured(req) {
+        await prisma.aiModelChannelRegistry.update({
+          where: { id: row.id },
+          data: { probeLeaseUntil: new Date(Date.now() - 5_000) },
+        })
+        return { output: { ok: true }, usage: { inputTokens: 10, outputTokens: 5 }, model: req.model }
+      },
+    })
+    const expiredLeaseRes = await api
+      .post(`/api/admin/ai/model-registry/${row.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: compatRes.body.item.version, expectedRuntimeVersion: rt.body.version })
+    expect(expiredLeaseRes.status).toBe(409)
+    expect((await prisma.aiModelChannelRegistry.findUniqueOrThrow({ where: { id: row.id } })).status).toBe('pending')
+
+    // --- P2-04: Ordinary capability edit (`PUT /:id`) rejected 409 while probe lease is active; emergency disable still works! ---
+    const rowForLease = await prisma.aiModelChannelRegistry.findUniqueOrThrow({ where: { id: row.id } })
+    let releaseLeaseGate!: () => void
+    const leaseGate = new Promise<void>((r) => { releaseLeaseGate = r })
+    let leaseStartedResolve!: () => void
+    const leaseStarted = new Promise<void>((r) => { leaseStartedResolve = r })
+    setLlmProviderForTests({
+      name: 'active-lease-probe',
+      async generateStructured(req) {
+        leaseStartedResolve()
+        await leaseGate
+        return { output: { ok: true }, usage: { inputTokens: 10, outputTokens: 5 }, model: req.model }
+      },
+    })
+    const runningVerify = api
+      .post(`/api/admin/ai/model-registry/${row.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: rowForLease.version, expectedRuntimeVersion: rt.body.version })
+      .then((r) => r)
+    await leaseStarted
+
+    const claimedVersion = (await prisma.aiModelChannelRegistry.findUniqueOrThrow({ where: { id: row.id } })).version
+    // Capability edit during active lease MUST be rejected with 409!
+    await api
+      .put(`/api/admin/ai/model-registry/${row.id}`)
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: claimedVersion,
+        contextWindowTokens: 32_768,
+        maxOutputTokens: 2_048,
+        sourceKind: 'manual',
+        evidenceNote: '租约进行中不得提前清空探针占坑',
+        manualConfirmed: true,
+      })
+      .expect(409)
+
+    // Emergency disable MUST still succeed immediately (and causes late probe to discard with 409)!
+    const disabledDuringProbe = await api
+      .post(`/api/admin/ai/model-registry/${row.id}/disable`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: claimedVersion })
+      .expect(200)
+    expect(disabledDuringProbe.body.item.status).toBe('disabled')
+    releaseLeaseGate()
+    expect((await runningVerify).status).toBe(409)
+    expect((await prisma.aiModelChannelRegistry.findUniqueOrThrow({ where: { id: row.id } })).status).toBe('disabled')
+
+    // --- P1-06: Operator admin has `ai.manage` revoked mid-flight (keeping `role='admin'`) -> Transaction B discards! ---
+    const { user: operatorAdmin, password: opPass } = await createTestUser('mr-operator@test.local', 'pass123', 'admin', 0)
+    const initialOpAuthVersion =
+      (await prisma.adminAuthorization.findUnique({ where: { userId: operatorAdmin.id }, select: { version: true } }))
+        ?.version ?? 0
+    await setAuthorization(admin.id, operatorAdmin.id, `op-grant-${randomUUID()}`, {
+      tier: 'operator',
+      expectedVersion: initialOpAuthVersion,
+      permissions: ['ai.manage'],
+      reason: '授予 AI 管理权以测试探针中撤权',
+    })
+    const opToken = (await loginAs(operatorAdmin.email, opPass)).accessToken
+
+    // Stage pending revision on the row so verify can run
+    const reStaged = await api
+      .put(`/api/admin/ai/model-registry/${row.id}`)
+      .set(authHeader(opToken))
+      .send({
+        expectedVersion: disabledDuringProbe.body.item.version,
+        contextWindowTokens: 65_536,
+        maxOutputTokens: 4_096,
+        sourceKind: 'manual',
+        evidenceNote: '操作员重新提交待验证',
+        manualConfirmed: true,
+      })
+      .expect(200)
+    const rtBeforeOpProbe = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+
+    setLlmProviderForTests({
+      name: 'revoke-ai-manage-mid-probe',
+      async generateStructured(req) {
+        await setAuthorization(admin.id, operatorAdmin.id, `op-revoke-${randomUUID()}`, {
+          tier: 'operator',
+          expectedVersion: initialOpAuthVersion + 1,
+          permissions: ['users.read'],
+          reason: '探针外呼期间撤销 ai.manage',
+        })
+        return { output: { ok: true }, usage: { inputTokens: 10, outputTokens: 5 }, model: req.model }
+      },
+    })
+    const revokedOpRes = await api
+      .post(`/api/admin/ai/model-registry/${row.id}/verify`)
+      .set(authHeader(opToken))
+      .send({ expectedVersion: reStaged.body.item.version, expectedRuntimeVersion: rtBeforeOpProbe.body.version })
+    expect(revokedOpRes.status).toBe(409)
+    const afterOpRevoke = await prisma.aiModelChannelRegistry.findUniqueOrThrow({ where: { id: row.id } })
+    expect(afterOpRevoke.status).toBe('disabled')
+    expect(afterOpRevoke.probeStatus).toBe('idle')
+
+    // --- P2-05: Negative OpenAPI strict contract check rejects empty `{}` objects! ---
+    const fakeEmptyListRes = {
+      status: 200,
+      body: {
+        currentRuntime: {},
+        currentResolution: {},
+        currentRegistryItem: null,
+        activeSubscriptionCount: 0,
+        items: [{}],
+        pagination: { page: 1, pageSize: 20, total: 1 },
+      },
+    } as unknown as Parameters<typeof expectStrictOpenApiResponse>[0]
+    expect(() => expectStrictOpenApiResponse(fakeEmptyListRes, 'GET', '/api/admin/ai/model-registry')).toThrow()
+
+    const fakeEmptyDiscoverRes = {
+      status: 200,
+      body: { runtimeVersion: 1, report: {} },
+    } as unknown as Parameters<typeof expectStrictOpenApiResponse>[0]
+    expect(() => expectStrictOpenApiResponse(fakeEmptyDiscoverRes, 'POST', '/api/admin/ai/model-registry/discover')).toThrow()
   })
 })

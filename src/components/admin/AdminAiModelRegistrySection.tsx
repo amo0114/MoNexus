@@ -28,6 +28,15 @@ type Props = {
   onRuntimeChanged: () => void | Promise<void>
 }
 
+type TrustedPrefillSnapshot = {
+  sourceKind: 'channel_models' | 'builtin_ref'
+  contextWindow: string
+  maxInput: string
+  maxOutput: string
+}
+
+const PAGE_SIZE = 20
+
 const PROTOCOL_LABELS: Record<AiProtocol, string> = {
   openai_responses: 'OpenAI Responses',
   openai_chat: 'OpenAI Chat Completions',
@@ -54,8 +63,8 @@ const DISCOVERY_STATUS_LABELS: Record<AdminAiDiscoveryReport['status'], { label:
     hint: '已按保守最小值与档位向下取整预填，请核对后保存为待验证并执行探针。',
   },
   metadata_missing: {
-    label: '渠道列出该模型但未返回窗口字段',
-    hint: '标准 OpenAI 兼容接口通常不返回 context_length，请参考文档手动填写并附来源说明。',
+    label: '渠道列出该模型但未返回可用窗口字段',
+    hint: '标准 OpenAI 兼容接口通常不返回 context_length，或返回了低于登记下限的数值；请参考文档手动填写并附来源说明。',
   },
   not_listed: {
     label: '渠道 /models 列表未返回该模型 ID',
@@ -218,6 +227,9 @@ export default function AdminAiModelRegistrySection({
   const [loadingList, setLoadingList] = useState(false)
   const [listError, setListError] = useState('')
   const [statusFilter, setStatusFilter] = useState<AiModelRegistryStatus | 'all'>('all')
+  const [searchQuery, setSearchQuery] = useState('')
+  const [appliedSearch, setAppliedSearch] = useState('')
+  const [page, setPage] = useState(1)
 
   const [editorMode, setEditorMode] = useState<EditorMode>({ kind: 'closed' })
   const [formProtocol, setFormProtocol] = useState<AiProtocol>(runtimeSettings.protocol)
@@ -232,6 +244,8 @@ export default function AdminAiModelRegistrySection({
   const [formDiscoveredAt, setFormDiscoveredAt] = useState<string | null>(null)
   const [formDeclaredMinContext, setFormDeclaredMinContext] = useState<number | null>(null)
   const [formTruncationRule, setFormTruncationRule] = useState<'conservative_tier_floor' | null>(null)
+  // P2-01: Track exact server-backed prefill snapshot; any manual numeric edit forces `manual` + confirmation.
+  const [trustedPrefill, setTrustedPrefill] = useState<TrustedPrefillSnapshot | null>(null)
 
   const [discovering, setDiscovering] = useState(false)
   const [discoveryReport, setDiscoveryReport] = useState<AdminAiDiscoveryReport | null>(null)
@@ -253,6 +267,8 @@ export default function AdminAiModelRegistrySection({
   const [restoringId, setRestoringId] = useState<number | null>(null)
 
   const loadSeq = useRef(0)
+  // P1-01: Monotonic editor session generation — invalidates any in-flight discovery response on close/switch.
+  const editorSessionSeq = useRef(0)
 
   const loadRegistry = useCallback(async () => {
     const seq = ++loadSeq.current
@@ -260,9 +276,10 @@ export default function AdminAiModelRegistrySection({
     setListError('')
     try {
       const resp = await listAdminAiModelRegistry({
-        page: 1,
-        pageSize: 50,
+        page,
+        pageSize: PAGE_SIZE,
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
+        ...(appliedSearch.trim() ? { q: appliedSearch.trim() } : {}),
       })
       if (seq === loadSeq.current) setListData(resp)
     } catch (err) {
@@ -270,7 +287,7 @@ export default function AdminAiModelRegistrySection({
     } finally {
       if (seq === loadSeq.current) setLoadingList(false)
     }
-  }, [statusFilter])
+  }, [page, statusFilter, appliedSearch])
 
   useEffect(() => {
     void loadRegistry()
@@ -281,76 +298,158 @@ export default function AdminAiModelRegistrySection({
 
   const currentResolution = listData?.currentResolution ?? runtimeSettings.modelResolution ?? null
   const currentRuntimeVersion = listData?.currentRuntime.version ?? runtimeSettings.version
+  const currentRuntimeSource = listData?.currentRuntime.source ?? runtimeSettings.source
   const activeSubscriptionCount = listData?.activeSubscriptionCount ?? 0
   const items = listData?.items ?? []
+  const pagination = listData?.pagination ?? { page: 1, pageSize: PAGE_SIZE, total: 0 }
+  const totalPages = Math.max(1, Math.ceil(pagination.total / pagination.pageSize))
 
-  const currentChannelRow = items.find(item => isSameTriple(item, currentResolution)) ?? null
+  // P2-03: Always resolve active runtime channel's registry row independently of table filters & pagination.
+  const currentChannelRow =
+    listData?.currentRegistryItem
+    ?? items.find(item => isSameTriple(item, currentResolution))
+    ?? null
+  const currentRowKnownRegistered = currentChannelRow !== null || (currentResolution?.registryId ?? null) !== null
+
+  // P1-07: Discovery & online probe strictly require a persisted DB runtime config (`source === 'database'`).
   const canCallUpstreamNow =
     !runtimeDirty
+    && currentRuntimeSource === 'database'
+    && currentRuntimeVersion >= 1
     && runtimeSettings.apiKeyConfigured
     && !runtimeSettings.credentialError
     && !runtimeSettings.aiOutboundHardDisabled
 
-  async function runDiscoveryForCurrent(prefillForm: boolean) {
-    if (runtimeDirty) return
+  const isEditingCurrentChannel =
+    editorMode.kind === 'create_current'
+    || (editorMode.kind === 'edit' && isSameTriple(editorMode.item, currentResolution))
+
+  function syncSourceKindOnNumericChange(nextWindow: string, nextInput: string, nextOutput: string) {
+    if (
+      trustedPrefill
+      && nextWindow.trim() === trustedPrefill.contextWindow
+      && nextInput.trim() === trustedPrefill.maxInput
+      && nextOutput.trim() === trustedPrefill.maxOutput
+    ) {
+      setFormSourceKind(trustedPrefill.sourceKind)
+      setFormManualConfirmed(false)
+      return
+    }
+    if (formSourceKind !== 'manual') {
+      setFormSourceKind('manual')
+      setFormManualConfirmed(false)
+    }
+  }
+
+  async function runDiscoveryForCurrent(
+    prefillForm: boolean,
+    targetTriple: { protocol: AiProtocol; baseUrlNormalized: string; modelId: string },
+    sessionId: number,
+  ) {
+    if (runtimeDirty || !canCallUpstreamNow) return
+    const expectedVersion = currentRuntimeVersion
     setDiscovering(true)
     setDiscoveryError('')
     try {
-      const { report } = await discoverAdminAiModelMetadata(currentRuntimeVersion)
+      const { runtimeVersion, report } = await discoverAdminAiModelMetadata(expectedVersion)
+      // P1-01: Discard stale or cross-channel discovery results strictly!
+      if (
+        editorSessionSeq.current !== sessionId
+        || runtimeVersion !== expectedVersion
+        || report.protocol !== targetTriple.protocol
+        || report.baseUrlNormalized !== targetTriple.baseUrlNormalized
+        || report.modelId !== targetTriple.modelId
+      ) {
+        return
+      }
       setDiscoveryReport(report)
       if (prefillForm) {
         setFormDiscoveredAt(report.discoveredAt)
         setFormDeclaredMinContext(report.declaredMinContextTokens)
         setFormTruncationRule(report.truncationRule)
-        if (report.suggestedContextWindowTokens !== null) {
-          setFormContextWindow(String(report.suggestedContextWindowTokens))
-          setFormMaxInput(report.suggestedMaxInputTokens !== null ? String(report.suggestedMaxInputTokens) : '')
-          setFormMaxOutput(report.suggestedMaxOutputTokens !== null ? String(report.suggestedMaxOutputTokens) : '')
+        if (!report.hasBelowMinimumDeclaration && report.suggestedContextWindowTokens !== null) {
+          const nextWin = String(report.suggestedContextWindowTokens)
+          const nextIn = report.suggestedMaxInputTokens !== null ? String(report.suggestedMaxInputTokens) : ''
+          const nextOut = report.suggestedMaxOutputTokens !== null ? String(report.suggestedMaxOutputTokens) : ''
+          setFormContextWindow(nextWin)
+          setFormMaxInput(nextIn)
+          setFormMaxOutput(nextOut)
           setFormSourceKind('channel_models')
+          setTrustedPrefill({
+            sourceKind: 'channel_models',
+            contextWindow: nextWin,
+            maxInput: nextIn,
+            maxOutput: nextOut,
+          })
           setFormManualConfirmed(false)
           const dateTag = report.discoveredAt.slice(0, 10)
           setFormEvidenceNote(
             `渠道 /models 自动识别（${dateTag}，声明最小 ${report.declaredMinContextTokens ?? report.suggestedContextWindowTokens}，按保守档位预填）`,
           )
-        } else if (report.officialReference?.sameOfficialChannel) {
-          setFormContextWindow(String(report.officialReference.contextWindowTokens))
-          setFormMaxInput(
-            report.officialReference.maxInputTokens !== null ? String(report.officialReference.maxInputTokens) : '',
-          )
-          setFormMaxOutput(String(report.officialReference.maxOutputTokens))
+        } else if (!report.hasBelowMinimumDeclaration && report.officialReference?.sameOfficialChannel) {
+          const nextWin = String(report.officialReference.contextWindowTokens)
+          const nextIn =
+            report.officialReference.maxInputTokens !== null ? String(report.officialReference.maxInputTokens) : ''
+          const nextOut = String(report.officialReference.maxOutputTokens)
+          setFormContextWindow(nextWin)
+          setFormMaxInput(nextIn)
+          setFormMaxOutput(nextOut)
           setFormSourceKind('builtin_ref')
+          setTrustedPrefill({
+            sourceKind: 'builtin_ref',
+            contextWindow: nextWin,
+            maxInput: nextIn,
+            maxOutput: nextOut,
+          })
           setFormManualConfirmed(false)
           setFormEvidenceNote(`官方直连内置规格参考（${report.officialReference.vendor}/${report.officialReference.modelId}）`)
         } else {
-          // Cross-channel official reference is display-only and NEVER auto-prefills (R19).
+          // Cross-channel official reference or below-minimum declaration NEVER auto-prefills (R19 / P1-02).
+          setTrustedPrefill(null)
           setFormSourceKind('manual')
           setFormManualConfirmed(false)
         }
       }
     } catch (err) {
-      setDiscoveryError(getApiErrorMessage(err, '自动识别渠道模型元数据失败'))
+      if (editorSessionSeq.current === sessionId) {
+        setDiscoveryError(getApiErrorMessage(err, '自动识别渠道模型元数据失败'))
+      }
     } finally {
-      setDiscovering(false)
+      if (editorSessionSeq.current === sessionId) {
+        setDiscovering(false)
+      }
     }
   }
 
   function openRegisterCurrent() {
+    if (currentChannelRow) {
+      openEditItem(currentChannelRow, true)
+      return
+    }
+    if ((currentResolution?.registryId ?? null) !== null) {
+      // Registry ID exists on backend but not yet loaded locally — refresh instead of opening duplicate create form (P2-03).
+      void loadRegistry()
+      return
+    }
+
+    const sessionId = ++editorSessionSeq.current
+    setDiscovering(false)
     setEditorError('')
     setVerifyFeedback(null)
     setActionError('')
     setDiscoveryReport(null)
     setDiscoveryError('')
     setRecentlySavedId(null)
+    setTrustedPrefill(null)
 
-    if (currentChannelRow) {
-      openEditItem(currentChannelRow, true)
-      return
-    }
+    const targetProtocol = currentResolution?.protocol ?? runtimeSettings.protocol
+    const targetBaseUrl = currentResolution?.baseUrlNormalized ?? normalizeBaseUrlClient(runtimeSettings.baseUrl)
+    const targetModelId = currentResolution?.modelId ?? runtimeSettings.model.trim()
 
     setEditorMode({ kind: 'create_current' })
-    setFormProtocol(runtimeSettings.protocol)
-    setFormBaseUrl(normalizeBaseUrlClient(runtimeSettings.baseUrl))
-    setFormModelId(runtimeSettings.model.trim())
+    setFormProtocol(targetProtocol)
+    setFormBaseUrl(targetBaseUrl)
+    setFormModelId(targetModelId)
     setFormContextWindow('')
     setFormMaxInput('')
     setFormMaxOutput('')
@@ -362,17 +461,24 @@ export default function AdminAiModelRegistrySection({
     setFormTruncationRule(null)
 
     if (canCallUpstreamNow) {
-      void runDiscoveryForCurrent(true)
+      void runDiscoveryForCurrent(
+        true,
+        { protocol: targetProtocol, baseUrlNormalized: targetBaseUrl, modelId: targetModelId },
+        sessionId,
+      )
     }
   }
 
   function openCreateCustom() {
+    ++editorSessionSeq.current
+    setDiscovering(false)
     setEditorError('')
     setVerifyFeedback(null)
     setActionError('')
     setDiscoveryReport(null)
     setDiscoveryError('')
     setRecentlySavedId(null)
+    setTrustedPrefill(null)
 
     setEditorMode({ kind: 'create_custom' })
     setFormProtocol(runtimeSettings.protocol)
@@ -390,6 +496,8 @@ export default function AdminAiModelRegistrySection({
   }
 
   function openEditItem(item: AdminAiModelRegistryItem, triggerDiscoveryIfActive = false) {
+    const sessionId = ++editorSessionSeq.current
+    setDiscovering(false)
     setEditorError('')
     setVerifyFeedback(null)
     setActionError('')
@@ -404,15 +512,26 @@ export default function AdminAiModelRegistrySection({
     }
     const ev = item.pendingEvidence
 
+    const winStr = caps.contextWindowTokens > 0 ? String(caps.contextWindowTokens) : ''
+    const inStr = caps.maxInputTokens !== null && caps.maxInputTokens !== undefined ? String(caps.maxInputTokens) : ''
+    const outStr = caps.maxOutputTokens !== null && caps.maxOutputTokens !== undefined ? String(caps.maxOutputTokens) : ''
+    const rawSk = (ev?.sourceKind ?? item.sourceKind ?? 'manual') as AiModelSourceKind
+    const initialSource: AiModelSourceKind =
+      rawSk === 'channel_models' || rawSk === 'builtin_ref' ? rawSk : 'manual'
+
     setEditorMode({ kind: 'edit', item })
     setFormProtocol(item.protocol)
     setFormBaseUrl(item.baseUrlNormalized)
     setFormModelId(item.modelId)
-    setFormContextWindow(caps.contextWindowTokens > 0 ? String(caps.contextWindowTokens) : '')
-    setFormMaxInput(caps.maxInputTokens !== null && caps.maxInputTokens !== undefined ? String(caps.maxInputTokens) : '')
-    setFormMaxOutput(caps.maxOutputTokens !== null && caps.maxOutputTokens !== undefined ? String(caps.maxOutputTokens) : '')
-    const sk = (ev?.sourceKind ?? item.sourceKind ?? 'manual') as AiModelSourceKind
-    setFormSourceKind(sk === 'channel_models' || sk === 'builtin_ref' ? sk : 'manual')
+    setFormContextWindow(winStr)
+    setFormMaxInput(inStr)
+    setFormMaxOutput(outStr)
+    setFormSourceKind(initialSource)
+    setTrustedPrefill(
+      initialSource === 'channel_models' || initialSource === 'builtin_ref'
+        ? { sourceKind: initialSource, contextWindow: winStr, maxInput: inStr, maxOutput: outStr }
+        : null,
+    )
     setFormEvidenceNote(ev?.evidenceNote ?? item.evidenceNote ?? '')
     setFormManualConfirmed(false)
     setFormDiscoveredAt(ev?.discoveredAt ?? null)
@@ -420,14 +539,21 @@ export default function AdminAiModelRegistrySection({
     setFormTruncationRule(ev?.truncationRule ?? null)
 
     if (triggerDiscoveryIfActive && canCallUpstreamNow && isSameTriple(item, currentResolution)) {
-      void runDiscoveryForCurrent(false)
+      void runDiscoveryForCurrent(
+        false,
+        { protocol: item.protocol, baseUrlNormalized: item.baseUrlNormalized, modelId: item.modelId },
+        sessionId,
+      )
     }
   }
 
   function closeEditor() {
+    ++editorSessionSeq.current
+    setDiscovering(false)
     setEditorMode({ kind: 'closed' })
     setEditorError('')
     setDiscoveryError('')
+    setTrustedPrefill(null)
   }
 
   async function handleSaveEntry(event: FormEvent) {
@@ -489,9 +615,9 @@ export default function AdminAiModelRegistrySection({
           sourceKind: formSourceKind,
           evidenceNote,
           manualConfirmed: formSourceKind === 'manual' ? true : undefined,
-          discoveredAt: formDiscoveredAt,
-          declaredMinContextTokens: formDeclaredMinContext,
-          truncationRule: formTruncationRule,
+          discoveredAt: formSourceKind === 'channel_models' ? formDiscoveredAt : null,
+          declaredMinContextTokens: formSourceKind === 'channel_models' ? formDeclaredMinContext : null,
+          truncationRule: formSourceKind === 'channel_models' ? formTruncationRule : null,
         })
         saved = res.item
       } else {
@@ -506,9 +632,9 @@ export default function AdminAiModelRegistrySection({
           sourceKind: formSourceKind,
           evidenceNote,
           manualConfirmed: formSourceKind === 'manual' ? true : undefined,
-          discoveredAt: formDiscoveredAt,
-          declaredMinContextTokens: formDeclaredMinContext,
-          truncationRule: formTruncationRule,
+          discoveredAt: formSourceKind === 'channel_models' ? formDiscoveredAt : null,
+          declaredMinContextTokens: formSourceKind === 'channel_models' ? formDeclaredMinContext : null,
+          truncationRule: formSourceKind === 'channel_models' ? formTruncationRule : null,
         })
         saved = res.item
       }
@@ -520,7 +646,7 @@ export default function AdminAiModelRegistrySection({
         setRecentlySavedId(null)
         showToast('来源说明已更新')
       }
-      setEditorMode({ kind: 'closed' })
+      closeEditor()
       await loadRegistry()
       await onRuntimeChanged()
     } catch (err) {
@@ -531,7 +657,7 @@ export default function AdminAiModelRegistrySection({
   }
 
   async function handleVerify(item: AdminAiModelRegistryItem) {
-    if (verifyingId !== null || runtimeDirty) return
+    if (verifyingId !== null || runtimeDirty || !canCallUpstreamNow) return
     setVerifyingId(item.id)
     setActionError('')
     setVerifyFeedback(null)
@@ -545,7 +671,7 @@ export default function AdminAiModelRegistrySection({
         showToast(res.promoted ? '探针验证通过，模型渠道能力已启用' : '健康检查通过')
         setRecentlySavedId(null)
       } else {
-        showToast('探针验证未通过，记录保持待验证状态')
+        showToast(res.item.status === 'enabled' ? '健康检查未通过，请排查上游状态' : '探针验证未通过，记录保持待验证状态')
       }
       await loadRegistry()
       await onRuntimeChanged()
@@ -606,10 +732,10 @@ export default function AdminAiModelRegistrySection({
   }
 
   const pendingVerifyItem =
-    recentlySavedId !== null
-      ? items.find(i => i.id === recentlySavedId) ?? null
-      : currentChannelRow && (currentChannelRow.status === 'pending' || currentChannelRow.pendingCapabilities !== null)
-        ? currentChannelRow
+    currentChannelRow && (currentChannelRow.status === 'pending' || currentChannelRow.pendingCapabilities !== null)
+      ? currentChannelRow
+      : recentlySavedId !== null
+        ? items.find(i => i.id === recentlySavedId) ?? null
         : null
 
   return (
@@ -633,7 +759,7 @@ export default function AdminAiModelRegistrySection({
             onClick={openRegisterCurrent}
             data-testid="btn-register-current-model"
           >
-            {currentChannelRow ? '编辑当前模型登记' : '一键登记当前模型'}
+            {currentRowKnownRegistered ? '编辑当前模型登记' : '一键登记当前模型'}
           </button>
           <button
             type="button"
@@ -654,6 +780,16 @@ export default function AdminAiModelRegistrySection({
           className="rounded-lg border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3 py-2 text-xs text-[var(--color-warning-text)]"
         >
           上方 AI 配置有未保存修改。请先点击「保存 AI 配置」落库，再对当前生效模型执行自动识别、一键登记或探针验证。
+        </p>
+      )}
+
+      {!runtimeDirty && currentRuntimeSource !== 'database' && (
+        <p
+          role="alert"
+          data-testid="runtime-env-source-warning"
+          className="rounded-lg border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3 py-2 text-xs text-[var(--color-warning-text)]"
+        >
+          当前 AI 配置来自部署环境变量回退，尚未在管理后台落库。请先点击上方「保存 AI 配置」保存持久化凭据后再执行自动识别或在线探针验证。
         </p>
       )}
 
@@ -748,12 +884,18 @@ export default function AdminAiModelRegistrySection({
               ? verifyFeedback.promoted
                 ? `验证通过并已启用（耗时 ${verifyFeedback.latencyMs} ms）`
                 : `健康检查通过（耗时 ${verifyFeedback.latencyMs} ms）`
-              : `探针验证失败（${verifyFeedback.probeErrorCode ?? 'provider_error'}，耗时 ${verifyFeedback.latencyMs} ms）`}
+              : verifyFeedback.item.status === 'enabled' && !verifyFeedback.item.pendingCapabilities
+                ? `健康检查失败（${verifyFeedback.probeErrorCode ?? 'unavailable'}，耗时 ${verifyFeedback.latencyMs} ms）`
+                : `探针验证失败（${verifyFeedback.probeErrorCode ?? 'unavailable'}，耗时 ${verifyFeedback.latencyMs} ms）`}
           </p>
           {!verifyFeedback.ok && (
             <p>
               {PROBE_ERROR_LABELS[verifyFeedback.probeErrorCode ?? ''] ?? '上游未通过结构化生成验证。'}
-              记录仍保持「待验证」，未开放客服能力。
+              {verifyFeedback.item.status === 'enabled'
+                ? '原已启用快照仍保持不变，请及时排查上游渠道或执行显式停用。'
+                : verifyFeedback.item.status === 'disabled'
+                  ? '记录仍保持「已停用」，未开放客服能力。'
+                  : '记录仍保持「待验证」，未开放客服能力。'}
             </p>
           )}
           {(verifyFeedback.downgradedCsPaidPurchaseMode || verifyFeedback.downgradedCsTrialMode) && (
@@ -788,12 +930,23 @@ export default function AdminAiModelRegistrySection({
                   : '手动登记其他渠道模型（待验证）'}
             </h5>
             <div className="flex gap-2">
-              {editorMode.kind !== 'create_custom' && (
+              {/* P1-01: Discovery button ONLY rendered for the exact active runtime triple! */}
+              {isEditingCurrentChannel && (
                 <button
                   type="button"
                   className="btn-secondary btn-sm"
                   disabled={discovering || !canCallUpstreamNow}
-                  onClick={() => void runDiscoveryForCurrent(true)}
+                  onClick={() =>
+                    void runDiscoveryForCurrent(
+                      true,
+                      {
+                        protocol: formProtocol,
+                        baseUrlNormalized: normalizeBaseUrlClient(formBaseUrl),
+                        modelId: formModelId.trim(),
+                      },
+                      editorSessionSeq.current,
+                    )
+                  }
                   data-testid="btn-run-discovery"
                 >
                   {discovering ? '正在识别渠道元数据…' : '自动识别渠道 /models'}
@@ -804,6 +957,12 @@ export default function AdminAiModelRegistrySection({
               </button>
             </div>
           </div>
+
+          {!isEditingCurrentChannel && (
+            <p className="text-[11px] text-[var(--color-text-muted)]">
+              当前编辑的是非运行时生效渠道，不可使用当前保存的 API Key 执行自动识别；请依据该渠道文档手动填写并勾选确认。
+            </p>
+          )}
 
           {discoveryError && (
             <p role="alert" className="text-xs text-[var(--color-danger)]">
@@ -829,6 +988,15 @@ export default function AdminAiModelRegistrySection({
                 {DISCOVERY_STATUS_LABELS[discoveryReport.status].hint}
               </p>
 
+              {discoveryReport.hasBelowMinimumDeclaration && (
+                <p
+                  data-testid="discovery-below-minimum-warning"
+                  className="rounded border border-[var(--color-danger-border)] bg-[var(--color-danger-bg)] px-2.5 py-1.5 text-[var(--color-danger-text)]"
+                >
+                  渠道返回了低于系统最低可登记下限的能力声明（窗口 &lt; 4,096 / 输入 &lt; 1,024 / 输出 &lt; 256），已阻止自动预填以防误授信。
+                </p>
+              )}
+
               {discoveryReport.hasConflict && (
                 <p
                   data-testid="discovery-conflict-warning"
@@ -849,7 +1017,7 @@ export default function AdminAiModelRegistrySection({
                           ? '（语义歧义，仅展示，不参与自动预填）'
                           : ev.trustedForPrefill
                             ? `（${ev.semantic}，已参与预填）`
-                            : `（${ev.semantic}，仅参考）`}
+                            : `（${ev.semantic}，未参与自动预填）`}
                       </li>
                     ))}
                   </ul>
@@ -953,7 +1121,11 @@ export default function AdminAiModelRegistrySection({
                 placeholder="例如 65536"
                 value={formContextWindow}
                 disabled={savingEntry}
-                onChange={e => setFormContextWindow(e.target.value)}
+                onChange={e => {
+                  const next = e.target.value
+                  setFormContextWindow(next)
+                  syncSourceKindOnNumericChange(next, formMaxInput, formMaxOutput)
+                }}
               />
               <p className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
                 客服自动回复最低要求 9,728 tokens。
@@ -973,7 +1145,11 @@ export default function AdminAiModelRegistrySection({
                 placeholder="留空则按窗口推算"
                 value={formMaxInput}
                 disabled={savingEntry}
-                onChange={e => setFormMaxInput(e.target.value)}
+                onChange={e => {
+                  const next = e.target.value
+                  setFormMaxInput(next)
+                  syncSourceKindOnNumericChange(formContextWindow, next, formMaxOutput)
+                }}
               />
             </div>
             <div>
@@ -990,7 +1166,11 @@ export default function AdminAiModelRegistrySection({
                 placeholder="例如 4096 或 8192"
                 value={formMaxOutput}
                 disabled={savingEntry}
-                onChange={e => setFormMaxOutput(e.target.value)}
+                onChange={e => {
+                  const next = e.target.value
+                  setFormMaxOutput(next)
+                  syncSourceKindOnNumericChange(formContextWindow, formMaxInput, next)
+                }}
               />
               <p className="text-[11px] text-[var(--color-text-muted)] mt-0.5">
                 回复/预览需 ≥1,024；免费起草需 ≥2,048；留空不可开启客服。
@@ -1001,23 +1181,16 @@ export default function AdminAiModelRegistrySection({
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label htmlFor="mr-source-kind" className="block text-xs font-semibold mb-1">
-                数据来源
+                数据来源（由识别状态自动判定）
               </label>
-              <select
+              <input
                 id="mr-source-kind"
-                className="input w-full text-sm"
-                value={formSourceKind}
-                disabled={savingEntry}
-                onChange={e => {
-                  const next = e.target.value as AiModelSourceKind
-                  setFormSourceKind(next)
-                  if (next !== 'manual') setFormManualConfirmed(false)
-                }}
-              >
-                <option value="channel_models">渠道 /models 自动识别</option>
-                <option value="builtin_ref">官方直连规格参考</option>
-                <option value="manual">管理员手动填写</option>
-              </select>
+                type="text"
+                readOnly
+                className="input w-full text-sm bg-[var(--color-background)]"
+                value={SOURCE_KIND_LABELS[formSourceKind] ?? formSourceKind}
+                data-testid="mr-source-kind-display"
+              />
             </div>
             <div className="sm:col-span-2">
               <label htmlFor="mr-evidence-note" className="block text-xs font-semibold mb-1">
@@ -1167,9 +1340,9 @@ export default function AdminAiModelRegistrySection({
         </div>
       )}
 
-      {/* Registry table header & filter */}
+      {/* Registry table header, filter & search (P2-03) */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-        <div className="flex items-center gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <label htmlFor="mr-status-filter" className="font-medium text-[var(--color-text-muted)]">
             状态筛选：
           </label>
@@ -1177,13 +1350,43 @@ export default function AdminAiModelRegistrySection({
             id="mr-status-filter"
             className="input text-xs py-1"
             value={statusFilter}
-            onChange={e => setStatusFilter(e.target.value as AiModelRegistryStatus | 'all')}
+            onChange={e => {
+              setStatusFilter(e.target.value as AiModelRegistryStatus | 'all')
+              setPage(1)
+            }}
           >
             <option value="all">全部</option>
             <option value="enabled">已启用</option>
             <option value="pending">待验证</option>
             <option value="disabled">已停用</option>
           </select>
+          <input
+            type="search"
+            aria-label="搜索模型 ID 或渠道地址"
+            placeholder="搜索模型 ID 或地址"
+            className="input text-xs py-1 w-44"
+            value={searchQuery}
+            onChange={e => setSearchQuery(e.target.value)}
+            onKeyDown={e => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                setAppliedSearch(searchQuery)
+                setPage(1)
+              }
+            }}
+            data-testid="mr-search-input"
+          />
+          <button
+            type="button"
+            className="btn-secondary btn-sm"
+            onClick={() => {
+              setAppliedSearch(searchQuery)
+              setPage(1)
+            }}
+            data-testid="btn-mr-search"
+          >
+            搜索
+          </button>
         </div>
         <button
           type="button"
@@ -1205,7 +1408,7 @@ export default function AdminAiModelRegistrySection({
       <div className="overflow-x-auto" data-testid="admin-ai-model-registry-table">
         {items.length === 0 ? (
           <p className="text-xs text-[var(--color-text-muted)] py-3">
-            {loadingList ? '正在加载模型渠道登记…' : '暂无自定义模型渠道登记记录。官方直连内置模型无需登记即可生效；中转站模型请点击上方「一键登记当前模型」。'}
+            {loadingList ? '正在加载模型渠道登记…' : '暂无符合条件的模型渠道登记记录。官方直连内置模型无需登记即可生效；中转站模型请点击上方「一键登记当前模型」。'}
           </p>
         ) : (
           <table className="w-full text-left text-xs border-collapse">
@@ -1288,7 +1491,9 @@ export default function AdminAiModelRegistrySection({
                                 ? '仅当前生效的 AI 渠道模型可执行在线探针'
                                 : runtimeDirty
                                   ? '请先保存上方 AI 配置'
-                                  : undefined
+                                  : currentRuntimeSource !== 'database'
+                                    ? '请先保存 AI 配置落库后再验证'
+                                    : undefined
                             }
                             onClick={() => void handleVerify(item)}
                             data-testid={`btn-verify-row-${item.id}`}
@@ -1344,6 +1549,38 @@ export default function AdminAiModelRegistrySection({
           </table>
         )}
       </div>
+
+      {/* Pagination footer (P2-03) */}
+      {pagination.total > pagination.pageSize && (
+        <div
+          className="flex items-center justify-between text-xs text-[var(--color-text-muted)] pt-1"
+          data-testid="mr-pagination"
+        >
+          <span>
+            第 {pagination.page} / {totalPages} 页 · 共 {pagination.total} 条
+          </span>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              disabled={pagination.page <= 1 || loadingList}
+              onClick={() => setPage(p => Math.max(1, p - 1))}
+              data-testid="btn-mr-prev-page"
+            >
+              上一页
+            </button>
+            <button
+              type="button"
+              className="btn-secondary btn-sm"
+              disabled={pagination.page >= totalPages || loadingList}
+              onClick={() => setPage(p => p + 1)}
+              data-testid="btn-mr-next-page"
+            >
+              下一页
+            </button>
+          </div>
+        </div>
+      )}
     </section>
   )
 }

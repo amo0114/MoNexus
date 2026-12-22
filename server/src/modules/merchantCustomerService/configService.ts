@@ -191,11 +191,6 @@ export async function saveMerchantCsDraft(
   assertDraftPassesSensitivePrecheck(normalized)
 
   return prisma.$transaction(async (tx) => {
-    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX -> Slot 8 EX (P1-R2-05).
-    await lockPlatformAiConfigShared(tx) // Slot 2 SH
-    const runtime = await getAiRuntimeConfig(tx)
-    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
-
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     await assertOwnerInTx(tx, merchantId, ownerUserId, { requireActiveMerchant: true })
 
@@ -374,11 +369,6 @@ export async function updateMerchantCsSwitches(
   input: UpdateSwitchesInput,
 ) {
   return prisma.$transaction(async (tx) => {
-    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX -> Slot 8 EX (P1-R2-05).
-    await lockPlatformAiConfigShared(tx) // Slot 2 SH
-    const runtime = await getAiRuntimeConfig(tx)
-    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
-
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     const turningAnyOn =
       input.preSalesEnabled === true
@@ -448,11 +438,6 @@ export async function setMerchantCsAiPaused(
   aiPaused: boolean,
 ) {
   return prisma.$transaction(async (tx) => {
-    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX -> Slot 8 EX (P1-R2-05).
-    await lockPlatformAiConfigShared(tx) // Slot 2 SH
-    const runtime = await getAiRuntimeConfig(tx)
-    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
-
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     await assertOwnerInTx(tx, merchantId, ownerUserId, { requireActiveMerchant: !aiPaused })
 
@@ -508,11 +493,6 @@ export async function rollbackMerchantCsKnowledgeVersion(
   targetVersionId: number,
 ) {
   return prisma.$transaction(async (tx) => {
-    // Strictly monotonic lock order: Slot 2 SH -> Slot 4 SH -> Slot 6 EX -> Slot 8 EX (P1-R2-05).
-    await lockPlatformAiConfigShared(tx) // Slot 2 SH
-    const runtime = await getAiRuntimeConfig(tx)
-    const expectedPreviewSuiteVersion = computeEffectivePreviewSuiteVersion(runtime)
-
     await lockMerchantRowShared(tx, merchantId) // Slot 4 SH
     await assertOwnerInTx(tx, merchantId, ownerUserId, { requireActiveMerchant: true })
 

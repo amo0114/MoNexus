@@ -394,6 +394,70 @@ describe('model channel registry pure infrastructure (R01–R04, R10, R16–R19,
     })
     expect(hardDisabledReport.status).toBe('hard_disabled')
     expect(spyFetch).not.toHaveBeenCalled()
+    config.ai.outboundHardDisabled = false
+
+    // P1-02: Below-minimum positive integer declarations MUST NOT be dropped or coerced into null/inflated!
+    const lowDecl = extractChannelModelMetadata([
+      {
+        context_length: 131_072,
+        context_window: 2_048,
+        max_input_tokens: 512,
+        max_output_tokens: 128,
+        max_completion_tokens: 2_048,
+      },
+    ])
+    expect(lowDecl.hasBelowMinimumDeclaration).toBe(true)
+    expect(lowDecl.hasConflict).toBe(true)
+    expect(lowDecl.declaredMinContextTokens).toBe(2_048)
+    expect(lowDecl.suggestedContextWindowTokens).toBeNull()
+    expect(lowDecl.suggestedMaxInputTokens).toBeNull()
+    expect(lowDecl.suggestedMaxOutputTokens).toBeNull()
+    expect(lowDecl.evidences.every((e) => e.trustedForPrefill === false)).toBe(true)
+
+    // P1-03a: 10s deadline MUST cover response body streaming, NOT just headers!
+    let slowStreamCancelled = false
+    const slowBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        setTimeout(() => {
+          if (!slowStreamCancelled) {
+            try {
+              controller.enqueue(new TextEncoder().encode(JSON.stringify({ data: [] })))
+              controller.close()
+            } catch {
+              // already cancelled
+            }
+          }
+        }, 120)
+      },
+      cancel() {
+        slowStreamCancelled = true
+      },
+    })
+    const slowBodyReport = await discoverChannelModelMetadata({
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      modelId: 'deepseek-v4.1-flash',
+      apiKey: 'sk-test-1234567890123456',
+      timeoutMs: 25,
+      fetcher: vi.fn().mockResolvedValue(new Response(slowBody, { status: 200 })),
+    })
+    expect(slowBodyReport.status).toBe('timeout')
+    expect(slowStreamCancelled).toBe(true)
+
+    // P1-03b: Mid-stream read error maps to closed `unavailable` without escaping as unhandled exception!
+    const brokenBody = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.error(new Error('ECONNRESET mid-stream'))
+      },
+    })
+    const brokenBodyReport = await discoverChannelModelMetadata({
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      modelId: 'deepseek-v4.1-flash',
+      apiKey: 'sk-test-1234567890123456',
+      fetcher: vi.fn().mockResolvedValue(new Response(brokenBody, { status: 200 })),
+    })
+    expect(brokenBodyReport.status).toBe('unavailable')
   })
 
   it('R29: rejects secret-like patterns in evidenceNote while allowing clean audit text', () => {

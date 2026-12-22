@@ -161,6 +161,7 @@ export type AdminAiModelRegistryListResponse = {
     csDraftReady: boolean
   }
   currentResolution: AdminAiModelResolution
+  currentRegistryItem: AdminAiModelRegistryItem | null
   activeSubscriptionCount: number
   items: AdminAiModelRegistryItem[]
   pagination: {
@@ -198,6 +199,7 @@ export type AdminAiDiscoveryReport = {
   matchedEntryCount: number
   aliasResolvedId: string | null
   hasConflict: boolean
+  hasBelowMinimumDeclaration: boolean
   evidences: AdminAiDiscoveryFieldEvidence[]
   declaredMinContextTokens: number | null
   suggestedContextWindowTokens: number | null

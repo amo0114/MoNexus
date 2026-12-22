@@ -17,24 +17,33 @@
    - Enforced per-feature capability checks (`409 MODEL_CAPABILITY_UNAVAILABLE`) in `csQuota.ts`, `preview.ts`, `draftAssist.ts`, and bound unpublished `MerchantCsPreviewPass` records to `computeEffectivePreviewSuiteVersion(runtime)` in `configService.ts` under monotonic lock order `Slot 2 SH -> Slot 4 SH -> Slot 6 EX`.
 5. **Admin Frontend UI & OpenAPI**: Updated `docs/superpowers/specs/monexus-api-openapi.json`, `src/api/adminAi.ts`, `src/components/admin/AdminAiSettingsPanel.tsx`, and added `src/components/admin/AdminAiModelRegistrySection.tsx` + `AdminAiModelRegistrySection.test.tsx`.
 
-## Local Verification Record (Disposable DB `monexus_test_ai_registry`)
+## Astra Round 1 Closure (13/13 Findings Fixed)
+1. **P1-01 (`AdminAiModelRegistrySection.tsx`)**: Restricted auto-discovery trigger to active runtime triple only; added monotonic `editorSessionSeq` + `(protocol, baseUrlNormalized, modelId, runtimeVersion)` matching to discard stale/cross-channel in-flight discovery responses and reset `discovering` on editor transitions.
+2. **P1-02 (`modelDiscovery.ts`)**: Collected all positive integer declarations (`>= 1`) before range filtering so low real declarations (`< 4096` / `< 1024` / `< 256`) are never dropped or masked by larger siblings; sets `hasBelowMinimumDeclaration: true` and refuses automatic prefill (including same-channel official reference).
+3. **P1-03 (`modelDiscovery.ts`)**: Extended `AbortController` 10s deadline across full streaming body read (`readBoundedJson(response, maxBytes, signal)`), cancels reader on abort, and maps all stream/abort errors cleanly to closed `'timeout' | 'unavailable'`.
+4. **P1-04 (`aiModelProbeAiContext.ts`, `aiModelRegistry.ts`)**: Enforced closed probe JSON (`z.object({ ok: z.literal(true) }).strict()` + exact 1-key runtime guard) and rejected `result.outputCompat !== undefined` (`repeated_json` compat repairs).
+5. **P1-05 (`aiModelRegistry.ts`)**: Checked `controller.signal.aborted || Date.now() >= deadlineMs` even when the provider resolves late, and verified DB-clock `row.probeLeaseUntil > dbNow` inside Transaction B so expired probes discard cleanly without clobbering newer leases.
+6. **P1-06 (`aiModelRegistry.ts`)**: Acquired `pg_advisory_xact_lock_shared(hashtextextended('admin-authorizations', 0))` in Transaction B after `Slot 2 EX` (acyclic with `setAuthorization`), re-checked live `authorization(adminUserId, tx)` for `'ai.manage'`, committed lease release + discard `AdminLog`, and threw `409`.
+7. **P1-07 (`aiModelRegistry.ts`, `AdminAiModelRegistrySection.tsx`)**: Rejected `/discover` and `/:id/verify` with `400` (zero outbound calls) when runtime config is `environment` fallback (`version=0` / no DB row).
+8. **P2-01 (`aiModelRegistry.ts`, `AdminAiModelRegistrySection.tsx`)**: Added server-side `assertSourceProvenanceInTx` validating `builtin_ref` against official direct triples and `channel_models` against recent server `/discover` `AdminLog` records; frontend renders read-only source kind and auto-switches to `'manual'` + resets confirmation checkbox on any numeric edit.
+9. **P2-02 (`AdminAiSettingsPanel.tsx`, `AdminAiModelRegistrySection.tsx`)**: Added `syncSettingsMetadata()` so registry verify/disable/restore refreshes metadata without wiping unsaved form edits or resetting probe feedback; differentiated health-check failure copy on `enabled` rows.
+10. **P2-03 (`aiModelRegistry.ts`, `src/api/adminAi.ts`, `AdminAiModelRegistrySection.tsx`)**: Returned `currentRegistryItem` independently of list filters/pagination; frontend prevents duplicate create when `currentResolution.registryId !== null` and adds search (`q`) + pagination controls.
+11. **P2-04 (`aiModelRegistry.ts`)**: Rejected capability edits (`PUT /:id`) with `409` while `probeStatus === 'running' && probeLeaseUntil > dbNow`, while preserving immediate emergency `POST /:id/disable`.
+12. **P2-05 (`monexus-api-openapi.json`, `ai-model-channel-registry.test.ts`)**: Replaced open object placeholders with strict `additionalProperties: false` reusable component schemas (`AdminAiModelResolution`, `AdminAiModelRegistryRuntimeSummary`, `AdminAiModelRegistryItem`, `AdminAiDiscoveryFieldEvidence`, `AdminAiDiscoveryReport`, `AdminAiRolloutDowngrade`), OAS 3.0.3 `oneOf` nullable `$ref`, nullable enums, and list query parameters; added negative Ajv assertions rejecting `{}`.
+13. **P3-01 (`merchantCustomerService/configService.ts`)**: Removed unused `lockPlatformAiConfigShared` / `getAiRuntimeConfig` / `computeEffectivePreviewSuiteVersion` reads from draft/switches/pause/rollback paths (retained strictly in `publishMerchantCsKnowledge`).
+
+## Local Verification Record — Round 2 (Disposable DB `monexus_test_ai_registry`)
 - `npm --prefix server run build` (`tsc` + `check:build`): exit 0
 - `npm run build` (`tsc -b && vite build`): exit 0
-- `npm test`: exit 0 (310/310 files, 2,692/2,692 frontend tests passed)
+- `npm test`: exit 0 (310/310 files, 2,695/2,695 frontend tests passed)
 - `npm run test:architecture`: exit 0 (23/23 passed)
 - `npm run check:architecture`: exit 0 (Compose env + architecture boundaries + OpenAPI references passed)
 - `npm run check:migrations`: exit 0 (2/2 tests + new migration index safety passed)
 - `npx --yes @fission-ai/openspec validate add-ai-model-channel-registry --strict --no-interactive`: exit 0
 - `git diff --check`: exit 0
 - Backend PostgreSQL tests (`REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000`):
-  - `src/lib/ai/modelRegistry.test.ts` + `src/__tests__/ai-model-channel-registry.test.ts`: exit 0 (14/14 passed, covering R01–R30 + OpenAPI + PG CHECK constraints)
-  - `src/modules/customerServiceAi/runtimeCore.test.ts`: exit 0 (10/10 passed)
-  - `src/__tests__/admin-ai-settings.test.ts`: exit 0 (15/15 passed)
-  - `src/__tests__/customer-service-ai-runtime.test.ts`: exit 0 (14/14 passed)
-  - `src/__tests__/openapi-contract.test.ts`: exit 0
-  - `src/__tests__/cs-m1-migrations-and-backup.test.ts`: exit 0 (2/2 passed)
-  - `src/__tests__/customer-service-billing.test.ts`: exit 0
-  - `src/__tests__/merchant-customer-service-config.test.ts`: exit 0 (4/4 passed)
+  - `src/lib/ai/modelRegistry.test.ts` (6/6) + `src/__tests__/ai-model-channel-registry.test.ts` (9/9, R01–R30 + Astra R1 closures) + `src/__tests__/customer-service-ai-runtime.test.ts` (14/14) + `src/__tests__/cs-m1-migrations-and-backup.test.ts` (2/2): exit 0 (31/31 passed)
+  - `src/__tests__/admin-ai-settings.test.ts` (15/15) + `src/__tests__/customer-service-billing.test.ts` (8/8) + `src/modules/customerServiceAi/runtimeCore.test.ts` (10/10) + `src/__tests__/merchant-customer-service-config.test.ts` (4/4) + `src/__tests__/openapi-contract.test.ts` (4/4): exit 0 (41/41 passed)
 
 ## Next Step
-- Ready for fixed Astra independent review (`Round 1`).
+- Ready for fixed Astra independent review (`Round 2`).
