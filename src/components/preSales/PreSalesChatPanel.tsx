@@ -52,7 +52,8 @@ import ConfirmDialog from '../ui/ConfirmDialog'
 import ErrorState from '../ui/ErrorState'
 import { Skeleton } from '../ui/Skeleton'
 import { PreSalesServiceInfoDialog } from './PreSalesContextRail'
-import type { PreSalesBuyerDetail, PreSalesProductBrief } from '../../types/support'
+import type { PreSalesCandidateProduct } from '../../hooks/usePreSalesEntry'
+import type { PreSalesBuyerDetail } from '../../types/support'
 
 const PRE_SALES_BODY_MAX = 2000
 
@@ -75,8 +76,9 @@ function closeReasonCopy(closeReason: string | null | undefined): string {
 }
 
 /**
- * Verify that the rendered AI disclosure banner DOM node is genuinely mounted and visible
- * before submitting `aiDisclosureVersion` (`R3` / Astra design review).
+ * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
+ * not CSS-hidden, and visibly intersects `visualViewport` as well as every
+ * clipping/scrollable ancestor before submitting `aiDisclosureVersion` (`R3` / P1-01).
  */
 function isDisclosureBannerActuallyVisible(el: HTMLDivElement | null): boolean {
   if (!el || !el.isConnected) return false
@@ -99,7 +101,37 @@ function isDisclosureBannerActuallyVisible(el: HTMLDivElement | null): boolean {
   const hasRealLayout =
     rootRect.width > 0 || rootRect.height > 0 || rect.width > 0 || rect.height > 0
   if (!hasRealLayout) return true
-  return rect.width > 0 && rect.height > 0
+  if (rect.width <= 0 || rect.height <= 0) return false
+
+  const vv = window.visualViewport
+  const hasValidVv = Boolean(vv && vv.width > 0 && vv.height > 0)
+  let visibleLeft = hasValidVv ? vv!.offsetLeft : 0
+  let visibleTop = hasValidVv ? vv!.offsetTop : 0
+  let visibleRight = visibleLeft + (hasValidVv ? vv!.width : window.innerWidth)
+  let visibleBottom = visibleTop + (hasValidVv ? vv!.height : window.innerHeight)
+
+  let parent = el.parentElement
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    const pStyle = window.getComputedStyle(parent)
+    const clipsX = pStyle.overflowX === 'auto' || pStyle.overflowX === 'scroll' || pStyle.overflowX === 'hidden' || pStyle.overflowX === 'clip'
+    const clipsY = pStyle.overflowY === 'auto' || pStyle.overflowY === 'scroll' || pStyle.overflowY === 'hidden' || pStyle.overflowY === 'clip'
+    if (clipsX || clipsY) {
+      const pRect = parent.getBoundingClientRect()
+      if (clipsX && pRect.width > 0) {
+        visibleLeft = Math.max(visibleLeft, pRect.left)
+        visibleRight = Math.min(visibleRight, pRect.right)
+      }
+      if (clipsY && pRect.height > 0) {
+        visibleTop = Math.max(visibleTop, pRect.top)
+        visibleBottom = Math.min(visibleBottom, pRect.bottom)
+      }
+    }
+    parent = parent.parentElement
+  }
+
+  const intersectW = Math.min(rect.right, visibleRight) - Math.max(rect.left, visibleLeft)
+  const intersectH = Math.min(rect.bottom, visibleBottom) - Math.max(rect.top, visibleTop)
+  return intersectW > 0 && intersectH > 0
 }
 
 /**
@@ -177,8 +209,10 @@ export interface PreSalesChatPanelProps {
   /** Required when starting a new conversation (`conversationNo === null`). */
   merchantId?: number
   merchantName?: string
+  /** Authoritative product ID from URL when starting a product-sourced conversation (`P1-02`). */
+  targetProductId?: number
   /** Optional product context when opening from a PDP (used both on create and for "发送此商品" switch card). */
-  candidateProduct?: PreSalesProductBrief | null
+  candidateProduct?: PreSalesCandidateProduct | null
   /** Entry metadata for new conversation creation. */
   initialAiEnabled?: boolean
   initialAiDisclosureVersion?: string | null
@@ -214,6 +248,7 @@ export default function PreSalesChatPanel({
   conversationNo,
   merchantId,
   merchantName,
+  targetProductId,
   candidateProduct = null,
   initialAiEnabled = false,
   initialAiDisclosureVersion = null,
@@ -414,7 +449,9 @@ export default function PreSalesChatPanel({
     if (visibleBottom <= visibleTop) return false
 
     if (sentinelRect) {
-      return sentinelRect.top <= visibleBottom + 4 && sentinelRect.bottom >= visibleTop - 4
+      // P2-02: require strict positive overlap with the visible viewport so a sentinel
+      // sitting even 1-2px outside the viewport never prematurely advances /read.
+      return sentinelRect.bottom > visibleTop && sentinelRect.top < visibleBottom
     }
     return true
   }, [])
@@ -599,10 +636,16 @@ export default function PreSalesChatPanel({
 
   const isClosed = detail?.status === 'closed'
   const isGrace = detail?.status === 'grace'
+  const candidateBelongsToShop = Boolean(
+    candidateProduct
+    && detail
+    && (candidateProduct.merchantId === undefined || candidateProduct.merchantId === detail.merchantId),
+  )
   const showSwitchProductCard = Boolean(
     detail
     && detail.status === 'open'
     && candidateProduct
+    && candidateBelongsToShop
     && detail.sourceProduct?.id !== candidateProduct.id,
   )
   const displayProduct = detail ? detail.sourceProduct : candidateProduct
@@ -665,24 +708,25 @@ export default function PreSalesChatPanel({
     setSending(true)
     try {
       if (!targetNo) {
-        if (!merchantId && !candidateProduct?.id) {
+        const effectiveCreateProductId = targetProductId ?? candidateProduct?.id
+        if (!merchantId && !effectiveCreateProductId) {
           showToast('缺少店铺或商品信息，无法发起咨询', 'error')
           return
         }
-        const sourceType = candidateProduct ? 'product' : 'shop'
+        const sourceType = effectiveCreateProductId != null ? 'product' : 'shop'
         const key = sendIntent.current.for({
           visitGen: reqVisitGen,
           op: 'create',
           sourceType,
           merchantId: sourceType === 'shop' ? merchantId : undefined,
-          productId: sourceType === 'product' ? candidateProduct?.id : undefined,
+          productId: sourceType === 'product' ? effectiveCreateProductId : undefined,
           body,
           aiDisclosureVersion: submittedDisclosureVersion,
         })
         const created = await createPreSalesConversation(
           {
             sourceType,
-            ...(sourceType === 'shop' ? { merchantId } : { productId: candidateProduct?.id }),
+            ...(sourceType === 'shop' ? { merchantId } : { productId: effectiveCreateProductId }),
             body,
             ...(submittedDisclosureVersion !== undefined ? { aiDisclosureVersion: submittedDisclosureVersion } : {}),
           },
@@ -828,12 +872,35 @@ export default function PreSalesChatPanel({
 
   if (activeError) {
     return (
-      <div className="p-5 flex-1 flex items-center justify-center" data-testid="presales-chat-error">
-        <ErrorState
-          title="无法打开售前咨询"
-          description={activeError.message}
-          onRetry={activeError.fatal ? undefined : () => void loadDetail()}
-        />
+      <div className="flex flex-col flex-1 h-full min-h-min bg-[var(--color-surface)]" data-testid="presales-chat-error">
+        {mobileImmersive && (
+          <header
+            className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"
+            style={{ paddingTop: 'calc(0.625rem + var(--safe-top))' }}
+          >
+            <Link
+              to={returnTo}
+              aria-label={returnLabel}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-2 rounded-lg text-sm font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]"
+              data-testid="presales-back-link"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{returnLabel}</span>
+            </Link>
+          </header>
+        )}
+        <div className="p-5 flex-1 flex flex-col items-center justify-center gap-3">
+          <ErrorState
+            title="无法打开售前咨询"
+            description={activeError.message}
+            onRetry={activeError.fatal ? undefined : () => void loadDetail()}
+          />
+          {activeError.fatal && mobileImmersive && (
+            <Link to="/support?tab=pre-sales" className="btn-secondary btn-sm">
+              返回客服消息
+            </Link>
+          )}
+        </div>
       </div>
     )
   }

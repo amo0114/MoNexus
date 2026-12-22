@@ -620,12 +620,43 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     await expect.poll(() => sentCount, { message: `${scenario.name}: send request delivered` }).toBe(prevSent + 1)
   }
 
-  // P2-R2-01: with the compact mobile immersive AppBar, message list starts cleanly on-screen,
-  // while threads whose bottom sentinel starts below the fold MUST NOT submit /read until scrolled into view!
+  // P2-R2-01 (P2-02): restore a genuine inner-at-bottom, outer-sentinel-offscreen browser check!
+  // On 667x375 landscape with 2 compact messages, inner scroll has ZERO overflow (`innerOverflow === 0 <= 48`),
+  // while the bottom sentinel sits below the 375px outer viewport -> ONLY outer viewport intersection prevents `/read`!
+  currentHours = '每日 09:00-23:00（北京时间）'
+  currentMessages = messages.slice(0, 2).map((m, idx) => ({
+    ...m,
+    body: idx === 0 ? '请问支持 macOS 吗？' : '支持 macOS 与 Windows，下单后自动发货。',
+  }))
+  readSubmissions.length = 0
+  await page.setViewportSize({ width: 667, height: 375 })
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--safe-bottom', '0px')
+  })
+  await page.goto(`/pre-sales/${convNo}?productId=202`)
+  await expect(page.getByTestId('presales-message').nth(1)).toBeAttached()
+  await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
+  const outerGateMetrics = await page.evaluate(() => {
+    const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement | null
+    const sentinel = document.querySelector('[data-testid="presales-bottom-sentinel"]') as HTMLElement | null
+    return {
+      innerOverflow: list ? list.scrollHeight - list.scrollTop - list.clientHeight : 999,
+      listTop: list?.getBoundingClientRect().top ?? -1,
+      sentinelTop: sentinel?.getBoundingClientRect().top ?? -1,
+    }
+  })
+  expect(outerGateMetrics.innerOverflow, 'P2-R2-01: inner container is already at bottom (<= 48px)').toBeLessThanOrEqual(48)
+  expect(outerGateMetrics.listTop, 'P2-R2-01: compact immersive layout keeps message list on-screen').toBeLessThan(375)
+  expect(outerGateMetrics.sentinelTop, 'P2-R2-01: bottom sentinel starts below 375px outer viewport').toBeGreaterThan(375)
+  await page.waitForTimeout(350)
+  expect(readSubmissions, 'P2-R2-01: MUST NOT submit /read while sentinel is offscreen even when inner scroll is at bottom').toEqual([])
+  await page.getByTestId('presales-bottom-sentinel').scrollIntoViewIfNeeded()
+  await expect.poll(() => readSubmissions, { message: 'P2-R2-01: submits /read once outer viewport scrolls sentinel into view' }).toContain(2)
+
+  // Also verify compact mobile long-hours threads keep the list on-screen and hold /read while sentinel is below fold.
   const offscreenSentinelCases = [
     { name: '320x568 thread + long hours (offscreen sentinel)', width: 320, height: 568, withSwitch: false, hours: longHours, msgCount: 5 },
     { name: '320x568 thread + long hours + switch card (offscreen sentinel)', width: 320, height: 568, withSwitch: true, hours: longHours, msgCount: 5 },
-    { name: '667x375 landscape thread + switch card (offscreen sentinel)', width: 667, height: 375, withSwitch: true, hours: '每日 09:00-23:00（北京时间）', msgCount: 5 },
   ] as const
 
   for (const scenario of offscreenSentinelCases) {

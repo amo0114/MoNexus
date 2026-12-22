@@ -574,6 +574,88 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).not.toHaveProperty('aiDisclosureVersion')
   })
 
+  it('P1-01: omits aiDisclosureVersion when disclosure banner is scrolled offscreen or clipped by visualViewport / ancestor', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockResolvedValue(baseConv)
+
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this === document.documentElement) {
+        return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+      }
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return { x: 12, y: -100, top: -100, left: 12, right: 378, bottom: -24, width: 366, height: 76, toJSON: () => ({}) } as DOMRect
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+    })
+
+    try {
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '离屏人工发送' } })
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledWith(
+        baseConv.conversationNo,
+        { body: '离屏人工发送' },
+        expect.any(String),
+      ))
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).not.toHaveProperty('aiDisclosureVersion')
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('P2-02: requires strict positive viewport overlap so a sentinel 2px below visibleBottom does NOT advance /read', async () => {
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const origInnerHeight = window.innerHeight
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 400 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const testId = this.getAttribute?.('data-testid')
+      if (testId === 'presales-message-list') {
+        return { x: 0, y: 200, top: 200, left: 0, right: 390, bottom: 400, width: 390, height: 200, toJSON: () => ({}) } as DOMRect
+      }
+      if (testId === 'presales-bottom-sentinel') {
+        return { x: 0, y: 402, top: 402, left: 0, right: 390, bottom: 403, width: 390, height: 1, toJSON: () => ({}) } as DOMRect
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 400, width: 390, height: 400, toJSON: () => ({}) } as DOMRect
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('presales-message-list')
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
+  })
+
   it('renders grace notice, differentiated closed reasons, email verification gate, and ineligible gate accurately', async () => {
     preSalesApi.getBuyerPreSales.mockResolvedValue({
       ...baseConv,

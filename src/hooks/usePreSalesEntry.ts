@@ -3,7 +3,12 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { getPreSalesEntry } from '../api/preSales'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAuthStore } from '../stores/authStore'
+import { parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/returnTo'
 import type { PreSalesEntry, PreSalesProductBrief } from '../types/support'
+
+export interface PreSalesCandidateProduct extends PreSalesProductBrief {
+  merchantId?: number | null
+}
 
 export interface UsePreSalesEntryOptions {
   merchantId?: number
@@ -20,13 +25,19 @@ export interface SharedPreSalesEntryController {
   product: PreSalesProductBrief | null
 }
 
-function resolveReturnMeta(pathname: string, search: string): { returnTo: string; returnLabel: string } {
-  const returnTo = `${pathname}${search}`
-  if (/^\/product\/[^/]+/.test(pathname)) {
-    return { returnTo, returnLabel: '返回商品详情' }
+/**
+ * Resolve a clean internal return path for the pre-sales back button, stripping
+ * account-bound query params (e.g. `xboardAccountLinkId`) so return paths never
+ * carry sensitive parameters across routes or sessions.
+ */
+function resolveReturnMeta(pathname: string): { returnTo: string; returnLabel: string } {
+  const safeProduct = parseSafeProductReturnTo(pathname)
+  if (safeProduct) {
+    return { returnTo: safeProduct, returnLabel: '返回商品详情' }
   }
-  if (/^\/shops\/[^/]+/.test(pathname)) {
-    return { returnTo, returnLabel: '返回店铺' }
+  const safeShop = parseSafeProtectedReturnTo(pathname)
+  if (safeShop && safeShop.startsWith('/shops/')) {
+    return { returnTo: safeShop, returnLabel: '返回店铺' }
   }
   return { returnTo: '/support?tab=pre-sales', returnLabel: '返回客服消息' }
 }
@@ -83,22 +94,44 @@ export function usePreSalesEntry({
 
   const openPreSales = useCallback(() => {
     if (!entry) return
-    const { returnTo, returnLabel } = resolveReturnMeta(location.pathname, location.search)
+    const { returnTo, returnLabel } = resolveReturnMeta(location.pathname)
     if (entry.requiresLogin || !isLoggedIn) {
-      navigate('/login', { state: { returnTo: `${location.pathname}${location.search}` } })
+      // P1-04: use canonical safe returnTo contracts honored by LoginPage.
+      const productReturn = parseSafeProductReturnTo(`${location.pathname}${location.search}`)
+        ?? parseSafeProductReturnTo(location.pathname)
+      if (productReturn) {
+        navigate(`/login?returnTo=${encodeURIComponent(productReturn)}`)
+        return
+      }
+      const shopReturn = parseSafeProtectedReturnTo(location.pathname)
+      if (shopReturn && shopReturn.startsWith('/shops/')) {
+        navigate('/login', { state: { returnTo: shopReturn } })
+        return
+      }
+      const params = new URLSearchParams()
+      params.set('merchantId', String(entry.merchantId))
+      if (product) params.set('productId', String(product.id))
+      navigate('/login', { state: { returnTo: `/pre-sales/new?${params.toString()}` } })
       return
     }
+
+    const candidateWithMerchant: PreSalesCandidateProduct | null = product
+      ? { ...product, merchantId: entry.merchantId }
+      : null
+
     if (resolvedConvNo) {
       const q = product ? `?productId=${product.id}` : ''
       navigate(`/pre-sales/${encodeURIComponent(resolvedConvNo)}${q}`, {
         state: {
-          candidateProduct: product,
+          entrySessionKey: currentSessionKey,
+          candidateProduct: candidateWithMerchant,
           returnTo,
           returnLabel,
         },
       })
       return
     }
+
     const params = new URLSearchParams()
     params.set('merchantId', String(entry.merchantId))
     if (product) params.set('productId', String(product.id))
@@ -106,7 +139,7 @@ export function usePreSalesEntry({
       state: {
         entrySessionKey: currentSessionKey,
         merchantName: entry.merchantName,
-        candidateProduct: product,
+        candidateProduct: candidateWithMerchant,
         aiEnabled: entry.aiEnabled,
         aiDisclosureVersion: entry.aiDisclosureVersion,
         serviceHoursText: entry.serviceHoursText,

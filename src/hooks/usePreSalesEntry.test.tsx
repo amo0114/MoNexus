@@ -1,0 +1,146 @@
+import { fireEvent, render, screen } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { usePreSalesEntry } from './usePreSalesEntry'
+import { useAuthStore } from '../stores/authStore'
+import { parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/returnTo'
+
+const preSalesApi = vi.hoisted(() => ({
+  getPreSalesEntry: vi.fn(),
+}))
+vi.mock('../api/preSales', () => preSalesApi)
+
+function Harness({ merchantId, productId }: { merchantId?: number; productId?: number }) {
+  const ctrl = usePreSalesEntry({
+    merchantId,
+    product: productId ? { id: productId, name: '测试商品', imageUrl: null, price: 100 } : null,
+  })
+  if (!ctrl.available) return null
+  return <button type="button" onClick={ctrl.openPreSales}>打开客服</button>
+}
+
+function LoginCatcher() {
+  const loc = useLocation()
+  const params = new URLSearchParams(loc.search)
+  const queryTarget = parseSafeProductReturnTo(params.get('returnTo'))
+  const stateTarget = parseSafeProtectedReturnTo((loc.state as { returnTo?: unknown } | null)?.returnTo)
+  return (
+    <div data-testid="login-target">
+      {queryTarget ?? stateTarget ?? '/'}
+    </div>
+  )
+}
+
+function PreSalesStateCatcher() {
+  const loc = useLocation()
+  return (
+    <div data-testid="presales-state">
+      {loc.pathname}{loc.search}|{JSON.stringify(loc.state)}
+    </div>
+  )
+}
+
+describe('usePreSalesEntry P1-04 login returnTo & P0-01 session tagging', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useAuthStore.setState({
+      user: null,
+      accessToken: null,
+      isLoggedIn: false,
+      sessionId: null,
+      authEpoch: 0,
+    })
+  })
+
+  it('redirects unauthenticated PDP click via LoginPage-accepted query returnTo', async () => {
+    preSalesApi.getPreSalesEntry.mockResolvedValue({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: null,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: true,
+      requiresEmailVerification: false,
+      canStart: false,
+      existingConversationNo: null,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/product/202?offerId=7']}>
+        <Routes>
+          <Route path="/product/:id" element={<Harness merchantId={10} productId={202} />} />
+          <Route path="/login" element={<LoginCatcher />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开客服' }))
+    expect(await screen.findByTestId('login-target')).toHaveTextContent('/product/202?offerId=7')
+  })
+
+  it('redirects unauthenticated ShopPage click via LoginPage-accepted state returnTo', async () => {
+    preSalesApi.getPreSalesEntry.mockResolvedValue({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: null,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      requiresLogin: true,
+      requiresEmailVerification: false,
+      canStart: false,
+      existingConversationNo: null,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/shops/10']}>
+        <Routes>
+          <Route path="/shops/:merchantId" element={<Harness merchantId={10} />} />
+          <Route path="/login" element={<LoginCatcher />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开客服' }))
+    expect(await screen.findByTestId('login-target')).toHaveTextContent('/shops/10')
+  })
+
+  it('tags existing-conversation navigation with entrySessionKey, merchantId, and sanitized returnTo', async () => {
+    useAuthStore.setState({
+      user: { id: 1, email: 'a@test.local', nickname: 'A', role: 'user', points: 100 } as never,
+      accessToken: 'tok-1',
+      isLoggedIn: true,
+      sessionId: 'sess-1',
+      authEpoch: 1,
+    })
+    preSalesApi.getPreSalesEntry.mockResolvedValue({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: null,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: 'MNPS-EXIST-1',
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/product/202?xboardAccountLinkId=11111111-2222-4333-8444-555555555555']}>
+        <Routes>
+          <Route path="/product/:id" element={<Harness merchantId={10} productId={202} />} />
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesStateCatcher />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: '打开客服' }))
+    const out = await screen.findByTestId('presales-state')
+    expect(out.textContent).toContain('"entrySessionKey":"1:sess-1:1"')
+    expect(out.textContent).toContain('"merchantId":10')
+    expect(out.textContent).toContain('"returnTo":"/product/202"')
+    expect(out.textContent).not.toContain('xboardAccountLinkId')
+  })
+})

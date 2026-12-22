@@ -91,4 +91,51 @@ describe('MobilePurchaseBar Slot-1 customer service entry & swap guard', () => {
     rerender(<MobilePurchaseBar {...baseProps} preSalesEntry={available} supportModalOpen={false} />)
     expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
   })
+
+  it('P1-05: freezes Slot-1 action across touch pointerdown -> pointerup -> click without focus, and recovers when released outside', () => {
+    vi.useFakeTimers()
+    try {
+      const onOpenSupport = vi.fn()
+      const openPreSales = vi.fn()
+      const unavailable = makeController({ available: false, entry: null, aiEnabled: false, openPreSales })
+      const available = makeController({ openPreSales })
+
+      const { rerender } = render(
+        <MobilePurchaseBar {...baseProps} onOpenSupport={onOpenSupport} preSalesEntry={unavailable} supportModalOpen={false} />,
+      )
+
+      const supportBtn = screen.getByRole('button', { name: '客服与售后指引' })
+      // Touch tap WITHOUT focus: pointerdown -> probe becomes available -> pointerup -> click.
+      fireEvent.pointerDown(supportBtn)
+      rerender(
+        <MobilePurchaseBar {...baseProps} onOpenSupport={onOpenSupport} preSalesEntry={available} supportModalOpen={false} />,
+      )
+      fireEvent.pointerUp(window)
+      // Must STILL stay support button until click finishes!
+      expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
+      expect(screen.queryByTestId('presales-entry-button')).toBeNull()
+
+      fireEvent.click(supportBtn)
+      expect(onOpenSupport).toHaveBeenCalledTimes(1)
+      expect(openPreSales).not.toHaveBeenCalled()
+
+      // Immediately after click finishes, Slot-1 cleanly upgrades to 客服.
+      expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
+
+      // Second scenario: pointerdown on supportBtn, drag outside & release on window without click -> recovers cleanly!
+      rerender(
+        <MobilePurchaseBar {...baseProps} onOpenSupport={onOpenSupport} preSalesEntry={unavailable} supportModalOpen={false} />,
+      )
+      const supportBtn2 = screen.getByRole('button', { name: '客服与售后指引' })
+      fireEvent.pointerDown(supportBtn2)
+      rerender(
+        <MobilePurchaseBar {...baseProps} onOpenSupport={onOpenSupport} preSalesEntry={available} supportModalOpen={false} />,
+      )
+      fireEvent.pointerUp(window)
+      vi.runAllTimers()
+      expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

@@ -49,7 +49,34 @@ const PROTECTED_ROUTE_RULES: readonly ProtectedRouteRule[] = [
     ]),
   },
   { path: '/notifications', canonicalPath: () => '/notifications' },
-  { path: '/support', canonicalPath: () => '/support' },
+  {
+    path: '/support',
+    canonicalPath: () => '/support',
+    allowedParams: new Map<string, ParamValidator>([
+      ['tab', (v) => v === 'tickets' || v === 'pre-sales'],
+    ]),
+  },
+  {
+    path: '/pre-sales/new',
+    canonicalPath: () => '/pre-sales/new',
+    allowedParams: new Map<string, ParamValidator>([
+      ['merchantId', isPositiveInt32],
+      ['productId', isPositiveInt32],
+    ]),
+  },
+  {
+    path: '/pre-sales/:conversationNo',
+    canonicalPath: ({ conversationNo }) =>
+      conversationNo && SAFE_ID.test(conversationNo) ? `/pre-sales/${conversationNo}` : null,
+    allowedParams: new Map<string, ParamValidator>([
+      ['productId', isPositiveInt32],
+    ]),
+  },
+  {
+    path: '/shops/:merchantId',
+    canonicalPath: ({ merchantId }) =>
+      merchantId && isPositiveInt32(merchantId) ? `/shops/${merchantId}` : null,
+  },
   {
     path: '/support/new',
     canonicalPath: () => '/support/new',

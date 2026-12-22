@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PreSalesPage from './PreSalesPage'
 import { useAppStore } from '../stores/appStore'
@@ -62,33 +62,62 @@ const detailFixture: PreSalesBuyerDetail = {
   ],
 }
 
-function mockViewport(desktop: boolean, mobile: boolean) {
-  vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
-    matches:
-      query.includes('1024px') ? desktop :
-      query.includes('767px') ? mobile :
-      false,
-    media: query,
-    onchange: null,
-    addEventListener: vi.fn(),
-    removeEventListener: vi.fn(),
-    addListener: vi.fn(),
-    removeListener: vi.fn(),
-    dispatchEvent: vi.fn(),
-  }))
+const SESSION_A = '1:sess-1:1'
+
+function setSession(id: number, email: string) {
+  useAuthStore.setState({
+    user: { id, email, nickname: `买家${id}`, role: 'user', points: 100 } as never,
+    accessToken: `tok-${id}`,
+    isLoggedIn: true,
+    sessionId: `sess-${id}`,
+    authEpoch: id,
+  })
 }
 
-describe('PreSalesPage Desktop Option B & safe returnTo', () => {
+let viewportState = { desktop: true, mobile: false }
+const viewportListeners = new Set<() => void>()
+
+function installViewportMock(desktop: boolean, mobile: boolean) {
+  viewportState = { desktop, mobile }
+  viewportListeners.clear()
+  vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
+    const getMatches = () =>
+      query.includes('1024px') ? viewportState.desktop :
+      query.includes('767px') ? viewportState.mobile :
+      false
+    const mql = {
+      get matches() { return getMatches() },
+      media: query,
+      onchange: null,
+      addEventListener: (_type: string, cb: () => void) => { viewportListeners.add(cb) },
+      removeEventListener: (_type: string, cb: () => void) => { viewportListeners.delete(cb) },
+      addListener: (cb: () => void) => { viewportListeners.add(cb) },
+      removeListener: (cb: () => void) => { viewportListeners.delete(cb) },
+      dispatchEvent: vi.fn(),
+    }
+    return mql as unknown as MediaQueryList
+  })
+}
+
+function setViewport(desktop: boolean, mobile: boolean) {
+  viewportState = { desktop, mobile }
+  for (const cb of viewportListeners) cb()
+}
+
+function LoginProbe() {
+  const loc = useLocation()
+  return (
+    <div data-testid="login-probe">
+      {loc.pathname}{loc.search}|state={JSON.stringify(loc.state)}
+    </div>
+  )
+}
+
+describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     useAppStore.setState({ notificationStreamState: 'healthy', supportUnreadSummary: null })
-    useAuthStore.setState({
-      user: { id: 1, email: 'buyer@test.local', nickname: '买家A', role: 'user', points: 100 } as never,
-      accessToken: 'tok-1',
-      isLoggedIn: true,
-      sessionId: 'sess-1',
-      authEpoch: 1,
-    })
+    setSession(1, 'buyer-a@test.local')
     preSalesApi.getBuyerPreSales.mockResolvedValue(detailFixture)
     preSalesApi.markBuyerPreSalesRead.mockResolvedValue({
       conversationNo: detailFixture.conversationNo,
@@ -100,6 +129,7 @@ describe('PreSalesPage Desktop Option B & safe returnTo', () => {
       name: '高速节点季度企业包 (90天)',
       imageUrl: null,
       price: 1500,
+      merchant: { id: 10, name: '墨缘精选商家' },
     })
   })
 
@@ -108,7 +138,7 @@ describe('PreSalesPage Desktop Option B & safe returnTo', () => {
   })
 
   it('renders Desktop Option B right rail with distinct switch card & current product card and ZERO duplicate switch controls', async () => {
-    mockViewport(true, false)
+    installViewportMock(true, false)
     preSalesApi.switchPreSalesContextProduct.mockResolvedValue({
       ...detailFixture,
       sourceProduct: { id: 202, name: '高速节点季度企业包 (90天)', imageUrl: null, price: 1500 },
@@ -121,7 +151,11 @@ describe('PreSalesPage Desktop Option B & safe returnTo', () => {
           {
             pathname: `/pre-sales/${detailFixture.conversationNo}`,
             search: '?productId=202',
-            state: { returnTo: '/product/202', returnLabel: '返回商品详情' },
+            state: {
+              entrySessionKey: SESSION_A,
+              returnTo: '/product/202',
+              returnLabel: '返回商品详情',
+            },
           },
         ]}
       >
@@ -135,7 +169,6 @@ describe('PreSalesPage Desktop Option B & safe returnTo', () => {
     expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/product/202')
     expect(screen.getByTestId('presales-all-messages-link')).toHaveAttribute('href', '/support?tab=pre-sales')
 
-    // Exactly ONE switch product card & confirm button (in the right rail, never duplicated inline).
     expect(screen.getAllByTestId('presales-switch-product-card')).toHaveLength(1)
     expect(screen.getByTestId('presales-switch-product-card')).toHaveTextContent('高速节点季度企业包 (90天)')
     expect(screen.getByTestId('presales-current-product-card')).toHaveTextContent('商家自营高速节点包')
@@ -148,14 +181,18 @@ describe('PreSalesPage Desktop Option B & safe returnTo', () => {
     ))
   })
 
-  it('rejects unsafe external returnTo values and falls back to /support?tab=pre-sales', async () => {
-    mockViewport(true, false)
+  it('rejects unsafe external returnTo and strips account-bound query params on product return links', async () => {
+    installViewportMock(true, false)
     render(
       <MemoryRouter
         initialEntries={[
           {
             pathname: `/pre-sales/${detailFixture.conversationNo}`,
-            state: { returnTo: '//evil.example/phish', returnLabel: '返回' },
+            state: {
+              entrySessionKey: SESSION_A,
+              returnTo: '//evil.example/phish',
+              returnLabel: '返回',
+            },
           },
         ]}
       >
@@ -168,5 +205,282 @@ describe('PreSalesPage Desktop Option B & safe returnTo', () => {
     await screen.findByTestId('presales-right-rail')
     expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/support?tab=pre-sales')
     expect(screen.queryByTestId('presales-all-messages-link')).toBeNull()
+  })
+
+  it('P0-01: switching Buyer A -> Buyer B discards A router candidateProduct & returnTo and re-fetches allowed product for B', async () => {
+    installViewportMock(true, false)
+    preSalesApi.getPreSalesEntry
+      .mockResolvedValueOnce({
+        available: true,
+        merchantId: 10,
+        merchantName: '墨缘精选商家',
+        serviceHoursText: '每日 09:00-23:00',
+        aiEnabled: true,
+        aiDisclosureVersion: '1.2',
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        canStart: true,
+        existingConversationNo: null,
+      })
+      .mockResolvedValueOnce({
+        available: true,
+        merchantId: 10,
+        merchantName: '墨缘精选商家',
+        serviceHoursText: '每日 09:00-23:00',
+        aiEnabled: true,
+        aiDisclosureVersion: '1.2',
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        canStart: true,
+        existingConversationNo: 'CONV-BUYER-B',
+      })
+
+    preSalesApi.getBuyerPreSales.mockResolvedValue({
+      ...detailFixture,
+      conversationNo: 'CONV-BUYER-B',
+      sourceProduct: { id: 100, name: 'B的当前商品', imageUrl: null, price: 300 },
+    })
+
+    // Buyer B is NOT allowed to see A's private product 202 (returns 404).
+    catalogApi.getPublicProductDetail.mockRejectedValue(Object.assign(new Error('Not Found'), { response: { status: 404 } }))
+
+    render(
+      <MemoryRouter
+        initialEntries={[
+          {
+            pathname: '/pre-sales/new',
+            search: '?merchantId=10&productId=202',
+            state: {
+              entrySessionKey: SESSION_A,
+              merchantName: '墨缘精选商家',
+              candidateProduct: { id: 202, name: 'A专属隐藏商品', imageUrl: null, price: 777, merchantId: 10 },
+              returnTo: '/product/202?xboardAccountLinkId=11111111-2222-4333-8444-555555555555',
+              returnLabel: '返回商品详情',
+            },
+          },
+        ]}
+      >
+        <Routes>
+          <Route path="/pre-sales/new" element={<PreSalesPage />} />
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('A专属隐藏商品')).toBeInTheDocument()
+    // Even for same session A, account-bound query param is stripped from returnTo.
+    expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/product/202')
+
+    // Switch live SPA session from Buyer A to Buyer B.
+    act(() => {
+      setSession(2, 'buyer-b@test.local')
+    })
+
+    expect(await screen.findByText('B的当前商品')).toBeInTheDocument()
+    expect(catalogApi.getPublicProductDetail).toHaveBeenCalledWith(202)
+    expect(screen.queryByText('A专属隐藏商品')).toBeNull()
+    expect(screen.queryByText('777')).toBeNull()
+    expect(screen.queryByTestId('presales-switch-product-card')).toBeNull()
+    expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/support?tab=pre-sales')
+  })
+
+  it('P1-02: async product detail resolution never re-probes entry, preserves draft, and sends sourceType="product" with URL productId', async () => {
+    installViewportMock(true, false)
+    let resolveProduct!: (val: unknown) => void
+    catalogApi.getPublicProductDetail.mockImplementation(
+      () => new Promise((r) => { resolveProduct = r }),
+    )
+    preSalesApi.getPreSalesEntry.mockResolvedValue({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: '每日 09:00-23:00',
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: null,
+    })
+    preSalesApi.createPreSalesConversation.mockResolvedValue({
+      ...detailFixture,
+      conversationNo: 'MNPS-CREATED-202',
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/pre-sales/new?merchantId=10&productId=202']}>
+        <Routes>
+          <Route path="/pre-sales/new" element={<PreSalesPage />} />
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const input = await screen.findByTestId('presales-composer-input') as HTMLTextAreaElement
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(1)
+    fireEvent.change(input, { target: { value: 'unsent draft' } })
+    expect(input.value).toBe('unsent draft')
+
+    // Product detail resolves asynchronously AFTER user started typing.
+    await act(async () => {
+      resolveProduct({
+        id: 202,
+        name: '高速节点季度企业包 (90天)',
+        imageUrl: null,
+        price: 1500,
+        merchant: { id: 10, name: '墨缘精选商家' },
+      })
+    })
+
+    // Entry was NOT re-probed and draft was NOT wiped.
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(1)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('unsent draft')
+
+    // Also verify sending when product brief is still absent still sends sourceType: 'product' with URL productId.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sourceType: 'product',
+        productId: 202,
+        body: 'unsent draft',
+      }),
+      expect.any(String),
+    ))
+  })
+
+  it('P1-03: live entry probe failure blocks creation even when same-session router state had canStart=true, and supports retry', async () => {
+    installViewportMock(true, false)
+    preSalesApi.getPreSalesEntry
+      .mockRejectedValueOnce(new Error('network error'))
+      .mockResolvedValueOnce({
+        available: true,
+        merchantId: 10,
+        merchantName: '墨缘精选商家',
+        serviceHoursText: '每日 09:00-23:00',
+        aiEnabled: false,
+        aiDisclosureVersion: null,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        canStart: true,
+        existingConversationNo: null,
+      })
+
+    render(
+      <MemoryRouter
+        initialEntries={[
+          {
+            pathname: '/pre-sales/new',
+            search: '?merchantId=10&productId=202',
+            state: {
+              entrySessionKey: SESSION_A,
+              merchantName: '墨缘精选商家',
+              canStart: true,
+            },
+          },
+        ]}
+      >
+        <Routes>
+          <Route path="/pre-sales/new" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-entry-error')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-composer-input')).toBeNull()
+    expect(screen.queryByTestId('presales-quick-prompts')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByTestId('presales-composer-input')).toBeInTheDocument()
+  })
+
+  it('P1-06: never shows switch-product card when URL productId belongs to a different merchant', async () => {
+    installViewportMock(true, false)
+    catalogApi.getPublicProductDetail.mockResolvedValue({
+      id: 999,
+      name: '别家店铺商品',
+      imageUrl: null,
+      price: 888,
+      merchant: { id: 99, name: '其他店铺' },
+    })
+
+    render(
+      <MemoryRouter initialEntries={[`/pre-sales/${detailFixture.conversationNo}?productId=999`]}>
+        <Routes>
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-right-rail')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-switch-product-card')).toBeNull()
+    expect(screen.queryByText('别家店铺商品')).toBeNull()
+  })
+
+  it('P1-04: unauthenticated /pre-sales/new redirects to /login with canonical returnTo accepted by LoginPage', async () => {
+    installViewportMock(true, false)
+    preSalesApi.getPreSalesEntry.mockResolvedValue({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: null,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      requiresLogin: true,
+      requiresEmailVerification: false,
+      canStart: false,
+      existingConversationNo: null,
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/pre-sales/new?merchantId=10&productId=202&junk=1']}>
+        <Routes>
+          <Route path="/pre-sales/new" element={<PreSalesPage />} />
+          <Route path="/login" element={<LoginProbe />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const probe = await screen.findByTestId('login-probe')
+    expect(probe).toHaveTextContent('/login|state={"returnTo":"/pre-sales/new?merchantId=10&productId=202"}')
+  })
+
+  it('P2-01: resizing across the 768px breakpoint keeps PreSalesChatPanel mounted and preserves unsent draft', async () => {
+    installViewportMock(true, false)
+    render(
+      <MemoryRouter initialEntries={[`/pre-sales/${detailFixture.conversationNo}`]}>
+        <Routes>
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const input = await screen.findByTestId('presales-composer-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: 'rotate draft' } })
+    expect(input.value).toBe('rotate draft')
+
+    act(() => {
+      setViewport(false, true)
+    })
+
+    expect(screen.getByTestId('presales-mobile-appbar')).toBeInTheDocument()
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('rotate draft')
+  })
+
+  it('P2-03: mobile immersive fatal 404 keeps an in-app back navigation link', async () => {
+    installViewportMock(false, true)
+    preSalesApi.getBuyerPreSales.mockRejectedValue(
+      Object.assign(new Error('Not Found'), { response: { status: 404, data: { error: { message: '会话不存在' } } } }),
+    )
+
+    render(
+      <MemoryRouter initialEntries={['/pre-sales/NO-SUCH-CONV']}>
+        <Routes>
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/support?tab=pre-sales')
   })
 })

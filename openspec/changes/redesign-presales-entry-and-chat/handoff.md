@@ -2,27 +2,26 @@
 
 - **Branch**: `feat/cs-buyer-entry-and-chat-redesign` (branched from `origin/develop` `e34efb45`)
 - **Worktree**: `/root/projects/worktrees/cs-buyer-entry-and-chat-redesign`
-- **Status**: Implementation & local verification complete; entering independent Astra code review.
+- **Status**: All 10 Astra R1 review findings (1 P0, 6 P1, 3 P2) fixed with regression coverage; entering Astra R2 independent code review.
 
-## Key Implementation Decisions (Owner Approved 2026-12-22)
+## Astra R1 Findings Addressed (10 / 10)
 
-1. **Product Detail Persistent Customer Service Entry**:
-   - Single shared probe hook `src/hooks/usePreSalesEntry.ts` scoped by `(currentSessionKey, merchantId, productId)`.
-   - All viewports navigate directly to full-page Option B (`/pre-sales/:conversationNo` or `/pre-sales/new`); `PreSalesChatDrawer.tsx` deleted.
-   - Mobile bottom bar Slot-1 upgrades `售后指引` -> `客服` (with static non-live `AI` badge when `aiEnabled`) inside fixed `48px` width, deferring swap while focused/pointer-pressed or while `MerchantSupportModal` is open; middle「服务保障」retains `ProductSupportButton` (`data-pdp-support=""`) for after-sales accessibility and modal focus restore.
-   - Tablet exposes `客服` in both first-screen `inflow-buy-card` and scrolled bottom bar.
-   - Desktop upgrades `.pd-purchase-footer` `.pd-actions` to 3 persistent actions (`[客服] [收藏] [立即兑换]`).
-2. **Desktop Option B Full Page & Mobile Immersive Chat (per GPT/Astra approved design spec)**:
-   - Desktop (`≥1024px`): `max-w-[1040px]` centered 2-column full-height workspace (`732 + 20 + 288`), zero Footer, zero outer scroll at `1440×900` (`docScrollHeight === 900`, `listHeight === 450px`, `disclosureHeight === 65px`, `railWidth === 288px`).
-   - Mobile (`<768px`, strictly `/pre-sales/new` & `/pre-sales/:conversationNo`): hides site Navbar/Footer/BottomTabBar, disables Dynamic Island hosting (`setIslandNoticeAvailable(false)`) so `EmailVerificationBanner` and fallback toasts remain visible, restores `--navbar-current-h` on exit; measured at `390×844` with `34px` safe-area: `docScrollHeight === 844`, `appbarHeight === 72px`, `listHeight === 493px`, `composerBottom === 778px <= 810px`.
-   - 4 static fill-only quick-prompt chips on `/pre-sales/new`, mobile `···` overflow menu housing「结束咨询」+ confirm dialog, dual badges on desktop/tablet vs single prioritized badge on mobile, DOM-visibility check before submitting `aiDisclosureVersion`.
+- **P0-01**: Strict `trustedLocState` check (`entrySessionKey === currentSessionKey`) before reading `candidateProduct`, `returnTo`, or any router state; all navigation branches tag `entrySessionKey`; product return paths strip account-bound params (`xboardAccountLinkId`); cross-account switch discards old candidate product and re-fetches under new session (`PreSalesPage.test.tsx`, `usePreSalesEntry.test.tsx`).
+- **P1-01**: `isDisclosureBannerActuallyVisible` verifies positive intersection with `visualViewport` AND all clipping/scrollable ancestors before submitting `aiDisclosureVersion` (`PreSalesAndBuyerSync.test.tsx`).
+- **P1-02**: Removed `candidateProduct` from `getPreSalesEntry` effect deps so async product detail resolution never re-probes or resets drafts; `targetProductId` guarantees `sourceType: 'product'` (`PreSalesPage.test.tsx`).
+- **P1-03**: On `/pre-sales/new`, live `getPreSalesEntry` loading/error strictly gates creation (zero stale `locState` fallback; explicit retry button on error) (`PreSalesPage.test.tsx`).
+- **P1-04**: Added allowlisted rules for `/shops/:merchantId`, `/pre-sales/new`, `/pre-sales/:conversationNo`, and `/support?tab=...` in `src/utils/returnTo.ts`; unauthenticated PDP clicks use `/login?returnTo=...` via `parseSafeProductReturnTo`, shop/pre-sales clicks use `parseSafeProtectedReturnTo` / `buildProtectedReturnTo` (`returnTo.test.ts`, `usePreSalesEntry.test.tsx`, `PreSalesPage.test.tsx`).
+- **P1-05**: `MobilePurchaseBar` Slot-1 freezes action across `pointerdown` → `pointerup` → `click` without focus and cleans up via `window` `pointerup`/`pointercancel`/`blur` + macrotask defer (`MobilePurchaseBar.test.tsx`).
+- **P1-06**: Preserved `merchantId` on `PreSalesCandidateProduct`; `PreSalesPage` and `PreSalesChatPanel` verify `candidateProduct.merchantId === detail.merchantId` before rendering switch cards (`PreSalesPage.test.tsx`).
+- **P2-01**: Unified mobile & desktop JSX tree in `PreSalesPage.tsx` so `<PreSalesChatPanel>` stays mounted with drafts intact across the `768px` breakpoint (`PreSalesPage.test.tsx`).
+- **P2-02**: Switched `/read` bottom-sentinel check to strict positive viewport overlap (`bottom > visibleTop && top < visibleBottom`) and restored genuine inner-at-bottom + outer-sentinel-offscreen browser check in `e2e/paid-customer-service.spec.ts` (`PreSalesAndBuyerSync.test.tsx`).
+- **P2-03**: Preserved in-app back navigation header on mobile immersive fatal/error/loading/unavailable states (`PreSalesPage.test.tsx`).
 
-## Verified Checks (Pre-Review)
+## Verified Checks (R2 Ready)
 
 - `npm run build` (`tsc -b && vite build`): exit 0
 - `npm run lint`: exit 0 (0 errors, 0 new warnings)
 - `npm run test:architecture && npm run check:architecture && npm run check:migrations`: exit 0
-- `npm test -- --run`: 313/313 files, 2712/2712 tests passed (exit 0)
+- `npm test -- --run`: 314/314 files passed (exit 0)
 - `npx playwright test --config=playwright.mobile-island.config.ts e2e/mobile-island-quality.spec.ts`: 17/17 passed (exit 0)
-- `npx playwright test e2e/paid-customer-service.spec.ts` (against migrated+seeded `monexus_test`): 2/2 passed (exit 0)
-- 6 live 2× screenshots captured & visually inspected against approved design spec.
+- `npx playwright test e2e/paid-customer-service.spec.ts` (`monexus_test`): 2/2 passed (exit 0)
