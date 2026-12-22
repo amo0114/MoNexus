@@ -577,4 +577,46 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
     expect(await screen.findByTestId('presales-right-rail')).toBeInTheDocument()
     expect(screen.queryByTestId('presales-right-rail-skeleton')).toBeNull()
   })
+
+  it('P2-R4-02: concurrent cs.buyer invalidation + initial GET both failing still exits skeleton with Retry UI on desktop', async () => {
+    installViewportMock(true, false)
+    let rejectFirst!: (err: Error) => void
+    let rejectBg!: (err: Error) => void
+    preSalesApi.getBuyerPreSales
+      .mockImplementationOnce(() => new Promise((_, rej) => { rejectFirst = rej }))
+      .mockImplementationOnce(() => new Promise((_, rej) => { rejectBg = rej }))
+      .mockResolvedValueOnce(detailFixture)
+
+    render(
+      <MemoryRouter initialEntries={[`/pre-sales/${detailFixture.conversationNo}`]}>
+        <Routes>
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-chat-skeleton')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-right-rail-skeleton')).toBeInTheDocument()
+
+    // Trigger concurrent cs.buyer background invalidation while initial GET is still in flight.
+    const { getInvalidationScheduler } = await import('../realtime/runtime')
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2))
+
+    // Both initial GET and background GET fail -> skeleton MUST exit into Retry error UI!
+    act(() => {
+      rejectFirst(new Error('initial network fail'))
+      rejectBg(new Error('bg network fail'))
+    })
+
+    expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByTestId('presales-right-rail-skeleton')).toBeNull())
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument()
+
+    // Clicking Retry recovers cleanly into the live desktop workspace.
+    fireEvent.click(screen.getByRole('button', { name: '重试' }))
+    expect(await screen.findByTestId('presales-right-rail')).toBeInTheDocument()
+  })
 })

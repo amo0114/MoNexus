@@ -1478,4 +1478,284 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
     }
   })
+
+  it('P1-R4-01 (existing): definitive 429 on human-only retry does NOT allow another tab human message to falsely match delivery', async () => {
+    const aiDisabledConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const otherTabHumanMsgConv: PreSalesBuyerDetail = {
+      ...aiDisabledConv,
+      buyerMessageEpoch: 2,
+      lastActivityAt: '2026-12-21T08:02:00Z',
+      messages: [
+        ...baseConv.messages,
+        {
+          id: 3,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: '买家A',
+          body: '跨标签同文防误判',
+          eventCode: null,
+          contextProductIdSnapshot: 100,
+          contextProduct: null,
+          aiDisclosureVersion: null, // other tab human-only message (current tab's human retry was rejected 429)
+          knowledgeVersionId: null,
+          createdAt: '2026-12-21T08:02:00Z',
+        },
+      ],
+    }
+    const err429 = Object.assign(new Error('Too Many Requests'), {
+      response: { status: 429, data: { error: { code: 'RATE_LIMITED', message: '请求过于频繁' } } },
+    })
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledConv) // cs.sync disables AI
+      .mockResolvedValueOnce(aiDisabledConv) // attempt 2 reconcile GET
+      .mockResolvedValueOnce(otherTabHumanMsgConv) // attempt 3 reconcile GET sees other tab's null-disclosure msg
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('network timeout')) // attempt 1: (K1, '1.2') unknown outcome
+      .mockRejectedValueOnce(err429) // attempt 2: (K1, undefined) definitively rejected 429
+      .mockRejectedValueOnce(err429) // attempt 3: MUST still POST (K1, undefined) instead of falsely claiming delivered
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '跨标签同文防误判' } })
+
+    // 1. Timeout with ('1.2', K1).
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+    const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+
+    // 2. cs.sync disables AI.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    // 3. Human-only retry hits definitive 429 -> keeps K1, MUST NOT add undefined to attemptedDisclosureVersions.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+
+    // 4. Another tab sent same-product same-body human message (aiDisclosureVersion: null).
+    // Next retry MUST NOT misattribute it as delivered or clear draft, and MUST still reuse K1.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(3))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[2][2]).toBe(firstKey)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('跨标签同文防误判')
+  })
+
+  it('P1-R4-01 (/new): definitive 409 on human-only create retry does NOT allow another tab human conversation to falsely trigger onConversationCreated', async () => {
+    const onCreated = vi.fn()
+    const err409 = Object.assign(new Error('Conflict'), {
+      response: { status: 409, data: { error: { code: 'EXISTING_CONVERSATION', message: '当前已有进行中的售前会话' } } },
+    })
+    const otherTabHumanConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      conversationNo: 'MNPS-OTHER-TAB-HUMAN',
+      sourceType: 'product',
+      initialProduct: { id: 202, name: '商品 B', imageUrl: null, price: 99 },
+      sourceProduct: { id: 202, name: '商品 B', imageUrl: null, price: 99 },
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      messages: [
+        {
+          id: 11,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: '买家A',
+          body: '购买后如何交付？',
+          eventCode: null,
+          contextProductIdSnapshot: 202,
+          contextProduct: null,
+          aiDisclosureVersion: null,
+          knowledgeVersionId: null,
+          createdAt: '2026-12-21T08:05:00Z',
+        },
+      ],
+    }
+
+    preSalesApi.createPreSalesConversation
+      .mockRejectedValueOnce(new Error('network timeout')) // attempt 1: ('1.2', K1)
+      .mockRejectedValueOnce(err409) // attempt 2: (undefined, K1) definitively rejected 409
+      .mockRejectedValueOnce(err409) // attempt 3: MUST still POST (undefined, K1), NOT falsely claim delivered
+    preSalesApi.getPreSalesEntry
+      .mockResolvedValueOnce({
+        available: true,
+        merchantId: 10,
+        merchantName: '极光小店',
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: null,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        canStart: true,
+        existingConversationNo: null,
+      })
+      .mockResolvedValueOnce({
+        available: true,
+        merchantId: 10,
+        merchantName: '极光小店',
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: null,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        canStart: true,
+        existingConversationNo: 'MNPS-OTHER-TAB-HUMAN',
+      })
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(otherTabHumanConv)
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          targetProductId={202}
+          candidateProduct={{ id: 202, name: '商品 B', imageUrl: null, price: 99, merchantId: 10 }}
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          canStart
+          onConversationCreated={onCreated}
+        />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '购买后如何交付？' } })
+
+    // 1. Timeout on ('1.2', K1).
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1))
+    const firstKey = preSalesApi.createPreSalesConversation.mock.calls[0][1]
+
+    // AI becomes disabled.
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          targetProductId={202}
+          candidateProduct={{ id: 202, name: '商品 B', imageUrl: null, price: 99, merchantId: 10 }}
+          initialAiEnabled={false}
+          initialAiDisclosureVersion={null}
+          canStart
+          onConversationCreated={onCreated}
+        />
+      </MemoryRouter>,
+    )
+
+    // 2. Human retry receives definitive 409 -> keeps K1 without polluting attemptedDisclosureVersions.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.createPreSalesConversation.mock.calls[1][1]).toBe(firstKey)
+
+    // 3. Another tab created a human-only conversation for product 202 with identical body.
+    // Retry MUST NOT call onConversationCreated or clear draft.
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(3))
+    expect(preSalesApi.createPreSalesConversation.mock.calls[2][1]).toBe(firstKey)
+    expect(onCreated).not.toHaveBeenCalled()
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('购买后如何交付？')
+  })
+
+  it('P2-R4-01: does NOT fire human-only POST when reconciliation GET fails (503) or /new entry is unavailable', async () => {
+    const aiDisabledConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      lastActivityAt: '2026-12-21T08:01:00Z',
+    }
+    const err503 = Object.assign(new Error('Service Unavailable'), {
+      response: { status: 503, data: { error: { message: '服务暂不可用' } } },
+    })
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(aiDisabledConv) // cs.sync disables AI
+      .mockRejectedValueOnce(err503) // reconciliation GET fails 503
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce(new Error('network timeout'))
+
+    const { unmount } = render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '核对失败不重发' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull())
+
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('核对失败不重发')
+    unmount()
+
+    // Case 2: /new reconciliation returns available: false -> MUST NOT call createPreSalesConversation again.
+    preSalesApi.createPreSalesConversation.mockRejectedValueOnce(new Error('network timeout'))
+    preSalesApi.getPreSalesEntry.mockResolvedValueOnce({
+      available: false,
+      reason: 'product_unavailable',
+    })
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          targetProductId={202}
+          candidateProduct={{ id: 202, name: '商品 B', imageUrl: null, price: 99, merchantId: 10 }}
+          initialAiEnabled
+          initialAiDisclosureVersion="1.2"
+          canStart
+        />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '商品下架不重发' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1))
+
+    rerender(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={null}
+          merchantId={10}
+          merchantName="极光小店"
+          targetProductId={202}
+          candidateProduct={{ id: 202, name: '商品 B', imageUrl: null, price: 99, merchantId: 10 }}
+          initialAiEnabled={false}
+          initialAiDisclosureVersion={null}
+          canStart
+        />
+      </MemoryRouter>,
+    )
+
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await waitFor(() => expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(1))
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+    expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('商品下架不重发')
+  })
 })

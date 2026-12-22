@@ -603,12 +603,18 @@ export default function PreSalesChatPanel({
         evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'))
         return
       }
-      if (!background) {
-        setErrorState({
-          conversationNo: targetNo,
-          sessionKey: reqSessionKey,
-          message: getApiErrorMessage(err, '售前会话加载失败'),
-          fatal: false,
+      const stillMissingDetail = !detailRef.current || detailRef.current.conversationNo !== targetNo
+      if (!background || stillMissingDetail) {
+        setErrorState((prev) => {
+          if (background && prev?.conversationNo === targetNo && prev.sessionKey === reqSessionKey && prev.fatal) {
+            return prev
+          }
+          return {
+            conversationNo: targetNo,
+            sessionKey: reqSessionKey,
+            message: getApiErrorMessage(err, '售前会话加载失败'),
+            fatal: false,
+          }
         })
       }
     }
@@ -793,6 +799,7 @@ export default function PreSalesChatPanel({
     ): Promise<
       | { outcome: 'committed' }
       | { outcome: 'closed' }
+      | { outcome: 'unavailable' }
       | { outcome: 'ai_status'; aiDisclosureActive: boolean }
       | { outcome: 'failed' }
     > => {
@@ -843,14 +850,14 @@ export default function PreSalesChatPanel({
             return { outcome: 'committed' }
           }
         }
-        if (entryRes.available) {
-          const latestDisclosure = resolveSubmittedAiDisclosureVersion(
-            entryRes.aiEnabled,
-            entryRes.aiDisclosureVersion ?? null,
-          )
-          return { outcome: 'ai_status', aiDisclosureActive: Boolean(latestDisclosure) }
+        if (!entryRes.available || (!entryRes.existingConversationNo && !entryRes.canStart)) {
+          return { outcome: 'unavailable' }
         }
-        return { outcome: 'ai_status', aiDisclosureActive: false }
+        const latestDisclosure = resolveSubmittedAiDisclosureVersion(
+          entryRes.aiEnabled,
+          entryRes.aiDisclosureVersion ?? null,
+        )
+        return { outcome: 'ai_status', aiDisclosureActive: Boolean(latestDisclosure) }
       } catch {
         return { outcome: 'failed' }
       }
@@ -878,13 +885,20 @@ export default function PreSalesChatPanel({
           setSending(false)
           return
         }
+        if (rec.outcome === 'failed') {
+          // P2-R4-01: keep draft & K1 without POSTing when reconciliation itself failed.
+          setSending(false)
+          showToast('暂无法核对上一条发送结果，请稍后重试', 'error')
+          return
+        }
+        if (rec.outcome === 'unavailable') {
+          // P2-R4-01: keep draft & K1 without POSTing when entry qualification is unavailable.
+          setSending(false)
+          showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
+          return
+        }
 
-        const aiStillRequiresDisclosure =
-          rec.outcome === 'ai_status'
-            ? rec.aiDisclosureActive
-            : Boolean(candidateDisclosureVersion)
-
-        if (aiStillRequiresDisclosure) {
+        if (rec.aiDisclosureActive) {
           // Banner still applies (just offscreen or AI re-enabled): NEVER rotate key silently.
           setSending(false)
           disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
@@ -892,10 +906,12 @@ export default function PreSalesChatPanel({
           return
         }
 
-        // P1-R3-03: AI is disabled or in grace (no disclosure banner exists). Retry human-only
-        // using the EXACT SAME Idempotency-Key (`K1`): if Attempt 1 never committed, backend
-        // commits once as human-only; if Attempt 1 already committed with `'1.2'`, backend rejects
-        // with 409 IDEMPOTENCY_KEY_REUSED (zero duplicates) and catch reconciles cleanly.
+        // P1-R3-03 + P2-R4-01: ONLY after reconciliation affirmatively succeeded and confirmed
+        // the conversation/entry is open & AI is disabled/in grace (no disclosure banner exists),
+        // retry human-only reusing the EXACT SAME Idempotency-Key (`K1`):
+        // - If Attempt 1 never committed, backend commits once as human-only (R3 compliant).
+        // - If Attempt 1 already committed with `'1.2'`, backend rejects with 409 IDEMPOTENCY_KEY_REUSED
+        //   (zero duplicates) and catch reconciles cleanly.
         effectiveDisclosureForSend = undefined
         replayIdempotencyKey = matchingPending.idempotencyKey
       }
@@ -977,15 +993,22 @@ export default function PreSalesChatPanel({
         return
       }
 
+      const isUnknownOutcome = status === undefined || status >= 500
+      // P1-R4-01: keep K1 and matchingPending across non-fatal retries, but ONLY add
+      // `effectiveDisclosureForSend` to `attemptedDisclosureVersions` when THIS attempt's
+      // outcome is itself unknown (network/timeout/5xx). Definitive 4xx rejections (429/409)
+      // never wrote a record with that disclosure version and MUST NOT pollute reconciliation.
       const nextPending: PendingUnknownSend | null = matchingPending
         ? {
             ...matchingPending,
-            attemptedDisclosureVersions: addAttemptedDisclosure(
-              matchingPending.attemptedDisclosureVersions,
-              effectiveDisclosureForSend,
-            ),
+            attemptedDisclosureVersions: isUnknownOutcome
+              ? addAttemptedDisclosure(
+                  matchingPending.attemptedDisclosureVersions,
+                  effectiveDisclosureForSend,
+                )
+              : matchingPending.attemptedDisclosureVersions,
           }
-        : (status === undefined || status >= 500) && activeKey
+        : isUnknownOutcome && activeKey
           ? {
               op: targetNo ? 'message' : 'create',
               conversationNo: targetNo,
