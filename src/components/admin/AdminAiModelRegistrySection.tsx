@@ -141,11 +141,9 @@ function isSameTriple(
 function isPendingAutoProvenanceStale(item: AdminAiModelRegistryItem, runtimeVersion: number): boolean {
   const ev = item.pendingEvidence
   if (!ev || ev.sourceKind === 'manual') return false
-  return (
-    ev.discoveredRuntimeVersion !== null
-    && ev.discoveredRuntimeVersion !== undefined
-    && ev.discoveredRuntimeVersion !== runtimeVersion
-  )
+  // P2-R4-02: Missing/null `discoveredRuntimeVersion` on a non-manual pending candidate is treated
+  // identically to a mismatched older version (must re-discover or manually confirm).
+  return ev.discoveredRuntimeVersion !== runtimeVersion
 }
 
 function FeaturePill({ label, ok }: { label: string; ok: boolean }) {
@@ -546,7 +544,9 @@ export default function AdminAiModelRegistrySection({
 
   function openRegisterCurrent() {
     if (currentChannelRow) {
-      openEditItem(currentChannelRow, true)
+      // P2-R4-01: Do NOT implicitly invoke `/discover` merely from opening an existing entry's editor;
+      // the admin has an explicit "自动识别渠道 /models" button inside the editor if they want to re-run it.
+      openEditItem(currentChannelRow, false)
       return
     }
     if ((currentResolution?.registryId ?? null) !== null) {
@@ -649,10 +649,8 @@ export default function AdminAiModelRegistrySection({
     // Disabled entries whose `pendingEvidence` was cleared on earlier promotion default to `manual`
     // so admins can immediately re-confirm original values (or re-run discovery on the active channel).
     const canNoteOnlyOnEnabled = item.status === 'enabled' && item.pendingCapabilities === null
-    const pendingRuntimeFresh =
-      ev?.discoveredRuntimeVersion === undefined
-      || ev?.discoveredRuntimeVersion === null
-      || ev.discoveredRuntimeVersion === currentRuntimeVersion
+    // P2-R4-02: Non-manual pending revisions MUST carry an exact matching non-null `discoveredRuntimeVersion`.
+    const pendingRuntimeFresh = ev?.discoveredRuntimeVersion === currentRuntimeVersion
     const hasVerifiablePendingDiscovery =
       ev?.sourceKind === 'channel_models'
       && Boolean(ev.discoveredAt)
@@ -827,8 +825,12 @@ export default function AdminAiModelRegistrySection({
     if (verifyingId !== null || runtimeDirty || !canCallUpstreamNow) return
     const hasPending = item.status === 'pending' || item.pendingCapabilities !== null
     if (hasPending && isPendingAutoProvenanceStale(item, currentRuntimeVersion)) {
+      const verDesc =
+        item.pendingEvidence?.discoveredRuntimeVersion != null
+          ? `旧配置版本 v${item.pendingEvidence.discoveredRuntimeVersion}`
+          : '缺少有效配置版本依据'
       setActionError(
-        `待验证候选 #${item.id} 的自动识别依据来自旧配置版本 v${item.pendingEvidence?.discoveredRuntimeVersion}（当前为 v${currentRuntimeVersion}），请先点击「编辑」重新自动识别或改为人工确认后再验证。`,
+        `待验证候选 #${item.id} 的自动识别依据属于${verDesc}（当前为 v${currentRuntimeVersion}），请先点击「编辑」重新自动识别或改为人工确认后再验证。`,
       )
       return
     }
@@ -1029,7 +1031,11 @@ export default function AdminAiModelRegistrySection({
               <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--color-border)]">
                 <span className="text-xs text-[var(--color-text)]">
                   {staleAutoEvidence
-                    ? `待验证登记（#${pendingVerifyItem.id}）的自动识别依据属于旧配置版本 v${pendingVerifyItem.pendingEvidence?.discoveredRuntimeVersion}（当前 v${currentRuntimeVersion}），请先点击「编辑当前模型登记」重新识别或人工确认后再验证。`
+                    ? `待验证登记（#${pendingVerifyItem.id}）的自动识别依据${
+                        pendingVerifyItem.pendingEvidence?.discoveredRuntimeVersion != null
+                          ? `属于旧配置版本 v${pendingVerifyItem.pendingEvidence.discoveredRuntimeVersion}`
+                          : '缺少有效配置版本依据'
+                      }（当前 v${currentRuntimeVersion}），请先点击「编辑当前模型登记」重新识别或人工确认后再验证。`
                     : `当前模型有待验证登记（#${pendingVerifyItem.id}），需通过极小结构化生成探针后才能启用。`}
                 </span>
                 <button
@@ -1674,7 +1680,11 @@ export default function AdminAiModelRegistrySection({
                               !isActive
                                 ? '仅当前生效的 AI 渠道模型可执行在线探针'
                                 : staleAutoEvidence
-                                  ? `待验证自动识别依据来自旧配置版本 v${item.pendingEvidence?.discoveredRuntimeVersion}，请先编辑重新识别或改为人工确认`
+                                  ? `待验证自动识别依据${
+                                      item.pendingEvidence?.discoveredRuntimeVersion != null
+                                        ? `来自旧配置版本 v${item.pendingEvidence.discoveredRuntimeVersion}`
+                                        : '缺少有效配置版本依据'
+                                    }，请先编辑重新识别或改为人工确认`
                                   : runtimeDirty
                                     ? '请先保存上方 AI 配置'
                                     : currentRuntimeSource !== 'database'

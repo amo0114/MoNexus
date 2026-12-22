@@ -111,6 +111,7 @@ function makeRow(overrides: Partial<api.AdminAiModelRegistryItem> = {}): api.Adm
       discoveredAt: '2026-12-22T04:00:00.000Z',
       declaredMinContextTokens: 131072,
       truncationRule: 'conservative_tier_floor',
+      discoveredRuntimeVersion: 7,
     },
     probeStatus: 'idle',
     probeRevision: 0,
@@ -1159,5 +1160,109 @@ describe('AdminAiModelRegistrySection', () => {
       expect(screen.getByTestId('mr-source-kind-display')).toHaveValue('管理员手动填写')
       expect(screen.getByTestId('mr-manual-confirmed-checkbox')).toBeInTheDocument()
     }
+  })
+
+  it('P2-R4-01 & P2-R4-02: opening existing current pending row does not implicitly re-discover, and null discoveredRuntimeVersion disables direct verify', async () => {
+    const existingFreshPending = makeRow({
+      id: 95,
+      status: 'pending',
+      pendingEvidence: {
+        sourceKind: 'channel_models',
+        evidenceNote: '已有自动识别待验证记录',
+        discoveredAt: '2026-12-22T04:00:00.000Z',
+        declaredMinContextTokens: 131072,
+        truncationRule: 'conservative_tier_floor',
+        discoveredRuntimeVersion: 7,
+      },
+    })
+    const missingVersionBuiltinPending = makeRow({
+      id: 96,
+      status: 'pending',
+      modelId: 'gpt-4o',
+      protocol: 'openai_responses',
+      baseUrlNormalized: 'https://api.openai.com/v1',
+      hasBuiltinDefault: true,
+      builtinDefaultCapabilities: {
+        vendor: 'openai',
+        contextWindowTokens: 128000,
+        maxInputTokens: null,
+        maxOutputTokens: 16384,
+      },
+      pendingCapabilities: { contextWindowTokens: 128000, maxInputTokens: null, maxOutputTokens: 16384 },
+      pendingEvidence: {
+        sourceKind: 'builtin_ref',
+        evidenceNote: '缺少识别版本的内置来源候选',
+        discoveredAt: null,
+        declaredMinContextTokens: null,
+        truncationRule: null,
+        discoveredRuntimeVersion: null,
+      },
+    })
+
+    // Part 1 (P2-R4-01): Clicking "编辑当前模型登记" on existing pending row MUST NOT auto-call `/discover`!
+    vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(
+      makeListResponse({
+        currentResolution: { ...unknownResolution, status: 'pending', source: 'pending_registration', registryId: 95, hasPendingRevision: true },
+        currentRegistryItem: existingFreshPending,
+        items: [existingFreshPending],
+      }),
+    )
+    const { unmount } = render(
+      <AdminAiModelRegistrySection
+        runtimeSettings={baseSettings}
+        runtimeDirty={false}
+        onRuntimeChanged={vi.fn()}
+      />,
+    )
+    fireEvent.click(await screen.findByTestId('btn-register-current-model'))
+    expect(await screen.findByTestId('admin-ai-model-registry-editor')).toBeInTheDocument()
+    expect(api.discoverAdminAiModelMetadata).not.toHaveBeenCalled()
+    unmount()
+
+    // Part 2 (P2-R4-02): Pending `builtin_ref` with `discoveredRuntimeVersion: null` MUST disable verify & edit as manual!
+    const officialPendingRes: api.AdminAiModelResolution = {
+      ...unknownResolution,
+      protocol: 'openai_responses',
+      baseUrlNormalized: 'https://api.openai.com/v1',
+      modelId: 'gpt-4o',
+      channelKey: 'openai_responses|https://api.openai.com/v1|gpt-4o',
+      status: 'pending',
+      source: 'pending_registration',
+      registryId: 96,
+      hasPendingRevision: true,
+    }
+    vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(
+      makeListResponse({
+        currentRuntime: {
+          ...makeListResponse().currentRuntime,
+          version: 1,
+          protocol: 'openai_responses',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o',
+        },
+        currentResolution: officialPendingRes,
+        currentRegistryItem: missingVersionBuiltinPending,
+        items: [missingVersionBuiltinPending],
+      }),
+    )
+    render(
+      <AdminAiModelRegistrySection
+        runtimeSettings={{
+          ...baseSettings,
+          version: 1,
+          protocol: 'openai_responses',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o',
+        }}
+        runtimeDirty={false}
+        onRuntimeChanged={vi.fn()}
+      />,
+    )
+    await screen.findByTestId('registry-row-96')
+    expect(screen.getByTestId('btn-banner-verify-current')).toBeDisabled()
+    expect(screen.getByTestId('btn-verify-row-96')).toBeDisabled()
+    fireEvent.click(screen.getByTestId('btn-edit-row-96'))
+    expect(screen.getByTestId('mr-source-kind-display')).toHaveValue('管理员手动填写')
+    expect(screen.getByTestId('mr-manual-confirmed-checkbox')).toBeInTheDocument()
   })
 })

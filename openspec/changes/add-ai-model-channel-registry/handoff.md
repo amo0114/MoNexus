@@ -44,17 +44,23 @@
 1. **P1-R3-01 (`aiModelRegistry.ts`, `monexus-api-openapi.json`, `src/api/adminAi.ts`, `AdminAiModelRegistrySection.tsx`)**: Persisted `discoveredRuntimeVersion` in `pendingEvidence` JSON (strictly typed in OpenAPI & frontend API); re-validated non-manual pending candidate provenance (`assertSourceProvenanceInTx` against the latest authoritative discovery log for the current `runtime.version`) inside BOTH Transaction A (rejecting stale promotion with `409` and zero outbound calls while preserving normal health checks on already-`enabled` rows) and Transaction B (defense-in-depth against mid-probe concurrent `/discover` downgrades); frontend disables direct verify on stale-version pending candidates and falls back to `manual` mode when editing them.
 2. **P1-R3-02 (`modelDiscovery.ts`, `aiModelRegistry.ts`, `AdminAiModelRegistrySection.tsx`)**: Defaulted `officialReference.referenceOnly = true` for ALL discovery statuses except an authoritative `metadata_missing` response with zero semantic limit declarations on the exact official direct channel; backend `findLatestAuthoritativeDiscoveryLogInTx` skips non-authoritative failure logs (`rate_limited`, `timeout`, `unavailable`, `response_too_large`, `partial_catalog`, `hard_disabled`, `not_listed`, `unsupported`) across a 200-entry audit window so transient failures NEVER erase earlier lower-limit protection; frontend refuses `builtin_ref` auto-prefill on any non-authoritative failure and preserves previously observed lower bounds and manual confirmation state.
 
-## Local Verification Record — Round 4 (Disposable DB `monexus_test_ai_registry`)
+## Astra Round 4 Closure (1 P1 + 2 P2 Findings Fixed)
+1. **P1-R4-01 (`aiModelRegistry.ts`)**: Separated authoritative discovery observations (`action: '自动识别 AI 模型能力'`, statuses `matched` / `metadata_missing`) from non-authoritative failure logs (`action: '自动识别 AI 模型能力失败'`) so unlimited transient failures can NEVER evict prior lower-limit observations; upgraded `scanAuthoritativeDiscoveryLogsInTx` to cursor-paginate via `id: { lt }` across up to 25×200 pages and fail closed (`truncated: true` -> reject) rather than ever treating truncation as "confirmed no lower limits".
+2. **P2-R4-01 (`AdminAiModelRegistrySection.tsx`, `aiModelRegistry.ts`)**: Stopped implicitly invoking `/discover` when opening an existing registry entry via `openRegisterCurrent` (admin still has the explicit `自动识别渠道 /models` button inside the editor); backend `scanAuthoritativeDiscoveryLogsInTx` accepts equivalent same-runtime-version re-discoveries whose latest authoritative observation has identical semantic capabilities while still blocking any lower/different capability change.
+3. **P2-R4-02 (`aiModelRegistry.ts`, `AdminAiModelRegistrySection.tsx`)**: Required persisted DB runtime (`source === 'database' && version >= 1`) for `builtin_ref` creation/update and exact non-null `discoveredRuntimeVersion === runtime.version` (`requireBoundRuntimeVersion: true`) during verify Transaction A/B for all non-manual pending candidates; frontend `isPendingAutoProvenanceStale` & `openEditItem` treat missing/`null` `discoveredRuntimeVersion` identically to a stale version.
+
+## Local Verification Record — Round 5 (Disposable DB `monexus_test_ai_registry`)
 - `npm --prefix server run build` (`tsc` + `check:build`): exit 0
 - `npm run build` (`tsc -b && vite build`): exit 0
-- `npm test`: exit 0 (310/310 files, 2,700/2,700 frontend tests passed)
+- `npm test`: exit 0 (310/310 files, 2,701/2,701 frontend tests passed)
 - `npm run test:architecture`: exit 0 (23/23 passed)
 - `npm run check:architecture`: exit 0 (Compose env + architecture boundaries + OpenAPI references passed)
 - `npm run check:migrations`: exit 0 (2/2 tests + new migration index safety passed)
 - `npx --yes @fission-ai/openspec validate add-ai-model-channel-registry --strict --no-interactive`: exit 0
 - `git diff --check`: exit 0
 - Backend PostgreSQL tests (`REDIS_ENABLED=false API_RATE_LIMIT_MAX=3000`):
-  - `src/lib/ai/modelRegistry.test.ts` (6/6) + `src/__tests__/ai-model-channel-registry.test.ts` (9/9, R01–R30 + Astra R1/R2/R3 closures) + `src/__tests__/admin-ai-settings.test.ts` (15/15) + `src/__tests__/openapi-contract.test.ts` (4/4): exit 0 (34/34 passed)
+  - `src/__tests__/ai-model-channel-registry.test.ts` (9/9, R01–R30 + Astra R1–R4 full closures): exit 0
+  - `src/lib/ai/modelRegistry.test.ts` (6/6) + `src/__tests__/admin-ai-settings.test.ts` (15/15): exit 0 (30/30 combined run)
 
 ## Next Step
-- Ready for fixed Astra independent review (`Round 4`).
+- Ready for fixed Astra targeted re-check (`Round 5`).

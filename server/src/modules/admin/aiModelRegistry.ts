@@ -334,45 +334,118 @@ function mapProbeError(err: unknown): ModelProbeErrorCode {
   return 'unavailable'
 }
 
-async function findLatestAuthoritativeDiscoveryLogInTx(
+const DISCOVERY_AUTH_ACTION = '自动识别 AI 模型能力'
+const DISCOVERY_FAILURE_ACTION = '自动识别 AI 模型能力失败'
+const DISCOVERY_LOG_PAGE_SIZE = 200
+const DISCOVERY_LOG_MAX_PAGES = 25
+
+function discoveryLogMatchesCapabilities(
+  parsed: Record<string, unknown>,
+  params: {
+    contextWindowTokens: number
+    maxInputTokens: number | null
+    maxOutputTokens: number | null
+    declaredMinContextTokens?: number | null
+  },
+): boolean {
+  return (
+    parsed.status === 'matched'
+    && parsed.hasBelowMinimumDeclaration !== true
+    && parsed.declaredMinContextTokens === params.declaredMinContextTokens
+    && parsed.suggestedContextWindowTokens === params.contextWindowTokens
+    && (parsed.suggestedMaxInputTokens ?? null) === params.maxInputTokens
+    && (parsed.suggestedMaxOutputTokens ?? null) === params.maxOutputTokens
+  )
+}
+
+async function scanAuthoritativeDiscoveryLogsInTx(
   tx: Prisma.TransactionClient,
   params: {
     runtimeVersion: number
     protocol: AiProtocol
     baseUrlNormalized: string
     modelId: string
-  },
-): Promise<Record<string, unknown> | null> {
-  const recentLogs = await tx.adminLog.findMany({
-    where: {
-      action: '自动识别 AI 模型能力',
-      targetType: 'aiRuntimeConfig',
-      targetId: 1,
-    },
-    orderBy: { id: 'desc' },
-    take: 200,
-    select: { detail: true },
-  })
-
-  for (const log of recentLogs) {
-    if (!log.detail) continue
-    try {
-      const parsed = JSON.parse(log.detail) as Record<string, unknown>
-      if (
-        parsed.runtimeVersion === params.runtimeVersion
-        && parsed.protocol === params.protocol
-        && parsed.baseUrlNormalized === params.baseUrlNormalized
-        && parsed.modelId === params.modelId
-        && typeof parsed.status === 'string'
-        && AUTHORITATIVE_DISCOVERY_STATUSES.has(parsed.status)
-      ) {
-        return parsed
-      }
-    } catch {
-      // Ignore malformed audit entries
+    matchExactDiscovery?: {
+      discoveredAt: string
+      declaredMinContextTokens: number
+      contextWindowTokens: number
+      maxInputTokens: number | null
+      maxOutputTokens: number | null
     }
+  },
+): Promise<{
+  latest: Record<string, unknown> | null
+  matchedEarlierEquivalent: boolean
+  truncated: boolean
+}> {
+  let cursorId: number | undefined
+  let latest: Record<string, unknown> | null = null
+  let matchedEarlierEquivalent = false
+
+  for (let page = 0; page < DISCOVERY_LOG_MAX_PAGES; page += 1) {
+    const batch = await tx.adminLog.findMany({
+      where: {
+        action: DISCOVERY_AUTH_ACTION,
+        targetType: 'aiRuntimeConfig',
+        targetId: 1,
+        ...(cursorId !== undefined ? { id: { lt: cursorId } } : {}),
+      },
+      orderBy: { id: 'desc' },
+      take: DISCOVERY_LOG_PAGE_SIZE,
+      select: { id: true, detail: true },
+    })
+
+    for (const log of batch) {
+      if (!log.detail) continue
+      try {
+        const parsed = JSON.parse(log.detail) as Record<string, unknown>
+        if (
+          parsed.runtimeVersion === params.runtimeVersion
+          && parsed.protocol === params.protocol
+          && parsed.baseUrlNormalized === params.baseUrlNormalized
+          && parsed.modelId === params.modelId
+          && typeof parsed.status === 'string'
+          && AUTHORITATIVE_DISCOVERY_STATUSES.has(parsed.status)
+        ) {
+          if (latest === null) {
+            latest = parsed
+            if (!params.matchExactDiscovery) {
+              return { latest, matchedEarlierEquivalent: false, truncated: false }
+            }
+            if (!discoveryLogMatchesCapabilities(latest, params.matchExactDiscovery)) {
+              // Latest authoritative observation differs or reports lower/below-min limits -> reject immediately!
+              return { latest, matchedEarlierEquivalent: false, truncated: false }
+            }
+            if (latest.discoveredAt === params.matchExactDiscovery.discoveredAt) {
+              return { latest, matchedEarlierEquivalent: true, truncated: false }
+            }
+          } else if (
+            params.matchExactDiscovery
+            && parsed.discoveredAt === params.matchExactDiscovery.discoveredAt
+            && discoveryLogMatchesCapabilities(parsed, params.matchExactDiscovery)
+          ) {
+            matchedEarlierEquivalent = true
+            return { latest, matchedEarlierEquivalent, truncated: false }
+          }
+        }
+      } catch {
+        // Ignore malformed audit entries
+      }
+    }
+
+    if (batch.length < DISCOVERY_LOG_PAGE_SIZE) {
+      return { latest, matchedEarlierEquivalent, truncated: false }
+    }
+
+    const lastId = batch[batch.length - 1]?.id
+    if (typeof lastId !== 'number' || (cursorId !== undefined && lastId >= cursorId)) {
+      // Underlying store did not advance cursor across a full page -> treat as truncated (fail closed!).
+      return { latest, matchedEarlierEquivalent, truncated: true }
+    }
+    cursorId = lastId
   }
-  return null
+
+  return { latest, matchedEarlierEquivalent, truncated: true }
 }
 
 async function assertSourceProvenanceInTx(
@@ -390,6 +463,7 @@ async function assertSourceProvenanceInTx(
     declaredMinContextTokens?: number | null
     truncationRule?: 'conservative_tier_floor' | null
     discoveredRuntimeVersion?: number | null
+    requireBoundRuntimeVersion?: boolean
     onFailureStatus?: 'bad_request' | 'conflict'
   },
 ) {
@@ -411,35 +485,47 @@ async function assertSourceProvenanceInTx(
       )
     }
 
-    if (
-      params.discoveredRuntimeVersion != null
-      && runtime.source === 'database'
-      && params.discoveredRuntimeVersion !== runtime.version
-    ) {
+    // P2-R4-02: Non-manual automatic sources require a persisted DB runtime config (`version >= 1`),
+    // never unpersisted environment fallback (`version === 0`), and during verify MUST carry a
+    // non-null `discoveredRuntimeVersion === runtime.version`.
+    if (runtime.source !== 'database' || runtime.version < 1) {
       throw fail(
-        '当前待验证候选的官方内置规格依据属于旧运行时版本，凭据或配置变更后须重新识别或改为人工核实确认',
+        '请先在管理后台保存持久化 AI 运行时配置后再使用官方直连自动来源，或选择「管理员手动填写」并勾选人工确认',
       )
     }
 
-    // P1-R2-03 & P1-R3-02: Inspect the MOST RECENT AUTHORITATIVE `/discover` log for this
-    // `(runtime.version, protocol, baseUrlNormalized, modelId)`, skipping transient failures
-    // (`rate_limited`/`timeout`/`unavailable`/etc.) so failures NEVER erase earlier lower-limit observations!
     if (
-      runtime.source === 'database'
-      && runtime.version >= 1
-      && runtime.protocol === params.protocol
+      params.requireBoundRuntimeVersion
+        ? params.discoveredRuntimeVersion !== runtime.version
+        : params.discoveredRuntimeVersion != null && params.discoveredRuntimeVersion !== runtime.version
+    ) {
+      throw fail(
+        '当前待验证候选的官方内置规格依据缺少有效运行时版本或已过期，凭据或配置变更后须重新识别或改为人工核实确认',
+      )
+    }
+
+    // P1-R2-03, P1-R3-02, P1-R4-01: Scan ONLY authoritative discovery logs (`DISCOVERY_AUTH_ACTION`,
+    // isolated from failure logs and cursor-paginated without silent window truncation; fail closed
+    // if scan is truncated!).
+    if (
+      runtime.protocol === params.protocol
       && normalizeAiBaseUrl(runtime.baseUrl) === params.baseUrlNormalized
       && runtime.model === params.modelId
     ) {
-      const latestAuth = await findLatestAuthoritativeDiscoveryLogInTx(tx, {
+      const scan = await scanAuthoritativeDiscoveryLogsInTx(tx, {
         runtimeVersion: runtime.version,
         protocol: params.protocol,
         baseUrlNormalized: params.baseUrlNormalized,
         modelId: params.modelId,
       })
-      if (latestAuth && (latestAuth.hasBelowMinimumDeclaration === true || latestAuth.hasChannelLimitEvidence === true)) {
+      if (scan.latest && (scan.latest.hasBelowMinimumDeclaration === true || scan.latest.hasChannelLimitEvidence === true)) {
         throw fail(
           '当前官方渠道 /models 已返回独立能力限制声明，禁止用官方内置规格覆盖；请核实后选择「管理员手动填写」并勾选人工确认',
+        )
+      }
+      if (!scan.latest && scan.truncated) {
+        throw fail(
+          '渠道历史识别日志超出安全扫描范围，无法排除存在更低能力声明；请重新执行自动识别或选择「管理员手动填写」并勾选人工确认',
         )
       }
     }
@@ -447,8 +533,8 @@ async function assertSourceProvenanceInTx(
   }
 
   // `channel_models`: MUST match the LATEST AUTHORITATIVE server-side `/discover` audit record bound
-  // to the CURRENT database runtime version & exact `(protocol, baseUrlNormalized, modelId, discoveredAt)`
-  // with unmodified conservative suggestions (P2-01, P1-R2-02, P1-R3-01, P1-R3-02).
+  // to the CURRENT database runtime version & exact `(protocol, baseUrlNormalized, modelId)` with
+  // unmodified conservative suggestions (P2-01, P1-R2-02, P1-R3-01, P1-R3-02, P1-R4-01, P2-R4-01).
   if (
     runtime.source !== 'database'
     || runtime.version < 1
@@ -461,9 +547,13 @@ async function assertSourceProvenanceInTx(
     )
   }
 
-  if (params.discoveredRuntimeVersion != null && params.discoveredRuntimeVersion !== runtime.version) {
+  if (
+    params.requireBoundRuntimeVersion
+      ? params.discoveredRuntimeVersion !== runtime.version
+      : params.discoveredRuntimeVersion != null && params.discoveredRuntimeVersion !== runtime.version
+  ) {
     throw fail(
-      '当前待验证候选的自动识别依据属于旧 AI 运行时版本，凭据或配置变更后不得直接晋升，请重新执行自动识别或改为人工核实确认',
+      '当前待验证候选的自动识别依据缺少有效运行时版本或已过期，凭据或配置变更后不得直接晋升，请重新执行自动识别或改为人工核实确认',
     )
   }
 
@@ -477,24 +567,21 @@ async function assertSourceProvenanceInTx(
     )
   }
 
-  const latestAuth = await findLatestAuthoritativeDiscoveryLogInTx(tx, {
+  const scan = await scanAuthoritativeDiscoveryLogsInTx(tx, {
     runtimeVersion: runtime.version,
     protocol: params.protocol,
     baseUrlNormalized: params.baseUrlNormalized,
     modelId: params.modelId,
+    matchExactDiscovery: {
+      discoveredAt: params.discoveredAt,
+      declaredMinContextTokens: params.declaredMinContextTokens,
+      contextWindowTokens: params.contextWindowTokens,
+      maxInputTokens: params.maxInputTokens,
+      maxOutputTokens: params.maxOutputTokens,
+    },
   })
 
-  const matched =
-    latestAuth !== null
-    && latestAuth.status === 'matched'
-    && latestAuth.hasBelowMinimumDeclaration !== true
-    && latestAuth.discoveredAt === params.discoveredAt
-    && latestAuth.declaredMinContextTokens === params.declaredMinContextTokens
-    && latestAuth.suggestedContextWindowTokens === params.contextWindowTokens
-    && (latestAuth.suggestedMaxInputTokens ?? null) === params.maxInputTokens
-    && (latestAuth.suggestedMaxOutputTokens ?? null) === params.maxOutputTokens
-
-  if (!matched) {
+  if (!scan.latest || !scan.matchedEarlierEquivalent) {
     throw fail(
       '提交或待验证的能力参数与当前运行时版本最新的服务端自动识别记录不一致（或运行时版本已变更/渠道声明已更新）；请重新识别或选择「管理员手动填写」并勾选人工确认',
     )
@@ -606,10 +693,17 @@ export async function discoverCurrentAiModelMetadata(
     inflightDiscoveryKeys.delete(singleflightKey)
   }
 
+  // P1-R4-01: Keep authoritative discovery observations in a separate audit action stream from
+  // non-authoritative failures (`rate_limited`/`timeout`/`unavailable`/etc.) so unlimited failure
+  // retries can NEVER evict prior lower-limit observations!
+  const discoveryAction = AUTHORITATIVE_DISCOVERY_STATUSES.has(report.status)
+    ? DISCOVERY_AUTH_ACTION
+    : DISCOVERY_FAILURE_ACTION
+
   await prisma.adminLog.create({
     data: {
       adminUserId,
-      action: '自动识别 AI 模型能力',
+      action: discoveryAction,
       targetType: 'aiRuntimeConfig',
       targetId: 1,
       detail: JSON.stringify({
@@ -959,6 +1053,7 @@ export async function verifyAiModelRegistryEntry(
         declaredMinContextTokens: parsedPendingEv.data.declaredMinContextTokens,
         truncationRule: parsedPendingEv.data.truncationRule,
         discoveredRuntimeVersion: parsedPendingEv.data.discoveredRuntimeVersion ?? null,
+        requireBoundRuntimeVersion: true,
         onFailureStatus: 'conflict',
       })
     }
@@ -1122,6 +1217,7 @@ export async function verifyAiModelRegistryEntry(
             declaredMinContextTokens: parsedEvB.data.declaredMinContextTokens,
             truncationRule: parsedEvB.data.truncationRule,
             discoveredRuntimeVersion: parsedEvB.data.discoveredRuntimeVersion ?? null,
+            requireBoundRuntimeVersion: true,
             onFailureStatus: 'conflict',
           })
         } catch {

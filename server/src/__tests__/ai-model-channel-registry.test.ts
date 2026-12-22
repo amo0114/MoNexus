@@ -1992,5 +1992,178 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
         evidenceNote: '限流与断流后仍不得回退用内置高值覆盖',
       })
       .expect(400)
+
+    // --- P1-R4-01: Even 205 consecutive 429 failure logs MUST NEVER push out earlier lower-limit protection! ---
+    await prisma.adminLog.createMany({
+      data: Array.from({ length: 205 }, (_, idx) => ({
+        adminUserId: admin.id,
+        action: '自动识别 AI 模型能力失败',
+        targetType: 'aiRuntimeConfig',
+        targetId: 1,
+        detail: JSON.stringify({
+          runtimeVersion: r3OfficialRt.body.version,
+          protocol: 'openai_responses',
+          baseUrlNormalized: 'https://api.openai.com/v1',
+          modelId: 'gpt-4o-mini',
+          discoveredAt: new Date(Date.now() + idx).toISOString(),
+          status: 'rate_limited',
+          hasBelowMinimumDeclaration: false,
+          hasChannelLimitEvidence: false,
+        }),
+      })),
+    })
+    // Even after 205 failure entries, `builtin_ref` MUST STILL be rejected 400!
+    await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        expectedRuntimeVersion: r3OfficialRt.body.version,
+        protocol: 'openai_responses',
+        baseUrl: 'https://api.openai.com/v1',
+        modelId: 'gpt-4o-mini',
+        contextWindowTokens: 128_000,
+        maxInputTokens: null,
+        maxOutputTokens: 16_384,
+        sourceKind: 'builtin_ref',
+        evidenceNote: '连续 205 次 429 后仍须保持低值保护',
+      })
+      .expect(400)
+
+    // --- P2-R4-01: Equivalent re-discovery on the same runtime version MUST NOT invalidate existing `channel_models` pending candidate, while lower limits STILL block it ---
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'deepseek-r4-equiv',
+      apiKey: ROTATED_AI_KEY,
+      customerServiceAiEnabled: false,
+    })
+    const r4EquivRt = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    setModelDiscoveryFetcherForTests(async () =>
+      new Response(
+        JSON.stringify({ data: [{ id: 'deepseek-r4-equiv', context_length: 65_536, max_output_tokens: 4_096 }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const r4Disc1 = await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: r4EquivRt.body.version })
+      .expect(200)
+    const r4EquivPending = await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        expectedRuntimeVersion: r4EquivRt.body.version,
+        protocol: 'openai_chat',
+        baseUrl: 'https://api.oai-o.com/v1',
+        modelId: 'deepseek-r4-equiv',
+        contextWindowTokens: 65_536,
+        maxInputTokens: null,
+        maxOutputTokens: 4_096,
+        sourceKind: 'channel_models',
+        evidenceNote: '首次自动识别候选',
+        discoveredAt: r4Disc1.body.report.discoveredAt,
+        declaredMinContextTokens: 65_536,
+        truncationRule: 'conservative_tier_floor',
+      })
+      .expect(201)
+    // Second identical discovery (new discoveredAt, exact same semantic capabilities)
+    await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: r4EquivRt.body.version })
+      .expect(200)
+    // Editing note on pending candidate with original discoveredAt MUST still succeed 200!
+    const r4EquivUpdated = await api
+      .put(`/api/admin/ai/model-registry/${r4EquivPending.body.item.id}`)
+      .set(authHeader(adminToken))
+      .send({
+        expectedVersion: r4EquivPending.body.item.version,
+        expectedRuntimeVersion: r4EquivRt.body.version,
+        contextWindowTokens: 65_536,
+        maxInputTokens: null,
+        maxOutputTokens: 4_096,
+        sourceKind: 'channel_models',
+        evidenceNote: '等价重查后更新来源备注',
+        discoveredAt: r4Disc1.body.report.discoveredAt,
+        declaredMinContextTokens: 65_536,
+        truncationRule: 'conservative_tier_floor',
+      })
+      .expect(200)
+    // And verifying that pending candidate MUST still succeed 200!
+    setLlmProviderForTests({
+      name: 'r4-equiv-verify',
+      async generateStructured(req) {
+        return { output: { ok: true }, usage: { inputTokens: 8, outputTokens: 4 }, model: req.model }
+      },
+    })
+    const r4EquivVerified = await api
+      .post(`/api/admin/ai/model-registry/${r4EquivPending.body.item.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: r4EquivUpdated.body.item.version, expectedRuntimeVersion: r4EquivRt.body.version })
+      .expect(200)
+    expect(r4EquivVerified.body.promoted).toBe(true)
+
+    // --- P2-R4-02: `builtin_ref` rejected under env fallback (version=0), AND missing `discoveredRuntimeVersion` on pending row rejected 409 on verify ---
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o',
+      apiKey: ROTATED_AI_KEY,
+      customerServiceAiEnabled: false,
+    })
+    const r4NullVerRt = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    const r4NullVerCreated = await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        expectedRuntimeVersion: r4NullVerRt.body.version,
+        protocol: 'openai_responses',
+        baseUrl: 'https://api.openai.com/v1',
+        modelId: 'gpt-4o',
+        contextWindowTokens: 128_000,
+        maxInputTokens: null,
+        maxOutputTokens: 16_384,
+        sourceKind: 'builtin_ref',
+        evidenceNote: '测试缺失版本依据拦截',
+      })
+      .expect(201)
+    // Simulate a legacy row missing `discoveredRuntimeVersion` in `pendingEvidence` -> verify MUST reject 409!
+    await prisma.aiModelChannelRegistry.update({
+      where: { id: r4NullVerCreated.body.item.id },
+      data: {
+        pendingEvidence: {
+          sourceKind: 'builtin_ref',
+          evidenceNote: '测试缺失版本依据拦截',
+          discoveredAt: null,
+          declaredMinContextTokens: null,
+          truncationRule: null,
+          discoveredRuntimeVersion: null,
+        },
+      },
+    })
+    await api
+      .post(`/api/admin/ai/model-registry/${r4NullVerCreated.body.item.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: r4NullVerCreated.body.item.version, expectedRuntimeVersion: r4NullVerRt.body.version })
+      .expect(409)
+
+    // Under env fallback (`version === 0`), creating `builtin_ref` MUST be rejected 400!
+    await prisma.aiRuntimeConfig.deleteMany({})
+    config.ai.openaiApiKey = TEST_AI_KEY
+    await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        protocol: 'openai_responses',
+        baseUrl: 'https://api.openai.com/v1',
+        modelId: 'gpt-4o-mini-2024-07-18',
+        contextWindowTokens: 128_000,
+        maxInputTokens: null,
+        maxOutputTokens: 16_384,
+        sourceKind: 'builtin_ref',
+        evidenceNote: '环境变量回退期禁止自动来源登记',
+      })
+      .expect(400)
   })
 })
