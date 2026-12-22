@@ -383,6 +383,10 @@ export default function PreSalesChatPanel({
   const activeConvNoRef = useRef<string | null>(conversationNo)
   const detailRef = useRef<PreSalesBuyerDetail | null>(null)
   const detailCommitSeqRef = useRef(0)
+  // P1-R7-01 + P1-R7-02: separate push realtime invalidation generation (`cs.buyer` / `all.visible`)
+  // from periodic degraded polling, and suppress periodic polling synchronously while reconciling.
+  const invalidationGenRef = useRef(0)
+  const reconcilingRef = useRef(false)
   // P1-R6-03 + P1-R6-04: unified strictly monotonic fetch-start sequence shared across
   // loadDetail, reconcilePendingSend, and write mutations so late earlier-started responses
   // still monotonically merge messages & terminal `closed` without ever overwriting newer
@@ -431,6 +435,7 @@ export default function PreSalesChatPanel({
       loadReqRef.current += 1
       inFlightLoadRef.current = null
       pendingBgSyncRef.current = false
+      reconcilingRef.current = false
     }
   }, [])
 
@@ -442,6 +447,7 @@ export default function PreSalesChatPanel({
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
     pendingBgSyncRef.current = false
+    reconcilingRef.current = false
     detailCommitSeqRef.current += 1
     sendIntent.current.reset()
     switchIntent.current.reset()
@@ -511,6 +517,7 @@ export default function PreSalesChatPanel({
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
     pendingBgSyncRef.current = false
+    reconcilingRef.current = false
     detailCommitSeqRef.current += 1
     sendIntent.current.reset()
     switchIntent.current.reset()
@@ -721,11 +728,22 @@ export default function PreSalesChatPanel({
     void loadDetail({ background: true, incremental: true })
   }, [loadDetail])
 
-  useNotificationInvalidation('cs.buyer', triggerIncrementalSync)
-  useNotificationInvalidation('all.visible', triggerIncrementalSync)
+  const triggerRealtimeInvalidation = useCallback(() => {
+    if (!activeConvNoRef.current) return
+    invalidationGenRef.current += 1
+    void loadDetail({ background: true, incremental: true })
+  }, [loadDetail])
+
+  const triggerDegradedPoll = useCallback(() => {
+    if (!activeConvNoRef.current || reconcilingRef.current) return
+    void loadDetail({ background: true, incremental: true })
+  }, [loadDetail])
+
+  useNotificationInvalidation('cs.buyer', triggerRealtimeInvalidation)
+  useNotificationInvalidation('all.visible', triggerRealtimeInvalidation)
   useCsDegradedPolling({
-    enabled: Boolean(conversationNo && !activeError?.fatal),
-    onPoll: triggerIncrementalSync,
+    enabled: Boolean(conversationNo && !activeError?.fatal && !sending),
+    onPoll: triggerDegradedPoll,
   })
 
   // P2-01 + P2-R2-01: advance /read ONLY after message list DOM is mounted, near inner bottom,
@@ -892,25 +910,30 @@ export default function PreSalesChatPanel({
       | { outcome: 'committed' }
       | { outcome: 'closed' }
       | { outcome: 'unavailable' }
+      | { outcome: 'existing_mismatch' }
       | { outcome: 'stale' }
-      | { outcome: 'ai_status'; aiDisclosureActive: boolean; commitSeq: number }
+      | { outcome: 'ai_status'; aiDisclosureActive: boolean; commitSeq: number; invalidationGen: number; fetchSeq: number }
       | { outcome: 'failed' }
     > => {
       try {
         if (pendingSend.op === 'message' && pendingSend.conversationNo) {
           const reconcileFetchSeq = ++fetchSeqRef.current
+          const invalidationGenBefore = invalidationGenRef.current
           const latest = await getBuyerPreSales(pendingSend.conversationNo)
           if (!owns()) return { outcome: 'failed' }
 
-          // P1-R5-02 + P1-R6-03/04: ALWAYS monotonically commit messages and terminal `closed`
+          // P1-R5-02 + P1-R6-03/04 + P1-R7-02: ALWAYS monotonically commit messages and terminal `closed`
           // via unified `fetchStartSeq` (preserving newer headers if a later-started sync already
-          // committed), then evaluate every gate against the merged authoritative snapshot.
+          // committed), then evaluate every gate against the merged authoritative snapshot and
+          // realtime invalidation generation.
           const hadNewerLocalState = commitDetailSnapshot(pendingSend.conversationNo, reqSessionKey, latest, {
             fetchStartSeq: reconcileFetchSeq,
           })
           const authoritative = detailRef.current ?? latest
           const commitSeqAfterReconcile = detailCommitSeqRef.current
-          const newerFetchAlreadyStarted = fetchSeqRef.current > reconcileFetchSeq
+          const newerFetchOrInvalidation =
+            fetchSeqRef.current > reconcileFetchSeq
+            || invalidationGenRef.current !== invalidationGenBefore
 
           if (authoritative.messages.some((m) => matchesPendingBuyerMessage(m, pendingSend))) {
             pendingUnknownSendRef.current = null
@@ -932,12 +955,24 @@ export default function PreSalesChatPanel({
             authoritative.aiDisclosureVersion ?? null,
           )
           if (authoritativeDisclosure) {
-            return { outcome: 'ai_status', aiDisclosureActive: true, commitSeq: commitSeqAfterReconcile }
+            return {
+              outcome: 'ai_status',
+              aiDisclosureActive: true,
+              commitSeq: commitSeqAfterReconcile,
+              invalidationGen: invalidationGenBefore,
+              fetchSeq: reconcileFetchSeq,
+            }
           }
-          if (hadNewerLocalState || newerFetchAlreadyStarted) {
+          if (hadNewerLocalState || newerFetchOrInvalidation) {
             return { outcome: 'stale' }
           }
-          return { outcome: 'ai_status', aiDisclosureActive: false, commitSeq: commitSeqAfterReconcile }
+          return {
+            outcome: 'ai_status',
+            aiDisclosureActive: false,
+            commitSeq: commitSeqAfterReconcile,
+            invalidationGen: invalidationGenBefore,
+            fetchSeq: reconcileFetchSeq,
+          }
         }
 
         const disclosurePropBeforeEntry = candidateDisclosureRef.current
@@ -946,7 +981,10 @@ export default function PreSalesChatPanel({
           ...(merchantId != null ? { merchantId } : {}),
         })
         if (!owns()) return { outcome: 'failed' }
-        if (entryRes.available && entryRes.existingConversationNo) {
+        if (!entryRes.available) {
+          return { outcome: 'unavailable' }
+        }
+        if (entryRes.existingConversationNo) {
           const existing = await getBuyerPreSales(entryRes.existingConversationNo)
           if (!owns()) return { outcome: 'failed' }
           if (matchesPendingCreatedConversation(existing, pendingSend)) {
@@ -960,8 +998,11 @@ export default function PreSalesChatPanel({
             void refreshSupportUnread()
             return { outcome: 'committed' }
           }
+          // P1-R7-03: an open same-shop conversation already exists and does NOT match this
+          // pending create intent; keep draft & K1 and never issue another create POST.
+          return { outcome: 'existing_mismatch' }
         }
-        if (!entryRes.available || (!entryRes.existingConversationNo && !entryRes.canStart)) {
+        if (!entryRes.canStart) {
           return { outcome: 'unavailable' }
         }
         const latestDisclosure = resolveSubmittedAiDisclosureVersion(
@@ -976,6 +1017,8 @@ export default function PreSalesChatPanel({
           outcome: 'ai_status',
           aiDisclosureActive: Boolean(latestDisclosure || propReEnabledDuringAwait),
           commitSeq: detailCommitSeqRef.current,
+          invalidationGen: invalidationGenRef.current,
+          fetchSeq: fetchSeqRef.current,
         }
       } catch {
         return { outcome: 'failed' }
@@ -997,8 +1040,14 @@ export default function PreSalesChatPanel({
       } else {
         // Original unknown-outcome send carried aiDisclosureVersion, but disclosure is now either
         // offscreen OR unmounted because AI was disabled / entered grace. Reconcile strictly first.
+        reconcilingRef.current = true
         setSending(true)
-        const rec = await reconcilePendingSend(matchingPending)
+        let rec: Awaited<ReturnType<typeof reconcilePendingSend>>
+        try {
+          rec = await reconcilePendingSend(matchingPending)
+        } finally {
+          reconcilingRef.current = false
+        }
         if (!owns()) return
         if (rec.outcome === 'committed' || rec.outcome === 'closed') {
           setSending(false)
@@ -1016,9 +1065,15 @@ export default function PreSalesChatPanel({
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
           return
         }
+        if (rec.outcome === 'existing_mismatch') {
+          // P1-R7-03: keep draft & K1 without POSTing when a different open conversation already exists.
+          setSending(false)
+          showToast('当前店铺已有进行中的售前会话，请先处理该会话或刷新页面确认', 'info')
+          return
+        }
         if (rec.outcome === 'stale') {
-          // P1-R5-02 + P1-R6-04: reconciliation snapshot was superseded by a newer concurrent update;
-          // keep draft & K1 intact and ask the user to retry cleanly rather than POSTing on stale data.
+          // P1-R5-02 + P1-R6-04 + P1-R7-02: reconciliation snapshot was superseded by a newer
+          // realtime invalidation/update; keep draft & K1 intact rather than POSTing on stale data.
           setSending(false)
           showToast('会话状态已更新，请再次点击发送以确认', 'info')
           return
@@ -1032,9 +1087,9 @@ export default function PreSalesChatPanel({
           return
         }
 
-        // P1-R6-04: synchronously re-verify authoritative snapshot & commit sequence right
-        // before issuing the human-only POST so a concurrent sync settling in the same
-        // microtask turn can never slip past reconciliation.
+        // P1-R6-04 + P1-R7-02: synchronously re-verify authoritative snapshot, commit sequence,
+        // realtime invalidation generation, and fetch sequence right before issuing the human-only
+        // POST so no concurrent invalidation or same-tick sync can slip past reconciliation.
         if (targetNo) {
           const liveDetail = detailRef.current
           if (liveDetail && liveDetail.conversationNo === targetNo) {
@@ -1052,7 +1107,11 @@ export default function PreSalesChatPanel({
               return
             }
           }
-          if (detailCommitSeqRef.current !== rec.commitSeq) {
+          if (
+            detailCommitSeqRef.current !== rec.commitSeq
+            || invalidationGenRef.current !== rec.invalidationGen
+            || fetchSeqRef.current !== rec.fetchSeq
+          ) {
             setSending(false)
             showToast('会话状态已更新，请再次点击发送以确认', 'info')
             return
