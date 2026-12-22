@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { usePreSalesEntry } from './usePreSalesEntry'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
 import { useAuthStore } from '../stores/authStore'
 import { parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/returnTo'
 
@@ -42,7 +43,7 @@ function PreSalesStateCatcher() {
 
 describe('usePreSalesEntry P1-04 login returnTo & P0-01 session tagging', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     useAuthStore.setState({
       user: null,
       accessToken: null,
@@ -136,9 +137,10 @@ describe('usePreSalesEntry P1-04 login returnTo & P0-01 session tagging', () => 
       </MemoryRouter>,
     )
 
+    const expectedSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     fireEvent.click(await screen.findByRole('button', { name: '打开客服' }))
     const out = await screen.findByTestId('presales-state')
-    expect(out.textContent).toContain('"entrySessionKey":"1:sess-1:1"')
+    expect(out.textContent).toContain(`"entrySessionKey":"${expectedSessionKey}"`)
     expect(out.textContent).toContain('"merchantId":10')
     expect(out.textContent).toContain('"returnTo":"/product/202"')
     expect(out.textContent).not.toContain('xboardAccountLinkId')

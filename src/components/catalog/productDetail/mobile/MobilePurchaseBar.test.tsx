@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import MobilePurchaseBar from './MobilePurchaseBar'
 import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSalesEntry'
@@ -132,7 +132,9 @@ describe('MobilePurchaseBar Slot-1 customer service entry & swap guard', () => {
         <MobilePurchaseBar {...baseProps} onOpenSupport={onOpenSupport} preSalesEntry={available} supportModalOpen={false} />,
       )
       fireEvent.pointerUp(window)
-      vi.runAllTimers()
+      act(() => {
+        vi.runAllTimers()
+      })
       expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
     } finally {
       vi.useRealTimers()

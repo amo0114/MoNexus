@@ -2,6 +2,8 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PreSalesPage from './PreSalesPage'
+import { getAuthSessionScopeKey } from '../auth/sessionContext'
+import { MOBILE_MEDIA_QUERY } from '../hooks/mobileViewport'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import type { PreSalesBuyerDetail } from '../types/support'
@@ -22,6 +24,11 @@ const catalogApi = vi.hoisted(() => ({
   getPublicProductDetail: vi.fn(),
 }))
 vi.mock('../api/catalog', () => catalogApi)
+
+const supportApi = vi.hoisted(() => ({
+  getSupportUnreadSummary: vi.fn(),
+}))
+vi.mock('../api/support', () => supportApi)
 
 const detailFixture: PreSalesBuyerDetail = {
   conversationNo: 'MNPS20261222-OPTB0001',
@@ -62,9 +69,7 @@ const detailFixture: PreSalesBuyerDetail = {
   ],
 }
 
-const SESSION_A = '1:sess-1:1'
-
-function setSession(id: number, email: string) {
+function setSession(id: number, email: string): string {
   useAuthStore.setState({
     user: { id, email, nickname: `买家${id}`, role: 'user', points: 100 } as never,
     accessToken: `tok-${id}`,
@@ -72,6 +77,7 @@ function setSession(id: number, email: string) {
     sessionId: `sess-${id}`,
     authEpoch: id,
   })
+  return getAuthSessionScopeKey(useAuthStore.getState())!
 }
 
 let viewportState = { desktop: true, mobile: false }
@@ -82,9 +88,11 @@ function installViewportMock(desktop: boolean, mobile: boolean) {
   viewportListeners.clear()
   vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => {
     const getMatches = () =>
-      query.includes('1024px') ? viewportState.desktop :
-      query.includes('767px') ? viewportState.mobile :
-      false
+      query === MOBILE_MEDIA_QUERY
+        ? viewportState.mobile
+        : query.includes('1024px')
+          ? viewportState.desktop
+          : false
     const mql = {
       get matches() { return getMatches() },
       media: query,
@@ -114,15 +122,23 @@ function LoginProbe() {
 }
 
 describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () => {
+  let sessionA = ''
+
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     useAppStore.setState({ notificationStreamState: 'healthy', supportUnreadSummary: null })
-    setSession(1, 'buyer-a@test.local')
+    sessionA = setSession(1, 'buyer-a@test.local')
     preSalesApi.getBuyerPreSales.mockResolvedValue(detailFixture)
     preSalesApi.markBuyerPreSalesRead.mockResolvedValue({
       conversationNo: detailFixture.conversationNo,
       lastReadMessageId: 1,
       lastReadAt: '2026-12-22T10:00:06Z',
+    })
+    supportApi.getSupportUnreadSummary.mockResolvedValue({
+      preSalesUnread: 0,
+      afterSalesUnread: 0,
+      platformTicketUnread: 0,
+      totalUnread: 0,
     })
     catalogApi.getPublicProductDetail.mockResolvedValue({
       id: 202,
@@ -152,7 +168,7 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
             pathname: `/pre-sales/${detailFixture.conversationNo}`,
             search: '?productId=202',
             state: {
-              entrySessionKey: SESSION_A,
+              entrySessionKey: sessionA,
               returnTo: '/product/202',
               returnLabel: '返回商品详情',
             },
@@ -189,7 +205,7 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
           {
             pathname: `/pre-sales/${detailFixture.conversationNo}`,
             state: {
-              entrySessionKey: SESSION_A,
+              entrySessionKey: sessionA,
               returnTo: '//evil.example/phish',
               returnLabel: '返回',
             },
@@ -251,7 +267,7 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
             pathname: '/pre-sales/new',
             search: '?merchantId=10&productId=202',
             state: {
-              entrySessionKey: SESSION_A,
+              entrySessionKey: sessionA,
               merchantName: '墨缘精选商家',
               candidateProduct: { id: 202, name: 'A专属隐藏商品', imageUrl: null, price: 777, merchantId: 10 },
               returnTo: '/product/202?xboardAccountLinkId=11111111-2222-4333-8444-555555555555',
@@ -284,7 +300,7 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
     expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/support?tab=pre-sales')
   })
 
-  it('P1-02: async product detail resolution never re-probes entry, preserves draft, and sends sourceType="product" with URL productId', async () => {
+  it('P1-02 (part 1): async product detail resolution never re-probes entry and preserves unsent draft', async () => {
     installViewportMock(true, false)
     let resolveProduct!: (val: unknown) => void
     catalogApi.getPublicProductDetail.mockImplementation(
@@ -301,10 +317,6 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
       requiresEmailVerification: false,
       canStart: true,
       existingConversationNo: null,
-    })
-    preSalesApi.createPreSalesConversation.mockResolvedValue({
-      ...detailFixture,
-      conversationNo: 'MNPS-CREATED-202',
     })
 
     render(
@@ -332,17 +344,49 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
       })
     })
 
-    // Entry was NOT re-probed and draft was NOT wiped.
     expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(1)
     expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('unsent draft')
+  })
 
-    // Also verify sending when product brief is still absent still sends sourceType: 'product' with URL productId.
+  it('P1-02 (part 2): sending BEFORE product detail resolves still creates conversation with sourceType="product" and URL productId', async () => {
+    installViewportMock(true, false)
+    // Product detail stays permanently pending throughout the send.
+    catalogApi.getPublicProductDetail.mockImplementation(() => new Promise(() => {}))
+    preSalesApi.getPreSalesEntry.mockResolvedValue({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: '每日 09:00-23:00',
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: null,
+    })
+    preSalesApi.createPreSalesConversation.mockResolvedValue({
+      ...detailFixture,
+      conversationNo: 'MNPS-CREATED-202',
+    })
+
+    render(
+      <MemoryRouter initialEntries={['/pre-sales/new?merchantId=10&productId=202']}>
+        <Routes>
+          <Route path="/pre-sales/new" element={<PreSalesPage />} />
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const input = await screen.findByTestId('presales-composer-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '首条商品咨询' } })
     fireEvent.click(screen.getByTestId('presales-composer-send'))
+
     await waitFor(() => expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledWith(
       expect.objectContaining({
         sourceType: 'product',
         productId: 202,
-        body: 'unsent draft',
+        body: '首条商品咨询',
       }),
       expect.any(String),
     ))
@@ -372,7 +416,7 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
             pathname: '/pre-sales/new',
             search: '?merchantId=10&productId=202',
             state: {
-              entrySessionKey: SESSION_A,
+              entrySessionKey: sessionA,
               merchantName: '墨缘精选商家',
               canStart: true,
             },
@@ -482,5 +526,32 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
 
     expect(await screen.findByTestId('presales-chat-error')).toBeInTheDocument()
     expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/support?tab=pre-sales')
+  })
+
+  it('P2-R2-01: mobile immersive loading skeleton for existing conversation preserves in-app back navigation', async () => {
+    installViewportMock(false, true)
+    preSalesApi.getBuyerPreSales.mockImplementation(() => new Promise(() => {}))
+
+    render(
+      <MemoryRouter
+        initialEntries={[
+          {
+            pathname: `/pre-sales/${detailFixture.conversationNo}`,
+            state: {
+              entrySessionKey: sessionA,
+              returnTo: '/product/100',
+              returnLabel: '返回商品详情',
+            },
+          },
+        ]}
+      >
+        <Routes>
+          <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByTestId('presales-chat-skeleton')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-back-link')).toHaveAttribute('href', '/product/100')
   })
 })

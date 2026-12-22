@@ -23,6 +23,7 @@ import {
   closeBuyerPreSales,
   createPreSalesConversation,
   getBuyerPreSales,
+  getPreSalesEntry,
   handoffBuyerPreSales,
   markBuyerPreSalesRead,
   sendBuyerPreSalesMessage,
@@ -76,9 +77,54 @@ function closeReasonCopy(closeReason: string | null | undefined): string {
 }
 
 /**
+ * Shared 2D visible-viewport intersection check (`P1-01` & `P1-R2-03`).
+ * Intersects `targetRect` against `visualViewport` (both X and Y, including
+ * pinch-zoom `offsetLeft`/`offsetTop` and `width`/`height`) and every
+ * scrolling/clipping ancestor container along both axes.
+ */
+function hasPositive2DViewportIntersection(
+  anchorEl: HTMLElement,
+  targetRect: DOMRect,
+): boolean {
+  if (targetRect.width <= 0 || targetRect.height <= 0 || typeof window === 'undefined') {
+    return false
+  }
+  const vv = window.visualViewport
+  const hasValidVvX = Boolean(vv && typeof vv.width === 'number' && vv.width > 0)
+  const hasValidVvY = Boolean(vv && typeof vv.height === 'number' && vv.height > 0)
+  let visibleLeft = hasValidVvX && typeof vv!.offsetLeft === 'number' ? vv!.offsetLeft : 0
+  let visibleTop = hasValidVvY && typeof vv!.offsetTop === 'number' ? vv!.offsetTop : 0
+  let visibleRight = visibleLeft + (hasValidVvX ? vv!.width : window.innerWidth)
+  let visibleBottom = visibleTop + (hasValidVvY ? vv!.height : window.innerHeight)
+
+  let parent = anchorEl.parentElement
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    const pStyle = window.getComputedStyle(parent)
+    const clipsX = pStyle.overflowX === 'auto' || pStyle.overflowX === 'scroll' || pStyle.overflowX === 'hidden' || pStyle.overflowX === 'clip'
+    const clipsY = pStyle.overflowY === 'auto' || pStyle.overflowY === 'scroll' || pStyle.overflowY === 'hidden' || pStyle.overflowY === 'clip'
+    if (clipsX || clipsY) {
+      const pRect = parent.getBoundingClientRect()
+      if (clipsX && pRect.width > 0) {
+        visibleLeft = Math.max(visibleLeft, pRect.left)
+        visibleRight = Math.min(visibleRight, pRect.right)
+      }
+      if (clipsY && pRect.height > 0) {
+        visibleTop = Math.max(visibleTop, pRect.top)
+        visibleBottom = Math.min(visibleBottom, pRect.bottom)
+      }
+    }
+    parent = parent.parentElement
+  }
+
+  const intersectW = Math.min(targetRect.right, visibleRight) - Math.max(targetRect.left, visibleLeft)
+  const intersectH = Math.min(targetRect.bottom, visibleBottom) - Math.max(targetRect.top, visibleTop)
+  return intersectW > 0 && intersectH > 0
+}
+
+/**
  * Verify that the rendered AI disclosure banner DOM node is genuinely mounted,
  * not CSS-hidden, and visibly intersects `visualViewport` as well as every
- * clipping/scrollable ancestor before submitting `aiDisclosureVersion` (`R3` / P1-01).
+ * clipping/scrollable ancestor in 2D before submitting `aiDisclosureVersion` (`R3` / P1-01).
  */
 function isDisclosureBannerActuallyVisible(el: HTMLDivElement | null): boolean {
   if (!el || !el.isConnected) return false
@@ -101,37 +147,7 @@ function isDisclosureBannerActuallyVisible(el: HTMLDivElement | null): boolean {
   const hasRealLayout =
     rootRect.width > 0 || rootRect.height > 0 || rect.width > 0 || rect.height > 0
   if (!hasRealLayout) return true
-  if (rect.width <= 0 || rect.height <= 0) return false
-
-  const vv = window.visualViewport
-  const hasValidVv = Boolean(vv && vv.width > 0 && vv.height > 0)
-  let visibleLeft = hasValidVv ? vv!.offsetLeft : 0
-  let visibleTop = hasValidVv ? vv!.offsetTop : 0
-  let visibleRight = visibleLeft + (hasValidVv ? vv!.width : window.innerWidth)
-  let visibleBottom = visibleTop + (hasValidVv ? vv!.height : window.innerHeight)
-
-  let parent = el.parentElement
-  while (parent && parent !== document.body && parent !== document.documentElement) {
-    const pStyle = window.getComputedStyle(parent)
-    const clipsX = pStyle.overflowX === 'auto' || pStyle.overflowX === 'scroll' || pStyle.overflowX === 'hidden' || pStyle.overflowX === 'clip'
-    const clipsY = pStyle.overflowY === 'auto' || pStyle.overflowY === 'scroll' || pStyle.overflowY === 'hidden' || pStyle.overflowY === 'clip'
-    if (clipsX || clipsY) {
-      const pRect = parent.getBoundingClientRect()
-      if (clipsX && pRect.width > 0) {
-        visibleLeft = Math.max(visibleLeft, pRect.left)
-        visibleRight = Math.min(visibleRight, pRect.right)
-      }
-      if (clipsY && pRect.height > 0) {
-        visibleTop = Math.max(visibleTop, pRect.top)
-        visibleBottom = Math.min(visibleBottom, pRect.bottom)
-      }
-    }
-    parent = parent.parentElement
-  }
-
-  const intersectW = Math.min(rect.right, visibleRight) - Math.max(rect.left, visibleLeft)
-  const intersectH = Math.min(rect.bottom, visibleBottom) - Math.max(rect.top, visibleTop)
-  return intersectW > 0 && intersectH > 0
+  return hasPositive2DViewportIntersection(el, rect)
 }
 
 /**
@@ -297,6 +313,16 @@ export default function PreSalesChatPanel({
   const checkReadVisibilityRef = useRef<() => void>(() => {})
   const sendIntent = useRef(new IntentKey())
   const switchIntent = useRef(new IntentKey())
+  // P1-R2-02: retain pending unknown-outcome send metadata so disclosure visibility changes
+  // across retries NEVER silently rotate to a fresh Idempotency-Key and duplicate messages.
+  const pendingUnknownSendRef = useRef<{
+    op: 'create' | 'message'
+    conversationNo: string | null
+    body: string
+    aiDisclosureVersion: string | undefined
+    idempotencyKey: string
+    priorMaxMessageId: number
+  } | null>(null)
   const loadReqRef = useRef(0)
   const visitGenRef = useRef(0)
   const lastReadSentRef = useRef(0)
@@ -338,6 +364,7 @@ export default function PreSalesChatPanel({
     lastReadSentRef.current = 0
     sendIntent.current.reset()
     switchIntent.current.reset()
+    pendingUnknownSendRef.current = null
     lastAppliedPromptRef.current = null
     setDraft('')
     setSending(false)
@@ -399,6 +426,7 @@ export default function PreSalesChatPanel({
     loadReqRef.current += 1
     sendIntent.current.reset()
     switchIntent.current.reset()
+    pendingUnknownSendRef.current = null
     setSending(false)
     setSwitchingProduct(false)
     setHandoffBusy(false)
@@ -426,32 +454,12 @@ export default function PreSalesChatPanel({
       || Boolean(sentinelRect && (sentinelRect.width > 0 || sentinelRect.height > 0))
     if (!hasRealLayout) return true
 
-    if (scrollRect.height <= 0 || typeof window === 'undefined') return false
-    const vv = window.visualViewport
-    const hasValidVisualViewport = Boolean(vv && vv.height > 0)
-    const viewportTop = hasValidVisualViewport ? vv!.offsetTop : 0
-    const viewportBottom = viewportTop + (hasValidVisualViewport ? vv!.height : window.innerHeight)
-    let visibleTop = Math.max(viewportTop, scrollRect.top)
-    let visibleBottom = Math.min(viewportBottom, scrollRect.bottom)
-    // Also intersect with any scrollable/clipping ancestor.
-    let parent = el.parentElement
-    while (parent && parent !== document.body && parent !== document.documentElement) {
-      const overflowY = window.getComputedStyle(parent).overflowY
-      if (overflowY === 'auto' || overflowY === 'scroll' || overflowY === 'hidden' || overflowY === 'clip') {
-        const parentRect = parent.getBoundingClientRect()
-        if (parentRect.height > 0) {
-          visibleTop = Math.max(visibleTop, parentRect.top)
-          visibleBottom = Math.min(visibleBottom, parentRect.bottom)
-        }
-      }
-      parent = parent.parentElement
-    }
-    if (visibleBottom <= visibleTop) return false
-
-    if (sentinelRect) {
-      // P2-02: require strict positive overlap with the visible viewport so a sentinel
-      // sitting even 1-2px outside the viewport never prematurely advances /read.
-      return sentinelRect.bottom > visibleTop && sentinelRect.top < visibleBottom
+    if (scrollRect.width <= 0 || scrollRect.height <= 0 || typeof window === 'undefined') return false
+    if (!hasPositive2DViewportIntersection(el, scrollRect)) return false
+    if (sentinel && sentinelRect) {
+      // P2-02 + P1-R2-03: require strict positive 2D overlap (both X and Y) with visualViewport
+      // and all clipping ancestors so offscreen or horizontally panned-away threads never advance /read.
+      return hasPositive2DViewportIntersection(sentinel, sentinelRect)
     }
     return true
   }, [])
@@ -636,10 +644,12 @@ export default function PreSalesChatPanel({
 
   const isClosed = detail?.status === 'closed'
   const isGrace = detail?.status === 'grace'
+  // P1-06: unconditionally require explicit same-merchant ownership before showing the switch card.
   const candidateBelongsToShop = Boolean(
     candidateProduct
     && detail
-    && (candidateProduct.merchantId === undefined || candidateProduct.merchantId === detail.merchantId),
+    && candidateProduct.merchantId != null
+    && candidateProduct.merchantId === detail.merchantId,
   )
   const showSwitchProductCard = Boolean(
     detail
@@ -699,11 +709,96 @@ export default function PreSalesChatPanel({
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
 
-    // R3: submit aiDisclosureVersion ONLY when the disclosure banner DOM node is genuinely rendered & visible.
-    const submittedDisclosureVersion =
+    // R3 + P1-R2-02: verify AI disclosure banner 2D visibility AND guard against rotating
+    // Idempotency-Key when retrying an unknown-outcome send after disclosure visibility shifts.
+    const currentVisibleDisclosure =
       candidateDisclosureVersion && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
         ? candidateDisclosureVersion
         : undefined
+
+    const pending = pendingUnknownSendRef.current
+    const matchingPending =
+      pending
+      && pending.op === (targetNo ? 'message' : 'create')
+      && pending.conversationNo === targetNo
+      && pending.body === body
+        ? pending
+        : null
+
+    let effectiveDisclosureForSend = currentVisibleDisclosure
+    let replayIdempotencyKey: string | null = null
+
+    if (matchingPending) {
+      if (matchingPending.aiDisclosureVersion === currentVisibleDisclosure) {
+        effectiveDisclosureForSend = matchingPending.aiDisclosureVersion
+        replayIdempotencyKey = matchingPending.idempotencyKey
+      } else if (matchingPending.aiDisclosureVersion === undefined) {
+        // Original unknown-outcome send omitted aiDisclosureVersion (human-only path); replaying
+        // the exact same key + omitted version prevents duplicates while keeping R3 intact.
+        effectiveDisclosureForSend = undefined
+        replayIdempotencyKey = matchingPending.idempotencyKey
+      } else {
+        // Original unknown-outcome send carried aiDisclosureVersion, but disclosure is now offscreen:
+        // reconcile against the server first before asking the user to bring disclosure into view.
+        setSending(true)
+        try {
+          if (targetNo) {
+            const latest = await getBuyerPreSales(targetNo)
+            if (!owns()) return
+            commitDetailSnapshot(targetNo, reqSessionKey, latest)
+            const alreadyCommitted = latest.messages.some(
+              (m) => m.id > matchingPending.priorMaxMessageId && m.author === 'buyer' && m.body === body,
+            )
+            if (alreadyCommitted) {
+              pendingUnknownSendRef.current = null
+              sendIntent.current.reset()
+              lastAppliedPromptRef.current = null
+              setDraft('')
+              showToast('上一条消息已送达', 'info')
+              void refreshSupportUnread()
+              return
+            }
+          } else {
+            const effectiveCreateProductId = targetProductId ?? candidateProduct?.id
+            const entryRes = await getPreSalesEntry({
+              ...(effectiveCreateProductId != null ? { productId: effectiveCreateProductId } : {}),
+              ...(merchantId != null ? { merchantId } : {}),
+            })
+            if (!owns()) return
+            if (entryRes.available && entryRes.existingConversationNo) {
+              const existing = await getBuyerPreSales(entryRes.existingConversationNo)
+              if (!owns()) return
+              const alreadyCommitted = existing.messages.some((m) => m.author === 'buyer' && m.body === body)
+              if (alreadyCommitted) {
+                pendingUnknownSendRef.current = null
+                sendIntent.current.reset()
+                lastAppliedPromptRef.current = null
+                setDraft('')
+                setDetailState({ conversationNo: existing.conversationNo, sessionKey: reqSessionKey, detail: existing })
+                onConversationCreated?.(existing)
+                showToast('上一条咨询已送达', 'info')
+                void refreshSupportUnread()
+                return
+              }
+            }
+          }
+        } catch {
+          if (!owns()) return
+        } finally {
+          if (owns()) setSending(false)
+        }
+
+        // Still unconfirmed and disclosure is not currently visible: NEVER rotate Idempotency-Key.
+        disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+        showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
+        return
+      }
+    } else if (pending) {
+      pendingUnknownSendRef.current = null
+    }
+
+    const priorMaxMessageId = detailRef.current ? maxMessageIdOf(detailRef.current.messages) : 0
+    let activeKey = replayIdempotencyKey ?? ''
 
     setSending(true)
     try {
@@ -714,25 +809,27 @@ export default function PreSalesChatPanel({
           return
         }
         const sourceType = effectiveCreateProductId != null ? 'product' : 'shop'
-        const key = sendIntent.current.for({
+        const key = replayIdempotencyKey ?? sendIntent.current.for({
           visitGen: reqVisitGen,
           op: 'create',
           sourceType,
           merchantId: sourceType === 'shop' ? merchantId : undefined,
           productId: sourceType === 'product' ? effectiveCreateProductId : undefined,
           body,
-          aiDisclosureVersion: submittedDisclosureVersion,
+          aiDisclosureVersion: effectiveDisclosureForSend,
         })
+        activeKey = key
         const created = await createPreSalesConversation(
           {
             sourceType,
             ...(sourceType === 'shop' ? { merchantId } : { productId: effectiveCreateProductId }),
             body,
-            ...(submittedDisclosureVersion !== undefined ? { aiDisclosureVersion: submittedDisclosureVersion } : {}),
+            ...(effectiveDisclosureForSend !== undefined ? { aiDisclosureVersion: effectiveDisclosureForSend } : {}),
           },
           key,
         )
         if (!owns()) return
+        pendingUnknownSendRef.current = null
         sendIntent.current.reset()
         lastAppliedPromptRef.current = null
         setDraft('')
@@ -740,22 +837,24 @@ export default function PreSalesChatPanel({
         onConversationCreated?.(created)
         void refreshSupportUnread()
       } else {
-        const key = sendIntent.current.for({
+        const key = replayIdempotencyKey ?? sendIntent.current.for({
           visitGen: reqVisitGen,
           op: 'message',
           conversationNo: targetNo,
           body,
-          aiDisclosureVersion: submittedDisclosureVersion,
+          aiDisclosureVersion: effectiveDisclosureForSend,
         })
+        activeKey = key
         const updated = await sendBuyerPreSalesMessage(
           targetNo,
           {
             body,
-            ...(submittedDisclosureVersion !== undefined ? { aiDisclosureVersion: submittedDisclosureVersion } : {}),
+            ...(effectiveDisclosureForSend !== undefined ? { aiDisclosureVersion: effectiveDisclosureForSend } : {}),
           },
           key,
         )
         if (!owns()) return
+        pendingUnknownSendRef.current = null
         sendIntent.current.reset()
         lastAppliedPromptRef.current = null
         setDraft('')
@@ -770,6 +869,18 @@ export default function PreSalesChatPanel({
       if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
         evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '无法发送消息'))
         return
+      }
+      if ((status === undefined || status >= 500) && activeKey) {
+        pendingUnknownSendRef.current = {
+          op: targetNo ? 'message' : 'create',
+          conversationNo: targetNo,
+          body,
+          aiDisclosureVersion: effectiveDisclosureForSend,
+          idempotencyKey: activeKey,
+          priorMaxMessageId,
+        }
+      } else if (status !== undefined && status >= 400 && status < 500) {
+        pendingUnknownSendRef.current = null
       }
       showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
     } finally {
@@ -907,11 +1018,29 @@ export default function PreSalesChatPanel({
 
   if (conversationNo && !detail) {
     return (
-      <div className="space-y-3 p-5 flex-1" role="status" aria-label="正在加载售前咨询" data-testid="presales-chat-skeleton">
-        <Skeleton className="h-14 w-full rounded-xl" />
-        <Skeleton className="h-16 w-full rounded-xl" />
-        <Skeleton className="h-20 w-4/5 rounded-xl" />
-        <Skeleton className="h-16 w-3/5 rounded-xl ml-auto" />
+      <div className="flex flex-col flex-1 h-full min-h-min bg-[var(--color-surface)]" role="status" aria-label="正在加载售前咨询" data-testid="presales-chat-skeleton">
+        {mobileImmersive && (
+          <header
+            className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"
+            style={{ paddingTop: 'calc(0.625rem + var(--safe-top))' }}
+          >
+            <Link
+              to={returnTo}
+              aria-label={returnLabel}
+              className="inline-flex items-center gap-1.5 min-h-[40px] px-2 rounded-lg text-sm font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]"
+              data-testid="presales-back-link"
+            >
+              <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{returnLabel}</span>
+            </Link>
+          </header>
+        )}
+        <div className="space-y-3 p-5 flex-1">
+          <Skeleton className="h-14 w-full rounded-xl" />
+          <Skeleton className="h-16 w-full rounded-xl" />
+          <Skeleton className="h-20 w-4/5 rounded-xl" />
+          <Skeleton className="h-16 w-3/5 rounded-xl ml-auto" />
+        </div>
       </div>
     )
   }

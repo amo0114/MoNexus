@@ -8,6 +8,7 @@ import { useAuthStore } from '../../stores/authStore'
 import type { PreSalesBuyerDetail } from '../../types/support'
 
 const preSalesApi = vi.hoisted(() => ({
+  getPreSalesEntry: vi.fn(),
   getBuyerPreSales: vi.fn(),
   createPreSalesConversation: vi.fn(),
   sendBuyerPreSalesMessage: vi.fn(),
@@ -88,7 +89,7 @@ function setUserSession(id: number, email: string) {
 
 describe('PreSalesChatPanel & buyer sync guarantees', () => {
   beforeEach(() => {
-    vi.clearAllMocks()
+    vi.resetAllMocks()
     useAppStore.setState({
       supportUnreadSummary: null,
       notificationStreamState: 'healthy',
@@ -135,7 +136,7 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       <MemoryRouter>
         <PreSalesChatPanel
           conversationNo={baseConv.conversationNo}
-          candidateProduct={{ id: 200, name: '商品 B', imageUrl: null, price: 88 }}
+          candidateProduct={{ id: 200, name: '商品 B', imageUrl: null, price: 88, merchantId: 10 }}
         />
       </MemoryRouter>,
     )
@@ -654,6 +655,168 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
       else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
     }
+  })
+
+  it('P1-R2-03: checks horizontal visualViewport bounds so panning right onto the rail does NOT advance /read', async () => {
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    const vvDesc = Object.getOwnPropertyDescriptor(window, 'visualViewport')
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 200 })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 200 })
+
+    const fakeVv = new EventTarget() as EventTarget & {
+      offsetLeft: number
+      offsetTop: number
+      width: number
+      height: number
+    }
+    // Zoomed & panned horizontally to x=800..1000 (right rail only); message column sits at x=24..664.
+    fakeVv.offsetLeft = 800
+    fakeVv.offsetTop = 0
+    fakeVv.width = 200
+    fakeVv.height = 600
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: fakeVv })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const testId = this.getAttribute?.('data-testid')
+      if (testId === 'presales-message-list') {
+        return { x: 24, y: 200, top: 200, left: 24, right: 664, bottom: 400, width: 640, height: 200, toJSON: () => ({}) } as DOMRect
+      }
+      if (testId === 'presales-bottom-sentinel') {
+        return { x: 24, y: 390, top: 390, left: 24, right: 664, bottom: 391, width: 640, height: 1, toJSON: () => ({}) } as DOMRect
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 1000, bottom: 600, width: 1000, height: 600, toJSON: () => ({}) } as DOMRect
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('presales-message-list')
+      expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+      // Pan horizontally back onto the message column (x=500..700 intersects x=24..664).
+      fakeVv.offsetLeft = 500
+      act(() => {
+        fakeVv.dispatchEvent(new Event('scroll'))
+      })
+      await waitFor(() =>
+        expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 2),
+      )
+    } finally {
+      rectSpy.mockRestore()
+      if (vvDesc) Object.defineProperty(window, 'visualViewport', vvDesc)
+      else delete (window as { visualViewport?: VisualViewport }).visualViewport
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
+  })
+
+  it('P1-R2-02: unknown-outcome send retry after disclosure scrolls offscreen reconciles server first and NEVER rotates Idempotency-Key', async () => {
+    let disclosureVisible = true
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 844 })
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      if (this.getAttribute?.('data-testid') === 'cs-ai-disclosure-banner') {
+        return disclosureVisible
+          ? ({ x: 12, y: 72, top: 72, left: 12, right: 378, bottom: 148, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+          : ({ x: 12, y: -100, top: -100, left: 12, right: 378, bottom: -24, width: 366, height: 76, toJSON: () => ({}) } as DOMRect)
+      }
+      return { x: 0, y: 0, top: 0, left: 0, right: 390, bottom: 844, width: 390, height: 844, toJSON: () => ({}) } as DOMRect
+    })
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      // Reconciliation GET when retrying while disclosure is offscreen returns no new message yet.
+      .mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce({
+        ...baseConv,
+        buyerMessageEpoch: 2,
+        lastActivityAt: '2026-12-21T08:01:00Z',
+        messages: [
+          ...baseConv.messages,
+          {
+            id: 3,
+            kind: 'message',
+            author: 'buyer',
+            senderType: 'human',
+            authorDisplayName: '买家A',
+            body: '网络抖动消息',
+            eventCode: null,
+            contextProductIdSnapshot: 100,
+            contextProduct: null,
+            aiDisclosureVersion: '1.2',
+            knowledgeVersionId: null,
+            createdAt: '2026-12-21T08:01:00Z',
+          },
+        ],
+      })
+
+    try {
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '网络抖动消息' } })
+
+      // Attempt 1: disclosure visible -> fails with unknown network error (key K1 recorded).
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+      const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).toEqual({
+        body: '网络抖动消息',
+        aiDisclosureVersion: '1.2',
+      })
+
+      // Attempt 2: disclosure scrolled offscreen -> reconciles via GET, refuses to rotate key silently!
+      disclosureVisible = false
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2))
+      expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+
+      // Attempt 3: disclosure scrolled back into view -> replays EXACT SAME idempotency key K1!
+      disclosureVisible = true
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).toEqual({
+        body: '网络抖动消息',
+        aiDisclosureVersion: '1.2',
+      })
+    } finally {
+      rectSpy.mockRestore()
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: origInnerHeight })
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: origInnerWidth })
+    }
+  })
+
+  it('P1-06: standalone PreSalesChatPanel rejects candidateProduct when merchantId is missing or mismatched', async () => {
+    preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel
+          conversationNo={baseConv.conversationNo}
+          candidateProduct={{ id: 200, name: '未归属商品', imageUrl: null, price: 88 }}
+        />
+      </MemoryRouter>,
+    )
+
+    expect(await screen.findByText('支持 macOS 与 Windows。')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-switch-product-card')).toBeNull()
   })
 
   it('renders grace notice, differentiated closed reasons, email verification gate, and ineligible gate accurately', async () => {

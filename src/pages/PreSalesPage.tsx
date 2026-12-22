@@ -388,7 +388,7 @@ export default function PreSalesPage() {
               mobileImmersive={isMobileViewport}
               returnTo={safeReturn.returnTo}
               returnLabel={safeReturn.returnLabel}
-              hideInlineProductContext={showDesktopRail}
+              hideInlineProductContext={isDesktopViewport}
               onSyncSnapshotChange={handleSyncSnapshotChange}
               switchProductActionRef={switchProductActionRef}
               onConversationCreated={(created) => {
@@ -405,7 +405,7 @@ export default function PreSalesPage() {
           )}
         </div>
 
-        {showDesktopRail && (
+        {showDesktopRail ? (
           <PreSalesRightRail
             merchantId={resolvedMerchantId}
             merchantName={resolvedMerchantName}
@@ -420,7 +420,20 @@ export default function PreSalesPage() {
             switchingProduct={switchingProduct}
             onSwitchProduct={() => switchProductActionRef.current?.()}
           />
-        )}
+        ) : isDesktopViewport && !fatalError && !blockingNewState && conversationNo ? (
+          <aside className="w-[288px] shrink-0 flex flex-col gap-4" aria-hidden="true">
+            <div className="card !p-[18px] space-y-3">
+              <Skeleton className="h-4 w-28 rounded" />
+              <Skeleton className="h-16 w-full rounded-lg" />
+              <Skeleton className="h-9 w-full rounded-lg" />
+            </div>
+            <div className="card !p-[18px] space-y-3">
+              <Skeleton className="h-4 w-28 rounded" />
+              <Skeleton className="h-12 w-full rounded-lg" />
+              <Skeleton className="h-12 w-full rounded-lg" />
+            </div>
+          </aside>
+        ) : null}
       </div>
     </div>
   )
