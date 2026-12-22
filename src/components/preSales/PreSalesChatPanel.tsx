@@ -232,6 +232,8 @@ interface PendingUnknownSend {
   attemptedDisclosureVersions: Array<string | undefined>
   idempotencyKey: string
   priorMaxMessageId: number
+  /** P1-R8-01: once reconciliation observed mismatch/unavailable, even a matching disclosure retry MUST re-verify eligibility first. */
+  requiresReconcileBeforeReplay?: boolean
 }
 
 function addAttemptedDisclosure(
@@ -403,7 +405,7 @@ export default function PreSalesChatPanel({
     visitGen: number
     reqId: number
   } | null>(null)
-  const pendingBgSyncRef = useRef(false)
+  const pendingBgSyncReasonRef = useRef<'none' | 'poll' | 'realtime'>('none')
   const mountedRef = useRef(true)
 
   if (activeConvNoRef.current !== conversationNo) {
@@ -413,7 +415,7 @@ export default function PreSalesChatPanel({
     lastReadSentRef.current = 0
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
-    pendingBgSyncRef.current = false
+    pendingBgSyncReasonRef.current = 'none'
   }
 
   const detail =
@@ -434,7 +436,7 @@ export default function PreSalesChatPanel({
       visitGenRef.current += 1
       loadReqRef.current += 1
       inFlightLoadRef.current = null
-      pendingBgSyncRef.current = false
+      pendingBgSyncReasonRef.current = 'none'
       reconcilingRef.current = false
     }
   }, [])
@@ -446,7 +448,7 @@ export default function PreSalesChatPanel({
     lastReadSentRef.current = 0
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
-    pendingBgSyncRef.current = false
+    pendingBgSyncReasonRef.current = 'none'
     reconcilingRef.current = false
     detailCommitSeqRef.current += 1
     sendIntent.current.reset()
@@ -516,7 +518,7 @@ export default function PreSalesChatPanel({
     loadReqRef.current += 1
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
-    pendingBgSyncRef.current = false
+    pendingBgSyncReasonRef.current = 'none'
     reconcilingRef.current = false
     detailCommitSeqRef.current += 1
     sendIntent.current.reset()
@@ -621,10 +623,15 @@ export default function PreSalesChatPanel({
     return hadNewerLocalState
   }, [])
 
-  const loadDetail = useCallback(async (opts?: { background?: boolean; incremental?: boolean }) => {
+  const loadDetail = useCallback(async (opts?: {
+    background?: boolean
+    incremental?: boolean
+    source?: 'poll' | 'realtime'
+  }) => {
     if (!conversationNo) return
     const targetNo = conversationNo
     const background = opts?.background === true
+    const source = opts?.source ?? 'realtime'
     const reqVisitGen = visitGenRef.current
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const currentDetail = detailRef.current
@@ -638,7 +645,9 @@ export default function PreSalesChatPanel({
       && activeLoad.visitGen === reqVisitGen,
     )
     if (background && hasMatchingLoadInFlight) {
-      pendingBgSyncRef.current = true
+      if (source === 'realtime' || pendingBgSyncReasonRef.current === 'none') {
+        pendingBgSyncReasonRef.current = source
+      }
       return
     }
 
@@ -651,7 +660,7 @@ export default function PreSalesChatPanel({
       reqId,
     }
     if (!background) {
-      pendingBgSyncRef.current = false
+      pendingBgSyncReasonRef.current = 'none'
     }
 
     const afterMessageId = opts?.incremental && hasActiveDetail
@@ -682,22 +691,27 @@ export default function PreSalesChatPanel({
       if (!owns()) return
       commitDetailSnapshot(targetNo, reqSessionKey, fetched, { incremental: isIncremental, fetchStartSeq })
       setErrorState(null)
-      if (pendingBgSyncRef.current) {
-        pendingBgSyncRef.current = false
-        void loadDetail({ background: true, incremental: true })
+      const bufferedReason = pendingBgSyncReasonRef.current
+      if (bufferedReason !== 'none') {
+        pendingBgSyncReasonRef.current = 'none'
+        // P2-R8-02: drop stale pre-queued periodic polls while reconciling so they never bump
+        // fetchSeqRef and force a spurious retry; always honor buffered realtime invalidations.
+        if (bufferedReason === 'realtime' || !reconcilingRef.current) {
+          void loadDetail({ background: true, incremental: true, source: bufferedReason })
+        }
       }
     } catch (err) {
       clearIfOwnedLoad()
       if (!owns()) return
       const status = (err as { response?: { status?: number } })?.response?.status
       if (status === 401 || status === 403 || status === 404) {
-        pendingBgSyncRef.current = false
+        pendingBgSyncReasonRef.current = 'none'
         evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, status === 404 ? '售前会话不存在或无权查看' : '无权查看该售前会话'))
         return
       }
       const stillMissingDetail = !detailRef.current || detailRef.current.conversationNo !== targetNo
       if (!background || stillMissingDetail) {
-        pendingBgSyncRef.current = false
+        pendingBgSyncReasonRef.current = 'none'
         setErrorState((prev) => {
           if (background && prev?.conversationNo === targetNo && prev.sessionKey === reqSessionKey && prev.fatal) {
             return prev
@@ -709,11 +723,16 @@ export default function PreSalesChatPanel({
             fatal: false,
           }
         })
-      } else if (pendingBgSyncRef.current) {
-        // P1-R6-02: when an existing conversation's background refresh fails non-fatally,
-        // consume a newly buffered realtime invalidation once so healthy-SSE events are not lost.
-        pendingBgSyncRef.current = false
-        void loadDetail({ background: true, incremental: true })
+      } else {
+        const bufferedReason = pendingBgSyncReasonRef.current
+        if (bufferedReason !== 'none') {
+          pendingBgSyncReasonRef.current = 'none'
+          // P1-R6-02 + P2-R8-02: consume buffered realtime invalidations even after a failed
+          // background refresh; drop pre-queued periodic polls while reconciling.
+          if (bufferedReason === 'realtime' || !reconcilingRef.current) {
+            void loadDetail({ background: true, incremental: true, source: bufferedReason })
+          }
+        }
       }
     }
   }, [conversationNo, commitDetailSnapshot, evictFatal])
@@ -725,18 +744,18 @@ export default function PreSalesChatPanel({
 
   const triggerIncrementalSync = useCallback(() => {
     if (!activeConvNoRef.current) return
-    void loadDetail({ background: true, incremental: true })
+    void loadDetail({ background: true, incremental: true, source: 'realtime' })
   }, [loadDetail])
 
   const triggerRealtimeInvalidation = useCallback(() => {
     if (!activeConvNoRef.current) return
     invalidationGenRef.current += 1
-    void loadDetail({ background: true, incremental: true })
+    void loadDetail({ background: true, incremental: true, source: 'realtime' })
   }, [loadDetail])
 
   const triggerDegradedPoll = useCallback(() => {
     if (!activeConvNoRef.current || reconcilingRef.current) return
-    void loadDetail({ background: true, incremental: true })
+    void loadDetail({ background: true, incremental: true, source: 'poll' })
   }, [loadDetail])
 
   useNotificationInvalidation('cs.buyer', triggerRealtimeInvalidation)
@@ -1029,17 +1048,17 @@ export default function PreSalesChatPanel({
     let replayIdempotencyKey: string | null = null
 
     if (matchingPending) {
-      if (matchingPending.aiDisclosureVersion === currentVisibleDisclosure) {
+      if (!matchingPending.requiresReconcileBeforeReplay && matchingPending.aiDisclosureVersion === currentVisibleDisclosure) {
         effectiveDisclosureForSend = matchingPending.aiDisclosureVersion
         replayIdempotencyKey = matchingPending.idempotencyKey
-      } else if (matchingPending.aiDisclosureVersion === undefined) {
+      } else if (!matchingPending.requiresReconcileBeforeReplay && matchingPending.aiDisclosureVersion === undefined) {
         // Original unknown-outcome send omitted aiDisclosureVersion (human-only path); replaying
         // the exact same key + omitted version prevents duplicates while keeping R3 intact.
         effectiveDisclosureForSend = undefined
         replayIdempotencyKey = matchingPending.idempotencyKey
       } else {
-        // Original unknown-outcome send carried aiDisclosureVersion, but disclosure is now either
-        // offscreen OR unmounted because AI was disabled / entered grace. Reconcile strictly first.
+        // Original unknown-outcome send either had disclosure visibility change / AI disable OR
+        // previously observed mismatch/unavailable (`requiresReconcileBeforeReplay`): reconcile first.
         reconcilingRef.current = true
         setSending(true)
         let rec: Awaited<ReturnType<typeof reconcilePendingSend>>
@@ -1060,13 +1079,15 @@ export default function PreSalesChatPanel({
           return
         }
         if (rec.outcome === 'unavailable') {
-          // P2-R4-01: keep draft & K1 without POSTing when entry qualification is unavailable.
+          // P2-R4-01 + P1-R8-01: keep draft & K1 and require re-verification even if banner becomes visible.
+          matchingPending.requiresReconcileBeforeReplay = true
           setSending(false)
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
           return
         }
         if (rec.outcome === 'existing_mismatch') {
-          // P1-R7-03: keep draft & K1 without POSTing when a different open conversation already exists.
+          // P1-R7-03 + P1-R8-01: keep draft & K1 and require re-verification even if banner becomes visible.
+          matchingPending.requiresReconcileBeforeReplay = true
           setSending(false)
           showToast('当前店铺已有进行中的售前会话，请先处理该会话或刷新页面确认', 'info')
           return
@@ -1080,52 +1101,76 @@ export default function PreSalesChatPanel({
         }
 
         if (rec.aiDisclosureActive) {
-          // Banner still applies (just offscreen or AI re-enabled): NEVER rotate key silently.
-          setSending(false)
-          disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
-          showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
-          return
-        }
-
-        // P1-R6-04 + P1-R7-02: synchronously re-verify authoritative snapshot, commit sequence,
-        // realtime invalidation generation, and fetch sequence right before issuing the human-only
-        // POST so no concurrent invalidation or same-tick sync can slip past reconciliation.
-        if (targetNo) {
-          const liveDetail = detailRef.current
-          if (liveDetail && liveDetail.conversationNo === targetNo) {
-            if (liveDetail.status === 'closed') {
-              pendingUnknownSendRef.current = null
-              sendIntent.current.reset()
-              setSending(false)
-              showToast('该售前会话已关闭，无法继续发送消息', 'error')
-              return
-            }
-            if (resolveSubmittedAiDisclosureVersion(liveDetail.aiEnabled, liveDetail.aiDisclosureVersion ?? null)) {
-              setSending(false)
-              disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
-              showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
-              return
-            }
-          }
+          // P1-R8-01: ONLY when the user clicked while the banner was ALREADY visible (we only
+          // reconciled because `requiresReconcileBeforeReplay` was set) AND the banner is STILL
+          // visible after eligibility re-verified cleanly, clear the gate and replay with K1.
+          // If the banner was NOT visible on click (offscreen or AI just re-enabled mid-flight),
+          // NEVER auto-submit — prompt the buyer to view the disclosure and retry (`P1-R5-02`).
+          const visibleAfterReconcile =
+            candidateDisclosureRef.current && isDisclosureBannerActuallyVisible(disclosureBannerRef.current)
+              ? candidateDisclosureRef.current
+              : undefined
           if (
-            detailCommitSeqRef.current !== rec.commitSeq
-            || invalidationGenRef.current !== rec.invalidationGen
-            || fetchSeqRef.current !== rec.fetchSeq
+            matchingPending.requiresReconcileBeforeReplay
+            && matchingPending.aiDisclosureVersion !== undefined
+            && currentVisibleDisclosure === matchingPending.aiDisclosureVersion
+            && visibleAfterReconcile === matchingPending.aiDisclosureVersion
           ) {
+            matchingPending.requiresReconcileBeforeReplay = false
+            effectiveDisclosureForSend = matchingPending.aiDisclosureVersion
+            replayIdempotencyKey = matchingPending.idempotencyKey
+          } else if (
+            matchingPending.requiresReconcileBeforeReplay
+            && matchingPending.aiDisclosureVersion === undefined
+          ) {
+            matchingPending.requiresReconcileBeforeReplay = false
+            effectiveDisclosureForSend = undefined
+            replayIdempotencyKey = matchingPending.idempotencyKey
+          } else {
             setSending(false)
-            showToast('会话状态已更新，请再次点击发送以确认', 'info')
+            disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+            showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
             return
           }
-        }
+        } else {
+          // P1-R6-04 + P1-R7-02: synchronously re-verify authoritative snapshot, commit sequence,
+          // realtime invalidation generation, and fetch sequence right before issuing the human-only
+          // POST so no concurrent invalidation or same-tick sync can slip past reconciliation.
+          if (targetNo) {
+            const liveDetail = detailRef.current
+            if (liveDetail && liveDetail.conversationNo === targetNo) {
+              if (liveDetail.status === 'closed') {
+                pendingUnknownSendRef.current = null
+                sendIntent.current.reset()
+                setSending(false)
+                showToast('该售前会话已关闭，无法继续发送消息', 'error')
+                return
+              }
+              if (resolveSubmittedAiDisclosureVersion(liveDetail.aiEnabled, liveDetail.aiDisclosureVersion ?? null)) {
+                setSending(false)
+                disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
+                showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
+                return
+              }
+            }
+            if (
+              detailCommitSeqRef.current !== rec.commitSeq
+              || invalidationGenRef.current !== rec.invalidationGen
+              || fetchSeqRef.current !== rec.fetchSeq
+            ) {
+              setSending(false)
+              showToast('会话状态已更新，请再次点击发送以确认', 'info')
+              return
+            }
+          }
 
-        // P1-R3-03 + P2-R4-01: ONLY after reconciliation affirmatively succeeded and confirmed
-        // the conversation/entry is open & AI is disabled/in grace (no disclosure banner exists),
-        // retry human-only reusing the EXACT SAME Idempotency-Key (`K1`):
-        // - If Attempt 1 never committed, backend commits once as human-only (R3 compliant).
-        // - If Attempt 1 already committed with `'1.2'`, backend rejects with 409 IDEMPOTENCY_KEY_REUSED
-        //   (zero duplicates) and catch reconciles cleanly.
-        effectiveDisclosureForSend = undefined
-        replayIdempotencyKey = matchingPending.idempotencyKey
+          // P1-R3-03 + P2-R4-01: ONLY after reconciliation affirmatively succeeded and confirmed
+          // the conversation/entry is open & AI is disabled/in grace (no disclosure banner exists),
+          // retry human-only reusing the EXACT SAME Idempotency-Key (`K1`).
+          matchingPending.requiresReconcileBeforeReplay = false
+          effectiveDisclosureForSend = undefined
+          replayIdempotencyKey = matchingPending.idempotencyKey
+        }
       }
     } else if (pending) {
       pendingUnknownSendRef.current = null

@@ -2260,4 +2260,184 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('new shop question')
     },
   )
+
+  it.each([true, false])(
+    'P1-R8-01: after mismatched existingConversationNo (canStart=%s), scrolling disclosure banner back into view still re-probes and blocks create POST',
+    async (canStart) => {
+      preSalesApi.createPreSalesConversation
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockRejectedValue({
+          response: {
+            status: canStart ? 409 : 403,
+            data: { error: { code: canStart ? 'CONFLICT' : 'FORBIDDEN' } },
+          },
+        })
+      preSalesApi.getPreSalesEntry.mockResolvedValue({
+        available: true,
+        canStart,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        merchantId: 10,
+        merchantName: baseConv.merchantName,
+        serviceHoursText: null,
+        aiEnabled: true,
+        aiDisclosureVersion: '1.2',
+        existingConversationNo: baseConv.conversationNo,
+      })
+      preSalesApi.getBuyerPreSales.mockResolvedValue(baseConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+          />
+        </MemoryRouter>,
+      )
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+      const banner = screen.getByTestId('cs-ai-disclosure-banner')
+      const spy = vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+        x: 0, y: -100, top: -100, left: 0, right: 200, bottom: -50, width: 200, height: 50, toJSON: () => ({}),
+      } as DOMRect)
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(1)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+
+      // Scroll banner back into view and retry same draft -> MUST still re-probe entry and block create!
+      spy.mockRestore()
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('review')
+    },
+  )
+
+  it.each(['unavailable', 'allowed', 'match'] as const)(
+    'P1-R8-01: re-probe after blocked create handles result=%s cleanly while preserving K1',
+    async (mode) => {
+      const onCreated = vi.fn()
+      preSalesApi.createPreSalesConversation
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockRejectedValue({ response: { status: 409 } })
+      const entry = {
+        available: true as const,
+        canStart: true,
+        requiresLogin: false,
+        requiresEmailVerification: false,
+        merchantId: 10,
+        merchantName: baseConv.merchantName,
+        serviceHoursText: null,
+        aiEnabled: false,
+        aiDisclosureVersion: '1.2',
+        existingConversationNo: null,
+      }
+      const matching: PreSalesBuyerDetail = {
+        ...baseConv,
+        sourceType: 'shop',
+        initialProduct: null,
+        sourceProduct: null,
+        messages: [{ ...baseConv.messages[0], body: 'review', contextProductIdSnapshot: null }],
+      }
+      preSalesApi.getPreSalesEntry
+        .mockResolvedValueOnce({ ...entry, existingConversationNo: baseConv.conversationNo })
+        .mockResolvedValue(mode === 'allowed' ? entry : { available: false, reason: 'service_unavailable' })
+      preSalesApi.getBuyerPreSales.mockResolvedValue(mode === 'match' ? matching : baseConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={null}
+            merchantId={10}
+            initialAiEnabled
+            initialAiDisclosureVersion="1.2"
+            canStart
+            onConversationCreated={onCreated}
+          />
+        </MemoryRouter>,
+      )
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+      const banner = screen.getByTestId('cs-ai-disclosure-banner')
+      const spy = vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+        x: 0, y: -100, top: -100, left: 0, right: 200, bottom: -50, width: 200, height: 50, toJSON: () => ({}),
+      } as DOMRect)
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+      if (mode === 'match') {
+        expect(onCreated).toHaveBeenCalledWith(matching)
+        return
+      }
+
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      if (mode === 'allowed') {
+        expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+        expect(preSalesApi.createPreSalesConversation.mock.calls[1][1]).toBe(
+          preSalesApi.createPreSalesConversation.mock.calls[0][1],
+        )
+        return
+      }
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+      spy.mockRestore()
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(3)
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each([
+    [true, false],
+    [true, true],
+  ] as const)(
+    'P2-R8-02: pre-queued degraded poll behind a slow 12s GET (buffered=%s, failed=%s) is dropped during reconciliation so first retry succeeds immediately',
+    async (buffered, failed) => {
+      const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv).mockResolvedValueOnce(disabled)
+      preSalesApi.sendBuyerPreSalesMessage
+        .mockRejectedValueOnce(new Error('timeout'))
+        .mockResolvedValue(disabled)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'review' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+      expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+      vi.useFakeTimers()
+      try {
+        preSalesApi.getBuyerPreSales.mockImplementation((_no, opts) =>
+          new Promise((res, rej) =>
+            setTimeout(
+              () => (opts && failed ? rej({ response: { status: 503 } }) : res(opts ? { ...disabled, messages: [] } : disabled)),
+              12_000,
+            ),
+          ),
+        )
+        await act(async () => { useAppStore.setState({ notificationStreamState: 'degraded' }) })
+        if (buffered) {
+          await act(async () => { await vi.advanceTimersByTimeAsync(21_000) })
+        }
+        await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+        await act(async () => { await vi.advanceTimersByTimeAsync(12_000) })
+
+        expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2)
+        expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(
+          preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2],
+        )
+      } finally {
+        vi.useRealTimers()
+      }
+    },
+  )
 })
