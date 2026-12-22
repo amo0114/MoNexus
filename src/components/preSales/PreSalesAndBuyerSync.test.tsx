@@ -1890,4 +1890,175 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       aiDisclosureVersion: '1.2',
     })
   })
+
+  it('P1-R6-02: buffered cs.buyer invalidation survives a failed background refresh on existing conversation', async () => {
+    let rejectBg!: (reason: Error) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectBg = reject }))
+      .mockResolvedValueOnce({ ...baseConv, status: 'closed', storedStatus: 'closed', closeReason: 'merchant_closed' })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('cs-ai-disclosure-banner')
+
+    // Trigger 1st background GET, then buffer a 2nd cs.buyer while 1st is in flight.
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2)
+
+    // 1st background GET fails non-fatally -> MUST consume buffered 2nd event and run 3rd GET.
+    await act(async () => { rejectBg(new Error('503')) })
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(3))
+    expect(await screen.findByTestId('presales-closed-footer')).toBeInTheDocument()
+  })
+
+  it('P1-R6-02: burst cs.buyer invalidations during initial load coalesce into a single incremental pull', async () => {
+    let resolveInit!: (detail: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveInit = resolve }))
+      .mockResolvedValue({ ...baseConv, messages: [] })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    for (let i = 0; i < 10; i++) {
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    }
+    expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(1)
+
+    await act(async () => { resolveInit(baseConv) })
+    await waitFor(() => expect(preSalesApi.getBuyerPreSales).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.getBuyerPreSales.mock.calls[1]).toEqual([baseConv.conversationNo, { afterMessageId: 2 }])
+  })
+
+  it('P1-R6-03: newer reconciliation carrying both delivered message and terminal close merges both into UI', async () => {
+    const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+    let resolveEarlierBg!: (detail: PreSalesBuyerDetail) => void
+    let resolveLaterReconcile!: (detail: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(disabled)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveEarlierBg = resolve }))
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveLaterReconcile = resolve }))
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValue(new Error('timeout'))
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'delivered' } })
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+    // Earlier background GET starts first, then reconciliation GET starts second.
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+    // Earlier GET commits stale snapshot first; later reconciliation brings newer epoch + delivered msg + terminal close.
+    await act(async () => { resolveEarlierBg({ ...disabled, messages: [] }) })
+    await act(async () => {
+      resolveLaterReconcile({
+        ...disabled,
+        buyerMessageEpoch: 2,
+        lastActivityAt: '2026-12-21T09:00:00Z',
+        status: 'closed',
+        storedStatus: 'closed',
+        closeReason: 'merchant_closed',
+        closedAt: '2026-12-21T09:00:00Z',
+        messages: [
+          ...baseConv.messages,
+          { ...baseConv.messages[0], id: 3, body: 'delivered' },
+        ],
+      })
+    })
+
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    expect(screen.getByText('delivered')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-closed-footer')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-composer-input')).toBeNull()
+  })
+
+  it.each(['closed', 'ai'] as const)(
+    'P1-R6-04: reconcile and background sync resolving in the same tick NEVER fires human POST (%s)',
+    async (mode) => {
+      const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+      let resolveReconcile!: (detail: PreSalesBuyerDetail) => void
+      let resolveSync!: (detail: PreSalesBuyerDetail) => void
+      preSalesApi.getBuyerPreSales
+        .mockResolvedValueOnce(baseConv)
+        .mockResolvedValueOnce(disabled)
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveReconcile = resolve }))
+        .mockImplementationOnce(() => new Promise((resolve) => { resolveSync = resolve }))
+      preSalesApi.sendBuyerPreSalesMessage.mockRejectedValue(new Error('timeout'))
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+        </MemoryRouter>,
+      )
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'same tick' } })
+      await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+      expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+
+      await act(async () => {
+        resolveReconcile(disabled)
+        resolveSync(
+          mode === 'ai'
+            ? baseConv
+            : { ...disabled, status: 'closed', storedStatus: 'closed', closeReason: 'merchant_closed' },
+        )
+      })
+
+      expect(screen.getByTestId(mode === 'ai' ? 'cs-ai-disclosure-banner' : 'presales-closed-footer')).toBeInTheDocument()
+      expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('P1-R6-04: slow earlier background poll arriving after newer reconciliation restored AI cannot unmount disclosure banner', async () => {
+    const disabled: PreSalesBuyerDetail = { ...baseConv, aiEnabled: false, aiDisclosureVersion: null }
+    let resolveOldPoll!: (detail: PreSalesBuyerDetail) => void
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(disabled)
+      .mockImplementationOnce(() => new Promise((resolve) => { resolveOldPoll = resolve }))
+      .mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValue(new Error('timeout'))
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'retry' } })
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    expect(screen.queryByTestId('cs-ai-disclosure-banner')).toBeNull()
+
+    // Old poll starts before reconciliation, then reconciliation restores AI first.
+    await act(async () => { getInvalidationScheduler().publishNow('cs.buyer') })
+    await act(async () => { fireEvent.click(screen.getByTestId('presales-composer-send')) })
+    expect(screen.getByTestId('cs-ai-disclosure-banner')).toBeInTheDocument()
+
+    // Late old poll resolves with aiEnabled: false and identical timestamp -> MUST NOT unmount banner!
+    await act(async () => { resolveOldPoll({ ...disabled, messages: [] }) })
+    expect(screen.getByTestId('cs-ai-disclosure-banner')).toBeInTheDocument()
+  })
 })

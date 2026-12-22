@@ -696,4 +696,53 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
       useAppStore.setState({ notificationStreamState: 'idle' })
     }
   })
+
+  it('P1-R6-01: /new offscreen retry after live getPreSalesEntry confirms AI disabled reuses K1 without aiDisclosureVersion', async () => {
+    installViewportMock(true, false)
+    const entry = {
+      available: true as const,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: null,
+      serviceHoursText: null,
+    }
+    preSalesApi.getPreSalesEntry
+      .mockResolvedValueOnce(entry)
+      .mockResolvedValue({ ...entry, aiEnabled: false, aiDisclosureVersion: null })
+    preSalesApi.createPreSalesConversation.mockRejectedValue(new Error('timeout'))
+
+    render(
+      <MemoryRouter initialEntries={['/pre-sales/new?merchantId=10']}>
+        <Routes>
+          <Route path="/pre-sales/new" element={<PreSalesPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    const banner = await screen.findByTestId('cs-ai-disclosure-banner')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'new retry' } })
+    const send = screen.getByTestId('presales-composer-send')
+
+    await act(async () => { fireEvent.click(send) })
+    const firstKey = preSalesApi.createPreSalesConversation.mock.calls[0][1]
+    expect(preSalesApi.createPreSalesConversation.mock.calls[0][0].aiDisclosureVersion).toBe('1.2')
+
+    // Scroll disclosure banner offscreen; live entry reconciliation now reports aiEnabled: false.
+    vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: -200, top: -200, left: 0, right: 320, bottom: -128, width: 320, height: 72, toJSON: () => ({}),
+    } as DOMRect)
+
+    await act(async () => { fireEvent.click(send) })
+    expect(preSalesApi.getPreSalesEntry).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+    expect(preSalesApi.createPreSalesConversation.mock.calls[1]).toEqual([
+      { sourceType: 'shop', merchantId: 10, body: 'new retry' },
+      firstKey,
+    ])
+  })
 })
