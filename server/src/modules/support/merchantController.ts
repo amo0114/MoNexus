@@ -4,6 +4,7 @@ import { requestKey, ticketNo } from './controller.js'
 import * as members from './merchantMembers.js'
 import * as readState from './readState.js'
 import * as tickets from './merchantTickets.js'
+import { getMerchantStaffCsSummary } from '../merchantCustomerService/index.js'
 
 type Handler = (req: Request, res: Response) => Promise<unknown>
 const handle = (fn: Handler) => (req: Request, res: Response, next: NextFunction) => {
@@ -25,6 +26,10 @@ export const unreadSummary = handle(async (_req, res) => {
   res.json(await readState.getMerchantUnreadSummary(member(res)))
 })
 
+export const customerServiceSummary = handle(async (_req, res) => {
+  res.json(await getMerchantStaffCsSummary(member(res).merchantId))
+})
+
 export const list = handle(async (req, res) => {
   res.json(await tickets.listForMember(member(res), req.query as never))
 })
@@ -39,7 +44,13 @@ export const detail = handle(async (req, res) => {
 })
 
 export const claim = handle(async (req, res) => {
-  res.json(await tickets.claimAsMember(member(res), ticketNo(req)))
+  res.json(
+    await tickets.claimAsMember(
+      member(res),
+      ticketNo(req),
+      Boolean((req.body as { takeover?: boolean } | undefined)?.takeover),
+    ),
+  )
 })
 
 export const release = handle(async (req, res) => {

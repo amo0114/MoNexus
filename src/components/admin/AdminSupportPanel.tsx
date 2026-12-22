@@ -9,11 +9,17 @@ import {
   getAdminTicket,
   listAdminTickets,
   listSupportAssignees,
+  markAdminTicketRead,
   type AdminTicketQuery,
 } from '../../api/support'
 import { getApiErrorMessage } from '../../api/error'
 import { useTabActions } from '../../auth/adminAccess'
 import { getAuthSessionScopeKey } from '../../auth/sessionContext'
+import {
+  maxMessageIdOf,
+  mergeMessagesById,
+  useCsDegradedPolling,
+} from '../../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
@@ -121,6 +127,10 @@ export default function AdminSupportPanel({ initialTicketNo, onQueueChange }: {
   }, [load])
   useNotificationInvalidation('cs.admin', handleAdminSync)
   useNotificationInvalidation('all.visible', handleAdminSync)
+  useCsDegradedPolling({
+    enabled: true,
+    onPoll: handleAdminSync,
+  })
 
   const update = (patch: Partial<AdminTicketQuery>) => setQuery((q) => ({ ...q, ...patch, page: patch.page ?? 1 }))
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1
@@ -268,6 +278,8 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
   const detailReqRef = useRef(0)
   const visitGenRef = useRef(0)
   const activeTicketNoRef = useRef<string | null>(ticketNo)
+  const ticketRef = useRef<AdminTicket | null>(null)
+  const lastReadSentRef = useRef(0)
   const mountedRef = useRef(true)
 
   // Synchronously advance visit generation on ticket switch/close so any in-flight
@@ -276,7 +288,9 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
     activeTicketNoRef.current = ticketNo
     visitGenRef.current += 1
     detailReqRef.current += 1
+    lastReadSentRef.current = 0
   }
+  ticketRef.current = ticket
 
   useEffect(() => {
     mountedRef.current = true
@@ -300,6 +314,16 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
     && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
   ), [accessGenRef])
 
+  const reportReadIfVisible = useCallback((targetNo: string, maxId: number) => {
+    if (typeof markAdminTicketRead !== 'function') return
+    if (maxId <= 0 || maxId <= lastReadSentRef.current) return
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    lastReadSentRef.current = maxId
+    void markAdminTicketRead(targetNo, maxId).catch(() => {
+      if (lastReadSentRef.current === maxId) lastReadSentRef.current = 0
+    })
+  }, [])
+
   const loadTicket = useCallback(async (opts?: { background?: boolean }) => {
     const reqId = ++detailReqRef.current
     const reqVisitGen = visitGenRef.current
@@ -317,12 +341,25 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
       setTicket(null)
       setError(null)
     }
+    const currentMaxId = background && ticketRef.current?.ticketNo === targetNo
+      ? maxMessageIdOf(ticketRef.current.messages)
+      : 0
     try {
-      const next = await getAdminTicket(targetNo)
+      const next = currentMaxId > 0
+        ? await getAdminTicket(targetNo, { afterMessageId: currentMaxId })
+        : await getAdminTicket(targetNo)
       if (reqId !== detailReqRef.current || !ownsVisit(targetNo, reqVisitGen, reqAccessGen, reqSessionKey)) return
-      setTicket(next)
+      let mergedMessages = next.messages
+      setTicket((prev) => {
+        if (currentMaxId > 0 && prev && prev.ticketNo === targetNo) {
+          mergedMessages = mergeMessagesById(prev.messages, next.messages)
+          return { ...next, messages: mergedMessages }
+        }
+        return next
+      })
       setError(null)
-      if (canHandle) {
+      reportReadIfVisible(targetNo, maxMessageIdOf(mergedMessages))
+      if (canHandle && !background) {
         listSupportAssignees()
           .then((list) => {
             if (reqId === detailReqRef.current && ownsVisit(targetNo, reqVisitGen, reqAccessGen, reqSessionKey)) {
@@ -360,7 +397,7 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
         setError(getApiErrorMessage(err, '工单加载失败'))
       }
     }
-  }, [ticketNo, canHandle, onAccessDenied, accessGenRef, ownsVisit])
+  }, [ticketNo, canHandle, onAccessDenied, accessGenRef, ownsVisit, reportReadIfVisible])
 
   useEffect(() => {
     visitGenRef.current += 1
@@ -383,6 +420,10 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
   }, [loadTicket])
   useNotificationInvalidation('cs.admin', handleDetailSync)
   useNotificationInvalidation('all.visible', handleDetailSync)
+  useCsDegradedPolling({
+    enabled: Boolean(ticketNo) && Boolean(ticket),
+    onPoll: handleDetailSync,
+  })
 
   async function command(intent: unknown, run: (key: string) => Promise<AdminTicket>, failure: string) {
     const targetNo = ticket?.ticketNo ?? ticketNo

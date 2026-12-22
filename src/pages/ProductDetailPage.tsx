@@ -847,6 +847,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
         onClose={() => setSupportOpen(false)}
         seller={publicSeller(product)}
         offer={activeOffer}
+        product={product.merchant?.id != null ? { id: product.id, name: product.name, imageUrl: product.imageUrl ?? null, price: displayPrice } : null}
         isLoggedIn={isLoggedIn}
         triggerRef={supportTrigger}
         pageRef={pageRef}

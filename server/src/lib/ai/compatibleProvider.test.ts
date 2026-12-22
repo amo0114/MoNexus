@@ -24,7 +24,19 @@ describe('third-party protocol adapters', () => {
     const body = JSON.parse(String(fetcher.mock.calls[0][1]?.body))
     expect(body.max_completion_tokens).toBe(req.maxOutputTokens)
     expect(body).not.toHaveProperty('max_tokens')
+    expect(body).not.toHaveProperty('store')
     expect(body.model).toBe(req.model)
+  })
+  it('supports controllable store:false on openai_chat (omits when false, sends store:false when true, never store:true)', async () => {
+    const fetcherOff = mockFetch(chat)
+    await createCompatibleProvider('openai_chat', key, base, { ...settings, chatSendStoreFalse: false }, fetcherOff).generateStructured(req)
+    expect(JSON.parse(String(fetcherOff.mock.calls[0][1]?.body))).not.toHaveProperty('store')
+
+    const fetcherOn = mockFetch(chat)
+    await createCompatibleProvider('openai_chat', key, base, { ...settings, chatSendStoreFalse: true }, fetcherOn).generateStructured(req)
+    const bodyOn = JSON.parse(String(fetcherOn.mock.calls[0][1]?.body))
+    expect(bodyOn.store).toBe(false)
+    expect(fetcherOn).toHaveBeenCalledOnce()
   })
   it('sends Chat messages, configured alias, schema and token limit without Responses-only fields', async () => {
     const fetcher = mockFetch(chat)

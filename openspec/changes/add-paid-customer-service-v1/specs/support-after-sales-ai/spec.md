@@ -8,15 +8,23 @@
 
 ### Requirement: 售后接待状态、认领与工单状态/分派解耦
 
-系统 SHALL 在商家订单会话（`SupportTicket` `channel='merchant'`）扩展独立接待字段（`receptionStatus`: `unclaimed | ai_replied | waiting_human | human_active`、`claimedByUserId`、`claimedAt`、`claimExpiresAt`），与 `status` 及 `assigneeUserId` 严格分离。修改 `assigneeUserId`（分派）MUST NOT 自动置为 `human_active`；仅 `status='open'`、`escalatedAt IS NULL` 且 `receptionStatus IN ('unclaimed', 'ai_replied')` 允许 AI 补位。真人认领、真人回复、**无公开回复直接标记解决**、关闭或申请介入 MUST 立即使旧 AI 任务失效。认领人失联超时或被移除/退出时 MUST 释放回 `waiting_human` 通知其他成员，绝不自动交回 AI。
+系统 SHALL 在商家订单会话（`SupportTicket` `channel='merchant'`）扩展独立接待字段（`receptionStatus`、`claimedByUserId`、`claimedAt`、`claimExpiresAt`），与 `status` 及 `assigneeUserId` 分离。改 `assigneeUserId` MUST NOT 置 `human_active`；仅 `status='open'`、`escalatedAt IS NULL` 且 `receptionStatus IN ('unclaimed','ai_replied')` 允许 AI 补位（检查点 ① 补 Key 与共享 `lib/ai/csCircuitBreaker.ts` 熔断闭合 `S4`，禁持 Slot 5 后逆序拿 Slot 2/3）。认领、回复、无回复 `resolveAsMember`（清认领字段）、关闭或介入 MUST 立即失效旧 AI 任务；失联超时或移除离职释放回 `waiting_human`，绝不自动交回 AI。
 
 #### Scenario: 分派与认领分离、无回复直接解决立即失效旧 AI 任务
 - **WHEN** 店主把未认领订单会话分派给客服 A，随后在 AI 任务在途时店主不发公开回复直接调用 `resolveAsMember` 标记解决
-- **THEN** 仅分派时不改变 `receptionStatus`；标记解决同事务立即将旧 AI 任务标为 `superseded`，在途任务返回后被丢弃不发消息不扣额度。
+- **THEN** 仅分派时不改变 `receptionStatus`；标记解决同事务置 `status='resolved'`、清空认领字段并立即将旧 AI 任务标为 `superseded`，在途任务返回后被丢弃不发消息不扣额度。
 
 #### Scenario: 售后真人认领失联或客服离职回待人工
 - **WHEN** 客服 A 认领订单会话后超时未响应买家新消息，或客服 A 被店主移除
 - **THEN** 会话自动释放为 `waiting_human`、`claimedByUserId` 清空，通知店主与其他在职客服，且后续买家追问不自动重新触发 AI。
+
+### Requirement: 售后多客服接管守卫、multipart 布尔校验与内部备注隔离
+
+基于 `owner | staff` 保护 `/api/merchant-support/tickets/:ticketNo/{claim,messages,release}`：他人已认领时 `staff` 普通调用返 `409 ALREADY_CLAIMED`、`takeover:true` 返 `403`，`owner` 默认 `409`、显式 `takeover:true` 接管并写系统事件；`/release` 限认领人或 `owner`（余返 `403`）；`merchant_internal` 备注不触接管。售后 `multipart` 仅接受 `true`/`false`/`"true"`/`"false"`（缺省 `false`，余返 `400`，禁 `Boolean("false")`），摘要 MUST 用 `{ ...legacyPayload, ...(takeover === true ? { takeover: true } : {}) }` 保留原字段顺序与图片摘要，已成功重放 MUST NOT 重接管或覆盖后续认领人。
+
+#### Scenario: 售后多客服接管守卫、multipart 严格布尔校验、内部备注隔离与 M1 兼容重放
+- **WHEN** 员工 S1 已认领售后订单会话（`human_active`）：① 员工 S2 提交公开回复或 `/claim`（缺省或传 `takeover: true`）或 `/release`，另提交 `internal=true` 内部备注；② 店主以 `FormData` 提交 `takeover="yes"`、`takeover="false"` 与 `takeover="true"`；③ M1 已提交含图公开回复以原 `Idempotency-Key`（缺省或 `"false"`）在他人接管后重放，或改传 `"true"` 重试
+- **THEN** ① S2 普通 `/claim`/公开回复返 `409 ALREADY_CLAIMED`、传 `takeover: true` 与越权 `/release` 返 `403 FORBIDDEN`，而合法内部备注照常写入且不改变 `claimedByUserId`；② 非法串 `"yes"` 返 `400`，`"false"` 按 `false` 精确解析返 `409`（绝不按 `Boolean("false")` 误判为 `true`），`"true"` 允许店主接管并写系统事件；③ M1 含图历史回复同键重放返 `200` 且绝不重新接管或覆盖后续认领人，切换 `"true"` 返 `409 IDEMPOTENCY_KEY_REUSED`。
 
 ### Requirement: `SupportTicketMessage.senderType` 全入口一致性与售后 AI 窄接口
 

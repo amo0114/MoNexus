@@ -1,4 +1,5 @@
-import type { RequesterRole, TicketStatus } from '../../types/support'
+import type { PreSalesStatus, ReceptionStatus, RequesterRole, TicketStatus } from '../../types/support'
+import { formatDateTime } from '../../utils/datetime'
 
 export const CATEGORY_LABELS: Record<string, string> = {
   account: '账号与登录',
@@ -47,12 +48,35 @@ export const STATUS_TONE: Record<TicketStatus, string> = {
   closed: 'bg-[var(--color-image-placeholder)] text-[var(--color-text-muted)]',
 }
 
+export const RECEPTION_STATUS_LABELS: Record<ReceptionStatus, string> = {
+  unclaimed: '待接待',
+  ai_replied: 'AI 已辅助回复',
+  waiting_human: '等待人工客服',
+  human_active: '人工客服接待中',
+}
+
+export const RECEPTION_STATUS_TONE: Record<ReceptionStatus, string> = {
+  unclaimed: 'bg-[var(--color-image-placeholder)] text-[var(--color-text-muted)]',
+  ai_replied: 'bg-[var(--color-primary-tint)] text-[var(--color-primary)]',
+  waiting_human: 'bg-[var(--color-warning-bg)] text-[var(--color-warning-text)]',
+  human_active: 'bg-[var(--color-success-bg)] text-[var(--color-success-text)]',
+}
+
+export const PRE_SALES_STATUS_LABELS: Record<PreSalesStatus, string> = {
+  open: '咨询中',
+  grace: '服务收尾期',
+  closed: '已关闭',
+}
+
+export const PRE_SALES_STATUS_TONE: Record<PreSalesStatus, string> = {
+  open: 'bg-[var(--color-primary-tint)] text-[var(--color-primary)]',
+  grace: 'bg-[var(--color-warning-bg)] text-[var(--color-warning-text)]',
+  closed: 'bg-[var(--color-image-placeholder)] text-[var(--color-text-muted)]',
+}
+
 export const categoryLabel = (code: string) => CATEGORY_LABELS[code] ?? '其他'
 
 export function formatTime(iso: string | null | undefined) {
   if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+  return formatDateTime(iso)
 }

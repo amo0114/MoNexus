@@ -52,7 +52,7 @@
 
 ### Requirement: 售前先认领再补位、明确计时转移与失联释放
 
-售前会话状态（`open | grace | closed`）与接待状态（`receptionStatus`: `unclaimed | ai_replied | waiting_human | human_active`）MUST 严格分离。仅逻辑有效 `open` 且 `receptionStatus IN ('unclaimed', 'ai_replied')` 允许 AI 补位。真人点击「认领接待」或发真人公开回复即切 `human_active` 并立使旧 AI 任务失效；真人已公开回复后 MUST 清空 `claimExpiresAt = null`，仅当 `human_active` 下存在尚未回应的买家新消息时才开始/维持 `claimExpiresAt` 倒计时。超失联时限或认领人被移除/退出时 MUST 释放回 `waiting_human` 并通知其他成员，且 MUST NOT 自动交回 AI。
+售前会话状态（`open | grace | closed`）与接待状态（`receptionStatus`: `unclaimed | ai_replied | waiting_human | human_active`）MUST 严格分离。仅逻辑有效 `open` 且 `receptionStatus IN ('unclaimed', 'ai_replied')` 允许 AI 补位（入队检查点 ① 同步核验 Key 可用性与共享 `lib/ai/csCircuitBreaker.ts` 熔断态，闭合 `S4`）。真人点击「认领接待」或发真人公开回复即切 `human_active` 并立使旧 AI 任务失效；真人已公开回复后 MUST 清空 `claimExpiresAt = null`，仅当 `human_active` 下存在尚未回应的买家新消息时才开始/维持 `claimExpiresAt` 倒计时。超失联时限或认领人被移除/退出时 MUST 释放回 `waiting_human` 并通知其他成员，且 MUST NOT 自动交回 AI。
 
 #### Scenario: 真人已回复清空失联倒计时，有未回应新消息超时才释放
 - **WHEN** 客服认领并回复买家后超过失联时长且买家未再发问；随后买家发来新消息且客服超时未回应
@@ -61,6 +61,14 @@
 #### Scenario: 真人抢先认领阻止 AI 补位
 - **WHEN** 售前消息进入 AI 补位等待或生成阶段，客服点击「认领接待」或发送真人回复
 - **THEN** 会话切入 `human_active`，旧 AI 任务立即失效并在返回时丢弃，零 AI 消息、零额度扣减。
+
+### Requirement: 售前多客服认领、公开回复接管守卫与 M1 兼容幂等
+
+严格基于既有 `owner | staff` 保护 `/api/merchant-support/pre-sales/:conversationNo/{claim,messages,release}`：未认领时首次胜出，本人重调 `/claim` 幂等 `200`；他人已认领（`human_active`）时，`staff` 普通调用返 `409 ALREADY_CLAIMED`、传 `takeover:true` 返 `403`，`owner` 默认返 `409`、仅显式 `takeover:true` 原子接管并写系统事件；`/release` 仅限认领人或 `owner`（其余 `staff` 返 `403`）。公开 `/messages` 幂等摘要 MUST 采用 `{ ...legacyPayload, ...(takeover === true ? { takeover: true } : {}) }` 保留售前原规范化排序算法，已成功回复同键重放 MUST NOT 重新接管或覆盖后续认领人。
+
+#### Scenario: 售前多客服认领/回复防静默覆盖、店主显式接管与 M1 兼容重放
+- **WHEN** 员工 S1 已认领售前会话（`human_active`）：① 另一员工 S2 调用 `/claim` 或公开 `/messages`（不传 `takeover` 或传 `takeover: true`）或调用 `/release`；② 店主先不传 `takeover` 调用 `/claim`/公开 `/messages`，再传 `takeover: true` 接管；③ M1 已提交普通回复以原 `Idempotency-Key`（缺省或显式 `false`）在他人后续接管后重放，或改传 `takeover: true` 同键重试
+- **THEN** ① S2 普通调用返 `409 ALREADY_CLAIMED`、传 `takeover: true` 返 `403 FORBIDDEN`、越权 `/release` 返 `403 FORBIDDEN`；② 店主默认返 `409`、显式 `takeover: true` 成功接管并写入系统事件；③ M1 历史记录与缺省/`false` 同键重放返 `200` 且绝不重新接管或覆盖后续认领人，切换 `takeover: true` 返 `409 IDEMPOTENCY_KEY_REUSED`。
 
 ### Requirement: 到期 7 天人工收尾、逻辑实时生效与续费开新会话
 

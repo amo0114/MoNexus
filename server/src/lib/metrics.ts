@@ -515,3 +515,57 @@ export const csSyncSignalsTotal = new client.Counter({
   labelNames: ['scope', 'trigger'] as const,
   registers: [registry],
 })
+
+export const csEntitlementLifecycleTotal = new client.Counter({
+  name: 'monexus_cs_entitlement_lifecycle_total',
+  help: 'Customer service entitlement lifecycle per-merchant batch outcomes',
+  labelNames: ['outcome'] as const,
+  registers: [registry],
+})
+
+// add-paid-customer-service-v1 (M3b): queue & worker low-cardinality observability metrics.
+export const csAiQueueBacklog = new client.Gauge({
+  name: 'monexus_cs_ai_queue_backlog',
+  help: 'Current customer service AI task queue backlog by channel and active state',
+  labelNames: ['channel', 'state'] as const,
+  registers: [registry],
+})
+
+export const csAiQueueOldestDueAgeSeconds = new client.Gauge({
+  name: 'monexus_cs_ai_queue_oldest_due_age_seconds',
+  help: 'Age in seconds of the oldest due pending customer service AI task by channel (0 when none)',
+  labelNames: ['channel'] as const,
+  registers: [registry],
+})
+
+export const csAiQueueSnapshotTimestampSeconds = new client.Gauge({
+  name: 'monexus_cs_ai_queue_snapshot_timestamp_seconds',
+  help: 'Unix timestamp of the last successful customer service AI queue snapshot refresh on this instance',
+  registers: [registry],
+})
+
+export const csAiWorkerExpected = new client.Gauge({
+  name: 'monexus_cs_ai_worker_expected',
+  help: '1 when customer service AI is enabled and outbound is not hard-disabled (worker replicas expected), else 0',
+  registers: [registry],
+})
+
+export const csAiWorkerHeartbeatTimestampSeconds = new client.Gauge({
+  name: 'monexus_cs_ai_worker_heartbeat_timestamp_seconds',
+  help: 'Unix timestamp of the last active PROCESS_ROLE=worker poll heartbeat',
+  registers: [registry],
+})
+
+export const csAiQueueWaitSeconds = new client.Histogram({
+  name: 'monexus_cs_ai_queue_wait_seconds',
+  help: 'Seconds between CustomerServiceAiTask.scheduledRunAt and claim timestamp',
+  labelNames: ['channel'] as const,
+  buckets: [0.1, 0.5, 1, 2, 5, 10, 20, 30, 60, 120],
+  registers: [registry],
+})
+
+export const csAiWorkerInflight = new client.Gauge({
+  name: 'monexus_cs_ai_worker_inflight',
+  help: 'Current in-flight customer service AI tasks inside this worker process',
+  registers: [registry],
+})

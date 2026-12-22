@@ -84,6 +84,13 @@ async function setupAdminMocks(
   await page.route('**/api/notifications/unread-count', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', json: { count: options?.notificationUnread ?? 0 } }),
   )
+  await page.route('**/api/support/unread-summary', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 },
+    }),
+  )
   await page.route('**/api/admin/support-tickets/summary', (route) =>
     route.fulfill({
       status: 200,

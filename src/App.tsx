@@ -52,9 +52,11 @@ const NotificationsPage = lazyRoute(() => import('./pages/NotificationsPage'))
 const SupportPage = lazyRoute(() => import('./pages/SupportPage'))
 const SupportNewPage = lazyRoute(() => import('./pages/SupportNewPage'))
 const SupportTicketPage = lazyRoute(() => import('./pages/SupportTicketPage'))
+const PreSalesPage = lazyRoute(() => import('./pages/PreSalesPage'))
 const BanAppealPage = lazyRoute(() => import('./pages/BanAppealPage'))
 const MerchantSupportPage = lazyRoute(() => import('./pages/MerchantSupportPage'))
 const MerchantSupportJoinPage = lazyRoute(() => import('./pages/MerchantSupportJoinPage'))
+const MerchantCustomerServicePage = lazyRoute(() => import('./pages/merchant/MerchantCustomerServicePage'))
 const OrdersPage = lazyRoute(() => import('./pages/OrdersPage'))
 const RechargePage = lazyRoute(() => import('./pages/RechargePage'))
 
@@ -230,6 +232,8 @@ export default function App() {
               <Route path="/support" element={<SupportPage />} />
               <Route path="/support/new" element={<SupportNewPage />} />
               <Route path="/support/:ticketNo" element={<SupportTicketPage />} />
+              <Route path="/pre-sales/new" element={<PreSalesPage />} />
+              <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
               {/* Owner and staff share one workbench; staff keep role=user, the server checks membership. */}
               <Route path="/merchant-support" element={<MerchantSupportPage />} />
               <Route path="/merchant-support/join" element={<MerchantSupportJoinPage />} />
@@ -310,6 +314,21 @@ export default function App() {
                   >
                     <MerchantShell active="reviews">
                       <MerchantReviewsPage />
+                    </MerchantShell>
+                  </RoleGuard>
+                }
+              />
+              <Route
+                path="/merchant/customer-service"
+                element={
+                  <RoleGuard
+                    allowedRoles={['merchant']}
+                    requireActiveMerchant
+                    merchantCapability="history.read"
+                    allowedMerchantStatuses={['active', 'suspended']}
+                  >
+                    <MerchantShell active="customerService">
+                      <MerchantCustomerServicePage />
                     </MerchantShell>
                   </RoleGuard>
                 }

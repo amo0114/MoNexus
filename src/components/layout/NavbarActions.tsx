@@ -1,6 +1,6 @@
 import { lazy, Suspense, type ComponentProps, type RefObject } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
-import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid } from 'lucide-react'
+import { User, ShieldCheck, Store, Clock, XCircle, AlertTriangle, Plus, Search, Bell, Trophy, Package, Wallet, CalendarCheck, ArrowLeft, LayoutGrid, Headset } from 'lucide-react'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
 import { hasMerchantCapability, isMerchantReadOnly, merchantApplicationEntry, merchantStatus } from '../../auth/merchantAccess'
@@ -60,6 +60,7 @@ export default function NavbarActions({
   const location = useLocation()
   const user = useAuthStore((s) => s.user)
   const orderAttentionCount = useAppStore((s) => s.orderAttentionCount)
+  const supportUnreadCount = useAppStore((s) => s.supportUnreadSummary.totalUnread)
   const checkinModalOpen = useAppStore((s) => s.checkinModalOpen)
   const setCheckinModalOpen = useAppStore((s) => s.setCheckinModalOpen)
   const panelNavScope = useAppStore((s) => s.panelNavScope)
@@ -214,6 +215,35 @@ export default function NavbarActions({
                 count={orderAttentionCount}
                 className="absolute -right-1 -top-1 ring-[var(--color-background)]"
                 testId="nav-orders-badge"
+              />
+            )}
+          </button>
+
+          {/* 客服消息 — 全站常驻入口与总未读角标（售前 + 售后 + 平台工单） */}
+          <button
+            type="button"
+            onClick={() => navigate('/support')}
+            title="客服消息"
+            aria-label={
+              supportUnreadCount > 0
+                ? `客服消息，有 ${formatBadgeCount(supportUnreadCount)} 条未读`
+                : '客服消息'
+            }
+            aria-current={location.pathname.startsWith('/support') || location.pathname.startsWith('/pre-sales') ? 'page' : undefined}
+            data-testid="nav-support"
+            className={`hidden md:flex relative items-center gap-1.5 px-3 py-2 rounded-full cursor-pointer transition-colors border focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] ${
+              location.pathname.startsWith('/support') || location.pathname.startsWith('/pre-sales')
+                ? 'bg-[var(--color-primary-tint)] text-[var(--color-primary)] border-[var(--color-primary-tint-strong)]'
+                : 'bg-[var(--color-surface)] text-[var(--color-text)] border-[var(--color-border)] hover:border-[var(--color-primary-tint-strong)]'
+            }`}
+          >
+            <Headset className="w-4 h-4" />
+            <span className="hidden lg:inline font-bold text-xs">客服消息</span>
+            {supportUnreadCount > 0 && (
+              <CountBadge
+                count={supportUnreadCount}
+                className="absolute -right-1 -top-1 ring-[var(--color-background)]"
+                testId="nav-support-badge"
               />
             )}
           </button>

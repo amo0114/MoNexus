@@ -15,6 +15,7 @@ import {
   adminReplySchema,
   adminResolveSchema,
   appealAttachmentParamSchema,
+  appealMessageSchema,
   attachmentParamSchema,
   createConversationSchema,
   createTicketSchema,
@@ -22,6 +23,7 @@ import {
   joinStaffSchema,
   markReadSchema,
   merchantAssignSchema,
+  merchantClaimSchema,
   merchantListQuerySchema,
   merchantReplySchema,
   merchantResolveSchema,
@@ -58,8 +60,8 @@ export { router as supportRoutes }
 const appealRouter = Router()
 appealRouter.use(requireBanAppealToken)
 appealRouter.get('/', controller.appealOverview)
-appealRouter.post('/', parseAttachments, validate({ body: messageSchema }), controller.appealCreate)
-appealRouter.post('/messages', parseAttachments, validate({ body: messageSchema }), controller.appealReply)
+appealRouter.post('/', parseAttachments, validate({ body: appealMessageSchema }), controller.appealCreate)
+appealRouter.post('/messages', parseAttachments, validate({ body: appealMessageSchema }), controller.appealReply)
 appealRouter.post('/withdraw', controller.appealWithdraw)
 appealRouter.get('/attachments/:attachmentId', validate({ params: appealAttachmentParamSchema }), controller.appealAttachment)
 
@@ -76,12 +78,13 @@ memberRouter.post('/join', validate({ body: joinStaffSchema }), merchantControll
 memberRouter.post('/leave', requireMerchantMember('any'), merchantController.leave)
 memberRouter.get('/self', read, merchantController.self)
 memberRouter.get('/unread-summary', read, merchantController.unreadSummary)
+memberRouter.get('/customer-service/summary', read, merchantController.customerServiceSummary)
 memberRouter.get('/tickets', read, validate({ query: merchantListQuerySchema }), merchantController.list)
 memberRouter.get('/members', read, merchantController.assignable)
 memberRouter.get('/tickets/:ticketNo', read, validate({ ...params, query: detailQuerySchema }), merchantController.detail)
 memberRouter.get('/tickets/:ticketNo/attachments/:attachmentId', read, validate({ params: attachmentParamSchema }), merchantController.attachment)
 memberRouter.post('/tickets/:ticketNo/messages', write, validate(params), parseAttachments, validate({ body: merchantReplySchema }), merchantController.reply)
-memberRouter.post('/tickets/:ticketNo/claim', write, validate(params), merchantController.claim)
+memberRouter.post('/tickets/:ticketNo/claim', write, validate({ ...params, body: merchantClaimSchema }), merchantController.claim)
 memberRouter.post('/tickets/:ticketNo/release', write, validate(params), merchantController.release)
 memberRouter.post('/tickets/:ticketNo/read', read, validate({ ...params, body: markReadSchema }), merchantController.markRead)
 memberRouter.post('/tickets/:ticketNo/assign', write, validate({ ...params, body: merchantAssignSchema }), merchantController.assign)

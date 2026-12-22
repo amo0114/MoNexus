@@ -106,7 +106,7 @@ export function permissionForAdminRoute(
   if (/^support-tickets(\/|$)/.test(p)) return read ? 'support.read' : 'support.handle'
   if (/^customer-service(\/|$)/.test(p)) {
     if (read) {
-      return /^customer-service\/(?:plans(?:\/\d+)?|orders(?:\/[^/]+)?|entitlements(?:\/\d+)?|quota-ledger|merchants(?:\/\d+)?|rollout|circuit-states)$/.test(p)
+      return /^customer-service\/(?:plans(?:\/\d+)?|orders(?:\/[^/]+)?|entitlements(?:\/\d+)?|quota-ledger|merchants(?:\/\d+)?|rollout|circuit-states|observability)$/.test(p)
         ? 'customer_service.read'
         : null
     }

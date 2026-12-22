@@ -6,10 +6,13 @@ import StatusPage from './StatusPage'
 import NotFoundPage from './NotFoundPage'
 import ForbiddenPage from './ForbiddenPage'
 import {
+  getMobileBottomTabBarMode,
   isAdminConsoleRoute,
   isAdminRoute,
+  isConversationRoute,
   isMerchantCenterRoute,
   isMerchantDashboardRoute,
+  isMerchantPanelRoute,
   isProductDetailRoute,
   isProfileRoute,
   isRechargeRoute,
@@ -162,9 +165,31 @@ describe('routeMatch helpers', () => {
     expect(isMerchantCenterRoute('/merchant/orders')).toBe(true)
     expect(isMerchantCenterRoute('/merchant/orders/123')).toBe(true)
     expect(isMerchantCenterRoute('/merchant/category-applications')).toBe(true)
+    expect(isMerchantCenterRoute('/merchant/customer-service')).toBe(true)
+    expect(isMerchantPanelRoute('/merchant/customer-service')).toBe(true)
     expect(isMerchantCenterRoute('/merchant/does-not-exist')).toBe(false)
     expect(isMerchantCenterRoute('/merchant-support')).toBe(false)
     expect(isMerchantCenterRoute('/merchant/apply')).toBe(false)
     expect(isMerchantCenterRoute('/merchant/dashboard')).toBe(false)
+
+    expect(isConversationRoute('/pre-sales/new')).toBe(true)
+    expect(isConversationRoute('/pre-sales/MNPS-1')).toBe(true)
+    expect(isConversationRoute('/pre-sales/MNPS-1/')).toBe(true)
+    expect(isConversationRoute('/pre-sales/MNPS-1/extra')).toBe(false)
+    expect(isConversationRoute('/support/new')).toBe(true)
+    expect(isConversationRoute('/support/T-100')).toBe(true)
+    expect(isConversationRoute('/support/T-100/extra')).toBe(false)
+    expect(isConversationRoute('/support')).toBe(false)
+    expect(isConversationRoute('/merchant-support')).toBe(false)
+
+    expect(getMobileBottomTabBarMode('/product/42')).toBe('hidden')
+    expect(getMobileBottomTabBarMode('/pre-sales/MNPS-1')).toBe('hidden')
+    expect(getMobileBottomTabBarMode('/pre-sales/new')).toBe('hidden')
+    expect(getMobileBottomTabBarMode('/support/T-100')).toBe('hidden')
+    expect(getMobileBottomTabBarMode('/support/new')).toBe('hidden')
+    expect(getMobileBottomTabBarMode('/recharge')).toBe('inline')
+    expect(getMobileBottomTabBarMode('/support')).toBe('floating')
+    expect(getMobileBottomTabBarMode('/merchant/customer-service')).toBe('floating')
+    expect(getMobileBottomTabBarMode('/')).toBe('floating')
   })
 })

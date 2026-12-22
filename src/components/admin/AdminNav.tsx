@@ -21,6 +21,7 @@ import {
   FileSpreadsheet,
   ScanSearch,
   Headset,
+  Bot,
 } from 'lucide-react'
 import PanelNav, { type PanelNavGroup, type PanelNavItem } from '../navigation/PanelNav'
 
@@ -47,6 +48,7 @@ export type AdminTab =
   | 'walletIntegrity'
   | 'exports'
   | 'support'
+  | 'customerService'
 
 export type AdminNavItem = PanelNavItem<AdminTab>
 export type AdminNavGroup = PanelNavGroup<AdminTab>
@@ -70,6 +72,7 @@ export const ADMIN_NAV_GROUPS: AdminNavGroup[] = [
     items: [
       { id: 'merchants', label: '商家管理', icon: Store },
       { id: 'settlements', label: '结算管理', icon: DollarSign },
+      { id: 'customerService', label: '付费客服', icon: Bot },
     ],
   },
   {

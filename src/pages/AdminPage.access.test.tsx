@@ -30,6 +30,7 @@ vi.mock('../components/admin/recharge/AdminRechargePage', () => ({ default: () =
 vi.mock('../components/admin/AdminConfigPanel', () => ({ default: () => <div data-testid="panel-AdminConfigPanel" /> }))
 vi.mock('../components/admin/governance/WalletIntegrityPanel', () => ({ default: () => <div data-testid="panel-WalletIntegrityPanel" /> }))
 vi.mock('../components/admin/governance/Exports', () => ({ AdminExportsPanel: () => <div data-testid="panel-AdminExportsPanel" /> }))
+vi.mock('../components/admin/AdminCustomerServicePanel', () => ({ default: () => <div data-testid="panel-AdminCustomerServicePanel" /> }))
 
 const governed = (permissions: AdminPermission[]) => signInGovernedAdmin({ ...fx.capabilitiesOperator(), permissions })
 const navIds = () => screen.queryAllByTestId(/^admin-nav-item-/).map((el) => el.dataset.testid!.replace('admin-nav-item-', ''))

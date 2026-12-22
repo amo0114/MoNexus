@@ -25,6 +25,11 @@ const supportApi = vi.hoisted(() => ({
   memberClose: vi.fn(),
   memberEscalate: vi.fn(),
   fetchMemberAttachment: vi.fn(),
+  getMerchantUnreadSummary: vi.fn().mockResolvedValue({ preSalesUnread: 0, afterSalesUnread: 0, totalUnread: 0 }),
+  getMerchantCsSummary: vi.fn().mockResolvedValue(null),
+  claimMemberTicket: vi.fn(),
+  releaseMemberTicket: vi.fn(),
+  markMemberTicketRead: vi.fn().mockResolvedValue({ ticketNo: '', lastReadMessageId: 0, lastReadAt: '' }),
 }))
 vi.mock('../../api/merchantSupport', () => supportApi)
 

@@ -1,5 +1,16 @@
 import api from './client'
-import type { AdminTicket, AppealOutcome, AdminTicketSummary, Page, Person, RequesterRole, RequesterTicket, TicketSummary } from '../types/support'
+import type {
+  AdminTicket,
+  AdminTicketSummary,
+  AppealOutcome,
+  OpenOrderConversationContext,
+  Page,
+  Person,
+  RequesterRole,
+  RequesterTicket,
+  SupportUnreadSummary,
+  TicketSummary,
+} from '../types/support'
 
 function form(fields: Record<string, string | number | boolean | undefined>, files: File[]) {
   const data = new FormData()
@@ -9,6 +20,11 @@ function form(fields: Record<string, string | number | boolean | undefined>, fil
 }
 
 const idem = (key: string) => ({ headers: { 'Idempotency-Key': key } })
+
+export async function getSupportUnreadSummary(): Promise<SupportUnreadSummary> {
+  const { data } = await api.get<SupportUnreadSummary>('/support/unread-summary')
+  return data
+}
 
 export async function listMyTickets(params: { status?: 'active' | 'closed' | 'all'; page?: number; pageSize?: number } = {}) {
   const { data } = await api.get<Page<TicketSummary>>('/support/tickets', { params })
@@ -24,23 +40,75 @@ export async function createTicket(
   return data
 }
 
-export async function getMyTicket(ticketNo: string) {
-  const { data } = await api.get<RequesterTicket>(`/support/tickets/${encodeURIComponent(ticketNo)}`)
+export async function getMyTicket(ticketNo: string, options?: { afterMessageId?: number }) {
+  const { data } = await api.get<RequesterTicket>(`/support/tickets/${encodeURIComponent(ticketNo)}`, {
+    params: options?.afterMessageId != null ? { afterMessageId: options.afterMessageId } : undefined,
+  })
   return data
 }
 
-export async function replyToTicket(ticketNo: string, body: string, files: File[], key: string) {
-  const { data } = await api.post<RequesterTicket>(`/support/tickets/${encodeURIComponent(ticketNo)}/messages`, form({ body }, files), idem(key))
+/**
+ * NOTE: NEVER default-inject `aiDisclosureVersion` here. Only pass it when the UI
+ * rendered and verified the matching server-supported disclosure banner.
+ */
+export async function replyToTicket(
+  ticketNo: string,
+  body: string,
+  files: File[],
+  key: string,
+  options?: { aiDisclosureVersion?: string },
+) {
+  const fields: Record<string, string | undefined> = {
+    body,
+    ...(options?.aiDisclosureVersion !== undefined ? { aiDisclosureVersion: options.aiDisclosureVersion } : {}),
+  }
+  const { data } = await api.post<RequesterTicket>(`/support/tickets/${encodeURIComponent(ticketNo)}/messages`, form(fields, files), idem(key))
   return data
+}
+
+export async function handoffTicket(ticketNo: string): Promise<RequesterTicket & { handoffApplied?: boolean }> {
+  const { data } = await api.post<RequesterTicket & { handoffApplied?: boolean }>(
+    `/support/tickets/${encodeURIComponent(ticketNo)}/handoff`,
+  )
+  return data
+}
+
+export async function markTicketRead(
+  ticketNo: string,
+  lastReadMessageId: number,
+): Promise<{ ticketNo: string; lastReadMessageId: number; lastReadAt: string }> {
+  const { data } = await api.post<{ ticketNo: string; lastReadMessageId: number; lastReadAt: string }>(
+    `/support/tickets/${encodeURIComponent(ticketNo)}/read`,
+    { lastReadMessageId },
+  )
+  return data
+}
+
+/** Full order-conversation context including after-sales AI visibility & published service hours (B1). */
+export async function getOpenConversationContext(orderId: number): Promise<OpenOrderConversationContext> {
+  const { data } = await api.get<OpenOrderConversationContext>(`/support/orders/${orderId}/conversation`)
+  return {
+    ticketNo: data.ticketNo ?? null,
+    aiEnabled: Boolean(data.aiEnabled),
+    aiDisclosureVersion: data.aiDisclosureVersion ?? null,
+    serviceHoursText: data.serviceHoursText ?? null,
+  }
 }
 
 /** The buyer's open conversation for this order, if any: the entry point opens it instead of a new one. */
 export async function getOpenConversation(orderId: number) {
-  const { data } = await api.get<{ ticketNo: string | null }>(`/support/orders/${orderId}/conversation`)
-  return data.ticketNo
+  const ctx = await getOpenConversationContext(orderId)
+  return ctx.ticketNo
 }
 
-export async function createConversation(input: { orderId: number; category: string; body: string }, files: File[], key: string) {
+/**
+ * NOTE: NEVER default-inject `aiDisclosureVersion` here.
+ */
+export async function createConversation(
+  input: { orderId: number; category: string; body: string; aiDisclosureVersion?: string },
+  files: File[],
+  key: string,
+) {
   const { data } = await api.post<RequesterTicket>('/support/conversations', form(input, files), idem(key))
   return data
 }
@@ -94,8 +162,21 @@ export async function listSupportAssignees() {
   return data.items
 }
 
-export async function getAdminTicket(ticketNo: string) {
-  const { data } = await api.get<AdminTicket>(`/admin/support-tickets/${encodeURIComponent(ticketNo)}`)
+export async function getAdminTicket(ticketNo: string, options?: { afterMessageId?: number }) {
+  const { data } = await api.get<AdminTicket>(`/admin/support-tickets/${encodeURIComponent(ticketNo)}`, {
+    params: options?.afterMessageId != null ? { afterMessageId: options.afterMessageId } : undefined,
+  })
+  return data
+}
+
+export async function markAdminTicketRead(
+  ticketNo: string,
+  lastReadMessageId: number,
+): Promise<{ ticketNo: string; lastReadMessageId: number; lastReadAt: string }> {
+  const { data } = await api.post<{ ticketNo: string; lastReadMessageId: number; lastReadAt: string }>(
+    `/admin/support-tickets/${encodeURIComponent(ticketNo)}/read`,
+    { lastReadMessageId },
+  )
   return data
 }
 

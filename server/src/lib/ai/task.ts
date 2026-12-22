@@ -12,7 +12,7 @@ import { prisma } from '../prisma.js'
 import { aiGenerationDuration, aiGenerationTotal, aiOutputCompatTotal, aiTokensTotal } from './metrics.js'
 import { getLlmProvider, LlmError } from './provider.js'
 import type { AiSafe } from './safe.js'
-import { getAiRuntimeConfig } from './runtimeConfig.js'
+import { getAiRuntimeConfig, isAiOutboundHardDisabled } from './runtimeConfig.js'
 import {
   effectiveReasoningMode,
   getAiDailyQuota,
@@ -145,6 +145,7 @@ async function claimSlot(args: Pick<RunAiTaskArgs<unknown>, 'feature' | 'actor' 
 }
 
 export async function runAiTask<T>(args: RunAiTaskArgs<T>): Promise<{ generationId: number; value: T }> {
+  if (isAiOutboundHardDisabled()) throw notFound()
   // One configuration snapshot per run; later saves apply to the next run.
   const runtime = await getAiRuntimeConfig()
   if (!await isAiFeatureEnabled(args.feature, runtime)) throw notFound()
@@ -177,6 +178,7 @@ export async function runAiTask<T>(args: RunAiTaskArgs<T>): Promise<{ generation
     countToolCall: () => { toolCalls += 1 },
     setContentCounts: (issueCounts, suggestedFieldCount) => { contentCounts = { issueCounts, suggestedFieldCount } },
     async generate(req) {
+      if (isAiOutboundHardDisabled()) throw new LlmError('unavailable')
       if (controller.signal.aborted) throw controller.signal.reason === 'client_disconnected' ? new AiTaskCancelledError() : new LlmError('timeout')
       const callBudget = Math.min(args.callTimeoutMs ?? Infinity, remainingMs() - (args.reserveMs ?? 0))
       if (callBudget <= 0) throw new AiTaskBudgetError()

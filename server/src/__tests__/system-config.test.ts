@@ -81,9 +81,21 @@ const defaultConfig = {
   csAiUpstreamDailyBudgetMerchant: 0,
   csAiUpstreamDailyBudgetPlatform: 0,
   csAiDebounceSec: 5,
+  csAiMaxDebounceWaitSec: 20,
   csReceptionIdleTimeoutMin: 15,
   csPreSalesMaxOpenPerBuyer: 10,
   csPreSalesBuyerRateLimitPerMin: 12,
+  csAiBuyerDailyLimitPreSales: 20,
+  csAiBuyerDailyLimitAfterSales: 50,
+  csAfterSalesBuyerRateLimitPerMin: 30,
+  csAiSuppressionConsecutiveLimit: 3,
+  csAiSuppressionNoticeCooldownSec: 60,
+  csAiQuotaLowWatermarkPercent: 20,
+  csAiMerchantBurnWindowMin: 10,
+  csAiMerchantBurnMinCount: 15,
+  csAiMerchantBurnPercentOfEntitlement: 30,
+  csAiMerchantBurnCooldownMin: 30,
+  aiChatSendStoreFalse: 0,
 } as const
 
 async function clearSystemConfig() {

@@ -10,7 +10,7 @@ import {
   lockPreSalesConversationForUpdate,
   readDbClockTimestamp,
 } from '../../lib/csLocks.js'
-import { conflict, notFound } from '../../lib/httpError.js'
+import { alreadyClaimed, conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { csPreSalesEventsTotal } from '../../lib/metrics.js'
 import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
@@ -138,7 +138,11 @@ export async function getMerchantPreSales(
   )
 }
 
-export async function claimPreSalesConversation(member: MerchantMember, conversationNo: string) {
+export async function claimPreSalesConversation(
+  member: MerchantMember,
+  conversationNo: string,
+  takeover = false,
+) {
   const pointer = await prisma.preSalesConversation.findFirst({
     where: { conversationNo, ...memberPreSalesWhere(member) },
     select: { id: true, merchantId: true, buyerUserId: true },
@@ -163,6 +167,31 @@ export async function claimPreSalesConversation(member: MerchantMember, conversa
     const dbNow = logicalPeriod?.evaluatedAt ?? (await readDbClockTimestamp(tx))
     if (conv.status === 'closed' || !logicalPeriod || logicalPeriod.logicalStatus === 'closed') {
       throw conflict('该售前会话已关闭，不能认领')
+    }
+
+    // M3a multi-staff guard (owner | staff):
+    // - Already claimed by self -> idempotent 200 without resetting claimedAt or writing takeover event.
+    // - Claimed by another member -> staff gets 409 ALREADY_CLAIMED (403 on takeover:true);
+    //   owner gets 409 ALREADY_CLAIMED unless explicit takeover:true (atomic takeover + system event).
+    if (conv.receptionStatus === 'human_active' && conv.claimedByUserId === member.userId) {
+      if (takeover && member.memberRole !== 'owner') {
+        throw forbidden('只有店主可以发起强制接管')
+      }
+      return
+    }
+    const claimedByOther = conv.receptionStatus === 'human_active'
+      && conv.claimedByUserId !== null
+      && conv.claimedByUserId !== member.userId
+    if (claimedByOther) {
+      if (takeover) {
+        if (member.memberRole !== 'owner') {
+          throw forbidden('只有店主可以强制接管他人已认领的售前会话')
+        }
+      } else {
+        throw alreadyClaimed('该售前会话已由其他客服认领，如需强制接管请由店主确认后操作')
+      }
+    } else if (takeover && member.memberRole !== 'owner') {
+      throw forbidden('只有店主可以发起强制接管')
     }
 
     const hasUnansweredBuyerMessage = conv.latestBuyerMessageId != null
@@ -195,10 +224,14 @@ export async function claimPreSalesConversation(member: MerchantMember, conversa
       },
     })
 
+    if (claimedByOther && takeover) {
+      await appendPreSalesEvent(tx, conv.id, 'owner_takeover', '店主已接管该售前会话', dbNow)
+    }
+
     await supersedeActiveTasksInTx(tx, 'pre_sales', conv.id, 'superseded_by_human_claim', dbNow)
     // E1: claim emits cs.sync to buyer & merchant even without a bell notification.
-    await emitPreSalesCsSyncInTx(tx, conv, 'presales_claimed')
-    csPreSalesEventsTotal.inc({ event: 'claim', outcome: 'claimed' })
+    await emitPreSalesCsSyncInTx(tx, conv, claimedByOther && takeover ? 'presales_owner_takeover' : 'presales_claimed')
+    csPreSalesEventsTotal.inc({ event: 'claim', outcome: claimedByOther && takeover ? 'takeover' : 'claimed' })
   })
 
   const freshMember = await requireFreshMerchantMemberRead(member)
@@ -231,6 +264,11 @@ export async function releasePreSalesConversation(member: MerchantMember, conver
       throw conflict('该售前会话已关闭，无法释放接待')
     }
     if (conv.receptionStatus !== 'human_active') return
+
+    // M3a multi-staff guard: only current claimant or shop owner may release.
+    if (conv.claimedByUserId !== member.userId && member.memberRole !== 'owner') {
+      throw forbidden('仅当前认领客服或店主可释放该售前会话接待')
+    }
 
     await tx.preSalesConversation.update({
       where: { id: conv.id },
@@ -265,6 +303,7 @@ export async function replyAsMerchantPreSales(
   conversationNo: string,
   body: string,
   requestKey: string,
+  takeover = false,
 ) {
   const pointer = await prisma.preSalesConversation.findFirst({
     where: { conversationNo, ...memberPreSalesWhere(member) },
@@ -272,21 +311,30 @@ export async function replyAsMerchantPreSales(
   })
   if (!pointer) throw notFound('售前会话不存在')
 
-  const hash = contentHash({
+  // M1 backwards-compatible canonical payload hash (design.md §3.2):
+  // omit `takeover` unless explicitly `true` so M1 historical == M3a omitted == M3a `false`.
+  const legacyPayload = {
     op: 'pre_sales_merchant_reply',
     conversationId: pointer.id,
     body,
+  }
+  const hash = contentHash({
+    ...legacyPayload,
+    ...(takeover === true ? { takeover: true } : {}),
   })
 
   try {
     await prisma.$transaction(async (tx) => {
-      // P0-01: serialize against revokeStaff & re-verify active membership/bans BEFORE replay or write.
+      // P0-01 + P1-02:
+      // 1. Identity & resource permission re-verification under canonical lock order (3 -> 3.5 -> 4 -> 5).
       await lockAccountGovernanceSharedAsc(tx, [member.userId, member.ownerUserId])
       await lockMerchantStaffShared(tx, member.merchantId)
       await lockMerchantRowShared(tx, member.merchantId)
       await assertActiveMerchantMemberWriteInTx(tx, member)
       await lockPreSalesConversationForUpdate(tx, pointer.id)
 
+      // 2. Succeeded request replay & digest conflict check BEFORE claim/takeover check (P1-02):
+      //    replaying an already-succeeded reply MUST NEVER return 409 ALREADY_CLAIMED or re-takeover.
       const raced = await tx.preSalesMessage.findFirst({
         where: { authorUserId: member.userId, requestKey },
         select: { id: true, conversationId: true, requestHash: true },
@@ -307,6 +355,27 @@ export async function replyAsMerchantPreSales(
         throw conflict('该售前会话已关闭，无法继续回复')
       }
 
+      // 3. Current claim conflict & explicit owner takeover guard.
+      const claimedByOther = conv.receptionStatus === 'human_active'
+        && conv.claimedByUserId !== null
+        && conv.claimedByUserId !== member.userId
+      if (claimedByOther) {
+        if (takeover) {
+          if (member.memberRole !== 'owner') {
+            throw forbidden('只有店主可以强制接管他人已认领的售前会话')
+          }
+        } else {
+          throw alreadyClaimed('该售前会话已由其他客服认领，如需接管回复请由店主确认后操作')
+        }
+      } else if (takeover && member.memberRole !== 'owner') {
+        throw forbidden('只有店主可以发起强制接管')
+      }
+
+      if (claimedByOther && takeover) {
+        await appendPreSalesEvent(tx, conv.id, 'owner_takeover', '店主已接管该售前会话', dbNow)
+      }
+
+      // 4. Persist public merchant message and update reception state.
       const message = await tx.preSalesMessage.create({
         data: {
           conversationId: conv.id,
@@ -323,6 +392,9 @@ export async function replyAsMerchantPreSales(
       })
 
       const shouldSyncGrace = conv.status === 'open' && logicalPeriod.logicalStatus === 'grace'
+      const nextClaimedAt = conv.receptionStatus === 'human_active' && conv.claimedByUserId === member.userId
+        ? (conv.claimedAt ?? dbNow)
+        : dbNow
       await tx.preSalesConversation.update({
         where: { id: conv.id },
         data: {
@@ -331,7 +403,7 @@ export async function replyAsMerchantPreSales(
             : {}),
           receptionStatus: 'human_active',
           claimedByUserId: member.userId,
-          claimedAt: conv.claimedAt ?? dbNow,
+          claimedAt: nextClaimedAt,
           // Human replied -> clear idle countdown (design.md §3.2).
           claimExpiresAt: null,
           clarifyConsecutive: 0,

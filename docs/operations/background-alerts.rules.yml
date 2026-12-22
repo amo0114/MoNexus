@@ -73,6 +73,54 @@ groups:
           routing: ai-p1
         annotations:
           summary: "AI token consumption exceeded the initial operational threshold; verify quotas and traffic."
+      - alert: MoNexusCsAiQueueBacklog
+        expr: max by (channel) (monexus_cs_ai_queue_backlog{state="pending_due"} and on(instance) ((time() - monexus_cs_ai_queue_snapshot_timestamp_seconds) < 180)) >= 50
+        for: 5m
+        labels:
+          severity: P1
+          routing: ai-p1
+        annotations:
+          summary: "Customer service AI due-pending queue backlog ({{ $labels.channel }}) is growing; verify PROCESS_ROLE=worker replicas, AI_OUTBOUND_HARD_DISABLED, and upstream latency."
+      - alert: MoNexusCsAiQueueUnclaimed
+        expr: max by (channel) (monexus_cs_ai_queue_oldest_due_age_seconds and on(instance) ((time() - monexus_cs_ai_queue_snapshot_timestamp_seconds) < 180)) > 120 and max by (channel) (monexus_cs_ai_queue_backlog{state="pending_due"} and on(instance) ((time() - monexus_cs_ai_queue_snapshot_timestamp_seconds) < 180)) > 0
+        for: 3m
+        labels:
+          severity: P1
+          routing: ai-p1
+        annotations:
+          summary: "Customer service AI tasks ({{ $labels.channel }}) have remained due and unclaimed for over 2 minutes; check whether PROCESS_ROLE=worker replicas are missing or stalled, or whether AI_OUTBOUND_HARD_DISABLED=true."
+      - alert: MoNexusCsAiWorkerAbsent
+        expr: (max(monexus_cs_ai_worker_expected) == 1) and (absent(monexus_cs_ai_worker_heartbeat_timestamp_seconds) or (time() - max(monexus_cs_ai_worker_heartbeat_timestamp_seconds)) > 120)
+        for: 2m
+        labels:
+          severity: P1
+          routing: ai-p1
+        annotations:
+          summary: "Customer service AI is enabled (not hard-disabled) but no healthy PROCESS_ROLE=worker heartbeat has been observed for 2 minutes; restore worker replicas."
+      - alert: MoNexusCsAiHighErrorRate
+        expr: ((sum by (feature) (increase(monexus_ai_generation_total{status="failed"}[5m])) or 0 * sum by (feature) (increase(monexus_ai_generation_total[5m]))) / clamp_min(sum by (feature) (increase(monexus_ai_generation_total[5m])), 1)) > 0.2 and sum by (feature) (increase(monexus_ai_generation_total[5m])) >= 20
+        for: 5m
+        labels:
+          severity: P1
+          routing: ai-p1
+        annotations:
+          summary: "Cross-replica AI generation error rate for {{ $labels.feature }} exceeded 20% over >=20 calls; inspect provider health and circuit breakers."
+      - alert: MoNexusCsAiUsageMissing
+        expr: sum by (feature) (increase(monexus_cs_ai_usage_missing_total[15m])) >= 5
+        for: 5m
+        labels:
+          severity: P2
+          routing: ai-p2
+        annotations:
+          summary: "AI provider responses for {{ $labels.feature }} omitted token usage fields; verify provider billing compatibility (never treated as zero cost)."
+      - alert: MoNexusCsAiBurnBreakerTripped
+        expr: sum(increase(monexus_cs_ai_burn_breaker_trips_total[15m])) > 0
+        for: 0m
+        labels:
+          severity: P2
+          routing: ai-p2
+        annotations:
+          summary: "Merchant abnormal burn circuit breaker tripped; inspect affected shop usage spikes before MFA manual reset."
       - alert: MoNexusRefundReviewOverdue
         expr: max(monexus_governance_oldest_age_seconds{state="refund_manual"}) > 86400
         for: 5m

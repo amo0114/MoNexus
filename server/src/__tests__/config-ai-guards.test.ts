@@ -32,7 +32,7 @@ describe('AI config guards (SPEC-AI-001 §15)', () => {
   it('defaults to everything off with a 40s timeout', () => {
     const result = loadAiConfig({})
     expect(result.status).toBe(0)
-    expect(result.ai).toEqual({ enabled: false, productCopilotEnabled: false, openaiApiKey: null, credentialsEncKey: null, timeoutMs: 40_000 })
+    expect(result.ai).toEqual({ enabled: false, productCopilotEnabled: false, openaiApiKey: null, credentialsEncKey: null, timeoutMs: 40_000, outboundHardDisabled: false })
   })
 
   it('does not let stale bootstrap flags block database-managed AI at startup', () => {
@@ -50,7 +50,13 @@ describe('AI config guards (SPEC-AI-001 §15)', () => {
     expect(loadAiConfig({ AI_TIMEOUT_MS: '1000' }).status).toBe(1)
     const ok = loadAiConfig({ AI_ENABLED: 'true', AI_PRODUCT_COPILOT_ENABLED: 'true', OPENAI_API_KEY: 'sk-test', AI_TIMEOUT_MS: '50000' })
     expect(ok.status).toBe(0)
-    expect(ok.ai).toEqual({ enabled: true, productCopilotEnabled: true, openaiApiKey: 'set', credentialsEncKey: null, timeoutMs: 50_000 })
+    expect(ok.ai).toEqual({ enabled: true, productCopilotEnabled: true, openaiApiKey: 'set', credentialsEncKey: null, timeoutMs: 50_000, outboundHardDisabled: false })
+  })
+
+  it('parses AI_OUTBOUND_HARD_DISABLED boolean override', () => {
+    const hard = loadAiConfig({ AI_OUTBOUND_HARD_DISABLED: 'true' })
+    expect(hard.status).toBe(0)
+    expect(hard.ai?.outboundHardDisabled).toBe(true)
   })
 
   it('rejects malformed credential master keys without echoing them', () => {

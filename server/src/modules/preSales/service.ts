@@ -1,4 +1,5 @@
 import { Prisma } from '@prisma/client'
+import { aiCustomerServiceEnabled, getAiRuntimeConfig } from '../../lib/ai/runtimeConfig.js'
 import { businessNumber } from '../../lib/businessNumber.js'
 import {
   countPreSalesUnreadByConversationIds,
@@ -216,13 +217,9 @@ export async function getPreSalesEntry(
     return { available: false, reason: 'service_unavailable' as const }
   }
 
-  const runtime = await prisma.aiRuntimeConfig.findUnique({
-    where: { id: 1 },
-    select: { enabled: true, customerServiceAiEnabled: true, customerServiceAiAudience: true },
-  })
+  const runtime = await getAiRuntimeConfig()
   const aiEnabled = Boolean(
-    runtime?.enabled
-    && runtime.customerServiceAiEnabled
+    aiCustomerServiceEnabled(runtime)
     && isAiAudienceCoveringMerchant(runtime.customerServiceAiAudience, merchant.customerServiceAiPilot)
     && csConfig.preSalesAiEnabled
     && !csConfig.aiPaused
@@ -356,10 +353,7 @@ export async function getBuyerConversation(
     readPeriodGroupLogicalState(prisma, conv.servicePeriodGroupId, dbNow),
     readMerchantCsConfig(prisma, conv.merchantId),
     countPreSalesUnreadByConversationIds(prisma, buyerUserId, 'buyer', [conv.id]),
-    prisma.aiRuntimeConfig.findUnique({
-      where: { id: 1 },
-      select: { enabled: true, customerServiceAiEnabled: true, customerServiceAiAudience: true },
-    }),
+    getAiRuntimeConfig(),
     prisma.merchant.findUnique({
       where: { id: conv.merchantId },
       select: { userId: true, customerServiceAiPilot: true, status: true, user: { select: { role: true } } },
@@ -376,8 +370,7 @@ export async function getBuyerConversation(
     && isOperatingMerchant(merchantPilot.user.role, merchantPilot.status)
     && !ownerBanned
     && isRolloutModeCoveringMerchant(rolloutMode, Boolean(merchantPilot.customerServiceAiPilot))
-    && runtime?.enabled
-    && runtime.customerServiceAiEnabled
+    && aiCustomerServiceEnabled(runtime)
     && isAiAudienceCoveringMerchant(runtime.customerServiceAiAudience, Boolean(merchantPilot.customerServiceAiPilot))
     && csConfig.preSalesEnabled
     && csConfig.preSalesAiEnabled
@@ -471,7 +464,10 @@ export async function createPreSalesConversation(
       await lockPlatformAiConfigShared(tx)
       const [rolloutMode, sysCfg] = await Promise.all([
         getCsRolloutMode('csPreSalesMode', tx),
-        getSystemConfigValues(['csPreSalesMaxOpenPerBuyer', 'csAiDebounceSec', 'csPreSalesBuyerRateLimitPerMin'], tx),
+        getSystemConfigValues(
+          ['csPreSalesMaxOpenPerBuyer', 'csAiDebounceSec', 'csAiMaxDebounceWaitSec', 'csPreSalesBuyerRateLimitPerMin'],
+          tx,
+        ),
       ])
 
       // P1-10: fail closed on globally disabled feature BEFORE any product/merchant probing.
@@ -644,8 +640,10 @@ export async function createPreSalesConversation(
         data: { latestBuyerMessageId: message.id },
       })
 
-      // Slot 8: optional AI task enqueue if full AI predicate (incl. rolloutMode) & disclosure are satisfied.
+      // Slot 8: optional AI task enqueue if full AI predicate (incl. S4 & rolloutMode) & disclosure are satisfied.
       const aiCheck = await checkPreSalesAiEnqueueEligibility(tx, {
+        merchantId: merchant.id,
+        buyerUserId,
         rolloutMode,
         merchantPilot: merchant.customerServiceAiPilot,
         csConfig,
@@ -669,6 +667,7 @@ export async function createPreSalesConversation(
           isFollowUp: false,
           graceDelaySec: csConfig.aiGraceDelaySec,
           debounceSec: sysCfg.csAiDebounceSec,
+          maxDebounceWaitSec: sysCfg.csAiMaxDebounceWaitSec,
           now: dbNow,
         })
       }
@@ -756,7 +755,10 @@ export async function sendBuyerMessage(
       await lockPlatformAiConfigShared(tx)
       const [rolloutMode, sysCfg] = await Promise.all([
         getCsRolloutMode('csPreSalesMode', tx),
-        getSystemConfigValues(['csPreSalesBuyerRateLimitPerMin', 'csReceptionIdleTimeoutMin', 'csAiDebounceSec'], tx),
+        getSystemConfigValues(
+          ['csPreSalesBuyerRateLimitPerMin', 'csReceptionIdleTimeoutMin', 'csAiDebounceSec', 'csAiMaxDebounceWaitSec'],
+          tx,
+        ),
       ])
 
       // Slot 3: buyer & owner account governance shared locks ASC + full buyer write eligibility (P1-07).
@@ -847,6 +849,8 @@ export async function sendBuyerMessage(
         await supersedeActiveTasksInTx(tx, 'pre_sales', conv.id, 'superseded_by_grace_or_suspended', dbNow)
       } else if (conv.receptionStatus === 'unclaimed' || conv.receptionStatus === 'ai_replied') {
         const aiCheck = await checkPreSalesAiEnqueueEligibility(tx, {
+          merchantId: conv.merchantId,
+          buyerUserId,
           rolloutMode,
           merchantPilot: merchant.customerServiceAiPilot,
           csConfig,
@@ -870,6 +874,7 @@ export async function sendBuyerMessage(
             isFollowUp: true,
             graceDelaySec: csConfig.aiGraceDelaySec,
             debounceSec: sysCfg.csAiDebounceSec,
+            maxDebounceWaitSec: sysCfg.csAiMaxDebounceWaitSec,
             now: dbNow,
           })
         } else {

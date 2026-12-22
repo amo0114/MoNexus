@@ -197,6 +197,9 @@ export type ErrorCode =
   | 'CS_FEATURE_DISABLED'
   | 'CS_QUOTA_EXHAUSTED'
   | 'CS_ATTACHMENTS_NOT_SUPPORTED'
+  | 'CS_AI_HARD_DISABLED'
+  | 'CS_CIRCUIT_OPEN'
+  | 'ALREADY_CLAIMED'
 
 export interface ErrorDetail {
   field: string
@@ -452,4 +455,16 @@ export function refundRequiresReview(message = '退款需要人工审核') {
 
 export function accountSpendingRestricted(message = '当前账户暂不可消费积分') {
   return new HttpError(403, 'ACCOUNT_SPENDING_RESTRICTED', message)
+}
+
+export function csAiHardDisabled(message = 'AI 服务当前已由运维硬熔断暂停，请稍后再试') {
+  return new HttpError(503, 'CS_AI_HARD_DISABLED', message)
+}
+
+export function csCircuitOpen(message = 'AI 服务当前处于熔断保护状态，请稍后再试') {
+  return new HttpError(503, 'CS_CIRCUIT_OPEN', message)
+}
+
+export function alreadyClaimed(message = '该会话已由其他客服认领，如需接管请确认后再操作') {
+  return new HttpError(409, 'ALREADY_CLAIMED', message)
 }

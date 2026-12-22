@@ -1,6 +1,18 @@
 import { createHash } from 'node:crypto'
 import type { NextFunction, Request, Response } from 'express'
 import type { Prisma } from '@prisma/client'
+import { checkBuyerChannelDailyLimit } from '../../lib/ai/csBuyerDailyLimit.js'
+import {
+  checkCsCircuitReadOnly,
+  merchantBurnCircuitScope,
+  merchantCircuitScope,
+  PLATFORM_CIRCUIT_SCOPE,
+} from '../../lib/ai/csCircuitBreaker.js'
+import {
+  aiCustomerServiceEnabled,
+  getAiRuntimeConfig,
+  isAiOutboundHardDisabled,
+} from '../../lib/ai/runtimeConfig.js'
 import { HttpError } from '../../lib/httpError.js'
 import { emitCsSyncInTx } from '../../lib/realtimeCsSync.js'
 import { isRolloutModeCoveringMerchant, type CustomerServiceRolloutMode } from '../../lib/systemConfig.js'
@@ -97,20 +109,14 @@ export async function appendPreSalesEvent(
 }
 
 export async function readAiRuntimeForCs(tx: Tx) {
-  const row = await tx.aiRuntimeConfig.findUnique({
-    where: { id: 1 },
-    select: {
-      enabled: true,
-      customerServiceAiEnabled: true,
-      customerServiceAiAudience: true,
-      version: true,
-    },
-  })
+  const settings = await getAiRuntimeConfig(tx)
   return {
-    enabled: Boolean(row?.enabled),
-    customerServiceAiEnabled: Boolean(row?.customerServiceAiEnabled),
-    customerServiceAiAudience: row?.customerServiceAiAudience ?? 'pilot',
-    version: row?.version ?? 0,
+    enabled: settings.enabled,
+    customerServiceAiEnabled: settings.customerServiceAiEnabled,
+    customerServiceAiAudience: settings.customerServiceAiAudience,
+    apiKeyConfigured: Boolean(settings.apiKey) && !settings.credentialError,
+    ready: aiCustomerServiceEnabled(settings),
+    version: settings.version,
   }
 }
 
@@ -119,14 +125,21 @@ export function isAiAudienceCoveringMerchant(audience: string, isPilotMerchant: 
 }
 
 /**
- * Evaluate whether a buyer pre-sales message may enqueue an AI auto-reply task.
- * Checks full pre-sales AI predicate (`preSalesEnabled && preSalesAiEnabled && !aiPaused`),
- * published knowledge version, remaining quota >= 1, valid disclosure version & effectiveAt,
- * and platform `AiRuntimeConfig`.
+ * Evaluate whether a buyer pre-sales message may enqueue an AI auto-reply task (Checkpoint ① / S4).
+ * Checks:
+ * - `!AI_OUTBOUND_HARD_DISABLED`
+ * - rollout mode, full pre-sales AI predicate (`preSalesEnabled && preSalesAiEnabled && !aiPaused`)
+ * - published knowledge version & remaining quota >= 1
+ * - valid disclosure version & effectiveAt
+ * - platform `AiRuntimeConfig` + decryptable API key (`aiCustomerServiceEnabled`)
+ * - shared 3-scope circuit breaker read-only (`merchant:<id>`, `merchant_burn:<id>`, `platform`)
+ * - quick cross-shop pre-sales buyer daily limit pre-check
  */
 export async function checkPreSalesAiEnqueueEligibility(
   tx: Tx,
   input: {
+    merchantId: number
+    buyerUserId: number
     rolloutMode: CustomerServiceRolloutMode
     merchantPilot: boolean
     csConfig: MerchantCsConfigReadSnapshot
@@ -135,6 +148,9 @@ export async function checkPreSalesAiEnqueueEligibility(
     dbNow: Date
   },
 ): Promise<{ eligible: boolean; runtimeVersion: number }> {
+  if (isAiOutboundHardDisabled()) {
+    return { eligible: false, runtimeVersion: 0 }
+  }
   if (!isRolloutModeCoveringMerchant(input.rolloutMode, input.merchantPilot)) {
     return { eligible: false, runtimeVersion: 0 }
   }
@@ -152,12 +168,32 @@ export async function checkPreSalesAiEnqueueEligibility(
   }
   const runtime = await readAiRuntimeForCs(tx)
   if (
-    !runtime.enabled
-    || !runtime.customerServiceAiEnabled
+    !runtime.ready
     || !isAiAudienceCoveringMerchant(runtime.customerServiceAiAudience, input.merchantPilot)
   ) {
     return { eligible: false, runtimeVersion: runtime.version }
   }
+
+  const [circuit, dailyLimit] = await Promise.all([
+    checkCsCircuitReadOnly(
+      [
+        merchantCircuitScope(input.merchantId),
+        merchantBurnCircuitScope(input.merchantId),
+        PLATFORM_CIRCUIT_SCOPE,
+      ],
+      tx,
+      input.dbNow,
+    ),
+    checkBuyerChannelDailyLimit(tx, {
+      channel: 'pre_sales',
+      buyerUserId: input.buyerUserId,
+      dbNow: input.dbNow,
+    }),
+  ])
+  if (circuit.open || !dailyLimit.allowed) {
+    return { eligible: false, runtimeVersion: runtime.version }
+  }
+
   return { eligible: true, runtimeVersion: runtime.version }
 }
 

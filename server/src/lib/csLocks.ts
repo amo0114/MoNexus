@@ -68,9 +68,19 @@ export async function lockPreSalesConversationForUpdate(tx: LockClient, conversa
   await tx.$queryRaw`SELECT "id" FROM "PreSalesConversation" WHERE "id" = ${conversationId} FOR UPDATE`
 }
 
+/** Slot 6 (exclusive): serialize all customer-service billing mutations for one shop. */
+export async function lockCsBillingMerchant(tx: LockClient, merchantId: number): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`cs-billing:${merchantId}`}, 0))`
+}
+
 /** Slot 6 (shared): serialize against MerchantCsConfig FOR UPDATE authEpoch mutations. */
 export async function lockMerchantCsConfigShared(tx: LockClient, merchantId: number): Promise<void> {
   await tx.$queryRaw`SELECT "merchantId" FROM "MerchantCsConfig" WHERE "merchantId" = ${merchantId} FOR SHARE`
+}
+
+/** Slot 6 (exclusive): lock one MerchantCsConfig row FOR UPDATE. */
+export async function lockMerchantCsConfigForUpdate(tx: LockClient, merchantId: number): Promise<void> {
+  await tx.$queryRaw`SELECT "merchantId" FROM "MerchantCsConfig" WHERE "merchantId" = ${merchantId} FOR UPDATE`
 }
 
 /** Read single authoritative PostgreSQL clock_timestamp() inside a transaction. */

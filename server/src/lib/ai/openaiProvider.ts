@@ -5,7 +5,7 @@
 import OpenAI from 'openai'
 import { LlmError, parseStructuredText, type LlmProvider, type LlmStructuredRequest, type LlmStructuredResult } from './provider.js'
 import { createAiFetch, DEFAULT_AI_BASE_URL, normalizeAiBaseUrl } from './endpoint.js'
-import { DEFAULT_AI_WIRE_SETTINGS, structuredSystem, type AiWireSettings } from './protocol.js'
+import { buildOpenAiResponsesWireBody, DEFAULT_AI_WIRE_SETTINGS, type AiWireSettings } from './protocol.js'
 
 type OpenAiClient = Pick<OpenAI, 'responses'>
 
@@ -56,22 +56,7 @@ export function createOpenAiProvider(client?: OpenAiClient, apiKey = '', baseUrl
       let response: OpenAI.Responses.Response
       try {
         response = await sdk.responses.create(
-          {
-            model: req.model,
-            instructions: structuredSystem(req, settings.outputMode),
-            input: JSON.stringify(req.input),
-            text: {
-              format: settings.outputMode === 'json_object' ? { type: 'json_object' } : {
-                type: 'json_schema',
-                name: req.schemaName,
-                schema: req.outputSchema,
-                strict: true,
-              },
-            },
-            ...(settings.reasoningMode === 'none' ? { reasoning: { effort: req.reasoningEffort } } : {}),
-            store: false,
-            max_output_tokens: req.maxOutputTokens,
-          },
+          buildOpenAiResponsesWireBody(settings, req),
           { signal: req.signal },
         )
       } catch (err) {

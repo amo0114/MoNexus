@@ -119,8 +119,18 @@ test('AG-03 requires a lease for interval loops outside reviewed row-claim worke
   const loop = 'timer = setInterval(() => void tick(), 60_000)'
   assert.match(check('server/src/modules/reports/cron.ts', loop), /AG-03/)
   assert.doesNotMatch(check('server/src/modules/reports/cron.ts', `import { defineLeasedCron } from '../../lib/leasedCron.js'\n${loop}`), /AG-03/)
+  assert.doesNotMatch(check('server/src/modules/customerServiceAi/worker.ts', `import { createPgRowLeaseWorker } from '../../lib/pgRowLeaseWorker.js'\n${loop}`), /AG-03/)
+  assert.doesNotMatch(check('server/src/lib/pgRowLeaseWorker.ts', loop), /AG-03/)
   assert.doesNotMatch(check('server/src/lib/reportCron.ts', `import { acquireCronLeaseWithHeartbeat } from './cronLease.js'\n${loop}`), /AG-03/)
   assert.doesNotMatch(check('server/src/modules/orders/provisionCron.ts', loop), /AG-03/)
+})
+
+test('lib/ai/agent contracts cannot import any business modules', () => {
+  const errors = checkBoundaries(new Map([
+    ['server/src/lib/ai/agent/contracts.ts', "import { x } from '../../../modules/customerServiceAi/worker.js'"],
+    ['server/src/modules/customerServiceAi/worker.ts', 'export const x = 1'],
+  ]))
+  assert.match(errors.join('\n'), /infrastructure must not import business modules/)
 })
 
 test('AG-04 requires awaits in async controllers to be inside try/catch', () => {

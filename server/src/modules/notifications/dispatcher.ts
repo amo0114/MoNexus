@@ -10,10 +10,12 @@ import { logger } from '../../lib/logger.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValues } from '../../lib/systemConfig.js'
 import {
+  renderCsEntitlementAlertNotification,
   renderNotification,
   renderPreSalesNotification,
   renderReviewNotification,
   renderSupportNotification,
+  type CsEntitlementAlertType,
   type NotificationRenderContext,
   type NotificationTemplate,
   type ReviewNotificationType,
@@ -231,6 +233,27 @@ export type PreSalesNotificationEvent = {
   occurrenceId: number | string
 }
 
+export type CsEntitlementAlertEvent =
+  | {
+      type: 'cs.quota_low_merchant'
+      merchantId: number
+      ownerUserId: number
+      entitlementId: number
+      lowWatermarkPercent: number
+    }
+  | {
+      type: 'cs.quota_exhausted_merchant'
+      merchantId: number
+      ownerUserId: number
+      entitlementId: number
+    }
+  | {
+      type: 'cs.burn_breaker_opened_merchant'
+      merchantId: number
+      ownerUserId: number
+      openVersion: number
+    }
+
 type NotificationRow = {
   recipientUserId: number
   recipientRole: NotificationRecipientRole
@@ -380,5 +403,49 @@ export class NotificationDispatcher {
       relatedOrderId: null,
       relatedMerchantId: event.conversation.merchantId,
     }, expiryDays, tx, { preSalesConversationId: event.conversation.id })
+  }
+
+  /**
+   * Dedicated owner-only CS entitlement / burn-breaker alert entry point (design.md §2.8.4).
+   * Never acquires lower-slot locks; deduplicates by `(recipientUserId, eventType, dedupeKey)`;
+   * skips cleanly when `notificationEnabled !== 1`; DB/pg_notify errors propagate to roll back tx.
+   */
+  static async emitCsEntitlementAlert(event: CsEntitlementAlertEvent, tx: NotificationWriter): Promise<void> {
+    const expiryDays = await notificationsEnabled(tx)
+    if (expiryDays === null) return
+    if (!Number.isInteger(event.ownerUserId) || event.ownerUserId <= 0) return
+
+    let dedupeKey: string
+    let template: NotificationTemplate
+    if (event.type === 'cs.quota_low_merchant') {
+      dedupeKey = `cs-quota-low:${event.entitlementId}:p${event.lowWatermarkPercent}`
+      template = renderCsEntitlementAlertNotification(event.type, {
+        merchantId: event.merchantId,
+        entitlementId: event.entitlementId,
+        lowWatermarkPercent: event.lowWatermarkPercent,
+      })
+    } else if (event.type === 'cs.quota_exhausted_merchant') {
+      dedupeKey = `cs-quota-exhausted:${event.entitlementId}`
+      template = renderCsEntitlementAlertNotification(event.type, {
+        merchantId: event.merchantId,
+        entitlementId: event.entitlementId,
+      })
+    } else {
+      dedupeKey = `cs-burn:${event.merchantId}:${event.openVersion}`
+      template = renderCsEntitlementAlertNotification(event.type, {
+        merchantId: event.merchantId,
+        openVersion: event.openVersion,
+      })
+    }
+
+    await persistNotification({
+      recipientUserId: event.ownerUserId,
+      recipientRole: 'merchant',
+      eventType: event.type as CsEntitlementAlertType,
+      template,
+      dedupeKey,
+      relatedOrderId: null,
+      relatedMerchantId: event.merchantId,
+    }, expiryDays, tx, { merchantId: event.merchantId })
   }
 }

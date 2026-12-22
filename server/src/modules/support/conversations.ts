@@ -1,6 +1,7 @@
 import type { SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
-import { conflict, HttpError, notFound } from '../../lib/httpError.js'
+import { readDbClockTimestamp } from '../../lib/csLocks.js'
+import { badRequest, conflict, HttpError, notFound } from '../../lib/httpError.js'
 import { csSupportEventsTotal } from '../../lib/metrics.js'
 import { prisma } from '../../lib/prisma.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
@@ -21,6 +22,7 @@ import {
   maybeEnqueueAfterSalesAiTaskInTx,
   normalizeSupportAiDisclosureVersion,
   notifySupport,
+  readAfterSalesAiReadContext,
   touchData,
   type Tx,
 } from './core.js'
@@ -31,11 +33,33 @@ import { getMyTicket } from './tickets.js'
 type CreateConversationInput = { orderId: number; category: string; body: string; aiDisclosureVersion?: string }
 
 export async function findOpenConversation(userId: number, orderId: number) {
+  const order = await prisma.order.findUnique({
+    where: { id: orderId },
+    select: { id: true, userId: true, merchantId: true },
+  })
+  // Anti-enumeration (B1): validate order ownership BEFORE reading any shop AI config or ticket state.
+  if (!order || order.userId !== userId) {
+    throw notFound('订单不存在')
+  }
   const ticket = await prisma.supportTicket.findFirst({
     where: { requesterUserId: userId, orderId, channel: 'merchant', status: { not: 'closed' } },
     select: { ticketNo: true },
   })
-  return { ticketNo: ticket?.ticketNo ?? null }
+  if (order.merchantId === null) {
+    return {
+      ticketNo: ticket?.ticketNo ?? null,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      serviceHoursText: null,
+    }
+  }
+  const aiContext = await readAfterSalesAiReadContext(prisma, order.merchantId)
+  return {
+    ticketNo: ticket?.ticketNo ?? null,
+    aiEnabled: aiContext.aiEnabled,
+    aiDisclosureVersion: aiContext.aiDisclosureVersion,
+    serviceHoursText: aiContext.serviceHoursText,
+  }
 }
 
 function existingConversation(ticketNo: string) {
@@ -63,6 +87,9 @@ async function conversationOrder(userId: number, orderId: number) {
 }
 
 export async function createConversation(userId: number, input: CreateConversationInput, images: ValidImage[], requestKey: string) {
+  if (input.body.length === 0 && images.length === 0) {
+    throw badRequest('内容或附件至少填写一项')
+  }
   const disclosureVersion = normalizeSupportAiDisclosureVersion(input.aiDisclosureVersion)
   const order = await conversationOrder(userId, input.orderId)
   const hash = contentHash({
@@ -105,7 +132,8 @@ export async function createConversation(userId: number, input: CreateConversati
       if (open) throw existingConversation(open.ticketNo)
       const count = await tx.supportTicket.count({ where: { requesterUserId: userId, channel: 'merchant', status: { not: 'closed' } } })
       if (count >= MAX_OPEN_CONVERSATIONS) throw conflict(`最多同时保留 ${MAX_OPEN_CONVERSATIONS} 个进行中的订单会话`)
-      const now = new Date()
+      // M-02 Option A: post-lock authoritative DB clock written explicitly to SupportTicketMessage.createdAt.
+      const now = await readDbClockTimestamp(tx)
       const ticket = await tx.supportTicket.create({
         data: {
           ticketNo: businessNumber('MNTK', now),
@@ -118,6 +146,7 @@ export async function createConversation(userId: number, input: CreateConversati
           subject: `订单 ${order.orderNo ?? `#${order.id}`}`,
           firstResponseDueAt: new Date(now.getTime() + FIRST_RESPONSE_MS),
           lastActivityAt: now,
+          createdAt: now,
           receptionStatus: 'unclaimed',
           buyerMessageEpoch: 1,
           requestKey,
@@ -136,6 +165,7 @@ export async function createConversation(userId: number, input: CreateConversati
           visibility: 'public',
           body: input.body,
           aiDisclosureVersion: disclosureVersion,
+          createdAt: now,
         },
       })
       await tx.supportTicket.update({
@@ -144,16 +174,26 @@ export async function createConversation(userId: number, input: CreateConversati
       })
       await recordAttachments(tx, ticket.id, message.id, uploads)
       if (orderState?.disputeEscalatedAt)
-        await appendEvent(tx, ticket.id, 'order_dispute_escalated', '订单争议已在平台裁决中，平台已介入本会话')
-      await maybeEnqueueAfterSalesAiTaskInTx(tx, {
+        await appendEvent(tx, ticket.id, 'order_dispute_escalated', '订单争议已在平台裁决中，平台已介入本会话', 'public', now)
+      const aiOutcome = await maybeEnqueueAfterSalesAiTaskInTx(tx, {
         ticket,
         triggerMessageId: message.id,
         buyerMessageEpoch: 1,
         aiDisclosureVersion: disclosureVersion,
         hasAttachments: uploads.length > 0,
+        hasTextBody: input.body.length > 0,
         isFollowUp: false,
         now,
       })
+      if (aiOutcome.attachmentHandoffEventId !== null) {
+        await notifyMerchantSide(
+          tx,
+          ticket,
+          'support.ai_handoff_merchant',
+          aiOutcome.attachmentHandoffEventId,
+          { everyone: true },
+        )
+      }
       await notifyMerchantSide(tx, ticket, 'support.conversation_created_merchant', message.id, { everyone: true })
       await emitSupportTicketCsSyncInTx(tx, ticket, 'support_conversation_created')
       return ticket.ticketNo
