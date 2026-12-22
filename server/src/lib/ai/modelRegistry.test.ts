@@ -481,6 +481,46 @@ describe('model channel registry pure infrastructure (R01–R04, R10, R16–R19,
     expect(partialOfficialReport.suggestedMaxOutputTokens).toBe(512)
     expect(partialOfficialReport.officialReference?.sameOfficialChannel).toBe(true)
     expect(partialOfficialReport.officialReference?.referenceOnly).toBe(true)
+
+    // P1-R3-02: Non-authoritative failure statuses (429 / timeout / unavailable / not_listed) on an official
+    // direct channel MUST keep `officialReference.referenceOnly = true`, whereas an authoritative
+    // `metadata_missing` response with zero limit declarations allows `referenceOnly = false`.
+    const rateLimitedOfficial = await discoverChannelModelMetadata({
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.openai.com/v1',
+      modelId: 'gpt-4o-mini',
+      apiKey: 'sk-test-1234567890123456',
+      fetcher: vi.fn().mockResolvedValue(new Response('{}', { status: 429 })),
+    })
+    expect(rateLimitedOfficial.status).toBe('rate_limited')
+    expect(rateLimitedOfficial.officialReference?.sameOfficialChannel).toBe(true)
+    expect(rateLimitedOfficial.officialReference?.referenceOnly).toBe(true)
+
+    const unavailableOfficial = await discoverChannelModelMetadata({
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.openai.com/v1',
+      modelId: 'gpt-4o-mini',
+      apiKey: 'sk-test-1234567890123456',
+      fetcher: vi.fn().mockRejectedValue(new Error('ECONNRESET')),
+    })
+    expect(unavailableOfficial.status).toBe('unavailable')
+    expect(unavailableOfficial.officialReference?.referenceOnly).toBe(true)
+
+    const cleanOfficialMetadataMissing = await discoverChannelModelMetadata({
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.openai.com/v1',
+      modelId: 'gpt-4o-mini',
+      apiKey: 'sk-test-1234567890123456',
+      fetcher: vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ data: [{ id: 'gpt-4o-mini', object: 'model' }] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      ),
+    })
+    expect(cleanOfficialMetadataMissing.status).toBe('metadata_missing')
+    expect(cleanOfficialMetadataMissing.officialReference?.sameOfficialChannel).toBe(true)
+    expect(cleanOfficialMetadataMissing.officialReference?.referenceOnly).toBe(false)
   })
 
   it('R29: rejects secret-like patterns in evidenceNote while allowing clean audit text', () => {

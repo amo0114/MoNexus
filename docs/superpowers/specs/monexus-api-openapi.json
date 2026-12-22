@@ -14304,7 +14304,8 @@
               "evidenceNote",
               "discoveredAt",
               "declaredMinContextTokens",
-              "truncationRule"
+              "truncationRule",
+              "discoveredRuntimeVersion"
             ],
             "properties": {
               "sourceKind": {
@@ -14333,6 +14334,10 @@
                   "conservative_tier_floor",
                   null
                 ]
+              },
+              "discoveredRuntimeVersion": {
+                "type": "integer",
+                "nullable": true
               }
             }
           },

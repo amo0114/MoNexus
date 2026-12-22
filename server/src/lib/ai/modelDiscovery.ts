@@ -323,6 +323,9 @@ function buildOfficialReference(
 ): OfficialModelReferenceHint | null {
   const direct = lookupBuiltinOfficialModel(protocol, baseUrlNormalized, modelId)
   if (direct) {
+    // P1-R3-02: Default to `referenceOnly: true` for ALL statuses (including rate_limited/timeout/
+    // unavailable/not_listed/partial_catalog/matched). Only an authoritative `metadata_missing`
+    // response with zero semantic limit declarations may promote `referenceOnly` to `false`.
     return {
       vendor: direct.vendor,
       modelId: direct.modelId,
@@ -330,7 +333,7 @@ function buildOfficialReference(
       maxInputTokens: direct.maxInputTokens,
       maxOutputTokens: direct.maxOutputTokens,
       sameOfficialChannel: true,
-      referenceOnly: false,
+      referenceOnly: true,
     }
   }
   const ref = lookupBuiltinModelReference(modelId)
@@ -444,19 +447,27 @@ export async function discoverChannelModelMetadata(params: {
       const aliasResolvedId = returnedId !== modelId ? returnedId : null
       const extracted = extractChannelModelMetadata([body.json])
       const hasChannelLimitEvidence = extracted.evidences.some(e => e.semantic !== 'ambiguous_max_tokens')
-      // P1-R2-03: Whenever the channel returns ANY real semantic limit declaration (including partial
-      // max_input/max_output without total context window, or below-minimum values), official built-in
-      // specs become strictly reference-only and MUST NEVER auto-prefill or inflate channel limits.
-      const effectiveOfficialRef =
-        officialReference && (extracted.hasBelowMinimumDeclaration || hasChannelLimitEvidence)
-          ? { ...officialReference, referenceOnly: true }
-          : officialReference
       const hasUsableSignal =
         !extracted.hasBelowMinimumDeclaration
         && (extracted.suggestedContextWindowTokens !== null
           || extracted.suggestedMaxInputTokens !== null
           || extracted.suggestedMaxOutputTokens !== null)
-      return makeReport(hasUsableSignal ? 'matched' : 'metadata_missing', {
+      const status: ModelDiscoveryStatus = hasUsableSignal ? 'matched' : 'metadata_missing'
+      // P1-R2-03 & P1-R3-02: Only an authoritative `metadata_missing` response with ZERO semantic
+      // limit declarations on the exact official direct channel may clear `referenceOnly`.
+      const effectiveOfficialRef =
+        officialReference
+          ? {
+              ...officialReference,
+              referenceOnly: !(
+                officialReference.sameOfficialChannel
+                && status === 'metadata_missing'
+                && !extracted.hasBelowMinimumDeclaration
+                && !hasChannelLimitEvidence
+              ),
+            }
+          : null
+      return makeReport(status, {
         scannedCount: 1,
         matchedEntryCount: 1,
         aliasResolvedId,
@@ -503,20 +514,28 @@ export async function discoverChannelModelMetadata(params: {
 
     const extracted = extractChannelModelMetadata(matchedEntries)
     const hasChannelLimitEvidence = extracted.evidences.some(e => e.semantic !== 'ambiguous_max_tokens')
-    // P1-R2-03: Whenever the channel returns ANY real semantic limit declaration (including partial
-    // max_input/max_output without total context window, or below-minimum values), official built-in
-    // specs become strictly reference-only and MUST NEVER auto-prefill or inflate channel limits.
-    const effectiveOfficialRef =
-      officialReference && (extracted.hasBelowMinimumDeclaration || hasChannelLimitEvidence)
-        ? { ...officialReference, referenceOnly: true }
-        : officialReference
     const hasUsableSignal =
       !extracted.hasBelowMinimumDeclaration
       && (extracted.suggestedContextWindowTokens !== null
         || extracted.suggestedMaxInputTokens !== null
         || extracted.suggestedMaxOutputTokens !== null)
+    const status: ModelDiscoveryStatus = hasUsableSignal ? 'matched' : 'metadata_missing'
+    // P1-R2-03 & P1-R3-02: Only an authoritative `metadata_missing` response with ZERO semantic
+    // limit declarations on the exact official direct channel may clear `referenceOnly`.
+    const effectiveOfficialRef =
+      officialReference
+        ? {
+            ...officialReference,
+            referenceOnly: !(
+              officialReference.sameOfficialChannel
+              && status === 'metadata_missing'
+              && !extracted.hasBelowMinimumDeclaration
+              && !hasChannelLimitEvidence
+            ),
+          }
+        : null
 
-    return makeReport(hasUsableSignal ? 'matched' : 'metadata_missing', {
+    return makeReport(status, {
       scannedCount: scanCount,
       matchedEntryCount: matchedEntries.length,
       hasConflict: extracted.hasConflict,

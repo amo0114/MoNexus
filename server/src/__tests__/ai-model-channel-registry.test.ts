@@ -1820,5 +1820,177 @@ describe('AI Model Channel Registry PR 1 (R01–R30)', () => {
     })
     expect(afterHealthDiscard.probeStatus).toBe('idle')
     expect(afterHealthDiscard.probeLeaseUntil).toBeNull()
+
+    // --- P1-R3-01: Saved `pending` candidate from old runtimeVersion CANNOT be promoted after credential rotation! ---
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'deepseek-r3-pending-stale',
+      apiKey: TEST_AI_KEY,
+      customerServiceAiEnabled: false,
+    })
+    const r3RtV1 = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    setModelDiscoveryFetcherForTests(async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ id: 'deepseek-r3-pending-stale', context_length: 16_384, max_input_tokens: 8_192, max_output_tokens: 2_048 }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const r3DiscV1 = await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: r3RtV1.body.version })
+      .expect(200)
+    const r3Pending = await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        expectedRuntimeVersion: r3RtV1.body.version,
+        protocol: 'openai_chat',
+        baseUrl: 'https://api.oai-o.com/v1',
+        modelId: 'deepseek-r3-pending-stale',
+        contextWindowTokens: 16_384,
+        maxInputTokens: 8_192,
+        maxOutputTokens: 2_048,
+        sourceKind: 'channel_models',
+        evidenceNote: 'v1 自动识别候选',
+        discoveredAt: r3DiscV1.body.report.discoveredAt,
+        declaredMinContextTokens: 16_384,
+        truncationRule: 'conservative_tier_floor',
+      })
+      .expect(201)
+    expectStrictOpenApiResponse(r3Pending, 'POST', '/api/admin/ai/model-registry')
+    expect(r3Pending.body.item.pendingEvidence?.discoveredRuntimeVersion).toBe(r3RtV1.body.version)
+
+    // Rotate credentials (bumping runtimeVersion, keeping exact same triple) & observe lower limits under new credentials
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'deepseek-r3-pending-stale',
+      apiKey: ROTATED_AI_KEY,
+      customerServiceAiEnabled: false,
+    })
+    const r3RtV2 = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    expect(r3RtV2.body.version).toBeGreaterThan(r3RtV1.body.version)
+    setModelDiscoveryFetcherForTests(async () =>
+      new Response(
+        JSON.stringify({
+          data: [{ id: 'deepseek-r3-pending-stale', max_input_tokens: 4_096, max_output_tokens: 512 }],
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: r3RtV2.body.version })
+      .expect(200)
+
+    // Direct verify of the stale v1 `channel_models` pending candidate under v2 MUST fail 409 with ZERO LLM calls!
+    let r3ProbeCalls = 0
+    setLlmProviderForTests({
+      name: 'should-not-run-for-stale-pending',
+      async generateStructured(req) {
+        r3ProbeCalls += 1
+        return { output: { ok: true }, usage: { inputTokens: 8, outputTokens: 4 }, model: req.model }
+      },
+    })
+    await api
+      .post(`/api/admin/ai/model-registry/${r3Pending.body.item.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: r3Pending.body.item.version, expectedRuntimeVersion: r3RtV2.body.version })
+      .expect(409)
+    expect(r3ProbeCalls).toBe(0)
+    const r3AfterBlocked = await prisma.aiModelChannelRegistry.findUniqueOrThrow({ where: { id: r3Pending.body.item.id } })
+    expect(r3AfterBlocked.status).toBe('pending')
+
+    // Normal health check on an ALREADY-enabled row after key rotation MUST still succeed!
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_chat',
+      baseUrl: 'https://api.oai-o.com/v1',
+      model: 'deepseek-r2-health',
+      apiKey: ROTATED_AI_KEY,
+      customerServiceAiEnabled: false,
+    })
+    const healthRtRotated = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    const healthRowBeforeRotatedCheck = await prisma.aiModelChannelRegistry.findUniqueOrThrow({
+      where: { id: healthCreated.body.item.id },
+    })
+    setLlmProviderForTests({
+      name: 'health-check-after-key-rotation',
+      async generateStructured(req) {
+        return { output: { ok: true }, usage: { inputTokens: 8, outputTokens: 4 }, model: req.model }
+      },
+    })
+    const healthCheckRotatedRes = await api
+      .post(`/api/admin/ai/model-registry/${healthCreated.body.item.id}/verify`)
+      .set(authHeader(adminToken))
+      .send({ expectedVersion: healthRowBeforeRotatedCheck.version, expectedRuntimeVersion: healthRtRotated.body.version })
+      .expect(200)
+    expect(healthCheckRotatedRes.body.ok).toBe(true)
+    expect(healthCheckRotatedRes.body.promoted).toBe(false)
+
+    // --- P1-R3-02: Subsequent 429 / timeout / network errors MUST NOT erase earlier lower-limit protection on `builtin_ref`! ---
+    await saveAiConfig(adminToken, {
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+      apiKey: ROTATED_AI_KEY,
+      customerServiceAiEnabled: false,
+    })
+    const r3OfficialRt = await api.get('/api/admin/ai/config').set(authHeader(adminToken)).expect(200)
+    // 1) Authoritative discovery sees lower limits (4096 / 512)
+    setModelDiscoveryFetcherForTests(async () =>
+      new Response(
+        JSON.stringify({ data: [{ id: 'gpt-4o-mini', max_input_tokens: 4_096, max_output_tokens: 512 }] }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    )
+    const r3FirstOfficial = await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: r3OfficialRt.body.version })
+      .expect(200)
+    expect(r3FirstOfficial.body.report.officialReference?.referenceOnly).toBe(true)
+
+    // 2) Subsequent discovery hits HTTP 429, then network error -> BOTH MUST keep `referenceOnly: true`!
+    setModelDiscoveryFetcherForTests(async () => new Response('{}', { status: 429 }))
+    const r3Official429 = await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: r3OfficialRt.body.version })
+      .expect(200)
+    expect(r3Official429.body.report.status).toBe('rate_limited')
+    expect(r3Official429.body.report.officialReference?.referenceOnly).toBe(true)
+
+    setModelDiscoveryFetcherForTests(async () => {
+      throw new Error('ECONNRESET')
+    })
+    const r3OfficialNetErr = await api
+      .post('/api/admin/ai/model-registry/discover')
+      .set(authHeader(adminToken))
+      .send({ expectedRuntimeVersion: r3OfficialRt.body.version })
+      .expect(200)
+    expect(r3OfficialNetErr.body.report.status).toBe('unavailable')
+    expect(r3OfficialNetErr.body.report.officialReference?.referenceOnly).toBe(true)
+
+    // 3) Attempting `builtin_ref` submission after those transient failures MUST STILL be rejected 400!
+    await api
+      .post('/api/admin/ai/model-registry')
+      .set(authHeader(adminToken))
+      .send({
+        expectedRuntimeVersion: r3OfficialRt.body.version,
+        protocol: 'openai_responses',
+        baseUrl: 'https://api.openai.com/v1',
+        modelId: 'gpt-4o-mini',
+        contextWindowTokens: 128_000,
+        maxInputTokens: null,
+        maxOutputTokens: 16_384,
+        sourceKind: 'builtin_ref',
+        evidenceNote: '限流与断流后仍不得回退用内置高值覆盖',
+      })
+      .expect(400)
   })
 })

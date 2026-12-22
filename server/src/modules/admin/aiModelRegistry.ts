@@ -50,7 +50,7 @@ import {
   resolveAiRuntimeConfig,
 } from '../../lib/ai/runtimeConfig.js'
 import { lockPlatformAiConfigExclusive, readDbClockTimestamp } from '../../lib/csLocks.js'
-import { badRequest, conflict, csAiHardDisabled, HttpError, notFound, tooManyRequests } from '../../lib/httpError.js'
+import { badRequest, conflict, csAiHardDisabled, notFound, tooManyRequests } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { idParamSchema, validate } from '../../middlewares/validate.js'
 import { authorization } from '../adminAuthorization/service.js'
@@ -88,6 +88,7 @@ interface StoredPendingEvidence {
   discoveredAt: string | null
   declaredMinContextTokens: number | null
   truncationRule: 'conservative_tier_floor' | null
+  discoveredRuntimeVersion: number | null
 }
 
 const pendingCapabilitiesSchema = z.object({
@@ -102,7 +103,12 @@ const pendingEvidenceSchema = z.object({
   discoveredAt: z.string().max(64).nullable(),
   declaredMinContextTokens: z.number().int().positive().max(100_000_000).nullable(),
   truncationRule: z.enum(['conservative_tier_floor']).nullable(),
+  discoveredRuntimeVersion: z.number().int().min(1).max(2_147_483_646).nullable().optional(),
 }).strict()
+
+// P1-R3-02: Only statuses where the upstream channel actually answered with the matched model entry
+// are authoritative; transient failures (429/timeout/unavailable/etc.) MUST NEVER erase prior evidence.
+const AUTHORITATIVE_DISCOVERY_STATUSES = new Set(['matched', 'metadata_missing'])
 
 const versionSchema = z.number().int().min(0).max(2_147_483_646)
 const positiveVersionSchema = z.number().int().min(1).max(2_147_483_646)
@@ -252,7 +258,16 @@ function serializeRegistryRow(row: AiModelChannelRegistry) {
     verifiedAt: row.verifiedAt ? row.verifiedAt.toISOString() : null,
     pendingRevision: row.pendingRevision,
     pendingCapabilities: parsedPendingCap?.success ? parsedPendingCap.data : null,
-    pendingEvidence: parsedPendingEv?.success ? parsedPendingEv.data : null,
+    pendingEvidence: parsedPendingEv?.success
+      ? {
+          sourceKind: parsedPendingEv.data.sourceKind,
+          evidenceNote: parsedPendingEv.data.evidenceNote,
+          discoveredAt: parsedPendingEv.data.discoveredAt,
+          declaredMinContextTokens: parsedPendingEv.data.declaredMinContextTokens,
+          truncationRule: parsedPendingEv.data.truncationRule,
+          discoveredRuntimeVersion: parsedPendingEv.data.discoveredRuntimeVersion ?? null,
+        }
+      : null,
     probeStatus: row.probeStatus as 'idle' | 'running' | 'passed' | 'failed',
     probeRevision: row.probeRevision,
     probeStartedAt: row.probeStartedAt ? row.probeStartedAt.toISOString() : null,
@@ -319,6 +334,47 @@ function mapProbeError(err: unknown): ModelProbeErrorCode {
   return 'unavailable'
 }
 
+async function findLatestAuthoritativeDiscoveryLogInTx(
+  tx: Prisma.TransactionClient,
+  params: {
+    runtimeVersion: number
+    protocol: AiProtocol
+    baseUrlNormalized: string
+    modelId: string
+  },
+): Promise<Record<string, unknown> | null> {
+  const recentLogs = await tx.adminLog.findMany({
+    where: {
+      action: '自动识别 AI 模型能力',
+      targetType: 'aiRuntimeConfig',
+      targetId: 1,
+    },
+    orderBy: { id: 'desc' },
+    take: 200,
+    select: { detail: true },
+  })
+
+  for (const log of recentLogs) {
+    if (!log.detail) continue
+    try {
+      const parsed = JSON.parse(log.detail) as Record<string, unknown>
+      if (
+        parsed.runtimeVersion === params.runtimeVersion
+        && parsed.protocol === params.protocol
+        && parsed.baseUrlNormalized === params.baseUrlNormalized
+        && parsed.modelId === params.modelId
+        && typeof parsed.status === 'string'
+        && AUTHORITATIVE_DISCOVERY_STATUSES.has(parsed.status)
+      ) {
+        return parsed
+      }
+    } catch {
+      // Ignore malformed audit entries
+    }
+  }
+  return null
+}
+
 async function assertSourceProvenanceInTx(
   tx: Prisma.TransactionClient,
   runtime: Awaited<ReturnType<typeof getAiRuntimeConfig>>,
@@ -333,9 +389,14 @@ async function assertSourceProvenanceInTx(
     discoveredAt?: string | null
     declaredMinContextTokens?: number | null
     truncationRule?: 'conservative_tier_floor' | null
+    discoveredRuntimeVersion?: number | null
+    onFailureStatus?: 'bad_request' | 'conflict'
   },
 ) {
   if (params.sourceKind === 'manual') return
+
+  const fail = (message: string) =>
+    params.onFailureStatus === 'conflict' ? conflict(message) : badRequest(message)
 
   if (params.sourceKind === 'builtin_ref') {
     const builtin = lookupBuiltinOfficialModel(params.protocol, params.baseUrlNormalized, params.modelId)
@@ -345,14 +406,24 @@ async function assertSourceProvenanceInTx(
       || params.maxInputTokens !== builtin.maxInputTokens
       || params.maxOutputTokens !== builtin.maxOutputTokens
     ) {
-      throw badRequest(
+      throw fail(
         '官方直连规格参考来源仅适用于与官方直连内置规格完全一致的三元组；若需自定义或修改数值，请选择「管理员手动填写」并勾选人工确认',
       )
     }
 
-    // P1-R2-03: If the latest server-side `/discover` for this active runtime version & triple observed
-    // channel-declared limits (e.g. lower max_input/max_output without context_window or sub-minimum values),
-    // forbid blindly overwriting them via `builtin_ref`.
+    if (
+      params.discoveredRuntimeVersion != null
+      && runtime.source === 'database'
+      && params.discoveredRuntimeVersion !== runtime.version
+    ) {
+      throw fail(
+        '当前待验证候选的官方内置规格依据属于旧运行时版本，凭据或配置变更后须重新识别或改为人工核实确认',
+      )
+    }
+
+    // P1-R2-03 & P1-R3-02: Inspect the MOST RECENT AUTHORITATIVE `/discover` log for this
+    // `(runtime.version, protocol, baseUrlNormalized, modelId)`, skipping transient failures
+    // (`rate_limited`/`timeout`/`unavailable`/etc.) so failures NEVER erase earlier lower-limit observations!
     if (
       runtime.source === 'database'
       && runtime.version >= 1
@@ -360,44 +431,24 @@ async function assertSourceProvenanceInTx(
       && normalizeAiBaseUrl(runtime.baseUrl) === params.baseUrlNormalized
       && runtime.model === params.modelId
     ) {
-      const recentLogs = await tx.adminLog.findMany({
-        where: {
-          action: '自动识别 AI 模型能力',
-          targetType: 'aiRuntimeConfig',
-          targetId: 1,
-        },
-        orderBy: { id: 'desc' },
-        take: 20,
-        select: { detail: true },
+      const latestAuth = await findLatestAuthoritativeDiscoveryLogInTx(tx, {
+        runtimeVersion: runtime.version,
+        protocol: params.protocol,
+        baseUrlNormalized: params.baseUrlNormalized,
+        modelId: params.modelId,
       })
-      for (const log of recentLogs) {
-        if (!log.detail) continue
-        try {
-          const parsed = JSON.parse(log.detail) as Record<string, unknown>
-          if (
-            parsed.runtimeVersion === runtime.version
-            && parsed.protocol === params.protocol
-            && parsed.baseUrlNormalized === params.baseUrlNormalized
-            && parsed.modelId === params.modelId
-          ) {
-            if (parsed.hasBelowMinimumDeclaration === true || parsed.hasChannelLimitEvidence === true) {
-              throw badRequest(
-                '当前官方渠道 /models 已返回独立能力限制声明，禁止用官方内置规格覆盖；请核实后选择「管理员手动填写」并勾选人工确认',
-              )
-            }
-            break
-          }
-        } catch (err) {
-          if (err instanceof HttpError) throw err
-        }
+      if (latestAuth && (latestAuth.hasBelowMinimumDeclaration === true || latestAuth.hasChannelLimitEvidence === true)) {
+        throw fail(
+          '当前官方渠道 /models 已返回独立能力限制声明，禁止用官方内置规格覆盖；请核实后选择「管理员手动填写」并勾选人工确认',
+        )
       }
     }
     return
   }
 
-  // `channel_models`: MUST match a real server-side `/discover` audit record bound to the CURRENT
-  // database runtime version & exact `(protocol, baseUrlNormalized, modelId, discoveredAt)` with
-  // unmodified conservative suggestions (P2-01 & P1-R2-02).
+  // `channel_models`: MUST match the LATEST AUTHORITATIVE server-side `/discover` audit record bound
+  // to the CURRENT database runtime version & exact `(protocol, baseUrlNormalized, modelId, discoveredAt)`
+  // with unmodified conservative suggestions (P2-01, P1-R2-02, P1-R3-01, P1-R3-02).
   if (
     runtime.source !== 'database'
     || runtime.version < 1
@@ -405,8 +456,14 @@ async function assertSourceProvenanceInTx(
     || normalizeAiBaseUrl(runtime.baseUrl) !== params.baseUrlNormalized
     || runtime.model !== params.modelId
   ) {
-    throw badRequest(
+    throw fail(
       '渠道 /models 自动识别来源仅适用于当前已保存运行时渠道与版本；请重新执行自动识别，或选择「管理员手动填写」并勾选人工确认',
+    )
+  }
+
+  if (params.discoveredRuntimeVersion != null && params.discoveredRuntimeVersion !== runtime.version) {
+    throw fail(
+      '当前待验证候选的自动识别依据属于旧 AI 运行时版本，凭据或配置变更后不得直接晋升，请重新执行自动识别或改为人工核实确认',
     )
   }
 
@@ -415,47 +472,31 @@ async function assertSourceProvenanceInTx(
     || params.truncationRule !== 'conservative_tier_floor'
     || typeof params.declaredMinContextTokens !== 'number'
   ) {
-    throw badRequest(
+    throw fail(
       '渠道 /models 自动识别来源缺少有效服务端识别依据；若手动填写或修改能力数值，请选择「管理员手动填写」并勾选人工确认',
     )
   }
 
-  const recentLogs = await tx.adminLog.findMany({
-    where: {
-      action: '自动识别 AI 模型能力',
-      targetType: 'aiRuntimeConfig',
-      targetId: 1,
-    },
-    orderBy: { id: 'desc' },
-    take: 30,
-    select: { detail: true },
+  const latestAuth = await findLatestAuthoritativeDiscoveryLogInTx(tx, {
+    runtimeVersion: runtime.version,
+    protocol: params.protocol,
+    baseUrlNormalized: params.baseUrlNormalized,
+    modelId: params.modelId,
   })
 
-  const matched = recentLogs.some((log) => {
-    if (!log.detail) return false
-    try {
-      const parsed = JSON.parse(log.detail) as Record<string, unknown>
-      return (
-        parsed.status === 'matched'
-        && parsed.runtimeVersion === runtime.version
-        && parsed.hasBelowMinimumDeclaration !== true
-        && parsed.protocol === params.protocol
-        && parsed.baseUrlNormalized === params.baseUrlNormalized
-        && parsed.modelId === params.modelId
-        && parsed.discoveredAt === params.discoveredAt
-        && parsed.declaredMinContextTokens === params.declaredMinContextTokens
-        && parsed.suggestedContextWindowTokens === params.contextWindowTokens
-        && (parsed.suggestedMaxInputTokens ?? null) === params.maxInputTokens
-        && (parsed.suggestedMaxOutputTokens ?? null) === params.maxOutputTokens
-      )
-    } catch {
-      return false
-    }
-  })
+  const matched =
+    latestAuth !== null
+    && latestAuth.status === 'matched'
+    && latestAuth.hasBelowMinimumDeclaration !== true
+    && latestAuth.discoveredAt === params.discoveredAt
+    && latestAuth.declaredMinContextTokens === params.declaredMinContextTokens
+    && latestAuth.suggestedContextWindowTokens === params.contextWindowTokens
+    && (latestAuth.suggestedMaxInputTokens ?? null) === params.maxInputTokens
+    && (latestAuth.suggestedMaxOutputTokens ?? null) === params.maxOutputTokens
 
   if (!matched) {
-    throw badRequest(
-      '提交的能力参数与当前运行时版本的服务端自动识别记录不一致（或运行时版本已变更/已手工调整）；请重新识别或选择「管理员手动填写」并勾选人工确认',
+    throw fail(
+      '提交或待验证的能力参数与当前运行时版本最新的服务端自动识别记录不一致（或运行时版本已变更/渠道声明已更新）；请重新识别或选择「管理员手动填写」并勾选人工确认',
     )
   }
 }
@@ -611,14 +652,6 @@ export async function createAiModelRegistryEntry(
     maxInputTokens: input.maxInputTokens ?? null,
     maxOutputTokens: input.maxOutputTokens ?? null,
   }
-  const pendingEvidence: StoredPendingEvidence = {
-    sourceKind: input.sourceKind,
-    evidenceNote: input.evidenceNote,
-    discoveredAt: input.discoveredAt ?? null,
-    declaredMinContextTokens: input.declaredMinContextTokens ?? null,
-    truncationRule: input.truncationRule ?? null,
-  }
-
   const created = await prisma.$transaction(async (tx) => {
     await lockPlatformAiConfigExclusive(tx)
     const runtime = await getAiRuntimeConfig(tx)
@@ -645,6 +678,16 @@ export async function createAiModelRegistryEntry(
       declaredMinContextTokens: input.declaredMinContextTokens,
       truncationRule: input.truncationRule,
     })
+
+    const pendingEvidence: StoredPendingEvidence = {
+      sourceKind: input.sourceKind,
+      evidenceNote: input.evidenceNote,
+      discoveredAt: input.discoveredAt ?? null,
+      declaredMinContextTokens: input.declaredMinContextTokens ?? null,
+      truncationRule: input.truncationRule ?? null,
+      discoveredRuntimeVersion:
+        input.sourceKind === 'manual' ? null : runtime.source === 'database' && runtime.version >= 1 ? runtime.version : null,
+    }
 
     const row = await tx.aiModelChannelRegistry.create({
       data: {
@@ -708,13 +751,6 @@ export async function updateAiModelRegistryEntry(
     maxInputTokens: input.maxInputTokens ?? null,
     maxOutputTokens: input.maxOutputTokens ?? null,
   }
-  const pendingEvidence: StoredPendingEvidence = {
-    sourceKind: input.sourceKind,
-    evidenceNote: input.evidenceNote,
-    discoveredAt: input.discoveredAt ?? null,
-    declaredMinContextTokens: input.declaredMinContextTokens ?? null,
-    truncationRule: input.truncationRule ?? null,
-  }
 
   const updated = await prisma.$transaction(async (tx) => {
     await lockPlatformAiConfigExclusive(tx)
@@ -745,7 +781,7 @@ export async function updateAiModelRegistryEntry(
       && row.contextWindowTokens === pendingCapabilities.contextWindowTokens
       && row.maxInputTokens === pendingCapabilities.maxInputTokens
       && row.maxOutputTokens === pendingCapabilities.maxOutputTokens
-      && row.sourceKind === pendingEvidence.sourceKind
+      && row.sourceKind === input.sourceKind
 
     if (isNoteOnlyEdit) {
       const saved = await tx.aiModelChannelRegistry.update({
@@ -786,6 +822,16 @@ export async function updateAiModelRegistryEntry(
       declaredMinContextTokens: input.declaredMinContextTokens,
       truncationRule: input.truncationRule,
     })
+
+    const pendingEvidence: StoredPendingEvidence = {
+      sourceKind: input.sourceKind,
+      evidenceNote: input.evidenceNote,
+      discoveredAt: input.discoveredAt ?? null,
+      declaredMinContextTokens: input.declaredMinContextTokens ?? null,
+      truncationRule: input.truncationRule ?? null,
+      discoveredRuntimeVersion:
+        input.sourceKind === 'manual' ? null : runtime.source === 'database' && runtime.version >= 1 ? runtime.version : null,
+    }
 
     // Any capability change or re-activation request stages a pending revision without altering
     // the current effective status/snapshot until `verify` succeeds (Astra R2 §4.1).
@@ -895,6 +941,26 @@ export async function verifyAiModelRegistryEntry(
     const hasValidPending = Boolean(parsedPendingCap?.success && parsedPendingEv?.success)
     if (!hasValidPending && row.status !== 'enabled') {
       throw badRequest('当前登记缺少待验证的能力参数，请先编辑保存后再验证')
+    }
+
+    // P1-R3-01: Re-validate non-manual pending candidate provenance against the CURRENT runtime version
+    // and latest authoritative discovery BEFORE claiming a probe lease or calling upstream!
+    // (Preserves normal health checks on already-enabled entries where `hasValidPending === false`.)
+    if (hasValidPending && parsedPendingCap?.success && parsedPendingEv?.success) {
+      await assertSourceProvenanceInTx(tx, runtime, {
+        protocol: row.protocol as AiProtocol,
+        baseUrlNormalized: row.baseUrlNormalized,
+        modelId: row.modelId,
+        contextWindowTokens: parsedPendingCap.data.contextWindowTokens,
+        maxInputTokens: parsedPendingCap.data.maxInputTokens,
+        maxOutputTokens: parsedPendingCap.data.maxOutputTokens,
+        sourceKind: parsedPendingEv.data.sourceKind,
+        discoveredAt: parsedPendingEv.data.discoveredAt,
+        declaredMinContextTokens: parsedPendingEv.data.declaredMinContextTokens,
+        truncationRule: parsedPendingEv.data.truncationRule,
+        discoveredRuntimeVersion: parsedPendingEv.data.discoveredRuntimeVersion ?? null,
+        onFailureStatus: 'conflict',
+      })
     }
 
     // R25: Multi-replica concurrency guard — only one active running claim per row until lease expires.
@@ -1036,7 +1102,42 @@ export async function verifyAiModelRegistryEntry(
     const rowUnchanged = ownsLease && row!.version === claim.claimedRowVersion
     const leaseStillValid = Boolean(row?.probeLeaseUntil && row.probeLeaseUntil > dbNow)
 
-    if (!actorValid || !runtimeUnchanged || !rowUnchanged || !leaseStillValid || isAiOutboundHardDisabled()) {
+    // P1-R3-01 defense-in-depth: Re-check pending auto-provenance in Transaction B in case a concurrent
+    // `/discover` on the same runtime version observed lower limits while the probe was in flight.
+    let pendingProvenanceStillValid = true
+    if (row && actorValid && runtimeUnchanged && rowUnchanged && leaseStillValid && !isAiOutboundHardDisabled() && probeOk) {
+      const parsedCapB = row.pendingCapabilities ? pendingCapabilitiesSchema.safeParse(row.pendingCapabilities) : null
+      const parsedEvB = row.pendingEvidence ? pendingEvidenceSchema.safeParse(row.pendingEvidence) : null
+      if (parsedCapB?.success && parsedEvB?.success && parsedEvB.data.sourceKind !== 'manual') {
+        try {
+          await assertSourceProvenanceInTx(tx, runtime, {
+            protocol: row.protocol as AiProtocol,
+            baseUrlNormalized: row.baseUrlNormalized,
+            modelId: row.modelId,
+            contextWindowTokens: parsedCapB.data.contextWindowTokens,
+            maxInputTokens: parsedCapB.data.maxInputTokens,
+            maxOutputTokens: parsedCapB.data.maxOutputTokens,
+            sourceKind: parsedEvB.data.sourceKind,
+            discoveredAt: parsedEvB.data.discoveredAt,
+            declaredMinContextTokens: parsedEvB.data.declaredMinContextTokens,
+            truncationRule: parsedEvB.data.truncationRule,
+            discoveredRuntimeVersion: parsedEvB.data.discoveredRuntimeVersion ?? null,
+            onFailureStatus: 'conflict',
+          })
+        } catch {
+          pendingProvenanceStillValid = false
+        }
+      }
+    }
+
+    if (
+      !actorValid
+      || !runtimeUnchanged
+      || !rowUnchanged
+      || !leaseStillValid
+      || !pendingProvenanceStillValid
+      || isAiOutboundHardDisabled()
+    ) {
       if (ownsLease && row) {
         await tx.aiModelChannelRegistry.update({
           where: { id: row.id },
@@ -1061,6 +1162,7 @@ export async function verifyAiModelRegistryEntry(
             runtimeUnchanged,
             rowUnchanged,
             leaseStillValid,
+            pendingProvenanceStillValid,
             hardDisabled: isAiOutboundHardDisabled(),
             latencyMs,
           }),

@@ -925,4 +925,239 @@ describe('AdminAiModelRegistrySection', () => {
     )
     expect(await screen.findByTestId('registry-row-88')).toBeInTheDocument()
   })
+
+  it('P1-R3-01 & P1-R3-02: blocks direct verify of stale-runtime pending candidate and preserves lower limits across subsequent 429/timeout/unavailable discovery failures', async () => {
+    // --- P1-R3-01: Pending `channel_models` row saved at runtime v7 on a page now at runtime v8 ---
+    const stalePendingRow = makeRow({
+      id: 91,
+      status: 'pending',
+      pendingCapabilities: { contextWindowTokens: 16384, maxInputTokens: 8192, maxOutputTokens: 2048 },
+      pendingEvidence: {
+        sourceKind: 'channel_models',
+        evidenceNote: 'v7 自动识别候选',
+        discoveredAt: '2026-12-22T04:00:00.000Z',
+        declaredMinContextTokens: 16384,
+        truncationRule: 'conservative_tier_floor',
+        discoveredRuntimeVersion: 7,
+      },
+      version: 1,
+    })
+    const pendingRes: api.AdminAiModelResolution = {
+      ...unknownResolution,
+      status: 'pending',
+      source: 'pending_registration',
+      registryId: 91,
+      hasPendingRevision: true,
+    }
+    vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(
+      makeListResponse({
+        currentRuntime: { ...makeListResponse().currentRuntime, version: 8 },
+        currentResolution: pendingRes,
+        currentRegistryItem: stalePendingRow,
+        items: [stalePendingRow],
+        pagination: { page: 1, pageSize: 20, total: 1 },
+      }),
+    )
+
+    const { unmount } = render(
+      <AdminAiModelRegistrySection
+        runtimeSettings={{ ...baseSettings, version: 8 }}
+        runtimeDirty={false}
+        onRuntimeChanged={vi.fn()}
+      />,
+    )
+
+    await screen.findByTestId('registry-row-91')
+    // Direct verify buttons MUST be disabled when pending auto-evidence belongs to older runtime v7 (< v8)!
+    expect(screen.getByTestId('btn-banner-verify-current')).toBeDisabled()
+    expect(screen.getByTestId('btn-verify-row-91')).toBeDisabled()
+    expect(api.verifyAdminAiModelRegistry).not.toHaveBeenCalled()
+
+    // Editing the stale pending row MUST fall back to manual confirmation mode instead of reusing v7 `channel_models`!
+    fireEvent.click(screen.getByTestId('btn-edit-row-91'))
+    expect(screen.getByTestId('mr-source-kind-display')).toHaveValue('管理员手动填写')
+    expect(screen.getByTestId('mr-manual-confirmed-checkbox')).toBeInTheDocument()
+    unmount()
+
+    // --- P1-R3-02: Official channel returns lower 4096/512 first, then subsequent 429 / timeout / unavailable ---
+    const officialSettings: api.AdminAiSettings = {
+      ...baseSettings,
+      version: 9,
+      protocol: 'openai_responses',
+      baseUrl: 'https://api.openai.com/v1',
+      model: 'gpt-4o-mini',
+    }
+    const officialUnreg: api.AdminAiModelResolution = {
+      ...unknownResolution,
+      protocol: 'openai_responses',
+      baseUrlNormalized: 'https://api.openai.com/v1',
+      modelId: 'gpt-4o-mini',
+      channelKey: 'openai_responses|https://api.openai.com/v1|gpt-4o-mini',
+    }
+    vi.mocked(api.listAdminAiModelRegistry).mockResolvedValue(
+      makeListResponse({
+        currentRuntime: {
+          ...makeListResponse().currentRuntime,
+          version: 9,
+          protocol: 'openai_responses',
+          baseUrl: 'https://api.openai.com/v1',
+          model: 'gpt-4o-mini',
+        },
+        currentResolution: officialUnreg,
+        currentRegistryItem: null,
+        items: [],
+      }),
+    )
+    vi.mocked(api.discoverAdminAiModelMetadata)
+      .mockResolvedValueOnce({
+        runtimeVersion: 9,
+        report: {
+          status: 'matched',
+          protocol: 'openai_responses',
+          baseUrlNormalized: 'https://api.openai.com/v1',
+          modelId: 'gpt-4o-mini',
+          discoveredAt: '2026-12-22T04:00:00.000Z',
+          scannedCount: 1,
+          matchedEntryCount: 1,
+          aliasResolvedId: null,
+          hasConflict: false,
+          hasBelowMinimumDeclaration: false,
+          evidences: [
+            { field: 'max_input_tokens', semantic: 'max_input', value: 4096, source: 'channel_models', trustedForPrefill: true },
+            { field: 'max_output_tokens', semantic: 'max_output', value: 512, source: 'channel_models', trustedForPrefill: true },
+          ],
+          declaredMinContextTokens: null,
+          suggestedContextWindowTokens: null,
+          suggestedMaxInputTokens: 4096,
+          suggestedMaxOutputTokens: 512,
+          truncationRule: null,
+          officialReference: {
+            vendor: 'openai',
+            modelId: 'gpt-4o-mini',
+            contextWindowTokens: 128000,
+            maxInputTokens: null,
+            maxOutputTokens: 16384,
+            sameOfficialChannel: true,
+            referenceOnly: true,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        runtimeVersion: 9,
+        report: {
+          status: 'rate_limited',
+          protocol: 'openai_responses',
+          baseUrlNormalized: 'https://api.openai.com/v1',
+          modelId: 'gpt-4o-mini',
+          discoveredAt: '2026-12-22T04:00:05.000Z',
+          scannedCount: 0,
+          matchedEntryCount: 0,
+          aliasResolvedId: null,
+          hasConflict: false,
+          hasBelowMinimumDeclaration: false,
+          evidences: [],
+          declaredMinContextTokens: null,
+          suggestedContextWindowTokens: null,
+          suggestedMaxInputTokens: null,
+          suggestedMaxOutputTokens: null,
+          truncationRule: null,
+          officialReference: {
+            vendor: 'openai',
+            modelId: 'gpt-4o-mini',
+            contextWindowTokens: 128000,
+            maxInputTokens: null,
+            maxOutputTokens: 16384,
+            sameOfficialChannel: true,
+            referenceOnly: true,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        runtimeVersion: 9,
+        report: {
+          status: 'timeout',
+          protocol: 'openai_responses',
+          baseUrlNormalized: 'https://api.openai.com/v1',
+          modelId: 'gpt-4o-mini',
+          discoveredAt: '2026-12-22T04:00:10.000Z',
+          scannedCount: 0,
+          matchedEntryCount: 0,
+          aliasResolvedId: null,
+          hasConflict: false,
+          hasBelowMinimumDeclaration: false,
+          evidences: [],
+          declaredMinContextTokens: null,
+          suggestedContextWindowTokens: null,
+          suggestedMaxInputTokens: null,
+          suggestedMaxOutputTokens: null,
+          truncationRule: null,
+          officialReference: {
+            vendor: 'openai',
+            modelId: 'gpt-4o-mini',
+            contextWindowTokens: 128000,
+            maxInputTokens: null,
+            maxOutputTokens: 16384,
+            sameOfficialChannel: true,
+            referenceOnly: true,
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        runtimeVersion: 9,
+        report: {
+          status: 'unavailable',
+          protocol: 'openai_responses',
+          baseUrlNormalized: 'https://api.openai.com/v1',
+          modelId: 'gpt-4o-mini',
+          discoveredAt: '2026-12-22T04:00:15.000Z',
+          scannedCount: 0,
+          matchedEntryCount: 0,
+          aliasResolvedId: null,
+          hasConflict: false,
+          hasBelowMinimumDeclaration: false,
+          evidences: [],
+          declaredMinContextTokens: null,
+          suggestedContextWindowTokens: null,
+          suggestedMaxInputTokens: null,
+          suggestedMaxOutputTokens: null,
+          truncationRule: null,
+          officialReference: {
+            vendor: 'openai',
+            modelId: 'gpt-4o-mini',
+            contextWindowTokens: 128000,
+            maxInputTokens: null,
+            maxOutputTokens: 16384,
+            sameOfficialChannel: true,
+            referenceOnly: true,
+          },
+        },
+      })
+
+    render(
+      <AdminAiModelRegistrySection
+        runtimeSettings={officialSettings}
+        runtimeDirty={false}
+        onRuntimeChanged={vi.fn()}
+      />,
+    )
+
+    fireEvent.click(await screen.findByTestId('btn-register-current-model'))
+    await waitFor(() => expect(screen.getByLabelText(/最大输入上限/)).toHaveValue(4096))
+    expect(screen.getByLabelText(/最大输出上限/)).toHaveValue(512)
+    expect(screen.getByTestId('mr-source-kind-display')).toHaveValue('管理员手动填写')
+    expect(screen.getByTestId('mr-manual-confirmed-checkbox')).toBeInTheDocument()
+
+    // Re-running discovery hitting 429, timeout, and unavailable MUST preserve 4096/512 & manual confirmation!
+    for (const expectedLabel of ['渠道触发限流（429）', '自动识别超时（10 秒）', '渠道鉴权失败或暂不可达']) {
+      fireEvent.click(screen.getByTestId('btn-run-discovery'))
+      await waitFor(() =>
+        expect(screen.getByTestId('admin-ai-discovery-report')).toHaveTextContent(expectedLabel),
+      )
+      expect(screen.getByLabelText(/受信任上下文窗口/)).toHaveValue(null)
+      expect(screen.getByLabelText(/最大输入上限/)).toHaveValue(4096)
+      expect(screen.getByLabelText(/最大输出上限/)).toHaveValue(512)
+      expect(screen.getByTestId('mr-source-kind-display')).toHaveValue('管理员手动填写')
+      expect(screen.getByTestId('mr-manual-confirmed-checkbox')).toBeInTheDocument()
+    }
+  })
 })

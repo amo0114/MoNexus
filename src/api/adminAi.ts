@@ -117,6 +117,7 @@ export type AdminAiModelRegistryItem = {
     discoveredAt: string | null
     declaredMinContextTokens: number | null
     truncationRule: 'conservative_tier_floor' | null
+    discoveredRuntimeVersion?: number | null
   } | null
   probeStatus: AiModelProbeStatus
   probeRevision: number

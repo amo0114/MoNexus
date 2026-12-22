@@ -138,6 +138,16 @@ function isSameTriple(
   )
 }
 
+function isPendingAutoProvenanceStale(item: AdminAiModelRegistryItem, runtimeVersion: number): boolean {
+  const ev = item.pendingEvidence
+  if (!ev || ev.sourceKind === 'manual') return false
+  return (
+    ev.discoveredRuntimeVersion !== null
+    && ev.discoveredRuntimeVersion !== undefined
+    && ev.discoveredRuntimeVersion !== runtimeVersion
+  )
+}
+
 function FeaturePill({ label, ok }: { label: string; ok: boolean }) {
   return (
     <span
@@ -451,6 +461,18 @@ export default function AdminAiModelRegistrySection({
       setDiscoveryReport(report)
       setDiscoveryRuntimeVersion(runtimeVersion)
       if (prefillForm) {
+        const isNonAuthoritativeFailure =
+          report.status === 'rate_limited'
+          || report.status === 'timeout'
+          || report.status === 'unavailable'
+          || report.status === 'response_too_large'
+          || report.status === 'partial_catalog'
+          || report.status === 'hard_disabled'
+        // P1-R3-02: Non-authoritative failures (429 / timeout / unavailable / truncated) MUST NEVER
+        // overwrite previously observed lower limits or flip the form into `builtin_ref` auto-prefill!
+        if (isNonAuthoritativeFailure) {
+          return
+        }
         setFormDiscoveredAt(report.discoveredAt)
         setFormDeclaredMinContext(report.declaredMinContextTokens)
         setFormTruncationRule(report.truncationRule)
@@ -475,7 +497,8 @@ export default function AdminAiModelRegistrySection({
             `渠道 /models 自动识别（${dateTag}，声明最小 ${report.declaredMinContextTokens ?? report.suggestedContextWindowTokens}，按保守档位预填）`,
           )
         } else if (
-          !report.hasBelowMinimumDeclaration
+          report.status === 'metadata_missing'
+          && !report.hasBelowMinimumDeclaration
           && !hasChannelLimitEvidence
           && report.officialReference?.sameOfficialChannel
           && !report.officialReference.referenceOnly
@@ -626,14 +649,20 @@ export default function AdminAiModelRegistrySection({
     // Disabled entries whose `pendingEvidence` was cleared on earlier promotion default to `manual`
     // so admins can immediately re-confirm original values (or re-run discovery on the active channel).
     const canNoteOnlyOnEnabled = item.status === 'enabled' && item.pendingCapabilities === null
+    const pendingRuntimeFresh =
+      ev?.discoveredRuntimeVersion === undefined
+      || ev?.discoveredRuntimeVersion === null
+      || ev.discoveredRuntimeVersion === currentRuntimeVersion
     const hasVerifiablePendingDiscovery =
       ev?.sourceKind === 'channel_models'
       && Boolean(ev.discoveredAt)
       && ev.truncationRule === 'conservative_tier_floor'
       && typeof ev.declaredMinContextTokens === 'number'
+      && pendingRuntimeFresh
       && isSameTriple(item, currentActiveTriple)
     const matchesOfficialBuiltin =
       rawSk === 'builtin_ref'
+      && pendingRuntimeFresh
       && item.hasBuiltinDefault
       && item.builtinDefaultCapabilities !== null
       && caps.contextWindowTokens === item.builtinDefaultCapabilities.contextWindowTokens
@@ -796,6 +825,13 @@ export default function AdminAiModelRegistrySection({
 
   async function handleVerify(item: AdminAiModelRegistryItem) {
     if (verifyingId !== null || runtimeDirty || !canCallUpstreamNow) return
+    const hasPending = item.status === 'pending' || item.pendingCapabilities !== null
+    if (hasPending && isPendingAutoProvenanceStale(item, currentRuntimeVersion)) {
+      setActionError(
+        `待验证候选 #${item.id} 的自动识别依据来自旧配置版本 v${item.pendingEvidence?.discoveredRuntimeVersion}（当前为 v${currentRuntimeVersion}），请先点击「编辑」重新自动识别或改为人工确认后再验证。`,
+      )
+      return
+    }
     setVerifyingId(item.id)
     setActionError('')
     setVerifyFeedback(null)
@@ -987,22 +1023,27 @@ export default function AdminAiModelRegistrySection({
             </ul>
           )}
 
-          {pendingVerifyItem && isSameTriple(pendingVerifyItem, currentActiveTriple) && (
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--color-border)]">
-              <span className="text-xs text-[var(--color-text)]">
-                当前模型有待验证登记（#{pendingVerifyItem.id}），需通过极小结构化生成探针后才能启用。
-              </span>
-              <button
-                type="button"
-                className="btn-primary btn-sm"
-                disabled={runtimeDirty || verifyingId !== null || !canCallUpstreamNow}
-                onClick={() => void handleVerify(pendingVerifyItem)}
-                data-testid="btn-banner-verify-current"
-              >
-                {verifyingId === pendingVerifyItem.id ? '正在验证探针…' : '验证并启用（极小生成探针）'}
-              </button>
-            </div>
-          )}
+          {pendingVerifyItem && isSameTriple(pendingVerifyItem, currentActiveTriple) && (() => {
+            const staleAutoEvidence = isPendingAutoProvenanceStale(pendingVerifyItem, currentRuntimeVersion)
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-[var(--color-border)]">
+                <span className="text-xs text-[var(--color-text)]">
+                  {staleAutoEvidence
+                    ? `待验证登记（#${pendingVerifyItem.id}）的自动识别依据属于旧配置版本 v${pendingVerifyItem.pendingEvidence?.discoveredRuntimeVersion}（当前 v${currentRuntimeVersion}），请先点击「编辑当前模型登记」重新识别或人工确认后再验证。`
+                    : `当前模型有待验证登记（#${pendingVerifyItem.id}），需通过极小结构化生成探针后才能启用。`}
+                </span>
+                <button
+                  type="button"
+                  className="btn-primary btn-sm"
+                  disabled={runtimeDirty || verifyingId !== null || !canCallUpstreamNow || staleAutoEvidence}
+                  onClick={() => void handleVerify(pendingVerifyItem)}
+                  data-testid="btn-banner-verify-current"
+                >
+                  {verifyingId === pendingVerifyItem.id ? '正在验证探针…' : '验证并启用（极小生成探针）'}
+                </button>
+              </div>
+            )
+          })()}
         </div>
       )}
 
@@ -1185,7 +1226,9 @@ export default function AdminAiModelRegistrySection({
                   {discoveryReport.officialReference.referenceOnly ? (
                     <strong className="text-[var(--color-warning-text)] ml-1">
                       {discoveryReport.officialReference.sameOfficialChannel
-                        ? '渠道已返回独立能力限制声明，官方规格仅作参考、未自动预填，不得覆盖渠道下限。'
+                        ? discoveryReport.status === 'matched' || discoveryReport.hasBelowMinimumDeclaration
+                          ? '渠道已返回独立能力限制声明，官方规格仅作参考、未自动预填，不得覆盖渠道下限。'
+                          : '渠道元数据未完成权威读取，官方规格仅作参考、未自动预填。'
                         : '非本渠道规格，仅参考，未自动预填。'}
                     </strong>
                   ) : (
@@ -1565,8 +1608,9 @@ export default function AdminAiModelRegistrySection({
               {items.map(item => {
                 const isActive = isSameTriple(item, currentActiveTriple)
                 const hasPending = item.status === 'pending' || item.pendingCapabilities !== null
+                const staleAutoEvidence = hasPending && isPendingAutoProvenanceStale(item, currentRuntimeVersion)
                 const showVerifyBtn = item.status !== 'disabled' || item.pendingCapabilities !== null
-                const canVerifyThis = isActive && canCallUpstreamNow && showVerifyBtn
+                const canVerifyThis = isActive && canCallUpstreamNow && showVerifyBtn && !staleAutoEvidence
                 return (
                   <tr key={item.id} data-testid={`registry-row-${item.id}`}>
                     <td className="py-2.5 pr-3 align-top">
@@ -1629,11 +1673,13 @@ export default function AdminAiModelRegistrySection({
                             title={
                               !isActive
                                 ? '仅当前生效的 AI 渠道模型可执行在线探针'
-                                : runtimeDirty
-                                  ? '请先保存上方 AI 配置'
-                                  : currentRuntimeSource !== 'database'
-                                    ? '请先保存 AI 配置落库后再验证'
-                                    : undefined
+                                : staleAutoEvidence
+                                  ? `待验证自动识别依据来自旧配置版本 v${item.pendingEvidence?.discoveredRuntimeVersion}，请先编辑重新识别或改为人工确认`
+                                  : runtimeDirty
+                                    ? '请先保存上方 AI 配置'
+                                    : currentRuntimeSource !== 'database'
+                                      ? '请先保存 AI 配置落库后再验证'
+                                      : undefined
                             }
                             onClick={() => void handleVerify(item)}
                             data-testid={`btn-verify-row-${item.id}`}
