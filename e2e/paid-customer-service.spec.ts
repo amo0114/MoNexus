@@ -457,7 +457,11 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     let waitForDetailGate: (() => Promise<void>) | null = null
 
     await targetPage.addInitScript(({ user, accessToken }) => {
-      localStorage.setItem('monexus-auth', JSON.stringify({ state: { user, accessToken, isLoggedIn: true }, version: 0 }))
+      try {
+        localStorage.setItem('monexus-auth', JSON.stringify({ state: { user, accessToken, isLoggedIn: true }, version: 0 }))
+      } catch {
+        // Ignore opaque origins such as about:blank used to flush in-flight requests between scenarios.
+      }
     }, { user: buyerProfile, accessToken: createMockAccessToken(buyerProfile) })
 
     await targetPage.route((url) => url.pathname.startsWith('/api/'), async (route) => {
@@ -1291,6 +1295,130 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     await kbPage.waitForTimeout(150)
     const afterCloseAtTop = await kbPage.evaluate(() => document.querySelector('[data-testid="presales-message-list"]')?.scrollTop ?? -1)
     expect(afterCloseAtTop, 'R6-02: closing keyboard while scrolled up preserves user history position').toBeLessThanOrEqual(24)
+
+    // R7-01: critical boundary heights (75/76/77/78/79px bidirectional) at 667x375 with 1,500 chars MUST NOT
+    // oscillate or trigger React "Maximum update depth exceeded"; panel stays mounted with zero pageerror.
+    const pageErrors: string[] = []
+    const onPageError = (err: Error) => pageErrors.push(err.message)
+    kbPage.on('pageerror', onPageError)
+    try {
+      await kbFixture.clearReads()
+      kbFixture.setMessages(messages.slice(0, 8))
+      await kbPage.setViewportSize({ width: 667, height: 375 })
+      await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+      await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
+      await kbPage.getByTestId('presales-composer-input').fill('临'.repeat(1500))
+      for (const h of [95, 79, 78, 77, 76, 75, 76, 77, 78, 95]) {
+        await kbPage.evaluate((vh) => {
+          ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(vh, 0)
+        }, h)
+        await kbPage.waitForTimeout(40)
+        await expect(kbPage.getByTestId('presales-chat-panel'), `R7-01 (${h}px): panel remains mounted`).toBeVisible()
+      }
+      expect(pageErrors, 'R7-01: zero React update-depth or page errors across 75..95px boundary').toEqual([])
+    } finally {
+      kbPage.off('pageerror', onPageError)
+    }
+
+    // R7-02: disclosure-only mode (667x375, vv=95px, --safe-top: 20px, 1,500 chars) at top (scrollTop=0),
+    // middle, AND bottom: AI disclosure MUST sit at y=0..~37, NEVER cover Send/counter, and real touchscreen.tap
+    // at Send center MUST deliver POST with aiDisclosureVersion="1.2" without Playwright auto-scrolling!
+    await kbFixture.clearReads()
+    kbFixture.setMessages(messages.slice(0, 8))
+    await kbPage.setViewportSize({ width: 667, height: 375 })
+    await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+    await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
+    await kbPage.evaluate(() => {
+      document.documentElement.style.setProperty('--safe-top', '20px')
+      ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(95, 0)
+    })
+    await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-sticky-mode', 'disclosure-only')
+
+    for (const pos of ['top', 'mid', 'bottom'] as const) {
+      await kbPage.getByTestId('presales-composer-input').fill(`${'触'.repeat(1499)}${pos === 'top' ? '1' : pos === 'mid' ? '2' : '3'}`)
+      await expect(kbPage.getByTestId('presales-char-counter')).toHaveText('1500 / 2000')
+      await kbPage.getByTestId('presales-chat-panel').evaluate((el, p) => {
+        el.scrollTop = p === 'top' ? 0 : p === 'mid' ? Math.floor(el.scrollHeight / 2) : el.scrollHeight
+        el.dispatchEvent(new Event('scroll'))
+      }, pos)
+
+      const tapGeom = await kbPage.evaluate(() => {
+        const banner = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+        const counter = document.querySelector('[data-testid="presales-char-counter"]')?.getBoundingClientRect()
+        const composer = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect()
+        const sendEl = document.querySelector('[data-testid="presales-composer-send"]') as HTMLElement | null
+        const sendRect = sendEl?.getBoundingClientRect()
+        const cx = sendRect ? sendRect.left + sendRect.width / 2 : -1
+        const cy = sendRect ? sendRect.top + sendRect.height / 2 : -1
+        const hit = sendRect ? document.elementFromPoint(cx, cy) : null
+        return {
+          bannerTop: banner?.top ?? -1,
+          bannerBottom: banner?.bottom ?? -1,
+          counterTop: counter?.top ?? -1,
+          counterBottom: counter?.bottom ?? -1,
+          composerTop: composer?.top ?? -1,
+          composerBottom: composer?.bottom ?? -1,
+          cx,
+          cy,
+          hitIsSend: Boolean(sendEl && hit && (hit === sendEl || sendEl.contains(hit))),
+        }
+      })
+      expect(tapGeom.bannerTop, `R7-02 (${pos}): disclosure stays at top`).toBeGreaterThanOrEqual(0)
+      expect(tapGeom.bannerBottom, `R7-02 (${pos}): disclosure strictly above composer`).toBeLessThan(tapGeom.composerTop)
+      expect(tapGeom.counterTop, `R7-02 (${pos}): counter strictly below disclosure`).toBeGreaterThanOrEqual(tapGeom.bannerBottom)
+      expect(tapGeom.composerBottom, `R7-02 (${pos}): composer inside 95px viewport`).toBeLessThanOrEqual(95)
+      expect(tapGeom.hitIsSend, `R7-02 (${pos}): send center hit-test hits send`).toBe(true)
+
+      const beforeTap = kbFixture.sentPayloads.length
+      await kbPage.touchscreen.tap(tapGeom.cx, tapGeom.cy)
+      await expect.poll(() => kbFixture.sentPayloads.length, { message: `R7-02 (${pos}): touchscreen.tap sends POST` }).toBe(beforeTap + 1)
+      expect(kbFixture.sentPayloads[kbFixture.sentPayloads.length - 1].aiDisclosureVersion, `R7-02 (${pos}): carries 1.2`).toBe('1.2')
+    }
+    await kbPage.evaluate(() => {
+      document.documentElement.style.removeProperty('--safe-top')
+    })
+
+    // R7-03: stepped keyboard close (279 -> 330 -> 440 -> 480 -> 490 -> 568 at 130ms intervals) passing through
+    // <500px short-screen degradation MUST keep scrollRef at exact bottom with bottom sentinel unclipped!
+    await kbFixture.clearReads()
+    kbFixture.setMessages(messages.slice(0, 8))
+    await kbPage.setViewportSize({ width: 320, height: 568 })
+    await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+    await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
+    await kbPage.evaluate(() => {
+      ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(279, 0)
+    })
+    await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+    await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await kbPage.getByTestId('presales-composer-input').fill('R7-03 分阶段收起键盘精准保底')
+    const beforeR703 = kbFixture.sentPayloads.length
+    await kbPage.getByTestId('presales-composer-send').click()
+    await expect.poll(() => kbFixture.sentPayloads.length).toBe(beforeR703 + 1)
+    await kbPage.waitForTimeout(350)
+
+    for (const stepH of [330, 440, 480, 490, 568]) {
+      await kbPage.evaluate((vh) => {
+        ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(vh, 0)
+      }, stepH)
+      await kbPage.waitForTimeout(130)
+    }
+
+    const steppedGeom = await kbPage.evaluate(() => {
+      const list = document.querySelector('[data-testid="presales-message-list"]')
+      const listRect = list?.getBoundingClientRect()
+      const sentinel = document.querySelector('[data-testid="presales-bottom-sentinel"]')?.getBoundingClientRect()
+      return {
+        scrollTop: list?.scrollTop ?? -1,
+        maxScroll: list ? Math.max(0, list.scrollHeight - list.clientHeight) : -1,
+        sentinelBottom: sentinel?.bottom ?? 9999,
+        listBottom: listRect?.bottom ?? -1,
+      }
+    })
+    expect(steppedGeom.maxScroll - steppedGeom.scrollTop, 'R7-03: scrollRef stays at exact bottom after stepped close').toBeLessThanOrEqual(2)
+    expect(steppedGeom.sentinelBottom, 'R7-03: bottom sentinel unclipped inside message list').toBeLessThanOrEqual(steppedGeom.listBottom + 1)
   } finally {
     await kbCtx.close()
   }

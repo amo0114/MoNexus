@@ -3450,16 +3450,39 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: longDraft } })
       await waitFor(() => expect(panel).toHaveAttribute('data-ultra-sticky-mode', 'disclosure-only'))
       expect(disclosureWrap.className).toContain('sticky')
+      expect(disclosureWrap.className).toContain('order-1')
       expect(composerShell.className).toContain('sticky')
+      expect(composerShell.className).toContain('order-4')
 
-      // At 145px full sticky mode holds both AppBar + disclosure AND composer.
+      // R7-01: at 70px (< 35 + 41 + 2 = 78px), cleanly settles into 'none' without oscillating,
+      // and disclosureWrap keeps identical padding & border classes across all 3 sticky modes.
+      simulatedClientH = 70
+      act(() => {
+        emitVv(70)
+        while (rafQueue.length > 0) rafQueue.shift()!(performance.now())
+      })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-sticky-mode', 'none'))
+      expect(disclosureWrap.className).toContain('py-0.5')
+      expect(disclosureWrap.className).toContain('border-b')
+      expect(composerShell.className).not.toContain('sticky')
+
+      // At 145px full sticky mode holds both AppBar + disclosure AND composer, with identical disclosure padding/border.
       simulatedClientH = 145
-      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: `${longDraft}1` } })
+      act(() => {
+        emitVv(145)
+        while (rafQueue.length > 0) rafQueue.shift()!(performance.now())
+      })
       await waitFor(() => expect(panel).toHaveAttribute('data-ultra-sticky-mode', 'full'))
+      expect(disclosureWrap.className).toContain('py-0.5')
+      expect(disclosureWrap.className).toContain('border-b')
 
       // Part 2 (R6-02 delayed keyboard close after sending): send completes, drain all rAFs (simulating >2 frames elapsed),
       // THEN close keyboard -> panel.scrollTop resets to 0 AND msgList restores bottom position (2400)!
       simulatedClientH = 279
+      act(() => {
+        emitVv(279)
+        while (rafQueue.length > 0) rafQueue.shift()!(performance.now())
+      })
       fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: longDraft } })
       fireEvent.click(screen.getByTestId('presales-composer-send'))
       await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))

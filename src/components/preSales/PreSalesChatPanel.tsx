@@ -452,6 +452,8 @@ export default function PreSalesChatPanel({
   const prevUltraCompactRef = useRef(isUltraCompactKeyboard)
   const isUltraCompactKeyboardRef = useRef(isUltraCompactKeyboard)
   isUltraCompactKeyboardRef.current = isUltraCompactKeyboard
+  const ultraStickyModeStateRef = useRef(ultraStickyMode)
+  ultraStickyModeStateRef.current = ultraStickyMode
   const ultraStickyModeRef = useRef(effectiveUltraStickyMode)
   ultraStickyModeRef.current = effectiveUltraStickyMode
   const pendingScrollToBottomRef = useRef(false)
@@ -1096,20 +1098,23 @@ export default function PreSalesChatPanel({
   ])
   const inlineUltraCharCounter = isUltraCompactKeyboard && showCharCounter && !showHumanSensitiveHint
 
-  // R5-01 / R6-01 tiered sticky budget + R5-02 / R6-02 scroll-container handoff:
-  // 1) Measure invariant heights (`headerRef`, `disclosureWrapRef`, `composerShellRef`) against
-  //    `panelRef.clientHeight` to choose `'full'` (AppBar + disclosure + composer all sticky),
-  //    `'disclosure-only'` (keeps AI disclosure + composer simultaneously sticky so R3a & Send
-  //    never collide or drop `aiDisclosureVersion`), or `'none'` (<~78px physical floor).
-  // 2) Whenever the active scroll container switches (`panelRef` <-> `scrollRef`, including
-  //    closing the keyboard long after sending — R6-02), reset `panelRef.scrollTop` to 0 on exit
-  //    and transfer the user's bottom/history scroll position cleanly to the newly active container.
+  // R5-01 / R6-01 / R7-01 / R7-02 tiered sticky budget + R5-02 / R6-02 / R7-03 scroll handoff:
+  // 1) Measure strictly invariant element heights (`headerRef`, `disclosureWrapRef`, `composerShellRef` —
+  //    with identical padding/border box across all 3 modes so `ultraStickyMode` NEVER oscillates, R7-01)
+  //    against `panelRef.clientHeight` to choose `'full'`, `'disclosure-only'` (reordering disclosure
+  //    above AppBar so sticky disclosure and sticky composer never collide even at scrollTop=0, R7-02),
+  //    or `'none'` (<~78px physical floor).
+  // 2) Whenever the active scroll container switches (`panelRef` <-> `scrollRef`) OR viewport/keyboard/lock
+  //    transitions occur (including stepped close passing through <500px short-screen degradation, R7-03),
+  //    reset `panelRef.scrollTop` to 0 on exit and preserve bottom-pin or history scroll position cleanly.
   useLayoutEffect(() => {
     const modeChanged = prevUltraCompactRef.current !== isUltraCompactKeyboard
     prevUltraCompactRef.current = isUltraCompactKeyboard
 
     if (!isUltraCompactKeyboard) {
-      if (ultraStickyMode !== 'full') setUltraStickyMode('full')
+      if (ultraStickyModeStateRef.current !== 'full') {
+        setUltraStickyMode('full')
+      }
       if (panelRef.current && panelRef.current.scrollTop !== 0) {
         panelRef.current.scrollTop = 0
       }
@@ -1153,7 +1158,9 @@ export default function PreSalesChatPanel({
           : bannerH > 0 && bannerH + bottomH <= panel.clientHeight - 2
             ? 'disclosure-only'
             : 'none'
-      setUltraStickyMode((prev) => (prev === nextMode ? prev : nextMode))
+      if (ultraStickyModeStateRef.current !== nextMode) {
+        setUltraStickyMode(nextMode)
+      }
     }
     checkStickyMode()
     if (typeof ResizeObserver === 'undefined') return
@@ -1163,7 +1170,17 @@ export default function PreSalesChatPanel({
     if (disclosureWrapRef.current) ro.observe(disclosureWrapRef.current)
     if (composerShellRef.current) ro.observe(composerShellRef.current)
     return () => ro.disconnect()
-  }, [isUltraCompactKeyboard, ultraStickyMode, showComposerHelperRow, draft.length, detail])
+  }, [isUltraCompactKeyboard, mobileViewport.height, showComposerHelperRow, draft.length, detail])
+
+  // R7-03: keep a buyer who was already at the bottom pinned to the exact bottom across stepped
+  // keyboard close / short-screen degradation / viewport-lock height transitions without affecting
+  // buyers who scrolled up into history (`wasAtBottomRef.current === false`).
+  useLayoutEffect(() => {
+    if (!mobileImmersive || !wasAtBottomRef.current) return
+    const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }, [mobileImmersive, keyboardOpen, isViewportLocked, isUltraCompactKeyboard, mobileViewport.height])
 
   const recordActiveScrollPosition = useCallback(() => {
     const el = getActiveScrollContainer()
@@ -2194,7 +2211,8 @@ export default function PreSalesChatPanel({
       data-ultra-sticky-mode={effectiveUltraStickyMode}
     >
       {/* Sticky Top Chrome: AppBar + AI Disclosure / Grace Notice stay pinned together in full ultra-compact mode,
-          or transparently split (`contents`) in extreme <~115px height so AI disclosure stays sticky without colliding with Send (R4-01 / R6-01). */}
+          or split via `contents` + flex order in extreme <~115px height so sticky disclosure stays at y=0
+          and NEVER overlaps sticky composer even at scrollTop=0 (R4-01 / R6-01 / R7-01 / R7-02). */}
       <div
         ref={stickyTopRef}
         className={
@@ -2202,8 +2220,8 @@ export default function PreSalesChatPanel({
             ? 'contents'
             : `shrink-0 bg-[var(--color-surface)] ${
                 effectiveUltraStickyMode === 'full'
-                  ? 'sticky top-0 z-30 border-b border-[var(--color-border)]'
-                  : isUltraCompactKeyboard
+                  ? `sticky top-0 z-30 ${!(candidateDisclosureVersion || isGrace) ? 'border-b border-[var(--color-border)]' : ''}`
+                  : isUltraCompactKeyboard && !(candidateDisclosureVersion || isGrace)
                     ? 'border-b border-[var(--color-border)]'
                     : ''
               }`
@@ -2215,6 +2233,8 @@ export default function PreSalesChatPanel({
           <header
             ref={headerRef}
             className={`shrink-0 flex items-center justify-between gap-1.5 px-2 bg-[var(--color-surface)] ${
+              effectiveUltraStickyMode === 'disclosure-only' ? 'order-2 ' : ''
+            }${
               isUltraCompactKeyboard
                 ? 'py-0 min-h-[30px]'
                 : keyboardOpen
@@ -2454,14 +2474,15 @@ export default function PreSalesChatPanel({
       )}
 
       {/* Always-visible AI Disclosure Banner (main column, non-collapsible, never hidden in keyboard mode) OR Grace Notice */}
+      {/* R7-01: keep identical padding & border box (`px-2.5 py-0.5 border-b`) across all 3 ultra-compact sticky modes so height is 100% invariant and never oscillates! */}
       {candidateDisclosureVersion ? (
         <div
           ref={disclosureWrapRef}
           className={`shrink-0 ${
             effectiveUltraStickyMode === 'disclosure-only'
-              ? 'sticky top-0 z-30 bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
+              ? 'order-1 sticky top-0 z-30 bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
               : isUltraCompactKeyboard
-                ? 'px-2.5 pb-0.5'
+                ? 'bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
                 : mobileImmersive
                   ? 'px-3 pb-1.5'
                   : 'px-5 pb-3.5'
@@ -2484,9 +2505,9 @@ export default function PreSalesChatPanel({
           ref={disclosureWrapRef}
           className={`shrink-0 ${
             effectiveUltraStickyMode === 'disclosure-only'
-              ? 'sticky top-0 z-30 bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
+              ? 'order-1 sticky top-0 z-30 bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
               : isUltraCompactKeyboard
-                ? 'px-2.5 pb-0.5'
+                ? 'bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
                 : mobileImmersive
                   ? 'px-3 pb-1.5'
                   : 'px-5 pb-3.5'
@@ -2513,6 +2534,8 @@ export default function PreSalesChatPanel({
         isProductBarCollapsed ? (
           <div
             className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
+              effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
+            }${
               isUltraCompactKeyboard ? 'px-2.5 py-0.5 min-h-[26px]' : 'px-3 py-1 min-h-[32px]'
             }`}
             data-testid="presales-product-bar-restore"
@@ -2540,6 +2563,8 @@ export default function PreSalesChatPanel({
         ) : showSwitchProductCard && candidateProduct ? (
           <div
             className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
+              effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
+            }${
               mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2.5 min-h-[60px]'
             }`}
             data-testid="presales-switch-product-card"
@@ -2600,6 +2625,8 @@ export default function PreSalesChatPanel({
         ) : displayProduct ? (
           <div
             className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
+              effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
+            }${
               mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2 min-h-[56px]'
             }`}
             data-testid="presales-inline-product-bar"
@@ -2665,7 +2692,7 @@ export default function PreSalesChatPanel({
         ref={scrollRef}
         className={
           isUltraCompactKeyboard
-            ? 'grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5'
+            ? `${effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''}grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5`
             : `flex-1 basis-0 ${
                 isViewportLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
               } overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
@@ -2923,6 +2950,8 @@ export default function PreSalesChatPanel({
         <div
           ref={composerShellRef}
           className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col ${
+            effectiveUltraStickyMode === 'disclosure-only' ? 'order-4 ' : ''
+          }${
             isUltraCompactKeyboard
               ? effectiveUltraStickyMode !== 'none'
                 ? 'sticky bottom-0 z-20 gap-0.5 px-2 py-0.5'
