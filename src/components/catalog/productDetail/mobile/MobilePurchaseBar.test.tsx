@@ -305,4 +305,68 @@ describe('MobilePurchaseBar Slot-1 customer service entry & swap guard', () => {
     )
     expect(screen.getByTestId('presales-entry-button')).toBeEnabled()
   })
+
+  it('R3-04: locks first settlement inside an open modal and preserves AI badge when modal open + loading happen on the same render', () => {
+    const openPreSales = vi.fn()
+    const loadingCtrl = makeController({
+      entry: null,
+      status: 'loading',
+      loading: true,
+      available: false,
+      aiEnabled: false,
+      openPreSales,
+    })
+    const availableAi = makeController({ aiEnabled: true, openPreSales })
+
+    // Sequence 1: initial loading -> open modal -> settles to presales AI inside modal -> temporary loading again.
+    const { rerender, unmount } = render(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={loadingCtrl} supportModalOpen={false} />,
+    )
+    rerender(<MobilePurchaseBar {...baseProps} preSalesEntry={loadingCtrl} supportModalOpen={true} />)
+    expect(screen.getByTestId('presales-entry-skeleton')).toBeInTheDocument()
+
+    rerender(<MobilePurchaseBar {...baseProps} preSalesEntry={availableAi} supportModalOpen={true} />)
+    expect(screen.getByTestId('presales-entry-button')).toHaveTextContent('AI')
+
+    rerender(<MobilePurchaseBar {...baseProps} preSalesEntry={loadingCtrl} supportModalOpen={true} />)
+    expect(screen.queryByTestId('presales-entry-skeleton')).toBeNull()
+    const lockedAfterSettle = screen.getByTestId('presales-entry-button')
+    expect(lockedAfterSettle).toBeDisabled()
+    expect(lockedAfterSettle).toHaveTextContent('AI')
+    unmount()
+
+    // Sequence 2: settled presales AI -> modal opens AND loading starts on the EXACT SAME render.
+    const view2 = render(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={availableAi} supportModalOpen={false} />,
+    )
+    expect(screen.getByTestId('presales-entry-button')).toHaveTextContent('AI')
+
+    view2.rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={loadingCtrl} supportModalOpen={true} />,
+    )
+    expect(screen.queryByTestId('presales-entry-skeleton')).toBeNull()
+    const sameRenderLocked = screen.getByTestId('presales-entry-button')
+    expect(sameRenderLocked).toBeDisabled()
+    expect(sameRenderLocked).toHaveTextContent('客服')
+    expect(sameRenderLocked).toHaveTextContent('AI')
+
+    // Definitively losing eligibility inside the open modal advances to support and never resurrects presales on later loading.
+    const unavailable = makeController({
+      entry: null,
+      status: 'ready',
+      loading: false,
+      available: false,
+      aiEnabled: false,
+      openPreSales,
+    })
+    view2.rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={unavailable} supportModalOpen={true} />,
+    )
+    expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
+    view2.rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={loadingCtrl} supportModalOpen={true} />,
+    )
+    expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-entry-button')).toBeNull()
+  })
 })

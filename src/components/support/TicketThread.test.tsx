@@ -139,6 +139,8 @@ describe('TicketThread & AiDisclosureBanner shared chat UX', () => {
     const compactBanner = screen.getByTestId('cs-ai-disclosure-banner')
     const compactLink = screen.getByRole('link', { name: /隐私政策/ })
     expect(compactLink.className).toContain('whitespace-nowrap')
+    expect(compactLink.className).toContain('text-[var(--color-chat-action)]')
+    expect(compactLink.className).not.toContain('hover:opacity-')
     expect(compactLink).toHaveTextContent('《隐私政策》v1.2')
     expect(compactBanner.textContent).not.toContain('转人工')
 
@@ -149,6 +151,8 @@ describe('TicketThread & AiDisclosureBanner shared chat UX', () => {
     )
     const defaultLink = screen.getByRole('link', { name: /隐私政策/ })
     expect(defaultLink.className).toContain('whitespace-nowrap')
+    expect(defaultLink.className).toContain('text-[var(--color-chat-action)]')
+    expect(defaultLink.className).not.toContain('hover:opacity-')
     expect(screen.getByTestId('cs-ai-disclosure-banner').textContent).not.toContain('转人工')
   })
 })

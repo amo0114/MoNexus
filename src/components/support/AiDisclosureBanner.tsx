@@ -69,7 +69,7 @@ export default function AiDisclosureBanner({
                   to="/privacy"
                   target="_blank"
                   rel="noreferrer"
-                  className="whitespace-nowrap text-[var(--color-chat-action)] font-semibold underline underline-offset-2 hover:opacity-80"
+                  className="whitespace-nowrap text-[var(--color-chat-action)] font-semibold underline underline-offset-2 decoration-1 hover:decoration-2"
                 >
                   《隐私政策》v{SUPPORTED_CS_AI_DISCLOSURE_VERSION}
                 </Link>

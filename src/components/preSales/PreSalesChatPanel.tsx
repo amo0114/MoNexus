@@ -440,13 +440,14 @@ export default function PreSalesChatPanel({
   const localSendSeqRef = useRef(0)
   const draftRef = useRef(draft)
   draftRef.current = draft
-  const initialDraftRef = useRef(initialDraft)
   const mountedDraftScopeRef = useRef<string | null>(null)
 
   const panelRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomSentinelRef = useRef<HTMLDivElement>(null)
+  const disclosureWrapRef = useRef<HTMLDivElement>(null)
   const disclosureBannerRef = useRef<HTMLDivElement>(null)
+  const composerShellRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const menuWrapRef = useRef<HTMLDivElement>(null)
   const menuTriggerRef = useRef<HTMLButtonElement>(null)
@@ -538,9 +539,10 @@ export default function PreSalesChatPanel({
     pendingUnknownSendRef.current = null
     lastAppliedPromptRef.current = null
     const draftScopeKey = `${currentSessionKey ?? 'guest'}:${conversationNo ?? 'new'}`
-    if (mountedDraftScopeRef.current === null) {
+    // R3-01: preserve mount-initialized draft across React StrictMode effect replays for the
+    // exact same (session, conversation) scope; wipe draft whenever session or conversation changes.
+    if (mountedDraftScopeRef.current === null || mountedDraftScopeRef.current === draftScopeKey) {
       mountedDraftScopeRef.current = draftScopeKey
-      setDraft(initialDraftRef.current)
     } else {
       mountedDraftScopeRef.current = draftScopeKey
       setDraft('')
@@ -661,7 +663,27 @@ export default function PreSalesChatPanel({
     if (sentinel && sentinelRect) {
       // P2-02 + P1-R2-03: require strict positive 2D overlap (both X and Y) with visualViewport
       // and all clipping ancestors so offscreen or horizontally panned-away threads never advance /read.
-      return hasPositive2DViewportIntersection(sentinel, sentinelRect)
+      if (!hasPositive2DViewportIntersection(sentinel, sentinelRect)) return false
+      if (isUltraCompactKeyboardRef.current) {
+        // R3-02: in ultra-compact keyboard mode, exclude regions occluded by sticky top disclosure
+        // and sticky bottom composer so a sentinel hidden behind the sticky composer NEVER advances /read.
+        const vv = window.visualViewport
+        const vvTop = vv && typeof vv.height === 'number' && vv.height > 0 && typeof vv.offsetTop === 'number' ? vv.offsetTop : 0
+        const vvBottom = vvTop + (vv && typeof vv.height === 'number' && vv.height > 0 ? vv.height : window.innerHeight)
+        let unobstructedTop = Math.max(scrollRect.top, vvTop)
+        let unobstructedBottom = Math.min(scrollRect.bottom, vvBottom)
+        const topOverlayRect = disclosureWrapRef.current?.getBoundingClientRect()
+        if (topOverlayRect && topOverlayRect.height > 0 && topOverlayRect.bottom > unobstructedTop && topOverlayRect.top < unobstructedBottom) {
+          unobstructedTop = Math.max(unobstructedTop, topOverlayRect.bottom)
+        }
+        const bottomOverlayRect = composerShellRef.current?.getBoundingClientRect()
+        if (bottomOverlayRect && bottomOverlayRect.height > 0 && bottomOverlayRect.top < unobstructedBottom && bottomOverlayRect.bottom > unobstructedTop) {
+          unobstructedBottom = Math.min(unobstructedBottom, bottomOverlayRect.top)
+        }
+        if (unobstructedBottom <= unobstructedTop) return false
+        if (sentinelRect.bottom <= unobstructedTop || sentinelRect.top >= unobstructedBottom) return false
+      }
+      return true
     }
     return true
   }, [])
@@ -2209,6 +2231,7 @@ export default function PreSalesChatPanel({
       {/* Always-visible AI Disclosure Banner (main column, non-collapsible, never hidden in keyboard mode) OR Grace Notice */}
       {candidateDisclosureVersion ? (
         <div
+          ref={disclosureWrapRef}
           className={`shrink-0 ${
             isUltraCompactKeyboard
               ? 'sticky top-0 z-20 bg-[var(--color-surface)] px-2.5 py-1 border-b border-[var(--color-border)]'
@@ -2230,6 +2253,7 @@ export default function PreSalesChatPanel({
         </div>
       ) : isGrace ? (
         <div
+          ref={disclosureWrapRef}
           className={`shrink-0 ${
             isUltraCompactKeyboard
               ? 'sticky top-0 z-20 bg-[var(--color-surface)] px-2.5 py-1 border-b border-[var(--color-border)]'
@@ -2664,6 +2688,7 @@ export default function PreSalesChatPanel({
         </div>
       ) : (
         <div
+          ref={composerShellRef}
           className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col ${
             isUltraCompactKeyboard
               ? 'sticky bottom-0 z-20 gap-1 px-2.5 py-1.5'

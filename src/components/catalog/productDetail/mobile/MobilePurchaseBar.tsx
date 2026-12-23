@@ -39,6 +39,16 @@ interface MobilePurchaseBarProps {
 
 type SlotMode = 'support' | 'presales'
 type DisplaySlotMode = 'loading' | SlotMode
+type SettledSlotSnapshot =
+  | { mode: 'support' }
+  | { mode: 'presales'; aiEnabled: boolean; resolvedConvNo: string | null }
+
+function sameSettledSnapshot(a: SettledSlotSnapshot | null, b: SettledSlotSnapshot | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.mode !== b.mode) return false
+  if (a.mode === 'support') return true
+  return b.mode === 'presales' && a.aiEnabled === b.aiEnabled && a.resolvedConvNo === b.resolvedConvNo
+}
 
 /**
  * Fixed mobile purchase bar, portaled to document.body exactly as before.
@@ -72,46 +82,54 @@ export default function MobilePurchaseBar({
     : preSalesEntry?.available
       ? 'presales'
       : 'support'
+  const currentSettled: SettledSlotSnapshot | null =
+    targetMode === 'loading'
+      ? null
+      : targetMode === 'presales'
+        ? {
+            mode: 'presales',
+            aiEnabled: Boolean(preSalesEntry?.aiEnabled),
+            resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
+          }
+        : { mode: 'support' }
+
   const [slotFocused, setSlotFocused] = useState(false)
   const [slotPressed, setSlotPressed] = useState(false)
-  const [lockedMode, setLockedMode] = useState<SlotMode | null>(null)
-  const [frozenPresalesMeta, setFrozenPresalesMeta] = useState<{
-    aiEnabled: boolean
-    resolvedConvNo: string | null
-  } | null>(null)
+  const [lastRenderedSettled, setLastRenderedSettled] = useState<SettledSlotSnapshot | null>(currentSettled)
+  const [lockedSnapshot, setLockedSnapshot] = useState<SettledSlotSnapshot | null>(null)
   const [prevSupportModalOpen, setPrevSupportModalOpen] = useState(supportModalOpen)
-  const [prevTargetMode, setPrevTargetMode] = useState<DisplaySlotMode>(targetMode)
 
-  // Freeze any already-settled Slot-1 mode synchronously when supportModalOpen opens
-  // (including when opened from a mid-page support button without touching Slot-1 — P1-05 / R2-05),
-  // while leaving initial loading skeletons unfrozen so they resolve directly to the final entry.
+  // Freeze the previous render's settled Slot-1 snapshot synchronously when supportModalOpen opens
+  // (covering same-render open + loading via `lastRenderedSettled` — R3-04), while leaving an
+  // already-visible loading skeleton unfrozen (`lastRenderedSettled === null`). Once that skeleton
+  // settles for the first time inside an open modal, lock the settled snapshot so a subsequent
+  // temporary re-probe never flashes back to skeleton; if a locked `presales` definitively loses
+  // eligibility (`support`), advance the lock to `support` so stale presales cannot resurrect.
   if (supportModalOpen !== prevSupportModalOpen) {
     setPrevSupportModalOpen(supportModalOpen)
     if (supportModalOpen) {
-      if (lockedMode === null) {
-        const candidateToLock: SlotMode | null =
-          prevTargetMode !== 'loading'
-            ? prevTargetMode
-            : targetMode !== 'loading'
-              ? targetMode
-              : null
-        if (candidateToLock !== null) {
-          setLockedMode(candidateToLock)
-          if (candidateToLock === 'presales') {
-            setFrozenPresalesMeta({
-              aiEnabled: Boolean(preSalesEntry?.aiEnabled),
-              resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
-            })
-          }
+      if (lockedSnapshot === null) {
+        const toLock = lastRenderedSettled ?? currentSettled
+        if (toLock !== null) {
+          setLockedSnapshot(toLock)
         }
       }
-    } else if (!slotFocused && !slotPressed && lockedMode !== null) {
-      setLockedMode(null)
-      setFrozenPresalesMeta(null)
+    } else if (!slotFocused && !slotPressed && lockedSnapshot !== null) {
+      setLockedSnapshot(null)
+    }
+  } else if (supportModalOpen && currentSettled !== null) {
+    if (lockedSnapshot === null) {
+      setLockedSnapshot(currentSettled)
+    } else if (
+      lockedSnapshot.mode === 'presales'
+      && !sameSettledSnapshot(lockedSnapshot, currentSettled)
+    ) {
+      setLockedSnapshot(currentSettled)
     }
   }
-  if (targetMode !== prevTargetMode) {
-    setPrevTargetMode(targetMode)
+
+  if (!sameSettledSnapshot(lastRenderedSettled, currentSettled)) {
+    setLastRenderedSettled(currentSettled)
   }
 
   // Freeze the Slot-1 action from pointerdown through the subsequent click event,
@@ -163,56 +181,58 @@ export default function MobilePurchaseBar({
 
   // Release any held Slot-1 lock once interaction & modal have ended.
   useEffect(() => {
-    if (!interactionActive && lockedMode !== null) {
-      setLockedMode(null)
-      setFrozenPresalesMeta(null)
+    if (!interactionActive && lockedSnapshot !== null) {
+      setLockedSnapshot(null)
     }
-  }, [interactionActive, lockedMode])
+  }, [interactionActive, lockedSnapshot])
 
   // Synchronously follow targetMode when idle (so loading -> presales NEVER flashes 售后指引
   // for even 1 frame), while keeping a focused/pressed/modal-open settled button stable until
-  // interaction completes (P1-05 / R2-05). During temporary re-probe (`loading`) while locked on
-  // `presales`, keep the visual presales slot disabled so it never flashes skeleton or invokes a
-  // stale controller; release cleanly if eligibility definitively becomes unavailable (`support`).
+  // interaction completes (P1-05 / R2-05 / R3-04). During temporary re-probe (`loading`) while locked on
+  // `presales`, keep the visual presales slot & AI badge disabled so it never flashes skeleton or invokes
+  // a stale controller; release cleanly if eligibility definitively becomes unavailable (`support`).
   const displayMode: DisplaySlotMode =
-    interactionActive && lockedMode !== null && (
-      lockedMode === 'support'
+    interactionActive && lockedSnapshot !== null && (
+      lockedSnapshot.mode === 'support'
       || targetMode === 'presales'
       || targetMode === 'loading'
     )
-      ? lockedMode
+      ? lockedSnapshot.mode
       : targetMode
 
   const presalesTemporarilyReprobing = displayMode === 'presales' && !preSalesEntry?.available
+  const frozenPresales = lockedSnapshot?.mode === 'presales' ? lockedSnapshot : null
   const renderedPresalesAiEnabled = preSalesEntry?.available
     ? preSalesEntry.aiEnabled
-    : Boolean(frozenPresalesMeta?.aiEnabled)
+    : Boolean(frozenPresales?.aiEnabled)
   const renderedPresalesConvNo = preSalesEntry?.available
     ? preSalesEntry.resolvedConvNo
-    : (frozenPresalesMeta?.resolvedConvNo ?? null)
+    : (frozenPresales?.resolvedConvNo ?? null)
+
+  const captureLockForRenderedMode = (renderedMode: SlotMode) => {
+    setLockedSnapshot((prev) => {
+      if (prev !== null) return prev
+      if (renderedMode === 'support') return { mode: 'support' }
+      if (currentSettled?.mode === 'presales') return currentSettled
+      if (lastRenderedSettled?.mode === 'presales') return lastRenderedSettled
+      return {
+        mode: 'presales',
+        aiEnabled: Boolean(preSalesEntry?.aiEnabled),
+        resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
+      }
+    })
+  }
 
   const handleSlotFocus = (renderedMode: SlotMode) => {
     setSlotFocused(true)
-    setLockedMode((prev) => prev ?? renderedMode)
-    if (renderedMode === 'presales') {
-      setFrozenPresalesMeta((prev) => prev ?? {
-        aiEnabled: Boolean(preSalesEntry?.aiEnabled),
-        resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
-      })
-    }
+    captureLockForRenderedMode(renderedMode)
   }
 
   const handleSlotPointerDown = (renderedMode: SlotMode) => {
     clearReleaseTimer()
     frozenModeRef.current = renderedMode
     setSlotPressed(true)
-    setLockedMode((prev) => prev ?? renderedMode)
-    if (renderedMode === 'presales') {
-      setFrozenPresalesMeta((prev) => prev ?? {
-        aiEnabled: Boolean(preSalesEntry?.aiEnabled),
-        resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
-      })
-    }
+    captureLockForRenderedMode(renderedMode)
   }
 
   const handleSlotClick = (event: MouseEvent<HTMLButtonElement>, renderedMode: SlotMode) => {
@@ -246,7 +266,7 @@ export default function MobilePurchaseBar({
             <Skeleton className="w-[18px] h-[18px] rounded-full" />
             <Skeleton className="w-7 h-2.5 rounded" />
           </div>
-        ) : displayMode === 'presales' && (preSalesEntry || frozenPresalesMeta) ? (
+        ) : displayMode === 'presales' && (preSalesEntry || frozenPresales) ? (
           <button
             type="button"
             disabled={presalesTemporarilyReprobing}

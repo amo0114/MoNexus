@@ -9,9 +9,29 @@ import {
 } from './chatTimeline'
 import { formatTime } from './supportLabels'
 
+function parseHex(hex: string): [number, number, number] {
+  return [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16)) as [number, number, number]
+}
+
+function rgbToHex(r: number, g: number, b: number): string {
+  return `#${[r, g, b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`
+}
+
+function compositeRgbaOverHex(rgba: string, bgHex: string): string {
+  const m = rgba.match(/rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([0-9.]+)\s*\)/)
+  if (!m) throw new Error(`Invalid rgba: ${rgba}`)
+  const [fgR, fgG, fgB, alpha] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])]
+  const [bgR, bgG, bgB] = parseHex(bgHex)
+  return rgbToHex(
+    fgR * alpha + bgR * (1 - alpha),
+    fgG * alpha + bgG * (1 - alpha),
+    fgB * alpha + bgB * (1 - alpha),
+  )
+}
+
 function contrastRatio(hexA: string, hexB: string): number {
   const lum = (hex: string) => {
-    const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
+    const [r, g, b] = parseHex(hex).map((v) => v / 255)
     const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
     return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
   }
@@ -26,7 +46,7 @@ function readBlockTokens(css: string, selector: string): Record<string, string> 
   const close = css.indexOf('}', open)
   const block = css.slice(open + 1, close)
   const out: Record<string, string> = {}
-  for (const match of block.matchAll(/(--color-[a-z-]+)\s*:\s*(#[0-9A-Fa-f]{6})\b/g)) {
+  for (const match of block.matchAll(/(--color-[a-z-]+)\s*:\s*(#[0-9A-Fa-f]{6}|rgba\([^)]+\))/g)) {
     out[match[1]] = match[2]
   }
   return out
@@ -101,9 +121,15 @@ describe('chatTimeline (Asia/Shanghai centered dividers & 5-minute grouping)', (
       const bubbleRatio = contrastRatio(tokens['--color-chat-mine-bg'], tokens['--color-chat-mine-text'])
       const actionBgRatio = contrastRatio(tokens['--color-chat-action'], tokens['--color-background'])
       const actionSurfaceRatio = contrastRatio(tokens['--color-chat-action'], tokens['--color-surface'])
+      const tintOverSurface = compositeRgbaOverHex(tokens['--color-primary-tint'], tokens['--color-surface'])
+      const tintOverBg = compositeRgbaOverHex(tokens['--color-primary-tint'], tokens['--color-background'])
+      const actionTintSurfaceRatio = contrastRatio(tokens['--color-chat-action'], tintOverSurface)
+      const actionTintBgRatio = contrastRatio(tokens['--color-chat-action'], tintOverBg)
       expect(bubbleRatio, `${name}: chat-mine-bg vs chat-mine-text`).toBeGreaterThanOrEqual(4.5)
       expect(actionBgRatio, `${name}: chat-action vs background`).toBeGreaterThanOrEqual(4.5)
       expect(actionSurfaceRatio, `${name}: chat-action vs surface`).toBeGreaterThanOrEqual(4.5)
+      expect(actionTintSurfaceRatio, `${name}: chat-action vs primary-tint over surface`).toBeGreaterThanOrEqual(4.5)
+      expect(actionTintBgRatio, `${name}: chat-action vs primary-tint over background`).toBeGreaterThanOrEqual(4.5)
     }
   })
 })

@@ -300,6 +300,14 @@ export default function PreSalesPage() {
       ? trustedLocState.preservedDraft
       : ''
 
+  // R3-03: consume one-time preserved draft from router history state immediately after mount so
+  // browser Back/Forward never refills an already-sent draft while preserving returnTo/session metadata.
+  useEffect(() => {
+    if (!preservedDraftForConversation || !trustedLocState) return
+    const { preservedDraft: _discardDraft, preservedDraftConversationNo: _discardConvNo, ...restState } = trustedLocState
+    navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state: restState })
+  }, [preservedDraftForConversation, trustedLocState, location.pathname, location.search, location.hash, navigate])
+
   const mobileFallbackBackBar = isMobileViewport ? (
     <header
       className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"

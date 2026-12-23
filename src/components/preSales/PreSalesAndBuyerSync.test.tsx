@@ -3175,14 +3175,20 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
 
     try {
       let panelScrollTop = 0
+      let sentinelY = 520
       const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
         const testId = this.getAttribute('data-testid')
         if (testId === 'presales-chat-panel') {
           return { top: 0, bottom: 170, left: 0, right: 667, width: 667, height: 170, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
         }
+        if (testId === 'presales-composer-shell') {
+          return { top: 123, bottom: 170, left: 0, right: 667, width: 667, height: 47, x: 0, y: 123, toJSON: () => ({}) } as DOMRect
+        }
+        if (this.querySelector?.('[data-testid="cs-ai-disclosure-banner"]') && this.parentElement?.getAttribute('data-testid') === 'presales-chat-panel') {
+          return { top: 0, bottom: 42, left: 0, right: 667, width: 667, height: 42, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+        }
         if (testId === 'presales-bottom-sentinel') {
-          const y = panelScrollTop >= 400 ? 110 : 520
-          return { top: y, bottom: y + 1, left: 0, right: 667, width: 667, height: 1, x: 0, y, toJSON: () => ({}) } as DOMRect
+          return { top: sentinelY, bottom: sentinelY + 1, left: 0, right: 667, width: 667, height: 1, x: 0, y: sentinelY, toJSON: () => ({}) } as DOMRect
         }
         return { top: 0, bottom: 170, left: 0, right: 667, width: 667, height: 170, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
       })
@@ -3212,12 +3218,16 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
         Object.defineProperty(panel, 'clientHeight', { value: 170, configurable: true })
         Object.defineProperty(panel, 'scrollTop', { get: () => panelScrollTop, set: (v) => { panelScrollTop = v }, configurable: true })
 
-        // Still at top -> /read stays blocked.
+        // R3-02: outer panel is 40px from bottom (within 48px tolerance), BUT sentinel sits at y=156..157
+        // BEHIND the sticky composer (y=123..170) -> /read MUST remain blocked!
+        panelScrollTop = 390
+        sentinelY = 156
         fireEvent.scroll(panel)
         expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
 
-        // Scroll outer panel to bottom -> /read MUST advance via panelRef!
+        // Scroll outer panel all the way to bottom so sentinel emerges above sticky composer (y=110 < 123) -> /read advances!
         panelScrollTop = 430
+        sentinelY = 110
         fireEvent.scroll(panel)
         await waitFor(() => expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 2))
       } finally {
