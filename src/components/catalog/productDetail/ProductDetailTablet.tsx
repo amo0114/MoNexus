@@ -312,7 +312,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                       aria-label="正在加载客服入口"
                       aria-busy="true"
                       data-testid="presales-entry-skeleton"
-                      className="h-[44px] w-[84px] shrink-0"
+                      className="h-[44px] w-[112px] shrink-0"
                     >
                       <Skeleton className="w-full h-full rounded-xl" />
                     </div>
@@ -322,7 +322,7 @@ const ProductDetailTablet = forwardRef<HTMLDivElement, ProductDetailTabletProps>
                       onClick={preSalesEntry.openPreSales}
                       data-testid="presales-entry-button"
                       aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
-                      className="btn-secondary min-h-[44px] px-4 py-3 rounded-xl text-sm font-semibold inline-flex items-center gap-1.5 shrink-0 text-[var(--color-primary)] border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] hover:bg-[var(--color-primary-tint-strong)]"
+                      className="btn-secondary w-[112px] min-h-[44px] px-2.5 py-2.5 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-1.5 shrink-0 text-[var(--color-primary)] border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] hover:bg-[var(--color-primary-tint-strong)]"
                     >
                       <MessageCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>客服</span>

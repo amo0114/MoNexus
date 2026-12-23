@@ -75,6 +75,33 @@ export default function MobilePurchaseBar({
   const [slotFocused, setSlotFocused] = useState(false)
   const [slotPressed, setSlotPressed] = useState(false)
   const [lockedMode, setLockedMode] = useState<SlotMode | null>(null)
+  const [prevSupportModalOpen, setPrevSupportModalOpen] = useState(supportModalOpen)
+  const [prevTargetMode, setPrevTargetMode] = useState<DisplaySlotMode>(targetMode)
+
+  // Freeze any already-settled Slot-1 mode synchronously when supportModalOpen opens
+  // (including when opened from a mid-page support button without touching Slot-1 — P1-05),
+  // while leaving initial loading skeletons unfrozen so they resolve directly to the final entry.
+  if (supportModalOpen !== prevSupportModalOpen) {
+    setPrevSupportModalOpen(supportModalOpen)
+    if (supportModalOpen) {
+      if (lockedMode === null) {
+        const candidateToLock: SlotMode | null =
+          prevTargetMode !== 'loading'
+            ? prevTargetMode
+            : targetMode !== 'loading'
+              ? targetMode
+              : null
+        if (candidateToLock !== null) {
+          setLockedMode(candidateToLock)
+        }
+      }
+    } else if (!slotFocused && !slotPressed && lockedMode !== null) {
+      setLockedMode(null)
+    }
+  }
+  if (targetMode !== prevTargetMode) {
+    setPrevTargetMode(targetMode)
+  }
 
   // Freeze the Slot-1 action from pointerdown through the subsequent click event,
   // and clear cleanly via window listeners if the pointer is released outside or cancelled (P1-05).

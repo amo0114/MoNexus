@@ -297,5 +297,41 @@ describe('usePreSalesEntry P1-04 login returnTo & P0-01 session tagging', () => 
     )
     expect(screen.getByTestId('entry-status')).toHaveTextContent('loading|true|false')
     expect(await screen.findByText('error|false|false')).toBeInTheDocument()
+
+    // P1-04: re-enabling after error (e.g. failed product load -> retry on same productId) MUST synchronously
+    // re-enter `loading` without leaking stale `error` (so MobilePurchaseBar never flashes 售后指引 -> 客服 AI).
+    let resolveRetry!: (v: unknown) => void
+    preSalesApi.getPreSalesEntry.mockReturnValueOnce(new Promise((res) => { resolveRetry = res }))
+    rerender(
+      <MemoryRouter initialEntries={['/product/303']}>
+        <Routes>
+          <Route path="/product/:id" element={<StatusHarness productId={303} product={null} enabled={false} />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('entry-status')).toHaveTextContent('idle|false|false')
+
+    rerender(
+      <MemoryRouter initialEntries={['/product/303']}>
+        <Routes>
+          <Route path="/product/:id" element={<StatusHarness productId={303} product={null} enabled />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(screen.getByTestId('entry-status')).toHaveTextContent('loading|true|false')
+
+    resolveRetry({
+      available: true,
+      merchantId: 10,
+      merchantName: '墨缘精选商家',
+      serviceHoursText: null,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: null,
+    })
+    expect(await screen.findByText('ready|false|true')).toBeInTheDocument()
   })
 })

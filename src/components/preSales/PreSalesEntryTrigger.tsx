@@ -52,7 +52,7 @@ export default function PreSalesEntryTrigger({
         aria-label="正在加载客服入口"
         aria-busy="true"
         data-testid="presales-entry-skeleton"
-        className={`inline-block h-[40px] w-[104px] rounded-lg ${className}`}
+        className={`inline-block h-[40px] w-[108px] rounded-lg ${className}`}
       >
         <Skeleton className="w-full h-full rounded-lg" />
       </div>
@@ -87,7 +87,7 @@ export default function PreSalesEntryTrigger({
       type="button"
       onClick={active.openPreSales}
       data-testid="presales-entry-button"
-      className={`btn-secondary btn-sm inline-flex items-center gap-1.5 min-h-[40px] ${className}`}
+      className={`btn-secondary btn-sm inline-flex items-center justify-center gap-1.5 min-h-[40px] min-w-[108px] ${className}`}
     >
       <MessageCircle className="w-4 h-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
       <span>{label}</span>

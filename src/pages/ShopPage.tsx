@@ -219,7 +219,7 @@ function ShopListing({ merchantId, query, onApply }: { merchantId: number; query
   const { state, loadMore, retry } = useShopProducts(merchantId, query)
   const preSalesEntry = usePreSalesEntry({
     merchantId,
-    enabled: state.status !== 'not_found',
+    enabled: state.status !== 'not_found' && state.status !== 'error',
   })
   const searching = query.trim() !== ''
 

@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import {
   CHAT_TIME_GROUP_GAP_MS,
@@ -6,6 +8,29 @@ import {
   shouldShowChatTimeDivider,
 } from './chatTimeline'
 import { formatTime } from './supportLabels'
+
+function contrastRatio(hexA: string, hexB: string): number {
+  const lum = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => Number.parseInt(hex.slice(i, i + 2), 16) / 255)
+    const lin = (c: number) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b)
+  }
+  const [l1, l2] = [lum(hexA), lum(hexB)].sort((a, b) => b - a)
+  return (l1 + 0.05) / (l2 + 0.05)
+}
+
+function readBlockTokens(css: string, selector: string): Record<string, string> {
+  const start = css.indexOf(selector)
+  if (start < 0) throw new Error(`Missing CSS selector block: ${selector}`)
+  const open = css.indexOf('{', start)
+  const close = css.indexOf('}', open)
+  const block = css.slice(open + 1, close)
+  const out: Record<string, string> = {}
+  for (const match of block.matchAll(/(--color-[a-z-]+)\s*:\s*(#[0-9A-Fa-f]{6})\b/g)) {
+    out[match[1]] = match[2]
+  }
+  return out
+}
 
 describe('chatTimeline (Asia/Shanghai centered dividers & 5-minute grouping)', () => {
   // Reference "now": 2026-12-23 14:00:00 Asia/Shanghai (06:00:00 UTC)
@@ -61,5 +86,24 @@ describe('chatTimeline (Asia/Shanghai centered dividers & 5-minute grouping)', (
 
   it('does not alter global supportLabels.formatTime output', () => {
     expect(formatTime('2026-12-23T02:05:00.000Z')).toMatch(/2026\/12\/23\s+10:05/)
+  })
+
+  it('P2-02: guarantees WCAG AA (>= 4.5:1) normal-text contrast for chat mine bubble and action links across all 4 themes', () => {
+    const tokensCss = readFileSync(resolve(process.cwd(), 'src/styles/10-tokens.css'), 'utf8')
+    const themesCss = readFileSync(resolve(process.cwd(), 'src/styles/80-themes.css'), 'utf8')
+    const themes = [
+      { name: 'light', tokens: readBlockTokens(tokensCss, ':root {') },
+      { name: 'dark', tokens: readBlockTokens(tokensCss, ':root[data-theme="dark"] {') },
+      { name: 'soft', tokens: readBlockTokens(themesCss, ':root[data-theme="soft"] {') },
+      { name: 'ink', tokens: readBlockTokens(themesCss, ':root[data-theme="ink"] {') },
+    ]
+    for (const { name, tokens } of themes) {
+      const bubbleRatio = contrastRatio(tokens['--color-chat-mine-bg'], tokens['--color-chat-mine-text'])
+      const actionBgRatio = contrastRatio(tokens['--color-chat-action'], tokens['--color-background'])
+      const actionSurfaceRatio = contrastRatio(tokens['--color-chat-action'], tokens['--color-surface'])
+      expect(bubbleRatio, `${name}: chat-mine-bg vs chat-mine-text`).toBeGreaterThanOrEqual(4.5)
+      expect(actionBgRatio, `${name}: chat-action vs background`).toBeGreaterThanOrEqual(4.5)
+      expect(actionSurfaceRatio, `${name}: chat-action vs surface`).toBeGreaterThanOrEqual(4.5)
+    }
   })
 })

@@ -183,6 +183,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
   const preSalesEntry = usePreSalesEntry({
     productId: routeProductId ?? undefined,
     product: preSalesProduct,
+    retryKey: retryNonce,
     enabled:
       routeProductId != null
       && !loginRequired
@@ -809,7 +810,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
                   aria-label="正在加载客服入口"
                   aria-busy="true"
                   data-testid="presales-entry-skeleton"
-                  className="h-[44px] w-[72px] shrink-0"
+                  className="h-[44px] w-[96px] shrink-0"
                 >
                   <Skeleton className="w-full h-full rounded-xl" />
                 </div>
@@ -819,7 +820,7 @@ function ProductDetailVisit({ id, isLoggedIn, currentOrderSessionKey }: {
                   onClick={preSalesEntry.openPreSales}
                   data-testid="presales-entry-button"
                   aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
-                  className="btn-secondary min-h-[44px] px-3 py-2 text-xs font-semibold inline-flex items-center gap-1.5 shrink-0"
+                  className="btn-secondary w-[96px] min-h-[44px] px-2.5 py-2 text-xs font-semibold inline-flex items-center justify-center gap-1.5 shrink-0"
                 >
                   <MessageCircle className="w-4 h-4 text-[var(--color-primary)] shrink-0" aria-hidden="true" />
                   <span>客服</span>

@@ -2867,14 +2867,15 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     expect(screen.getByTestId('presales-message-status')).toHaveTextContent('已发送')
     expect(screen.queryByText(/已送达|已读/)).toBeNull()
     const buyerBubble = screen.getByText('你好，支持 macOS 吗？')
-    expect(buyerBubble.className).toContain('bg-[var(--color-primary)]')
-    expect(buyerBubble.className).toContain('text-[var(--color-on-primary)]')
+    expect(buyerBubble.className).toContain('bg-[var(--color-chat-mine-bg)]')
+    expect(buyerBubble.className).toContain('text-[var(--color-chat-mine-text)]')
     expect(screen.getAllByTestId('chat-time-divider')).toHaveLength(1)
 
-    // In-flight send shows 发送中…
+    // In-flight send shows 发送中… without dimming bubble contrast (P2-02).
     fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '弱网消息' } })
     fireEvent.click(screen.getByTestId('presales-composer-send'))
     expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('发送中…')
+    expect(screen.getByTestId('presales-local-outgoing-message').innerHTML).not.toContain('opacity-90')
 
     // Network timeout moves bubble to 待确认·重试核对 and preserves original Idempotency-Key K1.
     await act(async () => { rejectNetwork(new Error('network timeout')) })
@@ -2938,5 +2939,159 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     await screen.findByTestId('presales-composer-input')
     expect(screen.getByTestId('presales-human-sensitive-hint')).toHaveTextContent('请勿发送密码或卡密')
     expect(screen.getByTestId('presales-char-counter')).toHaveTextContent('0 / 2000')
+  })
+
+  it('P1-01: deduplicates local 发送中… bubble when cs.buyer sync arrives before first POST or during reconciliation retry', async () => {
+    let resolveFirstPost!: (v: PreSalesBuyerDetail) => void
+    const syncedConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      messages: [
+        ...baseConv.messages,
+        {
+          ...baseConv.messages[0],
+          id: 3,
+          body: '先同步后返回消息',
+          aiDisclosureVersion: '1.2',
+          contextProductIdSnapshot: 100,
+          createdAt: '2026-12-21T08:02:00Z',
+        },
+      ],
+    }
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(syncedConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((res) => { resolveFirstPost = res }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    const banner = screen.getByTestId('cs-ai-disclosure-banner')
+    vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+      top: 40, bottom: 92, left: 10, right: 380, width: 370, height: 52, x: 10, y: 40, toJSON: () => ({}),
+    })
+
+    // First send stays pending; passive cs.buyer sync delivers msg #3 first.
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '先同步后返回消息' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('发送中…')
+
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.getAllByTestId('presales-message')).toHaveLength(3))
+    // Local 发送中… bubble MUST immediately hide so the DOM never shows both 已发送 and 发送中…!
+    expect(screen.queryByTestId('presales-local-outgoing-message')).toBeNull()
+
+    await act(async () => {
+      resolveFirstPost(syncedConv)
+    })
+    expect(screen.queryByTestId('presales-local-outgoing-message')).toBeNull()
+    expect(screen.getAllByTestId('presales-message')).toHaveLength(3)
+  })
+
+  it('P1-02: clicking retry on a previous failed/uncertain bubble preserves newly edited composer draft', async () => {
+    let rejectFirst!: (err: Error) => void
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((_res, rej) => { rejectFirst = rej }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('presales-composer-input')
+    const input = screen.getByTestId('presales-composer-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '消息A' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await act(async () => { rejectFirst(new Error('timeout')) })
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('待确认·重试核对')
+    const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+
+    // User edits composer to unfinished draft B, then clicks 重试核对 on bubble A.
+    fireEvent.change(input, { target: { value: '未完成草稿B' } })
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockResolvedValueOnce({
+      ...baseConv,
+      messages: [
+        ...baseConv.messages,
+        { ...baseConv.messages[0], id: 4, body: '消息A', createdAt: '2026-12-21T08:03:00Z' },
+      ],
+    })
+    fireEvent.click(screen.getByTestId('presales-local-send-retry'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).toMatchObject({ body: '消息A' })
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+    // Composer MUST retain unfinished draft B (never overwritten by A and never cleared!).
+    expect(input.value).toBe('未完成草稿B')
+
+    // Deterministic 400 branch: editing draft after failure shows 重试原文 and keeps edited draft intact.
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce({
+      response: { status: 400, data: { error: { code: 'BAD_REQUEST', message: '格式错误' } } },
+    })
+    fireEvent.change(input, { target: { value: '坏消息C' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    expect(await screen.findByTestId('presales-local-send-status')).toHaveTextContent('发送失败')
+    fireEvent.change(input, { target: { value: '修正后的D' } })
+    expect(screen.getByTestId('presales-local-send-retry')).toHaveTextContent('重试原文')
+
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce({
+      response: { status: 400, data: { error: { code: 'BAD_REQUEST', message: '仍然失败' } } },
+    })
+    fireEvent.click(screen.getByTestId('presales-local-send-retry'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(4))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[3][1]).toMatchObject({ body: '坏消息C' })
+    expect(input.value).toBe('修正后的D')
+  })
+
+  it('P1-03: never restores retry bubble or issues follow-up POST when a late rejection lands after conversation closes', async () => {
+    let rejectTimeout!: (err: Error) => void
+    const closedConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      status: 'closed',
+      storedStatus: 'closed',
+      closeReason: 'merchant_closed',
+      closedAt: '2026-12-21T08:05:00Z',
+    }
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(closedConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((_res, rej) => { rejectTimeout = rej }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('presales-composer-input')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '关闭前在途消息' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('发送中…')
+
+    // Merchant closes conversation while POST is in flight -> realtime sync delivers terminal closed.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByTestId('presales-closed-footer')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-local-outgoing-message')).toBeNull()
+
+    // Late timeout rejection lands AFTER closed -> MUST NOT restore retry bubble or allow extra POST.
+    await act(async () => { rejectTimeout(new Error('late timeout')) })
+    expect(screen.queryByTestId('presales-local-outgoing-message')).toBeNull()
+    expect(screen.queryByTestId('presales-local-send-retry')).toBeNull()
+    expect(screen.getByTestId('presales-closed-footer')).toBeInTheDocument()
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
   })
 })

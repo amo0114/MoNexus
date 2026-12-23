@@ -201,4 +201,46 @@ describe('MobilePurchaseBar Slot-1 customer service entry & swap guard', () => {
     expect(screen.queryByTestId('presales-entry-skeleton')).toBeNull()
     expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
   })
+
+  it('P1-05: locks settled Slot-1 when support modal opens from mid-page trigger without focusing Slot-1, while keeping loading skeleton unfrozen', () => {
+    const unavailable = makeController({ entry: null, status: 'ready', loading: false, available: false, aiEnabled: false })
+    const available = makeController()
+
+    const { rerender } = render(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={unavailable} supportModalOpen={false} />,
+    )
+    expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
+
+    // Mid-page support trigger opens modal without focusing or pressing Slot-1.
+    rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={unavailable} supportModalOpen={true} />,
+    )
+    // Entry flips to available while support modal is still open -> Slot-1 stays locked on 售后指引!
+    rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={available} supportModalOpen={true} />,
+    )
+    expect(screen.getByRole('button', { name: '客服与售后指引' })).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-entry-button')).toBeNull()
+
+    // Once modal closes, Slot-1 cleanly upgrades to 客服 AI.
+    rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={available} supportModalOpen={false} />,
+    )
+    expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
+
+    // Independent case: modal opens while initial entry is still loading skeleton -> settles straight to 客服 AI!
+    const loadingCtrl = makeController({ entry: null, status: 'loading', loading: true, available: false, aiEnabled: false })
+    rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={loadingCtrl} supportModalOpen={false} />,
+    )
+    rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={loadingCtrl} supportModalOpen={true} />,
+    )
+    expect(screen.getByTestId('presales-entry-skeleton')).toBeInTheDocument()
+    rerender(
+      <MobilePurchaseBar {...baseProps} preSalesEntry={available} supportModalOpen={true} />,
+    )
+    expect(screen.queryByTestId('presales-entry-skeleton')).toBeNull()
+    expect(screen.getByTestId('presales-entry-button')).toBeInTheDocument()
+  })
 })

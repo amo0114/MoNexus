@@ -3,6 +3,7 @@ import { Bot, UserRoundCheck } from 'lucide-react'
 import type { AdminMessage, MemberMessage, RequesterMessage, TicketAttachment } from '../../types/support'
 import AttachmentThumb from './AttachmentThumb'
 import {
+  CHAT_ACTION_LINK_CLASS,
   CHAT_BUBBLE_AI_MERCHANT_CLASS,
   CHAT_BUBBLE_BASE_CLASS,
   CHAT_BUBBLE_MERCHANT_NOTE_CLASS,
@@ -192,7 +193,7 @@ export default function TicketThread({
               {item.isAi && showAiHandoff && onRequestHuman && (
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50"
+                  className={`inline-flex items-center gap-1 text-xs font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline cursor-pointer disabled:opacity-50`}
                   disabled={handoffBusy}
                   onClick={onRequestHuman}
                   data-testid="ai-reply-handoff-button"

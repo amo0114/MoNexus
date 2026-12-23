@@ -835,6 +835,55 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       body: 'iOS 键盘态真实发送',
       aiDisclosureVersion: '1.2',
     })
+
+    // P1-06: ultra-short landscape soft-keyboard viewport (667x375 -> vv.height=170px & 190px),
+    // including expanded product card + multi-line composer input: disclosure banner AND composer
+    // MUST remain inside [vvTop, vvBottom] with zero clipping, and send still attaches aiDisclosureVersion="1.2".
+    await kbPage.setViewportSize({ width: 667, height: 375 })
+    for (const ultraHeight of [190, 170]) {
+      await kbPage.evaluate((h) => {
+        ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(h, 0)
+      }, ultraHeight)
+      await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+
+      // Expand product bar AND type multi-line text to stress vertical budget.
+      const expandBtn = kbPage.getByTestId('presales-product-bar-expand')
+      if (await expandBtn.isVisible()) {
+        await expandBtn.click()
+        await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
+      }
+      await kbPage.getByTestId('presales-composer-input').fill(`第一行\n第二行\n第三行-${ultraHeight}`)
+
+      const ultraGeom = await kbPage.evaluate(() => {
+        const banner = document.querySelector('[data-testid="cs-ai-disclosure-banner"]')?.getBoundingClientRect()
+        const input = document.querySelector('[data-testid="presales-composer-input"]')?.getBoundingClientRect()
+        const send = document.querySelector('[data-testid="presales-composer-send"]')?.getBoundingClientRect()
+        const vv = window.visualViewport!
+        return {
+          vvTop: vv.offsetTop,
+          vvBottom: vv.offsetTop + vv.height,
+          bannerTop: banner?.top ?? -1,
+          bannerBottom: banner?.bottom ?? -1,
+          inputTop: input?.top ?? -1,
+          inputBottom: input?.bottom ?? -1,
+          sendTop: send?.top ?? -1,
+          sendBottom: send?.bottom ?? -1,
+        }
+      })
+      expect(ultraGeom.bannerTop, `P1-06 (${ultraHeight}px): disclosure top >= vvTop`).toBeGreaterThanOrEqual(ultraGeom.vvTop)
+      expect(ultraGeom.bannerBottom, `P1-06 (${ultraHeight}px): disclosure bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
+      expect(ultraGeom.inputTop, `P1-06 (${ultraHeight}px): composer input top >= vvTop`).toBeGreaterThanOrEqual(ultraGeom.vvTop)
+      expect(ultraGeom.inputBottom, `P1-06 (${ultraHeight}px): composer input bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
+      expect(ultraGeom.sendBottom, `P1-06 (${ultraHeight}px): send button bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
+    }
+
+    const beforeUltraSend = sentPayloads.length
+    await kbPage.getByTestId('presales-composer-send').click()
+    await expect.poll(() => sentPayloads.length).toBe(beforeUltraSend + 1)
+    expect(sentPayloads[sentPayloads.length - 1]).toEqual({
+      body: '第一行\n第二行\n第三行-170',
+      aiDisclosureVersion: '1.2',
+    })
   } finally {
     await kbCtx.close()
   }

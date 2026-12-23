@@ -17,6 +17,8 @@ export interface UsePreSalesEntryOptions {
   productId?: number
   product?: PreSalesProductBrief | null
   enabled?: boolean
+  /** Optional retry counter so explicit page retries synchronously invalidate prior settled/error probes. */
+  retryKey?: number | string
 }
 
 export interface SharedPreSalesEntryController {
@@ -75,6 +77,7 @@ export function usePreSalesEntry({
   productId,
   product = null,
   enabled = true,
+  retryKey,
 }: UsePreSalesEntryOptions): SharedPreSalesEntryController {
   const navigate = useNavigate()
   const location = useLocation()
@@ -83,7 +86,19 @@ export function usePreSalesEntry({
 
   const resolvedProductId = productId ?? product?.id
   const shouldProbe = Boolean(enabled && (merchantId != null || resolvedProductId != null))
-  const targetKey = `${currentSessionKey ?? 'guest'}:${merchantId ?? ''}:${resolvedProductId ?? ''}`
+
+  // Bump probeEpoch synchronously whenever probing re-enables (e.g. after error -> retry)
+  // so stale prior `error` or `ready` snapshots for the same product never leak into the new probe (P1-04).
+  const [prevShouldProbe, setPrevShouldProbe] = useState(shouldProbe)
+  const [probeEpoch, setProbeEpoch] = useState(0)
+  if (shouldProbe !== prevShouldProbe) {
+    setPrevShouldProbe(shouldProbe)
+    if (shouldProbe) {
+      setProbeEpoch((n) => n + 1)
+    }
+  }
+
+  const targetKey = `${currentSessionKey ?? 'guest'}:${merchantId ?? ''}:${resolvedProductId ?? ''}:${probeEpoch}:${retryKey ?? ''}`
 
   const [entryState, setEntryState] = useState<{
     scope: string
@@ -93,7 +108,10 @@ export function usePreSalesEntry({
   const reqSeqRef = useRef(0)
 
   useEffect(() => {
-    if (!shouldProbe) return
+    if (!shouldProbe) {
+      setEntryState(null)
+      return
+    }
     const seq = ++reqSeqRef.current
     const reqScope = targetKey
     getPreSalesEntry({

@@ -34,7 +34,8 @@
 - **决策**：仅当 `isMobilePreSalesImmersive && !pinchZoomed && (keyboardOpen || !isShortViewport)`（`isShortViewport` 定义为 `!keyboardOpen && effectiveHeight < 500`，使 `667×375` 横屏非键盘态走短屏降级，而 `320×568` 及以上竖屏和全部键盘态走视口锁定）：
   - `Layout` 根节点启用 `fixed inset-x-0 overflow-hidden`，若 `visualViewport` 可用则内联 `top: ${offsetTop}px; height: ${height}px`，不可用时退回 `inset-0 h-[100dvh]`。
   - 通过 `useLayoutEffect` 仅在锁定态向 `html` 与 `body` 挂接 `.presales-immersive-lock`（`overflow: hidden; overscroll-behavior: none`），路由离开、切换至桌面、进入双指缩放、进入短屏或组件卸载时立即移除（零全站永久锁滚，不与 Radix Dialog 内联 `overflow` 冲突）。
-  - 全链路弹性收缩：`Layout` `<main>`、`PreSalesPage` 各层包裹与 `PreSalesChatPanel` 根节点在锁定态统一切换 `min-h-min` → `min-h-0`；消息列表在锁定态解除 `min-h-[225px]`（改 `min-h-0`），短屏降级态继续保留 `min-h-[225px]` 与外滚（保证横屏 `667×375` 可读性与 `P2-R2-01` 外滚 `/read` 门禁）；键盘态输入区移除 `var(--safe-bottom)`（键盘位于安全区上方）。
+  - 全链路弹性收缩：`Layout` `<main>`、`PreSalesPage` 各层包裹与 `PreSalesChatPanel` 根节点在锁定态统一切换 `min-h-min` → `min-h-0`；消息列表在锁定态解除 `min-h-[225px]`（改 `min-h-0` 且仅锁屏态挂 `overscroll-contain`），短屏降级态与双指缩放态继续保留 `min-h-[225px]` 与外滚链（保证横屏 `667×375` 可读性、`P2-R2-01` 外滚 `/read` 门禁与 `P2-R3-01` 2x 缩放平移）；键盘态输入区移除 `var(--safe-bottom)`（键盘位于安全区上方）。
+  - 极短横屏键盘可视区（`keyboardOpen && height < 280`，如 `667×375` 横屏弹出软键盘后 `170–200px`）：`Layout` 仍固定贴合 `visualViewport` 防顶飞，`PreSalesChatPanel` 切为可恢复内部滚动（`overflow-y-auto`），`AiDisclosureBanner`（超紧凑 2 行）顶部粘性固定、输入区（收紧最小/最大高）底部粘性固定，确保展开商品卡与多行输入下告知条与输入区均不离屏或被裁剪且 R3a/R4 门禁完整有效。
 - **备选方案与取舍**：若无条件在所有高度锁定 `fixed + overflow-hidden`，会导致 `667×375` 非键盘横屏消息区被压到 `<140px` 破坏短屏可读性；引入 `500px` 短屏阈值（仅在非键盘态生效）同时兼顾竖屏防顶飞、键盘态强贴合与横屏短屏降级。
 
 ### 3. 共享合规告知条紧凑变体（`AiDisclosureBanner.tsx`）
@@ -57,7 +58,7 @@
 ### 6. 聊天时间分组与气泡样式抽象 + 全站核查清单（`chatTimeline.ts` + `chatStyles.ts`）
 - **决策**：
   - 新增 `src/components/support/chatTimeline.ts`：基于 `BUSINESS_TIME_ZONE = 'Asia/Shanghai'` 实现 `formatChatDividerTime` 与 `computeChatTimeDividers`（相对上一个已显示分隔条满 5 分钟即分隔，跨越 `Asia/Shanghai` 自然日无论间隔多短强制分隔；同日 `HH:mm`、昨日 `昨天 HH:mm`、同年 `M月D日 HH:mm`、跨年 `YYYY年M月D日 HH:mm`；绝不修改全局 `formatTime`）。
-  - 新增 `src/components/support/chatStyles.ts`：定义 `CHAT_BUBBLE_MINE_CLASS`（`bg-[var(--color-primary)] text-[var(--color-on-primary)] border-transparent shadow-xs`，已核实 light/dark/soft/ink 四主题均为 AA/AAA 对比度）、`CHAT_BUBBLE_THEIRS_CLASS`、内部备注色阶、居中时间分隔与事件行样式（零 `bg-[var(--x)]/N` 写法）。
+  - 新增 `src/components/support/chatStyles.ts`：定义 `CHAT_BUBBLE_MINE_CLASS`（`bg-[var(--color-chat-mine-bg)] text-[var(--color-chat-mine-text)] border-transparent shadow-xs`）与 `CHAT_ACTION_LINK_CLASS`（`text-[var(--color-chat-action)]`），在 `10-tokens.css`/`80-themes.css` 为 light/dark/soft/ink 四套主题定义品牌主色族语义令牌（实测普通字号对比度均 `>= 4.9:1` AA，发送中态不叠半透明），并定义 `CHAT_BUBBLE_THEIRS_CLASS`、内部备注色阶、居中时间分隔与事件行样式（零 `bg-[var(--x)]/N` 写法）。
   - **全站同类核查与同批落地清单**：
 
 | 页面 / 组件 | 现状问题 | 本批处理 |

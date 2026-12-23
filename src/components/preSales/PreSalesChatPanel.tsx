@@ -48,6 +48,7 @@ import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
 import AiDisclosureBanner, { type AiDisclosureContextMode } from '../support/AiDisclosureBanner'
 import {
+  CHAT_ACTION_LINK_CLASS,
   CHAT_BUBBLE_BASE_CLASS,
   CHAT_BUBBLE_MINE_CLASS,
   CHAT_BUBBLE_THEIRS_CLASS,
@@ -84,6 +85,9 @@ interface LocalOutgoingMessage {
   createdAt: string
   status: LocalSendStatus
   errorMessage?: string
+  priorMaxMessageId: number
+  contextProductIdSnapshot: number | null
+  attemptedDisclosureVersions: Array<string | undefined>
 }
 
 /**
@@ -283,6 +287,18 @@ function matchesPendingBuyerMessage(
   return pending.attemptedDisclosureVersions.includes(msgDisclosure)
 }
 
+function matchesLocalOutgoingMessage(
+  m: PreSalesBuyerMessage,
+  local: LocalOutgoingMessage,
+): boolean {
+  if (m.id <= local.priorMaxMessageId) return false
+  if (m.kind !== 'message' || m.author !== 'buyer') return false
+  if (m.body !== local.body) return false
+  if ((m.contextProductIdSnapshot ?? null) !== local.contextProductIdSnapshot) return false
+  const msgDisclosure = m.aiDisclosureVersion ?? undefined
+  return local.attemptedDisclosureVersions.includes(msgDisclosure)
+}
+
 function matchesPendingCreatedConversation(
   conv: PreSalesBuyerDetail,
   pending: PendingUnknownSend,
@@ -401,10 +417,26 @@ export default function PreSalesChatPanel({
     mobileImmersive
     && !mobileViewport.pinchZoomed
     && (mobileViewport.keyboardOpen || !mobileViewport.isShortViewport)
-  const panelMinHeightClass = isViewportLocked ? 'min-h-0 overflow-hidden' : 'min-h-min'
+  // Ultra-short soft-keyboard viewports (e.g. 667x375 landscape with 170-200px visible height)
+  // keep the shell pinned to visualViewport while enabling recoverable internal scrolling with
+  // sticky disclosure + sticky composer so neither R3a disclosure nor the composer is ever clipped (P1-06).
+  const isUltraCompactKeyboard =
+    mobileImmersive
+    && keyboardOpen
+    && mobileViewport.supported
+    && mobileViewport.height !== null
+    && mobileViewport.height < 280
+  const panelMinHeightClass = isUltraCompactKeyboard
+    ? 'min-h-0 overflow-y-auto'
+    : isViewportLocked
+      ? 'min-h-0 overflow-hidden'
+      : 'min-h-min'
   const prevKeyboardOpenRef = useRef(keyboardOpen)
   const localSendSeqRef = useRef(0)
+  const draftRef = useRef(draft)
+  draftRef.current = draft
 
+  const panelRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomSentinelRef = useRef<HTMLDivElement>(null)
   const disclosureBannerRef = useRef<HTMLDivElement>(null)
@@ -563,12 +595,12 @@ export default function PreSalesChatPanel({
   useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    const minH = mobileImmersive ? (keyboardOpen ? 40 : 44) : 64
-    const maxH = mobileImmersive ? (keyboardOpen ? 88 : 110) : 132
+    const minH = isUltraCompactKeyboard ? 34 : mobileImmersive ? (keyboardOpen ? 40 : 44) : 64
+    const maxH = isUltraCompactKeyboard ? 56 : mobileImmersive ? (keyboardOpen ? 88 : 110) : 132
     el.style.height = 'auto'
     const nextH = Math.min(maxH, Math.max(minH, el.scrollHeight))
     el.style.height = `${nextH}px`
-  }, [draft, mobileImmersive, keyboardOpen])
+  }, [draft, mobileImmersive, keyboardOpen, isUltraCompactKeyboard])
 
   const evictFatal = useCallback((targetNo: string | null, sessionKey: string | null, message: string) => {
     visitGenRef.current += 1
@@ -670,6 +702,11 @@ export default function PreSalesChatPanel({
     const { merged: nextForRef, hadNewerLocalState } = mergePreSalesDetail(refPrev, incoming, mergeOpts)
     detailRef.current = nextForRef
     detailCommitSeqRef.current += 1
+    if (nextForRef.status === 'closed') {
+      pendingUnknownSendRef.current = null
+      sendIntent.current.reset()
+      setLocalOutgoing(null)
+    }
 
     setDetailState((prevState) => {
       const prevDetail =
@@ -924,11 +961,11 @@ export default function PreSalesChatPanel({
   )
   const scrollThreadToBottom = useCallback(() => {
     requestAnimationFrame(() => {
-      const el = scrollRef.current
+      const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
       if (!el) return
       el.scrollTop = el.scrollHeight
     })
-  }, [])
+  }, [isUltraCompactKeyboard])
   const canRequestHuman = Boolean(
     detail
     && detail.status === 'open'
@@ -972,9 +1009,6 @@ export default function PreSalesChatPanel({
     const sourceText = overrideBody !== undefined ? overrideBody : draft
     const body = sourceText.trim()
     if (!body || sending || sendingRef.current) return
-    if (overrideBody !== undefined && draft !== overrideBody) {
-      setDraft(overrideBody)
-    }
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
     const targetNo = conversationNo
@@ -983,33 +1017,21 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+    const isAuthoritativelyClosed = () =>
+      Boolean(targetNo && detailRef.current?.conversationNo === targetNo && detailRef.current.status === 'closed')
+    const clearDraftIfMatching = (sentBody: string) => {
+      if (draftRef.current.trim() === sentBody) {
+        lastAppliedPromptRef.current = null
+        setDraft('')
+      }
+    }
 
-    const beginLocalSending = () => {
-      setLocalOutgoing((prev) => ({
-        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
-        body,
-        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
-        status: 'sending',
-      }))
-      scrollThreadToBottom()
-    }
-    const markLocalUncertain = (errorMessage?: string) => {
-      setLocalOutgoing((prev) => ({
-        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
-        body,
-        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
-        status: 'uncertain',
-        errorMessage,
-      }))
-    }
-    const markLocalFailed = (errorMessage?: string) => {
-      setLocalOutgoing((prev) => ({
-        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
-        body,
-        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
-        status: 'failed',
-        errorMessage,
-      }))
+    if (isAuthoritativelyClosed()) {
+      pendingUnknownSendRef.current = null
+      sendIntent.current.reset()
+      setLocalOutgoing(null)
+      showToast('该售前会话已关闭，无法继续发送消息', 'error')
+      return
     }
 
     // R3 + P1-R2-02 + P1-R3-01..03 + P2-R3-01: verify AI disclosure banner 2D visibility AND
@@ -1038,6 +1060,79 @@ export default function PreSalesChatPanel({
           && (createSourceType === 'shop' ? pending.merchantId === merchantId : true)))
         ? pending
         : null
+
+    const localPriorMaxMessageId = matchingPending
+      ? matchingPending.priorMaxMessageId
+      : (detailRef.current ? maxMessageIdOf(detailRef.current.messages) : 0)
+    const localContextProductId = matchingPending
+      ? matchingPending.contextProductIdSnapshot
+      : currentContextProductId
+
+    const mergeAttemptedVersions = (
+      base: Array<string | undefined>,
+      extra?: Array<string | undefined>,
+    ): Array<string | undefined> => {
+      let acc = [...base]
+      if (extra) {
+        for (const v of extra) acc = addAttemptedDisclosure(acc, v)
+      }
+      return acc
+    }
+
+    const beginLocalSending = (attemptedVersions: Array<string | undefined>) => {
+      if (isAuthoritativelyClosed()) {
+        setLocalOutgoing(null)
+        return
+      }
+      setLocalOutgoing((prev) => ({
+        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
+        body,
+        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
+        status: 'sending',
+        priorMaxMessageId: localPriorMaxMessageId,
+        contextProductIdSnapshot: localContextProductId,
+        attemptedDisclosureVersions: mergeAttemptedVersions(
+          prev && prev.body === body ? prev.attemptedDisclosureVersions : [],
+          attemptedVersions,
+        ),
+      }))
+      scrollThreadToBottom()
+    }
+    const markLocalUncertain = (errorMessage?: string, attemptedVersions?: Array<string | undefined>) => {
+      if (isAuthoritativelyClosed()) {
+        setLocalOutgoing(null)
+        return
+      }
+      setLocalOutgoing((prev) => ({
+        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
+        body,
+        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
+        status: 'uncertain',
+        errorMessage,
+        priorMaxMessageId: localPriorMaxMessageId,
+        contextProductIdSnapshot: localContextProductId,
+        attemptedDisclosureVersions: mergeAttemptedVersions(
+          prev && prev.body === body ? prev.attemptedDisclosureVersions : [],
+          attemptedVersions ?? matchingPending?.attemptedDisclosureVersions,
+        ),
+      }))
+    }
+    const markLocalFailed = (errorMessage?: string) => {
+      if (isAuthoritativelyClosed()) {
+        setLocalOutgoing(null)
+        return
+      }
+      setLocalOutgoing((prev) => ({
+        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
+        body,
+        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
+        status: 'failed',
+        errorMessage,
+        priorMaxMessageId: localPriorMaxMessageId,
+        contextProductIdSnapshot: localContextProductId,
+        attemptedDisclosureVersions: prev && prev.body === body ? prev.attemptedDisclosureVersions : [],
+      }))
+    }
 
     const reconcilePendingSend = async (
       pendingSend: PendingUnknownSend,
@@ -1073,9 +1168,8 @@ export default function PreSalesChatPanel({
           if (authoritative.messages.some((m) => matchesPendingBuyerMessage(m, pendingSend))) {
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
-            lastAppliedPromptRef.current = null
             setLocalOutgoing(null)
-            setDraft('')
+            clearDraftIfMatching(body)
             showToast('上一条消息已发送', 'info')
             void refreshSupportUnread()
             return { outcome: 'committed' }
@@ -1131,9 +1225,8 @@ export default function PreSalesChatPanel({
           if (matchesPendingCreatedConversation(existing, pendingSend)) {
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
-            lastAppliedPromptRef.current = null
             setLocalOutgoing(null)
-            setDraft('')
+            clearDraftIfMatching(body)
             setDetailState({ conversationNo: existing.conversationNo, sessionKey: reqSessionKey, detail: existing })
             onConversationCreated?.(existing)
             showToast('上一条咨询已发送', 'info')
@@ -1190,7 +1283,7 @@ export default function PreSalesChatPanel({
         reconcilingRef.current = true
         sendingRef.current = true
         setSending(true)
-        beginLocalSending()
+        beginLocalSending(matchingPending.attemptedDisclosureVersions)
         let rec: Awaited<ReturnType<typeof reconcilePendingSend>>
         try {
           rec = await reconcilePendingSend(matchingPending)
@@ -1198,6 +1291,14 @@ export default function PreSalesChatPanel({
           if (owns()) reconcilingRef.current = false
         }
         if (!owns()) {
+          return
+        }
+        if (isAuthoritativelyClosed()) {
+          pendingUnknownSendRef.current = null
+          sendIntent.current.reset()
+          setLocalOutgoing(null)
+          sendingRef.current = false
+          setSending(false)
           return
         }
         if (rec.outcome === 'committed' || rec.outcome === 'closed') {
@@ -1346,14 +1447,26 @@ export default function PreSalesChatPanel({
       pendingUnknownSendRef.current = null
     }
 
-    const priorMaxMessageId = matchingPending
-      ? matchingPending.priorMaxMessageId
-      : (detailRef.current ? maxMessageIdOf(detailRef.current.messages) : 0)
+    const priorMaxMessageId = localPriorMaxMessageId
     let activeKey = replayIdempotencyKey ?? ''
+
+    if (isAuthoritativelyClosed()) {
+      pendingUnknownSendRef.current = null
+      sendIntent.current.reset()
+      setLocalOutgoing(null)
+      sendingRef.current = false
+      setSending(false)
+      return
+    }
 
     sendingRef.current = true
     setSending(true)
-    beginLocalSending()
+    beginLocalSending(
+      addAttemptedDisclosure(
+        matchingPending?.attemptedDisclosureVersions ?? [],
+        effectiveDisclosureForSend,
+      ),
+    )
     try {
       if (!targetNo) {
         if (!merchantId && !effectiveCreateProductId) {
@@ -1383,9 +1496,8 @@ export default function PreSalesChatPanel({
         if (!owns()) return
         pendingUnknownSendRef.current = null
         sendIntent.current.reset()
-        lastAppliedPromptRef.current = null
         setLocalOutgoing(null)
-        setDraft('')
+        clearDraftIfMatching(body)
         setDetailState({ conversationNo: created.conversationNo, sessionKey: reqSessionKey, detail: created })
         onConversationCreated?.(created)
         void refreshSupportUnread()
@@ -1410,9 +1522,8 @@ export default function PreSalesChatPanel({
         if (!owns()) return
         pendingUnknownSendRef.current = null
         sendIntent.current.reset()
-        lastAppliedPromptRef.current = null
         setLocalOutgoing(null)
-        setDraft('')
+        clearDraftIfMatching(body)
         const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: sendFetchSeq })
         if (hadNewer) triggerIncrementalSync()
         scrollThreadToBottom()
@@ -1420,6 +1531,12 @@ export default function PreSalesChatPanel({
       }
     } catch (err) {
       if (!owns()) return
+      if (isAuthoritativelyClosed()) {
+        pendingUnknownSendRef.current = null
+        sendIntent.current.reset()
+        setLocalOutgoing(null)
+        return
+      }
       const status = (err as { response?: { status?: number } })?.response?.status
       const code = getApiErrorCode(err)
       if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
@@ -1472,18 +1589,24 @@ export default function PreSalesChatPanel({
           if (owns()) reconcilingRef.current = false
         }
         if (!owns()) return
+        if (isAuthoritativelyClosed()) {
+          pendingUnknownSendRef.current = null
+          sendIntent.current.reset()
+          setLocalOutgoing(null)
+          return
+        }
         if (rec.outcome === 'committed' || rec.outcome === 'closed') return
         if (rec.outcome === 'unavailable') {
-          markLocalUncertain('当前售前咨询资格不可用')
+          markLocalUncertain('当前售前咨询资格不可用', nextPending.attemptedDisclosureVersions)
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
           return
         }
         if (rec.outcome === 'existing_mismatch') {
-          markLocalUncertain('当前店铺已有进行中的售前会话')
+          markLocalUncertain('当前店铺已有进行中的售前会话', nextPending.attemptedDisclosureVersions)
           showToast('当前店铺已有进行中的售前会话，请先处理该会话或刷新页面确认', 'info')
           return
         }
-        markLocalUncertain('发送结果存在冲突，请重试核对')
+        markLocalUncertain('发送结果存在冲突，请重试核对', nextPending.attemptedDisclosureVersions)
         showToast('上一条发送结果存在冲突（可能已发送），请核对上方消息记录后再操作', 'info')
         return
       }
@@ -1493,7 +1616,7 @@ export default function PreSalesChatPanel({
         // P1-R3-01 + P2-R3-01: keep original pending intent (key & priorMaxMessageId) across
         // 429 / 408 / 5xx / network retries so no subsequent retry can silently rotate the key.
         pendingUnknownSendRef.current = nextPending
-        markLocalUncertain(errorMessage)
+        markLocalUncertain(errorMessage, nextPending.attemptedDisclosureVersions)
       } else if (status !== undefined && status >= 400 && status < 500) {
         pendingUnknownSendRef.current = null
         markLocalFailed(errorMessage)
@@ -1677,12 +1800,12 @@ export default function PreSalesChatPanel({
   const showQuickPrompts = !detail && canStart && !requiresEmailVerification
   const serviceHoursDisplay = effectiveServiceHoursText || '店铺暂未填写营业时间'
   const showLocalOutgoing = Boolean(
-    localOutgoing
+    !isClosed
+    && localOutgoing
     && !(
       detail
-      && pendingUnknownSendRef.current
-      && localOutgoing.status !== 'sending'
-      && detail.messages.some((m) => matchesPendingBuyerMessage(m, pendingUnknownSendRef.current!))
+      && localOutgoing.status !== 'failed'
+      && detail.messages.some((m) => matchesLocalOutgoingMessage(m, localOutgoing))
     ),
   )
   const lastServerDividerAnchorIso = (() => {
@@ -1735,7 +1858,7 @@ export default function PreSalesChatPanel({
           <div
             className={`${CHAT_BUBBLE_BASE_CLASS} ${CHAT_BUBBLE_MINE_CLASS} ${
               mobileImmersive ? 'text-[15px] leading-[22px]' : 'text-sm leading-relaxed'
-            } ${localOutgoing.status === 'sending' ? 'opacity-90' : ''}`}
+            }`}
           >
             {localOutgoing.body}
           </div>
@@ -1763,7 +1886,7 @@ export default function PreSalesChatPanel({
                   type="button"
                   disabled={sending}
                   onClick={() => void handleSend(localOutgoing.body)}
-                  className="inline-flex items-center gap-0.5 font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50"
+                  className={`inline-flex items-center gap-0.5 font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline cursor-pointer disabled:opacity-50`}
                   data-testid="presales-local-send-retry"
                 >
                   <RotateCcw className="w-3 h-3" aria-hidden="true" />
@@ -1784,11 +1907,11 @@ export default function PreSalesChatPanel({
                   type="button"
                   disabled={sending}
                   onClick={() => void handleSend(localOutgoing.body)}
-                  className="inline-flex items-center gap-0.5 font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50"
+                  className={`inline-flex items-center gap-0.5 font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline cursor-pointer disabled:opacity-50`}
                   data-testid="presales-local-send-retry"
                 >
                   <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                  重试
+                  {draft.trim() && draft.trim() !== localOutgoing.body ? '重试原文' : '重试'}
                 </button>
                 <button
                   type="button"
@@ -1809,17 +1932,30 @@ export default function PreSalesChatPanel({
 
   return (
     <div
+      ref={panelRef}
       className={`flex flex-col flex-1 h-full ${panelMinHeightClass} bg-[var(--color-surface)]`}
+      onScroll={isUltraCompactKeyboard ? () => checkReadVisibilityRef.current() : undefined}
       data-testid="presales-chat-panel"
       data-keyboard-open={keyboardOpen ? 'true' : 'false'}
+      data-ultra-compact-keyboard={isUltraCompactKeyboard ? 'true' : 'false'}
     >
       {/* Header: Mobile immersive AppBar (<768px) vs Desktop/Tablet card header */}
       {mobileImmersive ? (
         <header
           className={`shrink-0 flex items-center justify-between gap-1.5 px-2 bg-[var(--color-surface)] ${
-            keyboardOpen ? 'py-1 min-h-[44px]' : 'py-1.5 min-h-[52px]'
+            isUltraCompactKeyboard
+              ? 'py-0.5 min-h-[34px]'
+              : keyboardOpen
+                ? 'py-1 min-h-[44px]'
+                : 'py-1.5 min-h-[52px]'
           }`}
-          style={{ paddingTop: keyboardOpen ? 'calc(0.25rem + var(--safe-top))' : 'calc(0.375rem + var(--safe-top))' }}
+          style={{
+            paddingTop: isUltraCompactKeyboard
+              ? 'calc(0.125rem + var(--safe-top))'
+              : keyboardOpen
+                ? 'calc(0.25rem + var(--safe-top))'
+                : 'calc(0.375rem + var(--safe-top))',
+          }}
           data-testid="presales-mobile-appbar"
           data-keyboard-compact={keyboardOpen ? 'true' : 'false'}
         >
@@ -1828,7 +1964,7 @@ export default function PreSalesChatPanel({
               to={returnTo}
               aria-label={returnLabel}
               className={`${
-                keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'
+                isUltraCompactKeyboard ? 'w-8 h-8' : keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'
               } shrink-0 rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]`}
               data-testid="presales-back-link"
             >
@@ -1900,7 +2036,7 @@ export default function PreSalesChatPanel({
                 aria-expanded={menuOpen}
                 onClick={() => setMenuOpen((prev) => !prev)}
                 className={`${
-                  keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'
+                  isUltraCompactKeyboard ? 'w-8 h-8' : keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'
                 } rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer`}
                 data-testid="presales-more-menu-trigger"
               >
@@ -2034,19 +2170,36 @@ export default function PreSalesChatPanel({
 
       {/* Always-visible AI Disclosure Banner (main column, non-collapsible, never hidden in keyboard mode) OR Grace Notice */}
       {candidateDisclosureVersion ? (
-        <div className={`shrink-0 ${mobileImmersive ? 'px-3 pb-1.5' : 'px-5 pb-3.5'}`}>
+        <div
+          className={`shrink-0 ${
+            isUltraCompactKeyboard
+              ? 'sticky top-0 z-20 bg-[var(--color-surface)] px-2.5 py-1 border-b border-[var(--color-border)]'
+              : mobileImmersive
+                ? 'px-3 pb-1.5'
+                : 'px-5 pb-3.5'
+          }`}
+        >
           <AiDisclosureBanner
             aiEnabled={effectiveAiEnabled}
             aiDisclosureVersion={effectiveDisclosureVersion}
             serviceHoursText={effectiveServiceHoursText}
             hideServiceHours
             compact={mobileImmersive}
+            ultraCompact={isUltraCompactKeyboard}
             contextMode={disclosureContextMode}
             bannerRef={disclosureBannerRef}
           />
         </div>
       ) : isGrace ? (
-        <div className={`shrink-0 ${mobileImmersive ? 'px-3 pb-1.5' : 'px-5 pb-3.5'}`}>
+        <div
+          className={`shrink-0 ${
+            isUltraCompactKeyboard
+              ? 'sticky top-0 z-20 bg-[var(--color-surface)] px-2.5 py-1 border-b border-[var(--color-border)]'
+              : mobileImmersive
+                ? 'px-3 pb-1.5'
+                : 'px-5 pb-3.5'
+          }`}
+        >
           <div
             role="note"
             className="rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3.5 py-2 text-xs text-[var(--color-warning-text)] flex items-start gap-2 leading-relaxed"
@@ -2065,7 +2218,9 @@ export default function PreSalesChatPanel({
       {!hideInlineProductContext && ((showSwitchProductCard && candidateProduct) || displayProduct) && (
         isProductBarCollapsed ? (
           <div
-            className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-1 min-h-[32px] flex items-center justify-between gap-2"
+            className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
+              isUltraCompactKeyboard ? 'px-2.5 py-0.5 min-h-[26px]' : 'px-3 py-1 min-h-[32px]'
+            }`}
             data-testid="presales-product-bar-restore"
           >
             <div className="flex items-center gap-1.5 min-w-0 flex-1 text-xs">
@@ -2081,7 +2236,7 @@ export default function PreSalesChatPanel({
               type="button"
               onClick={handleExpandProductBar}
               aria-expanded="false"
-              className="inline-flex items-center gap-0.5 text-xs font-semibold text-[var(--color-primary)] hover:underline px-1.5 py-0.5 rounded shrink-0 cursor-pointer"
+              className={`inline-flex items-center gap-0.5 text-xs font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline px-1.5 py-0.5 rounded shrink-0 cursor-pointer`}
               data-testid="presales-product-bar-expand"
             >
               <span>展开</span>
@@ -2211,14 +2366,18 @@ export default function PreSalesChatPanel({
         ) : null
       )}
 
-      {/* Message Stream (sole vertical scroll region on normal/keyboard viewports; min-h-[225px] preserved on short-screen degradation) */}
+      {/* Message Stream (sole vertical scroll region on normal/keyboard viewports; min-h-[225px] preserved on short-screen degradation; flows inside outer scroll on <280px landscape keyboard) */}
       <div
         ref={scrollRef}
-        className={`flex-1 basis-0 ${
-          isViewportLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
-        } overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
-          mobileImmersive ? 'px-3.5 py-3.5' : 'px-5 py-5'
-        }`}
+        className={
+          isUltraCompactKeyboard
+            ? 'flex-1 basis-auto min-h-0 overflow-y-visible border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5'
+            : `flex-1 basis-0 ${
+                isViewportLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
+              } overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
+                mobileImmersive ? 'px-3.5 py-3.5' : 'px-5 py-5'
+              }`
+        }
         onScroll={() => {
           checkReadVisibilityRef.current()
         }}
@@ -2412,7 +2571,7 @@ export default function PreSalesChatPanel({
                     {isAi && canRequestHuman && (
                       <button
                         type="button"
-                        className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50 max-md:min-h-[40px]"
+                        className={`inline-flex items-center gap-1 text-xs font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline cursor-pointer disabled:opacity-50 max-md:min-h-[40px]`}
                         disabled={handoffBusy}
                         onClick={() => void handleHandoff()}
                         data-testid="ai-reply-handoff-button"
@@ -2467,12 +2626,14 @@ export default function PreSalesChatPanel({
         </div>
       ) : (
         <div
-          className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col gap-1.5 ${
-            mobileImmersive
-              ? keyboardOpen
-                ? 'px-3 pt-2 pb-2'
-                : 'px-3 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))]'
-              : 'px-5 pt-3.5 pb-3'
+          className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col ${
+            isUltraCompactKeyboard
+              ? 'sticky bottom-0 z-20 gap-1 px-2.5 py-1.5'
+              : mobileImmersive
+                ? keyboardOpen
+                  ? 'gap-1.5 px-3 pt-2 pb-2'
+                  : 'gap-1.5 px-3 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))]'
+                : 'gap-1.5 px-5 pt-3.5 pb-3'
           }`}
           data-testid="presales-composer-shell"
         >
@@ -2481,11 +2642,13 @@ export default function PreSalesChatPanel({
               ref={textareaRef}
               rows={mobileImmersive ? 1 : 2}
               className={`input flex-1 resize-none ${
-                mobileImmersive
-                  ? keyboardOpen
-                    ? 'min-h-[40px] max-h-[88px] py-2 text-base leading-[22px]'
-                    : 'min-h-[44px] max-h-[110px] py-2.5 text-base leading-[22px]'
-                  : 'min-h-[64px] max-h-[132px] text-sm'
+                isUltraCompactKeyboard
+                  ? 'min-h-[34px] max-h-[56px] py-1.5 text-sm leading-[18px]'
+                  : mobileImmersive
+                    ? keyboardOpen
+                      ? 'min-h-[40px] max-h-[88px] py-2 text-base leading-[22px]'
+                      : 'min-h-[44px] max-h-[110px] py-2.5 text-base leading-[22px]'
+                    : 'min-h-[64px] max-h-[132px] text-sm'
               }`}
               value={draft}
               maxLength={PRE_SALES_BODY_MAX}
@@ -2509,11 +2672,13 @@ export default function PreSalesChatPanel({
             <button
               type="button"
               className={`btn-primary text-sm inline-flex items-center gap-1.5 shrink-0 ${
-                mobileImmersive
-                  ? keyboardOpen
-                    ? 'min-h-[40px] !py-2 !px-3 min-w-[70px]'
-                    : 'min-h-[44px] !py-2.5 !px-3.5 min-w-[76px]'
-                  : 'min-h-[44px] !py-2.5 !px-4 min-w-[88px]'
+                isUltraCompactKeyboard
+                  ? 'min-h-[34px] !py-1 !px-3 min-w-[64px]'
+                  : mobileImmersive
+                    ? keyboardOpen
+                      ? 'min-h-[40px] !py-2 !px-3 min-w-[70px]'
+                      : 'min-h-[44px] !py-2.5 !px-3.5 min-w-[76px]'
+                    : 'min-h-[44px] !py-2.5 !px-4 min-w-[88px]'
               }`}
               disabled={!draft.trim() || sending}
               onClick={() => void handleSend()}

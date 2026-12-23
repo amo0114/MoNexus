@@ -60,10 +60,10 @@ describe('TicketThread & AiDisclosureBanner shared chat UX', () => {
     const messages = screen.getAllByTestId('support-message')
     expect(messages).toHaveLength(3)
 
-    // Buyer bubble uses primary background & on-primary text and hides visual "我 ·".
+    // Buyer bubble uses AA-verified chat primary tokens and hides visual "我 ·".
     const buyerBubble = screen.getByText('跨日前一条')
-    expect(buyerBubble.className).toContain('bg-[var(--color-primary)]')
-    expect(buyerBubble.className).toContain('text-[var(--color-on-primary)]')
+    expect(buyerBubble.className).toContain('bg-[var(--color-chat-mine-bg)]')
+    expect(buyerBubble.className).toContain('text-[var(--color-chat-mine-text)]')
     expect(messages[0].querySelector('.sr-only')?.textContent).toContain('我发送于')
     expect(messages[0].textContent).not.toContain('我 ·')
 
@@ -107,7 +107,7 @@ describe('TicketThread & AiDisclosureBanner shared chat UX', () => {
 
     expect(screen.getAllByText('客服小李')).toHaveLength(2)
     expect(screen.getByText(/店内备注/)).toBeInTheDocument()
-    expect(screen.getByText('已处理完成').className).toContain('bg-[var(--color-primary)]')
+    expect(screen.getByText('已处理完成').className).toContain('bg-[var(--color-chat-mine-bg)]')
 
     const adminItems = adminThread([
       {
