@@ -401,7 +401,7 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
 })
 
 test('mobile full-screen pre-sales chat preserves readable scrollable message pane and interactive composer across compact, landscape, long-hours, and product-switch viewports', async ({ page, browser }) => {
-  test.setTimeout(90_000)
+  test.setTimeout(120_000)
   const buyerProfile = {
     id: 4901,
     email: 'mobile-presales@test.local',
@@ -456,6 +456,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     const sentPayloads: Array<{ body?: string; aiDisclosureVersion?: string }> = []
     const readSubmissions: number[] = []
     let waitForDetailGate: (() => Promise<void>) | null = null
+    let waitForAnnouncementsGate: (() => Promise<void>) | null = null
 
     await targetPage.addInitScript(({ user, accessToken }) => {
       try {
@@ -484,7 +485,10 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
           },
         })
       }
-      if (path === '/api/announcements') return route.fulfill({ json: currentAnnouncements })
+      if (path === '/api/announcements') {
+        if (waitForAnnouncementsGate) await waitForAnnouncementsGate()
+        return route.fulfill({ json: currentAnnouncements })
+      }
       if (path === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
       if (path === '/api/notifications') return route.fulfill({ json: { notifications: [], nextCursor: null, hasMore: false } })
       if (path === '/api/notifications/stream') return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'off' } } })
@@ -588,6 +592,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       setMessages: (m: typeof messages) => { currentMessages = m },
       setAnnouncements: (a: FixtureAnnouncement[]) => { currentAnnouncements = a },
       setWaitForDetailGate: (g: (() => Promise<void>) | null) => { waitForDetailGate = g },
+      setWaitForAnnouncementsGate: (g: (() => Promise<void>) | null) => { waitForAnnouncementsGate = g },
       getSentCount: () => sentCount,
       sentPayloads,
       readSubmissions,
@@ -638,19 +643,26 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     }
 
     const metrics = await page.getByTestId('presales-message-list').evaluate((el) => {
-      const before = el.scrollTop
+      const initialScrollTop = el.scrollTop
+      const initialDistanceFromBottom = Math.max(0, el.scrollHeight - el.scrollTop - el.clientHeight)
+      el.scrollTop = 0
+      const afterUp = el.scrollTop
       el.scrollTop = el.scrollHeight
-      const after = el.scrollTop
+      const afterDown = el.scrollTop
       return {
         clientHeight: el.clientHeight,
         scrollHeight: el.scrollHeight,
-        scrolled: after > before,
+        initialDistanceFromBottom,
+        scrolledUp: afterUp < initialScrollTop,
+        scrolledDown: afterDown > afterUp,
         docOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
       }
     })
     expect(metrics.clientHeight, `${scenario.name}: message list clientHeight`).toBeGreaterThanOrEqual(180)
     expect(metrics.scrollHeight, `${scenario.name}: message list scrollHeight > clientHeight`).toBeGreaterThan(metrics.clientHeight)
-    expect(metrics.scrolled, `${scenario.name}: message list actually scrolls`).toBe(true)
+    expect(metrics.initialDistanceFromBottom, `${scenario.name}: initial open lands directly at bottom (latest message)`).toBeLessThanOrEqual(2)
+    expect(metrics.scrolledUp, `${scenario.name}: message list scrolls up to older history`).toBe(true)
+    expect(metrics.scrolledDown, `${scenario.name}: message list scrolls back to bottom`).toBe(true)
     expect(metrics.docOverflow, `${scenario.name}: zero horizontal overflow`).toBeLessThanOrEqual(0)
 
     await composer.scrollIntoViewIfNeeded()
@@ -663,43 +675,197 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
 
   const originUrl = new URL(page.url()).origin
 
-  // P2-R2-01 (P2-02): restore a genuine inner-at-bottom, outer-sentinel-offscreen browser check!
-  // On 667x375 landscape with 2 compact messages, inner scroll has ZERO overflow (`innerOverflow === 0 <= 48`),
-  // while the bottom sentinel sits below the 375px outer viewport -> ONLY outer viewport intersection prevents `/read`!
+  // R2-03 + R3-01 + R3-03: Buyer pre-sales landscape / >=768px initial bottom landing with switch-product card
+  // MUST keep the latest message genuinely visible inside native Chromium visualViewport (568x320, 667x375 & 844x390),
+  // stay visible when delayed /api/announcements mounts AnnouncementBanner above <main> (R3-03),
+  // AND preserve outer scroll-up yield across viewport-lock rotation & pinch-zoom transitions (R3-01).
+  mainFixture.setHours('每日 09:00-23:00（北京时间）')
+  mainFixture.setMessages(messages.slice(0, 8))
+  const r303Announcement: FixtureAnnouncement = {
+    id: 9303,
+    title: '系统维护公告',
+    content: '今晚将进行例行网络优化，期间客服通道保持在线，请放心咨询。',
+    audience: 'all',
+    priority: 100,
+    presentation: 'important',
+    maxImpressions: 5,
+    version: 1,
+    startsAt: '2026-12-20T00:00:00.000Z',
+    endsAt: null,
+    updatedAt: '2026-12-21T00:00:00.000Z',
+    readAt: null,
+    acknowledgedAt: null,
+  }
+  for (const vp of [
+    { name: '568x320 landscape short-screen', width: 568, height: 320, rotateTo: { width: 320, height: 568 } as { width: number; height: number } | null },
+    { name: '667x375 landscape short-screen', width: 667, height: 375, rotateTo: null },
+    { name: '844x390 landscape >=768px', width: 844, height: 390, rotateTo: { width: 390, height: 844 } as { width: number; height: number } | null },
+  ]) {
+    let releaseAnnouncements!: () => void
+    const announcementsGate = new Promise<void>((resolve) => {
+      releaseAnnouncements = resolve
+    })
+    mainFixture.setAnnouncements([r303Announcement])
+    mainFixture.setWaitForAnnouncementsGate(() => announcementsGate)
+
+    await page.setViewportSize({ width: vp.width, height: vp.height })
+    await page.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+    await page.evaluate(() => {
+      document.documentElement.style.setProperty('--safe-bottom', '0px')
+    })
+    await expect(page.getByTestId('presales-message').nth(7)).toBeAttached()
+    await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
+    await page.waitForTimeout(80)
+    const landscapeGeom = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement | null
+      const msgs = document.querySelectorAll('[data-testid="presales-message"]')
+      const lastRect = msgs[msgs.length - 1]?.getBoundingClientRect()
+      const vvH = window.visualViewport?.height ?? window.innerHeight
+      return {
+        scrollY: window.scrollY,
+        innerDist: list ? Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight) : 999,
+        lastTop: lastRect?.top ?? -1,
+        lastBottom: lastRect?.bottom ?? 9999,
+        vvH,
+      }
+    })
+    expect(landscapeGeom.innerDist, `R2-03 ${vp.name}: inner list at exact bottom`).toBeLessThanOrEqual(2)
+    expect(landscapeGeom.lastTop, `R2-03 ${vp.name}: latest message top inside viewport`).toBeGreaterThanOrEqual(0)
+    expect(landscapeGeom.lastBottom, `R2-03 ${vp.name}: latest message bottom inside real visualViewport`).toBeLessThanOrEqual(landscapeGeom.vvH + 1)
+
+    // R3-03: delayed /api/announcements mounts real AnnouncementBanner -> latest message MUST stay inside viewport!
+    releaseAnnouncements()
+    mainFixture.setWaitForAnnouncementsGate(null)
+    await expect(page.getByText('系统维护公告')).toBeVisible()
+    await expect.poll(
+      () => page.evaluate(() => {
+        const msgs = document.querySelectorAll('[data-testid="presales-message"]')
+        const lastRect = msgs[msgs.length - 1]?.getBoundingClientRect()
+        const vvH = window.visualViewport?.height ?? window.innerHeight
+        return (lastRect?.bottom ?? 9999) - vvH
+      }),
+      { message: `R3-03 ${vp.name}: delayed AnnouncementBanner keeps latest message inside real visualViewport` },
+    ).toBeLessThanOrEqual(1)
+
+    // R3-01: user wheels outer UP to scrollY=0 -> rotate into viewport lock and back -> outer yield MUST survive!
+    if (vp.rotateTo) {
+      await page.mouse.move(Math.floor(vp.width / 2), 60)
+      await page.mouse.wheel(0, -1200)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(2)
+      await page.setViewportSize(vp.rotateTo)
+      await page.waitForTimeout(80)
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      await page.waitForTimeout(100)
+      const afterRotateY = await page.evaluate(() => window.scrollY)
+      expect(afterRotateY, `R3-01 ${vp.name}: outer scroll-up yield survives rotation through viewport lock`).toBeLessThanOrEqual(2)
+    }
+  }
+  mainFixture.setAnnouncements([])
+  mainFixture.setWaitForAnnouncementsGate(null)
+
+  // R3-01 & R4-02 pinch-zoom:
+  // 1) Scroll outer UP first, then scale 1 -> 1.5 -> 1 -> outer yield survives (R3-01).
+  // 2) Scale 1 -> 1.5 first, scroll outer UP DURING zoom, then exit 1.5 -> 1 -> outer yield survives (R4-02).
+  {
+    const cdpMain = await page.context().newCDPSession(page)
+    try {
+      await page.setViewportSize({ width: 568, height: 320 })
+      await page.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+      await expect(page.getByTestId('presales-message').nth(7)).toBeAttached()
+      await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
+      await page.waitForTimeout(80)
+      expect(await page.evaluate(() => window.scrollY)).toBeGreaterThan(0)
+      await page.mouse.move(280, 60)
+      await page.mouse.wheel(0, -1200)
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(2)
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 })
+      await page.waitForTimeout(80)
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
+      await page.waitForTimeout(100)
+      expect(await page.evaluate(() => window.scrollY), 'R3-01 568x320: outer scroll-up yield survives 1 -> 1.5 -> 1 pinch-zoom').toBeLessThanOrEqual(2)
+
+      // R4-02 reverse order: fresh load at 568x320 -> zoom to 1.5 -> wheel outer UP during zoom -> exit zoom!
+      await page.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+      await expect(page.getByTestId('presales-message').nth(7)).toBeAttached()
+      await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
+      await page.waitForTimeout(80)
+      const initialYBeforeZoom = await page.evaluate(() => window.scrollY)
+      expect(initialYBeforeZoom, 'R4-02: initial 568x320 aligned down').toBeGreaterThan(0)
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1.5 })
+      await page.waitForTimeout(80)
+      await page.mouse.move(280, 60)
+      await page.mouse.wheel(0, -1200)
+      await expect.poll(() => page.evaluate(() => window.scrollY), { message: 'R4-02: wheeled outer up during 1.5x zoom' }).toBeLessThanOrEqual(2)
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 })
+      await page.waitForTimeout(120)
+      expect(await page.evaluate(() => window.scrollY), 'R4-02 568x320: outer scroll-up DURING pinch-zoom stays at 0 after zoom exit').toBeLessThanOrEqual(2)
+    } finally {
+      await cdpMain.send('Emulation.setPageScaleFactor', { pageScaleFactor: 1 }).catch(() => {})
+      await cdpMain.detach().catch(() => {})
+    }
+  }
+
+  // P2-R2-01 + R2-01 (Buyer Pre-Sales outer yield + R4 outer-viewport /read gate):
+  // On 667x350 landscape (short-screen degraded) with compact messages:
+  // 1) Initial open aligns outer viewport so message #2 is genuinely visible and marked read (R2-03).
+  // 2) Buyer scrolls outer window UP to scrollY=0 (inner still has ZERO overflow <= 48 while sentinel
+  //    sits below 350px). When compact message #3 arrives via background sync, outer MUST stay at 0
+  //    (R2-01 outer yield) AND ONLY outer viewport intersection blocks /read for #3 (P2-R2-01)!
   await mainFixture.clearReads()
   mainFixture.setHours('每日 09:00-23:00（北京时间）')
-  mainFixture.setMessages(messages.slice(0, 2).map((m, idx) => ({
-    ...m,
-    body: idx === 0 ? '请问支持 macOS 吗？' : '支持 macOS 与 Windows，下单后自动发货。',
-  })))
-  await page.setViewportSize({ width: 667, height: 375 })
+  const compactMsgs = [
+    { ...messages[0], id: 1, body: '请问支持 macOS 吗？' },
+    { ...messages[1], id: 2, body: '支持 macOS 与 Windows，下单后自动发货。' },
+  ]
+  mainFixture.setMessages(compactMsgs)
+  await page.setViewportSize({ width: 667, height: 350 })
   await page.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
   await page.evaluate(() => {
     document.documentElement.style.setProperty('--safe-bottom', '0px')
   })
   await expect(page.getByTestId('presales-message').nth(1)).toBeAttached()
   await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
+  await expect.poll(() => mainFixture.readSubmissions, { message: 'P2-R2-01: initial open aligns message #2 on-screen and marks read' }).toContain(2)
+
+  // Scroll outer window UP to top (scrollY = 0) so bottom sentinel sits below 350px while inner stays at bottom!
+  await page.evaluate(() => {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
+    window.dispatchEvent(new Event('scroll'))
+  })
+  mainFixture.readSubmissions.length = 0
+  mainFixture.setMessages([
+    ...compactMsgs,
+    { ...messages[2], id: 3, body: '支持自动续费。' },
+  ])
+  await page.evaluate(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await expect(page.getByTestId('presales-message').nth(2)).toBeAttached()
   const outerGateMetrics = await page.evaluate(() => {
     const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement | null
     const sentinel = document.querySelector('[data-testid="presales-bottom-sentinel"]') as HTMLElement | null
     return {
+      windowScrollY: window.scrollY,
       innerOverflow: list ? list.scrollHeight - list.scrollTop - list.clientHeight : 999,
       listTop: list?.getBoundingClientRect().top ?? -1,
       sentinelTop: sentinel?.getBoundingClientRect().top ?? -1,
     }
   })
+  expect(outerGateMetrics.windowScrollY, 'R2-01 PreSales: outer scroll-up yields when message #3 arrives').toBeLessThanOrEqual(2)
   expect(outerGateMetrics.innerOverflow, 'P2-R2-01: inner container is already at bottom (<= 48px)').toBeLessThanOrEqual(48)
-  expect(outerGateMetrics.listTop, 'P2-R2-01: compact immersive layout keeps message list on-screen').toBeLessThan(375)
-  expect(outerGateMetrics.sentinelTop, 'P2-R2-01: bottom sentinel starts below 375px outer viewport').toBeGreaterThan(375)
+  expect(outerGateMetrics.listTop, 'P2-R2-01: compact immersive layout keeps message list on-screen').toBeLessThan(350)
+  expect(outerGateMetrics.sentinelTop, 'P2-R2-01: bottom sentinel sits below 350px outer viewport').toBeGreaterThan(350)
   await page.waitForTimeout(350)
-  expect(mainFixture.readSubmissions, 'P2-R2-01: MUST NOT submit /read while sentinel is offscreen even when inner scroll is at bottom').toEqual([])
+  expect(mainFixture.readSubmissions, 'P2-R2-01: MUST NOT submit /read for #3 while sentinel is offscreen even when inner scroll is at bottom').toEqual([])
   await page.getByTestId('presales-bottom-sentinel').scrollIntoViewIfNeeded()
-  await expect.poll(() => mainFixture.readSubmissions, { message: 'P2-R2-01: submits /read once outer viewport scrolls sentinel into view' }).toContain(2)
+  await expect.poll(() => mainFixture.readSubmissions, { message: 'P2-R2-01: submits /read for #3 once outer viewport scrolls sentinel into view' }).toContain(3)
 
-  // Also verify compact mobile long-hours threads keep the list on-screen and hold /read while sentinel is below fold.
+  // Verify compact mobile long-hours threads land at bottom on open (marking visible messages read),
+  // then when buyer scrolls UP into older history so sentinel sits below viewport, newly arrived messages
+  // MUST NOT advance /read until the buyer scrolls back to bottom!
   const offscreenSentinelCases = [
-    { name: '320x568 thread + long hours (offscreen sentinel)', width: 320, height: 568, withSwitch: false, hours: longHours, msgCount: 5 },
-    { name: '320x568 thread + long hours + switch card (offscreen sentinel)', width: 320, height: 568, withSwitch: true, hours: longHours, msgCount: 5 },
+    { name: '320x568 thread + long hours (scrolled-up offscreen sentinel)', width: 320, height: 568, withSwitch: false, hours: longHours, msgCount: 5 },
+    { name: '320x568 thread + long hours + switch card (scrolled-up offscreen sentinel)', width: 320, height: 568, withSwitch: true, hours: longHours, msgCount: 5 },
   ] as const
 
   for (const scenario of offscreenSentinelCases) {
@@ -715,18 +881,33 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     if (scenario.withSwitch) {
       await expect(page.getByTestId('presales-switch-product-card'), scenario.name).toBeVisible()
     }
+    await expect.poll(() => mainFixture.readSubmissions, { message: `${scenario.name}: initial bottom landing marks visible messages read` }).toContain(scenario.msgCount)
+
+    // Scroll UP to older history so bottom sentinel moves below the viewport, then simulate a new incoming message.
+    await page.getByTestId('presales-message-list').evaluate((el) => {
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
     const { listTop, sentinelTop } = await page.evaluate(() => ({
       listTop: document.querySelector('[data-testid="presales-message-list"]')?.getBoundingClientRect().top ?? -1,
       sentinelTop: document.querySelector('[data-testid="presales-bottom-sentinel"]')?.getBoundingClientRect().top ?? -1,
     }))
     expect(listTop, `${scenario.name}: compact immersive layout keeps message list on-screen`).toBeLessThan(scenario.height)
-    expect(sentinelTop, `${scenario.name}: bottom sentinel starts below viewport`).toBeGreaterThan(scenario.height)
-    await page.waitForTimeout(350)
-    expect(mainFixture.readSubmissions, `${scenario.name}: MUST NOT submit /read while offscreen`).toEqual([])
+    expect(sentinelTop, `${scenario.name}: scrolled-up bottom sentinel sits below viewport`).toBeGreaterThan(scenario.height)
 
-    // Once user scrolls the bottom sentinel / latest message into viewport, /read advances to latest message.
+    // Add a new message and trigger foreground visibility sync while buyer stays scrolled up -> MUST NOT advance /read!
+    const nextMsgId = scenario.msgCount + 1
+    mainFixture.setMessages(messages.slice(0, nextMsgId))
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByTestId('presales-message').nth(nextMsgId - 1)).toBeAttached()
+    await page.waitForTimeout(300)
+    expect(mainFixture.readSubmissions, `${scenario.name}: MUST NOT advance /read to new message while offscreen`).not.toContain(nextMsgId)
+
+    // Once user scrolls the bottom sentinel / latest message back into viewport, /read advances to latest message.
     await page.getByTestId('presales-bottom-sentinel').scrollIntoViewIfNeeded()
-    await expect.poll(() => mainFixture.readSubmissions, { message: `${scenario.name}: submits /read once scrolled into view` }).toContain(scenario.msgCount)
+    await expect.poll(() => mainFixture.readSubmissions, { message: `${scenario.name}: submits /read once scrolled back into view` }).toContain(nextMsgId)
   }
 
   // P2-R3-01: zoomed mobile visualViewport with non-zero offsetTop must advance /read once panned onto the bottom sentinel.
@@ -957,25 +1138,58 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       expect(ultraGeom.sendBottom, `P1-06 (${ultraHeight}px): send button bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
     }
 
-    // R2-03 + R3-02 + R5-04: flush previous page before clearing reads, then test 170px 40px-from-bottom block & scroll-to-bottom /read.
+    // R2-03 + R3-02 + R5-04 + R1-05: in 170px ultra-compact mode, landing at bottom marks visible #7 read;
+    // then scroll up to mount #8 without marking it read, position panel strictly 40px from bottom so
+    // inner 48px tolerance AND 2D visualViewport intersection BOTH pass while ONLY sticky composer occlusion
+    // blocks /read for #8, verify those preconditions explicitly, then scroll to bottom and verify #8 submits!
     await kbFixture.clearReads()
+    kbFixture.setMessages(messages.slice(0, 7))
     await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
-    await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
+    await expect(kbPage.getByTestId('presales-message').nth(6)).toBeAttached()
     await kbPage.evaluate(() => {
       ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(170, 0)
     })
     await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+    await expect.poll(() => kbFixture.readSubmissions, { message: 'R2-03: ultra-compact bottom landing marks #7 read' }).toContain(7)
+
+    // Scroll to history top so newly mounted #8 does NOT auto-pin or advance /read yet.
     await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
-      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 40)
+      el.scrollTop = 0
       el.dispatchEvent(new Event('scroll'))
     })
+    kbFixture.setMessages(messages.slice(0, 8))
+    await kbPage.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
+
+    // Now position panel strictly 40px above bottom AFTER #8 is rendered so sentinel sits inside [0, 170]
+    // and behind the sticky composer (R1-05: genuinely exercises sticky occlusion branch!).
+    const r302Preconditions = await kbPage.evaluate(() => {
+      const panel = document.querySelector('[data-testid="presales-chat-panel"]') as HTMLElement
+      panel.scrollTop = Math.max(0, panel.scrollHeight - panel.clientHeight - 40)
+      panel.dispatchEvent(new Event('scroll'))
+      const sentinel = document.querySelector('[data-testid="presales-bottom-sentinel"]')!.getBoundingClientRect()
+      const composer = document.querySelector('[data-testid="presales-composer-shell"]')!.getBoundingClientRect()
+      return {
+        distFromBottom: Math.max(0, panel.scrollHeight - panel.scrollTop - panel.clientHeight),
+        sentinelTop: sentinel.top,
+        sentinelBottom: sentinel.bottom,
+        composerTop: composer.top,
+      }
+    })
+    expect(r302Preconditions.distFromBottom, 'R1-05 precondition: within 48px inner bottom tolerance').toBeLessThanOrEqual(48)
+    expect(r302Preconditions.sentinelTop, 'R1-05 precondition: sentinel inside [0, 170] visualViewport').toBeGreaterThanOrEqual(0)
+    expect(r302Preconditions.sentinelBottom, 'R1-05 precondition: sentinel bottom <= 170 visualViewport').toBeLessThanOrEqual(170)
+    expect(r302Preconditions.sentinelTop, 'R1-05 precondition: sentinel genuinely occluded behind sticky composer').toBeGreaterThanOrEqual(r302Preconditions.composerTop)
+
     await kbPage.waitForTimeout(150)
-    expect(kbFixture.readSubmissions, 'R3-02 (170px): sentinel behind sticky composer MUST NOT advance /read').toEqual([])
+    expect(kbFixture.readSubmissions, 'R3-02 (170px): sentinel behind sticky composer MUST NOT advance /read to #8').not.toContain(8)
     await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
       el.scrollTop = el.scrollHeight
       el.dispatchEvent(new Event('scroll'))
     })
-    await expect.poll(() => kbFixture.readSubmissions, { message: 'R2-03: ultra-compact panel scroll-to-bottom advances /read' }).toContain(8)
+    await expect.poll(() => kbFixture.readSubmissions, { message: 'R2-03: ultra-compact panel scroll-to-bottom advances /read to #8' }).toContain(8)
 
     await kbPage.getByTestId('presales-composer-input').fill('第一行\n第二行\n第三行-170')
     const beforeUltraSend = kbFixture.sentPayloads.length
@@ -1422,5 +1636,1311 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     expect(steppedGeom.sentinelBottom, 'R7-03: bottom sentinel unclipped inside message list').toBeLessThanOrEqual(steppedGeom.listBottom + 1)
   } finally {
     await kbCtx.close()
+  }
+})
+
+test('mobile chat composer single-line placeholder & zero-flash initial bottom scroll across pre-sales and after-sales', async ({ browser }) => {
+  test.setTimeout(90_000)
+
+  const buyerProfile = {
+    id: 9012,
+    email: 'buyer-ux@test.local',
+    nickname: '体验买家',
+    role: 'admin',
+    avatarUrl: null,
+    emailVerified: true,
+    mfaEnabled: false,
+    points: 500,
+    totalEarned: 500,
+    memberTier: 'bronze',
+    createdAt: '2026-12-01T00:00:00.000Z',
+  }
+  const convNo = 'MNPS20261223-UXSCROLL001'
+  const ticketNo = 'MNTK20261223-UXSCROLL001'
+  const shortTicketNo = 'MNTK20261223-SHORT001'
+  const preSalesMessages = Array.from({ length: 12 }, (_, idx) => {
+    if (idx === 5) {
+      return {
+        id: idx + 1,
+        kind: 'product_card',
+        author: 'buyer',
+        senderType: 'human',
+        authorDisplayName: null,
+        body: '切换咨询商品',
+        eventCode: null,
+        contextProductIdSnapshot: 101,
+        contextProduct: { id: 101, name: '高阶企业专线节点包 (月付)', imageUrl: null, price: 320 },
+        aiDisclosureVersion: null,
+        knowledgeVersionId: null,
+        createdAt: `2026-12-23T08:${String(idx).padStart(2, '0')}:00.000Z`,
+      }
+    }
+    return {
+      id: idx + 1,
+      kind: 'message',
+      author: idx % 2 === 0 ? 'buyer' : 'merchant',
+      senderType: idx % 2 === 0 ? 'human' : 'ai',
+      authorDisplayName: idx % 2 === 0 ? null : '示例店铺 · AI 客服',
+      body: `第 ${idx + 1} 条测试对话内容，确保移动端列表产生充足垂直溢出以验证零闪跳初始滚底与高度变化稳定性。`,
+      eventCode: null,
+      contextProductIdSnapshot: 101,
+      contextProduct: null,
+      aiDisclosureVersion: idx % 2 === 0 ? '1.2' : null,
+      knowledgeVersionId: idx % 2 === 0 ? null : 12,
+      createdAt: `2026-12-23T08:${String(idx).padStart(2, '0')}:00.000Z`,
+    }
+  })
+  const ticketMessages = Array.from({ length: 12 }, (_, idx) => ({
+    id: idx + 1,
+    kind: 'message',
+    author: idx % 2 === 0 ? 'requester' : 'merchant',
+    senderType: 'human',
+    authorDisplayName: idx % 2 === 0 ? null : '示例店铺 · 客服',
+    body: `售后工单第 ${idx + 1} 条消息，用于验证工单聊天区域初始直接定位到最新消息底部。`,
+    eventCode: null,
+    createdAt: `2026-12-23T09:${String(idx).padStart(2, '0')}:00.000Z`,
+    attachments: [],
+  }))
+
+  const ctx = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  })
+  try {
+    const page = await ctx.newPage()
+    await page.addInitScript(({ user, accessToken }) => {
+      try {
+        if (!sessionStorage.getItem('__skip_auto_auth')) {
+          localStorage.setItem('monexus-auth', JSON.stringify({ state: { user, accessToken, isLoggedIn: true }, version: 0 }))
+        }
+      } catch {
+        // ignore opaque origins
+      }
+      const listeners = new Map<string, Set<() => void>>()
+      let overrideVvHeight: number | null = null
+      let overrideVvTop = 0
+      const fakeVv = {
+        get width() {
+          return window.innerWidth || 390
+        },
+        get height() {
+          return overrideVvHeight ?? (window.innerHeight || 844)
+        },
+        get offsetTop() {
+          return overrideVvTop
+        },
+        offsetLeft: 0,
+        get pageTop() {
+          return overrideVvTop
+        },
+        pageLeft: 0,
+        scale: 1,
+        addEventListener(type: string, fn: () => void) {
+          if (!listeners.has(type)) listeners.set(type, new Set())
+          listeners.get(type)!.add(fn)
+        },
+        removeEventListener(type: string, fn: () => void) {
+          listeners.get(type)?.delete(fn)
+        },
+      }
+      Object.defineProperty(window, 'visualViewport', { configurable: true, get: () => fakeVv })
+      ;(window as unknown as { __setFakeVv?: (h: number | null, top: number) => void }).__setFakeVv = (h: number | null, top: number) => {
+        overrideVvHeight = h
+        overrideVvTop = top
+        listeners.get('resize')?.forEach((fn) => fn())
+        listeners.get('scroll')?.forEach((fn) => fn())
+      }
+
+      // Record the very first DOM commit (microtask right after React commit + useLayoutEffect, BEFORE first paint)
+      // AND first painted frame's scroll geometry for pre-sales & after-sales message lists
+      // so any top-then-jump-to-bottom flash (e.g. if useEffect were used instead of useLayoutEffect) is caught deterministically.
+      const samples: Record<string, { scrollTop: number; scrollHeight: number; clientHeight: number } | null> = {
+        preSales: null,
+        support: null,
+      }
+      ;(window as unknown as { __firstFrameScrollSamples?: typeof samples }).__firstFrameScrollSamples = samples
+      const captureIfReady = () => {
+        if (!samples.preSales) {
+          const el = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement | null
+          if (el && el.querySelectorAll('[data-testid="presales-message"]').length >= 11 && el.scrollHeight > el.clientHeight) {
+            samples.preSales = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+          }
+        }
+        if (!samples.support) {
+          const el = document.querySelector('[data-testid="support-message-list"]') as HTMLElement | null
+          if (el && el.querySelectorAll('[data-testid="support-message"]').length >= 12 && el.scrollHeight > el.clientHeight) {
+            samples.support = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }
+          }
+        }
+        try {
+          if (sessionStorage.getItem('__r304_grow_support_once') === '1') {
+            const msgs = document.querySelectorAll('[data-testid="support-message"]')
+            if (msgs.length >= 12) {
+              sessionStorage.removeItem('__r304_grow_support_once')
+              const extra = document.createElement('div')
+              extra.setAttribute('data-r304-injected', '1')
+              extra.textContent = 'R3-04 首次观察前即时追加文本，确保首次 ResizeObserver 回调绝不漏掉真实增高。'.repeat(3)
+              msgs[msgs.length - 1].appendChild(extra)
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      const installObserver = () => {
+        if (!document.documentElement) return
+        const mo = new MutationObserver(() => captureIfReady())
+        mo.observe(document.documentElement, { childList: true, subtree: true })
+        captureIfReady()
+      }
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', installObserver, { once: true })
+      } else {
+        installObserver()
+      }
+      const probe = () => {
+        captureIfReady()
+        requestAnimationFrame(probe)
+      }
+      requestAnimationFrame(probe)
+    }, { user: buyerProfile, accessToken: createMockAccessToken(buyerProfile) })
+
+    let activePreSalesMessages = preSalesMessages
+    let activeMerchantPreSalesMessages = preSalesMessages
+    let activeShortTicketMessages = ticketMessages.slice(0, 1)
+    const preSalesReadSubmissions: number[] = []
+    await page.route((url) => url.pathname.startsWith('/api/'), async (route) => {
+      const req = route.request()
+      const path = new URL(req.url()).pathname
+      if (path === '/api/auth/me') return route.fulfill({ json: buyerProfile })
+      if (path === '/api/admin/capabilities') {
+        return route.fulfill({
+          json: {
+            contractVersion: 'governance-v1',
+            permissions: ['support.read', 'support.handle'],
+            features: {},
+            limits: { pageSize: 20, exportRows: 1000, exportBytes: 1048576, exportRetentionSeconds: 3600 },
+          },
+        })
+      }
+      if (path === '/api/admin/support-tickets/summary') {
+        return route.fulfill({ json: { unassigned: 1, overdue: 0 } })
+      }
+      if (path === '/api/admin/support-tickets/assignees') {
+        return route.fulfill({ json: { items: [{ id: 9012, email: 'buyer-ux@test.local', nickname: '体验管理员' }] } })
+      }
+      if (path === '/api/admin/support-tickets' && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            items: [{
+              id: 701,
+              ticketNo,
+              channel: 'platform',
+              requester: { id: 9012, email: 'buyer-ux@test.local', nickname: '体验买家' },
+              requesterRole: 'user',
+              category: 'delivery',
+              subject: '管理端工单外层让权验证',
+              status: 'open',
+              priority: 'normal',
+              assignee: null,
+              order: { id: 501, orderNo: 'MN20261223-501' },
+              merchant: null,
+              escalatedAt: null,
+              firstResponseDueAt: '2026-12-24T09:00:00.000Z',
+              firstRespondedAt: '2026-12-23T09:01:00.000Z',
+              platformRespondedAt: '2026-12-23T09:01:00.000Z',
+              overdue: false,
+              version: 1,
+              unreadCount: 0,
+              createdAt: '2026-12-23T09:00:00.000Z',
+              lastActivityAt: '2026-12-23T09:11:00.000Z',
+              resolvedAt: null,
+              autoCloseAt: null,
+              closedAt: null,
+              closeReason: null,
+              appealOutcome: null,
+            }],
+            total: 1,
+            page: 1,
+            pageSize: 20,
+          },
+        })
+      }
+      if (path === `/api/admin/support-tickets/${ticketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            id: 701,
+            ticketNo,
+            channel: 'platform',
+            requester: { id: 9012, email: 'buyer-ux@test.local', nickname: '体验买家' },
+            requesterRole: 'user',
+            category: 'delivery',
+            subject: '管理端工单外层让权验证',
+            status: 'open',
+            priority: 'normal',
+            assignee: null,
+            order: { id: 501, orderNo: 'MN20261223-501', status: 'delivered', productNameSnapshot: '高阶企业专线节点包 (月付)' },
+            merchant: null,
+            createdAt: '2026-12-23T09:00:00.000Z',
+            lastActivityAt: '2026-12-23T09:11:00.000Z',
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            closeReason: null,
+            appealOutcome: null,
+            escalatedAt: null,
+            firstResponseDueAt: '2026-12-24T09:00:00.000Z',
+            firstRespondedAt: '2026-12-23T09:01:00.000Z',
+            platformRespondedAt: '2026-12-23T09:01:00.000Z',
+            overdue: false,
+            version: 1,
+            ban: null,
+            messages: ticketMessages.map((m) => ({
+              id: m.id,
+              kind: m.kind,
+              visibility: 'public',
+              authorRole: m.author === 'requester' ? 'user' : 'admin',
+              senderType: 'human',
+              author: { id: 9012, email: 'buyer-ux@test.local', nickname: m.author === 'requester' ? '体验买家' : '平台客服' },
+              body: m.body,
+              eventCode: null,
+              createdAt: m.createdAt,
+              attachments: [],
+            })),
+          },
+        })
+      }
+      if (path === `/api/admin/support-tickets/${ticketNo}/read` && req.method() === 'POST') {
+        return route.fulfill({ json: { ticketNo, lastReadMessageId: 12, lastReadAt: new Date().toISOString() } })
+      }
+      if (path === '/api/ban-appeal' && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ban: {
+              id: 'ban-r201',
+              reasonCode: 'abuse',
+              startsAt: '2026-12-22T08:00:00.000Z',
+              expiresAt: null,
+            },
+            appeal: {
+              ticketNo: 'MNAP20261223-001',
+              channel: 'platform',
+              requesterRole: 'user',
+              category: 'appeal',
+              subject: '账号封禁申诉',
+              status: 'open',
+              order: null,
+              createdAt: '2026-12-23T09:00:00.000Z',
+              lastActivityAt: '2026-12-23T09:11:00.000Z',
+              resolvedAt: null,
+              autoCloseAt: null,
+              closedAt: null,
+              closeReason: null,
+              appealOutcome: null,
+              escalatedAt: null,
+              firstResponseDueAt: null,
+              firstRespondedAt: null,
+              messages: ticketMessages,
+            },
+          },
+        })
+      }
+      if (path === '/api/config/registry') {
+        return route.fulfill({
+          json: {
+            productTypes: [],
+            deliveryModes: [],
+            orderStatuses: [],
+            settlementStatuses: [],
+            pagination: { defaultPageSize: 20, maxPageSize: 100 },
+            inventory: { lowStockThreshold: 5 },
+            memberTiers: [],
+            memberTierThresholds: { silver: 1000, gold: 5000, platinum: 10000 },
+            memberTierBonusBps: { bronze: 0, silver: 0, gold: 0, platinum: 0 },
+          },
+        })
+      }
+      if (path === '/api/announcements') return route.fulfill({ json: [] })
+      if (path === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
+      if (path === '/api/notifications') return route.fulfill({ json: { notifications: [], nextCursor: null, hasMore: false } })
+      if (path === '/api/notifications/stream') return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'off' } } })
+      if (path === '/api/orders/attention-count') return route.fulfill({ json: { count: 0 } })
+      if (path === '/api/support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, platformTicketUnread: 0, totalUnread: 0 } })
+      }
+      if (path === '/api/merchant-support/unread-summary') {
+        return route.fulfill({ json: { preSalesUnread: 0, afterSalesUnread: 0, totalUnread: 0 } })
+      }
+      if (path === '/api/merchant-support/self') {
+        return route.fulfill({ json: { merchantId: 10, merchantName: '示例店铺', memberRole: 'owner', canWrite: true } })
+      }
+      if (path === '/api/merchant-support/customer-service/summary') {
+        return route.fulfill({ json: null })
+      }
+      if (path === '/api/merchant-support/tickets' && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            items: [{
+              ticketNo,
+              category: 'delivery',
+              subject: '商家售后外层让权验证',
+              status: 'open',
+              buyer: { email: 'bu***@test.local', nickname: '体验买家' },
+              assignee: null,
+              order: {
+                id: 501,
+                orderNo: 'MN20261223-501',
+                productNameSnapshot: '高阶企业专线节点包 (月付)',
+                offerNameSnapshot: '月付标准版',
+                status: 'delivered',
+                deliveryModeSnapshot: 'instant',
+                createdAt: '2026-12-23T08:00:00.000Z',
+                price: 320,
+              },
+              escalatedAt: null,
+              firstResponseDueAt: '2026-12-24T09:00:00.000Z',
+              firstRespondedAt: '2026-12-23T09:01:00.000Z',
+              overdue: false,
+              claimedBy: null,
+              claimedAt: null,
+              claimExpiresAt: null,
+              receptionStatus: 'waiting_human',
+              unreadCount: 0,
+              createdAt: '2026-12-23T09:00:00.000Z',
+              lastActivityAt: '2026-12-23T09:11:00.000Z',
+              resolvedAt: null,
+              autoCloseAt: null,
+              closedAt: null,
+            }],
+            total: 1,
+            page: 1,
+            pageSize: 20,
+          },
+        })
+      }
+      if (path === `/api/merchant-support/tickets/${ticketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ticketNo,
+            category: 'delivery',
+            subject: '商家售后外层让权验证',
+            status: 'open',
+            buyer: { email: 'bu***@test.local', nickname: '体验买家' },
+            assignee: null,
+            order: {
+              id: 501,
+              orderNo: 'MN20261223-501',
+              productNameSnapshot: '高阶企业专线节点包 (月付)',
+              offerNameSnapshot: '月付标准版',
+              status: 'delivered',
+              deliveryModeSnapshot: 'instant',
+              createdAt: '2026-12-23T08:00:00.000Z',
+              price: 320,
+            },
+            escalatedAt: null,
+            firstResponseDueAt: '2026-12-24T09:00:00.000Z',
+            firstRespondedAt: '2026-12-23T09:01:00.000Z',
+            overdue: false,
+            claimedBy: null,
+            claimedAt: null,
+            claimExpiresAt: null,
+            receptionStatus: 'waiting_human',
+            createdAt: '2026-12-23T09:00:00.000Z',
+            lastActivityAt: '2026-12-23T09:11:00.000Z',
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            messages: ticketMessages.map((m) => ({
+              id: m.id,
+              kind: m.kind,
+              visibility: 'public',
+              author: m.author === 'requester' ? 'buyer' : 'merchant',
+              senderType: 'human',
+              authorName: m.author === 'requester' ? '体验买家' : '示例店铺 · 客服',
+              body: m.body,
+              eventCode: null,
+              createdAt: m.createdAt,
+              attachments: [],
+            })),
+          },
+        })
+      }
+      if (path === `/api/merchant-support/tickets/${ticketNo}/read` && req.method() === 'POST') {
+        return route.fulfill({ json: { ticketNo, lastReadMessageId: 12, lastReadAt: new Date().toISOString() } })
+      }
+      if (path === '/api/merchant-support/members' && req.method() === 'GET') {
+        return route.fulfill({ json: { items: [] } })
+      }
+      if (path === '/api/merchant-support/pre-sales' && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            items: [
+              {
+                conversationNo: convNo,
+                merchantId: 10,
+                merchantName: '示例店铺',
+                buyer: { email: 'bu***@test.local', nickname: '体验买家' },
+                sourceType: 'product',
+                initialProduct: { id: 101, name: '高阶企业专线节点包 (月付)', imageUrl: null, price: 320 },
+                sourceProduct: { id: 101, name: '高阶企业专线节点包 (月付)', imageUrl: null, price: 320 },
+                status: 'open',
+                storedStatus: 'open',
+                closeReason: null,
+                closedAt: null,
+                graceCloseAt: null,
+                receptionStatus: 'waiting_human',
+                claimedBy: null,
+                claimedAt: null,
+                claimExpiresAt: null,
+                serviceHoursText: '每日 09:00-23:00',
+                unreadCount: 0,
+                lastActivityAt: '2026-12-23T08:11:00.000Z',
+                createdAt: '2026-12-23T08:00:00.000Z',
+              },
+            ],
+            total: 1,
+            page: 1,
+            pageSize: 20,
+          },
+        })
+      }
+      if (path === `/api/merchant-support/pre-sales/${convNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            merchantId: 10,
+            merchantName: '示例店铺',
+            buyer: { email: 'bu***@test.local', nickname: '体验买家' },
+            sourceType: 'product',
+            initialProduct: { id: 101, name: '高阶企业专线节点包 (月付)', imageUrl: null, price: 320 },
+            sourceProduct: { id: 101, name: '高阶企业专线节点包 (月付)', imageUrl: null, price: 320 },
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'waiting_human',
+            claimedBy: null,
+            claimedAt: null,
+            claimExpiresAt: null,
+            serviceHoursText: '每日 09:00-23:00',
+            unreadCount: 0,
+            lastActivityAt: '2026-12-23T08:11:00.000Z',
+            createdAt: '2026-12-23T08:00:00.000Z',
+            buyerMessageEpoch: 1,
+            messages: activeMerchantPreSalesMessages.map((m) => ({
+              ...m,
+              authorName: m.author === 'merchant' ? 'AI 客服' : null,
+              citedKnowledgeItemIds: null,
+            })),
+          },
+        })
+      }
+      if (path === `/api/merchant-support/pre-sales/${convNo}/read` && req.method() === 'POST') {
+        return route.fulfill({ json: { conversationNo: convNo, lastReadMessageId: 12, lastReadAt: new Date().toISOString() } })
+      }
+      if (path === `/api/pre-sales/${convNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            conversationNo: convNo,
+            merchantId: 10,
+            merchantName: '示例店铺',
+            merchantStatus: 'active',
+            sourceType: 'product',
+            initialProduct: { id: 101, name: '高阶企业专线节点包 (月付)', imageUrl: null, price: 320 },
+            sourceProduct: { id: 101, name: '高阶企业专线节点包 (月付)', imageUrl: null, price: 320 },
+            status: 'open',
+            storedStatus: 'open',
+            closeReason: null,
+            closedAt: null,
+            graceCloseAt: null,
+            receptionStatus: 'ai_replied',
+            serviceHoursText: '每日 09:00-23:00',
+            unreadCount: 0,
+            lastActivityAt: '2026-12-23T08:11:00.000Z',
+            createdAt: '2026-12-23T08:00:00.000Z',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            buyerMessageEpoch: 1,
+            messages: activePreSalesMessages,
+          },
+        })
+      }
+      if (path === `/api/pre-sales/${convNo}/read` && req.method() === 'POST') {
+        const body = req.postDataJSON() as { lastReadMessageId?: number } | null
+        if (typeof body?.lastReadMessageId === 'number') {
+          preSalesReadSubmissions.push(body.lastReadMessageId)
+        }
+        return route.fulfill({ json: { conversationNo: convNo, lastReadMessageId: body?.lastReadMessageId ?? 12, lastReadAt: new Date().toISOString() } })
+      }
+      if (path === `/api/support/tickets/${shortTicketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ticketNo: shortTicketNo,
+            channel: 'merchant',
+            requesterRole: 'user',
+            category: 'delivery',
+            subject: '短工单自然增高外层跟底验证',
+            status: 'open',
+            order: { id: 502, orderNo: 'MN20261223-502' },
+            createdAt: '2026-12-23T09:00:00.000Z',
+            lastActivityAt: '2026-12-23T09:11:00.000Z',
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            closeReason: null,
+            appealOutcome: null,
+            escalatedAt: null,
+            firstResponseDueAt: '2026-12-24T09:00:00.000Z',
+            firstRespondedAt: '2026-12-23T09:01:00.000Z',
+            receptionStatus: 'human_active',
+            merchantName: '示例店铺',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            serviceHoursText: '每日 09:00-23:00',
+            messages: activeShortTicketMessages,
+          },
+        })
+      }
+      if (path === `/api/support/tickets/${shortTicketNo}/read` && req.method() === 'POST') {
+        return route.fulfill({ json: { ticketNo: shortTicketNo, lastReadMessageId: activeShortTicketMessages.length, lastReadAt: new Date().toISOString() } })
+      }
+      if (path === `/api/support/tickets/${ticketNo}` && req.method() === 'GET') {
+        return route.fulfill({
+          json: {
+            ticketNo,
+            channel: 'merchant',
+            requesterRole: 'user',
+            category: 'delivery',
+            subject: '订单履约售后沟通测试',
+            status: 'open',
+            order: { id: 501, orderNo: 'MN20261223-501' },
+            createdAt: '2026-12-23T09:00:00.000Z',
+            lastActivityAt: '2026-12-23T09:11:00.000Z',
+            resolvedAt: null,
+            autoCloseAt: null,
+            closedAt: null,
+            closeReason: null,
+            appealOutcome: null,
+            escalatedAt: null,
+            firstResponseDueAt: '2026-12-24T09:00:00.000Z',
+            firstRespondedAt: '2026-12-23T09:01:00.000Z',
+            receptionStatus: 'human_active',
+            merchantName: '示例店铺',
+            aiEnabled: true,
+            aiDisclosureVersion: '1.2',
+            serviceHoursText: '每日 09:00-23:00',
+            messages: ticketMessages,
+          },
+        })
+      }
+      if (path === `/api/support/tickets/${ticketNo}/read` && req.method() === 'POST') {
+        return route.fulfill({ json: { ticketNo, lastReadMessageId: 12, lastReadAt: new Date().toISOString() } })
+      }
+      return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: path } } })
+    })
+
+    // 1. Pre-sales: zero-flash initial bottom landing on 390x844
+    await page.goto(`/pre-sales/${convNo}`)
+    await expect(page.getByTestId('presales-message').nth(10)).toBeVisible()
+
+    const preSalesFirstPaint = await page.evaluate(() => {
+      const sample = (window as unknown as {
+        __firstFrameScrollSamples?: { preSales: { scrollTop: number; scrollHeight: number; clientHeight: number } | null }
+      }).__firstFrameScrollSamples?.preSales
+      const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement | null
+      const listRect = list?.getBoundingClientRect()
+      const msgs = document.querySelectorAll('[data-testid="presales-message"]')
+      const firstMsgRect = msgs[0]?.getBoundingClientRect()
+      const lastMsgRect = msgs[msgs.length - 1]?.getBoundingClientRect()
+      const composerRect = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect()
+      return {
+        sample,
+        liveDist: list ? Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight) : 999,
+        firstMsgTop: firstMsgRect?.top ?? 999,
+        listTop: listRect?.top ?? 0,
+        lastMsgTop: lastMsgRect?.top ?? -1,
+        lastMsgBottom: lastMsgRect?.bottom ?? 9999,
+        composerTop: composerRect?.top ?? 0,
+      }
+    })
+    expect(preSalesFirstPaint.sample, 'Pre-sales: captured first painted frame with overflowing messages').not.toBeNull()
+    expect(
+      preSalesFirstPaint.sample!.scrollHeight - preSalesFirstPaint.sample!.scrollTop - preSalesFirstPaint.sample!.clientHeight,
+      'Pre-sales: VERY FIRST PAINT lands at exact bottom (zero top-then-bottom flash)',
+    ).toBeLessThanOrEqual(2)
+    expect(preSalesFirstPaint.liveDist, 'Pre-sales: stays at exact bottom').toBeLessThanOrEqual(2)
+    expect(preSalesFirstPaint.firstMsgTop, 'Pre-sales: oldest message starts scrolled above list top').toBeLessThan(preSalesFirstPaint.listTop)
+    expect(preSalesFirstPaint.lastMsgTop, 'Pre-sales: latest message visible inside list').toBeGreaterThanOrEqual(preSalesFirstPaint.listTop)
+    expect(preSalesFirstPaint.lastMsgBottom, 'Pre-sales: latest message sits cleanly above composer').toBeLessThanOrEqual(preSalesFirstPaint.composerTop + 1)
+
+    // 2. Late product-card / image height growth while anchored at bottom MUST NOT push latest message off-bottom
+    await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="presales-product-card-message"]') as HTMLElement | null
+      if (card) card.style.paddingBottom = '140px'
+    })
+    await page.waitForTimeout(80)
+    const afterCardGrowth = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement
+      return Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight)
+    })
+    expect(afterCardGrowth, 'Pre-sales: late product-card height growth keeps bottom pinned').toBeLessThanOrEqual(2)
+
+    // 3. Soft keyboard open & close right after entering MUST keep latest message visible
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(460, 60)
+    })
+    await expect(page.getByTestId('presales-chat-panel')).toHaveAttribute('data-keyboard-open', 'true')
+    await page.waitForTimeout(80)
+    const kbOpenGeom = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement
+      const msgs = document.querySelectorAll('[data-testid="presales-message"]')
+      const lastRect = msgs[msgs.length - 1].getBoundingClientRect()
+      const composerTop = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect().top ?? 0
+      return {
+        dist: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight),
+        lastBottom: lastRect.bottom,
+        composerTop,
+      }
+    })
+    expect(kbOpenGeom.dist, 'Pre-sales: keyboard open keeps exact bottom').toBeLessThanOrEqual(2)
+    expect(kbOpenGeom.lastBottom, 'Pre-sales: latest message visible above composer with keyboard open').toBeLessThanOrEqual(kbOpenGeom.composerTop + 1)
+
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(844, 0)
+    })
+    await expect(page.getByTestId('presales-chat-panel')).toHaveAttribute('data-keyboard-open', 'false')
+    await page.waitForTimeout(80)
+    const kbClosedDist = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement
+      return Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight)
+    })
+    expect(kbClosedDist, 'Pre-sales: keyboard close keeps exact bottom').toBeLessThanOrEqual(2)
+
+    // 4a. R1-01: small manual wheel scroll UP (36px — inside old 48px tolerance!) MUST immediately
+    // disengage auto-follow so newly arriving message #13 neither yanks back to bottom nor advances /read!
+    const listBox = await page.getByTestId('presales-message-list').boundingBox()
+    expect(listBox).not.toBeNull()
+    await page.mouse.move(listBox!.x + listBox!.width / 2, listBox!.y + listBox!.height / 2)
+    await page.mouse.wheel(0, -36)
+    await page.waitForTimeout(80)
+    const beforeNewMsgScroll = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement
+      return { scrollTop: list.scrollTop, dist: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight) }
+    })
+    expect(beforeNewMsgScroll.dist, 'R1-01: real mouse.wheel(-36) moved off bottom').toBeGreaterThanOrEqual(20)
+    activePreSalesMessages = [
+      ...preSalesMessages,
+      {
+        id: 13,
+        kind: 'message',
+        author: 'merchant',
+        senderType: 'ai',
+        authorDisplayName: '示例店铺 · AI 客服',
+        body: 'R1-01 新到达消息：小幅上滑时绝不可拉回底部或推进已读。',
+        eventCode: null,
+        contextProductIdSnapshot: 101,
+        contextProduct: null,
+        aiDisclosureVersion: null,
+        knowledgeVersionId: 12,
+        createdAt: '2026-12-23T08:15:00.000Z',
+      },
+    ]
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByText('R1-01 新到达消息：小幅上滑时绝不可拉回底部或推进已读。')).toBeAttached()
+    await page.waitForTimeout(150)
+    const afterNewMsgScroll = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement
+      return { scrollTop: list.scrollTop, dist: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight) }
+    })
+    expect(Math.abs(afterNewMsgScroll.scrollTop - beforeNewMsgScroll.scrollTop), 'R1-01: small 36px upward scroll stays put on incoming message').toBeLessThanOrEqual(2)
+    expect(afterNewMsgScroll.dist, 'R1-01: did NOT yank back to bottom').toBeGreaterThan(20)
+    expect(preSalesReadSubmissions, 'R1-01: did NOT advance /read to #13 while scrolled up').not.toContain(13)
+
+    // 4b. R1-02: same-frame upward scroll WITHOUT synchronous scroll dispatch right before keyboard
+    // switches to ultra-compact container (panelRef) MUST preserve top history position (scrollTop=0)!
+    await page.getByTestId('presales-message-list').evaluate((el) => {
+      el.scrollTop = el.scrollHeight
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await page.waitForTimeout(60)
+    await page.evaluate(() => {
+      requestAnimationFrame(() => {
+        const list = document.querySelector('[data-testid="presales-message-list"]') as HTMLElement
+        list.scrollTop = 0
+        ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(190, 0)
+      })
+    })
+    await expect(page.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+    await page.waitForTimeout(80)
+    const r102PanelTop = await page.evaluate(() => document.querySelector('[data-testid="presales-chat-panel"]')?.scrollTop ?? -1)
+    expect(r102PanelTop, 'R1-02: native async scroll timing preserves top history across container switch').toBeLessThanOrEqual(10)
+
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(844, 0)
+    })
+    await expect(page.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'false')
+    await page.waitForTimeout(80)
+
+    // 4c. Manual scroll UP to older history MUST NOT be yanked back down on height growth
+    await page.getByTestId('presales-message-list').evaluate((el) => {
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await page.evaluate(() => {
+      const card = document.querySelector('[data-testid="presales-product-card-message"]') as HTMLElement | null
+      if (card) card.style.paddingBottom = '220px'
+    })
+    await page.waitForTimeout(80)
+    const scrolledUpTop = await page.evaluate(() => document.querySelector('[data-testid="presales-message-list"]')?.scrollTop ?? -1)
+    expect(scrolledUpTop, 'Pre-sales: manual scroll-up stays at top when card grows').toBeLessThanOrEqual(10)
+
+    // 5. Mobile composer placeholder single-line check across 320 / 360 / 375 / 390px + R1-04 22px ellipsis + multi-line restore
+    for (const width of [320, 360, 375, 390]) {
+      await page.setViewportSize({ width, height: 667 })
+      await page.evaluate((w) => {
+        ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(667, 0)
+        void w
+      }, width)
+      await page.waitForTimeout(40)
+      const phMetrics = await page.getByTestId('presales-composer-input').evaluate((el) => {
+        const ta = el as HTMLTextAreaElement
+        const cs = window.getComputedStyle(ta)
+        const phCs = window.getComputedStyle(ta, '::placeholder')
+        const canvas = document.createElement('canvas')
+        const ctx2d = canvas.getContext('2d')!
+        ctx2d.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`
+        const textWidth = ctx2d.measureText(ta.placeholder).width
+        const innerWidth = ta.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight)
+        return {
+          placeholder: ta.placeholder,
+          whiteSpace: cs.whiteSpace,
+          overflowY: cs.overflowY,
+          textOverflow: cs.textOverflow,
+          placeholderTextOverflow: phCs.textOverflow,
+          scrollHeight: ta.scrollHeight,
+          clientHeight: ta.clientHeight,
+          textWidth,
+          innerWidth,
+        }
+      })
+      expect(phMetrics.placeholder, `${width}px: concise mobile placeholder`).toBe('提问（仅支持纯文本）')
+      expect(phMetrics.whiteSpace, `${width}px: single-line nowrap when empty`).toBe('nowrap')
+      expect(phMetrics.overflowY, `${width}px: overflow hidden when empty`).toBe('hidden')
+      expect(phMetrics.textOverflow, `${width}px R1-04: textarea computed text-overflow ellipsis`).toBe('ellipsis')
+      expect(phMetrics.placeholderTextOverflow, `${width}px R1-04: ::placeholder computed text-overflow ellipsis`).toBe('ellipsis')
+      expect(phMetrics.scrollHeight, `${width}px: zero vertical half-line clip`).toBeLessThanOrEqual(phMetrics.clientHeight + 1)
+      expect(phMetrics.textWidth, `${width}px: placeholder fits completely on 1 line`).toBeLessThanOrEqual(phMetrics.innerWidth)
+    }
+
+    // R1-04: large accessibility font (22px at 320px) stays single-line with real ellipsis fallback and zero vertical clip.
+    await page.setViewportSize({ width: 320, height: 667 })
+    const largeFontMetrics = await page.getByTestId('presales-composer-input').evaluate((el) => {
+      const ta = el as HTMLTextAreaElement
+      const prevFont = ta.style.fontSize
+      ta.style.fontSize = '22px'
+      const cs = window.getComputedStyle(ta)
+      const phCs = window.getComputedStyle(ta, '::placeholder')
+      const res = {
+        textOverflow: cs.textOverflow,
+        placeholderTextOverflow: phCs.textOverflow,
+        whiteSpace: cs.whiteSpace,
+        scrollHeight: ta.scrollHeight,
+        clientHeight: ta.clientHeight,
+      }
+      ta.style.fontSize = prevFont
+      return res
+    })
+    expect(largeFontMetrics.whiteSpace, 'R1-04 (22px): stays single line').toBe('nowrap')
+    expect(largeFontMetrics.textOverflow, 'R1-04 (22px): textarea ellipsis active').toBe('ellipsis')
+    expect(largeFontMetrics.placeholderTextOverflow, 'R1-04 (22px): placeholder ellipsis active').toBe('ellipsis')
+    expect(largeFontMetrics.scrollHeight, 'R1-04 (22px): zero vertical clip').toBeLessThanOrEqual(largeFontMetrics.clientHeight + 1)
+
+    // Typing multi-line restores wrapping & auto-grow, clearing restores single-line 44px height.
+    const composer = page.getByTestId('presales-composer-input')
+    await composer.fill('第一行问题\n第二行补充\n第三行详情')
+    const multiMetrics = await composer.evaluate((el) => ({
+      whiteSpace: window.getComputedStyle(el).whiteSpace,
+      height: el.getBoundingClientRect().height,
+    }))
+    expect(multiMetrics.whiteSpace).not.toBe('nowrap')
+    expect(multiMetrics.height).toBeGreaterThan(50)
+    await composer.fill('')
+    const clearedMetrics = await composer.evaluate((el) => ({
+      whiteSpace: window.getComputedStyle(el).whiteSpace,
+      height: el.getBoundingClientRect().height,
+    }))
+    expect(clearedMetrics.whiteSpace).toBe('nowrap')
+    expect(clearedMetrics.height).toBeLessThanOrEqual(45)
+
+    // 6. R1-03 After-sales ticket page (/support/:ticketNo): zero-flash initial bottom landing +
+    // latest message genuinely visible inside real viewport across 390x844, 320x568, AND 667x375!
+    for (const vp of [
+      { width: 390, height: 844, checkFirstSample: true },
+      { width: 320, height: 568, checkFirstSample: false },
+      { width: 667, height: 375, checkFirstSample: false },
+    ]) {
+      await page.setViewportSize({ width: vp.width, height: vp.height })
+      await page.evaluate((h) => {
+        ;(window as unknown as { __setFakeVv: (hh: number, top: number) => void }).__setFakeVv(h, 0)
+      }, vp.height)
+      await page.goto(`/support/${ticketNo}`)
+      await expect(page.getByTestId('support-message-list')).toBeVisible()
+      await page.waitForTimeout(60)
+
+      const supportGeom = await page.evaluate((vh) => {
+        const sample = (window as unknown as {
+          __firstFrameScrollSamples?: { support: { scrollTop: number; scrollHeight: number; clientHeight: number } | null }
+        }).__firstFrameScrollSamples?.support
+        const list = document.querySelector('[data-testid="support-message-list"]') as HTMLElement | null
+        const msgs = document.querySelectorAll('[data-testid="support-message"]')
+        const lastRect = msgs[msgs.length - 1]?.getBoundingClientRect()
+        const listRect = list?.getBoundingClientRect()
+        const tabBar = document.querySelector('[data-testid="bottom-tab-bar"]') as HTMLElement | null
+        const tabRect = tabBar && window.getComputedStyle(tabBar).position === 'fixed' ? tabBar.getBoundingClientRect() : null
+        const effectiveBottom = tabRect && tabRect.top < vh ? tabRect.top : vh
+        return {
+          sample,
+          liveDist: list ? Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight) : 999,
+          lastTop: lastRect?.top ?? -1,
+          lastBottom: lastRect?.bottom ?? 9999,
+          listBottom: listRect?.bottom ?? 0,
+          effectiveBottom,
+        }
+      }, vp.height)
+      const vpLabel = `After-sales ${vp.width}x${vp.height}`
+      if (vp.checkFirstSample) {
+        expect(supportGeom.sample, `${vpLabel}: captured first painted frame`).not.toBeNull()
+        expect(
+          supportGeom.sample!.scrollHeight - supportGeom.sample!.scrollTop - supportGeom.sample!.clientHeight,
+          `${vpLabel}: VERY FIRST PAINT lands at exact bottom (zero flash)`,
+        ).toBeLessThanOrEqual(2)
+      }
+      expect(supportGeom.liveDist, `${vpLabel}: inner list at exact bottom`).toBeLessThanOrEqual(2)
+      expect(supportGeom.lastBottom, `${vpLabel}: latest message inside bounded list`).toBeLessThanOrEqual(supportGeom.listBottom + 1)
+      expect(supportGeom.lastTop, `${vpLabel} R1-03: latest message top inside viewport`).toBeGreaterThanOrEqual(0)
+      expect(supportGeom.lastBottom, `${vpLabel} R1-03: latest message genuinely visible inside outer viewport/above tabbar`).toBeLessThanOrEqual(supportGeom.effectiveBottom + 1)
+    }
+
+    // 6b. R2-02 + R2-01 (Buyer After-sales):
+    // 1) Short 1-message ticket at 320x568 grows to 2 messages via background sync while user hasn't scrolled ->
+    //    outer window MUST advance so message #2 sits completely inside viewport (R2-02).
+    // 2) User wheels outer window UP to 0 -> height shrinks 568->550 -> window.scrollY MUST stay 0 (R2-01).
+    activeShortTicketMessages = ticketMessages.slice(0, 1)
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(568, 0)
+    })
+    await page.goto(`/support/${shortTicketNo}`)
+    await expect(page.getByTestId('support-message')).toHaveCount(1)
+    await page.waitForTimeout(60)
+    const shortInitialGeom = await page.evaluate(() => {
+      const msgs = document.querySelectorAll('[data-testid="support-message"]')
+      const lastRect = msgs[msgs.length - 1].getBoundingClientRect()
+      const tabBar = document.querySelector('[data-testid="bottom-tab-bar"]') as HTMLElement | null
+      const tabRect = tabBar && window.getComputedStyle(tabBar).position === 'fixed' ? tabBar.getBoundingClientRect() : null
+      const effectiveBottom = tabRect && tabRect.top < 568 ? tabRect.top : 568
+      return { scrollY: window.scrollY, lastBottom: lastRect.bottom, effectiveBottom }
+    })
+    expect(shortInitialGeom.lastBottom, 'R2-02 initial 1-msg ticket: msg #1 visible').toBeLessThanOrEqual(shortInitialGeom.effectiveBottom + 1)
+
+    activeShortTicketMessages = ticketMessages.slice(0, 2)
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByTestId('support-message')).toHaveCount(2)
+    await page.waitForTimeout(80)
+    const shortGrownGeom = await page.evaluate(() => {
+      const msgs = document.querySelectorAll('[data-testid="support-message"]')
+      const lastRect = msgs[msgs.length - 1].getBoundingClientRect()
+      const tabBar = document.querySelector('[data-testid="bottom-tab-bar"]') as HTMLElement | null
+      const tabRect = tabBar && window.getComputedStyle(tabBar).position === 'fixed' ? tabBar.getBoundingClientRect() : null
+      const effectiveBottom = tabRect && tabRect.top < 568 ? tabRect.top : 568
+      return { scrollY: window.scrollY, lastTop: lastRect.top, lastBottom: lastRect.bottom, effectiveBottom }
+    })
+    expect(shortGrownGeom.scrollY, 'R2-02: outer window advanced for newly appended msg #2').toBeGreaterThan(shortInitialGeom.scrollY)
+    expect(shortGrownGeom.lastTop, 'R2-02: msg #2 top inside viewport').toBeGreaterThanOrEqual(0)
+    expect(shortGrownGeom.lastBottom, 'R2-02: msg #2 completely inside viewport after 1->2 growth').toBeLessThanOrEqual(shortGrownGeom.effectiveBottom + 1)
+
+    // R3-02 on Buyer After-sales: shrinking below-fold reply composer by 100px while scrollY << maxScroll
+    // MUST NOT swallow a subsequent small 16px wheel-up on outer scroll!
+    const beforeR302 = await page.evaluate(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement | null
+      if (ta) ta.style.height = '196px'
+      return {
+        scrollY: window.scrollY,
+        maxScroll: document.documentElement.scrollHeight - window.innerHeight,
+      }
+    })
+    await page.waitForTimeout(40)
+    await page.evaluate(() => {
+      const ta = document.querySelector('textarea') as HTMLTextAreaElement | null
+      if (ta) ta.style.height = '96px'
+    })
+    await page.mouse.move(160, 120)
+    await page.mouse.wheel(0, -16)
+    await page.waitForTimeout(80)
+    const afterR302WheelY = await page.evaluate(() => window.scrollY)
+    expect(afterR302WheelY, 'R3-02: real wheel(-16) moved scrollY up').toBeLessThan(beforeR302.scrollY - 8)
+    await page.setViewportSize({ width: 320, height: 530 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(530, 0)
+    })
+    await page.waitForTimeout(100)
+    const afterR302ResizeY = await page.evaluate(() => window.scrollY)
+    expect(Math.abs(afterR302ResizeY - afterR302WheelY), 'R3-02: 16px outer scroll-up after reply-box shrink stays put across 568->530 resize').toBeLessThanOrEqual(2)
+
+    // R2-01 on Buyer After-sales: real wheel UP to top -> viewport shrinks 530->510 -> MUST stay at 0!
+    await page.mouse.move(160, 120)
+    await page.mouse.wheel(0, -1200)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(2)
+    await page.setViewportSize({ width: 320, height: 510 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(510, 0)
+    })
+    await page.waitForTimeout(100)
+    const buyerSupportYieldY = await page.evaluate(() => window.scrollY)
+    expect(buyerSupportYieldY, 'R2-01 Buyer After-sales: outer scroll-up stays at 0 across viewport resize').toBeLessThanOrEqual(2)
+
+    // R3-04 on Buyer After-sales: text growth injected right after initial DOM commit (BEFORE the very first
+    // ResizeObserver callback) MUST still be detected and re-pinned at both inner & outer levels!
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(568, 0)
+      sessionStorage.setItem('__r304_grow_support_once', '1')
+    })
+    await page.goto(`/support/${ticketNo}`)
+    await expect(page.getByTestId('support-message-list')).toBeVisible()
+    await page.waitForTimeout(120)
+    const r304Geom = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="support-message-list"]') as HTMLElement
+      const msgs = document.querySelectorAll('[data-testid="support-message"]')
+      const lastRect = msgs[msgs.length - 1].getBoundingClientRect()
+      const tabBar = document.querySelector('[data-testid="bottom-tab-bar"]') as HTMLElement | null
+      const tabRect = tabBar && window.getComputedStyle(tabBar).position === 'fixed' ? tabBar.getBoundingClientRect() : null
+      const effectiveBottom = tabRect && tabRect.top < 568 ? tabRect.top : 568
+      return {
+        innerDist: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight),
+        lastBottom: lastRect.bottom,
+        effectiveBottom,
+        grew: Boolean(document.querySelector('[data-r304-injected="1"]')),
+      }
+    })
+    expect(r304Geom.grew, 'R3-04: pre-first-RO text growth was injected on commit').toBe(true)
+    expect(r304Geom.innerDist, 'R3-04: pre-first-RO growth stays pinned to inner bottom').toBeLessThanOrEqual(2)
+    expect(r304Geom.lastBottom, 'R3-04: pre-first-RO growth stays visible inside outer viewport').toBeLessThanOrEqual(r304Geom.effectiveBottom + 1)
+
+    // Content growth inside ticket thread keeps bottom pinned; manual scroll-up yields cleanly.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(844, 0)
+    })
+    await page.goto(`/support/${ticketNo}`)
+    await expect(page.getByTestId('support-message-list')).toBeVisible()
+    await page.evaluate(() => {
+      const firstMsg = document.querySelector('[data-testid="support-message"]') as HTMLElement | null
+      if (firstMsg) firstMsg.style.paddingBottom = '100px'
+    })
+    await page.waitForTimeout(80)
+    const afterSupportGrow = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="support-message-list"]') as HTMLElement
+      return Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight)
+    })
+    expect(afterSupportGrow, 'After-sales: content height growth keeps bottom pinned').toBeLessThanOrEqual(2)
+
+    await page.getByTestId('support-message-list').evaluate((el) => {
+      el.scrollTop = 0
+      el.dispatchEvent(new Event('scroll'))
+    })
+    await page.evaluate(() => {
+      const firstMsg = document.querySelector('[data-testid="support-message"]') as HTMLElement | null
+      if (firstMsg) firstMsg.style.paddingBottom = '180px'
+    })
+    await page.waitForTimeout(80)
+    const supportScrolledUpTop = await page.evaluate(() => document.querySelector('[data-testid="support-message-list"]')?.scrollTop ?? -1)
+    expect(supportScrolledUpTop, 'After-sales: manual scroll-up stays at top when content grows').toBeLessThanOrEqual(10)
+
+    // 7. R4-01 + R1-03 + R1-01 + R1-06: Merchant pre-sales SideSheet:
+    // 7a. R4-01: portrait 320x568 (no user scroll) -> rotate directly to short landscape 568x320 ->
+    // native CSS scroll anchoring must NOT cause a phantom scrollTop drop that leaves latest msg clipped!
+    await page.setViewportSize({ width: 320, height: 568 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(568, 0)
+    })
+    await page.goto(`/merchant-support?tab=pre-sales&preSales=${convNo}`)
+    await expect(page.getByTestId('merchant-presales-message-list')).toBeVisible()
+    await page.waitForTimeout(300)
+    await page.setViewportSize({ width: 568, height: 320 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(320, 0)
+    })
+    await page.waitForTimeout(150)
+    const r401SheetGeom = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      const items = list.querySelectorAll('li')
+      const lastRect = items[items.length - 1].getBoundingClientRect()
+      const outer = list.parentElement!.parentElement as HTMLElement
+      const outerRect = outer.getBoundingClientRect()
+      return {
+        innerDist: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight),
+        lastTop: lastRect.top,
+        lastBottom: lastRect.bottom,
+        outerTop: outerRect.top,
+        outerBottom: outerRect.bottom,
+      }
+    })
+    expect(r401SheetGeom.innerDist, 'R4-01 Merchant SideSheet 320x568->568x320: inner stays at bottom').toBeLessThanOrEqual(2)
+    expect(r401SheetGeom.lastTop, 'R4-01 Merchant SideSheet 320x568->568x320: latest msg top >= outer top').toBeGreaterThanOrEqual(r401SheetGeom.outerTop - 1)
+    expect(r401SheetGeom.lastBottom, 'R4-01 Merchant SideSheet 320x568->568x320: latest msg stays completely inside 320px').toBeLessThanOrEqual(Math.min(320, r401SheetGeom.outerBottom) + 1)
+
+    // 7b. R1-03 + R1-01 + R1-06: Merchant pre-sales SideSheet on 667x375 landscape AND 390x844 keyboard (390px):
+    // latest message genuinely visible inside SideSheet & visualViewport, 16px upward scroll yields,
+    // and wheel scrolling down on inner list chains cleanly to outer SideSheet to reach the reply composer!
+    await page.setViewportSize({ width: 667, height: 375 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(375, 0)
+    })
+    await page.goto(`/merchant-support?tab=pre-sales&preSales=${convNo}`)
+    await expect(page.getByTestId('merchant-presales-message-list')).toBeVisible()
+    await page.waitForTimeout(300)
+
+    const merchantLandscapeGeom = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      const items = list.querySelectorAll('li')
+      const lastRect = items[items.length - 1].getBoundingClientRect()
+      const outer = list.parentElement!.parentElement as HTMLElement
+      const outerRect = outer.getBoundingClientRect()
+      return {
+        innerDist: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight),
+        lastTop: lastRect.top,
+        lastBottom: lastRect.bottom,
+        outerTop: outerRect.top,
+        outerBottom: outerRect.bottom,
+      }
+    })
+    expect(merchantLandscapeGeom.innerDist, 'Merchant SideSheet 667x375: inner at bottom').toBeLessThanOrEqual(2)
+    expect(merchantLandscapeGeom.lastTop, 'Merchant SideSheet 667x375 R1-03: latest msg top >= outer top').toBeGreaterThanOrEqual(merchantLandscapeGeom.outerTop - 1)
+    expect(merchantLandscapeGeom.lastBottom, 'Merchant SideSheet 667x375 R1-03: latest msg genuinely visible inside 375px & SideSheet').toBeLessThanOrEqual(Math.min(375, merchantLandscapeGeom.outerBottom) + 1)
+
+    // Switch to 390x844 + keyboard 390px -> latest message stays visible AND wheeling down chains to outer SideSheet!
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(390, 0)
+    })
+    await page.waitForTimeout(150)
+
+    const merchantKbGeom = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      const items = list.querySelectorAll('li')
+      const lastRect = items[items.length - 1].getBoundingClientRect()
+      const outer = list.parentElement!.parentElement as HTMLElement
+      const outerRect = outer.getBoundingClientRect()
+      return {
+        innerDist: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight),
+        lastTop: lastRect.top,
+        lastBottom: lastRect.bottom,
+        outerTop: outerRect.top,
+        outerBottom: outerRect.bottom,
+        outerScrollTop: outer.scrollTop,
+        outerMaxScroll: Math.max(0, outer.scrollHeight - outer.clientHeight),
+        listRect: list.getBoundingClientRect(),
+      }
+    })
+    expect(merchantKbGeom.innerDist, 'Merchant SideSheet 390kb: inner at bottom').toBeLessThanOrEqual(2)
+    expect(merchantKbGeom.lastBottom, 'Merchant SideSheet 390kb R1-03: latest msg visible inside 390px keyboard viewport').toBeLessThanOrEqual(Math.min(390, merchantKbGeom.outerBottom) + 1)
+
+    // R1-06 + R2-04: settle inner strictly at exact bottom (dist === 0) and confirm outer has remaining
+    // scrollable space before wheeling down so 1px subpixel remainder never flakes scroll pass-through.
+    expect(merchantKbGeom.outerMaxScroll, 'R2-04: outer SideSheet has scrollable room below').toBeGreaterThan(merchantKbGeom.outerScrollTop + 20)
+    await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      list.scrollTop = list.scrollHeight + 10
+    })
+    await expect.poll(() => page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      return Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight)
+    })).toBe(0)
+    const outerTopBeforeWheel = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      return list.parentElement!.parentElement!.scrollTop
+    })
+    const wheelX = merchantKbGeom.listRect.left + merchantKbGeom.listRect.width / 2
+    const wheelY = Math.min(360, Math.max(merchantKbGeom.outerTop + 20, merchantKbGeom.listRect.top + 30))
+    await page.mouse.move(wheelX, wheelY)
+    await page.mouse.wheel(0, 400)
+    await expect.poll(
+      () => page.evaluate(() => {
+        const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+        return list.parentElement!.parentElement!.scrollTop
+      }),
+      { message: 'R1-06 / R2-04: wheeling down at exact inner bottom chains scroll to outer SideSheet' },
+    ).toBeGreaterThan(outerTopBeforeWheel)
+
+    // R2-01 on Merchant Pre-sales SideSheet: wheel outer SideSheet UP to 0 -> message #13 arrives -> stays at 0!
+    await page.mouse.move(wheelX, merchantKbGeom.outerTop + 20)
+    await page.mouse.wheel(0, -1600)
+    await expect.poll(() => page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      return list.parentElement!.parentElement!.scrollTop
+    })).toBeLessThanOrEqual(2)
+    activeMerchantPreSalesMessages = [
+      ...preSalesMessages,
+      {
+        id: 13,
+        kind: 'message',
+        author: 'buyer',
+        senderType: 'human',
+        authorDisplayName: null,
+        body: 'R2-01 商家售前抽屉新消息 #13：外层主动上滑查看头部时不得强制拉回。',
+        eventCode: null,
+        contextProductIdSnapshot: 101,
+        contextProduct: null,
+        aiDisclosureVersion: null,
+        knowledgeVersionId: null,
+        createdAt: '2026-12-23T08:16:00.000Z',
+      },
+    ]
+    await page.evaluate(() => {
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(page.getByText('R2-01 商家售前抽屉新消息 #13：外层主动上滑查看头部时不得强制拉回。')).toBeAttached()
+    await page.waitForTimeout(100)
+    const merchantPreSalesYieldTop = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      return list.parentElement!.parentElement!.scrollTop
+    })
+    expect(merchantPreSalesYieldTop, 'R2-01 Merchant Pre-sales: outer scroll-up stays at 0 on incoming msg #13').toBeLessThanOrEqual(2)
+
+    // R1-01 on SideSheet: small 16px upward scroll disengages auto-follow on bottom content growth!
+    const beforeSheetSmallUp = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      list.scrollTop = list.scrollHeight
+      list.dispatchEvent(new Event('scroll'))
+      const target = Math.max(0, list.scrollHeight - list.clientHeight - 16)
+      list.scrollTop = target
+      list.dispatchEvent(new Event('scroll'))
+      const items = list.querySelectorAll('li')
+      const lastLi = items[items.length - 1] as HTMLElement | undefined
+      if (lastLi) lastLi.style.paddingBottom = '120px'
+      return target
+    })
+    await page.waitForTimeout(80)
+    const afterSheetSmallUp = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-presales-message-list"]') as HTMLElement
+      return {
+        scrollTop: list.scrollTop,
+        distFromBottom: Math.max(0, list.scrollHeight - list.scrollTop - list.clientHeight),
+      }
+    })
+    expect(Math.abs(afterSheetSmallUp.scrollTop - beforeSheetSmallUp), 'R1-01 SideSheet: 16px upward scroll yields on +120px growth').toBeLessThanOrEqual(2)
+    expect(afterSheetSmallUp.distFromBottom, 'R1-01 SideSheet: did NOT yank back to bottom').toBeGreaterThanOrEqual(120)
+
+    // 8. R2-01 remaining 3 shared-hook surfaces: Merchant After-sales, Admin Ticket, and Ban Appeal!
+    // 8a. Merchant After-sales SideSheet (667x375 -> wheel outer UP to 0 -> resize 375->355 -> stays at 0)
+    await page.setViewportSize({ width: 667, height: 375 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(375, 0)
+    })
+    await page.goto(`/merchant-support?ticket=${ticketNo}`)
+    await expect(page.getByTestId('merchant-support-message-list')).toBeVisible()
+    await page.waitForTimeout(260)
+    const msSheetRect = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-support-message-list"]') as HTMLElement
+      const outer = list.parentElement!.parentElement as HTMLElement
+      const rect = outer.getBoundingClientRect()
+      return { outerScrollTop: outer.scrollTop, x: rect.left + rect.width / 2, y: rect.top + 30 }
+    })
+    expect(msSheetRect.outerScrollTop, 'R2-01 Merchant After-sales: initial outer aligned down').toBeGreaterThan(0)
+    await page.mouse.move(msSheetRect.x, msSheetRect.y)
+    await page.mouse.wheel(0, -1200)
+    await expect.poll(() => page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-support-message-list"]') as HTMLElement
+      return list.parentElement!.parentElement!.scrollTop
+    })).toBeLessThanOrEqual(2)
+    await page.setViewportSize({ width: 667, height: 355 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(355, 0)
+    })
+    await page.waitForTimeout(100)
+    const msYieldTop = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="merchant-support-message-list"]') as HTMLElement
+      return list.parentElement!.parentElement!.scrollTop
+    })
+    expect(msYieldTop, 'R2-01 Merchant After-sales: outer scroll-up stays at 0 across 375->355 resize').toBeLessThanOrEqual(2)
+
+    // 8b. Admin Support SideSheet (667x375 -> wheel outer UP to 0 -> resize 375->355 -> stays at 0)
+    await page.setViewportSize({ width: 667, height: 375 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(375, 0)
+    })
+    await page.goto(`/admin?tab=support&ticket=${ticketNo}`)
+    await expect(page.getByTestId('admin-support-message-list')).toBeVisible()
+    await page.waitForTimeout(260)
+    const adminSheetRect = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="admin-support-message-list"]') as HTMLElement
+      const outer = list.parentElement!.parentElement as HTMLElement
+      const rect = outer.getBoundingClientRect()
+      return { outerScrollTop: outer.scrollTop, x: rect.left + rect.width / 2, y: rect.top + 30 }
+    })
+    expect(adminSheetRect.outerScrollTop, 'R2-01 Admin Ticket: initial outer aligned down').toBeGreaterThan(0)
+    await page.mouse.move(adminSheetRect.x, adminSheetRect.y)
+    await page.mouse.wheel(0, -1200)
+    await expect.poll(() => page.evaluate(() => {
+      const list = document.querySelector('[data-testid="admin-support-message-list"]') as HTMLElement
+      return list.parentElement!.parentElement!.scrollTop
+    })).toBeLessThanOrEqual(2)
+    await page.setViewportSize({ width: 667, height: 355 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(355, 0)
+    })
+    await page.waitForTimeout(100)
+    const adminYieldTop = await page.evaluate(() => {
+      const list = document.querySelector('[data-testid="admin-support-message-list"]') as HTMLElement
+      return list.parentElement!.parentElement!.scrollTop
+    })
+    expect(adminYieldTop, 'R2-01 Admin Ticket: outer scroll-up stays at 0 across 375->355 resize').toBeLessThanOrEqual(2)
+
+    // 8c. Ban Appeal page (667x375 -> wheel outer window UP to 0 -> resize 375->355 -> stays at 0)
+    await page.setViewportSize({ width: 667, height: 375 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(375, 0)
+      sessionStorage.setItem('__skip_auto_auth', '1')
+      localStorage.removeItem('monexus-auth')
+    })
+    await page.route((url) => url.pathname === '/api/auth/login', async (route) => {
+      return route.fulfill({
+        status: 403,
+        json: {
+          error: {
+            code: 'ACCOUNT_BANNED',
+            message: '账号已被封禁',
+            details: { appealToken: 'mock-appeal-token', appealTokenExpiresAt: '2026-12-30T00:00:00.000Z' },
+          },
+        },
+      })
+    })
+    await page.goto('/login')
+    await page.locator('input[type="email"]').fill('banned@test.local')
+    await page.locator('input[type="password"]').fill('Password123!')
+    await page.locator('button[type="submit"]').click()
+    await expect(page.getByTestId('ban-appeal-message-list')).toBeVisible()
+    await page.waitForTimeout(80)
+    const appealInitialY = await page.evaluate(() => window.scrollY)
+    expect(appealInitialY, 'R2-01 Ban Appeal: initial outer aligned down').toBeGreaterThan(0)
+    await page.mouse.move(330, 80)
+    await page.mouse.wheel(0, -1200)
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeLessThanOrEqual(2)
+    await page.setViewportSize({ width: 667, height: 355 })
+    await page.evaluate(() => {
+      ;(window as unknown as { __setFakeVv: (h: number, top: number) => void }).__setFakeVv(355, 0)
+    })
+    await page.waitForTimeout(100)
+    const appealYieldY = await page.evaluate(() => window.scrollY)
+    expect(appealYieldY, 'R2-01 Ban Appeal: outer scroll-up stays at 0 across 375->355 resize').toBeLessThanOrEqual(2)
+  } finally {
+    await ctx.close()
   }
 })

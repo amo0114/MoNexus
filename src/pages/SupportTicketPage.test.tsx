@@ -216,6 +216,63 @@ describe('SupportTicketPage: order conversations', () => {
     expect(api.replyToTicket.mock.calls[2][3]).toBe(visit2FirstKey)
     expect(await screen.findByText('新回复已送达')).toBeInTheDocument()
   })
+
+  it('lands synchronously at bottom of the ticket thread on open and yields when user scrolls up', async () => {
+    const scrollHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'scrollHeight')
+    const clientHeightDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientHeight')
+    let mockScrollHeight = 1200
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => mockScrollHeight })
+    Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 400 })
+    try {
+      const longMessages = Array.from({ length: 12 }, (_, idx) => ({
+        id: idx + 1,
+        kind: 'message' as const,
+        author: idx % 2 === 0 ? ('requester' as const) : ('merchant' as const),
+        body: `工单历史消息-${idx + 1}`,
+        eventCode: null,
+        createdAt: `2026-11-30T01:${String(idx).padStart(2, '0')}:00.000Z`,
+        attachments: [],
+      }))
+      api.getMyTicket.mockResolvedValue(ticket({ channel: 'merchant', merchantName: '星河小店', messages: longMessages }))
+      renderPage()
+
+      const listEl = await screen.findByTestId('support-message-list')
+      expect(listEl.scrollTop).toBe(1200)
+
+      // User scrolls up to inspect older messages -> sending a reply re-anchors to bottom.
+      listEl.scrollTop = 40
+      listEl.dispatchEvent(new Event('scroll'))
+      expect(listEl.scrollTop).toBe(40)
+
+      mockScrollHeight = 1400
+      api.replyToTicket.mockResolvedValueOnce(
+        ticket({
+          channel: 'merchant',
+          merchantName: '星河小店',
+          messages: [
+            ...longMessages,
+            {
+              id: 13,
+              kind: 'message',
+              author: 'requester',
+              body: '最新补充回复',
+              eventCode: null,
+              createdAt: '2026-11-30T01:30:00.000Z',
+              attachments: [],
+            },
+          ],
+        }),
+      )
+      await userEvent.type(screen.getByLabelText('回复内容'), '最新补充回复')
+      await userEvent.click(screen.getByRole('button', { name: '发送回复' }))
+      await waitFor(() => expect(listEl.scrollTop).toBe(1400))
+    } finally {
+      if (scrollHeightDesc) Object.defineProperty(HTMLElement.prototype, 'scrollHeight', scrollHeightDesc)
+      else delete (HTMLElement.prototype as { scrollHeight?: number }).scrollHeight
+      if (clientHeightDesc) Object.defineProperty(HTMLElement.prototype, 'clientHeight', clientHeightDesc)
+      else delete (HTMLElement.prototype as { clientHeight?: number }).clientHeight
+    }
+  })
 })
 
 describe('pickImages', () => {

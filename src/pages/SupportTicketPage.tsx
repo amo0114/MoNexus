@@ -19,6 +19,7 @@ import {
   useCsDegradedPolling,
 } from '../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
+import { useChatBottomAnchor } from '../hooks/useChatBottomAnchor'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { IntentKey } from '../utils/governance'
@@ -109,6 +110,18 @@ export default function SupportTicketPage() {
     errorState && errorState.ticketNo === ticketNo && errorState.sessionKey === currentSessionKey
       ? errorState
       : null
+
+  const {
+    scrollRef: threadScrollRef,
+    contentRef: threadContentRef,
+    onScroll: handleThreadScroll,
+    scrollToBottom: scrollThreadToBottom,
+  } = useChatBottomAnchor({
+    scopeKey: ticket ? `${currentSessionKey ?? 'guest'}:${ticket.ticketNo}` : null,
+    itemCount: ticket?.messages.length ?? 0,
+    lastItemKey: ticket ? maxMessageIdOf(ticket.messages) : null,
+    enabled: Boolean(ticket),
+  })
 
   const advanceReadCursor = useCallback((targetNo: string, nextTicket: RequesterTicket, reqSessionKey: string | null, reqVisitGen: number) => {
     if (typeof markTicketRead !== 'function') return
@@ -261,6 +274,7 @@ export default function SupportTicketPage() {
       if (!ownsTicket()) return false
       setTicketState({ ticketNo: reqTicketNo, sessionKey: reqSessionKey, ticket: updated })
       intent.current.reset()
+      scrollThreadToBottom()
       advanceReadCursor(reqTicketNo, updated, reqSessionKey, reqVisitGen)
       return true
     } catch (err) {
@@ -435,15 +449,24 @@ export default function SupportTicketPage() {
           <EscalationBar ticket={ticket} busy={busy} onEscalate={() => act(() => escalateTicket(ticketNo), '申请失败')} />
         )}
       </section>
-      <section className="card p-4 sm:p-5">
-        <TicketThread
-          items={requesterThread(ticket.messages, ticket.merchantName)}
-          scope="requester"
-          ticketNo={ticket.ticketNo}
-          showAiHandoff={canRequestHuman}
-          handoffBusy={busy}
-          onRequestHuman={triggerHandoff}
-        />
+      <section className="card p-0 overflow-hidden">
+        <div
+          ref={threadScrollRef}
+          onScroll={handleThreadScroll}
+          className="max-h-[min(52dvh,480px)] sm:max-h-[520px] overflow-y-auto p-4 sm:p-5"
+          data-testid="support-message-list"
+        >
+          <div ref={threadContentRef}>
+            <TicketThread
+              items={requesterThread(ticket.messages, ticket.merchantName)}
+              scope="requester"
+              ticketNo={ticket.ticketNo}
+              showAiHandoff={canRequestHuman}
+              handoffBusy={busy}
+              onRequestHuman={triggerHandoff}
+            />
+          </div>
+        </div>
       </section>
       {closed ? (
         <p className="text-center text-sm text-[var(--color-text-muted)]">

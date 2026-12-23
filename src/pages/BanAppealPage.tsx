@@ -9,6 +9,8 @@ import {
   withdrawBanAppeal,
 } from '../api/banAppeal'
 import { getApiErrorCode, getApiErrorMessage } from '../api/error'
+import { maxMessageIdOf } from '../hooks/useCsConversationSync'
+import { useChatBottomAnchor } from '../hooks/useChatBottomAnchor'
 import { useAppStore } from '../stores/appStore'
 import { IntentKey } from '../utils/governance'
 import { banReasonLabel } from '../utils/banReasons'
@@ -199,6 +201,16 @@ function AppealProgress({ appeal, busy, loadAttachment, onSupplement, onWithdraw
   onWithdraw: () => void
 }) {
   const active = appeal.status === 'open' || appeal.status === 'waiting_requester'
+  const {
+    scrollRef: threadScrollRef,
+    contentRef: threadContentRef,
+    onScroll: handleThreadScroll,
+    scrollToBottom: scrollThreadToBottom,
+  } = useChatBottomAnchor({
+    scopeKey: `ban-appeal:${appeal.ticketNo}`,
+    itemCount: appeal.messages.length,
+    lastItemKey: maxMessageIdOf(appeal.messages),
+  })
   return (
     <>
       <section className="card p-4 sm:p-5 flex flex-col gap-3">
@@ -213,11 +225,28 @@ function AppealProgress({ appeal, busy, loadAttachment, onSupplement, onWithdraw
             {OUTCOME_TEXT[appeal.appealOutcome]}
           </p>
         )}
-        <TicketThread items={requesterThread(appeal.messages)} scope="requester" ticketNo={appeal.ticketNo} loadAttachment={loadAttachment} />
+        <div
+          ref={threadScrollRef}
+          onScroll={handleThreadScroll}
+          className="max-h-[min(52dvh,480px)] overflow-y-auto"
+          data-testid="ban-appeal-message-list"
+        >
+          <div ref={threadContentRef}>
+            <TicketThread items={requesterThread(appeal.messages)} scope="requester" ticketNo={appeal.ticketNo} loadAttachment={loadAttachment} />
+          </div>
+        </div>
       </section>
       {active && (
         <section className="card p-4 sm:p-5 flex flex-col gap-3">
-          <ReplyComposer onSubmit={onSupplement} submitLabel="补充说明" placeholder="补充新的情况或证据（最多 5 条）" />
+          <ReplyComposer
+            onSubmit={async (body, files) => {
+              const ok = await onSupplement(body, files)
+              if (ok) scrollThreadToBottom()
+              return ok
+            }}
+            submitLabel="补充说明"
+            placeholder="补充新的情况或证据（最多 5 条）"
+          />
           <div className="flex justify-end">
             <button type="button" className="text-xs text-[var(--color-text-muted)] hover:text-[var(--color-danger)] cursor-pointer" disabled={busy} onClick={onWithdraw}>
               撤回申诉
