@@ -13,6 +13,7 @@ import {
   BUILTIN_LEGAL_DOCUMENTS,
   CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT,
   CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION,
+  CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT,
 } from '../modules/legal/documents.js'
 import { computeRequestDigest } from '../modules/orders/idempotency.js'
 import { EVIDENCE_RETENTION_DAYS } from '../modules/legal/service.js'
@@ -56,9 +57,9 @@ function enableLegal(enforcement: 'off' | 'enforce' = 'enforce') {
   config.legalPages.enforcement = enforcement
 }
 
-/** 当前注册表的内置版本（privacy 为 1.2，points-rules 为 2.1，其余为 1.0）。 */
+/** 当前注册表的内置版本（privacy 为 1.3，points-rules 为 2.1，其余为 1.0）。 */
 function currentRegistrationAgreements() {
-  return { terms: '1.0', privacy: '1.2' }
+  return { terms: '1.0', privacy: '1.3' }
 }
 
 function currentOrderAgreements() {
@@ -121,7 +122,7 @@ describe('registry & public API', () => {
     const expectedVersions: Record<string, string> = {
       about: '1.0',
       'points-rules': '2.1',
-      privacy: '1.2',
+      privacy: '1.3',
       refund: '1.0',
       terms: '1.0',
     }
@@ -129,24 +130,38 @@ describe('registry & public API', () => {
       expect(summary.contentHash).toMatch(/^[0-9a-f]{64}$/)
       expect(summary.version).toBe(expectedVersions[summary.slug])
     }
-    // 历史隐私政策 v1.0/v1.1 必须继续可查询、原文哈希不可漂移且与 v1.2 哈希不同，保障既有同意记录可审计。
+    // 历史隐私政策 v1.0/v1.1/v1.2 必须继续可查询、原文哈希不可漂移且与 v1.3 哈希不同，保障既有同意记录可审计。
     const privacyV1 = resolveLegalDocument('privacy', '1.0')
     const privacyV11 = resolveLegalDocument('privacy', '1.1')
     const privacyV12 = resolveLegalDocument('privacy', '1.2')
+    const privacyV13 = resolveLegalDocument('privacy', '1.3')
     expect(privacyV1).not.toBeNull()
     expect(privacyV11).not.toBeNull()
     expect(privacyV12).not.toBeNull()
+    expect(privacyV13).not.toBeNull()
     expect(privacyV1!.contentHash).toBe(
       '75ce5f00520a10cfa706b0280f725dff884e33ccf1a8b618195fc318e9ba034e',
     )
-    expect(privacyV1!.contentHash).not.toBe(privacyV11!.contentHash)
-    expect(privacyV11!.contentHash).not.toBe(privacyV12!.contentHash)
+    expect(privacyV11!.contentHash).toBe(
+      '13fe7833740a8a8e453e2e842bbb3d2ac8532acd73053b2d98fc1c32df8be533',
+    )
+    expect(privacyV12!.contentHash).toBe(
+      '37900e1ce2007f790f6d7040685d080bb875905832bdf20cc90e93e4541cfff2',
+    )
+    expect(privacyV12!.contentHash).not.toBe(privacyV13!.contentHash)
+    // AI 告知锚点版本严格保持 1.2（与隐私政策 v1.3 已读回执说明解耦）。
     expect(CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION).toBe('1.2')
     expect(CUSTOMER_SERVICE_AI_DISCLOSURE_EFFECTIVE_AT.toISOString()).toBe('2026-12-18T16:00:00.000Z')
+    expect(CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT.toISOString()).toBe('2026-12-22T16:00:00.000Z')
     const v12Text = privacyV12!.sections.flatMap(s => [s.heading, ...s.paragraphs]).join('\n')
     expect(v12Text).toContain('第三方大语言模型')
     expect(v12Text).toContain('图片或文件附件')
     expect(v12Text).toContain('零留存')
+    const v13Text = privacyV13!.sections.flatMap(s => [s.heading, ...s.paragraphs]).join('\n')
+    expect(v13Text).toContain('商家已读')
+    expect(v13Text).toContain('不回溯历史会话')
+    expect(v13Text).toContain('2026-12-23 00:00 Asia/Shanghai')
+    expect(v13Text).toContain('隐私政策 v1.2')
 
     // 历史积分规则 v1.0/v2.0 必须继续可查询且哈希不变，v2.1 补充商家付费客服仅限通用积分。
     const pointsV1 = resolveLegalDocument('points-rules', '1.0')
@@ -216,7 +231,7 @@ describe('registry & public API', () => {
     const documents = on.body.legalRequirement.required.map((r: { document: string }) => r.document).sort()
     expect(documents).toEqual(['privacy', 'terms'])
     for (const item of on.body.legalRequirement.required) {
-      expect(item.version).toBe(item.document === 'privacy' ? '1.2' : '1.0')
+      expect(item.version).toBe(item.document === 'privacy' ? '1.3' : '1.0')
       expect(item.contentHash).toMatch(/^[0-9a-f]{64}$/)
     }
 
@@ -278,7 +293,7 @@ describe('registration consent', () => {
     })
     expect(consents.map(c => c.document)).toEqual(['privacy', 'terms'])
     for (const consent of consents) {
-      expect(consent.version).toBe(consent.document === 'privacy' ? '1.2' : '1.0')
+      expect(consent.version).toBe(consent.document === 'privacy' ? '1.3' : '1.0')
       const doc = resolveLegalDocument(consent.document, consent.version)
       expect(consent.contentHash).toBe(doc!.contentHash)
       expect(consent.userAgent).toBe('legal-test-agent/1.0')

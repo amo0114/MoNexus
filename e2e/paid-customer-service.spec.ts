@@ -227,8 +227,8 @@ test('paid customer service cross-end happy path + P0-15 cross-account zero-leak
     await merchantPage.getByTestId('merchant-cs-confirm-preview').click()
     await expect(merchantPage.getByTestId('merchant-cs-preview-confirmed')).toBeVisible()
 
-    // P1-05: verify privacy policy link & consent checkbox.
-    await expect(merchantPage.getByTestId('merchant-cs-privacy-link')).toHaveAttribute('href', '/privacy')
+    // P1-05: verify privacy policy link & consent checkbox (pinned to required AI consent version v1.2).
+    await expect(merchantPage.getByTestId('merchant-cs-privacy-link')).toHaveAttribute('href', '/privacy?version=1.2')
     await merchantPage.getByTestId('merchant-cs-legal-consent').check()
     await merchantPage.getByTestId('merchant-cs-publish').click()
     await expect(merchantPage.getByTestId('merchant-cs-versions-section')).toContainText('当前生效')

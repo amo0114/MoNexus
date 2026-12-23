@@ -4349,6 +4349,19 @@ model ConversationReadState {
   @@index([conversationType, conversationId])
 }
 
+// Shop-level public read receipts (unidirectional: merchant human viewing buyer public messages).
+// Intentionally decoupled from per-user ConversationReadState unread cursors (D4).
+model ConversationReceiptState {
+  id                        Int      @id @default(autoincrement())
+  conversationType          String // pre_sales | support
+  conversationId            Int
+  readerSide                String // merchant
+  lastViewedPublicMessageId Int      @default(0)
+  updatedAt                 DateTime @updatedAt @db.Timestamptz(3)
+
+  @@unique([conversationType, readerSide, conversationId], map: "ConversationReceiptState_type_side_conv_key")
+}
+
 /// Persistent AI auto-reply task with row-level lease. Partial unique index
 /// CustomerServiceAiTask_one_active_per_conversation (WHERE status IN ('pending','leased'))
 /// lives in migration (drift-exempt).

@@ -96,6 +96,7 @@ const defaultConfig = {
   csAiMerchantBurnPercentOfEntitlement: 30,
   csAiMerchantBurnCooldownMin: 30,
   aiChatSendStoreFalse: 0,
+  csReadReceiptsEnabled: 1,
 } as const
 
 async function clearSystemConfig() {

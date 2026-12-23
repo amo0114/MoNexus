@@ -1,4 +1,5 @@
 import type { Prisma } from '@prisma/client'
+import type { PeerReadReceipt } from '../../lib/conversationReadState.js'
 import { maskEmail } from '../../lib/email.js'
 import type { LogicalPeriodGroupState } from '../customerServiceBilling/index.js'
 import { CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION } from '../legal/documents.js'
@@ -133,12 +134,14 @@ export function serializeBuyerDetail(
   serviceHoursText: string | null,
   unreadCount: number,
   aiEnabled: boolean,
+  peerReadReceipt: PeerReadReceipt | null = null,
 ) {
   return {
     ...serializeBuyerListItem(conv, logicalState, serviceHoursText, unreadCount),
     aiEnabled,
     aiDisclosureVersion: aiEnabled ? CUSTOMER_SERVICE_AI_DISCLOSURE_VERSION : null,
     buyerMessageEpoch: conv.buyerMessageEpoch,
+    peerReadReceipt,
     messages: messages.map((m) => serializeBuyerMessage(conv, m)),
   }
 }
@@ -206,10 +209,12 @@ export function serializeMerchantDetail(
   logicalState: LogicalPeriodGroupState | null | undefined,
   serviceHoursText: string | null,
   unreadCount: number,
+  receiptEffectiveAt: string | null = null,
 ) {
   return {
     ...serializeMerchantListItem(conv, logicalState, serviceHoursText, unreadCount),
     buyerMessageEpoch: conv.buyerMessageEpoch,
+    receiptEffectiveAt,
     messages: messages.map(serializeMerchantMessage),
   }
 }

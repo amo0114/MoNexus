@@ -3,12 +3,19 @@ import { prisma } from './prisma.js'
 
 export type ReadStateParticipantRole = 'buyer' | 'merchant' | 'admin'
 export type ReadStateConversationType = 'pre_sales' | 'support'
+export type ReadReceiptSide = 'merchant'
+
+export type PeerReadReceipt = {
+  lastReadMessageId: number
+}
 
 type ReadDb = Pick<Prisma.TransactionClient, '$queryRaw'> | typeof prisma
 
 /**
- * Atomically advance a participant's read cursor with GREATEST so out-of-order
- * multi-device submissions never roll `lastReadMessageId` backwards (E2).
+ * Atomically advance a participant's personal unread cursor using a conditional
+ * upsert so out-of-order multi-device submissions never roll `lastReadMessageId`
+ * backwards, no-op replays avoid heap writes, and callers receive an exact
+ * `advanced` flag to suppress no-op `cs.sync` signals (E2 / D4).
  */
 export async function upsertReadCursorMonotonic(
   db: ReadDb,
@@ -20,7 +27,7 @@ export async function upsertReadCursorMonotonic(
     clampedLastReadMessageId: number
     now?: Date
   },
-): Promise<{ lastReadMessageId: number; lastReadAt: Date }> {
+): Promise<{ lastReadMessageId: number; lastReadAt: Date; advanced: boolean }> {
   const now = input.now ?? new Date()
   const clamped = Math.max(0, Math.floor(input.clampedLastReadMessageId))
   const rows = await db.$queryRaw<Array<{ lastReadMessageId: number; lastReadAt: Date }>>`
@@ -44,16 +51,152 @@ export async function upsertReadCursorMonotonic(
     )
     ON CONFLICT ("principalUserId", "participantRole", "conversationType", "conversationId")
     DO UPDATE SET
-      "lastReadMessageId" = GREATEST("ConversationReadState"."lastReadMessageId", EXCLUDED."lastReadMessageId"),
-      "lastReadAt" = CASE
-        WHEN EXCLUDED."lastReadMessageId" > "ConversationReadState"."lastReadMessageId"
-          THEN EXCLUDED."lastReadAt"
-        ELSE "ConversationReadState"."lastReadAt"
-      END,
-      "updatedAt" = ${now}
+      "lastReadMessageId" = EXCLUDED."lastReadMessageId",
+      "lastReadAt" = EXCLUDED."lastReadAt",
+      "updatedAt" = EXCLUDED."updatedAt"
+    WHERE "ConversationReadState"."lastReadMessageId" < EXCLUDED."lastReadMessageId"
     RETURNING "lastReadMessageId", "lastReadAt"
   `
-  return rows[0] ?? { lastReadMessageId: clamped, lastReadAt: now }
+  if (rows.length > 0) {
+    return {
+      lastReadMessageId: rows[0].lastReadMessageId,
+      lastReadAt: rows[0].lastReadAt,
+      advanced: clamped > 0,
+    }
+  }
+
+  const existing = await db.$queryRaw<Array<{ lastReadMessageId: number; lastReadAt: Date }>>`
+    SELECT "lastReadMessageId", "lastReadAt"
+    FROM "ConversationReadState"
+    WHERE "principalUserId" = ${input.principalUserId}
+      AND "participantRole" = ${input.participantRole}
+      AND "conversationType" = ${input.conversationType}
+      AND "conversationId" = ${input.conversationId}
+  `
+  if (existing.length > 0) {
+    return {
+      lastReadMessageId: existing[0].lastReadMessageId,
+      lastReadAt: existing[0].lastReadAt,
+      advanced: false,
+    }
+  }
+  return { lastReadMessageId: clamped, lastReadAt: now, advanced: false }
+}
+
+/**
+ * Atomically advance a shop-level public read receipt watermark in
+ * `ConversationReceiptState`. Caller MUST have already validated that
+ * `targetMessageId` points to an exact eligible post-cutoff buyer human public
+ * message in the same merchant conversation. Returns `advanced: true` strictly
+ * once per monotonic step so multi-staff concurrent views emit at most one
+ * targeted buyer `cs.sync`.
+ */
+export async function upsertPublicReceiptMonotonic(
+  db: ReadDb,
+  input: {
+    conversationType: ReadStateConversationType
+    conversationId: number
+    targetMessageId: number
+    readerSide?: ReadReceiptSide
+    now?: Date
+  },
+): Promise<{ lastViewedPublicMessageId: number; updatedAt: Date | null; advanced: boolean }> {
+  const side: ReadReceiptSide = input.readerSide ?? 'merchant'
+  const target = Math.floor(input.targetMessageId)
+  if (!Number.isSafeInteger(target) || target <= 0) {
+    const existing = await getPublicReceiptMessageId(db, input.conversationType, input.conversationId, side)
+    return { lastViewedPublicMessageId: existing ?? 0, updatedAt: null, advanced: false }
+  }
+
+  const now = input.now ?? new Date()
+  const rows = await db.$queryRaw<Array<{ lastViewedPublicMessageId: number; updatedAt: Date }>>`
+    INSERT INTO "ConversationReceiptState" (
+      "conversationType",
+      "conversationId",
+      "readerSide",
+      "lastViewedPublicMessageId",
+      "updatedAt"
+    )
+    VALUES (
+      ${input.conversationType},
+      ${input.conversationId},
+      ${side},
+      ${target},
+      ${now}
+    )
+    ON CONFLICT ("conversationType", "readerSide", "conversationId")
+    DO UPDATE SET
+      "lastViewedPublicMessageId" = EXCLUDED."lastViewedPublicMessageId",
+      "updatedAt" = EXCLUDED."updatedAt"
+    WHERE "ConversationReceiptState"."lastViewedPublicMessageId" < EXCLUDED."lastViewedPublicMessageId"
+    RETURNING "lastViewedPublicMessageId", "updatedAt"
+  `
+  if (rows.length > 0) {
+    return {
+      lastViewedPublicMessageId: rows[0].lastViewedPublicMessageId,
+      updatedAt: rows[0].updatedAt,
+      advanced: true,
+    }
+  }
+
+  const existing = await db.$queryRaw<Array<{ lastViewedPublicMessageId: number; updatedAt: Date }>>`
+    SELECT "lastViewedPublicMessageId", "updatedAt"
+    FROM "ConversationReceiptState"
+    WHERE "conversationType" = ${input.conversationType}
+      AND "readerSide" = ${side}
+      AND "conversationId" = ${input.conversationId}
+  `
+  if (existing.length > 0) {
+    return {
+      lastViewedPublicMessageId: existing[0].lastViewedPublicMessageId,
+      updatedAt: existing[0].updatedAt,
+      advanced: false,
+    }
+  }
+  return { lastViewedPublicMessageId: 0, updatedAt: null, advanced: false }
+}
+
+/** Read one conversation's shop-level public receipt watermark (null when unset or 0). */
+export async function getPublicReceiptMessageId(
+  db: ReadDb,
+  conversationType: ReadStateConversationType,
+  conversationId: number,
+  readerSide: ReadReceiptSide = 'merchant',
+): Promise<number | null> {
+  const rows = await db.$queryRaw<Array<{ lastViewedPublicMessageId: number }>>`
+    SELECT "lastViewedPublicMessageId"
+    FROM "ConversationReceiptState"
+    WHERE "conversationType" = ${conversationType}
+      AND "readerSide" = ${readerSide}
+      AND "conversationId" = ${conversationId}
+  `
+  const value = rows[0]?.lastViewedPublicMessageId ?? 0
+  return value > 0 ? value : null
+}
+
+/** Batch-read shop-level public receipt watermarks using the leading unique index. */
+export async function getPublicReceiptMessageIdsBatch(
+  db: ReadDb,
+  conversationType: ReadStateConversationType,
+  conversationIds: readonly number[],
+  readerSide: ReadReceiptSide = 'merchant',
+): Promise<Map<number, number>> {
+  const ids = [...new Set(conversationIds.filter((id) => Number.isSafeInteger(id) && id > 0))]
+  const result = new Map<number, number>()
+  if (ids.length === 0) return result
+
+  const rows = await db.$queryRaw<Array<{ conversationId: number; lastViewedPublicMessageId: number }>>`
+    SELECT "conversationId", "lastViewedPublicMessageId"
+    FROM "ConversationReceiptState"
+    WHERE "conversationType" = ${conversationType}
+      AND "readerSide" = ${readerSide}
+      AND "conversationId" = ANY(${ids}::int[])
+      AND "lastViewedPublicMessageId" > 0
+  `
+  for (const row of rows) {
+    result.set(Number(row.conversationId), Number(row.lastViewedPublicMessageId))
+  }
+  return result
 }
 
 /**

@@ -58,7 +58,15 @@ export const release = handle(async (req, res) => {
 })
 
 export const markRead = handle(async (req, res) => {
-  res.json(await readState.markMerchantTicketRead(member(res), ticketNo(req), req.body.lastReadMessageId))
+  const body = req.body as { lastReadMessageId: number; publicReceiptMessageId?: number }
+  res.json(
+    await readState.markMerchantTicketRead(
+      member(res),
+      ticketNo(req),
+      body.lastReadMessageId,
+      body.publicReceiptMessageId,
+    ),
+  )
 })
 
 export const attachment = handle(async (req, res) => {

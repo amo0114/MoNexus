@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client'
 import { config } from '../config/index.js'
 import { businessRegistry } from './businessRegistry.js'
+import { lockCsReadReceiptsConfigExclusive } from './csLocks.js'
 import { badRequest } from './httpError.js'
 import { prisma } from './prisma.js'
 import { MAX_CONFIGURABLE_PAGE_SIZE } from './paginationPolicy.js'
@@ -105,6 +106,8 @@ export const systemConfigKeys = [
   'csAiMerchantBurnPercentOfEntitlement',
   'csAiMerchantBurnCooldownMin',
   'aiChatSendStoreFalse',
+  // add-cs-read-receipts-and-im-inbox：店铺级已读回执应急开关（1=启用，0=停用）
+  'csReadReceiptsEnabled',
 ] as const
 
 export type SystemConfigKey = typeof systemConfigKeys[number]
@@ -219,6 +222,7 @@ export const systemConfigDefaults: Record<SystemConfigKey, number> = {
   csAiMerchantBurnPercentOfEntitlement: 30,
   csAiMerchantBurnCooldownMin: 30,
   aiChatSendStoreFalse: 0,
+  csReadReceiptsEnabled: 1,
 }
 
 
@@ -307,6 +311,7 @@ export const systemConfigDescriptions: Record<SystemConfigKey, string> = {
   csAiMerchantBurnPercentOfEntitlement: '商家异常消耗熔断占总权益百分比阈值',
   csAiMerchantBurnCooldownMin: '商家异常消耗熔断冷却恢复分钟数',
   aiChatSendStoreFalse: 'OpenAI Chat 兼容协议显式发送 store=false 开关',
+  csReadReceiptsEnabled: '客服消息店铺级已读回执开关（0=停用/1=启用）',
 }
 
 
@@ -396,6 +401,7 @@ export const systemConfigGroups: Record<SystemConfigKey, string> = {
   csAiMerchantBurnPercentOfEntitlement: 'AI 辅助',
   csAiMerchantBurnCooldownMin: 'AI 辅助',
   aiChatSendStoreFalse: 'AI 辅助',
+  csReadReceiptsEnabled: 'AI 辅助',
 }
 
 
@@ -483,6 +489,7 @@ export const systemConfigUnits: Partial<Record<SystemConfigKey, string>> = {
   csAiMerchantBurnPercentOfEntitlement: '%',
   csAiMerchantBurnCooldownMin: '分钟',
   aiChatSendStoreFalse: '开关（0/1）',
+  csReadReceiptsEnabled: '开关（0/1）',
 }
 
 
@@ -563,6 +570,7 @@ export const systemConfigHints: Partial<Record<SystemConfigKey, string>> = {
   csAiMerchantBurnPercentOfEntitlement: '商家异常消耗熔断窗口消耗占总权益百分比阈值（1–100%，默认 30%）',
   csAiMerchantBurnCooldownMin: '商家异常消耗熔断触发后自动进入半开探测前的冷却分钟数（1–1440 分钟，默认 30 分钟）',
   aiChatSendStoreFalse: '1 = openai_chat 请求显式发送 store=false；0 = 省略该字段以兼容第三方网关（默认 0；Responses 始终发送 store=false）',
+  csReadReceiptsEnabled: '1 = 启用买家侧「商家已读」回执推进与展示；0 = 紧急停用（不推进新回执、不推送回执 sync、买家侧隐藏已读标记，不影响未读计数）',
 }
 
 
@@ -597,6 +605,7 @@ const BOOLEAN_CONFIG_KEYS = [
   'emailVerificationRequiredForValue',
   'registrationInviteOnly',
   'aiChatSendStoreFalse',
+  'csReadReceiptsEnabled',
 ] as const
 
 /** 整数区间配置项。`min` 缺省为 0；每个键都必须有显式 `max`。 */
@@ -1081,6 +1090,12 @@ export async function updateSystemConfig(
       if (afterSales < preSales) {
         throw badRequest('单买家售后 AI 日限额（csAiBuyerDailyLimitAfterSales）不得低于售前日限额（csAiBuyerDailyLimitPreSales）')
       }
+    }
+
+    if (key === 'csReadReceiptsEnabled') {
+      // P1-01: serialize kill-switch toggles against in-flight merchant `/read` transactions (Slot 2 EX),
+      // covering the default-on case where no SystemConfig row exists yet.
+      await lockCsReadReceiptsConfigExclusive(tx)
     }
 
     const existing = await tx.systemConfig.findUnique({

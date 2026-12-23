@@ -1,11 +1,16 @@
 import { Prisma, type SupportTicket } from '@prisma/client'
 import { businessNumber } from '../../lib/businessNumber.js'
-import { countSupportUnreadByTicketIds } from '../../lib/conversationReadState.js'
+import {
+  countSupportUnreadByTicketIds,
+  getPublicReceiptMessageId,
+  type PeerReadReceipt,
+} from '../../lib/conversationReadState.js'
 import { readDbClockTimestamp } from '../../lib/csLocks.js'
 import { badRequest, conflict, forbidden, notFound } from '../../lib/httpError.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import { CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT } from '../legal/documents.js'
 import {
   discardUnrecorded,
   discardUploadsOnPreCommitError,
@@ -58,8 +63,9 @@ export async function getMyTicket(
     include: ORDER_SUMMARY,
   })
   if (!ticket) throw notFound('工单不存在')
+  const txForConfig = db === prisma ? undefined : (db as Tx)
   // Internal notes are excluded by the query itself, never filtered after loading.
-  const [messages, unreadMap, aiContext] = await Promise.all([
+  const [messages, unreadMap, aiContext, receiptsEnabled] = await Promise.all([
     db.supportTicketMessage.findMany({
       where: {
         ticketId: ticket.id,
@@ -73,7 +79,35 @@ export async function getMyTicket(
     ticket.channel === 'merchant' && ticket.merchantId != null
       ? readAfterSalesAiReadContext(db, ticket.merchantId)
       : Promise.resolve(null),
+    ticket.channel === 'merchant'
+      ? getSystemConfigValue('csReadReceiptsEnabled', txForConfig)
+      : Promise.resolve(0),
   ])
+
+  let peerReadReceipt: PeerReadReceipt | null = null
+  if (ticket.channel === 'merchant' && receiptsEnabled === 1) {
+    const receiptMessageId = await getPublicReceiptMessageId(db, 'support', ticket.id)
+    if (receiptMessageId !== null) {
+      // Defense-in-depth read check: stored watermark must point to an eligible post-cutoff buyer human public message.
+      const verified = await db.supportTicketMessage.findFirst({
+        where: {
+          id: receiptMessageId,
+          ticketId: ticket.id,
+          kind: 'message',
+          visibility: 'public',
+          authorRole: 'user',
+          senderType: 'human',
+          authorUserId: ticket.requesterUserId,
+          createdAt: { gte: CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT },
+        },
+        select: { id: true },
+      })
+      if (verified) {
+        peerReadReceipt = { lastReadMessageId: verified.id }
+      }
+    }
+  }
+
   const ticketAiEnabled = Boolean(
     aiContext?.aiEnabled
     && ticket.channel === 'merchant'
@@ -85,6 +119,7 @@ export async function getMyTicket(
     aiEnabled: ticketAiEnabled,
     aiDisclosureVersion: ticketAiEnabled ? aiContext?.aiDisclosureVersion ?? null : null,
     serviceHoursText: ticket.channel === 'merchant' ? aiContext?.serviceHoursText ?? null : null,
+    peerReadReceipt,
   })
 }
 

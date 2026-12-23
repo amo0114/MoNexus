@@ -13,6 +13,7 @@ import { resolvePagination } from '../../lib/pagination.js'
 import { prisma } from '../../lib/prisma.js'
 import { getSystemConfigValue } from '../../lib/systemConfig.js'
 import { supersedeActiveTasksInTx } from '../customerServiceTasks/index.js'
+import { CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT } from '../legal/documents.js'
 import {
   discardUnrecorded,
   discardUploadsOnPreCommitError,
@@ -128,7 +129,7 @@ export async function getForMember(member: MerchantMember, ticketNo: string, aft
   const id = await memberTicketId(member, ticketNo)
   const ticket = await prisma.supportTicket.findUniqueOrThrow({ where: { id }, include: INCLUDE })
   // Platform internal notes are excluded by the query itself.
-  const [messages, unreadMap] = await Promise.all([
+  const [messages, unreadMap, receiptsEnabled] = await Promise.all([
     prisma.supportTicketMessage.findMany({
       where: {
         ticketId: id,
@@ -142,9 +143,11 @@ export async function getForMember(member: MerchantMember, ticketNo: string, aft
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
     }),
     countSupportUnreadByTicketIds(prisma, member.userId, 'merchant', [id]),
+    getSystemConfigValue('csReadReceiptsEnabled'),
   ])
   return {
     ...serializeItem(ticket, new Date(), unreadMap.get(id) ?? 0),
+    receiptEffectiveAt: receiptsEnabled === 1 ? CUSTOMER_SERVICE_READ_RECEIPT_EFFECTIVE_AT.toISOString() : null,
     messages: messages.map((m) => ({
       id: m.id,
       kind: m.kind,

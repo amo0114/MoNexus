@@ -6,7 +6,8 @@ import AdminConfigPanel from './AdminConfigPanel'
 import * as adminConfigApi from '../../api/adminConfig'
 import * as adminBuildInfoApi from '../../api/adminBuildInfo'
 import { bpsToPercentString, percentStringToBps } from './adminConfigMeta'
-import { signInAdminWithPermissions } from '../../test/adminAccess'
+import { signInAdminWithPermissions, signInGovernedAdmin } from '../../test/adminAccess'
+import { fx } from '../../test/governanceFixtures'
 import { useAppStore } from '../../stores/appStore'
 
 // Panels render standalone here; in the app AdminPage mounts them only after access settles.
@@ -23,6 +24,9 @@ vi.mock('../../api/adminBuildInfo', () => ({
 }))
 vi.mock('./AdminMailPanel', () => ({ default: () => null }))
 vi.mock('./AdminShortlinkSettingsPanel', () => ({ default: () => null }))
+vi.mock('./AdminAiSettingsPanel', () => ({
+  default: () => <div data-testid="mock-admin-ai-settings-panel">AI Settings Panel</div>,
+}))
 
 const MOCK_CONFIGS: adminConfigApi.AdminSystemConfig[] = [
   // 注册与邀请
@@ -568,5 +572,68 @@ describe('AdminConfigPanel & B2 Specifications', () => {
     await waitFor(() => {
       expect(adminConfigApi.updateAdminConfig).toHaveBeenCalledWith('checkinDeductMaxBps', 3000)
     })
+  })
+
+  it('exposes csReadReceiptsEnabled to settings.manage-only admins while keeping AI-exclusive panels and keys gated by ai.manage (P2-02)', async () => {
+    const aiQuotaItem: adminConfigApi.AdminSystemConfig = {
+      key: 'aiProductCopilotDailyQuotaAdmin',
+      value: 0,
+      defaultValue: 0,
+      description: '管理员每日 AI 整理次数',
+      group: 'AI 辅助',
+      unit: '次/日',
+      hint: null,
+      min: 0,
+      max: 1000,
+      updatedAt: null,
+      updatedBy: null,
+    }
+    const readReceiptItem: adminConfigApi.AdminSystemConfig = {
+      key: 'csReadReceiptsEnabled',
+      value: 1,
+      defaultValue: 1,
+      description: '客服消息店铺级已读回执开关（0=停用/1=启用）',
+      group: 'AI 辅助',
+      unit: '开关（0/1）',
+      hint: null,
+      min: 0,
+      max: 1,
+      updatedAt: null,
+      updatedBy: null,
+    }
+    vi.mocked(adminConfigApi.getAdminConfig).mockResolvedValue([...MOCK_CONFIGS, aiQuotaItem, readReceiptItem])
+    vi.mocked(adminConfigApi.updateAdminConfig).mockResolvedValueOnce({ ...readReceiptItem, value: 0 })
+
+    // 1) settings.manage ONLY (without ai.manage): can access AI 辅助 tab solely for csReadReceiptsEnabled.
+    signInGovernedAdmin({
+      ...fx.capabilitiesOperator(),
+      permissions: ['settings.manage'],
+    })
+    const view = render(<AdminConfigPanel />)
+    const aiTab = await screen.findByRole('tab', { name: 'AI 辅助' })
+    fireEvent.click(aiTab)
+
+    const toggle = await screen.findByTestId('admin-config-switch-csReadReceiptsEnabled')
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByTestId('mock-admin-ai-settings-panel')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('admin-config-input-aiProductCopilotDailyQuotaAdmin')).not.toBeInTheDocument()
+
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(adminConfigApi.updateAdminConfig).toHaveBeenCalledWith('csReadReceiptsEnabled', 0)
+      expect(toggle).toHaveAttribute('aria-checked', 'false')
+    })
+    view.unmount()
+
+    // 2) settings.manage + ai.manage: sees AdminAiSettingsPanel, AI-exclusive quota keys, AND csReadReceiptsEnabled.
+    signInGovernedAdmin({
+      ...fx.capabilitiesOperator(),
+      permissions: ['settings.manage', 'ai.manage'],
+    })
+    render(<AdminConfigPanel />)
+    fireEvent.click(await screen.findByRole('tab', { name: 'AI 辅助' }))
+    expect(await screen.findByTestId('mock-admin-ai-settings-panel')).toBeInTheDocument()
+    expect(screen.getByTestId('admin-config-input-aiProductCopilotDailyQuotaAdmin')).toBeInTheDocument()
+    expect(screen.getByTestId('admin-config-switch-csReadReceiptsEnabled')).toBeInTheDocument()
   })
 })
