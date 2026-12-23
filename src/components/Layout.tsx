@@ -74,6 +74,14 @@ export default function Layout({ children }: { children: React.ReactNode }) {
   const bottomTabBarMode = getMobileBottomTabBarMode(location.pathname)
   const navRef = useRef<HTMLElement>(null)
   const navbarShellRef = useRef<HTMLDivElement>(null)
+  const layoutShellRef = useRef<HTMLDivElement>(null)
+  const systemBannersRef = useRef<HTMLDivElement>(null)
+  const mainRef = useRef<HTMLElement>(null)
+  const prevBannerAlignStateRef = useRef<{
+    keyboardOpen: boolean
+    bannerHeight: number
+    vvHeight: number | null
+  }>({ keyboardOpen: false, bannerHeight: 0, vvHeight: null })
   const searchTriggerRef = useRef<HTMLButtonElement>(null)
   const panelIslandFocusStolenRef = useRef(false)
   const user = useAuthStore((s) => s.user)
@@ -224,6 +232,60 @@ export default function Layout({ children }: { children: React.ReactNode }) {
     }
   }, [isMobilePreSalesViewportLocked])
 
+  const isMobilePreSalesKeyboardOpen =
+    isMobilePreSalesViewportLocked && mobilePreSalesViewport.keyboardOpen
+
+  // R5-01: when soft keyboard opens on mobile immersive /pre-sales/* while system banners
+  // (e.g. AnnouncementBanner / EmailVerificationBanner / OfflineBanner) occupy top space, keep
+  // banners mounted and reachable by scrolling up while giving <main> the full visualViewport height
+  // and aligning the locked shell to <main> so sticky chat chrome and composer NEVER collide.
+  useLayoutEffect(() => {
+    const shell = layoutShellRef.current
+    const main = mainRef.current
+    if (!isMobilePreSalesKeyboardOpen) {
+      if (shell && shell.scrollTop !== 0) {
+        shell.scrollTop = 0
+      }
+      prevBannerAlignStateRef.current = {
+        keyboardOpen: false,
+        bannerHeight: 0,
+        vvHeight: mobilePreSalesViewport.height,
+      }
+      return
+    }
+    if (!shell || !main) return
+
+    const alignShellToChat = (forceIfBannerGrew: boolean) => {
+      const prev = prevBannerAlignStateRef.current
+      const bannerHeight = main.offsetTop
+      const vvHeight = mobilePreSalesViewport.height
+      const keyboardJustOpened = !prev.keyboardOpen
+      const bannerGrew = forceIfBannerGrew && bannerHeight > prev.bannerHeight
+      const viewportShrankAtTop =
+        prev.vvHeight !== null
+        && vvHeight !== null
+        && vvHeight < prev.vvHeight
+        && shell.scrollTop === 0
+        && bannerHeight > 0
+      if (bannerHeight > 0 && (keyboardJustOpened || bannerGrew || viewportShrankAtTop) && shell.scrollTop < bannerHeight) {
+        shell.scrollTop = bannerHeight
+      }
+      prevBannerAlignStateRef.current = {
+        keyboardOpen: true,
+        bannerHeight,
+        vvHeight,
+      }
+    }
+
+    alignShellToChat(true)
+    if (typeof ResizeObserver === 'undefined') return
+    const bannersWrap = systemBannersRef.current
+    if (!bannersWrap) return
+    const ro = new ResizeObserver(() => alignShellToChat(true))
+    ro.observe(bannersWrap)
+    return () => ro.disconnect()
+  }, [isMobilePreSalesKeyboardOpen, mobilePreSalesViewport.height, announcements.items])
+
   const shellStyle: React.CSSProperties = {
     backgroundColor: 'var(--color-background)',
     ...(isMobilePreSalesViewportLocked && mobilePreSalesViewport.supported && mobilePreSalesViewport.height !== null
@@ -236,13 +298,18 @@ export default function Layout({ children }: { children: React.ReactNode }) {
 
   return (
     <div
+      ref={layoutShellRef}
       data-presales-viewport-locked={isMobilePreSalesViewportLocked ? 'true' : undefined}
       data-presales-keyboard-open={isMobilePreSalesImmersive && mobilePreSalesViewport.keyboardOpen ? 'true' : undefined}
       className={`md:bg-grid-pattern w-full flex flex-col overflow-x-clip ${
         isMobilePreSalesViewportLocked
           ? mobilePreSalesViewport.supported && mobilePreSalesViewport.height !== null
-            ? 'fixed inset-x-0 overflow-hidden'
-            : 'fixed inset-0 h-[100dvh] overflow-hidden'
+            ? isMobilePreSalesKeyboardOpen
+              ? 'fixed inset-x-0 overflow-y-auto overscroll-contain'
+              : 'fixed inset-x-0 overflow-hidden'
+            : isMobilePreSalesKeyboardOpen
+              ? 'fixed inset-0 h-[100dvh] overflow-y-auto overscroll-contain'
+              : 'fixed inset-0 h-[100dvh] overflow-hidden'
           : isPreSalesPage
             ? 'relative h-[100dvh] min-h-min'
             : 'relative min-h-[100dvh]'
@@ -423,23 +490,25 @@ export default function Layout({ children }: { children: React.ReactNode }) {
       </nav>
       )}
 
-      {/* Auth refresh uncertain recovery prompt */}
-      <AuthRefreshUncertainBanner />
+      <div ref={systemBannersRef} className={isMobilePreSalesViewportLocked ? 'shrink-0' : 'contents'}>
+        {/* Auth refresh uncertain recovery prompt */}
+        <AuthRefreshUncertainBanner />
 
-      {/* Email verification nudge — silent when verified or dismissed */}
-      {!isAdminPage && <EmailVerificationBanner />}
-      <VerifiedActionGate />
+        {/* Email verification nudge — silent when verified or dismissed */}
+        {!isAdminPage && <EmailVerificationBanner />}
+        <VerifiedActionGate />
 
-      {/* Platform announcement — fetched from /api/announcements */}
-      <AnnouncementBanner
-        items={announcements.items}
-        shouldShowNotice={announcements.shouldShowNotice}
-        recordNoticeImpression={announcements.recordNoticeImpression}
-        dismissNotice={announcements.dismissNotice}
-        onOpen={announcementCenter.openAnnouncement}
-      />
+        {/* Platform announcement — fetched from /api/announcements */}
+        <AnnouncementBanner
+          items={announcements.items}
+          shouldShowNotice={announcements.shouldShowNotice}
+          recordNoticeImpression={announcements.recordNoticeImpression}
+          dismissNotice={announcements.dismissNotice}
+          onOpen={announcementCenter.openAnnouncement}
+        />
 
-      <OfflineBanner />
+        <OfflineBanner />
+      </div>
 
       <HomeScreenHint visible={
         location.pathname === '/' && !location.search && !location.hash && !isScrolled
@@ -490,10 +559,12 @@ export default function Layout({ children }: { children: React.ReactNode }) {
           充值页底栏在表单下方，随文档滚动，不叠在可点击金额上。
           宽度规范：页面默认占满 main（与 header/footer 同宽对齐）；阅读与表单页
           自行收窄到 max-w-3xl，认证卡片 max-w-md。页面不再各自设 max-w-6xl 等。 */}
-      <main className={`flex-grow ${
+      <main ref={mainRef} className={`flex-grow ${
         isMobilePreSalesImmersive
           ? isMobilePreSalesViewportLocked
-            ? 'max-w-none px-0 flex-1 min-h-0 overflow-hidden flex flex-col'
+            ? isMobilePreSalesKeyboardOpen
+              ? 'max-w-none px-0 shrink-0 h-full min-h-full overflow-hidden flex flex-col'
+              : 'max-w-none px-0 flex-1 min-h-0 overflow-hidden flex flex-col'
             : 'max-w-none px-0 flex-1 min-h-min flex flex-col'
           : isPreSalesPage
             ? 'max-w-[1088px] px-4 sm:px-6 flex-1 min-h-min flex flex-col'

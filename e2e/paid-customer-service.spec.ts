@@ -429,14 +429,33 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     createdAt: '2026-12-21T10:00:00.000Z',
   }))
 
-  let currentHours = '每日 09:00-23:00（北京时间）'
-  let currentMessages = messages
-  let sentCount = 0
-  const sentPayloads: Array<{ body?: string; aiDisclosureVersion?: string }> = []
-  const readSubmissions: number[] = []
-  let waitForDetailGate: (() => Promise<void>) | null = null
+  type FixtureAnnouncement = {
+    id: number
+    title: string
+    content: string
+    audience: 'all'
+    priority: number
+    presentation: 'important'
+    maxImpressions: number
+    version: number
+    startsAt: string
+    endsAt: null
+    updatedAt: string
+    readAt: null
+    acknowledgedAt: null
+  }
 
+  // R5-04: create strictly isolated per-page fixture routes & collectors so late in-flight
+  // POST /read or /messages responses from an earlier scenario NEVER pollute a subsequent scenario.
   const installFixtureRoutes = async (targetPage: typeof page) => {
+    let currentHours = '每日 09:00-23:00（北京时间）'
+    let currentMessages = messages
+    let currentAnnouncements: FixtureAnnouncement[] = []
+    let sentCount = 0
+    const sentPayloads: Array<{ body?: string; aiDisclosureVersion?: string }> = []
+    const readSubmissions: number[] = []
+    let waitForDetailGate: (() => Promise<void>) | null = null
+
     await targetPage.addInitScript(({ user, accessToken }) => {
       localStorage.setItem('monexus-auth', JSON.stringify({ state: { user, accessToken, isLoggedIn: true }, version: 0 }))
     }, { user: buyerProfile, accessToken: createMockAccessToken(buyerProfile) })
@@ -460,7 +479,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
           },
         })
       }
-      if (path === '/api/announcements') return route.fulfill({ json: [] })
+      if (path === '/api/announcements') return route.fulfill({ json: currentAnnouncements })
       if (path === '/api/notifications/unread-count') return route.fulfill({ json: { count: 0 } })
       if (path === '/api/notifications') return route.fulfill({ json: { notifications: [], nextCursor: null, hasMore: false } })
       if (path === '/api/notifications/stream') return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'off' } } })
@@ -547,7 +566,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
             aiEnabled: true,
             aiDisclosureVersion: '1.2',
             buyerMessageEpoch: 4 + sentCount,
-            messages: [...messages, nextMsg],
+            messages: [...currentMessages, nextMsg],
           },
         })
       }
@@ -558,9 +577,23 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       }
       return route.fulfill({ status: 404, json: { error: { code: 'NOT_FOUND', message: 'unused fixture route' } } })
     })
+
+    return {
+      setHours: (h: string) => { currentHours = h },
+      setMessages: (m: typeof messages) => { currentMessages = m },
+      setAnnouncements: (a: FixtureAnnouncement[]) => { currentAnnouncements = a },
+      setWaitForDetailGate: (g: (() => Promise<void>) | null) => { waitForDetailGate = g },
+      getSentCount: () => sentCount,
+      sentPayloads,
+      readSubmissions,
+      clearReads: async () => {
+        await targetPage.goto('about:blank')
+        readSubmissions.length = 0
+      },
+    }
   }
 
-  await installFixtureRoutes(page)
+  const mainFixture = await installFixtureRoutes(page)
 
   const cases = [
     { name: '320x568 normal AI chat', width: 320, height: 568, withSwitch: false, hours: '每日 09:00-23:00（北京时间）', safeBottomPx: 0, expectAboveFoldComposer: false },
@@ -573,8 +606,8 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   ] as const
 
   for (const scenario of cases) {
-    currentHours = scenario.hours
-    currentMessages = messages
+    mainFixture.setHours(scenario.hours)
+    mainFixture.setMessages(messages)
     await page.setViewportSize({ width: scenario.width, height: scenario.height })
     await page.goto(`/pre-sales/${convNo}${scenario.withSwitch ? '?productId=202' : ''}`)
     await expect(page.getByTestId('presales-page')).toBeVisible()
@@ -618,25 +651,27 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     await composer.scrollIntoViewIfNeeded()
     await composer.fill(`测试发送-${scenario.name}`)
     await expect(sendBtn, `${scenario.name}: send button enabled`).toBeEnabled()
-    const prevSent = sentCount
+    const prevSent = mainFixture.getSentCount()
     await sendBtn.click()
-    await expect.poll(() => sentCount, { message: `${scenario.name}: send request delivered` }).toBe(prevSent + 1)
+    await expect.poll(() => mainFixture.getSentCount(), { message: `${scenario.name}: send request delivered` }).toBe(prevSent + 1)
   }
+
+  const originUrl = new URL(page.url()).origin
 
   // P2-R2-01 (P2-02): restore a genuine inner-at-bottom, outer-sentinel-offscreen browser check!
   // On 667x375 landscape with 2 compact messages, inner scroll has ZERO overflow (`innerOverflow === 0 <= 48`),
   // while the bottom sentinel sits below the 375px outer viewport -> ONLY outer viewport intersection prevents `/read`!
-  currentHours = '每日 09:00-23:00（北京时间）'
-  currentMessages = messages.slice(0, 2).map((m, idx) => ({
+  await mainFixture.clearReads()
+  mainFixture.setHours('每日 09:00-23:00（北京时间）')
+  mainFixture.setMessages(messages.slice(0, 2).map((m, idx) => ({
     ...m,
     body: idx === 0 ? '请问支持 macOS 吗？' : '支持 macOS 与 Windows，下单后自动发货。',
-  }))
-  readSubmissions.length = 0
+  })))
   await page.setViewportSize({ width: 667, height: 375 })
+  await page.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
   await page.evaluate(() => {
     document.documentElement.style.setProperty('--safe-bottom', '0px')
   })
-  await page.goto(`/pre-sales/${convNo}?productId=202`)
   await expect(page.getByTestId('presales-message').nth(1)).toBeAttached()
   await expect(page.getByTestId('presales-switch-product-card')).toBeVisible()
   const outerGateMetrics = await page.evaluate(() => {
@@ -652,9 +687,9 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   expect(outerGateMetrics.listTop, 'P2-R2-01: compact immersive layout keeps message list on-screen').toBeLessThan(375)
   expect(outerGateMetrics.sentinelTop, 'P2-R2-01: bottom sentinel starts below 375px outer viewport').toBeGreaterThan(375)
   await page.waitForTimeout(350)
-  expect(readSubmissions, 'P2-R2-01: MUST NOT submit /read while sentinel is offscreen even when inner scroll is at bottom').toEqual([])
+  expect(mainFixture.readSubmissions, 'P2-R2-01: MUST NOT submit /read while sentinel is offscreen even when inner scroll is at bottom').toEqual([])
   await page.getByTestId('presales-bottom-sentinel').scrollIntoViewIfNeeded()
-  await expect.poll(() => readSubmissions, { message: 'P2-R2-01: submits /read once outer viewport scrolls sentinel into view' }).toContain(2)
+  await expect.poll(() => mainFixture.readSubmissions, { message: 'P2-R2-01: submits /read once outer viewport scrolls sentinel into view' }).toContain(2)
 
   // Also verify compact mobile long-hours threads keep the list on-screen and hold /read while sentinel is below fold.
   const offscreenSentinelCases = [
@@ -663,14 +698,14 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   ] as const
 
   for (const scenario of offscreenSentinelCases) {
-    currentHours = scenario.hours
-    currentMessages = messages.slice(0, scenario.msgCount)
-    readSubmissions.length = 0
+    await mainFixture.clearReads()
+    mainFixture.setHours(scenario.hours)
+    mainFixture.setMessages(messages.slice(0, scenario.msgCount))
     await page.setViewportSize({ width: scenario.width, height: scenario.height })
+    await page.goto(`${originUrl}/pre-sales/${convNo}${scenario.withSwitch ? '?productId=202' : ''}`)
     await page.evaluate(() => {
       document.documentElement.style.setProperty('--safe-bottom', '0px')
     })
-    await page.goto(`/pre-sales/${convNo}${scenario.withSwitch ? '?productId=202' : ''}`)
     await expect(page.getByTestId('presales-message').nth(scenario.msgCount - 1)).toBeAttached()
     if (scenario.withSwitch) {
       await expect(page.getByTestId('presales-switch-product-card'), scenario.name).toBeVisible()
@@ -682,25 +717,21 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     expect(listTop, `${scenario.name}: compact immersive layout keeps message list on-screen`).toBeLessThan(scenario.height)
     expect(sentinelTop, `${scenario.name}: bottom sentinel starts below viewport`).toBeGreaterThan(scenario.height)
     await page.waitForTimeout(350)
-    expect(readSubmissions, `${scenario.name}: MUST NOT submit /read while offscreen`).toEqual([])
+    expect(mainFixture.readSubmissions, `${scenario.name}: MUST NOT submit /read while offscreen`).toEqual([])
 
     // Once user scrolls the bottom sentinel / latest message into viewport, /read advances to latest message.
     await page.getByTestId('presales-bottom-sentinel').scrollIntoViewIfNeeded()
-    await expect.poll(() => readSubmissions, { message: `${scenario.name}: submits /read once scrolled into view` }).toContain(scenario.msgCount)
+    await expect.poll(() => mainFixture.readSubmissions, { message: `${scenario.name}: submits /read once scrolled into view` }).toContain(scenario.msgCount)
   }
 
   // P2-R3-01: zoomed mobile visualViewport with non-zero offsetTop must advance /read once panned onto the bottom sentinel.
-  currentHours = '每日 09:00-23:00（北京时间）'
-  currentMessages = messages.slice(0, 2)
-  readSubmissions.length = 0
   let releaseDetailGate!: () => void
   const detailGatePromise = new Promise<void>((resolve) => {
     releaseDetailGate = resolve
   })
-  waitForDetailGate = () => detailGatePromise
 
   const mobileCtx = await browser.newContext({
-    baseURL: new URL(page.url()).origin,
+    baseURL: originUrl,
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
@@ -708,14 +739,17 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
   })
   try {
     const mobilePage = await mobileCtx.newPage()
-    await installFixtureRoutes(mobilePage)
+    const mobileFixture = await installFixtureRoutes(mobilePage)
+    mobileFixture.setHours('每日 09:00-23:00（北京时间）')
+    mobileFixture.setMessages(messages.slice(0, 2))
+    mobileFixture.setWaitForDetailGate(() => detailGatePromise)
     const cdp = await mobileCtx.newCDPSession(mobilePage)
     await mobilePage.goto(`/pre-sales/${convNo}`, { waitUntil: 'domcontentloaded' })
     await expect(mobilePage.getByTestId('presales-chat-skeleton')).toBeVisible()
     // Apply 2x mobile pinch-zoom BEFORE conversation messages render so initial mount happens under zoomed viewport.
     await cdp.send('Emulation.setPageScaleFactor', { pageScaleFactor: 2 })
     releaseDetailGate()
-    waitForDetailGate = null
+    mobileFixture.setWaitForDetailGate(null)
 
     await expect(mobilePage.getByTestId('presales-message').nth(1)).toBeAttached()
     const beforePan = await mobilePage.evaluate(() => ({
@@ -726,7 +760,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     expect(beforePan.vvHeight, '2x zoom shrinks visualViewport height').toBeLessThan(500)
     expect(beforePan.sentinelTop, 'sentinel starts below zoomed initial visualViewport').toBeGreaterThan(beforePan.offsetTop + beforePan.vvHeight)
     await mobilePage.waitForTimeout(350)
-    expect(readSubmissions, 'P2-R3-01: MUST NOT submit /read while sentinel is below zoomed visualViewport').toEqual([])
+    expect(mobileFixture.readSubmissions, 'P2-R3-01: MUST NOT submit /read while sentinel is below zoomed visualViewport').toEqual([])
 
     // Pan visualViewport downward via real touch drag so visualViewport.offsetTop > 0 (while window.scrollY stays 0)
     // and the bottom sentinel enters [offsetTop, offsetTop + height].
@@ -743,19 +777,16 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     }))
     expect(afterPan.offsetTop, 'P2-R3-01: visualViewport offsetTop > 0 after touch pan').toBeGreaterThan(0)
     expect(afterPan.sentinelTop, 'P2-R3-01: sentinel within panned visualViewport').toBeLessThanOrEqual(afterPan.offsetTop + afterPan.vvHeight)
-    await expect.poll(() => readSubmissions, { message: 'P2-R3-01: submits /read after panning zoomed visualViewport onto sentinel' }).toContain(2)
+    await expect.poll(() => mobileFixture.readSubmissions, { message: 'P2-R3-01: submits /read after panning zoomed visualViewport onto sentinel' }).toContain(2)
   } finally {
-    waitForDetailGate = null
     await mobileCtx.close()
   }
 
   // Mobile iOS keyboard visualViewport simulation: verify shell locks to visualViewport (offsetTop + height),
   // AiDisclosureBanner stays genuinely visible inside visualViewport, product bar auto-collapses with restore entry,
   // and sending a message includes aiDisclosureVersion="1.2".
-  currentHours = '每日 09:00-23:00（北京时间）'
-  currentMessages = messages.slice(0, 4)
   const kbCtx = await browser.newContext({
-    baseURL: new URL(page.url()).origin,
+    baseURL: originUrl,
     viewport: { width: 390, height: 844 },
     isMobile: true,
     hasTouch: true,
@@ -788,6 +819,7 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
         h: number,
         top: number,
       ) => {
+        fakeVv.width = window.innerWidth
         fakeVv.height = h
         fakeVv.offsetTop = top
         fakeVv.pageTop = top
@@ -795,7 +827,9 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
         listeners.get('scroll')?.forEach((fn) => fn())
       }
     })
-    await installFixtureRoutes(kbPage)
+    const kbFixture = await installFixtureRoutes(kbPage)
+    kbFixture.setHours('每日 09:00-23:00（北京时间）')
+    kbFixture.setMessages(messages.slice(0, 4))
     await kbPage.goto(`/pre-sales/${convNo}?productId=202`)
     await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
     await expect(kbPage.getByTestId('cs-ai-disclosure-banner')).toBeVisible()
@@ -827,11 +861,11 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     expect(kbGeom.bannerBottom, 'keyboard mode: AI disclosure bottom <= visualViewport bottom').toBeLessThanOrEqual(kbGeom.vvBottom)
     expect(kbGeom.inputBottom, 'keyboard mode: composer fits inside visualViewport').toBeLessThanOrEqual(kbGeom.vvBottom)
 
-    const beforeSent = sentPayloads.length
+    const beforeSent = kbFixture.sentPayloads.length
     await kbPage.getByTestId('presales-composer-input').fill('iOS 键盘态真实发送')
     await kbPage.getByTestId('presales-composer-send').click()
-    await expect.poll(() => sentPayloads.length).toBe(beforeSent + 1)
-    expect(sentPayloads[sentPayloads.length - 1]).toEqual({
+    await expect.poll(() => kbFixture.sentPayloads.length).toBe(beforeSent + 1)
+    expect(kbFixture.sentPayloads[kbFixture.sentPayloads.length - 1]).toEqual({
       body: 'iOS 键盘态真实发送',
       aiDisclosureVersion: '1.2',
     })
@@ -841,23 +875,24 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
     // AppBar (back, reception status, more menu), disclosure banner, AND composer MUST stay inside [vvTop, vvBottom]
     // even after scrolling to the bottom; /read stays blocked when sentinel is occluded behind sticky composer (40px from bottom)
     // and advances to message 8 once scrolled to bottom; sending attaches aiDisclosureVersion="1.2".
-    currentMessages = messages.slice(0, 8)
-    readSubmissions.length = 0
+    await kbFixture.clearReads()
+    kbFixture.setMessages(messages.slice(0, 8))
     await kbPage.setViewportSize({ width: 667, height: 375 })
-    await kbPage.goto(`/pre-sales/${convNo}?productId=202`)
+    await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
     await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
     for (const ultraHeight of [190, 170]) {
       await kbPage.evaluate((h) => {
         ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(h, 0)
       }, ultraHeight)
       await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+      await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-keyboard-open', 'true')
 
-      // Expand product bar AND type multi-line text to stress vertical budget.
-      const expandBtn = kbPage.getByTestId('presales-product-bar-expand')
-      if (await expandBtn.isVisible()) {
-        await expandBtn.click()
-        await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
+      // R5-03: wait deterministically for auto-collapse on first keyboard open, then expand & assert card stays visible.
+      if (ultraHeight === 190) {
+        await expect(kbPage.getByTestId('presales-product-bar-restore')).toBeVisible()
+        await kbPage.getByTestId('presales-product-bar-expand').click()
       }
+      await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
       await kbPage.getByTestId('presales-composer-input').fill(`第一行\n第二行\n第三行-${ultraHeight}`)
 
       // Scroll outer panel all the way to bottom to verify sticky AppBar + disclosure + composer stay onscreen (R4-01).
@@ -917,10 +952,9 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       expect(ultraGeom.sendBottom, `P1-06 (${ultraHeight}px): send button bottom <= vvBottom`).toBeLessThanOrEqual(ultraGeom.vvBottom)
     }
 
-    // R2-03 + R3-02: fresh load at 170px -> 40px from bottom (sentinel occluded behind sticky composer) MUST NOT fire /read,
-    // then full scroll to bottom advances /read to message 8.
-    readSubmissions.length = 0
-    await kbPage.goto(`/pre-sales/${convNo}?productId=202`)
+    // R2-03 + R3-02 + R5-04: flush previous page before clearing reads, then test 170px 40px-from-bottom block & scroll-to-bottom /read.
+    await kbFixture.clearReads()
+    await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
     await expect(kbPage.getByTestId('presales-message').nth(7)).toBeAttached()
     await kbPage.evaluate(() => {
       ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(170, 0)
@@ -931,51 +965,133 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       el.dispatchEvent(new Event('scroll'))
     })
     await kbPage.waitForTimeout(150)
-    expect(readSubmissions, 'R3-02 (170px): sentinel behind sticky composer MUST NOT advance /read').toEqual([])
+    expect(kbFixture.readSubmissions, 'R3-02 (170px): sentinel behind sticky composer MUST NOT advance /read').toEqual([])
     await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
       el.scrollTop = el.scrollHeight
       el.dispatchEvent(new Event('scroll'))
     })
-    await expect.poll(() => readSubmissions, { message: 'R2-03: ultra-compact panel scroll-to-bottom advances /read' }).toContain(8)
+    await expect.poll(() => kbFixture.readSubmissions, { message: 'R2-03: ultra-compact panel scroll-to-bottom advances /read' }).toContain(8)
 
     await kbPage.getByTestId('presales-composer-input').fill('第一行\n第二行\n第三行-170')
-    const beforeUltraSend = sentPayloads.length
+    const beforeUltraSend = kbFixture.sentPayloads.length
     await kbPage.getByTestId('presales-composer-send').click()
-    await expect.poll(() => sentPayloads.length).toBe(beforeUltraSend + 1)
-    expect(sentPayloads[sentPayloads.length - 1]).toEqual({
+    await expect.poll(() => kbFixture.sentPayloads.length).toBe(beforeUltraSend + 1)
+    expect(kbFixture.sentPayloads[kbFixture.sentPayloads.length - 1]).toEqual({
       body: '第一行\n第二行\n第三行-170',
       aiDisclosureVersion: '1.2',
     })
 
-    // R4-02: 279/280/320px at 320x568 and 300px with --safe-top: 20px at 375x667, expanded product card,
-    // 1,499 vs 1,500 chars: counter MUST stay hidden at 1,499 and render 100% unclipped inside [vvTop, vvBottom] at 1,500.
-    const r402Cases: Array<{ width: number; height: number; vvHeight: number; safeTop: string }> = [
-      { width: 320, height: 568, vvHeight: 279, safeTop: '0px' },
-      { width: 320, height: 568, vvHeight: 280, safeTop: '0px' },
-      { width: 320, height: 568, vvHeight: 320, safeTop: '0px' },
-      { width: 375, height: 667, vvHeight: 300, safeTop: '20px' },
+    // R5-01: real unread important AnnouncementBanner + 667x375 ultra-short keyboard (170px & 190px),
+    // both 3-line draft AND 1,500-char draft: sticky top MUST NOT overlap composer/send, real hit-test & Playwright
+    // click on Send MUST fire POST with aiDisclosureVersion="1.2", and More menu -> 结束咨询 MUST stay clickable!
+    kbFixture.setAnnouncements([
+      {
+        id: 701,
+        title: '系统维护重要公告',
+        content: '平台将于今晚进行短时网络优化，咨询记录与余额不受影响，请放心使用。',
+        audience: 'all',
+        priority: 100,
+        presentation: 'important',
+        maxImpressions: 3,
+        version: 1,
+        startsAt: '2026-12-20T00:00:00.000Z',
+        endsAt: null,
+        updatedAt: '2026-12-20T00:00:00.000Z',
+        readAt: null,
+        acknowledgedAt: null,
+      },
+    ])
+    for (const annCase of [
+      { vvHeight: 170, draft: '公告下第一行\n第二行\n第三行', label: '170px + 3-line + announcement' },
+      { vvHeight: 170, draft: '公'.repeat(1500), label: '170px + 1500 chars + announcement' },
+      { vvHeight: 190, draft: '公'.repeat(1500), label: '190px + 1500 chars + announcement' },
+    ]) {
+      await kbFixture.clearReads()
+      await kbPage.setViewportSize({ width: 667, height: 375 })
+      await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
+      await expect(kbPage.getByTestId('announcement-banner'), annCase.label).toBeVisible()
+      await expect(kbPage.getByTestId('presales-switch-product-card'), annCase.label).toBeVisible()
+
+      await kbPage.evaluate((vh) => {
+        ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(vh, 0)
+      }, annCase.vvHeight)
+      await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-keyboard-open', 'true')
+      await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+      await kbPage.getByTestId('presales-composer-input').fill(annCase.draft)
+
+      const annGeom = await kbPage.evaluate(() => {
+        const stickyTop = document.querySelector('[data-testid="presales-sticky-top"]')?.getBoundingClientRect()
+        const composerShell = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect()
+        const sendEl = document.querySelector('[data-testid="presales-composer-send"]') as HTMLElement | null
+        const sendRect = sendEl?.getBoundingClientRect()
+        const hitCenter = sendRect
+          ? document.elementFromPoint(sendRect.left + sendRect.width / 2, sendRect.top + sendRect.height / 2)
+          : null
+        const vv = window.visualViewport!
+        return {
+          vvTop: vv.offsetTop,
+          vvBottom: vv.offsetTop + vv.height,
+          stickyTopBottom: stickyTop?.bottom ?? -1,
+          composerTop: composerShell?.top ?? -1,
+          composerBottom: composerShell?.bottom ?? -1,
+          sendHitIsSend: Boolean(sendEl && hitCenter && (hitCenter === sendEl || sendEl.contains(hitCenter))),
+        }
+      })
+      expect(annGeom.stickyTopBottom, `R5-01 (${annCase.label}): positive unobstructed window between sticky top and composer`).toBeLessThan(annGeom.composerTop)
+      expect(annGeom.composerBottom, `R5-01 (${annCase.label}): composer fits inside visualViewport`).toBeLessThanOrEqual(annGeom.vvBottom)
+      expect(annGeom.sendHitIsSend, `R5-01 (${annCase.label}): send button center hit-test hits send (not sticky top)`).toBe(true)
+
+      const beforeAnnSend = kbFixture.sentPayloads.length
+      await kbPage.getByTestId('presales-composer-send').click()
+      await expect.poll(() => kbFixture.sentPayloads.length, { message: `R5-01 (${annCase.label}): real click sends POST` }).toBe(beforeAnnSend + 1)
+      expect(kbFixture.sentPayloads[kbFixture.sentPayloads.length - 1].aiDisclosureVersion).toBe('1.2')
+
+      // Verify More menu opens within viewport bounds and 结束咨询 is clickable without interception.
+      await kbPage.getByTestId('presales-more-menu-trigger').click()
+      await expect(kbPage.getByTestId('presales-more-menu')).toBeVisible()
+      const menuBottom = await kbPage.evaluate(() => document.querySelector('[data-testid="presales-more-menu"]')?.getBoundingClientRect().bottom ?? 9999)
+      expect(menuBottom, `R5-01 (${annCase.label}): More menu fits inside visualViewport`).toBeLessThanOrEqual(annCase.vvHeight)
+      await kbPage.getByTestId('presales-close-button').click()
+      await expect(kbPage.getByRole('heading', { name: '结束售前咨询？' })).toBeVisible()
+      await kbPage.keyboard.press('Escape')
+    }
+    kbFixture.setAnnouncements([])
+
+    // R4-02 + R5-02 + R5-03: 279/280/320px at 320x568 and 300px with --safe-top: 20px at 375x667,
+    // deterministically expanding product card AFTER keyboard auto-collapse settles, asserting product card
+    // stays expanded for BOTH 1,499 and 1,500 chars, counter is hidden at 1,499 and 100% unclipped at 1,500,
+    // AND (R5-02) sending in dynamic compact layout (280px & 300px+safe-top) keeps the new message & sentinel
+    // visible inside [vvTop, vvBottom] after releasing compact layout back to scrollRef!
+    const r402Cases: Array<{ width: number; height: number; vvHeight: number; safeTop: string; verifyPostSendScroll: boolean }> = [
+      { width: 320, height: 568, vvHeight: 279, safeTop: '0px', verifyPostSendScroll: false },
+      { width: 320, height: 568, vvHeight: 280, safeTop: '0px', verifyPostSendScroll: true },
+      { width: 320, height: 568, vvHeight: 320, safeTop: '0px', verifyPostSendScroll: false },
+      { width: 375, height: 667, vvHeight: 300, safeTop: '20px', verifyPostSendScroll: true },
     ]
     for (const c of r402Cases) {
+      await kbFixture.clearReads()
       await kbPage.setViewportSize({ width: c.width, height: c.height })
-      await kbPage.goto(`/pre-sales/${convNo}?productId=202`)
+      await kbPage.goto(`${originUrl}/pre-sales/${convNo}?productId=202`)
       await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
       await kbPage.evaluate(({ vh, st }) => {
         document.documentElement.style.setProperty('--safe-top', st)
         ;(window as unknown as { __setFakeVisualViewport: (hh: number, top: number) => void }).__setFakeVisualViewport(vh, 0)
       }, { vh: c.vvHeight, st: c.safeTop })
 
-      const expandBtn = kbPage.getByTestId('presales-product-bar-expand')
-      if (await expandBtn.isVisible()) {
-        await expandBtn.click()
-        await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
-      }
+      // R5-03: wait deterministically for keyboard state & auto-collapse before expanding product card.
+      await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-keyboard-open', 'true')
+      await expect(kbPage.getByTestId('presales-product-bar-restore')).toBeVisible()
+      await kbPage.getByTestId('presales-product-bar-expand').click()
+      await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
 
-      // 1,499 chars: counter stays hidden on mobile, composer + AppBar + disclosure fit cleanly.
+      // 1,499 chars: counter stays hidden on mobile, product card stays expanded.
       await kbPage.getByTestId('presales-composer-input').fill('字'.repeat(1499))
       await expect(kbPage.getByTestId('presales-char-counter')).toHaveCount(0)
+      await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
 
-      // 1,500 chars: counter appears and MUST remain 100% unclipped inside [vvTop, vvBottom].
+      // 1,500 chars: counter appears and MUST remain 100% unclipped inside [vvTop, vvBottom] with product card still expanded.
       await kbPage.getByTestId('presales-composer-input').fill('字'.repeat(1500))
+      await expect(kbPage.getByTestId('presales-switch-product-card')).toBeVisible()
       await expect(kbPage.getByTestId('presales-char-counter')).toBeVisible()
       await expect(kbPage.getByTestId('presales-char-counter')).toHaveText('1500 / 2000')
 
@@ -1010,6 +1126,40 @@ test('mobile full-screen pre-sales chat preserves readable scrollable message pa
       expect(geom.counterHeight, `${label}: counter height > 0`).toBeGreaterThan(0)
       expect(geom.counterTop, `${label}: counter top >= vvTop`).toBeGreaterThanOrEqual(geom.vvTop)
       expect(geom.counterBottom, `${label}: counter bottom <= vvBottom (zero clipping)`).toBeLessThanOrEqual(geom.vvBottom)
+
+      if (c.verifyPostSendScroll) {
+        // R5-02: scroll dynamic compact layout to bottom, send 1,500-char message (clearing draft & releasing
+        // compact fallback back to scrollRef) -> bottom sentinel MUST remain inside [vvTop, vvBottom]!
+        await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+        await kbPage.getByTestId('presales-chat-panel').evaluate((el) => {
+          el.scrollTop = el.scrollHeight
+          el.dispatchEvent(new Event('scroll'))
+        })
+        const beforeSend = kbFixture.sentPayloads.length
+        await kbPage.getByTestId('presales-composer-send').click()
+        await expect.poll(() => kbFixture.sentPayloads.length).toBe(beforeSend + 1)
+        expect(kbFixture.sentPayloads[kbFixture.sentPayloads.length - 1].aiDisclosureVersion).toBe('1.2')
+        await expect(kbPage.getByTestId('presales-chat-panel')).toHaveAttribute('data-ultra-compact-keyboard', 'false')
+        await kbPage.waitForTimeout(250)
+
+        const postSendGeom = await kbPage.evaluate(() => {
+          const panel = document.querySelector('[data-testid="presales-chat-panel"]')
+          const sentinel = document.querySelector('[data-testid="presales-bottom-sentinel"]')?.getBoundingClientRect()
+          const composerShell = document.querySelector('[data-testid="presales-composer-shell"]')?.getBoundingClientRect()
+          const vv = window.visualViewport!
+          return {
+            panelScrollTop: panel?.scrollTop ?? -1,
+            vvTop: vv.offsetTop,
+            vvBottom: vv.offsetTop + vv.height,
+            sentinelTop: sentinel?.top ?? -1,
+            sentinelBottom: sentinel?.bottom ?? -1,
+            composerTop: composerShell?.top ?? -1,
+          }
+        })
+        expect(postSendGeom.panelScrollTop, `R5-02 (${label}): outer panel scrollTop reset to 0`).toBe(0)
+        expect(postSendGeom.sentinelTop, `R5-02 (${label}): sentinel stays onscreen after layout release`).toBeGreaterThanOrEqual(postSendGeom.vvTop)
+        expect(postSendGeom.sentinelBottom, `R5-02 (${label}): sentinel sits above composer inside viewport`).toBeLessThanOrEqual(postSendGeom.composerTop + 2)
+      }
     }
     await kbPage.evaluate(() => {
       document.documentElement.style.removeProperty('--safe-top')

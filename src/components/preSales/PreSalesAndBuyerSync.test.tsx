@@ -3340,6 +3340,137 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     }
   })
 
+  it('R5-01 + R5-02: drops sticky bars when extreme container height collides, and scrolls newly active scrollRef after post-send layout release', async () => {
+    const origMatchMedia = window.matchMedia
+    const origVisualViewport = window.visualViewport
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    const origRaf = window.requestAnimationFrame
+    const listeners = new Map<string, Set<() => void>>()
+    const mockVv = {
+      width: 320,
+      height: 280,
+      offsetTop: 0,
+      offsetLeft: 0,
+      scale: 1,
+      addEventListener: vi.fn((type: string, fn: () => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type)!.add(fn)
+      }),
+      removeEventListener: vi.fn((type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn)
+      }),
+    }
+    const rafQueue: FrameRequestCallback[] = []
+    Object.defineProperty(window, 'innerWidth', { value: 320, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 568, configurable: true, writable: true })
+    Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true, writable: true })
+    Object.defineProperty(window, 'requestAnimationFrame', {
+      configurable: true,
+      writable: true,
+      value: (cb: FrameRequestCallback) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      },
+    })
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      const longDraft = '测'.repeat(1500)
+      const afterSendConv: PreSalesBuyerDetail = {
+        ...baseConv,
+        messages: [
+          ...baseConv.messages,
+          {
+            id: 99,
+            kind: 'text',
+            author: 'buyer',
+            senderType: 'human',
+            authorDisplayName: null,
+            body: longDraft,
+            eventCode: null,
+            contextProductIdSnapshot: 100,
+            contextProduct: null,
+            aiDisclosureVersion: '1.2',
+            knowledgeVersionId: null,
+            createdAt: '2026-12-21T08:05:00Z',
+          },
+        ],
+      }
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+      preSalesApi.sendBuyerPreSalesMessage.mockResolvedValueOnce(afterSendConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} mobileImmersive />
+        </MemoryRouter>,
+      )
+
+      const panel = await screen.findByTestId('presales-chat-panel')
+      const stickyTop = screen.getByTestId('presales-sticky-top')
+      const composerShell = screen.getByTestId('presales-composer-shell')
+      const msgList = screen.getByTestId('presales-message-list')
+
+      // Part 1 (R5-01 defense-in-depth): extreme tight panel (110px < 71 + 73 + 8) drops sticky so bars never overlap.
+      let simulatedClientH = 110
+      let simulatedScrollH = 303
+      let simulatedListH = 0
+      let panelScrollTop = 900
+      let listScrollTop = 0
+      Object.defineProperty(panel, 'clientHeight', { get: () => simulatedClientH, configurable: true })
+      Object.defineProperty(panel, 'scrollHeight', { get: () => simulatedScrollH, configurable: true })
+      Object.defineProperty(panel, 'scrollTop', { get: () => panelScrollTop, set: (v) => { panelScrollTop = v }, configurable: true })
+      Object.defineProperty(stickyTop, 'offsetHeight', { get: () => 71, configurable: true })
+      Object.defineProperty(composerShell, 'offsetHeight', { get: () => 73, configurable: true })
+      Object.defineProperty(msgList, 'clientHeight', { get: () => simulatedListH, configurable: true })
+      Object.defineProperty(msgList, 'scrollHeight', { get: () => 2400, configurable: true })
+      Object.defineProperty(msgList, 'scrollTop', { get: () => listScrollTop, set: (v) => { listScrollTop = v }, configurable: true })
+
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: longDraft } })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true'))
+      await waitFor(() => expect(stickyTop.className).not.toContain('sticky'))
+      expect(composerShell.className).not.toContain('sticky')
+
+      // Part 2 (R5-02): recover to 280px (no sticky collision), send 1500-char draft so send clears draft & releases
+      // dynamic compact layout back to normal mode -> panel.scrollTop MUST reset to 0 and newly active msgList MUST scroll to bottom!
+      simulatedClientH = 280
+      simulatedScrollH = 280
+      simulatedListH = 60
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
+
+      act(() => {
+        while (rafQueue.length > 0) {
+          const cb = rafQueue.shift()!
+          cb(performance.now())
+        }
+      })
+
+      expect(panelScrollTop).toBe(0)
+      expect(listScrollTop).toBe(2400)
+    } finally {
+      Object.defineProperty(window, 'requestAnimationFrame', { value: origRaf, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true, writable: true })
+      Object.defineProperty(window, 'visualViewport', { value: origVisualViewport, configurable: true, writable: true })
+      Object.defineProperty(window, 'matchMedia', { value: origMatchMedia, configurable: true, writable: true })
+    }
+  })
+
   it('R2-07: applies AA-compliant action/text tokens on dismiss button, product links, and AI badge', async () => {
     const convWithProductCard: PreSalesBuyerDetail = {
       ...baseConv,

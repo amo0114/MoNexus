@@ -430,6 +430,7 @@ export default function PreSalesChatPanel({
     triggerHasHelperRow: boolean
     triggerDraftLen: number
   } | null>(null)
+  const [stickyCollides, setStickyCollides] = useState(false)
   const baseUltraCompactKeyboard =
     mobileImmersive
     && keyboardOpen
@@ -439,6 +440,7 @@ export default function PreSalesChatPanel({
   const isUltraCompactKeyboard =
     baseUltraCompactKeyboard
     || (mobileImmersive && keyboardOpen && compactKeyboardFallback !== null)
+  const useStickyUltraChrome = isUltraCompactKeyboard && !stickyCollides
   const panelMinHeightClass = isUltraCompactKeyboard
     ? 'min-h-0 overflow-y-auto'
     : isViewportLocked
@@ -447,6 +449,9 @@ export default function PreSalesChatPanel({
   const prevKeyboardOpenRef = useRef(keyboardOpen)
   const isUltraCompactKeyboardRef = useRef(isUltraCompactKeyboard)
   isUltraCompactKeyboardRef.current = isUltraCompactKeyboard
+  const useStickyUltraChromeRef = useRef(useStickyUltraChrome)
+  useStickyUltraChromeRef.current = useStickyUltraChrome
+  const pendingScrollToBottomRef = useRef(false)
   const localSendSeqRef = useRef(0)
   const draftRef = useRef(draft)
   draftRef.current = draft
@@ -531,6 +536,7 @@ export default function PreSalesChatPanel({
       pendingBgSyncReasonRef.current = 'none'
       reconcilingRef.current = false
       sendingRef.current = false
+      pendingScrollToBottomRef.current = false
     }
   }, [])
 
@@ -563,6 +569,8 @@ export default function PreSalesChatPanel({
     setManualProductCollapsed(false)
     setExpandedProductInKeyboard(false)
     setCompactKeyboardFallback(null)
+    setStickyCollides(false)
+    pendingScrollToBottomRef.current = false
     setSwitchingProduct(false)
     setHandoffBusy(false)
     setCloseOpen(false)
@@ -675,10 +683,10 @@ export default function PreSalesChatPanel({
       // P2-02 + P1-R2-03: require strict positive 2D overlap (both X and Y) with visualViewport
       // and all clipping ancestors so offscreen or horizontally panned-away threads never advance /read.
       if (!hasPositive2DViewportIntersection(sentinel, sentinelRect)) return false
-      if (isUltraCompactKeyboardRef.current) {
-        // R3-02 + R4-01: in ultra-compact keyboard mode, exclude regions occluded by the combined
-        // sticky top chrome (AppBar + disclosure/grace) and sticky bottom composer so an occluded
-        // sentinel NEVER advances /read.
+      if (useStickyUltraChromeRef.current) {
+        // R3-02 + R4-01: when ultra-compact sticky top & bottom bars are active, exclude regions
+        // occluded by the combined sticky top chrome (AppBar + disclosure/grace) and sticky bottom
+        // composer so an occluded sentinel NEVER advances /read.
         const vv = window.visualViewport
         const vvTop = vv && typeof vv.height === 'number' && vv.height > 0 && typeof vv.offsetTop === 'number' ? vv.offsetTop : 0
         const vvBottom = vvTop + (vv && typeof vv.height === 'number' && vv.height > 0 ? vv.height : window.innerHeight)
@@ -1075,13 +1083,62 @@ export default function PreSalesChatPanel({
     draft.length,
     detail,
   ])
+  // R5-01 defense-in-depth + R5-02 scroll-container handoff:
+  // 1) If an extreme container height leaves no room for both sticky bars without overlapping,
+  //    disable sticky positioning cleanly so top chrome never intercepts clicks on Send.
+  // 2) When leaving ultra-compact mode (e.g. send clearing 1500-char draft and releasing
+  //    compactKeyboardFallback), immediately reset panelRef.scrollTop to 0 and keep any pending
+  //    post-send scroll aligned to the newly active scrollRef before paint.
+  useLayoutEffect(() => {
+    if (!isUltraCompactKeyboard) {
+      if (stickyCollides) setStickyCollides(false)
+      if (panelRef.current && panelRef.current.scrollTop !== 0) {
+        panelRef.current.scrollTop = 0
+      }
+      if (pendingScrollToBottomRef.current && scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+      }
+      return
+    }
+    const checkStickyCollision = () => {
+      const panel = panelRef.current
+      if (!panel || panel.clientHeight <= 0) return
+      const topH = stickyTopRef.current?.offsetHeight ?? 0
+      const bottomH = composerShellRef.current?.offsetHeight ?? 0
+      const collides = topH > 0 && bottomH > 0 && topH + bottomH > panel.clientHeight - 8
+      setStickyCollides((prev) => (prev === collides ? prev : collides))
+    }
+    checkStickyCollision()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(checkStickyCollision)
+    if (panelRef.current) ro.observe(panelRef.current)
+    if (stickyTopRef.current) ro.observe(stickyTopRef.current)
+    if (composerShellRef.current) ro.observe(composerShellRef.current)
+    return () => ro.disconnect()
+  }, [isUltraCompactKeyboard, stickyCollides, showComposerHelperRow, draft.length, detail])
+
+  const flushScrollThreadToBottom = useCallback(() => {
+    if (!mountedRef.current) return
+    const el = getActiveScrollContainer()
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+    checkReadVisibilityRef.current()
+  }, [getActiveScrollContainer])
+
   const scrollThreadToBottom = useCallback(() => {
+    pendingScrollToBottomRef.current = true
     requestAnimationFrame(() => {
-      const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
-      if (!el) return
-      el.scrollTop = el.scrollHeight
+      flushScrollThreadToBottom()
+      // R5-02: sync one frame later using live getActiveScrollContainer() so layout mode
+      // transitions triggered alongside send (e.g. draft cleared releasing compactKeyboardFallback)
+      // scroll the new active container (scrollRef) instead of the stale panelRef.
+      requestAnimationFrame(() => {
+        if (!pendingScrollToBottomRef.current) return
+        pendingScrollToBottomRef.current = false
+        flushScrollThreadToBottom()
+      })
     })
-  }, [isUltraCompactKeyboard])
+  }, [flushScrollThreadToBottom])
   const canRequestHuman = Boolean(
     detail
     && detail.status === 'open'
@@ -2071,11 +2128,11 @@ export default function PreSalesChatPanel({
       data-keyboard-open={keyboardOpen ? 'true' : 'false'}
       data-ultra-compact-keyboard={isUltraCompactKeyboard ? 'true' : 'false'}
     >
-      {/* Sticky Top Chrome: AppBar + AI Disclosure / Grace Notice stay pinned together in ultra-compact keyboard mode (R4-01) */}
+      {/* Sticky Top Chrome: AppBar + AI Disclosure / Grace Notice stay pinned together in ultra-compact keyboard mode (R4-01 / R5-01) */}
       <div
         ref={stickyTopRef}
         className={`shrink-0 bg-[var(--color-surface)] ${
-          isUltraCompactKeyboard ? 'sticky top-0 z-30 border-b border-[var(--color-border)]' : ''
+          useStickyUltraChrome ? 'sticky top-0 z-30 border-b border-[var(--color-border)]' : isUltraCompactKeyboard ? 'border-b border-[var(--color-border)]' : ''
         }`}
         data-testid="presales-sticky-top"
       >
@@ -2186,14 +2243,23 @@ export default function PreSalesChatPanel({
                   <div
                     role="menu"
                     aria-label="售前咨询更多操作"
-                    className={`absolute right-0 ${isUltraCompactKeyboard ? 'top-9' : 'top-11'} z-40 w-44 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-lg`}
+                    className={`absolute right-0 ${
+                      isUltraCompactKeyboard ? 'top-8 p-1 overflow-y-auto' : 'top-11 p-1.5'
+                    } z-40 w-44 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg`}
+                    style={
+                      isUltraCompactKeyboard && mobileViewport.height !== null
+                        ? { maxHeight: `${Math.max(72, Math.floor(mobileViewport.height - 40))}px` }
+                        : undefined
+                    }
                     data-testid="presales-more-menu"
                   >
                   <Link
                     role="menuitem"
                     to="/support?tab=pre-sales"
                     onClick={() => setMenuOpen(false)}
-                    className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]"
+                    className={`flex items-center gap-2 rounded-lg px-3 ${
+                      isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+                    } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]`}
                   >
                     <MessageSquare className="w-4 h-4 text-[var(--color-text-muted)]" aria-hidden="true" />
                     全部客服消息
@@ -2205,7 +2271,9 @@ export default function PreSalesChatPanel({
                       setMenuOpen(false)
                       setServiceInfoOpen(true)
                     }}
-                    className="w-full flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)] cursor-pointer text-left"
+                    className={`w-full flex items-center gap-2 rounded-lg px-3 ${
+                      isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+                    } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)] cursor-pointer text-left`}
                   >
                     <Store className="w-4 h-4 text-[var(--color-text-muted)]" aria-hidden="true" />
                     店铺服务说明
@@ -2219,7 +2287,9 @@ export default function PreSalesChatPanel({
                         setMenuOpen(false)
                         setCloseOpen(true)
                       }}
-                      className="w-full flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs font-semibold text-[var(--color-danger)] hover:bg-[var(--color-danger-bg)] cursor-pointer text-left disabled:opacity-50"
+                      className={`w-full flex items-center gap-2 rounded-lg px-3 ${
+                        isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+                      } text-xs font-semibold text-[var(--color-danger)] hover:bg-[var(--color-danger-bg)] cursor-pointer text-left disabled:opacity-50`}
                       data-testid="presales-close-button"
                     >
                       <XCircle className="w-4 h-4" aria-hidden="true" />
@@ -2770,7 +2840,9 @@ export default function PreSalesChatPanel({
           ref={composerShellRef}
           className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col ${
             isUltraCompactKeyboard
-              ? 'sticky bottom-0 z-20 gap-1 px-2.5 py-1'
+              ? useStickyUltraChrome
+                ? 'sticky bottom-0 z-20 gap-1 px-2.5 py-1'
+                : 'gap-1 px-2.5 py-1'
               : mobileImmersive
                 ? keyboardOpen
                   ? 'gap-1.5 px-3 pt-2 pb-2'
