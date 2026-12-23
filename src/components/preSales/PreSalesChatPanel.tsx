@@ -469,6 +469,7 @@ export default function PreSalesChatPanel({
   const headerRef = useRef<HTMLElement>(null)
   const disclosureWrapRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
+  const messageListContentRef = useRef<HTMLOListElement>(null)
   const bottomSentinelRef = useRef<HTMLDivElement>(null)
   const disclosureBannerRef = useRef<HTMLDivElement>(null)
   const composerShellRef = useRef<HTMLDivElement>(null)
@@ -476,6 +477,13 @@ export default function PreSalesChatPanel({
   const menuWrapRef = useRef<HTMLDivElement>(null)
   const menuTriggerRef = useRef<HTMLButtonElement>(null)
   const lastAppliedPromptRef = useRef<string | null>(null)
+  const initialScrolledScopeRef = useRef<string | null>(null)
+  const lastScrollMetricsRef = useRef<{
+    el: HTMLDivElement | null
+    scrollTop: number
+    scrollHeight: number
+    clientHeight: number
+  }>({ el: null, scrollTop: 0, scrollHeight: 0, clientHeight: 0 })
   const checkReadVisibilityRef = useRef<() => void>(() => {})
   const sendIntent = useRef(new IntentKey())
   const switchIntent = useRef(new IntentKey())
@@ -522,6 +530,8 @@ export default function PreSalesChatPanel({
     lastCommittedFetchSeqRef.current = 0
     inFlightLoadRef.current = null
     pendingBgSyncReasonRef.current = 'none'
+    initialScrolledScopeRef.current = null
+    lastScrollMetricsRef.current = { el: null, scrollTop: 0, scrollHeight: 0, clientHeight: 0 }
   }
 
   const detail =
@@ -582,6 +592,8 @@ export default function PreSalesChatPanel({
     pendingScrollToBottomRef.current = false
     wasAtBottomRef.current = false
     savedScrollRatioRef.current = null
+    initialScrolledScopeRef.current = null
+    lastScrollMetricsRef.current = { el: null, scrollTop: 0, scrollHeight: 0, clientHeight: 0 }
     setSwitchingProduct(false)
     setHandoffBusy(false)
     setCloseOpen(false)
@@ -643,10 +655,14 @@ export default function PreSalesChatPanel({
     if (!el) return
     const minH = isUltraCompactKeyboard ? 30 : mobileImmersive ? (keyboardOpen ? 40 : 44) : 64
     const maxH = isUltraCompactKeyboard ? 34 : mobileImmersive ? (keyboardOpen ? 88 : 110) : 132
+    if (draft.length === 0) {
+      el.style.height = `${minH}px`
+      return
+    }
     el.style.height = 'auto'
     const nextH = Math.min(maxH, Math.max(minH, el.scrollHeight))
     el.style.height = `${nextH}px`
-  }, [draft, mobileImmersive, keyboardOpen, isUltraCompactKeyboard])
+  }, [draft, mobileImmersive, keyboardOpen, isUltraCompactKeyboard, isInitialLoading])
 
   const evictFatal = useCallback((targetNo: string | null, sessionKey: string | null, message: string) => {
     visitGenRef.current += 1
@@ -1098,6 +1114,41 @@ export default function PreSalesChatPanel({
   ])
   const inlineUltraCharCounter = isUltraCompactKeyboard && showCharCounter && !showHumanSensitiveHint
 
+  const syncScrollMetrics = useCallback((el: HTMLDivElement) => {
+    lastScrollMetricsRef.current = {
+      el,
+      scrollTop: el.scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }
+  }, [])
+
+  const detectUserScrolledUp = useCallback((el: HTMLDivElement): boolean => {
+    const prev = lastScrollMetricsRef.current
+    if (prev.el !== el) return false
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const bottomThreshold = ultraStickyModeRef.current !== 'none' ? 8 : 48
+    return el.scrollTop < prev.scrollTop - 2 && maxScroll - el.scrollTop > bottomThreshold
+  }, [])
+
+  const pinActiveContainerIfAnchored = useCallback(() => {
+    if (!mountedRef.current) return
+    const el = getActiveScrollContainer()
+    if (!el) return
+    if (detectUserScrolledUp(el)) {
+      wasAtBottomRef.current = false
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+      savedScrollRatioRef.current = maxScroll > 0 ? el.scrollTop / maxScroll : null
+      syncScrollMetrics(el)
+      return
+    }
+    if (!wasAtBottomRef.current) return
+    el.scrollTop = el.scrollHeight
+    savedScrollRatioRef.current = 1
+    syncScrollMetrics(el)
+    checkReadVisibilityRef.current()
+  }, [detectUserScrolledUp, getActiveScrollContainer, syncScrollMetrics])
+
   // R5-01 / R6-01 / R7-01 / R7-02 tiered sticky budget + R5-02 / R6-02 / R7-03 scroll handoff:
   // 1) Measure strictly invariant element heights (`headerRef`, `disclosureWrapRef`, `composerShellRef` —
   //    with identical padding/border box across all 3 modes so `ultraStickyMode` NEVER oscillates, R7-01)
@@ -1121,17 +1172,20 @@ export default function PreSalesChatPanel({
       if (scrollRef.current) {
         if (pendingScrollToBottomRef.current || (modeChanged && wasAtBottomRef.current)) {
           scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+          syncScrollMetrics(scrollRef.current)
           if (modeChanged && wasAtBottomRef.current) {
             requestAnimationFrame(() => {
               if (!mountedRef.current || isUltraCompactKeyboardRef.current || !wasAtBottomRef.current) return
               if (scrollRef.current) {
                 scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+                syncScrollMetrics(scrollRef.current)
               }
             })
           }
         } else if (modeChanged && savedScrollRatioRef.current !== null) {
           const maxScroll = Math.max(0, scrollRef.current.scrollHeight - scrollRef.current.clientHeight)
           scrollRef.current.scrollTop = Math.round(maxScroll * savedScrollRatioRef.current)
+          syncScrollMetrics(scrollRef.current)
         }
       }
       return
@@ -1140,9 +1194,11 @@ export default function PreSalesChatPanel({
     if (modeChanged && panelRef.current) {
       if (pendingScrollToBottomRef.current || wasAtBottomRef.current) {
         panelRef.current.scrollTop = panelRef.current.scrollHeight
+        syncScrollMetrics(panelRef.current)
       } else if (savedScrollRatioRef.current !== null) {
         const maxScroll = Math.max(0, panelRef.current.scrollHeight - panelRef.current.clientHeight)
         panelRef.current.scrollTop = Math.round(maxScroll * savedScrollRatioRef.current)
+        syncScrollMetrics(panelRef.current)
       }
     }
 
@@ -1170,26 +1226,82 @@ export default function PreSalesChatPanel({
     if (disclosureWrapRef.current) ro.observe(disclosureWrapRef.current)
     if (composerShellRef.current) ro.observe(composerShellRef.current)
     return () => ro.disconnect()
-  }, [isUltraCompactKeyboard, mobileViewport.height, showComposerHelperRow, draft.length, detail])
+  }, [isUltraCompactKeyboard, mobileViewport.height, showComposerHelperRow, draft.length, detail, syncScrollMetrics])
 
-  // R7-03: keep a buyer who was already at the bottom pinned to the exact bottom across stepped
-  // keyboard close / short-screen degradation / viewport-lock height transitions without affecting
-  // buyers who scrolled up into history (`wasAtBottomRef.current === false`).
+  const detailMessageCount = detail?.messages.length ?? 0
+  const latestDetailMessageId = detail ? maxMessageIdOf(detail.messages) : 0
+  const initialScrollScopeKey =
+    detail && conversationNo && detail.conversationNo === conversationNo
+      ? `${currentSessionKey ?? 'guest'}:${conversationNo}`
+      : null
+
+  // Zero-flash initial bottom positioning + continuous bottom-anchor stability across
+  // incoming messages, image/product-card/banner height shifts, and keyboard open/close
+  // (including R7-03 stepped close). Immediately yields whenever the buyer scrolls up.
   useLayoutEffect(() => {
-    if (!mobileImmersive || !wasAtBottomRef.current) return
     const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
     if (!el) return
-    el.scrollTop = el.scrollHeight
-  }, [mobileImmersive, keyboardOpen, isViewportLocked, isUltraCompactKeyboard, mobileViewport.height])
+
+    if (initialScrollScopeKey && detailMessageCount > 0 && initialScrolledScopeRef.current !== initialScrollScopeKey) {
+      initialScrolledScopeRef.current = initialScrollScopeKey
+      wasAtBottomRef.current = true
+      savedScrollRatioRef.current = 1
+      el.scrollTop = el.scrollHeight
+      syncScrollMetrics(el)
+    } else if (wasAtBottomRef.current) {
+      pinActiveContainerIfAnchored()
+    }
+
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => {
+      pinActiveContainerIfAnchored()
+    })
+    ro.observe(el)
+    if (messageListContentRef.current) ro.observe(messageListContentRef.current)
+    if (isUltraCompactKeyboard && scrollRef.current && scrollRef.current !== el) {
+      ro.observe(scrollRef.current)
+    }
+    return () => ro.disconnect()
+  }, [
+    initialScrollScopeKey,
+    detailMessageCount,
+    latestDetailMessageId,
+    localOutgoing?.clientId,
+    localOutgoing?.status,
+    mobileImmersive,
+    keyboardOpen,
+    isViewportLocked,
+    isUltraCompactKeyboard,
+    mobileViewport.height,
+    isProductExpanded,
+    hasInlineProductBar,
+    showSwitchProductCard,
+    ultraStickyMode,
+    pinActiveContainerIfAnchored,
+    syncScrollMetrics,
+  ])
 
   const recordActiveScrollPosition = useCallback(() => {
     const el = getActiveScrollContainer()
     if (!el) return
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
     const bottomThreshold = ultraStickyModeRef.current !== 'none' ? 8 : 48
-    wasAtBottomRef.current = maxScroll - el.scrollTop <= bottomThreshold
+    const nearBottom = maxScroll - el.scrollTop <= bottomThreshold
+    if (nearBottom) {
+      wasAtBottomRef.current = true
+    } else {
+      const prev = lastScrollMetricsRef.current
+      const layoutGrewOrShrank =
+        prev.el === el
+        && (el.scrollHeight > prev.scrollHeight + 1 || el.clientHeight < prev.clientHeight - 1)
+      const movedUp = prev.el === el && el.scrollTop < prev.scrollTop - 1
+      if (!wasAtBottomRef.current || movedUp || !layoutGrewOrShrank) {
+        wasAtBottomRef.current = false
+      }
+    }
     savedScrollRatioRef.current = maxScroll > 0 ? el.scrollTop / maxScroll : null
-  }, [getActiveScrollContainer])
+    syncScrollMetrics(el)
+  }, [getActiveScrollContainer, syncScrollMetrics])
 
   const flushScrollThreadToBottom = useCallback(() => {
     if (!mountedRef.current) return
@@ -1198,8 +1310,9 @@ export default function PreSalesChatPanel({
     el.scrollTop = el.scrollHeight
     wasAtBottomRef.current = true
     savedScrollRatioRef.current = 1
+    syncScrollMetrics(el)
     checkReadVisibilityRef.current()
-  }, [getActiveScrollContainer])
+  }, [getActiveScrollContainer, syncScrollMetrics])
 
   const scrollThreadToBottom = useCallback(() => {
     pendingScrollToBottomRef.current = true
@@ -2772,7 +2885,7 @@ export default function PreSalesChatPanel({
             )}
           </div>
         ) : (
-          <ol className="flex flex-col gap-3.5" aria-label="售前对话记录">
+          <ol ref={messageListContentRef} className="flex flex-col gap-3.5" aria-label="售前对话记录">
             {detail.messages.map((m, idx) => {
               const dividerLabel = messageTimeDividers[idx] ?? null
               const dividerNode = dividerLabel ? (
@@ -2814,6 +2927,7 @@ export default function PreSalesChatPanel({
                           <img
                             src={m.contextProduct.imageUrl}
                             alt={m.contextProduct.name}
+                            onLoad={pinActiveContainerIfAnchored}
                             className="w-11 h-11 rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)] shrink-0"
                           />
                         ) : (
@@ -2969,6 +3083,10 @@ export default function PreSalesChatPanel({
               ref={textareaRef}
               rows={mobileImmersive ? 1 : 2}
               className={`input flex-1 resize-none ${
+                mobileImmersive && draft.length === 0
+                  ? 'whitespace-nowrap overflow-hidden placeholder:whitespace-nowrap placeholder:overflow-hidden placeholder:text-ellipsis'
+                  : 'overflow-y-auto'
+              } ${
                 isUltraCompactKeyboard
                   ? 'min-h-[30px] max-h-[34px] py-1 text-sm leading-[18px]'
                   : mobileImmersive
@@ -2979,7 +3097,7 @@ export default function PreSalesChatPanel({
               }`}
               value={draft}
               maxLength={PRE_SALES_BODY_MAX}
-              placeholder="输入你想咨询的问题（仅支持纯文本）…"
+              placeholder={mobileImmersive ? '提问（仅支持纯文本）' : '输入你想咨询的问题（仅支持纯文本）…'}
               aria-label="售前咨询消息"
               disabled={sending}
               onChange={(e) => {

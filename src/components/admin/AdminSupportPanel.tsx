@@ -21,6 +21,7 @@ import {
   useCsDegradedPolling,
 } from '../../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
+import { useChatBottomAnchor } from '../../hooks/useChatBottomAnchor'
 import { useAuthStore } from '../../stores/authStore'
 import { useAppStore } from '../../stores/appStore'
 import { IntentKey } from '../../utils/governance'
@@ -292,6 +293,18 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
   }
   ticketRef.current = ticket
 
+  const {
+    scrollRef: threadScrollRef,
+    contentRef: threadContentRef,
+    onScroll: handleThreadScroll,
+    scrollToBottom: scrollThreadToBottom,
+  } = useChatBottomAnchor({
+    scopeKey: ticket ? `${currentSessionKey ?? 'guest'}:admin-support:${ticket.ticketNo}` : null,
+    itemCount: ticket?.messages.length ?? 0,
+    lastItemKey: ticket ? maxMessageIdOf(ticket.messages) : null,
+    enabled: Boolean(ticketNo && ticket),
+  })
+
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -488,6 +501,7 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
       if (!owns()) return false
       setTicket(updated)
       intents.current.reply.reset()
+      scrollThreadToBottom()
       onChanged()
       return true
     } catch (err) {
@@ -603,7 +617,16 @@ function TicketSheet({ ticketNo, accessGenRef, onClose, onChanged, onAccessDenie
             </div>
           )}
 
-          <TicketThread items={adminThread(ticket.messages)} scope="admin" ticketNo={ticket.ticketNo} />
+          <div
+            ref={threadScrollRef}
+            onScroll={handleThreadScroll}
+            className="max-h-[50dvh] sm:max-h-[420px] overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3.5"
+            data-testid="admin-support-message-list"
+          >
+            <div ref={threadContentRef}>
+              <TicketThread items={adminThread(ticket.messages)} scope="admin" ticketNo={ticket.ticketNo} />
+            </div>
+          </div>
 
           {ticket.channel === 'merchant' && !ticket.escalatedAt && (
             <p className="rounded-xl bg-[var(--color-image-placeholder)] px-3 py-2 text-sm text-[var(--color-text-muted)]" role="note">

@@ -16,6 +16,7 @@ import {
   useCsDegradedPolling,
 } from '../../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
+import { useChatBottomAnchor } from '../../hooks/useChatBottomAnchor'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
@@ -105,6 +106,18 @@ export default function MerchantPreSalesSheet({
   const detail = conversationNo && detailState?.conversationNo === conversationNo ? detailState.detail : null
   const error = conversationNo && errorState?.conversationNo === conversationNo ? errorState : null
   detailRef.current = detail
+
+  const {
+    scrollRef: threadScrollRef,
+    contentRef: threadContentRef,
+    onScroll: handleThreadScroll,
+    scrollToBottom: scrollThreadToBottom,
+  } = useChatBottomAnchor<HTMLDivElement, HTMLOListElement>({
+    scopeKey: detail ? `${me?.id ?? 'guest'}:merchant-presales:${detail.conversationNo}` : null,
+    itemCount: detail?.messages.length ?? 0,
+    lastItemKey: detail ? maxMessageIdOf(detail.messages) : null,
+    enabled: Boolean(conversationNo && detail),
+  })
 
   const reportReadIfVisible = useCallback((targetNo: string, maxId: number) => {
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
@@ -315,6 +328,7 @@ export default function MerchantPreSalesSheet({
         applyMutationResult(targetNo, updated)
         setBody('')
         replyIntentRef.current.reset()
+        scrollThreadToBottom()
       }
       if (
         mountedRef.current
@@ -479,18 +493,25 @@ export default function MerchantPreSalesSheet({
               </div>
             )}
 
-            <ol className="flex flex-col gap-2.5" aria-label="售前咨询记录">
-              {detail.messages.map((m, idx) => (
-                <Fragment key={m.id}>
-                  {timeDividers[idx] && (
-                    <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
-                      <time dateTime={m.createdAt}>{timeDividers[idx]}</time>
-                    </li>
-                  )}
-                  <PreSalesMerchantMessageItem message={m} />
-                </Fragment>
-              ))}
-            </ol>
+            <div
+              ref={threadScrollRef}
+              onScroll={handleThreadScroll}
+              className="max-h-[50dvh] sm:max-h-[420px] overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3.5"
+              data-testid="merchant-presales-message-list"
+            >
+              <ol ref={threadContentRef} className="flex flex-col gap-2.5" aria-label="售前咨询记录">
+                {detail.messages.map((m, idx) => (
+                  <Fragment key={m.id}>
+                    {timeDividers[idx] && (
+                      <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+                        <time dateTime={m.createdAt}>{timeDividers[idx]}</time>
+                      </li>
+                    )}
+                    <PreSalesMerchantMessageItem message={m} />
+                  </Fragment>
+                ))}
+              </ol>
+            </div>
 
             {writable && (
               <form

@@ -35,6 +35,7 @@ import {
   useCsDegradedPolling,
 } from '../hooks/useCsConversationSync'
 import { useNotificationInvalidation } from '../hooks/useNotificationInvalidation'
+import { useChatBottomAnchor } from '../hooks/useChatBottomAnchor'
 import { useAppStore } from '../stores/appStore'
 import { useAuthStore } from '../stores/authStore'
 import { copyToClipboard } from '../utils/clipboard'
@@ -915,6 +916,18 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
   const error = ticketNo && errorState?.ticketNo === ticketNo ? errorState : null
   ticketRef.current = ticket
 
+  const {
+    scrollRef: threadScrollRef,
+    contentRef: threadContentRef,
+    onScroll: handleThreadScroll,
+    scrollToBottom: scrollThreadToBottom,
+  } = useChatBottomAnchor({
+    scopeKey: ticket ? `${me?.id ?? 'guest'}:merchant-support:${ticket.ticketNo}` : null,
+    itemCount: ticket?.messages.length ?? 0,
+    lastItemKey: ticket ? maxMessageIdOf(ticket.messages) : null,
+    enabled: Boolean(ticketNo && ticket),
+  })
+
   const reportReadIfVisible = useCallback((targetNo: string, maxId: number) => {
     if (typeof markMemberTicketRead !== 'function') return
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
@@ -1137,6 +1150,7 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
         })
         reportReadIfVisible(targetNo, maxMessageIdOf(updated.messages))
         replyIntent.current.reset()
+        scrollThreadToBottom()
       }
       if (
         mountedRef.current
@@ -1316,7 +1330,16 @@ function ConversationSheet({ self, ticketNo, accessGenRef, onClose, onChanged, o
               </div>
             )}
 
-            <TicketThread items={memberThread(ticket.messages)} scope="requester" ticketNo={ticket.ticketNo} loadAttachment={loadAttachment} />
+            <div
+              ref={threadScrollRef}
+              onScroll={handleThreadScroll}
+              className="max-h-[50dvh] sm:max-h-[420px] overflow-y-auto overscroll-contain rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3.5"
+              data-testid="merchant-support-message-list"
+            >
+              <div ref={threadContentRef}>
+                <TicketThread items={memberThread(ticket.messages)} scope="requester" ticketNo={ticket.ticketNo} loadAttachment={loadAttachment} />
+              </div>
+            </div>
 
             {writable && (
               <div className="flex flex-col gap-4 border-t border-[var(--color-border)] pt-4">
