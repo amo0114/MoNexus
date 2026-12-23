@@ -343,4 +343,144 @@ test.describe('Cold-start boot watchdog resilience under strict production CSP',
     await expect(page.locator('#root')).not.toBeEmpty()
     expect(documentRequests).toBe(2)
   })
+
+  test('init failure with cached legacy theme-boot.js writes failed state once across DOMContentLoaded and triggers single reload', async ({ page }) => {
+    await installBootMutationRecorder(page)
+
+    // Serve a faithful pre-v2 theme-boot.js watchdog (matching pre-fix origin/develop:
+    // non-idempotent DOMContentLoaded failure callback, document click delegation,
+    // CSS waiter activation, and no version: 2 marker).
+    const legacyThemeBootJs = `
+      (function () {
+        var dismissed = false, failed = false, slowTimer = null, appCssWaiters = [];
+        function hasPopulatedSheet(link) {
+          var sheet = link && link.sheet;
+          if (!sheet) return false;
+          try { return !(sheet.cssRules && sheet.cssRules.length === 0); } catch (e) { return false; }
+        }
+        function findPendingAppCssLinks() {
+          var links = document.querySelectorAll('link[data-monexus-app-css]');
+          var pending = [];
+          for (var i = 0; i < links.length; i++) {
+            var link = links[i];
+            if (link.media === 'all') continue;
+            if (hasPopulatedSheet(link)) { link.media = 'all'; continue; }
+            pending.push(link);
+          }
+          return pending;
+        }
+        function flushAppCssWaiters() {
+          if (findPendingAppCssLinks().length > 0) return;
+          var callbacks = appCssWaiters.splice(0, appCssWaiters.length);
+          for (var i = 0; i < callbacks.length; i++) { try { callbacks[i](); } catch (e) {} }
+        }
+        function onAppCssLoad(ev) {
+          var target = ev && ev.target;
+          if (target && target.tagName === 'LINK' && target.hasAttribute && target.hasAttribute('data-monexus-app-css')) {
+            target.media = 'all';
+            flushAppCssWaiters();
+          }
+        }
+        function applyBootFailureState() {
+          if (dismissed || !failed) return;
+          var bootEl = document.getElementById('app-boot');
+          if (bootEl) {
+            bootEl.setAttribute('data-boot-state', 'failed');
+            bootEl.setAttribute('role', 'alert');
+            bootEl.setAttribute('aria-label', '应用未能启动');
+          }
+        }
+        function showBootFailure() {
+          if (dismissed) return;
+          failed = true;
+          if (slowTimer !== null) { clearTimeout(slowTimer); slowTimer = null; }
+          applyBootFailureState();
+        }
+        function onDocumentClick(ev) {
+          var target = ev && ev.target;
+          if (target && typeof target.closest === 'function' && target.closest('#app-boot-reload')) {
+            window.location.reload();
+          }
+        }
+        function onPreBootError(ev) {
+          if (dismissed) return;
+          var target = ev && ev.target;
+          if (target && target !== window && target.tagName === 'LINK' && target.hasAttribute && target.hasAttribute('data-monexus-app-css')) {
+            showBootFailure();
+          }
+        }
+        function onPreBootRejection() { if (!dismissed) showBootFailure(); }
+        document.addEventListener('click', onDocumentClick);
+        document.addEventListener('load', onAppCssLoad, true);
+        document.addEventListener('error', onPreBootError, true);
+        window.addEventListener('error', onPreBootError, true);
+        window.addEventListener('unhandledrejection', onPreBootRejection);
+        if (document.readyState === 'loading') {
+          document.addEventListener('DOMContentLoaded', function () {
+            applyBootFailureState();
+            flushAppCssWaiters();
+          }, { once: true });
+        } else {
+          flushAppCssWaiters();
+        }
+        slowTimer = setTimeout(function () {
+          if (dismissed || failed) return;
+          var bootEl = document.getElementById('app-boot');
+          if (bootEl && bootEl.getAttribute('data-boot-state') !== 'failed') {
+            bootEl.setAttribute('data-boot-state', 'slow');
+          }
+        }, 12000);
+        window.__monexusBoot = {
+          dismiss: function () {
+            if (dismissed) return;
+            dismissed = true;
+            document.removeEventListener('load', onAppCssLoad, true);
+            document.removeEventListener('error', onPreBootError, true);
+            window.removeEventListener('error', onPreBootError, true);
+            window.removeEventListener('unhandledrejection', onPreBootRejection);
+            document.removeEventListener('click', onDocumentClick);
+            if (slowTimer !== null) { clearTimeout(slowTimer); slowTimer = null; }
+          },
+          markFailed: showBootFailure,
+          whenAppCssReady: function () {
+            if (failed) return new Promise(function () {});
+            if (findPendingAppCssLinks().length === 0) return Promise.resolve();
+            return new Promise(function (resolve) { appCssWaiters.push(resolve); });
+          },
+        };
+      })();
+    `
+    await page.route('**/theme-boot.js*', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/javascript; charset=utf-8', body: legacyThemeBootJs })
+    })
+
+    let documentRequests = 0
+    await page.route('**/', async (route) => {
+      const req = route.request()
+      if (req.resourceType() !== 'document') {
+        await route.continue()
+        return
+      }
+      documentRequests += 1
+      const res = await route.fetch()
+      const html = await res.text()
+      const body = documentRequests === 1 ? html.replace('<div id="root"></div>', '') : html
+      await route.fulfill({ response: res, body })
+    })
+
+    await page.goto('/', { waitUntil: 'load' })
+    await expect(page.locator('#app-boot')).toHaveAttribute('data-boot-state', 'failed')
+    await expect(page.locator('#app-boot')).toHaveAttribute('data-boot-failure-kind', 'init')
+    await expect(page.locator('#app-boot-error')).toBeVisible()
+    await expect(page.locator('#app-boot-error-desc')).toContainText('应用初始化异常')
+
+    const legacyRecorder = await readBootRecorder(page)
+    expect(legacyRecorder.failedEvents.filter((e) => e.attr === 'data-boot-state')).toHaveLength(1)
+    expect(legacyRecorder.failedEvents.filter((e) => e.attr === 'hidden')).toHaveLength(1)
+
+    await page.locator('#app-boot-reload').click()
+    await expect(page.locator('#app-boot')).toHaveCount(0)
+    await expect(page.locator('#root')).not.toBeEmpty()
+    expect(documentRequests).toBe(2)
+  })
 })

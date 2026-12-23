@@ -371,6 +371,7 @@
   }, 12000);
 
   window.__monexusBoot = {
+    version: 2,
     dismiss: function () {
       if (dismissed) return;
       dismissed = true;

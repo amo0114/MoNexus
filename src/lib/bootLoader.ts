@@ -12,6 +12,7 @@ export const BOOT_FAILURE_MESSAGES: Record<BootFailureReason, string> = {
 declare global {
   interface Window {
     __monexusBoot?: {
+      version?: number
       dismiss: () => void
       markFailed?: (reason?: BootFailureReason) => void
       whenAppCssReady?: () => Promise<void>
@@ -77,15 +78,15 @@ function showFallbackBootFailure(
 
 export function reportBootFailure(reason: BootFailureReason = 'init'): void {
   if (typeof window === 'undefined') return
-  if (typeof window.__monexusBoot?.markFailed === 'function') {
-    window.__monexusBoot.markFailed(reason)
-    // Only fill in missing DOM fields (e.g. if a legacy cached theme-boot.js
-    // lacked `hidden`/reason handling). Do NOT wire a second reload click
-    // listener — both legacy and current theme-boot.js already delegate
-    // `#app-boot-reload` clicks at document level.
-    showFallbackBootFailure(reason, { wireReload: false })
+  const boot = window.__monexusBoot
+  if (boot?.version === 2 && typeof boot.markFailed === 'function') {
+    boot.markFailed(reason)
     return
   }
+  // If a legacy cached theme-boot.js (without version: 2) is active, dismiss it
+  // first so its non-idempotent DOMContentLoaded failure callback, slow timer,
+  // and document-level reload delegation do not duplicate DOM writes or reloads.
+  boot?.dismiss?.()
   showFallbackBootFailure(reason, { wireReload: true })
 }
 

@@ -461,25 +461,39 @@ describe('bootLoader cold-start handoff & theme contract', () => {
       current.bootEl.remove()
       reloadSpy.mockClear()
 
-      // 2) Legacy theme-boot.js (has document-level click delegation, lacks hidden/reason support)
+      // 2) Legacy theme-boot.js (non-idempotent DOMContentLoaded failure callback + document click delegation, no version: 2)
       const legacy = mountBootDom()
       const legacySetAttrSpy = vi.spyOn(legacy.bootEl, 'setAttribute')
+      let legacyDismissed = false
+      let legacyFailed = false
+      const legacyApply = () => {
+        if (legacyDismissed || !legacyFailed) return
+        legacy.bootEl.setAttribute('data-boot-state', 'failed')
+      }
       const legacyDocClick = (ev: Event) => {
         if ((ev.target as HTMLElement | null)?.closest?.('#app-boot-reload')) {
           window.location.reload()
         }
       }
       document.addEventListener('click', legacyDocClick)
+      document.addEventListener('DOMContentLoaded', legacyApply, { once: true })
       const legacyMarkFailed = vi.fn(() => {
-        legacy.bootEl.setAttribute('data-boot-state', 'failed')
+        if (legacyDismissed) return
+        legacyFailed = true
+        legacyApply()
       })
       window.__monexusBoot = {
-        dismiss: () => document.removeEventListener('click', legacyDocClick),
+        dismiss: () => {
+          legacyDismissed = true
+          document.removeEventListener('click', legacyDocClick)
+        },
         markFailed: legacyMarkFailed,
       }
 
       reportBootFailure('init')
-      expect(legacyMarkFailed).toHaveBeenCalledWith('init')
+      // Simulating DOMContentLoaded firing right after main.tsx fails must NOT cause a second failed write
+      document.dispatchEvent(new Event('DOMContentLoaded'))
+      expect(legacyMarkFailed).not.toHaveBeenCalled()
       expect(legacy.bootEl.getAttribute('data-boot-state')).toBe('failed')
       expect(legacy.bootEl.getAttribute('data-boot-failure-kind')).toBe('init')
       expect(legacy.errEl.hasAttribute('hidden')).toBe(false)
@@ -489,7 +503,6 @@ describe('bootLoader cold-start handoff & theme contract', () => {
       legacy.reloadBtn.click()
       expect(reloadSpy).toHaveBeenCalledTimes(1)
 
-      window.__monexusBoot.dismiss()
       legacy.bootEl.remove()
       reloadSpy.mockClear()
 
