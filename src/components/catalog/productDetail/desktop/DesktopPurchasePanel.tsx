@@ -5,6 +5,7 @@ import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSale
 import { offerPeriodSubtitle, offerPeriodDetailNote } from '../../../../utils/offerPeriodDisplay'
 import { formatFileSize } from '../../../../utils/formatFileSize'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
+import { Skeleton } from '../../../ui/Skeleton'
 import ProductSellerByline from '../ProductSellerByline'
 import ProductSupportButton, { type OpenSupport } from '../ProductSupportButton'
 import { publicSeller, ratingText } from '../publicSeller'
@@ -239,8 +240,18 @@ export default function DesktopPurchasePanel({
             </span>
           )}
         </div>
-        <div className="pd-actions" data-has-cs={preSalesEntry?.available ? 'true' : undefined}>
-          {preSalesEntry?.available && (
+        <div className="pd-actions" data-has-cs={(preSalesEntry?.available || preSalesEntry?.loading) ? 'true' : undefined}>
+          {preSalesEntry?.loading ? (
+            <div
+              role="status"
+              aria-label="正在加载客服入口"
+              aria-busy="true"
+              data-testid="presales-entry-skeleton"
+              className="pd-cs-skeleton"
+            >
+              <Skeleton className="w-full h-full rounded-[8px]" />
+            </div>
+          ) : preSalesEntry?.available ? (
             <button
               type="button"
               className="pd-cs-btn"
@@ -254,7 +265,7 @@ export default function DesktopPurchasePanel({
                 <span className="pd-cs-ai-badge" aria-hidden="true">AI</span>
               )}
             </button>
-          )}
+          ) : null}
           <FavoriteHeartButton
             favorite={favorite}
             onClick={onToggleFavorite}

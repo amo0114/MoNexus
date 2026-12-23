@@ -10,14 +10,21 @@ export interface PreSalesCandidateProduct extends PreSalesProductBrief {
   merchantId?: number | null
 }
 
+export type PreSalesEntryStatus = 'idle' | 'loading' | 'ready' | 'error'
+
 export interface UsePreSalesEntryOptions {
   merchantId?: number
+  productId?: number
   product?: PreSalesProductBrief | null
   enabled?: boolean
+  /** Optional retry counter so explicit page retries synchronously invalidate prior settled/error probes. */
+  retryKey?: number | string
 }
 
 export interface SharedPreSalesEntryController {
   entry: Extract<PreSalesEntry, { available: true }> | null
+  status: PreSalesEntryStatus
+  loading: boolean
   available: boolean
   aiEnabled: boolean
   resolvedConvNo: string | null
@@ -67,45 +74,71 @@ function resolveReturnMeta(pathname: string): { returnTo: string; returnLabel: s
  */
 export function usePreSalesEntry({
   merchantId,
+  productId,
   product = null,
   enabled = true,
+  retryKey,
 }: UsePreSalesEntryOptions): SharedPreSalesEntryController {
   const navigate = useNavigate()
   const location = useLocation()
   const isLoggedIn = useAuthStore((s) => s.isLoggedIn)
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
 
-  const productId = product?.id
-  const targetKey = `${currentSessionKey ?? 'guest'}:${merchantId ?? ''}:${productId ?? ''}`
+  const resolvedProductId = productId ?? product?.id
+  const shouldProbe = Boolean(enabled && (merchantId != null || resolvedProductId != null))
+
+  // Bump probeEpoch synchronously whenever probing re-enables (e.g. after error -> retry)
+  // so stale prior `error` or `ready` snapshots for the same product never leak into the new probe (P1-04).
+  const [prevShouldProbe, setPrevShouldProbe] = useState(shouldProbe)
+  const [probeEpoch, setProbeEpoch] = useState(0)
+  if (shouldProbe !== prevShouldProbe) {
+    setPrevShouldProbe(shouldProbe)
+    if (shouldProbe) {
+      setProbeEpoch((n) => n + 1)
+    }
+  }
+
+  const targetKey = `${currentSessionKey ?? 'guest'}:${merchantId ?? ''}:${resolvedProductId ?? ''}:${probeEpoch}:${retryKey ?? ''}`
 
   const [entryState, setEntryState] = useState<{
     scope: string
-    entry: PreSalesEntry
+    status: 'ready' | 'error'
+    entry: PreSalesEntry | null
   } | null>(null)
   const reqSeqRef = useRef(0)
 
   useEffect(() => {
-    if (!enabled || (!merchantId && !productId)) return
+    if (!shouldProbe) {
+      setEntryState(null)
+      return
+    }
     const seq = ++reqSeqRef.current
     const reqScope = targetKey
     getPreSalesEntry({
-      ...(productId ? { productId } : {}),
-      ...(merchantId ? { merchantId } : {}),
+      ...(resolvedProductId != null ? { productId: resolvedProductId } : {}),
+      ...(merchantId != null ? { merchantId } : {}),
     })
       .then((res) => {
         if (seq !== reqSeqRef.current) return
-        setEntryState({ scope: reqScope, entry: res })
+        setEntryState({ scope: reqScope, status: 'ready', entry: res })
       })
       .catch(() => {
         if (seq !== reqSeqRef.current) return
-        setEntryState(null)
+        setEntryState({ scope: reqScope, status: 'error', entry: null })
       })
     return () => {
       reqSeqRef.current += 1
     }
-  }, [enabled, merchantId, productId, targetKey])
+  }, [shouldProbe, merchantId, resolvedProductId, targetKey])
 
-  const rawEntry = entryState?.scope === targetKey ? entryState.entry : null
+  const matchedState = entryState?.scope === targetKey ? entryState : null
+  const status: PreSalesEntryStatus = !shouldProbe
+    ? 'idle'
+    : matchedState
+      ? matchedState.status
+      : 'loading'
+  const loading = status === 'loading'
+  const rawEntry = status === 'ready' ? matchedState?.entry ?? null : null
   const entry = rawEntry && rawEntry.available ? rawEntry : null
   const resolvedConvNo = entry?.existingConversationNo ?? null
 
@@ -127,7 +160,8 @@ export function usePreSalesEntry({
       }
       const params = new URLSearchParams()
       params.set('merchantId', String(entry.merchantId))
-      if (product) params.set('productId', String(product.id))
+      const targetProductId = product?.id ?? resolvedProductId
+      if (targetProductId != null) params.set('productId', String(targetProductId))
       navigate('/login', { state: { returnTo: `/pre-sales/new?${params.toString()}` } })
       return
     }
@@ -135,9 +169,10 @@ export function usePreSalesEntry({
     const candidateWithMerchant: PreSalesCandidateProduct | null = product
       ? { ...product, merchantId: entry.merchantId }
       : null
+    const targetProductId = product?.id ?? resolvedProductId
 
     if (resolvedConvNo) {
-      const q = product ? `?productId=${product.id}` : ''
+      const q = targetProductId != null ? `?productId=${targetProductId}` : ''
       navigate(`/pre-sales/${encodeURIComponent(resolvedConvNo)}${q}`, {
         state: {
           entrySessionKey: currentSessionKey,
@@ -151,7 +186,7 @@ export function usePreSalesEntry({
 
     const params = new URLSearchParams()
     params.set('merchantId', String(entry.merchantId))
-    if (product) params.set('productId', String(product.id))
+    if (targetProductId != null) params.set('productId', String(targetProductId))
     navigate(`/pre-sales/new?${params.toString()}`, {
       state: {
         entrySessionKey: currentSessionKey,
@@ -166,10 +201,12 @@ export function usePreSalesEntry({
         returnLabel,
       },
     })
-  }, [currentSessionKey, entry, isLoggedIn, location.pathname, location.search, navigate, product, resolvedConvNo])
+  }, [currentSessionKey, entry, isLoggedIn, location.pathname, location.search, navigate, product, resolvedConvNo, resolvedProductId])
 
   return {
     entry,
+    status,
+    loading,
     available: Boolean(entry),
     aiEnabled: Boolean(entry?.aiEnabled),
     resolvedConvNo,

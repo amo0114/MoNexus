@@ -9,6 +9,7 @@ import { PreSalesRightRail } from '../components/preSales/PreSalesContextRail'
 import ErrorState from '../components/ui/ErrorState'
 import { Skeleton } from '../components/ui/Skeleton'
 import { useIsDesktopViewport, useIsMobileViewport } from '../hooks/useMediaQuery'
+import { useMobileVisualViewportRaw } from '../hooks/useMobileVisualViewport'
 import type { PreSalesCandidateProduct } from '../hooks/usePreSalesEntry'
 import { useAuthStore } from '../stores/authStore'
 import { buildProtectedReturnTo, parseSafeProductReturnTo, parseSafeProtectedReturnTo } from '../utils/returnTo'
@@ -25,6 +26,9 @@ interface PreSalesLocationState {
   canStart?: boolean
   returnTo?: string
   returnLabel?: string
+  /** Unsent composer draft preserved strictly across same-session `/new -> /:convNo` creation (R2-01). */
+  preservedDraft?: string
+  preservedDraftConversationNo?: string
 }
 
 const DEFAULT_RETURN = {
@@ -98,6 +102,12 @@ export default function PreSalesPage() {
   const locState = (location.state as PreSalesLocationState | null) ?? null
   const isMobileViewport = useIsMobileViewport()
   const isDesktopViewport = useIsDesktopViewport()
+  const mobileViewport = useMobileVisualViewportRaw(isMobileViewport)
+  const isMobileViewportLocked =
+    isMobileViewport
+    && !mobileViewport.pinchZoomed
+    && (mobileViewport.keyboardOpen || !mobileViewport.isShortViewport)
+  const mobileMinHeightClass = isMobileViewportLocked ? 'min-h-0 overflow-hidden' : 'min-h-min'
   const currentSessionKey = useAuthStore(getAuthSessionScopeKey)
 
   const merchantIdParam = Number(searchParams.get('merchantId') ?? '')
@@ -282,6 +292,21 @@ export default function PreSalesPage() {
   const blockingNewState = isNewEntryLoading || isNewEntryError || isNewEntryUnavailable || isNewRedirectingToExisting
   const showDesktopRail = isDesktopViewport && !fatalError && !blockingNewState && (!conversationNo || Boolean(detail))
   const panelKey = `${currentSessionKey ?? 'guest'}:${conversationNo ?? 'new'}:${merchantId ?? ''}:${productId ?? ''}`
+  const preservedDraftForConversation =
+    conversationNo
+    && trustedLocState
+    && typeof trustedLocState.preservedDraft === 'string'
+    && trustedLocState.preservedDraftConversationNo === conversationNo
+      ? trustedLocState.preservedDraft
+      : ''
+
+  // R3-03: consume one-time preserved draft from router history state immediately after mount so
+  // browser Back/Forward never refills an already-sent draft while preserving returnTo/session metadata.
+  useEffect(() => {
+    if (!preservedDraftForConversation || !trustedLocState) return
+    const { preservedDraft: _discardDraft, preservedDraftConversationNo: _discardConvNo, ...restState } = trustedLocState
+    navigate(`${location.pathname}${location.search}${location.hash}`, { replace: true, state: restState })
+  }, [preservedDraftForConversation, trustedLocState, location.pathname, location.search, location.hash, navigate])
 
   const mobileFallbackBackBar = isMobileViewport ? (
     <header
@@ -305,7 +330,7 @@ export default function PreSalesPage() {
       key={panelKey}
       className={
         isMobileViewport
-          ? 'flex-1 min-h-min flex flex-col w-full bg-[var(--color-surface)]'
+          ? `flex-1 ${mobileMinHeightClass} flex flex-col w-full bg-[var(--color-surface)]`
           : 'fade-in w-full max-w-[1040px] mx-auto flex-1 min-h-min flex flex-col'
       }
       data-testid="presales-page"
@@ -335,11 +360,11 @@ export default function PreSalesPage() {
       )}
 
       {/* Main workspace: unified reconciliation slot for PreSalesChatPanel across <768px / 768-1023px / ≥1024px (P2-01) */}
-      <div className={isMobileViewport ? 'flex-1 min-h-min flex flex-col' : 'flex-1 min-h-min flex items-stretch gap-5'}>
+      <div className={isMobileViewport ? `flex-1 ${mobileMinHeightClass} flex flex-col` : 'flex-1 min-h-min flex items-stretch gap-5'}>
         <div
           className={
             isMobileViewport
-              ? 'flex-1 min-h-min flex flex-col w-full bg-[var(--color-surface)]'
+              ? `flex-1 ${mobileMinHeightClass} flex flex-col w-full bg-[var(--color-surface)]`
               : 'card !p-0 flex-1 min-w-0 min-h-min flex flex-col overflow-hidden'
           }
         >
@@ -389,16 +414,23 @@ export default function PreSalesPage() {
               mobileImmersive={isMobileViewport}
               returnTo={safeReturn.returnTo}
               returnLabel={safeReturn.returnLabel}
+              initialDraft={preservedDraftForConversation}
               hideInlineProductContext={isDesktopViewport}
               onSyncSnapshotChange={handleSyncSnapshotChange}
               switchProductActionRef={switchProductActionRef}
-              onConversationCreated={(created) => {
+              onConversationCreated={(created, preservedDraft) => {
                 navigate(`/pre-sales/${encodeURIComponent(created.conversationNo)}`, {
                   replace: true,
                   state: {
                     entrySessionKey: currentSessionKey,
                     returnTo: safeReturn.returnTo,
                     returnLabel: safeReturn.returnLabel,
+                    ...(preservedDraft
+                      ? {
+                          preservedDraft,
+                          preservedDraftConversationNo: created.conversationNo,
+                        }
+                      : {}),
                   },
                 })
               }}

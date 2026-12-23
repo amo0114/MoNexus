@@ -14,6 +14,14 @@ body {
   transition: background-color 0.5s ease;
 }
 
+/* Scoped root-scroll lock applied ONLY while mounted on mobile immersive /pre-sales/*
+   (when neither pinch-zoomed nor degraded on short landscape screens). Removed cleanly on exit. */
+html.presales-immersive-lock,
+body.presales-immersive-lock {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
 h1, h2, h3, h4 {
   font-family: var(--font-heading);
 }

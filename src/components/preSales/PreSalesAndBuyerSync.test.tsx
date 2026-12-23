@@ -1384,7 +1384,8 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
       act(() => {
         getInvalidationScheduler().publishNow('cs.buyer')
       })
-      await waitFor(() => expect(screen.getByText('连续超时消息')).toBeInTheDocument())
+      await waitFor(() => expect(screen.getAllByTestId('presales-message')).toHaveLength(3))
+      expect(screen.getAllByTestId('presales-message')[2]).toHaveTextContent('连续超时消息')
 
       // 2. Timeout 2 -> MUST preserve priorMaxMessageId = 2 (NOT overwrite with 3).
       fireEvent.click(screen.getByTestId('presales-composer-send'))
@@ -1548,10 +1549,13 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
 
     // 4. Another tab sent same-product same-body human message (aiDisclosureVersion: null).
-    // Next retry MUST NOT misattribute it as delivered or clear draft, and MUST still reuse K1.
+    // Next retry MUST NOT misattribute it as delivered or clear draft, and MUST still reuse K1,
+    // AND R2-02: the 待确认·重试核对 bubble & retry control MUST remain visible (not falsely deduped by rejected 429).
     fireEvent.click(screen.getByTestId('presales-composer-send'))
     await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(3))
     expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[2][2]).toBe(firstKey)
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('待确认·重试核对')
+    expect(screen.getByTestId('presales-local-send-retry')).toBeInTheDocument()
     expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('跨标签同文防误判')
   })
 
@@ -2718,5 +2722,864 @@ describe('PreSalesChatPanel & buyer sync guarantees', () => {
     for (const chip of screen.getAllByTestId('presales-quick-prompt-chip')) {
       expect(chip).not.toBeDisabled()
     }
+  })
+
+  it('keeps AI disclosure visible & submits aiDisclosureVersion in mobile keyboard mode, compresses AppBar, and auto-collapses/restores product bar without auto-switching', async () => {
+    const originalMatchMedia = window.matchMedia
+    const originalVisualViewport = window.visualViewport
+    const originalInnerHeight = window.innerHeight
+    const listeners = new Map<string, Set<() => void>>()
+    const mockVv = {
+      height: 844,
+      offsetTop: 0,
+      scale: 1,
+      addEventListener: vi.fn((type: string, fn: () => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type)!.add(fn)
+      }),
+      removeEventListener: vi.fn((type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn)
+      }),
+      dispatch(type: 'resize' | 'scroll') {
+        listeners.get(type)?.forEach((fn) => fn())
+      },
+    }
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb: FrameRequestCallback) => {
+      cb(16)
+      return 1
+    })
+    Object.defineProperty(window, 'innerHeight', { value: 844, configurable: true, writable: true })
+    Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true, writable: true })
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+      preSalesApi.sendBuyerPreSalesMessage.mockResolvedValueOnce({
+        ...baseConv,
+        messages: [
+          ...baseConv.messages,
+          {
+            ...baseConv.messages[0],
+            id: 3,
+            body: '键盘态测试消息',
+            createdAt: '2026-12-21T08:02:00Z',
+          },
+        ],
+      })
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel
+            conversationNo={baseConv.conversationNo}
+            mobileImmersive
+            candidateProduct={{ id: 202, name: '候选商品 B', imageUrl: null, price: 88, merchantId: 10 }}
+          />
+        </MemoryRouter>,
+      )
+
+      // Initial idle arrival shows full product switch card and non-compressed AppBar.
+      await screen.findByTestId('presales-switch-product-card')
+      const appBar = screen.getByTestId('presales-mobile-appbar')
+      expect(appBar).toHaveAttribute('data-keyboard-compact', 'false')
+      expect(screen.getByTestId('presales-reception-badge')).toBeInTheDocument()
+      expect(screen.getByTestId('presales-more-menu-trigger')).toBeInTheDocument()
+
+      // Manual collapse & restore works in idle mode without auto-switching.
+      fireEvent.click(screen.getByTestId('presales-product-bar-collapse'))
+      expect(screen.getByTestId('presales-product-bar-restore')).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId('presales-product-bar-expand'))
+      expect(screen.getByTestId('presales-switch-product-card')).toBeInTheDocument()
+      expect(preSalesApi.switchPreSalesContextProduct).not.toHaveBeenCalled()
+
+      // Simulate iOS soft keyboard opening + viewport offsetTop shift.
+      act(() => {
+        mockVv.height = 460
+        mockVv.offsetTop = 80
+        mockVv.dispatch('resize')
+      })
+
+      expect(appBar).toHaveAttribute('data-keyboard-compact', 'true')
+      expect(screen.getByTestId('presales-chat-panel')).toHaveAttribute('data-keyboard-open', 'true')
+      expect(screen.getByTestId('presales-reception-badge')).toBeInTheDocument()
+      expect(screen.getByTestId('presales-more-menu-trigger')).toBeInTheDocument()
+      expect(screen.getByTestId('presales-product-bar-restore')).toBeInTheDocument()
+      expect(screen.queryByTestId('presales-switch-product-card')).toBeNull()
+
+      // User can expand product card even in keyboard mode, still never auto-switching.
+      fireEvent.click(screen.getByTestId('presales-product-bar-expand'))
+      expect(screen.getByTestId('presales-switch-product-card')).toBeInTheDocument()
+      expect(preSalesApi.switchPreSalesContextProduct).not.toHaveBeenCalled()
+
+      // Disclosure banner stays visibly inside the shifted visualViewport [80, 540] so R3a gate passes.
+      const banner = screen.getByTestId('cs-ai-disclosure-banner')
+      vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+        top: 132,
+        bottom: 184,
+        left: 12,
+        right: 378,
+        width: 366,
+        height: 52,
+        x: 12,
+        y: 132,
+        toJSON: () => ({}),
+      })
+
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '键盘态测试消息' } })
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+      expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][1]).toEqual({
+        body: '键盘态测试消息',
+        aiDisclosureVersion: '1.2',
+      })
+    } finally {
+      Object.defineProperty(window, 'innerHeight', { value: originalInnerHeight, configurable: true, writable: true })
+      Object.defineProperty(window, 'visualViewport', { value: originalVisualViewport, configurable: true, writable: true })
+      Object.defineProperty(window, 'matchMedia', { value: originalMatchMedia, configurable: true, writable: true })
+    }
+  })
+
+  it('renders truthful per-message send states (发送中… / 已发送 / 待确认·重试核对 with K1 / 发送失败) and never shows 已送达 or 已读', async () => {
+    let rejectNetwork!: (err: Error) => void
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((_res, rej) => { rejectNetwork = rej }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    // Confirmed server buyer message renders 已发送 (never 已送达/已读), uses primary tokens, hides visual "我 ·".
+    await screen.findByText('你好，支持 macOS 吗？')
+    expect(screen.getByTestId('presales-message-status')).toHaveTextContent('已发送')
+    expect(screen.queryByText(/已送达|已读/)).toBeNull()
+    const buyerBubble = screen.getByText('你好，支持 macOS 吗？')
+    expect(buyerBubble.className).toContain('bg-[var(--color-chat-mine-bg)]')
+    expect(buyerBubble.className).toContain('text-[var(--color-chat-mine-text)]')
+    expect(screen.getAllByTestId('chat-time-divider')).toHaveLength(1)
+
+    // In-flight send shows 发送中… without dimming bubble contrast (P2-02).
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '弱网消息' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('发送中…')
+    expect(screen.getByTestId('presales-local-outgoing-message').innerHTML).not.toContain('opacity-90')
+
+    // Network timeout moves bubble to 待确认·重试核对 and preserves original Idempotency-Key K1.
+    await act(async () => { rejectNetwork(new Error('network timeout')) })
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('待确认·重试核对')
+    const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+
+    // Clicking 重试核对 reconciles via GET detail and replays with the exact original K1.
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockResolvedValueOnce({
+      ...baseConv,
+      messages: [
+        ...baseConv.messages,
+        { ...baseConv.messages[0], id: 9, body: '弱网消息', createdAt: '2026-12-21T08:06:00Z' },
+      ],
+    })
+    fireEvent.click(screen.getByTestId('presales-local-send-retry'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+    expect(screen.queryByTestId('presales-local-outgoing-message')).toBeNull()
+    expect(screen.getAllByTestId('presales-message-status')).toHaveLength(2)
+
+    // Deterministic 4xx error transitions local bubble to 发送失败 with retry + cancel.
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce({
+      response: { status: 400, data: { error: { code: 'BAD_REQUEST', message: '内容格式有误' } } },
+    })
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '格式错误消息' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    expect(await screen.findByTestId('presales-local-send-status')).toHaveTextContent('发送失败')
+    expect(screen.getByTestId('presales-local-send-retry')).toBeInTheDocument()
+    expect(screen.getByTestId('presales-local-send-dismiss')).toBeInTheDocument()
+  })
+
+  it('applies composer helper rules: human-only keeps short warning, AI mode deduplicates warning, mobile shows char count only at >= 1500 chars', async () => {
+    // AI mode + mobileImmersive: no duplicate sensitive warning, char count hidden below 1500, shown at >= 1500.
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+    const { unmount } = render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} mobileImmersive />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('presales-composer-input')
+    expect(screen.queryByTestId('presales-human-sensitive-hint')).toBeNull()
+    expect(screen.queryByTestId('presales-char-counter')).toBeNull()
+
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: 'a'.repeat(1500) } })
+    expect(screen.getByTestId('presales-char-counter')).toHaveTextContent('1500 / 2000')
+    unmount()
+
+    // Human-only mode: retains short visible sensitive-info warning outside placeholder.
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce({
+      ...baseConv,
+      aiEnabled: false,
+      aiDisclosureVersion: null,
+      receptionStatus: 'human_active',
+    })
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+    await screen.findByTestId('presales-composer-input')
+    expect(screen.getByTestId('presales-human-sensitive-hint')).toHaveTextContent('请勿发送密码或卡密')
+    expect(screen.getByTestId('presales-char-counter')).toHaveTextContent('0 / 2000')
+  })
+
+  it('P1-01: deduplicates local 发送中… bubble when cs.buyer sync arrives before first POST or during reconciliation retry', async () => {
+    let resolveFirstPost!: (v: PreSalesBuyerDetail) => void
+    const syncedConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      messages: [
+        ...baseConv.messages,
+        {
+          ...baseConv.messages[0],
+          id: 3,
+          body: '先同步后返回消息',
+          aiDisclosureVersion: '1.2',
+          contextProductIdSnapshot: 100,
+          createdAt: '2026-12-21T08:02:00Z',
+        },
+      ],
+    }
+
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(syncedConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((res) => { resolveFirstPost = res }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('cs-ai-disclosure-banner')
+    const banner = screen.getByTestId('cs-ai-disclosure-banner')
+    vi.spyOn(banner, 'getBoundingClientRect').mockReturnValue({
+      top: 40, bottom: 92, left: 10, right: 380, width: 370, height: 52, x: 10, y: 40, toJSON: () => ({}),
+    })
+
+    // First send stays pending; passive cs.buyer sync delivers msg #3 first.
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '先同步后返回消息' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('发送中…')
+
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    await waitFor(() => expect(screen.getAllByTestId('presales-message')).toHaveLength(3))
+    // Local 发送中… bubble MUST immediately hide so the DOM never shows both 已发送 and 发送中…!
+    expect(screen.queryByTestId('presales-local-outgoing-message')).toBeNull()
+
+    await act(async () => {
+      resolveFirstPost(syncedConv)
+    })
+    expect(screen.queryByTestId('presales-local-outgoing-message')).toBeNull()
+    expect(screen.getAllByTestId('presales-message')).toHaveLength(3)
+  })
+
+  it('P1-02: clicking retry on a previous failed/uncertain bubble preserves newly edited composer draft', async () => {
+    let rejectFirst!: (err: Error) => void
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((_res, rej) => { rejectFirst = rej }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('presales-composer-input')
+    const input = screen.getByTestId('presales-composer-input') as HTMLTextAreaElement
+    fireEvent.change(input, { target: { value: '消息A' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    await act(async () => { rejectFirst(new Error('timeout')) })
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('待确认·重试核对')
+    const firstKey = preSalesApi.sendBuyerPreSalesMessage.mock.calls[0][2]
+
+    // User edits composer to unfinished draft B, then clicks 重试核对 on bubble A.
+    fireEvent.change(input, { target: { value: '未完成草稿B' } })
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockResolvedValueOnce({
+      ...baseConv,
+      messages: [
+        ...baseConv.messages,
+        { ...baseConv.messages[0], id: 4, body: '消息A', createdAt: '2026-12-21T08:03:00Z' },
+      ],
+    })
+    fireEvent.click(screen.getByTestId('presales-local-send-retry'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(2))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][1]).toMatchObject({ body: '消息A' })
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[1][2]).toBe(firstKey)
+    // Composer MUST retain unfinished draft B (never overwritten by A and never cleared!).
+    expect(input.value).toBe('未完成草稿B')
+
+    // Deterministic 400 branch: editing draft after failure shows 重试原文 and keeps edited draft intact.
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce({
+      response: { status: 400, data: { error: { code: 'BAD_REQUEST', message: '格式错误' } } },
+    })
+    fireEvent.change(input, { target: { value: '坏消息C' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    expect(await screen.findByTestId('presales-local-send-status')).toHaveTextContent('发送失败')
+    fireEvent.change(input, { target: { value: '修正后的D' } })
+    expect(screen.getByTestId('presales-local-send-retry')).toHaveTextContent('重试原文')
+
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce({
+      response: { status: 400, data: { error: { code: 'BAD_REQUEST', message: '仍然失败' } } },
+    })
+    fireEvent.click(screen.getByTestId('presales-local-send-retry'))
+    await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(4))
+    expect(preSalesApi.sendBuyerPreSalesMessage.mock.calls[3][1]).toMatchObject({ body: '坏消息C' })
+    expect(input.value).toBe('修正后的D')
+  })
+
+  it('P1-03: never restores retry bubble or issues follow-up POST when a late rejection lands after conversation closes', async () => {
+    let rejectTimeout!: (err: Error) => void
+    const closedConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      status: 'closed',
+      storedStatus: 'closed',
+      closeReason: 'merchant_closed',
+      closedAt: '2026-12-21T08:05:00Z',
+    }
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(closedConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((_res, rej) => { rejectTimeout = rej }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('presales-composer-input')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '关闭前在途消息' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('发送中…')
+
+    // Merchant closes conversation while POST is in flight -> realtime sync delivers terminal closed.
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByTestId('presales-closed-footer')).toBeInTheDocument()
+    expect(screen.queryByTestId('presales-local-outgoing-message')).toBeNull()
+
+    // Late timeout rejection lands AFTER closed -> MUST NOT restore retry bubble or allow extra POST.
+    await act(async () => { rejectTimeout(new Error('late timeout')) })
+    expect(screen.queryByTestId('presales-local-outgoing-message')).toBeNull()
+    expect(screen.queryByTestId('presales-local-send-retry')).toBeNull()
+    expect(screen.getByTestId('presales-closed-footer')).toBeInTheDocument()
+    expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1)
+  })
+
+  it('R2-04: late fatal 404 rejection after realtime close still triggers evictFatal instead of being swallowed', async () => {
+    let rejectFatal!: (err: unknown) => void
+    const closedConv: PreSalesBuyerDetail = {
+      ...baseConv,
+      status: 'closed',
+      storedStatus: 'closed',
+      closeReason: 'merchant_closed',
+      closedAt: '2026-12-21T08:05:00Z',
+    }
+    preSalesApi.getBuyerPreSales
+      .mockResolvedValueOnce(baseConv)
+      .mockResolvedValueOnce(closedConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockImplementationOnce(
+      () => new Promise<PreSalesBuyerDetail>((_res, rej) => { rejectFatal = rej }),
+    )
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('presales-composer-input')
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '将被404的消息' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+
+    act(() => {
+      getInvalidationScheduler().publishNow('cs.buyer')
+    })
+    expect(await screen.findByTestId('presales-closed-footer')).toBeInTheDocument()
+
+    await act(async () => {
+      rejectFatal({ response: { status: 404, data: { error: { code: 'NOT_FOUND', message: '会话不存在' } } } })
+    })
+    expect(screen.getByTestId('presales-chat-error')).toBeInTheDocument()
+  })
+
+  it('R2-03: advances /read using the outer panel scroll container when ultra-compact landscape keyboard (<280px) is active', async () => {
+    const origMatchMedia = window.matchMedia
+    const origVisualViewport = window.visualViewport
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    const listeners = new Map<string, Set<() => void>>()
+    const mockVv = {
+      width: 667,
+      height: 170,
+      offsetTop: 0,
+      offsetLeft: 0,
+      scale: 1,
+      addEventListener: vi.fn((type: string, fn: () => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type)!.add(fn)
+      }),
+      removeEventListener: vi.fn((type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn)
+      }),
+    }
+    Object.defineProperty(window, 'innerWidth', { value: 667, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 375, configurable: true, writable: true })
+    Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true, writable: true })
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      let panelScrollTop = 0
+      let sentinelY = 520
+      const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+        const testId = this.getAttribute('data-testid')
+        if (testId === 'presales-chat-panel') {
+          return { top: 0, bottom: 170, left: 0, right: 667, width: 667, height: 170, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+        }
+        if (testId === 'presales-composer-shell') {
+          return { top: 123, bottom: 170, left: 0, right: 667, width: 667, height: 47, x: 0, y: 123, toJSON: () => ({}) } as DOMRect
+        }
+        if (testId === 'presales-sticky-top') {
+          return { top: 0, bottom: 70, left: 0, right: 667, width: 667, height: 70, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+        }
+        if (testId === 'presales-bottom-sentinel') {
+          return { top: sentinelY, bottom: sentinelY + 1, left: 0, right: 667, width: 667, height: 1, x: 0, y: sentinelY, toJSON: () => ({}) } as DOMRect
+        }
+        return { top: 0, bottom: 170, left: 0, right: 667, width: 667, height: 170, x: 0, y: 0, toJSON: () => ({}) } as DOMRect
+      })
+      try {
+        preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+        preSalesApi.markBuyerPreSalesRead.mockResolvedValue({ conversationNo: baseConv.conversationNo, lastReadMessageId: 2, lastReadAt: '' })
+
+        render(
+          <MemoryRouter>
+            <PreSalesChatPanel conversationNo={baseConv.conversationNo} mobileImmersive />
+          </MemoryRouter>,
+        )
+
+        const panel = await screen.findByTestId('presales-chat-panel')
+        expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+        // R4-01: sticky top chrome wraps BOTH compact mobile AppBar AND AI disclosure banner together.
+        const stickyTop = screen.getByTestId('presales-sticky-top')
+        expect(stickyTop.className).toContain('sticky')
+        expect(stickyTop.className).toContain('top-0')
+        expect(stickyTop.contains(screen.getByTestId('presales-mobile-appbar'))).toBe(true)
+        expect(stickyTop.contains(screen.getByTestId('cs-ai-disclosure-banner'))).toBe(true)
+        const msgList = screen.getByTestId('presales-message-list')
+
+        // Before scrolling outer panel to bottom (sentinel offscreen at y=520 > 170), /read MUST NOT fire.
+        expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+        // Simulate outer panel owning vertical scroll (scrollHeight=600, clientHeight=170) while scrollRef has un-scrolled metrics.
+        Object.defineProperty(msgList, 'scrollHeight', { value: 500, configurable: true })
+        Object.defineProperty(msgList, 'clientHeight', { value: 120, configurable: true })
+        Object.defineProperty(msgList, 'scrollTop', { value: 0, configurable: true })
+
+        Object.defineProperty(panel, 'scrollHeight', { value: 600, configurable: true })
+        Object.defineProperty(panel, 'clientHeight', { value: 170, configurable: true })
+        Object.defineProperty(panel, 'scrollTop', { get: () => panelScrollTop, set: (v) => { panelScrollTop = v }, configurable: true })
+
+        // R3-02: outer panel is 40px from bottom (within 48px tolerance), BUT sentinel sits at y=156..157
+        // BEHIND the sticky composer (y=123..170) -> /read MUST remain blocked!
+        panelScrollTop = 390
+        sentinelY = 156
+        fireEvent.scroll(panel)
+        expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+        // R4-01: sentinel occluded behind combined sticky top chrome (AppBar + disclosure, y=0..70) -> /read stays blocked!
+        sentinelY = 55
+        fireEvent.scroll(panel)
+        expect(preSalesApi.markBuyerPreSalesRead).not.toHaveBeenCalled()
+
+        // Scroll outer panel all the way to bottom so sentinel sits cleanly inside unobstructed [70, 123] -> /read advances!
+        panelScrollTop = 430
+        sentinelY = 100
+        fireEvent.scroll(panel)
+        await waitFor(() => expect(preSalesApi.markBuyerPreSalesRead).toHaveBeenCalledWith(baseConv.conversationNo, 2))
+      } finally {
+        rectSpy.mockRestore()
+      }
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true, writable: true })
+      Object.defineProperty(window, 'visualViewport', { value: origVisualViewport, configurable: true, writable: true })
+      Object.defineProperty(window, 'matchMedia', { value: origMatchMedia, configurable: true, writable: true })
+    }
+  })
+
+  it('R4-02: dynamically engages compact recoverable-scroll keyboard layout when 280px keyboard overflows on 1500-char counter, and releases cleanly', async () => {
+    const origMatchMedia = window.matchMedia
+    const origVisualViewport = window.visualViewport
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    const listeners = new Map<string, Set<() => void>>()
+    const mockVv = {
+      width: 320,
+      height: 280,
+      offsetTop: 0,
+      offsetLeft: 0,
+      scale: 1,
+      addEventListener: vi.fn((type: string, fn: () => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type)!.add(fn)
+      }),
+      removeEventListener: vi.fn((type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn)
+      }),
+    }
+    const emitVv = (h: number) => {
+      mockVv.height = h
+      listeners.get('resize')?.forEach((fn) => fn())
+    }
+    Object.defineProperty(window, 'innerWidth', { value: 320, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 568, configurable: true, writable: true })
+    Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true, writable: true })
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} mobileImmersive />
+        </MemoryRouter>,
+      )
+
+      const panel = await screen.findByTestId('presales-chat-panel')
+      const msgList = screen.getByTestId('presales-message-list')
+      // Initially 280px >= 280px base threshold, not yet overflowing.
+      expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false')
+
+      // Simulate 280px panel clipping when 1,500-char counter renders (scrollHeight 303 > clientHeight 280).
+      let simulatedScrollHeight = 303
+      let simulatedListHeight = 0
+      Object.defineProperty(panel, 'clientHeight', { get: () => mockVv.height, configurable: true })
+      Object.defineProperty(panel, 'scrollHeight', { get: () => simulatedScrollHeight, configurable: true })
+      Object.defineProperty(msgList, 'clientHeight', { get: () => simulatedListHeight, configurable: true })
+
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '测'.repeat(1500) } })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true'))
+      expect(screen.getByTestId('presales-char-counter')).toHaveTextContent('1500 / 2000')
+      expect(screen.getByTestId('presales-sticky-top').className).toContain('sticky')
+
+      // Deleting below 1,500 chars when panel now fits releases the fallback cleanly without oscillation.
+      simulatedScrollHeight = 280
+      simulatedListHeight = 40
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '短文本' } })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
+
+      // Closing keyboard also resets any active fallback.
+      simulatedScrollHeight = 303
+      simulatedListHeight = 0
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '测'.repeat(1500) } })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true'))
+      act(() => emitVv(568))
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true, writable: true })
+      Object.defineProperty(window, 'visualViewport', { value: origVisualViewport, configurable: true, writable: true })
+      Object.defineProperty(window, 'matchMedia', { value: origMatchMedia, configurable: true, writable: true })
+    }
+  })
+
+  it('R5-01 + R5-02 + R6-01 + R6-02: keeps tiered sticky disclosure under tight heights, hands off scroll position after post-send layout release AND delayed keyboard close, and preserves history scroll', async () => {
+    const origMatchMedia = window.matchMedia
+    const origVisualViewport = window.visualViewport
+    const origInnerHeight = window.innerHeight
+    const origInnerWidth = window.innerWidth
+    const origRaf = window.requestAnimationFrame
+    const listeners = new Map<string, Set<() => void>>()
+    const mockVv = {
+      width: 320,
+      height: 279,
+      offsetTop: 0,
+      offsetLeft: 0,
+      scale: 1,
+      addEventListener: vi.fn((type: string, fn: () => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set())
+        listeners.get(type)!.add(fn)
+      }),
+      removeEventListener: vi.fn((type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn)
+      }),
+    }
+    const emitVv = (h: number) => {
+      mockVv.height = h
+      listeners.get('resize')?.forEach((fn) => fn())
+    }
+    const rafQueue: FrameRequestCallback[] = []
+    Object.defineProperty(window, 'innerWidth', { value: 320, configurable: true, writable: true })
+    Object.defineProperty(window, 'innerHeight', { value: 568, configurable: true, writable: true })
+    Object.defineProperty(window, 'visualViewport', { value: mockVv, configurable: true, writable: true })
+    Object.defineProperty(window, 'requestAnimationFrame', {
+      configurable: true,
+      writable: true,
+      value: (cb: FrameRequestCallback) => {
+        rafQueue.push(cb)
+        return rafQueue.length
+      },
+    })
+    Object.defineProperty(window, 'matchMedia', {
+      writable: true,
+      configurable: true,
+      value: vi.fn().mockImplementation((query: string) => ({
+        matches: true,
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })),
+    })
+
+    try {
+      const longDraft = '测'.repeat(1500)
+      const afterSendConv: PreSalesBuyerDetail = {
+        ...baseConv,
+        messages: [
+          ...baseConv.messages,
+          {
+            id: 99,
+            kind: 'text',
+            author: 'buyer',
+            senderType: 'human',
+            authorDisplayName: null,
+            body: longDraft,
+            eventCode: null,
+            contextProductIdSnapshot: 100,
+            contextProduct: null,
+            aiDisclosureVersion: '1.2',
+            knowledgeVersionId: null,
+            createdAt: '2026-12-21T08:05:00Z',
+          },
+        ],
+      }
+      preSalesApi.getBuyerPreSales.mockResolvedValueOnce(baseConv)
+      preSalesApi.sendBuyerPreSalesMessage.mockResolvedValueOnce(afterSendConv)
+
+      render(
+        <MemoryRouter>
+          <PreSalesChatPanel conversationNo={baseConv.conversationNo} mobileImmersive />
+        </MemoryRouter>,
+      )
+
+      const panel = await screen.findByTestId('presales-chat-panel')
+      const appbar = screen.getByTestId('presales-mobile-appbar')
+      const disclosureWrap = screen.getByTestId('presales-disclosure-wrap')
+      const composerShell = screen.getByTestId('presales-composer-shell')
+      const msgList = screen.getByTestId('presales-message-list')
+
+      // Part 1 (R6-01 tiered sticky budget):
+      // At 145px (30 + 35 + 41 = 106 <= 141) -> 'full' (AppBar + disclosure + composer all sticky).
+      // At 95px (106 > 91, 35 + 41 = 76 <= 93) -> 'disclosure-only' (AI disclosure + composer BOTH sticky!).
+      // At 70px (76 > 68) -> 'none' (physical floor drops sticky so Send is never covered).
+      let simulatedClientH = 95
+      let simulatedPanelScrollH = 1200
+      let panelScrollTop = 900
+      let listScrollTop = 0
+      Object.defineProperty(panel, 'clientHeight', { get: () => simulatedClientH, configurable: true })
+      Object.defineProperty(panel, 'scrollHeight', { get: () => simulatedPanelScrollH, configurable: true })
+      Object.defineProperty(panel, 'scrollTop', { get: () => panelScrollTop, set: (v) => { panelScrollTop = v }, configurable: true })
+      Object.defineProperty(appbar, 'offsetHeight', { get: () => 30, configurable: true })
+      Object.defineProperty(disclosureWrap, 'offsetHeight', { get: () => 35, configurable: true })
+      Object.defineProperty(composerShell, 'offsetHeight', { get: () => 41, configurable: true })
+      Object.defineProperty(msgList, 'clientHeight', { get: () => 320, configurable: true })
+      Object.defineProperty(msgList, 'scrollHeight', { get: () => 2400, configurable: true })
+      Object.defineProperty(msgList, 'scrollTop', { get: () => listScrollTop, set: (v) => { listScrollTop = v }, configurable: true })
+
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: longDraft } })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-sticky-mode', 'disclosure-only'))
+      expect(disclosureWrap.className).toContain('sticky')
+      expect(disclosureWrap.className).toContain('order-1')
+      expect(composerShell.className).toContain('sticky')
+      expect(composerShell.className).toContain('order-4')
+
+      // R7-01: at 70px (< 35 + 41 + 2 = 78px), cleanly settles into 'none' without oscillating,
+      // and disclosureWrap keeps identical padding & border classes across all 3 sticky modes.
+      simulatedClientH = 70
+      act(() => {
+        emitVv(70)
+        while (rafQueue.length > 0) rafQueue.shift()!(performance.now())
+      })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-sticky-mode', 'none'))
+      expect(disclosureWrap.className).toContain('py-0.5')
+      expect(disclosureWrap.className).toContain('border-b')
+      expect(composerShell.className).not.toContain('sticky')
+
+      // At 145px full sticky mode holds both AppBar + disclosure AND composer, with identical disclosure padding/border.
+      simulatedClientH = 145
+      act(() => {
+        emitVv(145)
+        while (rafQueue.length > 0) rafQueue.shift()!(performance.now())
+      })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-sticky-mode', 'full'))
+      expect(disclosureWrap.className).toContain('py-0.5')
+      expect(disclosureWrap.className).toContain('border-b')
+
+      // Part 2 (R6-02 delayed keyboard close after sending): send completes, drain all rAFs (simulating >2 frames elapsed),
+      // THEN close keyboard -> panel.scrollTop resets to 0 AND msgList restores bottom position (2400)!
+      simulatedClientH = 279
+      act(() => {
+        emitVv(279)
+        while (rafQueue.length > 0) rafQueue.shift()!(performance.now())
+      })
+      fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: longDraft } })
+      fireEvent.click(screen.getByTestId('presales-composer-send'))
+      await waitFor(() => expect(preSalesApi.sendBuyerPreSalesMessage).toHaveBeenCalledTimes(1))
+      act(() => {
+        while (rafQueue.length > 0) {
+          const cb = rafQueue.shift()!
+          cb(performance.now())
+        }
+      })
+      // Still at 279px (<280) after rAFs drained; now close keyboard well after 2 frames!
+      expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true')
+      act(() => emitVv(568))
+      act(() => {
+        while (rafQueue.length > 0) {
+          const cb = rafQueue.shift()!
+          cb(performance.now())
+        }
+      })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
+      expect(panelScrollTop).toBe(0)
+      expect(listScrollTop).toBe(2400)
+
+      // Part 3 (R6-02 history preservation): reopen 279px keyboard, user scrolls UP to top of history (scrollTop=0),
+      // then closes keyboard -> msgList MUST preserve top history position (0), NOT yank back to 2400!
+      act(() => {
+        emitVv(279)
+        while (rafQueue.length > 0) {
+          const cb = rafQueue.shift()!
+          cb(performance.now())
+        }
+      })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'true'))
+      panelScrollTop = 0
+      fireEvent.scroll(panel)
+      act(() => emitVv(568))
+      act(() => {
+        while (rafQueue.length > 0) {
+          const cb = rafQueue.shift()!
+          cb(performance.now())
+        }
+      })
+      await waitFor(() => expect(panel).toHaveAttribute('data-ultra-compact-keyboard', 'false'))
+      expect(listScrollTop).toBe(0)
+    } finally {
+      Object.defineProperty(window, 'requestAnimationFrame', { value: origRaf, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerWidth', { value: origInnerWidth, configurable: true, writable: true })
+      Object.defineProperty(window, 'innerHeight', { value: origInnerHeight, configurable: true, writable: true })
+      Object.defineProperty(window, 'visualViewport', { value: origVisualViewport, configurable: true, writable: true })
+      Object.defineProperty(window, 'matchMedia', { value: origMatchMedia, configurable: true, writable: true })
+    }
+  })
+
+  it('R2-07: applies AA-compliant action/text tokens on dismiss button, product links, and AI badge', async () => {
+    const convWithProductCard: PreSalesBuyerDetail = {
+      ...baseConv,
+      messages: [
+        ...baseConv.messages,
+        {
+          id: 3,
+          kind: 'product_card',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: null,
+          body: '切换咨询商品',
+          eventCode: null,
+          contextProductIdSnapshot: 100,
+          contextProduct: { id: 100, name: '商品 A', imageUrl: null, price: 50 },
+          aiDisclosureVersion: null,
+          knowledgeVersionId: null,
+          createdAt: '2026-12-21T08:01:00Z',
+        },
+      ],
+    }
+    preSalesApi.getBuyerPreSales.mockResolvedValueOnce(convWithProductCard)
+    preSalesApi.sendBuyerPreSalesMessage.mockRejectedValueOnce({
+      response: { status: 400, data: { error: { code: 'BAD_REQUEST', message: '格式错误' } } },
+    })
+
+    render(
+      <MemoryRouter>
+        <PreSalesChatPanel conversationNo={baseConv.conversationNo} />
+      </MemoryRouter>,
+    )
+
+    await screen.findByTestId('presales-product-card-message')
+    const viewLinks = screen.getAllByRole('link', { name: '查看商品' })
+    expect(viewLinks.length).toBeGreaterThanOrEqual(2)
+    for (const link of viewLinks) {
+      expect(link.className).toContain('text-[var(--color-chat-action)]')
+      expect(link.className).not.toContain('text-[var(--color-primary)]')
+    }
+    expect(screen.getByTestId('ai-sender-badge').className).toContain('text-[var(--color-chat-action)]')
+
+    fireEvent.change(screen.getByTestId('presales-composer-input'), { target: { value: '坏消息' } })
+    fireEvent.click(screen.getByTestId('presales-composer-send'))
+    const dismissBtn = await screen.findByTestId('presales-local-send-dismiss')
+    expect(dismissBtn.className).toContain('text-[var(--color-text)]')
+    expect(dismissBtn.className).not.toContain('text-[var(--color-text-muted)]')
   })
 })

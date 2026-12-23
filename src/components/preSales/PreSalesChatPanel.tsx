@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowUpRight,
   Bot,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   Clock,
   Loader2,
   Lock,
@@ -13,6 +16,7 @@ import {
   MessageSquareMore,
   MoreHorizontal,
   Package,
+  RotateCcw,
   Send,
   ShieldAlert,
   Store,
@@ -37,11 +41,25 @@ import {
   resolveSubmittedAiDisclosureVersion,
   useCsDegradedPolling,
 } from '../../hooks/useCsConversationSync'
+import { useMobileVisualViewportRaw } from '../../hooks/useMobileVisualViewport'
 import { useNotificationInvalidation } from '../../hooks/useNotificationInvalidation'
 import { useAppStore } from '../../stores/appStore'
 import { useAuthStore } from '../../stores/authStore'
 import { IntentKey } from '../../utils/governance'
 import AiDisclosureBanner, { type AiDisclosureContextMode } from '../support/AiDisclosureBanner'
+import {
+  CHAT_ACTION_LINK_CLASS,
+  CHAT_BUBBLE_BASE_CLASS,
+  CHAT_BUBBLE_MINE_CLASS,
+  CHAT_BUBBLE_THEIRS_CLASS,
+  CHAT_EVENT_ROW_CLASS,
+  CHAT_TIME_DIVIDER_CLASS,
+} from '../support/chatStyles'
+import {
+  computeChatTimeDividers,
+  formatChatDividerTime,
+  shouldShowChatTimeDivider,
+} from '../support/chatTimeline'
 import {
   PRE_SALES_STATUS_LABELS,
   PRE_SALES_STATUS_TONE,
@@ -57,6 +75,20 @@ import type { PreSalesCandidateProduct } from '../../hooks/usePreSalesEntry'
 import type { PreSalesBuyerDetail, PreSalesBuyerMessage } from '../../types/support'
 
 const PRE_SALES_BODY_MAX = 2000
+const PRE_SALES_MOBILE_COUNTER_THRESHOLD = 1500
+
+type LocalSendStatus = 'sending' | 'uncertain' | 'failed'
+
+interface LocalOutgoingMessage {
+  clientId: string
+  body: string
+  createdAt: string
+  status: LocalSendStatus
+  errorMessage?: string
+  priorMaxMessageId: number
+  contextProductIdSnapshot: number | null
+  attemptedDisclosureVersions: Array<string | undefined>
+}
 
 /**
  * Owner-approved V1 static neutral quick-prompt chips for `/pre-sales/new`.
@@ -255,6 +287,18 @@ function matchesPendingBuyerMessage(
   return pending.attemptedDisclosureVersions.includes(msgDisclosure)
 }
 
+function matchesLocalOutgoingMessage(
+  m: PreSalesBuyerMessage,
+  local: LocalOutgoingMessage,
+): boolean {
+  if (m.id <= local.priorMaxMessageId) return false
+  if (m.kind !== 'message' || m.author !== 'buyer') return false
+  if (m.body !== local.body) return false
+  if ((m.contextProductIdSnapshot ?? null) !== local.contextProductIdSnapshot) return false
+  const msgDisclosure = m.aiDisclosureVersion ?? undefined
+  return local.attemptedDisclosureVersions.includes(msgDisclosure)
+}
+
 function matchesPendingCreatedConversation(
   conv: PreSalesBuyerDetail,
   pending: PendingUnknownSend,
@@ -301,9 +345,11 @@ export interface PreSalesChatPanelProps {
   /** Safe internal return path used by mobile immersive AppBar back button. */
   returnTo?: string
   returnLabel?: string
+  /** Optional same-session draft carried across `/pre-sales/new -> /pre-sales/:convNo` creation (R2-01). */
+  initialDraft?: string
   /** Hide inline product/switch bar on desktop `≥1024px` where `PreSalesRightRail` hosts the sole product cards. */
   hideInlineProductContext?: boolean
-  onConversationCreated?: (detail: PreSalesBuyerDetail) => void
+  onConversationCreated?: (detail: PreSalesBuyerDetail, preservedDraft?: string) => void
   onSyncSnapshotChange?: (snapshot: PreSalesPanelSyncSnapshot) => void
   /** Exposes the panel's single idempotent switch handler to the desktop right rail. */
   switchProductActionRef?: React.MutableRefObject<(() => void) | null>
@@ -335,6 +381,7 @@ export default function PreSalesChatPanel({
   mobileImmersive = false,
   returnTo = '/support?tab=pre-sales',
   returnLabel = '返回客服消息',
+  initialDraft = '',
   hideInlineProductContext = false,
   onConversationCreated,
   onSyncSnapshotChange,
@@ -355,8 +402,11 @@ export default function PreSalesChatPanel({
     message: string
     fatal: boolean
   } | null>(null)
-  const [draft, setDraft] = useState('')
+  const [draft, setDraft] = useState(() => initialDraft)
   const [sending, setSending] = useState(false)
+  const [localOutgoing, setLocalOutgoing] = useState<LocalOutgoingMessage | null>(null)
+  const [manualProductCollapsed, setManualProductCollapsed] = useState(false)
+  const [expandedProductInKeyboard, setExpandedProductInKeyboard] = useState(false)
   const [switchingProduct, setSwitchingProduct] = useState(false)
   const [handoffBusy, setHandoffBusy] = useState(false)
   const [closeOpen, setCloseOpen] = useState(false)
@@ -364,9 +414,64 @@ export default function PreSalesChatPanel({
   const [menuOpen, setMenuOpen] = useState(false)
   const [serviceInfoOpen, setServiceInfoOpen] = useState(false)
 
+  const mobileViewport = useMobileVisualViewportRaw(mobileImmersive)
+  const keyboardOpen = mobileImmersive && mobileViewport.keyboardOpen
+  const isViewportLocked =
+    mobileImmersive
+    && !mobileViewport.pinchZoomed
+    && (mobileViewport.keyboardOpen || !mobileViewport.isShortViewport)
+  // Ultra-short or vertically overflowing soft-keyboard viewports (e.g. 667x375 landscape 170-190px,
+  // or 280-320px portrait with safe-top, expanded product card, and 1500+ char counter) keep the
+  // shell pinned to visualViewport while enabling recoverable internal scrolling with sticky
+  // AppBar + disclosure at top and sticky composer at bottom (P1-06 / R4-01 / R4-02).
+  const [compactKeyboardFallback, setCompactKeyboardFallback] = useState<{
+    triggerHeight: number
+    triggerProductExpanded: boolean
+    triggerHasHelperRow: boolean
+    triggerDraftLen: number
+  } | null>(null)
+  const [ultraStickyMode, setUltraStickyMode] = useState<'full' | 'disclosure-only' | 'none'>('full')
+  const baseUltraCompactKeyboard =
+    mobileImmersive
+    && keyboardOpen
+    && mobileViewport.supported
+    && mobileViewport.height !== null
+    && mobileViewport.height < 280
+  const isUltraCompactKeyboard =
+    baseUltraCompactKeyboard
+    || (mobileImmersive && keyboardOpen && compactKeyboardFallback !== null)
+  const effectiveUltraStickyMode: 'full' | 'disclosure-only' | 'none' = isUltraCompactKeyboard
+    ? ultraStickyMode
+    : 'none'
+  const panelMinHeightClass = isUltraCompactKeyboard
+    ? 'min-h-0 overflow-y-auto'
+    : isViewportLocked
+      ? 'min-h-0 overflow-hidden'
+      : 'min-h-min'
+  const prevKeyboardOpenRef = useRef(keyboardOpen)
+  const prevUltraCompactRef = useRef(isUltraCompactKeyboard)
+  const isUltraCompactKeyboardRef = useRef(isUltraCompactKeyboard)
+  isUltraCompactKeyboardRef.current = isUltraCompactKeyboard
+  const ultraStickyModeStateRef = useRef(ultraStickyMode)
+  ultraStickyModeStateRef.current = ultraStickyMode
+  const ultraStickyModeRef = useRef(effectiveUltraStickyMode)
+  ultraStickyModeRef.current = effectiveUltraStickyMode
+  const pendingScrollToBottomRef = useRef(false)
+  const wasAtBottomRef = useRef(false)
+  const savedScrollRatioRef = useRef<number | null>(null)
+  const localSendSeqRef = useRef(0)
+  const draftRef = useRef(draft)
+  draftRef.current = draft
+  const mountedDraftScopeRef = useRef<string | null>(null)
+
+  const panelRef = useRef<HTMLDivElement>(null)
+  const stickyTopRef = useRef<HTMLDivElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
+  const disclosureWrapRef = useRef<HTMLDivElement>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const bottomSentinelRef = useRef<HTMLDivElement>(null)
   const disclosureBannerRef = useRef<HTMLDivElement>(null)
+  const composerShellRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const menuWrapRef = useRef<HTMLDivElement>(null)
   const menuTriggerRef = useRef<HTMLButtonElement>(null)
@@ -440,6 +545,7 @@ export default function PreSalesChatPanel({
       pendingBgSyncReasonRef.current = 'none'
       reconcilingRef.current = false
       sendingRef.current = false
+      pendingScrollToBottomRef.current = false
     }
   }, [])
 
@@ -457,9 +563,25 @@ export default function PreSalesChatPanel({
     switchIntent.current.reset()
     pendingUnknownSendRef.current = null
     lastAppliedPromptRef.current = null
-    setDraft('')
+    const draftScopeKey = `${currentSessionKey ?? 'guest'}:${conversationNo ?? 'new'}`
+    // R3-01: preserve mount-initialized draft across React StrictMode effect replays for the
+    // exact same (session, conversation) scope; wipe draft whenever session or conversation changes.
+    if (mountedDraftScopeRef.current === null || mountedDraftScopeRef.current === draftScopeKey) {
+      mountedDraftScopeRef.current = draftScopeKey
+    } else {
+      mountedDraftScopeRef.current = draftScopeKey
+      setDraft('')
+    }
     sendingRef.current = false
     setSending(false)
+    setLocalOutgoing(null)
+    setManualProductCollapsed(false)
+    setExpandedProductInKeyboard(false)
+    setCompactKeyboardFallback(null)
+    setUltraStickyMode('full')
+    pendingScrollToBottomRef.current = false
+    wasAtBottomRef.current = false
+    savedScrollRatioRef.current = null
     setSwitchingProduct(false)
     setHandoffBusy(false)
     setCloseOpen(false)
@@ -505,16 +627,26 @@ export default function PreSalesChatPanel({
     }
   }, [menuOpen])
 
+  // Auto-collapse inline product bar each time the soft keyboard transitions closed -> open
+  // so message area and AI disclosure stay roomy; preserve manual restore while keyboard stays open.
+  useEffect(() => {
+    if (keyboardOpen && !prevKeyboardOpenRef.current) {
+      setExpandedProductInKeyboard(false)
+      checkReadVisibilityRef.current()
+    }
+    prevKeyboardOpenRef.current = keyboardOpen
+  }, [keyboardOpen])
+
   // Auto-grow plain-text textarea smoothly within viewport-safe bounds.
   useLayoutEffect(() => {
     const el = textareaRef.current
     if (!el) return
-    const minH = mobileImmersive ? 44 : 68
-    const maxH = mobileImmersive ? 110 : 132
+    const minH = isUltraCompactKeyboard ? 30 : mobileImmersive ? (keyboardOpen ? 40 : 44) : 64
+    const maxH = isUltraCompactKeyboard ? 34 : mobileImmersive ? (keyboardOpen ? 88 : 110) : 132
     el.style.height = 'auto'
     const nextH = Math.min(maxH, Math.max(minH, el.scrollHeight))
     el.style.height = `${nextH}px`
-  }, [draft, mobileImmersive])
+  }, [draft, mobileImmersive, keyboardOpen, isUltraCompactKeyboard])
 
   const evictFatal = useCallback((targetNo: string | null, sessionKey: string | null, message: string) => {
     visitGenRef.current += 1
@@ -529,6 +661,7 @@ export default function PreSalesChatPanel({
     pendingUnknownSendRef.current = null
     sendingRef.current = false
     setSending(false)
+    setLocalOutgoing(null)
     setSwitchingProduct(false)
     setHandoffBusy(false)
     setCloseOpen(false)
@@ -560,18 +693,45 @@ export default function PreSalesChatPanel({
     if (sentinel && sentinelRect) {
       // P2-02 + P1-R2-03: require strict positive 2D overlap (both X and Y) with visualViewport
       // and all clipping ancestors so offscreen or horizontally panned-away threads never advance /read.
-      return hasPositive2DViewportIntersection(sentinel, sentinelRect)
+      if (!hasPositive2DViewportIntersection(sentinel, sentinelRect)) return false
+      const activeStickyMode = ultraStickyModeRef.current
+      if (activeStickyMode !== 'none') {
+        // R3-02 + R4-01 + R6-01: when ultra-compact sticky top & bottom bars are active, exclude regions
+        // occluded by the active top sticky chrome (`stickyTopRef` in full mode, `disclosureWrapRef` in
+        // disclosure-only mode) and sticky bottom composer so an occluded sentinel NEVER advances /read.
+        const vv = window.visualViewport
+        const vvTop = vv && typeof vv.height === 'number' && vv.height > 0 && typeof vv.offsetTop === 'number' ? vv.offsetTop : 0
+        const vvBottom = vvTop + (vv && typeof vv.height === 'number' && vv.height > 0 ? vv.height : window.innerHeight)
+        let unobstructedTop = Math.max(scrollRect.top, vvTop)
+        let unobstructedBottom = Math.min(scrollRect.bottom, vvBottom)
+        const topOverlayEl = activeStickyMode === 'full' ? stickyTopRef.current : disclosureWrapRef.current
+        const topOverlayRect = topOverlayEl?.getBoundingClientRect()
+        if (topOverlayRect && topOverlayRect.height > 0 && topOverlayRect.bottom > unobstructedTop && topOverlayRect.top < unobstructedBottom) {
+          unobstructedTop = Math.max(unobstructedTop, topOverlayRect.bottom)
+        }
+        const bottomOverlayRect = composerShellRef.current?.getBoundingClientRect()
+        if (bottomOverlayRect && bottomOverlayRect.height > 0 && bottomOverlayRect.top < unobstructedBottom && bottomOverlayRect.bottom > unobstructedTop) {
+          unobstructedBottom = Math.min(unobstructedBottom, bottomOverlayRect.top)
+        }
+        if (unobstructedBottom <= unobstructedTop) return false
+        if (sentinelRect.bottom <= unobstructedTop || sentinelRect.top >= unobstructedBottom) return false
+      }
+      return true
     }
     return true
+  }, [])
+
+  const getActiveScrollContainer = useCallback((): HTMLDivElement | null => {
+    return isUltraCompactKeyboardRef.current ? panelRef.current : scrollRef.current
   }, [])
 
   const advanceReadCursorIfVisible = useCallback((targetNo: string, nextDetail: PreSalesBuyerDetail, reqSessionKey: string | null, reqVisitGen: number) => {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
     const maxId = maxMessageIdOf(nextDetail.messages)
     if (maxId <= 0 || maxId <= lastReadSentRef.current) return
-    const el = scrollRef.current
-    // P2-01 + P2-R2-01: NEVER advance /read before the message list is mounted, scrolled near bottom,
-    // AND the bottom of the thread actually intersects the visible viewport (outer + inner scroll).
+    const el = getActiveScrollContainer()
+    // P2-01 + P2-R2-01 + R2-03: NEVER advance /read before the active scroll container is mounted,
+    // scrolled near bottom, AND the bottom of the thread actually intersects the visible viewport.
     if (!el || !isThreadBottomActuallyVisible(el)) return
     lastReadSentRef.current = maxId
     void markBuyerPreSalesRead(targetNo, maxId)
@@ -588,7 +748,7 @@ export default function PreSalesChatPanel({
         // Keep monotonic cursor conservative on transient failure; allow retry next sync.
         if (lastReadSentRef.current === maxId) lastReadSentRef.current = Math.max(0, maxId - 1)
       })
-  }, [isThreadBottomActuallyVisible, refreshSupportUnread])
+  }, [getActiveScrollContainer, isThreadBottomActuallyVisible, refreshSupportUnread])
 
   const commitDetailSnapshot = useCallback((
     targetNo: string,
@@ -615,6 +775,11 @@ export default function PreSalesChatPanel({
     const { merged: nextForRef, hadNewerLocalState } = mergePreSalesDetail(refPrev, incoming, mergeOpts)
     detailRef.current = nextForRef
     detailCommitSeqRef.current += 1
+    if (nextForRef.status === 'closed') {
+      pendingUnknownSendRef.current = null
+      sendIntent.current.reset()
+      setLocalOutgoing(null)
+    }
 
     setDetailState((prevState) => {
       const prevDetail =
@@ -777,7 +942,7 @@ export default function PreSalesChatPanel({
       return
     }
     const checkAndAdvance = () => {
-      const el = scrollRef.current
+      const el = getActiveScrollContainer()
       if (!el) return
       if (isThreadBottomActuallyVisible(el)) {
         advanceReadCursorIfVisible(conversationNo, detail, currentSessionKey, visitGenRef.current)
@@ -811,7 +976,7 @@ export default function PreSalesChatPanel({
       vv?.removeEventListener('scroll', checkAndAdvance)
       observer?.disconnect()
     }
-  }, [detail, conversationNo, currentSessionKey, advanceReadCursorIfVisible, isThreadBottomActuallyVisible])
+  }, [detail, conversationNo, currentSessionKey, isUltraCompactKeyboard, advanceReadCursorIfVisible, getActiveScrollContainer, isThreadBottomActuallyVisible])
 
   const effectiveMerchantId = detail?.merchantId ?? merchantId
   const effectiveMerchantName = detail?.merchantName ?? merchantName ?? '店铺售前咨询'
@@ -849,7 +1014,209 @@ export default function PreSalesChatPanel({
     && candidateBelongsToShop
     && detail.sourceProduct?.id !== candidateProduct.id,
   )
+  // First arrival on a new candidate product ALWAYS shows the full "发送此商品" bar first.
+  const switchCandidateId = showSwitchProductCard && candidateProduct ? candidateProduct.id : null
+  useEffect(() => {
+    if (switchCandidateId != null) {
+      setManualProductCollapsed(false)
+    }
+  }, [switchCandidateId])
+
+  useEffect(() => {
+    if (isClosed) {
+      setLocalOutgoing(null)
+    }
+  }, [isClosed])
+
   const displayProduct = detail ? detail.sourceProduct : candidateProduct
+  const isProductBarCollapsed = mobileImmersive && (
+    keyboardOpen ? !expandedProductInKeyboard : manualProductCollapsed
+  )
+  const hasInlineProductBar = Boolean(
+    !hideInlineProductContext && ((showSwitchProductCard && candidateProduct) || displayProduct),
+  )
+  const isProductExpanded = hasInlineProductBar && !isProductBarCollapsed
+  const showCharCounter = !mobileImmersive || draft.length >= PRE_SALES_MOBILE_COUNTER_THRESHOLD
+  const showHumanSensitiveHint = !candidateDisclosureVersion && !(mobileImmersive && keyboardOpen)
+  const showComposerHelperRow = showHumanSensitiveHint || showCharCounter
+
+  // R4-02: dynamically switch to compact recoverable-scroll keyboard layout whenever normal
+  // locked keyboard mode clips the composer/counter or starves the message list (<28px), e.g.
+  // at 280-320px keyboard height with safe-top, expanded product card, and 1500+ char counter.
+  // Monotonic release prevents oscillation until keyboard closes or vertical budget improves.
+  useLayoutEffect(() => {
+    if (!mobileImmersive || !keyboardOpen) {
+      if (compactKeyboardFallback !== null) setCompactKeyboardFallback(null)
+      return
+    }
+    if (compactKeyboardFallback !== null) {
+      const currentH = mobileViewport.height
+      const heightGrew = currentH !== null && currentH >= compactKeyboardFallback.triggerHeight + 48
+      const productCollapsed = compactKeyboardFallback.triggerProductExpanded && !isProductExpanded
+      const helperHidden = compactKeyboardFallback.triggerHasHelperRow && !showComposerHelperRow
+      const draftCleared = compactKeyboardFallback.triggerDraftLen > 0 && draft.length === 0
+      if (heightGrew || productCollapsed || helperHidden || draftCleared) {
+        setCompactKeyboardFallback(null)
+      }
+      return
+    }
+    if (baseUltraCompactKeyboard) return
+
+    const checkOverflow = () => {
+      const panel = panelRef.current
+      if (!panel || panel.clientHeight <= 0) return
+      const list = scrollRef.current
+      const clipped = panel.scrollHeight > panel.clientHeight + 1
+      const messageStarved = Boolean(list && list.clientHeight < 28)
+      if (clipped || messageStarved) {
+        setCompactKeyboardFallback({
+          triggerHeight: mobileViewport.height ?? panel.clientHeight,
+          triggerProductExpanded: isProductExpanded,
+          triggerHasHelperRow: showComposerHelperRow,
+          triggerDraftLen: draft.length,
+        })
+      }
+    }
+
+    checkOverflow()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(checkOverflow)
+    if (panelRef.current) ro.observe(panelRef.current)
+    if (stickyTopRef.current) ro.observe(stickyTopRef.current)
+    if (composerShellRef.current) ro.observe(composerShellRef.current)
+    return () => ro.disconnect()
+  }, [
+    mobileImmersive,
+    keyboardOpen,
+    baseUltraCompactKeyboard,
+    compactKeyboardFallback,
+    mobileViewport.height,
+    isProductExpanded,
+    showComposerHelperRow,
+    draft.length,
+    detail,
+  ])
+  const inlineUltraCharCounter = isUltraCompactKeyboard && showCharCounter && !showHumanSensitiveHint
+
+  // R5-01 / R6-01 / R7-01 / R7-02 tiered sticky budget + R5-02 / R6-02 / R7-03 scroll handoff:
+  // 1) Measure strictly invariant element heights (`headerRef`, `disclosureWrapRef`, `composerShellRef` —
+  //    with identical padding/border box across all 3 modes so `ultraStickyMode` NEVER oscillates, R7-01)
+  //    against `panelRef.clientHeight` to choose `'full'`, `'disclosure-only'` (reordering disclosure
+  //    above AppBar so sticky disclosure and sticky composer never collide even at scrollTop=0, R7-02),
+  //    or `'none'` (<~78px physical floor).
+  // 2) Whenever the active scroll container switches (`panelRef` <-> `scrollRef`) OR viewport/keyboard/lock
+  //    transitions occur (including stepped close passing through <500px short-screen degradation, R7-03),
+  //    reset `panelRef.scrollTop` to 0 on exit and preserve bottom-pin or history scroll position cleanly.
+  useLayoutEffect(() => {
+    const modeChanged = prevUltraCompactRef.current !== isUltraCompactKeyboard
+    prevUltraCompactRef.current = isUltraCompactKeyboard
+
+    if (!isUltraCompactKeyboard) {
+      if (ultraStickyModeStateRef.current !== 'full') {
+        setUltraStickyMode('full')
+      }
+      if (panelRef.current && panelRef.current.scrollTop !== 0) {
+        panelRef.current.scrollTop = 0
+      }
+      if (scrollRef.current) {
+        if (pendingScrollToBottomRef.current || (modeChanged && wasAtBottomRef.current)) {
+          scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+          if (modeChanged && wasAtBottomRef.current) {
+            requestAnimationFrame(() => {
+              if (!mountedRef.current || isUltraCompactKeyboardRef.current || !wasAtBottomRef.current) return
+              if (scrollRef.current) {
+                scrollRef.current.scrollTop = scrollRef.current.scrollHeight
+              }
+            })
+          }
+        } else if (modeChanged && savedScrollRatioRef.current !== null) {
+          const maxScroll = Math.max(0, scrollRef.current.scrollHeight - scrollRef.current.clientHeight)
+          scrollRef.current.scrollTop = Math.round(maxScroll * savedScrollRatioRef.current)
+        }
+      }
+      return
+    }
+
+    if (modeChanged && panelRef.current) {
+      if (pendingScrollToBottomRef.current || wasAtBottomRef.current) {
+        panelRef.current.scrollTop = panelRef.current.scrollHeight
+      } else if (savedScrollRatioRef.current !== null) {
+        const maxScroll = Math.max(0, panelRef.current.scrollHeight - panelRef.current.clientHeight)
+        panelRef.current.scrollTop = Math.round(maxScroll * savedScrollRatioRef.current)
+      }
+    }
+
+    const checkStickyMode = () => {
+      const panel = panelRef.current
+      if (!panel || panel.clientHeight <= 0) return
+      const headerH = headerRef.current?.offsetHeight ?? 0
+      const bannerH = disclosureWrapRef.current?.offsetHeight ?? 0
+      const bottomH = composerShellRef.current?.offsetHeight ?? 0
+      const nextMode: 'full' | 'disclosure-only' | 'none' =
+        headerH + bannerH + bottomH <= panel.clientHeight - 4
+          ? 'full'
+          : bannerH > 0 && bannerH + bottomH <= panel.clientHeight - 2
+            ? 'disclosure-only'
+            : 'none'
+      if (ultraStickyModeStateRef.current !== nextMode) {
+        setUltraStickyMode(nextMode)
+      }
+    }
+    checkStickyMode()
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(checkStickyMode)
+    if (panelRef.current) ro.observe(panelRef.current)
+    if (headerRef.current) ro.observe(headerRef.current)
+    if (disclosureWrapRef.current) ro.observe(disclosureWrapRef.current)
+    if (composerShellRef.current) ro.observe(composerShellRef.current)
+    return () => ro.disconnect()
+  }, [isUltraCompactKeyboard, mobileViewport.height, showComposerHelperRow, draft.length, detail])
+
+  // R7-03: keep a buyer who was already at the bottom pinned to the exact bottom across stepped
+  // keyboard close / short-screen degradation / viewport-lock height transitions without affecting
+  // buyers who scrolled up into history (`wasAtBottomRef.current === false`).
+  useLayoutEffect(() => {
+    if (!mobileImmersive || !wasAtBottomRef.current) return
+    const el = isUltraCompactKeyboard ? panelRef.current : scrollRef.current
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+  }, [mobileImmersive, keyboardOpen, isViewportLocked, isUltraCompactKeyboard, mobileViewport.height])
+
+  const recordActiveScrollPosition = useCallback(() => {
+    const el = getActiveScrollContainer()
+    if (!el) return
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const bottomThreshold = ultraStickyModeRef.current !== 'none' ? 8 : 48
+    wasAtBottomRef.current = maxScroll - el.scrollTop <= bottomThreshold
+    savedScrollRatioRef.current = maxScroll > 0 ? el.scrollTop / maxScroll : null
+  }, [getActiveScrollContainer])
+
+  const flushScrollThreadToBottom = useCallback(() => {
+    if (!mountedRef.current) return
+    const el = getActiveScrollContainer()
+    if (!el) return
+    el.scrollTop = el.scrollHeight
+    wasAtBottomRef.current = true
+    savedScrollRatioRef.current = 1
+    checkReadVisibilityRef.current()
+  }, [getActiveScrollContainer])
+
+  const scrollThreadToBottom = useCallback(() => {
+    pendingScrollToBottomRef.current = true
+    wasAtBottomRef.current = true
+    savedScrollRatioRef.current = 1
+    requestAnimationFrame(() => {
+      flushScrollThreadToBottom()
+      // R5-02: sync one frame later using live getActiveScrollContainer() so layout mode
+      // transitions triggered alongside send (e.g. draft cleared releasing compactKeyboardFallback)
+      // scroll the new active container (scrollRef) instead of the stale panelRef.
+      requestAnimationFrame(() => {
+        if (!pendingScrollToBottomRef.current) return
+        pendingScrollToBottomRef.current = false
+        flushScrollThreadToBottom()
+      })
+    })
+  }, [flushScrollThreadToBottom])
   const canRequestHuman = Boolean(
     detail
     && detail.status === 'open'
@@ -889,8 +1256,9 @@ export default function PreSalesChatPanel({
     })
   }, [sending, showToast])
 
-  async function handleSend() {
-    const body = draft.trim()
+  async function handleSend(overrideBody?: string) {
+    const sourceText = overrideBody !== undefined ? overrideBody : draft
+    const body = sourceText.trim()
     if (!body || sending || sendingRef.current) return
     const reqSessionKey = getAuthSessionScopeKey(useAuthStore.getState())
     const reqVisitGen = visitGenRef.current
@@ -900,6 +1268,22 @@ export default function PreSalesChatPanel({
       && visitGenRef.current === reqVisitGen
       && activeConvNoRef.current === targetNo
       && getAuthSessionScopeKey(useAuthStore.getState()) === reqSessionKey
+    const isAuthoritativelyClosed = () =>
+      Boolean(targetNo && detailRef.current?.conversationNo === targetNo && detailRef.current.status === 'closed')
+    const clearDraftIfMatching = (sentBody: string) => {
+      if (draftRef.current.trim() === sentBody) {
+        lastAppliedPromptRef.current = null
+        setDraft('')
+      }
+    }
+
+    if (isAuthoritativelyClosed()) {
+      pendingUnknownSendRef.current = null
+      sendIntent.current.reset()
+      setLocalOutgoing(null)
+      showToast('该售前会话已关闭，无法继续发送消息', 'error')
+      return
+    }
 
     // R3 + P1-R2-02 + P1-R3-01..03 + P2-R3-01: verify AI disclosure banner 2D visibility AND
     // guard unknown-outcome retries against silent Idempotency-Key rotation, false delivery
@@ -927,6 +1311,87 @@ export default function PreSalesChatPanel({
           && (createSourceType === 'shop' ? pending.merchantId === merchantId : true)))
         ? pending
         : null
+
+    const localPriorMaxMessageId = matchingPending
+      ? matchingPending.priorMaxMessageId
+      : (detailRef.current ? maxMessageIdOf(detailRef.current.messages) : 0)
+    const localContextProductId = matchingPending
+      ? matchingPending.contextProductIdSnapshot
+      : currentContextProductId
+
+    const mergeAttemptedVersions = (
+      base: Array<string | undefined>,
+      extra?: Array<string | undefined>,
+    ): Array<string | undefined> => {
+      let acc = [...base]
+      if (extra) {
+        for (const v of extra) acc = addAttemptedDisclosure(acc, v)
+      }
+      return acc
+    }
+
+    const beginLocalSending = (attemptedVersions: Array<string | undefined>) => {
+      if (isAuthoritativelyClosed()) {
+        setLocalOutgoing(null)
+        return
+      }
+      setLocalOutgoing((prev) => ({
+        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
+        body,
+        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
+        status: 'sending',
+        priorMaxMessageId: localPriorMaxMessageId,
+        contextProductIdSnapshot: localContextProductId,
+        attemptedDisclosureVersions: mergeAttemptedVersions(
+          prev && prev.body === body ? prev.attemptedDisclosureVersions : [],
+          attemptedVersions,
+        ),
+      }))
+      scrollThreadToBottom()
+    }
+    const markLocalUncertain = (
+      errorMessage?: string,
+      authoritativeAttemptedVersions?: Array<string | undefined>,
+    ) => {
+      if (isAuthoritativelyClosed()) {
+        setLocalOutgoing(null)
+        return
+      }
+      setLocalOutgoing((prev) => ({
+        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
+        body,
+        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
+        status: 'uncertain',
+        errorMessage,
+        priorMaxMessageId: localPriorMaxMessageId,
+        contextProductIdSnapshot: localContextProductId,
+        // R2-02: replace with authoritative attemptedDisclosureVersions from nextPending/matchingPending
+        // instead of merging prior `sending` attempts so deterministic 429 rejections never pollute dedupe.
+        attemptedDisclosureVersions: authoritativeAttemptedVersions
+          ? [...authoritativeAttemptedVersions]
+          : matchingPending
+            ? [...matchingPending.attemptedDisclosureVersions]
+            : prev && prev.body === body
+              ? [...prev.attemptedDisclosureVersions]
+              : [],
+      }))
+    }
+    const markLocalFailed = (errorMessage?: string) => {
+      if (isAuthoritativelyClosed()) {
+        setLocalOutgoing(null)
+        return
+      }
+      setLocalOutgoing((prev) => ({
+        clientId: prev && prev.body === body ? prev.clientId : `local-${++localSendSeqRef.current}`,
+        body,
+        createdAt: prev && prev.body === body ? prev.createdAt : new Date().toISOString(),
+        status: 'failed',
+        errorMessage,
+        priorMaxMessageId: localPriorMaxMessageId,
+        contextProductIdSnapshot: localContextProductId,
+        attemptedDisclosureVersions: prev && prev.body === body ? prev.attemptedDisclosureVersions : [],
+      }))
+    }
 
     const reconcilePendingSend = async (
       pendingSend: PendingUnknownSend,
@@ -962,15 +1427,16 @@ export default function PreSalesChatPanel({
           if (authoritative.messages.some((m) => matchesPendingBuyerMessage(m, pendingSend))) {
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
-            lastAppliedPromptRef.current = null
-            setDraft('')
-            showToast('上一条消息已送达', 'info')
+            setLocalOutgoing(null)
+            clearDraftIfMatching(body)
+            showToast('上一条消息已发送', 'info')
             void refreshSupportUnread()
             return { outcome: 'committed' }
           }
           if (authoritative.status === 'closed') {
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
+            setLocalOutgoing(null)
             showToast('该售前会话已关闭，无法继续发送消息', 'error')
             return { outcome: 'closed' }
           }
@@ -1016,13 +1482,18 @@ export default function PreSalesChatPanel({
           const existing = await getBuyerPreSales(entryRes.existingConversationNo)
           if (!owns()) return { outcome: 'failed' }
           if (matchesPendingCreatedConversation(existing, pendingSend)) {
+            const preservedDraft = draftRef.current.trim() === body ? '' : draftRef.current
             pendingUnknownSendRef.current = null
             sendIntent.current.reset()
-            lastAppliedPromptRef.current = null
-            setDraft('')
+            setLocalOutgoing(null)
+            clearDraftIfMatching(body)
             setDetailState({ conversationNo: existing.conversationNo, sessionKey: reqSessionKey, detail: existing })
-            onConversationCreated?.(existing)
-            showToast('上一条咨询已送达', 'info')
+            if (preservedDraft) {
+              onConversationCreated?.(existing, preservedDraft)
+            } else {
+              onConversationCreated?.(existing)
+            }
+            showToast('上一条咨询已发送', 'info')
             void refreshSupportUnread()
             return { outcome: 'committed' }
           }
@@ -1076,6 +1547,7 @@ export default function PreSalesChatPanel({
         reconcilingRef.current = true
         sendingRef.current = true
         setSending(true)
+        beginLocalSending(matchingPending.attemptedDisclosureVersions)
         let rec: Awaited<ReturnType<typeof reconcilePendingSend>>
         try {
           rec = await reconcilePendingSend(matchingPending)
@@ -1083,6 +1555,14 @@ export default function PreSalesChatPanel({
           if (owns()) reconcilingRef.current = false
         }
         if (!owns()) {
+          return
+        }
+        if (isAuthoritativelyClosed()) {
+          pendingUnknownSendRef.current = null
+          sendIntent.current.reset()
+          setLocalOutgoing(null)
+          sendingRef.current = false
+          setSending(false)
           return
         }
         if (rec.outcome === 'committed' || rec.outcome === 'closed') {
@@ -1095,6 +1575,7 @@ export default function PreSalesChatPanel({
           matchingPending.requiresReconcileBeforeReplay = true
           sendingRef.current = false
           setSending(false)
+          markLocalUncertain('暂无法核对发送结果')
           showToast('暂无法核对上一条发送结果，请稍后重试', 'error')
           return
         }
@@ -1103,6 +1584,7 @@ export default function PreSalesChatPanel({
           matchingPending.requiresReconcileBeforeReplay = true
           sendingRef.current = false
           setSending(false)
+          markLocalUncertain('当前售前咨询资格不可用')
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
           return
         }
@@ -1111,6 +1593,7 @@ export default function PreSalesChatPanel({
           matchingPending.requiresReconcileBeforeReplay = true
           sendingRef.current = false
           setSending(false)
+          markLocalUncertain('当前店铺已有进行中的售前会话')
           showToast('当前店铺已有进行中的售前会话，请先处理该会话或刷新页面确认', 'info')
           return
         }
@@ -1119,6 +1602,7 @@ export default function PreSalesChatPanel({
           // realtime invalidation/update; keep draft & K1 intact rather than POSTing on stale data.
           sendingRef.current = false
           setSending(false)
+          markLocalUncertain('会话状态已更新，请重试核对')
           showToast('会话状态已更新，请再次点击发送以确认', 'info')
           return
         }
@@ -1138,6 +1622,7 @@ export default function PreSalesChatPanel({
             if (liveDetail && liveDetail.conversationNo === targetNo && liveDetail.status === 'closed') {
               pendingUnknownSendRef.current = null
               sendIntent.current.reset()
+              setLocalOutgoing(null)
               sendingRef.current = false
               setSending(false)
               showToast('该售前会话已关闭，无法继续发送消息', 'error')
@@ -1150,6 +1635,7 @@ export default function PreSalesChatPanel({
             ) {
               sendingRef.current = false
               setSending(false)
+              markLocalUncertain('会话状态已更新，请重试核对')
               showToast('会话状态已更新，请再次点击发送以确认', 'info')
               return
             }
@@ -1171,6 +1657,7 @@ export default function PreSalesChatPanel({
           } else {
             sendingRef.current = false
             setSending(false)
+            markLocalUncertain('请查看顶部 AI 告知后重试核对')
             disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
             showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
             return
@@ -1185,6 +1672,7 @@ export default function PreSalesChatPanel({
               if (liveDetail.status === 'closed') {
                 pendingUnknownSendRef.current = null
                 sendIntent.current.reset()
+                setLocalOutgoing(null)
                 sendingRef.current = false
                 setSending(false)
                 showToast('该售前会话已关闭，无法继续发送消息', 'error')
@@ -1193,6 +1681,7 @@ export default function PreSalesChatPanel({
               if (resolveSubmittedAiDisclosureVersion(liveDetail.aiEnabled, liveDetail.aiDisclosureVersion ?? null)) {
                 sendingRef.current = false
                 setSending(false)
+                markLocalUncertain('请查看顶部 AI 告知后重试核对')
                 disclosureBannerRef.current?.scrollIntoView?.({ block: 'nearest' })
                 showToast('上一条发送结果尚未确认，请先查看顶部 AI 告知后再重试，以避免重复发送', 'info')
                 return
@@ -1205,6 +1694,7 @@ export default function PreSalesChatPanel({
             ) {
               sendingRef.current = false
               setSending(false)
+              markLocalUncertain('会话状态已更新，请重试核对')
               showToast('会话状态已更新，请再次点击发送以确认', 'info')
               return
             }
@@ -1221,16 +1711,30 @@ export default function PreSalesChatPanel({
       pendingUnknownSendRef.current = null
     }
 
-    const priorMaxMessageId = matchingPending
-      ? matchingPending.priorMaxMessageId
-      : (detailRef.current ? maxMessageIdOf(detailRef.current.messages) : 0)
+    const priorMaxMessageId = localPriorMaxMessageId
     let activeKey = replayIdempotencyKey ?? ''
+
+    if (isAuthoritativelyClosed()) {
+      pendingUnknownSendRef.current = null
+      sendIntent.current.reset()
+      setLocalOutgoing(null)
+      sendingRef.current = false
+      setSending(false)
+      return
+    }
 
     sendingRef.current = true
     setSending(true)
+    beginLocalSending(
+      addAttemptedDisclosure(
+        matchingPending?.attemptedDisclosureVersions ?? [],
+        effectiveDisclosureForSend,
+      ),
+    )
     try {
       if (!targetNo) {
         if (!merchantId && !effectiveCreateProductId) {
+          setLocalOutgoing(null)
           showToast('缺少店铺或商品信息，无法发起咨询', 'error')
           return
         }
@@ -1254,12 +1758,17 @@ export default function PreSalesChatPanel({
           key,
         )
         if (!owns()) return
+        const preservedDraft = draftRef.current.trim() === body ? '' : draftRef.current
         pendingUnknownSendRef.current = null
         sendIntent.current.reset()
-        lastAppliedPromptRef.current = null
-        setDraft('')
+        setLocalOutgoing(null)
+        clearDraftIfMatching(body)
         setDetailState({ conversationNo: created.conversationNo, sessionKey: reqSessionKey, detail: created })
-        onConversationCreated?.(created)
+        if (preservedDraft) {
+          onConversationCreated?.(created, preservedDraft)
+        } else {
+          onConversationCreated?.(created)
+        }
         void refreshSupportUnread()
       } else {
         const key = replayIdempotencyKey ?? sendIntent.current.for({
@@ -1282,18 +1791,27 @@ export default function PreSalesChatPanel({
         if (!owns()) return
         pendingUnknownSendRef.current = null
         sendIntent.current.reset()
-        lastAppliedPromptRef.current = null
-        setDraft('')
+        setLocalOutgoing(null)
+        clearDraftIfMatching(body)
         const hadNewer = commitDetailSnapshot(targetNo, reqSessionKey, updated, { fetchStartSeq: sendFetchSeq })
         if (hadNewer) triggerIncrementalSync()
+        scrollThreadToBottom()
         void refreshSupportUnread()
       }
     } catch (err) {
       if (!owns()) return
       const status = (err as { response?: { status?: number } })?.response?.status
       const code = getApiErrorCode(err)
+      // R2-04: always handle fatal auth/404 eviction BEFORE checking authoritative closed state
+      // so a late 404/403/401 is never swallowed by a concurrent realtime `closed` transition.
       if ((status === 403 && code !== 'EMAIL_VERIFICATION_REQUIRED') || status === 404 || status === 401) {
         evictFatal(targetNo, reqSessionKey, getApiErrorMessage(err, '无法发送消息'))
+        return
+      }
+      if (isAuthoritativelyClosed()) {
+        pendingUnknownSendRef.current = null
+        sendIntent.current.reset()
+        setLocalOutgoing(null)
         return
       }
 
@@ -1342,27 +1860,41 @@ export default function PreSalesChatPanel({
           if (owns()) reconcilingRef.current = false
         }
         if (!owns()) return
+        if (isAuthoritativelyClosed()) {
+          pendingUnknownSendRef.current = null
+          sendIntent.current.reset()
+          setLocalOutgoing(null)
+          return
+        }
         if (rec.outcome === 'committed' || rec.outcome === 'closed') return
         if (rec.outcome === 'unavailable') {
+          markLocalUncertain('当前售前咨询资格不可用', nextPending.attemptedDisclosureVersions)
           showToast('当前售前咨询资格不可用，请刷新页面重新确认后再试', 'error')
           return
         }
         if (rec.outcome === 'existing_mismatch') {
+          markLocalUncertain('当前店铺已有进行中的售前会话', nextPending.attemptedDisclosureVersions)
           showToast('当前店铺已有进行中的售前会话，请先处理该会话或刷新页面确认', 'info')
           return
         }
-        showToast('上一条发送结果存在冲突（可能已送达），请核对上方消息记录后再操作', 'info')
+        markLocalUncertain('发送结果存在冲突，请重试核对', nextPending.attemptedDisclosureVersions)
+        showToast('上一条发送结果存在冲突（可能已发送），请核对上方消息记录后再操作', 'info')
         return
       }
 
+      const errorMessage = getApiErrorMessage(err, '发送失败，请稍后重试')
       if (nextPending) {
         // P1-R3-01 + P2-R3-01: keep original pending intent (key & priorMaxMessageId) across
         // 429 / 408 / 5xx / network retries so no subsequent retry can silently rotate the key.
         pendingUnknownSendRef.current = nextPending
+        markLocalUncertain(errorMessage, nextPending.attemptedDisclosureVersions)
       } else if (status !== undefined && status >= 400 && status < 500) {
         pendingUnknownSendRef.current = null
+        markLocalFailed(errorMessage)
+      } else {
+        markLocalFailed(errorMessage)
       }
-      showToast(getApiErrorMessage(err, '发送失败，请稍后重试'), 'error')
+      showToast(errorMessage, 'error')
     } finally {
       if (owns()) {
         sendingRef.current = false
@@ -1467,9 +1999,14 @@ export default function PreSalesChatPanel({
     }
   }
 
+  const messageTimeDividers = useMemo(
+    () => (detail ? computeChatTimeDividers(detail.messages, (m) => m.createdAt) : []),
+    [detail],
+  )
+
   if (activeError) {
     return (
-      <div className="flex flex-col flex-1 h-full min-h-min bg-[var(--color-surface)]" data-testid="presales-chat-error">
+      <div className={`flex flex-col flex-1 h-full ${panelMinHeightClass} bg-[var(--color-surface)]`} data-testid="presales-chat-error">
         {mobileImmersive && (
           <header
             className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"
@@ -1504,7 +2041,7 @@ export default function PreSalesChatPanel({
 
   if (conversationNo && !detail) {
     return (
-      <div className="flex flex-col flex-1 h-full min-h-min bg-[var(--color-surface)]" role="status" aria-label="正在加载售前咨询" data-testid="presales-chat-skeleton">
+      <div className={`flex flex-col flex-1 h-full ${panelMinHeightClass} bg-[var(--color-surface)]`} role="status" aria-label="正在加载售前咨询" data-testid="presales-chat-skeleton">
         {mobileImmersive && (
           <header
             className="shrink-0 flex items-center gap-2 px-2.5 py-2.5 min-h-[56px] border-b border-[var(--color-border)] bg-[var(--color-surface)]"
@@ -1533,31 +2070,201 @@ export default function PreSalesChatPanel({
 
   const showQuickPrompts = !detail && canStart && !requiresEmailVerification
   const serviceHoursDisplay = effectiveServiceHoursText || '店铺暂未填写营业时间'
+  const showLocalOutgoing = Boolean(
+    !isClosed
+    && localOutgoing
+    && !(
+      detail
+      && localOutgoing.status !== 'failed'
+      && detail.messages.some((m) => matchesLocalOutgoingMessage(m, localOutgoing))
+    ),
+  )
+  const lastServerDividerAnchorIso = (() => {
+    if (!detail || detail.messages.length === 0) return null
+    for (let i = messageTimeDividers.length - 1; i >= 0; i -= 1) {
+      if (messageTimeDividers[i] !== null) return detail.messages[i].createdAt
+    }
+    return detail.messages[0].createdAt
+  })()
+  const showLocalOutgoingDivider = Boolean(
+    showLocalOutgoing
+    && localOutgoing
+    && shouldShowChatTimeDivider(lastServerDividerAnchorIso, localOutgoing.createdAt),
+  )
+
+  const handleCollapseProductBar = () => {
+    if (keyboardOpen) {
+      setExpandedProductInKeyboard(false)
+    } else {
+      setManualProductCollapsed(true)
+    }
+  }
+  const handleExpandProductBar = () => {
+    setManualProductCollapsed(false)
+    setExpandedProductInKeyboard(true)
+  }
+
+  const renderLocalOutgoingItem = (includeDivider: boolean) => {
+    if (!showLocalOutgoing || !localOutgoing) return null
+    const dividerLabel = includeDivider ? formatChatDividerTime(localOutgoing.createdAt) : null
+    return (
+      <Fragment key={localOutgoing.clientId}>
+        {dividerLabel && (
+          <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+            <time dateTime={localOutgoing.createdAt}>{dividerLabel}</time>
+          </li>
+        )}
+        <li
+          className={`flex flex-col gap-1 ${
+            mobileImmersive ? 'max-w-[88%]' : 'max-w-[82%]'
+          } self-end items-end`}
+          data-testid="presales-local-outgoing-message"
+          data-send-status={localOutgoing.status}
+        >
+          <span className="sr-only">我发送的消息</span>
+          <div
+            className={`${CHAT_BUBBLE_BASE_CLASS} ${CHAT_BUBBLE_MINE_CLASS} ${
+              mobileImmersive ? 'text-[15px] leading-[22px]' : 'text-sm leading-relaxed'
+            }`}
+          >
+            {localOutgoing.body}
+          </div>
+          <div className="inline-flex flex-wrap items-center justify-end gap-2 text-[11px] leading-4">
+            {localOutgoing.status === 'sending' ? (
+              <span
+                className="inline-flex items-center gap-1 text-[var(--color-text-muted)]"
+                role="status"
+                data-testid="presales-local-send-status"
+              >
+                <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
+                发送中…
+              </span>
+            ) : localOutgoing.status === 'uncertain' ? (
+              <>
+                <span
+                  className="inline-flex items-center gap-1 font-medium text-[var(--color-warning-text)]"
+                  role="status"
+                  data-testid="presales-local-send-status"
+                >
+                  <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  待确认·重试核对
+                </span>
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => void handleSend(localOutgoing.body)}
+                  className={`inline-flex items-center gap-0.5 font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline cursor-pointer disabled:opacity-50`}
+                  data-testid="presales-local-send-retry"
+                >
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  重试核对
+                </button>
+              </>
+            ) : (
+              <>
+                <span
+                  className="inline-flex items-center gap-1 font-medium text-[var(--color-danger-text)]"
+                  role="alert"
+                  data-testid="presales-local-send-status"
+                >
+                  <AlertCircle className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  发送失败
+                </span>
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => void handleSend(localOutgoing.body)}
+                  className={`inline-flex items-center gap-0.5 font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline cursor-pointer disabled:opacity-50`}
+                  data-testid="presales-local-send-retry"
+                >
+                  <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                  {draft.trim() && draft.trim() !== localOutgoing.body ? '重试原文' : '重试'}
+                </button>
+                <button
+                  type="button"
+                  disabled={sending}
+                  onClick={() => setLocalOutgoing(null)}
+                  className="text-[var(--color-text)] hover:underline underline-offset-2 cursor-pointer disabled:opacity-50"
+                  data-testid="presales-local-send-dismiss"
+                >
+                  取消
+                </button>
+              </>
+            )}
+          </div>
+        </li>
+      </Fragment>
+    )
+  }
 
   return (
     <div
-      className="flex flex-col flex-1 h-full min-h-min bg-[var(--color-surface)]"
+      ref={panelRef}
+      className={`flex flex-col flex-1 h-full ${panelMinHeightClass} bg-[var(--color-surface)]`}
+      onScroll={isUltraCompactKeyboard ? () => {
+        recordActiveScrollPosition()
+        checkReadVisibilityRef.current()
+      } : undefined}
       data-testid="presales-chat-panel"
+      data-keyboard-open={keyboardOpen ? 'true' : 'false'}
+      data-ultra-compact-keyboard={isUltraCompactKeyboard ? 'true' : 'false'}
+      data-ultra-sticky-mode={effectiveUltraStickyMode}
     >
-      {/* Header: Mobile immersive AppBar (<768px) vs Desktop/Tablet card header */}
-      {mobileImmersive ? (
-        <header
-          className="shrink-0 flex items-center justify-between gap-2 px-2.5 py-2.5 min-h-[72px] bg-[var(--color-surface)]"
-          style={{ paddingTop: 'calc(0.625rem + var(--safe-top))' }}
-          data-testid="presales-mobile-appbar"
-        >
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+      {/* Sticky Top Chrome: AppBar + AI Disclosure / Grace Notice stay pinned together in full ultra-compact mode,
+          or split via `contents` + flex order in extreme <~115px height so sticky disclosure stays at y=0
+          and NEVER overlaps sticky composer even at scrollTop=0 (R4-01 / R6-01 / R7-01 / R7-02). */}
+      <div
+        ref={stickyTopRef}
+        className={
+          effectiveUltraStickyMode === 'disclosure-only'
+            ? 'contents'
+            : `shrink-0 bg-[var(--color-surface)] ${
+                effectiveUltraStickyMode === 'full'
+                  ? `sticky top-0 z-30 ${!(candidateDisclosureVersion || isGrace) ? 'border-b border-[var(--color-border)]' : ''}`
+                  : isUltraCompactKeyboard && !(candidateDisclosureVersion || isGrace)
+                    ? 'border-b border-[var(--color-border)]'
+                    : ''
+              }`
+        }
+        data-testid="presales-sticky-top"
+      >
+        {/* Header: Mobile immersive AppBar (<768px) vs Desktop/Tablet card header */}
+        {mobileImmersive ? (
+          <header
+            ref={headerRef}
+            className={`shrink-0 flex items-center justify-between gap-1.5 px-2 bg-[var(--color-surface)] ${
+              effectiveUltraStickyMode === 'disclosure-only' ? 'order-2 ' : ''
+            }${
+              isUltraCompactKeyboard
+                ? 'py-0 min-h-[30px]'
+                : keyboardOpen
+                  ? 'py-1 min-h-[44px]'
+                  : 'py-1.5 min-h-[52px]'
+            }`}
+            style={{
+              paddingTop: isUltraCompactKeyboard
+                ? 'var(--safe-top)'
+                : keyboardOpen
+                  ? 'calc(0.25rem + var(--safe-top))'
+                  : 'calc(0.375rem + var(--safe-top))',
+            }}
+            data-testid="presales-mobile-appbar"
+            data-keyboard-compact={keyboardOpen ? 'true' : 'false'}
+          >
+          <div className="flex items-center gap-1 min-w-0 flex-1">
             <Link
               to={returnTo}
               aria-label={returnLabel}
-              className="w-10 h-10 shrink-0 rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]"
+              className={`${
+                isUltraCompactKeyboard ? 'w-7 h-7' : keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'
+              } shrink-0 rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)]`}
               data-testid="presales-back-link"
             >
               <ArrowLeft className="w-5 h-5" aria-hidden="true" />
             </Link>
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5 min-w-0">
-                <h1 className="text-base font-bold leading-snug text-[var(--color-text)] truncate">
+                <h1 className={`${keyboardOpen ? 'text-sm' : 'text-[15px]'} font-bold leading-snug text-[var(--color-text)] truncate`}>
                   {effectiveMerchantName}
                 </h1>
                 {detail && detail.status === 'open' && (
@@ -1582,16 +2289,18 @@ export default function PreSalesChatPanel({
                   </span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setServiceInfoOpen(true)}
-                className="mt-0.5 max-w-full inline-flex items-center gap-1 text-xs text-[var(--color-text-muted)] hover:text-[var(--color-text)] truncate cursor-pointer text-left"
-                data-testid="cs-service-hours"
-                title={serviceHoursDisplay}
-              >
-                <Clock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">{serviceHoursDisplay}</span>
-              </button>
+              {!keyboardOpen && (
+                <button
+                  type="button"
+                  onClick={() => setServiceInfoOpen(true)}
+                  className="mt-0.5 max-w-full inline-flex items-center gap-1 text-[11px] leading-4 text-[var(--color-text-muted)] hover:text-[var(--color-text)] truncate cursor-pointer text-left"
+                  data-testid="cs-service-hours"
+                  title={serviceHoursDisplay}
+                >
+                  <Clock className="w-3 h-3 shrink-0" aria-hidden="true" />
+                  <span className="truncate">{serviceHoursDisplay}</span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -1599,12 +2308,15 @@ export default function PreSalesChatPanel({
             {canRequestHuman && (
               <button
                 type="button"
-                className="btn-tonal min-h-[40px] !px-2.5 !py-2 text-xs shrink-0"
+                aria-label="转人工客服"
+                className={`btn-tonal shrink-0 ${
+                  isUltraCompactKeyboard ? 'min-h-[28px] !px-2 !py-0.5 text-[11px]' : keyboardOpen ? 'min-h-[32px] !px-2 !py-1 text-[11px]' : 'min-h-[36px] !px-2.5 !py-1.5 text-xs'
+                }`}
                 disabled={handoffBusy}
                 onClick={() => void handleHandoff()}
                 data-testid="presales-handoff-button"
               >
-                {handoffBusy ? '转接中…' : '转人工客服'}
+                {handoffBusy ? '转接中…' : keyboardOpen ? '转人工' : '转人工客服'}
               </button>
             )}
             <div className="relative" ref={menuWrapRef}>
@@ -1615,23 +2327,34 @@ export default function PreSalesChatPanel({
                 aria-haspopup="menu"
                 aria-expanded={menuOpen}
                 onClick={() => setMenuOpen((prev) => !prev)}
-                className="w-10 h-10 rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer"
+                className={`${
+                  isUltraCompactKeyboard ? 'w-7 h-7' : keyboardOpen ? 'w-9 h-9' : 'w-10 h-10'
+                } rounded-lg inline-flex items-center justify-center text-[var(--color-text)] hover:bg-[var(--color-background)] focus-visible:outline-none focus-visible:[box-shadow:var(--shadow-focus)] cursor-pointer`}
                 data-testid="presales-more-menu-trigger"
               >
                 <MoreHorizontal className="w-5 h-5" aria-hidden="true" />
               </button>
               {menuOpen && (
-                <div
-                  role="menu"
-                  aria-label="售前咨询更多操作"
-                  className="absolute right-0 top-11 z-40 w-44 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-1.5 shadow-lg"
-                  data-testid="presales-more-menu"
-                >
+                  <div
+                    role="menu"
+                    aria-label="售前咨询更多操作"
+                    className={`absolute right-0 ${
+                      isUltraCompactKeyboard ? 'top-8 p-1 overflow-y-auto' : 'top-11 p-1.5'
+                    } z-40 w-44 rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] shadow-lg`}
+                    style={
+                      isUltraCompactKeyboard && mobileViewport.height !== null
+                        ? { maxHeight: `${Math.max(72, Math.floor(mobileViewport.height - 40))}px` }
+                        : undefined
+                    }
+                    data-testid="presales-more-menu"
+                  >
                   <Link
                     role="menuitem"
                     to="/support?tab=pre-sales"
                     onClick={() => setMenuOpen(false)}
-                    className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]"
+                    className={`flex items-center gap-2 rounded-lg px-3 ${
+                      isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+                    } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)]`}
                   >
                     <MessageSquare className="w-4 h-4 text-[var(--color-text-muted)]" aria-hidden="true" />
                     全部客服消息
@@ -1643,7 +2366,9 @@ export default function PreSalesChatPanel({
                       setMenuOpen(false)
                       setServiceInfoOpen(true)
                     }}
-                    className="w-full flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)] cursor-pointer text-left"
+                    className={`w-full flex items-center gap-2 rounded-lg px-3 ${
+                      isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+                    } text-xs font-medium text-[var(--color-text)] hover:bg-[var(--color-background)] cursor-pointer text-left`}
                   >
                     <Store className="w-4 h-4 text-[var(--color-text-muted)]" aria-hidden="true" />
                     店铺服务说明
@@ -1657,7 +2382,9 @@ export default function PreSalesChatPanel({
                         setMenuOpen(false)
                         setCloseOpen(true)
                       }}
-                      className="w-full flex items-center gap-2 rounded-lg px-3 py-2.5 text-xs font-semibold text-[var(--color-danger)] hover:bg-[var(--color-danger-bg)] cursor-pointer text-left disabled:opacity-50"
+                      className={`w-full flex items-center gap-2 rounded-lg px-3 ${
+                        isUltraCompactKeyboard ? 'py-1.5' : 'py-2.5'
+                      } text-xs font-semibold text-[var(--color-danger)] hover:bg-[var(--color-danger-bg)] cursor-pointer text-left disabled:opacity-50`}
                       data-testid="presales-close-button"
                     >
                       <XCircle className="w-4 h-4" aria-hidden="true" />
@@ -1670,7 +2397,7 @@ export default function PreSalesChatPanel({
           </div>
         </header>
       ) : (
-        <header className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-5 py-[18px] min-h-[78px] lg:min-h-[82px]">
+        <header ref={headerRef} className="shrink-0 flex flex-wrap items-center justify-between gap-3 px-5 py-[18px] min-h-[78px] lg:min-h-[82px]">
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <div
               className="w-11 h-11 rounded-lg bg-[var(--color-primary-tint)] border border-[var(--color-primary-border-subtle)] text-[var(--color-primary)] font-bold text-base flex items-center justify-center shrink-0 select-none"
@@ -1746,24 +2473,50 @@ export default function PreSalesChatPanel({
         </header>
       )}
 
-      {/* Always-visible AI Disclosure Banner (main column, non-collapsible) OR Grace Notice */}
+      {/* Always-visible AI Disclosure Banner (main column, non-collapsible, never hidden in keyboard mode) OR Grace Notice */}
+      {/* R7-01: keep identical padding & border box (`px-2.5 py-0.5 border-b`) across all 3 ultra-compact sticky modes so height is 100% invariant and never oscillates! */}
       {candidateDisclosureVersion ? (
-        <div className={`shrink-0 ${mobileImmersive ? 'px-3 pb-2.5' : 'px-5 pb-4'}`}>
+        <div
+          ref={disclosureWrapRef}
+          className={`shrink-0 ${
+            effectiveUltraStickyMode === 'disclosure-only'
+              ? 'order-1 sticky top-0 z-30 bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
+              : isUltraCompactKeyboard
+                ? 'bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
+                : mobileImmersive
+                  ? 'px-3 pb-1.5'
+                  : 'px-5 pb-3.5'
+          }`}
+          data-testid="presales-disclosure-wrap"
+        >
           <AiDisclosureBanner
             aiEnabled={effectiveAiEnabled}
             aiDisclosureVersion={effectiveDisclosureVersion}
             serviceHoursText={effectiveServiceHoursText}
             hideServiceHours
             compact={mobileImmersive}
+            ultraCompact={isUltraCompactKeyboard}
             contextMode={disclosureContextMode}
             bannerRef={disclosureBannerRef}
           />
         </div>
       ) : isGrace ? (
-        <div className={`shrink-0 ${mobileImmersive ? 'px-3 pb-2.5' : 'px-5 pb-4'}`}>
+        <div
+          ref={disclosureWrapRef}
+          className={`shrink-0 ${
+            effectiveUltraStickyMode === 'disclosure-only'
+              ? 'order-1 sticky top-0 z-30 bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
+              : isUltraCompactKeyboard
+                ? 'bg-[var(--color-surface)] px-2.5 py-0.5 border-b border-[var(--color-border)]'
+                : mobileImmersive
+                  ? 'px-3 pb-1.5'
+                  : 'px-5 pb-3.5'
+          }`}
+          data-testid="presales-disclosure-wrap"
+        >
           <div
             role="note"
-            className="rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3.5 py-2.5 text-xs text-[var(--color-warning-text)] flex items-start gap-2 leading-relaxed"
+            className="rounded-xl border border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-3.5 py-2 text-xs text-[var(--color-warning-text)] flex items-start gap-2 leading-relaxed"
             data-testid="presales-grace-notice"
           >
             <Clock className="w-4 h-4 shrink-0 mt-0.5 text-[var(--color-warning-accent)]" aria-hidden="true" />
@@ -1774,269 +2527,386 @@ export default function PreSalesChatPanel({
           </div>
         </div>
       ) : null}
+      </div>
 
       {/* Inline single-row Product Context / Switch Card (Mobile, Tablet, or standalone panel without desktop rail) */}
-      {!hideInlineProductContext && (showSwitchProductCard && candidateProduct ? (
-        <div
-          className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 sm:px-5 py-2.5 min-h-[64px] flex items-center justify-between gap-2.5"
-          data-testid="presales-switch-product-card"
-        >
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="max-[339px]:hidden shrink-0">
-              {candidateProduct.imageUrl ? (
-                <img
-                  src={candidateProduct.imageUrl}
-                  alt={candidateProduct.name}
-                  className="w-[42px] h-[42px] rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)]"
-                />
-              ) : (
-                <div className="w-[42px] h-[42px] rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-primary)]">
-                  <Package className="w-4 h-4" aria-hidden="true" />
+      {!hideInlineProductContext && ((showSwitchProductCard && candidateProduct) || displayProduct) && (
+        isProductBarCollapsed ? (
+          <div
+            className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
+              effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
+            }${
+              isUltraCompactKeyboard ? 'px-2.5 py-0.5 min-h-[26px]' : 'px-3 py-1 min-h-[32px]'
+            }`}
+            data-testid="presales-product-bar-restore"
+          >
+            <div className="flex items-center gap-1.5 min-w-0 flex-1 text-xs">
+              <Package className="w-3.5 h-3.5 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
+              <span className="text-[var(--color-text-muted)] shrink-0">
+                {showSwitchProductCard ? '切换商品：' : detail ? '当前商品：' : '拟咨询：'}
+              </span>
+              <span className="font-medium text-[var(--color-text)] truncate">
+                {(showSwitchProductCard && candidateProduct ? candidateProduct : displayProduct)!.name}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleExpandProductBar}
+              aria-expanded="false"
+              className={`inline-flex items-center gap-0.5 text-xs font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline px-1.5 py-0.5 rounded shrink-0 cursor-pointer`}
+              data-testid="presales-product-bar-expand"
+            >
+              <span>展开</span>
+              <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : showSwitchProductCard && candidateProduct ? (
+          <div
+            className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
+              effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
+            }${
+              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2.5 min-h-[60px]'
+            }`}
+            data-testid="presales-switch-product-card"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="max-[339px]:hidden shrink-0">
+                {candidateProduct.imageUrl ? (
+                  <img
+                    src={candidateProduct.imageUrl}
+                    alt={candidateProduct.name}
+                    className={`${mobileImmersive ? 'w-9 h-9' : 'w-[42px] h-[42px]'} rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)]`}
+                  />
+                ) : (
+                  <div className={`${mobileImmersive ? 'w-9 h-9' : 'w-[42px] h-[42px]'} rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-primary)]`}>
+                    <Package className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[11px] leading-tight">
+                  <span className="text-[var(--color-text-muted)] truncate">正在浏览同店另一款商品</span>
+                  <span className="text-[var(--color-points)] font-bold tabular-nums shrink-0">
+                    {candidateProduct.price.toLocaleString('zh-CN')} 积分
+                  </span>
                 </div>
+                <div className="text-[13px] font-semibold text-[var(--color-text)] truncate mt-0.5" title={candidateProduct.name}>
+                  {candidateProduct.name}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                className={`btn-primary text-xs shrink-0 ${
+                  mobileImmersive ? '!py-1.5 !px-2.5 min-h-[34px]' : '!py-2 !px-3 min-h-[40px]'
+                }`}
+                disabled={switchingProduct}
+                onClick={() => void handleSwitchProduct()}
+                data-testid="presales-switch-product-confirm"
+              >
+                {switchingProduct ? '发送中…' : '发送此商品'}
+              </button>
+              {mobileImmersive && (
+                <button
+                  type="button"
+                  onClick={handleCollapseProductBar}
+                  aria-label="收起商品卡片"
+                  aria-expanded="true"
+                  title="收起"
+                  className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--color-text-muted)] hover:bg-[var(--color-background)] hover:text-[var(--color-text)] cursor-pointer shrink-0"
+                  data-testid="presales-product-bar-collapse"
+                >
+                  <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                </button>
               )}
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[11px] leading-tight">
-                <span className="text-[var(--color-text-muted)] truncate">正在浏览同店另一款商品</span>
-                <span className="text-[var(--color-points)] font-bold tabular-nums shrink-0">
-                  {candidateProduct.price.toLocaleString('zh-CN')} 积分
-                </span>
+          </div>
+        ) : displayProduct ? (
+          <div
+            className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex items-center justify-between gap-2 ${
+              effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''
+            }${
+              mobileImmersive ? 'px-3 py-1.5 min-h-[48px]' : 'px-5 py-2 min-h-[56px]'
+            }`}
+            data-testid="presales-inline-product-bar"
+          >
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              <div className="max-[339px]:hidden shrink-0">
+                {displayProduct.imageUrl ? (
+                  <img
+                    src={displayProduct.imageUrl}
+                    alt={displayProduct.name}
+                    className={`${mobileImmersive ? 'w-9 h-9' : 'w-[42px] h-[42px]'} rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)]`}
+                  />
+                ) : (
+                  <div className={`${mobileImmersive ? 'w-9 h-9' : 'w-[42px] h-[42px]'} rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-text-muted)]`}>
+                    <Package className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                )}
               </div>
-              <div className="text-[13px] font-semibold text-[var(--color-text)] truncate mt-0.5" title={candidateProduct.name}>
-                {candidateProduct.name}
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 text-[11px] leading-tight">
+                  <span className="text-[var(--color-text-muted)] shrink-0">
+                    {detail ? '当前咨询商品' : '拟咨询商品'}
+                  </span>
+                  <span className="text-[var(--color-points)] font-bold tabular-nums shrink-0">
+                    {displayProduct.price.toLocaleString('zh-CN')} 积分
+                  </span>
+                </div>
+                <div className="text-[13px] font-semibold text-[var(--color-text)] truncate mt-0.5" title={displayProduct.name}>
+                  {displayProduct.name}
+                </div>
               </div>
             </div>
-          </div>
-          <button
-            type="button"
-            className="btn-primary !py-2 !px-3 text-xs min-h-[40px] shrink-0"
-            disabled={switchingProduct}
-            onClick={() => void handleSwitchProduct()}
-            data-testid="presales-switch-product-confirm"
-          >
-            {switchingProduct ? '发送中…' : '发送此商品'}
-          </button>
-        </div>
-      ) : displayProduct ? (
-        <div
-          className="shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-3.5 sm:px-5 py-2 min-h-[60px] flex items-center justify-between gap-2.5"
-          data-testid="presales-inline-product-bar"
-        >
-          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-            <div className="max-[339px]:hidden shrink-0">
-              {displayProduct.imageUrl ? (
-                <img
-                  src={displayProduct.imageUrl}
-                  alt={displayProduct.name}
-                  className="w-[42px] h-[42px] rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)]"
-                />
-              ) : (
-                <div className="w-[42px] h-[42px] rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-text-muted)]">
-                  <Package className="w-4 h-4" aria-hidden="true" />
-                </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <Link
+                to={`/product/${displayProduct.id}`}
+                className={`inline-flex items-center gap-0.5 text-xs font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline px-1.5 shrink-0 ${
+                  mobileImmersive ? 'min-h-[34px]' : 'min-h-[40px]'
+                }`}
+              >
+                <span>查看商品</span>
+                <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </Link>
+              {mobileImmersive && (
+                <button
+                  type="button"
+                  onClick={handleCollapseProductBar}
+                  aria-label="收起商品卡片"
+                  aria-expanded="true"
+                  title="收起"
+                  className="w-8 h-8 rounded-lg inline-flex items-center justify-center text-[var(--color-text-muted)] hover:bg-[var(--color-background)] hover:text-[var(--color-text)] cursor-pointer shrink-0"
+                  data-testid="presales-product-bar-collapse"
+                >
+                  <ChevronUp className="w-4 h-4" aria-hidden="true" />
+                </button>
               )}
             </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-1.5 text-[11px] leading-tight">
-                <span className="text-[var(--color-text-muted)] shrink-0">
-                  {detail ? '当前咨询商品' : '拟咨询商品'}
-                </span>
-                <span className="text-[var(--color-points)] font-bold tabular-nums shrink-0">
-                  {displayProduct.price.toLocaleString('zh-CN')} 积分
-                </span>
-              </div>
-              <div className="text-[13px] font-semibold text-[var(--color-text)] truncate mt-0.5" title={displayProduct.name}>
-                {displayProduct.name}
-              </div>
-            </div>
           </div>
-          <Link
-            to={`/product/${displayProduct.id}`}
-            className="inline-flex items-center gap-0.5 text-xs font-semibold text-[var(--color-primary)] hover:underline min-h-[40px] px-1.5 shrink-0"
-          >
-            <span>查看商品</span>
-            <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
-          </Link>
-        </div>
-      ) : null)}
+        ) : null
+      )}
 
-      {/* Message Stream (sole vertical scroll region on normal viewports) */}
+      {/* Message Stream (sole vertical scroll region on normal/keyboard viewports; min-h-[225px] preserved on short-screen degradation; non-shrinking flow inside outer scroll on <280px landscape keyboard — R2-03) */}
       <div
         ref={scrollRef}
-        className={`flex-1 basis-0 min-h-[225px] overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
-          mobileImmersive ? 'px-3.5 py-4' : 'px-5 py-5'
-        }`}
+        className={
+          isUltraCompactKeyboard
+            ? `${effectiveUltraStickyMode === 'disclosure-only' ? 'order-3 ' : ''}grow shrink-0 basis-auto border-t border-[var(--color-border)] bg-[var(--color-background)] px-3 py-1.5`
+            : `flex-1 basis-0 ${
+                isViewportLocked ? 'min-h-0 overscroll-contain' : 'min-h-[225px]'
+              } overflow-y-auto border-t border-[var(--color-border)] bg-[var(--color-background)] ${
+                mobileImmersive ? 'px-3.5 py-3.5' : 'px-5 py-5'
+              }`
+        }
         onScroll={() => {
+          if (!isUltraCompactKeyboard) recordActiveScrollPosition()
           checkReadVisibilityRef.current()
         }}
         data-testid="presales-message-list"
       >
         {!detail || detail.messages.length === 0 ? (
-          <div className="h-full min-h-[190px] flex flex-col items-center justify-center text-center px-3 py-4">
-            {!detail && requiresEmailVerification ? (
-              <div className="max-w-xs space-y-1.5" data-testid="presales-email-gate-empty">
-                <p className="text-base font-bold text-[var(--color-text)]">验证邮箱后即可咨询</p>
-                <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  完成邮箱验证后，即可向 {effectiveMerchantName} 发送售前咨询。
-                </p>
-              </div>
-            ) : !detail && !canStart ? (
-              <div className="max-w-xs space-y-1.5" data-testid="presales-ineligible-empty">
-                <p className="text-base font-bold text-[var(--color-text)]">暂不可发起买家售前咨询</p>
-                <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
-                  当前账号身份不可作为买家向该店铺发起售前咨询。
-                </p>
-              </div>
-            ) : (
-              <div className="max-w-md w-full flex flex-col items-center">
-                <div
-                  className={`${
-                    mobileImmersive ? 'w-14 h-14' : 'w-16 h-16'
-                  } rounded-[20px] bg-[var(--color-surface)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] shadow-sm mb-3.5`}
-                  aria-hidden="true"
-                >
-                  <MessageSquareMore className="w-7 h-7" />
+          <div className={`min-h-full flex flex-col ${showLocalOutgoing ? 'justify-between gap-4' : 'items-center justify-center'} text-center px-3 py-3`}>
+            <div className="flex-1 flex flex-col items-center justify-center w-full">
+              {!detail && requiresEmailVerification ? (
+                <div className="max-w-xs space-y-1.5" data-testid="presales-email-gate-empty">
+                  <p className="text-base font-bold text-[var(--color-text)]">验证邮箱后即可咨询</p>
+                  <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
+                    完成邮箱验证后，即可向 {effectiveMerchantName} 发送售前咨询。
+                  </p>
                 </div>
-                <h2 className={`${mobileImmersive ? 'text-lg' : 'text-xl'} font-bold text-[var(--color-text)]`}>
-                  你好，想了解什么？
-                </h2>
-                <p className="mt-1 text-xs sm:text-sm text-[var(--color-text-muted)] leading-relaxed">
-                  向 {effectiveMerchantName} 发送第一条消息后，咨询才会开始。
-                </p>
-                {showQuickPrompts && (
-                  <div className="mt-5 w-full max-w-[380px] space-y-2.5" data-testid="presales-quick-prompts">
-                    <p className="text-[11px] text-[var(--color-text-muted)]">
-                      试试这样问 · 点击填入，可编辑后发送
-                    </p>
-                    <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
-                      {PRE_SALES_QUICK_PROMPTS.map((prompt) => (
-                        <button
-                          key={prompt}
-                          type="button"
-                          disabled={sending}
-                          onClick={() => handleApplyQuickPrompt(prompt)}
-                          className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 min-h-[38px] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] hover:bg-[var(--color-primary-tint)] hover:text-[var(--color-primary)] transition-colors cursor-pointer truncate disabled:opacity-50 disabled:cursor-not-allowed"
-                          title={prompt}
-                          data-testid="presales-quick-prompt-chip"
-                        >
-                          {prompt}
-                        </button>
-                      ))}
+              ) : !detail && !canStart ? (
+                <div className="max-w-xs space-y-1.5" data-testid="presales-ineligible-empty">
+                  <p className="text-base font-bold text-[var(--color-text)]">暂不可发起买家售前咨询</p>
+                  <p className="text-xs text-[var(--color-text-muted)] leading-relaxed">
+                    当前账号身份不可作为买家向该店铺发起售前咨询。
+                  </p>
+                </div>
+              ) : (
+                <div className="max-w-md w-full flex flex-col items-center">
+                  {!keyboardOpen && (
+                    <div
+                      className={`${
+                        mobileImmersive ? 'w-12 h-12 mb-2.5' : 'w-16 h-16 mb-3.5'
+                      } rounded-[20px] bg-[var(--color-surface)] border border-[var(--color-border)] flex items-center justify-center text-[var(--color-primary)] shadow-sm`}
+                      aria-hidden="true"
+                    >
+                      <MessageSquareMore className={mobileImmersive ? 'w-6 h-6' : 'w-7 h-7'} />
                     </div>
-                  </div>
-                )}
-              </div>
+                  )}
+                  <h2 className={`${mobileImmersive ? 'text-base' : 'text-xl'} font-bold text-[var(--color-text)]`}>
+                    你好，想了解什么？
+                  </h2>
+                  <p className="mt-1 text-xs sm:text-sm text-[var(--color-text-muted)] leading-relaxed">
+                    向 {effectiveMerchantName} 发送第一条消息后，咨询才会开始。
+                  </p>
+                  {showQuickPrompts && (
+                    <div className={`${keyboardOpen ? 'mt-3' : 'mt-4'} w-full max-w-[380px] space-y-2`} data-testid="presales-quick-prompts">
+                      <p className="text-[11px] text-[var(--color-text-muted)]">
+                        试试这样问 · 点击填入，可编辑后发送
+                      </p>
+                      <div className="grid grid-cols-2 gap-2 sm:gap-2.5">
+                        {PRE_SALES_QUICK_PROMPTS.map((prompt) => (
+                          <button
+                            key={prompt}
+                            type="button"
+                            disabled={sending}
+                            onClick={() => handleApplyQuickPrompt(prompt)}
+                            className="rounded-full border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 min-h-[38px] text-xs font-medium text-[var(--color-text)] hover:border-[var(--color-primary-border-subtle)] hover:bg-[var(--color-primary-tint)] hover:text-[var(--color-chat-action)] transition-colors cursor-pointer truncate disabled:opacity-50 disabled:cursor-not-allowed"
+                            title={prompt}
+                            data-testid="presales-quick-prompt-chip"
+                          >
+                            {prompt}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            {showLocalOutgoing && (
+              <ol className="flex flex-col gap-3 w-full text-left" aria-label="发送中的消息">
+                {renderLocalOutgoingItem(true)}
+              </ol>
             )}
           </div>
         ) : (
-          <ol className="flex flex-col gap-4" aria-label="售前对话记录">
-            {detail.messages.map((m) => {
+          <ol className="flex flex-col gap-3.5" aria-label="售前对话记录">
+            {detail.messages.map((m, idx) => {
+              const dividerLabel = messageTimeDividers[idx] ?? null
+              const dividerNode = dividerLabel ? (
+                <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+                  <time dateTime={m.createdAt}>{dividerLabel}</time>
+                </li>
+              ) : null
+
               if (m.kind === 'event') {
                 return (
-                  <li
-                    key={m.id}
-                    className="self-center text-xs text-[var(--color-text-muted)] text-center px-3 py-0.5"
-                    data-testid="presales-event"
-                  >
-                    {m.body} · {formatTime(m.createdAt)}
-                  </li>
+                  <Fragment key={m.id}>
+                    {dividerNode}
+                    <li
+                      className={CHAT_EVENT_ROW_CLASS}
+                      title={formatTime(m.createdAt)}
+                      data-testid="presales-event"
+                    >
+                      <span>{m.body}</span>
+                      <span className="sr-only">（{formatTime(m.createdAt)}）</span>
+                    </li>
+                  </Fragment>
                 )
               }
               if (m.kind === 'product_card') {
                 return (
-                  <li
-                    key={m.id}
-                    className="self-center w-full max-w-sm rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-xs shadow-sm"
-                    data-testid="presales-product-card-message"
-                  >
-                    <div className="text-[11px] text-[var(--color-text-muted)] mb-2">
-                      切换咨询商品 · {formatTime(m.createdAt)}
-                    </div>
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {m.contextProduct?.imageUrl ? (
-                        <img
-                          src={m.contextProduct.imageUrl}
-                          alt={m.contextProduct.name}
-                          className="w-11 h-11 rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)] shrink-0"
-                        />
-                      ) : (
-                        <div className="w-11 h-11 rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-text-muted)] shrink-0">
-                          <Package className="w-4 h-4" aria-hidden="true" />
-                        </div>
-                      )}
-                      <div className="min-w-0 flex-1">
-                        <div className="font-semibold text-[var(--color-text)] truncate">
-                          {m.contextProduct?.name ?? m.body}
-                        </div>
-                        {m.contextProduct && (
-                          <div className="mt-1 flex items-center justify-between gap-2">
-                            <span className="text-[var(--color-points)] font-bold tabular-nums">
-                              {m.contextProduct.price.toLocaleString('zh-CN')} 积分
-                            </span>
-                            <Link
-                              to={`/product/${m.contextProduct.id}`}
-                              className="inline-flex items-center gap-0.5 text-[var(--color-primary)] font-semibold hover:underline shrink-0"
-                            >
-                              查看商品
-                              <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
-                            </Link>
+                  <Fragment key={m.id}>
+                    {dividerNode}
+                    <li
+                      className="self-center w-full max-w-sm rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-3 text-xs shadow-sm"
+                      title={formatTime(m.createdAt)}
+                      data-testid="presales-product-card-message"
+                    >
+                      <div className="text-[11px] text-[var(--color-text-muted)] mb-2">
+                        切换咨询商品
+                        <span className="sr-only"> · {formatTime(m.createdAt)}</span>
+                      </div>
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        {m.contextProduct?.imageUrl ? (
+                          <img
+                            src={m.contextProduct.imageUrl}
+                            alt={m.contextProduct.name}
+                            className="w-11 h-11 rounded-lg object-cover border border-[var(--color-border)] bg-[var(--color-image-placeholder)] shrink-0"
+                          />
+                        ) : (
+                          <div className="w-11 h-11 rounded-lg border border-[var(--color-border)] bg-[var(--color-image-placeholder)] flex items-center justify-center text-[var(--color-text-muted)] shrink-0">
+                            <Package className="w-4 h-4" aria-hidden="true" />
                           </div>
                         )}
+                        <div className="min-w-0 flex-1">
+                          <div className="font-semibold text-[var(--color-text)] truncate">
+                            {m.contextProduct?.name ?? m.body}
+                          </div>
+                          {m.contextProduct && (
+                            <div className="mt-1 flex items-center justify-between gap-2">
+                              <span className="text-[var(--color-points)] font-bold tabular-nums">
+                                {m.contextProduct.price.toLocaleString('zh-CN')} 积分
+                              </span>
+                              <Link
+                                to={`/product/${m.contextProduct.id}`}
+                                className={`inline-flex items-center gap-0.5 ${CHAT_ACTION_LINK_CLASS} font-semibold hover:underline shrink-0`}
+                              >
+                                查看商品
+                                <ArrowUpRight className="w-3 h-3" aria-hidden="true" />
+                              </Link>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                  </li>
+                    </li>
+                  </Fragment>
                 )
               }
               const mine = m.author === 'buyer'
               const isAi = m.senderType === 'ai'
-              const label = mine
-                ? '我'
-                : m.authorDisplayName || (isAi ? `${detail.merchantName} · AI 客服` : `${detail.merchantName} · 客服`)
+              const peerLabel = m.authorDisplayName || (isAi ? `${detail.merchantName} · AI 客服` : `${detail.merchantName} · 客服`)
               return (
-                <li
-                  key={m.id}
-                  className={`flex flex-col gap-1.5 ${
-                    mobileImmersive ? 'max-w-[88%]' : 'max-w-[82%]'
-                  } ${mine ? 'self-end items-end' : 'self-start items-start'}`}
-                  data-testid="presales-message"
-                >
-                  <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
-                    {isAi && (
-                      <span
-                        className="inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]"
-                        data-testid="ai-sender-badge"
-                      >
-                        <Bot className="w-3 h-3" aria-hidden="true" />AI
+                <Fragment key={m.id}>
+                  {dividerNode}
+                  <li
+                    className={`flex flex-col gap-1 ${
+                      mobileImmersive ? 'max-w-[88%]' : 'max-w-[82%]'
+                    } ${mine ? 'self-end items-end' : 'self-start items-start'}`}
+                    data-testid="presales-message"
+                    data-sender-side={mine ? 'mine' : 'theirs'}
+                  >
+                    {mine ? (
+                      <span className="sr-only">我发送于 {formatTime(m.createdAt)}</span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 text-xs text-[var(--color-text-muted)]" title={formatTime(m.createdAt)}>
+                        {isAi && (
+                          <span
+                            className={`inline-flex items-center gap-0.5 rounded-full bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold ${CHAT_ACTION_LINK_CLASS}`}
+                            data-testid="ai-sender-badge"
+                          >
+                            <Bot className="w-3 h-3" aria-hidden="true" />AI
+                          </span>
+                        )}
+                        <span>{peerLabel}</span>
+                        <span className="sr-only">发送于 {formatTime(m.createdAt)}</span>
                       </span>
                     )}
-                    <span>{label} · {formatTime(m.createdAt)}</span>
-                  </span>
-                  <div
-                    className={`rounded-2xl border px-3.5 py-2.5 ${
-                      mobileImmersive ? 'text-[15px] leading-[22px]' : 'text-sm leading-relaxed'
-                    } text-[var(--color-text)] whitespace-pre-wrap break-words ${
-                      mine
-                        ? 'bg-[var(--color-primary-tint)] border-[var(--color-primary-border-subtle)]'
-                        : 'bg-[var(--color-surface)] border-[var(--color-border)]'
-                    }`}
-                  >
-                    {m.body}
-                  </div>
-                  {isAi && canRequestHuman && (
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--color-primary)] hover:underline cursor-pointer disabled:opacity-50 max-md:min-h-[40px]"
-                      disabled={handoffBusy}
-                      onClick={() => void handleHandoff()}
-                      data-testid="ai-reply-handoff-button"
+                    <div
+                      title={formatTime(m.createdAt)}
+                      className={`${CHAT_BUBBLE_BASE_CLASS} ${
+                        mobileImmersive ? 'text-[15px] leading-[22px]' : 'text-sm leading-relaxed'
+                      } ${mine ? CHAT_BUBBLE_MINE_CLASS : CHAT_BUBBLE_THEIRS_CLASS}`}
                     >
-                      <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                      未解决？转人工客服
-                    </button>
-                  )}
-                </li>
+                      {m.body}
+                    </div>
+                    {mine && (
+                      <span
+                        className="text-[11px] leading-4 text-[var(--color-text-muted)]"
+                        data-testid="presales-message-status"
+                      >
+                        已发送
+                      </span>
+                    )}
+                    {isAi && canRequestHuman && (
+                      <button
+                        type="button"
+                        className={`inline-flex items-center gap-1 text-xs font-semibold ${CHAT_ACTION_LINK_CLASS} hover:underline cursor-pointer disabled:opacity-50 max-md:min-h-[40px]`}
+                        disabled={handoffBusy}
+                        onClick={() => void handleHandoff()}
+                        data-testid="ai-reply-handoff-button"
+                      >
+                        <UserRoundCheck className="w-3.5 h-3.5" aria-hidden="true" />
+                        未解决？转人工客服
+                      </button>
+                    )}
+                  </li>
+                </Fragment>
               )
             })}
+            {renderLocalOutgoingItem(showLocalOutgoingDivider)}
           </ol>
         )}
         <div ref={bottomSentinelRef} aria-hidden="true" className="h-px w-full shrink-0" data-testid="presales-bottom-sentinel" />
@@ -2046,7 +2916,7 @@ export default function PreSalesChatPanel({
       {isClosed ? (
         <div
           className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3.5 flex items-center justify-center gap-1.5 text-xs text-[var(--color-text-muted)] ${
-            mobileImmersive ? 'pb-[calc(0.875rem+var(--safe-bottom))]' : ''
+            mobileImmersive && !keyboardOpen ? 'pb-[calc(0.875rem+var(--safe-bottom))]' : ''
           }`}
           data-testid="presales-closed-footer"
         >
@@ -2056,20 +2926,20 @@ export default function PreSalesChatPanel({
       ) : !detail && requiresEmailVerification ? (
         <div
           className={`shrink-0 border-t border-[var(--color-warning-border)] bg-[var(--color-warning-bg)] px-4 py-3 text-xs text-[var(--color-warning-text)] flex items-center justify-center gap-2 ${
-            mobileImmersive ? 'pb-[calc(0.75rem+var(--safe-bottom))]' : ''
+            mobileImmersive && !keyboardOpen ? 'pb-[calc(0.75rem+var(--safe-bottom))]' : ''
           }`}
           data-testid="presales-email-gate"
         >
           <MailWarning className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span>发起售前咨询前请先验证邮箱。</span>
-          <Link to="/profile" className="font-bold text-[var(--color-primary)] underline underline-offset-2 shrink-0">
+          <Link to="/profile" className={`font-bold ${CHAT_ACTION_LINK_CLASS} underline underline-offset-2 shrink-0`}>
             前往验证
           </Link>
         </div>
       ) : !detail && !canStart ? (
         <div
           className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] px-4 py-3.5 text-xs text-center text-[var(--color-text-muted)] flex items-center justify-center gap-1.5 ${
-            mobileImmersive ? 'pb-[calc(0.875rem+var(--safe-bottom))]' : ''
+            mobileImmersive && !keyboardOpen ? 'pb-[calc(0.875rem+var(--safe-bottom))]' : ''
           }`}
           data-testid="presales-ineligible-footer"
         >
@@ -2078,20 +2948,38 @@ export default function PreSalesChatPanel({
         </div>
       ) : (
         <div
-          className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col gap-1.5 ${
-            mobileImmersive ? 'px-3 pt-3 pb-[calc(0.625rem+var(--safe-bottom))]' : 'px-5 pt-4 pb-3.5'
+          ref={composerShellRef}
+          className={`shrink-0 border-t border-[var(--color-border)] bg-[var(--color-surface)] flex flex-col ${
+            effectiveUltraStickyMode === 'disclosure-only' ? 'order-4 ' : ''
+          }${
+            isUltraCompactKeyboard
+              ? effectiveUltraStickyMode !== 'none'
+                ? 'sticky bottom-0 z-20 gap-0.5 px-2 py-0.5'
+                : 'gap-0.5 px-2 py-0.5'
+              : mobileImmersive
+                ? keyboardOpen
+                  ? 'gap-1.5 px-3 pt-2 pb-2'
+                  : 'gap-1.5 px-3 pt-2.5 pb-[calc(0.625rem+var(--safe-bottom))]'
+                : 'gap-1.5 px-5 pt-3.5 pb-3'
           }`}
+          data-testid="presales-composer-shell"
         >
-          <div className="flex items-end gap-2 sm:gap-3">
+          <div className={`flex items-end ${isUltraCompactKeyboard ? 'gap-1.5' : 'gap-2 sm:gap-3'}`}>
             <textarea
               ref={textareaRef}
               rows={mobileImmersive ? 1 : 2}
               className={`input flex-1 resize-none ${
-                mobileImmersive ? 'min-h-[44px] max-h-[110px] py-2.5 text-base leading-[22px]' : 'min-h-[68px] max-h-[132px] text-sm'
+                isUltraCompactKeyboard
+                  ? 'min-h-[30px] max-h-[34px] py-1 text-sm leading-[18px]'
+                  : mobileImmersive
+                    ? keyboardOpen
+                      ? 'min-h-[40px] max-h-[88px] py-2 text-base leading-[22px]'
+                      : 'min-h-[44px] max-h-[110px] py-2.5 text-base leading-[22px]'
+                    : 'min-h-[64px] max-h-[132px] text-sm'
               }`}
               value={draft}
               maxLength={PRE_SALES_BODY_MAX}
-              placeholder="输入你想咨询的问题…"
+              placeholder="输入你想咨询的问题（仅支持纯文本）…"
               aria-label="售前咨询消息"
               disabled={sending}
               onChange={(e) => {
@@ -2108,10 +2996,26 @@ export default function PreSalesChatPanel({
               }}
               data-testid="presales-composer-input"
             />
+            {inlineUltraCharCounter && (
+              <span
+                className={`tabular-nums shrink-0 self-center text-[11px] leading-none whitespace-nowrap ${
+                  draft.length >= PRE_SALES_BODY_MAX - 200 ? 'text-[var(--color-warning-text)] font-semibold' : 'text-[var(--color-text-muted)]'
+                }`}
+                data-testid="presales-char-counter"
+              >
+                {draft.length} / {PRE_SALES_BODY_MAX}
+              </span>
+            )}
             <button
               type="button"
-              className={`btn-primary min-h-[44px] !py-2.5 text-sm inline-flex items-center gap-1.5 shrink-0 ${
-                mobileImmersive ? '!px-3.5 min-w-[76px]' : '!px-4 min-w-[88px]'
+              className={`btn-primary text-sm inline-flex items-center gap-1.5 shrink-0 ${
+                isUltraCompactKeyboard
+                  ? 'min-h-[30px] !py-0.5 !px-2.5 min-w-[58px]'
+                  : mobileImmersive
+                    ? keyboardOpen
+                      ? 'min-h-[40px] !py-2 !px-3 min-w-[70px]'
+                      : 'min-h-[44px] !py-2.5 !px-3.5 min-w-[76px]'
+                    : 'min-h-[44px] !py-2.5 !px-4 min-w-[88px]'
               }`}
               disabled={!draft.trim() || sending}
               onClick={() => void handleSend()}
@@ -2121,16 +3025,28 @@ export default function PreSalesChatPanel({
               发送
             </button>
           </div>
-          <div className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[var(--color-text-muted)]">
-            <span className="truncate">仅支持纯文本，请勿发送密码或卡密</span>
-            <span
-              className={`tabular-nums shrink-0 ${
-                draft.length >= PRE_SALES_BODY_MAX - 200 ? 'text-[var(--color-warning-text)] font-semibold' : ''
-              }`}
+          {showComposerHelperRow && !inlineUltraCharCounter && (
+            <div
+              className="flex items-center justify-between gap-2 text-[11px] sm:text-xs text-[var(--color-text-muted)]"
+              data-testid="presales-composer-helper"
             >
-              {draft.length} / {PRE_SALES_BODY_MAX}
-            </span>
-          </div>
+              {showHumanSensitiveHint && (
+                <span className="truncate" data-testid="presales-human-sensitive-hint">
+                  请勿发送密码或卡密
+                </span>
+              )}
+              {showCharCounter && (
+                <span
+                  className={`tabular-nums shrink-0 ml-auto ${
+                    draft.length >= PRE_SALES_BODY_MAX - 200 ? 'text-[var(--color-warning-text)] font-semibold' : ''
+                  }`}
+                  data-testid="presales-char-counter"
+                >
+                  {draft.length} / {PRE_SALES_BODY_MAX}
+                </span>
+              )}
+            </div>
+          )}
         </div>
       )}
 

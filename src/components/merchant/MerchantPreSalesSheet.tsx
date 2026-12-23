@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent, type MutableRefObject } from 'react'
 import { Bot, Headset, Package, Send, UserCheck, UserMinus, XCircle } from 'lucide-react'
 import {
   claimMerchantPreSales,
@@ -24,6 +24,16 @@ import EmptyState from '../ui/EmptyState'
 import ErrorState from '../ui/ErrorState'
 import SideSheet from '../ui/SideSheet'
 import { Skeleton } from '../ui/Skeleton'
+import {
+  CHAT_ACTION_LINK_CLASS,
+  CHAT_BUBBLE_AI_MERCHANT_CLASS,
+  CHAT_BUBBLE_BASE_CLASS,
+  CHAT_BUBBLE_MINE_CLASS,
+  CHAT_BUBBLE_THEIRS_CLASS,
+  CHAT_EVENT_ROW_CLASS,
+  CHAT_TIME_DIVIDER_CLASS,
+} from '../support/chatStyles'
+import { computeChatTimeDividers } from '../support/chatTimeline'
 import {
   PRE_SALES_STATUS_LABELS,
   PRE_SALES_STATUS_TONE,
@@ -357,6 +367,7 @@ export default function MerchantPreSalesSheet({
   const writable = self.canWrite && detail && detail.status !== 'closed'
   const claimedByMe = Boolean(detail?.claimedBy && me && detail.claimedBy.id === me.id)
   const claimedByOther = Boolean(detail?.claimedBy && (!me || detail.claimedBy.id !== me.id))
+  const timeDividers = detail ? computeChatTimeDividers(detail.messages, (m) => m.createdAt) : []
 
   return (
     <>
@@ -468,9 +479,16 @@ export default function MerchantPreSalesSheet({
               </div>
             )}
 
-            <ol className="flex flex-col gap-3" aria-label="售前咨询记录">
-              {detail.messages.map((m) => (
-                <PreSalesMerchantMessageItem key={m.id} message={m} />
+            <ol className="flex flex-col gap-2.5" aria-label="售前咨询记录">
+              {detail.messages.map((m, idx) => (
+                <Fragment key={m.id}>
+                  {timeDividers[idx] && (
+                    <li className={CHAT_TIME_DIVIDER_CLASS} data-testid="chat-time-divider">
+                      <time dateTime={m.createdAt}>{timeDividers[idx]}</time>
+                    </li>
+                  )}
+                  <PreSalesMerchantMessageItem message={m} />
+                </Fragment>
               ))}
             </ol>
 
@@ -549,49 +567,58 @@ function PreSalesMerchantMessageItem({ message: m }: { message: PreSalesMerchant
   if (m.kind === 'event') {
     const label = (m.eventCode && PRE_SALES_EVENT_LABELS[m.eventCode]) || m.body || '会话状态已更新'
     return (
-      <li className="text-center text-xs text-[var(--color-text-muted)] py-1">
-        <span>{label}</span> · <time dateTime={m.createdAt}>{formatTime(m.createdAt)}</time>
+      <li className={CHAT_EVENT_ROW_CLASS} title={formatTime(m.createdAt)}>
+        <span>{label}</span>
+        <span className="sr-only">（{formatTime(m.createdAt)}）</span>
       </li>
     )
   }
 
   if (m.kind === 'product_card' && m.contextProduct) {
     return (
-      <li className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-xs flex items-center gap-3">
+      <li
+        className="rounded-xl border border-[var(--color-border)] bg-[var(--color-background)] p-3 text-xs flex items-center gap-3"
+        title={formatTime(m.createdAt)}
+      >
         <Package className="w-4 h-4 shrink-0 text-[var(--color-primary)]" aria-hidden="true" />
         <div className="min-w-0 flex-1">
           <div className="font-semibold text-[var(--color-text)] truncate">{m.contextProduct.name}</div>
-          <div className="text-[var(--color-text-muted)]">{m.contextProduct.price} 积分 · {formatTime(m.createdAt)}</div>
+          <div className="text-[var(--color-text-muted)]">{m.contextProduct.price} 积分</div>
         </div>
+        <span className="sr-only">发送于 {formatTime(m.createdAt)}</span>
       </li>
     )
   }
 
   const isMerchant = m.author === 'merchant'
   const isAi = m.senderType === 'ai'
-  const tone = isMerchant
+  const bubbleTone = isMerchant
     ? isAi
-      ? 'bg-[var(--color-primary-tint)] border-[color-mix(in_srgb,var(--color-primary)_30%,transparent)]'
-      : 'bg-[var(--color-surface)] border-[var(--color-border)]'
-    : 'bg-[var(--color-background)] border-[var(--color-border)]'
+      ? CHAT_BUBBLE_AI_MERCHANT_CLASS
+      : CHAT_BUBBLE_MINE_CLASS
+    : CHAT_BUBBLE_THEIRS_CLASS
+  const senderLabel = isAi ? 'AI 客服' : isMerchant ? (m.authorName ?? '本店客服') : (m.authorName ?? '买家')
 
   return (
-    <li className={`rounded-xl border p-3 text-sm ${tone}`}>
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--color-text-muted)] mb-1">
-        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--color-text)]">
-          {isAi && <Bot className="w-3.5 h-3.5 text-[var(--color-primary)]" aria-hidden="true" />}
-          {isAi ? 'AI 客服' : isMerchant ? (m.authorName ?? '本店客服') : (m.authorName ?? '买家')}
-          {isAi && (
-            <span className="rounded bg-[var(--color-surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--color-primary)]">
-              AI 辅助回复
-            </span>
-          )}
-        </span>
-        <time dateTime={m.createdAt}>{formatTime(m.createdAt)}</time>
+    <li className={`flex flex-col gap-1 max-w-[88%] ${isMerchant ? 'self-end items-end' : 'self-start items-start'}`}>
+      <span className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[var(--color-text-muted)]">
+        {isAi && <Bot className="w-3.5 h-3.5 text-[var(--color-primary)]" aria-hidden="true" />}
+        <span className="font-medium text-[var(--color-text)]">{senderLabel}</span>
+        {isAi && (
+          <span className={`rounded bg-[var(--color-primary-tint)] px-1.5 py-0.5 text-[10px] font-semibold ${CHAT_ACTION_LINK_CLASS}`}>
+            AI 辅助回复
+          </span>
+        )}
+        <span className="sr-only">发送于 {formatTime(m.createdAt)}</span>
+      </span>
+      <div
+        className={`${CHAT_BUBBLE_BASE_CLASS} text-sm leading-relaxed ${bubbleTone}`}
+        title={formatTime(m.createdAt)}
+      >
+        {m.body}
       </div>
-      <p className="whitespace-pre-wrap break-words text-[var(--color-text)] leading-relaxed">{m.body}</p>
       {isAi && (m.knowledgeVersionId != null || (m.citedKnowledgeItemIds && m.citedKnowledgeItemIds.length > 0)) && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]" data-testid="ai-knowledge-citations">
+        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--color-text-muted)]" data-testid="ai-knowledge-citations">
           {m.knowledgeVersionId != null && (
             <span className="rounded bg-[var(--color-surface)] px-1.5 py-0.5 border border-[var(--color-border)]">
               知识版本 #{m.knowledgeVersionId}

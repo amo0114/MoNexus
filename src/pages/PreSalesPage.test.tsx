@@ -1,5 +1,6 @@
+import { StrictMode } from 'react'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import PreSalesPage from './PreSalesPage'
 import { getAuthSessionScopeKey } from '../auth/sessionContext'
@@ -744,5 +745,158 @@ describe('PreSalesPage Desktop Option B, P0-01 isolation, P1/P2 invariants', () 
       { sourceType: 'shop', merchantId: 10, body: 'new retry' },
       firstKey,
     ])
+  })
+
+  it('R2-01 + R3-01 + R3-03: preserves draft B under React StrictMode across /new -> /:convNo and never refills it on browser Back after sending', async () => {
+    const createdConv: PreSalesBuyerDetail = {
+      conversationNo: 'MNPS-CREATED-DRAFT-1',
+      merchantId: 10,
+      merchantName: '极光小店',
+      merchantStatus: 'active',
+      sourceType: 'shop',
+      initialProduct: null,
+      sourceProduct: null,
+      status: 'open',
+      storedStatus: 'open',
+      closeReason: null,
+      closedAt: null,
+      graceCloseAt: null,
+      receptionStatus: 'ai_replied',
+      serviceHoursText: null,
+      unreadCount: 0,
+      lastActivityAt: '2026-12-23T06:00:00Z',
+      createdAt: '2026-12-23T06:00:00Z',
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      buyerMessageEpoch: 1,
+      messages: [
+        {
+          id: 1,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: null,
+          body: '首条消息A',
+          eventCode: null,
+          contextProductIdSnapshot: null,
+          contextProduct: null,
+          aiDisclosureVersion: '1.2',
+          knowledgeVersionId: null,
+          createdAt: '2026-12-23T06:00:00Z',
+        },
+      ],
+    }
+    const afterDraftBSentConv: PreSalesBuyerDetail = {
+      ...createdConv,
+      buyerMessageEpoch: 2,
+      lastActivityAt: '2026-12-23T06:01:00Z',
+      messages: [
+        ...createdConv.messages,
+        {
+          id: 2,
+          kind: 'message',
+          author: 'buyer',
+          senderType: 'human',
+          authorDisplayName: null,
+          body: 'draft B',
+          eventCode: null,
+          contextProductIdSnapshot: null,
+          contextProduct: null,
+          aiDisclosureVersion: '1.2',
+          knowledgeVersionId: null,
+          createdAt: '2026-12-23T06:01:00Z',
+        },
+      ],
+    }
+
+    function NavControls() {
+      const nav = useNavigate()
+      return (
+        <div>
+          <button type="button" onClick={() => nav('/support')}>离开去列表</button>
+          <button type="button" onClick={() => nav(-1)}>浏览器后退</button>
+        </div>
+      )
+    }
+
+    preSalesApi.getPreSalesEntry.mockResolvedValue({
+      available: true,
+      merchantId: 10,
+      merchantName: '极光小店',
+      serviceHoursText: null,
+      aiEnabled: true,
+      aiDisclosureVersion: '1.2',
+      requiresLogin: false,
+      requiresEmailVerification: false,
+      canStart: true,
+      existingConversationNo: null,
+    })
+    preSalesApi.createPreSalesConversation
+      .mockRejectedValueOnce(new Error('network timeout'))
+      .mockResolvedValueOnce(createdConv)
+    preSalesApi.sendBuyerPreSalesMessage.mockResolvedValueOnce(afterDraftBSentConv)
+    preSalesApi.getBuyerPreSales.mockResolvedValue(createdConv)
+
+    const rectSpy = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+      x: 0, y: 20, top: 20, left: 0, right: 320, bottom: 72, width: 320, height: 52, toJSON: () => ({}),
+    } as DOMRect)
+
+    try {
+      render(
+        <StrictMode>
+          <MemoryRouter initialEntries={['/pre-sales/new?merchantId=10']}>
+            <NavControls />
+            <Routes>
+              <Route path="/pre-sales/new" element={<PreSalesPage />} />
+              <Route path="/pre-sales/:conversationNo" element={<PreSalesPage />} />
+              <Route path="/support" element={<div data-testid="support-hub">客服列表</div>} />
+            </Routes>
+          </MemoryRouter>
+        </StrictMode>,
+      )
+
+      await screen.findByTestId('cs-ai-disclosure-banner')
+      const input = screen.getByTestId('presales-composer-input') as HTMLTextAreaElement
+      fireEvent.change(input, { target: { value: '首条消息A' } })
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('presales-composer-send'))
+      })
+      expect(screen.getByTestId('presales-local-send-status')).toHaveTextContent('待确认·重试核对')
+      const firstKey = preSalesApi.createPreSalesConversation.mock.calls[0][1]
+
+      // User edits composer to draft B before clicking 重试核对 on message A.
+      fireEvent.change(input, { target: { value: 'draft B' } })
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('presales-local-send-retry'))
+      })
+
+      expect(preSalesApi.createPreSalesConversation).toHaveBeenCalledTimes(2)
+      expect(preSalesApi.createPreSalesConversation.mock.calls[1]).toEqual([
+        { sourceType: 'shop', merchantId: 10, body: '首条消息A', aiDisclosureVersion: '1.2' },
+        firstKey,
+      ])
+
+      // R3-01: under React StrictMode, draft B MUST survive mount + effect replay after /new -> /:convNo!
+      await screen.findByText('首条消息A')
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('draft B')
+
+      // Send draft B, navigate away, then navigate back via browser history -> R3-03 MUST NOT refill draft B!
+      preSalesApi.getBuyerPreSales.mockResolvedValue(afterDraftBSentConv)
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('presales-composer-send'))
+      })
+      await waitFor(() =>
+        expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe(''),
+      )
+
+      fireEvent.click(screen.getByRole('button', { name: '离开去列表' }))
+      expect(await screen.findByTestId('support-hub')).toBeInTheDocument()
+
+      fireEvent.click(screen.getByRole('button', { name: '浏览器后退' }))
+      await screen.findByText('draft B')
+      expect((screen.getByTestId('presales-composer-input') as HTMLTextAreaElement).value).toBe('')
+    } finally {
+      rectSpy.mockRestore()
+    }
   })
 })

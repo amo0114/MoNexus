@@ -455,3 +455,11 @@
     - 仅调整 4 份未签名 mock token E2E 测试夹具（零改动任何生产代码）：为 `e2e/product-gallery-interactions.spec.ts`（两处路由拦截均补 `/api/support/unread-summary` 与 `/api/pre-sales/entry`）、`e2e/m3-identity-security-hardening.spec.ts`、`e2e/admin-grouped-nav.spec.ts` 与 `e2e/registration-abuse-prevention.spec.ts` 补齐只读 `/api/support/unread-summary` mock 响应。
     - 本地实测：4 套 E2E 全量 **33/33 PASS（45.7s）**，`npm run lint`（0 errors, 63 warnings）、`npm run check:architecture`、`git diff --check` 全部 exit 0。
   - **下一步**：提交推送至 PR #500，完成固定 Astra review 线增量复核与 GitHub Actions `CI OK`（含三类 E2E 与 `Frontend typecheck and build`）全绿验收后汇总汇报 Owner 决定合入 `develop`（不自行合并、不部署）。
+
+---
+
+## 终态记录（已合入并部署）
+
+- **状态**：V1 阶段全部规格与工程实现（M1–M4 及配套体验收口）已完成、已获独立审查通过并合入 `develop`，随版本发布部署上线。
+- **合入与发布记录**：规划/增补及分阶段实施 PR #491（`3f90c272`）、#492（`b9aa3edf`）、M1 #493（`95f2b404`）、Phase 0 #497（`813a1cc1`）、M2 #498（`94f1abbf`）、M3 #499（`b4d92445`）、M4 #500（`8305194a`）及 UI 体验打磨 #501（`38f15ffb`）均已合入 `develop`，并随 release PR #508（`2b977341`）发布至 `master`。
+- **后续演进**：移动端售前聊天键盘态适配、消息真实发送态与商品详情页入口加载稳定等增量优化已独立归入新变更 `openspec/changes/fix-presales-mobile-keyboard-and-chat-ux/` 跟踪；本 V1 变更交接关闭。

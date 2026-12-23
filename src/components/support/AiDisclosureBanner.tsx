@@ -5,32 +5,21 @@ import { SUPPORTED_CS_AI_DISCLOSURE_VERSION } from '../../hooks/useCsConversatio
 
 export type AiDisclosureContextMode = 'default' | 'new' | 'waiting_human' | 'human_active'
 
-function resolveDisclosureCopy(mode: AiDisclosureContextMode): string {
-  if (mode === 'new') {
-    return '第三方 AI 模型可辅助生成客服回复。发起后可随时转人工客服。'
-  }
-  if (mode === 'waiting_human') {
-    return '第三方 AI 模型可辅助生成客服回复。可随时转人工，已提交申请。'
-  }
-  if (mode === 'human_active') {
-    return '第三方 AI 模型可辅助生成客服回复。可随时转人工，当前由人工接待。'
-  }
-  return '第三方 AI 模型可辅助生成客服回复。可随时转人工客服。'
-}
-
 export default function AiDisclosureBanner({
   aiEnabled,
   aiDisclosureVersion,
   serviceHoursText,
   compact = false,
+  ultraCompact = false,
   hideServiceHours = false,
-  contextMode = 'default',
   bannerRef,
 }: {
   aiEnabled?: boolean
   aiDisclosureVersion?: string | null
   serviceHoursText?: string | null
   compact?: boolean
+  /** Tighter 2-line density for ultra-short landscape soft-keyboard viewports (<280px). */
+  ultraCompact?: boolean
   /** Omit the standalone service-hours pill when the parent header already renders `cs-service-hours`. */
   hideServiceHours?: boolean
   contextMode?: AiDisclosureContextMode
@@ -55,31 +44,47 @@ export default function AiDisclosureBanner({
       {showDisclosure && (
         <div
           ref={bannerRef}
-          className={`rounded-xl border border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] text-xs text-[var(--color-text)] ${
-            compact ? 'px-3 py-2 sm:px-3.5 sm:py-2.5' : 'px-3.5 py-2.5'
+          className={`rounded-xl border border-[var(--color-primary-border-subtle)] bg-[var(--color-primary-tint)] text-[var(--color-text)] ${
+            ultraCompact
+              ? 'px-2 py-0.5 text-[10.5px] leading-[13px]'
+              : compact
+                ? 'px-2.5 py-1.5 text-[11px] leading-[16px]'
+                : 'px-3.5 py-2.5 text-xs leading-relaxed'
           }`}
           role="note"
           data-testid="cs-ai-disclosure-banner"
         >
-          <div className="space-y-1 leading-relaxed">
+          <div className={ultraCompact ? 'space-y-0' : compact ? 'space-y-0.5' : 'space-y-1'}>
             <p className="flex items-start gap-1.5">
-              <Bot className="w-4 h-4 shrink-0 text-[var(--color-primary)] mt-0.5" aria-hidden="true" />
+              <Bot
+                className={`shrink-0 text-[var(--color-primary)] ${
+                  ultraCompact ? 'w-3 h-3 mt-[1px]' : compact ? 'w-3.5 h-3.5 mt-[1px]' : 'w-4 h-4 mt-0.5'
+                }`}
+                aria-hidden="true"
+              />
               <span>
-                {resolveDisclosureCopy(contextMode)}
+                {compact || ultraCompact ? '第三方 AI 模型可辅助回复，详见' : '第三方 AI 模型可辅助生成客服回复，详见'}
                 {' '}
                 <Link
                   to="/privacy"
                   target="_blank"
                   rel="noreferrer"
-                  className="text-[var(--color-primary)] font-semibold underline underline-offset-2 hover:opacity-80"
+                  className="whitespace-nowrap text-[var(--color-chat-action)] font-semibold underline underline-offset-2 decoration-1 hover:decoration-2"
                 >
                   《隐私政策》v{SUPPORTED_CS_AI_DISCLOSURE_VERSION}
                 </Link>
               </span>
             </p>
             <p className="flex items-start gap-1.5 text-[var(--color-warning-text)] font-medium">
-              <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" aria-hidden="true" />
-              <span>请勿发送密码、卡密、授权令牌或个人敏感信息。</span>
+              <ShieldAlert
+                className={`shrink-0 ${
+                  ultraCompact ? 'w-3 h-3 mt-[1px]' : compact ? 'w-3.5 h-3.5 mt-[1px]' : 'w-3.5 h-3.5 mt-0.5'
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {compact || ultraCompact ? '请勿发送密码、卡密、令牌或敏感信息。' : '请勿发送密码、卡密、授权令牌或个人敏感信息。'}
+              </span>
             </p>
           </div>
         </div>

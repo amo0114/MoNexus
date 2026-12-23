@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom'
 import { ChevronRight, Headphones, MessageCircle } from 'lucide-react'
 import type { SharedPreSalesEntryController } from '../../../../hooks/usePreSalesEntry'
 import AnimatedCounter from '../../../ui/AnimatedCounter'
+import { Skeleton } from '../../../ui/Skeleton'
 import FavoriteHeartButton from '../../FavoriteHeartButton'
 import { shortfallText } from '../productDetailContent'
 
@@ -37,6 +38,17 @@ interface MobilePurchaseBarProps {
 }
 
 type SlotMode = 'support' | 'presales'
+type DisplaySlotMode = 'loading' | SlotMode
+type SettledSlotSnapshot =
+  | { mode: 'support' }
+  | { mode: 'presales'; aiEnabled: boolean; resolvedConvNo: string | null }
+
+function sameSettledSnapshot(a: SettledSlotSnapshot | null, b: SettledSlotSnapshot | null): boolean {
+  if (a === b) return true
+  if (!a || !b || a.mode !== b.mode) return false
+  if (a.mode === 'support') return true
+  return b.mode === 'presales' && a.aiEnabled === b.aiEnabled && a.resolvedConvNo === b.resolvedConvNo
+}
 
 /**
  * Fixed mobile purchase bar, portaled to document.body exactly as before.
@@ -65,10 +77,60 @@ export default function MobilePurchaseBar({
 }: MobilePurchaseBarProps) {
   const actionLabel = onViewRecentOrder ? '查看本次订单' : redeemLabel
   const showTopUp = !onViewRecentOrder && pointSummary != null && shortfall > 0
-  const targetPreSales = Boolean(preSalesEntry?.available)
+  const targetMode: DisplaySlotMode = preSalesEntry?.loading
+    ? 'loading'
+    : preSalesEntry?.available
+      ? 'presales'
+      : 'support'
+  const currentSettled: SettledSlotSnapshot | null =
+    targetMode === 'loading'
+      ? null
+      : targetMode === 'presales'
+        ? {
+            mode: 'presales',
+            aiEnabled: Boolean(preSalesEntry?.aiEnabled),
+            resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
+          }
+        : { mode: 'support' }
+
   const [slotFocused, setSlotFocused] = useState(false)
   const [slotPressed, setSlotPressed] = useState(false)
-  const [committedPreSales, setCommittedPreSales] = useState(targetPreSales)
+  const [lastRenderedSettled, setLastRenderedSettled] = useState<SettledSlotSnapshot | null>(currentSettled)
+  const [lockedSnapshot, setLockedSnapshot] = useState<SettledSlotSnapshot | null>(null)
+  const [prevSupportModalOpen, setPrevSupportModalOpen] = useState(supportModalOpen)
+
+  // Freeze the previous render's settled Slot-1 snapshot synchronously when supportModalOpen opens
+  // (covering same-render open + loading via `lastRenderedSettled` — R3-04), while leaving an
+  // already-visible loading skeleton unfrozen (`lastRenderedSettled === null`). Once that skeleton
+  // settles for the first time inside an open modal, lock the settled snapshot so a subsequent
+  // temporary re-probe never flashes back to skeleton; if a locked `presales` definitively loses
+  // eligibility (`support`), advance the lock to `support` so stale presales cannot resurrect.
+  if (supportModalOpen !== prevSupportModalOpen) {
+    setPrevSupportModalOpen(supportModalOpen)
+    if (supportModalOpen) {
+      if (lockedSnapshot === null) {
+        const toLock = lastRenderedSettled ?? currentSettled
+        if (toLock !== null) {
+          setLockedSnapshot(toLock)
+        }
+      }
+    } else if (!slotFocused && !slotPressed && lockedSnapshot !== null) {
+      setLockedSnapshot(null)
+    }
+  } else if (supportModalOpen && currentSettled !== null) {
+    if (lockedSnapshot === null) {
+      setLockedSnapshot(currentSettled)
+    } else if (
+      lockedSnapshot.mode === 'presales'
+      && !sameSettledSnapshot(lockedSnapshot, currentSettled)
+    ) {
+      setLockedSnapshot(currentSettled)
+    }
+  }
+
+  if (!sameSettledSnapshot(lastRenderedSettled, currentSettled)) {
+    setLastRenderedSettled(currentSettled)
+  }
 
   // Freeze the Slot-1 action from pointerdown through the subsequent click event,
   // and clear cleanly via window listeners if the pointer is released outside or cancelled (P1-05).
@@ -115,26 +177,71 @@ export default function MobilePurchaseBar({
 
   useEffect(() => () => clearReleaseTimer(), [clearReleaseTimer])
 
-  // Defer Slot-1 swap while user is actively focusing/pressing Slot-1 or while
-  // the support guidance dialog is open, preventing a click-target shift mid-interaction.
+  const interactionActive = slotFocused || slotPressed || supportModalOpen
+
+  // Release any held Slot-1 lock once interaction & modal have ended.
   useEffect(() => {
-    if (slotFocused || slotPressed || supportModalOpen) return
-    setCommittedPreSales(targetPreSales)
-  }, [targetPreSales, slotFocused, slotPressed, supportModalOpen])
+    if (!interactionActive && lockedSnapshot !== null) {
+      setLockedSnapshot(null)
+    }
+  }, [interactionActive, lockedSnapshot])
 
-  const showPreSalesSlot = committedPreSales && targetPreSales && Boolean(preSalesEntry)
+  // Synchronously follow targetMode when idle (so loading -> presales NEVER flashes 售后指引
+  // for even 1 frame), while keeping a focused/pressed/modal-open settled button stable until
+  // interaction completes (P1-05 / R2-05 / R3-04). During temporary re-probe (`loading`) while locked on
+  // `presales`, keep the visual presales slot & AI badge disabled so it never flashes skeleton or invokes
+  // a stale controller; release cleanly if eligibility definitively becomes unavailable (`support`).
+  const displayMode: DisplaySlotMode =
+    interactionActive && lockedSnapshot !== null && (
+      lockedSnapshot.mode === 'support'
+      || targetMode === 'presales'
+      || targetMode === 'loading'
+    )
+      ? lockedSnapshot.mode
+      : targetMode
 
-  const handleSlotPointerDown = () => {
+  const presalesTemporarilyReprobing = displayMode === 'presales' && !preSalesEntry?.available
+  const frozenPresales = lockedSnapshot?.mode === 'presales' ? lockedSnapshot : null
+  const renderedPresalesAiEnabled = preSalesEntry?.available
+    ? preSalesEntry.aiEnabled
+    : Boolean(frozenPresales?.aiEnabled)
+  const renderedPresalesConvNo = preSalesEntry?.available
+    ? preSalesEntry.resolvedConvNo
+    : (frozenPresales?.resolvedConvNo ?? null)
+
+  const captureLockForRenderedMode = (renderedMode: SlotMode) => {
+    setLockedSnapshot((prev) => {
+      if (prev !== null) return prev
+      if (renderedMode === 'support') return { mode: 'support' }
+      if (currentSettled?.mode === 'presales') return currentSettled
+      if (lastRenderedSettled?.mode === 'presales') return lastRenderedSettled
+      return {
+        mode: 'presales',
+        aiEnabled: Boolean(preSalesEntry?.aiEnabled),
+        resolvedConvNo: preSalesEntry?.resolvedConvNo ?? null,
+      }
+    })
+  }
+
+  const handleSlotFocus = (renderedMode: SlotMode) => {
+    setSlotFocused(true)
+    captureLockForRenderedMode(renderedMode)
+  }
+
+  const handleSlotPointerDown = (renderedMode: SlotMode) => {
     clearReleaseTimer()
-    frozenModeRef.current = showPreSalesSlot ? 'presales' : 'support'
+    frozenModeRef.current = renderedMode
     setSlotPressed(true)
+    captureLockForRenderedMode(renderedMode)
   }
 
   const handleSlotClick = (event: MouseEvent<HTMLButtonElement>, renderedMode: SlotMode) => {
     const effectiveMode = frozenModeRef.current ?? renderedMode
     finishPointerInteraction()
-    if (effectiveMode === 'presales' && preSalesEntry?.available) {
-      preSalesEntry.openPreSales()
+    if (effectiveMode === 'presales') {
+      if (preSalesEntry?.available) {
+        preSalesEntry.openPreSales()
+      }
       return
     }
     onOpenSupport(event)
@@ -148,20 +255,33 @@ export default function MobilePurchaseBar({
         </div>
       )}
       <div className="pm-bottom-actions">
-        {showPreSalesSlot && preSalesEntry ? (
+        {displayMode === 'loading' ? (
+          <div
+            role="status"
+            aria-label="正在加载客服入口"
+            aria-busy="true"
+            data-testid="presales-entry-skeleton"
+            className="pm-bottom-icon-btn pm-bottom-slot-fixed pointer-events-none select-none"
+          >
+            <Skeleton className="w-[18px] h-[18px] rounded-full" />
+            <Skeleton className="w-7 h-2.5 rounded" />
+          </div>
+        ) : displayMode === 'presales' && (preSalesEntry || frozenPresales) ? (
           <button
             type="button"
+            disabled={presalesTemporarilyReprobing}
+            aria-disabled={presalesTemporarilyReprobing || undefined}
             onClick={(e) => handleSlotClick(e, 'presales')}
-            onFocus={() => setSlotFocused(true)}
+            onFocus={() => handleSlotFocus('presales')}
             onBlur={() => setSlotFocused(false)}
-            onPointerDown={handleSlotPointerDown}
-            aria-label={preSalesEntry.resolvedConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
+            onPointerDown={() => handleSlotPointerDown('presales')}
+            aria-label={renderedPresalesConvNo ? '客服，继续售前咨询' : '客服，售前咨询'}
             data-testid="presales-entry-button"
-            className="pm-bottom-icon-btn pm-bottom-slot-fixed pm-bottom-cs-btn"
+            className="pm-bottom-icon-btn pm-bottom-slot-fixed pm-bottom-cs-btn disabled:opacity-60 disabled:pointer-events-none"
           >
             <span className="pm-bottom-cs-icon-wrap" aria-hidden="true">
               <MessageCircle size={18} />
-              {preSalesEntry.aiEnabled && <span className="pm-bottom-cs-ai-badge">AI</span>}
+              {renderedPresalesAiEnabled && <span className="pm-bottom-cs-ai-badge">AI</span>}
             </span>
             <span>客服</span>
           </button>
@@ -169,9 +289,9 @@ export default function MobilePurchaseBar({
           <button
             type="button"
             onClick={(e) => handleSlotClick(e, 'support')}
-            onFocus={() => setSlotFocused(true)}
+            onFocus={() => handleSlotFocus('support')}
             onBlur={() => setSlotFocused(false)}
-            onPointerDown={handleSlotPointerDown}
+            onPointerDown={() => handleSlotPointerDown('support')}
             aria-label="客服与售后指引"
             data-pdp-support=""
             className="pm-bottom-icon-btn pm-bottom-slot-fixed"
