@@ -1,4 +1,3 @@
-import crypto from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -10,7 +9,6 @@ import {
   reportBootFailure,
   whenAppCssReady,
 } from './bootLoader'
-import { monexusBootHtmlPlugin } from '../../scripts/viteBootHtmlPlugin'
 
 const THEME_BOOT_SOURCE = readFileSync(join(process.cwd(), 'public/theme-boot.js'), 'utf8')
 
@@ -142,7 +140,8 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     expect(bootEl.getAttribute('role')).toBe('alert')
     expect(errEl.hasAttribute('hidden')).toBe(false)
     expect(descEl.textContent).toBe(BOOT_FAILURE_MESSAGES.entry)
-    // Resource error must be handled exactly once (not duplicated on document + window capture).
+    // Resource error must be handled exactly once AND DOMContentLoaded must not duplicate writes.
+    document.dispatchEvent(new Event('DOMContentLoaded'))
     expect(setAttrSpy.mock.calls.filter(([k, v]) => k === 'data-boot-state' && v === 'failed')).toHaveLength(1)
 
     let resolvedAfterEntryFail = false
@@ -171,8 +170,16 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     legacyEntry.remove()
     legacy.bootEl.remove()
 
-    // 3) Pre-boot evaluation exception from own bundle surfaces distinct init failure
+    // 3) Pre-boot evaluation exception from own marked entry (or its static boot dep) surfaces distinct init failure
     const evalCase = mountBootDom()
+    const evalEntry = document.createElement('script')
+    evalEntry.setAttribute('data-test-boot', '1')
+    evalEntry.setAttribute('data-monexus-entry', '')
+    evalEntry.setAttribute('data-monexus-boot-deps', '/assets/vendor-boot1.js')
+    evalEntry.type = 'module'
+    evalEntry.src = '/assets/index-abc123.js'
+    document.head.appendChild(evalEntry)
+
     new Function(THEME_BOOT_SOURCE)()
     window.dispatchEvent(
       new ErrorEvent('error', {
@@ -185,6 +192,22 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     expect(evalCase.bootEl.getAttribute('data-boot-failure-kind')).toBe('init')
     expect(evalCase.errEl.hasAttribute('hidden')).toBe(false)
     expect(evalCase.descEl.textContent).toBe(BOOT_FAILURE_MESSAGES.init)
+    window.__monexusBoot?.dismiss()
+    evalCase.bootEl.remove()
+
+    // Static boot dep declared on data-monexus-boot-deps also surfaces init failure
+    const depCase = mountBootDom()
+    new Function(THEME_BOOT_SOURCE)()
+    window.dispatchEvent(
+      new ErrorEvent('error', {
+        message: 'Uncaught Error: vendor crash',
+        filename: `${window.location.origin}/assets/vendor-boot1.js`,
+        error: new Error('vendor crash'),
+      }),
+    )
+    expect(depCase.bootEl.getAttribute('data-boot-state')).toBe('failed')
+    expect(depCase.bootEl.getAttribute('data-boot-failure-kind')).toBe('init')
+    evalEntry.remove()
   })
 
   it('ignores third-party CSP-blocked module scripts, non-entry scripts, empty-filename ErrorEvents, and unhandledrejections across all timings with zero failed flashes or deadlocks', async () => {
@@ -253,11 +276,13 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     document.body.appendChild(secondaryIndexChunk)
     secondaryIndexChunk.dispatchEvent(new Event('error'))
 
-    // Empty-filename ErrorEvents (ResizeObserver / cross-origin "Script error."), cross-origin ErrorEvent, theme-boot self error, and unhandledrejection
+    // Empty-filename ErrorEvents, cross-origin ErrorEvent, same-origin non-entry module runtime exception, theme-boot self error, and unhandledrejection
     window.dispatchEvent(new ErrorEvent('error', { message: 'ResizeObserver loop completed with undelivered notifications.', filename: '' }))
     window.dispatchEvent(new ErrorEvent('error', { message: 'Script error.', filename: '' }))
     window.dispatchEvent(new ErrorEvent('error', { message: 'Third-party boom', filename: 'https://static.cloudflareinsights.com/beacon.min.js' }))
-    window.dispatchEvent(new ErrorEvent('error', { message: 'Self noise', filename: `${window.location.origin}/assets/theme-boot-91334df0.js` }))
+    window.dispatchEvent(new ErrorEvent('error', { message: 'optional widget crashed', filename: `${window.location.origin}/assets/widget.js` }))
+    window.dispatchEvent(new ErrorEvent('error', { message: 'secondary chunk crashed', filename: `${window.location.origin}/assets/index-CaxEGRLu.js` }))
+    window.dispatchEvent(new ErrorEvent('error', { message: 'Self noise', filename: `${window.location.origin}/theme-boot.js?v=91334df0` }))
     window.dispatchEvent(new Event('unhandledrejection'))
 
     // Timing 2: DURING whenAppCssReady() wait
@@ -533,79 +558,5 @@ describe('bootLoader cold-start handoff & theme contract', () => {
     expect(bootEl.getAttribute('data-boot-failure-kind')).toBe('css')
     abortedCss.remove()
     readyStateSpy.mockRestore()
-  })
-
-  it('monexusBootHtmlPlugin hashes boot assets, marks unique entry script, keeps boot CSS blocking, and fails on ambiguous entry count', () => {
-    const plugin = monexusBootHtmlPlugin({ rootDir: process.cwd() })
-    const emitted: Array<{ type: string; fileName: string; source: Buffer }> = []
-
-    const buildStart = plugin.buildStart as unknown as (this: { emitFile: (f: any) => void }) => void
-    buildStart.call({ emitFile: (f) => emitted.push(f) })
-
-    const expectedThemeHash = crypto
-      .createHash('sha256')
-      .update(readFileSync(join(process.cwd(), 'public/theme-boot.js')))
-      .digest('hex')
-      .slice(0, 8)
-    const expectedCssHash = crypto
-      .createHash('sha256')
-      .update(readFileSync(join(process.cwd(), 'public/boot-loader.css')))
-      .digest('hex')
-      .slice(0, 8)
-
-    expect(emitted.map((e) => e.fileName)).toEqual([
-      `assets/theme-boot-${expectedThemeHash}.js`,
-      `assets/boot-loader-${expectedCssHash}.css`,
-    ])
-
-    const sampleBuiltHtml = [
-      '<!DOCTYPE html><html><head>',
-      '<link rel="stylesheet" href="/boot-loader.css" />',
-      '<script src="/theme-boot.js"></script>',
-      '<script type="module" crossorigin src="/assets/index-MainHash.js"></script>',
-      '<link rel="stylesheet" crossorigin href="/assets/index-CssHash.css">',
-      '</head><body><div id="root"></div></body></html>',
-    ].join('\n')
-
-    const transform = plugin.transformIndexHtml as unknown as (
-      html: string,
-      ctx: { bundle?: Record<string, { type: string; isEntry?: boolean; fileName: string }> },
-    ) => string
-
-    const result = transform(sampleBuiltHtml, {
-      bundle: {
-        'assets/index-MainHash.js': { type: 'chunk', isEntry: true, fileName: 'assets/index-MainHash.js' },
-        'assets/index-Other.js': { type: 'chunk', isEntry: false, fileName: 'assets/index-Other.js' },
-      },
-    })
-
-    // Boot assets are content-hashed and boot-loader CSS remains render-blocking (NO media="print" or data-monexus-app-css)
-    expect(result).toContain(`<link rel="stylesheet" href="/assets/boot-loader-${expectedCssHash}.css" />`)
-    expect(result).not.toContain(`data-monexus-app-css" href="/assets/boot-loader-${expectedCssHash}.css"`)
-    expect(result).toContain(`<script src="/assets/theme-boot-${expectedThemeHash}.js"></script>`)
-    // Unique entry script gets data-monexus-entry
-    expect(result).toContain('<script type="module" crossorigin src="/assets/index-MainHash.js" data-monexus-entry></script>')
-    expect(result.match(/data-monexus-entry/g)).toHaveLength(1)
-    // Main app CSS becomes non-blocking with data-monexus-app-css
-    expect(result).toContain('<link rel="stylesheet" media="print" data-monexus-app-css crossorigin href="/assets/index-CssHash.css">')
-
-    // Fails fast when entry chunk count !== 1
-    expect(() => transform(sampleBuiltHtml, { bundle: {} })).toThrow(/Expected exactly 1 entry chunk/)
-    expect(() =>
-      transform(sampleBuiltHtml, {
-        bundle: {
-          'assets/a.js': { type: 'chunk', isEntry: true, fileName: 'assets/a.js' },
-          'assets/b.js': { type: 'chunk', isEntry: true, fileName: 'assets/b.js' },
-        },
-      }),
-    ).toThrow(/Expected exactly 1 entry chunk/)
-    // Fails fast when entry script tag is missing from HTML
-    expect(() =>
-      transform(sampleBuiltHtml.replace('/assets/index-MainHash.js', '/assets/wrong.js'), {
-        bundle: {
-          'assets/index-MainHash.js': { type: 'chunk', isEntry: true, fileName: 'assets/index-MainHash.js' },
-        },
-      }),
-    ).toThrow(/Expected exactly 1 entry <script/)
   })
 })

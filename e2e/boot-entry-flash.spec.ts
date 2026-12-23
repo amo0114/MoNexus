@@ -8,30 +8,43 @@ const PROD_CSP =
 const THEME_BOOT_JS = readFileSync(join(process.cwd(), 'public/theme-boot.js'), 'utf8')
 const BOOT_LOADER_CSS = readFileSync(join(process.cwd(), 'public/boot-loader.css'), 'utf8')
 
+interface BootRecorderState {
+  installed: boolean
+  bootObserved: boolean
+  failedEvents: Array<{ target: string; attr: string; value: string | null }>
+}
+
 async function installBootMutationRecorder(page: Page) {
   await page.addInitScript(() => {
-    const failedEvents: Array<{ target: string; attr: string; value: string | null }> = []
-    ;(window as Window & { __bootFailedEvents?: typeof failedEvents }).__bootFailedEvents = failedEvents
+    const recorder: BootRecorderState = {
+      installed: false,
+      bootObserved: false,
+      failedEvents: [],
+    }
+    ;(window as Window & { __bootRecorder?: BootRecorderState }).__bootRecorder = recorder
 
     const observeBoot = () => {
       const bootEl = document.getElementById('app-boot')
       if (!bootEl || (bootEl as HTMLElement & { __bootObserved?: boolean }).__bootObserved) return
       ;(bootEl as HTMLElement & { __bootObserved?: boolean }).__bootObserved = true
+      recorder.bootObserved = true
+
       if (bootEl.getAttribute('data-boot-state') === 'failed') {
-        failedEvents.push({ target: 'app-boot', attr: 'initial', value: 'failed' })
+        recorder.failedEvents.push({ target: 'app-boot', attr: 'initial', value: 'failed' })
       }
       const errEl = document.getElementById('app-boot-error')
       if (errEl && !errEl.hasAttribute('hidden')) {
-        failedEvents.push({ target: 'app-boot-error', attr: 'initial-hidden', value: null })
+        recorder.failedEvents.push({ target: 'app-boot-error', attr: 'initial-hidden', value: null })
       }
+
       const attrObs = new MutationObserver((records) => {
         for (const rec of records) {
           const el = rec.target as HTMLElement
           if (el.id === 'app-boot' && rec.attributeName === 'data-boot-state' && el.getAttribute('data-boot-state') === 'failed') {
-            failedEvents.push({ target: 'app-boot', attr: 'data-boot-state', value: 'failed' })
+            recorder.failedEvents.push({ target: 'app-boot', attr: 'data-boot-state', value: 'failed' })
           }
           if (el.id === 'app-boot-error' && rec.attributeName === 'hidden' && !el.hasAttribute('hidden')) {
-            failedEvents.push({ target: 'app-boot-error', attr: 'hidden', value: null })
+            recorder.failedEvents.push({ target: 'app-boot-error', attr: 'hidden', value: null })
           }
         }
       })
@@ -41,15 +54,30 @@ async function installBootMutationRecorder(page: Page) {
       }
     }
 
+    // Observe `document` (NOT `document.documentElement`, which is null at addInitScript time!).
     const rootObs = new MutationObserver(() => observeBoot())
-    rootObs.observe(document.documentElement, { childList: true, subtree: true })
+    rootObs.observe(document, { childList: true, subtree: true })
     document.addEventListener('DOMContentLoaded', observeBoot)
+    recorder.installed = true
   })
+}
+
+async function readBootRecorder(page: Page): Promise<BootRecorderState> {
+  const recorder = await page.evaluate(
+    () => (window as Window & { __bootRecorder?: BootRecorderState }).__bootRecorder,
+  )
+  expect(recorder, 'MutationObserver recorder must be initialized').toBeDefined()
+  expect(recorder!.installed, 'MutationObserver recorder must install cleanly').toBe(true)
+  expect(recorder!.bootObserved, '#app-boot element must have been observed').toBe(true)
+  return recorder!
 }
 
 function buildProductionBootHarnessHtml(options: {
   injectThirdPartyBeforeEntry?: boolean
   injectThirdPartyAfterEntry?: boolean
+  injectOptionalWidgetModule?: boolean
+  themeBootSrc?: string
+  bootLoaderHref?: string
   entrySrc?: string
   appCssHref?: string
 }) {
@@ -59,6 +87,11 @@ function buildProductionBootHarnessHtml(options: {
   const afterBeacon = options.injectThirdPartyAfterEntry
     ? '<script type="module" src="https://static.cloudflareinsights.com/beacon.min.js/after-entry" crossorigin="anonymous"></script>'
     : ''
+  const optionalWidget = options.injectOptionalWidgetModule
+    ? '<script type="module" src="/assets/optional-widget.js"></script>'
+    : ''
+  const themeBootSrc = options.themeBootSrc ?? '/theme-boot.js?v=e2e00001'
+  const bootLoaderHref = options.bootLoaderHref ?? '/boot-loader.css?v=e2e00001'
   const entrySrc = options.entrySrc ?? '/assets/index-e2e.js'
   const appCssHref = options.appCssHref ?? '/assets/index-e2e.css'
 
@@ -67,10 +100,11 @@ function buildProductionBootHarnessHtml(options: {
   <head>
     <meta charset="UTF-8" />
     <title>MoNexus Boot Harness</title>
-    <link rel="stylesheet" href="/assets/boot-loader-e2e.css" />
-    <script src="/assets/theme-boot-e2e.js"></script>
+    <link rel="stylesheet" href="${bootLoaderHref}" />
+    <script src="${themeBootSrc}"></script>
     ${beforeBeacon}
     <script type="module" crossorigin src="${entrySrc}" data-monexus-entry></script>
+    ${optionalWidget}
     <link rel="stylesheet" media="print" data-monexus-app-css crossorigin href="${appCssHref}"><noscript><link rel="stylesheet" crossorigin href="${appCssHref}"></noscript>
   </head>
   <body>
@@ -93,7 +127,7 @@ function buildProductionBootHarnessHtml(options: {
 }
 
 test.describe('Cold-start boot watchdog resilience under strict production CSP', () => {
-  test('CSP-blocked third-party module scripts (before & after entry, with delayed app CSS) cause zero failed flash and never deadlock whenAppCssReady', async ({ page }) => {
+  test('CSP-blocked third-party module scripts and crashing same-origin non-entry module cause zero failed flash and never deadlock whenAppCssReady', async ({ page }) => {
     const cspErrors: string[] = []
     page.on('console', (msg) => {
       if (msg.type() === 'error' && msg.text().includes('Content Security Policy')) {
@@ -111,17 +145,25 @@ test.describe('Cold-start boot watchdog resilience under strict production CSP',
         body: buildProductionBootHarnessHtml({
           injectThirdPartyBeforeEntry: true,
           injectThirdPartyAfterEntry: true,
+          injectOptionalWidgetModule: true,
         }),
       })
     })
-    await page.route('**/assets/boot-loader-e2e.css', async (route) => {
+    await page.route('**/boot-loader.css*', async (route) => {
       await route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: BOOT_LOADER_CSS })
     })
-    await page.route('**/assets/theme-boot-e2e.js', async (route) => {
+    await page.route('**/theme-boot.js*', async (route) => {
       await route.fulfill({ status: 200, contentType: 'application/javascript; charset=utf-8', body: THEME_BOOT_JS })
     })
+    await page.route('**/assets/optional-widget.js', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/javascript; charset=utf-8',
+        body: 'throw new Error("optional widget crashed");',
+      })
+    })
     await page.route('**/assets/index-e2e.css', async (route) => {
-      // Simulate low-priority media="print" stylesheet arriving AFTER entry script & beacon CSP errors
+      // Simulate low-priority media="print" stylesheet arriving AFTER entry script, beacon CSP errors, & optional widget crash
       await new Promise((r) => setTimeout(r, 250))
       await route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: 'body { --app-ready: 1; }' })
     })
@@ -146,11 +188,9 @@ test.describe('Cold-start boot watchdog resilience under strict production CSP',
 
     // Verify CSP actually blocked both injected third-party module beacons
     expect(cspErrors.length).toBeGreaterThanOrEqual(2)
-    // Verify MutationObserver recorded ZERO failed flashes across the entire boot timeline
-    const failedEvents = await page.evaluate(
-      () => (window as Window & { __bootFailedEvents?: unknown[] }).__bootFailedEvents ?? [],
-    )
-    expect(failedEvents).toEqual([])
+    // Verify MutationObserver ACTUALLY observed #app-boot and recorded ZERO failed flashes
+    const recorder = await readBootRecorder(page)
+    expect(recorder.failedEvents).toEqual([])
   })
 
   test('real homepage cold boot ignores CSP-blocked third-party module beacon with zero boot failure flash', async ({ page }) => {
@@ -182,32 +222,37 @@ test.describe('Cold-start boot watchdog resilience under strict production CSP',
     await expect(page.locator('#app-boot')).toHaveCount(0)
     await expect(page.locator('#root')).not.toBeEmpty()
 
-    const failedEvents = await page.evaluate(
-      () => (window as Window & { __bootFailedEvents?: unknown[] }).__bootFailedEvents ?? [],
-    )
-    expect(failedEvents).toEqual([])
+    const recorder = await readBootRecorder(page)
+    expect(recorder.failedEvents).toEqual([])
   })
 
-  test('true entry script 404 and true main app CSS 404 show distinct failure copy and block unstyled mount', async ({ page }) => {
-    // 1) Entry script 404
+  test('positive control & release-switch survival: old HTML ?v= boot assets survive while missing entry 404 records exactly one failure write, and main CSS 404 blocks unstyled mount', async ({ page }) => {
+    await installBootMutationRecorder(page)
+
+    // 1) Release-switch scenario: cached older HTML requests /theme-boot.js?v=old00001 + /boot-loader.css?v=old00001
+    // (served 200 by stable root paths) while old hashed entry chunk returns 404.
     await page.route('**/__boot-e2e-entry-404', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'text/html; charset=utf-8',
         headers: { 'Content-Security-Policy': PROD_CSP },
-        body: buildProductionBootHarnessHtml({ entrySrc: '/assets/index-missing.js' }),
+        body: buildProductionBootHarnessHtml({
+          themeBootSrc: '/theme-boot.js?v=old00001',
+          bootLoaderHref: '/boot-loader.css?v=old00001',
+          entrySrc: '/assets/index-old-release.js',
+        }),
       })
     })
-    await page.route('**/assets/boot-loader-e2e.css', async (route) => {
+    await page.route('**/boot-loader.css*', async (route) => {
       await route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: BOOT_LOADER_CSS })
     })
-    await page.route('**/assets/theme-boot-e2e.js', async (route) => {
+    await page.route('**/theme-boot.js*', async (route) => {
       await route.fulfill({ status: 200, contentType: 'application/javascript; charset=utf-8', body: THEME_BOOT_JS })
     })
     await page.route('**/assets/index-e2e.css', async (route) => {
       await route.fulfill({ status: 200, contentType: 'text/css; charset=utf-8', body: 'body { --ok: 1; }' })
     })
-    await page.route('**/assets/index-missing.js', async (route) => {
+    await page.route('**/assets/index-old-release.js', async (route) => {
       await route.fulfill({ status: 404, contentType: 'text/plain', body: 'Not Found' })
     })
 
@@ -218,6 +263,12 @@ test.describe('Cold-start boot watchdog resilience under strict production CSP',
     await expect(page.locator('#app-boot-error-desc')).toContainText('入口脚本加载失败')
     await expect(page.locator('#app-boot-reload')).toBeVisible()
     await expect(page.locator('#root')).toBeEmpty()
+
+    // Positive control: proves MutationObserver genuinely catches failed transitions AND
+    // proves P2-2 idempotency (exactly ONE data-boot-state="failed" write across DOMContentLoaded!).
+    const entryRecorder = await readBootRecorder(page)
+    expect(entryRecorder.failedEvents.filter((e) => e.attr === 'data-boot-state')).toHaveLength(1)
+    expect(entryRecorder.failedEvents.filter((e) => e.attr === 'hidden')).toHaveLength(1)
 
     // 2) Main app CSS 404 (entry JS loads cleanly, yet CSS 404 blocks React mount)
     await page.route('**/__boot-e2e-css-404', async (route) => {
@@ -253,5 +304,8 @@ test.describe('Cold-start boot watchdog resilience under strict production CSP',
     await expect(page.locator('#app-boot-error-desc')).toContainText('页面样式加载失败')
     await expect(page.getByTestId('should-not-mount')).toHaveCount(0)
     await expect(page.locator('#root')).toBeEmpty()
+
+    const cssRecorder = await readBootRecorder(page)
+    expect(cssRecorder.failedEvents.filter((e) => e.attr === 'data-boot-state')).toHaveLength(1)
   })
 })

@@ -135,19 +135,27 @@
   function applyBootFailureState() {
     if (dismissed || !failed) return;
     var bootEl = document.getElementById('app-boot');
-    if (bootEl) {
-      bootEl.setAttribute('data-boot-state', 'failed');
-      bootEl.setAttribute('data-boot-failure-kind', failureReason);
-      bootEl.setAttribute('role', 'alert');
-      bootEl.setAttribute('aria-label', '应用未能启动');
-    }
+    if (!bootEl) return;
     var errEl = document.getElementById('app-boot-error');
+    var descEl = document.getElementById('app-boot-error-desc');
+    var expectedDesc = FAILURE_MESSAGES[failureReason] || FAILURE_MESSAGES.entry;
+    var alreadyApplied =
+      bootEl.getAttribute('data-boot-state') === 'failed'
+      && bootEl.getAttribute('data-boot-failure-kind') === failureReason
+      && bootEl.getAttribute('role') === 'alert'
+      && bootEl.getAttribute('aria-label') === '应用未能启动'
+      && (!errEl || !errEl.hasAttribute('hidden'))
+      && (!descEl || descEl.textContent === expectedDesc);
+    if (alreadyApplied) return;
+    bootEl.setAttribute('data-boot-state', 'failed');
+    bootEl.setAttribute('data-boot-failure-kind', failureReason);
+    bootEl.setAttribute('role', 'alert');
+    bootEl.setAttribute('aria-label', '应用未能启动');
     if (errEl) {
       errEl.removeAttribute('hidden');
     }
-    var descEl = document.getElementById('app-boot-error-desc');
     if (descEl) {
-      descEl.textContent = FAILURE_MESSAGES[failureReason] || FAILURE_MESSAGES.entry;
+      descEl.textContent = expectedDesc;
     }
   }
 
@@ -258,6 +266,15 @@
     return parsed.pathname === '/src/main.tsx' || /^\/assets\/index-[A-Za-z0-9_-]+\.js$/.test(parsed.pathname);
   }
 
+  function getOwnedMarkedEntryScripts() {
+    var marked = document.querySelectorAll('script[data-monexus-entry]');
+    var owned = [];
+    for (var i = 0; i < marked.length; i++) {
+      if (isOwnedMarkedEntryScript(marked[i])) owned.push(marked[i]);
+    }
+    return owned;
+  }
+
   function isOwnedBootRuntimeUrl(filename) {
     var parsed = parseSameOriginUrl(filename);
     if (!parsed) return false;
@@ -265,7 +282,30 @@
     if (pathname === '/theme-boot.js' || /^\/assets\/theme-boot-[A-Za-z0-9_-]+\.js$/.test(pathname)) {
       return false;
     }
-    return pathname.indexOf('/assets/') === 0 || pathname.indexOf('/src/') === 0;
+    var ownedEntries = getOwnedMarkedEntryScripts();
+    if (ownedEntries.length > 0) {
+      for (var i = 0; i < ownedEntries.length; i++) {
+        var entryEl = ownedEntries[i];
+        var entryParsed = parseSameOriginUrl(entryEl.getAttribute('src') || entryEl.src || '');
+        if (!entryParsed) continue;
+        if (entryParsed.pathname === pathname) return true;
+        // In Vite dev mode (/src/main.tsx), static imports resolve directly under /src/.
+        if (entryParsed.pathname === '/src/main.tsx' && pathname.indexOf('/src/') === 0) return true;
+        var depsAttr = entryEl.getAttribute('data-monexus-boot-deps') || '';
+        if (depsAttr) {
+          var deps = depsAttr.split(',');
+          for (var j = 0; j < deps.length; j++) {
+            var depParsed = parseSameOriginUrl(deps[j].trim());
+            if (depParsed && depParsed.pathname === pathname) return true;
+          }
+        }
+      }
+      return false;
+    }
+    // Backward compatibility when running against cached older HTML without data-monexus-entry.
+    return pathname === '/src/main.tsx'
+      || pathname.indexOf('/src/') === 0
+      || /^\/assets\/index-[A-Za-z0-9_-]+\.js$/.test(pathname);
   }
 
   // Capture-phase resource error listener on `document` handles ONLY:
